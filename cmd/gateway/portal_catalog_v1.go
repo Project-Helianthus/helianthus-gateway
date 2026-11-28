@@ -290,14 +290,18 @@ func gatewayServedPortalCapture(ctx context.Context, graphTree *tree.Tree, contr
 		return catalogv1.Capture{}, nil
 	}
 	input := graphTree.SemanticInput(driver.Filter{})
+	capturedAt := time.Now()
 	cut, err := input.Capture(ctx, driver.Filter{})
 	if err != nil {
 		return catalogv1.Capture{}, err
 	}
+	log.Printf("portal served capture %s", time.Since(capturedAt))
+	listedAt := time.Now()
 	entries, err := gatewayListPortalCut(ctx, graphTree.ListResources, string(cut.Ref.CutID))
 	if err != nil {
 		return catalogv1.Capture{}, err
 	}
+	log.Printf("portal served list %d %s", len(entries), time.Since(listedAt))
 	accepted := contributions.snapshot().Accepted
 	members := gatewayPortalLensMembers(ctx, input, cut.Ref, accepted, contributions.index.catalog.Lenses())
 	out := catalogv1.Capture{LensMembers: members}
@@ -671,10 +675,12 @@ func gatewayListPortalCut(ctx context.Context, list func(context.Context, graph.
 			return nil, fmt.Errorf("portal catalog page repeated")
 		}
 		seen[request.PageToken] = true
+		pageAt := time.Now()
 		result, err := list(ctx, request)
 		if err != nil {
 			return nil, err
 		}
+		log.Printf("portal cut page %d resources %s", len(result.Page.Resources), time.Since(pageAt))
 		if string(result.Page.CutID) != claimed {
 			return nil, catalogv1.ErrStale
 		}

@@ -1863,6 +1863,7 @@ func portalReadServedFixture(t *testing.T, mux *http.ServeMux) catalogv1.Catalog
 const pageDriverKind driver.DriverKind = "family.page"
 
 func TestPortalCatalogKeepsAResourcePastTheFirstPage(t *testing.T) {
+	started := time.Now()
 	dir := t.TempDir()
 	t.Cleanup(resetGatewayComposedSurfaces)
 	factory := &pageDriverFactory{}
@@ -1871,18 +1872,21 @@ func TestPortalCatalogKeepsAResourcePastTheFirstPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	log.Printf("page fixture open %s", time.Since(started))
 	t.Cleanup(func() { _ = opened.Close(context.Background()) })
 	if err := opened.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	log.Printf("page fixture host start returned %s", time.Since(started))
 	deadline := time.Now().Add(45 * time.Second)
 	for _, instance := range instances {
 		for hookObserved(opened, pageDriverKind, driver.InstanceKey(instance.Instance)) != string(life.ObservedRunning) {
 			if time.Now().After(deadline) {
-				t.Fatalf("page driver %s did not start (%s): %v", instance.Instance, hookObserved(opened, pageDriverKind, driver.InstanceKey(instance.Instance)), factory.failure())
+				t.Fatalf("page driver %s did not start (%s): %v", instance.Instance, pageLifecycle(opened, driver.InstanceKey(instance.Instance)), factory.failure())
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
+		log.Printf("page fixture %s running %s", instance.Instance, time.Since(started))
 	}
 	contributions, err := newGatewayPortalCatalogContributions()
 	if err != nil {
@@ -1900,6 +1904,7 @@ func TestPortalCatalogKeepsAResourcePastTheFirstPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	log.Printf("page fixture listed %d first-page resources %s", len(first.Page.Resources), time.Since(started))
 	if first.Page.NextPage == "" {
 		t.Fatalf("cut fit in one page (%d resources)", len(first.Page.Resources))
 	}
@@ -1934,6 +1939,15 @@ func TestPortalCatalogKeepsAResourcePastTheFirstPage(t *testing.T) {
 	if len(actions) != 1 || actions[0] != "pairing" {
 		t.Fatalf("target actions %+v", actions)
 	}
+	log.Printf("page fixture done %s", time.Since(started))
+}
+
+func pageLifecycle(opened *gatewayHost, key driver.InstanceKey) string {
+	status, err := opened.site.Snapshot(life.Ref{Driver: pageDriverKind, Instance: key})
+	if err != nil {
+		return err.Error()
+	}
+	return fmt.Sprintf("state=%s reason=%s failure_class=%s failure_cause=%q quarantined=%t", status.ObservedState, status.Reason, status.LastFailureClass, status.LastFailureCause, status.SafetyQuarantined)
 }
 
 func pageHostInstances() []gatewayHostInstance {
@@ -2048,6 +2062,8 @@ func pagePublish(ctx context.Context, session driver.Session, ids []string) erro
 }
 
 func pagePublishFill(ctx context.Context, session driver.Session, kind semreg.DefinitionID, class semreg.AnchorClass, ids []string) error {
+	begun := time.Now()
+	defer func() { log.Printf("page fill publish %d resources in %s", len(ids), time.Since(begun)) }()
 	shared := surfaceEvidence("page fill")
 	resources := make([]semreg.Resource, 0, len(ids))
 	for _, id := range ids {
@@ -2065,6 +2081,7 @@ func pagePublishFill(ctx context.Context, session driver.Session, kind semreg.De
 		return err
 	}
 	defer func() { _ = tx.Abort(ctx) }()
+	staged := time.Now()
 	if err := tx.Stage(semreg.PublicationBatch{
 		SourceUpserts: []semreg.SourceDescriptor{{
 			ProtocolID: "protocol.test", ProfileID: "profile.test", ProfileVersion: "1",
@@ -2076,7 +2093,44 @@ func pagePublishFill(ctx context.Context, session driver.Session, kind semreg.De
 	}); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	log.Printf("page fill stage %s", time.Since(staged))
+	committed := time.Now()
+	err = tx.Commit(ctx)
+	log.Printf("page fill commit %s", time.Since(committed))
+	return err
+}
+
+func TestPageFillMarshalCost(t *testing.T) {
+	kind, class, err := surfaceResourceKind()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := surfaceEvidence("page fill")
+	resources := make([]semreg.Resource, graph.MaxPageSize)
+	for n := 0; n < len(resources); n++ {
+		id := fmt.Sprintf("resource:page:%05d", n)
+		slot := new(string)
+		*slot = fmt.Sprintf("%05d", n)
+		resources[n] = semreg.Resource{
+			ResourceID: semreg.ResourceID(id), Kind: kind, State: semreg.ResourceCurrent, Revision: "1",
+			Anchor: semreg.ResourceAnchor{Class: class, Basis: semreg.AnchorOperatorSlot, Slot: slot, Evidence: []semreg.EvidenceRef{shared}},
+			Origin: semreg.OriginRef{Kind: semreg.OriginOperator, OriginID: semreg.OriginID("origin:operator:" + *slot), Evidence: []semreg.EvidenceRef{shared}},
+		}
+	}
+	started := time.Now()
+	raw, err := json.Marshal(resources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("marshal %d resources %d bytes in %s", len(resources), len(raw), time.Since(started))
+	started = time.Now()
+	for i := 0; i < 8; i++ {
+		var clone []semreg.Resource
+		if err := json.Unmarshal(raw, &clone); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Logf("8 unmarshals in %s", time.Since(started))
 }
 
 func pagePublishChunk(ctx context.Context, session driver.Session, kind semreg.DefinitionID, class semreg.AnchorClass, ids []string, withSource bool) error {
