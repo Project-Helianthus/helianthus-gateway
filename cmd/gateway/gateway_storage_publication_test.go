@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -14,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,6 +28,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticmetrics"
 	"github.com/Project-Helianthus/helianthus-gateway/m2mgraphql"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
+	"github.com/Project-Helianthus/helianthus-gateway/portal/catalogv1"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
@@ -93,12 +96,14 @@ func surfacePointValue(key driver.InstanceKey) string {
 }
 
 type surfaceDriverFactory struct {
-	hold    chan struct{}
-	mu      sync.Mutex
-	states  map[driver.InstanceKey]*surfaceInstanceState
-	ready   chan struct{}
-	readyOK bool
-	err     error
+	hold           chan struct{}
+	resourceOnly   bool
+	distinctGroups bool
+	mu             sync.Mutex
+	states         map[driver.InstanceKey]*surfaceInstanceState
+	ready          chan struct{}
+	readyOK        bool
+	err            error
 }
 
 func newSurfaceDriverFactory(block bool) *surfaceDriverFactory {
@@ -264,7 +269,7 @@ func (i *surfaceInstance) register(ctx context.Context, session driver.Session) 
 		return err
 	}
 	state := &surfaceInstanceState{key: path.Instance, root: root, resourceID: "resource:surface:" + string(path.Instance)}
-	if err := surfacePublish(ctx, session, state); err != nil {
+	if err := i.factory.publish(ctx, session, state); err != nil {
 		return err
 	}
 	native := session.Native()
@@ -302,10 +307,12 @@ func (i *surfaceInstance) register(ctx context.Context, session driver.Session) 
 	return nil
 }
 
-func surfacePublish(ctx context.Context, session driver.Session, state *surfaceInstanceState) error {
-	kind, class, err := surfaceResourceKind()
-	if err != nil {
-		return err
+func (f *surfaceDriverFactory) publish(ctx context.Context, session driver.Session, state *surfaceInstanceState) error {
+	kind, class := semreg.DefinitionID("resource.evse"), semreg.AnchorComponent
+	field := gatewayPortalEVSEDescriptor().Fields[0]
+	if f.distinctGroups && state.key == "surface.two" {
+		kind = "resource.connector"
+		field = portalAllocationDescriptor("family.surface", "portal.surface", "1.0.0").Fields[0]
 	}
 	slot := string(state.key)
 	resourceID := semreg.ResourceID(state.resourceID)
@@ -324,7 +331,7 @@ func surfacePublish(ctx context.Context, session driver.Session, state *surfaceI
 		return err
 	}
 	defer func() { _ = tx.Abort(ctx) }()
-	if err := tx.Stage(semreg.PublicationBatch{
+	batch := semreg.PublicationBatch{
 		SourceUpserts: []semreg.SourceDescriptor{{
 			ProtocolID: "protocol.test", ProfileID: "profile.test", ProfileVersion: "1",
 			RegistryEvidence: surfaceEvidence("registry " + slot),
@@ -334,10 +341,66 @@ func surfacePublish(ctx context.Context, session driver.Session, state *surfaceI
 		BindingUpserts:      []semreg.NativeBinding{{BindingID: binding, NativeResource: nativeEvidence, State: semreg.BindingCurrent, Revision: "1"}},
 		IdentityLinkUpserts: []semreg.IdentityLink{{BindingID: binding, Resource: &resourceID, State: semreg.LinkQualified, Basis: []semreg.EvidenceRef{linkEvidence}, Revision: "1"}},
 		ResourceUpserts:     []semreg.Resource{resource},
-	}); err != nil {
+	}
+	surfaceAttachComponent(&batch, resource, slot)
+	if !f.resourceOnly {
+		surfacePublishCapability(&batch, resourceID, binding, field, nativeEvidence)
+	}
+	if err := tx.Stage(batch); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func surfaceAttachComponent(batch *semreg.PublicationBatch, component semreg.Resource, slot string) {
+	stationID := semreg.ResourceID("resource:surface:station:" + slot)
+	station := semreg.Resource{
+		ResourceID: stationID, Kind: "resource.charging_station", State: semreg.ResourceCurrent, Revision: "1",
+		Anchor: semreg.ResourceAnchor{Class: semreg.AnchorEquipment, Basis: semreg.AnchorOperatorSlot, Slot: &slot, Evidence: component.Anchor.Evidence},
+		Origin: component.Origin,
+	}
+	parent := stationID
+	if component.Kind == "resource.connector" {
+		evse := component
+		evse.ResourceID = semreg.ResourceID("resource:surface:evse:" + slot)
+		evse.Kind = "resource.evse"
+		evse.Anchor.Parent = &stationID
+		batch.ResourceUpserts = append(batch.ResourceUpserts, evse)
+		parent = evse.ResourceID
+	} else {
+		batch.RelationUpserts = []semreg.RelationInstance{{
+			Definition: semreg.DefinitionRef{Pack: semanticPack(catalogv1.FivePacks[3]), ID: "evse.relation.asset_evse", Version: "1.0.0"},
+			From:       stationID, To: component.ResourceID, State: semreg.LinkQualified, BasisClass: semreg.RelationConfiguration,
+			Basis: component.Anchor.Evidence, Origin: component.Origin, Revision: "1",
+		}}
+	}
+	batch.ResourceUpserts[0].Anchor.Parent = &parent
+	batch.ResourceUpserts = append(batch.ResourceUpserts, station)
+	slices.SortFunc(batch.ResourceUpserts, func(a, b semreg.Resource) int {
+		return cmp.Compare(a.ResourceID, b.ResourceID)
+	})
+}
+
+func surfacePublishCapability(batch *semreg.PublicationBatch, resource semreg.ResourceID, binding semreg.NativeBindingID, field contributionv1.Field, evidence semreg.EvidenceRef) {
+	service := semreg.ServiceInstanceID("service:" + string(resource))
+	batch.ServiceUpserts = append(batch.ServiceUpserts, semreg.ServiceInstance{
+		InstanceID: service, Definition: semanticRef(field.ServiceRef), Resource: &resource, BindingID: binding,
+		Qualification: semreg.QualificationQualified, Availability: semreg.AvailabilityAvailable, Revision: "1",
+	})
+	constraints := []semreg.TypedField{}
+	if field.CapabilityRef.ID == "evse.capability.set_allocated_current" {
+		constraints = append(constraints, semreg.TypedField{
+			ID: "evse.limit.allocated_current",
+			Value: semreg.Value{Kind: semreg.ValueQuantity, Quantity: &semreg.Quantity{
+				Number: semreg.Decimal{Coefficient: "16"}, Unit: "unit.ampere",
+			}},
+		})
+	}
+	batch.CapabilityUpserts = append(batch.CapabilityUpserts, semreg.CapabilityInstance{
+		InstanceID: semreg.CapabilityInstanceID("capability:" + string(resource)), ServiceInstance: service,
+		Definition: semanticRef(field.CapabilityRef), BindingID: binding, Qualification: semreg.QualificationQualified,
+		Availability: semreg.AvailabilityAvailable, Constraints: constraints, ActivationEvidence: []semreg.EvidenceRef{evidence}, Revision: "1",
+	})
 }
 
 func (surfaceInstance) FenceWithdrawal() {}
@@ -534,12 +597,16 @@ func surfaceRequireResources(t *testing.T, record surfaceStable) {
 
 func openSurfaceHost(t *testing.T, dir string, block bool) (*gatewayHost, *surfaceDriverFactory, <-chan error) {
 	t.Helper()
-	factory := newSurfaceDriverFactory(block)
+	return openSurfaceHostWithFactory(t, dir, newSurfaceDriverFactory(block))
+}
+
+func openSurfaceHostWithFactory(t *testing.T, dir string, factory *surfaceDriverFactory) (*gatewayHost, *surfaceDriverFactory, <-chan error) {
+	t.Helper()
 	opened, err := openGatewayHost(context.Background(), filepath.Join(dir, "runtime_state.json"), surfaceHostInstances(), factory)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !block {
+	if factory.hold == nil {
 		if err := opened.Start(context.Background()); err != nil {
 			_ = opened.Close(context.Background())
 			t.Fatal(err)
@@ -624,7 +691,7 @@ func TestSemanticGraphComposedHostParity(t *testing.T) {
 	base := "http://" + server.Addr
 	surfaceAssertSlotHeld(t, dir)
 	surfaceAssertDriverVisible(t, base, contributions)
-	surfaceAssertSemanticParity(t, base)
+	surfaceAssertSemanticParity(t, base, surfaceRemoteHandler(t, opened.site.Tree(), source))
 	surfaceAssertNativeMCP(t, base, factory)
 
 	if err := shutdownHTTPControlPlane(server); err != nil {
@@ -756,24 +823,21 @@ type surfaceGraphRead struct {
 func surfaceGraphReads() []surfaceGraphRead {
 	return []surfaceGraphRead{
 		{name: "resources", operation: "SemanticResources", query: surfaceResourcesQuery, tool: mcp.SemanticResourcesListTool, variables: map[string]any{"page_size": 32}},
-		{name: "traversal", operation: "SemanticTraversal", query: surfaceTraversalQuery, tool: mcp.SemanticTraverseTool, variables: map[string]any{"entry": map[string]any{"kind": "sites"}, "direction": "outgoing", "depth": 1, "page_size": 1}},
-		{name: "lens", operation: "SemanticLens", query: surfaceLensQuery, tool: mcp.SemanticLensGetTool, variables: map[string]any{"entry": map[string]any{"kind": "lens_roots", "lens": "lens.energy_flow"}, "lens": "lens.energy_flow", "direction": "outgoing", "depth": 1, "page_size": 1}},
+		// A traversal names planes or a lens. A lens page token binds the capture clock, so the page holds the walk.
+		{name: "traversal", operation: "SemanticTraversal", query: surfaceTraversalQuery, tool: mcp.SemanticTraverseTool, variables: map[string]any{"entry": map[string]any{"kind": "sites"}, "planes": []any{"physical", "energy"}, "direction": "outgoing", "depth": 1, "page_size": 1}},
+		{name: "lens", operation: "SemanticLens", query: surfaceLensQuery, tool: mcp.SemanticLensGetTool, variables: map[string]any{"entry": map[string]any{"kind": "lens_roots", "lens": "lens.energy_flow"}, "lens": "lens.energy_flow", "direction": "outgoing", "depth": 1, "page_size": 32}},
 		{name: "catalog", operation: "SemanticElementCatalog", query: surfaceCatalogQuery, tool: mcp.SemanticCatalogGetTool, variables: map[string]any{}},
 	}
 }
 
-func surfaceAssertSemanticParity(t *testing.T, base string) {
+func surfaceAssertSemanticParity(t *testing.T, base string, remote http.Handler) {
 	t.Helper()
-	remote := surfaceRemoteHandler(t)
 	for _, read := range surfaceGraphReads() {
 		localBody, localCode := surfaceLocalGraph(t, base+"/graphql", read)
 		remoteBody, remoteCode := surfaceRemoteGraph(t, remote, read)
 		mcpBody, mcpCode := surfaceMCPGraph(t, base+"/mcp", read)
 		if localCode != "" || remoteCode != "" || mcpCode != "" {
-			if localCode != remoteCode || localCode != mcpCode {
-				t.Fatalf("%s codes local=%s remote=%s mcp=%s", read.name, localCode, remoteCode, mcpCode)
-			}
-			continue
+			t.Fatalf("%s codes local=%s remote=%s mcp=%s", read.name, localCode, remoteCode, mcpCode)
 		}
 		if !bytes.Equal(localBody, remoteBody) || !bytes.Equal(localBody, mcpBody) {
 			t.Fatalf("%s canonical bytes differ local=%d remote=%d mcp=%d", read.name, len(localBody), len(remoteBody), len(mcpBody))
@@ -792,18 +856,47 @@ func surfaceAssertSemanticParity(t *testing.T, base string) {
 	}
 }
 
-func surfaceRemoteHandler(t *testing.T) http.Handler {
+func surfaceRemoteHandler(t *testing.T, graphTree *tree.Tree, source catalogv1.SourceCapture) http.Handler {
 	t.Helper()
-	handler, err := m2mgraphql.NewHandler(m2mgraphql.Config{
-		SemanticResources:      gatewaySemanticResourcesRead,
-		SemanticTraversal:      gatewaySemanticTraversalRead,
-		SemanticLens:           gatewaySemanticLensRead,
-		SemanticElementCatalog: gatewaySemanticElementCatalogRead,
-	})
+	listed, err := graphTree.ListResources(context.Background(), graph.ListRequest{PageSize: graph.MaxPageSize})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return handler
+	assets := map[string]struct{}{}
+	for _, member := range listed.Page.Members {
+		assets[string(member.AssetID)] = struct{}{}
+	}
+	for _, asset := range listed.Page.Excluded {
+		assets[string(asset)] = struct{}{}
+	}
+	for _, omitted := range listed.NotIncluded {
+		assets[string(omitted.AssetID)] = struct{}{}
+	}
+	// Both fixture assets must actually be published through the runtime allowlist.
+	for _, instance := range surfaceHostInstances() {
+		asset := gatewayInstanceAsset(surfaceDriverKind, driver.InstanceKey(instance.Instance))
+		if _, ok := assets[string(asset)]; !ok {
+			t.Fatalf("M2M fixture asset %s is absent from the cut", asset)
+		}
+	}
+	allowed := make([]string, 0, len(assets))
+	for asset := range assets {
+		allowed = append(allowed, asset)
+	}
+	sort.Strings(allowed)
+	certs := newM2MTLSCertificates(t)
+	cfg := ebusgateway.DefaultConfig()
+	cfg.M2MGraphQL = ebusgateway.M2MGraphQLConfig{
+		ListenAddr: "127.0.0.1:0", ServerName: "m2m.gateway.test",
+		ServerCertFile: certs.serverCertFile, ServerKeyFile: certs.serverKeyFile,
+		AllowedAssets: allowed,
+	}
+	runtime, err := newProfileM2MRuntime(cfg, nil, source, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = runtime.Close() })
+	return runtime.server.Handler
 }
 
 func surfaceLocalGraph(t *testing.T, url string, read surfaceGraphRead) ([]byte, string) {
