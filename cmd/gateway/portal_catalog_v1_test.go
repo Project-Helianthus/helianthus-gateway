@@ -1960,7 +1960,9 @@ type pageDriverFactory struct {
 	fill driver.Session
 }
 
-func (f *pageDriverFactory) Descriptor() driver.Descriptor { return driver.Descriptor{} }
+func (f *pageDriverFactory) Descriptor() driver.Descriptor {
+	return driver.Descriptor{Kinds: []driver.DriverKind{pageDriverKind}}
+}
 
 func (f *pageDriverFactory) Plan(config driver.Config) ([]driver.InstancePlan, error) {
 	if !config.Enabled {

@@ -30,6 +30,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/catalogv1"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/host"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
@@ -114,7 +115,9 @@ func newSurfaceDriverFactory(block bool) *surfaceDriverFactory {
 	return factory
 }
 
-func (f *surfaceDriverFactory) Descriptor() driver.Descriptor { return driver.Descriptor{} }
+func (f *surfaceDriverFactory) Descriptor() driver.Descriptor {
+	return driver.Descriptor{Kinds: []driver.DriverKind{surfaceDriverKind}}
+}
 
 func (f *surfaceDriverFactory) Plan(config driver.Config) ([]driver.InstancePlan, error) {
 	if !config.Enabled {
@@ -708,6 +711,187 @@ func TestSemanticGraphComposedHostParity(t *testing.T) {
 	surfaceSame(t, second, first)
 }
 
+type surfaceRetentionClock struct {
+	start   time.Time
+	advance atomic.Int64
+}
+
+func (c *surfaceRetentionClock) Now() time.Time {
+	return c.start.Add(time.Duration(c.advance.Load()))
+}
+
+func (c *surfaceRetentionClock) Sample() (uint64, error) {
+	return uint64(time.Since(c.start)), nil
+}
+
+func (*surfaceRetentionClock) Anchor(sample uint64) ([]byte, error) {
+	return strconv.AppendUint(nil, sample, 10), nil
+}
+
+func (*surfaceRetentionClock) Elapsed(anchor []byte, sample uint64) (uint64, error) {
+	previous, err := strconv.ParseUint(string(anchor), 10, 64)
+	if err != nil || previous > sample {
+		return 0, errors.New("invalid synthetic clock anchor")
+	}
+	return sample - previous, nil
+}
+
+func TestSemanticGraphReturnedPinAcrossSurfaces(t *testing.T) {
+	ctx := context.Background()
+	clock := &surfaceRetentionClock{start: time.Now()}
+	hostConfig := gatewayHostConfig(filepath.Join(t.TempDir(), "runtime_state.json"), surfaceHostInstances())
+	hostConfig.Clock = clock
+	factory := newSurfaceDriverFactory(false)
+	site, err := host.Open(ctx, hostConfig, factory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = site.Close(ctx) })
+	if err := site.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	opened := &gatewayHost{site: site, stateDir: hostConfig.StateDir}
+	factory.waitRunning(t, opened)
+	bindGatewayComposedSurfaces(opened, nil)
+	t.Cleanup(resetGatewayComposedSurfaces)
+
+	gateway, builder, hub := composedSurfaceHTTPParts()
+	query, snapshot, subscription, server, err := newHTTPControlPlaneSemanticHandlers(gateway, builder, hub, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := attachGatewaySemanticGraph(server); err != nil {
+		t.Fatal(err)
+	}
+	cfg := ebusgateway.DefaultConfig()
+	cfg.GraphQLPath, cfg.MCPPath = "/graphql", "/mcp"
+	mux := http.NewServeMux()
+	registerHTTPControlPlaneCoreRoutes(mux, newHTTPControlPlaneRoutePlan(cfg, false), cfg.DumpOutputDir,
+		nil, query, snapshot, subscription, server, http.NotFoundHandler())
+	allowed := map[string]struct{}{"asset:installation": {}}
+	for _, instance := range surfaceHostInstances() {
+		allowed[string(gatewayInstanceAsset(surfaceDriverKind, driver.InstanceKey(instance.Instance)))] = struct{}{}
+	}
+	remote, err := gatewayRemoteSemanticHandler(http.NotFoundHandler(), allowed, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	post := func(t *testing.T, path string, payload map[string]any) []byte {
+		t.Helper()
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		mux.ServeHTTP(res, req)
+		if res.Code != http.StatusOK {
+			t.Fatalf("%s status=%d body=%s", path, res.Code, res.Body.String())
+		}
+		return res.Body.Bytes()
+	}
+	read := surfaceGraphReads()[0]
+	surfaces := []struct {
+		name string
+		read func(*testing.T, surfaceGraphRead) ([]byte, string)
+	}{
+		{"local", func(t *testing.T, read surfaceGraphRead) ([]byte, string) {
+			body := post(t, cfg.GraphQLPath, map[string]any{"query": read.query, "operationName": read.operation, "variables": read.variables})
+			return surfaceGraphPayload(t, body, "semantic_resources")
+		}},
+		{"remote", func(t *testing.T, read surfaceGraphRead) ([]byte, string) {
+			return surfaceRemoteGraph(t, remote, read)
+		}},
+		{"mcp", func(t *testing.T, read surfaceGraphRead) ([]byte, string) {
+			args := map[string]any{"name": read.tool, "arguments": read.variables}
+			body := post(t, cfg.MCPPath, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": args})
+			return surfaceMCPGraphPayload(t, surfaceToolContent(t, read.tool, body))
+		}},
+	}
+
+	var canonical []byte
+	var oldCut semreg.Digest
+	for _, surface := range surfaces {
+		first, code := surface.read(t, read)
+		if code != "" {
+			t.Fatalf("%s unpinned read: %s %s", surface.name, code, first)
+		}
+		var result gatewayGraphResourceList
+		if err := json.Unmarshal(first, &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.CutID == "" || len(result.Resources) == 0 {
+			t.Fatalf("%s empty unpinned view: %s", surface.name, first)
+		}
+		pinned := read
+		pinned.variables = map[string]any{"page_size": read.variables["page_size"], "cut_id": result.CutID}
+		again, code := surface.read(t, pinned)
+		if code != "" || !bytes.Equal(first, again) {
+			t.Fatalf("%s pinned read changed the view: code=%q\nfirst: %s\nsecond: %s", surface.name, code, first, again)
+		}
+		if canonical == nil {
+			canonical, oldCut = first, result.CutID
+		} else if !bytes.Equal(canonical, first) {
+			t.Fatalf("view differs across surfaces:\nlocal: %s\n%s: %s", canonical, surface.name, first)
+		}
+	}
+
+	// Withdrawal gives the next unpinned read a different cut and demotes the
+	// returned pin. Advance the host clock only after the new cut is retained.
+	ref := life.Ref{Driver: surfaceDriverKind, Instance: "surface.one"}
+	status, err := site.Snapshot(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := site.SetDesired(ctx, ref, life.MethodStop, status.DesiredRevision); err != nil {
+		t.Fatal(err)
+	}
+	wait, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	for {
+		status, changed, err := site.Watch(ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status.ObservedState == life.ObservedStopped {
+			break
+		}
+		select {
+		case <-changed:
+		case <-wait.Done():
+			t.Fatalf("fixture instance did not stop: %s", status.ObservedState)
+		}
+	}
+	next, err := site.Tree().ListResources(ctx, graph.ListRequest{PageSize: graph.MaxPageSize})
+	if err != nil || next.Page.CutID == oldCut {
+		t.Fatalf("withdrawal did not produce a distinct cut: %s %v", next.Page.CutID, err)
+	}
+	retained, err := site.Tree().ListResources(ctx, graph.ListRequest{CutID: &oldCut, PageSize: graph.MaxPageSize})
+	if err != nil || retained.Page.CutID != oldCut {
+		t.Fatalf("superseded cut was not retained before expiry: %s %v", retained.Page.CutID, err)
+	}
+
+	clock.advance.Store(int64(graph.CutRetention))
+	read.variables["cut_id"] = oldCut
+	for _, surface := range surfaces {
+		if body, code := surface.read(t, read); code != "revision_conflict" {
+			t.Errorf("%s expired pin: code=%q body=%s", surface.name, code, body)
+		}
+	}
+	read.variables["cut_id"] = next.Page.CutID
+	t.Run("current-cut", func(t *testing.T) {
+		for _, surface := range surfaces {
+			body, code := surface.read(t, read)
+			var result gatewayGraphResourceList
+			if err := json.Unmarshal(body, &result); code != "" || err != nil || result.CutID != next.Page.CutID {
+				t.Errorf("%s current pin: code=%q body=%s", surface.name, code, body)
+			}
+		}
+	})
+}
+
 func surfaceAssertSlotHeld(t *testing.T, dir string) {
 	t.Helper()
 	sum := sha256.Sum256([]byte(gatewaySemanticMetricTarget))
@@ -958,7 +1142,11 @@ func surfaceGraphPayload(t *testing.T, body []byte, root string) ([]byte, string
 
 func surfaceMCPGraph(t *testing.T, url string, read surfaceGraphRead) ([]byte, string) {
 	t.Helper()
-	body := surfaceCallTool(t, url, read.tool, read.variables)
+	return surfaceMCPGraphPayload(t, surfaceCallTool(t, url, read.tool, read.variables))
+}
+
+func surfaceMCPGraphPayload(t *testing.T, body []byte) ([]byte, string) {
+	t.Helper()
 	var envelope struct {
 		Data  json.RawMessage `json:"data"`
 		Error struct {
@@ -997,6 +1185,11 @@ func surfaceToolNames(t *testing.T, url string) map[string]bool {
 func surfaceCallTool(t *testing.T, url, name string, args map[string]any) []byte {
 	t.Helper()
 	body := surfacePost(t, url, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}})
+	return surfaceToolContent(t, name, body)
+}
+
+func surfaceToolContent(t *testing.T, name string, body []byte) []byte {
+	t.Helper()
 	var decoded struct {
 		Result struct {
 			Content []struct {
