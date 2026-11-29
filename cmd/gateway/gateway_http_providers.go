@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
 	"sync/atomic"
@@ -75,13 +76,12 @@ func newHTTPControlPlaneProviders(
 		if gatewayMetricStoreBeforeHold != nil {
 			gatewayMetricStoreBeforeHold(stateDir)
 		}
-		if holdErr := holdGatewayMetricStore(stateDir); holdErr != nil {
+		registry, holdErr := holdGatewayMetricStore(stateDir)
+		if holdErr != nil {
 			log.Printf("semantic metric store lock: %s", holdErr.Error())
-			// The registry was loaded before this lock. Serving it would
-			// publish bindings the process does not hold. A failed hold is
-			// the same registry a failed load returns.
-			semanticMetrics.adopt(semanticmetrics.Registry{StoreError: holdErr.Error(), StoreDirectory: stateDir})
+			registry = semanticmetrics.Registry{StoreError: holdErr.Error(), StoreDirectory: stateDir}
 		}
+		semanticMetrics.adopt(registry)
 	}
 	if err := mcpServer.SetServerVersion(buildInfo.ReleaseVersion); err != nil {
 		return nil, fmt.Errorf("configure MCP build identity: %w", err)
@@ -185,11 +185,11 @@ func bindGatewayComposedSurfaces(opened *gatewayHost, source catalogv1.SourceCap
 	if concrete, ok := source.(*gatewayPortalCatalogSource); ok && concrete != nil {
 		if contributions := concrete.PortalCatalogContributions(); contributions != nil {
 			contributions.bindHostTree(graphTree)
-			admission := newGatewayHostActionAdmission(graphTree)
+			admission := newGatewayHostActionAdmission(graphTree, opened.site.Snapshot)
 			contributions.bindActionAdmission(admission, admission)
 		}
-		concrete.bindServedCut(func(ctx context.Context) ([]catalogv1.Resource, error) {
-			return gatewayServedCutResources(ctx, graphTree, concrete.PortalCatalogContributions())
+		concrete.bindServedCut(func(ctx context.Context) (catalogv1.Capture, error) {
+			return gatewayServedPortalCapture(ctx, graphTree, concrete.PortalCatalogContributions())
 		})
 	}
 	gatewayComposedSurfaceState.Store(&gatewayComposedSurface{tree: graphTree, stateDir: opened.stateDir})
@@ -201,21 +201,37 @@ func resetGatewayComposedSurfaces() {
 	closeGatewayMetricStore()
 }
 
-// holdGatewayMetricStore reopens the slot the production registry created and
-// keeps its lock until shutdown. The registry composer releases its own lock
-// before it returns; this hold is the one that stays.
-func holdGatewayMetricStore(directory string) error {
-	if directory == "" {
-		return nil
-	}
+// holdGatewayMetricStore returns the registry read under the lock that stays
+// held until shutdown. Another owner may have changed the slot since the
+// initial registry composition.
+func holdGatewayMetricStore(directory string) (semanticmetrics.Registry, error) {
 	persistence, err := semanticmetrics.NewSlotFileStore(directory, gatewaySemanticMetricTarget)
 	if err != nil {
-		return err
+		return semanticmetrics.Registry{}, err
+	}
+	held := false
+	defer func() {
+		if !held {
+			_ = persistence.Close()
+		}
+	}()
+	store, err := semanticmetrics.O21Open(persistence, gatewaySemanticMetricTarget)
+	if errors.Is(err, fs.ErrNotExist) {
+		store, err = semanticmetrics.O21Create(persistence, gatewaySemanticMetricTarget)
+	}
+	if err != nil {
+		return semanticmetrics.Registry{}, err
+	}
+	if err := store.Revalidate(gatewaySemanticMetricTarget, store.Export().Bindings); err != nil {
+		return semanticmetrics.Registry{}, err
 	}
 	if !gatewayMetricStoreHold.CompareAndSwap(nil, persistence) {
-		_ = persistence.Close()
+		return semanticmetrics.Registry{}, errors.New("semantic metric store already held")
 	}
-	return nil
+	held = true
+	registry := store.Export()
+	registry.StoreDirectory = directory
+	return registry, nil
 }
 
 func closeGatewayMetricStore() {

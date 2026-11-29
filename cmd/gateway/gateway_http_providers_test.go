@@ -460,3 +460,65 @@ func TestGatewayMetricRegistryIsServedOnlyWhileTheStoreLockIsHeld(t *testing.T) 
 		}
 	})
 }
+
+func TestGatewayMetricRegistryLoadsTheAssignmentsUnderItsHeldLock(t *testing.T) {
+	dir := t.TempDir()
+	t.Cleanup(func() {
+		gatewayMetricStoreBeforeHold = nil
+		resetGatewayComposedSurfaces()
+	})
+	_, bindings, _ := servedZones(t)
+	first, second := bindings[0], bindings[1]
+	openStore := func() (*semanticmetrics.SlotFileStore, *semanticmetrics.O21SlotStore) {
+		t.Helper()
+		persistence, err := semanticmetrics.NewSlotFileStore(dir, gatewaySemanticMetricTarget)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store, err := semanticmetrics.O21Open(persistence, gatewaySemanticMetricTarget)
+		if err != nil {
+			_ = persistence.Close()
+			t.Fatal(err)
+		}
+		return persistence, store
+	}
+	if registry := gatewaySemanticMetricRegistry(dir); registry.StoreError != "" {
+		t.Fatal(registry.StoreError)
+	}
+	persistence, store := openStore()
+	_, assignErr := store.Assign(gatewaySemanticMetricTarget, first)
+	if err := errors.Join(assignErr, persistence.Close()); err != nil {
+		t.Fatal(err)
+	}
+	var want []semanticmetrics.Binding
+	gatewayMetricStoreBeforeHold = func(directory string) {
+		if directory != dir {
+			t.Fatalf("store directory = %s, want %s", directory, dir)
+		}
+		persistence, store := openStore()
+		defer func() {
+			if err := persistence.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}()
+		if _, err := store.Retire(gatewaySemanticMetricTarget, first); err != nil {
+			t.Fatal(err)
+		}
+		latest, err := store.Assign(gatewaySemanticMetricTarget, second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = latest.Bindings
+	}
+
+	gatewayComposedSurfaceState.Store(&gatewayComposedSurface{stateDir: dir})
+	gw, builder, hub := composedSurfaceHTTPParts()
+	got, err := newHTTPControlPlaneProviders(ebusgateway.DefaultConfig(), gw, builder, hub, nil, nil, nil, nil, nil, nil, nil, gatewayBuildInfo{ReleaseVersion: "0.7.0"}, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, _ := got.semanticMetrics.configured()
+	if len(want) != 2 || !registry.Validated || registry.StoreError != "" || !reflect.DeepEqual(registry.Bindings, want) {
+		t.Fatalf("registry after competing write = %+v, want assignments %+v", registry, want)
+	}
+}

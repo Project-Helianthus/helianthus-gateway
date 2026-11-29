@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -240,7 +241,7 @@ type gatewayPortalCatalogSource struct {
 	// served reads catalog rows from the host cut, keyed by resource id.
 	// An unbound reader leaves the concrete owners unchanged.
 	servedMu sync.Mutex
-	served   func(context.Context) ([]catalogv1.Resource, error)
+	served   func(context.Context) (catalogv1.Capture, error)
 	// dropped is the last logged set of dropped-resource diagnostics, so an
 	// unchanged set is logged once and not on every capture.
 	droppedMu sync.Mutex
@@ -262,7 +263,7 @@ func (s *gatewayPortalCatalogSource) PortalCatalogContributions() *gatewayPortal
 }
 
 // bindServedCut installs the host cut reader. Nil restores the concrete owners.
-func (s *gatewayPortalCatalogSource) bindServedCut(read func(context.Context) ([]catalogv1.Resource, error)) {
+func (s *gatewayPortalCatalogSource) bindServedCut(read func(context.Context) (catalogv1.Capture, error)) {
 	if s == nil {
 		return
 	}
@@ -271,57 +272,106 @@ func (s *gatewayPortalCatalogSource) bindServedCut(read func(context.Context) ([
 	s.servedMu.Unlock()
 }
 
-func (s *gatewayPortalCatalogSource) servedResources(ctx context.Context) ([]catalogv1.Resource, error) {
+func (s *gatewayPortalCatalogSource) servedCapture(ctx context.Context) (catalogv1.Capture, error) {
 	if s == nil {
-		return nil, nil
+		return catalogv1.Capture{}, nil
 	}
 	s.servedMu.Lock()
 	read := s.served
 	s.servedMu.Unlock()
 	if read == nil {
-		return nil, nil
+		return catalogv1.Capture{}, nil
 	}
 	return read(ctx)
 }
 
-// gatewayServedCutResources reads every page of one capture and keeps a row
-// for each resource id an admitted descriptor names as its resource context.
-// A repeated page token or a cut that moved fails closed.
-func gatewayServedCutResources(ctx context.Context, graphTree *tree.Tree, contributions *gatewayPortalCatalogContributions) ([]catalogv1.Resource, error) {
+func gatewayServedPortalCapture(ctx context.Context, graphTree *tree.Tree, contributions *gatewayPortalCatalogContributions) (catalogv1.Capture, error) {
 	if graphTree == nil || contributions == nil {
-		return nil, nil
+		return catalogv1.Capture{}, nil
 	}
-	cut, entries, err := gatewayListCut(ctx, graphTree, "")
-	if err != nil || cut == "" {
-		return nil, err
-	}
-	generations, err := gatewayAssetGenerations(ctx, graphTree)
+	input := graphTree.SemanticInput(driver.Filter{})
+	capturedAt := time.Now()
+	cut, err := input.Capture(ctx, driver.Filter{})
 	if err != nil {
-		return nil, err
+		return catalogv1.Capture{}, err
 	}
+	log.Printf("portal served capture %s", time.Since(capturedAt))
+	listedAt := time.Now()
+	entries, err := gatewayListPortalCut(ctx, graphTree.ListResources, string(cut.Ref.CutID))
+	if err != nil {
+		return catalogv1.Capture{}, err
+	}
+	log.Printf("portal served list %d %s", len(entries), time.Since(listedAt))
 	accepted := contributions.snapshot().Accepted
-	seen := map[string]bool{}
-	var out []catalogv1.Resource
+	members := gatewayPortalLensMembers(ctx, input, cut.Ref, accepted, contributions.index.catalog.Lenses())
+	out := catalogv1.Capture{LensMembers: members}
+	snapshots := make(map[semreg.AssetID]semreg.Snapshot, len(cut.Snapshots))
+	for _, snapshot := range cut.Snapshots {
+		snapshots[snapshot.AssetID] = snapshot
+	}
 	for _, entry := range entries {
-		id := string(entry.ResourceID)
-		if id == "" || seen[id] {
+		descriptor, ok := gatewayDescriptorForResource(accepted, string(entry.ResourceID))
+		if !ok || !gatewayPortalResourceInLens(descriptor.Manifest, entry.ResourceID, entry.AssetID, members) {
 			continue
 		}
-		descriptor, ok := gatewayDescriptorForResource(accepted, id)
-		if !ok {
-			continue
+		if row, ok := gatewayResourceFromCut(descriptor, snapshots[entry.AssetID], entry, cut.Ref.CutID); ok {
+			out.Resources = append(out.Resources, row)
 		}
-		row, ok := gatewayResourceFromCut(descriptor, entry, cut)
-		if !ok {
-			continue
-		}
-		if generation, ok := generations[entry.AssetID]; ok {
-			row.Source.DriverGeneration = generation
-		}
-		seen[id] = true
-		out = append(out, row)
 	}
 	return out, nil
+}
+
+func gatewayPortalLensMembers(ctx context.Context, input driver.SemanticInput, cut graph.CutRef, accepted []contributionv1.AcceptedDescriptor, lenses []graph.Lens) map[string][]catalogv1.LensMember {
+	requested := map[string]bool{}
+	for _, descriptor := range accepted {
+		for _, view := range descriptor.Manifest.Views {
+			if view.Slot == "lens" && view.Lens != "" {
+				requested[view.Lens] = true
+			}
+		}
+	}
+	members := make(map[string][]catalogv1.LensMember, len(requested))
+	for _, lens := range lenses {
+		id := string(lens.ID)
+		if !requested[id] {
+			continue
+		}
+		request := graph.LensRequest{
+			Lens: lens.ID, Entry: graph.EntryPoint{Kind: graph.EntryLensRoots, Lens: lens.ID},
+			Direction: graph.DirectionOutgoing, Depth: lens.MaxDepth, PageSize: graph.MaxPageSize,
+		}
+		for {
+			result, err := input.RetrieveLens(ctx, cut, request)
+			if err != nil {
+				log.Printf("portal catalog: lens %s not read: %s", id, err)
+				delete(members, id)
+				break
+			}
+			for _, row := range result.Resources {
+				members[id] = append(members[id], catalogv1.LensMember{ResourceID: string(row.Resource.ResourceID), AssetID: string(row.AssetID)})
+			}
+			if result.NextPage == nil {
+				break
+			}
+			request.PageToken = *result.NextPage
+		}
+	}
+	return members
+}
+
+func gatewayPortalResourceInLens(manifest contributionv1.Manifest, resource semreg.ResourceID, asset semreg.AssetID, members map[string][]catalogv1.LensMember) bool {
+	named := false
+	member := catalogv1.LensMember{ResourceID: string(resource), AssetID: string(asset)}
+	for _, view := range manifest.Views {
+		if view.Slot != "lens" || view.Lens == "" {
+			continue
+		}
+		named = true
+		if slices.Contains(members[view.Lens], member) {
+			return true
+		}
+	}
+	return !named
 }
 
 func gatewayDescriptorForResource(accepted []contributionv1.AcceptedDescriptor, resourceID string) (contributionv1.AcceptedDescriptor, bool) {
@@ -338,7 +388,7 @@ func gatewayDescriptorForResource(accepted []contributionv1.AcceptedDescriptor, 
 // gatewayResourceRefs selects the service and capability of the group whose
 // resource context is this resource. A field of that group wins, then an
 // action of that group. Another group's references are not this resource's.
-func gatewayResourceRefs(manifest contributionv1.Manifest, resourceID string) (string, string, bool) {
+func gatewayResourceRefs(manifest contributionv1.Manifest, resourceID string) (contributionv1.DefinitionRef, contributionv1.DefinitionRef, bool) {
 	groups := map[string]bool{}
 	for _, group := range manifest.Groups {
 		if group.ResourceContext == resourceID {
@@ -347,18 +397,18 @@ func gatewayResourceRefs(manifest contributionv1.Manifest, resourceID string) (s
 	}
 	for _, field := range manifest.Fields {
 		if groups[field.Group] && field.ServiceRef.ID != "" && field.CapabilityRef.ID != "" {
-			return field.ServiceRef.ID, field.CapabilityRef.ID, true
+			return field.ServiceRef, field.CapabilityRef, true
 		}
 	}
 	for _, action := range manifest.Actions {
 		if groups[action.Group] && action.ServiceRef.ID != "" && action.CapabilityRef.ID != "" {
-			return action.ServiceRef.ID, action.CapabilityRef.ID, true
+			return action.ServiceRef, action.CapabilityRef, true
 		}
 	}
-	return "", "", false
+	return contributionv1.DefinitionRef{}, contributionv1.DefinitionRef{}, false
 }
 
-func gatewayResourceFromCut(descriptor contributionv1.AcceptedDescriptor, entry graph.ResourceEntry, cut semreg.Digest) (catalogv1.Resource, bool) {
+func gatewayResourceFromCut(descriptor contributionv1.AcceptedDescriptor, snapshot semreg.Snapshot, entry graph.ResourceEntry, cut semreg.Digest) (catalogv1.Resource, bool) {
 	if len(descriptor.Manifest.Requires.Packs) != 1 {
 		return catalogv1.Resource{}, false
 	}
@@ -366,27 +416,48 @@ func gatewayResourceFromCut(descriptor contributionv1.AcceptedDescriptor, entry 
 	if !ok {
 		return catalogv1.Resource{}, false
 	}
-	snapshot, err := json.Marshal(entry)
+	// A snapshot can carry instances of the same service on other resources.
+	// Restrict the existing binding and capability resolution to this resource.
+	scoped := snapshot
+	scoped.Services = nil
+	for _, candidate := range snapshot.Services {
+		if candidate.Resource != nil && *candidate.Resource == entry.ResourceID {
+			scoped.Services = append(scoped.Services, candidate)
+		}
+	}
+	paths, _ := portalSnapshotPaths(scoped, service, capability)
+	if len(paths) != 1 {
+		return catalogv1.Resource{}, false
+	}
+	path := paths[0]
+	if path.service.Qualification != semreg.QualificationQualified || path.service.Availability != semreg.AvailabilityAvailable ||
+		path.capability.Qualification != semreg.QualificationQualified || path.capability.Availability != semreg.AvailabilityAvailable {
+		return catalogv1.Resource{}, false
+	}
+	body, err := json.Marshal(entry)
 	if err != nil {
 		return catalogv1.Resource{}, false
 	}
 	return catalogv1.Resource{
 		ID:                          string(entry.ResourceID),
 		Domain:                      descriptor.Manifest.Requires.Packs[0].ID,
-		ServiceID:                   service,
-		CapabilityID:                capability,
+		ServiceID:                   service.ID,
+		CapabilityID:                capability.ID,
 		ContributionDriverID:        descriptor.Key.DriverID,
 		ContributionManifestID:      descriptor.Key.ManifestID,
 		ContributionManifestVersion: descriptor.Key.ManifestVersion,
 		State:                       "CURRENT",
 		Source: catalogv1.Source{
-			AssetID:    string(entry.AssetID),
-			SnapshotID: string(cut),
-			Revision:   string(cut),
-			Snapshot:   snapshot,
-			Evaluation: json.RawMessage(`{}`),
-			Selections: json.RawMessage(`[]`),
-			Projection: json.RawMessage(`{}`),
+			AssetID:          string(snapshot.AssetID),
+			SnapshotID:       string(snapshot.SnapshotID),
+			Revision:         string(cut),
+			BindingID:        string(path.capability.BindingID),
+			SourceEpoch:      string(path.capability.SourceEpochID),
+			DriverGeneration: path.generation,
+			Snapshot:         body,
+			Evaluation:       json.RawMessage(`{}`),
+			Selections:       json.RawMessage(`[]`),
+			Projection:       json.RawMessage(`{}`),
 		},
 	}, true
 }
@@ -396,8 +467,7 @@ func gatewayResourceFromCut(descriptor contributionv1.AcceptedDescriptor, entry 
 // setup procedures only.
 var errGatewaySemanticActionUnavailable = errors.New("portal semantic action unavailable")
 
-// gatewayNativeDispatchBarrier runs after catalog validation and before the
-// native lookup. A test replaces the driver the claim was admitted for.
+// gatewayNativeDispatchBarrier runs after lookup and before preparation.
 var gatewayNativeDispatchBarrier func()
 
 // gatewayNativeCallMemory remembers one native execution of a claim. The
@@ -455,12 +525,13 @@ func gatewayNativeClaimKey(claim catalogv1.Claims) string {
 // of the admission share the call memory, because the composer stores the
 // value.
 type gatewayHostActionAdmission struct {
-	tree  *tree.Tree
-	calls *gatewayNativeCallMemory
+	tree   *tree.Tree
+	status func(life.Ref) (life.Status, error)
+	calls  *gatewayNativeCallMemory
 }
 
-func newGatewayHostActionAdmission(graphTree *tree.Tree) gatewayHostActionAdmission {
-	return gatewayHostActionAdmission{tree: graphTree, calls: &gatewayNativeCallMemory{}}
+func newGatewayHostActionAdmission(graphTree *tree.Tree, status func(life.Ref) (life.Status, error)) gatewayHostActionAdmission {
+	return gatewayHostActionAdmission{tree: graphTree, status: status, calls: &gatewayNativeCallMemory{}}
 }
 
 func (a gatewayHostActionAdmission) Revalidate(action catalogv1.Action, claim catalogv1.Claims) error {
@@ -481,16 +552,41 @@ func (a gatewayHostActionAdmission) Invoke(action catalogv1.Action, claim catalo
 		return nil, fmt.Errorf("portal action %s has no host tree", action.ID)
 	}
 	return a.calls.once(gatewayNativeClaimKey(claim), func() (json.RawMessage, error) {
-		if gatewayNativeDispatchBarrier != nil {
-			gatewayNativeDispatchBarrier()
-		}
-		key, err := gatewayNativeActionKey(a.tree, action.ContributionDriverID, action.NativeMemberID, action.ResourceID, action.Source.AssetID, claim.DriverGeneration, claim.SnapshotID)
+		ctx, cancel := context.WithDeadline(context.Background(), claim.Deadline)
+		defer cancel()
+		cut, err := a.tree.Capture(ctx, tree.CutOptions{})
 		if err != nil {
 			return nil, err
 		}
-		// The idempotency key selects this execution. The procedure argument
-		// is empty: the key is not procedure input.
-		outcome, err := (gatewaySetupSurface{tree: a.tree}).Dispatch(context.Background(), key, nil)
+		defer func() { _ = cut.Close() }()
+		method, instance, err := gatewayNativeActionMethod(ctx, a.tree, cut, action, claim)
+		if err != nil {
+			return nil, err
+		}
+		status, err := a.status(instance)
+		if err != nil || string(status.Epoch) != claim.SourceEpoch || uint64(status.Generation) != claim.DriverGeneration {
+			return nil, catalogv1.ErrStale
+		}
+		if gatewayNativeDispatchBarrier != nil {
+			gatewayNativeDispatchBarrier()
+		}
+		if !time.Now().Before(claim.Deadline) {
+			return nil, context.DeadlineExceeded
+		}
+		// Prepare and call against the same native registration selected by
+		// lookup. A replacement registration invalidates that prepared method.
+		prepared, err := a.tree.Prepare(ctx, cut.ID(), method, tree.Input{})
+		if err != nil {
+			return nil, err
+		}
+		if !time.Now().Before(claim.Deadline) {
+			return nil, context.DeadlineExceeded
+		}
+		receipt, err := a.tree.Call(ctx, prepared, tree.CallOptions{})
+		if err != nil {
+			return nil, err
+		}
+		outcome, err := a.tree.Outcome(ctx, receipt.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -501,182 +597,99 @@ func (a gatewayHostActionAdmission) Invoke(action catalogv1.Action, claim catalo
 	})
 }
 
-// gatewayNativeActionKey selects the setup method on the instance that owns
-// the selected resource. Ownership is the host asset of that instance. The
-// resource is read from the claimed cut, and the method's lifecycle
-// generation must be the claimed generation: a replacement that is running
-// under another generation is not this claim. An instance node wins over a
-// transport node of the same instance. A device node is not a setup
-// procedure, and more than one node at the chosen level is refused.
-func gatewayNativeActionKey(graphTree *tree.Tree, driverID, local, resourceID, sourceAsset string, claimedGeneration uint64, claimedCut string) (driver.MemberKey, error) {
-	if graphTree == nil || graphTree.Registry == nil || resourceID == "" {
-		return driver.MemberKey{}, fmt.Errorf("native action %s is not registered", local)
+// gatewayNativeActionMethod resolves the authorized resource and the native
+// registration on one cut. An instance method takes precedence over a
+// transport method on that instance.
+func gatewayNativeActionMethod(ctx context.Context, graphTree *tree.Tree, cut *tree.TreeCut, action catalogv1.Action, claim catalogv1.Claims) (tree.MethodRef, life.Ref, error) {
+	local := action.NativeMemberID
+	ref := life.Ref{}
+	if graphTree.Registry == nil || action.ResourceID == "" {
+		return "", ref, fmt.Errorf("native action %s is not registered", local)
 	}
-	ctx := context.Background()
-	asset, err := gatewayResourceAsset(ctx, graphTree, resourceID, claimedCut)
+	entries, err := gatewayListPortalCut(ctx, cut.ListResources, claim.Revision)
 	if err != nil {
-		return driver.MemberKey{}, err
+		return "", ref, err
 	}
-	if asset == "" || (sourceAsset != "" && sourceAsset != string(asset)) {
-		return driver.MemberKey{}, fmt.Errorf("native action %s is not registered", local)
+	var asset semreg.AssetID
+	for _, row := range entries {
+		if string(row.ResourceID) == action.ResourceID && string(row.AssetID) == action.Source.AssetID {
+			asset = row.AssetID
+			break
+		}
 	}
 	changes, ok := graphTree.Registry.Since(0)
-	if !ok {
-		return driver.MemberKey{}, fmt.Errorf("native action %s is not registered", local)
+	if asset == "" || !ok {
+		return "", ref, fmt.Errorf("native action %s is not registered", local)
 	}
-	cut, err := graphTree.Capture(ctx, tree.CutOptions{})
-	if err != nil {
-		return driver.MemberKey{}, err
-	}
-	defer func() { _ = cut.Close() }()
 	owners := map[driver.NamespaceID]driver.DriverKind{}
 	for _, entry := range cut.Roster() {
 		owners[entry.Key] = entry.Owner
 	}
-	instanceKeys := map[driver.MemberKey]struct{}{}
-	transportKeys := map[driver.MemberKey]struct{}{}
+	instanceMethods := map[tree.MethodRef]life.Ref{}
+	transportMethods := map[tree.MethodRef]life.Ref{}
 	for _, change := range changes {
 		if change.Kind != tree.ChangeMethod {
 			continue
 		}
 		descriptor, err := cut.Describe(ctx, change.Ref)
-		if err != nil || descriptor.Withdrawn || descriptor.Local != local || descriptor.State == nil || descriptor.State.Generation != claimedGeneration {
-			continue
-		}
-		if owners[descriptor.Namespace] != driver.DriverKind(driverID) {
+		if err != nil || descriptor.Withdrawn || descriptor.Local != local || owners[descriptor.Namespace] != driver.DriverKind(action.ContributionDriverID) {
 			continue
 		}
 		parsed, err := tree.ParseKey(string(change.Ref))
-		if err != nil {
+		if err != nil || gatewayInstanceAsset(parsed.Node.Driver, parsed.Node.Instance) != asset {
 			continue
 		}
 		level, err := parsed.Node.Level()
-		if err != nil || (level != tree.LevelInstance && level != tree.LevelTransport) {
+		if err != nil {
 			continue
 		}
-		if gatewayInstanceAsset(parsed.Node.Driver, parsed.Node.Instance) != asset {
-			continue
+		instance := life.Ref{Driver: parsed.Node.Driver, Instance: parsed.Node.Instance}
+		switch level {
+		case tree.LevelInstance:
+			instanceMethods[change.Ref] = instance
+		case tree.LevelTransport:
+			transportMethods[change.Ref] = instance
 		}
-		key := driver.MemberKey{
-			Namespace: descriptor.Namespace,
-			Instance:  parsed.Node.Instance,
-			Node:      driver.NodeID(parsed.Node.NodeID()),
-			Local:     driver.MemberID(local),
-		}
-		if level == tree.LevelInstance {
-			instanceKeys[key] = struct{}{}
-			continue
-		}
-		transportKeys[key] = struct{}{}
 	}
-	switch {
-	case len(instanceKeys) == 1:
-		return gatewayOneMemberKey(instanceKeys), nil
-	case len(instanceKeys) == 0 && len(transportKeys) == 1:
-		return gatewayOneMemberKey(transportKeys), nil
-	case len(instanceKeys) == 0 && len(transportKeys) == 0:
-		return driver.MemberKey{}, fmt.Errorf("native action %s is not registered", local)
-	default:
-		return driver.MemberKey{}, fmt.Errorf("native action %s matches more than one node", local)
+	if len(instanceMethods) == 0 {
+		instanceMethods = transportMethods
 	}
+	switch len(instanceMethods) {
+	case 0:
+		return "", ref, fmt.Errorf("native action %s is not registered", local)
+	case 1:
+		for method, instance := range instanceMethods {
+			return method, instance, nil
+		}
+	}
+	return "", ref, fmt.Errorf("native action %s matches more than one node", local)
 }
 
-func gatewayOneMemberKey(keys map[driver.MemberKey]struct{}) driver.MemberKey {
-	for key := range keys {
-		return key
-	}
-	return driver.MemberKey{}
-}
-
-// gatewayListCut reads every page of the newest cut. An empty claimed cut
-// accepts that cut. A claimed cut that is not the one being read is refused
-// before a procedure runs: a cut id alone is not a host pin, so the read
-// stays unpinned and compares the cut the page names. A repeated page token
-// or a cut that moved fails closed.
-func gatewayListCut(ctx context.Context, graphTree *tree.Tree, claimed string) (semreg.Digest, []graph.ResourceEntry, error) {
-	if graphTree == nil {
-		return "", nil, nil
-	}
-	seen := map[string]struct{}{}
-	var token string
-	var cut semreg.Digest
+// gatewayListPortalCut reads the resource pages of the same semantic cut.
+func gatewayListPortalCut(ctx context.Context, list func(context.Context, graph.ListRequest) (tree.ListResult, error), claimed string) ([]graph.ResourceEntry, error) {
+	request := graph.ListRequest{PageSize: graph.MaxPageSize}
+	seen := map[string]bool{}
 	var entries []graph.ResourceEntry
 	for {
-		if _, again := seen[token]; again {
-			return "", nil, fmt.Errorf("portal catalog page repeated")
+		if seen[request.PageToken] {
+			return nil, fmt.Errorf("portal catalog page repeated")
 		}
-		seen[token] = struct{}{}
-		result, err := graphTree.ListResources(ctx, graph.ListRequest{PageSize: graph.MaxPageSize, PageToken: token})
+		seen[request.PageToken] = true
+		pageAt := time.Now()
+		result, err := list(ctx, request)
 		if err != nil {
-			return "", nil, err
+			return nil, err
 		}
-		if cut == "" {
-			cut = result.Page.CutID
-			if claimed != "" && string(cut) != claimed {
-				return "", nil, fmt.Errorf("portal catalog cut moved")
-			}
-		} else if result.Page.CutID != cut {
-			return "", nil, fmt.Errorf("portal catalog cut moved")
+		log.Printf("portal cut page %d resources %s", len(result.Page.Resources), time.Since(pageAt))
+		if string(result.Page.CutID) != claimed {
+			return nil, catalogv1.ErrStale
 		}
 		entries = append(entries, result.Page.Resources...)
 		if result.Page.NextPage == "" {
-			return cut, entries, nil
+			return entries, nil
 		}
-		token = result.Page.NextPage
+		request.PageToken = result.Page.NextPage
 	}
-}
-
-// gatewayResourceAsset reads every page of the claimed cut until it finds the
-// resource. An empty claimed cut reads the newest cut. An empty asset means
-// the resource is not in the cut. A cut that is no longer the claimed one is
-// refused before a procedure runs.
-func gatewayResourceAsset(ctx context.Context, graphTree *tree.Tree, resourceID, claimedCut string) (semreg.AssetID, error) {
-	_, entries, err := gatewayListCut(ctx, graphTree, claimedCut)
-	if err != nil {
-		return "", err
-	}
-	for _, entry := range entries {
-		if string(entry.ResourceID) == resourceID {
-			return entry.AssetID, nil
-		}
-	}
-	return "", nil
-}
-
-// gatewayAssetGenerations maps each live instance asset to its lifecycle
-// generation. A missing history leaves the map empty; the native lookup
-// fails on the same condition and does not run a procedure.
-func gatewayAssetGenerations(ctx context.Context, graphTree *tree.Tree) (map[semreg.AssetID]uint64, error) {
-	if graphTree == nil || graphTree.Registry == nil {
-		return nil, nil
-	}
-	changes, ok := graphTree.Registry.Since(0)
-	if !ok {
-		return nil, nil
-	}
-	cut, err := graphTree.Capture(ctx, tree.CutOptions{})
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = cut.Close() }()
-	out := map[semreg.AssetID]uint64{}
-	for _, change := range changes {
-		if change.Kind != tree.ChangeMethod && change.Kind != tree.ChangeNode {
-			continue
-		}
-		descriptor, err := cut.Describe(ctx, change.Ref)
-		if err != nil || descriptor.Withdrawn || descriptor.State == nil || descriptor.Instance == (tree.InstanceRef{}) {
-			continue
-		}
-		asset := gatewayInstanceAsset(descriptor.Instance.Driver, descriptor.Instance.Instance)
-		if asset == "" {
-			continue
-		}
-		if generation, seen := out[asset]; !seen || descriptor.State.Generation > generation {
-			out[asset] = descriptor.State.Generation
-		}
-	}
-	return out, nil
 }
 
 // gatewayInstanceAsset is the asset the host stamps on one driver instance.
@@ -697,7 +710,11 @@ func (s *gatewayPortalCatalogSource) Capture(at time.Time) (catalogv1.Capture, e
 	// These packs are the domains this source serves. The composer does not
 	// invent them, and a capture may add another admitted domain beside them.
 	domains := append([]contributionv1.PackRef(nil), catalogv1.FivePacks...)
-	return catalogv1.Capture{Domains: domains, Resources: resources, Fields: fields}, err
+	served, servedErr := s.servedCapture(context.Background())
+	if servedErr != nil {
+		log.Printf("portal catalog: served cut not read: %s", servedErr.Error())
+	}
+	return catalogv1.Capture{Domains: domains, Resources: append(resources, served.Resources...), Fields: fields, LensMembers: served.LensMembers}, err
 }
 
 // logDropped reports every dropped resource with its reason whenever the set
@@ -760,12 +777,6 @@ func (s *gatewayPortalCatalogSource) CaptureDiagnostics(at time.Time) ([]catalog
 		if v, ok := s.evse.SemanticEVSECurrentAt(at); ok {
 			out.add(attribution.ownedBy(semreg.SourceID(s.evse.cfg.SourceID)), gatewayPortalEVSEDescriptor(), v.Snapshot, v.Evaluation, v.Selections, v.Projection)
 		}
-	}
-	served, err := s.servedResources(context.Background())
-	if err != nil {
-		log.Printf("portal catalog: served cut not read: %s", err.Error())
-	} else {
-		out.merge(served, nil, nil)
 	}
 	return out.resources, out.fields, out.diagnostics, nil
 }

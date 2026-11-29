@@ -1273,7 +1273,7 @@ func TestGatewayHostSemanticActionInvokeIsUnavailable(t *testing.T) {
 	owner := portalAllocationDescriptor("evse.primary", "portal.evse.allocation", "1.0.0")
 	lease := startPortalTestLease(t, contributions, portalFixtureManifest(owner))
 	defer lease.Stop()
-	admission := newGatewayHostActionAdmission(nil)
+	admission := newGatewayHostActionAdmission(nil, nil)
 	contributions.bindActionAdmission(admission, admission)
 
 	attribution := portalAttribution{drivers: portalTestDrivers{"source:owner": "evse.runtime"}, accepted: contributions.snapshot().Accepted}.ownedBy("source:owner")
@@ -1664,6 +1664,30 @@ func TestPortalClaimDoesNotCallAReplacedDriverGeneration(t *testing.T) {
 	if old == nil || other == nil {
 		t.Fatal("both instances are required")
 	}
+	action, digest := portalSurfaceActionFor(t, catalog, resourceID)
+	claim := portalSurfaceClaim(catalog, action, digest, "marker-replaced")
+	invoker, _ := contributions.actionAdmission()
+	for _, tc := range []struct {
+		name   string
+		change func(*life.Status)
+	}{
+		{"epoch", func(status *life.Status) { status.Epoch += "-changed" }},
+		{"generation", func(status *life.Status) { status.Generation++ }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			admission := invoker.(gatewayHostActionAdmission)
+			admission.status = func(ref life.Ref) (life.Status, error) {
+				status, err := opened.site.Snapshot(ref)
+				tc.change(&status)
+				return status, err
+			}
+			mismatched := claim
+			mismatched.IdempotencyKey += tc.name
+			if _, err := admission.Invoke(action, mismatched); !errors.Is(err, catalogv1.ErrStale) || factory.pairingSum() != 0 {
+				t.Fatalf("changed %s: error=%v native calls=%d", tc.name, err, factory.pairingSum())
+			}
+		})
+	}
 	var replaced *surfaceInstanceState
 	gatewayNativeDispatchBarrier = func() {
 		gatewayNativeDispatchBarrier = nil
@@ -1693,8 +1717,6 @@ func TestPortalClaimDoesNotCallAReplacedDriverGeneration(t *testing.T) {
 		}
 		t.Errorf("generation %d epoch %s was not replaced", before, beforeEpoch)
 	}
-	action, digest := portalSurfaceActionFor(t, catalog, resourceID)
-	claim := portalSurfaceClaim(catalog, action, digest, "marker-replaced")
 	raw, err := json.Marshal(map[string]any{"operationName": "PortalActionInvokeV1", "variables": map[string]any{"claim": claim}})
 	if err != nil {
 		t.Fatal(err)
@@ -1726,83 +1748,122 @@ func pairingOf(state *surfaceInstanceState) int64 {
 }
 
 func TestPortalCatalogResourceUsesItsGroupCapability(t *testing.T) {
+	factory := newSurfaceDriverFactory(false)
+	factory.distinctGroups = true
+	mux, contributions := portalServedFixture(t, factory)
+	manifest := surfacePortalManifest("portal.surface.groups", "resource:surface:surface.one")
+	connector := portalAllocationDescriptor(manifest.Contributor.DriverID, manifest.ManifestID, manifest.ManifestVersion)
+	connector.Groups[0].ResourceContext = "resource:surface:surface.two"
+	connector.Groups[0].Order = 1
+	connector.Fields[0].Order = 1
+	connector.Views[0].Order = 1
+	connector.Views[0].ID = manifest.ManifestID + ".connector"
+	manifest.Groups = append(manifest.Groups, connector.Groups...)
+	manifest.Fields = append(manifest.Fields, connector.Fields...)
+	manifest.Views = append(manifest.Views, connector.Views...)
+	manifest.Actions = append(manifest.Actions, connector.Actions...)
+	if err := contributions.PublishGeneration(contributionv1.DriverGeneration{DriverID: manifest.Contributor.DriverID, Generation: 1}, []contributionv1.Manifest{manifest}); err != nil {
+		t.Fatal(err)
+	}
+	catalog := portalReadServedFixture(t, mux)
+	want := map[string][3]string{
+		"resource:surface:surface.one": {"evse.service.evse", "evse.capability.read.evse", "pairing"},
+		"resource:surface:surface.two": {"evse.service.connector", "evse.capability.set_allocated_current", "allocate"},
+	}
+	if len(catalog.Resources) != len(want) || len(catalog.Actions) != len(want) {
+		t.Fatalf("got %d resources and %d actions, want %d each", len(catalog.Resources), len(catalog.Actions), len(want))
+	}
+	for _, row := range catalog.Resources {
+		if refs := want[row.ID]; row.ServiceID != refs[0] || row.CapabilityID != refs[1] || row.Source.BindingID == "" || row.Source.SourceEpoch == "" || row.Source.SnapshotID == row.Source.Revision {
+			t.Fatalf("resource %s has service %s, capability %s, binding %q, epoch %q and snapshot equal to cut %t", row.ID, row.ServiceID, row.CapabilityID, row.Source.BindingID, row.Source.SourceEpoch, row.Source.SnapshotID == row.Source.Revision)
+		}
+	}
+	for _, action := range catalog.Actions {
+		refs, ok := want[action.ResourceID]
+		if !ok || [3]string{action.ServiceID, action.CapabilityID, action.ID} != refs {
+			t.Fatalf("wrong action for %s: %+v", action.ResourceID, action)
+		}
+		delete(want, action.ResourceID)
+	}
+}
+
+func TestPortalCatalogWithholdsResourceWithoutPublishedCapability(t *testing.T) {
+	factory := newSurfaceDriverFactory(false)
+	factory.resourceOnly = true
+	mux, contributions := portalServedFixture(t, factory)
+	publishSurfaceManifests(t, contributions)
+	catalog := portalReadServedFixture(t, mux)
+	if len(catalog.Contributions) != 2 || len(catalog.Resources) != 0 || len(catalog.Actions) != 0 {
+		t.Fatalf("resource-only publication: contributions=%d resources=%d actions=%d", len(catalog.Contributions), len(catalog.Resources), len(catalog.Actions))
+	}
+}
+
+func TestPortalCatalogAdmitsNamedLensMember(t *testing.T) {
+	mux, contributions := portalServedFixture(t, newSurfaceDriverFactory(false))
+	const member = "resource:surface:surface.one"
+	manifest := surfacePortalManifest("portal.surface.lens", member)
+	manifest.Views[0].Lens = "lens.installation_hierarchy"
+	if err := contributions.PublishGeneration(contributionv1.DriverGeneration{DriverID: manifest.Contributor.DriverID, Generation: 1}, []contributionv1.Manifest{manifest}); err != nil {
+		t.Fatal(err)
+	}
+	catalog := portalReadServedFixture(t, mux)
+	if len(catalog.Resources) != 1 || catalog.Resources[0].ID != member {
+		t.Fatalf("named lens resources: %+v", catalog.Resources)
+	}
+	portalSurfaceActionFor(t, catalog, member)
+}
+
+func TestPortalClaimExpiresAtNativeDispatch(t *testing.T) {
+	factory := newSurfaceDriverFactory(false)
+	mux, contributions := portalServedFixture(t, factory)
+	publishSurfaceManifests(t, contributions)
+	catalog := portalReadServedFixture(t, mux)
+	action, digest := portalSurfaceAction(t, catalog)
+	claim := portalSurfaceClaim(catalog, action, digest, "expires-at-dispatch")
+	claim.Deadline = time.Now().Add(2 * time.Second)
+	reached := false
+	gatewayNativeDispatchBarrier = func() {
+		reached = true
+		time.Sleep(time.Until(claim.Deadline))
+	}
+	t.Cleanup(func() { gatewayNativeDispatchBarrier = nil })
+	raw, err := json.Marshal(map[string]any{"operationName": "PortalActionInvokeV1", "variables": map[string]any{"claim": claim}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := portalMuxPost(t, mux, "/graphql/portal/v1", string(raw))
+	if !reached || factory.pairingSum() != 0 || !bytes.Contains(body, []byte(context.DeadlineExceeded.Error())) {
+		t.Fatalf("reached=%t native calls=%d response=%s", reached, factory.pairingSum(), body)
+	}
+}
+
+func portalServedFixture(t *testing.T, factory *surfaceDriverFactory) (*http.ServeMux, *gatewayPortalCatalogContributions) {
+	t.Helper()
+	t.Cleanup(resetGatewayComposedSurfaces)
+	opened, _, _ := openSurfaceHostWithFactory(t, t.TempDir(), factory)
+	t.Cleanup(func() { _ = opened.Close(context.Background()) })
 	contributions, err := newGatewayPortalCatalogContributions()
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifest := portalTwoContextManifest()
-	if err := contributions.PublishGeneration(contributionv1.DriverGeneration{DriverID: manifest.Contributor.DriverID, Generation: 1}, []contributionv1.Manifest{manifest}); err != nil {
-		t.Fatal(err)
-	}
-	admission := newGatewayHostActionAdmission(nil)
-	contributions.bindActionAdmission(admission, admission)
-	accepted := contributions.snapshot().Accepted
-	cut := semreg.Digest("sha256:" + strings.Repeat("ab", 32))
-	rows := make([]catalogv1.Resource, 0, 2)
-	for _, id := range []string{"resource:evse", "resource:connector"} {
-		descriptor, ok := gatewayDescriptorForResource(accepted, id)
-		if !ok {
-			t.Fatalf("descriptor for %s was not admitted", id)
-		}
-		row, ok := gatewayResourceFromCut(descriptor, graph.ResourceEntry{ResourceID: semreg.ResourceID(id), AssetID: "asset:shared"}, cut)
-		if !ok {
-			t.Fatalf("resource %s was not kept", id)
-		}
-		rows = append(rows, row)
-	}
-	if rows[0].ServiceID != "evse.service.evse" || rows[0].CapabilityID != "evse.capability.read.evse" {
-		t.Fatalf("evse row service %s capability %s", rows[0].ServiceID, rows[0].CapabilityID)
-	}
-	if rows[1].ServiceID != "evse.service.connector" || rows[1].CapabilityID != "evse.capability.set_allocated_current" {
-		t.Fatalf("connector row service %s capability %s", rows[1].ServiceID, rows[1].CapabilityID)
-	}
-	composer, err := contributions.composer(portalStaticCapture{captured: catalogv1.Capture{Domains: manifest.Requires.Packs, Resources: rows}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	catalog, err := composer.Catalog()
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := map[string]catalogv1.Resource{}
-	for _, resource := range catalog.Resources {
-		got[resource.ID] = resource
-	}
-	if len(got) != 2 || got["resource:evse"].ServiceID != rows[0].ServiceID || got["resource:evse"].CapabilityID != rows[0].CapabilityID || got["resource:connector"].ServiceID != rows[1].ServiceID || got["resource:connector"].CapabilityID != rows[1].CapabilityID {
-		t.Fatalf("catalog resources %+v", catalog.Resources)
-	}
-	actions := map[string][]string{}
-	for _, action := range catalog.Actions {
-		actions[action.ResourceID] = append(actions[action.ResourceID], action.ID)
-		if action.ServiceID != got[action.ResourceID].ServiceID || action.CapabilityID != got[action.ResourceID].CapabilityID {
-			t.Fatalf("action %+v does not follow its resource", action)
-		}
-	}
-	if len(actions["resource:evse"]) != 0 || len(actions["resource:connector"]) != 1 || actions["resource:connector"][0] != "allocate" {
-		t.Fatalf("actions %+v", actions)
-	}
+	source := newGatewayPortalCatalogSource(nil, nil, nil, contributions)
+	bindGatewayComposedSurfaces(opened, source)
+	mux := http.NewServeMux()
+	registerHTTPPortalRoutes(mux, "/portal", portal.Options{SharedSemanticView: func(context.Context) (semanticview.View, error) {
+		return semanticview.View{}, nil
+	}}, source)
+	return mux, contributions
 }
 
-func portalTwoContextManifest() contributionv1.Manifest {
-	manifest := gatewayPortalEVSEDescriptor()
-	manifest.Groups[0].ResourceContext = "resource:evse"
-	connector := portalAllocationDescriptor(manifest.Contributor.DriverID, manifest.ManifestID, manifest.ManifestVersion)
-	connector.Groups[0].Order = 1
-	connector.Groups[0].ResourceContext = "resource:connector"
-	connector.Fields[0].Order = 1
-	connector.Views[0].Order = 1
-	connector.Views[0].ID = manifest.ManifestID + ".connector"
-	connector.Views[0].Lens = ""
-	manifest.Groups = append(manifest.Groups, connector.Groups[0])
-	manifest.Fields = append(manifest.Fields, connector.Fields[0])
-	manifest.Views = append(manifest.Views, connector.Views[0])
-	manifest.Actions = append(manifest.Actions, connector.Actions...)
-	return manifest
+func portalReadServedFixture(t *testing.T, mux *http.ServeMux) catalogv1.Catalog {
+	t.Helper()
+	return portalDecodeCatalog(t, portalMuxPost(t, mux, "/graphql/portal/v1", `{"operationName":"PortalCatalogV1","variables":{}}`))
 }
 
 const pageDriverKind driver.DriverKind = "family.page"
 
 func TestPortalCatalogKeepsAResourcePastTheFirstPage(t *testing.T) {
+	started := time.Now()
 	dir := t.TempDir()
 	t.Cleanup(resetGatewayComposedSurfaces)
 	factory := &pageDriverFactory{}
@@ -1811,18 +1872,21 @@ func TestPortalCatalogKeepsAResourcePastTheFirstPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	log.Printf("page fixture open %s", time.Since(started))
 	t.Cleanup(func() { _ = opened.Close(context.Background()) })
 	if err := opened.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	log.Printf("page fixture host start returned %s", time.Since(started))
 	deadline := time.Now().Add(45 * time.Second)
 	for _, instance := range instances {
 		for hookObserved(opened, pageDriverKind, driver.InstanceKey(instance.Instance)) != string(life.ObservedRunning) {
 			if time.Now().After(deadline) {
-				t.Fatalf("page driver %s did not start (%s): %v", instance.Instance, hookObserved(opened, pageDriverKind, driver.InstanceKey(instance.Instance)), factory.failure())
+				t.Fatalf("page driver %s did not start (%s): %v", instance.Instance, pageLifecycle(opened, driver.InstanceKey(instance.Instance)), factory.failure())
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
+		log.Printf("page fixture %s running %s", instance.Instance, time.Since(started))
 	}
 	contributions, err := newGatewayPortalCatalogContributions()
 	if err != nil {
@@ -1840,6 +1904,7 @@ func TestPortalCatalogKeepsAResourcePastTheFirstPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	log.Printf("page fixture listed %d first-page resources %s", len(first.Page.Resources), time.Since(started))
 	if first.Page.NextPage == "" {
 		t.Fatalf("cut fit in one page (%d resources)", len(first.Page.Resources))
 	}
@@ -1874,6 +1939,15 @@ func TestPortalCatalogKeepsAResourcePastTheFirstPage(t *testing.T) {
 	if len(actions) != 1 || actions[0] != "pairing" {
 		t.Fatalf("target actions %+v", actions)
 	}
+	log.Printf("page fixture done %s", time.Since(started))
+}
+
+func pageLifecycle(opened *gatewayHost, key driver.InstanceKey) string {
+	status, err := opened.site.Snapshot(life.Ref{Driver: pageDriverKind, Instance: key})
+	if err != nil {
+		return err.Error()
+	}
+	return fmt.Sprintf("state=%s reason=%s failure_class=%s failure_cause=%q quarantined=%t", status.ObservedState, status.Reason, status.LastFailureClass, status.LastFailureCause, status.SafetyQuarantined)
 }
 
 func pageHostInstances() []gatewayHostInstance {
@@ -1984,10 +2058,12 @@ func pagePublish(ctx context.Context, session driver.Session, ids []string) erro
 	if len(ids) > 1 {
 		return pagePublishFill(ctx, session, kind, class, ids)
 	}
-	return pagePublishChunk(ctx, session, kind, class, ids, true)
+	return pagePublishChunk(ctx, session, "resource.evse", semreg.AnchorComponent, ids, true)
 }
 
 func pagePublishFill(ctx context.Context, session driver.Session, kind semreg.DefinitionID, class semreg.AnchorClass, ids []string) error {
+	begun := time.Now()
+	defer func() { log.Printf("page fill publish %d resources in %s", len(ids), time.Since(begun)) }()
 	shared := surfaceEvidence("page fill")
 	resources := make([]semreg.Resource, 0, len(ids))
 	for _, id := range ids {
@@ -2005,6 +2081,7 @@ func pagePublishFill(ctx context.Context, session driver.Session, kind semreg.De
 		return err
 	}
 	defer func() { _ = tx.Abort(ctx) }()
+	staged := time.Now()
 	if err := tx.Stage(semreg.PublicationBatch{
 		SourceUpserts: []semreg.SourceDescriptor{{
 			ProtocolID: "protocol.test", ProfileID: "profile.test", ProfileVersion: "1",
@@ -2016,7 +2093,44 @@ func pagePublishFill(ctx context.Context, session driver.Session, kind semreg.De
 	}); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	log.Printf("page fill stage %s", time.Since(staged))
+	committed := time.Now()
+	err = tx.Commit(ctx)
+	log.Printf("page fill commit %s", time.Since(committed))
+	return err
+}
+
+func TestPageFillMarshalCost(t *testing.T) {
+	kind, class, err := surfaceResourceKind()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := surfaceEvidence("page fill")
+	resources := make([]semreg.Resource, graph.MaxPageSize)
+	for n := 0; n < len(resources); n++ {
+		id := fmt.Sprintf("resource:page:%05d", n)
+		slot := new(string)
+		*slot = fmt.Sprintf("%05d", n)
+		resources[n] = semreg.Resource{
+			ResourceID: semreg.ResourceID(id), Kind: kind, State: semreg.ResourceCurrent, Revision: "1",
+			Anchor: semreg.ResourceAnchor{Class: class, Basis: semreg.AnchorOperatorSlot, Slot: slot, Evidence: []semreg.EvidenceRef{shared}},
+			Origin: semreg.OriginRef{Kind: semreg.OriginOperator, OriginID: semreg.OriginID("origin:operator:" + *slot), Evidence: []semreg.EvidenceRef{shared}},
+		}
+	}
+	started := time.Now()
+	raw, err := json.Marshal(resources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("marshal %d resources %d bytes in %s", len(resources), len(raw), time.Since(started))
+	started = time.Now()
+	for i := 0; i < 8; i++ {
+		var clone []semreg.Resource
+		if err := json.Unmarshal(raw, &clone); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Logf("8 unmarshals in %s", time.Since(started))
 }
 
 func pagePublishChunk(ctx context.Context, session driver.Session, kind semreg.DefinitionID, class semreg.AnchorClass, ids []string, withSource bool) error {
@@ -2042,6 +2156,8 @@ func pagePublishChunk(ctx context.Context, session driver.Session, kind semreg.D
 		links = append(links, semreg.IdentityLink{BindingID: binding, Resource: resourceID, State: semreg.LinkQualified, Basis: []semreg.EvidenceRef{linkEvidence}, Revision: "1"})
 	}
 	batch := semreg.PublicationBatch{BindingUpserts: bindings, IdentityLinkUpserts: links, ResourceUpserts: resources}
+	surfaceAttachComponent(&batch, resources[0], "page-target")
+	surfacePublishCapability(&batch, resources[0].ResourceID, bindings[0].BindingID, gatewayPortalEVSEDescriptor().Fields[0], bindings[0].NativeResource)
 	if withSource {
 		batch.SourceUpserts = []semreg.SourceDescriptor{{
 			ProtocolID: "protocol.test", ProfileID: "profile.test", ProfileVersion: "1",
