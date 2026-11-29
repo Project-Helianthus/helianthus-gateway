@@ -340,7 +340,9 @@ type hookRegistrationFactory struct {
 	startErr error
 }
 
-func (f *hookRegistrationFactory) Descriptor() driver.Descriptor { return driver.Descriptor{} }
+func (f *hookRegistrationFactory) Descriptor() driver.Descriptor {
+	return driver.Descriptor{Kinds: []driver.DriverKind{f.kind}}
+}
 
 func (f *hookRegistrationFactory) Plan(config driver.Config) ([]driver.InstancePlan, error) {
 	if !config.Enabled {

@@ -401,7 +401,9 @@ func openHostForTest(t *testing.T, instances []gatewayHostInstance) *gatewayHost
 
 type gatewayHostTestFactory struct{ kind driver.DriverKind }
 
-func (f gatewayHostTestFactory) Descriptor() driver.Descriptor { return driver.Descriptor{} }
+func (f gatewayHostTestFactory) Descriptor() driver.Descriptor {
+	return driver.Descriptor{Kinds: []driver.DriverKind{f.kind}}
+}
 
 func (f gatewayHostTestFactory) Plan(config driver.Config) ([]driver.InstancePlan, error) {
 	if !config.Enabled {

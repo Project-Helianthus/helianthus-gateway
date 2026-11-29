@@ -28,7 +28,9 @@ import (
 // and it is not a driver constructor package.
 type pcjFactory struct{}
 
-func (pcjFactory) Descriptor() driver.Descriptor { return driver.Descriptor{} }
+func (pcjFactory) Descriptor() driver.Descriptor {
+	return driver.Descriptor{Kinds: []driver.DriverKind{"family.synthetic"}}
+}
 
 func (pcjFactory) Plan(config driver.Config) ([]driver.InstancePlan, error) {
 	if !config.Enabled {
