@@ -1863,7 +1863,6 @@ func portalReadServedFixture(t *testing.T, mux *http.ServeMux) catalogv1.Catalog
 const pageDriverKind driver.DriverKind = "family.page"
 
 func TestPortalCatalogKeepsAResourcePastTheFirstPage(t *testing.T) {
-	started := time.Now()
 	dir := t.TempDir()
 	t.Cleanup(resetGatewayComposedSurfaces)
 	factory := &pageDriverFactory{}
@@ -1872,12 +1871,10 @@ func TestPortalCatalogKeepsAResourcePastTheFirstPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	log.Printf("page fixture open %s", time.Since(started))
 	t.Cleanup(func() { _ = opened.Close(context.Background()) })
 	if err := opened.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	log.Printf("page fixture host start returned %s", time.Since(started))
 	deadline := time.Now().Add(45 * time.Second)
 	for _, instance := range instances {
 		for hookObserved(opened, pageDriverKind, driver.InstanceKey(instance.Instance)) != string(life.ObservedRunning) {
@@ -1886,7 +1883,9 @@ func TestPortalCatalogKeepsAResourcePastTheFirstPage(t *testing.T) {
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
-		log.Printf("page fixture %s running %s", instance.Instance, time.Since(started))
+	}
+	if err := pagePublishFill(context.Background(), factory.fillSession()); err != nil {
+		t.Fatalf("publish paging resources: %v", err)
 	}
 	contributions, err := newGatewayPortalCatalogContributions()
 	if err != nil {
@@ -1904,7 +1903,6 @@ func TestPortalCatalogKeepsAResourcePastTheFirstPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	log.Printf("page fixture listed %d first-page resources %s", len(first.Page.Resources), time.Since(started))
 	if first.Page.NextPage == "" {
 		t.Fatalf("cut fit in one page (%d resources)", len(first.Page.Resources))
 	}
@@ -1939,7 +1937,6 @@ func TestPortalCatalogKeepsAResourcePastTheFirstPage(t *testing.T) {
 	if len(actions) != 1 || actions[0] != "pairing" {
 		t.Fatalf("target actions %+v", actions)
 	}
-	log.Printf("page fixture done %s", time.Since(started))
 }
 
 func pageLifecycle(opened *gatewayHost, key driver.InstanceKey) string {
@@ -1958,8 +1955,9 @@ func pageHostInstances() []gatewayHostInstance {
 }
 
 type pageDriverFactory struct {
-	mu  sync.Mutex
-	err error
+	mu   sync.Mutex
+	err  error
+	fill driver.Session
 }
 
 func (f *pageDriverFactory) Descriptor() driver.Descriptor { return driver.Descriptor{} }
@@ -1995,6 +1993,12 @@ func (f *pageDriverFactory) failure() error {
 	return f.err
 }
 
+func (f *pageDriverFactory) fillSession() driver.Session {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.fill
+}
+
 type pageInstance struct {
 	factory *pageDriverFactory
 	key     driver.InstanceKey
@@ -2009,15 +2013,18 @@ func (i *pageInstance) Start(ctx context.Context, session driver.Session) error 
 }
 
 func (i *pageInstance) start(ctx context.Context, session driver.Session) error {
-	ids, method, err := pageInstanceIDs(i.key)
-	if err != nil {
-		return err
-	}
-	if err := pagePublish(ctx, session, ids); err != nil {
-		return err
-	}
-	if !method {
+	switch i.key {
+	case "page.fill":
+		i.factory.mu.Lock()
+		i.factory.fill = session
+		i.factory.mu.Unlock()
 		return nil
+	case "page.target":
+	default:
+		return fmt.Errorf("unknown page instance %s", i.key)
+	}
+	if err := pagePublishChunk(ctx, session, "resource.evse", semreg.AnchorComponent, []string{"resource:page:target"}, true); err != nil {
+		return err
 	}
 	rooted, ok := session.Native().(interface{ Root() driver.NodeRef })
 	if !ok {
@@ -2028,50 +2035,25 @@ func (i *pageInstance) start(ctx context.Context, session driver.Session) error 
 	})
 }
 
-func pageInstanceIDs(key driver.InstanceKey) ([]string, bool, error) {
-	if key == "page.target" {
-		return []string{"resource:page:target"}, true, nil
-	}
-	if key != "page.fill" {
-		return nil, false, fmt.Errorf("unknown page instance %s", key)
-	}
-	// One asset admits this many resources. They sort before the target, so
-	// the target is the first resource of the next page.
-	ids := make([]string, graph.MaxPageSize)
-	for n := 0; n < graph.MaxPageSize; n++ {
-		ids[n] = fmt.Sprintf("resource:page:%05d", n)
-	}
-	return ids, false, nil
-}
-
 func (pageInstance) FenceWithdrawal() {}
 
 func (pageInstance) Stop(context.Context) driver.CloseReport {
 	return driver.CloseReport{Confirmed: true}
 }
 
-func pagePublish(ctx context.Context, session driver.Session, ids []string) error {
+func pagePublishFill(ctx context.Context, session driver.Session) error {
 	kind, class, err := surfaceResourceKind()
 	if err != nil {
 		return err
 	}
-	if len(ids) > 1 {
-		return pagePublishFill(ctx, session, kind, class, ids)
-	}
-	return pagePublishChunk(ctx, session, "resource.evse", semreg.AnchorComponent, ids, true)
-}
-
-func pagePublishFill(ctx context.Context, session driver.Session, kind semreg.DefinitionID, class semreg.AnchorClass, ids []string) error {
-	begun := time.Now()
-	defer func() { log.Printf("page fill publish %d resources in %s", len(ids), time.Since(begun)) }()
 	shared := surfaceEvidence("page fill")
-	resources := make([]semreg.Resource, 0, len(ids))
-	for _, id := range ids {
-		resourceID := semreg.ResourceID(id)
+	// The fill resources sort before the target, putting it on the next page.
+	resources := make([]semreg.Resource, 0, graph.MaxPageSize)
+	for n := 0; n < graph.MaxPageSize; n++ {
 		slot := new(string)
-		*slot = strings.TrimPrefix(id, "resource:page:")
+		*slot = fmt.Sprintf("%05d", n)
 		resources = append(resources, semreg.Resource{
-			ResourceID: resourceID, Kind: kind, State: semreg.ResourceCurrent, Revision: "1",
+			ResourceID: semreg.ResourceID("resource:page:" + *slot), Kind: kind, State: semreg.ResourceCurrent, Revision: "1",
 			Anchor: semreg.ResourceAnchor{Class: class, Basis: semreg.AnchorOperatorSlot, Slot: slot, Evidence: []semreg.EvidenceRef{shared}},
 			Origin: semreg.OriginRef{Kind: semreg.OriginOperator, OriginID: semreg.OriginID("origin:operator:" + *slot), Evidence: []semreg.EvidenceRef{shared}},
 		})
@@ -2081,7 +2063,6 @@ func pagePublishFill(ctx context.Context, session driver.Session, kind semreg.De
 		return err
 	}
 	defer func() { _ = tx.Abort(ctx) }()
-	staged := time.Now()
 	if err := tx.Stage(semreg.PublicationBatch{
 		SourceUpserts: []semreg.SourceDescriptor{{
 			ProtocolID: "protocol.test", ProfileID: "profile.test", ProfileVersion: "1",
@@ -2093,44 +2074,7 @@ func pagePublishFill(ctx context.Context, session driver.Session, kind semreg.De
 	}); err != nil {
 		return err
 	}
-	log.Printf("page fill stage %s", time.Since(staged))
-	committed := time.Now()
-	err = tx.Commit(ctx)
-	log.Printf("page fill commit %s", time.Since(committed))
-	return err
-}
-
-func TestPageFillMarshalCost(t *testing.T) {
-	kind, class, err := surfaceResourceKind()
-	if err != nil {
-		t.Fatal(err)
-	}
-	shared := surfaceEvidence("page fill")
-	resources := make([]semreg.Resource, graph.MaxPageSize)
-	for n := 0; n < len(resources); n++ {
-		id := fmt.Sprintf("resource:page:%05d", n)
-		slot := new(string)
-		*slot = fmt.Sprintf("%05d", n)
-		resources[n] = semreg.Resource{
-			ResourceID: semreg.ResourceID(id), Kind: kind, State: semreg.ResourceCurrent, Revision: "1",
-			Anchor: semreg.ResourceAnchor{Class: class, Basis: semreg.AnchorOperatorSlot, Slot: slot, Evidence: []semreg.EvidenceRef{shared}},
-			Origin: semreg.OriginRef{Kind: semreg.OriginOperator, OriginID: semreg.OriginID("origin:operator:" + *slot), Evidence: []semreg.EvidenceRef{shared}},
-		}
-	}
-	started := time.Now()
-	raw, err := json.Marshal(resources)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("marshal %d resources %d bytes in %s", len(resources), len(raw), time.Since(started))
-	started = time.Now()
-	for i := 0; i < 8; i++ {
-		var clone []semreg.Resource
-		if err := json.Unmarshal(raw, &clone); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Logf("8 unmarshals in %s", time.Since(started))
+	return tx.Commit(ctx)
 }
 
 func pagePublishChunk(ctx context.Context, session driver.Session, kind semreg.DefinitionID, class semreg.AnchorClass, ids []string, withSource bool) error {
