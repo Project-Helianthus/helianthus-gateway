@@ -4,18 +4,26 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"reflect"
 	"slices"
 	"sort"
+	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
 func TestDriversComposeThreeConfiguredInstances(t *testing.T) {
-	cfg := fieldbusConfigFrom(cx21Combined(t))
-	instances, err := configuredFieldbusInstances(cfg)
-	if err != nil {
-		t.Fatal(err)
+	cfg := fieldbusConfigFrom(parseGatewayFlags(t, combinedFieldbusFlags(t, nil)...))
+	instances, refused := configuredFieldbusInstances(cfg)
+	if len(refused) != 0 {
+		t.Fatalf("configurations refused: %v", refused)
 	}
 	if len(instances) != 3 {
 		t.Fatalf("configured instances = %v, want three", instances)
@@ -39,36 +47,61 @@ func TestDriversComposeThreeConfiguredInstances(t *testing.T) {
 	}
 }
 
-func TestDriversHostInstanceDocuments(t *testing.T) {
+type fieldbusInstanceDocument struct {
+	Name           string                     `json:"name"`
+	GatewayOptions map[string]json.RawMessage `json:"gateway_options"`
+	Instance       json.RawMessage            `json:"instance"`
+}
+
+func fieldbusInstanceDocuments(t *testing.T) []fieldbusInstanceDocument {
+	t.Helper()
 	raw, err := os.ReadFile("testdata/fieldbus-host-instances-v1.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var cases []struct {
-		Name           string                     `json:"name"`
-		GatewayOptions map[string]json.RawMessage `json:"gateway_options"`
-		Instance       json.RawMessage            `json:"instance"`
-	}
-	if err := json.Unmarshal(raw, &cases); err != nil {
+	var docs []fieldbusInstanceDocument
+	if err := json.Unmarshal(raw, &docs); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.Name, func(t *testing.T) {
-			args := make([]string, 0, len(tc.GatewayOptions))
-			for name, raw := range tc.GatewayOptions {
-				value := string(raw)
-				if len(raw) > 0 && raw[0] == '"' {
-					if err := json.Unmarshal(raw, &value); err != nil {
-						t.Fatal(err)
-					}
-				}
-				args = append(args, "-"+name+"="+value)
-			}
-			sort.Strings(args)
-			cfg := parseGatewayFlags(t, args...)
-			instances, err := configuredFieldbusInstances(fieldbusConfigFrom(cfg))
-			if err != nil {
+	return docs
+}
+
+func (doc fieldbusInstanceDocument) flags(t *testing.T, overrides map[string]string) []string {
+	t.Helper()
+	args := make([]string, 0, len(doc.GatewayOptions))
+	for name, raw := range doc.GatewayOptions {
+		value := string(raw)
+		if replacement, ok := overrides[name[strings.LastIndex(name, "-can-")+len("-can-"):]]; ok {
+			value = replacement
+		} else if len(raw) > 0 && raw[0] == '"' {
+			if err := json.Unmarshal(raw, &value); err != nil {
 				t.Fatal(err)
+			}
+		}
+		args = append(args, "-"+name+"="+value)
+	}
+	sort.Strings(args)
+	return args
+}
+
+func combinedFieldbusFlags(t *testing.T, overrides map[string]map[string]string) []string {
+	t.Helper()
+	var args []string
+	for _, doc := range fieldbusInstanceDocuments(t) {
+		if doc.Name != "pcs-extended" {
+			args = append(args, doc.flags(t, overrides[doc.Name])...)
+		}
+	}
+	return args
+}
+
+func TestDriversHostInstanceDocuments(t *testing.T) {
+	for _, tc := range fieldbusInstanceDocuments(t) {
+		t.Run(tc.Name, func(t *testing.T) {
+			cfg := parseGatewayFlags(t, tc.flags(t, nil)...)
+			instances, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg))
+			if len(refused) != 0 {
+				t.Fatalf("configurations refused: %v", refused)
 			}
 			if len(instances) != 1 {
 				t.Fatalf("configured instances = %d, want one", len(instances))
@@ -106,4 +139,145 @@ func TestDriversHostInstanceDocuments(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDriversConfigurationRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		family    fieldbusFamily
+		document  string
+		overrides map[string]string
+	}{
+		{"V1.04 invalid cache age", fieldbusV104, "v104", map[string]string{"stale-after": "0s"}},
+		{"PCS invalid stale age", fieldbusPCS, "pcs-standard", map[string]string{"stale-after": "0s"}},
+		{"LINK invalid selector", fieldbusLINK, "link-two-sources", map[string]string{"source-selectors": "[]"}},
+		{"disabled V1.04 sharing an interface", fieldbusV104, "v104", map[string]string{"enabled": "false", "interface": "synthetic-pcs"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			env := newRCtlEnv(t)
+			cfg := parseGatewayFlags(t, combinedFieldbusFlags(t, nil)...)
+			valid, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg))
+			if len(refused) != 0 || len(valid) != len(fieldbusStatusIDs) {
+				t.Fatalf("fixture instances = %v, refusals = %v", valid, refused)
+			}
+			cfg = parseGatewayFlags(t, combinedFieldbusFlags(t, map[string]map[string]string{tc.document: tc.overrides})...)
+			id := fieldbusStatusIDs[tc.family]
+			hub := newTestSemanticHub(t)
+			sidecars := prepareManagedSidecars(ctx, cfg, hub, env.guid, nil, nil)
+			entry := (&managedSidecarBindings{sidecars: sidecars}).entry(id)
+			if entry == nil || entry.runtime != nil {
+				t.Fatalf("refused family %s has missing status entry or a constructed runtime", id)
+			}
+			for _, sibling := range fieldbusStatusIDs {
+				if sibling != id && (&managedSidecarBindings{sidecars: sidecars}).entry(sibling) != nil {
+					t.Fatalf("valid family %s received a refusal entry", sibling)
+				}
+			}
+
+			// Run the host with a factory that records every start and opens
+			// no interface. A refused instance must never reach the factory.
+			started := make(chan driver.InstanceKey, len(valid))
+			host, err := openGatewayHost(ctx, env.statePath, sidecars.hostInstances, fieldbusTestFactory{
+				gatewayHostTestFactory{kind: driver.DriverKind(valid[0].Kind)}, started,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := host.Close(ctx); err != nil {
+					t.Error(err)
+				}
+			})
+			var wantPlan []string
+			var wantStarts []driver.InstanceKey
+			for family, instance := range valid {
+				if fieldbusFamily(family) != tc.family {
+					wantPlan = append(wantPlan, instance.Kind+"/"+instance.Instance)
+					wantStarts = append(wantStarts, driver.InstanceKey(instance.Instance))
+				}
+			}
+			slices.Sort(wantPlan)
+			planned := slices.DeleteFunc(host.planned(), func(ref string) bool {
+				return !strings.HasPrefix(ref, valid[0].Kind+"/")
+			})
+			if !slices.Equal(planned, wantPlan) {
+				t.Fatalf("fieldbus plan = %v, want %v", planned, wantPlan)
+			}
+			if err := host.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var gotStarts []driver.InstanceKey
+			env.waitFor("valid sibling starts", func() bool {
+				for len(started) > 0 {
+					gotStarts = append(gotStarts, <-started)
+				}
+				return len(gotStarts) >= len(wantStarts)
+			})
+			slices.Sort(gotStarts)
+			slices.Sort(wantStarts)
+			if !slices.Equal(gotStarts, wantStarts) {
+				t.Fatalf("host starts = %v, want %v", gotStarts, wantStarts)
+			}
+
+			store := runtimestate.New(runtimestate.Options{Path: env.statePath})
+			if _, err := store.Load(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.EagerPersistInstanceGUID(ctx, env.guid, runtimestate.IdentitySourceCLIOverride); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := store.Stop(ctx); err != nil {
+					t.Error(err)
+				}
+			})
+			var failures atomic.Int32
+			control := startGatewayRuntimeControl(ctx, gatewayRuntimeControlOptions{
+				Sidecars: sidecars, Store: store, Hub: hub, InstanceGUID: env.guid, OnError: func(err error) {
+					var failure *runtimecontrol.LifecycleError
+					if errors.As(err, &failure) && failure.DriverID == id && failure.Kind == runtimecontrol.KindStart {
+						failures.Add(1)
+					}
+				},
+			})
+			t.Cleanup(func() {
+				if err := control.CloseAdmission(ctx); err != nil {
+					t.Error(err)
+				}
+			})
+			service := control.Service()
+			if service == nil {
+				t.Fatal("runtime control service did not start")
+			}
+			var status runtimecontrol.DriverStatus
+			env.waitFor("refused family status", func() bool {
+				status, _ = service.Get(id)
+				return status.ObservedState == drivermanager.ObservedFailed
+			})
+			if status.Reason != drivermanager.ReasonConfigInvalid || failures.Load() != 1 {
+				t.Fatalf("status = %+v, failed starts = %d, want CONFIG_INVALID after one attempt", status, failures.Load())
+			}
+		})
+	}
+}
+
+type fieldbusTestFactory struct {
+	gatewayHostTestFactory
+	started chan<- driver.InstanceKey
+}
+
+func (f fieldbusTestFactory) Construct(_ context.Context, plan driver.InstancePlan) (driver.Instance, error) {
+	return fieldbusTestInstance{key: plan.Instance, started: f.started}, nil
+}
+
+type fieldbusTestInstance struct {
+	gatewayHostTestInstance
+	key     driver.InstanceKey
+	started chan<- driver.InstanceKey
+}
+
+func (i fieldbusTestInstance) Start(context.Context, driver.Session) error {
+	i.started <- i.key
+	return nil
 }

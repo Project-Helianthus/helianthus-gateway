@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -153,8 +154,9 @@ func can03FakeOpener(t *testing.T, cfg growattBMSCANConfig, guid string, failAtt
 func TestCAN03DisabledCompositionIsInert(t *testing.T) {
 	logs := captureIssue1367Logs(t)
 	cfg := parseGatewayFlags(t)
-	if instances := configuredDriverInstances(fieldbusConfigFrom(cfg)); len(instances) != 0 {
-		t.Fatal("disabled configuration produced a host instance")
+	instances, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg))
+	if len(instances) != 0 || len(refused) != 0 {
+		t.Fatalf("default configuration produced instances %v or refusals %v", instances, refused)
 	}
 	if strings.Contains(logs.text(), "driver configuration refused") {
 		t.Fatal("default disabled configuration emitted a refusal")
@@ -173,12 +175,12 @@ func TestCAN03DisabledActiveFieldsAreRefusedBeforeConstruction(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := captureIssue1367Logs(t)
-			cfg := fieldbusConfigFrom(parseGatewayFlags(t, tc.args...))
-			instances, err := configuredFieldbusInstances(cfg)
-			if len(instances) != 0 || !errors.Is(err, errGrowattBMSCANDisabledConfig) {
-				t.Fatalf("instances = %v, error = %v; want disabled active-fields refusal", instances, err)
+			cfg := parseGatewayFlags(t, tc.args...)
+			instances, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg))
+			if len(instances) != 0 || !slices.Equal(refused, []fieldbusFamily{fieldbusV104}) {
+				t.Fatalf("instances = %v, refusals = %v; want disabled active-fields refusal", instances, refused)
 			}
-			configuredDriverInstances(cfg)
+			prepareManagedSidecars(context.Background(), cfg, nil, "", nil, nil)
 			if !strings.Contains(logs.text(), "driver configuration refused") {
 				t.Error("startup did not report the configuration refusal")
 			}
@@ -224,9 +226,9 @@ func TestCAN03HostInstanceDoesNotReserveTheLegacySource(t *testing.T) {
 			if owners != 1 {
 				t.Fatalf("source owners = %d; want exactly one", owners)
 			}
-			instances, err := configuredFieldbusInstances(fieldbusConfigFrom(cfg))
-			if err != nil || len(instances) != 1 {
-				t.Fatalf("host instances = %v, error = %v", instances, err)
+			instances, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg))
+			if len(refused) != 0 || len(instances) != 1 {
+				t.Fatalf("host instances = %v, refusals = %v", instances, refused)
 			}
 		})
 	}

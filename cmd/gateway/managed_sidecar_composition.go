@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -117,6 +118,8 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 	))
 	// Snapshot host enablement before the portal record narrows eligibility.
 	hostInstances := hostInstancesFromDescriptors(descriptors)
+	instancesForHost, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg))
+	hostInstances = append(hostInstances, instancesForHost...)
 	// An accepted Portal selection narrows configured eligibility before any
 	// registration or construction. A driver withheld by a record that did not
 	// load stays registered with a failing executor and is never constructed.
@@ -130,6 +133,18 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 			descriptors[i].Disposition = runtimecontrol.DispositionDisabled
 		}
 		portalWithheld[descriptors[i].DriverID] = withheld
+	}
+	refusals := make(map[runtimecontrol.DriverID]error, len(refused))
+	for _, family := range refused {
+		id := fieldbusStatusIDs[family]
+		failure := &managedSidecarStartError{reason: drivermanager.ReasonConfigInvalid}
+		refusals[id] = failure
+		log.Printf("driver configuration refused driver=%s reason=%s", id, failure.reason)
+		adapter := runtimecontrol.NewAdapter(func(context.Context, runtimecontrol.Construction) (drivermanager.Runtime, error) {
+			return nil, failure
+		})
+		native := sidecarNativeContract("github.com/Project-Helianthus/helianthus-gateway", "FieldbusConfig")
+		descriptors = append(descriptors, descriptor(id, true, source(id), native, adapter))
 	}
 	registry := runtimecontrol.NewRegistry(controlHubOwnership{hub: hub})
 	result := &managedSidecars{registry: registry, hostInstances: hostInstances}
@@ -177,6 +192,9 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 	}
 	for _, d := range descriptors {
 		withheld := registrationErrors[d.DriverID]
+		if refusal := refusals[d.DriverID]; refusal != nil {
+			withheld = refusal
+		}
 		if portal := portalWithheld[d.DriverID]; portal != nil {
 			withheld = errors.Join(withheld, portal)
 		}
@@ -187,7 +205,7 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 				sidecar.withheld = modbusTCPWithheldFailure(instance)
 			}
 		}
-		if d.DriverID == managedGrowattCANID {
+		if d.DriverID == managedGrowattCANID && sidecar.withheld == nil {
 			sidecar.retry = runtimecontrol.RetryPolicy{MaxAttempts: 3, Delay: 5 * time.Second}
 		}
 		if d.DriverID == managedEEBusID {
@@ -995,8 +1013,14 @@ func modbusTCPInstanceAdapter(instance modbusTCPInstance, hub *semhub.Hub, contr
 	return newModbusInstanceDriverAdapter(instance.config, instance.pacing, hub, dialModbusEndpointFn, newModbusEndpointFn, work)
 }
 
+var fieldbusStatusIDs = [...]runtimecontrol.DriverID{
+	fieldbusV104: managedGrowattCANID,
+	fieldbusPCS:  managedGrowattPCSID,
+	fieldbusLINK: managedGrowattLINKID,
+}
+
 func isGrowattCANDescriptor(id runtimecontrol.DriverID) bool {
-	return id == managedGrowattCANID || id == managedGrowattPCSID || id == managedGrowattLINKID
+	return slices.Contains(fieldbusStatusIDs[:], id)
 }
 
 // The wrapper reports receive termination through the existing manager/service

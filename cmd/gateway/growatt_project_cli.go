@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	canbus "github.com/Project-Helianthus/helianthus-canbus"
+	"github.com/Project-Helianthus/helianthus-canbus"
 	canbusreg "github.com/Project-Helianthus/helianthus-canbusreg"
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 )
@@ -168,7 +168,7 @@ func growattProjectRequired(v any, typ reflect.Type, path string) error {
 	}
 	return nil
 }
-func parseGrowattProjectContexts(value string) ([]projectRouteContext, error) {
+func parseProjectContexts(value string) ([]projectRouteContext, error) {
 	if len(value) > 131072 {
 		return nil, errors.New("context exceeds input bound")
 	}
@@ -261,13 +261,7 @@ type growattProjectAdmission struct {
 	associate  growattProjectAssociation
 }
 
-func (c projectDriverConfig) selections(link bool) ([]canbusreg.SelectionSpec, []projectRouteContext, error) {
-	if c.StaleAfter <= 0 {
-		return nil, nil, errors.New("positive stale-after required")
-	}
-	if c.Scope != "local" && c.Scope != "aggregate" {
-		return nil, nil, errors.New("explicit scope required")
-	}
+func (c projectDriverConfig) selectionFlavor() (string, error) {
 	flavor := ""
 	switch c.NativeProfile {
 	case "standard":
@@ -277,12 +271,34 @@ func (c projectDriverConfig) selections(link bool) ([]canbusreg.SelectionSpec, [
 	case "parallel":
 		flavor = "pcs-parallel"
 	default:
-		return nil, nil, errors.New("explicit native-profile standard, extended19 or parallel required")
+		return "", errors.New("explicit native-profile standard, extended19 or parallel required")
 	}
 	if (flavor == "pcs-parallel" && c.Bank != "parallel") || (flavor != "pcs-parallel" && c.Bank != "ordinary") {
-		return nil, nil, errors.New("explicit matching bank required")
+		return "", errors.New("explicit matching bank required")
 	}
-	contexts, err := parseGrowattProjectContexts(c.Context)
+	return flavor, nil
+}
+
+func (c projectRouteContext) validLINKDestination() bool {
+	return c.Destination == 244 || c.Destination == 245
+}
+
+func projectInterfaceIdentity(name string, index int) (canbus.InterfaceIdentity, error) {
+	return canbus.NewInterfaceIdentity(name, index)
+}
+
+func (c projectDriverConfig) selections(link bool) ([]canbusreg.SelectionSpec, []projectRouteContext, error) {
+	if c.StaleAfter <= 0 {
+		return nil, nil, errors.New("positive stale-after required")
+	}
+	if c.Scope != "local" && c.Scope != "aggregate" {
+		return nil, nil, errors.New("explicit scope required")
+	}
+	flavor, err := c.selectionFlavor()
+	if err != nil {
+		return nil, nil, err
+	}
+	contexts, err := parseProjectContexts(c.Context)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -313,7 +329,7 @@ func (c projectDriverConfig) selections(link bool) ([]canbusreg.SelectionSpec, [
 		if context.InterfaceIndex != contexts[0].InterfaceIndex {
 			return nil, nil, errors.New("one explicit interface index required")
 		}
-		id, err := canbus.NewInterfaceIdentity(c.Interface, context.InterfaceIndex)
+		id, err := projectInterfaceIdentity(c.Interface, context.InterfaceIndex)
 		if err != nil {
 			return nil, nil, errors.New("explicit interface and positive interface_index required")
 		}
@@ -322,7 +338,7 @@ func (c projectDriverConfig) selections(link bool) ([]canbusreg.SelectionSpec, [
 		}
 		n := canbusreg.SelectionSpec{Interface: id, Flavor: flavor, ProjectCode: entry.ProjectCode, Release: entry.Release, Choice: entry.Contract, Direction: "bms-to-pcs", Scope: c.Scope, Bank: c.Bank, Endpoint: context.Endpoint, Group: context.Group, Slot: context.Slot, Epoch: context.Epoch, RouteSet: true, Source: context.Source, Destination: context.Destination}
 		if link {
-			if context.Destination != 244 && context.Destination != 245 {
+			if !context.validLINKDestination() {
 				return nil, nil, errors.New("invalid LINK context")
 			}
 			n.Flavor = "link"
@@ -431,29 +447,4 @@ type fieldbusConfig struct {
 
 func fieldbusConfigFrom(cfg ebusgateway.Config) fieldbusConfig {
 	return fieldbusConfig{v104: cfg.GrowattBMSCANConfig, pcs: projectDriverConfig(cfg.GrowattPCSCANConfig), link: projectDriverConfig(cfg.GrowattLINKCANConfig)}
-}
-
-func (cfg fieldbusConfig) validateInterfaces() error {
-	c := cfg.v104
-	if !c.Enabled && c != (growattBMSCANConfig{}) {
-		return errGrowattBMSCANDisabledConfig
-	}
-	if c.Enabled && (!validGrowattBMSCANInterfaceName(c.Interface) || c.StaleAfter <= 0) {
-		return errGrowattBMSCANConfig
-	}
-
-	seen := map[string]bool{}
-	for _, c := range []struct {
-		enabled bool
-		name    string
-	}{{cfg.v104.Enabled, cfg.v104.Interface}, {cfg.pcs.Enabled, cfg.pcs.Interface}, {cfg.link.Enabled, cfg.link.Interface}} {
-		if !c.enabled {
-			continue
-		}
-		if seen[c.name] {
-			return errors.New("enabled V1.04, PCS and LINK require distinct interfaces")
-		}
-		seen[c.name] = true
-	}
-	return nil
 }
