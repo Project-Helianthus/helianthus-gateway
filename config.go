@@ -81,10 +81,10 @@ type TransportConfig struct {
 }
 
 // GrowattProjectCANConfig carries explicit PCS or LINK admission inputs. It is
-// inert until the managed composition validates the complete selection.
+// inert until the host composition validates the complete selection.
 // Context is strict JSON; no route or association is inferred from traffic.
 type GrowattProjectCANConfig struct {
-	Enabled, ListenOnlyConfirmed                                     bool
+	Enabled                                                          bool
 	Interface                                                        string
 	StaleAfter                                                       time.Duration
 	ProjectCode, Release, NativeProfile, Scope, Bank, NativeContract string
@@ -92,13 +92,11 @@ type GrowattProjectCANConfig struct {
 }
 
 // GrowattBMSCANConfig carries the disabled-by-default receive-only CAN options.
-// ListenOnlyConfirmed records operator confirmation; it does not configure or
-// verify the controller's physical mode. StaleAfter must be positive when enabled.
+// StaleAfter must be positive when enabled.
 type GrowattBMSCANConfig struct {
-	Enabled             bool
-	Interface           string
-	ListenOnlyConfirmed bool
-	StaleAfter          time.Duration
+	Enabled    bool
+	Interface  string
+	StaleAfter time.Duration
 }
 
 type EEBusPairingWindowMode string

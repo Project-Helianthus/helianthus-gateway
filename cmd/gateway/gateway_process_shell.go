@@ -323,17 +323,17 @@ func (shell *gatewayProcessShell) acquireDriverAndControl() error {
 }
 
 // acquireSemRegHost opens the SemReg host on the runtime-state directory and
-// passes the configured driver options through as host enablement. No driver
-// factory is selected. A state directory that cannot be created, or that
-// exists but cannot be written, is logged and skipped, as runtime-state load
-// already continues in that case.
+// passes the configured driver options through as host enablement. The shell
+// logs and skips a state directory it cannot create or write, following the
+// runtime-state loader.
 func (shell *gatewayProcessShell) acquireSemRegHost() error {
 	shell.acquire("semreg host")
 	var instances []gatewayHostInstance
 	if shell.sidecars != nil {
 		instances = shell.sidecars.hostInstances
 	}
-	assembly, err := openGatewayHost(shell.ctx, shell.cfg.RuntimeStatePath, instances)
+	instances = append(instances, configuredDriverInstances(fieldbusConfigFrom(*shell.cfg))...)
+	assembly, err := openGatewayHost(shell.ctx, shell.cfg.RuntimeStatePath, instances, gatewayDriverFactories()...)
 	if err != nil {
 		if gatewayHostStateDirUnavailable(err, gatewayRuntimeStateDir(shell.cfg.RuntimeStatePath)) {
 			log.Printf("semreg host: %v", err)

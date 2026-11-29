@@ -1,7 +1,11 @@
 github.com/Project-Helianthus/helianthus-canbus v0.0.0-20260823184549-cb4c25a1a389 h1:GkvXgPGHfDwbQ64dNbuEptPo0yH2qvgjO3gUP+Xsg7A=
 github.com/Project-Helianthus/helianthus-canbus v0.0.0-20260823184549-cb4c25a1a389/go.mod h1:kzIUMrpUktsj0JMYU5Tl+g56Qsi4uM4kbOKAOnpKn34=
+github.com/Project-Helianthus/helianthus-canbus v0.0.0-20261125185731-7e636d3b3361 h1:igMtxxuo7Yot29s5vrAJSU+0f644yOcx8tcAaFWhJeE=
+github.com/Project-Helianthus/helianthus-canbus v0.0.0-20261125185731-7e636d3b3361/go.mod h1:kzIUMrpUktsj0JMYU5Tl+g56Qsi4uM4kbOKAOnpKn34=
 github.com/Project-Helianthus/helianthus-canbusreg v0.0.0-20261114133758-f7c29b665c1e h1:5l8EeOImEoBIhAlKQ73UEuccx+kfK6skbBt78zylvNI=
 github.com/Project-Helianthus/helianthus-canbusreg v0.0.0-20261114133758-f7c29b665c1e/go.mod h1:udXHPbsGPmz/umZS/yc5ue0B2mxy77Vx9JnP5FeZE1U=
+github.com/Project-Helianthus/helianthus-canbusreg v0.0.0-20261129111436-6d0aad058c4b h1:2A/4Wu34sa3USVqqaHQqdhjb8RfXhYg5w1J6hBXfBgs=
+github.com/Project-Helianthus/helianthus-canbusreg v0.0.0-20261129111436-6d0aad058c4b/go.mod h1:/DQafINu8FRylrz0pr+F5ECZHhYEgQomIfRs6IB6Tto=
 github.com/Project-Helianthus/helianthus-ebusgo v0.5.1-0.20261115010547-012f61607c64 h1:YekrGICTBFyr1nVXiuL6FLRfYntayk5OpAa1IyjIZzw=
 github.com/Project-Helianthus/helianthus-ebusgo v0.5.1-0.20261115010547-012f61607c64/go.mod h1:thVkNAfYJ0Qv4jvdpr6xeCFokeUQAeuAbq510DXYXMU=
 github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261115021758-1e66a3bc2929 h1:3wNgaEOVg4SS/pujF+s0tqmtyKcu6UUQmDV8XP99EiU=

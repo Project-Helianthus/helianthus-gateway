@@ -22,16 +22,25 @@ func cx21Combined(t *testing.T) ebusgateway.Config {
 	cfg.GrowattPCSCANConfig = cx21Config(t, false)
 	cfg.GrowattLINKCANConfig = cx21Config(t, true)
 	cfg.GrowattLINKCANConfig.Interface = "synthetic1"
-	cfg.GrowattBMSCANConfig = ebusgateway.GrowattBMSCANConfig{Enabled: true, Interface: "synthetic2", ListenOnlyConfirmed: true, StaleAfter: time.Second}
+	cfg.GrowattBMSCANConfig = ebusgateway.GrowattBMSCANConfig{Enabled: true, Interface: "synthetic2", StaleAfter: time.Second}
 	return cfg
 }
+func addProjectSidecarFixtures(t *testing.T, cfg ebusgateway.Config) {
+	t.Helper()
+	pcs := cx21Admission(t, cfg.GrowattPCSCANConfig, false)
+	link := cx21Admission(t, cfg.GrowattLINKCANConfig, true)
+	addSidecarFixtures(t,
+		sidecarFixture(managedGrowattPCSID, "", newGrowattProjectCompositionAdapter(pcs, false)),
+		sidecarFixture(managedGrowattLINKID, "", newGrowattProjectCompositionAdapter(link, true)),
+	)
+}
+
 func TestCX21CombinedInvalidConfigZeroOpens(t *testing.T) {
 	cases := map[string]func(*ebusgateway.Config){
-		"V104 missing confirmation": func(c *ebusgateway.Config) { c.GrowattBMSCANConfig.ListenOnlyConfirmed = false },
-		"V104 zero stale":           func(c *ebusgateway.Config) { c.GrowattBMSCANConfig.StaleAfter = 0 },
-		"V104 PCS":                  func(c *ebusgateway.Config) { c.GrowattBMSCANConfig.Interface = c.GrowattPCSCANConfig.Interface },
-		"V104 LINK":                 func(c *ebusgateway.Config) { c.GrowattBMSCANConfig.Interface = c.GrowattLINKCANConfig.Interface },
-		"PCS LINK":                  func(c *ebusgateway.Config) { c.GrowattLINKCANConfig.Interface = c.GrowattPCSCANConfig.Interface },
+		"V104 zero stale": func(c *ebusgateway.Config) { c.GrowattBMSCANConfig.StaleAfter = 0 },
+		"V104 PCS":        func(c *ebusgateway.Config) { c.GrowattBMSCANConfig.Interface = c.GrowattPCSCANConfig.Interface },
+		"V104 LINK":       func(c *ebusgateway.Config) { c.GrowattBMSCANConfig.Interface = c.GrowattLINKCANConfig.Interface },
+		"PCS LINK":        func(c *ebusgateway.Config) { c.GrowattLINKCANConfig.Interface = c.GrowattPCSCANConfig.Interface },
 		"triple": func(c *ebusgateway.Config) {
 			c.GrowattBMSCANConfig.Interface = c.GrowattPCSCANConfig.Interface
 			c.GrowattLINKCANConfig.Interface = c.GrowattPCSCANConfig.Interface
@@ -43,33 +52,8 @@ func TestCX21CombinedInvalidConfigZeroOpens(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cfg := cx21Combined(t)
 			mutate(&cfg)
-			original := gatewayManagedSidecarDescriptorsFor
-			t.Cleanup(func() { gatewayManagedSidecarDescriptorsFor = original })
-			var opens atomic.Int32
-			gatewayManagedSidecarDescriptorsFor = func(ds []runtimecontrol.Descriptor) []runtimecontrol.Descriptor {
-				for i := range ds {
-					if isGrowattCANDescriptor(ds[i].DriverID) {
-						ds[i].Adapter = runtimecontrol.NewAdapter(func(context.Context, runtimecontrol.Construction) (*m06Runtime, error) {
-							opens.Add(1)
-							return &m06Runtime{}, nil
-						})
-					}
-				}
-				return ds
-			}
-			sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), "", nil, nil)
-			b := &managedSidecarBindings{sidecars: sidecars}
-			for _, id := range []runtimecontrol.DriverID{managedGrowattCANID, managedGrowattPCSID, managedGrowattLINKID} {
-				s := b.entry(id)
-				if s == nil || s.withheld == nil || s.runtime != nil {
-					t.Fatalf("%s not withheld", id)
-				}
-				if err := s.Start(context.Background(), runtimecontrol.LifecycleCorrelation{}); err == nil {
-					t.Fatal("invalid start succeeded")
-				}
-			}
-			if opens.Load() != 0 {
-				t.Fatal("invalid configuration reached native construction/open")
+			if instances, err := configuredFieldbusInstances(fieldbusConfigFrom(cfg)); err == nil || len(instances) != 0 {
+				t.Fatalf("invalid configuration reached planning: %v, %v", instances, err)
 			}
 		})
 	}
@@ -79,7 +63,9 @@ func TestCX21DistinctInterfacesAndIndependentOpenFailure(t *testing.T) {
 		t.Run(string(failed), func(t *testing.T) {
 			cfg := cx21Combined(t)
 			cfg.GrowattBMSCANConfig = ebusgateway.GrowattBMSCANConfig{}
-			sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), "", nil, nil)
+			hub := newTestSemanticHub(t)
+			addProjectSidecarFixtures(t, cfg)
+			sidecars := prepareManagedSidecars(context.Background(), cfg, hub, "", nil, nil)
 			b := &managedSidecarBindings{sidecars: sidecars}
 			receivers := map[runtimecontrol.DriverID]*cx20Receiver{}
 			counts := map[runtimecontrol.DriverID]*atomic.Int32{}
@@ -145,7 +131,9 @@ func TestCX21DistinctInterfacesAndIndependentOpenFailure(t *testing.T) {
 func TestCX21CachedBindingsAndReceiveFailureFence(t *testing.T) {
 	cfg := cx21Combined(t)
 	cfg.GrowattBMSCANConfig = ebusgateway.GrowattBMSCANConfig{}
-	sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), "", nil, nil)
+	hub := newTestSemanticHub(t)
+	addProjectSidecarFixtures(t, cfg)
+	sidecars := prepareManagedSidecars(context.Background(), cfg, hub, "", nil, nil)
 	b := &managedSidecarBindings{sidecars: sidecars}
 	manager, err := drivermanager.New(drivermanager.Config{Drivers: sidecars.driverConfigs()})
 	if err != nil {
@@ -274,7 +262,7 @@ func TestCX21AssertionAgesAndCounts(t *testing.T) {
 			c := cx21Config(t, true)
 			context := cx21Context(1)
 			context.FieldAge = age
-			c.Context = cx21JSON(t, []growattProjectContext{context})
+			c.Context = cx21JSON(t, []projectRouteContext{context})
 			a, err := admitGrowattProject(c, true)
 			if (err == nil) != (age != "-1ns") {
 				t.Fatal(err)
@@ -302,7 +290,7 @@ func TestCX21AssertionAgesAndCounts(t *testing.T) {
 				} else {
 					context.Sensors.Count = count
 				}
-				c.Context = cx21JSON(t, []growattProjectContext{context})
+				c.Context = cx21JSON(t, []projectRouteContext{context})
 				_, err := admitGrowattProject(c, true)
 				if (err == nil) != (count >= 1 && count <= maximum) {
 					t.Fatal(err)
@@ -326,11 +314,13 @@ func TestCX21AssertionAgesAndCounts(t *testing.T) {
 }
 
 func TestCX21ThreeDistinctInterfaces(t *testing.T) {
-	opens := can03FakeOpener(t, 0)
 	cfg := cx21Combined(t)
 	cfg.GrowattBMSCANConfig.Interface = growattBMSCANTestInterface.Name
 	cfg.GrowattBMSCANConfig.StaleAfter = 2 * time.Second
-	sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), "", nil, nil)
+	opens := can03FakeOpener(t, cfg.GrowattBMSCANConfig, "", 0)
+	hub := newTestSemanticHub(t)
+	addProjectSidecarFixtures(t, cfg)
+	sidecars := prepareManagedSidecars(context.Background(), cfg, hub, "", nil, nil)
 	b := &managedSidecarBindings{sidecars: sidecars}
 	var projectOpens atomic.Int32
 	for _, id := range []runtimecontrol.DriverID{managedGrowattPCSID, managedGrowattLINKID} {
@@ -430,7 +420,7 @@ func TestCX21LINKIndependentValidityRetainsSibling(t *testing.T) {
 			c := cx21Config(t, true)
 			context := cx21Context(1)
 			context.Cells.Gates[0].Valid = valid
-			c.Context = cx21JSON(t, []growattProjectContext{context})
+			c.Context = cx21JSON(t, []projectRouteContext{context})
 			a := cx21Admission(t, c, true)
 			s := a.selections[0]
 			p, r, _ := cx18New(t, s, a.associate)

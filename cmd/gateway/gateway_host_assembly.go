@@ -34,8 +34,7 @@ type gatewayHostInstance struct {
 	Options   json.RawMessage
 }
 
-// gatewayHost is the process's SemReg host. Production selects no driver
-// factory: constructor packages stay in the composition file that owns them.
+// gatewayHost is the process's SemReg host.
 // An enabled option with no factory is reported unmatched and is not started.
 type gatewayHost struct {
 	site     *host.Site

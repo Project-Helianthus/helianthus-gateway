@@ -410,7 +410,7 @@ func (receiver *growattBMSCANFakeReceiver) feed(t *testing.T, records ...growatt
 }
 
 func growattBMSCANEnabledConfig() growattBMSCANConfig {
-	return growattBMSCANConfig{Enabled: true, Interface: "can7", ListenOnlyConfirmed: true, StaleAfter: time.Minute}
+	return growattBMSCANConfig{Enabled: true, Interface: "can7", StaleAfter: time.Minute}
 }
 
 func TestGrowattBMSCANDriverComposesReceiverIntoV104Runtime(t *testing.T) {
@@ -492,14 +492,13 @@ func TestGrowattBMSCANStartupFailsClosed(t *testing.T) {
 		mutate func(*growattBMSCANConfig)
 		want   error
 	}{
-		"listen-only not recorded": {func(config *growattBMSCANConfig) { config.ListenOnlyConfirmed = false }, errGrowattBMSCANListenOnly},
-		"empty interface":          {func(config *growattBMSCANConfig) { config.Interface = "" }, errGrowattBMSCANConfig},
-		"interface too long":       {func(config *growattBMSCANConfig) { config.Interface = "can0123456789abc" }, errGrowattBMSCANConfig},
-		"interface path":           {func(config *growattBMSCANConfig) { config.Interface = "../can0" }, errGrowattBMSCANConfig},
-		"interface whitespace":     {func(config *growattBMSCANConfig) { config.Interface = "can 0" }, errGrowattBMSCANConfig},
-		"zero stale bound":         {func(config *growattBMSCANConfig) { config.StaleAfter = 0 }, errGrowattBMSCANConfig},
-		"negative stale bound":     {func(config *growattBMSCANConfig) { config.StaleAfter = -time.Second }, errGrowattBMSCANConfig},
-		"disabled with fields":     {func(config *growattBMSCANConfig) { config.Enabled = false }, errGrowattBMSCANDisabledConfig},
+		"empty interface":      {func(config *growattBMSCANConfig) { config.Interface = "" }, errGrowattBMSCANConfig},
+		"interface too long":   {func(config *growattBMSCANConfig) { config.Interface = "can0123456789abc" }, errGrowattBMSCANConfig},
+		"interface path":       {func(config *growattBMSCANConfig) { config.Interface = "../can0" }, errGrowattBMSCANConfig},
+		"interface whitespace": {func(config *growattBMSCANConfig) { config.Interface = "can 0" }, errGrowattBMSCANConfig},
+		"zero stale bound":     {func(config *growattBMSCANConfig) { config.StaleAfter = 0 }, errGrowattBMSCANConfig},
+		"negative stale bound": {func(config *growattBMSCANConfig) { config.StaleAfter = -time.Second }, errGrowattBMSCANConfig},
+		"disabled with fields": {func(config *growattBMSCANConfig) { config.Enabled = false }, errGrowattBMSCANDisabledConfig},
 	}
 	for name, test := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -26,16 +26,15 @@ func bindGrowattProjectFlags(fs *flag.FlagSet, cfg *ebusgateway.Config) {
 		{"pcs", &cfg.GrowattPCSCANConfig}, {"link", &cfg.GrowattLINKCANConfig},
 	} {
 		c, prefix := family.config, "growatt-bms-"+family.name+"-can-"
-		fs.BoolVar(&c.Enabled, prefix+"enabled", c.Enabled, "enable this independent receive-only family (disabled by default)")
+		fs.BoolVar(&c.Enabled, prefix+"enabled", c.Enabled, "enable this independent family (disabled by default)")
 		fs.StringVar(&c.Interface, prefix+"interface", c.Interface, "explicit SocketCAN interface; enabled CAN families require distinct interfaces")
-		fs.BoolVar(&c.ListenOnlyConfirmed, prefix+"listen-only-confirmed", c.ListenOnlyConfirmed, "record external controller listen-only confirmation; does not set or verify mode or physical acknowledgement suppression")
 		fs.DurationVar(&c.StaleAfter, prefix+"stale-after", c.StaleAfter, "positive native cache maximum age; required when enabled")
 		fs.StringVar(&c.ProjectCode, prefix+"project-code", c.ProjectCode, "exact-case project code; LINK default only for use_default entries")
 		fs.StringVar(&c.Release, prefix+"release", c.Release, "explicit four-digit release; LINK default only for use_default entries")
 		fs.StringVar(&c.NativeProfile, prefix+"native-profile", c.NativeProfile, "explicit PCS profile: standard, extended19, parallel (LINK peer profile)")
 		fs.StringVar(&c.Scope, prefix+"scope", c.Scope, "explicit local or aggregate scope; LINK requires local")
 		fs.StringVar(&c.Bank, prefix+"bank", c.Bank, "explicit ordinary or parallel bank matching the PCS profile")
-		fs.StringVar(&c.Context, prefix+"context", c.Context, "strict JSON array of explicit route and association entries, one per selection; all keys required; see docs/growatt-can-project-runtime-v1.md Gateway flags; no traffic-derived defaults; offline classifier: go run ./cmd/growatt-can-classify -input synthetic.txt or -input - for stdin")
+		fs.StringVar(&c.Context, prefix+"context", c.Context, "strict JSON array of explicit route and association entries, one per selection; all keys required; see docs/growatt-can-project-runtime-v1.md Gateway flags; no traffic-derived defaults; offline classifier: go run github.com/Project-Helianthus/helianthus-canbusreg/cmd/growatt-can-classify -input synthetic.txt or -input - for stdin")
 	}
 	fs.StringVar(&cfg.GrowattPCSCANConfig.NativeContract, "growatt-bms-pcs-can-native-contract", cfg.GrowattPCSCANConfig.NativeContract, "legacy19 or release11 when the explicit PCS selection requires disambiguation")
 	fs.StringVar(&cfg.GrowattLINKCANConfig.SourceSelectors, "growatt-bms-link-can-source-selectors", cfg.GrowattLINKCANConfig.SourceSelectors, `one ordered JSON array, 1..32 entries: [{"source":1,"project_code":"QAAA","release":"0011","contract":"release11"}] or [{"source":1,"use_default":true,"contract":"release11"}]; sources 1..254 except 244,245; no omitted source inherits defaults`)
@@ -52,14 +51,18 @@ type growattProjectVectorContext struct {
 	CountValid bool                  `json:"count_valid"`
 	Gates      [4]growattProjectGate `json:"gates"`
 }
-type growattProjectContext struct {
-	Source             uint8                       `json:"source"`
+type projectRouteContext struct {
+	Source      uint8  `json:"source"`
+	Destination uint8  `json:"destination"`
+	Endpoint    string `json:"endpoint"`
+	Group       string `json:"group"`
+	Slot        string `json:"slot"`
+	Epoch       uint64 `json:"epoch"`
+	associationAssertions
+}
+
+type associationAssertions struct {
 	InterfaceIndex     int                         `json:"interface_index"`
-	Destination        uint8                       `json:"destination"`
-	Endpoint           string                      `json:"endpoint"`
-	Group              string                      `json:"group"`
-	Slot               string                      `json:"slot"`
-	Epoch              uint64                      `json:"epoch"`
 	SerialSlot         uint8                       `json:"serial_slot"`
 	SerialSlotValid    bool                        `json:"serial_slot_valid"`
 	NativeSlot         uint8                       `json:"native_slot"`
@@ -133,17 +136,13 @@ func growattProjectRequired(v any, typ reflect.Type, path string) error {
 		if !ok {
 			return fmt.Errorf("%s requires an object", path)
 		}
-		if len(m) != typ.NumField() { // Name the missing field before unknown keys.
-			for i := 0; i < typ.NumField(); i++ {
-				key := typ.Field(i).Tag.Get("json")
-				if _, ok := m[key]; !ok {
-					return fmt.Errorf("%s.%s required", path, key)
-				}
+		fields := reflect.VisibleFields(typ)
+		count := 0
+		for _, f := range fields {
+			if f.Anonymous {
+				continue
 			}
-			return fmt.Errorf("%s has unknown keys", path)
-		}
-		for i := 0; i < typ.NumField(); i++ {
-			f := typ.Field(i)
+			count++
 			key := f.Tag.Get("json")
 			item, ok := m[key]
 			if !ok {
@@ -152,6 +151,9 @@ func growattProjectRequired(v any, typ reflect.Type, path string) error {
 			if err := growattProjectRequired(item, f.Type, path+"."+key); err != nil {
 				return err
 			}
+		}
+		if len(m) != count {
+			return fmt.Errorf("%s has unknown keys", path)
 		}
 	case reflect.Array:
 		a, ok := v.([]any)
@@ -166,7 +168,7 @@ func growattProjectRequired(v any, typ reflect.Type, path string) error {
 	}
 	return nil
 }
-func parseGrowattProjectContexts(value string) ([]growattProjectContext, error) {
+func parseGrowattProjectContexts(value string) ([]projectRouteContext, error) {
 	if len(value) > 131072 {
 		return nil, errors.New("context exceeds input bound")
 	}
@@ -184,7 +186,7 @@ func parseGrowattProjectContexts(value string) ([]growattProjectContext, error) 
 		return nil, errors.New("context requires 1..32 entries")
 	}
 	for i, item := range a {
-		if err = growattProjectRequired(item, reflect.TypeOf(growattProjectContext{}), fmt.Sprintf("context[%d]", i)); err != nil {
+		if err = growattProjectRequired(item, reflect.TypeOf(projectRouteContext{}), fmt.Sprintf("context[%d]", i)); err != nil {
 			return nil, err
 		}
 	}
@@ -192,7 +194,7 @@ func parseGrowattProjectContexts(value string) ([]growattProjectContext, error) 
 	if err != nil {
 		return nil, err
 	}
-	var result []growattProjectContext
+	var result []projectRouteContext
 	if err = json.Unmarshal(raw, &result); err != nil {
 		return nil, errors.New("context assertion has invalid type or range")
 	}
@@ -212,7 +214,7 @@ func growattProjectAged(age, elapsed time.Duration) time.Duration {
 	}
 	return age + elapsed
 }
-func (c growattProjectContext) input(s canbusreg.Selection) (canbusreg.ReplayInput, error) {
+func (c projectRouteContext) input(s canbusreg.Selection) (canbusreg.ReplayInput, error) {
 	n := s.SelectionSpecValue()
 	age, err := growattProjectAge(c.FieldAge)
 	if err != nil {
@@ -259,22 +261,12 @@ type growattProjectAdmission struct {
 	associate  growattProjectAssociation
 }
 
-func admitGrowattProject(c ebusgateway.GrowattProjectCANConfig, link bool) (growattProjectAdmission, error) {
-	var a growattProjectAdmission
-	if !c.Enabled {
-		if c != (ebusgateway.GrowattProjectCANConfig{}) {
-			return a, errors.New("disabled family has active fields")
-		}
-		return a, nil
-	}
-	if !c.ListenOnlyConfirmed {
-		return a, errors.New("listen-only-confirmed required (external precondition only)")
-	}
+func (c projectDriverConfig) selections(link bool) ([]canbusreg.SelectionSpec, []projectRouteContext, error) {
 	if c.StaleAfter <= 0 {
-		return a, errors.New("positive stale-after required")
+		return nil, nil, errors.New("positive stale-after required")
 	}
 	if c.Scope != "local" && c.Scope != "aggregate" {
-		return a, errors.New("explicit scope required")
+		return nil, nil, errors.New("explicit scope required")
 	}
 	flavor := ""
 	switch c.NativeProfile {
@@ -285,61 +277,91 @@ func admitGrowattProject(c ebusgateway.GrowattProjectCANConfig, link bool) (grow
 	case "parallel":
 		flavor = "pcs-parallel"
 	default:
-		return a, errors.New("explicit native-profile standard, extended19 or parallel required")
+		return nil, nil, errors.New("explicit native-profile standard, extended19 or parallel required")
 	}
 	if (flavor == "pcs-parallel" && c.Bank != "parallel") || (flavor != "pcs-parallel" && c.Bank != "ordinary") {
-		return a, errors.New("explicit matching bank required")
+		return nil, nil, errors.New("explicit matching bank required")
 	}
 	contexts, err := parseGrowattProjectContexts(c.Context)
 	if err != nil {
-		return a, err
+		return nil, nil, err
 	}
 	var entries []ebusgateway.GrowattLINKSourceSelector
 	if link {
 		if c.NativeContract != "" || c.Scope != "local" {
-			return a, errors.New("LINK requires local scope and per-source contract")
+			return nil, nil, errors.New("LINK requires local scope and per-source contract")
 		}
 		entries, err = ebusgateway.ParseGrowattLINKSourceSelectors(c.SourceSelectors, c.ProjectCode, c.Release)
 		if err != nil {
-			return a, err
+			return nil, nil, err
 		}
 	} else {
 		if c.SourceSelectors != "" {
-			return a, errors.New("PCS cannot contain LINK source selectors")
+			return nil, nil, errors.New("PCS cannot contain LINK source selectors")
 		}
 		entries = []ebusgateway.GrowattLINKSourceSelector{{Source: contexts[0].Source, ProjectCode: c.ProjectCode, Release: c.Release, Contract: c.NativeContract}}
 	}
 	if len(entries) != len(contexts) {
-		return a, errors.New("one explicit context per selection required")
+		return nil, nil, errors.New("one explicit context per selection required")
 	}
-	inputs := map[canbusreg.Selection]canbusreg.ReplayInput{}
+	specs := make([]canbusreg.SelectionSpec, 0, len(entries))
 	for i, entry := range entries {
 		context := contexts[i]
 		if context.Source != entry.Source {
-			return a, fmt.Errorf("context[%d].source must match ordered selection", i)
+			return nil, nil, fmt.Errorf("context[%d].source must match ordered selection", i)
 		}
 		if context.InterfaceIndex != contexts[0].InterfaceIndex {
-			return a, errors.New("one explicit interface index required")
+			return nil, nil, errors.New("one explicit interface index required")
 		}
 		id, err := canbus.NewInterfaceIdentity(c.Interface, context.InterfaceIndex)
 		if err != nil {
-			return a, errors.New("explicit interface and positive interface_index required")
+			return nil, nil, errors.New("explicit interface and positive interface_index required")
 		}
-		if context.Endpoint == "" || context.Group == "" || context.Slot == "" || context.Epoch == 0 {
-			return a, errors.New("explicit endpoint, group, slot and positive epoch required")
+		if context.Endpoint == "" || context.Epoch == 0 {
+			return nil, nil, errors.New("explicit endpoint and positive epoch required")
 		}
 		n := canbusreg.SelectionSpec{Interface: id, Flavor: flavor, ProjectCode: entry.ProjectCode, Release: entry.Release, Choice: entry.Contract, Direction: "bms-to-pcs", Scope: c.Scope, Bank: c.Bank, Endpoint: context.Endpoint, Group: context.Group, Slot: context.Slot, Epoch: context.Epoch, RouteSet: true, Source: context.Source, Destination: context.Destination}
 		if link {
+			if context.Destination != 244 && context.Destination != 245 {
+				return nil, nil, errors.New("invalid LINK context")
+			}
 			n.Flavor = "link"
 			n.PCSFlavor = flavor
 			n.Direction = "module-to-coordinator"
 		}
+		selection, err := canbusreg.NewSelection(n)
+		if err != nil {
+			return nil, nil, fmt.Errorf("context[%d]: %w", i, err)
+		}
+		if selection.SelectionGroup() == "" {
+			return nil, nil, fmt.Errorf("context[%d]: unsupported explicit native selection", i)
+		}
+		specs = append(specs, n)
+	}
+	return specs, contexts, nil
+}
+
+func admitGrowattProject(c ebusgateway.GrowattProjectCANConfig, link bool) (growattProjectAdmission, error) {
+	var a growattProjectAdmission
+	if !c.Enabled {
+		if c != (ebusgateway.GrowattProjectCANConfig{}) {
+			return a, errors.New("disabled family has active fields")
+		}
+		return a, nil
+	}
+	specs, contexts, err := projectDriverConfig(c).selections(link)
+	if err != nil {
+		return a, err
+	}
+	inputs := map[canbusreg.Selection]canbusreg.ReplayInput{}
+	for i, n := range specs {
+		context := contexts[i]
 		var selection canbusreg.Selection
 		if link {
 			// The accepted config validates the complete source map and route before open.
-			one := ebusgateway.GrowattLINKConfig{Enabled: true, ListenOnlyConfirmed: c.ListenOnlyConfirmed, StaleAfter: c.StaleAfter, Native: n}
+			one := ebusgateway.GrowattLINKConfig{Enabled: true, ListenOnlyConfirmed: true, StaleAfter: c.StaleAfter, Native: n}
 			one.Native.Source = 0
-			raw, _ := json.Marshal([]map[string]any{{"source": entry.Source, "project_code": entry.ProjectCode, "release": entry.Release, "contract": entry.Contract}})
+			raw, _ := json.Marshal([]map[string]any{{"source": n.Source, "project_code": n.ProjectCode, "release": n.Release, "contract": n.Choice}})
 			one.SourceSelectors = string(raw)
 			selected, err := one.Selections()
 			if err != nil {
@@ -349,8 +371,7 @@ func admitGrowattProject(c ebusgateway.GrowattProjectCANConfig, link bool) (grow
 			if i == 0 {
 				a.link = one
 			}
-			// The factory has a common route/association identity. Refuse heterogeneous
-			// routes rather than replacing per-source assertions with the first entry.
+			// The former sidecar has a common route and association identity.
 			base := a.link.Native
 			candidate := n
 			candidate.Source = 0
@@ -361,7 +382,7 @@ func admitGrowattProject(c ebusgateway.GrowattProjectCANConfig, link bool) (grow
 				return a, errors.New("LINK selections require one common route and association identity")
 			}
 		} else {
-			a.pcs = ebusgateway.GrowattPCSConfig{Enabled: true, ListenOnlyConfirmed: c.ListenOnlyConfirmed, StaleAfter: c.StaleAfter, Native: n}
+			a.pcs = ebusgateway.GrowattPCSConfig{Enabled: true, ListenOnlyConfirmed: true, StaleAfter: c.StaleAfter, Native: n}
 			selection, err = a.pcs.Selection()
 			if err != nil {
 				return a, err
@@ -400,27 +421,32 @@ func admitGrowattProject(c ebusgateway.GrowattProjectCANConfig, link bool) (grow
 	return a, nil
 }
 
-func validateGrowattCANInterfaces(cfg ebusgateway.Config) error {
-	// Preserve the standalone V1.04 path; a new combined selection must validate
-	// its existing sibling before either new receiver can open.
-	if cfg.GrowattPCSCANConfig.Enabled || cfg.GrowattLINKCANConfig.Enabled {
-		c := cfg.GrowattBMSCANConfig
-		if !c.Enabled && c != (ebusgateway.GrowattBMSCANConfig{}) {
-			return errGrowattBMSCANDisabledConfig
-		}
-		if c.Enabled && (!validGrowattBMSCANInterfaceName(c.Interface) || c.StaleAfter <= 0) {
-			return errGrowattBMSCANConfig
-		}
-		if c.Enabled && !c.ListenOnlyConfirmed {
-			return errGrowattBMSCANListenOnly
-		}
+type projectDriverConfig ebusgateway.GrowattProjectCANConfig
+
+type fieldbusConfig struct {
+	v104 growattBMSCANConfig
+	pcs  projectDriverConfig
+	link projectDriverConfig
+}
+
+func fieldbusConfigFrom(cfg ebusgateway.Config) fieldbusConfig {
+	return fieldbusConfig{v104: cfg.GrowattBMSCANConfig, pcs: projectDriverConfig(cfg.GrowattPCSCANConfig), link: projectDriverConfig(cfg.GrowattLINKCANConfig)}
+}
+
+func (cfg fieldbusConfig) validateInterfaces() error {
+	c := cfg.v104
+	if !c.Enabled && c != (growattBMSCANConfig{}) {
+		return errGrowattBMSCANDisabledConfig
+	}
+	if c.Enabled && (!validGrowattBMSCANInterfaceName(c.Interface) || c.StaleAfter <= 0) {
+		return errGrowattBMSCANConfig
 	}
 
 	seen := map[string]bool{}
 	for _, c := range []struct {
 		enabled bool
 		name    string
-	}{{cfg.GrowattBMSCANConfig.Enabled, cfg.GrowattBMSCANConfig.Interface}, {cfg.GrowattPCSCANConfig.Enabled, cfg.GrowattPCSCANConfig.Interface}, {cfg.GrowattLINKCANConfig.Enabled, cfg.GrowattLINKCANConfig.Interface}} {
+	}{{cfg.v104.Enabled, cfg.v104.Interface}, {cfg.pcs.Enabled, cfg.pcs.Interface}, {cfg.link.Enabled, cfg.link.Interface}} {
 		if !c.enabled {
 			continue
 		}

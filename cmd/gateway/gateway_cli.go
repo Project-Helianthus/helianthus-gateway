@@ -54,7 +54,6 @@ func bindFlags(fs *flag.FlagSet, cfg *ebusgateway.Config) *gatewayFlagInputs {
 	fs.DurationVar(&cfg.ModbusTCPConfig.DialTimeout, "modbus-tcp-dial-timeout", cfg.ModbusTCPConfig.DialTimeout, "Modbus TCP dial timeout")
 	fs.BoolVar(&cfg.GrowattBMSCANConfig.Enabled, "growatt-bms-can-enabled", cfg.GrowattBMSCANConfig.Enabled, "enable the receive-only Growatt BMS CAN observer")
 	fs.StringVar(&cfg.GrowattBMSCANConfig.Interface, "growatt-bms-can-interface", cfg.GrowattBMSCANConfig.Interface, "Growatt BMS SocketCAN interface name")
-	fs.BoolVar(&cfg.GrowattBMSCANConfig.ListenOnlyConfirmed, "growatt-bms-can-listen-only-confirmed", cfg.GrowattBMSCANConfig.ListenOnlyConfirmed, "confirm the CAN interface is already in controller listen-only mode (required; does not set or verify mode)")
 	fs.DurationVar(&cfg.GrowattBMSCANConfig.StaleAfter, "growatt-bms-can-stale-after", cfg.GrowattBMSCANConfig.StaleAfter, "maximum Growatt BMS CAN source-frame age (positive duration required when enabled)")
 	fs.BoolVar(&cfg.ModbusTCPConfig.GrowattBMSRS485.Enabled, "growatt-bms-rs485-enabled", cfg.ModbusTCPConfig.GrowattBMSRS485.Enabled, "enable the exact read-only Growatt BMS RS-485 V2.02 observer")
 	fs.StringVar(&cfg.ModbusTCPConfig.GrowattBMSRS485.AssetID, "growatt-bms-rs485-asset-id", cfg.ModbusTCPConfig.GrowattBMSRS485.AssetID, "explicit non-secret stable Growatt BMS semantic asset identity")

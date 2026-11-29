@@ -61,7 +61,7 @@ func m06Factories(t *testing.T, failed runtimecontrol.DriverID, disabled runtime
 	original := gatewayManagedSidecarDescriptorsFor
 	t.Cleanup(func() { gatewayManagedSidecarDescriptorsFor = original })
 	runtimes := map[runtimecontrol.DriverID]*m06Runtime{}
-	for _, id := range []runtimecontrol.DriverID{managedSunSpecID, managedGrowattID, managedEEBusID, managedGrowattCANID} {
+	for _, id := range []runtimecontrol.DriverID{managedSunSpecID, managedGrowattID, managedEEBusID} {
 		runtimes[id] = &m06Runtime{fail: id == failed}
 	}
 	gatewayManagedSidecarDescriptorsFor = func(descriptors []runtimecontrol.Descriptor) []runtimecontrol.Descriptor {
@@ -192,10 +192,10 @@ func TestM06ProductionRegistrationFailureIsolationAndShutdown(t *testing.T) {
 		for _, id := range entries {
 			counts[id]++
 		}
-		if len(counts) != 5 {
+		if len(counts) != 4 {
 			t.Fatalf("driver list = %v", entries)
 		}
-		for _, id := range []runtimecontrol.DriverID{primaryEBusDriverID, managedSunSpecID, managedGrowattID, managedEEBusID, managedGrowattCANID} {
+		for _, id := range []runtimecontrol.DriverID{primaryEBusDriverID, managedSunSpecID, managedGrowattID, managedEEBusID} {
 			if counts[id] != 1 {
 				t.Fatalf("%s listed %d times", id, counts[id])
 			}
@@ -228,7 +228,7 @@ func TestM06ProductionRegistrationFailureIsolationAndShutdown(t *testing.T) {
 	}
 	tool := rctlDecodeTool(t, result)
 	var list rctlWireList
-	if tool.isError || json.Unmarshal(tool.data, &list) != nil || len(list.Drivers) != 5 {
+	if tool.isError || json.Unmarshal(tool.data, &list) != nil || len(list.Drivers) != 4 {
 		t.Fatalf("ordinary MCP list unavailable: %+v", tool)
 	}
 	process.stop()
@@ -393,7 +393,7 @@ func TestM06NoDuplicateEagerStarts(t *testing.T) {
 			t.Fatalf("disabled %s constructed", s.descriptor.DriverID)
 		}
 	}
-	if len(sidecars.registry.List().Drivers) != 5 {
+	if len(sidecars.registry.List().Drivers) != 4 {
 		t.Fatal("disabled descriptor batch was not registered")
 	}
 }
@@ -473,7 +473,7 @@ func TestM06ConstructionFailureKeepsSiblingRegistered(t *testing.T) {
 	if natives[managedGrowattID].starts.Load() != 0 {
 		t.Fatal("failed construction opened a native generation")
 	}
-	if len(process.control.Registry().List().Drivers) != 5 {
+	if len(process.control.Registry().List().Drivers) != 4 {
 		t.Fatal("construction failure lost the configured descriptor")
 	}
 	process.stop()
@@ -639,45 +639,21 @@ func TestM06RealSunSpecFailedStartThenShutdownKeepsSiblingsRunning(t *testing.T)
 	}
 }
 
-// TestManagedSidecarRegistersGrowattCANContractNames pins the native contract
-// owner and name the gateway registers for each receive-only Growatt CAN
-// provider. The names follow the provider, not a work-item code.
+// TestManagedSidecarRegistersGrowattCANContractNames checks the boundary
+// between the configured host instances and the retained sidecar registry.
 func TestManagedSidecarRegistersGrowattCANContractNames(t *testing.T) {
-	original := gatewayManagedSidecarDescriptorsFor
-	t.Cleanup(func() { gatewayManagedSidecarDescriptorsFor = original })
-	gatewayManagedSidecarDescriptorsFor = func(ds []runtimecontrol.Descriptor) []runtimecontrol.Descriptor {
-		for i := range ds {
-			if isGrowattCANDescriptor(ds[i].DriverID) {
-				ds[i].Adapter = runtimecontrol.NewAdapter(func(context.Context, runtimecontrol.Construction) (*m06Runtime, error) {
-					return &m06Runtime{}, nil
-				})
-			}
-		}
-		return ds
-	}
-	sidecars := prepareManagedSidecars(context.Background(), cx21Combined(t), newTestSemanticHub(t), "", nil, nil)
-	want := map[runtimecontrol.DriverID]struct{ owner, contract string }{
-		managedGrowattPCSID:  {"github.com/Project-Helianthus/helianthus-canbusreg", "GrowattPCSCANReceiveOnly"},
-		managedGrowattLINKID: {"github.com/Project-Helianthus/helianthus-canbusreg", "GrowattLINKCANReceiveOnly"},
-		managedGrowattCANID:  {"github.com/Project-Helianthus/helianthus-gateway", "GrowattBMSCANReceiveOnly"},
-	}
-	seen := map[runtimecontrol.DriverID]bool{}
+	cfg := cx21Combined(t)
+	sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), "", nil, nil)
 	for _, d := range sidecars.registry.List().Drivers {
 		if strings.HasPrefix(d.NativeContract.Contract, "CX") {
 			t.Errorf("%s registers a work-item contract name %q", d.DriverID, d.NativeContract.Contract)
 		}
-		w, ok := want[d.DriverID]
-		if !ok {
-			continue
-		}
-		seen[d.DriverID] = true
-		if d.NativeContract.Owner != w.owner || d.NativeContract.Contract != w.contract {
-			t.Errorf("%s native contract = %s/%s, want %s/%s", d.DriverID, d.NativeContract.Owner, d.NativeContract.Contract, w.owner, w.contract)
+		if isGrowattCANDescriptor(d.DriverID) {
+			t.Errorf("old sidecar registered: %s", d.DriverID)
 		}
 	}
-	for id := range want {
-		if !seen[id] {
-			t.Errorf("%s not registered", id)
-		}
+	instances, err := configuredFieldbusInstances(fieldbusConfigFrom(cfg))
+	if err != nil || len(instances) != 3 {
+		t.Fatalf("host instances = %v, err = %v", instances, err)
 	}
 }

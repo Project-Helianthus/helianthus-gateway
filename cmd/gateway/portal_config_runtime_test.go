@@ -394,12 +394,6 @@ func TestM28CorruptStoreKeepsShellAndWithholdsRecordControlledDrivers(t *testing
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			natives := m28Sidecars(t)
-			portalAdapters := gatewayManagedSidecarDescriptorsFor
-			canOpens := can03FakeOpener(t, 0)
-			canAdapter := gatewayManagedSidecarDescriptorsFor
-			gatewayManagedSidecarDescriptorsFor = func(descriptors []runtimecontrol.Descriptor) []runtimecontrol.Descriptor {
-				return canAdapter(portalAdapters(descriptors))
-			}
 			root := t.TempDir()
 			path := filepath.Join(root, portalConfigRecordFile)
 			stored := tc.record(t)
@@ -418,11 +412,9 @@ func TestM28CorruptStoreKeepsShellAndWithholdsRecordControlledDrivers(t *testing
 				defer func() { _ = holder.Close() }()
 			}
 			env := newRCtlEnv(t)
+			cfg := growattBMSCANConfig{Enabled: true, Interface: "can7", StaleAfter: 2 * time.Second}
+			canOpens := can03FakeOpener(t, cfg, env.guid, 0)
 			opts := m28Options(root)
-			opts.config = func(c *ebusgateway.Config) {
-				c.PortalConfigRoot = root
-				c.GrowattBMSCANConfig = growattBMSCANConfig{Enabled: true, Interface: "can7", ListenOnlyConfirmed: true, StaleAfter: 2 * time.Second}
-			}
 			process := env.start(opts)
 
 			// Shell and APIs stay up.
@@ -672,7 +664,9 @@ func TestM28PortalDriverSetMatchesManagedComposition(t *testing.T) {
 		cfg := ebusgateway.DefaultConfig()
 		cfg.ModbusTCPConfig.Enabled = enabled
 		cfg.ModbusTCPConfig.GrowattBMSRS485.Enabled = enabled
-		cfg.GrowattBMSCANConfig.Enabled = enabled
+		if enabled {
+			cfg.GrowattBMSCANConfig = growattBMSCANEnabledConfig()
+		}
 		cfg.EEBusConfig.Enabled = enabled
 		sidecars := prepareManagedSidecars(context.Background(), cfg, nil, rctlGUID, nil, nil)
 		composed := []runtimecontrol.DriverID{primaryEBusDriverID}
@@ -682,23 +676,18 @@ func TestM28PortalDriverSetMatchesManagedComposition(t *testing.T) {
 		for _, entry := range sidecars.entries {
 			id := entry.descriptor.DriverID
 			composed = append(composed, id)
-			if id == managedGrowattCANID {
-				// CAN is host-configured; adding it to the closed Portal record
-				// would require a separate record migration.
-				if got := entry.descriptor.Disposition == runtimecontrol.DispositionEnabled; got != enabled {
-					t.Fatalf("CAN disposition enabled=%t; want host configuration %t", got, enabled)
-				}
-				continue
-			}
 			if got := portalConfigHostEnabled(cfg, id); got != (entry.descriptor.Disposition == runtimecontrol.DispositionEnabled) {
 				t.Fatalf("host seed for %s = %t; composed disposition %s", id, got, entry.descriptor.Disposition)
 			}
 		}
 		sort.Slice(composed, func(i, j int) bool { return composed[i] < composed[j] })
-		want := append(append([]runtimecontrol.DriverID(nil), portalConfigDriverIDs...), managedGrowattCANID)
-		sort.Slice(want, func(i, j int) bool { return want[i] < want[j] })
+		want := portalConfigDriverIDs
 		if !reflect.DeepEqual(composed, want) {
-			t.Fatalf("composed drivers %v; want Portal driver set plus host-configured CAN %v", composed, want)
+			t.Fatalf("composed drivers %v; want Portal driver set %v", composed, want)
+		}
+		instances, err := configuredFieldbusInstances(fieldbusConfigFrom(cfg))
+		if err != nil || (len(instances) == 1) != enabled {
+			t.Fatalf("host instances = %v, err = %v, enabled = %t", instances, err, enabled)
 		}
 	}
 }

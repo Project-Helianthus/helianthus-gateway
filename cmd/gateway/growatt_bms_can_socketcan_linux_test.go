@@ -13,7 +13,7 @@ func TestGrowattBMSCANSocketMissingInterfaceOpensNothing(t *testing.T) {
 	if err == nil || receiver != nil {
 		t.Fatalf("receiver = %v, err = %v", receiver, err)
 	}
-	config := growattBMSCANConfig{Enabled: true, Interface: "hlcan404", ListenOnlyConfirmed: true, StaleAfter: time.Second}
+	config := growattBMSCANConfig{Enabled: true, Interface: "hlcan404", StaleAfter: time.Second}
 	driver, runtime, err := startGrowattBMSCANDriver(config)
 	if err == nil || errors.Is(err, errGrowattBMSCANConfig) || driver != nil || runtime != nil {
 		t.Fatalf("driver = %v, runtime = %v, err = %v", driver, runtime, err)

@@ -54,7 +54,7 @@ func cx19Config(t *testing.T, flavor string) ebusgateway.GrowattPCSConfig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := ebusgateway.GrowattPCSConfig{Enabled: true, ListenOnlyConfirmed: true, StaleAfter: time.Second, Native: canbusreg.SelectionSpec{Interface: id, Flavor: flavor, ProjectCode: "QAAA", Release: "0011", Direction: "bms-to-pcs", Scope: "local", Bank: "ordinary", Endpoint: "synthetic", Epoch: 1}}
+	c := ebusgateway.GrowattPCSConfig{Enabled: true, ListenOnlyConfirmed: true, StaleAfter: time.Second, Native: canbusreg.SelectionSpec{Interface: id, Flavor: flavor, ProjectCode: "QAAA", Release: "0011", Direction: "bms-to-pcs", Scope: "local", Bank: "ordinary", Endpoint: "coordinator", Epoch: 1}}
 	if flavor == "pcs-parallel" {
 		c.Native.Bank = "parallel"
 		c.Native.Group = "0"
@@ -544,7 +544,7 @@ func TestCX19NativeVoltageMeaningsRemainDistinct(t *testing.T) {
 			if release == "0011" {
 				meaning = "output-port voltage"
 			}
-			if f.Numerator != 5310 || f.Denominator != 100 || f.Unit != "V" || f.Meaning != meaning || f.Grade != "Proven" || f.PhysicalQualified || f.Raw != s.Raw[0].Input.Evidence.Frame.Bytes() || f.Epoch != 1 || f.Endpoint != "synthetic" {
+			if f.Numerator != 5310 || f.Denominator != 100 || f.Unit != "V" || f.Meaning != meaning || f.Grade != "Proven" || f.PhysicalQualified || f.Raw != s.Raw[0].Input.Evidence.Frame.Bytes() || f.Epoch != 1 || f.Endpoint != "coordinator" {
 				t.Fatal(f)
 			}
 		})
@@ -631,15 +631,15 @@ func TestCX19SelectionIdentityEveryField(t *testing.T) {
 	mutations := map[string]func(*canbusreg.SelectionSpec){
 		"interface-name":  func(c *canbusreg.SelectionSpec) { c.Interface, _ = canbus.NewInterfaceIdentity("synthetic1", 7) },
 		"interface-index": func(c *canbusreg.SelectionSpec) { c.Interface, _ = canbus.NewInterfaceIdentity("synthetic0", 8) },
-		"flavor":          func(c *canbusreg.SelectionSpec) { c.Flavor = "pcs-parallel" },
+		"flavor":          func(c *canbusreg.SelectionSpec) { c.Flavor = "pcs-extended19" },
 		"pcs-flavor":      func(c *canbusreg.SelectionSpec) { c.PCSFlavor = "pcs-parallel" },
 		"project":         func(c *canbusreg.SelectionSpec) { c.ProjectCode = "QAAa" },
-		"release":         func(c *canbusreg.SelectionSpec) { c.Release = "0010" },
+		"release":         func(c *canbusreg.SelectionSpec) { c.Release = "0011" },
 		"choice":          func(c *canbusreg.SelectionSpec) { c.Choice = "legacy19" },
 		"direction":       func(c *canbusreg.SelectionSpec) { c.Direction = "pcs-to-bms" },
 		"scope":           func(c *canbusreg.SelectionSpec) { c.Scope = "aggregate" },
 		"bank":            func(c *canbusreg.SelectionSpec) { c.Bank = "parallel" },
-		"endpoint":        func(c *canbusreg.SelectionSpec) { c.Endpoint = "other" },
+		"endpoint":        func(c *canbusreg.SelectionSpec) { c.Endpoint = "participant" },
 		"group":           func(c *canbusreg.SelectionSpec) { c.Group = "1" },
 		"slot":            func(c *canbusreg.SelectionSpec) { c.Slot = "1" },
 		"route-set":       func(c *canbusreg.SelectionSpec) { c.RouteSet = true },
@@ -650,14 +650,19 @@ func TestCX19SelectionIdentityEveryField(t *testing.T) {
 	for name, mutate := range mutations {
 		t.Run(name, func(t *testing.T) {
 			c := cx19Config(t, "pcs-standard")
+			c.Native.Release = "0010"
 			d, r := cx19New(t, c, func(s canbusreg.Selection, e canbusreg.Evidence) canbusreg.ReplayInput {
 				i := cx19Association(s, e)
 				spec := s.SelectionSpecValue()
 				mutate(&spec)
 				var err error
 				i.Selection, err = canbusreg.NewSelection(spec)
-				if err != nil {
-					t.Error(err)
+				if name == "bank" {
+					if !errors.Is(err, canbusreg.ErrSelectionBankPairing) {
+						t.Errorf("selection validation = %v, want mismatched bank", err)
+					}
+				} else if err != nil {
+					t.Errorf("valid selection mutation: %v", err)
 				}
 				return i
 			})
