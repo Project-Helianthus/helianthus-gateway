@@ -332,7 +332,6 @@ func (shell *gatewayProcessShell) acquireSemRegHost() error {
 	if shell.sidecars != nil {
 		instances = shell.sidecars.hostInstances
 	}
-	instances = append(instances, configuredDriverInstances(fieldbusConfigFrom(*shell.cfg))...)
 	assembly, err := openGatewayHost(shell.ctx, shell.cfg.RuntimeStatePath, instances, gatewayDriverFactories()...)
 	if err != nil {
 		if gatewayHostStateDirUnavailable(err, gatewayRuntimeStateDir(shell.cfg.RuntimeStatePath)) {

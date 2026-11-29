@@ -3,11 +3,12 @@
 The gateway accepts explicit PCS and LINK selections through two independent,
 disabled-by-default families. The host registers those selections and V1.04
 with the CAN driver.
-Each enabled family requires a different CAN interface; all three require three
-distinct interfaces. Invalid PCS/LINK admission or duplicate interfaces refuses
-the combined CAN configuration before native construction or interface open.
-An open or receive failure on a valid, distinct interface affects its own managed
-host instance. Other driver instances continue independently.
+Each enabled family requires a different CAN interface. A shared interface
+refuses every enabled family configured to use it. Active fields on a disabled
+family are refused for that family alone. The gateway keeps refused instances
+out of the host, and runtime control reports their start attempts as
+`CONFIG_INVALID` without retrying them. Valid instances on distinct interfaces
+start independently.
 
 The native owners define interpretation:
 

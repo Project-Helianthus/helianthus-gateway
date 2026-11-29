@@ -652,8 +652,8 @@ func TestManagedSidecarRegistersGrowattCANContractNames(t *testing.T) {
 			t.Errorf("old sidecar registered: %s", d.DriverID)
 		}
 	}
-	instances, err := configuredFieldbusInstances(fieldbusConfigFrom(cfg))
-	if err != nil || len(instances) != 3 {
-		t.Fatalf("host instances = %v, err = %v", instances, err)
+	instances, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg))
+	if len(refused) != 0 || len(instances) != 3 {
+		t.Fatalf("host instances = %v, refusals = %v", instances, refused)
 	}
 }

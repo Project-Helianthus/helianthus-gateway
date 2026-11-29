@@ -5983,7 +5983,6 @@ cmd/gateway/growatt_bms_can_cli_test.go	name	growatt	GG07
 cmd/gateway/growatt_bms_can_cli_test.go	name	growatt	GG07
 cmd/gateway/growatt_bms_can_cli_test.go	name	growatt	GG07
 cmd/gateway/growatt_bms_can_cli_test.go	name	growatt	GG07
-cmd/gateway/growatt_bms_can_cli_test.go	name	growatt	GG07
 cmd/gateway/growatt_bms_can_cli_test.go	name	modbus	GG09
 cmd/gateway/growatt_bms_can_cli_test.go	name	modbus	GG09
 cmd/gateway/growatt_bms_can_runtime.go	name	can	GG07
@@ -7562,12 +7561,6 @@ cmd/gateway/growatt_project_cli.go	name	can	GG07
 cmd/gateway/growatt_project_cli.go	name	can	GG07
 cmd/gateway/growatt_project_cli.go	name	canbus	GG07
 cmd/gateway/growatt_project_cli.go	name	canbus	GG07
-cmd/gateway/growatt_project_cli.go	name	growatt	GG09
-cmd/gateway/growatt_project_cli.go	name	growatt	GG09
-cmd/gateway/growatt_project_cli.go	name	growatt	GG09
-cmd/gateway/growatt_project_cli.go	name	growatt	GG09
-cmd/gateway/growatt_project_cli.go	name	growatt	GG09
-cmd/gateway/growatt_project_cli.go	name	growatt	GG09
 cmd/gateway/growatt_project_cli.go	name	growatt	GG09
 cmd/gateway/growatt_project_cli.go	name	growatt	GG09
 cmd/gateway/growatt_project_cli.go	name	growatt	GG09

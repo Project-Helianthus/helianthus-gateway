@@ -2,8 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"log"
 
 	fieldbus "github.com/Project-Helianthus/helianthus-canbusreg/driver"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
@@ -11,53 +11,59 @@ import (
 
 const fieldbusLINKProfile = fieldbus.ProfileLINK
 
+type fieldbusFamily int
+
+const (
+	fieldbusV104 fieldbusFamily = iota
+	fieldbusPCS
+	fieldbusLINK
+)
+
 func gatewayDriverFactories() []driver.Factory {
 	return []driver.Factory{fieldbus.NewFactory()}
 }
 
-func configuredDriverInstances(cfg fieldbusConfig) []gatewayHostInstance {
-	instances, err := configuredFieldbusInstances(cfg)
-	if err != nil {
-		log.Printf("driver configuration refused: %v", err)
+func configuredFieldbusInstances(cfg fieldbusConfig) ([]gatewayHostInstance, []fieldbusFamily) {
+	v104 := cfg.v104
+	families := [...]struct {
+		enabled  bool
+		active   bool
+		iface    string
+		instance func() (gatewayHostInstance, error)
+	}{
+		fieldbusV104: {v104.Enabled, v104.Interface != "" || v104.StaleAfter != 0, v104.Interface, func() (gatewayHostInstance, error) {
+			return fieldbusHostInstance(v104.Interface, fieldbus.Options{Profile: fieldbus.ProfileV104, CacheAge: v104.StaleAfter})
+		}},
+		fieldbusPCS: {cfg.pcs.Enabled, cfg.pcs != (projectDriverConfig{}), cfg.pcs.Interface, func() (gatewayHostInstance, error) {
+			return projectHostInstance(cfg.pcs, fieldbus.ProfilePCS)
+		}},
+		fieldbusLINK: {cfg.link.Enabled, cfg.link != (projectDriverConfig{}), cfg.link.Interface, func() (gatewayHostInstance, error) {
+			return projectHostInstance(cfg.link, fieldbus.ProfileLINK)
+		}},
 	}
-	return instances
-}
-
-func configuredFieldbusInstances(cfg fieldbusConfig) ([]gatewayHostInstance, error) {
-	if err := cfg.validateInterfaces(); err != nil {
-		return nil, err
+	useCount := make(map[string]int, len(families))
+	for _, family := range families {
+		if family.enabled {
+			useCount[family.iface]++
+		}
 	}
 	var instances []gatewayHostInstance
-	v104 := cfg.v104
-	if v104.Enabled {
-		options := fieldbus.Options{Profile: fieldbus.ProfileV104, CacheAge: v104.StaleAfter}
-		instance, err := fieldbusHostInstance(v104.Interface, options)
-		if err != nil {
-			return nil, err
-		}
-		instances = append(instances, instance)
-	}
-
-	for _, project := range []struct {
-		cfg     projectDriverConfig
-		profile fieldbus.Profile
-	}{
-		{cfg.pcs, fieldbus.ProfilePCS},
-		{cfg.link, fieldbus.ProfileLINK},
-	} {
-		if !project.cfg.Enabled {
-			if project.cfg != (projectDriverConfig{}) {
-				return nil, fmt.Errorf("%s: disabled profile has active fields", project.profile)
+	var refused []fieldbusFamily
+	for i, family := range families {
+		if !family.enabled {
+			if family.active {
+				refused = append(refused, fieldbusFamily(i))
 			}
 			continue
 		}
-		instance, err := projectHostInstance(project.cfg, project.profile)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", project.profile, err)
+		instance, err := family.instance()
+		if err != nil || useCount[family.iface] > 1 {
+			refused = append(refused, fieldbusFamily(i))
+			continue
 		}
 		instances = append(instances, instance)
 	}
-	return instances, nil
+	return instances, refused
 }
 
 func fieldbusHostInstance(iface string, options fieldbus.Options) (gatewayHostInstance, error) {
@@ -79,33 +85,95 @@ func fieldbusHostInstance(iface string, options fieldbus.Options) (gatewayHostIn
 }
 
 func projectHostInstance(cfg projectDriverConfig, profile fieldbus.Profile) (gatewayHostInstance, error) {
-	specs, contexts, err := cfg.selections(profile == fieldbus.ProfileLINK)
+	flavor, err := cfg.selectionFlavor()
 	if err != nil {
 		return gatewayHostInstance{}, err
 	}
-	assertions := make([]associationAssertions, 0, len(contexts))
+	contexts, err := parseProjectContexts(cfg.Context)
+	if err != nil {
+		return gatewayHostInstance{}, err
+	}
+
 	options := fieldbus.Options{Profile: profile, CacheAge: cfg.StaleAfter}
-	for i, spec := range specs {
-		assertions = append(assertions, contexts[i].associationAssertions)
-		if profile == fieldbus.ProfileLINK {
-			options.Sources = append(options.Sources, fieldbus.LINKSourceSelection{
-				PCSFlavor: spec.PCSFlavor, ProjectCode: spec.ProjectCode, Release: spec.Release, Choice: spec.Choice,
-				Direction: spec.Direction, Scope: spec.Scope, Bank: spec.Bank,
-				Endpoint: spec.Endpoint, Group: spec.Group, Slot: spec.Slot, Epoch: spec.Epoch,
-				RouteSet: spec.RouteSet, Source: spec.Source, Destination: spec.Destination,
-			})
-		} else {
-			options.PCS = &fieldbus.PCSSelection{
-				Flavor: spec.Flavor, ProjectCode: spec.ProjectCode, Release: spec.Release, Choice: spec.Choice,
-				Direction: spec.Direction, Scope: spec.Scope, Bank: spec.Bank,
-				Endpoint: spec.Endpoint, Group: spec.Group, Slot: spec.Slot, Epoch: spec.Epoch,
-				RouteSet: spec.RouteSet, Source: spec.Source, Destination: spec.Destination,
-			}
+	if profile == fieldbus.ProfileLINK {
+		if cfg.NativeContract != "" || cfg.Scope != "local" {
+			return gatewayHostInstance{}, errors.New("LINK requires local scope and per-source contract")
 		}
+		options.Sources, err = fieldbus.ParseLINKSourceSelectors(cfg.SourceSelectors, cfg.ProjectCode, cfg.Release)
+		if err != nil {
+			return gatewayHostInstance{}, err
+		}
+		if len(options.Sources) != len(contexts) {
+			return gatewayHostInstance{}, errors.New("one explicit context per selection required")
+		}
+		for i := range options.Sources {
+			entry, route := &options.Sources[i], contexts[i]
+			if route.Source != entry.Source {
+				return gatewayHostInstance{}, fmt.Errorf("context[%d].source must match ordered selection", i)
+			}
+			if !route.validLINKDestination() {
+				return gatewayHostInstance{}, errors.New("invalid LINK context")
+			}
+			entry.PCSFlavor, entry.Direction = flavor, "module-to-coordinator"
+			entry.Scope, entry.Bank = cfg.Scope, cfg.Bank
+			entry.Endpoint, entry.Group, entry.Slot, entry.Epoch = route.Endpoint, route.Group, route.Slot, route.Epoch
+			entry.RouteSet, entry.Destination = true, route.Destination
+		}
+	} else {
+		if cfg.SourceSelectors != "" {
+			return gatewayHostInstance{}, errors.New("PCS cannot contain LINK source selectors")
+		}
+		route := contexts[0]
+		options.PCS = &fieldbus.PCSSelection{
+			Flavor: flavor, ProjectCode: cfg.ProjectCode, Release: cfg.Release, Choice: cfg.NativeContract,
+			Direction: "bms-to-pcs", Scope: cfg.Scope, Bank: cfg.Bank,
+			Endpoint: route.Endpoint, Group: route.Group, Slot: route.Slot, Epoch: route.Epoch,
+			RouteSet: true, Source: route.Source, Destination: route.Destination,
+		}
+	}
+	assertions := make([]associationAssertions, len(contexts))
+	for i, route := range contexts {
+		assertions[i] = route.associationAssertions
 	}
 	options.Context, err = json.Marshal(assertions)
 	if err != nil {
 		return gatewayHostInstance{}, err
 	}
-	return fieldbusHostInstance(cfg.Interface, options)
+	instance, err := fieldbusHostInstance(cfg.Interface, options)
+	if err != nil {
+		return gatewayHostInstance{}, err
+	}
+	// The driver can retain an unresolved selection. Explicit gateway
+	// enablement requires a resolved native contract for every selection.
+	if err := requireResolvedSelections(cfg.Interface, contexts[0].InterfaceIndex, options); err != nil {
+		return gatewayHostInstance{}, err
+	}
+	return instance, nil
+}
+
+func requireResolvedSelections(iface string, index int, options fieldbus.Options) error {
+	identity, err := projectInterfaceIdentity(iface, index)
+	if err != nil {
+		return err
+	}
+	if options.PCS != nil {
+		selection, err := fieldbus.NewPCSSelection(identity, *options.PCS)
+		if err != nil {
+			return err
+		}
+		if selection.SelectionGroup() == "" {
+			return errors.New("unsupported explicit native selection")
+		}
+		return nil
+	}
+	selections, err := fieldbus.NewLINKSelections(identity, options.Sources)
+	if err != nil {
+		return err
+	}
+	for i, entry := range selections.Entries {
+		if entry.Selection.SelectionGroup() == "" {
+			return fmt.Errorf("context[%d]: unsupported explicit native selection", i)
+		}
+	}
+	return nil
 }

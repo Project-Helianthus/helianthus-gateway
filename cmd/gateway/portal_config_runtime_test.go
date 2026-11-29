@@ -685,9 +685,9 @@ func TestM28PortalDriverSetMatchesManagedComposition(t *testing.T) {
 		if !reflect.DeepEqual(composed, want) {
 			t.Fatalf("composed drivers %v; want Portal driver set %v", composed, want)
 		}
-		instances, err := configuredFieldbusInstances(fieldbusConfigFrom(cfg))
-		if err != nil || (len(instances) == 1) != enabled {
-			t.Fatalf("host instances = %v, err = %v, enabled = %t", instances, err, enabled)
+		instances, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg))
+		if len(refused) != 0 || (len(instances) == 1) != enabled {
+			t.Fatalf("host instances = %v, refusals = %v, enabled = %t", instances, refused, enabled)
 		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -35,25 +36,29 @@ func addProjectSidecarFixtures(t *testing.T, cfg ebusgateway.Config) {
 	)
 }
 
-func TestCX21CombinedInvalidConfigZeroOpens(t *testing.T) {
-	cases := map[string]func(*ebusgateway.Config){
-		"V104 zero stale": func(c *ebusgateway.Config) { c.GrowattBMSCANConfig.StaleAfter = 0 },
-		"V104 PCS":        func(c *ebusgateway.Config) { c.GrowattBMSCANConfig.Interface = c.GrowattPCSCANConfig.Interface },
-		"V104 LINK":       func(c *ebusgateway.Config) { c.GrowattBMSCANConfig.Interface = c.GrowattLINKCANConfig.Interface },
-		"PCS LINK":        func(c *ebusgateway.Config) { c.GrowattLINKCANConfig.Interface = c.GrowattPCSCANConfig.Interface },
-		"triple": func(c *ebusgateway.Config) {
+func TestCX21CombinedInvalidConfigWithholdsAffectedFamilies(t *testing.T) {
+	cases := map[string]struct {
+		mutate  func(*ebusgateway.Config)
+		refused []fieldbusFamily
+	}{
+		"V104 zero stale": {func(c *ebusgateway.Config) { c.GrowattBMSCANConfig.StaleAfter = 0 }, []fieldbusFamily{fieldbusV104}},
+		"V104 PCS":        {func(c *ebusgateway.Config) { c.GrowattBMSCANConfig.Interface = c.GrowattPCSCANConfig.Interface }, []fieldbusFamily{fieldbusV104, fieldbusPCS}},
+		"V104 LINK":       {func(c *ebusgateway.Config) { c.GrowattBMSCANConfig.Interface = c.GrowattLINKCANConfig.Interface }, []fieldbusFamily{fieldbusV104, fieldbusLINK}},
+		"PCS LINK":        {func(c *ebusgateway.Config) { c.GrowattLINKCANConfig.Interface = c.GrowattPCSCANConfig.Interface }, []fieldbusFamily{fieldbusPCS, fieldbusLINK}},
+		"triple": {func(c *ebusgateway.Config) {
 			c.GrowattBMSCANConfig.Interface = c.GrowattPCSCANConfig.Interface
 			c.GrowattLINKCANConfig.Interface = c.GrowattPCSCANConfig.Interface
-		},
-		"missing PCS context":  func(c *ebusgateway.Config) { c.GrowattPCSCANConfig.Context = "" },
-		"missing LINK context": func(c *ebusgateway.Config) { c.GrowattLINKCANConfig.Context = "" },
+		}, []fieldbusFamily{fieldbusV104, fieldbusPCS, fieldbusLINK}},
+		"missing PCS context":  {func(c *ebusgateway.Config) { c.GrowattPCSCANConfig.Context = "" }, []fieldbusFamily{fieldbusPCS}},
+		"missing LINK context": {func(c *ebusgateway.Config) { c.GrowattLINKCANConfig.Context = "" }, []fieldbusFamily{fieldbusLINK}},
 	}
-	for name, mutate := range cases {
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			cfg := cx21Combined(t)
-			mutate(&cfg)
-			if instances, err := configuredFieldbusInstances(fieldbusConfigFrom(cfg)); err == nil || len(instances) != 0 {
-				t.Fatalf("invalid configuration reached planning: %v, %v", instances, err)
+			tc.mutate(&cfg)
+			instances, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg))
+			if !slices.Equal(refused, tc.refused) || len(instances) != 3-len(tc.refused) {
+				t.Fatalf("instances = %v, refusals = %v, want refusals %v", instances, refused, tc.refused)
 			}
 		})
 	}
