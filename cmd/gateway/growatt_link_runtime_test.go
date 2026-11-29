@@ -51,7 +51,7 @@ func cx20Config(t *testing.T, name string, index int) ebusgateway.GrowattLINKCon
 	if err != nil {
 		t.Fatal(err)
 	}
-	return ebusgateway.GrowattLINKConfig{Enabled: true, ListenOnlyConfirmed: true, StaleAfter: time.Second, Native: canbusreg.SelectionSpec{Interface: id, Flavor: "link", PCSFlavor: "pcs-standard", ProjectCode: "QAAA", Release: "0011", Direction: "module-to-coordinator", Scope: "local", Bank: "ordinary", Endpoint: "synthetic", Epoch: 1, RouteSet: true, Destination: 244}, SourceSelectors: `[{"source":1,"use_default":true,"contract":"release11"}]`}
+	return ebusgateway.GrowattLINKConfig{Enabled: true, ListenOnlyConfirmed: true, StaleAfter: time.Second, Native: canbusreg.SelectionSpec{Interface: id, Flavor: "link", PCSFlavor: "pcs-standard", ProjectCode: "QAAA", Release: "0011", Direction: "module-to-coordinator", Scope: "local", Bank: "ordinary", Endpoint: "01", Epoch: 1, RouteSet: true, Destination: 244}, SourceSelectors: `[{"source":1,"use_default":true,"contract":"release11"}]`}
 }
 func cx20Association(s canbusreg.Selection, e canbusreg.Evidence) canbusreg.ReplayInput {
 	c := s.SelectionSpecValue()
@@ -222,13 +222,17 @@ func TestCX20IdentityFields(t *testing.T) {
 		"direction":         func(c *canbusreg.SelectionSpec) { c.Direction = "coordinator-to-module" },
 		"scope":             func(c *canbusreg.SelectionSpec) { c.Scope = "aggregate" },
 		"bank":              func(c *canbusreg.SelectionSpec) { c.Bank = "parallel" },
-		"endpoint":          func(c *canbusreg.SelectionSpec) { c.Endpoint = "other" },
-		"group":             func(c *canbusreg.SelectionSpec) { c.Group = "other" },
-		"slot":              func(c *canbusreg.SelectionSpec) { c.Slot = "other" },
+		"endpoint":          func(c *canbusreg.SelectionSpec) { c.Endpoint = "02" },
+		"group":             func(c *canbusreg.SelectionSpec) { c.Group = "1" },
+		"slot":              func(c *canbusreg.SelectionSpec) { c.Slot = "1" },
 		"route-set":         func(c *canbusreg.SelectionSpec) { c.RouteSet = false },
 		"destination":       func(c *canbusreg.SelectionSpec) { c.Destination = 245 },
 		"source":            func(c *canbusreg.SelectionSpec) { c.Source = 2 },
 		"epoch":             func(c *canbusreg.SelectionSpec) { c.Epoch = 2 },
+	}
+	rejectedSelections := map[string]string{
+		"flavor":    "invalid PCS endpoint",
+		"route-set": "explicit LINK route required",
 	}
 	for name, mutate := range mutations {
 		t.Run(name, func(t *testing.T) {
@@ -239,8 +243,12 @@ func TestCX20IdentityFields(t *testing.T) {
 				spec := s.SelectionSpecValue()
 				mutate(&spec)
 				other, err := canbusreg.NewSelection(spec)
-				if err != nil && name != "route-set" {
-					t.Error(err)
+				if want := rejectedSelections[name]; want != "" {
+					if err == nil || !strings.HasPrefix(err.Error(), want) {
+						t.Errorf("selection validation = %v, want %q", err, want)
+					}
+				} else if err != nil {
+					t.Errorf("valid selection mutation: %v", err)
 				}
 				in.Selection = other
 				return in
@@ -328,7 +336,6 @@ func TestCX20CellCountAndGateBoundaries(t *testing.T) {
 }
 func TestCX20PartialStaleAndLastGood(t *testing.T) {
 	c := cx20Config(t, "synthetic0", 7)
-	c.SourceSelectors = `[{"source":1,"use_default":true,"contract":"release11"},{"source":2,"use_default":true,"contract":"release11"}]`
 	r := cx20NewReceiver(c)
 	d, _ := cx20Driver(t, c, func(s canbusreg.Selection, e canbusreg.Evidence) canbusreg.ReplayInput {
 		in := cx20Association(s, e)
@@ -340,6 +347,21 @@ func TestCX20PartialStaleAndLastGood(t *testing.T) {
 		}
 		return in
 	}, r)
+	// The retained config supplies one endpoint. Give the legacy provider two
+	// independently configured selections so each matches its source.
+	peer := c
+	peer.Native.Endpoint = "02"
+	peer.SourceSelectors = `[{"source":2,"use_default":true,"contract":"release11"}]`
+	peerSelections, err := peer.Selections()
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerProvider, err := canbusreg.NewLINKProvider(peerSelections[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.provider.selections = append(d.provider.selections, peerSelections[0])
+	d.provider.providers = append(d.provider.providers, peerProvider)
 	cx20Start(t, d)
 	defer cx20Stop(t, d)
 	cx20Send(t, r, cx20Record(c.Native.Interface, 1, 0x1810, 1, time.Second))
@@ -364,7 +386,7 @@ func TestCX20PartialStaleAndLastGood(t *testing.T) {
 		t.Fatal("partial invalid erased history/sibling")
 	}
 	field := p.Current["cells/cell_2"]
-	if field.Epoch != 1 || field.Endpoint != "synthetic" || field.Raw != field.Evidence.Frame.Bytes() || field.Grade == "" || field.PhysicalQualified {
+	if field.Epoch != 1 || field.Endpoint != "01" || field.Raw != field.Evidence.Frame.Bytes() || field.Grade == "" || field.PhysicalQualified {
 		t.Fatal("evidence lost")
 	}
 	got.Native.Raw[0].Record.Raw[8] = 99

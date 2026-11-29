@@ -1,12 +1,13 @@
-# Independent Growatt PCS and LINK receive runtimes
+# Growatt PCS and LINK host configuration
 
 The gateway accepts explicit PCS and LINK selections through two independent,
-disabled-by-default families. V1.04 keeps its existing flags and behavior.
+disabled-by-default families. The host registers those selections and V1.04
+with the CAN driver.
 Each enabled family requires a different CAN interface; all three require three
 distinct interfaces. Invalid PCS/LINK admission or duplicate interfaces refuses
 the combined CAN configuration before native construction or interface open.
 An open or receive failure on a valid, distinct interface affects its own managed
-driver and cached binding. Other managed drivers continue independently.
+host instance. Other driver instances continue independently.
 
 The native owners define interpretation:
 
@@ -30,7 +31,6 @@ implicit stale-age, source profile, route or association default.
 | --- | --- |
 | `enabled` | `true` to enable only this family |
 | `interface` | Explicit interface name, unique across enabled CAN families |
-| `listen-only-confirmed` | `true`: records an external precondition |
 | `stale-after` | Positive Go duration, such as `2s` |
 | `project-code` | Exact-case project code; LINK uses this only for explicit `use_default` entries |
 | `release` | Explicit four-digit release; LINK uses this only for explicit `use_default` entries |
@@ -68,7 +68,7 @@ The selector input is bounded to 16 KiB.
 Both `-growatt-bms-pcs-can-context` and `-growatt-bms-link-can-context` accept
 one JSON array bounded to 128 KiB. PCS requires exactly one entry. LINK requires
 one entry per selector in the same order, with the same `source`. Every key in
-the following synthetic example is required, including explicit false validity
+the following synthetic LINK example is required, including explicit false validity
 and zero values. Keys are case sensitive; unknown, duplicate, null, incorrectly
 typed or omitted keys are rejected at every depth, as is trailing JSON.
 
@@ -78,9 +78,9 @@ typed or omitted keys are rejected at every depth, as is trailing JSON.
     "source":1,
     "interface_index":7,
     "destination":244,
-    "endpoint":"synthetic",
-    "group":"group",
-    "slot":"slot",
+    "endpoint":"01",
+    "group":"1",
+    "slot":"1",
     "epoch":1,
     "serial_slot":1,
     "serial_slot_valid":true,
@@ -126,13 +126,19 @@ PCS route inputs are explicit even for standard/parallel; extended PCS receives
 an explicit selected route. Direction is fixed by the selected family:
 PCS BMS-to-PCS and LINK module-to-coordinator.
 
-`endpoint`, `group` and `slot` are nonempty, nonsecret operator association
-labels; `epoch` is a positive integer. Do not supply a device serial or private
-identity. Slot/group and serial-slot validity are separate assertions, never
-inferred from a label. The accepted LINK config shares one interface identity,
-route, profile, bank, endpoint/group/slot and epoch across its ordered source
-map. Project/release/contract and the remaining validity inputs can differ by
-source. Conflicting common context is refused.
+PCS uses the endpoint `coordinator`, `participant` or `gateway`. A LINK
+endpoint is the entry's own source as two uppercase hexadecimal digits. For
+example, sources 1 and 2 use endpoints `01` and `02`. Each entry supplies its
+own group and slot. Use a string from `0` through `7` for group and from `0`
+through `255` for slot. Use an empty string when a group or slot is absent.
+Slot, group and serial-slot validity are independent assertions. The epoch
+must be positive.
+
+LINK entries share their interface name and index, peer profile, direction,
+scope, bank, coordinator destination and epoch. Each entry keeps its own
+source, endpoint, group, slot, project, release, contract and association
+assertions. Admission rejects a mismatch in a shared field or an endpoint
+that differs from its entry's source before opening an interface.
 
 The four `gates` correspond to the native four-word measurement input; they do
 not assert complete vector coverage. Cell counts have software bounds 0..16 and
@@ -148,28 +154,24 @@ derived summary context, remain withheld by the native contract.
 
 ## Cached status and safety
 
-Managed identities are `growatt.bms.pcs.can` and `growatt.bms.link.can`, with
-separate sources, lifecycle and failure state. Their admitted bindings read only
-detached native caches under generation-fenced managed leases. Raw payload,
-interface, IDE, DLC/raw DLC, endpoint/group/slot, epoch, sequence, monotonic time,
-field age, grade and last-good state stay with the native observations. Zero,
-absent, invalid, unsupported, stale and conflict remain distinct. No semantic
-cell publication or generic operation/MCP registration is added; eBUS MCP and
-GraphQL contracts are unaffected.
+Configured profiles have separate CAN driver instances in the SemReg host.
+Read native observations through the host's driver namespace. Raw payload,
+interface, route, sequence, field age and evidence remain native. Proven and
+Hypothesis describe protocol interpretation. Physical qualification requires
+separate evidence.
 
-`listen-only-confirmed` does not set or verify controller mode. Process behavior
-cannot prove physical acknowledgement suppression. The composed interfaces have
-receive and close operations only: no transmission, acknowledgement, probing or
-bus configuration. Offline fixtures establish software behavior, not physical
-qualification.
+The startup confirmation flag has been removed. Configuration leaves the
+controller mode to the operator. The driver owns documented commands, and
+transmission on a field bus requires separate operator authorization. Offline
+fixtures establish software behavior.
 
 ## Offline classifier
 
 The existing classifier reads local text or stdin without opening a bus:
 
 ```sh
-go run ./cmd/growatt-can-classify -input synthetic.txt -format json
-go run ./cmd/growatt-can-classify -input - -format text < synthetic.txt
+go run github.com/Project-Helianthus/helianthus-canbusreg/cmd/growatt-can-classify -input synthetic.txt -format json
+go run github.com/Project-Helianthus/helianthus-canbusreg/cmd/growatt-can-classify -input - -format text < synthetic.txt
 ```
 
 Use synthetic/public text. Classifier candidates do not populate runtime flags,

@@ -46,9 +46,10 @@ func (r *cx18Receiver) Close() error {
 func cx18Selection(t *testing.T, link bool) canbusreg.Selection {
 	t.Helper()
 	id, _ := canbus.NewInterfaceIdentity("synthetic0", 7)
-	c := canbusreg.SelectionSpec{Interface: id, Flavor: "pcs-standard", ProjectCode: "QAAA", Release: "0011", Direction: "bms-to-pcs", Scope: "local", Bank: "ordinary", Endpoint: "synthetic", Epoch: 1}
+	c := canbusreg.SelectionSpec{Interface: id, Flavor: "pcs-standard", ProjectCode: "QAAA", Release: "0011", Direction: "bms-to-pcs", Scope: "local", Bank: "ordinary", Endpoint: "coordinator", Epoch: 1}
 	if link {
 		c.Flavor = "link"
+		c.Endpoint = "01"
 		c.PCSFlavor = "pcs-standard"
 		c.Direction = "module-to-coordinator"
 		c.RouteSet = true
@@ -365,6 +366,7 @@ func TestCX18LINKSourceAndDestinationHypotheses(t *testing.T) {
 	s := cx18Selection(t, true)
 	c := s.SelectionSpecValue()
 	c.Source = 2
+	c.Endpoint = "02"
 	c.ProjectCode = "QAAa"
 	c.Release = "9011"
 	c.Choice = "legacy19"
@@ -408,7 +410,7 @@ func TestCX18SelectionIdentityFields(t *testing.T) {
 	mutations := map[string]func(*canbusreg.SelectionSpec){
 		"interface-name":  func(c *canbusreg.SelectionSpec) { c.Interface, _ = canbus.NewInterfaceIdentity("synthetic1", 7) },
 		"interface-index": func(c *canbusreg.SelectionSpec) { c.Interface, _ = canbus.NewInterfaceIdentity("synthetic0", 8) },
-		"flavor":          func(c *canbusreg.SelectionSpec) { c.Flavor = "pcs-parallel" },
+		"flavor":          func(c *canbusreg.SelectionSpec) { c.Flavor = "pcs-extended19" },
 		"pcs-flavor":      func(c *canbusreg.SelectionSpec) { c.PCSFlavor = "pcs-parallel" },
 		"project-code":    func(c *canbusreg.SelectionSpec) { c.ProjectCode = "QAAa" },
 		"release":         func(c *canbusreg.SelectionSpec) { c.Release = "0010" },
@@ -416,7 +418,7 @@ func TestCX18SelectionIdentityFields(t *testing.T) {
 		"direction":       func(c *canbusreg.SelectionSpec) { c.Direction = "pcs-to-bms" },
 		"scope":           func(c *canbusreg.SelectionSpec) { c.Scope = "aggregate" },
 		"bank":            func(c *canbusreg.SelectionSpec) { c.Bank = "parallel" },
-		"endpoint":        func(c *canbusreg.SelectionSpec) { c.Endpoint = "other" },
+		"endpoint":        func(c *canbusreg.SelectionSpec) { c.Endpoint = "participant" },
 		"group":           func(c *canbusreg.SelectionSpec) { c.Group = "1" },
 		"slot":            func(c *canbusreg.SelectionSpec) { c.Slot = "1" },
 		"route-set":       func(c *canbusreg.SelectionSpec) { c.RouteSet = true },
@@ -430,6 +432,12 @@ func TestCX18SelectionIdentityFields(t *testing.T) {
 			c := s.SelectionSpecValue()
 			mutate(&c)
 			different, err := canbusreg.NewSelection(c)
+			if name == "bank" {
+				if !errors.Is(err, canbusreg.ErrSelectionBankPairing) {
+					t.Fatalf("bank-only mismatch was not refused: %v", err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}

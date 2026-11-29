@@ -131,41 +131,28 @@ func cx22Config(t *testing.T, v104 bool) ebusgateway.Config {
 	pcs.Interface, link.Interface = "synthetic-pcs", "synthetic-link"
 	args := append(cx21Flags(t, pcs, false), cx21Flags(t, link, true)...)
 	if v104 {
-		args = append(args, "-growatt-bms-can-enabled", "-growatt-bms-can-interface=synthetic-v104", "-growatt-bms-can-listen-only-confirmed", "-growatt-bms-can-stale-after=1s")
+		args = append(args, "-growatt-bms-can-enabled", "-growatt-bms-can-interface=synthetic-v104", "-growatt-bms-can-stale-after=1s")
 	}
-	return can03Parse(t, args...)
+	return parseGatewayFlags(t, args...)
 }
 func cx22New(t *testing.T, cfg ebusgateway.Config) *cx22Harness {
 	t.Helper()
 	h := &cx22Harness{receivers: map[runtimecontrol.DriverID]*cx22Receiver{}, wrappers: map[runtimecontrol.DriverID]*growattProjectManagedRuntime{}}
+	hub := newTestSemanticHub(t)
 	original := gatewayManagedSidecarDescriptorsFor
-	t.Cleanup(func() { gatewayManagedSidecarDescriptorsFor = original })
+	addProjectSidecarFixtures(t, cfg)
 	if cfg.GrowattBMSCANConfig.Enabled {
 		h.v104 = &cx22V104Receiver{growattBMSCANFakeReceiver: newGrowattBMSCANFakeReceiver(growattBMSCANInterface{Name: cfg.GrowattBMSCANConfig.Interface, Index: 9})}
-		gatewayManagedSidecarDescriptorsFor = func(ds []runtimecontrol.Descriptor) []runtimecontrol.Descriptor {
-			for i := range ds {
-				if ds[i].DriverID == managedGrowattCANID {
-					adapter := ds[i].Adapter
-					ds[i].Adapter = runtimecontrol.NewAdapter(func(ctx context.Context, c runtimecontrol.Construction) (*growattBMSCANManagedDriver, error) {
-						native, err := adapter.Construct(ctx, c)
-						if err != nil {
-							return nil, err
-						}
-						d := native.(*growattBMSCANManagedDriver)
-						d.open = func(name string) (growattBMSCANReceiver, error) {
-							if name != h.v104.Identity().Name {
-								return nil, errors.New("wrong V104 interface")
-							}
-							return h.v104, nil
-						}
-						return d, nil
-					})
-				}
+		adapter := newGrowattBMSCANManagedFactory(cfg.GrowattBMSCANConfig, func(name string) (growattBMSCANReceiver, error) {
+			if name != h.v104.Identity().Name {
+				return nil, errors.New("wrong V104 interface")
 			}
-			return ds
-		}
+			return h.v104, nil
+		})
+		addSidecarFixtures(t, sidecarFixture(managedGrowattCANID, "", adapter))
 	}
-	sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), "", nil, nil)
+	sidecars := prepareManagedSidecars(context.Background(), cfg, hub, "", nil, nil)
+	gatewayManagedSidecarDescriptorsFor = original
 	h.b = &managedSidecarBindings{sidecars: sidecars}
 	for _, id := range []runtimecontrol.DriverID{managedGrowattPCSID, managedGrowattLINKID} {
 		s := h.b.entry(id)
@@ -339,7 +326,7 @@ func TestCX22ClassificationDoesNotAdmit(t *testing.T) {
 			case "wrong-dlc":
 				input = strings.Replace(input, "313#0000000000000000", "313#00000000000000", 1)
 			}
-			cfg := can03Parse(t)
+			cfg := parseGatewayFlags(t)
 			before := cfg
 			result, err := growattcanclassify.Classify(strings.NewReader(input), growattcanclassify.Options{})
 			if err != nil {
@@ -401,7 +388,7 @@ func TestCX22ComposedThreeFamiliesAndTwoProviderIsolation(t *testing.T) {
 				if v.Numerator != want || v.Denominator != f.Cells.Denominator || v.Status != "accepted" || v.Unit != "mV" {
 					t.Fatal(v)
 				}
-				if v.Epoch != 1 || v.Endpoint != "synthetic" || v.Group != "group" || v.Slot != "slot" || v.Evidence.Interface != linkRecord.Interface || v.Evidence.Sequence != 1 || v.Evidence.Monotonic != time.Second || v.Raw != v.Evidence.Frame.Bytes() || v.Grade == "" || v.Age < 0 || v.PhysicalQualified {
+				if v.Epoch != 1 || v.Endpoint != "01" || v.Group != "1" || v.Slot != "1" || v.Evidence.Interface != linkRecord.Interface || v.Evidence.Sequence != 1 || v.Evidence.Monotonic != time.Second || v.Raw != v.Evidence.Frame.Bytes() || v.Grade == "" || v.Age < 0 || v.PhysicalQualified {
 					t.Fatal("native evidence lost", v)
 				}
 				if !v.Evidence.Frame.ID().Extended() || v.Evidence.Frame.ID().Value() != 0x1810f401 {
@@ -693,7 +680,7 @@ func TestCX22IndependentValidityAndCountBoundaries(t *testing.T) {
 				} else {
 					c.Sensors.Count = count
 				}
-				cfg.GrowattLINKCANConfig.Context = cx21JSON(t, []growattProjectContext{c})
+				cfg.GrowattLINKCANConfig.Context = cx21JSON(t, []projectRouteContext{c})
 				if count == 0 || count > maximum {
 					if _, err := admitGrowattProject(cfg.GrowattLINKCANConfig, true); err == nil {
 						t.Fatal("invalid count accepted")
@@ -741,7 +728,7 @@ func TestCX22IndependentValidityAndCountBoundaries(t *testing.T) {
 			default:
 				c.Cells.Gates[0].Status = name
 			}
-			cfg.GrowattLINKCANConfig.Context = cx21JSON(t, []growattProjectContext{c})
+			cfg.GrowattLINKCANConfig.Context = cx21JSON(t, []projectRouteContext{c})
 			if name == "age-negative" {
 				if _, err := admitGrowattProject(cfg.GrowattLINKCANConfig, true); err == nil {
 					t.Fatal("negative age admitted")
@@ -1045,7 +1032,7 @@ func TestCX22StaleContributorCannotRenewMean(t *testing.T) {
 			cfg := cx22Config(t, false)
 			c := cx21Context(1)
 			c.Cells.Count = 1
-			cfg.GrowattLINKCANConfig.Context = cx21JSON(t, []growattProjectContext{c})
+			cfg.GrowattLINKCANConfig.Context = cx21JSON(t, []projectRouteContext{c})
 			h := cx22New(t, cfg)
 			h.start(t, managedGrowattLINKID)
 			r := cx22Record(t, h.receivers[managedGrowattLINKID].id, 0x9810f401, 1, time.Second, cx22Load(t).Cells.Payload)
@@ -1125,7 +1112,7 @@ func TestCX22SameAddressOnIndependentInterfaces(t *testing.T) {
 	cfg := cx22Config(t, false)
 	cfg.GrowattPCSCANConfig.Interface = "synthetic-pcs-b"
 	cfg.GrowattLINKCANConfig.Interface = "synthetic-b"
-	contexts := []growattProjectContext{cx21Context(1)}
+	contexts := []projectRouteContext{cx21Context(1)}
 	contexts[0].InterfaceIndex = 8
 	cfg.GrowattLINKCANConfig.Context = cx21JSON(t, contexts)
 	second := cx22New(t, cfg)
@@ -1152,8 +1139,9 @@ func TestCX22TopologyAssociationWithholdsConfirmation(t *testing.T) {
 	cfg.GrowattPCSCANConfig.Release = "9011"
 	cfg.GrowattPCSCANConfig.NativeContract = "release11"
 	c := cx21Context(1)
+	c.Endpoint = "coordinator"
 	c.TopologyAssociated = false
-	cfg.GrowattPCSCANConfig.Context = cx21JSON(t, []growattProjectContext{c})
+	cfg.GrowattPCSCANConfig.Context = cx21JSON(t, []projectRouteContext{c})
 	h := cx22New(t, cfg)
 	h.start(t, managedGrowattPCSID)
 	r := cx22Record(t, h.receivers[managedGrowattPCSID].id, 0x333, 1, time.Second, "0101110000000000")

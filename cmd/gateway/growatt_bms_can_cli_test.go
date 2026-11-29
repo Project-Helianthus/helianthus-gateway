@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,7 +17,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 )
 
-func can03Parse(t *testing.T, args ...string) ebusgateway.Config {
+func parseGatewayFlags(t *testing.T, args ...string) ebusgateway.Config {
 	t.Helper()
 	cfg := ebusgateway.DefaultConfig()
 	fs := flag.NewFlagSet("gateway", flag.ContinueOnError)
@@ -28,16 +29,16 @@ func can03Parse(t *testing.T, args ...string) ebusgateway.Config {
 }
 
 func TestCAN03FlagsDefaultsParsingAndHelp(t *testing.T) {
-	if cfg := can03Parse(t); cfg.GrowattBMSCANConfig != (ebusgateway.GrowattBMSCANConfig{}) {
+	if cfg := parseGatewayFlags(t); cfg.GrowattBMSCANConfig != (ebusgateway.GrowattBMSCANConfig{}) {
 		t.Fatalf("default CAN config = %+v", cfg.GrowattBMSCANConfig)
 	}
-	cfg := can03Parse(t, "-growatt-bms-can-enabled", "-growatt-bms-can-interface=can7", "-growatt-bms-can-listen-only-confirmed", "-growatt-bms-can-stale-after=1750ms")
-	want := ebusgateway.GrowattBMSCANConfig{Enabled: true, Interface: "can7", ListenOnlyConfirmed: true, StaleAfter: 1750 * time.Millisecond}
+	cfg := parseGatewayFlags(t, "-growatt-bms-can-enabled", "-growatt-bms-can-interface=can7", "-growatt-bms-can-stale-after=1750ms")
+	want := ebusgateway.GrowattBMSCANConfig{Enabled: true, Interface: "can7", StaleAfter: 1750 * time.Millisecond}
 	if cfg.GrowattBMSCANConfig != want {
 		t.Fatalf("CAN config = %+v; want %+v", cfg.GrowattBMSCANConfig, want)
 	}
 	// A second independent parse must neither inherit nor overwrite the first.
-	other := can03Parse(t, "-growatt-bms-can-enabled=false", "-growatt-bms-can-interface=can8", "-growatt-bms-can-listen-only-confirmed=false", "-growatt-bms-can-stale-after=3s")
+	other := parseGatewayFlags(t, "-growatt-bms-can-enabled=false", "-growatt-bms-can-interface=can8", "-growatt-bms-can-stale-after=3s")
 	if other.GrowattBMSCANConfig != (ebusgateway.GrowattBMSCANConfig{Interface: "can8", StaleAfter: 3 * time.Second}) || cfg.GrowattBMSCANConfig != want {
 		t.Fatal("flag sets did not retain independent typed configurations")
 	}
@@ -48,7 +49,7 @@ func TestCAN03FlagsDefaultsParsingAndHelp(t *testing.T) {
 	if err := fs.Parse([]string{"--help"}); !errors.Is(err, flag.ErrHelp) {
 		t.Fatalf("help = %v", err)
 	}
-	for _, name := range []string{"growatt-bms-can-enabled", "growatt-bms-can-interface", "growatt-bms-can-listen-only-confirmed", "growatt-bms-can-stale-after"} {
+	for _, name := range []string{"growatt-bms-can-enabled", "growatt-bms-can-interface", "growatt-bms-can-stale-after"} {
 		if !strings.Contains(help.String(), "-"+name) {
 			t.Errorf("help lacks %s", name)
 		}
@@ -63,13 +64,12 @@ func TestCAN03FlagsDefaultsParsingAndHelp(t *testing.T) {
 }
 
 func TestCAN03ManagedConfigurationRefusesBeforeOpen(t *testing.T) {
-	valid := growattBMSCANConfig{Enabled: true, Interface: "can7", ListenOnlyConfirmed: true, StaleAfter: time.Second}
+	valid := growattBMSCANConfig{Enabled: true, Interface: "can7", StaleAfter: time.Second}
 	for _, tc := range []struct {
 		name   string
 		mutate func(*growattBMSCANConfig)
 		want   error
 	}{
-		{"listen-only", func(c *growattBMSCANConfig) { c.ListenOnlyConfirmed = false }, errGrowattBMSCANListenOnly},
 		{"interface", func(c *growattBMSCANConfig) { c.Interface = "" }, errGrowattBMSCANConfig},
 		{"zero stale", func(c *growattBMSCANConfig) { c.StaleAfter = 0 }, errGrowattBMSCANConfig},
 		{"negative stale", func(c *growattBMSCANConfig) { c.StaleAfter = -time.Second }, errGrowattBMSCANConfig},
@@ -95,13 +95,34 @@ func TestCAN03ManagedConfigurationRefusesBeforeOpen(t *testing.T) {
 	}
 }
 
-func can03FakeOpener(t *testing.T, failAttempts int32) *atomic.Int32 {
+// The retained lifecycle fixtures inject the former sidecar descriptors.
+func addSidecarFixtures(t *testing.T, fixtures ...runtimecontrol.Descriptor) {
 	t.Helper()
 	original := gatewayManagedSidecarDescriptorsFor
+	t.Cleanup(func() { gatewayManagedSidecarDescriptorsFor = original })
+	gatewayManagedSidecarDescriptorsFor = func(descriptors []runtimecontrol.Descriptor) []runtimecontrol.Descriptor {
+		return append(original(descriptors), fixtures...)
+	}
+}
+
+func sidecarFixture(id runtimecontrol.DriverID, guid string, adapter runtimecontrol.LifecycleAdapter) runtimecontrol.Descriptor {
+	source := string(id)
+	if guid != "" {
+		source += ":" + guid
+	}
+	return runtimecontrol.Descriptor{
+		Format: runtimecontrol.DescriptorFormatV1, DriverID: id, Direction: runtimecontrol.DirectionSouthbound,
+		Disposition: runtimecontrol.DispositionEnabled, Sources: []runtimecontrol.SourceID{runtimecontrol.SourceID(source)},
+		NativeContract: runtimecontrol.NativeContractRef{Owner: "example.org/fixture", Contract: "Fixture", Version: "devel"},
+		Adapter:        adapter,
+	}
+}
+
+func can03FakeOpener(t *testing.T, cfg growattBMSCANConfig, guid string, failAttempts int32) *atomic.Int32 {
+	t.Helper()
 	var mu sync.Mutex
 	var receivers []*growattBMSCANFakeReceiver
 	t.Cleanup(func() {
-		gatewayManagedSidecarDescriptorsFor = original
 		mu.Lock()
 		defer mu.Unlock()
 		for _, receiver := range receivers {
@@ -112,7 +133,7 @@ func can03FakeOpener(t *testing.T, failAttempts int32) *atomic.Int32 {
 	})
 	var opens atomic.Int32
 	opener := func(name string) (growattBMSCANReceiver, error) {
-		if name != "can7" {
+		if name != cfg.Interface {
 			t.Errorf("open name = %q", name)
 		}
 		if opens.Add(1) <= failAttempts {
@@ -124,50 +145,20 @@ func can03FakeOpener(t *testing.T, failAttempts int32) *atomic.Int32 {
 		mu.Unlock()
 		return receiver, nil
 	}
-	gatewayManagedSidecarDescriptorsFor = func(descriptors []runtimecontrol.Descriptor) []runtimecontrol.Descriptor {
-		for i := range descriptors {
-			if descriptors[i].DriverID == managedGrowattCANID {
-				adapter := descriptors[i].Adapter
-				descriptors[i].Adapter = runtimecontrol.NewAdapter(func(ctx context.Context, c runtimecontrol.Construction) (*growattBMSCANManagedDriver, error) {
-					native, err := adapter.Construct(ctx, c)
-					if err != nil {
-						return nil, err
-					}
-					driver, ok := native.(*growattBMSCANManagedDriver)
-					if !ok {
-						return nil, errors.New("CAN descriptor lost managed driver")
-					}
-					want := growattBMSCANConfig{Enabled: true, Interface: "can7", ListenOnlyConfirmed: true, StaleAfter: 2 * time.Second}
-					if driver.config.ListenOnlyConfirmed && driver.config != want {
-						t.Errorf("composed CAN config = %+v; want %+v", driver.config, want)
-					}
-					driver.open = opener
-					return driver, nil
-				})
-			}
-		}
-		return descriptors
-	}
+	addSidecarFixtures(t, sidecarFixture(managedGrowattCANID, guid, newGrowattBMSCANManagedFactory(cfg, opener)))
 
 	return &opens
 }
 
 func TestCAN03DisabledCompositionIsInert(t *testing.T) {
 	logs := captureIssue1367Logs(t)
-	cfg := can03Parse(t)
-	sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), rctlGUID, nil, nil)
-	for _, entry := range sidecars.entries {
-		if entry.descriptor.DriverID == managedGrowattCANID {
-			if entry.descriptor.Disposition != runtimecontrol.DispositionDisabled || entry.runtime != nil || entry.withheld != nil {
-				t.Fatal("default disabled CAN constructed or refused")
-			}
-			if strings.Contains(logs.text(), "Growatt BMS CAN configuration refused") {
-				t.Fatal("default disabled CAN emitted a configuration refusal")
-			}
-			return
-		}
+	cfg := parseGatewayFlags(t)
+	if instances := configuredDriverInstances(fieldbusConfigFrom(cfg)); len(instances) != 0 {
+		t.Fatal("disabled configuration produced a host instance")
 	}
-	t.Fatal("CAN descriptor absent")
+	if strings.Contains(logs.text(), "driver configuration refused") {
+		t.Fatal("default disabled configuration emitted a refusal")
+	}
 }
 
 func TestCAN03DisabledActiveFieldsAreRefusedBeforeConstruction(t *testing.T) {
@@ -176,48 +167,20 @@ func TestCAN03DisabledActiveFieldsAreRefusedBeforeConstruction(t *testing.T) {
 		args []string
 	}{
 		{"interface", []string{"-growatt-bms-can-interface=can7"}},
-		{"listen-only", []string{"-growatt-bms-can-listen-only-confirmed"}},
 		{"stale-after", []string{"-growatt-bms-can-stale-after=2s"}},
 		{"negative stale-after", []string{"-growatt-bms-can-stale-after=-1s"}},
-		{"all active fields", []string{"-growatt-bms-can-enabled=false", "-growatt-bms-can-interface=can7", "-growatt-bms-can-listen-only-confirmed", "-growatt-bms-can-stale-after=2s"}},
+		{"all active fields", []string{"-growatt-bms-can-enabled=false", "-growatt-bms-can-interface=can7", "-growatt-bms-can-stale-after=2s"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := captureIssue1367Logs(t)
-			original := gatewayManagedSidecarDescriptorsFor
-			t.Cleanup(func() { gatewayManagedSidecarDescriptorsFor = original })
-			gatewayManagedSidecarDescriptorsFor = func(descriptors []runtimecontrol.Descriptor) []runtimecontrol.Descriptor {
-				for i := range descriptors {
-					if descriptors[i].DriverID == managedGrowattCANID {
-						descriptors[i].Adapter = runtimecontrol.NewAdapter(func(context.Context, runtimecontrol.Construction) (*growattBMSCANManagedDriver, error) {
-							t.Fatal("disabled active CAN configuration constructed a native driver")
-							return nil, nil
-						})
-					}
-				}
-				return descriptors
+			cfg := fieldbusConfigFrom(parseGatewayFlags(t, tc.args...))
+			instances, err := configuredFieldbusInstances(cfg)
+			if len(instances) != 0 || !errors.Is(err, errGrowattBMSCANDisabledConfig) {
+				t.Fatalf("instances = %v, error = %v; want disabled active-fields refusal", instances, err)
 			}
-			cfg := can03Parse(t, tc.args...)
-			sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), rctlGUID, nil, nil)
-			var can *managedSidecar
-			for _, entry := range sidecars.entries {
-				if entry.descriptor.DriverID == managedGrowattCANID {
-					can = entry
-				}
-			}
-			if can == nil {
-				t.Fatal("CAN descriptor absent")
-			}
-			if can.descriptor.Disposition != runtimecontrol.DispositionDisabled || can.runtime != nil {
-				t.Fatal("invalid disabled configuration changed host eligibility or constructed a runtime")
-			}
-			if !errors.Is(can.withheld, errGrowattBMSCANDisabledConfig) {
-				t.Errorf("withheld = %v; want disabled active-fields refusal", can.withheld)
-			}
-			if err := can.Start(context.Background(), runtimecontrol.LifecycleCorrelation{}); !errors.Is(err, errGrowattBMSCANDisabledConfig) {
-				t.Errorf("start = %v; want disabled active-fields refusal", err)
-			}
-			if !strings.Contains(logs.text(), "Growatt BMS CAN configuration refused: disabled observer contains active fields reason=CONFIG_INVALID") {
-				t.Error("startup did not deliver the categorical configuration-refusal diagnostic")
+			configuredDriverInstances(cfg)
+			if !strings.Contains(logs.text(), "driver configuration refused") {
+				t.Error("startup did not report the configuration refusal")
 			}
 			if strings.Contains(logs.text(), "can7") {
 				t.Error("configuration-refusal diagnostic leaked the configured interface")
@@ -226,84 +189,55 @@ func TestCAN03DisabledActiveFieldsAreRefusedBeforeConstruction(t *testing.T) {
 	}
 }
 
-func TestCAN03FixedOwnershipPrecedesConfigurableRS485(t *testing.T) {
+func TestCAN03HostInstanceDoesNotReserveTheLegacySource(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
-		name := "disabled RS485"
-		if enabled {
-			name = "enabled RS485"
-		}
-		t.Run(name, func(t *testing.T) {
-			opens := can03FakeOpener(t, 0)
-			factory := gatewayManagedSidecarDescriptorsFor
+		t.Run(fmt.Sprint(enabled), func(t *testing.T) {
+			cfg := parseGatewayFlags(t, "-growatt-bms-can-enabled", "-growatt-bms-can-interface=can7", "-growatt-bms-can-stale-after=2s")
+			cfg.ModbusTCPConfig.GrowattBMSRS485.Enabled = enabled
+			source := runtimecontrol.SourceID(string(managedGrowattCANID) + ":" + rctlGUID)
+			cfg.ModbusTCPConfig.GrowattBMSRS485.SourceID = string(source)
+
+			original := gatewayManagedSidecarDescriptorsFor
+			t.Cleanup(func() { gatewayManagedSidecarDescriptorsFor = original })
 			gatewayManagedSidecarDescriptorsFor = func(descriptors []runtimecontrol.Descriptor) []runtimecontrol.Descriptor {
-				descriptors = factory(descriptors)
 				for i := range descriptors {
 					if descriptors[i].DriverID == managedGrowattID {
 						descriptors[i].Adapter = runtimecontrol.NewAdapter(func(context.Context, runtimecontrol.Construction) (*m06Runtime, error) {
-							t.Error("colliding RS485 configuration constructed a runtime")
-							return nil, errors.New("colliding RS485 must be withheld")
+							return &m06Runtime{}, nil
 						})
 					}
 				}
 				return descriptors
 			}
-			var sidecars *managedSidecars
-			process := newRCtlEnv(t).start(rctlProcessOptions{
-				config: func(cfg *ebusgateway.Config) {
-					cfg.GrowattBMSCANConfig = growattBMSCANConfig{Enabled: true, Interface: "can7", ListenOnlyConfirmed: true, StaleAfter: 2 * time.Second}
-					cfg.ModbusTCPConfig.GrowattBMSRS485.Enabled = enabled
-					cfg.ModbusTCPConfig.GrowattBMSRS485.SourceID = string(managedGrowattCANID) + ":" + rctlGUID
-				},
-				mutate: func(opts *gatewayRuntimeControlOptions) { sidecars = opts.Sidecars },
-			})
-			defer process.stop()
-			bindings := &managedSidecarBindings{sidecars: sidecars}
-			if err := bindings.entry(managedGrowattCANID).withheld; err != nil {
-				t.Fatalf("fixed CAN ownership refused: %v", err)
-			}
-			if err := bindings.entry(managedGrowattID).withheld; !errors.Is(err, runtimecontrol.ErrDuplicateSourceID) {
-				t.Fatalf("RS485 refusal = %v; want duplicate source ownership", err)
-			}
+			sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), rctlGUID, nil, nil)
 			owners := 0
 			for _, entry := range sidecars.registry.List().Drivers {
-				for _, source := range entry.Sources {
-					if source == runtimecontrol.SourceID(string(managedGrowattCANID)+":"+rctlGUID) {
+				for _, registered := range entry.Sources {
+					if registered == source {
 						owners++
-						if entry.DriverID != managedGrowattCANID {
-							t.Fatalf("fixed CAN source owned by %s", entry.DriverID)
+						if entry.DriverID != managedGrowattID {
+							t.Fatalf("legacy source owned by %s", entry.DriverID)
 						}
 					}
 				}
 			}
 			if owners != 1 {
-				t.Fatalf("CAN source owners = %d; want exactly one", owners)
+				t.Fatalf("source owners = %d; want exactly one", owners)
 			}
-			m06Wait(t, func() bool {
-				status, err := process.control.Service().Get(managedGrowattCANID)
-				return err == nil && status.ObservedState == drivermanager.ObservedRunning
-			})
-			if opens.Load() != 1 {
-				t.Fatalf("CAN opens = %d; want one", opens.Load())
+			instances, err := configuredFieldbusInstances(fieldbusConfigFrom(cfg))
+			if err != nil || len(instances) != 1 {
+				t.Fatalf("host instances = %v, error = %v", instances, err)
 			}
-			want := drivermanager.ObservedDisabled
-			if enabled {
-				want = drivermanager.ObservedFailed
-			}
-			m06Wait(t, func() bool {
-				status, err := process.control.Service().Get(managedGrowattID)
-				return err == nil && status.Enabled == enabled && status.ObservedState == want
-			})
 		})
 	}
 }
 
 func TestCAN03StartupCompositionRetriesAndLifecycle(t *testing.T) {
 	// Inject the only descriptor opener. No physical interface is inspected.
-	opens := can03FakeOpener(t, 1)
-	cfg := can03Parse(t, "-growatt-bms-can-enabled", "-growatt-bms-can-interface=can7", "-growatt-bms-can-listen-only-confirmed", "-growatt-bms-can-stale-after=2s")
+	cfg := parseGatewayFlags(t, "-growatt-bms-can-enabled", "-growatt-bms-can-interface=can7", "-growatt-bms-can-stale-after=2s")
 	env := newRCtlEnv(t)
+	opens := can03FakeOpener(t, cfg.GrowattBMSCANConfig, env.guid, 1)
 	process := env.start(rctlProcessOptions{
-		config: func(c *ebusgateway.Config) { c.GrowattBMSCANConfig = cfg.GrowattBMSCANConfig },
 		mutate: func(opts *gatewayRuntimeControlOptions) {
 			for _, entry := range opts.Sidecars.entries {
 				if entry.descriptor.DriverID == managedGrowattCANID {
@@ -363,20 +297,22 @@ func TestCAN03StartupCompositionRetriesAndLifecycle(t *testing.T) {
 func TestCAN03StartupFailurePolicy(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
-		confirmed    bool
+		validConfig  bool
 		failAttempts int32
 		wantOpens    int32
 		wantReason   drivermanager.ReasonCode
 	}{
-		{"listen-only refusal", false, 0, 0, drivermanager.ReasonConfigInvalid},
+		{"invalid freshness window", false, 0, 0, drivermanager.ReasonConfigInvalid},
 		{"receiver retry exhaustion", true, 100, 3, drivermanager.ReasonProviderUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			opens := can03FakeOpener(t, tc.failAttempts)
-			cfg := can03Parse(t, "-growatt-bms-can-enabled", "-growatt-bms-can-interface=can7", "-growatt-bms-can-stale-after=2s")
-			cfg.GrowattBMSCANConfig.ListenOnlyConfirmed = tc.confirmed
-			process := newRCtlEnv(t).start(rctlProcessOptions{
-				config: func(c *ebusgateway.Config) { c.GrowattBMSCANConfig = cfg.GrowattBMSCANConfig },
+			cfg := growattBMSCANEnabledConfig()
+			if !tc.validConfig {
+				cfg.StaleAfter = 0
+			}
+			env := newRCtlEnv(t)
+			opens := can03FakeOpener(t, cfg, env.guid, tc.failAttempts)
+			process := env.start(rctlProcessOptions{
 				mutate: func(opts *gatewayRuntimeControlOptions) {
 					for _, entry := range opts.Sidecars.entries {
 						if entry.descriptor.DriverID == managedGrowattCANID {
@@ -400,7 +336,7 @@ func TestCAN03StartupFailurePolicy(t *testing.T) {
 				}
 			}
 			wantBackoffs := 0
-			if tc.confirmed {
+			if tc.validConfig {
 				wantBackoffs = 2
 			}
 			if backoffs != wantBackoffs {
@@ -469,42 +405,27 @@ func TestCAN03ReceiveFailureReachesLifecycleAndRestart(t *testing.T) {
 			name = "during startup"
 		}
 		t.Run(name, func(t *testing.T) {
-			original := gatewayManagedSidecarDescriptorsFor
-			t.Cleanup(func() { gatewayManagedSidecarDescriptorsFor = original })
 			constructed := make(chan *growattBMSCANManagedDriver, 1)
 			opened := make(chan *growattBMSCANFakeReceiver, 2)
 			openCount := 0
-			gatewayManagedSidecarDescriptorsFor = func(descriptors []runtimecontrol.Descriptor) []runtimecontrol.Descriptor {
-				for i := range descriptors {
-					if descriptors[i].DriverID != managedGrowattCANID {
-						continue
+			env := newRCtlEnv(t)
+			adapter := runtimecontrol.NewAdapter(func(context.Context, runtimecontrol.Construction) (*growattBMSCANManagedDriver, error) {
+				driver := &growattBMSCANManagedDriver{config: growattBMSCANEnabledConfig()}
+				driver.open = func(string) (growattBMSCANReceiver, error) {
+					receiver := newGrowattBMSCANFakeReceiver(growattBMSCANTestInterface)
+					opened <- receiver
+					openCount++
+					if early && openCount == 1 {
+						receiver.failures = make(chan error, 1)
+						receiver.failures <- errors.New("synthetic immediate receive failure")
 					}
-					adapter := descriptors[i].Adapter
-					descriptors[i].Adapter = runtimecontrol.NewAdapter(func(ctx context.Context, c runtimecontrol.Construction) (*growattBMSCANManagedDriver, error) {
-						native, err := adapter.Construct(ctx, c)
-						if err != nil {
-							return nil, err
-						}
-						driver := native.(*growattBMSCANManagedDriver)
-						driver.open = func(string) (growattBMSCANReceiver, error) {
-							receiver := newGrowattBMSCANFakeReceiver(growattBMSCANTestInterface)
-							opened <- receiver
-							openCount++
-							if early && openCount == 1 {
-								receiver.failures = make(chan error, 1)
-								receiver.failures <- errors.New("synthetic immediate receive failure")
-							}
-							return receiver, nil
-						}
-						constructed <- driver
-						return driver, nil
-					})
+					return receiver, nil
 				}
-				return descriptors
-			}
-			process := newRCtlEnv(t).start(rctlProcessOptions{
-				config: func(c *ebusgateway.Config) { c.GrowattBMSCANConfig = growattBMSCANEnabledConfig() },
+				constructed <- driver
+				return driver, nil
 			})
+			addSidecarFixtures(t, sidecarFixture(managedGrowattCANID, env.guid, adapter))
+			process := env.start(rctlProcessOptions{})
 			driver := <-constructed
 			service := process.control.Service()
 			wait := func(state drivermanager.ObservedState) runtimecontrol.DriverStatus {

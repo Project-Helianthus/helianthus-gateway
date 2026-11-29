@@ -40,7 +40,6 @@ const (
 var (
 	errGrowattBMSCANConfig         = errors.New("enabled Growatt BMS CAN configuration is incomplete")
 	errGrowattBMSCANDisabledConfig = errors.New("disabled Growatt BMS CAN configuration contains active fields")
-	errGrowattBMSCANListenOnly     = errors.New("growatt BMS CAN controller listen-only precondition is not recorded")
 	errGrowattBMSCANIdentity       = errors.New("growatt BMS CAN receiver identity does not match the configured interface")
 	errGrowattBMSCANRecord         = errors.New("growatt BMS CAN record rejected")
 	errGrowattBMSCANReceiveStopped = errors.New("growatt BMS CAN receive loop stopped")
@@ -138,9 +137,6 @@ func startGrowattBMSCANDriverWithReceiver(config growattBMSCANConfig, open func(
 	}
 	if !validGrowattBMSCANInterfaceName(config.Interface) || config.StaleAfter <= 0 || open == nil {
 		return nil, nil, errGrowattBMSCANConfig
-	}
-	if !config.ListenOnlyConfirmed {
-		return nil, nil, errGrowattBMSCANListenOnly
 	}
 	receiver, err := open(config.Interface)
 	if err != nil {

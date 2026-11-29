@@ -1,0 +1,483 @@
+[
+  {
+    "name": "v104",
+    "gateway_options": {
+      "growatt-bms-can-enabled": true,
+      "growatt-bms-can-interface": "synthetic-v104",
+      "growatt-bms-can-stale-after": "1750ms"
+    },
+    "instance": {
+      "kind": "canbusreg",
+      "instance": "growatt-bms-can-v104",
+      "enabled": true,
+      "transport": {
+        "interface": "synthetic-v104"
+      },
+      "options": {
+        "profile": "growatt-bms-can-v104",
+        "cache_age": 1750000000
+      }
+    }
+  },
+  {
+    "name": "pcs-standard",
+    "gateway_options": {
+      "growatt-bms-pcs-can-enabled": true,
+      "growatt-bms-pcs-can-interface": "synthetic-pcs",
+      "growatt-bms-pcs-can-stale-after": "2s",
+      "growatt-bms-pcs-can-project-code": "QAAA",
+      "growatt-bms-pcs-can-release": "0011",
+      "growatt-bms-pcs-can-native-profile": "standard",
+      "growatt-bms-pcs-can-scope": "local",
+      "growatt-bms-pcs-can-bank": "ordinary",
+      "growatt-bms-pcs-can-context": [
+        {
+          "source": 1,
+          "destination": 244,
+          "endpoint": "coordinator",
+          "group": "1",
+          "slot": "1",
+          "epoch": 1,
+          "interface_index": 7,
+          "serial_slot": 1,
+          "serial_slot_valid": true,
+          "native_slot": 1,
+          "native_group": 1,
+          "slot_valid": true,
+          "group_valid": true,
+          "publisher_resolved": true,
+          "measurement_valid": true,
+          "temperature_valid": true,
+          "topology_associated": true,
+          "field_age": "0s",
+          "cells": {
+            "count": 8,
+            "count_valid": true,
+            "gates": [
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"}
+            ]
+          },
+          "sensors": {
+            "count": 4,
+            "count_valid": true,
+            "gates": [
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"}
+            ]
+          }
+        }
+      ],
+      "growatt-bms-pcs-can-native-contract": "release11"
+    },
+    "instance": {
+      "kind": "canbusreg",
+      "instance": "growatt-bms-can-pcs",
+      "enabled": true,
+      "transport": {
+        "interface": "synthetic-pcs"
+      },
+      "options": {
+        "profile": "growatt-bms-can-pcs",
+        "cache_age": 2000000000,
+        "pcs": {
+          "flavor": "pcs-standard",
+          "project_code": "QAAA",
+          "release": "0011",
+          "direction": "bms-to-pcs",
+          "scope": "local",
+          "bank": "ordinary",
+          "route_set": true,
+          "source": 1,
+          "destination": 244,
+          "endpoint": "coordinator",
+          "group": "1",
+          "slot": "1",
+          "epoch": 1,
+          "choice": "release11"
+        },
+        "context": [
+          {
+            "interface_index": 7,
+            "serial_slot": 1,
+            "serial_slot_valid": true,
+            "native_slot": 1,
+            "native_group": 1,
+            "slot_valid": true,
+            "group_valid": true,
+            "publisher_resolved": true,
+            "measurement_valid": true,
+            "temperature_valid": true,
+            "topology_associated": true,
+            "field_age": "0s",
+            "cells": {
+              "count": 8,
+              "count_valid": true,
+              "gates": [
+                {"configured": true, "valid": true, "status": "", "age": "0s"},
+                {"configured": true, "valid": true, "status": "", "age": "0s"},
+                {"configured": true, "valid": true, "status": "", "age": "0s"},
+                {"configured": true, "valid": true, "status": "", "age": "0s"}
+              ]
+            },
+            "sensors": {
+              "count": 4,
+              "count_valid": true,
+              "gates": [
+                {"configured": true, "valid": true, "status": "", "age": "0s"},
+                {"configured": true, "valid": true, "status": "", "age": "0s"},
+                {"configured": true, "valid": true, "status": "", "age": "0s"},
+                {"configured": true, "valid": true, "status": "", "age": "0s"}
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "pcs-extended",
+    "gateway_options": {
+      "growatt-bms-pcs-can-enabled": true,
+      "growatt-bms-pcs-can-interface": "synthetic-ext",
+      "growatt-bms-pcs-can-stale-after": "3s",
+      "growatt-bms-pcs-can-project-code": "QAAA",
+      "growatt-bms-pcs-can-release": "0006",
+      "growatt-bms-pcs-can-native-profile": "extended19",
+      "growatt-bms-pcs-can-scope": "local",
+      "growatt-bms-pcs-can-bank": "ordinary",
+      "growatt-bms-pcs-can-context": [
+        {
+          "source": 2,
+          "destination": 242,
+          "endpoint": "participant",
+          "group": "2",
+          "slot": "3",
+          "epoch": 4,
+          "interface_index": 8,
+          "serial_slot": 1,
+          "serial_slot_valid": true,
+          "native_slot": 1,
+          "native_group": 1,
+          "slot_valid": true,
+          "group_valid": true,
+          "publisher_resolved": true,
+          "measurement_valid": true,
+          "temperature_valid": true,
+          "topology_associated": true,
+          "field_age": "0s",
+          "cells": {
+            "count": 8,
+            "count_valid": true,
+            "gates": [
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"}
+            ]
+          },
+          "sensors": {
+            "count": 4,
+            "count_valid": true,
+            "gates": [
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"}
+            ]
+          }
+        }
+      ]
+    },
+    "instance": {
+      "kind": "canbusreg",
+      "instance": "growatt-bms-can-pcs",
+      "enabled": true,
+      "transport": {
+        "interface": "synthetic-ext"
+      },
+      "options": {
+        "profile": "growatt-bms-can-pcs",
+        "cache_age": 3000000000,
+        "pcs": {
+          "flavor": "pcs-extended19",
+          "project_code": "QAAA",
+          "release": "0006",
+          "direction": "bms-to-pcs",
+          "scope": "local",
+          "bank": "ordinary",
+          "route_set": true,
+          "source": 2,
+          "destination": 242,
+          "endpoint": "participant",
+          "group": "2",
+          "slot": "3",
+          "epoch": 4
+        },
+        "context": [
+          {
+            "interface_index": 8,
+            "serial_slot": 1,
+            "serial_slot_valid": true,
+            "native_slot": 1,
+            "native_group": 1,
+            "slot_valid": true,
+            "group_valid": true,
+            "publisher_resolved": true,
+            "measurement_valid": true,
+            "temperature_valid": true,
+            "topology_associated": true,
+            "field_age": "0s",
+            "cells": {
+              "count": 8,
+              "count_valid": true,
+              "gates": [
+                {"configured": true, "valid": true, "status": "", "age": "0s"},
+                {"configured": true, "valid": true, "status": "", "age": "0s"},
+                {"configured": true, "valid": true, "status": "", "age": "0s"},
+                {"configured": true, "valid": true, "status": "", "age": "0s"}
+              ]
+            },
+            "sensors": {
+              "count": 4,
+              "count_valid": true,
+              "gates": [
+                {"configured": true, "valid": true, "status": "", "age": "0s"},
+                {"configured": true, "valid": true, "status": "", "age": "0s"},
+                {"configured": true, "valid": true, "status": "", "age": "0s"},
+                {"configured": true, "valid": true, "status": "", "age": "0s"}
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "link-two-sources",
+    "gateway_options": {
+      "growatt-bms-link-can-enabled": true,
+      "growatt-bms-link-can-interface": "synthetic-link",
+      "growatt-bms-link-can-stale-after": "4s",
+      "growatt-bms-link-can-native-profile": "standard",
+      "growatt-bms-link-can-scope": "local",
+      "growatt-bms-link-can-bank": "ordinary",
+      "growatt-bms-link-can-source-selectors": [
+        {
+          "source": 1,
+          "project_code": "QAAA",
+          "release": "0005",
+          "contract": "legacy19"
+        },
+        {
+          "source": 2,
+          "project_code": "QAAa",
+          "release": "9011",
+          "contract": "release11"
+        }
+      ],
+      "growatt-bms-link-can-context": [
+        {
+          "source": 1,
+          "destination": 244,
+          "endpoint": "01",
+          "group": "1",
+          "slot": "1",
+          "epoch": 6,
+          "interface_index": 9,
+          "serial_slot": 1,
+          "serial_slot_valid": true,
+          "native_slot": 1,
+          "native_group": 1,
+          "slot_valid": true,
+          "group_valid": true,
+          "publisher_resolved": true,
+          "measurement_valid": true,
+          "temperature_valid": true,
+          "topology_associated": true,
+          "field_age": "0s",
+          "cells": {
+            "count": 8,
+            "count_valid": true,
+            "gates": [
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"}
+            ]
+          },
+          "sensors": {
+            "count": 4,
+            "count_valid": true,
+            "gates": [
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"}
+            ]
+          }
+        },
+        {
+          "source": 2,
+          "destination": 244,
+          "endpoint": "02",
+          "group": "2",
+          "slot": "3",
+          "epoch": 6,
+          "interface_index": 9,
+          "serial_slot": 2,
+          "serial_slot_valid": false,
+          "native_slot": 3,
+          "native_group": 2,
+          "slot_valid": false,
+          "group_valid": false,
+          "publisher_resolved": false,
+          "measurement_valid": false,
+          "temperature_valid": false,
+          "topology_associated": false,
+          "field_age": "7ms",
+          "cells": {
+            "count": 6,
+            "count_valid": false,
+            "gates": [
+              {"configured": false, "valid": false, "status": "absent", "age": "3ms"},
+              {"configured": true, "valid": false, "status": "invalid", "age": "4ms"},
+              {"configured": true, "valid": true, "status": "", "age": "5ms"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"}
+            ]
+          },
+          "sensors": {
+            "count": 2,
+            "count_valid": false,
+            "gates": [
+              {"configured": true, "valid": false, "status": "invalid", "age": "4ms"},
+              {"configured": true, "valid": true, "status": "", "age": "5ms"},
+              {"configured": false, "valid": false, "status": "absent", "age": "3ms"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"}
+            ]
+          }
+        }
+      ]
+    },
+    "instance": {
+      "kind": "canbusreg",
+      "instance": "growatt-bms-can-link",
+      "enabled": true,
+      "transport": {
+        "interface": "synthetic-link"
+      },
+      "options": {
+        "profile": "growatt-bms-can-link",
+        "cache_age": 4000000000,
+        "sources": [
+          {
+            "pcs_flavor": "pcs-standard",
+            "project_code": "QAAA",
+            "release": "0005",
+            "choice": "legacy19",
+            "direction": "module-to-coordinator",
+            "scope": "local",
+            "bank": "ordinary",
+            "route_set": true,
+            "source": 1,
+            "destination": 244,
+            "endpoint": "01",
+            "group": "1",
+            "slot": "1",
+            "epoch": 6
+          },
+          {
+            "pcs_flavor": "pcs-standard",
+            "project_code": "QAAa",
+            "release": "9011",
+            "choice": "release11",
+            "direction": "module-to-coordinator",
+            "scope": "local",
+            "bank": "ordinary",
+            "route_set": true,
+            "source": 2,
+            "destination": 244,
+            "endpoint": "02",
+            "group": "2",
+            "slot": "3",
+            "epoch": 6
+          }
+        ],
+        "context": [
+          {
+            "interface_index": 9,
+            "serial_slot": 1,
+            "serial_slot_valid": true,
+            "native_slot": 1,
+            "native_group": 1,
+            "slot_valid": true,
+            "group_valid": true,
+            "publisher_resolved": true,
+            "measurement_valid": true,
+            "temperature_valid": true,
+            "topology_associated": true,
+            "field_age": "0s",
+            "cells": {
+              "count": 8,
+              "count_valid": true,
+              "gates": [
+                {"configured": true, "valid": true, "status": "", "age": "0s"},
+                {"configured": true, "valid": true, "status": "", "age": "0s"},
+                {"configured": true, "valid": true, "status": "", "age": "0s"},
+                {"configured": true, "valid": true, "status": "", "age": "0s"}
+              ]
+            },
+            "sensors": {
+              "count": 4,
+              "count_valid": true,
+              "gates": [
+                {"configured": true, "valid": true, "status": "", "age": "0s"},
+                {"configured": true, "valid": true, "status": "", "age": "0s"},
+                {"configured": true, "valid": true, "status": "", "age": "0s"},
+                {"configured": true, "valid": true, "status": "", "age": "0s"}
+              ]
+            }
+          },
+          {
+            "interface_index": 9,
+            "serial_slot": 2,
+            "serial_slot_valid": false,
+            "native_slot": 3,
+            "native_group": 2,
+            "slot_valid": false,
+            "group_valid": false,
+            "publisher_resolved": false,
+            "measurement_valid": false,
+            "temperature_valid": false,
+            "topology_associated": false,
+            "field_age": "7ms",
+            "cells": {
+              "count": 6,
+              "count_valid": false,
+              "gates": [
+                {"configured": false, "valid": false, "status": "absent", "age": "3ms"},
+                {"configured": true, "valid": false, "status": "invalid", "age": "4ms"},
+                {"configured": true, "valid": true, "status": "", "age": "5ms"},
+                {"configured": true, "valid": true, "status": "", "age": "0s"}
+              ]
+            },
+            "sensors": {
+              "count": 2,
+              "count_valid": false,
+              "gates": [
+                {"configured": true, "valid": false, "status": "invalid", "age": "4ms"},
+                {"configured": true, "valid": true, "status": "", "age": "5ms"},
+                {"configured": false, "valid": false, "status": "absent", "age": "3ms"},
+                {"configured": true, "valid": true, "status": "", "age": "0s"}
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+]

@@ -102,7 +102,7 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 	}
 	tcpNative := sidecarNativeContract("github.com/Project-Helianthus/helianthus-modbus", "TCPEndpoint")
 	tcpInstances := make(map[runtimecontrol.DriverID]modbusTCPInstance, len(instances))
-	descriptors := make([]runtimecontrol.Descriptor, 0, len(instances)+3)
+	descriptors := make([]runtimecontrol.Descriptor, 0, len(instances)+2)
 	for _, instance := range instances {
 		tcpInstances[instance.driverID] = instance
 		descriptors = append(descriptors, descriptor(instance.driverID, instance.enabled, source(instance.driverID), tcpNative, modbusTCPInstanceAdapter(instance, hub, contributions, &pvGeneration)))
@@ -111,27 +111,8 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 	if growattSource == "" {
 		growattSource = source(managedGrowattID)
 	}
-	pcs, pcsErr := admitGrowattProject(cfg.GrowattPCSCANConfig, false)
-	link, linkErr := admitGrowattProject(cfg.GrowattLINKCANConfig, true)
-	if pcsErr != nil {
-		pcsErr = fmt.Errorf("growatt-bms-pcs-can: %w", pcsErr)
-	}
-	if linkErr != nil {
-		linkErr = fmt.Errorf("growatt-bms-link-can: %w", linkErr)
-	}
-	canConfigErr := errors.Join(validateGrowattCANInterfaces(cfg), pcsErr, linkErr)
-	if canConfigErr != nil {
-		log.Printf("Growatt CAN configuration refused: %v", canConfigErr)
-	}
-	if cfg.GrowattPCSCANConfig != (ebusgateway.GrowattProjectCANConfig{}) {
-		descriptors = append(descriptors, descriptor(managedGrowattPCSID, cfg.GrowattPCSCANConfig.Enabled, source(managedGrowattPCSID), sidecarNativeContract("github.com/Project-Helianthus/helianthus-canbusreg", "GrowattPCSCANReceiveOnly"), newGrowattProjectCompositionAdapter(pcs, false)))
-	}
-	if cfg.GrowattLINKCANConfig != (ebusgateway.GrowattProjectCANConfig{}) {
-		descriptors = append(descriptors, descriptor(managedGrowattLINKID, cfg.GrowattLINKCANConfig.Enabled, source(managedGrowattLINKID), sidecarNativeContract("github.com/Project-Helianthus/helianthus-canbusreg", "GrowattLINKCANReceiveOnly"), newGrowattProjectCompositionAdapter(link, true)))
-	}
 	descriptors = gatewayManagedSidecarDescriptorsFor(append(descriptors,
 		descriptor(managedGrowattID, cfg.ModbusTCPConfig.GrowattBMSRS485.Enabled, growattSource, sidecarNativeContract("github.com/Project-Helianthus/helianthus-modbus", "RTUProductionEndpoint"), newGrowattManagedDriverFactory(cfg.ModbusTCPConfig.GrowattBMSRS485, modbusProviderGrowattBMS, hub, openGrowattBMSRTUEndpoint)),
-		descriptor(managedGrowattCANID, cfg.GrowattBMSCANConfig.Enabled, source(managedGrowattCANID), sidecarNativeContract("github.com/Project-Helianthus/helianthus-gateway", "GrowattBMSCANReceiveOnly"), newGrowattBMSCANManagedFactory(cfg.GrowattBMSCANConfig, nil)),
 		managedEEBusDescriptor(cfg, source(managedEEBusID)),
 	))
 	// Snapshot host enablement before the portal record narrows eligibility.
@@ -141,8 +122,6 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 	// load stays registered with a failing executor and is never constructed.
 	portalWithheld := make(map[runtimecontrol.DriverID]error, len(descriptors))
 	for i := range descriptors {
-		// CAN is configured only by the host and is not a member of the
-		// closed Portal record. A failed record cannot select or withhold it.
 		if isGrowattCANDescriptor(descriptors[i].DriverID) {
 			continue
 		}
@@ -202,9 +181,6 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 			withheld = errors.Join(withheld, portal)
 		}
 		sidecar := &managedSidecar{descriptor: d, withheld: withheld}
-		if isGrowattCANDescriptor(d.DriverID) && canConfigErr != nil {
-			sidecar.withheld = errors.Join(sidecar.withheld, &managedSidecarStartError{reason: drivermanager.ReasonConfigInvalid}, canConfigErr)
-		}
 		if instance, ok := tcpInstances[d.DriverID]; ok {
 			sidecar.modbusTCP = &instance
 			if sidecar.withheld == nil && d.Disposition == runtimecontrol.DispositionEnabled && instance.withheld != "" {
@@ -213,13 +189,6 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 		}
 		if d.DriverID == managedGrowattCANID {
 			sidecar.retry = runtimecontrol.RetryPolicy{MaxAttempts: 3, Delay: 5 * time.Second}
-			// Disabled descriptors never construct a native adapter, so enforce
-			// its disabled-config validator here. Keep host eligibility false
-			// while delivering the refusal through the startup diagnostic.
-			if !cfg.GrowattBMSCANConfig.Enabled && cfg.GrowattBMSCANConfig != (growattBMSCANConfig{}) {
-				sidecar.withheld = errors.Join(sidecar.withheld, errGrowattBMSCANDisabledConfig)
-				log.Print("Growatt BMS CAN configuration refused: disabled observer contains active fields reason=CONFIG_INVALID")
-			}
 		}
 		if d.DriverID == managedEEBusID {
 			sidecar.retry = eebusManagedStartRetry
@@ -283,8 +252,8 @@ func (sidecars *managedSidecars) driverConfigs() []drivermanager.DriverConfig {
 func (s *managedSidecar) classifyStartFailure(err error) drivermanager.Failure {
 	switch {
 	case s.descriptor.DriverID == managedGrowattCANID:
-		if errors.Is(err, errGrowattBMSCANConfig) || errors.Is(err, errGrowattBMSCANListenOnly) || errors.Is(err, errGrowattBMSCANPlatform) {
-			log.Print("Growatt BMS CAN unavailable: valid interface, positive stale-after, confirmed controller listen-only mode and Linux SocketCAN are required")
+		if errors.Is(err, errGrowattBMSCANConfig) || errors.Is(err, errGrowattBMSCANPlatform) {
+			log.Print("Growatt BMS CAN unavailable: valid interface, positive stale-after and Linux SocketCAN are required")
 			return drivermanager.Failure{Reason: drivermanager.Reason{Code: drivermanager.ReasonConfigInvalid}}
 		}
 		log.Print("Growatt BMS CAN receiver unavailable; continuing without CAN")

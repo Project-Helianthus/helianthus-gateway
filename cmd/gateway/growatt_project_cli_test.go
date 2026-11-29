@@ -16,8 +16,8 @@ import (
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 )
 
-func cx21Context(source uint8) growattProjectContext {
-	c := growattProjectContext{Source: source, InterfaceIndex: 7, Destination: 244, Endpoint: "synthetic", Group: "group", Slot: "slot", Epoch: 1, SerialSlot: 1, SerialSlotValid: true, NativeSlot: 1, NativeGroup: 1, SlotValid: true, GroupValid: true, PublisherResolved: true, MeasurementValid: true, TemperatureValid: true, TopologyAssociated: true, FieldAge: "0s"}
+func cx21Context(source uint8) projectRouteContext {
+	c := projectRouteContext{Source: source, Destination: 244, Endpoint: "01", Group: "1", Slot: "1", Epoch: 1, associationAssertions: associationAssertions{InterfaceIndex: 7, SerialSlot: 1, SerialSlotValid: true, NativeSlot: 1, NativeGroup: 1, SlotValid: true, GroupValid: true, PublisherResolved: true, MeasurementValid: true, TemperatureValid: true, TopologyAssociated: true, FieldAge: "0s"}}
 	c.Cells.Count, c.Cells.CountValid = 8, true
 	c.Sensors.Count, c.Sensors.CountValid = 4, true
 	for i := range c.Cells.Gates {
@@ -36,7 +36,12 @@ func cx21JSON(t *testing.T, v any) string {
 }
 func cx21Config(t *testing.T, link bool) ebusgateway.GrowattProjectCANConfig {
 	t.Helper()
-	c := ebusgateway.GrowattProjectCANConfig{Enabled: true, ListenOnlyConfirmed: true, Interface: "synthetic0", StaleAfter: time.Second, ProjectCode: "QAAA", Release: "0011", NativeProfile: "standard", Scope: "local", Bank: "ordinary", Context: cx21JSON(t, []growattProjectContext{cx21Context(1)})}
+	c := ebusgateway.GrowattProjectCANConfig{Enabled: true, Interface: "synthetic0", StaleAfter: time.Second, ProjectCode: "QAAA", Release: "0011", NativeProfile: "standard", Scope: "local", Bank: "ordinary", Context: cx21JSON(t, []projectRouteContext{cx21Context(1)})}
+	if !link {
+		ctx := cx21Context(1)
+		ctx.Endpoint = "coordinator"
+		c.Context = cx21JSON(t, []projectRouteContext{ctx})
+	}
 	if link {
 		c.SourceSelectors = `[{"source":1,"use_default":true,"contract":"release11"}]`
 	}
@@ -56,7 +61,7 @@ func cx21Flags(t *testing.T, c ebusgateway.GrowattProjectCANConfig, link bool) [
 	if link {
 		prefix = "-growatt-bms-link-can-"
 	}
-	result := []string{prefix + "enabled", prefix + "interface=" + c.Interface, prefix + "listen-only-confirmed", prefix + "stale-after=" + c.StaleAfter.String(), prefix + "project-code=" + c.ProjectCode, prefix + "release=" + c.Release, prefix + "native-profile=" + c.NativeProfile, prefix + "scope=" + c.Scope, prefix + "bank=" + c.Bank, prefix + "context=" + c.Context}
+	result := []string{prefix + "enabled", prefix + "interface=" + c.Interface, prefix + "stale-after=" + c.StaleAfter.String(), prefix + "project-code=" + c.ProjectCode, prefix + "release=" + c.Release, prefix + "native-profile=" + c.NativeProfile, prefix + "scope=" + c.Scope, prefix + "bank=" + c.Bank, prefix + "context=" + c.Context}
 	if link {
 		result = append(result, prefix+"source-selectors="+c.SourceSelectors)
 	} else if c.NativeContract != "" {
@@ -65,17 +70,17 @@ func cx21Flags(t *testing.T, c ebusgateway.GrowattProjectCANConfig, link bool) [
 	return result
 }
 func TestCX21FlagsDefaultsAndIndependentInstances(t *testing.T) {
-	cfg := can03Parse(t)
+	cfg := parseGatewayFlags(t)
 	if cfg.GrowattPCSCANConfig != (ebusgateway.GrowattProjectCANConfig{}) || cfg.GrowattLINKCANConfig != (ebusgateway.GrowattProjectCANConfig{}) {
 		t.Fatal("active disabled defaults")
 	}
 	pcs, link := cx21Config(t, false), cx21Config(t, true)
 	link.Interface = "synthetic1"
-	got := can03Parse(t, append(cx21Flags(t, pcs, false), cx21Flags(t, link, true)...)...)
+	got := parseGatewayFlags(t, append(cx21Flags(t, pcs, false), cx21Flags(t, link, true)...)...)
 	if got.GrowattPCSCANConfig != pcs || got.GrowattLINKCANConfig != link {
 		t.Fatal("independent parse changed values")
 	}
-	other := can03Parse(t, cx21Flags(t, pcs, false)...)
+	other := parseGatewayFlags(t, cx21Flags(t, pcs, false)...)
 	if other.GrowattLINKCANConfig != (ebusgateway.GrowattProjectCANConfig{}) || got.GrowattLINKCANConfig != link {
 		t.Fatal("cross-instance contamination")
 	}
@@ -94,7 +99,7 @@ func TestCX21FlagsDefaultsAndIndependentInstances(t *testing.T) {
 		fs.SetOutput(&help)
 		fs.PrintDefaults()
 		for _, family := range []string{"pcs", "link"} {
-			for _, field := range []string{"enabled", "interface", "listen-only-confirmed", "stale-after", "project-code", "release", "native-profile", "scope", "bank", "context"} {
+			for _, field := range []string{"enabled", "interface", "stale-after", "project-code", "release", "native-profile", "scope", "bank", "context"} {
 				if !strings.Contains(help.String(), "-growatt-bms-"+family+"-can-"+field) {
 					t.Fatal(field)
 				}
@@ -119,7 +124,7 @@ func TestCX21RefusesEveryMissingFlag(t *testing.T) {
 			}
 			t.Run(fmt.Sprintf("link=%v/%s", link, strings.SplitN(arg, "=", 2)[0]), func(t *testing.T) {
 				// LINK family defaults are required only for explicit opt-in entries.
-				cfg := can03Parse(t, append(append([]string{}, args[:i]...), args[i+1:]...)...)
+				cfg := parseGatewayFlags(t, append(append([]string{}, args[:i]...), args[i+1:]...)...)
 				candidate := cfg.GrowattPCSCANConfig
 				if link {
 					candidate = cfg.GrowattLINKCANConfig
@@ -179,8 +184,7 @@ func TestCX21MissingContextAssertions(t *testing.T) {
 }
 func TestCX21InvalidAndDisabledConfigs(t *testing.T) {
 	mutations := map[string]func(*ebusgateway.GrowattProjectCANConfig){
-		"confirmation": func(c *ebusgateway.GrowattProjectCANConfig) { c.ListenOnlyConfirmed = false },
-		"zero stale":   func(c *ebusgateway.GrowattProjectCANConfig) { c.StaleAfter = 0 }, "negative stale": func(c *ebusgateway.GrowattProjectCANConfig) { c.StaleAfter = -1 },
+		"zero stale": func(c *ebusgateway.GrowattProjectCANConfig) { c.StaleAfter = 0 }, "negative stale": func(c *ebusgateway.GrowattProjectCANConfig) { c.StaleAfter = -1 },
 		"project case": func(c *ebusgateway.GrowattProjectCANConfig) { c.ProjectCode = "qaaa" }, "release": func(c *ebusgateway.GrowattProjectCANConfig) { c.Release = "9999" },
 		"profile case": func(c *ebusgateway.GrowattProjectCANConfig) { c.NativeProfile = "Standard" }, "scope case": func(c *ebusgateway.GrowattProjectCANConfig) { c.Scope = "Local" },
 		"bank case": func(c *ebusgateway.GrowattProjectCANConfig) { c.Bank = "Ordinary" }, "bank mismatch": func(c *ebusgateway.GrowattProjectCANConfig) { c.Bank = "parallel" },
@@ -249,7 +253,7 @@ func TestCX21ProfilesRoutesAndAmbiguity(t *testing.T) {
 			c := cx21Config(t, true)
 			context := cx21Context(1)
 			context.Destination = uint8(destination)
-			c.Context = cx21JSON(t, []growattProjectContext{context})
+			c.Context = cx21JSON(t, []projectRouteContext{context})
 			_, err := admitGrowattProject(c, true)
 			if (err == nil) != (destination == 244 || destination == 245) {
 				t.Fatal(err)
@@ -277,14 +281,47 @@ func TestCX21LINKSelectorsStrictAndHeterogeneous(t *testing.T) {
 	c.ProjectCode = ""
 	c.Release = ""
 	c.SourceSelectors = `[{"source":1,"project_code":"QAAA","release":"0005","contract":"legacy19"},{"source":2,"project_code":"QAAa","release":"9011","contract":"release11"}]`
-	c.Context = cx21JSON(t, []growattProjectContext{cx21Context(1), cx21Context(2)})
-	a := cx21Admission(t, c, true)
-	if len(a.selections) != 2 || a.selections[0].SelectionSpecValue().Release != "0005" || a.selections[1].SelectionSpecValue().ProjectCode != "QAAa" {
-		t.Fatal("heterogeneous map lost")
+	left, right := cx21Context(1), cx21Context(2)
+	right.Endpoint, right.Group, right.Slot = "02", "2", "3"
+	c.Context = cx21JSON(t, []projectRouteContext{left, right})
+	instance, err := projectHostInstance(projectDriverConfig(c), fieldbusLINKProfile)
+	if err != nil {
+		t.Fatal(err)
 	}
-	selected, err := a.link.Selections()
-	if err != nil || !reflect.DeepEqual(selected, a.selections) {
-		t.Fatal("factory differs from preflight", err)
+	var options struct {
+		Sources []struct {
+			Source                uint8
+			Endpoint, Group, Slot string
+			ProjectCode           string `json:"project_code"`
+			Release, Choice       string
+		}
+	}
+	if err := json.Unmarshal(instance.Options, &options); err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(options.Sources); got != "[{1 01 1 1 QAAA 0005 legacy19} {2 02 2 3 QAAa 9011 release11}]" {
+		t.Fatalf("ordered selections = %s", got)
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*projectRouteContext)
+	}{
+		{"epoch", func(c *projectRouteContext) { c.Epoch++ }},
+		{"endpoint", func(c *projectRouteContext) { c.Endpoint = "01" }},
+		{"destination", func(c *projectRouteContext) { c.Destination++ }},
+		{"unknown destination", func(c *projectRouteContext) { c.Destination = 0 }},
+		{"source", func(c *projectRouteContext) { c.Source++ }},
+		{"interface index", func(c *projectRouteContext) { c.InterfaceIndex++ }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := right
+			tc.mutate(&bad)
+			c.Context = cx21JSON(t, []projectRouteContext{left, bad})
+			_, err := projectHostInstance(projectDriverConfig(c), fieldbusLINKProfile)
+			if err == nil {
+				t.Fatal("invalid selection admitted")
+			}
+		})
 	}
 	bad := []string{`[]`, `null`, `[`, c.SourceSelectors + ` []`, `[{"source":1,"source":2,"use_default":true,"contract":"release11"}]`, `[{"source":1.0,"use_default":true,"contract":"release11"}]`, `[{"source":1,"use_default":false,"contract":"release11"}]`, `[{"source":1,"use_default":true,"project_code":"QAAA","contract":"release11"}]`, `[{"source":1,"use_default":true,"contract":"Release11"}]`, `[{"source":1,"use_default":true,"contract":"release11","extra":0}]`, `[{"source":1,"use_default":true,"contract":"release11"},{"source":1,"use_default":true,"contract":"release11"}]`}
 	for i, value := range bad {
