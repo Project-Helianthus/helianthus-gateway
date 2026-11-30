@@ -504,18 +504,34 @@ func testGatewayHostTerminalFailure(t *testing.T, family fieldbusFamily) {
 	}
 	assertUnavailable(affected, source)
 
-	if _, err := host.site.SetDesired(ctx, affected, life.MethodStop, failed.DesiredRevision); err != nil {
-		t.Fatal(err)
+	// The host can publish an observed state before the terminal slot is pruned.
+	// A busy refusal leaves the desired revision unchanged.
+	setDesired := func(method life.Method, revision life.DesiredRevision) {
+		t.Helper()
+		for {
+			_, err := host.site.SetDesired(ctx, affected, method, revision)
+			if err == nil {
+				return
+			}
+			var refusal *life.Refusal
+			if !errors.As(err, &refusal) || refusal.Code != life.RefusalTransitionBusy {
+				t.Fatalf("%s for %s: %v", method, affected, err)
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("%s for %s stayed busy until %v: %v", method, affected, ctx.Err(), err)
+			case <-time.After(time.Millisecond):
+			}
+		}
 	}
+	setDesired(life.MethodStop, failed.DesiredRevision)
 	stopped := waitForGatewayHostState(t, ctx, host, affected, life.ObservedStopped)
 	if source.closes.Load() != 1 {
 		t.Fatalf("retired instance closed %d times", source.closes.Load())
 	}
 	assertUnavailable(affected, source)
 
-	if _, err := host.site.SetDesired(ctx, affected, life.MethodStart, stopped.DesiredRevision); err != nil {
-		t.Fatal(err)
-	}
+	setDesired(life.MethodStart, stopped.DesiredRevision)
 	restarted := waitForGatewayHostState(t, ctx, host, affected, life.ObservedRunning)
 	replacement := <-factory.started[affected.Instance]
 	if (restarted.Epoch == failed.Epoch && restarted.Generation == failed.Generation) || replacement == source {
