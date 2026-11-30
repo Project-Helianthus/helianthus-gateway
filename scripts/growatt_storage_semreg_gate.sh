@@ -5,7 +5,7 @@ set -euo pipefail
 # sibling checkout, hardware, a serial endpoint, or credentials.
 docs_repo="https://github.com/Project-Helianthus/helianthus-docs-semantic.git"
 docs_commit="8ff08f94c42abdff20f529e901e19e10e0c8fbb6"
-semreg_commit="bac0ae7b45238705eb63432f4586ce5bfd75fa97"
+semreg_commit="070f2c912fc6314cba52a28c64fa9de91a7b73ed"
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/helianthus-growatt-storage.XXXXXX")"
 trap 'rm -rf "$tmp_dir"' EXIT
 

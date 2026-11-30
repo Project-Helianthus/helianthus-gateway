@@ -83,13 +83,7 @@ type TransportConfig struct {
 // GrowattProjectCANConfig carries explicit PCS or LINK admission inputs. It is
 // inert until the host composition validates the complete selection.
 // Context is strict JSON; no route or association is inferred from traffic.
-type GrowattProjectCANConfig struct {
-	Enabled                                                          bool
-	Interface                                                        string
-	StaleAfter                                                       time.Duration
-	ProjectCode, Release, NativeProfile, Scope, Bank, NativeContract string
-	SourceSelectors, Context                                         string
-}
+type GrowattProjectCANConfig projectDriverOptions
 
 // GrowattBMSCANConfig carries the disabled-by-default receive-only CAN options.
 // StaleAfter must be positive when enabled.

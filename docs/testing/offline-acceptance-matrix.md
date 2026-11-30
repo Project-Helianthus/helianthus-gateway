@@ -254,12 +254,12 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_condition huawei_energy_manager x cleanup | `not_in_0_7` |  | Acquisition of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits it; the composed instance is never dialled and publishes nothing, so the cell cannot be exercised in the release. | helianthus-modbusreg#199 |
 | family_condition growatt_bms_rs485 x normal | `pass` | cmd/gateway TestM57ComposedDriversShareOneNorthboundPath |  |  |
 | family_condition growatt_bms_rs485 x cleanup | `pass` | cmd/gateway TestM57ComposedDriversShareOneNorthboundPath |  |  |
-| family_condition growatt_bms_can x normal | `pass` | cmd/gateway TestCX22ComposedThreeFamiliesAndTwoProviderIsolation |  |  |
-| family_condition growatt_bms_pcs_can x normal | `pass` | cmd/gateway TestCX22ComposedThreeFamiliesAndTwoProviderIsolation |  |  |
-| family_condition growatt_bms_pcs_can x degraded | `pass` | cmd/gateway TestCX22LossWithdrawsAndQuarantines |  |  |
-| family_condition growatt_bms_link_can x normal | `pass` | cmd/gateway TestCX22ComposedThreeFamiliesAndTwoProviderIsolation |  |  |
-| family_condition growatt_bms_link_can x degraded | `pass` | cmd/gateway TestCX22LossWithdrawsAndQuarantines |  |  |
-| family_condition growatt_bms_link_can x stale_generation | `pass` | cmd/gateway TestCX22ComposedThreeFamiliesAndTwoProviderIsolation |  |  |
-| family_condition growatt_bms_link_can x identity_conflict | `pass` | cmd/gateway TestCX22SourceReuseAndIncompleteIdentity |  |  |
-| family_condition growatt_bms_link_can x cleanup | `pass` | cmd/gateway TestCX22ComposedThreeFamiliesAndTwoProviderIsolation |  |  |
+| family_condition growatt_bms_can x normal | `pass` | cmd/gateway TestGatewayHostFencesTerminalProviderFailure |  |  |
+| family_condition growatt_bms_pcs_can x normal | `pass` | cmd/gateway TestGatewayHostFencesTerminalProviderFailure |  |  |
+| family_condition growatt_bms_pcs_can x degraded | `pass` | cmd/gateway TestGatewayHostFencesTerminalProviderFailure |  |  |
+| family_condition growatt_bms_link_can x normal | `pass` | cmd/gateway TestGatewayHostFencesTerminalProviderFailure |  |  |
+| family_condition growatt_bms_link_can x degraded | `pass` | cmd/gateway TestGatewayHostFencesTerminalProviderFailure |  |  |
+| family_condition growatt_bms_link_can x stale_generation | `pass` | cmd/gateway TestGatewayHostFencesTerminalProviderFailure |  |  |
+| family_condition growatt_bms_link_can x identity_conflict | `pass` | cmd/gateway TestGatewayHostRefusesConflictingSourceContexts |  |  |
+| family_condition growatt_bms_link_can x cleanup | `pass` | cmd/gateway TestGatewayHostFencesTerminalProviderFailure |  |  |
 <!-- offline-acceptance-matrix:end -->

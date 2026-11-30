@@ -1981,7 +1981,7 @@
       "growatt_bms_can": {
         "normal": {
           "state": "pass",
-          "test": "cmd/gateway TestCX22ComposedThreeFamiliesAndTwoProviderIsolation",
+          "test": "cmd/gateway TestGatewayHostFencesTerminalProviderFailure",
           "reason": null,
           "issue": null
         },
@@ -2031,13 +2031,13 @@
       "growatt_bms_pcs_can": {
         "normal": {
           "state": "pass",
-          "test": "cmd/gateway TestCX22ComposedThreeFamiliesAndTwoProviderIsolation",
+          "test": "cmd/gateway TestGatewayHostFencesTerminalProviderFailure",
           "reason": null,
           "issue": null
         },
         "degraded": {
           "state": "pass",
-          "test": "cmd/gateway TestCX22LossWithdrawsAndQuarantines",
+          "test": "cmd/gateway TestGatewayHostFencesTerminalProviderFailure",
           "reason": null,
           "issue": null
         },
@@ -2081,13 +2081,13 @@
       "growatt_bms_link_can": {
         "normal": {
           "state": "pass",
-          "test": "cmd/gateway TestCX22ComposedThreeFamiliesAndTwoProviderIsolation",
+          "test": "cmd/gateway TestGatewayHostFencesTerminalProviderFailure",
           "reason": null,
           "issue": null
         },
         "degraded": {
           "state": "pass",
-          "test": "cmd/gateway TestCX22LossWithdrawsAndQuarantines",
+          "test": "cmd/gateway TestGatewayHostFencesTerminalProviderFailure",
           "reason": null,
           "issue": null
         },
@@ -2105,13 +2105,13 @@
         },
         "stale_generation": {
           "state": "pass",
-          "test": "cmd/gateway TestCX22ComposedThreeFamiliesAndTwoProviderIsolation",
+          "test": "cmd/gateway TestGatewayHostFencesTerminalProviderFailure",
           "reason": null,
           "issue": null
         },
         "identity_conflict": {
           "state": "pass",
-          "test": "cmd/gateway TestCX22SourceReuseAndIncompleteIdentity",
+          "test": "cmd/gateway TestGatewayHostRefusesConflictingSourceContexts",
           "reason": null,
           "issue": null
         },
@@ -2123,7 +2123,7 @@
         },
         "cleanup": {
           "state": "pass",
-          "test": "cmd/gateway TestCX22ComposedThreeFamiliesAndTwoProviderIsolation",
+          "test": "cmd/gateway TestGatewayHostFencesTerminalProviderFailure",
           "reason": null,
           "issue": null
         }

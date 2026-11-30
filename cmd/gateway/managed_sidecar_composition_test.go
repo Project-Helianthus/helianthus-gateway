@@ -642,14 +642,16 @@ func TestM06RealSunSpecFailedStartThenShutdownKeepsSiblingsRunning(t *testing.T)
 // TestManagedSidecarRegistersGrowattCANContractNames checks the boundary
 // between the configured host instances and the retained sidecar registry.
 func TestManagedSidecarRegistersGrowattCANContractNames(t *testing.T) {
-	cfg := cx21Combined(t)
+	cfg := parseGatewayFlags(t, combinedFieldbusFlags(t, nil)...)
 	sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), "", nil, nil)
 	for _, d := range sidecars.registry.List().Drivers {
 		if strings.HasPrefix(d.NativeContract.Contract, "CX") {
 			t.Errorf("%s registers a work-item contract name %q", d.DriverID, d.NativeContract.Contract)
 		}
-		if isGrowattCANDescriptor(d.DriverID) {
-			t.Errorf("old sidecar registered: %s", d.DriverID)
+		for _, id := range fieldbusStatusIDs {
+			if d.DriverID == id {
+				t.Errorf("old sidecar registered: %s", d.DriverID)
+			}
 		}
 	}
 	instances, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg))

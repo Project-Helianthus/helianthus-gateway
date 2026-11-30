@@ -991,8 +991,8 @@ class BoundaryCheckTest(unittest.TestCase):
         found = [(i["item"], i["owner"]) for i in self.at("cmd/gateway/fixture.go", text)
                  if i["kind"] == "import"]
         self.assertEqual([(imported, "GG07")], found)
-        owners = {row[3] for row in REAL_LEDGER if row[1] == "import" and row[2] == imported}
-        self.assertEqual({"GG07"}, owners)
+        retired_entries = [row for row in REAL_LEDGER if row[1] == "import" and row[2] == imported]
+        self.assertEqual([], retired_entries)
 
     def test_item_60_approval_is_quoted_verbatim_beside_its_entry(self):
         exceptions = json.loads((BOUNDARY / "exceptions.json").read_text(encoding="utf-8"))
