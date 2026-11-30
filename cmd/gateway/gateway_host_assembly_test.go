@@ -4,16 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
@@ -376,6 +381,247 @@ func TestGatewayHostRegistrationSkipsAnUnusableStateDirectory(t *testing.T) {
 	if err := shell.runShutdown(nil); err != nil {
 		t.Fatalf("shutdown = %v", err)
 	}
+}
+
+func TestGatewayHostRefusesConflictingSourceContexts(t *testing.T) {
+	cfg := fieldbusConfigFrom(parseGatewayFlags(t, combinedFieldbusFlags(t, nil)...))
+	instances, refused := configuredFieldbusInstances(cfg)
+	if len(instances) != 3 || len(refused) != 0 {
+		t.Fatalf("valid source contexts: host instances = %v, refusals = %v", instances, refused)
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*projectRouteContext)
+	}{
+		{"source order", func(route *projectRouteContext) { route.Source = 1 }},
+		{"source endpoint", func(route *projectRouteContext) { route.Endpoint = "01" }},
+		{"conflicting destination", func(route *projectRouteContext) { route.Destination = 245 }},
+		{"unknown destination", func(route *projectRouteContext) { route.Destination = 0 }},
+		{"conflicting epoch", func(route *projectRouteContext) { route.Epoch++ }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			contexts, err := parseProjectContexts(cfg.link.Context)
+			if err != nil || len(contexts) != 2 {
+				t.Fatalf("source contexts = %v, %v", contexts, err)
+			}
+			tc.edit(&contexts[1])
+			raw, err := json.Marshal(contexts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := cfg
+			input.link.Context = string(raw)
+			instances, refused := configuredFieldbusInstances(input)
+			if len(instances) != 2 || !slices.Equal(refused, []fieldbusFamily{fieldbusLINK}) {
+				t.Fatalf("host instances = %v, refusals = %v", instances, refused)
+			}
+		})
+	}
+}
+
+func TestGatewayHostFencesTerminalProviderFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		family fieldbusFamily
+	}{
+		{"PCS", fieldbusPCS},
+		{"LINK", fieldbusLINK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testGatewayHostTerminalFailure(t, tc.family)
+		})
+	}
+}
+
+func testGatewayHostTerminalFailure(t *testing.T, family fieldbusFamily) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cfg := parseGatewayFlags(t, combinedFieldbusFlags(t, nil)...)
+	sidecars := prepareManagedSidecars(ctx, cfg, newTestSemanticHub(t), "", nil, nil)
+	instances, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg))
+	if len(refused) != 0 || len(instances) != 3 {
+		t.Fatalf("host instances = %v, refusals = %v", instances, refused)
+	}
+	refs := make([]life.Ref, len(instances))
+	factory := terminalProviderTestFactory{
+		Factory: gatewayDriverFactories()[0],
+		started: make(map[driver.InstanceKey]chan *terminalProviderTestInstance),
+	}
+	for i, instance := range instances {
+		refs[i] = life.Ref{Driver: driver.DriverKind(instance.Kind), Instance: driver.InstanceKey(instance.Instance)}
+		factory.started[refs[i].Instance] = make(chan *terminalProviderTestInstance, 1)
+	}
+	host, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "state.json"), sidecars.hostInstances, &factory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := host.Close(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := host.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := host.site.WaitInitial(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	evidence := gatewayEvidenceSurface{tree: host.site.Tree()}
+	read := func(ref life.Ref, instance *terminalProviderTestInstance) (tree.Value, error) {
+		return evidence.Read(ctx, hookMemberKey(string(ref.Driver), ref.Instance, instance.root, "point"))
+	}
+	assertReadable := func(ref life.Ref, instance *terminalProviderTestInstance) {
+		t.Helper()
+		value, err := read(ref, instance)
+		if err != nil || string(value.Encoded) != instance.value {
+			t.Fatalf("retained value for %s = %q, %v; want %q", ref, value.Encoded, err, instance.value)
+		}
+	}
+	assertUnavailable := func(ref life.Ref, instance *terminalProviderTestInstance) {
+		t.Helper()
+		value, err := read(ref, instance)
+		if err != nil || value.Status != tree.StatusUnavailable || len(value.Encoded) != 0 || len(value.Raw) != 0 {
+			t.Fatalf("retired evidence for %s = %+v, %v; want unavailable without a sample", ref, value, err)
+		}
+	}
+	before := make([]life.Status, len(refs))
+	admitted := make([]*terminalProviderTestInstance, len(refs))
+	for i, ref := range refs {
+		before[i] = waitForGatewayHostState(t, ctx, host, ref, life.ObservedRunning)
+		admitted[i] = <-factory.started[ref.Instance]
+		assertReadable(ref, admitted[i])
+	}
+
+	affected := refs[family]
+	source := admitted[family]
+	close(source.failed)
+	failed := waitForGatewayHostState(t, ctx, host, affected, life.ObservedFailed)
+	if failed.Reason != life.ReasonProviderUnavailable || failed.DesiredState != life.DesiredRunning ||
+		failed.Epoch != before[family].Epoch || failed.Generation != before[family].Generation || !source.fenced.Load() {
+		t.Fatalf("failed status = %+v, initial = %+v, fenced = %t", failed, before[family], source.fenced.Load())
+	}
+	assertUnavailable(affected, source)
+
+	if _, err := host.site.SetDesired(ctx, affected, life.MethodStop, failed.DesiredRevision); err != nil {
+		t.Fatal(err)
+	}
+	stopped := waitForGatewayHostState(t, ctx, host, affected, life.ObservedStopped)
+	if source.closes.Load() != 1 {
+		t.Fatalf("retired instance closed %d times", source.closes.Load())
+	}
+	assertUnavailable(affected, source)
+
+	if _, err := host.site.SetDesired(ctx, affected, life.MethodStart, stopped.DesiredRevision); err != nil {
+		t.Fatal(err)
+	}
+	restarted := waitForGatewayHostState(t, ctx, host, affected, life.ObservedRunning)
+	replacement := <-factory.started[affected.Instance]
+	if (restarted.Epoch == failed.Epoch && restarted.Generation == failed.Generation) || replacement == source {
+		t.Fatalf("restart reused retired generation: before %+v, after %+v", failed, restarted)
+	}
+	if err := source.registerValue(); !errors.Is(err, tree.ErrFenced) {
+		t.Fatalf("late retained value registration = %v, want fenced generation", err)
+	}
+	assertReadable(affected, replacement)
+
+	for i, ref := range refs {
+		if ref == affected {
+			continue
+		}
+		status, err := host.site.Snapshot(ref)
+		if err != nil || status.ObservedState != life.ObservedRunning ||
+			status.Epoch != before[i].Epoch || status.Generation != before[i].Generation ||
+			admitted[i].fenced.Load() || admitted[i].closes.Load() != 0 {
+			t.Fatalf("peer status for %s = %+v, initial = %+v, err = %v", ref, status, before[i], err)
+		}
+		assertReadable(ref, admitted[i])
+	}
+}
+
+func waitForGatewayHostState(t *testing.T, ctx context.Context, host *gatewayHost, ref life.Ref, want life.ObservedState) life.Status {
+	t.Helper()
+	for {
+		status, changed, err := host.site.Watch(ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status.ObservedState == want {
+			return status
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			t.Fatalf("%s status = %+v, want %s: %v", ref, status, want, ctx.Err())
+		}
+	}
+}
+
+// The registered factory still plans and constructs each profile. The synthetic
+// instance exercises the same SemReg interface without opening a receiver.
+type terminalProviderTestFactory struct {
+	driver.Factory
+	started map[driver.InstanceKey]chan *terminalProviderTestInstance
+	serial  atomic.Uint64
+}
+
+func (f *terminalProviderTestFactory) Construct(ctx context.Context, plan driver.InstancePlan) (driver.Instance, error) {
+	instance, err := f.Factory.Construct(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := instance.(driver.TerminalFailureSource); !ok {
+		return nil, errors.New("configured instance has no terminal failure signal")
+	}
+	started := f.started[plan.Instance]
+	if started == nil {
+		return nil, errors.New("unexpected configured instance")
+	}
+	return &terminalProviderTestInstance{
+		failed: make(chan struct{}), started: started, value: fmt.Sprintf("%s/%d", plan.Instance, f.serial.Add(1)),
+	}, nil
+}
+
+type terminalProviderTestInstance struct {
+	failed  chan struct{}
+	started chan *terminalProviderTestInstance
+	fenced  atomic.Bool
+	closes  atomic.Int32
+	native  driver.NativeRegistry
+	root    driver.NodeRef
+	value   string
+}
+
+func (i *terminalProviderTestInstance) Start(ctx context.Context, session driver.Session) error {
+	i.native = session.Native()
+	rooted, ok := i.native.(interface{ Root() driver.NodeRef })
+	if !ok {
+		return errors.New("native registry has no instance root")
+	}
+	i.root = rooted.Root()
+	if err := i.registerValue(); err != nil {
+		return err
+	}
+	select {
+	case i.started <- i:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (i *terminalProviderTestInstance) registerValue() error {
+	return i.native.ReadMember(i.root, hookMemberSpec("point", "unit.test"), func(context.Context) ([]byte, error) {
+		return []byte(i.value), nil
+	})
+}
+
+func (i *terminalProviderTestInstance) TerminalFailure() <-chan struct{} { return i.failed }
+func (i *terminalProviderTestInstance) FenceWithdrawal()                 { i.fenced.Store(true) }
+func (i *terminalProviderTestInstance) Stop(context.Context) driver.CloseReport {
+	i.closes.Add(1)
+	return driver.CloseReport{Confirmed: true}
 }
 
 func openHostForTest(t *testing.T, instances []gatewayHostInstance) *gatewayHost {

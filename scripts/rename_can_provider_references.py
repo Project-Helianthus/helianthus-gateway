@@ -128,18 +128,8 @@ RENAMES = {
     "O08Stop": "Stop",
 }
 FILES = [
-    "cmd/gateway/growatt_link_runtime.go",
-    "cmd/gateway/growatt_link_runtime_test.go",
-    "cmd/gateway/growatt_pcs_runtime.go",
-    "cmd/gateway/growatt_pcs_runtime_test.go",
     "cmd/gateway/growatt_project_cli.go",
-    "cmd/gateway/growatt_project_cli_test.go",
-    "cmd/gateway/growatt_project_composition_test.go",
-    "cmd/gateway/growatt_project_conformance_test.go",
-    "cmd/gateway/growatt_project_provider.go",
-    "cmd/gateway/growatt_project_provider_test.go",
     "growatt_project_config.go",
-    "growatt_project_config_test.go",
 ]
 TOKEN = re.compile(r"//[^\n]*|/\*[\s\S]*?\*/|\"(?:\\.|[^\"\\])*\"|`[^`]*`|'(?:\\.|[^'\\])*'|\b[A-Za-z_]\w*\b")
 WORD = re.compile(r"\b[A-Za-z_]\w*\b")

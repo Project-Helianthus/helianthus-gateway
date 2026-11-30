@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"os"
 	"reflect"
 	"slices"
@@ -13,11 +14,23 @@ import (
 	"sync/atomic"
 	"testing"
 
+	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
+
+func parseGatewayFlags(t *testing.T, args ...string) ebusgateway.Config {
+	t.Helper()
+	cfg := ebusgateway.DefaultConfig()
+	fs := flag.NewFlagSet("gateway", flag.ContinueOnError)
+	bindFlags(fs, &cfg)
+	if err := fs.Parse(args); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
 
 func TestDriversComposeThreeConfiguredInstances(t *testing.T) {
 	cfg := fieldbusConfigFrom(parseGatewayFlags(t, combinedFieldbusFlags(t, nil)...))
@@ -149,6 +162,8 @@ func TestDriversConfigurationRefusals(t *testing.T) {
 		overrides map[string]string
 	}{
 		{"V1.04 invalid cache age", fieldbusV104, "v104", map[string]string{"stale-after": "0s"}},
+		{"PCS unsupported selection", fieldbusPCS, "pcs-standard", map[string]string{"release": "1234"}},
+		{"LINK unsupported second selection", fieldbusLINK, "link-two-sources", map[string]string{"source-selectors": `[{"source":1,"project_code":"QAAA","release":"0005","contract":"legacy19"},{"source":2,"project_code":"ZZZZ","release":"9011","contract":"release11"}]`}},
 		{"PCS invalid stale age", fieldbusPCS, "pcs-standard", map[string]string{"stale-after": "0s"}},
 		{"LINK invalid selector", fieldbusLINK, "link-two-sources", map[string]string{"source-selectors": "[]"}},
 		{"disabled V1.04 sharing an interface", fieldbusV104, "v104", map[string]string{"enabled": "false", "interface": "synthetic-pcs"}},

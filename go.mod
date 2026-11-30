@@ -4,13 +4,13 @@ go 1.22.0
 
 require (
 	github.com/Project-Helianthus/helianthus-canbus v0.0.0-20261125185731-7e636d3b3361
-	github.com/Project-Helianthus/helianthus-canbusreg v0.0.0-20261129165802-58179b8084ee
+	github.com/Project-Helianthus/helianthus-canbusreg v0.0.0-20261129224402-1dbaae40a5f9
 	github.com/Project-Helianthus/helianthus-ebusgo v0.5.1-0.20261115010547-012f61607c64
 	github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261115021758-1e66a3bc2929
 	github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261115013444-994c22de8a7b
 	github.com/Project-Helianthus/helianthus-modbus v0.3.1-0.20261024182524-68e216993b83
 	github.com/Project-Helianthus/helianthus-modbusreg v0.6.8-0.20261117233557-0171db7de5b5
-	github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261129075907-bac0ae7b4523
+	github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261129222852-070f2c912fc6
 	github.com/grandcat/zeroconf v1.0.0
 	github.com/graphql-go/graphql v0.8.1
 	github.com/graphql-go/handler v0.2.4

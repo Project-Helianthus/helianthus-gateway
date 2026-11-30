@@ -7,7 +7,6 @@ import (
 	"log"
 	"net/http"
 	"runtime/debug"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -125,9 +124,6 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 	// load stays registered with a failing executor and is never constructed.
 	portalWithheld := make(map[runtimecontrol.DriverID]error, len(descriptors))
 	for i := range descriptors {
-		if isGrowattCANDescriptor(descriptors[i].DriverID) {
-			continue
-		}
 		enabled, withheld := portalConfig.configure(descriptors[i].DriverID, descriptors[i].Disposition == runtimecontrol.DispositionEnabled)
 		if !enabled && descriptors[i].Disposition == runtimecontrol.DispositionEnabled {
 			descriptors[i].Disposition = runtimecontrol.DispositionDisabled
@@ -205,9 +201,6 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 				sidecar.withheld = modbusTCPWithheldFailure(instance)
 			}
 		}
-		if d.DriverID == managedGrowattCANID && sidecar.withheld == nil {
-			sidecar.retry = runtimecontrol.RetryPolicy{MaxAttempts: 3, Delay: 5 * time.Second}
-		}
 		if d.DriverID == managedEEBusID {
 			sidecar.retry = eebusManagedStartRetry
 		}
@@ -252,9 +245,6 @@ func (sidecars *managedSidecars) driverConfigs() []drivermanager.DriverConfig {
 			continue
 		}
 		capabilities := []drivermanager.Capability{drivermanager.CapabilityRead, drivermanager.CapabilityRawEvidence, drivermanager.CapabilitySemanticProjection}
-		if s.descriptor.DriverID == managedGrowattPCSID || s.descriptor.DriverID == managedGrowattLINKID {
-			capabilities = capabilities[:2]
-		}
 		configs = append(configs, drivermanager.DriverConfig{ID: string(s.descriptor.DriverID), Enabled: true, Runtime: s.runtime,
 			Capabilities:  capabilities,
 			ClassifyError: s.classifyStartFailure,
@@ -269,12 +259,6 @@ func (sidecars *managedSidecars) driverConfigs() []drivermanager.DriverConfig {
 // the single operator log line of that failure.
 func (s *managedSidecar) classifyStartFailure(err error) drivermanager.Failure {
 	switch {
-	case s.descriptor.DriverID == managedGrowattCANID:
-		if errors.Is(err, errGrowattBMSCANConfig) || errors.Is(err, errGrowattBMSCANPlatform) {
-			log.Print("Growatt BMS CAN unavailable: valid interface, positive stale-after and Linux SocketCAN are required")
-			return drivermanager.Failure{Reason: drivermanager.Reason{Code: drivermanager.ReasonConfigInvalid}}
-		}
-		log.Print("Growatt BMS CAN receiver unavailable; continuing without CAN")
 	case s.modbusTCP != nil && s.modbusTCP.v2:
 		log.Printf("Modbus TCP instance unavailable; continuing driver=%s", s.descriptor.DriverID)
 	case s.descriptor.DriverID == managedSunSpecID:
@@ -334,44 +318,6 @@ func (sidecars *managedSidecars) bind(manager *drivermanager.Manager, primary *e
 	sidecars.primary = primary
 	for _, s := range sidecars.entries {
 		s.manager = manager
-	}
-}
-
-// Bind native failure observations before service reconciliation can START a
-// receiver. The manager first withdraws generation-local capabilities and
-// consumer leases; the service then publishes the same admitted failure.
-func (sidecars *managedSidecars) bindNativeObservations(service *runtimecontrol.Service) {
-	if sidecars == nil {
-		return
-	}
-	for _, sidecar := range sidecars.entries {
-		if sidecar.runtime == nil || sidecar.manager == nil {
-			continue
-		}
-		report := func(native drivermanager.Correlation, lifecycle runtimecontrol.LifecycleCorrelation) {
-			// BindCorrelation follows manager admission but precedes the
-			// executor's START result. Let that result settle before reporting
-			// a post-admission failure, even if Receive failed immediately.
-			sidecar.mu.Lock()
-			started, current := sidecar.started, sidecar.key == lifecycle
-			sidecar.mu.Unlock()
-			if !current || started == nil {
-				return
-			}
-			<-started
-			failure := drivermanager.Failure{Reason: drivermanager.Reason{Code: drivermanager.ReasonProviderUnavailable}}
-			if sidecar.manager.ReportFailure(string(sidecar.descriptor.DriverID), native, failure) {
-				service.ObserveNative(lifecycle, runtimecontrol.NativeObservation{
-					State: drivermanager.ObservedFailed, Reason: failure.Reason.Code,
-				})
-			}
-		}
-		if can, ok := sidecar.runtime.Runtime.(*growattBMSCANManagedDriver); ok {
-			can.reportFailure = report
-		}
-		if project, ok := sidecar.runtime.Runtime.(*growattProjectManagedRuntime); ok {
-			project.reportFailure = report
-		}
 	}
 }
 
@@ -494,7 +440,7 @@ func (s *managedSidecar) Start(ctx context.Context, correlation runtimecontrol.L
 		snapshot, _ := s.manager.Snapshot(string(s.descriptor.DriverID))
 		if snapshot.ObservedState != drivermanager.ObservedRunning {
 			err = &managedSidecarStartError{reason: snapshot.Reason.Code,
-				retryable: s.retry.MaxAttempts > 1 && snapshot.ObservedState == drivermanager.ObservedFailed && !snapshot.SafetyQuarantined && (s.descriptor.DriverID != managedGrowattCANID || snapshot.Reason.Code != drivermanager.ReasonConfigInvalid)}
+				retryable: s.retry.MaxAttempts > 1 && snapshot.ObservedState == drivermanager.ObservedFailed && !snapshot.SafetyQuarantined}
 		}
 	}
 	s.mu.Lock()
@@ -1017,180 +963,4 @@ var fieldbusStatusIDs = [...]runtimecontrol.DriverID{
 	fieldbusV104: managedGrowattCANID,
 	fieldbusPCS:  managedGrowattPCSID,
 	fieldbusLINK: managedGrowattLINKID,
-}
-
-func isGrowattCANDescriptor(id runtimecontrol.DriverID) bool {
-	return slices.Contains(fieldbusStatusIDs[:], id)
-}
-
-// The wrapper reports receive termination through the existing manager/service
-// seams. It adds no operation, semantic producer or frame interpretation.
-type growattProjectManagedRuntime struct {
-	drivermanager.Runtime
-	open          growattProjectOpen
-	mu            sync.Mutex
-	session       *growattProjectManagedSession
-	lifecycle     runtimecontrol.LifecycleCorrelation
-	reportFailure func(drivermanager.Correlation, runtimecontrol.LifecycleCorrelation)
-}
-type growattProjectManagedSession struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	failed chan struct{}
-	once   sync.Once
-	bound  bool
-}
-type growattProjectObservedReceiver struct {
-	growattProjectReceiver
-	session *growattProjectManagedSession
-}
-
-func (r *growattProjectObservedReceiver) Receive(ctx context.Context) (growattProjectRecord, error) {
-	record, err := r.growattProjectReceiver.Receive(ctx)
-	if err != nil && ctx.Err() == nil && r.session.ctx.Err() == nil {
-		r.session.once.Do(func() { close(r.session.failed) })
-	}
-	return record, err
-}
-func newGrowattProjectCompositionAdapter(a growattProjectAdmission, link bool) runtimecontrol.LifecycleAdapter {
-	return runtimecontrol.NewAdapter(func(ctx context.Context, c runtimecontrol.Construction) (*growattProjectManagedRuntime, error) {
-		w := &growattProjectManagedRuntime{open: openGrowattProjectSocket}
-		open := func(name string) (growattProjectReceiver, error) {
-			w.mu.Lock()
-			session := w.session
-			w.mu.Unlock()
-			if session == nil || session.ctx.Err() != nil {
-				return nil, context.Canceled
-			}
-			r, err := w.open(name)
-			if r == nil {
-				return nil, err
-			}
-			return &growattProjectObservedReceiver{r, session}, err
-		}
-		adapter := newGrowattPCSManagedFactory(a.pcs, open, a.associate)
-		if link {
-			adapter = newGrowattLINKManagedDriverFactory(a.link, open, a.associate)
-		}
-		native, err := adapter.Construct(ctx, c)
-		if err != nil {
-			return nil, err
-		}
-		w.Runtime = native
-		return w, nil
-	})
-}
-func (w *growattProjectManagedRuntime) Start(ctx context.Context) (uint64, error) {
-	w.mu.Lock()
-	if w.session != nil {
-		w.mu.Unlock()
-		return 0, drivermanager.ErrUnavailable
-	}
-	lifetime, cancel := context.WithCancel(context.Background())
-	session := &growattProjectManagedSession{ctx: lifetime, cancel: cancel, failed: make(chan struct{})}
-	w.session = session
-	w.mu.Unlock()
-	generation, err := w.Runtime.Start(ctx)
-	if err != nil {
-		cancel()
-		w.mu.Lock()
-		if w.session == session {
-			w.session = nil
-		}
-		w.mu.Unlock()
-	}
-	return generation, err
-}
-func (w *growattProjectManagedRuntime) FenceWithdrawal() {
-	w.mu.Lock()
-	if w.session != nil {
-		w.session.cancel()
-	}
-	w.mu.Unlock()
-	if f, ok := w.Runtime.(interface{ FenceWithdrawal() }); ok {
-		f.FenceWithdrawal()
-	}
-}
-func (w *growattProjectManagedRuntime) Stop(ctx context.Context) error {
-	w.FenceWithdrawal()
-	err := w.Runtime.Stop(ctx)
-	if err == nil {
-		w.mu.Lock()
-		w.session = nil
-		w.mu.Unlock()
-	}
-	return err
-}
-func (w *growattProjectManagedRuntime) Replace(ctx context.Context) (uint64, error) {
-	if err := w.Stop(ctx); err != nil {
-		return 0, err
-	}
-	return w.Start(ctx)
-}
-func (w *growattProjectManagedRuntime) BindLifecycle(c runtimecontrol.LifecycleCorrelation) error {
-	w.mu.Lock()
-	w.lifecycle = c
-	w.mu.Unlock()
-	if b, ok := w.Runtime.(interface {
-		BindLifecycle(runtimecontrol.LifecycleCorrelation) error
-	}); ok {
-		return b.BindLifecycle(c)
-	}
-	return nil
-}
-func (w *growattProjectManagedRuntime) BindCorrelation(c drivermanager.Correlation) {
-	w.mu.Lock()
-	session, lifecycle, report := w.session, w.lifecycle, w.reportFailure
-	if session == nil || session.bound || session.ctx.Err() != nil || c.Generation != w.Generation() || report == nil {
-		w.mu.Unlock()
-		return
-	}
-	session.bound = true
-	w.mu.Unlock()
-	go func() {
-		select {
-		case <-session.failed:
-		case <-session.ctx.Done():
-			return
-		}
-		w.mu.Lock()
-		current := w.session == session && session.ctx.Err() == nil
-		w.mu.Unlock()
-		if current {
-			report(c, lifecycle)
-		}
-	}()
-}
-
-// Both bindings read detached native caches under the admitted generation's
-// existing sidecar lease. They never open an interface or register MCP tools.
-func (b *managedSidecarBindings) growattPCS(ctx context.Context, now time.Duration) (out growattProjectSnapshot, err error) {
-	err = b.entry(managedGrowattPCSID).with(ctx, func(native drivermanager.Runtime) error {
-		w, ok := native.(*growattProjectManagedRuntime)
-		if !ok {
-			return drivermanager.ErrUnavailable
-		}
-		d, ok := w.Runtime.(*growattPCSManagedDriver)
-		if !ok {
-			return drivermanager.ErrUnavailable
-		}
-		out = d.Snapshot(now)
-		return nil
-	})
-	return
-}
-func (b *managedSidecarBindings) growattLINK(ctx context.Context, now time.Duration) (out growattLINKSnapshot, err error) {
-	err = b.entry(managedGrowattLINKID).with(ctx, func(native drivermanager.Runtime) error {
-		w, ok := native.(*growattProjectManagedRuntime)
-		if !ok {
-			return drivermanager.ErrUnavailable
-		}
-		d, ok := w.Runtime.(*growattLINKManagedDriver)
-		if !ok {
-			return drivermanager.ErrUnavailable
-		}
-		out = d.Snapshot(now)
-		return nil
-	})
-	return
 }

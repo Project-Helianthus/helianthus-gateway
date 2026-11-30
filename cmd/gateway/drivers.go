@@ -9,8 +9,6 @@ import (
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
-const fieldbusLINKProfile = fieldbus.ProfileLINK
-
 type fieldbusFamily int
 
 const (
@@ -75,7 +73,11 @@ func fieldbusHostInstance(iface string, options fieldbus.Options) (gatewayHostIn
 	if err != nil {
 		return gatewayHostInstance{}, err
 	}
-	if _, err := fieldbus.ParseConfig(transport, raw); err != nil {
+	parsed, err := fieldbus.ParseConfig(transport, raw)
+	if err != nil {
+		return gatewayHostInstance{}, err
+	}
+	if err := parsed.RequireResolvedSelections(); err != nil {
 		return gatewayHostInstance{}, err
 	}
 	return gatewayHostInstance{
@@ -111,7 +113,7 @@ func projectHostInstance(cfg projectDriverConfig, profile fieldbus.Profile) (gat
 			if route.Source != entry.Source {
 				return gatewayHostInstance{}, fmt.Errorf("context[%d].source must match ordered selection", i)
 			}
-			if !route.validLINKDestination() {
+			if route.Destination != 244 && route.Destination != 245 {
 				return gatewayHostInstance{}, errors.New("invalid LINK context")
 			}
 			entry.PCSFlavor, entry.Direction = flavor, "module-to-coordinator"
@@ -139,41 +141,23 @@ func projectHostInstance(cfg projectDriverConfig, profile fieldbus.Profile) (gat
 	if err != nil {
 		return gatewayHostInstance{}, err
 	}
-	instance, err := fieldbusHostInstance(cfg.Interface, options)
-	if err != nil {
-		return gatewayHostInstance{}, err
-	}
-	// The driver can retain an unresolved selection. Explicit gateway
-	// enablement requires a resolved native contract for every selection.
-	if err := requireResolvedSelections(cfg.Interface, contexts[0].InterfaceIndex, options); err != nil {
-		return gatewayHostInstance{}, err
-	}
-	return instance, nil
+	return fieldbusHostInstance(cfg.Interface, options)
 }
 
-func requireResolvedSelections(iface string, index int, options fieldbus.Options) error {
-	identity, err := projectInterfaceIdentity(iface, index)
-	if err != nil {
-		return err
+func (c projectDriverConfig) selectionFlavor() (string, error) {
+	flavor := ""
+	switch c.NativeProfile {
+	case "standard":
+		flavor = "pcs-standard"
+	case "extended19":
+		flavor = "pcs-extended19"
+	case "parallel":
+		flavor = "pcs-parallel"
+	default:
+		return "", errors.New("explicit native-profile standard, extended19 or parallel required")
 	}
-	if options.PCS != nil {
-		selection, err := fieldbus.NewPCSSelection(identity, *options.PCS)
-		if err != nil {
-			return err
-		}
-		if selection.SelectionGroup() == "" {
-			return errors.New("unsupported explicit native selection")
-		}
-		return nil
+	if (flavor == "pcs-parallel" && c.Bank != "parallel") || (flavor != "pcs-parallel" && c.Bank != "ordinary") {
+		return "", errors.New("explicit matching bank required")
 	}
-	selections, err := fieldbus.NewLINKSelections(identity, options.Sources)
-	if err != nil {
-		return err
-	}
-	for i, entry := range selections.Entries {
-		if entry.Selection.SelectionGroup() == "" {
-			return fmt.Errorf("context[%d]: unsupported explicit native selection", i)
-		}
-	}
-	return nil
+	return flavor, nil
 }

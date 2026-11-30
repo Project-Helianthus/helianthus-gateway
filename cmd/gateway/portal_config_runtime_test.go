@@ -24,7 +24,9 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
 	"github.com/Project-Helianthus/helianthus-gateway/portal"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/pv"
 )
 
@@ -412,8 +414,41 @@ func TestM28CorruptStoreKeepsShellAndWithholdsRecordControlledDrivers(t *testing
 				defer func() { _ = holder.Close() }()
 			}
 			env := newRCtlEnv(t)
-			cfg := growattBMSCANConfig{Enabled: true, Interface: "can7", StaleAfter: 2 * time.Second}
-			canOpens := can03FakeOpener(t, cfg, env.guid, 0)
+			cfg := ebusgateway.DefaultConfig()
+			cfg.PortalConfigRoot = root
+			cfg.GrowattBMSCANConfig = ebusgateway.GrowattBMSCANConfig{Enabled: true, Interface: "synthetic", StaleAfter: 2 * time.Second}
+			portalRuntime := openGatewayPortalConfigRuntime(cfg)
+			sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), env.guid, nil, portalRuntime)
+			_ = portalRuntime.Close()
+			instances, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg))
+			if len(instances) != 1 || len(refused) != 0 {
+				t.Fatalf("host instances = %v, refusals = %v", instances, refused)
+			}
+			instance := instances[0]
+			started := make(chan driver.InstanceKey, 1)
+			ctx, cancel := context.WithTimeout(context.Background(), rctlBound)
+			defer cancel()
+			ref := life.Ref{Driver: driver.DriverKind(instance.Kind), Instance: driver.InstanceKey(instance.Instance)}
+			host, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "state.json"), sidecars.hostInstances, fieldbusTestFactory{
+				gatewayHostTestFactory{kind: ref.Driver}, started,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = host.Close(context.Background()) })
+			if err := host.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := host.site.WaitInitial(ctx); err != nil {
+				t.Fatal(err)
+			}
+			status, err := host.site.Snapshot(ref)
+			if err != nil || status.ObservedState != life.ObservedRunning || status.SafetyQuarantined || len(started) != 1 {
+				t.Fatalf("host-only instance = %+v, starts=%d, err=%v; want one running generation", status, len(started), err)
+			}
+			if key := <-started; key != ref.Instance {
+				t.Fatalf("started instance = %s, want %s", key, ref.Instance)
+			}
 			opts := m28Options(root)
 			process := env.start(opts)
 
@@ -426,8 +461,8 @@ func TestM28CorruptStoreKeepsShellAndWithholdsRecordControlledDrivers(t *testing
 			if bootstrap.StatusCode != http.StatusOK {
 				t.Fatalf("Portal bootstrap status %d", bootstrap.StatusCode)
 			}
-			if listed := process.mcpList(); len(listed.Drivers) != len(portalConfigDriverIDs)+1 {
-				t.Fatalf("MCP runtime list %+v; want every configured driver", listed)
+			if listed := process.mcpList(); len(listed.Drivers) != len(portalConfigDriverIDs) {
+				t.Fatalf("MCP runtime list %+v; want every Portal-controlled driver", listed)
 			}
 			code, view := m28Config(t, process, http.MethodGet, nil)
 			if code != tc.status || view.Desired != nil || view.Error == nil || view.Error.Code != tc.code {
@@ -453,10 +488,6 @@ func TestM28CorruptStoreKeepsShellAndWithholdsRecordControlledDrivers(t *testing
 				if count != [2]int32{} {
 					t.Fatalf("withheld %s constructed/started %v; want neither", id, count)
 				}
-			}
-			can := m28WaitObserved(t, process, managedGrowattCANID, drivermanager.ObservedRunning)
-			if !can.Enabled || can.SafetyQuarantined || canOpens.Load() != 1 {
-				t.Fatalf("host-only CAN = %+v, opens=%d; want one running receiver", can, canOpens.Load())
 			}
 			if code, _ := m28Config(t, process, http.MethodPut, m28Marshal(t, adopted)); code == http.StatusOK {
 				t.Fatal("a record that did not load accepted an edit")
@@ -665,7 +696,7 @@ func TestM28PortalDriverSetMatchesManagedComposition(t *testing.T) {
 		cfg.ModbusTCPConfig.Enabled = enabled
 		cfg.ModbusTCPConfig.GrowattBMSRS485.Enabled = enabled
 		if enabled {
-			cfg.GrowattBMSCANConfig = growattBMSCANEnabledConfig()
+			cfg.GrowattBMSCANConfig = ebusgateway.GrowattBMSCANConfig{Enabled: true, Interface: "synthetic", StaleAfter: 2 * time.Second}
 		}
 		cfg.EEBusConfig.Enabled = enabled
 		sidecars := prepareManagedSidecars(context.Background(), cfg, nil, rctlGUID, nil, nil)
