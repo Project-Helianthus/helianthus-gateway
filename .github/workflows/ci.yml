@@ -191,8 +191,8 @@ jobs:
           test "$gateway" = success
 
   lint:
-    # fork pull requests never run on the persistent runners
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || 'synology' }}
+    # Pull request lint uses the isolated hosted runner.
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'synology' }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
@@ -200,11 +200,10 @@ jobs:
           persist-credentials: false
           clean: true
           # Compare the complete PR change set, including renames and deletions.
-          # Hosted runners keep their existing shallow checkout.
-          fetch-depth: ${{ runner.environment != 'github-hosted' && '0' || '1' }}
+          # Same-repository PRs check their full history for a new fragment.
+          fetch-depth: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '0' || '1' }}
       - name: Require a changelog fragment
-        # Needs the pull request history, which only the persistent runner checks out.
-        if: ${{ github.event_name == 'pull_request' && runner.environment != 'github-hosted' }}
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
@@ -217,7 +216,7 @@ jobs:
           # Hosted runners start empty and keep the cache.
           cache: ${{ runner.environment == 'github-hosted' }}
       - name: Test lint flake guard
-        if: runner.environment != 'github-hosted'
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
           rm -f "$RUNNER_TEMP/lint-findings.txt"
           bash scripts/lint_flake_guard_test.sh
