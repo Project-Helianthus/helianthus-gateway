@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -149,7 +150,18 @@ func gatewayOperatorStatements(joins []portalconfig.TrustedCertifiedJoin) ([]run
 	return out, nil
 }
 
+type gatewayProfileHostRegistrationKey struct{}
+
+type gatewayProfileHostRegistration struct {
+	factory  driver.Factory
+	instance gatewayHostInstance
+}
+
 func openGatewayHost(ctx context.Context, statePath string, instances []gatewayHostInstance, factories ...driver.Factory) (*gatewayHost, error) {
+	if profile, ok := ctx.Value(gatewayProfileHostRegistrationKey{}).(gatewayProfileHostRegistration); ok {
+		instances = append(slices.Clone(instances), profile.instance)
+		factories = append(slices.Clone(factories), profile.factory)
+	}
 	cfg := gatewayHostConfig(statePath, instances)
 	cfg.OperatorIdentityStatements = gatewayOperatorIdentityStatements()
 	site, err := host.Open(ctx, cfg, factories...)

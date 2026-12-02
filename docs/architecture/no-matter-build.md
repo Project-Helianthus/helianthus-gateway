@@ -25,6 +25,12 @@ The Portal reports Matter unavailable even when ordinary M2M GraphQL is enabled.
 The M2M GraphQL route, TLS configuration, request budgets, native providers and
 consumer shutdown order retain their ordinary behavior. The default profile
 still fails closed when Matter library qualification inputs are unavailable.
+The development candidate registers the public Matter factory in the SemReg
+host when `-matter-library-enabled` is set and uses the directory supplied by
+`-matter-endpoint-store`. The current eeBUS runtime keeps its existing lifecycle
+and publication paths in the same process. Its publications remain separate
+from the Matter driver's SemReg input. The candidate adds no Matter profile
+operands.
 
 Profile hooks accept only standard-library or gateway-owned types. Matter feed
 and library host types remain inside files selected by `!nomatter`. Consumer

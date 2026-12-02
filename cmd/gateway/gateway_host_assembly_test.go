@@ -685,3 +685,27 @@ func (gatewayHostTestInstance) FenceWithdrawal()                            {}
 func (gatewayHostTestInstance) Stop(context.Context) driver.CloseReport {
 	return driver.CloseReport{Confirmed: true}
 }
+
+func TestBuildProfileAddsDeclaredHostInstance(t *testing.T) {
+	factory := gatewayHostTestFactory{kind: "family.alpha"}
+	profile := gatewayProfileHostRegistration{
+		factory: factory,
+		instance: gatewayHostInstance{
+			Kind: "family.alpha", Instance: "from-profile", Enabled: true,
+		},
+	}
+	ctx := context.WithValue(context.Background(), gatewayProfileHostRegistrationKey{}, profile)
+	opened, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "state.json"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := opened.Close(ctx); err != nil {
+			t.Errorf("close unstarted host: %v", err)
+		}
+	}()
+	planned := opened.planned()
+	if len(planned) != 1 || planned[0] != "family.alpha/from-profile" {
+		t.Fatalf("profile plan = %v, want the declared host instance", planned)
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/m2mgraphql"
 	"github.com/Project-Helianthus/helianthus-gateway/matter/feedv1"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/catalogv1"
+	matterdriver "github.com/Project-Helianthus/helianthus-matterreg/driver"
 )
 
 const matterProfileEnabled = true
@@ -23,10 +24,21 @@ const matterProfileEnabled = true
 func matterProfileAvailable(cfg ebusgateway.Config) bool { return !cfg.M2MGraphQL.Disabled() }
 
 func bindMatterProfile(fs *flag.FlagSet) func(func(context.Context, ebusgateway.Config) error) func(context.Context, ebusgateway.Config) error {
-	owner := newMatterLibraryComposition(bindMatterLibraryFlags(fs), nil)
+	factory := matterdriver.NewFactory()
+	configured := factory.BindFlags(fs)
 	return func(next func(context.Context, ebusgateway.Config) error) func(context.Context, ebusgateway.Config) error {
 		return func(ctx context.Context, cfg ebusgateway.Config) error {
-			return runGatewayLifecycleWithMatterLibrary(ctx, cfg, owner, next)
+			if enabled, options := configured(); enabled {
+				registration := gatewayProfileHostRegistration{
+					factory: factory,
+					instance: gatewayHostInstance{
+						Kind: "matter", Instance: options.Instance, Enabled: options.Enabled,
+						Transport: options.Transport, Options: options.Options,
+					},
+				}
+				ctx = context.WithValue(ctx, gatewayProfileHostRegistrationKey{}, registration)
+			}
+			return next(ctx, cfg)
 		}
 	}
 }

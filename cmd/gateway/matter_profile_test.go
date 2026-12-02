@@ -31,7 +31,7 @@ func TestMatterProfileFlagAndLifecycle(t *testing.T) {
 	calls := 0
 	err := wrap(func(got context.Context, config ebusgateway.Config) error {
 		calls++
-		if got != ctx || config.M2MGraphQL.Disabled() != cfg.M2MGraphQL.Disabled() {
+		if got.Done() != ctx.Done() || config.M2MGraphQL.Disabled() != cfg.M2MGraphQL.Disabled() {
 			t.Fatal("ordinary lifecycle inputs changed")
 		}
 		return sentinel
