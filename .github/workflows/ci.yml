@@ -193,7 +193,7 @@ jobs:
   lint:
     # fork pull requests never run on the persistent runners
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || 'synology' }}
-    timeout-minutes: 15
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
@@ -232,13 +232,14 @@ jobs:
         with:
           # Keep in sync with GOLANGCI_LINT_EXPECTED_VERSION in scripts/ci_local.sh.
           version: v2.11.4
+          install-mode: binary
           # Shared restored caches can lose staticcheck's noreturn facts on
           # persistent runners. Hosted runners retain the action cache.
           skip-cache: ${{ runner.environment != 'github-hosted' }}
-          # Allow cold runs ten minutes. Save self-hosted diagnostics without
+          # Allow cold runs 25 minutes. Save self-hosted diagnostics without
           # source snippets or issue caps so the guard sees every finding.
           args: >-
-            --timeout=10m
+            --timeout=25m
             ${{ runner.environment != 'github-hosted' && format('--output.text.path="{0}/lint-findings.txt" --output.text.colors=false --output.text.print-issued-lines=false --max-same-issues=0 --max-issues-per-linter=0', runner.temp) || '' }}
       - name: Identify self-hosted staticcheck runner flake
         if: ${{ failure() && steps.lint.outcome == 'failure' && runner.environment != 'github-hosted' }}
