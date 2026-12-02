@@ -15,15 +15,19 @@ workflow = Path(sys.argv[1]).read_text()
 expression = re.search(r"^\s+fetch-depth: \$\{\{ (.*?) \}\}$", workflow, re.M)
 assert expression is not None, "missing checkout fetch-depth expression"
 branches = re.fullmatch(
-    r"runner.environment != 'github-hosted' && ('[01]'|[01]) \|\| ('[01]'|[01])",
+    r"\(github.event_name != 'pull_request' \|\| github.event.pull_request.head.repo.full_name == github.repository\) && ('[01]'|[01]) \|\| ('[01]'|[01])",
     expression[1],
 )
 assert branches is not None, "unexpected checkout fetch-depth expression"
 full, shallow = (ast.literal_eval(value) for value in branches.groups())
-for environment, expected in (("self-hosted", "0"), ("github-hosted", "1")):
-    depth = (environment != "github-hosted" and full) or shallow
-    assert str(depth) == expected, f"{environment}: expected {expected}, got {depth}"
-print("lint checkout fetch-depth: 2 checks passed")
+for event, same_repo, expected in (
+    ("push", False, "0"),
+    ("pull_request", True, "0"),
+    ("pull_request", False, "1"),
+):
+    depth = ((event != "pull_request" or same_repo) and full) or shallow
+    assert str(depth) == expected, f"{event}, same repo {same_repo}: expected {expected}, got {depth}"
+print("lint checkout fetch-depth: 3 checks passed")
 PY
 
 # Execute cache preparation twice to verify fresh directories even when the
