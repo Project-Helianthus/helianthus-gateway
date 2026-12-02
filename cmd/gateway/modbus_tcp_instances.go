@@ -69,7 +69,7 @@ func modbusTCPDriverID(family modbusTCPFamily, label string) (runtimecontrol.Dri
 	return spec.base + runtimecontrol.DriverID("."+label), true
 }
 
-// modbusTCPInstance is the frozen construction input of one managed endpoint.
+// modbusTCPInstance is the frozen construction input of one managed Modbus TCP endpoint.
 // config carries only that instance's endpoint and dial
 // timeout; pacing is nil for configuration v1, whose transport limits stay
 // exactly as they were.
@@ -168,14 +168,10 @@ func modbusTCPInstancesFor(cfg ebusgateway.ModbusTCPConfig) ([]modbusTCPInstance
 	return instances, nil
 }
 
-func configuredTCPHostInstances(cfg ebusgateway.ModbusTCPConfig, kind string) ([]gatewayHostInstance, error) {
-	instances, err := modbusTCPInstancesFor(cfg)
-	if err != nil {
-		return nil, err
-	}
+func configuredTCPHostInstances(instances []modbusTCPInstance, kind string) ([]gatewayHostInstance, error) {
 	var configured []gatewayHostInstance
 	for _, instance := range instances {
-		if !instance.enabled {
+		if !instance.enabled || instance.withheld != "" {
 			continue
 		}
 		var pacing *tcpHostPacing
