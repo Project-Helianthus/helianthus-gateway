@@ -229,7 +229,7 @@ jobs:
       - uses: golangci/golangci-lint-action@v8
         id: lint
         with:
-          # Build the pinned linter with the checkout's Go toolchain. Keep the
-          # version in sync with scripts/ci_local.sh.
-          install-mode: goinstall
+          # The pinned release supports the module's Go version.
+          # Keep this version in sync with scripts/ci_local.sh.
+          install-mode: binary
           version: v2.15.0
