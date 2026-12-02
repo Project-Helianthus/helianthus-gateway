@@ -7,7 +7,7 @@ require (
 	github.com/Project-Helianthus/helianthus-ebusgo v0.5.1-0.20261115010547-012f61607c64
 	github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261115021758-1e66a3bc2929
 	github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261115013444-994c22de8a7b
-	github.com/Project-Helianthus/helianthus-matterreg v0.0.0-20261202101702-bc515920b488
+	github.com/Project-Helianthus/helianthus-matterreg v0.0.0-20261202105613-9141966707e6
 	github.com/Project-Helianthus/helianthus-modbus v0.3.1-0.20261024182524-68e216993b83
 	github.com/Project-Helianthus/helianthus-modbusreg v0.6.8-0.20261117233557-0171db7de5b5
 	github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261129222852-070f2c912fc6
