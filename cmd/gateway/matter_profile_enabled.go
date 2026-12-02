@@ -28,17 +28,23 @@ func bindMatterProfile(fs *flag.FlagSet) func(func(context.Context, ebusgateway.
 	configured := factory.BindFlags(fs)
 	return func(next func(context.Context, ebusgateway.Config) error) func(context.Context, ebusgateway.Config) error {
 		return func(ctx context.Context, cfg ebusgateway.Config) error {
-			if enabled, options := configured(); enabled {
-				registration := gatewayProfileHostRegistration{
-					factory: factory,
-					instance: gatewayHostInstance{
-						Kind: "matter", Instance: options.Instance, Enabled: options.Enabled,
-						Transport: options.Transport, Options: options.Options,
-					},
-				}
-				ctx = context.WithValue(ctx, gatewayProfileHostRegistrationKey{}, registration)
+			enabled, options := configured()
+			// A bare enable flag historically reported unavailable and let the
+			// gateway continue. Use the driver's pure plan to check whether the
+			// selected development options describe an actual bridge instance.
+			plans, err := factory.Plan(options)
+			if !enabled || err != nil || len(plans) != 1 {
+				legacy := newMatterLibraryComposition(&matterLibraryOption{enabled: enabled}, nil)
+				return runGatewayLifecycleWithMatterLibrary(ctx, cfg, legacy, next)
 			}
-			return next(ctx, cfg)
+			registration := gatewayProfileHostRegistration{
+				factory: factory,
+				instance: gatewayHostInstance{
+					Kind: string(plans[0].Driver), Instance: options.Instance, Enabled: options.Enabled,
+					Transport: options.Transport, Options: options.Options,
+				},
+			}
+			return next(context.WithValue(ctx, gatewayProfileHostRegistrationKey{}, registration), cfg)
 		}
 	}
 }

@@ -27,8 +27,9 @@ consumer shutdown order retain their ordinary behavior. The default profile
 still fails closed when Matter library qualification inputs are unavailable.
 The development candidate registers the public Matter factory in the SemReg
 host when `-matter-library-enabled` is set and uses the directory supplied by
-`-matter-endpoint-store`. The current eeBUS runtime keeps its existing lifecycle
-and publication paths in the same process. Its publications remain separate
+`-matter-endpoint-store`. A bare enable flag keeps the legacy unavailable
+behavior and allows the gateway to proceed. The current eeBUS runtime keeps
+its existing lifecycle and publication paths in the same process. Its publications remain separate
 from the Matter driver's SemReg input. The candidate adds no Matter profile
 operands.
 
