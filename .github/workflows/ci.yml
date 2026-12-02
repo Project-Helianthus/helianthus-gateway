@@ -37,7 +37,7 @@ jobs:
           clean: true
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version-file: go.mod
           # The persistent runner keeps its module directory; restoring the
           # setup-go cache over it only adds tar conflicts and minutes.
           # Hosted runners start empty and keep the cache.
@@ -66,7 +66,7 @@ jobs:
           clean: true
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version-file: go.mod
           # The persistent runner keeps its module directory; restoring the
           # setup-go cache over it only adds tar conflicts and minutes.
           # Hosted runners start empty and keep the cache.
@@ -120,7 +120,7 @@ jobs:
           clean: true
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version-file: go.mod
           # The persistent runner keeps its module directory; restoring the
           # setup-go cache over it only adds tar conflicts and minutes.
           # Hosted runners start empty and keep the cache.
@@ -210,7 +210,7 @@ jobs:
         run: python3 scripts/changelog_fragments.py check --require-new --base "$PR_BASE" --head "$PR_HEAD"
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version-file: go.mod
           # The persistent runner keeps its module directory; restoring the
           # setup-go cache over it only adds tar conflicts and minutes.
           # Hosted runners start empty and keep the cache.
@@ -229,33 +229,7 @@ jobs:
       - uses: golangci/golangci-lint-action@v8
         id: lint
         with:
-          # Keep in sync with GOLANGCI_LINT_EXPECTED_VERSION in scripts/ci_local.sh.
-          version: v2.11.4
-          install-mode: binary
-          # Shared restored caches can lose staticcheck's noreturn facts on
-          # persistent runners. Hosted runners retain the action cache.
-          skip-cache: ${{ runner.environment != 'github-hosted' }}
-          # Allow cold runs 25 minutes. Save self-hosted diagnostics without
-          # source snippets or issue caps so the guard sees every finding.
-          args: >-
-            --timeout=25m
-            ${{ runner.environment != 'github-hosted' && format('--output.text.path="{0}/lint-findings.txt" --output.text.colors=false --output.text.print-issued-lines=false --max-same-issues=0 --max-issues-per-linter=0', runner.temp) || '' }}
-      - name: Identify self-hosted staticcheck runner flake
-        if: ${{ failure() && steps.lint.outcome == 'failure' && runner.environment != 'github-hosted' }}
-        env:
-          LINT_LOG: ${{ runner.temp }}/lint-findings.txt
-          CHANGED_FILES: ${{ runner.temp }}/lint-changed-files
-          EVENT_NAME: ${{ github.event_name }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          # Keep every diagnostic visible even when flake classification rejects it.
-          cat "$LINT_LOG"
-          if [ "$EVENT_NAME" = pull_request ]; then
-            git diff --no-renames --name-only -z "$PR_BASE...$PR_HEAD" > "$CHANGED_FILES"
-            bash scripts/lint_flake_guard.sh "$LINT_LOG" pr "$CHANGED_FILES"
-          else
-            bash scripts/lint_flake_guard.sh "$LINT_LOG" push
-          fi
-          # The lint step remains failed: this warning requests triage/rerun,
-          # never suppression, success, or an automatic retry loop.
+          # Build the pinned linter with the checkout's Go toolchain. Keep the
+          # version in sync with scripts/ci_local.sh.
+          install-mode: goinstall
+          version: v2.15.0

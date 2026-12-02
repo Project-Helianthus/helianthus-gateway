@@ -90,7 +90,7 @@ python3 scripts/offline_acceptance_matrix.py check
 if command -v golangci-lint >/dev/null 2>&1; then
   echo "==> golangci-lint"
   # Keep in sync with the version pinned in .github/workflows/ci.yml.
-  GOLANGCI_LINT_EXPECTED_VERSION="2.11.4"
+  GOLANGCI_LINT_EXPECTED_VERSION="2.15.0"
   golangci_lint_installed="$(golangci-lint --version 2>/dev/null | sed -nE 's/.*version v?([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' | head -n1)"
   if [ "${golangci_lint_installed%%.*}" != "${GOLANGCI_LINT_EXPECTED_VERSION%%.*}" ]; then
     echo "WARNING: golangci-lint ${golangci_lint_installed:-unknown} installed; CI pins v${GOLANGCI_LINT_EXPECTED_VERSION} (major v${GOLANGCI_LINT_EXPECTED_VERSION%%.*}). Local lint results may differ from CI." >&2

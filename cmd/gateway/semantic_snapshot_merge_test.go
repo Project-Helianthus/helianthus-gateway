@@ -113,7 +113,7 @@ func snapshotMergeValue(typ reflect.Type, sample string, index int) (reflect.Val
 			value.Set(reflect.ValueOf([]string{fmt.Sprintf("mode-%d", index), "off", "auto"}))
 		}
 		return value, value.Len() > 0
-	case reflect.Ptr:
+	case reflect.Pointer:
 		if sample == "absent" || sample == "empty" || sample == "blank" {
 			return value, false
 		}
@@ -178,7 +178,7 @@ func checkSnapshotMergeField(t *testing.T, index int, field snapshotMergeField, 
 		t.Fatalf("value or provenance mismatch: got %#v; want %#v", entry, expected)
 	}
 	// Mutating accepted input must never change the stored value or ordering.
-	if present && target.Kind() == reflect.Ptr {
+	if present && target.Kind() == reflect.Pointer {
 		if target.Type().Elem().Kind() == reflect.Float64 {
 			target.Elem().SetFloat(999)
 		} else {

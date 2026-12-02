@@ -1248,8 +1248,11 @@ func TestGenerationTasksAdmitValidatesUnderRunnerLock(t *testing.T) {
 	runner := genRunner(t, ebusGenerationTaskConfig{Admitted: admitted, Tasks: []ebusGenerationTask{
 		{Name: "scan", Run: genNop},
 	}})
-	done := make(chan error, 1)
-	go func() { done <- runner.Admit(cur) }()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = runner.Admit(cur)
+	}()
 	genWatch(t, "predicate", inPredicate)
 	mu.Lock()
 	ok = false

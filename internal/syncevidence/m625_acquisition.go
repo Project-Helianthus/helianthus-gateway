@@ -46,7 +46,7 @@ type m625ProjectedObservation struct {
 }
 
 func NewM625EEBusReader(runtime M625EEBusRuntime) (EEBusM625Reader, error) {
-	if runtime == nil || reflect.ValueOf(runtime).Kind() == reflect.Ptr && reflect.ValueOf(runtime).IsNil() {
+	if runtime == nil || reflect.ValueOf(runtime).Kind() == reflect.Pointer && reflect.ValueOf(runtime).IsNil() {
 		return nil, ErrInvalidArgument
 	}
 	return &m625EEBusReader{runtime: runtime}, nil

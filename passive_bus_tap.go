@@ -187,7 +187,7 @@ func (tap *PassiveBusTap) run() {
 
 		err := tap.readLoop(tr)
 		tap.closeCurrentTransport()
-		if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || tap.ctx.Err() != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || tap.ctx.Err() != nil {
 			tap.markClosed()
 			return
 		}
