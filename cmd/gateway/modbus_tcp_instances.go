@@ -68,8 +68,8 @@ func modbusTCPDriverID(family modbusTCPFamily, label string) (runtimecontrol.Dri
 	return spec.base + runtimecontrol.DriverID("."+label), true
 }
 
-// modbusTCPInstance is the frozen construction input of one managed Modbus TCP
-// driver instance. config carries only that instance's endpoint and dial
+// modbusTCPInstance is the frozen construction input of one managed endpoint.
+// config carries only that instance's endpoint and dial
 // timeout; pacing is nil for configuration v1, whose transport limits stay
 // exactly as they were.
 type modbusTCPInstance struct {
@@ -113,7 +113,7 @@ func modbusTCPV1SlotConfigured(cfg ebusgateway.ModbusTCPConfig) bool {
 
 var errModbusTCPInstanceSet = errors.New("modbus TCP instance set refused")
 
-// modbusTCPInstancesFor derives the Modbus TCP instance set in configuration
+// modbusTCPInstancesFor derives the endpoint instance set in configuration
 // order. Configuration v1 is always exactly one sunspec instance with the
 // existing driver ID, enabled only when the runtime is enabled. Configuration
 // v2 is revalidated as a whole: any invalid entry, or a duplicate label,
@@ -165,6 +165,32 @@ func modbusTCPInstancesFor(cfg ebusgateway.ModbusTCPConfig) ([]modbusTCPInstance
 		instances = append(instances, instance)
 	}
 	return instances, nil
+}
+
+func configuredTCPHostInstances(cfg ebusgateway.ModbusTCPConfig, kind string) ([]gatewayHostInstance, error) {
+	instances, err := modbusTCPInstancesFor(cfg)
+	if err != nil {
+		return nil, err
+	}
+	var configured []gatewayHostInstance
+	for _, instance := range instances {
+		if !instance.enabled {
+			continue
+		}
+		var pacing *tcpHostPacing
+		if instance.pacing != nil {
+			value := tcpHostPacing(*instance.pacing)
+			pacing = &value
+		}
+		record, err := tcpHostRecord(kind, string(instance.driverID), tcpHostTransport{
+			Endpoint: instance.config.Endpoint, DialTimeout: instance.config.DialTimeout,
+		}, instance.label, string(instance.family), instance.units, pacing)
+		if err != nil {
+			return nil, err
+		}
+		configured = append(configured, record)
+	}
+	return configured, nil
 }
 
 // validModbusTCPEntryBounds rechecks the resolved bounds of one entry so a
