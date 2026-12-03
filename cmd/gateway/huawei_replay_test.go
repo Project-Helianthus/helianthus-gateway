@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -274,69 +276,11 @@ func TestH10TCPProviderPVSnapshotParity(t *testing.T) {
 			snapshotProvider := newGatewaySemanticSnapshotProvider(&gatewayRuntimeControl{hub: hub})
 			snapshotProvider.now = clock.Now
 			gql, mcp := m11Handlers(t, snapshotProvider)
-			for _, asset := range publication.published {
-				selection := m11Selection(reflect.TypeOf(semanticview.View{}))
-				query := fmt.Sprintf("{a:semantic_snapshot(asset_ids:[%q])%s b:semantic_snapshot(asset_ids:[%q])%s}", asset, selection, asset, selection)
-				response := mcpRPC(t, mcp, fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"semantic_v1_snapshot_get","arguments":{"asset_ids":[%q]}}}`, asset))
-				if response.Error != nil {
-					t.Fatal(response.Error)
-				}
-				var envelope map[string]any
-				if err := json.Unmarshal([]byte(response.Result["content"].([]any)[0].(map[string]any)["text"].(string)), &envelope); err != nil {
-					t.Fatal(err)
-				}
-				m11AssertParity(t, m11GraphQL(t, gql, query), envelope)
-			}
-			baselineReceipts := map[semreg.CandidateID]semreg.TimePoint{}
-			for unit, asset := range publication.published {
-				view, err := hub.Inspect(asset)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if len(view.Snapshot.Facts) == 0 {
-					t.Fatal("empty PV facts")
-				}
-				for _, envelope := range view.Snapshot.Facts {
-					for _, candidate := range envelope.Candidates {
-						baselineReceipts[candidate.CandidateID] = candidate.Times.ReceivedAt
-					}
-					if envelope.Key.PackID != huaweiPVPack {
-						t.Fatal("foreign pack")
-					}
-				}
-				if asset != huaweiAssetID("alpha", "pv", unit) {
-					t.Fatal("asset identity drift")
-				}
-			}
+			baselineReceipts := huaweiServedPVReceipts(t, gql, mcp, publication.published)
 			second := h10Refresh(t, provider, clock)
 			last := second
 			if err := publication.Publish(second); err != nil {
 				t.Fatal(err)
-			}
-			if name == "smartlogger" {
-				stale, fresh := false, false
-				for _, child := range second.Children {
-					asset, ok := publication.published[child.UnitID]
-					if !ok {
-						continue
-					}
-					view, _ := hub.Inspect(asset)
-					for _, env := range view.Snapshot.Facts {
-						for _, fact := range env.Candidates {
-							if child.Evidence == huawei.ProviderEvidenceStale {
-								stale = stale || fact.Quality.Freshness == semreg.FreshnessStale
-								if fact.Times.ReceivedAt != baselineReceipts[fact.CandidateID] {
-									t.Fatal("retained child fact received a new receipt time")
-								}
-							} else {
-								fresh = fresh || fact.Quality.Freshness == semreg.FreshnessFresh
-							}
-						}
-					}
-				}
-				if !stale || !fresh {
-					t.Fatal("child timeout did not preserve isolated stale/fresh facts")
-				}
 			}
 			for _, raw := range conn.recorded {
 				if raw[0] != 3 && (raw[0] != 43 || raw[1] != 14) {
@@ -344,12 +288,13 @@ func TestH10TCPProviderPVSnapshotParity(t *testing.T) {
 				}
 			}
 			if name == "sdongle" {
-				third := h10Refresh(t, provider, clock)
-				last = third
-				if err := publication.Publish(third); err != nil {
+				baselineReceipts = huaweiServedPVReceipts(t, gql, mcp, publication.published)
+				last = h10Refresh(t, provider, clock)
+				if err := publication.Publish(last); err != nil {
 					t.Fatal(err)
 				}
 			}
+			assertHuaweiServedPVTimeout(t, gql, mcp, publication.published, last, baselineReceipts, name == "smartlogger")
 			conn.mu.Lock()
 			remaining := append([]h10Step(nil), conn.steps...)
 			conn.mu.Unlock()
@@ -373,6 +318,83 @@ func TestH10TCPProviderPVSnapshotParity(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func huaweiServedPVFacts(t *testing.T, gql, mcp http.Handler, asset semreg.AssetID) []semreg.FactEnvelope {
+	t.Helper()
+	selection := m11Selection(reflect.TypeOf(semanticview.View{}))
+	query := fmt.Sprintf("{a:semantic_snapshot(asset_ids:[%q])%s b:semantic_snapshot(asset_ids:[%q])%s}", asset, selection, asset, selection)
+	response := mcpRPC(t, mcp, fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"semantic_v1_snapshot_get","arguments":{"asset_ids":[%q]}}}`, asset))
+	if response.Error != nil {
+		t.Fatal(response.Error)
+	}
+	var envelope map[string]any
+	if err := json.Unmarshal([]byte(response.Result["content"].([]any)[0].(map[string]any)["text"].(string)), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := m11AssertParity(t, m11GraphQL(t, gql, query), envelope)
+	raw, err := json.Marshal(snapshot["facts"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var facts []semreg.FactEnvelope
+	if err := json.Unmarshal(raw, &facts); err != nil {
+		t.Fatal(err)
+	}
+	return facts
+}
+
+func huaweiServedPVReceipts(t *testing.T, gql, mcp http.Handler, assets map[byte]semreg.AssetID) map[semreg.CandidateID]semreg.TimePoint {
+	t.Helper()
+	receipts := make(map[semreg.CandidateID]semreg.TimePoint)
+	for unit, asset := range assets {
+		if asset != huaweiAssetID("alpha", "pv", unit) {
+			t.Fatal("asset identity drift")
+		}
+		for _, envelope := range huaweiServedPVFacts(t, gql, mcp, asset) {
+			if envelope.Key.PackID != huaweiPVPack {
+				t.Fatal("foreign pack")
+			}
+			for _, candidate := range envelope.Candidates {
+				receipts[candidate.CandidateID] = candidate.Times.ReceivedAt
+			}
+		}
+	}
+	return receipts
+}
+
+func assertHuaweiServedPVTimeout(t *testing.T, gql, mcp http.Handler, assets map[byte]semreg.AssetID,
+	cycle huawei.ProviderCycle, before map[semreg.CandidateID]semreg.TimePoint, healthySibling bool,
+) {
+	t.Helper()
+	stale, fresh := 0, 0
+	for _, child := range cycle.Children {
+		asset, ok := assets[child.UnitID]
+		if !ok {
+			continue
+		}
+		for _, envelope := range huaweiServedPVFacts(t, gql, mcp, asset) {
+			for _, fact := range envelope.Candidates {
+				hasStaleReason := slices.Contains(fact.Quality.Reasons, "native.huawei.child_stale")
+				switch child.Evidence {
+				case huawei.ProviderEvidenceStale:
+					if fact.Quality.Availability != semreg.AvailabilityAvailable || fact.Quality.Freshness != semreg.FreshnessStale ||
+						!hasStaleReason || fact.Times.ReceivedAt != before[fact.CandidateID] {
+						t.Fatalf("served stale fact %s changed its receipt or quality: %+v", fact.Key.FactID, fact)
+					}
+					stale++
+				case huawei.ProviderEvidenceCurrent:
+					if fact.Quality.Availability != semreg.AvailabilityAvailable || fact.Quality.Freshness != semreg.FreshnessFresh || hasStaleReason {
+						t.Fatalf("served current fact %s lost its quality: %+v", fact.Key.FactID, fact)
+					}
+					fresh++
+				}
+			}
+		}
+	}
+	if stale == 0 || (healthySibling && fresh == 0) {
+		t.Fatalf("timeout response has %d stale and %d healthy facts", stale, fresh)
 	}
 }
 
