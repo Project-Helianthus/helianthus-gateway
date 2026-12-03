@@ -129,7 +129,7 @@ func TestProjectEVSECurrentEndToEndAndContractPin(t *testing.T) {
 	if len(first.Document.Attributes) != 1 || first.Document.Attributes[0].Element != evseActiveCurrent || first.Document.Attributes[0].Value.Milliampere != "3200" {
 		t.Fatalf("unexpected target document: %#v", first.Document)
 	}
-	if !reflect.DeepEqual(first.Report.Manifest, Manifest()) || len(first.Report.Requested) != 1190 || len(first.Report.Dispositions) != 1190 {
+	if !reflect.DeepEqual(first.Report.Manifest, Manifest()) || len(first.Report.Requested) != 1201 || len(first.Report.Dispositions) != 1201 {
 		t.Fatalf("unexpected projection manifest or coverage: %+v, %d requested, %d dispositions", first.Report.Manifest, len(first.Report.Requested), len(first.Report.Dispositions))
 	}
 	var transformed int
