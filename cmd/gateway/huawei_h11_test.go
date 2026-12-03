@@ -143,20 +143,6 @@ func h11CrossCycle(t *testing.T, declared modbusTCPFamily, faced h10Replay, unit
 	return provider.Refresh(ctx)
 }
 
-// h11Assets lists the PV assets a published cycle owns: one per admitted child.
-func h11Assets(label string, cycle huawei.ProviderCycle) []string {
-	var out []string
-	for _, child := range cycle.Children {
-		pv := cycle.Path == huawei.ProviderPathSmartLogger && child.ProfileID == huawei.SUN2000M3MonitoringProfileID ||
-			cycle.Path == huawei.ProviderPathSDongle && child.ProfileID == huawei.SUN2000M1MonitoringProfileID
-		if pv && child.Evidence != huawei.ProviderEvidenceWithheld {
-			out = append(out, string(huaweiAssetID(label, "pv", child.UnitID)))
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
 // h11WithLogger is the instance-status asset list: the child assets plus the
 // logger asset when a child was published.
 func h11WithLogger(label string, assets []string) []string {
@@ -206,9 +192,12 @@ func h11LossKinds(cycle huawei.ProviderCycle) map[huawei.ProviderLossKind]bool {
 // The legacy gateway PV path publishes no Storage or Infrastructure facts.
 // Native profile admission and loss evidence are checked separately.
 func TestH11StorageAndMeterStayWithheldUnknownNeverZero(t *testing.T) {
-	for _, name := range []string{"smartlogger", "sdongle"} {
-		t.Run(name, func(t *testing.T) {
-			provider, _, _, clock := h10Native(t, h10Load(t, name))
+	for _, fixture := range []struct {
+		name        string
+		batteryLoss bool
+	}{{"smartlogger", true}, {"sdongle", false}} {
+		t.Run(fixture.name, func(t *testing.T) {
+			provider, _, _, clock := h10Native(t, h10Load(t, fixture.name))
 			cycle := h10Refresh(t, provider, clock)
 			hub := newTestSemanticHub(t)
 			publication, err := newHuaweiPVPublication(hub, "h11-storage", "source:h11-storage", "alpha", nil, func() bool { return true })
@@ -237,8 +226,8 @@ func TestH11StorageAndMeterStayWithheldUnknownNeverZero(t *testing.T) {
 			loss := h11LossKinds(cycle)
 			// The modern native catalogue retains raw meter and battery
 			// evidence independently of the legacy PV publication.
-			if loss[huawei.ProviderLossMeter] || loss[huawei.ProviderLossBattery] != (name == "smartlogger") {
-				t.Fatalf("unexpected native loss policy for %s: %v", name, loss)
+			if loss[huawei.ProviderLossMeter] || loss[huawei.ProviderLossBattery] != fixture.batteryLoss {
+				t.Fatalf("unexpected native loss policy for %s: %v", fixture.name, loss)
 			}
 			h11AssertNoStorageOrMeter(t, hub)
 			for _, id := range []semreg.DefinitionID{"storage.state.soc", "storage.pack.power", "storage.energy.charged", "storage.energy.discharged", "storage.capacity.charge", "storage.capacity.discharge", "infrastructure.power.import_active", "infrastructure.power.export_active", "infrastructure.energy.import", "infrastructure.energy.export"} {
@@ -544,9 +533,14 @@ func TestH11ComposedHuaweiPathOffline(t *testing.T) {
 	status := func(label string) (mcp.HuaweiInstanceStatus, error) {
 		return provider.HuaweiInstanceStatus(context.Background(), families[label], label)
 	}
-	want := map[string][]string{"alpha": h11Assets("alpha", alphaCycle), "beta": h11Assets("beta", betaCycle), "delta": nil, "epsilon": nil}
-	if len(want["alpha"]) < 2 || len(want["beta"]) != 1 {
-		t.Fatalf("fixture assets = %v", want)
+	// The donor records inverter monitoring at units 1 and 2 on alpha
+	// and unit 1 on beta. Other routed evidence stays in native status.
+	want := make(map[string][]string, 4)
+	for label, units := range map[string][]byte{"alpha": {1, 2}, "beta": {1}, "delta": nil, "epsilon": nil} {
+		want[label] = nil
+		for _, unit := range units {
+			want[label] = append(want[label], string(huaweiAssetID(label, "pv", unit)))
+		}
 	}
 	m03Eventually(t, "every running instance published its first cycle", func() bool {
 		for label, assets := range want {
