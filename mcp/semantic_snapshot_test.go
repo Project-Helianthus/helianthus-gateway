@@ -205,15 +205,12 @@ func m10Input(t *testing.T) semanticview.Input {
 	return semanticview.Input{AssetID: s.AssetID, Snapshot: &s, Evaluation: &e}
 }
 
-func m10Selection(output graphqlgo.Output, depth int) string {
-	if depth > 30 {
-		panic("recursive record")
-	}
+func m10Selection(output graphqlgo.Output, recordLevels int) string {
 	switch typ := output.(type) {
 	case *graphqlgo.NonNull:
-		return m10Selection(typ.OfType, depth+1)
+		return m10Selection(typ.OfType, recordLevels)
 	case *graphqlgo.List:
-		return m10Selection(typ.OfType, depth+1)
+		return m10Selection(typ.OfType, recordLevels)
 	case *graphqlgo.Object:
 		names := []string{}
 		for name := range typ.Fields() {
@@ -222,7 +219,14 @@ func m10Selection(output graphqlgo.Output, depth int) string {
 		sort.Strings(names)
 		fields := []string{}
 		for _, name := range names {
-			fields = append(fields, name+" "+m10Selection(typ.Fields()[name].Type, depth+1))
+			nestedLevels := recordLevels
+			if typ.Name() == "semantic_value" && name == "records" {
+				if nestedLevels == 0 {
+					continue
+				}
+				nestedLevels--
+			}
+			fields = append(fields, name+" "+m10Selection(typ.Fields()[name].Type, nestedLevels))
 		}
 		return "{ " + strings.Join(fields, " ") + " }"
 	default:
@@ -449,7 +453,8 @@ func TestM10FivePackM09Parity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			q := `{semantic_snapshot(asset_ids:["asset:test","asset:missing"]) ` + m10Selection(schema.QueryType().Fields()["semantic_snapshot"].Type, 0) + `}`
+			// SemReg FieldRecord supports up to three record list levels.
+			q := `{semantic_snapshot(asset_ids:["asset:test","asset:missing"]) ` + m10Selection(schema.QueryType().Fields()["semantic_snapshot"].Type, 3) + `}`
 			h, err := gql.NewHandler(b)
 			if err != nil {
 				t.Fatal(err)

@@ -275,7 +275,8 @@ func TestM09FivePacksHandler(t *testing.T) {
 		t.Fatal(err)
 	}
 	field := schema.QueryType().Fields()["semantic_snapshot"]
-	selection := m09Selection(field.Type, 0)
+	// SemReg FieldRecord supports up to three record list levels.
+	selection := m09Selection(field.Type, 3)
 	q := `{ semantic_snapshot(asset_ids:["asset:test"]) ` + selection + ` }`
 	want, err := semanticview.Build(m09Registry(t), []semanticview.Input{in})
 	if err != nil {
@@ -332,15 +333,12 @@ func m09Contains(t *testing.T, got, want any) {
 		}
 	}
 }
-func m09Selection(output graphqlgo.Output, depth int) string {
-	if depth > 30 {
-		panic("recursive record")
-	}
+func m09Selection(output graphqlgo.Output, recordLevels int) string {
 	switch typ := output.(type) {
 	case *graphqlgo.NonNull:
-		return m09Selection(typ.OfType, depth+1)
+		return m09Selection(typ.OfType, recordLevels)
 	case *graphqlgo.List:
-		return m09Selection(typ.OfType, depth+1)
+		return m09Selection(typ.OfType, recordLevels)
 	case *graphqlgo.Object:
 		names := []string{}
 		for name := range typ.Fields() {
@@ -349,7 +347,14 @@ func m09Selection(output graphqlgo.Output, depth int) string {
 		sort.Strings(names)
 		fields := []string{}
 		for _, name := range names {
-			fields = append(fields, name+" "+m09Selection(typ.Fields()[name].Type, depth+1))
+			nestedLevels := recordLevels
+			if typ.Name() == "semantic_value" && name == "records" {
+				if nestedLevels == 0 {
+					continue
+				}
+				nestedLevels--
+			}
+			fields = append(fields, name+" "+m09Selection(typ.Fields()[name].Type, nestedLevels))
 		}
 		return "{ " + strings.Join(fields, " ") + " }"
 	default:

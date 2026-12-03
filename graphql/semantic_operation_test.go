@@ -811,8 +811,9 @@ func TestM56GraphQLSchemaDeclaresClosedRoute(t *testing.T) {
 	  step: __type(name: "semantic_compound_step") { fields { name type { ...T } } }
 	  precondition: __type(name: "semantic_precondition_input") { inputFields { name } }
 	  value: __type(name: "semantic_value_input") { inputFields { name type { ...T } } }
+	  field: __type(name: "semantic_typed_field_input") { inputFields { name type { ...T } } }
 	}
-	fragment T on __Type { kind name ofType { kind name ofType { kind name ofType { kind name } } } }`
+	fragment T on __Type { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name } } } } }`
 	body, _ := json.Marshal(map[string]string{"query": query})
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/graphql", bytes.NewReader(body))
@@ -841,6 +842,7 @@ func TestM56GraphQLSchemaDeclaresClosedRoute(t *testing.T) {
 			Step         struct{ Fields []m56TypeRef }
 			Precondition struct{ InputFields []struct{ Name string } }
 			Value        struct{ InputFields []m56TypeRef }
+			Field        struct{ InputFields []m56TypeRef }
 		}
 		Errors []any
 	}
@@ -889,6 +891,10 @@ func TestM56GraphQLSchemaDeclaresClosedRoute(t *testing.T) {
 	m56RequireTypes(t, "semantic_value_input", response.Data.Value.InputFields, map[string]string{
 		"kind": "String!", "quantity": "semantic_quantity_input", "boolean": "Boolean", "text": "String",
 		"symbol": "semantic_symbol_input", "symbols": "[semantic_symbol_input!]", "time": "semantic_time_point_input",
+		"records": "[[semantic_typed_field_input!]!]",
+	})
+	m56RequireTypes(t, "semantic_typed_field_input", response.Data.Field.InputFields, map[string]string{
+		"id": "String!", "value": "semantic_value_input!",
 	})
 }
 
