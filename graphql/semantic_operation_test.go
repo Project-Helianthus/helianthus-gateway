@@ -812,7 +812,7 @@ func TestM56GraphQLSchemaDeclaresClosedRoute(t *testing.T) {
 	  precondition: __type(name: "semantic_precondition_input") { inputFields { name } }
 	  value: __type(name: "semantic_value_input") { inputFields { name type { ...T } } }
 	}
-	fragment T on __Type { kind name ofType { kind name ofType { kind name ofType { kind name } } } }`
+	fragment T on __Type { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name } } } } }`
 	body, _ := json.Marshal(map[string]string{"query": query})
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/graphql", bytes.NewReader(body))
@@ -889,6 +889,7 @@ func TestM56GraphQLSchemaDeclaresClosedRoute(t *testing.T) {
 	m56RequireTypes(t, "semantic_value_input", response.Data.Value.InputFields, map[string]string{
 		"kind": "String!", "quantity": "semantic_quantity_input", "boolean": "Boolean", "text": "String",
 		"symbol": "semantic_symbol_input", "symbols": "[semantic_symbol_input!]", "time": "semantic_time_point_input",
+		"records": "[[semantic_typed_field_input!]!]",
 	})
 }
 
@@ -904,6 +905,9 @@ type m56TypeNode struct {
 }
 
 func (node m56TypeNode) String() string {
+	if (node.Kind == "NON_NULL" || node.Kind == "LIST") && node.OfType == nil {
+		return "<missing type>"
+	}
 	switch node.Kind {
 	case "NON_NULL":
 		return node.OfType.String() + "!"
