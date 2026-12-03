@@ -929,7 +929,7 @@ func teslaOwnerCandidate(t *testing.T, current mcp.SemanticEVSECurrent, factID s
 func teslaPersistentOutcome(t *testing.T, correlation uint64, amps uint32) TeslaGen3PersistentOutcome {
 	t.Helper()
 	body := []byte{0x0a, 0x02, 0x08, byte(amps)}
-	return TeslaGen3PersistentOutcome{MaxOutputCurrentAmps: amps, Exchange: teslaExchange(t, tesla.FC100OperationWCConfigureSettings, body, body, correlation)}
+	return TeslaGen3PersistentOutcome{MaxOutputCurrentAmps: amps, Exchange: completedCurrentExchange(t, tesla.FC100OperationWCConfigureSettings, body, body, correlation)}
 }
 
 func teslaProvisionalOutcome(t *testing.T, correlation uint64, amps, timeout uint32, inhibit bool, configured uint32) TeslaGen3ProvisionalOutcome {
@@ -945,12 +945,12 @@ func teslaProvisionalOutcome(t *testing.T, correlation uint64, amps, timeout uin
 	readbackBody := append(append([]byte(nil), setBody...), 0x10, byte(configured))
 	return TeslaGen3ProvisionalOutcome{
 		LimitCurrentMaxAmps: amps, LimitTimeoutSeconds: timeout, InhibitCharging: inhibit,
-		Set:      teslaExchange(t, tesla.FC100OperationWCSetProvisional, setBody, nil, correlation),
-		Readback: teslaExchange(t, tesla.FC100OperationWCGetProvisional, nil, readbackBody, correlation+1),
+		Set:      completedCurrentExchange(t, tesla.FC100OperationWCSetProvisional, setBody, nil, correlation),
+		Readback: completedCurrentExchange(t, tesla.FC100OperationWCGetProvisional, nil, readbackBody, correlation+1),
 	}
 }
 
-func teslaExchange(t *testing.T, operation tesla.FC100Operation, requestBody, responseBody []byte, correlation uint64) TeslaGen3CompletedExchange {
+func completedCurrentExchange(t *testing.T, operation tesla.FC100Operation, requestBody, responseBody []byte, correlation uint64) tesla.CompletedCurrentExchange {
 	t.Helper()
 	request, err := tesla.BuildTeslaFC100OperationRequest(tesla.Gen3CurrentLimitOperationVersion24443, operation, requestBody)
 	if err != nil {
@@ -970,11 +970,13 @@ func teslaExchange(t *testing.T, operation tesla.FC100Operation, requestBody, re
 		t.Fatal(err)
 	}
 	now := time.Unix(1_700_000_000+int64(correlation), 123).UTC()
-	return TeslaGen3CompletedExchange{
-		EndpointID: "tesla-hsc-public-a", SourceID: "source:tesla-wc3-a", SourceEpoch: "epoch:tesla-wc3-a",
-		DriverGeneration: 7, Node: 0x10, OperationVersion: tesla.Gen3CurrentLimitOperationVersion24443,
+	return tesla.CompletedCurrentExchange{
+		CompletedCurrentIdentity: tesla.CompletedCurrentIdentity{
+			EndpointID: "tesla-hsc-public-a", SourceID: "source:tesla-wc3-a", SourceEpoch: "epoch:tesla-wc3-a",
+			DriverGeneration: 7, Node: 0x10, OperationVersion: tesla.Gen3CurrentLimitOperationVersion24443,
+		},
 		Operation: operation, CorrelationID: correlation, RequestPayload: request.Payload(), RequestADU: requestADU,
-		ResponseFrames: []TeslaGen3CompletedFrame{{Payload: responsePayload, ADU: responseADU}},
+		ResponseFrames: []tesla.CompletedCurrentFrame{{Payload: responsePayload, ADU: responseADU}},
 		ReceiptWall:    now, ReceiptMonotonic: time.Duration(correlation) * time.Second, TerminalOutcome: "success",
 	}
 }
