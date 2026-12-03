@@ -378,15 +378,20 @@ func semanticInputType(t reflect.Type, objects map[reflect.Type]*graphqlgo.Input
 		if object := objects[t]; object != nil {
 			return object
 		}
-		fields := graphqlgo.InputObjectConfigFieldMap{}
-		for name, member := range semanticInputMembers(t) {
-			input := semanticInputType(member.kind, objects)
-			if !member.optional {
-				input = graphqlgo.NewNonNull(input)
-			}
-			fields[name] = &graphqlgo.InputObjectFieldConfig{Type: input}
-		}
-		object := graphqlgo.NewInputObject(graphqlgo.InputObjectConfig{Name: "semantic_" + semanticTypeName(t.Name()) + "_input", Fields: fields})
+		object := graphqlgo.NewInputObject(graphqlgo.InputObjectConfig{
+			Name: "semantic_" + semanticTypeName(t.Name()) + "_input",
+			Fields: graphqlgo.InputObjectConfigFieldMapThunk(func() graphqlgo.InputObjectConfigFieldMap {
+				fields := graphqlgo.InputObjectConfigFieldMap{}
+				for name, member := range semanticInputMembers(t) {
+					input := semanticInputType(member.kind, objects)
+					if !member.optional {
+						input = graphqlgo.NewNonNull(input)
+					}
+					fields[name] = &graphqlgo.InputObjectFieldConfig{Type: input}
+				}
+				return fields
+			}),
+		})
 		objects[t] = object
 		return object
 	default:
