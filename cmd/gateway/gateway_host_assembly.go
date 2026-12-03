@@ -15,6 +15,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/host"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
@@ -78,46 +79,69 @@ func gatewayHostConfig(statePath string, instances []gatewayHostInstance) host.C
 	return cfg
 }
 
-// gatewayTrustedIdentity is the typed handoff of the trusted loader. It has
-// no wire form. The portal runtime binds it when the configuration root is
-// opened and clears it when that runtime closes; a host opened with none
-// uses the runtime's ordinary open.
-var gatewayTrustedIdentity struct {
-	mu         sync.Mutex
-	statements []runtime.OperatorIdentityStatement
+// gatewayTrustedHost holds the host-local declarations read when the Portal
+// configuration root opens. The Portal runtime clears them on close.
+var gatewayTrustedHost struct {
+	mu                sync.Mutex
+	statements        []runtime.OperatorIdentityStatement
+	observationGrants []runtime.ObservationGrant
+	grantError        error
 }
 
-func bindGatewayTrustedJoins(root string) {
+func bindGatewayTrustedHost(root string) {
+	statements := loadGatewayTrustedJoins(root)
+	grants, err := portalconfig.LoadTrustedObservationGrants(root)
+	gatewayTrustedHost.mu.Lock()
+	defer gatewayTrustedHost.mu.Unlock()
+	gatewayTrustedHost.statements = statements
+	gatewayTrustedHost.observationGrants = gatewayObservationGrants(grants)
+	gatewayTrustedHost.grantError = err
+}
+
+func loadGatewayTrustedJoins(root string) []runtime.OperatorIdentityStatement {
 	joins, err := portalconfig.LoadTrustedCertifiedJoins(root)
+	var statements []runtime.OperatorIdentityStatement
+	if err == nil {
+		statements, err = gatewayOperatorStatements(joins)
+	}
 	if err != nil {
 		log.Printf("portal configuration: trusted certified joins did not load (%s); none handed to the host", portalconfig.SafeOperatorRecordError(err).Code)
-		clearGatewayTrustedJoins()
-		return
-	}
-	statements, err := gatewayOperatorStatements(joins)
-	if err != nil {
-		log.Printf("portal configuration: trusted certified joins did not load (%s); none handed to the host", portalconfig.SafeOperatorRecordError(err).Code)
-		clearGatewayTrustedJoins()
-		return
-	}
-	gatewayTrustedIdentity.mu.Lock()
-	gatewayTrustedIdentity.statements = statements
-	gatewayTrustedIdentity.mu.Unlock()
-}
-
-func clearGatewayTrustedJoins() {
-	gatewayTrustedIdentity.mu.Lock()
-	gatewayTrustedIdentity.statements = nil
-	gatewayTrustedIdentity.mu.Unlock()
-}
-
-func gatewayOperatorIdentityStatements() []runtime.OperatorIdentityStatement {
-	gatewayTrustedIdentity.mu.Lock()
-	defer gatewayTrustedIdentity.mu.Unlock()
-	if len(gatewayTrustedIdentity.statements) == 0 {
 		return nil
 	}
-	return append([]runtime.OperatorIdentityStatement(nil), gatewayTrustedIdentity.statements...)
+	return statements
+}
+
+func clearGatewayTrustedHost() {
+	gatewayTrustedHost.mu.Lock()
+	gatewayTrustedHost.statements = nil
+	gatewayTrustedHost.observationGrants = nil
+	gatewayTrustedHost.grantError = nil
+	gatewayTrustedHost.mu.Unlock()
+}
+
+func gatewayTrustedHostConfig(cfg *host.Config) error {
+	gatewayTrustedHost.mu.Lock()
+	defer gatewayTrustedHost.mu.Unlock()
+	if gatewayTrustedHost.grantError != nil {
+		return gatewayTrustedHost.grantError
+	}
+	cfg.OperatorIdentityStatements = append([]runtime.OperatorIdentityStatement(nil), gatewayTrustedHost.statements...)
+	cfg.ObservationGrants = append([]runtime.ObservationGrant(nil), gatewayTrustedHost.observationGrants...)
+	return nil
+}
+
+func gatewayObservationGrants(grants []portalconfig.ObservationGrant) []runtime.ObservationGrant {
+	if len(grants) == 0 {
+		return nil
+	}
+	out := make([]runtime.ObservationGrant, len(grants))
+	for index, grant := range grants {
+		out[index] = runtime.ObservationGrant{
+			Owner: life.Ref(grant.Owner), Observer: life.Ref(grant.Observer), Resource: grant.Resource,
+			Keys: grant.Keys, Priority: grant.Priority, Freshness: grant.Freshness,
+		}
+	}
+	return out
 }
 
 func gatewayOperatorStatements(joins []portalconfig.TrustedCertifiedJoin) ([]runtime.OperatorIdentityStatement, error) {
@@ -151,7 +175,9 @@ func gatewayOperatorStatements(joins []portalconfig.TrustedCertifiedJoin) ([]run
 
 func openGatewayHost(ctx context.Context, statePath string, instances []gatewayHostInstance, factories ...driver.Factory) (*gatewayHost, error) {
 	cfg := gatewayHostConfig(statePath, instances)
-	cfg.OperatorIdentityStatements = gatewayOperatorIdentityStatements()
+	if err := gatewayTrustedHostConfig(&cfg); err != nil {
+		return nil, err
+	}
 	site, err := host.Open(ctx, cfg, factories...)
 	if err != nil {
 		return nil, err

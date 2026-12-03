@@ -28,6 +28,21 @@ has admitted the provider, it stays pending while the home or its starting
 end is not there yet, and a home the owner has not opened to the provider is
 reported and left unpublished.
 
+## Host-local observation grants
+
+At startup the gateway reads `observation_grants.json` from the configured
+Portal configuration root and passes the declarations to the SemReg host.
+Only the local installation operator supplies this file. The Portal
+operator-record API continues to manage its own record document.
+
+The file is a JSON array. Each grant declares the `owner` and `observer`
+using their configured `driver` and `instance`, plus `resource`, `keys`,
+`priority`, and `freshness`. The `keys` use complete SemReg fact keys with
+their dimensions. The host checks both planned instances and the resource
+named by each key before accepting the grant. An absent file means an empty
+grant set. A malformed file or invalid grant fails host startup. See the
+[SemReg driver contract](https://github.com/Project-Helianthus/helianthus-docs-semantic/blob/41bf4b2e090c2bd99820595688c99a6d6ce06aa8/api/v1/driver-contract.md).
+
 ## Who publishes it
 
 The provider is one hub-native source of the semantic publication hub,
