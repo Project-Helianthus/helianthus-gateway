@@ -14,7 +14,7 @@ func TestTrustedObservationGrantReachesHostPlanning(t *testing.T) {
 	root := t.TempDir()
 	grant := `[{
 		"owner":{"driver":"fixture-owner","instance":"owner"},
-		"observer":{"driver":"eebus-inbound","instance":"observer"},
+		"observer":{"driver":"fixture-observer","instance":"observer"},
 		"resource":"resource.fixture.vehicle",
 		"keys":[{"pack_id":"helianthus.pack.evse","pack_version":"1.0.0","fact_id":"evse.coordination.peer.counter","dimensions":[
 			{"id":"evse.dimension.coordination_peer_role","value":{"kind":"symbol","symbol":{"namespace":"evse.dimension.coordination_peer_role","token":"cem","known":true}}},
@@ -39,10 +39,10 @@ func TestTrustedObservationGrantReachesHostPlanning(t *testing.T) {
 	}
 	instances := []gatewayHostInstance{
 		{Kind: "fixture-owner", Instance: "owner", Enabled: true},
-		{Kind: "eebus-inbound", Instance: "observer", Enabled: true},
+		{Kind: "fixture-observer", Instance: "observer", Enabled: true},
 	}
 	owner := gatewayHostTestFactory{kind: "fixture-owner"}
-	observer := gatewayHostTestFactory{kind: "eebus-inbound"}
+	observer := gatewayHostTestFactory{kind: "fixture-observer"}
 	ready, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "state.json"), instances, owner, observer)
 	if err != nil {
 		t.Fatalf("configured grant rejected: %v", err)
