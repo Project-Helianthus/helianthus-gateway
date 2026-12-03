@@ -143,18 +143,6 @@ func h11CrossCycle(t *testing.T, declared modbusTCPFamily, faced h10Replay, unit
 	return provider.Refresh(ctx)
 }
 
-// h11Assets lists the PV assets a published cycle owns: one per admitted child.
-func h11Assets(label string, cycle huawei.ProviderCycle) []string {
-	var out []string
-	for _, child := range cycle.Children {
-		if child.Evidence != huawei.ProviderEvidenceWithheld {
-			out = append(out, string(huaweiAssetID(label, "pv", child.UnitID)))
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
 // h11WithLogger is the instance-status asset list: the child assets plus the
 // logger asset when a child was published.
 func h11WithLogger(label string, assets []string) []string {
@@ -201,13 +189,15 @@ func h11LossKinds(cycle huawei.ProviderCycle) map[huawei.ProviderLossKind]bool {
 	return out
 }
 
-// The storage and gateway-meter mapping gates admit no battery profile and
-// decode no meter, so the gateway publishes no Storage or Infrastructure fact.
-// The native cycle names both as explicit losses instead.
+// The legacy gateway PV path publishes no Storage or Infrastructure facts.
+// Native profile admission and loss evidence are checked separately.
 func TestH11StorageAndMeterStayWithheldUnknownNeverZero(t *testing.T) {
-	for _, name := range []string{"smartlogger", "sdongle"} {
-		t.Run(name, func(t *testing.T) {
-			provider, _, _, clock := h10Native(t, h10Load(t, name))
+	for _, fixture := range []struct {
+		name        string
+		batteryLoss bool
+	}{{"smartlogger", true}, {"sdongle", false}} {
+		t.Run(fixture.name, func(t *testing.T) {
+			provider, _, _, clock := h10Native(t, h10Load(t, fixture.name))
 			cycle := h10Refresh(t, provider, clock)
 			hub := newTestSemanticHub(t)
 			publication, err := newHuaweiPVPublication(hub, "h11-storage", "source:h11-storage", "alpha", nil, func() bool { return true })
@@ -234,10 +224,10 @@ func TestH11StorageAndMeterStayWithheldUnknownNeverZero(t *testing.T) {
 				t.Fatal("fixture has no identified inverter")
 			}
 			loss := h11LossKinds(cycle)
-			// The absent battery group and the withheld capacity are an explicit
-			// native loss; every meter value is an explicit native loss.
-			if !loss[huawei.ProviderLossBattery] || !loss[huawei.ProviderLossMeter] {
-				t.Fatalf("losses = %v, want explicit battery and meter losses", loss)
+			// The modern native catalogue retains raw meter and battery
+			// evidence independently of the legacy PV publication.
+			if loss[huawei.ProviderLossMeter] || loss[huawei.ProviderLossBattery] != fixture.batteryLoss {
+				t.Fatalf("unexpected native loss policy for %s: %v", fixture.name, loss)
 			}
 			h11AssertNoStorageOrMeter(t, hub)
 			for _, id := range []semreg.DefinitionID{"storage.state.soc", "storage.pack.power", "storage.energy.charged", "storage.energy.discharged", "storage.capacity.charge", "storage.capacity.discharge", "infrastructure.power.import_active", "infrastructure.power.export_active", "infrastructure.energy.import", "infrastructure.energy.export"} {
@@ -443,6 +433,38 @@ func h11InstallProviders(t *testing.T, cycles map[string]huawei.ProviderCycle) *
 	return &built
 }
 
+func h11AssertNativeStatus(t *testing.T, label string, got mcp.HuaweiInstanceStatus, nativeCycle huawei.ProviderCycle, assets []string) {
+	t.Helper()
+	nativeLoss := make([]string, 0, len(nativeCycle.Loss))
+	for _, loss := range nativeCycle.Loss {
+		nativeLoss = append(nativeLoss, string(loss.Kind))
+	}
+	sort.Strings(nativeLoss)
+	if !got.Qualified || !slices.Equal(got.Loss, nativeLoss) {
+		t.Fatalf("%s status = %+v, want native losses %v", label, got, nativeLoss)
+	}
+	nativeChildren := make(map[byte]huawei.ProviderChildObservation, len(nativeCycle.Children))
+	for _, child := range nativeCycle.Children {
+		nativeChildren[child.UnitID] = child
+	}
+	if len(got.Children) != len(nativeChildren) {
+		t.Fatalf("%s child count = %d, want %d", label, len(got.Children), len(nativeChildren))
+	}
+	for _, child := range got.Children {
+		native, ok := nativeChildren[child.Unit]
+		asset := string(huaweiAssetID(label, "pv", child.Unit))
+		wantAsset := ""
+		if slices.Contains(assets, asset) {
+			wantAsset = asset
+		}
+		if !ok || child.Evidence != string(native.Evidence) || child.Family != native.Family ||
+			child.Profile != native.ProfileID || child.Reason != string(native.Reason) || child.AssetID != wantAsset {
+			t.Fatalf("%s child routing = %+v, want native unit %d and asset %q", label, child, native.UnitID, wantAsset)
+		}
+		delete(nativeChildren, child.Unit)
+	}
+}
+
 // One composed fixture: synthetic SmartLogger, S-Dongle and EMMA instances,
 // two instances declared as one family that face the other family's fixture,
 // and the existing SunSpec instance, all through the managed setup entrypoint
@@ -511,9 +533,14 @@ func TestH11ComposedHuaweiPathOffline(t *testing.T) {
 	status := func(label string) (mcp.HuaweiInstanceStatus, error) {
 		return provider.HuaweiInstanceStatus(context.Background(), families[label], label)
 	}
-	want := map[string][]string{"alpha": h11Assets("alpha", alphaCycle), "beta": h11Assets("beta", betaCycle), "delta": nil, "epsilon": nil}
-	if len(want["alpha"]) < 2 || len(want["beta"]) != 1 {
-		t.Fatalf("fixture assets = %v", want)
+	// The donor records inverter monitoring at units 1 and 2 on alpha
+	// and unit 1 on beta. Other routed evidence stays in native status.
+	want := make(map[string][]string, 4)
+	for label, units := range map[string][]byte{"alpha": {1, 2}, "beta": {1}, "delta": nil, "epsilon": nil} {
+		want[label] = nil
+		for _, unit := range units {
+			want[label] = append(want[label], string(huaweiAssetID(label, "pv", unit)))
+		}
 	}
 	m03Eventually(t, "every running instance published its first cycle", func() bool {
 		for label, assets := range want {
@@ -538,8 +565,8 @@ func TestH11ComposedHuaweiPathOffline(t *testing.T) {
 	if err != nil || gamma.Disposition != "NO_ADMITTED_CHILD_PROFILE" || len(gamma.PublishedAssetIDs) != 0 || gamma.LiveQualified || gamma.OutboundAllowed {
 		t.Fatalf("EMMA status = %+v, %v", gamma, err)
 	}
-	// MCP: identified instances report routing, freshness and explicit
-	// storage and meter losses; the cross-family instances publish nothing.
+	// MCP: identified instances report native routing and loss evidence.
+	// Cross-family instances publish nothing.
 	for label := range want {
 		got, _ := status(label)
 		if got.LiveQualified || got.OutboundAllowed {
@@ -551,17 +578,11 @@ func TestH11ComposedHuaweiPathOffline(t *testing.T) {
 			}
 			continue
 		}
-		if !got.Qualified || !slices.Contains(got.Loss, string(huawei.ProviderLossBattery)) || !slices.Contains(got.Loss, string(huawei.ProviderLossMeter)) {
-			t.Fatalf("%s status = %+v", label, got)
+		nativeCycle := alphaCycle
+		if label == "beta" {
+			nativeCycle = betaCycle
 		}
-		for _, child := range got.Children {
-			// A routed child either publishes its class and asset, or is
-			// withheld with a reason and no asset.
-			withheld := child.Evidence == string(huawei.ProviderEvidenceWithheld)
-			if child.Evidence == "" || withheld && (child.Reason == "" || child.AssetID != "") || !withheld && (child.Family == "" || child.AssetID == "") {
-				t.Fatalf("%s child routing = %+v", label, child)
-			}
-		}
+		h11AssertNativeStatus(t, label, got, nativeCycle, want[label])
 	}
 	// Publication: only the identified instances' PV assets exist, each
 	// instance with a published child adding its logger's asset.

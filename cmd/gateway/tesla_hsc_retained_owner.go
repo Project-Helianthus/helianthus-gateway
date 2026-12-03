@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,7 +14,6 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
-	modbus "github.com/Project-Helianthus/helianthus-modbus"
 	"github.com/Project-Helianthus/helianthus-modbusreg/tesla"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/evse"
@@ -35,39 +33,13 @@ var newTeslaEVSESemanticPublication = mcp.NewTeslaGen3EVSESemanticPublication
 
 var errTeslaHSCRetainedUnavailable = errors.New("tesla HSC retained owner unavailable")
 
-// TeslaGen3CompletedFrame is one immutable normal response already correlated
-// by the transport to the request in TeslaGen3CompletedExchange.
-type TeslaGen3CompletedFrame struct {
-	Payload []byte
-	ADU     []byte
-}
-
-// TeslaGen3CompletedExchange is a completed non-send input. The owner accepts
-// no exchanger, serial path, request builder, retry callback, or live handle.
-type TeslaGen3CompletedExchange struct {
-	EndpointID       string
-	SourceID         string
-	SourceEpoch      string
-	DriverGeneration uint64
-	Node             byte
-	OperationVersion string
-	Operation        tesla.FC100Operation
-	CorrelationID    uint64
-	RequestPayload   []byte
-	RequestADU       []byte
-	ResponseFrames   []TeslaGen3CompletedFrame
-	ReceiptWall      time.Time
-	ReceiptMonotonic time.Duration
-	TerminalOutcome  string
-}
-
 type TeslaGen3PersistentOutcome struct {
-	Exchange             TeslaGen3CompletedExchange
+	Exchange             tesla.CompletedCurrentExchange
 	MaxOutputCurrentAmps uint32
 }
 
 type TeslaGen3ProvisionalOutcome struct {
-	Set, Readback       TeslaGen3CompletedExchange
+	Set, Readback       tesla.CompletedCurrentExchange
 	LimitCurrentMaxAmps uint32
 	LimitTimeoutSeconds uint32
 	InhibitCharging     bool
@@ -259,47 +231,26 @@ func (owner *teslaHSCRetainedOwner) admitAfterRetained(evidence TeslaGen3Retaine
 	return nil
 }
 
-func (owner *teslaHSCRetainedOwner) validateExchange(exchange TeslaGen3CompletedExchange, operation tesla.FC100Operation) (TeslaGen3RetainedExchangeEvidence, []byte, error) {
-	if exchange.EndpointID != owner.cfg.EndpointID || exchange.SourceID != owner.cfg.SourceID || exchange.SourceEpoch != owner.cfg.SourceEpoch ||
-		exchange.DriverGeneration != owner.cfg.DriverGeneration || exchange.Node != owner.cfg.Node ||
-		exchange.OperationVersion != owner.cfg.Profile || exchange.Operation != operation || exchange.CorrelationID == 0 ||
-		exchange.TerminalOutcome != "success" || exchange.ReceiptWall.IsZero() || exchange.ReceiptMonotonic < 0 ||
-		len(exchange.RequestPayload) == 0 || len(exchange.RequestADU) == 0 || len(exchange.ResponseFrames) == 0 || len(exchange.ResponseFrames) > 8 {
-		return TeslaGen3RetainedExchangeEvidence{}, nil, errors.New("tesla HSC completed exchange identity or lifecycle is invalid")
+func (owner *teslaHSCRetainedOwner) validateExchange(exchange tesla.CompletedCurrentExchange, operation tesla.FC100Operation) (TeslaGen3RetainedExchangeEvidence, []byte, error) {
+	want := tesla.CompletedCurrentIdentity{
+		EndpointID: owner.cfg.EndpointID, SourceID: owner.cfg.SourceID, SourceEpoch: owner.cfg.SourceEpoch,
+		DriverGeneration: owner.cfg.DriverGeneration, Node: owner.cfg.Node, OperationVersion: owner.cfg.Profile,
 	}
-	function, err := modbus.NewPrivateFunctionCode(100)
+	got, err := tesla.ValidateCompletedCurrentExchange(want, operation, exchange)
 	if err != nil {
 		return TeslaGen3RetainedExchangeEvidence{}, nil, err
 	}
-	request, err := modbus.NewPrivateFunctionRequest(function, exchange.RequestPayload)
-	if err != nil {
-		return TeslaGen3RetainedExchangeEvidence{}, nil, err
-	}
-	requestADU, err := modbus.EncodeRTUPrivateFunctionADU(exchange.Node, request)
-	if err != nil || !bytes.Equal(requestADU, exchange.RequestADU) {
-		return TeslaGen3RetainedExchangeEvidence{}, nil, errors.New("tesla HSC request ADU correlation is invalid")
-	}
-	payloads := make([][]byte, 0, len(exchange.ResponseFrames))
-	adus := make([][]byte, 0, len(exchange.ResponseFrames))
-	for _, frame := range exchange.ResponseFrames {
-		response, err := modbus.DecodeRTUPrivateFunctionResponseADU(exchange.Node, request, frame.ADU)
-		if err != nil || !bytes.Equal(response.Payload(), frame.Payload) {
-			return TeslaGen3RetainedExchangeEvidence{}, nil, errors.New("tesla HSC response ADU correlation is invalid")
-		}
-		payloads = append(payloads, append([]byte(nil), frame.Payload...))
-		adus = append(adus, append([]byte(nil), frame.ADU...))
-	}
-	results, err := tesla.DecodeTeslaFC100OperationSequence(exchange.OperationVersion, operation, exchange.RequestPayload, payloads)
-	if err != nil || len(results) == 0 || results[len(results)-1].Kind != tesla.FC100OperationTerminal {
-		return TeslaGen3RetainedExchangeEvidence{}, nil, errors.New("tesla HSC operation outcome correlation is invalid")
+	payloads := make([][]byte, 0, len(got.ResponseFrames))
+	adus := make([][]byte, 0, len(got.ResponseFrames))
+	for _, frame := range got.ResponseFrames {
+		payloads, adus = append(payloads, frame.Payload), append(adus, frame.ADU)
 	}
 	evidence := TeslaGen3RetainedExchangeEvidence{
-		EndpointID: exchange.EndpointID, SourceID: exchange.SourceID, SourceEpoch: exchange.SourceEpoch,
-		DriverGeneration: exchange.DriverGeneration, CorrelationID: exchange.CorrelationID, Node: exchange.Node,
-		OperationVersion: exchange.OperationVersion, Operation: exchange.Operation,
-		RequestPayload: append([]byte(nil), exchange.RequestPayload...), RequestADU: append([]byte(nil), exchange.RequestADU...),
-		ResponsePayloads: payloads, ResponseADUs: adus, ReceiptWall: exchange.ReceiptWall.UTC(),
-		ReceiptMonotonic: exchange.ReceiptMonotonic, TerminalOutcome: exchange.TerminalOutcome,
+		EndpointID: got.EndpointID, SourceID: got.SourceID, SourceEpoch: got.SourceEpoch,
+		DriverGeneration: got.DriverGeneration, CorrelationID: got.CorrelationID, Node: got.Node,
+		OperationVersion: got.OperationVersion, Operation: got.Operation, RequestPayload: got.RequestPayload,
+		RequestADU: got.RequestADU, ResponsePayloads: payloads, ResponseADUs: adus,
+		ReceiptWall: got.ReceiptWall, ReceiptMonotonic: got.ReceiptMonotonic, TerminalOutcome: got.TerminalOutcome,
 	}
 	return evidence, append([]byte(nil), payloads[len(payloads)-1]...), nil
 }

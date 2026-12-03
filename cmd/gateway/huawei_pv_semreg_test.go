@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -38,14 +39,14 @@ func TestH10AssetIdentity(t *testing.T) {
 	}
 }
 
-func TestH10EMMAFailsClosed(t *testing.T) {
+func TestH10RegistryEMMAAdmissionDoesNotEnableGatewayAcquisition(t *testing.T) {
 	d, ok := huawei.RecordedProviderDisposition(huawei.ProviderPathEMMA)
 	if !ok {
 		t.Fatal("missing disposition")
 	}
 	e := huawei.EvaluateHuaweiProviderEnablement(d)
-	if e.Admitted || e.Reason != huawei.ProviderNoAdmittedChildProfile {
-		t.Fatalf("EMMA: %+v", e)
+	if !e.Admitted || !slices.Contains(e.Profiles, "SUN2000_12K_MAP0") {
+		t.Fatalf("released EMMA provider lost the qualified battery profile: %+v", e)
 	}
 	if _, err := newHuaweiRegistryProvider(modbusTCPFamilyHuaweiEMMA, huawei.ProviderConfig{}); err == nil {
 		t.Fatal("EMMA acquisition admitted")

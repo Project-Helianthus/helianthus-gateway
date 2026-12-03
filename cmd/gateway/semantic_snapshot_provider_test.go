@@ -120,6 +120,11 @@ func m11Normalize(v any) any {
 	return v
 }
 func m11Selection(typ reflect.Type) string {
+	// SemReg FieldRecord supports up to three record list levels.
+	return m11SelectionWithRecords(typ, 3)
+}
+
+func m11SelectionWithRecords(typ reflect.Type, recordLevels int) string {
 	for typ.Kind() == reflect.Pointer || typ.Kind() == reflect.Slice {
 		typ = typ.Elem()
 	}
@@ -133,7 +138,14 @@ func m11Selection(typ reflect.Type) string {
 		if tag == "" || tag == "-" {
 			continue
 		}
-		fields = append(fields, tag+m11Selection(field.Type))
+		nestedLevels := recordLevels
+		if typ == reflect.TypeOf(semreg.Value{}) && tag == "records" {
+			if nestedLevels == 0 {
+				continue
+			}
+			nestedLevels--
+		}
+		fields = append(fields, tag+m11SelectionWithRecords(field.Type, nestedLevels))
 	}
 	return " { " + strings.Join(fields, " ") + " }"
 }

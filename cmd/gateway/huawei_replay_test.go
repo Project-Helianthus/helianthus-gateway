@@ -60,6 +60,7 @@ func h10Load(t *testing.T, name string) h10Replay {
 type h10Conn struct {
 	mu       sync.Mutex
 	steps    []h10Step
+	logger   bool
 	recorded [][]byte
 	response []byte
 	timeout  bool
@@ -73,26 +74,32 @@ func (c *h10Conn) Write(raw []byte) (int, error) {
 	if c.closed {
 		return 0, net.ErrClosed
 	}
-	if len(raw) < 8 || len(c.steps) == 0 {
-		return 0, errors.New("unexpected fake TCP request")
+	if len(raw) < 8 {
+		return 0, errors.New("short fake TCP request")
 	}
-	step := c.steps[0]
-	c.steps = c.steps[1:]
 	pdu := append([]byte(nil), raw[7:]...)
 	c.recorded = append(c.recorded, pdu)
-	if raw[6] != step.Unit || !bytes.Equal(pdu, step.Request) {
-		return 0, errors.New("fake TCP PDU mismatch")
+	var response []byte
+	if len(c.steps) != 0 && raw[6] == c.steps[0].Unit && bytes.Equal(pdu, c.steps[0].Request) {
+		response = c.steps[0].Response
+		c.steps = c.steps[1:]
+	} else if reply, ok := h10NativeCompanion(c.logger, raw[6], pdu); ok {
+		response = reply
+	} else if len(c.steps) != 0 {
+		return 0, fmt.Errorf("fake TCP PDU mismatch: got %d/%x, want %d/%x", raw[6], pdu, c.steps[0].Unit, c.steps[0].Request)
+	} else {
+		return 0, fmt.Errorf("unexpected fake TCP request after donor completed: %d/%x", raw[6], pdu)
 	}
 	if pdu[0] != 3 && (pdu[0] != 43 || len(pdu) != 4 || pdu[1] != 14) {
 		return 0, errors.New("unsafe function")
 	}
-	if len(step.Response) == 0 {
+	if len(response) == 0 {
 		c.timeout = true
 		return len(raw), nil
 	}
 	c.response = append([]byte(nil), raw[:7]...)
-	binary.BigEndian.PutUint16(c.response[4:6], uint16(len(step.Response)+1))
-	c.response = append(c.response, step.Response...)
+	binary.BigEndian.PutUint16(c.response[4:6], uint16(len(response)+1))
+	c.response = append(c.response, response...)
 	return len(raw), nil
 }
 func (c *h10Conn) Read(dst []byte) (int, error) {
@@ -190,7 +197,12 @@ func h10Loopback(t *testing.T, replay *h10Conn) string {
 func h10Native(t *testing.T, fixture h10Replay) (huaweiRegistryProvider, *modbusadapter.Adapter, *h10Conn, *h10Clock) {
 	t.Helper()
 	clock := &h10Clock{now: time.Now().Add(time.Second)}
-	conn := &h10Conn{clock: clock}
+	logger := fixture.Family != "S-Dongle"
+	family := modbusTCPFamilyHuaweiSmartLogger
+	if !logger {
+		family = modbusTCPFamilyHuaweiSDongle
+	}
+	conn := &h10Conn{clock: clock, logger: logger}
 	for _, cycle := range fixture.Cycles {
 		conn.steps = append(conn.steps, cycle.Steps...)
 	}
@@ -224,10 +236,6 @@ func h10Native(t *testing.T, fixture h10Replay) (huaweiRegistryProvider, *modbus
 		if typ.Method(i).Name == "Write" || typ.Method(i).Name == "WriteHolding" {
 			t.Fatal("session exposes write")
 		}
-	}
-	family := modbusTCPFamilyHuaweiSmartLogger
-	if fixture.Family == "S-Dongle" {
-		family = modbusTCPFamilyHuaweiSDongle
 	}
 	provider, err := newHuaweiRegistryProvider(family, huawei.ProviderConfig{Source: "alpha", AllowedUnits: fixture.AllowedUnits, Clock: clock.Now, Wait: clock.Wait})
 	if err != nil {
@@ -698,13 +706,10 @@ func TestH10ManagedDriverStopRestartFencesHuaweiWork(t *testing.T) {
 	if _, err := driver.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	asset := huaweiAssetID("alpha", "pv", 1)
+	assets := []semreg.AssetID{huaweiAssetID("alpha", "pv", 1), huaweiAssetID("alpha", "pv", 2)}
 	m03Eventually(t, "all Huawei publications", func() bool {
-		for _, child := range cycle.Children {
-			if child.Evidence == huawei.ProviderEvidenceWithheld {
-				continue
-			}
-			view, err := hub.Inspect(huaweiAssetID("alpha", "pv", child.UnitID))
+		for _, asset := range assets {
+			view, err := hub.Inspect(asset)
 			if err != nil || len(view.Snapshot.Facts) == 0 {
 				return false
 			}
@@ -715,11 +720,7 @@ func TestH10ManagedDriverStopRestartFencesHuaweiWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	retainedAcrossAssets := 0
-	for _, child := range cycle.Children {
-		if child.Evidence == huawei.ProviderEvidenceWithheld {
-			continue
-		}
-		childAsset := huaweiAssetID("alpha", "pv", child.UnitID)
+	for _, childAsset := range assets {
 		h10AssertWithdrawn(t, hub, childAsset)
 		view, err := hub.Inspect(childAsset)
 		if err != nil {
@@ -740,11 +741,8 @@ func TestH10ManagedDriverStopRestartFencesHuaweiWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	m03Eventually(t, "all Huawei successor publications", func() bool {
-		for _, child := range cycle.Children {
-			if child.Evidence == huawei.ProviderEvidenceWithheld {
-				continue
-			}
-			view, err := hub.Inspect(huaweiAssetID("alpha", "pv", child.UnitID))
+		for _, asset := range assets {
+			view, err := hub.Inspect(asset)
 			if err != nil || len(view.Snapshot.Facts) == 0 {
 				return false
 			}
@@ -762,7 +760,7 @@ func TestH10ManagedDriverStopRestartFencesHuaweiWork(t *testing.T) {
 	if err := driver.Stop(context.Background()); err != nil {
 		t.Fatalf("second STOP must retain both generations within each inverter snapshot: %v", err)
 	}
-	h10AssertWithdrawn(t, hub, asset)
+	h10AssertWithdrawn(t, hub, assets[0])
 	if endpoints[1].closes.Load() != 1 {
 		t.Fatal("successor STOP failed")
 	}
@@ -793,7 +791,7 @@ func TestH10ThirdGenerationWithdrawsOldestRetainedForCapacity(t *testing.T) {
 	})
 	var assets []semreg.AssetID
 	for _, child := range cycle.Children {
-		if child.Evidence != huawei.ProviderEvidenceWithheld {
+		if child.Evidence != huawei.ProviderEvidenceWithheld && child.ProfileID == huawei.SUN2000M3MonitoringProfileID {
 			assets = append(assets, huaweiAssetID("alpha", "pv", child.UnitID))
 		}
 	}
@@ -906,7 +904,7 @@ func TestHuaweiSourceEpochCapacityExhaustionFailsStart(t *testing.T) {
 	cycle := h10Refresh(t, native, clock)
 	// One admitted inverter keeps 33 restarts affordable; the bound is per asset.
 	for _, child := range cycle.Children {
-		if child.Evidence != huawei.ProviderEvidenceWithheld {
+		if child.Evidence != huawei.ProviderEvidenceWithheld && child.ProfileID == huawei.SUN2000M3MonitoringProfileID {
 			cycle.Children = []huawei.ProviderChildObservation{child}
 			break
 		}
@@ -1016,7 +1014,7 @@ func TestHuaweiRepeatedReadmissionRefusesBeyondBindingCapacity(t *testing.T) {
 	cycle := h10Refresh(t, provider, clock)
 	var admitted []huawei.ProviderChildObservation
 	for _, child := range cycle.Children {
-		if child.Evidence != huawei.ProviderEvidenceWithheld {
+		if child.Evidence != huawei.ProviderEvidenceWithheld && child.ProfileID == huawei.SUN2000M3MonitoringProfileID {
 			admitted = append(admitted, child)
 		}
 	}
