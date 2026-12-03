@@ -60,6 +60,7 @@ func h10Load(t *testing.T, name string) h10Replay {
 type h10Conn struct {
 	mu       sync.Mutex
 	steps    []h10Step
+	family   string
 	recorded [][]byte
 	response []byte
 	timeout  bool
@@ -73,26 +74,32 @@ func (c *h10Conn) Write(raw []byte) (int, error) {
 	if c.closed {
 		return 0, net.ErrClosed
 	}
-	if len(raw) < 8 || len(c.steps) == 0 {
-		return 0, errors.New("unexpected fake TCP request")
+	if len(raw) < 8 {
+		return 0, errors.New("short fake TCP request")
 	}
-	step := c.steps[0]
-	c.steps = c.steps[1:]
 	pdu := append([]byte(nil), raw[7:]...)
 	c.recorded = append(c.recorded, pdu)
-	if raw[6] != step.Unit || !bytes.Equal(pdu, step.Request) {
-		return 0, errors.New("fake TCP PDU mismatch")
+	var response []byte
+	if len(c.steps) != 0 && raw[6] == c.steps[0].Unit && bytes.Equal(pdu, c.steps[0].Request) {
+		response = c.steps[0].Response
+		c.steps = c.steps[1:]
+	} else if reply, ok := h10NativeCompanion(c.family, raw[6], pdu); ok {
+		response = reply
+	} else if len(c.steps) != 0 {
+		return 0, fmt.Errorf("fake TCP PDU mismatch: got %d/%x, want %d/%x", raw[6], pdu, c.steps[0].Unit, c.steps[0].Request)
+	} else {
+		return 0, fmt.Errorf("unexpected fake TCP request after donor completed: %d/%x", raw[6], pdu)
 	}
 	if pdu[0] != 3 && (pdu[0] != 43 || len(pdu) != 4 || pdu[1] != 14) {
 		return 0, errors.New("unsafe function")
 	}
-	if len(step.Response) == 0 {
+	if len(response) == 0 {
 		c.timeout = true
 		return len(raw), nil
 	}
 	c.response = append([]byte(nil), raw[:7]...)
-	binary.BigEndian.PutUint16(c.response[4:6], uint16(len(step.Response)+1))
-	c.response = append(c.response, step.Response...)
+	binary.BigEndian.PutUint16(c.response[4:6], uint16(len(response)+1))
+	c.response = append(c.response, response...)
 	return len(raw), nil
 }
 func (c *h10Conn) Read(dst []byte) (int, error) {
@@ -190,7 +197,7 @@ func h10Loopback(t *testing.T, replay *h10Conn) string {
 func h10Native(t *testing.T, fixture h10Replay) (huaweiRegistryProvider, *modbusadapter.Adapter, *h10Conn, *h10Clock) {
 	t.Helper()
 	clock := &h10Clock{now: time.Now().Add(time.Second)}
-	conn := &h10Conn{clock: clock}
+	conn := &h10Conn{clock: clock, family: fixture.Family}
 	for _, cycle := range fixture.Cycles {
 		conn.steps = append(conn.steps, cycle.Steps...)
 	}
