@@ -705,13 +705,10 @@ func TestH10ManagedDriverStopRestartFencesHuaweiWork(t *testing.T) {
 	if _, err := driver.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	asset := huaweiAssetID("alpha", "pv", 1)
+	assets := []semreg.AssetID{huaweiAssetID("alpha", "pv", 1), huaweiAssetID("alpha", "pv", 2)}
 	m03Eventually(t, "all Huawei publications", func() bool {
-		for _, child := range cycle.Children {
-			if child.Evidence == huawei.ProviderEvidenceWithheld {
-				continue
-			}
-			view, err := hub.Inspect(huaweiAssetID("alpha", "pv", child.UnitID))
+		for _, asset := range assets {
+			view, err := hub.Inspect(asset)
 			if err != nil || len(view.Snapshot.Facts) == 0 {
 				return false
 			}
@@ -722,11 +719,7 @@ func TestH10ManagedDriverStopRestartFencesHuaweiWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	retainedAcrossAssets := 0
-	for _, child := range cycle.Children {
-		if child.Evidence == huawei.ProviderEvidenceWithheld {
-			continue
-		}
-		childAsset := huaweiAssetID("alpha", "pv", child.UnitID)
+	for _, childAsset := range assets {
 		h10AssertWithdrawn(t, hub, childAsset)
 		view, err := hub.Inspect(childAsset)
 		if err != nil {
@@ -747,11 +740,8 @@ func TestH10ManagedDriverStopRestartFencesHuaweiWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	m03Eventually(t, "all Huawei successor publications", func() bool {
-		for _, child := range cycle.Children {
-			if child.Evidence == huawei.ProviderEvidenceWithheld {
-				continue
-			}
-			view, err := hub.Inspect(huaweiAssetID("alpha", "pv", child.UnitID))
+		for _, asset := range assets {
+			view, err := hub.Inspect(asset)
 			if err != nil || len(view.Snapshot.Facts) == 0 {
 				return false
 			}
@@ -769,7 +759,7 @@ func TestH10ManagedDriverStopRestartFencesHuaweiWork(t *testing.T) {
 	if err := driver.Stop(context.Background()); err != nil {
 		t.Fatalf("second STOP must retain both generations within each inverter snapshot: %v", err)
 	}
-	h10AssertWithdrawn(t, hub, asset)
+	h10AssertWithdrawn(t, hub, assets[0])
 	if endpoints[1].closes.Load() != 1 {
 		t.Fatal("successor STOP failed")
 	}
@@ -800,7 +790,7 @@ func TestH10ThirdGenerationWithdrawsOldestRetainedForCapacity(t *testing.T) {
 	})
 	var assets []semreg.AssetID
 	for _, child := range cycle.Children {
-		if child.Evidence != huawei.ProviderEvidenceWithheld {
+		if child.Evidence != huawei.ProviderEvidenceWithheld && child.ProfileID == huawei.SUN2000M3MonitoringProfileID {
 			assets = append(assets, huaweiAssetID("alpha", "pv", child.UnitID))
 		}
 	}
@@ -913,7 +903,7 @@ func TestHuaweiSourceEpochCapacityExhaustionFailsStart(t *testing.T) {
 	cycle := h10Refresh(t, native, clock)
 	// One admitted inverter keeps 33 restarts affordable; the bound is per asset.
 	for _, child := range cycle.Children {
-		if child.Evidence != huawei.ProviderEvidenceWithheld {
+		if child.Evidence != huawei.ProviderEvidenceWithheld && child.ProfileID == huawei.SUN2000M3MonitoringProfileID {
 			cycle.Children = []huawei.ProviderChildObservation{child}
 			break
 		}
@@ -1023,7 +1013,7 @@ func TestHuaweiRepeatedReadmissionRefusesBeyondBindingCapacity(t *testing.T) {
 	cycle := h10Refresh(t, provider, clock)
 	var admitted []huawei.ProviderChildObservation
 	for _, child := range cycle.Children {
-		if child.Evidence != huawei.ProviderEvidenceWithheld {
+		if child.Evidence != huawei.ProviderEvidenceWithheld && child.ProfileID == huawei.SUN2000M3MonitoringProfileID {
 			admitted = append(admitted, child)
 		}
 	}
