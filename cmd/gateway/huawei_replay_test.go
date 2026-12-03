@@ -60,7 +60,7 @@ func h10Load(t *testing.T, name string) h10Replay {
 type h10Conn struct {
 	mu       sync.Mutex
 	steps    []h10Step
-	family   string
+	logger   bool
 	recorded [][]byte
 	response []byte
 	timeout  bool
@@ -83,7 +83,7 @@ func (c *h10Conn) Write(raw []byte) (int, error) {
 	if len(c.steps) != 0 && raw[6] == c.steps[0].Unit && bytes.Equal(pdu, c.steps[0].Request) {
 		response = c.steps[0].Response
 		c.steps = c.steps[1:]
-	} else if reply, ok := h10NativeCompanion(c.family, raw[6], pdu); ok {
+	} else if reply, ok := h10NativeCompanion(c.logger, raw[6], pdu); ok {
 		response = reply
 	} else if len(c.steps) != 0 {
 		return 0, fmt.Errorf("fake TCP PDU mismatch: got %d/%x, want %d/%x", raw[6], pdu, c.steps[0].Unit, c.steps[0].Request)
@@ -197,7 +197,12 @@ func h10Loopback(t *testing.T, replay *h10Conn) string {
 func h10Native(t *testing.T, fixture h10Replay) (huaweiRegistryProvider, *modbusadapter.Adapter, *h10Conn, *h10Clock) {
 	t.Helper()
 	clock := &h10Clock{now: time.Now().Add(time.Second)}
-	conn := &h10Conn{clock: clock, family: fixture.Family}
+	logger := fixture.Family != "S-Dongle"
+	family := modbusTCPFamilyHuaweiSmartLogger
+	if !logger {
+		family = modbusTCPFamilyHuaweiSDongle
+	}
+	conn := &h10Conn{clock: clock, logger: logger}
 	for _, cycle := range fixture.Cycles {
 		conn.steps = append(conn.steps, cycle.Steps...)
 	}
@@ -231,10 +236,6 @@ func h10Native(t *testing.T, fixture h10Replay) (huaweiRegistryProvider, *modbus
 		if typ.Method(i).Name == "Write" || typ.Method(i).Name == "WriteHolding" {
 			t.Fatal("session exposes write")
 		}
-	}
-	family := modbusTCPFamilyHuaweiSmartLogger
-	if fixture.Family == "S-Dongle" {
-		family = modbusTCPFamilyHuaweiSDongle
 	}
 	provider, err := newHuaweiRegistryProvider(family, huawei.ProviderConfig{Source: "alpha", AllowedUnits: fixture.AllowedUnits, Clock: clock.Now, Wait: clock.Wait})
 	if err != nil {

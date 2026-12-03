@@ -7,14 +7,13 @@ import (
 
 // The original gateway donor remains exact. These responses supplement only
 // the documented additional reads exercised by the registry's managed replay.
-func h10NativeCompanion(family string, unit byte, pdu []byte) ([]byte, bool) {
+func h10NativeCompanion(logger bool, unit byte, pdu []byte) ([]byte, bool) {
 	key := fmt.Sprintf("%d/%x", unit, pdu)
 	if reply, ok := h10ControlReadbackCompanion(key); ok {
 		return reply, true
 	}
 
-	switch family {
-	case "SmartLogger":
+	if logger {
 		switch key {
 		case "0/039e490006", "0/039e700004":
 			return []byte{0x83, 2}, true
@@ -25,7 +24,7 @@ func h10NativeCompanion(family string, unit byte, pdu []byte) ([]byte, bool) {
 			return h10CompanionWords(30, 0, 1011, 0xffff, 0xf80a, 0, 3033, 1, 2, 3, 4,
 				21, 22, 23, 24, 0xfffe, 0x1234, 0x5678, 0x9abc, 25, 26, 27, 28, 0, 0, 9, 29), true
 		}
-	case "S-Dongle":
+	} else {
 		switch key {
 		case "100/03927a0008", "100/03928c0002",
 			"1/0390880005", "1/03908e0005", "1/0390960005", "1/03909d0002", "1/0390a10001", "1/0390b60004", "1/0390ca0004",

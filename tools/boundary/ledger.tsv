@@ -8919,7 +8919,6 @@ cmd/gateway/huawei_pv_semreg_test.go	name	huawei	GG09
 cmd/gateway/huawei_pv_semreg_test.go	name	huawei	GG09
 cmd/gateway/huawei_pv_semreg_test.go	name	huawei	GG09
 cmd/gateway/huawei_pv_semreg_test.go	name	huawei	GG09
-cmd/gateway/huawei_pv_semreg_test.go	name	huawei	GG09
 cmd/gateway/huawei_pv_semreg_test.go	name	modbus	GG09
 cmd/gateway/huawei_pv_semreg_test.go	name	modbus	GG09
 cmd/gateway/huawei_pv_semreg_test.go	name	modbus	GG09
@@ -8961,8 +8960,6 @@ cmd/gateway/huawei_pv_semreg_test.go	name	smartlogger	GG09
 cmd/gateway/huawei_replay_test.go	import	github.com/Project-Helianthus/helianthus-gateway/internal/modbusadapter	GG09
 cmd/gateway/huawei_replay_test.go	import	github.com/Project-Helianthus/helianthus-modbus	GG09
 cmd/gateway/huawei_replay_test.go	import	github.com/Project-Helianthus/helianthus-modbusreg/huawei	GG09
-cmd/gateway/huawei_replay_test.go	name	huawei	GG09
-cmd/gateway/huawei_replay_test.go	name	huawei	GG09
 cmd/gateway/huawei_replay_test.go	name	huawei	GG09
 cmd/gateway/huawei_replay_test.go	name	huawei	GG09
 cmd/gateway/huawei_replay_test.go	name	huawei	GG09
