@@ -112,7 +112,6 @@ var metrics = []metric{
 	{"infrastructure.status.breaker", "helianthus_infrastructure_breaker_open", "infrastructure.status.breaker (boolean: closed=0, open=1).", "", 1, []string{"closed", "open"}},
 	{"infrastructure.status.connection", "helianthus_infrastructure_connection_connected", "infrastructure.status.connection (boolean: disconnected=0, connected=1).", "", 1, []string{"disconnected", "connected"}},
 	{"infrastructure.status.fault", "helianthus_infrastructure_fault_present", "infrastructure.status.fault (boolean: clear=0, present=1).", "", 1, []string{"clear", "present"}},
-	{"infrastructure.status.interlock", "helianthus_infrastructure_interlock_active", "infrastructure.status.interlock (boolean: clear=0, active=1).", "", 1, []string{"clear", "active"}},
 	{"infrastructure.status.readiness", "helianthus_infrastructure_ready", "infrastructure.status.readiness (boolean: not_ready=0, ready=1).", "", 1, []string{"not_ready", "ready"}},
 }
 

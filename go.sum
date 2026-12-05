@@ -36,8 +36,8 @@ github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261129075907-bac0ae7b45
 github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261129075907-bac0ae7b4523/go.mod h1:Nk9VAXLA7iJBXbWPRL6s5+DWqc2OJkUzg8zdlDdUdes=
 github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261129222852-070f2c912fc6 h1:EQz8b9YfdLmKfYtOBNiT8FhB38WIn+pUkOeRx4bxhxg=
 github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261129222852-070f2c912fc6/go.mod h1:Nk9VAXLA7iJBXbWPRL6s5+DWqc2OJkUzg8zdlDdUdes=
-github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261203044959-fa8de62d8151 h1:lDXm5EcgHiXhOkU1MtdDYxGHItxtgF7lFZfJ0yAzCjU=
-github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261203044959-fa8de62d8151/go.mod h1:Nk9VAXLA7iJBXbWPRL6s5+DWqc2OJkUzg8zdlDdUdes=
+github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261203220654-98e9f53e0b7b h1:mtLEtFtnEf7hNmdcbZDZSulgkBw2EdfIM6TxkAUWf5w=
+github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261203220654-98e9f53e0b7b/go.mod h1:Nk9VAXLA7iJBXbWPRL6s5+DWqc2OJkUzg8zdlDdUdes=
 github.com/Project-Helianthus/helianthus-ship-go v0.6.1-helianthus.19 h1:h5JbzHvso2Z5YfBjn7NHZG8rruYhQQkoQSrPZalZu9I=
 github.com/Project-Helianthus/helianthus-ship-go v0.6.1-helianthus.19/go.mod h1:qPqQTDqmPjyOJCr0JMNjhSC1XW1k3h5P/EZqRGy80Vs=
 github.com/Project-Helianthus/helianthus-spine-go v0.7.1-helianthus.9 h1:pV1GQmlPJyy22YGK/Amf5FMu1C3IzL3qxIxGmGUUTEo=

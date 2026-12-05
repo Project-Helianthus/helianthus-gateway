@@ -279,6 +279,16 @@ def test_inventory_and_documentation(analysis):
     validate(json.loads((ROOT / "docs/metrics-inventory.json").read_text()), (ROOT / PAGE).read_text(), analysis)
 
 
+def test_retired_interlock_metrics_are_absent(analysis):
+    families = expected_families(analysis)
+    assert "helianthus_infrastructure_interlock_active" not in families
+    assert {family.get("field") for family in families.values()}.isdisjoint({
+        "storage.status.interlock",
+        "evse.status.interlock",
+        "infrastructure.status.interlock",
+    })
+
+
 @pytest.mark.parametrize(("mutation", "rejection"), [
     ("missing_family", "rendered family inventory mismatch"),
     ("expvar_promotion", "rendered family inventory mismatch"),
