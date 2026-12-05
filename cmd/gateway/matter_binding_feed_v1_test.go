@@ -471,7 +471,13 @@ func TestMatterProfileCharacterizationFeed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	characterizationGolden(t, dir, "matter_feed.json", characterizationJSON(t, snapshot))
+	raw := characterizationJSON(t, snapshot)
+	for _, field := range []string{"storage.status.interlock", "evse.status.interlock", "infrastructure.status.interlock"} {
+		if bytes.Contains(raw, []byte(`"`+field+`"`)) {
+			t.Errorf("feed still contains retired field %s", field)
+		}
+	}
+	characterizationGolden(t, dir, "matter_feed.json", raw)
 }
 
 // With the publication hub installed as the driver resolver, the families'

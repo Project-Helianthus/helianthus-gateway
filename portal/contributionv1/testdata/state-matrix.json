@@ -12,7 +12,7 @@
   ],
   "actions":[
     {"id":"unauthorized-hidden","visible":false,"enabled":false,"text":"Unauthorized discovery: HVAC mode action is hidden."},
-    {"id":"authorized-disabled","visible":true,"enabled":false,"text":"Authorized discovery: Tesla allocated-current and interlock-gated actions have no sender/admission and are disabled."},
+    {"id":"authorized-disabled","visible":true,"enabled":false,"text":"Authorized discovery: EVSE allocated-current actions lack a sender and admission and stay disabled."},
     {"id":"admitted-enabled","visible":true,"enabled":true,"text":"HVAC setpoint has current capability, authority, route and deadline admitted."}
   ],
   "b503":{"target_context":"resource-scoped","availability":["AVAILABLE","NOT_SUPPORTED","TRANSPORT_DOWN","SESSION_BUSY","UNKNOWN"],"test_ids":["M8-TGT-01","M8-TGT-02","M8-TGT-03","M8-TGT-04","F1","F2","F3","F4","F5","F6","F7","F8"],"transport":"graphql-only","issue":"#552 remains open"}

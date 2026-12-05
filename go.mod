@@ -10,7 +10,7 @@ require (
 	github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261115013444-994c22de8a7b
 	github.com/Project-Helianthus/helianthus-modbus v0.3.1-0.20261124205146-da07b3e2748a
 	github.com/Project-Helianthus/helianthus-modbusreg v0.6.8-0.20261203062510-b82bffbf55cc
-	github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261203044959-fa8de62d8151
+	github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261203220654-98e9f53e0b7b
 	github.com/grandcat/zeroconf v1.0.0
 	github.com/graphql-go/graphql v0.8.1
 	github.com/graphql-go/handler v0.2.4

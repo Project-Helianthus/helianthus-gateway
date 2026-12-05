@@ -260,7 +260,6 @@ func TestM36Symbols(t *testing.T) {
 		{"infrastructure.status.breaker", "helianthus_infrastructure_breaker_open", []string{"closed", "open"}},
 		{"infrastructure.status.connection", "helianthus_infrastructure_connection_connected", []string{"disconnected", "connected"}},
 		{"infrastructure.status.fault", "helianthus_infrastructure_fault_present", []string{"clear", "present"}},
-		{"infrastructure.status.interlock", "helianthus_infrastructure_interlock_active", []string{"clear", "active"}},
 		{"infrastructure.status.readiness", "helianthus_infrastructure_ready", []string{"not_ready", "ready"}},
 	}
 	for _, tt := range tests {
@@ -284,6 +283,28 @@ func TestM36Symbols(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestM36RetiredInterlockFieldsAreRejected(t *testing.T) {
+	for _, field := range []semreg.DefinitionID{
+		"storage.status.interlock",
+		"evse.status.interlock",
+		"infrastructure.status.interlock",
+	} {
+		t.Run(string(field), func(t *testing.T) {
+			_, registry := m36Fixture(t, "infrastructure.status.readiness", semreg.Value{
+				Kind:   semreg.ValueSymbol,
+				Symbol: &semreg.Symbol{Namespace: "infrastructure.status.readiness", Token: "ready", Known: true},
+			})
+			registry.Bindings[0].Fields = append(registry.Bindings[0].Fields, field)
+			if _, ok := MetricDomain(field); ok {
+				t.Fatal("retired field has a metric domain")
+			}
+			if text, err := Render(semanticview.View{}, registry); err == nil || text != "" {
+				t.Fatalf("retired binding rendered text %q, error %v", text, err)
+			}
+		})
 	}
 }
 

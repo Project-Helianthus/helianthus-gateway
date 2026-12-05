@@ -79,7 +79,6 @@ var m38Inventory = []m38Series{
 	{"infrastructure.status.breaker", "helianthus_infrastructure_breaker_open", m38Symbol("infrastructure.status.breaker", "closed"), "0"},
 	{"infrastructure.status.connection", "helianthus_infrastructure_connection_connected", m38Symbol("infrastructure.status.connection", "connected"), "1"},
 	{"infrastructure.status.fault", "helianthus_infrastructure_fault_present", m38Symbol("infrastructure.status.fault", "present"), "1"},
-	{"infrastructure.status.interlock", "helianthus_infrastructure_interlock_active", m38Symbol("infrastructure.status.interlock", "clear"), "0"},
 	{"infrastructure.status.readiness", "helianthus_infrastructure_ready", m38Symbol("infrastructure.status.readiness", "ready"), "1"},
 }
 

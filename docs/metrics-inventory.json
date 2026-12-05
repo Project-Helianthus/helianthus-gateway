@@ -980,19 +980,6 @@
     },
     {
       "enablement": "Field is configured in a validated, non-retired binding and selection passes exact projection, identity, qualification, promotion, validity, freshness and finite conversion checks.",
-      "field": "infrastructure.status.interlock",
-      "labels": [
-        "slot"
-      ],
-      "name": "helianthus_infrastructure_interlock_active",
-      "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
-      "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
-      "source": "internal/semanticmetrics/metrics.go",
-      "type": "gauge"
-    },
-    {
-      "enablement": "Field is configured in a validated, non-retired binding and selection passes exact projection, identity, qualification, promotion, validity, freshness and finite conversion checks.",
       "field": "infrastructure.status.readiness",
       "labels": [
         "slot"
