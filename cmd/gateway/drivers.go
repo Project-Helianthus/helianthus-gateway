@@ -38,11 +38,12 @@ func declaredHostStatusID(ref life.Ref) runtimecontrol.DriverID {
 }
 
 func configuredHostInstances(declared, existing []gatewayHostInstance) ([]gatewayHostInstance, []runtimecontrol.DriverID) {
+	factories := gatewayDriverFactories()
 	plannedClaims := make([][]driver.TransportClaim, len(declared))
 	invalid := make([]bool, len(declared))
 	for i, instance := range declared {
 		ref := hostInstanceRef(instance)
-		for _, factory := range gatewayDriverFactories() {
+		for _, factory := range factories {
 			if !slices.Contains(factory.Descriptor().Kinds, ref.Driver) {
 				continue
 			}
@@ -66,11 +67,13 @@ func configuredHostInstances(declared, existing []gatewayHostInstance) ([]gatewa
 	var instances []gatewayHostInstance
 	var refused []runtimecontrol.DriverID
 	for i, instance := range declared {
+		id := declaredHostStatusID(hostInstanceRef(instance))
 		if invalid[i] || conflicts[i] {
-			refused = append(refused, declaredHostStatusID(hostInstanceRef(instance)))
-		} else {
-			instances = append(instances, instance)
+			refused = append(refused, id)
+			continue
 		}
+		instance.statusID = id
+		instances = append(instances, instance)
 	}
 	return instances, refused
 }
@@ -143,22 +146,39 @@ func configuredFieldbusInstances(cfg fieldbusConfig, declared ...fieldbusDeclara
 			refused = append(refused, fieldbusStatusIDs[i])
 			continue
 		}
+		instance.statusID = fieldbusStatusIDs[i]
 		instances = append(instances, instance)
 		profiles[instance.Instance] = true
 	}
+	declaredRefusals := make([]runtimecontrol.DriverID, len(declared))
 	for i, entry := range declared {
 		profile := declaredFieldbusProfile(entry.options)
+		id := declaredFieldbusStatusID(profile, i+1)
 		if useCount[entry.iface] > 1 || profiles[profile] {
-			refused = append(refused, declaredFieldbusStatusID(profile, i+1))
+			declaredRefusals[i] = id
 			continue
 		}
 		instance, err := fieldbusHostInstanceRaw(entry.iface, profile, entry.options)
 		if err != nil {
-			refused = append(refused, declaredFieldbusStatusID(profile, i+1))
+			declaredRefusals[i] = id
 			continue
 		}
+		instance.statusID = id
 		instances = append(instances, instance)
 		profiles[profile] = true
+	}
+	listed := make(map[runtimecontrol.DriverID]bool, len(instances))
+	for _, instance := range instances {
+		listed[instance.statusID] = true
+	}
+	for i, id := range declaredRefusals {
+		if id == "" {
+			continue
+		}
+		if listed[id] {
+			id = declaredFieldbusStatusID("", i+1)
+		}
+		refused = append(refused, id)
 	}
 	return instances, refused
 }

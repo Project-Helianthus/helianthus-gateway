@@ -476,7 +476,7 @@ func TestDriversDeclaredRefusalsKeepValidSibling(t *testing.T) {
 	}{
 		{"unknown profile", "test-b", `{"profile":"unsupported-profile"}`, "fieldbus.profile.unsupported-profile"},
 		{"unknown profile changed", "test-b", `{"profile":"other-profile"}`, "fieldbus.profile.other-profile"},
-		{"profile already planned", "test-b", string(known.Options), runtimecontrol.DriverID("fieldbus.profile." + known.Instance)},
+		{"profile already planned", "test-b", string(known.Options), "fieldbus.entry.2"},
 		{"profile absent", "test-b", `{}`, "fieldbus.entry.2"},
 		{"profile ill-typed", "test-b", `{"profile":false}`, "fieldbus.entry.2"},
 	} {
@@ -507,7 +507,7 @@ func TestDriversDeclaredRefusalsKeepValidSibling(t *testing.T) {
 	}) {
 		t.Fatal("valid declaration did not take the profile slot")
 	}
-	wantStatuses := []runtimecontrol.DriverID{runtimecontrol.DriverID("fieldbus.profile." + known.Instance), "fieldbus.entry.3"}
+	wantStatuses := []runtimecontrol.DriverID{"fieldbus.entry.1", "fieldbus.entry.3"}
 	for _, id := range wantStatuses {
 		entry := (&managedSidecarBindings{sidecars: sidecars}).entry(id)
 		if entry == nil || entry.runtime != nil || !slices.ContainsFunc(sidecars.registry.List().Drivers, func(driver runtimecontrol.DriverEntry) bool {

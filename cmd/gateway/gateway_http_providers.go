@@ -146,8 +146,9 @@ func newHTTPControlPlaneProviders(
 // plane starts, so the reads consult this holder instead of a constructor
 // argument.
 type gatewayComposedSurface struct {
-	tree     *tree.Tree
-	stateDir string
+	tree         *tree.Tree
+	stateDir     string
+	declarations *declaredInstanceSnapshots
 }
 
 var (
@@ -192,7 +193,7 @@ func bindGatewayComposedSurfaces(opened *gatewayHost, source catalogv1.SourceCap
 			return gatewayServedPortalCapture(ctx, graphTree, concrete.PortalCatalogContributions())
 		})
 	}
-	gatewayComposedSurfaceState.Store(&gatewayComposedSurface{tree: graphTree, stateDir: opened.stateDir})
+	gatewayComposedSurfaceState.Store(&gatewayComposedSurface{tree: graphTree, stateDir: opened.stateDir, declarations: opened.declarations})
 }
 
 // resetGatewayComposedSurfaces drops the holder and releases the metric lock.
