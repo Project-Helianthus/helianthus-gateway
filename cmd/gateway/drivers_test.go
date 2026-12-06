@@ -336,20 +336,34 @@ func TestDriversDeclaredOptionsReachThePlan(t *testing.T) {
 	}
 }
 
-func TestDriversPlanDocumentedDeclaration(t *testing.T) {
-	raw, err := os.ReadFile("testdata/fieldbus-declarations.json")
+func documentedFieldbusDeclaration(t *testing.T) string {
+	t.Helper()
+	page, err := os.ReadFile("../../docs/architecture/managed-sidecar-composition.md")
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, rest, found := strings.Cut(string(page), "\ngateway -fieldbus-instances='")
+	if !found {
+		t.Fatal("operator page is missing the fieldbus declaration")
+	}
+	raw, _, found := strings.Cut(rest, "'\n```\n")
+	if !found {
+		t.Fatal("operator page has an unterminated fieldbus declaration")
+	}
+	return raw
+}
+
+func TestDriversPlanDocumentedDeclaration(t *testing.T) {
+	raw := documentedFieldbusDeclaration(t)
 	var example []struct {
 		Options struct {
 			Profile string `json:"profile"`
 		} `json:"options"`
 	}
-	if err := json.Unmarshal(raw, &example); err != nil || len(example) != 1 || example[0].Options.Profile == "" {
+	if err := json.Unmarshal([]byte(raw), &example); err != nil || len(example) != 1 || example[0].Options.Profile == "" {
 		t.Fatalf("expected one named example, got %v, %v", example, err)
 	}
-	cfg, fs := parseGatewayFlagSet(t, "-fieldbus-instances="+string(raw))
+	cfg, fs := parseGatewayFlagSet(t, "-fieldbus-instances="+raw)
 	// Use the process's flag set to exercise the production composition entry.
 	previous := flag.CommandLine
 	flag.CommandLine = fs
