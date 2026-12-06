@@ -122,7 +122,8 @@ keeps it, with enabled family flags considered first.
 The following example declares a Gree VRF system with an outdoor module, an
 indoor unit supplying zone A, and the wired remote measuring zone B. Use the
 interface, unique anchors and unit coordinates, and zone associations the
-installer has assigned.
+installer has assigned. This profile requires a positive `cache_age` in
+integer nanoseconds. The example uses a 30-second validity window.
 
 ```sh
 gateway -fieldbus-instances='[
@@ -130,6 +131,7 @@ gateway -fieldbus-instances='[
     "interface": "can0",
     "options": {
       "profile": "gree-vrf-can",
+      "cache_age": 30000000000,
       "units": [
         {"anchor": "outdoor-a", "unit": 8},
         {
