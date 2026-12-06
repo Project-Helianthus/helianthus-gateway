@@ -412,7 +412,7 @@ func TestGatewayHostRefusesConflictingSourceContexts(t *testing.T) {
 			input := cfg
 			input.link.Context = string(raw)
 			instances, refused := configuredFieldbusInstances(input)
-			if len(instances) != 2 || !slices.Equal(refused, []fieldbusFamily{fieldbusLINK}) {
+			if len(instances) != 2 || !slices.Equal(refused, []runtimecontrol.DriverID{fieldbusStatusIDs[fieldbusLINK]}) {
 				t.Fatalf("host instances = %v, refusals = %v", instances, refused)
 			}
 		})
