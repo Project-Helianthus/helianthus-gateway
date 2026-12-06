@@ -1,0 +1,250 @@
+[
+  {
+    "kind": "modbusreg",
+    "instance": "persistent",
+    "transport": {
+      "serial_path": "/dev/synthetic-serial"
+    },
+    "options": {
+      "tesla_gen3_hsc": {
+        "charger": {
+          "Endpoint": "charger-east",
+          "Node": 1,
+          "Version": "26.42.0",
+          "ResponseTimeout": 10000000,
+          "MaxResponseDelay": 10000000,
+          "MaxQuiescence": 100000000,
+          "PollInterval": 1000000000,
+          "AcquisitionDeadline": 1000000000,
+          "ActivationTimeout": 200000000,
+          "MaxAttempts": 1,
+          "Operations": [
+            "wc.get_vitals",
+            "wc.get_lifetime_stats"
+          ],
+          "Windows": {
+            "wc.get_vitals": {
+              "Freshness": 1000000000,
+              "Retention": 2000000000
+            },
+            "wc.get_lifetime_stats": {
+              "Freshness": 1000000000,
+              "Retention": 2000000000
+            }
+          },
+          "PersistentSettingsQualified": true
+        },
+        "evse": "evse-east",
+        "connector": "connector-east",
+        "graph": {
+          "Station": "station-east",
+          "EVSE": "evse-east",
+          "Connectors": [
+            {
+              "Label": "connector-east",
+              "Slot": "1"
+            }
+          ]
+        },
+        "freshness": {
+          "policy_id": "test.evse",
+          "version": "1.0.0",
+          "fresh_for_ns": "60000000000",
+          "retain_for_ns": "120000000000",
+          "max_wall_uncertainty_ns": "0"
+        },
+        "activation": {
+          "max_echoes": 2,
+          "turnaround_budget": 30000000,
+          "max_capture": 100
+        }
+      }
+    }
+  },
+  {
+    "kind": "modbusreg",
+    "instance": "persistent-spelling",
+    "transport": {
+      "serial_path": "/dev/synthetic-serial"
+    },
+    "options": {
+      "tesla_gen3_hsc": {
+        "charger": {
+          "Endpoint": "charger-east",
+          "Node": 1,
+          "Version": "26.42.0",
+          "ResponseTimeout": 10000000,
+          "MaxResponseDelay": 10000000,
+          "MaxQuiescence": 100000000,
+          "PollInterval": 1000000000,
+          "AcquisitionDeadline": 1000000000,
+          "ActivationTimeout": 200000000,
+          "MaxAttempts": 1,
+          "Operations": [
+            "wc.get_vitals",
+            "wc.get_lifetime_stats"
+          ],
+          "Windows": {
+            "wc.get_vitals": {
+              "Freshness": 1000000000,
+              "Retention": 2000000000
+            },
+            "wc.get_lifetime_stats": {
+              "Freshness": 1000000000,
+              "Retention": 2000000000
+            }
+          },
+          "persistent_settings_qualified": true
+        },
+        "evse": "evse-east",
+        "connector": "connector-east",
+        "graph": {
+          "Station": "station-east",
+          "EVSE": "evse-east",
+          "Connectors": [
+            {
+              "Label": "connector-east",
+              "Slot": "1"
+            }
+          ]
+        },
+        "freshness": {
+          "policy_id": "test.evse",
+          "version": "1.0.0",
+          "fresh_for_ns": "60000000000",
+          "retain_for_ns": "120000000000",
+          "max_wall_uncertainty_ns": "0"
+        },
+        "activation": {
+          "max_echoes": 2,
+          "turnaround_budget": 30000000,
+          "max_capture": 100
+        }
+      }
+    }
+  },
+  {
+    "kind": "modbusreg",
+    "instance": "misplaced",
+    "transport": {
+      "serial_path": "/dev/synthetic-serial"
+    },
+    "options": {
+      "tesla_gen3_hsc": {
+        "charger": {
+          "Endpoint": "charger-east",
+          "Node": 1,
+          "Version": "26.42.0",
+          "ResponseTimeout": 10000000,
+          "MaxResponseDelay": 10000000,
+          "MaxQuiescence": 100000000,
+          "PollInterval": 1000000000,
+          "AcquisitionDeadline": 1000000000,
+          "ActivationTimeout": 200000000,
+          "MaxAttempts": 1,
+          "Operations": [
+            "wc.get_vitals",
+            "wc.get_lifetime_stats"
+          ],
+          "Windows": {
+            "wc.get_vitals": {
+              "Freshness": 1000000000,
+              "Retention": 2000000000
+            },
+            "wc.get_lifetime_stats": {
+              "Freshness": 1000000000,
+              "Retention": 2000000000
+            }
+          },
+          "SerialPath": "/dev/synthetic-serial"
+        },
+        "evse": "evse-east",
+        "connector": "connector-east",
+        "graph": {
+          "Station": "station-east",
+          "EVSE": "evse-east",
+          "Connectors": [
+            {
+              "Label": "connector-east",
+              "Slot": "1"
+            }
+          ]
+        },
+        "freshness": {
+          "policy_id": "test.evse",
+          "version": "1.0.0",
+          "fresh_for_ns": "60000000000",
+          "retain_for_ns": "120000000000",
+          "max_wall_uncertainty_ns": "0"
+        },
+        "activation": {
+          "max_echoes": 2,
+          "turnaround_budget": 30000000,
+          "max_capture": 100
+        }
+      }
+    }
+  },
+  {
+    "kind": "modbusreg",
+    "instance": "multiple",
+    "transport": {
+      "serial_path": "/dev/synthetic-serial"
+    },
+    "options": {
+      "tesla_gen3_hsc": {
+        "charger": {
+          "Endpoint": "charger-east",
+          "Node": 1,
+          "Version": "26.42.0",
+          "ResponseTimeout": 10000000,
+          "MaxResponseDelay": 10000000,
+          "MaxQuiescence": 100000000,
+          "PollInterval": 1000000000,
+          "AcquisitionDeadline": 1000000000,
+          "ActivationTimeout": 200000000,
+          "MaxAttempts": 1,
+          "Operations": [
+            "wc.get_vitals",
+            "wc.get_lifetime_stats"
+          ],
+          "Windows": {
+            "wc.get_vitals": {
+              "Freshness": 1000000000,
+              "Retention": 2000000000
+            },
+            "wc.get_lifetime_stats": {
+              "Freshness": 1000000000,
+              "Retention": 2000000000
+            }
+          }
+        },
+        "evse": "evse-east",
+        "connector": "connector-east",
+        "graph": {
+          "Station": "station-east",
+          "EVSE": "evse-east",
+          "Connectors": [
+            {
+              "Label": "connector-east",
+              "Slot": "1"
+            }
+          ]
+        },
+        "freshness": {
+          "policy_id": "test.evse",
+          "version": "1.0.0",
+          "fresh_for_ns": "60000000000",
+          "retain_for_ns": "120000000000",
+          "max_wall_uncertainty_ns": "0"
+        },
+        "activation": {
+          "max_echoes": 2,
+          "turnaround_budget": 30000000,
+          "max_capture": 100
+        }
+      },
+      "protocol_ii": {}
+    }
+  }
+]

@@ -120,6 +120,10 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 	hostInstances := hostInstancesFromDescriptors(descriptors)
 	instancesForHost, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg), declaredFieldbusInstances(flag.CommandLine)...)
 	hostInstances = append(hostInstances, instancesForHost...)
+	declared, hostRefused := configuredHostInstances(declaredHostInstances(flag.CommandLine), hostInstances)
+	hostInstances = append(hostInstances, declared...)
+	fieldbusRefusals := len(refused)
+	refused = append(refused, hostRefused...)
 	// An accepted Portal selection narrows configured eligibility before any
 	// registration or construction. A driver withheld by a record that did not
 	// load stays registered with a failing executor and is never constructed.
@@ -132,7 +136,7 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 		portalWithheld[descriptors[i].DriverID] = withheld
 	}
 	refusals := make(map[runtimecontrol.DriverID]error, len(refused))
-	for _, id := range refused {
+	for i, id := range refused {
 		if _, exists := refusals[id]; exists {
 			continue
 		}
@@ -142,7 +146,11 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 		adapter := runtimecontrol.NewAdapter(func(context.Context, runtimecontrol.Construction) (drivermanager.Runtime, error) {
 			return nil, failure
 		})
-		native := sidecarNativeContract("github.com/Project-Helianthus/helianthus-gateway", "FieldbusConfig")
+		contract := "FieldbusConfig"
+		if i >= fieldbusRefusals {
+			contract = "HostInstances"
+		}
+		native := sidecarNativeContract("github.com/Project-Helianthus/helianthus-gateway", contract)
 		descriptors = append(descriptors, descriptor(id, true, source(id), native, adapter))
 	}
 	registry := runtimecontrol.NewRegistry(controlHubOwnership{hub: hub})

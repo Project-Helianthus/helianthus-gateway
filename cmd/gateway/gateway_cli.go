@@ -1,13 +1,19 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
 func normalizeInstanceGUID(value string) (string, error) {
@@ -19,6 +25,100 @@ func normalizeInstanceGUID(value string) (string, error) {
 		return "", fmt.Errorf("invalid instance-guid %q", value)
 	}
 	return normalized, nil
+}
+
+type hostInstancesFlagValue struct {
+	text      string
+	instances []gatewayHostInstance
+}
+
+func (value *hostInstancesFlagValue) String() string { return value.text }
+
+func (value *hostInstancesFlagValue) Set(input string) error {
+	instances, err := parseHostInstances(input)
+	if err != nil {
+		return err
+	}
+	*value = hostInstancesFlagValue{text: input, instances: instances}
+	return nil
+}
+
+func declaredHostInstances(fs *flag.FlagSet) []gatewayHostInstance {
+	if input := fs.Lookup("host-instances"); input != nil {
+		if value, ok := input.Value.(*hostInstancesFlagValue); ok {
+			return value.instances
+		}
+	}
+	return nil
+}
+
+func parseHostInstances(input string) ([]gatewayHostInstance, error) {
+	input = strings.TrimSpace(input)
+	if input == "" {
+		return nil, nil
+	}
+	var entries []json.RawMessage
+	if input[0] != '[' || !utf8.ValidString(input) || json.Unmarshal([]byte(input), &entries) != nil {
+		return nil, errors.New("host instances require a JSON array")
+	}
+	instances := make([]gatewayHostInstance, 0, len(entries))
+	seen := make(map[life.Ref]bool, len(entries))
+	for i, entry := range entries {
+		instance, err := parseHostInstance(entry)
+		if err != nil {
+			return nil, fmt.Errorf("host instance %d: %w", i+1, err)
+		}
+		ref := hostInstanceRef(instance)
+		if seen[ref] {
+			return nil, fmt.Errorf("host instance %d: duplicate kind and instance pair", i+1)
+		}
+		seen[ref] = true
+		instances = append(instances, instance)
+	}
+	return instances, nil
+}
+
+func parseHostInstance(entry json.RawMessage) (gatewayHostInstance, error) {
+	decoder := json.NewDecoder(bytes.NewReader(entry))
+	if first, err := decoder.Token(); err != nil || first != json.Delim('{') {
+		return gatewayHostInstance{}, errors.New("entry must be an object")
+	}
+	members := make(map[string]json.RawMessage, 4)
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return gatewayHostInstance{}, err
+		}
+		key, _ := token.(string)
+		switch key {
+		case "kind", "instance", "transport", "options":
+		default:
+			return gatewayHostInstance{}, errors.New("entry contains an unknown member")
+		}
+		if _, exists := members[key]; exists {
+			return gatewayHostInstance{}, fmt.Errorf("duplicate %q member", key)
+		}
+		var raw json.RawMessage
+		if err := decoder.Decode(&raw); err != nil {
+			return gatewayHostInstance{}, err
+		}
+		members[key] = raw
+	}
+	var kind, instance string
+	if err := json.Unmarshal(members["kind"], &kind); err != nil || driver.DriverKind(kind).Validate() != nil {
+		return gatewayHostInstance{}, errors.New("kind must be a non-empty string")
+	}
+	if err := json.Unmarshal(members["instance"], &instance); err != nil || driver.InstanceKey(instance).Validate() != nil {
+		return gatewayHostInstance{}, errors.New("instance must be a non-empty string")
+	}
+	transport, options := members["transport"], members["options"]
+	if len(transport) == 0 || transport[0] != '{' {
+		return gatewayHostInstance{}, errors.New("transport must be an object")
+	}
+	if len(options) == 0 || options[0] != '{' {
+		return gatewayHostInstance{}, errors.New("options must be an object")
+	}
+	return gatewayHostInstance{Kind: kind, Instance: instance, Enabled: true, Transport: transport, Options: options}, nil
 }
 
 func gatewayMDNSText(cfg ebusgateway.Config) []string {
@@ -40,6 +140,7 @@ func bindFlags(fs *flag.FlagSet, cfg *ebusgateway.Config) *gatewayFlagInputs {
 	}
 	bindModbusTCPFlagInputs(&cfg.ModbusTCPConfig, inputs)
 	bindGrowattProjectFlags(fs, cfg)
+	fs.Var(new(hostInstancesFlagValue), "host-instances", "JSON array of host instances with kind, instance, transport and options")
 
 	fs.StringVar((*string)(&cfg.TransportConfig.Protocol), "transport", string(cfg.TransportConfig.Protocol), "transport protocol: enh, ens, udp-plain, tcp-plain, or ebusd-tcp")
 	fs.StringVar(&cfg.TransportConfig.Network, "network", cfg.TransportConfig.Network, "transport network: unix, tcp, or udp")
