@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"reflect"
 	"slices"
@@ -37,6 +39,247 @@ func parseGatewayFlagSet(t *testing.T, args ...string) (ebusgateway.Config, *fla
 		t.Fatal(err)
 	}
 	return cfg, fs
+}
+
+func TestDriversHostFlagRequiresStrictJSON(t *testing.T) {
+	const valid = `{"kind":"example","instance":"one","transport":{},"options":{}}`
+	for _, input := range []string{
+		`null`, `{}`, `[`, `[] []`, `[null]`, `[[]]`, strings.Replace(valid, "example", "\xff", 1),
+		`[{"instance":"one","transport":{},"options":{}}]`,
+		`[{"kind":"example","transport":{},"options":{}}]`,
+		`[{"kind":"example","instance":"one","options":{}}]`,
+		`[{"kind":"example","instance":"one","transport":{}}]`,
+		`[{"Kind":"example","instance":"one","transport":{},"options":{}}]`,
+		`[{"kind":null,"instance":"one","transport":{},"options":{}}]`,
+		`[{"kind":"example","instance":1,"transport":{},"options":{}}]`,
+		`[{"kind":"example","instance":"one","transport":null,"options":{}}]`,
+		`[{"kind":"example","instance":"one","transport":{},"options":[]}]`,
+		`[` + strings.TrimSuffix(valid, "}") + `,"kind":"other"}]`,
+		`[` + strings.TrimSuffix(valid, "}") + `,"enabled":true}]`,
+		`[` + valid + `,` + strings.Replace(valid, `"options":{}`, `"options":{"extra":1}`, 1) + `]`,
+	} {
+		t.Run(input, func(t *testing.T) {
+			cfg := ebusgateway.DefaultConfig()
+			fs := flag.NewFlagSet("gateway", flag.ContinueOnError)
+			fs.SetOutput(io.Discard)
+			bindFlags(fs, &cfg)
+			if err := fs.Parse([]string{"-host-instances=" + input}); err == nil {
+				t.Fatal("invalid declaration accepted")
+			}
+		})
+	}
+	for _, args := range [][]string{nil, {"-host-instances="}, {"-host-instances=[]"}} {
+		_, fs := parseGatewayFlagSet(t, args...)
+		if got := declaredHostInstances(fs); len(got) != 0 {
+			t.Fatalf("default declarations = %v", got)
+		}
+	}
+	_, fs := parseGatewayFlagSet(t, `-host-instances=[`+valid+`,`+
+		strings.Replace(valid, `"instance":"one"`, `"instance":"two"`, 1)+`,`+
+		strings.Replace(valid, `"kind":"example"`, `"kind":"other"`, 1)+`]`)
+	if got := declaredHostInstances(fs); len(got) != 3 {
+		t.Fatalf("distinct pairs = %v, want three", got)
+	}
+}
+
+func TestDriversPlanDocumentedHostDeclaration(t *testing.T) {
+	raw := readHostDeclarations(t, "read.json")
+	page, err := os.ReadFile("../../docs/architecture/managed-sidecar-composition.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(page, []byte("gateway -host-instances='"+strings.TrimSpace(string(raw))+"'")) {
+		t.Fatal("the operator declaration differs from the planned fixture")
+	}
+	var example []struct {
+		Kind, Instance     string
+		Transport, Options json.RawMessage
+	}
+	if err := json.Unmarshal(raw, &example); err != nil || len(example) != 1 {
+		t.Fatalf("expected one declaration: %v", err)
+	}
+	want := example[0]
+	sidecars := composeHostDeclarations(t, string(raw))
+	if !slices.ContainsFunc(sidecars.hostInstances, func(instance gatewayHostInstance) bool {
+		return instance.Kind == want.Kind && instance.Instance == want.Instance && instance.Enabled &&
+			bytes.Equal(instance.Transport, want.Transport) && bytes.Equal(instance.Options, want.Options)
+	}) {
+		t.Fatal("the host did not receive the exact configured operands")
+	}
+	host := openPlannedHostForTest(t, sidecars.hostInstances, gatewayDriverFactories()...)
+	if got, unmatched := enabledHostRefs(host), host.Unmatched(); !slices.Equal(got, []string{want.Kind + "/" + want.Instance}) || len(unmatched) != 0 {
+		t.Fatalf("planned = %v, unmatched = %v, want %s/%s and no unmatched", got, unmatched, want.Kind, want.Instance)
+	}
+	t.Logf("planned = %v, unmatched = %v", enabledHostRefs(host), host.Unmatched())
+}
+
+func TestDriversHostPlanRefusalsAndUnmatched(t *testing.T) {
+	refused := readHostDeclarations(t, "refused.json")
+	_, fs := parseGatewayFlagSet(t, "-host-instances="+string(refused))
+	declarations := declaredHostInstances(fs)
+	reasons := []string{"persistent current", "configuration object", "belongs to the transport operand", "select one configured"}
+	if len(declarations) != len(reasons) {
+		t.Fatalf("got %d declared refusals, want %d", len(declarations), len(reasons))
+	}
+	for i, entry := range declarations {
+		factory := gatewayDriverFactories()[1]
+		_, err := factory.Plan(driver.Config{Instance: entry.Instance, Enabled: true, Transport: entry.Transport, Options: entry.Options})
+		if err == nil || !strings.Contains(err.Error(), reasons[i]) {
+			t.Fatalf("driver refusal for %s = %v, want %q", entry.Instance, err, reasons[i])
+		}
+	}
+	known := referenceFieldbusInstance(t)
+	raw := strings.TrimSpace(string(refused))
+	unknown := fmt.Sprintf(`{"kind":"unknown","instance":%q,"transport":{},"options":{}}`, declarations[0].Instance)
+	sidecars := composeHostDeclarations(t, strings.TrimSuffix(raw, "]")+","+unknown+"]",
+		fmt.Sprintf(`-fieldbus-instances=[{"interface":"test-a","options":%s}]`, known.Options))
+	for _, entry := range declarations {
+		assertHostConfigurationRefusal(t, sidecars, entry.Kind, entry.Instance)
+	}
+	started := make(chan driver.InstanceKey, 1)
+	host := openPlannedHostForTest(t, sidecars.hostInstances,
+		fieldbusTestFactory{gatewayHostTestFactory{kind: driver.DriverKind(known.Kind)}, started}, gatewayDriverFactories()[1])
+	if got, unmatched := enabledHostRefs(host), host.Unmatched(); !slices.Equal(got, []string{known.Kind + "/" + known.Instance}) ||
+		!slices.Equal(unmatched, []string{"unknown/" + declarations[0].Instance}) {
+		t.Fatalf("planned = %v, unmatched = %v", got, unmatched)
+	}
+	if err := host.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	env := newRCtlEnv(t)
+	env.waitFor("the valid sibling starts", func() bool { return len(started) != 0 })
+	if got := <-started; got != driver.InstanceKey(known.Instance) {
+		t.Fatalf("started %s, want %s", got, known.Instance)
+	}
+}
+
+func TestDriversHostSharedExclusivePathRefusesBoth(t *testing.T) {
+	var document []json.RawMessage
+	if err := json.Unmarshal(readHostDeclarations(t, "read.json"), &document); err != nil || len(document) != 1 {
+		t.Fatalf("expected one declaration: %v", err)
+	}
+	_, fs := parseGatewayFlagSet(t, "-host-instances=["+string(document[0])+"]")
+	first := declaredHostInstances(fs)[0]
+	second := strings.Replace(string(document[0]), fmt.Sprintf(`"instance": %q`, first.Instance), `"instance": "second"`, 1)
+	input := fmt.Sprintf("[%s,%s]", document[0], second)
+	sidecars := composeHostDeclarations(t, input)
+	assertHostConfigurationRefusal(t, sidecars, first.Kind, first.Instance)
+	assertHostConfigurationRefusal(t, sidecars, first.Kind, "second")
+	host := openPlannedHostForTest(t, sidecars.hostInstances, gatewayDriverFactories()...)
+	if len(enabledHostRefs(host)) != 0 || len(host.Unmatched()) != 0 {
+		t.Fatalf("conflicting declarations reached the host: planned %v, unmatched %v", enabledHostRefs(host), host.Unmatched())
+	}
+}
+
+func TestDriversHostDeclarationCannotReplaceExistingIdentity(t *testing.T) {
+	known := referenceFieldbusInstance(t)
+	input := fmt.Sprintf(`[{"kind":%q,"instance":%q,"transport":{"interface":"test-b"},"options":%s},
+		{"kind":%q,"instance":"second","transport":{"interface":"test-c"},"options":%s}]`,
+		known.Kind, known.Instance, known.Options, known.Kind, known.Options)
+	sidecars := composeHostDeclarations(t, input,
+		fmt.Sprintf(`-fieldbus-instances=[{"interface":"test-a","options":%s}]`, known.Options))
+	assertHostConfigurationRefusal(t, sidecars, known.Kind, known.Instance)
+	host := openPlannedHostForTest(t, sidecars.hostInstances, gatewayDriverFactories()...)
+	if got := enabledHostRefs(host); !slices.Equal(got, []string{known.Kind + "/" + known.Instance, known.Kind + "/second"}) {
+		t.Fatalf("host plan = %v", got)
+	}
+	if !slices.ContainsFunc(sidecars.hostInstances, func(instance gatewayHostInstance) bool {
+		return instance.Kind == known.Kind && instance.Instance == known.Instance && string(instance.Transport) == `{"interface":"test-a"}`
+	}) {
+		t.Fatal("existing instance was replaced")
+	}
+}
+
+func TestDriversHostClaimIdentityAndShare(t *testing.T) {
+	base := driver.TransportClaim{Provider: "réseau", ConfigKey: "café", AccessDomain: "région", Share: driver.ShareSerialized, LinkNodeSlot: "one"}
+	for _, tc := range []struct {
+		name                        string
+		provider, key, domain, slot string
+		firstShare, secondShare     driver.ShareMode
+		conflict                    bool
+	}{
+		{"provider", "other", "café", "région", "one", driver.ShareExclusive, driver.ShareExclusive, false},
+		{"config key", "réseau", "other", "région", "one", driver.ShareExclusive, driver.ShareExclusive, false},
+		{"access domain", "réseau", "café", "other", "one", driver.ShareExclusive, driver.ShareExclusive, false},
+		{"slot", "réseau", "café", "région", "two", driver.ShareExclusive, driver.ShareExclusive, true},
+		{"normalized provider", "re\u0301seau", "café", "région", "one", driver.ShareExclusive, driver.ShareExclusive, true},
+		{"normalized config key", "réseau", "cafe\u0301", "région", "one", driver.ShareExclusive, driver.ShareExclusive, true},
+		{"normalized access domain", "réseau", "café", "re\u0301gion", "one", driver.ShareExclusive, driver.ShareExclusive, true},
+		{"both serialized", "réseau", "café", "région", "one", driver.ShareSerialized, driver.ShareSerialized, false},
+		{"first exclusive", "réseau", "café", "région", "one", driver.ShareExclusive, driver.ShareSerialized, true},
+		{"second exclusive", "réseau", "café", "région", "one", driver.ShareSerialized, driver.ShareExclusive, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := base
+			first.Share = tc.firstShare
+			second := driver.TransportClaim{Provider: tc.provider, ConfigKey: tc.key, AccessDomain: tc.domain, Share: tc.secondShare, LinkNodeSlot: tc.slot}
+			if got := conflictingHostClaims([][]driver.TransportClaim{{first}, {second}}); !slices.Equal(got, []bool{tc.conflict, tc.conflict}) {
+				t.Fatalf("conflicts = %v, want %t for both claims", got, tc.conflict)
+			}
+		})
+	}
+}
+
+func readHostDeclarations(t *testing.T, name string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/host-declarations/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func openPlannedHostForTest(t *testing.T, instances []gatewayHostInstance, factories ...driver.Factory) *gatewayHost {
+	t.Helper()
+	ctx := context.Background()
+	host, err := openGatewayHost(ctx, t.TempDir()+"/state.json", instances, factories...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := host.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	return host
+}
+
+func enabledHostRefs(host *gatewayHost) []string {
+	var refs []string
+	for _, entry := range host.site.Runtime().Plan().Instances {
+		if entry.Enabled {
+			refs = append(refs, entry.Ref.String())
+		}
+	}
+	return refs
+}
+
+func composeHostDeclarations(t *testing.T, input string, args ...string) *managedSidecars {
+	t.Helper()
+	cfg, fs := parseGatewayFlagSet(t, append(args, "-host-instances="+input)...)
+	previous := flag.CommandLine
+	flag.CommandLine = fs
+	t.Cleanup(func() { flag.CommandLine = previous })
+	return prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), "", nil, nil)
+}
+
+func assertHostConfigurationRefusal(t *testing.T, sidecars *managedSidecars, kind, instance string) {
+	t.Helper()
+	key, err := json.Marshal([2]string{kind, instance})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := runtimecontrol.DriverID(fmt.Sprintf("host.instance.%x", sha256.Sum256(key)))
+	entry := (&managedSidecarBindings{sidecars: sidecars}).entry(id)
+	if entry == nil || entry.runtime != nil || !slices.ContainsFunc(sidecars.registry.List().Drivers, func(driver runtimecontrol.DriverEntry) bool {
+		return driver.DriverID == id
+	}) {
+		t.Fatalf("refusal %s/%s must have a registered status with no runtime", kind, instance)
+	}
+	var failure *managedSidecarStartError
+	if !errors.As(entry.withheld, &failure) || failure.reason != drivermanager.ReasonConfigInvalid {
+		t.Fatalf("refusal %s/%s = %v, want CONFIG_INVALID", kind, instance, entry.withheld)
+	}
 }
 
 func TestDriversComposeThreeConfiguredInstances(t *testing.T) {

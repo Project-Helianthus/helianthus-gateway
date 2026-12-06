@@ -166,6 +166,99 @@ Other profile text appears under `fieldbus.invalid.<digest>`. An unreadable
 profile appears under `fieldbus.entry.<position>`, using its one-based
 position in the array. Physical installation behavior is Unknown.
 
+### Declared host instances
+
+Pass a JSON array to `-host-instances`. The flag declares no instances when
+absent or empty. Each entry requires exactly four members. `kind` and
+`instance` are non-empty strings identifying a unique pair. `transport` and
+`options` are objects passed unchanged to the driver. An enabled instance
+whose kind has no registered factory appears as unmatched.
+
+When a driver refuses a declaration, the gateway reports `CONFIG_INVALID`
+and starts the remaining admitted instances. If a declaration repeats the
+kind and instance of an existing configuration, the existing instance keeps
+its identity. When multiple declarations claim the same transport provider,
+configuration key and access domain and any claim is exclusive, the gateway
+refuses all those declarations.
+Refusals appear under `host.instance.<digest>`, where the digest is the
+lowercase SHA-256 of Go's compact JSON encoding of `[kind, instance]`.
+
+The following read configuration uses the Wall Connector Gen 3 serial
+site-controller link at 115200 baud, 8N1. Replace the example serial path,
+node, build label and installation labels with those of the charger.
+The driver polls vitals and lifetime statistics. The native namespace exposes
+the retained vitals payload, which can include power, current and voltage.
+The SemReg graph carries the connector connection state and the station
+lifetime energy counters `evse.energy.station_lifetime_charged` and
+`evse.energy.station_lifetime_discharged` when the driver publishes them.
+Durations in the declaration are in nanoseconds.
+
+```sh
+gateway -host-instances='[
+  {
+    "kind": "modbusreg",
+    "instance": "evse-east",
+    "transport": {
+      "serial_path": "/dev/synthetic-serial"
+    },
+    "options": {
+      "tesla_gen3_hsc": {
+        "charger": {
+          "Endpoint": "charger-east",
+          "Node": 1,
+          "Version": "26.42.0",
+          "ResponseTimeout": 10000000,
+          "MaxResponseDelay": 10000000,
+          "MaxQuiescence": 100000000,
+          "PollInterval": 1000000000,
+          "AcquisitionDeadline": 1000000000,
+          "ActivationTimeout": 200000000,
+          "MaxAttempts": 1,
+          "Operations": [
+            "wc.get_vitals",
+            "wc.get_lifetime_stats"
+          ],
+          "Windows": {
+            "wc.get_vitals": {
+              "Freshness": 1000000000,
+              "Retention": 2000000000
+            },
+            "wc.get_lifetime_stats": {
+              "Freshness": 1000000000,
+              "Retention": 2000000000
+            }
+          }
+        },
+        "evse": "evse-east",
+        "connector": "connector-east",
+        "graph": {
+          "Station": "station-east",
+          "EVSE": "evse-east",
+          "Connectors": [
+            {
+              "Label": "connector-east",
+              "Slot": "1"
+            }
+          ]
+        },
+        "freshness": {
+          "policy_id": "test.evse",
+          "version": "1.0.0",
+          "fresh_for_ns": "60000000000",
+          "retain_for_ns": "120000000000",
+          "max_wall_uncertainty_ns": "0"
+        },
+        "activation": {
+          "max_echoes": 2,
+          "turnaround_budget": 30000000,
+          "max_capture": 100
+        }
+      }
+    }
+  }
+]'
+```
+
 ### Modbus TCP driver instances
 
 The [multi-endpoint contract](https://github.com/Project-Helianthus/helianthus-docs-modbus/blob/main/api/modbus-multi-endpoint-runtime.md)
