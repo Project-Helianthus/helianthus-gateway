@@ -7,14 +7,17 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 
+	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/portalconfig"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/host"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
@@ -32,13 +35,43 @@ type gatewayHostInstance struct {
 	Enabled   bool
 	Transport json.RawMessage
 	Options   json.RawMessage
+	statusID  runtimecontrol.DriverID
 }
 
 // gatewayHost is the process's SemReg host.
 // An enabled option with no factory is reported unmatched and is not started.
 type gatewayHost struct {
-	site     *host.Site
-	stateDir string
+	site         *host.Site
+	stateDir     string
+	declarations *declaredInstanceSnapshots
+}
+
+type declaredInstanceSnapshots struct {
+	refs      map[runtimecontrol.DriverID]life.Ref
+	snapshot  func(life.Ref) (life.Status, error)
+	unmatched []string
+}
+
+func (d *declaredInstanceSnapshots) status(id runtimecontrol.DriverID, ref life.Ref, revision runtimecontrol.CatalogRevision) runtimecontrol.DriverStatus {
+	out := runtimecontrol.DriverStatus{DriverID: id, Revision: revision}
+	status, err := d.snapshot(ref)
+	if err != nil {
+		out.Enabled = true
+		out.DesiredState = runtimecontrol.DesiredRunning
+		out.ObservedState = drivermanager.ObservedFailed
+		out.Reason = drivermanager.ReasonInternalError
+		if slices.Contains(d.unmatched, ref.String()) {
+			out.Reason = drivermanager.ReasonConfigInvalid
+		}
+		return out
+	}
+	out.Enabled = status.Enabled
+	out.DesiredState = runtimecontrol.DesiredState(status.DesiredState)
+	out.DesiredRevision = runtimecontrol.DesiredRevision(status.DesiredRevision)
+	out.ObservedState = drivermanager.ObservedState(status.ObservedState)
+	out.Reason = drivermanager.ReasonCode(status.Reason)
+	out.SafetyQuarantined = status.SafetyQuarantined
+	return out
 }
 
 func gatewayRuntimeStateDir(path string) string {
@@ -156,7 +189,17 @@ func openGatewayHost(ctx context.Context, statePath string, instances []gatewayH
 	if err != nil {
 		return nil, err
 	}
-	return &gatewayHost{site: site, stateDir: cfg.StateDir}, nil
+	opened := &gatewayHost{site: site, stateDir: cfg.StateDir}
+	refs := make(map[runtimecontrol.DriverID]life.Ref)
+	for _, instance := range instances {
+		if instance.statusID != "" {
+			refs[instance.statusID] = hostInstanceRef(instance)
+		}
+	}
+	if len(refs) != 0 {
+		opened.declarations = &declaredInstanceSnapshots{refs: refs, snapshot: site.Snapshot, unmatched: site.Unmatched()}
+	}
+	return opened, nil
 }
 
 func (opened *gatewayHost) Start(ctx context.Context) error {

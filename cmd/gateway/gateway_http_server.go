@@ -1,14 +1,17 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticoperations"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticview"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
@@ -157,8 +160,43 @@ func registerRuntimeControlMCPTools(server *mcp.Server, control *gatewayRuntimeC
 	var service mcp.RuntimeControlService
 	if composed := control.Service(); composed != nil {
 		service = composed
+		if surface := gatewayComposedSurfaceState.Load(); surface != nil && surface.declarations != nil {
+			service = declaredInstanceRuntimeControl{Service: composed, declarations: surface.declarations}
+		}
 	}
 	return mcp.RegisterRuntimeControlTools(server, service)
+}
+
+type declaredInstanceRuntimeControl struct {
+	*runtimecontrol.Service
+	declarations *declaredInstanceSnapshots
+}
+
+func (s declaredInstanceRuntimeControl) List() runtimecontrol.Catalog {
+	catalog := s.Service.List()
+	for id, ref := range s.declarations.refs {
+		catalog.Drivers = append(catalog.Drivers, s.declarations.status(id, ref, catalog.Revision))
+	}
+	slices.SortFunc(catalog.Drivers, func(a, b runtimecontrol.DriverStatus) int { return cmp.Compare(a.DriverID, b.DriverID) })
+	return catalog
+}
+
+func (s declaredInstanceRuntimeControl) Get(id runtimecontrol.DriverID) (runtimecontrol.DriverStatus, error) {
+	if ref, ok := s.declarations.refs[id]; ok {
+		return s.declarations.status(id, ref, s.Service.List().Revision), nil
+	}
+	return s.Service.Get(id)
+}
+
+func (s declaredInstanceRuntimeControl) Control(ctx context.Context, method runtimecontrol.Method, body []byte) (runtimecontrol.DesiredView, error) {
+	request, err := runtimecontrol.ParseRequest(body)
+	if err != nil {
+		return runtimecontrol.DesiredView{}, err
+	}
+	if _, ok := s.declarations.refs[request.DriverID]; ok {
+		return runtimecontrol.DesiredView{}, mcp.ErrRuntimeControlFollowsHost
+	}
+	return s.Decide(ctx, method, request)
 }
 
 // registerHTTPPortalRoutes declares catalog availability at the same boundary

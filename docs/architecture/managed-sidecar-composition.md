@@ -159,29 +159,47 @@ publishes the module as operating when its running capacity is positive,
 and publishes wired-remote humidity on the configured measured zone.
 Both facts are available through the SemReg graph.
 
-The gateway omits a refused instance from the host plan and reports
-`CONFIG_INVALID` while valid siblings start. A named profile appears under
-`fieldbus.profile.<profile>` when its text fits the status identity format.
-Other profile text appears under `fieldbus.invalid.<digest>`. An unreadable
-profile appears under `fieldbus.entry.<position>`, using its one-based
-position in the array. Physical installation behavior is Unknown.
+The runtime list and get tools show each accepted declaration's observed
+host state and categorical reason, including `RUNNING` and start failures.
+Each of the three fixed fieldbus families appears with its observed state
+under its existing status identifier when admitted. The runtime list also
+includes the managed driver descriptors. Entries that follow the host are
+read-only. Start, stop and restart return `FAILED_PRECONDITION` with the
+message `instance follows the host`.
+
+A declaration in the array uses `fieldbus.profile.<profile>` when the
+profile fits the status identity format. Other profile text uses
+`fieldbus.invalid.<digest>`.
+The gateway omits a refused declaration from the host plan and reports
+`CONFIG_INVALID`. A refusal uses `fieldbus.entry.<position>` when its profile
+is unreadable or an accepted declaration holds the profile identifier.
+The position is one-based in the input array, whether the refusal comes
+before or after the accepted declaration. Refusals with the same identifier
+and no accepted holder share one entry. Physical installation behavior is
+Unknown.
 
 ### Declared host instances
 
 Pass a JSON array to `-host-instances`. The flag declares no instances when
 absent or empty. Each entry requires exactly four members. `kind` and
 `instance` are non-empty strings identifying a unique pair. `transport` and
-`options` are objects passed unchanged to the driver. An enabled instance
-whose kind has no registered factory appears as unmatched.
+`options` are objects passed unchanged to the driver. The host reports an
+instance whose kind has no registered factory as unmatched. The runtime
+list and get tools show that instance as `FAILED` with `CONFIG_INVALID`.
 
 When a driver refuses a declaration, the gateway reports `CONFIG_INVALID`
-and starts the remaining admitted instances. If a declaration repeats the
-kind and instance of an existing configuration, the existing instance keeps
-its identity. When multiple declarations claim the same transport provider,
-configuration key and access domain and any claim is exclusive, the gateway
-refuses all those declarations.
-Refusals appear under `host.instance.<digest>`, where the digest is the
-lowercase SHA-256 of Go's compact JSON encoding of `[kind, instance]`.
+and starts the remaining admitted instances. The flag parser rejects an
+array that repeats a kind and instance pair. A declaration that repeats the
+pair of an existing configuration is refused under `host.instance.<digest>`
+and the existing instance keeps its own runtime identifier. When multiple
+declarations claim the same transport provider, configuration key and access
+domain and any claim is exclusive, the gateway refuses all those declarations.
+Accepted declarations appear in the runtime list and get tools with their
+observed host state and categorical reason. Their identifier is
+`host.instance.<digest>`, where the digest is the lowercase SHA-256 of Go's
+compact JSON encoding of `[kind, instance]`. Start, stop and restart return
+`FAILED_PRECONDITION` with the message `instance follows the host`.
+Refusals use the same identifier form.
 
 The following read configuration uses the Wall Connector Gen 3 serial
 site-controller link at 115200 baud, 8N1. Replace the example serial path,
