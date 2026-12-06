@@ -1045,12 +1045,12 @@ function portalGraphSelection(catalog, kind, id) {
 }
 
 function graphDefinitionKey(ref) {
-  return semanticKey([ref.pack.id, ref.pack.version, ref.id, ref.version]);
+  return semanticKey([ref.owner, ref.id, ref.version]);
 }
 
 function resourceRelationsByPlane(catalog, relations) {
-  const planesByDefinition = new Map(catalog.entries.filter((entry) => entry.element_kind === "relation" && entry.ref.owner.kind === "pack")
-    .map((entry) => [graphDefinitionKey({ pack: entry.ref.owner.pack, id: entry.ref.id, version: entry.ref.version }), entry.planes]));
+  const planesByDefinition = new Map(catalog.entries.filter((entry) => entry.element_kind === "relation")
+    .map((entry) => [graphDefinitionKey(entry.ref), entry.planes]));
   const grouped = new Map(catalog.planes.map((plane) => [plane.id, []]));
   for (const relation of relations) {
     for (const plane of planesByDefinition.get(graphDefinitionKey(relation.definition)) ?? []) grouped.get(plane)?.push(relation);

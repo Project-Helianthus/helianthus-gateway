@@ -686,8 +686,8 @@ const (
 )
 
 var (
-	huaweiRelationSystemInverter = semreg.DefinitionRef{Pack: semreg.PackRef{ID: huaweiPVPack, Version: "1.0.0"}, ID: "pv.relation.system_inverter", Version: "1.0.0"}
-	huaweiRelationInverterInput  = semreg.DefinitionRef{Pack: semreg.PackRef{ID: huaweiPVPack, Version: "1.0.0"}, ID: "pv.relation.inverter_input", Version: "1.0.0"}
+	huaweiRelationSystemInverter = semreg.PackElement(semreg.DefinitionRef{Pack: semreg.PackRef{ID: huaweiPVPack, Version: "1.0.0"}, ID: "pv.relation.system_inverter", Version: "1.0.0"})
+	huaweiRelationInverterInput  = semreg.PackElement(semreg.DefinitionRef{Pack: semreg.PackRef{ID: huaweiPVPack, Version: "1.0.0"}, ID: "pv.relation.inverter_input", Version: "1.0.0"})
 )
 
 // huaweiPVGraph is the resource graph of one admitted child: the PV system
@@ -865,10 +865,10 @@ func huaweiNamedResources(current semreg.Snapshot, batch semreg.PublicationBatch
 	}
 	ended := map[string]bool{}
 	for _, key := range batch.RelationWithdrawals {
-		ended[huaweiRelationKey(key)] = true
+		ended[publicationRelationKey(key)] = true
 	}
 	for _, relation := range current.Relations {
-		if !ended[huaweiRelationKey(semreg.RelationKey{Definition: relation.Definition, From: relation.From, To: relation.To})] {
+		if !ended[publicationRelationKey(semreg.RelationKey{Definition: relation.Definition, From: relation.From, To: relation.To})] {
 			named[relation.From], named[relation.To] = true, true
 		}
 	}
@@ -888,7 +888,7 @@ func huaweiNamedResources(current semreg.Snapshot, batch semreg.PublicationBatch
 func (p *huaweiPVPublication) relations(batch *semreg.PublicationBatch, current semreg.Snapshot, graph huaweiPVGraph, binding, systemBinding semreg.NativeBindingID, withdraw bool) error {
 	source, epoch := p.handle.Source(), p.handle.Epoch()
 	desired := []semreg.RelationInstance{}
-	add := func(definition semreg.DefinitionRef, from, to semreg.ResourceID, origin semreg.NativeBindingID) {
+	add := func(definition semreg.ElementRef, from, to semreg.ResourceID, origin semreg.NativeBindingID) {
 		bindingID := origin
 		basis := huaweiGateBasis(definition.ID)
 		desired = append(desired, semreg.RelationInstance{Definition: definition, From: from, To: to, State: semreg.LinkQualified, BasisClass: semreg.RelationGateRule, Basis: []semreg.EvidenceRef{basis}, Origin: semreg.OriginRef{OriginID: semreg.OriginID("origin:huawei-pv-relation:" + huaweiHash(string(definition.ID), string(from), string(to), string(origin))[:32]), Kind: semreg.OriginNativeObservation, SourceID: &source, SourceEpochID: &epoch, BindingID: &bindingID, Evidence: []semreg.EvidenceRef{basis}}, Revision: "1"})
@@ -949,10 +949,10 @@ func huaweiObservers(current semreg.Snapshot, batch *semreg.PublicationBatch, so
 func huaweiRelationDiff(batch *semreg.PublicationBatch, current semreg.Snapshot, records []semreg.RelationInstance, source semreg.SourceID) {
 	desired := map[string]semreg.RelationInstance{}
 	for _, relation := range records {
-		desired[huaweiRelationKey(semreg.RelationKey{Definition: relation.Definition, From: relation.From, To: relation.To})] = relation
+		desired[publicationRelationKey(semreg.RelationKey{Definition: relation.Definition, From: relation.From, To: relation.To})] = relation
 	}
 	for _, old := range current.Relations {
-		key := huaweiRelationKey(semreg.RelationKey{Definition: old.Definition, From: old.From, To: old.To})
+		key := publicationRelationKey(semreg.RelationKey{Definition: old.Definition, From: old.From, To: old.To})
 		if next, ok := desired[key]; ok {
 			if reflect.DeepEqual(next.Origin, old.Origin) && reflect.DeepEqual(next.Basis, old.Basis) && old.State == next.State {
 				delete(desired, key)
@@ -970,16 +970,16 @@ func huaweiRelationDiff(batch *semreg.PublicationBatch, current semreg.Snapshot,
 		batch.RelationUpserts = append(batch.RelationUpserts, relation)
 	}
 	sort.Slice(batch.RelationUpserts, func(i, j int) bool {
-		return huaweiRelationKey(semreg.RelationKey{Definition: batch.RelationUpserts[i].Definition, From: batch.RelationUpserts[i].From, To: batch.RelationUpserts[i].To}) < huaweiRelationKey(semreg.RelationKey{Definition: batch.RelationUpserts[j].Definition, From: batch.RelationUpserts[j].From, To: batch.RelationUpserts[j].To})
+		return publicationRelationKey(semreg.RelationKey{Definition: batch.RelationUpserts[i].Definition, From: batch.RelationUpserts[i].From, To: batch.RelationUpserts[i].To}) < publicationRelationKey(semreg.RelationKey{Definition: batch.RelationUpserts[j].Definition, From: batch.RelationUpserts[j].From, To: batch.RelationUpserts[j].To})
 	})
 	sort.Slice(batch.RelationWithdrawals, func(i, j int) bool {
-		return huaweiRelationKey(batch.RelationWithdrawals[i]) < huaweiRelationKey(batch.RelationWithdrawals[j])
+		return publicationRelationKey(batch.RelationWithdrawals[i]) < publicationRelationKey(batch.RelationWithdrawals[j])
 	})
 }
 
-// huaweiRelationKey orders relation keys as the kernel does: the canonical
+// publicationRelationKey orders relation keys as the kernel does: the canonical
 // definition bytes, then the two endpoints.
-func huaweiRelationKey(key semreg.RelationKey) string {
+func publicationRelationKey(key semreg.RelationKey) string {
 	definition, _ := semreg.CanonicalJSON(key.Definition)
 	return string(definition) + "\x00" + string(key.From) + "\x00" + string(key.To)
 }
@@ -1207,17 +1207,12 @@ func huaweiPublicationEpochEvidence(snapshot semreg.Snapshot, source semreg.Sour
 
 // huaweiRelaysRef returns the reference that names the core relays definition
 // in a relation record, and whether the element catalog compiled into the
-// process resolves it as a member. The kernel names a relation definition by
-// a pack reference, so a core-owned definition has no reference until SemReg
-// gives it one; the relays instances are withheld until then.
-func huaweiRelaysRef() (semreg.DefinitionRef, bool) {
-	ref, ok := elementcatalog.CoreElement(huaweiRelaysID, "1.0.0").DefinitionRef()
-	if !ok {
-		return semreg.DefinitionRef{}, false
-	}
+// process resolves it as a member.
+func huaweiRelaysRef() (semreg.ElementRef, bool) {
+	ref := elementcatalog.CoreElement(huaweiRelaysID, "1.0.0")
 	catalog, err := elementcatalog.Embedded()
 	if err != nil {
-		return semreg.DefinitionRef{}, false
+		return semreg.ElementRef{}, false
 	}
 	definition, ok := catalog.RelationDefinition(ref)
 	return ref, ok && definition.Membership.Disposition == semreg.GraphMember
@@ -1243,9 +1238,9 @@ var huaweiGateRelations = []huaweiGateRelation{
 
 // ref is the reference a record of the row names; a core row has one only
 // when the kernel resolves it.
-func (row huaweiGateRelation) ref() (semreg.DefinitionRef, bool) {
+func (row huaweiGateRelation) ref() (semreg.ElementRef, bool) {
 	if row.pack {
-		return semreg.DefinitionRef{Pack: semreg.PackRef{ID: huaweiPVPack, Version: "1.0.0"}, ID: row.definition, Version: "1.0.0"}, true
+		return semreg.PackElement(semreg.DefinitionRef{Pack: semreg.PackRef{ID: huaweiPVPack, Version: "1.0.0"}, ID: row.definition, Version: "1.0.0"}), true
 	}
 	return huaweiRelaysRef()
 }
@@ -1414,7 +1409,7 @@ func (p *huaweiPVPublication) relaysWithheld() string {
 // relays builds one relays instance from the logger to each inverter whose
 // child batch committed, observed by the logger's binding. The caller holds
 // the publication lock.
-func (p *huaweiPVPublication) relays(ref semreg.DefinitionRef, logger semreg.ResourceID, binding semreg.NativeBindingID) []semreg.RelationInstance {
+func (p *huaweiPVPublication) relays(ref semreg.ElementRef, logger semreg.ResourceID, binding semreg.NativeBindingID) []semreg.RelationInstance {
 	source, epoch := p.handle.Source(), p.handle.Epoch()
 	units := make([]int, 0, len(p.inverters))
 	for unit := range p.inverters {

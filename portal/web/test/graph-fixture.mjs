@@ -15,6 +15,6 @@ export function graphHarness() {
   return { context, node: () => new Node("root") };
 }
 
-export const definition = { pack: { id: "fixture.additional", version: "2.4.1" }, id: "fixture.relation", version: "1.1.0" };
-export const catalog = { digest: "catalog", planes: [{ id: "fixture.plane" }], lenses: [{ id: "fixture.lens", max_depth: 7 }], entries: [{ element_kind: "relation", ref: { owner: { kind: "pack", pack: definition.pack }, id: definition.id, version: definition.version }, planes: ["fixture.plane"] }] };
+export const definition = { owner: { kind: "pack", pack: { id: "fixture.additional", version: "2.4.1" } }, id: "fixture.relation", version: "1.1.0" };
+export const catalog = { digest: "catalog", planes: [{ id: "fixture.plane" }], lenses: [{ id: "fixture.lens", max_depth: 7 }], entries: [{ element_kind: "relation", ref: definition, planes: ["fixture.plane"] }] };
 export const relation = { definition, from: "resource:site", to: "resource:extra", state: "qualified", coherence: "coherent", in_plane: true };

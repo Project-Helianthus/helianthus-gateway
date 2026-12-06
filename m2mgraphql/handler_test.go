@@ -71,6 +71,11 @@ func graphResource(id semreg.ResourceID, kind semreg.DefinitionID, class semreg.
 // newGraphFixture builds one synthetic installation served by the local schema.
 func newGraphFixture(t *testing.T) (graphqlgo.Schema, context.Context, *graphCuts) {
 	t.Helper()
+	return graphFixture(t, false)
+}
+
+func graphFixture(t *testing.T, pvRelations bool) (graphqlgo.Schema, context.Context, *graphCuts) {
+	t.Helper()
 	catalog, err := graph.Embedded()
 	graphMust(t, err)
 	store := graph.NewCutStore(func() time.Time { return time.Unix(0, 0) })
@@ -78,9 +83,24 @@ func newGraphFixture(t *testing.T) (graphqlgo.Schema, context.Context, *graphCut
 	grid := graphResource("resource:grid", "resource.grid_connection", semreg.AnchorFunction)
 	evidence := site.Anchor.Evidence
 	relation := semreg.RelationInstance{
-		Definition: semreg.DefinitionRef{Pack: semreg.PackRef{ID: "helianthus.pack.infrastructure", Version: "1.0.0"}, ID: "infrastructure.relation.site_grid_connection", Version: "1.0.0"},
+		Definition: semreg.PackElement(semreg.DefinitionRef{Pack: semreg.PackRef{ID: "helianthus.pack.infrastructure", Version: "1.0.0"}, ID: "infrastructure.relation.site_grid_connection", Version: "1.0.0"}),
 		From:       site.ResourceID, To: grid.ResourceID, State: semreg.LinkQualified, Revision: "1",
 		BasisClass: semreg.RelationConfiguration, Basis: evidence, Origin: site.Origin,
+	}
+	resources := []semreg.Resource{grid, site}
+	relations := []semreg.RelationInstance{relation}
+	if pvRelations {
+		logger := graphResource("resource:logger", "resource.equipment", semreg.AnchorEquipment)
+		inverter := graphResource("resource:inverter", "resource.inverter", semreg.AnchorEquipment)
+		system := graphResource("resource:pv", "resource.pv_system", semreg.AnchorFunction)
+		resources = []semreg.Resource{grid, inverter, logger, system, site}
+		relays := relation
+		relays.Definition = semreg.CoreElement("relation.relays", "1.0.0")
+		relays.From, relays.To, relays.Origin = logger.ResourceID, inverter.ResourceID, logger.Origin
+		groups := relation
+		groups.Definition = semreg.PackElement(semreg.DefinitionRef{Pack: semreg.PackRef{ID: "helianthus.pack.pv", Version: "1.0.0"}, ID: "pv.relation.system_inverter", Version: "1.0.0"})
+		groups.From, groups.To, groups.Origin = system.ResourceID, inverter.ResourceID, system.Origin
+		relations = append(relations, groups, relays)
 	}
 	snapshot := semreg.Snapshot{
 		Contract: semreg.ContractKernelV1, AssetID: "asset:a",
@@ -90,7 +110,7 @@ func newGraphFixture(t *testing.T) (graphqlgo.Schema, context.Context, *graphCut
 		Sources:           []semreg.SourceDescriptor{}, Bindings: []semreg.NativeBinding{}, IdentityLinks: []semreg.IdentityLink{},
 		Facts: []semreg.FactEnvelope{}, Services: []semreg.ServiceInstance{}, Capabilities: []semreg.CapabilityInstance{},
 		Fences: []semreg.GenerationFence{}, Cursors: []semreg.PublicationCursor{},
-		Resources: []semreg.Resource{grid, site}, Relations: []semreg.RelationInstance{relation},
+		Resources: resources, Relations: relations,
 	}
 	raw, err := json.Marshal(snapshot)
 	graphMust(t, err)
@@ -179,7 +199,7 @@ func newGraphHandler(t *testing.T, schema graphqlgo.Schema, ctx context.Context)
 
 const (
 	entryVar      = `{"kind":"resource","resource":"resource:site"}`
-	definitionVar = `[{"id":"infrastructure.relation.site_grid_connection","version":"1.0.0","pack":{"id":"helianthus.pack.infrastructure","version":"1.0.0"}}]`
+	definitionVar = `[{"id":"infrastructure.relation.site_grid_connection","version":"1.0.0","owner":{"kind":"pack","pack":{"id":"helianthus.pack.infrastructure","version":"1.0.0"}}}]`
 )
 
 // Each case is one fixed document; the remote answer is compared with the
@@ -300,11 +320,12 @@ func TestGraphReadsRejectInvalidVariables(t *testing.T) {
 	handler, err := NewHandler(Config{SemanticResources: provider, SemanticTraversal: provider})
 	graphMust(t, err)
 	for name, tc := range map[string]struct{ operation, query, variables string }{
-		"missing_page_size": {"SemanticResources", semanticResourcesFixedQuery, `{}`},
-		"undeclared":        {"SemanticResources", semanticResourcesFixedQuery, `{"page_size":1,"asset_ref":"x"}`},
-		"fractional_int":    {"SemanticResources", semanticResourcesFixedQuery, `{"page_size":1.5}`},
-		"string_for_int":    {"SemanticResources", semanticResourcesFixedQuery, `{"page_size":"1"}`},
-		"entry_extra":       {"SemanticTraversal", semanticTraversalFixedQuery, `{"entry":{"kind":"sites","x":"y"},"direction":"both","depth":1,"page_size":1}`},
+		"missing_page_size":    {"SemanticResources", semanticResourcesFixedQuery, `{}`},
+		"undeclared":           {"SemanticResources", semanticResourcesFixedQuery, `{"page_size":1,"asset_ref":"x"}`},
+		"fractional_int":       {"SemanticResources", semanticResourcesFixedQuery, `{"page_size":1.5}`},
+		"string_for_int":       {"SemanticResources", semanticResourcesFixedQuery, `{"page_size":"1"}`},
+		"entry_extra":          {"SemanticTraversal", semanticTraversalFixedQuery, `{"entry":{"kind":"sites","x":"y"},"direction":"both","depth":1,"page_size":1}`},
+		"pack_only_definition": {"SemanticTraversal", semanticTraversalFixedQuery, `{"entry":{"kind":"sites"},"direction":"both","depth":1,"page_size":1,"definitions":[{"id":"pv.relation.system_inverter","version":"1.0.0","pack":{"id":"helianthus.pack.pv","version":"1.0.0"}}]}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			response := serveGraphRequest(t, handler, graphRequest(tc.operation, tc.query, tc.variables))

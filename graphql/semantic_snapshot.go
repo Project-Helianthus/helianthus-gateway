@@ -37,6 +37,15 @@ type semanticSnapshotCache struct {
 	err      error
 }
 
+// GraphQL serves the typed snapshot fields. SemReg's custom JSON marshaler
+// preserves the original digest preimage for retained snapshots.
+type semanticSnapshotFields semreg.Snapshot
+
+type semanticSnapshotAsset struct {
+	semanticview.Asset
+	Snapshot *semanticSnapshotFields `json:"snapshot,omitempty"`
+}
+
 func semanticSnapshotField(builder *Builder) *graphqlgo.Field {
 	types := map[reflect.Type]*graphqlgo.Object{}
 	output := semanticRecordType(reflect.TypeOf(semanticview.View{}), types)
@@ -105,10 +114,15 @@ func semanticSnapshotField(builder *Builder) *graphqlgo.Field {
 		for _, id := range ids {
 			selected[id] = true
 		}
-		view := semanticview.View{Assets: []semanticview.Asset{}}
+		view := struct {
+			Assets []semanticSnapshotAsset `json:"assets"`
+		}{Assets: []semanticSnapshotAsset{}}
 		for _, asset := range cache.view.Assets {
 			if selected[asset.AssetID] {
-				view.Assets = append(view.Assets, asset)
+				view.Assets = append(view.Assets, semanticSnapshotAsset{
+					Asset:    asset,
+					Snapshot: (*semanticSnapshotFields)(asset.Snapshot),
+				})
 			}
 		}
 		raw, err := json.Marshal(view)
@@ -295,6 +309,15 @@ func semanticRecordType(t reflect.Type, objects map[reflect.Type]*graphqlgo.Obje
 			name = "asset_snapshot_read"
 		}
 		object := graphqlgo.NewObject(graphqlgo.ObjectConfig{Name: name, Fields: graphqlgo.FieldsThunk(func() graphqlgo.Fields {
+			// ElementOwner provides its fields through MarshalJSON.
+			if t == reflect.TypeOf(semreg.ElementOwner{}) {
+				return graphqlgo.Fields{
+					"kind":       {Type: graphqlgo.NewNonNull(graphqlgo.String)},
+					"pack":       {Type: semanticRecordType(reflect.TypeOf(semreg.PackRef{}), objects)},
+					"contract":   {Type: graphqlgo.String},
+					"repository": {Type: graphqlgo.String},
+				}
+			}
 			fields := graphqlgo.Fields{}
 			for i := 0; i < t.NumField(); i++ {
 				f := t.Field(i)

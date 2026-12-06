@@ -100,7 +100,7 @@ func TestSemanticGraphNamingContract(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"semantic_graph_entry_input", "semantic_graph_definition_ref_input", "semantic_graph_pack_ref_input"} {
+	for _, name := range []string{"semantic_graph_entry_input", "semantic_graph_element_ref_input", "semantic_graph_element_owner_input", "semantic_graph_pack_ref_input"} {
 		input, ok := schema.Type(name).(*graphqlgo.InputObject)
 		if !ok {
 			t.Errorf("missing graph input type %q", name)

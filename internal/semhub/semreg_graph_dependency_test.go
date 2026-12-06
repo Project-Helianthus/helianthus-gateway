@@ -1,8 +1,11 @@
 package semhub
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"testing"
 
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
@@ -24,6 +27,80 @@ var (
 
 const graphTestResource semreg.ResourceID = "resource:semhubtest:a"
 
+func TestCloneBatchPreservesRelationWireForm(t *testing.T) {
+	for name, definition := range map[string]string{
+		"historical": `{"pack":{"id":"helianthus.pack.pv","version":"1.0.0"},"id":"pv.relation.system_inverter","version":"1.0.0"}`,
+		"catalog":    `{"owner":{"kind":"pack","pack":{"id":"helianthus.pack.pv","version":"1.0.0"}},"id":"pv.relation.system_inverter","version":"1.0.0"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := `{"relation_withdrawals":[{"definition":` + definition +
+				`,"from":"resource:semhubtest:a","to":"resource:semhubtest:b"}]}`
+			var batch semreg.PublicationBatch
+			if err := json.Unmarshal([]byte(raw), &batch); err != nil {
+				t.Fatal(err)
+			}
+			before, err := json.Marshal(batch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cloned, err := cloneBatch(batch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			after, err := json.Marshal(cloned)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(before, after) {
+				t.Fatalf("batch encoding changed:\nbefore: %s\n after: %s", before, after)
+			}
+		})
+	}
+}
+
+func TestContributorRelationPackAdmission(t *testing.T) {
+	pack := semreg.PackRef{ID: "helianthus.pack.pv", Version: "1.0.0"}
+	source := semreg.SourceID("source:semhubtest:contributor")
+	target := asset{contributors: []contributor{{source: source, packs: []semreg.PackRef{pack}}}}
+	declared := semreg.PackElement(semreg.DefinitionRef{Pack: pack, ID: "pv.relation.system_inverter", Version: "1.0.0"})
+	otherPack, otherVersion := declared, declared
+	otherPack.Owner.Pack.ID = "helianthus.pack.storage"
+	otherVersion.Owner.Pack.Version = "2.0.0"
+	for _, test := range []struct {
+		name string
+		ref  semreg.ElementRef
+		want error
+	}{
+		{"declared pack", declared, nil},
+		{"different pack ID", otherPack, ErrTransaction},
+		{"different pack version", otherVersion, ErrTransaction},
+		{"core owner", semreg.CoreElement("relation.storage_system_inverter", "1.0.0"), nil},
+	} {
+		for operation, put := range map[string]func(*semreg.PublicationBatch, semreg.ElementRef){
+			"relation upsert": func(b *semreg.PublicationBatch, ref semreg.ElementRef) {
+				b.RelationUpserts = []semreg.RelationInstance{{Definition: ref}}
+			},
+			"relation withdrawal": func(b *semreg.PublicationBatch, ref semreg.ElementRef) {
+				b.RelationWithdrawals = []semreg.RelationKey{{Definition: ref}}
+			},
+			"absence upsert": func(b *semreg.PublicationBatch, ref semreg.ElementRef) {
+				b.AbsenceUpserts = []semreg.RelationAbsence{{Definition: ref}}
+			},
+			"absence withdrawal": func(b *semreg.PublicationBatch, ref semreg.ElementRef) {
+				b.AbsenceWithdrawals = []semreg.RelationAbsenceKey{{Definition: ref}}
+			},
+		} {
+			t.Run(operation+"/"+test.name, func(t *testing.T) {
+				batch := semreg.PublicationBatch{SourceID: source}
+				put(&batch, test.ref)
+				if err := target.checkContributorPacks(batch); !errors.Is(err, test.want) {
+					t.Fatalf("pack admission error = %v, want %v", err, test.want)
+				}
+			})
+		}
+	}
+}
+
 func graphTestOrigin() semreg.OriginRef {
 	return semreg.OriginRef{OriginID: "origin:semhubtest:operator", Kind: semreg.OriginOperator, Evidence: []semreg.EvidenceRef{testEvidence("semhubtest.operator")}}
 }
@@ -44,8 +121,8 @@ func graphTestIdentityKey() semreg.Digest {
 // acceptable batch of the synthetic family. A changed link or service keeps
 // the revision the batch already carries, so only the graph member differs.
 func graphMemberVariants() map[string]func(*testing.T, *semreg.PublicationBatch) {
-	relation := testRef("semhubtest.relation.contains")
-	absence := testRef("semhubtest.relation.supplies")
+	relation := semreg.PackElement(testRef("semhubtest.relation.contains"))
+	absence := semreg.PackElement(testRef("semhubtest.relation.supplies"))
 	return map[string]func(*testing.T, *semreg.PublicationBatch){
 		"resource upsert": func(_ *testing.T, b *semreg.PublicationBatch) {
 			b.ResourceUpserts = []semreg.Resource{graphTestSlotResource()}

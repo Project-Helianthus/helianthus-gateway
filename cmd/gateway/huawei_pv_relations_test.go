@@ -97,7 +97,7 @@ func huaweiRelationsCheckGate(t *testing.T, g huaweiGraphView, source semreg.Sou
 	inputs := 0
 	for _, relation := range g.snapshot.Relations {
 		ends, ok := want[relation.Definition.ID]
-		if !ok || relation.Definition.Pack.ID != huaweiPVPack {
+		if !ok || relation.Definition.Owner.Kind != semreg.OwnerPack || relation.Definition.Owner.Pack.ID != huaweiPVPack {
 			t.Fatalf("relation %s is not a gate row of the child asset", relation.Definition.ID)
 		}
 		if relation.BasisClass != semreg.RelationGateRule || relation.State != semreg.LinkQualified || relation.Origin.Kind != semreg.OriginNativeObservation {
@@ -187,8 +187,7 @@ func TestHuaweiPVRelationsLoggerAssetIdentity(t *testing.T) {
 // the gate's system-to-inverter and inverter-to-input instances with the
 // gate-rule basis and its evidence; the logger is generic equipment in its
 // own asset; and every instance is coherent in a hub cut that includes every
-// declared asset. The relays instances follow the gate once the kernel can
-// name the core definition; until then the logger asset holds none.
+// declared asset. The logger's relays instances use the core catalog element.
 func TestHuaweiPVRelationsPublishGateInstances(t *testing.T) {
 	for _, name := range []string{"sdongle", "smartlogger"} {
 		t.Run(name, func(t *testing.T) {
@@ -209,22 +208,16 @@ func TestHuaweiPVRelationsPublishGateInstances(t *testing.T) {
 					t.Fatal("the logger resource is held by a child asset")
 				}
 			}
-			ref, relays := huaweiRelaysRef()
-			if !relays {
-				if len(logger.snapshot.Relations) != 0 {
-					t.Fatal("relays instances published although the kernel cannot name the definition")
-				}
-				if publication.relaysWithheld() != huaweiRelaysUnresolved {
-					t.Fatalf("relays withholding reason %q", publication.relaysWithheld())
-				}
-			} else {
-				if len(logger.snapshot.Relations) != len(inverters) {
-					t.Fatalf("%d relays instances for %d inverters", len(logger.snapshot.Relations), len(inverters))
-				}
-				for _, relation := range logger.snapshot.Relations {
-					if relation.Definition != ref || relation.From != loggerID || !inverters[relation.To] || relation.BasisClass != semreg.RelationNativeObservation || relation.State != semreg.LinkQualified {
-						t.Fatalf("relays instance %+v", relation)
-					}
+			if reason := publication.relaysWithheld(); reason != "" {
+				t.Fatalf("relays withholding reason %q", reason)
+			}
+			ref := semreg.CoreElement("relation.relays", "1.0.0")
+			if len(logger.snapshot.Relations) != len(inverters) {
+				t.Fatalf("%d relays instances for %d inverters", len(logger.snapshot.Relations), len(inverters))
+			}
+			for _, relation := range logger.snapshot.Relations {
+				if relation.Definition != ref || relation.From != loggerID || !inverters[relation.To] || relation.BasisClass != semreg.RelationNativeObservation || relation.State != semreg.LinkQualified {
+					t.Fatalf("relays instance %+v", relation)
 				}
 			}
 
@@ -307,7 +300,7 @@ func TestHuaweiPVRelationsWithheldChildLeavesStructuralRecord(t *testing.T) {
 		t.Fatal("the withheld child's inverter is still a relay endpoint")
 	}
 	for _, side := range []semreg.AbsenceSide{semreg.AbsenceFrom, semreg.AbsenceTo} {
-		for _, definition := range []semreg.DefinitionRef{huaweiRelationSystemInverter, huaweiRelationInverterInput} {
+		for _, definition := range []semreg.ElementRef{huaweiRelationSystemInverter, huaweiRelationInverterInput} {
 			absence := semreg.RelationAbsence{Definition: definition, Resource: identity.inverter, Side: side, State: semreg.LinkQualified, BasisClass: semreg.RelationGateRule}
 			if err := huaweiCheckAbsence(absence); !errors.Is(err, errHuaweiAbsenceNotStated) {
 				t.Fatalf("absence %s/%s admitted: %v", definition.ID, side, err)
@@ -510,7 +503,7 @@ func TestHuaweiPVRelationsRefuseFalseJoinAndDanglingEndpoint(t *testing.T) {
 		}
 		return out
 	}
-	relaysRef := semreg.DefinitionRef{Pack: huaweiRelationSystemInverter.Pack, ID: huaweiRelaysID, Version: "1.0.0"}
+	relaysRef := semreg.CoreElement(huaweiRelaysID, "1.0.0")
 	operator := semreg.OriginRef{OriginID: "origin:relations-test:operator", Kind: semreg.OriginOperator, Evidence: accepted.Basis}
 	edit := func(change func(*semreg.RelationInstance)) semreg.RelationInstance {
 		relation := accepted
@@ -539,7 +532,7 @@ func TestHuaweiPVRelationsRefuseFalseJoinAndDanglingEndpoint(t *testing.T) {
 		"system to input": {edit(func(r *semreg.RelationInstance) { r.To = anyInput }), ends},
 		// definition outside the gate: a pack relation the gate leaves unknown.
 		"inverter to phase": {edit(func(r *semreg.RelationInstance) {
-			r.Definition = semreg.DefinitionRef{Pack: huaweiRelationSystemInverter.Pack, ID: "pv.relation.inverter_phase", Version: "1.0.0"}
+			r.Definition = semreg.PackElement(semreg.DefinitionRef{Pack: huaweiRelationSystemInverter.Owner.Pack, ID: "pv.relation.inverter_phase", Version: "1.0.0"})
 		}), ends},
 		// relays on a configuration basis: the catalog admits it, the gate does not.
 		"relays by configuration": {edit(func(r *semreg.RelationInstance) {

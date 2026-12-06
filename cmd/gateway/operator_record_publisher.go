@@ -709,7 +709,9 @@ func (p *operatorRecordPublisher) buildLocked(tx *semhub.Tx, state *operatorAsse
 	}
 	heldRelations := make(map[string]semreg.RelationInstance, len(current.Relations))
 	for _, relation := range current.Relations {
-		heldRelations[operatorRelationKey(operatorRelation{Definition: relation.Definition, From: relation.From, To: relation.To})] = relation
+		if definition, ok := relation.Definition.DefinitionRef(); ok {
+			heldRelations[operatorRelationKey(operatorRelation{Definition: definition, From: relation.From, To: relation.To})] = relation
+		}
 	}
 	evidence := []semreg.EvidenceRef{audit.evidence()}
 	// revise returns the record's next revision: above the provider's own
@@ -765,7 +767,7 @@ func (p *operatorRecordPublisher) buildLocked(tx *semhub.Tx, state *operatorAsse
 	var relationUpserts []semreg.RelationInstance
 	for _, desired := range records.Relations {
 		key := operatorRelationKey(desired)
-		record := semreg.RelationInstance{Definition: desired.Definition, From: desired.From, To: desired.To, State: semreg.LinkQualified, BasisClass: semreg.RelationConfiguration, Basis: evidence, Origin: operatorOrigin(inc.Asset, "relation\x00"+key, evidence)}
+		record := semreg.RelationInstance{Definition: semreg.PackElement(desired.Definition), From: desired.From, To: desired.To, State: semreg.LinkQualified, BasisClass: semreg.RelationConfiguration, Basis: evidence, Origin: operatorOrigin(inc.Asset, "relation\x00"+key, evidence)}
 		held, present := heldRelations[key]
 		if present {
 			compare := held
@@ -792,7 +794,7 @@ func (p *operatorRecordPublisher) buildLocked(tx *semhub.Tx, state *operatorAsse
 				continue
 			}
 			if _, present := heldRelations[key]; present {
-				relationWithdrawals = append(relationWithdrawals, semreg.RelationKey{Definition: desired.Record.Definition, From: desired.Record.From, To: desired.Record.To})
+				relationWithdrawals = append(relationWithdrawals, semreg.RelationKey{Definition: semreg.PackElement(desired.Record.Definition), From: desired.Record.From, To: desired.Record.To})
 			}
 		}
 	}
@@ -802,11 +804,12 @@ func (p *operatorRecordPublisher) buildLocked(tx *semhub.Tx, state *operatorAsse
 	}
 	sort.Slice(resourceUpserts, func(i, j int) bool { return resourceUpserts[i].ResourceID < resourceUpserts[j].ResourceID })
 	sort.Slice(relationUpserts, func(i, j int) bool {
-		return operatorRelationKey(operatorRelation{Definition: relationUpserts[i].Definition, From: relationUpserts[i].From, To: relationUpserts[i].To}) <
-			operatorRelationKey(operatorRelation{Definition: relationUpserts[j].Definition, From: relationUpserts[j].From, To: relationUpserts[j].To})
+		left, right := relationUpserts[i], relationUpserts[j]
+		return publicationRelationKey(semreg.RelationKey{Definition: left.Definition, From: left.From, To: left.To}) <
+			publicationRelationKey(semreg.RelationKey{Definition: right.Definition, From: right.From, To: right.To})
 	})
 	sort.Slice(relationWithdrawals, func(i, j int) bool {
-		return operatorRelationKey(operatorRelation(relationWithdrawals[i])) < operatorRelationKey(operatorRelation(relationWithdrawals[j]))
+		return publicationRelationKey(relationWithdrawals[i]) < publicationRelationKey(relationWithdrawals[j])
 	})
 
 	observed, _ := p.now()
@@ -865,8 +868,8 @@ func operatorSourceDescribed(snapshot semreg.Snapshot, src semreg.SourceID, epoc
 	return false
 }
 
-// operatorRelationKey orders relation keys as the kernel does: by the
-// canonical bytes of the definition, then the starting and the far end.
+// operatorRelationKey keys configured relations and their origin IDs by the
+// configured definition reference and the two resource IDs.
 func operatorRelationKey(relation operatorRelation) string {
 	definition, err := semreg.CanonicalJSON(relation.Definition)
 	if err != nil {

@@ -9,7 +9,64 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
+
+	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/graph"
 )
+
+type graphTestTransport func(*http.Request) (*http.Response, error)
+
+func (transport graphTestTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	return transport(request)
+}
+
+func TestClientTraversalCatalogReferences(t *testing.T) {
+	schema, ctx, cuts := graphFixture(t, true)
+	handler := newGraphHandler(t, schema, ctx)
+	client := &Client{
+		url: route,
+		http: &http.Client{Transport: graphTestTransport(func(request *http.Request) (*http.Response, error) {
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+			return recorder.Result(), nil
+		})},
+	}
+	view := cuts.view
+	for _, tc := range []struct {
+		ref     semreg.ElementRef
+		request GraphElementRef
+	}{
+		{semreg.CoreElement("relation.relays", "1.0.0"), GraphElementRef{ID: "relation.relays", Version: "1.0.0", Owner: GraphElementOwner{Kind: "core", Contract: "helianthus.semantic.kernel/v1"}}},
+		{semreg.PackElement(semreg.DefinitionRef{Pack: semreg.PackRef{ID: "helianthus.pack.pv", Version: "1.0.0"}, ID: "pv.relation.system_inverter", Version: "1.0.0"}), GraphElementRef{ID: "pv.relation.system_inverter", Version: "1.0.0", Owner: GraphElementOwner{Kind: "pack", Pack: &GraphPackRef{ID: "helianthus.pack.pv", Version: "1.0.0"}}}},
+	} {
+		t.Run(string(tc.ref.Owner.Kind), func(t *testing.T) {
+			want, err := graph.Traverse(view.Cut, view.Members, view.Catalog, graph.TraversalRequest{
+				Entry:     graph.EntryPoint{Kind: graph.EntryResource, Resource: "resource:inverter"},
+				Direction: graph.DirectionIncoming, Depth: 1, PageSize: 4, Planes: []graph.PlaneID{"energy", "provenance"}, Definitions: []semreg.ElementRef{tc.ref},
+			})
+			graphMust(t, err)
+			if len(want.Relations) != 1 || want.Relations[0].Definition != tc.ref {
+				t.Fatalf("fixture did not select %s: %+v", tc.ref, want.Relations)
+			}
+			response, err := client.SemanticTraversal(WithRateLimitKey(context.Background(), t.Name()), SemanticTraversalRequest{
+				GraphPage: GraphPage{PageSize: 4}, Entry: GraphEntry{Kind: "resource", Resource: "resource:inverter"},
+				Direction: "incoming", Depth: 1, Planes: []string{"energy", "provenance"}, Definitions: []GraphElementRef{tc.request},
+			})
+			graphMust(t, err)
+			var body graphResponse
+			graphMust(t, json.Unmarshal(response.Body, &body))
+			got, _ := body.Data["semantic_traversal"].(string)
+			if len(body.Errors) != 0 || got == "" {
+				t.Fatalf("traversal response: %s", response.Body)
+			}
+			var page graph.TraversalPage
+			graphMust(t, json.Unmarshal([]byte(got), &page))
+			if !reflect.DeepEqual(page, want) {
+				t.Fatalf("got %+v, want SemReg traversal %+v", page, want)
+			}
+		})
+	}
+}
 
 // The client posts each read's fixed document to a handler and the answer is
 // the one the local schema gives for the same request.
@@ -49,7 +106,7 @@ func TestClientGraphReadsMatchLocalSchema(t *testing.T) {
 		return string(raw)
 	}
 	entry := GraphEntry{Kind: "resource", Resource: "resource:site"}
-	definitions := []GraphDefinitionRef{{ID: "infrastructure.relation.site_grid_connection", Version: "1.0.0", Pack: GraphPackRef{ID: "helianthus.pack.infrastructure", Version: "1.0.0"}}}
+	definitions := []GraphElementRef{{ID: "infrastructure.relation.site_grid_connection", Version: "1.0.0", Owner: GraphElementOwner{Kind: "pack", Pack: &GraphPackRef{ID: "helianthus.pack.infrastructure", Version: "1.0.0"}}}}
 	pin := string(cuts.view.Ref.CutID)
 
 	t.Run("resources", func(t *testing.T) {
@@ -65,7 +122,7 @@ func TestClientGraphReadsMatchLocalSchema(t *testing.T) {
 		got := decode(t, response, err)
 		want := local(t, semanticTraversalFixedQuery, map[string]any{"page_size": 2, "direction": "outgoing", "depth": 1, "planes": []any{"energy"},
 			"entry":       map[string]any{"kind": "resource", "resource": "resource:site"},
-			"definitions": []any{map[string]any{"id": definitions[0].ID, "version": "1.0.0", "pack": map[string]any{"id": definitions[0].Pack.ID, "version": "1.0.0"}}}})
+			"definitions": []any{map[string]any{"id": definitions[0].ID, "version": "1.0.0", "owner": map[string]any{"kind": "pack", "pack": map[string]any{"id": definitions[0].Owner.Pack.ID, "version": "1.0.0"}}}}})
 		if got != want {
 			t.Fatalf("got %s want %s", got, want)
 		}

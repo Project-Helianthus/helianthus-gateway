@@ -8,7 +8,7 @@ set -euo pipefail
 # clone exactly like the storage and EVSE mapping gates.
 docs_repo="https://github.com/Project-Helianthus/helianthus-docs-semantic.git"
 docs_commit="699a3924e665abaa96668ffd76873f9f3b701bb6"
-semreg_commit="98e9f53e0b7b81c00ffd7a915b9449c61eb4832d"
+semreg_commit="92234144c391e261217d6c18b7f29045f3327fb1"
 if [[ $# -ne 0 ]]; then
   echo 'usage: bash scripts/huawei_pv_semreg_gate.sh (no arguments; the pinned public docs-semantic commit is fetched)' >&2
   exit 2

@@ -60,7 +60,7 @@ const semanticResourcesFixedQuery = `query SemanticResources($cut_id: String, $p
   semantic_resources(cut_id: $cut_id, page_size: $page_size, page_token: $page_token, kind: $kind, plane: $plane)
 }`
 
-const semanticTraversalFixedQuery = `query SemanticTraversal($entry: semantic_graph_entry_input!, $direction: String!, $depth: Int!, $cut_id: String, $page_size: Int!, $page_token: String, $lens: String, $planes: [String!], $definitions: [semantic_graph_definition_ref_input!]) {
+const semanticTraversalFixedQuery = `query SemanticTraversal($entry: semantic_graph_entry_input!, $direction: String!, $depth: Int!, $cut_id: String, $page_size: Int!, $page_token: String, $lens: String, $planes: [String!], $definitions: [semantic_graph_element_ref_input!]) {
   semantic_traversal(entry: $entry, direction: $direction, depth: $depth, cut_id: $cut_id, page_size: $page_size, page_token: $page_token, lens: $lens, planes: $planes, definitions: $definitions)
 }`
 
@@ -494,16 +494,23 @@ func convertGraphVariable(kind string, value any) (any, bool) {
 		}
 		out := make([]any, 0, len(list))
 		for _, item := range list {
-			converted, ok := convertGraphObject(item, map[string]bool{"id": true, "version": true, "pack": true}, "id", "version", "pack")
+			definition, ok := convertGraphObject(item, map[string]bool{"id": true, "version": true, "owner": true}, "id", "version", "owner")
 			if !ok {
 				return nil, false
 			}
-			pack, ok := convertGraphObject(converted.(map[string]any)["pack"], map[string]bool{"id": true, "version": true}, "id", "version")
+			owner, ok := convertGraphObject(definition["owner"], map[string]bool{"kind": true}, "kind", "pack", "contract", "repository")
 			if !ok {
 				return nil, false
 			}
-			converted.(map[string]any)["pack"] = pack
-			out = append(out, converted)
+			if owner["pack"] != nil {
+				pack, ok := convertGraphObject(owner["pack"], map[string]bool{"id": true, "version": true}, "id", "version")
+				if !ok {
+					return nil, false
+				}
+				owner["pack"] = pack
+			}
+			definition["owner"] = owner
+			out = append(out, definition)
 		}
 		return out, true
 	}
@@ -511,8 +518,8 @@ func convertGraphVariable(kind string, value any) (any, bool) {
 }
 
 // convertGraphObject accepts an object limited to the named members; required
-// members must be present. Members other than "pack" are strings.
-func convertGraphObject(value any, required map[string]bool, members ...string) (any, bool) {
+// members must be present. The caller checks nested owner and pack objects.
+func convertGraphObject(value any, required map[string]bool, members ...string) (map[string]any, bool) {
 	object, ok := value.(map[string]any)
 	if !ok {
 		return nil, false
@@ -526,15 +533,13 @@ func convertGraphObject(value any, required map[string]bool, members ...string) 
 		if !allowed[key] {
 			return nil, false
 		}
-		if key == "pack" {
-			out[key] = item
-			continue
-		}
 		if item == nil {
 			continue
 		}
-		if _, ok := item.(string); !ok {
-			return nil, false
+		if key != "owner" && key != "pack" {
+			if _, ok := item.(string); !ok {
+				return nil, false
+			}
 		}
 		out[key] = item
 	}

@@ -5051,7 +5051,7 @@
                       "name": null,
                       "ofType": {
                         "kind": "INPUT_OBJECT",
-                        "name": "semantic_graph_definition_ref_input",
+                        "name": "semantic_graph_element_ref_input",
                         "ofType": null
                       }
                     }
@@ -6573,6 +6573,101 @@
           "fields": [
             {
               "args": [],
+              "name": "contract",
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              }
+            },
+            {
+              "args": [],
+              "name": "kind",
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              }
+            },
+            {
+              "args": [],
+              "name": "pack",
+              "type": {
+                "kind": "OBJECT",
+                "name": "semantic_pack_ref",
+                "ofType": null
+              }
+            },
+            {
+              "args": [],
+              "name": "repository",
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              }
+            }
+          ],
+          "inputFields": null,
+          "kind": "OBJECT",
+          "name": "semantic_element_owner"
+        },
+        {
+          "enumValues": null,
+          "fields": [
+            {
+              "args": [],
+              "name": "id",
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              }
+            },
+            {
+              "args": [],
+              "name": "owner",
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "OBJECT",
+                  "name": "semantic_element_owner",
+                  "ofType": null
+                }
+              }
+            },
+            {
+              "args": [],
+              "name": "version",
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              }
+            }
+          ],
+          "inputFields": null,
+          "kind": "OBJECT",
+          "name": "semantic_element_ref"
+        },
+        {
+          "enumValues": null,
+          "fields": [
+            {
+              "args": [],
               "name": "candidate_id",
               "type": {
                 "kind": "NON_NULL",
@@ -7396,7 +7491,15 @@
           "fields": null,
           "inputFields": [
             {
-              "name": "id",
+              "name": "contract",
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              }
+            },
+            {
+              "name": "kind",
               "type": {
                 "kind": "NON_NULL",
                 "name": null,
@@ -7410,11 +7513,47 @@
             {
               "name": "pack",
               "type": {
+                "kind": "INPUT_OBJECT",
+                "name": "semantic_graph_pack_ref_input",
+                "ofType": null
+              }
+            },
+            {
+              "name": "repository",
+              "type": {
+                "kind": "SCALAR",
+                "name": "String",
+                "ofType": null
+              }
+            }
+          ],
+          "kind": "INPUT_OBJECT",
+          "name": "semantic_graph_element_owner_input"
+        },
+        {
+          "enumValues": null,
+          "fields": null,
+          "inputFields": [
+            {
+              "name": "id",
+              "type": {
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String",
+                  "ofType": null
+                }
+              }
+            },
+            {
+              "name": "owner",
+              "type": {
                 "kind": "NON_NULL",
                 "name": null,
                 "ofType": {
                   "kind": "INPUT_OBJECT",
-                  "name": "semantic_graph_pack_ref_input",
+                  "name": "semantic_graph_element_owner_input",
                   "ofType": null
                 }
               }
@@ -7433,7 +7572,7 @@
             }
           ],
           "kind": "INPUT_OBJECT",
-          "name": "semantic_graph_definition_ref_input"
+          "name": "semantic_graph_element_ref_input"
         },
         {
           "enumValues": null,
@@ -8537,7 +8676,7 @@
                 "name": null,
                 "ofType": {
                   "kind": "OBJECT",
-                  "name": "semantic_definition_ref",
+                  "name": "semantic_element_ref",
                   "ofType": null
                 }
               }
@@ -8657,7 +8796,7 @@
                 "name": null,
                 "ofType": {
                   "kind": "OBJECT",
-                  "name": "semantic_definition_ref",
+                  "name": "semantic_element_ref",
                   "ofType": null
                 }
               }
@@ -8743,7 +8882,7 @@
                 "name": null,
                 "ofType": {
                   "kind": "OBJECT",
-                  "name": "semantic_definition_ref",
+                  "name": "semantic_element_ref",
                   "ofType": null
                 }
               }

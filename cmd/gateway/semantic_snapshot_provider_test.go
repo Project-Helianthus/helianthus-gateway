@@ -128,6 +128,9 @@ func m11SelectionWithRecords(typ reflect.Type, recordLevels int) string {
 	for typ.Kind() == reflect.Pointer || typ.Kind() == reflect.Slice {
 		typ = typ.Elem()
 	}
+	if typ == reflect.TypeOf(semreg.ElementOwner{}) {
+		return " { kind pack { id version } contract repository }"
+	}
 	if typ.Kind() != reflect.Struct {
 		return ""
 	}

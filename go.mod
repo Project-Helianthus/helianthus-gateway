@@ -3,14 +3,13 @@ module github.com/Project-Helianthus/helianthus-gateway
 go 1.22.0
 
 require (
-	github.com/Project-Helianthus/helianthus-canbus v0.0.0-20261125185731-7e636d3b3361
-	github.com/Project-Helianthus/helianthus-canbusreg v0.0.0-20261202161416-0e6c3ad48761
+	github.com/Project-Helianthus/helianthus-canbusreg v0.0.0-20261205223546-c6c67683970b
 	github.com/Project-Helianthus/helianthus-ebusgo v0.5.1-0.20261115010547-012f61607c64
 	github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261115021758-1e66a3bc2929
 	github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261115013444-994c22de8a7b
-	github.com/Project-Helianthus/helianthus-modbus v0.3.1-0.20261124205146-da07b3e2748a
-	github.com/Project-Helianthus/helianthus-modbusreg v0.6.8-0.20261203062510-b82bffbf55cc
-	github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261203220654-98e9f53e0b7b
+	github.com/Project-Helianthus/helianthus-modbus v0.3.1-0.20261202140705-0e2fb73262c0
+	github.com/Project-Helianthus/helianthus-modbusreg v0.6.8-0.20261205213437-85d2c3140428
+	github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261204222750-92234144c391
 	github.com/grandcat/zeroconf v1.0.0
 	github.com/graphql-go/graphql v0.8.1
 	github.com/graphql-go/handler v0.2.4
@@ -21,6 +20,7 @@ require (
 )
 
 require (
+	github.com/Project-Helianthus/helianthus-canbus v0.0.0-20261125185731-7e636d3b3361 // indirect
 	github.com/Project-Helianthus/helianthus-eebus-go v0.7.1-helianthus.21 // indirect
 	github.com/Project-Helianthus/helianthus-ship-go v0.6.1-helianthus.19 // indirect
 	github.com/Project-Helianthus/helianthus-spine-go v0.7.1-helianthus.9 // indirect

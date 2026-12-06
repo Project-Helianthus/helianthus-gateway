@@ -66,12 +66,21 @@ func addSemanticGraphQueries(fields graphqlgo.Fields) {
 			"version": {Type: requiredText},
 		},
 	})
+	owner := graphqlgo.NewInputObject(graphqlgo.InputObjectConfig{
+		Name: "semantic_graph_element_owner_input",
+		Fields: graphqlgo.InputObjectConfigFieldMap{
+			"kind":       {Type: requiredText},
+			"pack":       {Type: pack},
+			"contract":   {Type: text},
+			"repository": {Type: text},
+		},
+	})
 	definition := graphqlgo.NewInputObject(graphqlgo.InputObjectConfig{
-		Name: "semantic_graph_definition_ref_input",
+		Name: "semantic_graph_element_ref_input",
 		Fields: graphqlgo.InputObjectConfigFieldMap{
 			"id":      {Type: requiredText},
 			"version": {Type: requiredText},
-			"pack":    {Type: graphqlgo.NewNonNull(pack)},
+			"owner":   {Type: graphqlgo.NewNonNull(owner)},
 		},
 	})
 	pageArgs := func() graphqlgo.FieldConfigArgument {
