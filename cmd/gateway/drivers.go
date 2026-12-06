@@ -1,15 +1,20 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 
 	fieldbus "github.com/Project-Helianthus/helianthus-canbusreg/driver"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
+	managed "github.com/Project-Helianthus/helianthus-modbusreg/driver"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
+	"golang.org/x/text/unicode/norm"
 )
 
 type fieldbusFamily int
@@ -21,7 +26,79 @@ const (
 )
 
 func gatewayDriverFactories() []driver.Factory {
-	return []driver.Factory{fieldbus.NewFactory()}
+	return []driver.Factory{fieldbus.NewFactory(), new(managed.Factory)}
+}
+
+func hostInstanceRef(instance gatewayHostInstance) life.Ref {
+	return life.Ref{Driver: driver.DriverKind(instance.Kind), Instance: driver.InstanceKey(instance.Instance)}
+}
+
+func declaredHostStatusID(ref life.Ref) runtimecontrol.DriverID {
+	return runtimecontrol.DriverID(fmt.Sprintf("host.instance.%x", sha256.Sum256([]byte(ref.ID()))))
+}
+
+func configuredHostInstances(declared, existing []gatewayHostInstance) ([]gatewayHostInstance, []runtimecontrol.DriverID) {
+	plannedClaims := make([][]driver.TransportClaim, len(declared))
+	invalid := make([]bool, len(declared))
+	for i, instance := range declared {
+		ref := hostInstanceRef(instance)
+		for _, factory := range gatewayDriverFactories() {
+			if !slices.Contains(factory.Descriptor().Kinds, ref.Driver) {
+				continue
+			}
+			if slices.ContainsFunc(existing, func(other gatewayHostInstance) bool { return hostInstanceRef(other) == ref }) {
+				invalid[i] = true
+				break
+			}
+			plans, err := factory.Plan(driver.Config{
+				Instance: instance.Instance, Enabled: instance.Enabled,
+				Transport: bytes.Clone(instance.Transport), Options: bytes.Clone(instance.Options),
+			})
+			if err != nil || len(plans) != 1 || plans[0].Driver != ref.Driver || plans[0].Instance != ref.Instance || plans[0].Validate() != nil {
+				invalid[i] = true
+			} else {
+				plannedClaims[i] = plans[0].Transports
+			}
+			break
+		}
+	}
+	conflicts := conflictingHostClaims(plannedClaims)
+	var instances []gatewayHostInstance
+	var refused []runtimecontrol.DriverID
+	for i, instance := range declared {
+		if invalid[i] || conflicts[i] {
+			refused = append(refused, declaredHostStatusID(hostInstanceRef(instance)))
+		} else {
+			instances = append(instances, instance)
+		}
+	}
+	return instances, refused
+}
+
+func conflictingHostClaims(planned [][]driver.TransportClaim) []bool {
+	type claimGroup struct {
+		instances []int
+		exclusive bool
+	}
+	groups := make(map[[3]string]claimGroup)
+	for i, claims := range planned {
+		for _, claim := range claims {
+			key := [3]string{norm.NFC.String(claim.Provider), norm.NFC.String(claim.ConfigKey), norm.NFC.String(claim.AccessDomain)}
+			group := groups[key]
+			group.instances = append(group.instances, i)
+			group.exclusive = group.exclusive || claim.Share == driver.ShareExclusive
+			groups[key] = group
+		}
+	}
+	conflicts := make([]bool, len(planned))
+	for _, group := range groups {
+		if group.exclusive && len(group.instances) > 1 {
+			for _, i := range group.instances {
+				conflicts[i] = true
+			}
+		}
+	}
+	return conflicts
 }
 
 func configuredFieldbusInstances(cfg fieldbusConfig, declared ...fieldbusDeclaration) ([]gatewayHostInstance, []runtimecontrol.DriverID) {
