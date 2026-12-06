@@ -53,11 +53,15 @@ registry data is not part of these graph reads.
 With a shared SemReg runtime tree attached, `driver_namespaces_list` lists
 every namespace a driver declares in namespace-key order, each with all its
 instances in instance-key order, including instances with no members. It takes
-no arguments and answers from one capture's roster.
+no arguments. The response includes the capture's installation node ID as
+`root`, even when the roster is empty. To start listing an instance's members,
+pass `root` as `node` to `driver_members_list` with that namespace and instance.
 
 `driver_members_list` lists the members of one namespace by `instance` and
 `node`, optionally by `kind`, with the member `key`, kind, access mode and typed
-descriptor, in stable order. `page_size` is the caller's. Each answer carries
+descriptor, in stable order. An entry of kind `node` includes the child node ID
+as `node`. Pass it to `driver_members_list` to continue walking the tree.
+`page_size` is the caller's. Each answer carries
 the `cut` it is pinned to and a `next` token while more remain; send both back
 as `cut` and `page_token` to continue. The cut is released with the last page.
 Instances of several namespaces share a node, so a page holds only the

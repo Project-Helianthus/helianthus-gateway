@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"sort"
 	"testing"
 
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
@@ -22,6 +23,7 @@ type discoveryPage struct {
 		Key  *driver.MemberKey
 		Kind tree.EntryKind
 		Mode driver.AccessMode
+		Node driver.NodeID
 	}
 	Next string
 }
@@ -81,6 +83,102 @@ func TestDriverDiscoveryNamespacesListsTwoNamespacesOfOneOwnerAndEmptyInstance(t
 		t.Fatalf("namespaces = %v, want %v", got, want)
 	}
 	callSemanticGraph(t, w.s, "driver_namespaces_list", `{"extra":1}`, "invalid_value")
+}
+
+func TestDriverDiscoveryWalksFromNamespaceList(t *testing.T) {
+	ctx := context.Background()
+	runtime, _ := newSemanticGraphFixtureWithPorts(t, driverFixtureLifecycle{}, struct{ tree.OperationPort }{})
+	w := &discoveryWorld{s: graphFixtureServer(t, runtime)}
+	type roster struct {
+		Root       driver.NodeID `json:"root"`
+		Namespaces []struct {
+			Namespace driver.NamespaceID `json:"namespace"`
+			Instances []driver.InstanceKey
+		}
+	}
+	listNamespaces := func(t *testing.T) roster {
+		t.Helper()
+		var data roster
+		inventoryMust(t, json.Unmarshal(callSemanticGraph(t, w.s, "driver_namespaces_list", `{}`, ""), &data))
+		cut, err := runtime.Capture(ctx, tree.CutOptions{})
+		inventoryMust(t, err)
+		defer func() { _ = cut.Close() }()
+		if want := driver.NodeID(cut.InstallationRoot().ID); data.Root == "" || data.Root != want {
+			t.Fatalf("namespace list root = %q, want %q", data.Root, want)
+		}
+		return data
+	}
+
+	if data := listNamespaces(t); data.Namespaces == nil || len(data.Namespaces) != 0 {
+		t.Fatalf("empty roster = %+v, want an empty array", data.Namespaces)
+	}
+
+	for _, ns := range []struct {
+		namespace driver.NamespaceID
+		instance  driver.InstanceKey
+	}{{"alpha", "one"}, {"beta", "two"}} {
+		inventoryMust(t, runtime.Registry.Reserve(driver.Namespace{Owner: "synthetic", Key: ns.namespace}, []driver.InstanceKey{ns.instance}))
+		bind, err := runtime.Registry.Bind(ns.namespace, ns.instance, 1)
+		inventoryMust(t, err)
+		for _, branch := range []driver.NodeID{"a", "b"} {
+			transport, err := bind.Node(driver.NodeSpec{Local: branch, Kind: "node.transport", Contract: "fixture"})
+			inventoryMust(t, err)
+			device, err := bind.Node(driver.NodeSpec{Parent: &transport, Local: "device", Kind: "node.device", Contract: "fixture"})
+			inventoryMust(t, err)
+			for _, local := range []driver.MemberID{"x", "y"} {
+				value := string(ns.namespace) + "-" + string(ns.instance) + "-" + string(branch) + "-" + string(local)
+				inventoryMust(t, bind.ReadMember(device, driver.MemberSpec{Local: local, Schema: "sample-text", Mode: "read", Scope: "fixture"}, func(context.Context) ([]byte, error) {
+					return []byte(value), nil
+				}))
+			}
+		}
+	}
+
+	data := listNamespaces(t)
+	got := map[string][]string{}
+	for _, ns := range data.Namespaces {
+		for _, instance := range ns.Instances {
+			seen := map[driver.NodeID]bool{}
+			queue := []driver.NodeID{data.Root}
+			for len(queue) != 0 {
+				node := queue[0]
+				queue = queue[1:]
+				if node == "" || seen[node] {
+					t.Fatalf("%s/%s: empty or repeated node %q", ns.Namespace, instance, node)
+				}
+				seen[node] = true
+				args := map[string]any{"namespace": ns.Namespace, "instance": instance, "node": node, "page_size": 1}
+				for {
+					page := w.list(t, args, "")
+					for _, member := range page.Members {
+						switch member.Kind {
+						case tree.EntryNode:
+							queue = append(queue, member.Node)
+						case tree.EntryAttribute:
+							var read struct{ Value tree.Value }
+							inventoryMust(t, json.Unmarshal(callSemanticGraph(t, w.s, "driver_member_get", mustJSON(map[string]any{"key": member.Key}), ""), &read))
+							key := string(ns.Namespace) + "/" + string(instance)
+							got[key] = append(got[key], string(read.Value.Encoded))
+						}
+					}
+					if page.Next == "" {
+						break
+					}
+					args["cut"], args["page_token"] = page.Cut, page.Next
+				}
+			}
+		}
+	}
+	for _, values := range got {
+		sort.Strings(values)
+	}
+	want := map[string][]string{
+		"alpha/one": {"alpha-one-a-x", "alpha-one-a-y", "alpha-one-b-x", "alpha-one-b-y"},
+		"beta/two":  {"beta-two-a-x", "beta-two-a-y", "beta-two-b-x", "beta-two-b-y"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("discovered values = %v, want %v", got, want)
+	}
 }
 
 func TestDriverDiscoveryMembersByInstanceAndNode(t *testing.T) {

@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"strings"
 
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
@@ -23,7 +24,7 @@ func driverMemberTools() []Tool {
 		"required":   []string{"namespace", "instance", "node", "local"},
 	}
 	return []Tool{
-		{Name: driverNamespacesListTool, Description: "List every namespace a driver declares with all its instances, including instances with no members (OPERATOR items 6 and 13).", InputSchema: map[string]any{
+		{Name: driverNamespacesListTool, Description: "List every namespace a driver declares with all its instances, including instances with no members. Use the returned root as node to start driver_members_list (OPERATOR items 6 and 13).", InputSchema: map[string]any{
 			"type": "object", "additionalProperties": false, "properties": map[string]any{},
 		}},
 		{Name: driverMembersListTool, Description: "List the members of a driver namespace by instance and node, in pages pinned to one cut; send the returned cut and next token to continue (OPERATOR items 6 and 13).", InputSchema: map[string]any{
@@ -183,6 +184,7 @@ type driverNamespaceEntry struct {
 
 type driverNamespaceList struct {
 	Cut        tree.CutID             `json:"cut"`
+	Root       driver.NodeID          `json:"root"`
 	Namespaces []driverNamespaceEntry `json:"namespaces"`
 }
 
@@ -200,7 +202,7 @@ func (s *Server) listDriverNamespaces(ctx context.Context, call rawCallToolParam
 	}
 	defer func() { _ = cut.Close() }()
 	roster := cut.Roster()
-	out := driverNamespaceList{Cut: cut.ID(), Namespaces: make([]driverNamespaceEntry, len(roster))}
+	out := driverNamespaceList{Cut: cut.ID(), Root: driver.NodeID(cut.InstallationRoot().ID), Namespaces: make([]driverNamespaceEntry, len(roster))}
 	for i, entry := range roster {
 		out.Namespaces[i] = driverNamespaceEntry{Owner: entry.Owner, Key: entry.Key, Instances: entry.Instances}
 	}
@@ -211,6 +213,7 @@ type driverMemberEntry struct {
 	Key        *driver.MemberKey `json:"key,omitempty"`
 	Kind       tree.EntryKind    `json:"kind"`
 	Mode       driver.AccessMode `json:"mode,omitempty"`
+	Node       driver.NodeID     `json:"node,omitempty"`
 	Descriptor tree.Descriptor   `json:"descriptor"`
 }
 
@@ -278,6 +281,9 @@ func (s *Server) listDriverMembers(ctx context.Context, call rawCallToolParams, 
 			continue
 		}
 		entry := driverMemberEntry{Kind: d.Kind, Mode: d.Mode, Descriptor: d}
+		if d.Kind == tree.EntryNode {
+			entry.Node = driver.NodeID(strings.TrimPrefix(string(d.Ref), "/"))
+		}
 		if d.Kind == tree.EntryAttribute || d.Kind == tree.EntryMethod {
 			entry.Key = &driver.MemberKey{Namespace: d.Namespace, Instance: d.Instance.Instance, Node: args.Node, Local: driver.MemberID(d.Local)}
 		}
