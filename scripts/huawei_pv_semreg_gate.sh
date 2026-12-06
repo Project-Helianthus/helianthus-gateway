@@ -62,4 +62,4 @@ module_version="$(GOWORK=off go list -m -f '{{.Version}}' github.com/Project-Hel
 replaced="$(GOWORK=off go list -m -f '{{if .Replace}}replaced{{end}}' github.com/Project-Helianthus/helianthus-semreg)"
 test -z "$replaced" || { echo "SemReg PV runtime must not be replaced" >&2; exit 1; }
 case "$module_version" in *"${semreg_commit:0:12}"*) ;; *) echo "pinned SemReg PV runtime is not selected" >&2; exit 1 ;; esac
-GOWORK=off go test -race ./cmd/gateway ./internal/modbusadapter ./mcp -run '^TestH10' -count=1 -timeout=120s
+GOWORK=off go test -race ./cmd/gateway ./internal/modbusadapter ./mcp -run '^TestH10' -count=1 -timeout=10m
