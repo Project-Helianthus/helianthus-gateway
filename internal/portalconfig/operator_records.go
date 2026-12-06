@@ -270,11 +270,15 @@ func decodeOperatorRecords(data []byte, trusted bool) (OperatorRecordSet, []Cert
 // strictJSON decodes one JSON value of bounded depth, refusing null values,
 // duplicate members and trailing data.
 func strictJSON(data []byte) (any, error) {
+	return strictJSONWithDepth(data, 6)
+}
+
+func strictJSONWithDepth(data []byte, maxDepth int) (any, error) {
 	d := json.NewDecoder(bytes.NewReader(data))
 	invalid := operatorFailure("invalid_record", "operator_records")
 	var value func(int) (any, error)
 	value = func(depth int) (any, error) {
-		if depth > 6 {
+		if depth > maxDepth {
 			return nil, invalid
 		}
 		t, err := d.Token()

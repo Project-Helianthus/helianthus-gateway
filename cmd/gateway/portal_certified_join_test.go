@@ -314,8 +314,8 @@ func pcjCapture(t *testing.T, opened *gatewayHost) pcjView {
 // handler, the existing configuration store and composed host startup from a
 // trusted local directory.
 func TestTrustedCertifiedJoinActionsInComposedHost(t *testing.T) {
-	clearGatewayTrustedJoins()
-	t.Cleanup(clearGatewayTrustedJoins)
+	clearGatewayTrustedHost()
+	t.Cleanup(clearGatewayTrustedHost)
 	root := t.TempDir()
 	state := t.TempDir()
 	stateFile := filepath.Join(state, "runtime_state.json")
@@ -696,7 +696,7 @@ func TestTrustedCertifiedJoinActionsInComposedHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	portalRuntime = nil
-	clearGatewayTrustedJoins()
+	clearGatewayTrustedHost()
 	restarted := openHost()
 	pcjRequireSeparate(t, restarted.Identity, low, high)
 	if !reflect.DeepEqual(pcjSortLinks(restarted.Links), expectedLinks) {
