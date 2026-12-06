@@ -8440,9 +8440,6 @@ cmd/gateway/huawei_pv_relations_test.go	name	huawei	GG09
 cmd/gateway/huawei_pv_relations_test.go	name	huawei	GG09
 cmd/gateway/huawei_pv_relations_test.go	name	huawei	GG09
 cmd/gateway/huawei_pv_relations_test.go	name	huawei	GG09
-cmd/gateway/huawei_pv_relations_test.go	name	huawei	GG09
-cmd/gateway/huawei_pv_relations_test.go	name	huawei	GG09
-cmd/gateway/huawei_pv_relations_test.go	name	huawei	GG09
 cmd/gateway/huawei_pv_relations_test.go	name	modbus	GG09
 cmd/gateway/huawei_pv_relations_test.go	name	sdongle	GG09
 cmd/gateway/huawei_pv_relations_test.go	name	smartlogger	GG09
@@ -8469,16 +8466,6 @@ cmd/gateway/huawei_pv_semreg.go	name	growatt	GG09
 cmd/gateway/huawei_pv_semreg.go	name	growatt	GG09
 cmd/gateway/huawei_pv_semreg.go	name	growatt	GG09
 cmd/gateway/huawei_pv_semreg.go	name	growatt	GG09
-cmd/gateway/huawei_pv_semreg.go	name	huawei	GG09
-cmd/gateway/huawei_pv_semreg.go	name	huawei	GG09
-cmd/gateway/huawei_pv_semreg.go	name	huawei	GG09
-cmd/gateway/huawei_pv_semreg.go	name	huawei	GG09
-cmd/gateway/huawei_pv_semreg.go	name	huawei	GG09
-cmd/gateway/huawei_pv_semreg.go	name	huawei	GG09
-cmd/gateway/huawei_pv_semreg.go	name	huawei	GG09
-cmd/gateway/huawei_pv_semreg.go	name	huawei	GG09
-cmd/gateway/huawei_pv_semreg.go	name	huawei	GG09
-cmd/gateway/huawei_pv_semreg.go	name	huawei	GG09
 cmd/gateway/huawei_pv_semreg.go	name	huawei	GG09
 cmd/gateway/huawei_pv_semreg.go	name	huawei	GG09
 cmd/gateway/huawei_pv_semreg.go	name	huawei	GG09

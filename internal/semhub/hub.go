@@ -1538,7 +1538,7 @@ func (tx *Tx) Commit(onCommit func(Committed)) (outcome Outcome, err error) {
 // map or pointer with it. It preserves nil versus empty collections and
 // string bytes exactly, so SemReg validates the batch exactly as typed.
 func cloneBatch(batch semreg.PublicationBatch) (semreg.PublicationBatch, error) {
-	var out semreg.PublicationBatch
+	out := batch
 	if err := deepCopy(reflect.ValueOf(&out).Elem(), reflect.ValueOf(batch)); err != nil {
 		return semreg.PublicationBatch{}, fmt.Errorf("%w: batch copy: %v", ErrTransaction, err)
 	}
@@ -1548,7 +1548,8 @@ func cloneBatch(batch semreg.PublicationBatch) (semreg.PublicationBatch, error) 
 // deepCopy copies src into the settable dst of the same type. Strings and
 // scalars are copied by value; pointers, slices, maps, arrays, structs and
 // interfaces are copied recursively, nil staying nil and empty staying empty.
-// An unexported struct field is refused rather than silently shared.
+// The shallow copy in cloneBatch already holds the batch's private scalar
+// wire state. Refuse other unexported fields.
 func deepCopy(dst, src reflect.Value) error {
 	switch src.Kind() {
 	case reflect.Pointer:
@@ -1597,8 +1598,12 @@ func deepCopy(dst, src reflect.Value) error {
 		dst.Set(target)
 	case reflect.Struct:
 		for index := 0; index < src.NumField(); index++ {
-			if !src.Type().Field(index).IsExported() {
-				return fmt.Errorf("unexported field %s.%s", src.Type(), src.Type().Field(index).Name)
+			field := src.Type().Field(index)
+			if !field.IsExported() {
+				if src.Type() == reflect.TypeOf(semreg.PublicationBatch{}) && field.Type.Kind() == reflect.Bool {
+					continue
+				}
+				return fmt.Errorf("unexported field %s.%s", src.Type(), field.Name)
 			}
 			if err := deepCopy(dst.Field(index), src.Field(index)); err != nil {
 				return err

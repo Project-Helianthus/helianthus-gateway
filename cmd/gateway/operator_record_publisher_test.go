@@ -210,8 +210,9 @@ func (f *oprFixture) snapshot(t *testing.T, id semreg.AssetID) semreg.Snapshot {
 }
 
 func oprRelationIn(snapshot semreg.Snapshot, relation operatorRelation) (semreg.RelationInstance, bool) {
+	definition := semreg.PackElement(relation.Definition)
 	for _, held := range snapshot.Relations {
-		if reflect.DeepEqual(held.Definition, relation.Definition) && held.From == relation.From && held.To == relation.To {
+		if held.Definition == definition && held.From == relation.From && held.To == relation.To {
 			return held, true
 		}
 	}

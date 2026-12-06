@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -18,12 +19,9 @@ type reconcileCutSource struct{ *m38CaptureSource }
 
 func (s reconcileCutSource) AssetIDs() []semreg.AssetID { return s.hub.AssetIDs() }
 
-// The snapshot identifier hashes the canonical body without the identifier
-// itself. EvaluateSnapshot below validates the resulting whole record.
-type reconcileSnapshotBody struct {
-	semreg.Snapshot
-	OmitID *semreg.SnapshotID `json:"snapshot_id,omitempty"`
-}
+// The snapshot identifier hashes the SemReg wire body without snapshot_id.
+// EvaluateSnapshot validates the resulting whole record.
+type reconcileSnapshotBody map[string]json.RawMessage
 
 func (reconcileSnapshotBody) Validate() error { return nil }
 
@@ -83,7 +81,16 @@ func TestSemanticMetricReconcileHoldsCurrentZoneWithoutProvenance(t *testing.T) 
 							snapshot.Facts = []semreg.FactEnvelope{}
 						}
 					}
-					digest, err := semreg.DigestRecord(reconcileSnapshotBody{Snapshot: snapshot})
+					raw, err := json.Marshal(snapshot)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var body reconcileSnapshotBody
+					if err := json.Unmarshal(raw, &body); err != nil {
+						t.Fatal(err)
+					}
+					delete(body, "snapshot_id")
+					digest, err := semreg.DigestRecord(body)
 					if err != nil {
 						t.Fatal(err)
 					}

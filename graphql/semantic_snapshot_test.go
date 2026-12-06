@@ -18,6 +18,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/projection"
 	graphqlgo "github.com/graphql-go/graphql"
 	"net/http/httptest"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -425,6 +426,102 @@ func TestM09UnavailableCapabilityAndConflict(t *testing.T) {
 	}
 	in.Evaluation.Revisions.Facts = "99"
 	m09Error(t, m09Request(t, b, q, nil, false), "CONFLICT")
+}
+
+func TestSemanticSnapshotRelationDefinitionsMatchSemRegJSON(t *testing.T) {
+	objects := map[reflect.Type]*graphqlgo.Object{}
+	for _, ref := range []semreg.ElementRef{
+		semreg.PackElement(semreg.DefinitionRef{Pack: semreg.PackRef{ID: "helianthus.pack.pv", Version: "1.0.0"}, ID: "pv.relation.system_inverter", Version: "1.0.1"}),
+		semreg.CoreElement("relation.relays", "1.0.0"),
+		{Owner: semreg.ElementOwner{Kind: semreg.OwnerNative, Repository: "fixture.repository"}, ID: "fixture.relation", Version: "2.0.0"},
+	} {
+		t.Run(string(ref.Owner.Kind), func(t *testing.T) {
+			fields := graphqlgo.Fields{}
+			for name, record := range map[string]any{
+				"instance": semreg.RelationInstance{Definition: ref},
+				"absence":  semreg.RelationAbsence{Definition: ref},
+				"key":      semreg.RelationKey{Definition: ref},
+			} {
+				value := m09Decode(t, record)
+				fields[name] = &graphqlgo.Field{
+					Type:    semanticRecordType(reflect.TypeOf(record), objects),
+					Resolve: func(graphqlgo.ResolveParams) (any, error) { return semanticJSONValue(value), nil },
+				}
+			}
+			schema, err := graphqlgo.NewSchema(graphqlgo.SchemaConfig{
+				Query: graphqlgo.NewObject(graphqlgo.ObjectConfig{Name: "relation_definition_fixture", Fields: fields}),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			const definition = `{definition{id version owner{kind pack{id version} contract repository}}}`
+			result := graphqlgo.Do(graphqlgo.Params{Schema: schema, RequestString: "{instance" + definition + " absence" + definition + " key" + definition + "}"})
+			if len(result.Errors) != 0 {
+				t.Fatalf("relation definitions: %v", result.Errors)
+			}
+			want := m09Decode(t, ref)
+			for name, row := range result.Data.(map[string]any) {
+				t.Run(name, func(t *testing.T) {
+					m09Contains(t, row, map[string]any{"definition": want})
+				})
+			}
+		})
+	}
+}
+
+func TestSemanticSnapshotServesRetainedRelationDefinitions(t *testing.T) {
+	input := m09Input(t)
+	grid := semanticGraphResource("resource:grid", "resource.grid_connection", semreg.AnchorFunction)
+	other := semanticGraphResource("resource:other", "resource.site", semreg.AnchorFunction)
+	site := semanticGraphResource("resource:site", "resource.site", semreg.AnchorFunction)
+	definition := semreg.DefinitionRef{
+		Pack: semreg.PackRef{ID: "helianthus.pack.infrastructure", Version: "1.0.0"},
+		ID:   "infrastructure.relation.site_grid_connection", Version: "1.0.0",
+	}
+	ref := semreg.PackElement(definition)
+	input.Snapshot.Revisions.Structure = "1"
+	input.Snapshot.Resources = []semreg.Resource{grid, other, site}
+	input.Snapshot.Relations = []semreg.RelationInstance{{
+		Definition: ref, From: site.ResourceID, To: grid.ResourceID, State: semreg.LinkQualified,
+		BasisClass: semreg.RelationConfiguration, Basis: []semreg.EvidenceRef{semanticGraphEvidence},
+		Origin: site.Origin, Revision: "1",
+	}}
+	input.Snapshot.RelationAbsences = []semreg.RelationAbsence{{
+		Definition: ref, Resource: other.ResourceID, Side: semreg.AbsenceFrom, State: semreg.LinkQualified,
+		BasisClass: semreg.RelationConfiguration, Basis: []semreg.EvidenceRef{semanticGraphEvidence},
+		Origin: other.Origin, Revision: "1",
+	}}
+	raw := bytes.ReplaceAll(m09JSON(t, input.Snapshot), m09JSON(t, ref), m09JSON(t, definition))
+	if err := json.Unmarshal(raw, input.Snapshot); err != nil {
+		t.Fatal(err)
+	}
+	m09Seal(t, input.Snapshot)
+	canonical := m09JSON(t, input.Snapshot)
+	if bytes.Count(canonical, m09JSON(t, definition)) != 2 {
+		t.Fatalf("snapshot did not retain both historical definitions: %s", canonical)
+	}
+	evaluation := m09Evaluate(t, *input.Snapshot)
+	input.Evaluation = &evaluation
+	builder := NewBuilder(m09NoNativeRegistry{}, nil)
+	builder.SetSemanticSnapshotProvider(&m09Provider{inputs: map[semreg.AssetID]semanticview.Input{input.AssetID: input}})
+
+	const selection = `{ definition { id version owner { kind pack { id version } contract repository } } }`
+	query := `{ semantic_snapshot(asset_ids:["asset:test"]) { assets { snapshot {
+		relations ` + selection + `
+		relation_absences ` + selection + `
+	} } } }`
+	result := m09Success(t, m09Request(t, builder, query, nil, false))
+	want := []any{map[string]any{"definition": m09Decode(t, ref)}}
+	m09Contains(t, result, map[string]any{
+		"semantic_snapshot": map[string]any{
+			"assets": []any{map[string]any{"snapshot": map[string]any{
+				"relations": want, "relation_absences": want,
+			}}},
+		},
+	})
+	if !bytes.Equal(m09JSON(t, input.Snapshot), canonical) {
+		t.Fatal("GraphQL modified the retained snapshot's canonical bytes")
+	}
 }
 
 func TestM09EveryRevisionComponent(t *testing.T) {

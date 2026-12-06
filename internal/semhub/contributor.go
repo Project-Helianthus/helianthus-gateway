@@ -192,23 +192,29 @@ func (a *asset) checkContributorPacks(batch semreg.PublicationBatch) error {
 			return err
 		}
 	}
+	checkRelation := func(ref semreg.ElementRef) error {
+		if ref.Owner.Kind == semreg.OwnerPack {
+			return declared(ref.Owner.Pack)
+		}
+		return nil
+	}
 	for _, relation := range batch.RelationUpserts {
-		if err := declared(relation.Definition.Pack); err != nil {
+		if err := checkRelation(relation.Definition); err != nil {
 			return err
 		}
 	}
 	for _, relation := range batch.RelationWithdrawals {
-		if err := declared(relation.Definition.Pack); err != nil {
+		if err := checkRelation(relation.Definition); err != nil {
 			return err
 		}
 	}
 	for _, absence := range batch.AbsenceUpserts {
-		if err := declared(absence.Definition.Pack); err != nil {
+		if err := checkRelation(absence.Definition); err != nil {
 			return err
 		}
 	}
 	for _, absence := range batch.AbsenceWithdrawals {
-		if err := declared(absence.Definition.Pack); err != nil {
+		if err := checkRelation(absence.Definition); err != nil {
 			return err
 		}
 	}

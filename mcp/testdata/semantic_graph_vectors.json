@@ -2,7 +2,7 @@
   "catalog": {
     "module": "github.com/Project-Helianthus/helianthus-semreg",
     "document": "fixtures/v1/element-catalog-v1.json",
-    "entry_count": 2077
+    "entry_count": 2078
   },
   "reads": [
     {
@@ -31,7 +31,7 @@
         "entry": {"kind": "resource", "resource": "resource:site"},
         "planes": ["energy"],
         "definitions": [
-          {"id": "infrastructure.relation.site_grid_connection", "pack": {"id": "helianthus.pack.infrastructure", "version": "1.0.0"}, "version": "1.0.0"}
+          {"id": "infrastructure.relation.site_grid_connection", "owner": {"kind": "pack", "pack": {"id": "helianthus.pack.infrastructure", "version": "1.0.0"}}, "version": "1.0.0"}
         ],
         "direction": "outgoing",
         "depth": 1,
@@ -51,7 +51,7 @@
           {
             "asset_id": "asset:a",
             "coherence": "coherent",
-            "definition": {"id": "infrastructure.relation.site_grid_connection", "pack": {"id": "helianthus.pack.infrastructure", "version": "1.0.0"}, "version": "1.0.0"},
+            "definition": {"id": "infrastructure.relation.site_grid_connection", "owner": {"kind": "pack", "pack": {"id": "helianthus.pack.infrastructure", "version": "1.0.0"}}, "version": "1.0.0"},
             "from": "resource:site",
             "state": "qualified",
             "to": "resource:grid"

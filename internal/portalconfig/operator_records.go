@@ -452,7 +452,7 @@ func ValidateOperatorRecords(set OperatorRecordSet) error {
 			if record.Definition == nil || record.Definition.Validate() != nil {
 				return operatorFailure("relation_definition_unknown", field+".definition")
 			}
-			definition, ok := catalog.RelationDefinition(*record.Definition)
+			definition, ok := catalog.RelationDefinition(semreg.PackElement(*record.Definition))
 			if !ok || definition.Membership.Disposition != semreg.GraphMember {
 				return operatorFailure("relation_definition_unknown", field+".definition")
 			}

@@ -334,7 +334,7 @@ func (f *oraFixture) cut(t *testing.T) *graph.Cut {
 // qualified, coherent edge of the asset that homes its starting end.
 func oraRequireCoherent(t *testing.T, cut *graph.Cut, holder semreg.AssetID, definition semreg.DefinitionRef, from, to semreg.ResourceID) {
 	t.Helper()
-	held, ok := cut.Relation(semreg.RelationKey{Definition: definition, From: from, To: to})
+	held, ok := cut.Relation(semreg.RelationKey{Definition: semreg.PackElement(definition), From: from, To: to})
 	if !ok || held.AssetID != holder || held.State != semreg.LinkQualified || held.Coherence != graph.CoherenceCoherent {
 		t.Fatalf("cut relation %s to %s=%+v present=%v, want a qualified coherent instance held by %s", from, to, held, ok, holder)
 	}
@@ -495,7 +495,7 @@ func TestOperatorRecordAcceptanceWithdrawnWhileTheDriverIsStopped(t *testing.T) 
 	}
 	cut := f.cut(t)
 	oraRequireCoherent(t, cut, oraSiteAsset, oraMeasures, oraConnection, oraMeterA)
-	if _, ok := cut.Relation(semreg.RelationKey{Definition: oraMeasures, From: oraConnection, To: oraSubMeter}); ok {
+	if _, ok := cut.Relation(semreg.RelationKey{Definition: semreg.PackElement(oraMeasures), From: oraConnection, To: oraSubMeter}); ok {
 		t.Fatal("the cut still holds the withdrawn relation")
 	}
 	if got := oraSameUnit(cut); len(got) != 1 {
@@ -628,7 +628,7 @@ func TestOperatorRecordAcceptanceConfiguredMeasuresGrantsNoControl(t *testing.T)
 	if held, ok := oprRelationIn(f.inspect(t, oraChargingAsset).Snapshot, relation); !ok || held.State != semreg.LinkQualified {
 		t.Fatalf("relation=%+v present=%v, want the configured measures instance qualified", held, ok)
 	}
-	if held, ok := f.cut(t).Relation(semreg.RelationKey{Definition: oraChargingMeasures, From: oraEVSE, To: oraChargingMeter}); !ok || held.Coherence != graph.CoherenceCoherent {
+	if held, ok := f.cut(t).Relation(semreg.RelationKey{Definition: semreg.PackElement(oraChargingMeasures), From: oraEVSE, To: oraChargingMeter}); !ok || held.Coherence != graph.CoherenceCoherent {
 		t.Fatalf("cut relation=%+v present=%v, want coherent", held, ok)
 	}
 

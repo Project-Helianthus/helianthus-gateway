@@ -28,7 +28,7 @@ func cutSystemResource() semreg.Resource {
 }
 
 func cutSystemInverterRelation() semreg.RelationInstance {
-	return semreg.RelationInstance{Definition: semreg.DefinitionRef{Pack: graphPVPack, ID: "pv.relation.system_inverter", Version: "1.0.0"}, From: cutSystem, To: graphInverter, State: semreg.LinkQualified, BasisClass: semreg.RelationConfiguration, Basis: []semreg.EvidenceRef{testEvidence("semhubtest.relation")}, Origin: graphTestOrigin(), Revision: "1"}
+	return semreg.RelationInstance{Definition: semreg.PackElement(semreg.DefinitionRef{Pack: graphPVPack, ID: "pv.relation.system_inverter", Version: "1.0.0"}), From: cutSystem, To: graphInverter, State: semreg.LinkQualified, BasisClass: semreg.RelationConfiguration, Basis: []semreg.EvidenceRef{testEvidence("semhubtest.relation")}, Origin: graphTestOrigin(), Revision: "1"}
 }
 
 // cutBatch stages the next batch of a fixture asset. The system asset's

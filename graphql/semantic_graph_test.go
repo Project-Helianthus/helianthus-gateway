@@ -96,6 +96,11 @@ func semanticGraphSnapshot(t *testing.T, asset semreg.AssetID, resources []semre
 // that requests can check CUT-1/CUT-2 without racing a wall clock.
 func newSemanticGraphFixture(t *testing.T) (graphqlgo.Schema, context.Context, *semanticGraphCuts) {
 	t.Helper()
+	return semanticGraphFixture(t, false)
+}
+
+func semanticGraphFixture(t *testing.T, pvRelations bool) (graphqlgo.Schema, context.Context, *semanticGraphCuts) {
+	t.Helper()
 	catalog, err := graph.Embedded()
 	semanticGraphMust(t, err)
 	store := graph.NewCutStore(func() time.Time { return time.Unix(0, 0) })
@@ -104,11 +109,26 @@ func newSemanticGraphFixture(t *testing.T) (graphqlgo.Schema, context.Context, *
 	grid := semanticGraphResource("resource:grid", "resource.grid_connection", semreg.AnchorFunction)
 	site := semanticGraphResource("resource:site", "resource.site", semreg.AnchorFunction)
 	relation := semreg.RelationInstance{
-		Definition: semreg.DefinitionRef{Pack: semreg.PackRef{ID: "helianthus.pack.infrastructure", Version: "1.0.0"}, ID: "infrastructure.relation.site_grid_connection", Version: "1.0.0"},
+		Definition: semreg.PackElement(semreg.DefinitionRef{Pack: semreg.PackRef{ID: "helianthus.pack.infrastructure", Version: "1.0.0"}, ID: "infrastructure.relation.site_grid_connection", Version: "1.0.0"}),
 		From:       site.ResourceID, To: grid.ResourceID, State: semreg.LinkQualified, Revision: "1",
 		BasisClass: semreg.RelationConfiguration, Basis: []semreg.EvidenceRef{semanticGraphEvidence}, Origin: site.Origin,
 	}
-	first := semanticGraphSnapshot(t, "asset:a", []semreg.Resource{equipmentA, grid, site}, []semreg.RelationInstance{relation})
+	resources := []semreg.Resource{equipmentA, grid, site}
+	relations := []semreg.RelationInstance{relation}
+	if pvRelations {
+		logger := semanticGraphResource("resource:logger", "resource.equipment", semreg.AnchorEquipment)
+		inverter := semanticGraphResource("resource:inverter", "resource.inverter", semreg.AnchorEquipment)
+		system := semanticGraphResource("resource:pv", "resource.pv_system", semreg.AnchorFunction)
+		resources = []semreg.Resource{equipmentA, grid, inverter, logger, system, site}
+		relays := relation
+		relays.Definition = semreg.CoreElement("relation.relays", "1.0.0")
+		relays.From, relays.To, relays.Origin = logger.ResourceID, inverter.ResourceID, logger.Origin
+		groups := relation
+		groups.Definition = semreg.PackElement(semreg.DefinitionRef{Pack: semreg.PackRef{ID: "helianthus.pack.pv", Version: "1.0.0"}, ID: "pv.relation.system_inverter", Version: "1.0.0"})
+		groups.From, groups.To, groups.Origin = system.ResourceID, inverter.ResourceID, system.Origin
+		relations = append(relations, groups, relays)
+	}
+	first := semanticGraphSnapshot(t, "asset:a", resources, relations)
 	second := semanticGraphSnapshot(t, "asset:b", []semreg.Resource{equipmentB}, nil)
 	stage := func(members []semreg.Snapshot, missing semreg.AssetID) tree.CutView {
 		cut, err := graph.AssembleCut(members, catalog, graph.CutPartial)
@@ -160,6 +180,38 @@ func querySemanticGraph(t *testing.T, schema graphqlgo.Schema, ctx context.Conte
 		t.Fatalf("%s: expected a canonical record string, got %v", selection, data[field])
 	}
 	return got
+}
+
+func TestSemanticGraphTraversalCatalogReferences(t *testing.T) {
+	schema, ctx, cuts := semanticGraphFixture(t, true)
+	view := cuts.newest
+	const args = `entry:{kind:"resource",resource:"resource:inverter"},direction:"incoming",depth:1,page_size:4,planes:["energy","provenance"]`
+	for _, tc := range []struct {
+		name string
+		ref  semreg.ElementRef
+		arg  string
+	}{
+		{"core", semreg.CoreElement("relation.relays", "1.0.0"), `{id:"relation.relays",version:"1.0.0",owner:{kind:"core",contract:"helianthus.semantic.kernel/v1"}}`},
+		{"pack", semreg.PackElement(semreg.DefinitionRef{Pack: semreg.PackRef{ID: "helianthus.pack.pv", Version: "1.0.0"}, ID: "pv.relation.system_inverter", Version: "1.0.0"}), `{id:"pv.relation.system_inverter",version:"1.0.0",owner:{kind:"pack",pack:{id:"helianthus.pack.pv",version:"1.0.0"}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want, err := graph.Traverse(view.Cut, view.Members, view.Catalog, graph.TraversalRequest{
+				Entry:     graph.EntryPoint{Kind: graph.EntryResource, Resource: "resource:inverter"},
+				Direction: graph.DirectionIncoming, Depth: 1, PageSize: 4, Planes: []graph.PlaneID{"energy", "provenance"}, Definitions: []semreg.ElementRef{tc.ref},
+			})
+			semanticGraphMust(t, err)
+			if len(want.Relations) != 1 || want.Relations[0].Definition != tc.ref {
+				t.Fatalf("fixture did not select %s: %+v", tc.ref, want.Relations)
+			}
+			wire, err := semreg.CanonicalJSON(semanticGraphTraversal{want, view.Ref.NotIncluded})
+			semanticGraphMust(t, err)
+			matchSemanticGraphBytes(t, querySemanticGraph(t, schema, ctx, "semantic_traversal", args+",definitions:["+tc.arg+"]", ""), string(wire))
+		})
+	}
+	legacy := `{semantic_traversal(` + args + `,definitions:[{id:"pv.relation.system_inverter",version:"1.0.0",pack:{id:"helianthus.pack.pv",version:"1.0.0"}}])}`
+	if got := graphqlgo.Do(graphqlgo.Params{Schema: schema, Context: ctx, RequestString: legacy}); len(got.Errors) == 0 {
+		t.Fatalf("legacy traversal input was accepted: %+v", got)
+	}
 }
 
 func decodeSemanticGraph[T any](t *testing.T, raw string) T {
@@ -230,7 +282,7 @@ func TestSemanticGraphTraversal(t *testing.T) {
 		}
 		return decodeSemanticGraph[semanticGraphTraversal](t, raw)
 	}
-	const request = `entry:{kind:"resource",resource:"resource:site"},planes:["energy"],definitions:[{id:"infrastructure.relation.site_grid_connection",version:"1.0.0",pack:{id:"helianthus.pack.infrastructure",version:"1.0.0"}}],direction:"outgoing",depth:1`
+	const request = `entry:{kind:"resource",resource:"resource:site"},planes:["energy"],definitions:[{id:"infrastructure.relation.site_grid_connection",version:"1.0.0",owner:{kind:"pack",pack:{id:"helianthus.pack.infrastructure",version:"1.0.0"}}}],direction:"outgoing",depth:1`
 	view := cuts.newest
 	full := walk(t, request+`,page_size:2`, "")
 	memberPlanes := []graph.PlaneID{"physical", "energy", "diagnostic"}
@@ -240,7 +292,7 @@ func TestSemanticGraphTraversal(t *testing.T) {
 	}
 	wantRelation := graph.CutRelation{
 		AssetID: "asset:a", From: "resource:site", To: "resource:grid", State: semreg.LinkQualified, Coherence: "coherent",
-		Definition: semreg.DefinitionRef{Pack: semreg.PackRef{ID: "helianthus.pack.infrastructure", Version: "1.0.0"}, ID: "infrastructure.relation.site_grid_connection", Version: "1.0.0"},
+		Definition: semreg.PackElement(semreg.DefinitionRef{Pack: semreg.PackRef{ID: "helianthus.pack.infrastructure", Version: "1.0.0"}, ID: "infrastructure.relation.site_grid_connection", Version: "1.0.0"}),
 	}
 	if full.CutID != view.Ref.CutID || full.Catalog != view.Catalog.Digest() || full.Completeness != graph.CutPartial ||
 		!reflect.DeepEqual(full.Members, view.Ref.Members) || !reflect.DeepEqual(full.NotIncluded, view.Ref.NotIncluded) ||
@@ -253,7 +305,7 @@ func TestSemanticGraphTraversal(t *testing.T) {
 		{"direction", `"outgoing"`, `"incoming"`, ""},
 		{"depth", `depth:1`, `depth:0`, ""},
 		{"definition_id", `"infrastructure.relation.site_grid_connection"`, `"pv.relation.system_inverter"`, "membership_missing"},
-		{"definition_version", `version:"1.0.0",pack`, `version:"9.0.0",pack`, "membership_missing"},
+		{"definition_version", `version:"1.0.0",owner`, `version:"9.0.0",owner`, "membership_missing"},
 		{"definition_pack_id", `"helianthus.pack.infrastructure"`, `"helianthus.pack.pv"`, "membership_missing"},
 		{"definition_pack_version", `version:"1.0.0"}}`, `version:"9.0.0"}}`, "membership_missing"},
 		{"planes", `["energy"]`, `["provenance"]`, "membership_missing"},

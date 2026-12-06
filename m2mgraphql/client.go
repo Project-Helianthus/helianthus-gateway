@@ -97,10 +97,17 @@ type GraphPackRef struct {
 	Version string `json:"version"`
 }
 
-type GraphDefinitionRef struct {
-	ID      string       `json:"id"`
-	Version string       `json:"version"`
-	Pack    GraphPackRef `json:"pack"`
+type GraphElementOwner struct {
+	Kind       string        `json:"kind"`
+	Pack       *GraphPackRef `json:"pack,omitempty"`
+	Contract   string        `json:"contract,omitempty"`
+	Repository string        `json:"repository,omitempty"`
+}
+
+type GraphElementRef struct {
+	ID      string            `json:"id"`
+	Version string            `json:"version"`
+	Owner   GraphElementOwner `json:"owner"`
 }
 
 // GraphPage carries the cut pin and paging arguments shared by the reads.
@@ -118,12 +125,12 @@ type SemanticResourcesRequest struct {
 
 type SemanticTraversalRequest struct {
 	GraphPage
-	Entry       GraphEntry           `json:"entry"`
-	Direction   string               `json:"direction"`
-	Depth       int                  `json:"depth"`
-	Lens        string               `json:"lens,omitempty"`
-	Planes      []string             `json:"planes,omitempty"`
-	Definitions []GraphDefinitionRef `json:"definitions,omitempty"`
+	Entry       GraphEntry        `json:"entry"`
+	Direction   string            `json:"direction"`
+	Depth       int               `json:"depth"`
+	Lens        string            `json:"lens,omitempty"`
+	Planes      []string          `json:"planes,omitempty"`
+	Definitions []GraphElementRef `json:"definitions,omitempty"`
 }
 
 type SemanticLensRequest struct {

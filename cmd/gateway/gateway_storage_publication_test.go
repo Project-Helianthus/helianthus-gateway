@@ -46,7 +46,7 @@ const (
 	surfaceResourcesQuery = `query SemanticResources($cut_id: String, $page_size: Int!, $page_token: String, $kind: String, $plane: String) {
   semantic_resources(cut_id: $cut_id, page_size: $page_size, page_token: $page_token, kind: $kind, plane: $plane)
 }`
-	surfaceTraversalQuery = `query SemanticTraversal($entry: semantic_graph_entry_input!, $direction: String!, $depth: Int!, $cut_id: String, $page_size: Int!, $page_token: String, $lens: String, $planes: [String!], $definitions: [semantic_graph_definition_ref_input!]) {
+	surfaceTraversalQuery = `query SemanticTraversal($entry: semantic_graph_entry_input!, $direction: String!, $depth: Int!, $cut_id: String, $page_size: Int!, $page_token: String, $lens: String, $planes: [String!], $definitions: [semantic_graph_element_ref_input!]) {
   semantic_traversal(entry: $entry, direction: $direction, depth: $depth, cut_id: $cut_id, page_size: $page_size, page_token: $page_token, lens: $lens, planes: $planes, definitions: $definitions)
 }`
 	surfaceLensQuery = `query SemanticLens($entry: semantic_graph_entry_input!, $direction: String!, $depth: Int!, $cut_id: String, $page_size: Int!, $page_token: String, $lens: String!) {
@@ -372,7 +372,7 @@ func surfaceAttachComponent(batch *semreg.PublicationBatch, component semreg.Res
 		parent = evse.ResourceID
 	} else {
 		batch.RelationUpserts = []semreg.RelationInstance{{
-			Definition: semreg.DefinitionRef{Pack: semanticPack(catalogv1.FivePacks[3]), ID: "evse.relation.asset_evse", Version: "1.0.0"},
+			Definition: semreg.PackElement(semreg.DefinitionRef{Pack: semanticPack(catalogv1.FivePacks[3]), ID: "evse.relation.asset_evse", Version: "1.0.0"}),
 			From:       stationID, To: component.ResourceID, State: semreg.LinkQualified, BasisClass: semreg.RelationConfiguration,
 			Basis: component.Anchor.Evidence, Origin: component.Origin, Revision: "1",
 		}}

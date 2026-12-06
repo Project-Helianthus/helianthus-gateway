@@ -64,9 +64,13 @@ func semanticGraphTools() []Tool {
 	list["kind"], list["plane"] = text, text
 	traverse := walk()
 	traverse["planes"] = map[string]any{"type": "array", "items": text}
+	owner := object(map[string]any{
+		"kind": text, "contract": text, "repository": text,
+		"pack": object(map[string]any{"id": text, "version": text}, "id", "version"),
+	}, "kind")
 	traverse["definitions"] = map[string]any{"type": "array", "items": object(map[string]any{
-		"id": text, "version": text, "pack": object(map[string]any{"id": text, "version": text}, "id", "version"),
-	}, "id", "version", "pack")}
+		"id": text, "version": text, "owner": owner,
+	}, "id", "version", "owner")}
 	return []Tool{
 		{Name: SemanticResourcesListTool, Description: "List current SemReg resources in the served cut (ENT-2, API-5).", InputSchema: object(list, "page_size")},
 		{Name: SemanticTraverseTool, Description: "Traverse coherent SemReg relations in the served cut (TRV-1, API-5).", InputSchema: object(traverse, "entry", "direction", "depth", "page_size")},
@@ -133,13 +137,26 @@ func (s *Server) readSemanticGraph(ctx context.Context, name string, raw json.Ra
 	case SemanticTraverseTool:
 		var request struct {
 			graph.TraversalRequest
-			Depth *int `json:"depth"`
+			Depth       *int              `json:"depth"`
+			Definitions []json.RawMessage `json:"definitions"`
 		}
 		if err := decodeTreeArguments(raw, duplicate, &request); err != nil {
 			return nil, err
 		}
 		if request.Depth == nil {
 			return nil, &semreg.Error{ID: semreg.MissingMember, Detail: "depth"}
+		}
+		for _, raw := range request.Definitions {
+			// SemReg accepts older pack-only references on retained records.
+			// The traversal input requires the catalog owner on each reference.
+			var shape struct {
+				Owner *json.RawMessage `json:"owner"`
+			}
+			var definition semreg.ElementRef
+			if json.Unmarshal(raw, &shape) != nil || shape.Owner == nil || json.Unmarshal(raw, &definition) != nil {
+				return nil, &semreg.Error{ID: semreg.InvalidValue, Detail: "invalid traversal definition"}
+			}
+			request.TraversalRequest.Definitions = append(request.TraversalRequest.Definitions, definition)
 		}
 		request.TraversalRequest.Depth = *request.Depth
 		result, err := s.semanticGraph.Traverse(ctx, request.TraversalRequest)
