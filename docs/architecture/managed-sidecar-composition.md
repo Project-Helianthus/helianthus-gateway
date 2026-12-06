@@ -108,6 +108,64 @@ exercise terminal receive errors and receiver cleanup. The `TestM28`
 host-only admission while Portal rejects a corrupt record. These synthetic
 checks leave installation behavior Unknown.
 
+### Declared fieldbus instances
+
+Pass a JSON array to `-fieldbus-instances` to configure additional CAN driver
+instances. With the flag absent or empty, it declares no instances. Each
+entry requires the exact keys `interface` (a string) and `options` (an object).
+The driver validates the options, and the declared `profile` names the
+host instance. When more than one declaration or enabled family claims an
+interface, the gateway refuses every claimant. When valid declarations on
+different interfaces claim the same profile, the first admitted instance
+keeps it, with enabled family flags considered first.
+
+The following example declares a Gree VRF system with an outdoor module, an
+indoor unit supplying zone A, and the wired remote measuring zone B. Use the
+interface, unique anchors and unit coordinates, and zone associations the
+installer has assigned.
+
+```sh
+gateway -fieldbus-instances='[
+  {
+    "interface": "can0",
+    "options": {
+      "profile": "gree-vrf-can",
+      "units": [
+        {"anchor": "outdoor-a", "unit": 8},
+        {
+          "anchor": "indoor-a",
+          "unit": 32,
+          "zones": [
+            {"zone": "zone-a", "basis": "installer-air-supply", "priority": 10, "setting_owner": true}
+          ],
+          "humidity_sensor_zone": {
+            "zone": "zone-a", "basis": "installer-sensor-location", "priority": 20
+          },
+          "wired_remote_humidity_zone": {
+            "zone": "zone-b", "basis": "installer-remote-location", "priority": 30
+          }
+        }
+      ]
+    }
+  }
+]'
+```
+
+The unit coordinate is an integer from 0 to 127. Within a declaration, unit
+anchors and coordinates are each unique. The `zones` entries describe
+air-supply associations. The two humidity members independently specify
+the zone measured by the sensor and by the wired remote. The driver
+publishes the module as operating when its running capacity is positive,
+and publishes wired-remote humidity on the configured measured zone.
+Both facts are available through the SemReg graph.
+
+The gateway omits a refused instance from the host plan and reports
+`CONFIG_INVALID` while valid siblings start. A named profile appears under
+`fieldbus.profile.<profile>` when its text fits the status identity format.
+Other profile text appears under `fieldbus.invalid.<digest>`. An unreadable
+profile appears under `fieldbus.entry.<position>`, using its one-based
+position in the array. Physical installation behavior is Unknown.
+
 ### Modbus TCP driver instances
 
 The [multi-endpoint contract](https://github.com/Project-Helianthus/helianthus-docs-modbus/blob/main/api/modbus-multi-endpoint-runtime.md)

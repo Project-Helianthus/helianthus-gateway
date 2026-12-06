@@ -1,0 +1,24 @@
+[
+  {
+    "interface": "can0",
+    "options": {
+      "profile": "gree-vrf-can",
+      "units": [
+        {"anchor": "outdoor-a", "unit": 8},
+        {
+          "anchor": "indoor-a",
+          "unit": 32,
+          "zones": [
+            {"zone": "zone-a", "basis": "installer-air-supply", "priority": 10, "setting_owner": true}
+          ],
+          "humidity_sensor_zone": {
+            "zone": "zone-a", "basis": "installer-sensor-location", "priority": 20
+          },
+          "wired_remote_humidity_zone": {
+            "zone": "zone-b", "basis": "installer-remote-location", "priority": 30
+          }
+        }
+      ]
+    }
+  }
+]

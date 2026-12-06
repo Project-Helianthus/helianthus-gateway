@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -13,6 +14,7 @@ import (
 )
 
 func bindGrowattProjectFlags(fs *flag.FlagSet, cfg *ebusgateway.Config) {
+	fs.Var(new(fieldbusFlagValue), "fieldbus-instances", "JSON array of fieldbus instances with interface and options")
 	for _, family := range []struct {
 		name   string
 		config *ebusgateway.GrowattProjectCANConfig
@@ -205,4 +207,89 @@ type fieldbusConfig struct {
 
 func fieldbusConfigFrom(cfg ebusgateway.Config) fieldbusConfig {
 	return fieldbusConfig{v104: cfg.GrowattBMSCANConfig, pcs: projectDriverConfig(cfg.GrowattPCSCANConfig), link: projectDriverConfig(cfg.GrowattLINKCANConfig)}
+}
+
+type fieldbusDeclaration struct {
+	iface   string
+	options json.RawMessage
+}
+
+type fieldbusFlagValue struct {
+	text         string
+	declarations []fieldbusDeclaration
+}
+
+func (value *fieldbusFlagValue) String() string { return value.text }
+
+func (value *fieldbusFlagValue) Set(input string) error {
+	declarations, err := parseFieldbusDeclarations(input)
+	if err != nil {
+		return err
+	}
+	*value = fieldbusFlagValue{text: input, declarations: declarations}
+	return nil
+}
+
+func declaredFieldbusInstances(fs *flag.FlagSet) []fieldbusDeclaration {
+	if input := fs.Lookup("fieldbus-instances"); input != nil {
+		if value, ok := input.Value.(*fieldbusFlagValue); ok {
+			return value.declarations
+		}
+	}
+	return nil
+}
+
+func parseFieldbusDeclarations(input string) ([]fieldbusDeclaration, error) {
+	input = strings.TrimSpace(input)
+	if input == "" {
+		return nil, nil
+	}
+	var entries []json.RawMessage
+	if input[0] != '[' || json.Unmarshal([]byte(input), &entries) != nil {
+		return nil, errors.New("fieldbus instances require a JSON array")
+	}
+	declarations := make([]fieldbusDeclaration, 0, len(entries))
+	for i, entry := range entries {
+		declaration, err := parseFieldbusDeclaration(entry)
+		if err != nil {
+			return nil, fmt.Errorf("fieldbus instance %d: %w", i+1, err)
+		}
+		declarations = append(declarations, declaration)
+	}
+	return declarations, nil
+}
+
+func parseFieldbusDeclaration(entry json.RawMessage) (fieldbusDeclaration, error) {
+	decoder := json.NewDecoder(bytes.NewReader(entry))
+	if first, err := decoder.Token(); err != nil || first != json.Delim('{') {
+		return fieldbusDeclaration{}, errors.New("entry must be an object")
+	}
+	members := make(map[string]json.RawMessage, 2)
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return fieldbusDeclaration{}, err
+		}
+		key, ok := token.(string)
+		if !ok || (key != "interface" && key != "options") {
+			return fieldbusDeclaration{}, errors.New("entry contains an unknown member")
+		}
+		if _, exists := members[key]; exists {
+			return fieldbusDeclaration{}, fmt.Errorf("duplicate %q member", key)
+		}
+		var raw json.RawMessage
+		if err := decoder.Decode(&raw); err != nil {
+			return fieldbusDeclaration{}, err
+		}
+		members[key] = raw
+	}
+	var iface *string
+	if err := json.Unmarshal(members["interface"], &iface); err != nil || iface == nil {
+		return fieldbusDeclaration{}, errors.New("interface must be a string")
+	}
+	options := members["options"]
+	if len(options) == 0 || options[0] != '{' {
+		return fieldbusDeclaration{}, errors.New("options must be an object")
+	}
+	return fieldbusDeclaration{iface: *iface, options: options}, nil
 }

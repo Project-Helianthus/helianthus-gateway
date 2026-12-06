@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log"
 	"net/http"
@@ -117,7 +118,7 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 	))
 	// Snapshot host enablement before the portal record narrows eligibility.
 	hostInstances := hostInstancesFromDescriptors(descriptors)
-	instancesForHost, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg))
+	instancesForHost, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg), declaredFieldbusInstances(flag.CommandLine)...)
 	hostInstances = append(hostInstances, instancesForHost...)
 	// An accepted Portal selection narrows configured eligibility before any
 	// registration or construction. A driver withheld by a record that did not
@@ -131,8 +132,10 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 		portalWithheld[descriptors[i].DriverID] = withheld
 	}
 	refusals := make(map[runtimecontrol.DriverID]error, len(refused))
-	for _, family := range refused {
-		id := fieldbusStatusIDs[family]
+	for _, id := range refused {
+		if _, exists := refusals[id]; exists {
+			continue
+		}
 		failure := &managedSidecarStartError{reason: drivermanager.ReasonConfigInvalid}
 		refusals[id] = failure
 		log.Printf("driver configuration refused driver=%s reason=%s", id, failure.reason)
@@ -187,6 +190,9 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 		}
 	}
 	for _, d := range descriptors {
+		if _, registered := registrationErrors[d.DriverID]; !registered && refusals[d.DriverID] != nil {
+			registrationErrors[d.DriverID] = registry.Register(d)
+		}
 		withheld := registrationErrors[d.DriverID]
 		if refusal := refusals[d.DriverID]; refusal != nil {
 			withheld = refusal

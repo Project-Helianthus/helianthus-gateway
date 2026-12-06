@@ -1,11 +1,14 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 
 	fieldbus "github.com/Project-Helianthus/helianthus-canbusreg/driver"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
@@ -21,7 +24,7 @@ func gatewayDriverFactories() []driver.Factory {
 	return []driver.Factory{fieldbus.NewFactory()}
 }
 
-func configuredFieldbusInstances(cfg fieldbusConfig) ([]gatewayHostInstance, []fieldbusFamily) {
+func configuredFieldbusInstances(cfg fieldbusConfig, declared ...fieldbusDeclaration) ([]gatewayHostInstance, []runtimecontrol.DriverID) {
 	v104 := cfg.v104
 	families := [...]struct {
 		enabled  bool
@@ -39,50 +42,99 @@ func configuredFieldbusInstances(cfg fieldbusConfig) ([]gatewayHostInstance, []f
 			return projectHostInstance(cfg.link, fieldbus.ProfileLINK)
 		}},
 	}
-	useCount := make(map[string]int, len(families))
+	useCount := make(map[string]int, len(families)+len(declared))
 	for _, family := range families {
 		if family.enabled {
 			useCount[family.iface]++
 		}
 	}
+	for _, entry := range declared {
+		useCount[entry.iface]++
+	}
 	var instances []gatewayHostInstance
-	var refused []fieldbusFamily
+	var refused []runtimecontrol.DriverID
+	profiles := make(map[string]bool, len(families)+len(declared))
 	for i, family := range families {
 		if !family.enabled {
 			if family.active {
-				refused = append(refused, fieldbusFamily(i))
+				refused = append(refused, fieldbusStatusIDs[i])
 			}
 			continue
 		}
 		instance, err := family.instance()
 		if err != nil || useCount[family.iface] > 1 {
-			refused = append(refused, fieldbusFamily(i))
+			refused = append(refused, fieldbusStatusIDs[i])
 			continue
 		}
 		instances = append(instances, instance)
+		profiles[instance.Instance] = true
+	}
+	for i, entry := range declared {
+		profile := declaredFieldbusProfile(entry.options)
+		if useCount[entry.iface] > 1 || profiles[profile] {
+			refused = append(refused, declaredFieldbusStatusID(profile, i+1))
+			continue
+		}
+		instance, err := fieldbusHostInstanceRaw(entry.iface, profile, entry.options)
+		if err != nil {
+			refused = append(refused, declaredFieldbusStatusID(profile, i+1))
+			continue
+		}
+		instances = append(instances, instance)
+		profiles[profile] = true
 	}
 	return instances, refused
 }
 
-func fieldbusHostInstance(iface string, options fieldbus.Options) (gatewayHostInstance, error) {
-	transport, err := json.Marshal(fieldbus.TransportConfig{Interface: iface})
-	if err != nil {
-		return gatewayHostInstance{}, err
+func declaredFieldbusProfile(options json.RawMessage) string {
+	var identity struct {
+		Profile string `json:"profile"`
 	}
+	if json.Unmarshal(options, &identity) != nil {
+		return ""
+	}
+	return identity.Profile
+}
+
+var fieldbusProfileToken = regexp.MustCompile(`^[a-z0-9]+(?:[.-][a-z0-9]+)*$`)
+
+func declaredFieldbusStatusID(profile string, position int) runtimecontrol.DriverID {
+	if profile == "" {
+		return runtimecontrol.DriverID(fmt.Sprintf("fieldbus.entry.%d", position))
+	}
+	id := "fieldbus.profile." + profile
+	if len(id) <= 128 && fieldbusProfileToken.MatchString(profile) {
+		return runtimecontrol.DriverID(id)
+	}
+	return runtimecontrol.DriverID(fmt.Sprintf("fieldbus.invalid.%x", sha256.Sum256([]byte(profile))))
+}
+
+func fieldbusHostInstance(iface string, options fieldbus.Options) (gatewayHostInstance, error) {
 	raw, err := json.Marshal(options)
 	if err != nil {
 		return gatewayHostInstance{}, err
 	}
-	parsed, err := fieldbus.ParseConfig(transport, raw)
+	return fieldbusHostInstanceRaw(iface, string(options.Profile), raw)
+}
+
+func fieldbusHostInstanceRaw(iface, profile string, options json.RawMessage) (gatewayHostInstance, error) {
+	transport, err := json.Marshal(fieldbus.TransportConfig{Interface: iface})
+	if err != nil {
+		return gatewayHostInstance{}, err
+	}
+	parsed, err := fieldbus.ParseConfig(transport, options)
 	if err != nil {
 		return gatewayHostInstance{}, err
 	}
 	if err := parsed.RequireResolvedSelections(); err != nil {
 		return gatewayHostInstance{}, err
 	}
+	if profile == "" {
+		return gatewayHostInstance{}, errors.New("fieldbus options require a profile")
+	}
 	return gatewayHostInstance{
-		Kind: string(fieldbus.Kind), Instance: string(options.Profile), Enabled: true,
-		Transport: transport, Options: raw,
+		Kind: string(fieldbus.Kind), Instance: profile, Enabled: true,
+		Transport: transport, Options: options,
 	}, nil
 }
 
