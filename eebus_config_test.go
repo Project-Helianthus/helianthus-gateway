@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -132,7 +133,18 @@ func TestMSP06EEBusRuntimeCouplingIsConfinedToApprovedSeams(t *testing.T) {
 			return readErr
 		}
 		normalized := filepath.ToSlash(strings.TrimPrefix(path, "."+string(filepath.Separator)))
-		if strings.Contains(string(content), runtimeImport) {
+		if normalized == "cmd/gateway/drivers.go" {
+			// Issue #1903 admits only the public constructor in host composition.
+			for _, spec := range parseGoFile(t, path).Imports {
+				importPath, err := strconv.Unquote(spec.Path.Value)
+				if err != nil {
+					return err
+				}
+				if moduleImportMatches(importPath, runtimeImport) && importPath != runtimeImport+"/driver" {
+					unexpected = append(unexpected, normalized+": runtime import outside approved seams: "+importPath)
+				}
+			}
+		} else if strings.Contains(string(content), runtimeImport) {
 			if _, allowed := requiredRuntimeImports[normalized]; !allowed {
 				unexpected = append(unexpected, normalized+": runtime import outside approved eeBUS seams")
 			} else {

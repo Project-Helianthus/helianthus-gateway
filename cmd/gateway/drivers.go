@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	fieldbus "github.com/Project-Helianthus/helianthus-canbusreg/driver"
+	peer "github.com/Project-Helianthus/helianthus-eebusreg/driver"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	managed "github.com/Project-Helianthus/helianthus-modbusreg/driver"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
@@ -26,7 +27,7 @@ const (
 )
 
 func gatewayDriverFactories() []driver.Factory {
-	return []driver.Factory{fieldbus.NewFactory(), new(managed.Factory)}
+	return []driver.Factory{fieldbus.NewFactory(), new(managed.Factory), peer.NewFactory()}
 }
 
 func hostInstanceRef(instance gatewayHostInstance) life.Ref {
