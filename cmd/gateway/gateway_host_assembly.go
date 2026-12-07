@@ -47,9 +47,10 @@ type gatewayHost struct {
 }
 
 type declaredInstanceSnapshots struct {
-	refs      map[runtimecontrol.DriverID]life.Ref
-	snapshot  func(life.Ref) (life.Status, error)
-	unmatched []string
+	refs       map[runtimecontrol.DriverID]life.Ref
+	snapshot   func(life.Ref) (life.Status, error)
+	setDesired func(context.Context, life.Ref, life.Method, life.DesiredRevision) (life.DesiredView, error)
+	unmatched  []string
 }
 
 func (d *declaredInstanceSnapshots) status(id runtimecontrol.DriverID, ref life.Ref, revision runtimecontrol.CatalogRevision) runtimecontrol.DriverStatus {
@@ -226,7 +227,9 @@ func openGatewayHost(ctx context.Context, statePath string, instances []gatewayH
 		}
 	}
 	if len(refs) != 0 {
-		opened.declarations = &declaredInstanceSnapshots{refs: refs, snapshot: site.Snapshot, unmatched: site.Unmatched()}
+		opened.declarations = &declaredInstanceSnapshots{
+			refs: refs, snapshot: site.Snapshot, setDesired: site.SetDesired, unmatched: site.Unmatched(),
+		}
 	}
 	return opened, nil
 }

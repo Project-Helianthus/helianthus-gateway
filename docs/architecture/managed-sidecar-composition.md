@@ -165,9 +165,12 @@ The runtime list and get tools show each accepted declaration's observed
 host state and categorical reason, including `RUNNING` and start failures.
 Each of the three fixed fieldbus families appears with its observed state
 under its existing status identifier when admitted. The runtime list also
-includes the managed driver descriptors. Entries that follow the host are
-read-only. Start, stop and restart return `FAILED_PRECONDITION` with the
-message `instance follows the host`.
+includes the managed driver descriptors. For an instance that the registry
+host runs, `helianthus_runtime_start`, `helianthus_runtime_stop` and
+`helianthus_runtime_restart` pass the requested action and the caller's
+`ExpectedRevision` to the host's desired-state control. An accepted request
+returns the host's desired state and revision. A stale revision returns
+`REVISION_CONFLICT` with the host's current desired state and revision.
 
 A declaration in the array uses `fieldbus.profile.<profile>` when the
 profile fits the status identity format. Other profile text uses
@@ -199,8 +202,12 @@ domain and any claim is exclusive, the gateway refuses all those declarations.
 Accepted declarations appear in the runtime list and get tools with their
 observed host state and categorical reason. Their identifier is
 `host.instance.<digest>`, where the digest is the lowercase SHA-256 of Go's
-compact JSON encoding of `[kind, instance]`. Start, stop and restart return
-`FAILED_PRECONDITION` with the message `instance follows the host`.
+compact JSON encoding of `[kind, instance]`. The same start, stop and restart
+tools send requests for these identifiers to the host with the caller's
+`ExpectedRevision`. Invalid arguments return `INVALID_ARGUMENT`. A declaration
+without an admitted instance returns `NOT_FOUND`. Host lifecycle refusals keep
+their codes. For example, restart requires desired `RUNNING` and returns
+`FAILED_PRECONDITION` if that precondition fails.
 Refusals use the same identifier form.
 
 The following read configuration uses the Wall Connector Gen 3 serial
