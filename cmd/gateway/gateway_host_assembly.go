@@ -71,6 +71,10 @@ func (d *declaredInstanceSnapshots) status(id runtimecontrol.DriverID, ref life.
 	out.ObservedState = drivermanager.ObservedState(status.ObservedState)
 	out.Reason = drivermanager.ReasonCode(status.Reason)
 	out.SafetyQuarantined = status.SafetyQuarantined
+	out.NextAttempt = status.NextAttempt
+	out.NextAttemptUTC = status.NextAttemptUTC
+	out.LastFailureClass = drivermanager.FailureClass(status.LastFailureClass)
+	out.LastFailureCause = status.LastFailureCause
 	return out
 }
 
