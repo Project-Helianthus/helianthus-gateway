@@ -204,8 +204,9 @@ compact JSON encoding of `[kind, instance]`. Start, stop and restart return
 Refusals use the same identifier form.
 
 The following read configuration uses the Wall Connector Gen 3 serial
-site-controller link at 115200 baud, 8N1. Replace the example serial path,
-node, build label and installation labels with those of the charger.
+site-controller link at 115200 baud, 8N1. A station without a site-controller
+configuration uses node 16. Replace the example serial path, node, build label
+and installation labels with those of the charger.
 The driver polls vitals and lifetime statistics. The native namespace exposes
 the retained vitals payload, which can include power, current and voltage.
 The SemReg graph carries the connector connection state and the station
@@ -213,40 +214,35 @@ lifetime energy counters `evse.energy.station_lifetime_charged` and
 `evse.energy.station_lifetime_discharged` when the driver publishes them.
 Durations in the declaration are in nanoseconds.
 
+If the serial device is missing or the charger has yet to become ready, the
+driver keeps retrying startup and can confirm routed mode with a read after a
+silent activation window. When the device and charger become ready, the
+instance can start without restarting the add-on.
+
 ```sh
 gateway -host-instances='[
   {
     "kind": "modbusreg",
     "instance": "evse-east",
-    "transport": {
-      "serial_path": "/dev/synthetic-serial"
-    },
+    "transport": { "serial_path": "/dev/synthetic-serial" },
     "options": {
       "tesla_gen3_hsc": {
         "charger": {
           "Endpoint": "charger-east",
-          "Node": 1,
+          "Node": 16,
           "Version": "26.42.0",
-          "ResponseTimeout": 10000000,
-          "MaxResponseDelay": 10000000,
-          "MaxQuiescence": 100000000,
-          "PollInterval": 1000000000,
-          "AcquisitionDeadline": 1000000000,
-          "ActivationTimeout": 200000000,
-          "MaxAttempts": 1,
-          "Operations": [
-            "wc.get_vitals",
-            "wc.get_lifetime_stats"
-          ],
+          "ResponseTimeout": 1000000000,
+          "MaxResponseDelay": 500000000,
+          "MaxQuiescence": 1000000000,
+          "PollInterval": 5000000000,
+          "AcquisitionDeadline": 10000000000,
+          "ActivationTimeout": 20000000000,
+          "MaxAttempts": 3,
+          "ReadinessProbe": true,
+          "Operations": ["wc.get_vitals", "wc.get_lifetime_stats"],
           "Windows": {
-            "wc.get_vitals": {
-              "Freshness": 1000000000,
-              "Retention": 2000000000
-            },
-            "wc.get_lifetime_stats": {
-              "Freshness": 1000000000,
-              "Retention": 2000000000
-            }
+            "wc.get_vitals": { "Freshness": 5000000000, "Retention": 60000000000 },
+            "wc.get_lifetime_stats": { "Freshness": 60000000000, "Retention": 600000000000 }
           }
         },
         "evse": "evse-east",
@@ -254,25 +250,14 @@ gateway -host-instances='[
         "graph": {
           "Station": "station-east",
           "EVSE": "evse-east",
-          "Connectors": [
-            {
-              "Label": "connector-east",
-              "Slot": "1"
-            }
-          ]
+          "Connectors": [ { "Label": "connector-east", "Slot": "1" } ]
         },
         "freshness": {
-          "policy_id": "test.evse",
-          "version": "1.0.0",
-          "fresh_for_ns": "60000000000",
-          "retain_for_ns": "120000000000",
+          "policy_id": "test.evse", "version": "1.0.0",
+          "fresh_for_ns": "60000000000", "retain_for_ns": "120000000000",
           "max_wall_uncertainty_ns": "0"
         },
-        "activation": {
-          "max_echoes": 2,
-          "turnaround_budget": 30000000,
-          "max_capture": 100
-        }
+        "activation": { "max_echoes": 10, "turnaround_budget": 20000000000, "max_capture": 256 }
       }
     }
   }
