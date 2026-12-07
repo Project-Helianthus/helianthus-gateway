@@ -17,6 +17,8 @@ import (
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
+	"github.com/Project-Helianthus/helianthus-gateway/mcp"
+	"github.com/Project-Helianthus/helianthus-gateway/portal"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
@@ -435,10 +437,11 @@ func TestGatewayHostFencesTerminalProviderFailure(t *testing.T) {
 
 func testGatewayHostTerminalFailure(t *testing.T, family fieldbusFamily) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	ctx, cancel := context.WithTimeout(context.Background(), rctlBound)
+	t.Cleanup(cancel)
+	env, hub := newRCtlEnv(t), newTestSemanticHub(t)
 	cfg := parseGatewayFlags(t, combinedFieldbusFlags(t, nil)...)
-	sidecars := prepareManagedSidecars(ctx, cfg, newTestSemanticHub(t), "", nil, nil)
+	sidecars := prepareManagedSidecars(ctx, cfg, hub, env.guid, nil, nil)
 	instances, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg))
 	if len(refused) != 0 || len(instances) != 3 {
 		t.Fatalf("host instances = %v, refusals = %v", instances, refused)
@@ -452,7 +455,9 @@ func testGatewayHostTerminalFailure(t *testing.T, family fieldbusFamily) {
 		refs[i] = life.Ref{Driver: driver.DriverKind(instance.Kind), Instance: driver.InstanceKey(instance.Instance)}
 		factory.started[refs[i].Instance] = make(chan *terminalProviderTestInstance, 1)
 	}
-	host, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "state.json"), sidecars.hostInstances, &factory)
+	affected := refs[family]
+	factory.affected = affected.Instance
+	host, err := openGatewayHost(ctx, env.statePath, sidecars.hostInstances, &factory)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -466,6 +471,42 @@ func testGatewayHostTerminalFailure(t *testing.T, family fieldbusFamily) {
 	}
 	if err := host.site.WaitInitial(ctx); err != nil {
 		t.Fatal(err)
+	}
+	control := startDeclaredInstanceTestControl(t, ctx, env, hub, sidecars, host)
+	call := serveDeclaredInstanceTools(t, control)
+	id := string(fieldbusStatusIDs[family])
+	type entry struct {
+		rctlWireDriver
+		Recovery json.RawMessage `json:"recovery"`
+	}
+	readRuntimeList := func() entry {
+		t.Helper()
+		result := call(mcp.RuntimeControlListTool, `{}`)
+		var list struct{ Drivers []entry }
+		if err := json.Unmarshal(result.data, &list); err != nil || result.isError {
+			t.Fatalf("runtime list = %+v, decode error = %v", result, err)
+		}
+		i := slices.IndexFunc(list.Drivers, func(got entry) bool { return got.DriverID == id })
+		if i < 0 {
+			t.Fatalf("runtime list is missing %s", id)
+		}
+		return list.Drivers[i]
+	}
+	assertRuntimeList := func(got entry, state life.ObservedState, reason life.ReasonCode, want *portal.ConfigDriverRecovery) {
+		t.Helper()
+		if got.ObservedState != string(state) || got.Reason != string(reason) {
+			t.Fatalf("runtime list %s = %s/%s, want %s/%s", id, got.ObservedState, got.Reason, state, reason)
+		}
+		if want == nil {
+			if got.Recovery != nil {
+				t.Fatalf("runtime list %s recovery = %s, want absent", id, got.Recovery)
+			}
+			return
+		}
+		var recovery portal.ConfigDriverRecovery
+		if err := json.Unmarshal(got.Recovery, &recovery); err != nil || recovery != *want {
+			t.Fatalf("runtime list %s recovery = %s, want %+v", id, got.Recovery, *want)
+		}
 	}
 
 	evidence := gatewayEvidenceSurface{tree: host.site.Tree()}
@@ -494,53 +535,67 @@ func testGatewayHostTerminalFailure(t *testing.T, family fieldbusFamily) {
 		assertReadable(ref, admitted[i])
 	}
 
-	affected := refs[family]
 	source := admitted[family]
+	assertRuntimeList(readRuntimeList(), life.ObservedRunning, life.ReasonNone, nil)
+	factory.absent.Store(true)
 	close(source.failed)
-	failed := waitForGatewayHostState(t, ctx, host, affected, life.ObservedFailed)
-	if failed.Reason != life.ReasonProviderUnavailable || failed.DesiredState != life.DesiredRunning ||
-		failed.Epoch != before[family].Epoch || failed.Generation != before[family].Generation || !source.fenced.Load() {
-		t.Fatalf("failed status = %+v, initial = %+v, fenced = %t", failed, before[family], source.fenced.Load())
-	}
-	assertUnavailable(affected, source)
-
-	// The host can publish an observed state before the terminal slot is pruned.
-	// A busy refusal leaves the desired revision unchanged.
-	setDesired := func(method life.Method, revision life.DesiredRevision) {
-		t.Helper()
-		for {
-			_, err := host.site.SetDesired(ctx, affected, method, revision)
-			if err == nil {
-				return
-			}
-			var refusal *life.Refusal
-			if !errors.As(err, &refusal) || refusal.Code != life.RefusalTransitionBusy {
-				t.Fatalf("%s for %s: %v", method, affected, err)
-			}
+	// Keep the fixture absent until the list has shown BACKOFF and at least one
+	// reopen has failed. A retry can advance while MCP reads the snapshot.
+	for {
+		status, changed, err := host.site.Watch(affected)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status.ObservedState == life.ObservedBackoff {
+			got := readRuntimeList()
 			select {
-			case <-ctx.Done():
-				t.Fatalf("%s for %s stayed busy until %v: %v", method, affected, ctx.Err(), err)
-			case <-time.After(time.Millisecond):
+			case <-changed:
+				continue
+			default:
+			}
+			if status.Reason != life.ReasonRetryScheduled || status.DesiredState != life.DesiredRunning ||
+				status.DesiredRevision != before[family].DesiredRevision || status.NextAttempt < 1 ||
+				status.NextAttemptUTC.IsZero() || !source.fenced.Load() {
+				t.Fatalf("backoff = %+v, initial = %+v, fenced = %t", status, before[family], source.fenced.Load())
+			}
+			class, cause := life.FailureClass("OTHER"), ""
+			if status.NextAttempt > 1 {
+				failure := (declaredRecoveryOpenError{}).FailureDetail()
+				class, cause = failure.Class, failure.Cause
+			} else if status.Epoch != before[family].Epoch || status.Generation != before[family].Generation {
+				t.Fatalf("first backoff = %+v, initial = %+v", status, before[family])
+			}
+			assertRuntimeList(got, life.ObservedBackoff, life.ReasonRetryScheduled, &portal.ConfigDriverRecovery{
+				Attempt: status.NextAttempt, NextAttemptAt: status.NextAttemptUTC.UTC().Format(time.RFC3339Nano),
+				LastFailureClass: string(class), LastFailureCause: cause,
+			})
+			assertUnavailable(affected, source)
+			t.Logf("runtime list %s showed BACKOFF with recovery attempt %d", id, status.NextAttempt)
+			if status.NextAttempt > 1 {
+				break
 			}
 		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			t.Fatalf("absent interface status = %+v, want another scheduled attempt: %v", status, ctx.Err())
+		}
 	}
-	setDesired(life.MethodStop, failed.DesiredRevision)
-	stopped := waitForGatewayHostState(t, ctx, host, affected, life.ObservedStopped)
+	factory.absent.Store(false)
+	recovered := waitForGatewayHostState(t, ctx, host, affected, life.ObservedRunning)
+	assertRuntimeList(readRuntimeList(), life.ObservedRunning, life.ReasonNone, nil)
+	replacement := <-factory.started[affected.Instance]
+	if recovered.DesiredRevision != before[family].DesiredRevision || replacement == source {
+		t.Fatalf("recovery did not replace the provider under the original desired revision: before %+v, after %+v", before[family], recovered)
+	}
 	if source.closes.Load() != 1 {
 		t.Fatalf("retired instance closed %d times", source.closes.Load())
-	}
-	assertUnavailable(affected, source)
-
-	setDesired(life.MethodStart, stopped.DesiredRevision)
-	restarted := waitForGatewayHostState(t, ctx, host, affected, life.ObservedRunning)
-	replacement := <-factory.started[affected.Instance]
-	if (restarted.Epoch == failed.Epoch && restarted.Generation == failed.Generation) || replacement == source {
-		t.Fatalf("restart reused retired generation: before %+v, after %+v", failed, restarted)
 	}
 	if err := source.registerValue(); !errors.Is(err, tree.ErrFenced) {
 		t.Fatalf("late retained value registration = %v, want fenced generation", err)
 	}
 	assertReadable(affected, replacement)
+	t.Logf("runtime list %s returned to RUNNING at the original desired revision", id)
 
 	for i, ref := range refs {
 		if ref == affected {
@@ -578,8 +633,10 @@ func waitForGatewayHostState(t *testing.T, ctx context.Context, host *gatewayHos
 // instance exercises the same SemReg interface without opening a receiver.
 type terminalProviderTestFactory struct {
 	driver.Factory
-	started map[driver.InstanceKey]chan *terminalProviderTestInstance
-	serial  atomic.Uint64
+	started  map[driver.InstanceKey]chan *terminalProviderTestInstance
+	affected driver.InstanceKey
+	absent   atomic.Bool
+	serial   atomic.Uint64
 }
 
 func (f *terminalProviderTestFactory) Construct(ctx context.Context, plan driver.InstancePlan) (driver.Instance, error) {
@@ -596,6 +653,7 @@ func (f *terminalProviderTestFactory) Construct(ctx context.Context, plan driver
 	}
 	return &terminalProviderTestInstance{
 		failed: make(chan struct{}), started: started, value: fmt.Sprintf("%s/%d", plan.Instance, f.serial.Add(1)),
+		absent: plan.Instance == f.affected && f.absent.Load(),
 	}, nil
 }
 
@@ -607,9 +665,13 @@ type terminalProviderTestInstance struct {
 	native  driver.NativeRegistry
 	root    driver.NodeRef
 	value   string
+	absent  bool
 }
 
 func (i *terminalProviderTestInstance) Start(ctx context.Context, session driver.Session) error {
+	if i.absent {
+		return declaredRecoveryOpenError{}
+	}
 	i.native = session.Native()
 	rooted, ok := i.native.(interface{ Root() driver.NodeRef })
 	if !ok {
