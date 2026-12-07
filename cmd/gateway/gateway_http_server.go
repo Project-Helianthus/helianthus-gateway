@@ -188,17 +188,6 @@ func (s declaredInstanceRuntimeControl) Get(id runtimecontrol.DriverID) (runtime
 	return s.Service.Get(id)
 }
 
-func (s declaredInstanceRuntimeControl) Control(ctx context.Context, method runtimecontrol.Method, body []byte) (runtimecontrol.DesiredView, error) {
-	request, err := runtimecontrol.ParseRequest(body)
-	if err != nil {
-		return runtimecontrol.DesiredView{}, err
-	}
-	if _, ok := s.declarations.refs[request.DriverID]; ok {
-		return runtimecontrol.DesiredView{}, mcp.ErrRuntimeControlFollowsHost
-	}
-	return s.Decide(ctx, method, request)
-}
-
 // registerHTTPPortalRoutes declares catalog availability at the same boundary
 // that mounts the real route, independently of Portal's in-process adapter.
 func registerHTTPPortalRoutes(mux *http.ServeMux, portalPath string, opts portal.Options, source catalogv1.SourceCapture) {

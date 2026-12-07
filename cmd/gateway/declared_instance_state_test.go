@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
@@ -60,7 +59,7 @@ func TestRuntimeListShowsAcceptedDeclaredInstance(t *testing.T) {
 			fieldbusInput := fmt.Sprintf(`[%s,{"interface":"declared-c","options":%s},
 				{"interface":"declared-d","options":{"profile":"unsupported-profile"}},
 				{"interface":"declared-e","options":{"profile":"unsupported-profile"}}]`, tc.entries, second.Options)
-			call, host := serveDeclaredInstanceTest(t, []life.Ref{fieldbusFailed, hostFailed, hostOtherKind},
+			call, _ := serveDeclaredInstanceTest(t, []life.Ref{fieldbusFailed, hostFailed, hostOtherKind},
 				"-fieldbus-instances="+fieldbusInput, "-host-instances="+hostInput)
 
 			runningID := "fieldbus.profile." + first.Instance
@@ -99,29 +98,6 @@ func TestRuntimeListShowsAcceptedDeclaredInstance(t *testing.T) {
 				}
 				if got := getDeclaredInstanceTest(t, call, expected.id); got.ObservedState != expected.state || got.Reason != expected.reason {
 					t.Errorf("runtime get %s = %s / %s, want %s / %s", expected.id, got.ObservedState, got.Reason, expected.state, expected.reason)
-				}
-			}
-			if t.Failed() {
-				return
-			}
-			for id, ref := range map[string]life.Ref{
-				runningID:                           {Driver: hostRunning.Driver, Instance: driver.InstanceKey(first.Instance)},
-				declaredInstanceTestID(hostRunning): hostRunning,
-			} {
-				entry := getDeclaredInstanceTest(t, call, id)
-				before, err := host.site.Snapshot(ref)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, tool := range []string{mcp.RuntimeControlStopTool, mcp.RuntimeControlStartTool, mcp.RuntimeControlRestartTool} {
-					result := call(tool, rctlMutationArgs(runtimecontrol.DriverID(id), entry.DesiredRevision))
-					if !result.isError || result.code != "FAILED_PRECONDITION" || result.message != "instance follows the host" || result.retriable {
-						t.Errorf("%s %s = %+v, want the host lifecycle refusal", tool, id, result)
-					}
-				}
-				after, err := host.site.Snapshot(ref)
-				if err != nil || after.ObservedState != life.ObservedRunning || after.Generation != before.Generation || after.DesiredRevision != before.DesiredRevision {
-					t.Errorf("host state changed after refusal: before %+v, after %+v, error %v", before, after, err)
 				}
 			}
 		})
@@ -233,6 +209,11 @@ func serveDeclaredInstanceTest(t *testing.T, unavailable []life.Ref, args ...str
 		}
 		return true
 	})
+	return serveDeclaredInstanceTools(t, control), host
+}
+
+func serveDeclaredInstanceTools(t *testing.T, control *gatewayRuntimeControl) func(string, string) rctlToolResult {
+	t.Helper()
 	server, err := mcp.NewServer(emptyMCPRegistry{}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -250,7 +231,7 @@ func serveDeclaredInstanceTest(t *testing.T, unavailable []life.Ref, args ...str
 			t.Fatalf("%s: %+v", name, rpcErr)
 		}
 		return rctlDecodeTool(t, result)
-	}, host
+	}
 }
 
 type declaredInstanceTestFactory struct {

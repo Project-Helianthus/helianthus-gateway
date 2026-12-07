@@ -49,8 +49,6 @@ type RuntimeControlService interface {
 var (
 	errRuntimeControlServerMissing = errors.New("runtime control tools need an MCP server")
 	errRuntimeControlRegistered    = errors.New("runtime control tools are already registered")
-	// ErrRuntimeControlFollowsHost refuses lifecycle requests for a host-owned instance.
-	ErrRuntimeControlFollowsHost = errors.New("instance follows the host")
 )
 
 // RegisterRuntimeControlTools appends the five lifecycle tools to the ordinary
@@ -383,9 +381,6 @@ func runtimeControlInternalError() *runtimeControlToolError {
 // runtimeControlFailure maps a service error to its envelope error and data.
 // Only REVISION_CONFLICT carries data: the refusal's cached desired view.
 func runtimeControlFailure(err error) (any, *runtimeControlToolError) {
-	if errors.Is(err, ErrRuntimeControlFollowsHost) {
-		return nil, &runtimeControlToolError{code: string(runtimecontrol.RefusalFailedPrecondition), message: ErrRuntimeControlFollowsHost.Error()}
-	}
 	var refusal *runtimecontrol.Refusal
 	if errors.As(err, &refusal) && refusal != nil {
 		toolErr := runtimeControlRefusalError(refusal)
