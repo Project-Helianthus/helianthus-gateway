@@ -14,6 +14,7 @@ import (
 
 	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
@@ -175,6 +176,23 @@ func serveDeclaredInstanceTest(t *testing.T, unavailable []life.Ref, args ...str
 			waitForGatewayHostState(t, ctx, host, plan.Ref, life.ObservedRunning)
 		}
 	}
+	control := startDeclaredInstanceTestControl(t, ctx, env, hub, sidecars, host)
+	service := control.Service()
+	env.waitFor("declaration refusals", func() bool {
+		for _, entry := range service.List().Drivers {
+			if strings.HasPrefix(string(entry.DriverID), "fieldbus.") || strings.HasPrefix(string(entry.DriverID), "host.") {
+				if entry.ObservedState != drivermanager.ObservedFailed {
+					return false
+				}
+			}
+		}
+		return true
+	})
+	return serveDeclaredInstanceTools(t, control), host
+}
+
+func startDeclaredInstanceTestControl(t *testing.T, ctx context.Context, env *rctlEnv, hub *semhub.Hub, sidecars *managedSidecars, host *gatewayHost) *gatewayRuntimeControl {
+	t.Helper()
 	bindGatewayComposedSurfaces(host, nil)
 	t.Cleanup(resetGatewayComposedSurfaces)
 	store := runtimestate.New(runtimestate.Options{Path: env.statePath})
@@ -195,21 +213,10 @@ func serveDeclaredInstanceTest(t *testing.T, unavailable []life.Ref, args ...str
 			t.Error(err)
 		}
 	})
-	service := control.Service()
-	if service == nil {
+	if control.Service() == nil {
 		t.Fatal("runtime control service did not start")
 	}
-	env.waitFor("declaration refusals", func() bool {
-		for _, entry := range service.List().Drivers {
-			if strings.HasPrefix(string(entry.DriverID), "fieldbus.") || strings.HasPrefix(string(entry.DriverID), "host.") {
-				if entry.ObservedState != drivermanager.ObservedFailed {
-					return false
-				}
-			}
-		}
-		return true
-	})
-	return serveDeclaredInstanceTools(t, control), host
+	return control
 }
 
 func serveDeclaredInstanceTools(t *testing.T, control *gatewayRuntimeControl) func(string, string) rctlToolResult {
