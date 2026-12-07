@@ -5,7 +5,7 @@ set -euo pipefail
 # This intentionally consumes neither a sibling checkout nor native hardware.
 docs_repo="https://github.com/Project-Helianthus/helianthus-docs-semantic.git"
 docs_commit="88a422896e1dc8c45a6bf629f08b8bff6115c009"
-semreg_commit="92234144c391e261217d6c18b7f29045f3327fb1"
+semreg_commit="6a375f14f141e09f2cac8b0535ebc7372bbcd770"
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/helianthus-tesla-evse-semreg.XXXXXX")"
 trap 'rm -rf "$tmp_dir"' EXIT
 
