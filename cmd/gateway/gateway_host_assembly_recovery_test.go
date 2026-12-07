@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
@@ -158,9 +159,18 @@ func TestDeclaredInstanceRuntimeRecovery(t *testing.T) {
 	}
 	running := waitForGatewayHostState(t, ctx, host, ref, life.ObservedRunning)
 	assertView(id, life.ObservedRunning, life.ReasonNone, nil)
-	if _, err := host.site.SetDesired(ctx, ref, life.MethodRestart, running.DesiredRevision); err != nil {
-		t.Fatal(err)
-	}
+	// RUNNING can be published before the first restart releases its work slot.
+	env.waitFor("second restart admission", func() bool {
+		_, err := host.site.SetDesired(ctx, ref, life.MethodRestart, running.DesiredRevision)
+		var refusal *life.Refusal
+		if errors.As(err, &refusal) && refusal.Code == life.RefusalTransitionBusy {
+			return false
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return true
+	})
 	failed := waitForGatewayHostState(t, ctx, host, ref, life.ObservedFailed)
 	assertView(id, life.ObservedFailed, failed.Reason, nil)
 }
