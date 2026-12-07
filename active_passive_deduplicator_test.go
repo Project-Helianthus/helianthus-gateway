@@ -8,6 +8,56 @@ import (
 	"github.com/Project-Helianthus/helianthus-ebusgo/protocol"
 )
 
+func TestActivePassiveDeduplicator_ForwardsLentBusEventsAfterHandling(t *testing.T) {
+	deduplicator := newTestDeduplicator(t)
+	request, response := directTransactionPair()
+	events := []protocol.BusEvent{
+		{Kind: protocol.BusEventEchoMismatch, Byte: protocol.SymbolSyn, ByteKnown: true, EchoWasEscaped: true},
+		activeAttemptEvent(request, response),
+		{Kind: protocol.BusEventObserverFault, Outcome: protocol.BusOutcomeObserverFault},
+	}
+	var forwarded []protocol.BusEvent
+	detach := deduplicator.AttachLentLane(func(value any) error {
+		event, ok := value.(protocol.BusEvent)
+		if !ok {
+			t.Fatalf("lent value = %T; want protocol.BusEvent", value)
+		}
+		if event.Kind == protocol.BusEventAttemptComplete {
+			local := deduplicator.LocalAddressSnapshot()
+			if !local.Known || local.Address != request.Source {
+				t.Errorf("local address at forwarding = %+v; want source %d", local, request.Source)
+			}
+			if !event.HasRequest || !event.HasResponse || !sameLentTestFrame(event.Request, request) || !sameLentTestFrame(event.Response, response) {
+				t.Errorf("lent exchange = %+v; want the original request and response", event)
+			}
+		}
+		forwarded = append(forwarded, event)
+		return ErrSourceSelectionBusInquiryUnsupported
+	}, nil)
+	for _, event := range events {
+		if err := deduplicator.OnBusEvent(event); err != nil {
+			t.Fatalf("OnBusEvent(%v) error = %v", event.Kind, err)
+		}
+	}
+	detach()
+	_ = deduplicator.OnBusEvent(events[0])
+	if len(forwarded) != len(events) {
+		t.Fatalf("forwarded %d events; want %d", len(forwarded), len(events))
+	}
+	for index, want := range events {
+		got := forwarded[index]
+		if got.Kind != want.Kind || got.Outcome != want.Outcome || got.FrameType != want.FrameType ||
+			got.Byte != want.Byte || got.ByteKnown != want.ByteKnown || got.EchoWasEscaped != want.EchoWasEscaped {
+			t.Errorf("forwarded event %d = %+v; want %+v", index, got, want)
+		}
+	}
+}
+
+func sameLentTestFrame(got, want protocol.Frame) bool {
+	return got.Source == want.Source && got.Target == want.Target && got.Primary == want.Primary &&
+		got.Secondary == want.Secondary && string(got.Data) == string(want.Data)
+}
+
 func TestActivePassiveDeduplicator_DefaultBudgetsStayFrozenToM1Envelope(t *testing.T) {
 	cfg := DefaultConfig()
 

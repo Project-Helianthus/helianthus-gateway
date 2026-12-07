@@ -46,6 +46,178 @@ func (recorder *passiveEventRecorder) snapshot() []PassiveTapEvent {
 	return append([]PassiveTapEvent(nil), recorder.events...)
 }
 
+type lentSymbolTestTransport struct {
+	transport.RawTransport
+	events  []transport.StreamEvent
+	timeout bool
+}
+
+func (tr *lentSymbolTestTransport) ReadEvent() (transport.StreamEvent, error) {
+	if !tr.timeout {
+		tr.timeout = true
+		_, err := tr.ReadByte()
+		return transport.StreamEvent{}, err
+	}
+	if len(tr.events) == 0 {
+		return transport.StreamEvent{}, io.EOF
+	}
+	event := tr.events[0]
+	tr.events = tr.events[1:]
+	return event, nil
+}
+
+func TestPassiveBusTap_ForwardsLentSymbolsAndBoundaries(t *testing.T) {
+	client, server := net.Pipe()
+	t.Cleanup(func() { _ = client.Close() })
+	t.Cleanup(func() { _ = server.Close() })
+	ctx := context.Background()
+	cfg := DefaultConfig()
+	cfg.TransportConfig = TransportConfig{
+		Protocol:    TransportTCPPlain,
+		Network:     "tcp",
+		Address:     "synthetic",
+		ReadTimeout: time.Millisecond,
+		Dial: func(context.Context, string, string, time.Duration) (net.Conn, error) {
+			return client, nil
+		},
+	}
+	recorder := newPassiveEventRecorder()
+	tap := &PassiveBusTap{
+		ctx: ctx, cfg: cfg, consumer: recorder,
+		wrap: func(inner transport.RawTransport) transport.RawTransport {
+			return &lentSymbolTestTransport{RawTransport: inner, events: []transport.StreamEvent{
+				{Kind: transport.StreamEventByte, Byte: protocol.SymbolSyn},
+				{Kind: transport.StreamEventByte, Byte: protocol.SymbolEscape},
+				{Kind: transport.StreamEventByte, Byte: 1},
+				{Kind: transport.StreamEventByte, Byte: protocol.SymbolEscape},
+				{Kind: transport.StreamEventByte, Byte: protocol.SymbolSyn},
+				{Kind: transport.StreamEventReset},
+			}}
+		},
+	}
+	reconstructor := newPassiveTransactionReconstructorCore(cfg)
+	reconstructor.tap = tap
+	deduplicator := newTestDeduplicator(t)
+	if err := deduplicator.AttachReconstructor(ctx, reconstructor); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = deduplicator.Close() })
+
+	type delivered struct {
+		original PassiveTapEventKind
+		forward  transport.StreamEvent
+	}
+	var got []delivered
+	detach := deduplicator.AttachLentLane(nil, func(value any) {
+		event, ok := value.(transport.StreamEvent)
+		if !ok {
+			t.Fatalf("lent value = %T; want transport.StreamEvent", value)
+		}
+		native := recorder.snapshot()
+		if len(native) == 0 {
+			t.Fatal("lent callback ran before the tap consumer")
+		}
+		got = append(got, delivered{native[len(native)-1].Kind, event})
+	})
+	defer detach()
+	if err := tap.connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	err := tap.readLoop(tap.currentTransport())
+	tap.closeCurrentTransport()
+	if err != io.EOF {
+		t.Fatalf("tap read loop = %v; want EOF", err)
+	}
+	tap.recordDisconnect(err, PassiveEndpointStateTemporarilyDisconnected)
+	if count := countPassiveEventKind(recorder.snapshot(), PassiveTapEventReadTimeout); count != 1 {
+		t.Fatalf("tap consumer got %d read timeouts; want 1", count)
+	}
+	reset := transport.StreamEvent{Kind: transport.StreamEventReset}
+	want := []delivered{
+		{PassiveTapEventConnected, reset},
+		{PassiveTapEventSymbol, transport.StreamEvent{Kind: transport.StreamEventByte, Byte: protocol.SymbolSyn}},
+		{PassiveTapEventSymbol, transport.StreamEvent{Kind: transport.StreamEventByte, Byte: protocol.SymbolSyn, WasEscaped: true}},
+		{PassiveTapEventDecodeFault, reset},
+		{PassiveTapEventReset, reset},
+		{PassiveTapEventDisconnected, reset},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("lent events = %+v; want %+v", got, want)
+	}
+	for index, expected := range want {
+		if got[index] != expected {
+			t.Errorf("lent event %d = %+v; want %+v", index, got[index], expected)
+		}
+	}
+}
+
+func TestActivePassiveDeduplicator_DetachWaitsForBothLentCallbacks(t *testing.T) {
+	tap := &PassiveBusTap{consumer: newPassiveEventRecorder()}
+	reconstructor := newPassiveTransactionReconstructorCore(DefaultConfig())
+	reconstructor.tap = tap
+	deduplicator := newTestDeduplicator(t)
+	if err := deduplicator.AttachReconstructor(context.Background(), reconstructor); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = deduplicator.Close() })
+
+	for _, lane := range []struct {
+		name string
+		emit func()
+	}{
+		{"bus event", func() { _ = deduplicator.OnBusEvent(protocol.BusEvent{}) }},
+		{"passive symbol", func() { tap.emit(PassiveTapEvent{Kind: PassiveTapEventSymbol}) }},
+	} {
+		t.Run(lane.name, func(t *testing.T) {
+			entered := make(chan struct{}, 2)
+			release := make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			wait := func(any) {
+				entered <- struct{}{}
+				<-release
+			}
+			detach := deduplicator.AttachLentLane(func(event any) error { wait(event); return nil }, wait)
+			emitted := make(chan struct{})
+			go func() {
+				defer close(emitted)
+				lane.emit()
+			}()
+			select {
+			case <-entered:
+			case <-time.After(time.Second):
+				t.Fatal("lent callback did not start")
+			}
+
+			started, detached := make(chan struct{}), make(chan struct{})
+			go func() {
+				close(started)
+				detach()
+				close(detached)
+			}()
+			<-started
+			select {
+			case <-detached:
+				t.Fatal("detach returned with a lent callback in flight")
+			case <-time.After(25 * time.Millisecond):
+			}
+			unblock()
+			select {
+			case <-detached:
+			case <-time.After(time.Second):
+				t.Fatal("detach did not return after the callback finished")
+			}
+			<-emitted
+			lane.emit()
+			select {
+			case <-entered:
+				t.Fatal("lent callback ran after detach returned")
+			default:
+			}
+		})
+	}
+}
+
 func TestStartPassiveBusTapRejectsEbusdTCP(t *testing.T) {
 	t.Parallel()
 

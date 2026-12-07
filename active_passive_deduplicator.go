@@ -194,6 +194,11 @@ type recoveryState struct {
 	PassiveEvidence int
 }
 
+type lentLane struct {
+	busEvent func(event any) error
+	symbol   func(event any)
+}
+
 type ActivePassiveDeduplicator struct {
 	cfg     Config
 	nowFunc func() time.Time
@@ -203,6 +208,9 @@ type ActivePassiveDeduplicator struct {
 	cancel        context.CancelFunc
 	wg            sync.WaitGroup
 	reconstructor *PassiveTransactionReconstructor
+
+	lentLaneMu sync.RWMutex
+	lentLane   *lentLane
 
 	mu           sync.Mutex
 	currentEpoch uint64
@@ -369,6 +377,31 @@ func defaultDedupSubscriberBuffer(priority DedupSubscriberPriority) int {
 	return defaultDedupNonCriticalSubscriberBuffer
 }
 
+// AttachLentLane forwards events until the returned function detaches the lane
+// and waits for its callbacks to finish.
+func (deduplicator *ActivePassiveDeduplicator) AttachLentLane(busEvent func(event any) error, symbol func(event any)) (detach func()) {
+	lane := &lentLane{busEvent: busEvent, symbol: symbol}
+	deduplicator.lentLaneMu.Lock()
+	deduplicator.lentLane = lane
+	deduplicator.lentLaneMu.Unlock()
+
+	return func() {
+		deduplicator.lentLaneMu.Lock()
+		defer deduplicator.lentLaneMu.Unlock()
+		if deduplicator.lentLane == lane {
+			deduplicator.lentLane = nil
+		}
+	}
+}
+
+func (deduplicator *ActivePassiveDeduplicator) forwardLentSymbol(event any) {
+	deduplicator.lentLaneMu.RLock()
+	defer deduplicator.lentLaneMu.RUnlock()
+	if lane := deduplicator.lentLane; lane != nil && lane.symbol != nil {
+		lane.symbol(event)
+	}
+}
+
 func (deduplicator *ActivePassiveDeduplicator) AttachReconstructor(ctx context.Context, reconstructor *PassiveTransactionReconstructor) error {
 	if deduplicator == nil {
 		return fmt.Errorf("deduplicator missing: %w", ebuserrors.ErrInvalidPayload)
@@ -390,6 +423,9 @@ func (deduplicator *ActivePassiveDeduplicator) AttachReconstructor(ctx context.C
 	deduplicator.ctx = dedupCtx
 	deduplicator.cancel = cancel
 	deduplicator.reconstructor = reconstructor
+	if reconstructor.tap != nil {
+		reconstructor.tap.SetLentSymbolSink(deduplicator.forwardLentSymbol)
+	}
 
 	deduplicator.wg.Add(2)
 	go deduplicator.runPassiveLoop()
@@ -494,6 +530,12 @@ func (deduplicator *ActivePassiveDeduplicator) OnBusEvent(event protocol.BusEven
 	now := deduplicator.now()
 	outputs := deduplicator.handleBusEvent(event, now)
 	deduplicator.publishAll(outputs)
+
+	deduplicator.lentLaneMu.RLock()
+	defer deduplicator.lentLaneMu.RUnlock()
+	if lane := deduplicator.lentLane; lane != nil && lane.busEvent != nil {
+		_ = lane.busEvent(event)
+	}
 	return nil
 }
 
