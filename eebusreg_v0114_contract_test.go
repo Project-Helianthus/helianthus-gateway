@@ -39,9 +39,9 @@ func TestIssue819ReleasedEEBusDependencyClosure(t *testing.T) {
 	}
 
 	want := map[string]string{
-		eebusregModule: "v0.1.37-0.20261207172329-dc4c5cc20b8f",
+		eebusregModule: "v0.1.37-0.20261207214701-f7637623a94f",
 		eebusgoModule:  "v0.7.1-helianthus.21.0.20261203081530-53f7a0275cd4",
-		shipgoModule:   "v0.6.1-helianthus.19.0.20261207141802-092cda19bf30",
+		shipgoModule:   "v0.6.1-helianthus.19.0.20261207170400-182d1b2644c1",
 		spinegoModule:  "v0.7.1-helianthus.9.0.20261207140335-0aa4fbdcfae2",
 	}
 	declared := make(map[string]string, len(want))
