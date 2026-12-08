@@ -39,7 +39,7 @@ func TestIssue819ReleasedEEBusDependencyClosure(t *testing.T) {
 	}
 
 	want := map[string]string{
-		eebusregModule: "v0.1.37-0.20261207214701-f7637623a94f",
+		eebusregModule: "v0.1.37-0.20261208001455-8abd35960ed6",
 		eebusgoModule:  "v0.7.1-helianthus.21.0.20261203081530-53f7a0275cd4",
 		shipgoModule:   "v0.6.1-helianthus.19.0.20261207170400-182d1b2644c1",
 		spinegoModule:  "v0.7.1-helianthus.9.0.20261207140335-0aa4fbdcfae2",

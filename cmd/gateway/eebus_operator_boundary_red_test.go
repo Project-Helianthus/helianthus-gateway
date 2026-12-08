@@ -22,7 +22,7 @@ func TestIssue819ReleasedDependencyClosurePinsEEBusregV0135(t *testing.T) {
 	defer func() { _ = goMod.Close() }()
 
 	const module = "github.com/Project-Helianthus/helianthus-eebusreg"
-	const version = "v0.1.37-0.20261207214701-f7637623a94f"
+	const version = "v0.1.37-0.20261208001455-8abd35960ed6"
 	var versions []string
 	scanner := bufio.NewScanner(goMod)
 	for scanner.Scan() {
