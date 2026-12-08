@@ -113,6 +113,71 @@ func TestDriversPlanDocumentedHostDeclaration(t *testing.T) {
 	t.Logf("planned = %v, unmatched = %v", enabledHostRefs(host), host.Unmatched())
 }
 
+func TestDriversPlanPeerHostDeclaration(t *testing.T) {
+	const kind = "ee" + "bus-inbound"
+	const instance = "peer-east"
+	factories := gatewayDriverFactories()
+	if len(factories) != 3 {
+		t.Fatalf("registered factories = %d, want three", len(factories))
+	}
+	kinds := factories[2].Descriptor().Kinds
+	if len(kinds) != 1 || string(kinds[0]) != kind {
+		t.Fatalf("peer factory kinds = %v, want only %q", kinds, kind)
+	}
+	peerRef := kind + "/" + instance
+	stateRoot := t.TempDir() + "/peer-state"
+	peer := fmt.Sprintf(`{"kind":%q,"instance":%q,"transport":{},"options":{
+		"Enabled":true,"StateRoot":%q,"Interface":"test-peer",
+		"ListenAddress":"192.0.2.10:4711","PairingPolicy":"closed"}}`, kind, instance, stateRoot)
+	var siblings []json.RawMessage
+	if err := json.Unmarshal(readHostDeclarations(t, "read.json"), &siblings); err != nil || len(siblings) != 1 {
+		t.Fatalf("expected one sibling declaration: %v", err)
+	}
+	sibling := string(siblings[0])
+	refused := strings.Replace(peer, `"PairingPolicy":"closed"`, `"PairingPolicy":"open"`, 1)
+	for _, tc := range []struct {
+		name            string
+		input           string
+		want            string
+		wantRefusal     bool
+		compareBaseline bool
+	}{
+		{name: "peer only", input: peer, want: peerRef},
+		{name: "existing plan", input: sibling, want: "modbusreg/evse-east", compareBaseline: true},
+		{name: "refused peer", input: refused + "," + sibling, want: "modbusreg/evse-east", wantRefusal: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sidecars := composeHostDeclarations(t, "["+tc.input+"]")
+			if tc.wantRefusal {
+				assertHostConfigurationRefusal(t, sidecars, kind, instance)
+			}
+			host := openPlannedHostForTest(t, sidecars.hostInstances, gatewayDriverFactories()...)
+			if got, unmatched := enabledHostRefs(host), host.Unmatched(); !slices.Equal(got, []string{tc.want}) || len(unmatched) != 0 {
+				t.Fatalf("enabled plan = %v, unmatched = %v, want only %s enabled", got, unmatched, tc.want)
+			}
+			if tc.compareBaseline {
+				baseline := openPlannedHostForTest(t, sidecars.hostInstances, gatewayDriverFactories()[:2]...)
+				if got, want := host.planned(), baseline.planned(); !slices.Equal(got, want) {
+					t.Fatalf("planned instances = %v, want baseline %v", got, want)
+				}
+			}
+			var wantPeerPlans []string
+			if tc.want == peerRef {
+				wantPeerPlans = []string{peerRef}
+			}
+			peerPlans := slices.DeleteFunc(host.planned(), func(ref string) bool {
+				return !strings.HasPrefix(ref, kind+"/")
+			})
+			if !slices.Equal(peerPlans, wantPeerPlans) {
+				t.Fatalf("peer plan = %v, want %v", peerPlans, wantPeerPlans)
+			}
+			if _, err := os.Stat(stateRoot); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("planning touched the peer state root: %v", err)
+			}
+		})
+	}
+}
+
 func TestDriversHostPlanRefusalsAndUnmatched(t *testing.T) {
 	refused := readHostDeclarations(t, "refused.json")
 	_, fs := parseGatewayFlagSet(t, "-host-instances="+string(refused))
