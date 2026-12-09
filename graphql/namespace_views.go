@@ -15,11 +15,12 @@ import (
 
 var namespaceViewName = regexp.MustCompile(`^[_A-Za-z][_0-9A-Za-z]*$`)
 
-// namespaceViewRoot is the source of a view's root record: its fields read the
-// bound members of one cut, and nothing else.
-type namespaceViewRoot struct {
-	cut    *tree.TreeCut
-	record tree.ViewRecord
+// namespaceViewSource keeps the view binding when traversing embedded records.
+type namespaceViewSource struct {
+	cut      *tree.TreeCut
+	ref      tree.Ref
+	record   tree.ViewRecord
+	embedded map[string]any
 }
 
 type namespaceViewTypes struct {
@@ -93,7 +94,7 @@ func namespaceViewFields(query, mutation gql.Fields, cut *tree.TreeCut, views []
 	type group struct {
 		namespace driver.NamespaceID
 		root      string
-		instances map[driver.InstanceKey]*tree.ViewDescription
+		instances map[driver.InstanceKey]tree.Descriptor
 		problem   string
 	}
 	groups := map[string]*group{}
@@ -104,12 +105,12 @@ func namespaceViewFields(query, mutation gql.Fields, cut *tree.TreeCut, views []
 		name := string(d.Namespace) + "_view_" + d.View.Root
 		g := groups[name]
 		if g == nil {
-			g = &group{namespace: d.Namespace, root: d.View.Root, instances: map[driver.InstanceKey]*tree.ViewDescription{}}
+			g = &group{namespace: d.Namespace, root: d.View.Root, instances: map[driver.InstanceKey]tree.Descriptor{}}
 			groups[name] = g
 		} else if g.namespace != d.Namespace || g.root != d.View.Root {
 			g.problem = "two declarations share the field name " + name
 		}
-		g.instances[d.Instance.Instance] = d.View
+		g.instances[d.Instance.Instance] = d
 		if !namespaceViewName.MatchString(name) && g.problem == "" {
 			g.problem = "view root is not a GraphQL name: " + d.View.Root
 		}
@@ -143,13 +144,13 @@ func namespaceViewFields(query, mutation gql.Fields, cut *tree.TreeCut, views []
 			Type: root,
 			Args: gql.FieldConfigArgument{"instance": &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)}},
 			Resolve: func(p gql.ResolveParams) (any, error) {
-				view := views[driver.InstanceKey(p.Args["instance"].(string))]
-				if view == nil {
+				d := views[driver.InstanceKey(p.Args["instance"].(string))]
+				if d.View == nil {
 					return nil, namespaceErrorFrom(&semreg.Error{ID: semreg.DanglingReference, Detail: "no such view instance"})
 				}
-				for _, record := range view.Records {
-					if record.Name == view.Root {
-						return namespaceViewRoot{cut: cut, record: record}, nil
+				for _, record := range d.View.Records {
+					if record.Name == d.View.Root {
+						return namespaceViewSource{cut: cut, ref: d.Ref, record: record}, nil
 					}
 				}
 				return nil, namespaceInvalid("view root is not declared")
@@ -162,9 +163,10 @@ func namespaceViewFields(query, mutation gql.Fields, cut *tree.TreeCut, views []
 // admit checks one group against the records already held and builds its
 // types. It returns the reason the group cannot be served, and leaves the held
 // records and types untouched in that case.
-func (t *namespaceViewTypes) admit(instances map[driver.InstanceKey]*tree.ViewDescription, shape **tree.ViewDescription, name string) string {
+func (t *namespaceViewTypes) admit(instances map[driver.InstanceKey]tree.Descriptor, shape **tree.ViewDescription, name string) string {
 	pending := map[string]tree.ViewRecord{}
-	for _, view := range instances {
+	for _, d := range instances {
+		view := d.View
 		if *shape == nil {
 			*shape = view
 		} else if !reflect.DeepEqual(viewShapeOnly(*shape), viewShapeOnly(view)) {
@@ -205,7 +207,7 @@ func (t *namespaceViewTypes) admit(instances map[driver.InstanceKey]*tree.ViewDe
 func viewRecordShape(r tree.ViewRecord) tree.ViewRecord {
 	out := tree.ViewRecord{Name: r.Name, Fields: make([]tree.ViewField, len(r.Fields))}
 	for i, f := range r.Fields {
-		out.Fields[i] = tree.ViewField{Name: f.Name, Type: f.Type, Unit: f.Unit}
+		out.Fields[i] = tree.ViewField{Name: f.Name, Type: f.Type, Unit: f.Unit, Inputs: f.Inputs}
 	}
 	return out
 }
@@ -235,11 +237,31 @@ func (t *namespaceViewTypes) object(name string) (*gql.Object, error) {
 	if len(record.Fields) == 0 {
 		return nil, namespaceInvalid("view record declares no fields: " + name)
 	}
+	args := make(map[string]gql.FieldConfigArgument)
+	for _, f := range record.Fields {
+		if !namespaceViewName.MatchString(f.Name) {
+			return nil, namespaceInvalid("view field is not a GraphQL name: " + f.Name)
+		}
+		if len(f.Inputs) == 0 {
+			continue
+		}
+		fieldArgs := make(gql.FieldConfigArgument, len(f.Inputs))
+		for _, input := range f.Inputs {
+			if !namespaceViewName.MatchString(input.Name) {
+				return nil, namespaceInvalid("view input is not a GraphQL name: " + input.Name)
+			}
+			if input.Type != driver.ViewInputInt32 {
+				return nil, namespaceInvalid("view input type is not served: " + string(input.Type))
+			}
+			fieldArgs[input.Name] = &gql.ArgumentConfig{Type: gql.Int}
+		}
+		args[f.Name] = fieldArgs
+	}
 	object := gql.NewObject(gql.ObjectConfig{Name: name, Fields: gql.FieldsThunk(func() gql.Fields {
 		fields := make(gql.Fields, len(record.Fields))
 		for _, f := range record.Fields {
 			out, _ := t.output(f.Type)
-			field := &gql.Field{Type: out, Resolve: namespaceViewResolve(f)}
+			field := &gql.Field{Type: out, Args: args[f.Name], Resolve: namespaceViewResolve(f)}
 			if f.Unit != "" {
 				field.Description = "unit: " + f.Unit
 			}
@@ -249,10 +271,6 @@ func (t *namespaceViewTypes) object(name string) (*gql.Object, error) {
 	})})
 	t.objects[name] = object
 	for _, f := range record.Fields {
-		if !namespaceViewName.MatchString(f.Name) {
-			delete(t.objects, name)
-			return nil, namespaceInvalid("view field is not a GraphQL name: " + f.Name)
-		}
 		if _, err := t.output(f.Type); err != nil {
 			delete(t.objects, name)
 			return nil, err
@@ -294,39 +312,58 @@ func (t *namespaceViewTypes) output(typ driver.ViewType) (gql.Output, error) {
 
 func namespaceViewResolve(f tree.ViewField) gql.FieldResolveFn {
 	return func(p gql.ResolveParams) (any, error) {
-		switch source := p.Source.(type) {
-		case namespaceViewRoot:
-			for _, bound := range source.record.Fields {
-				if bound.Name != f.Name {
+		source, ok := p.Source.(namespaceViewSource)
+		if !ok {
+			return nil, nil
+		}
+		if len(f.Inputs) != 0 {
+			var args []tree.ViewArgument
+			for _, input := range f.Inputs {
+				raw := p.Args[input.Name]
+				if raw == nil {
 					continue
 				}
-				value, err := source.cut.Read(p.Context, bound.Member, tree.ReadOptions{})
+				encoded, err := json.Marshal(raw)
 				if err != nil {
-					return nil, namespaceErrorFrom(err)
+					return nil, namespaceInvalid("view input is not JSON: " + input.Name)
 				}
-				return namespaceViewDecode(f, value.Encoded)
+				args = append(args, tree.ViewArgument{Name: input.Name, Value: encoded})
 			}
-			return nil, nil
-		case map[string]any:
-			return namespaceViewCoerce(f.Name, f.Type, source[f.Name])
+			value, err := source.cut.ReadView(p.Context, source.ref, source.record.Name, f.Name, args)
+			if err != nil {
+				return nil, namespaceErrorFrom(err)
+			}
+			return source.decode(f, value.Encoded)
+		}
+		if source.embedded != nil {
+			return source.coerce(f.Name, f.Type, source.embedded[f.Name])
+		}
+		for _, bound := range source.record.Fields {
+			if bound.Name != f.Name {
+				continue
+			}
+			value, err := source.cut.Read(p.Context, bound.Member, tree.ReadOptions{})
+			if err != nil {
+				return nil, namespaceErrorFrom(err)
+			}
+			return source.decode(f, value.Encoded)
 		}
 		return nil, nil
 	}
 }
 
-func namespaceViewDecode(f tree.ViewField, encoded []byte) (any, error) {
+func (s namespaceViewSource) decode(f tree.ViewField, encoded []byte) (any, error) {
 	var raw any
 	decoder := json.NewDecoder(bytes.NewReader(encoded))
 	decoder.UseNumber()
 	if err := decoder.Decode(&raw); err != nil {
 		return nil, namespaceInvalid("view member is not JSON for " + f.Name)
 	}
-	return namespaceViewCoerce(f.Name, f.Type, raw)
+	return s.coerce(f.Name, f.Type, raw)
 }
 
-// A record-typed value is the member's JSON object; its nested fields are the
-// object's members of the same names.
-func namespaceViewCoerce(name string, typ driver.ViewType, raw any) (any, error) {
+// Embedded records retain their JSON values for fields without declared inputs.
+func (s namespaceViewSource) coerce(name string, typ driver.ViewType, raw any) (any, error) {
 	if raw == nil {
 		if typ.Nullable {
 			return nil, nil
@@ -342,7 +379,7 @@ func namespaceViewCoerce(name string, typ driver.ViewType, raw any) (any, error)
 		element.List, element.Nullable = false, false
 		out := make([]any, len(items))
 		for i, item := range items {
-			v, err := namespaceViewCoerce(name, element, item)
+			v, err := s.coerce(name, element, item)
 			if err != nil {
 				return nil, err
 			}
@@ -354,7 +391,7 @@ func namespaceViewCoerce(name string, typ driver.ViewType, raw any) (any, error)
 	switch {
 	case typ.Record:
 		if object, ok := raw.(map[string]any); ok {
-			return object, nil
+			return namespaceViewSource{cut: s.cut, ref: s.ref, record: tree.ViewRecord{Name: typ.Name}, embedded: object}, nil
 		}
 	case typ.Name == "String":
 		if s, ok := raw.(string); ok {

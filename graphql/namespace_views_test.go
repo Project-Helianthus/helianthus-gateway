@@ -115,6 +115,120 @@ func viewJSON(t *testing.T, result *gql.Result) string {
 	return string(out)
 }
 
+func TestNamespaceViewDeclaredInputs(t *testing.T) {
+	f := newViewFixture(t, viewFixtureOnlyNamespace("sample", "one"), func(f *viewFixture, bind map[string]viewBinding) {
+		b := bind["sample/one"]
+		inputField := func(name, local, label string) driver.ViewField {
+			return driver.ViewField{
+				Name: name, Type: viewScalar("String", false), Member: f.publish(t, b, local, label),
+				Inputs: []driver.ViewInput{{Name: "limit", Type: driver.ViewInputInt32}},
+				Project: func(retained []byte, inputs driver.ViewInputs) ([]byte, error) {
+					limit, present := inputs["limit"]
+					if !present {
+						limit = 2
+					}
+					return json.Marshal(fmt.Sprintf("%s:%d", retained, limit))
+				},
+			}
+		}
+		details := f.publish(t, b, "details", `{"label":"embedded","amount":"unprojected","other":"unprojected"}`)
+		nested := driver.ViewRecord{Name: "details", Fields: []driver.ViewField{
+			{Name: "label", Type: viewScalar("String", false), Member: details},
+			inputField("amount", "nested_amount", "4"),
+			inputField("other", "nested_other", "7"),
+		}}
+		root := driver.ViewRecord{Name: "reading", Fields: []driver.ViewField{
+			{Name: "details", Type: viewRecordOf("details", false, false), Member: details},
+			inputField("amount", "root_amount", "9"),
+		}}
+		namespaceMust(t, b.reg.View(driver.ViewSpec{Root: root.Name, Records: []driver.ViewRecord{root, nested}}))
+	})
+	schema := f.schema(t)
+	introspection := namespaceExecute(f.ctx, schema, `{
+		__type(name:"details") {
+			fields { name args { name defaultValue type { kind name } } }
+		}
+	}`, nil)
+	if len(introspection.Errors) != 0 {
+		t.Fatalf("introspection errors: %+v", introspection.Errors)
+	}
+	fields := introspection.Data.(map[string]any)["__type"].(map[string]any)["fields"].([]any)
+	wantArgs := map[string]string{
+		"amount": `[{"defaultValue":null,"name":"limit","type":{"kind":"SCALAR","name":"Int"}}]`,
+		"label":  `[]`,
+		"other":  `[{"defaultValue":null,"name":"limit","type":{"kind":"SCALAR","name":"Int"}}]`,
+	}
+	if len(fields) != len(wantArgs) {
+		t.Fatalf("introspection fields = %+v", fields)
+	}
+	for _, field := range fields {
+		record := field.(map[string]any)
+		name := record["name"].(string)
+		encoded, err := json.Marshal(record["args"])
+		namespaceMust(t, err)
+		if got, want := string(encoded), wantArgs[name]; got != want {
+			t.Fatalf("details.%s args = %s; want %s", name, got, want)
+		}
+		if got := schema.Type("details").(*gql.Object).Fields()[name].Type.String(); got != "String!" {
+			t.Fatalf("details.%s type = %s; want String!", name, got)
+		}
+	}
+
+	got := viewJSON(t, namespaceExecute(f.ctx, schema, `query($empty:Int,$ten:Int!) {
+		sample_view_reading(instance:"one") {
+			amount(limit:-2147483648)
+			details {
+				label
+				omitted:amount
+				nullInput:amount(limit:$empty)
+				zero:amount(limit:0)
+				one:amount(limit:1)
+				ten:amount(limit:$ten)
+				other(limit:1)
+			}
+		}
+	}`, map[string]any{"empty": nil, "ten": 10}))
+	const want = `{"sample_view_reading":{"amount":"9:-2147483648","details":{"label":"embedded","nullInput":"4:2","omitted":"4:2","one":"4:1","other":"7:1","ten":"4:10","zero":"4:0"}}}`
+	if got != want {
+		t.Fatalf("view = %s; want %s", got, want)
+	}
+
+	reads := f.reads
+	for _, tc := range []struct{ field, message string }{
+		{`amount(limit:"1")`, `Expected type "Int"`},
+		{`label(limit:1)`, `Unknown argument "limit"`},
+	} {
+		result := namespaceExecute(f.ctx, schema, `{ sample_view_reading(instance:"one") { details { `+tc.field+` } } }`, nil)
+		if len(result.Errors) != 1 || !strings.Contains(result.Errors[0].Message, tc.message) || f.reads != reads {
+			t.Fatalf("%s = %+v after %d reads; want validation error %q and %d reads", tc.field, result.Errors, f.reads, tc.message, reads)
+		}
+	}
+	namespaceAssertCode(t, namespaceExecute(f.ctx, schema,
+		`{ sample_view_reading(instance:"one") { amount(limit:2147483648) } }`, nil),
+		"sample_view_reading", "invalid_value")
+	if f.reads != reads {
+		t.Fatalf("out-of-range argument read a member: %d reads, want %d", f.reads, reads)
+	}
+}
+
+func TestNamespaceViewInputShapeConflict(t *testing.T) {
+	f := newViewFixture(t, viewFixtureOnlyNamespace("sample", "one", "two"), func(f *viewFixture, bind map[string]viewBinding) {
+		for instance, input := range map[string]string{"sample/one": "limit", "sample/two": "maximum"} {
+			b := bind[instance]
+			member := f.publish(t, b, "amount", "1")
+			field := driver.ViewField{
+				Name: "amount", Type: viewScalar("Int", false), Member: member,
+				Inputs:  []driver.ViewInput{{Name: input, Type: driver.ViewInputInt32}},
+				Project: func(retained []byte, _ driver.ViewInputs) ([]byte, error) { return retained, nil },
+			}
+			namespaceMust(t, b.reg.View(driver.ViewSpec{Root: "reading", Records: []driver.ViewRecord{
+				{Name: "reading", Fields: []driver.ViewField{field}},
+			}}))
+		}
+	})
+	namespaceAssertCode(t, namespaceExecute(f.ctx, f.schema(t), `{ sample_view_reading }`, nil), "sample_view_reading", "invalid_value")
+}
+
 // A view that declares a small part of the existing dhw type answers exactly
 // as the existing resolver does for the same values, and carries the same
 // field names, types and unit.
@@ -294,33 +408,39 @@ func TestNamespaceViewServesEveryDocumentedFieldWithNoPriorType(t *testing.T) {
 	}
 }
 
-// The key of a served view is its namespace, its instance and its root record.
-// Each part is varied below; a resolver that ignored one of them would answer
-// with another part's value.
+// Each projected read must use the descriptor reference of its namespace,
+// instance and root record, even when the fields have the same shape.
 func TestNamespaceViewKeyVariesNamespaceInstanceAndRoot(t *testing.T) {
 	declare := func(f *viewFixture, b viewBinding, root, value string) {
-		member := f.publish(t, b, "amount", value)
+		member := f.publish(t, b, root+"_amount", value)
 		namespaceMust(t, b.reg.View(driver.ViewSpec{Root: root, Records: []driver.ViewRecord{{Name: root, Fields: []driver.ViewField{
-			{Name: "amount", Type: viewScalar("Int", false), Unit: "count", Member: member},
+			{
+				Name: "amount", Type: viewScalar("Int", false), Unit: "count", Member: member,
+				Inputs: []driver.ViewInput{{Name: "offset", Type: driver.ViewInputInt32}},
+				Project: func(retained []byte, inputs driver.ViewInputs) ([]byte, error) {
+					var amount int32
+					if err := json.Unmarshal(retained, &amount); err != nil {
+						return nil, err
+					}
+					return json.Marshal(amount + inputs["offset"])
+				},
+			},
 		}}}}))
 	}
 	f := newViewFixture(t, map[driver.NamespaceID][]driver.InstanceKey{"sample": {"one", "two"}, "aux": {"one"}}, func(f *viewFixture, bind map[string]viewBinding) {
 		declare(f, bind["sample/one"], "reading", "1")
 		declare(f, bind["sample/two"], "reading", "2")
 		declare(f, bind["aux/one"], "reading", "3")
-		extra := f.publish(t, bind["sample/one"], "other", "4")
-		namespaceMust(t, bind["sample/one"].reg.View(driver.ViewSpec{Root: "second", Records: []driver.ViewRecord{{Name: "second", Fields: []driver.ViewField{
-			{Name: "amount", Type: viewScalar("Int", false), Member: extra},
-		}}}}))
+		declare(f, bind["sample/one"], "second", "4")
 	})
 	schema := f.schema(t)
 	for _, tc := range []struct{ field, instance, want string }{
-		{"sample_view_reading", "one", "1"},
-		{"sample_view_reading", "two", "2"},
-		{"aux_view_reading", "one", "3"},
-		{"sample_view_second", "one", "4"},
+		{"sample_view_reading", "one", "11"},
+		{"sample_view_reading", "two", "12"},
+		{"aux_view_reading", "one", "13"},
+		{"sample_view_second", "one", "14"},
 	} {
-		got := viewJSON(t, namespaceExecute(f.ctx, schema, fmt.Sprintf(`{ %s(instance:%q){ amount } }`, tc.field, tc.instance), nil))
+		got := viewJSON(t, namespaceExecute(f.ctx, schema, fmt.Sprintf(`{ %s(instance:%q){ amount(offset:10) } }`, tc.field, tc.instance), nil))
 		if want := fmt.Sprintf(`{%q:{"amount":%s}}`, tc.field, tc.want); got != want {
 			t.Fatalf("got %s, want %s", got, want)
 		}
