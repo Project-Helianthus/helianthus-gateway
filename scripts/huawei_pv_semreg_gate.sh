@@ -8,7 +8,7 @@ set -euo pipefail
 # clone exactly like the storage and EVSE mapping gates.
 docs_repo="https://github.com/Project-Helianthus/helianthus-docs-semantic.git"
 docs_commit="699a3924e665abaa96668ffd76873f9f3b701bb6"
-semreg_commit="24a6735bed780e96dbf6dbce6f5603ebb7e25515"
+semreg_module="github.com/Project-Helianthus/helianthus-semreg"
 if [[ $# -ne 0 ]]; then
   echo 'usage: bash scripts/huawei_pv_semreg_gate.sh (no arguments; the pinned public docs-semantic commit is fetched)' >&2
   exit 2
@@ -58,8 +58,15 @@ for relation in (('pv.relation.system_inverter', 'gate_rule', 'resource.pv_syste
 PY
 python3 "$public_docs_root/scripts/validate_huawei_sun2000_pv_mapping.py"
 
-module_version="$(GOWORK=off go list -m -f '{{.Version}}' github.com/Project-Helianthus/helianthus-semreg)"
-replaced="$(GOWORK=off go list -m -f '{{if .Replace}}replaced{{end}}' github.com/Project-Helianthus/helianthus-semreg)"
+module_version="$(GOWORK=off go list -m -f '{{.Version}}' "$semreg_module")"
+replaced="$(GOWORK=off go list -m -f '{{if .Replace}}replaced{{end}}' "$semreg_module")"
 test -z "$replaced" || { echo "SemReg PV runtime must not be replaced" >&2; exit 1; }
-case "$module_version" in *"${semreg_commit:0:12}"*) ;; *) echo "pinned SemReg PV runtime is not selected" >&2; exit 1 ;; esac
+required_version="$(awk -v module="$semreg_module" '
+  $1 == module { print $2 }
+  $1 == "require" && $2 == module { print $3 }
+' "$(dirname "${BASH_SOURCE[0]}")/../go.mod")"
+if [[ -z "$required_version" || "$module_version" != "$required_version" ]]; then
+  echo "pinned SemReg PV runtime is not selected" >&2
+  exit 1
+fi
 GOWORK=off go test -race ./cmd/gateway ./internal/modbusadapter ./mcp -run '^TestH10' -count=1 -timeout=10m
