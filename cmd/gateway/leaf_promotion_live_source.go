@@ -94,7 +94,6 @@ type leafPromotionLiveSource struct {
 	eebus          leafPromotionEEBusRuntime
 	admittedSource func() (byte, bool)
 	windowLock     func(context.Context) (func(), error)
-	now            func() time.Time
 }
 
 type leafPromotionPreparedSource struct {
@@ -151,7 +150,6 @@ func newLeafPromotionLiveSource(
 			}
 			return unlock, nil
 		},
-		now: time.Now,
 	}
 }
 

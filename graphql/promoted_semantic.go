@@ -1,5 +1,7 @@
 package graphql
 
+import "time"
+
 // NewPromotedSemanticProvider composes a narrow, protocol-neutral overlay
 // over the established semantic provider. Existing non-null values always win.
 func NewPromotedSemanticProvider(base SemanticProvider, overlay func() PromotedSemanticOverlay) SemanticProvider {
@@ -137,6 +139,20 @@ func (p promotedSemanticProvider) FM5Interpretation() Fm5Interpretation {
 func (p promotedSemanticProvider) Solar() *SolarStatus         { return p.base.Solar() }
 func (p promotedSemanticProvider) Cylinders() []CylinderStatus { return p.base.Cylinders() }
 func (p promotedSemanticProvider) EnergyTotals() *EnergyTotals { return p.base.EnergyTotals() }
+
+func (p promotedSemanticProvider) energyTotalsAt(reference time.Time) *EnergyTotals {
+	if base, ok := p.base.(interface{ energyTotalsAt(time.Time) *EnergyTotals }); ok {
+		return base.energyTotalsAt(reference)
+	}
+	return p.base.EnergyTotals()
+}
+
+func (p promotedSemanticProvider) EnergyReferenceTime() time.Time {
+	if base, ok := p.base.(interface{ EnergyReferenceTime() time.Time }); ok {
+		return base.EnergyReferenceTime()
+	}
+	return time.Time{}
+}
 func (p promotedSemanticProvider) BoilerStatus() *BoilerStatus { return p.base.BoilerStatus() }
 func (p promotedSemanticProvider) Schedules() *ScheduleStatus  { return p.base.Schedules() }
 func (p promotedSemanticProvider) AdapterHardwareInfo() *AdapterHardwareInfo {

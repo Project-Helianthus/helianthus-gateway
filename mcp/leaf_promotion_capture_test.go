@@ -147,6 +147,45 @@ func TestIssue784LeafPromotionCaptureRegistrationAndReceiptFailClosed(t *testing
 	}
 }
 
+func TestGC01LeafPromotionCaptureLiveInputHold(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(*LeafPromotionCaptureReceipt)
+		want   string
+	}{
+		{name: "empty publication fields", want: `{"category":"R2-002"}`},
+		{name: "campaign", change: func(r *LeafPromotionCaptureReceipt) { r.CampaignID = "synthetic" }},
+		{name: "phase", change: func(r *LeafPromotionCaptureReceipt) { r.Phase = "PRE_RESTART" }},
+		{name: "window hash", change: func(r *LeafPromotionCaptureReceipt) { r.WindowHash = "sha256:" + strings.Repeat("1", 64) }},
+		{name: "receipt hash", change: func(r *LeafPromotionCaptureReceipt) { r.ReceiptHash = "sha256:" + strings.Repeat("2", 64) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			receipt := LeafPromotionCaptureReceipt{Category: LeafPromotionCaptureLiveInputHold}
+			want := tt.want
+			if tt.change != nil {
+				tt.change(&receipt)
+				want = `{"category":"INTERNAL"}`
+			}
+			server, _ := msp06TestServer(t, &msp06Provider{snapshot: msp06Snapshot(t, "runtime-a")})
+			provider := &issue784CaptureProvider{receipt: receipt}
+			if err := server.RegisterLeafPromotionCapture(provider); err != nil {
+				t.Fatal(err)
+			}
+			result := msp06Call(t, issue743OperatorHandler(t, server), leafPromotionCaptureToolName, map[string]any{
+				"campaign_id": "synthetic",
+				"phase":       "PRE_RESTART",
+			})
+			if result.raw != want || !result.isError {
+				t.Fatalf("receipt = %q, isError = %v; want %s and true", result.raw, result.isError, want)
+			}
+			if len(provider.calls) != 1 {
+				t.Fatalf("capture calls = %d; want 1", len(provider.calls))
+			}
+		})
+	}
+}
+
 func issue784PublishedReceipt(phase string) LeafPromotionCaptureReceipt {
 	return LeafPromotionCaptureReceipt{
 		Category:    "PUBLISHED",

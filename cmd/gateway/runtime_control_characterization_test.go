@@ -240,10 +240,6 @@ func runRCCLifecycle(t *testing.T, options rccLifecycleOptions) rccLifecycleResu
 		}
 		return nil, nil, nil
 	}
-	startVaillantSemanticPollingFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.LiveSemanticProvider, *graphql.BroadcastHub, <-chan struct{}) *vaillantSemanticPoller {
-		recorder.add("semantic_poller")
-		return nil
-	}
 	startDiscoveryScanLoopFn = func(_ context.Context, cfg ebusgateway.Config, _ *ebusgateway.Gateway, builder *graphql.Builder, _ activeTxnClassifier) startupScanSignals {
 		_, admitted := builder.AdmittedMutationSource()
 		recorder.add("discovery_scan(admitted=%v)", admitted)
@@ -324,7 +320,7 @@ func TestRuntimeControlCharacterizationLifecycleOrderingHealthy(t *testing.T) {
 			want: "release_checker(runtime_state=absent)" +
 				" -> observe_first_wiring(runtime_state=present(guid=configured) ebus_transport_prepared=true)" +
 				" -> http_shell(runtime_state=present(guid=configured) construction_started=true transport=driver_unavailable admitted=false schedule_write=source selection not active)" +
-				" -> semantic_poller -> discovery_scan(admitted=false) -> background_full_scan",
+				" -> discovery_scan(admitted=false) -> background_full_scan",
 			changesBy: "1a.2 registry seam or 1b durable control reorders sidecars, runtime-state load, driver start, HTTP shell or the WaitRunning-gated scan phase",
 		},
 		{label: "run result", got: rccErr(result.runErr), want: "nil", changesBy: "1b durable control returns a service-level stop error"},

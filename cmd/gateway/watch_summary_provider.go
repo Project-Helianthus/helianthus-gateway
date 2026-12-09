@@ -121,3 +121,28 @@ func mapMCPWatchSummaryClassCounts(items []ebusgateway.WatchSummaryClassCount) [
 	}
 	return out
 }
+
+type heatingGraphQLWatchSummary struct{}
+
+func heatingWatchSummary() ebusgateway.WatchSummary {
+	summary, err := heatingFactory().WatchSummary(heatingInstanceKey)
+	if err != nil {
+		return ebusgateway.WatchSummary{}
+	}
+	converted, err := convertHeatingValue[ebusgateway.WatchSummary](summary)
+	if err != nil {
+		logHeatingFailure("adapt watch summary", err)
+		return ebusgateway.WatchSummary{}
+	}
+	return converted
+}
+
+func (heatingGraphQLWatchSummary) Snapshot() graphql.WatchSummary {
+	return mapGraphQLWatchSummary(heatingWatchSummary())
+}
+
+type heatingMCPWatchSummary struct{}
+
+func (heatingMCPWatchSummary) Snapshot() mcp.WatchSummary {
+	return mapMCPWatchSummary(heatingWatchSummary())
+}

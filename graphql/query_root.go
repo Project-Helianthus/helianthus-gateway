@@ -13,7 +13,7 @@ func addEnergyTotalsToDevice(deviceType *graphqlgo.Object, energyTotalsType *gra
 			if device.Role != "Regulator" {
 				return nil, nil
 			}
-			return builder.semanticProvider().EnergyTotals(), nil
+			return energyTotalsForRead(params.Context, builder.semanticProvider()), nil
 		},
 	})
 }
@@ -71,7 +71,7 @@ func buildQueryType(builder *Builder, types graphqlSchemaTypes) *graphqlgo.Objec
 			"energy_totals": &graphqlgo.Field{
 				Type: types.energyTotals,
 				Resolve: func(params graphqlgo.ResolveParams) (any, error) {
-					return builder.semanticProvider().EnergyTotals(), nil
+					return energyTotalsForRead(params.Context, builder.semanticProvider()), nil
 				},
 			},
 

@@ -393,217 +393,9 @@ func TestShouldStartPassiveObserveFirst(t *testing.T) {
 	}
 }
 
-func TestRun_AttachesPassiveShadowProducerWhenObserveFirstLaneEnabled(t *testing.T) {
-	cfgForDedup := ebusgateway.DefaultConfig()
-	deduplicator, err := ebusgateway.NewActivePassiveDeduplicator(cfgForDedup)
-	if err != nil {
-		t.Fatalf("NewActivePassiveDeduplicator() error = %v", err)
-	}
-
-	runtimeStatePath := t.TempDir() + "/runtime_state.json"
-
-	origWireObserveFirstObserversFn := wireObserveFirstObserversFn
-	origStartDiscoveryScanLoopFn := startDiscoveryScanLoopFn
-	origStartVaillantSemanticPollingFn := startVaillantSemanticPollingFn
-	origAttachPassiveShadowProducerFn := attachPassiveShadowProducerFn
-	origStartHTTPServerFn := startHTTPServerFn
-
-	ctx, cancel := context.WithCancel(context.Background())
-	httpEntered := make(chan struct{})
-	httpRelease := make(chan struct{})
-	releaseHTTP := func() {
-		select {
-		case <-httpRelease:
-		default:
-			close(httpRelease)
-		}
-	}
-	done := make(chan struct{})
-	var runErr error
-	deadline, ok := t.Deadline()
-	if !ok {
-		deadline = time.Now().Add(30 * time.Second)
-	}
-	watchdog := func() *time.Timer {
-		// Reserve half the remaining test budget for cancellation and joining.
-		return time.NewTimer(time.Until(deadline) / 2)
-	}
-	t.Cleanup(func() {
-		cancel()
-		releaseHTTP()
-		timer := watchdog()
-		defer timer.Stop()
-		select {
-		case <-done:
-		case <-timer.C:
-			t.Error("run() did not exit during cleanup; hooks were not restored")
-			return
-		}
-		wireObserveFirstObserversFn = origWireObserveFirstObserversFn
-		startDiscoveryScanLoopFn = origStartDiscoveryScanLoopFn
-		startVaillantSemanticPollingFn = origStartVaillantSemanticPollingFn
-		attachPassiveShadowProducerFn = origAttachPassiveShadowProducerFn
-		startHTTPServerFn = origStartHTTPServerFn
-	})
-
-	wireObserveFirstObserversFn = func(*ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
-		return nil, deduplicator, nil
-	}
-	startDiscoveryScanLoopFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, activeTxnClassifier) startupScanSignals {
-		return startupScanSignals{}
-	}
-
-	poller := &vaillantSemanticPoller{}
-	startVaillantSemanticPollingFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.LiveSemanticProvider, *graphql.BroadcastHub, <-chan struct{}) *vaillantSemanticPoller {
-		return poller
-	}
-
-	type attachment struct {
-		poller       *vaillantSemanticPoller
-		deduplicator *ebusgateway.ActivePassiveDeduplicator
-	}
-	attached := make(chan attachment, 1)
-	attachPassiveShadowProducerFn = func(gotPoller *vaillantSemanticPoller, _ context.Context, gotDeduplicator *ebusgateway.ActivePassiveDeduplicator) error {
-		attached <- attachment{poller: gotPoller, deduplicator: gotDeduplicator}
-		return nil
-	}
-	startHTTPServerFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore, *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
-		close(httpEntered)
-		<-httpRelease
-		return nil, nil, nil
-	}
-
-	cfg := ebusgateway.DefaultConfig()
-	cfg.RuntimeStatePath = runtimeStatePath
-	cfg.Transport = transport.NewLoopback()
-	cfg.BroadcastListen = false
-	cfg.ObserveFirstEnabled = true
-	cfg.PassiveStateDirectApply = true
-
-	withRuntimeControlTestState(t, &cfg)
-	go func() {
-		runErr = run(ctx, cfg)
-		close(done)
-	}()
-
-	timer := watchdog()
-	defer timer.Stop()
-	select {
-	case <-httpEntered:
-	case <-done:
-		t.Fatalf("run() exited before HTTP callback: %v", runErr)
-	case <-timer.C:
-		t.Fatal("HTTP callback was not reached")
-	}
-	// Deliberately hold the HTTP callback until the test observes its entry.
-	// Attachment must still happen after this callback is released.
-	select {
-	case <-attached:
-		t.Fatal("passive shadow attached before the delayed HTTP callback returned")
-	default:
-	}
-	releaseHTTP()
-
-	select {
-	case got := <-attached:
-		if got.poller != poller {
-			t.Error("attach poller mismatch")
-		}
-		if got.deduplicator != deduplicator {
-			t.Error("attach deduplicator mismatch")
-		}
-		if err := ctx.Err(); err != nil {
-			t.Errorf("context canceled before attachment was observed: %v", err)
-		}
-	case <-done:
-		t.Fatalf("run() exited before passive shadow attachment: %v", runErr)
-	case <-timer.C:
-		t.Fatal("attachPassiveShadowProducerFn was not called")
-	}
-
-	cancel()
-	select {
-	case <-done:
-		if runErr != nil {
-			t.Fatalf("run() error = %v", runErr)
-		}
-	case <-timer.C:
-		t.Fatal("run() did not exit after context cancellation")
-	}
-}
-
-func TestRun_DoesNotAttachPassiveShadowProducerWhenObserveFirstMasterDisabled(t *testing.T) {
-	origWireObserveFirstObserversFn := wireObserveFirstObserversFn
-	origStartDiscoveryScanLoopFn := startDiscoveryScanLoopFn
-	origStartVaillantSemanticPollingFn := startVaillantSemanticPollingFn
-	origAttachPassiveShadowProducerFn := attachPassiveShadowProducerFn
-	origStartHTTPServerFn := startHTTPServerFn
-	t.Cleanup(func() {
-		wireObserveFirstObserversFn = origWireObserveFirstObserversFn
-		startDiscoveryScanLoopFn = origStartDiscoveryScanLoopFn
-		startVaillantSemanticPollingFn = origStartVaillantSemanticPollingFn
-		attachPassiveShadowProducerFn = origAttachPassiveShadowProducerFn
-		startHTTPServerFn = origStartHTTPServerFn
-	})
-
-	cfgForDedup := ebusgateway.DefaultConfig()
-	deduplicator, err := ebusgateway.NewActivePassiveDeduplicator(cfgForDedup)
-	if err != nil {
-		t.Fatalf("NewActivePassiveDeduplicator() error = %v", err)
-	}
-
-	wireObserveFirstObserversFn = func(*ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
-		return nil, deduplicator, nil
-	}
-	startDiscoveryScanLoopFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, activeTxnClassifier) startupScanSignals {
-		return startupScanSignals{}
-	}
-	startVaillantSemanticPollingFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.LiveSemanticProvider, *graphql.BroadcastHub, <-chan struct{}) *vaillantSemanticPoller {
-		return &vaillantSemanticPoller{}
-	}
-
-	attachCalled := make(chan struct{}, 1)
-	attachPassiveShadowProducerFn = func(*vaillantSemanticPoller, context.Context, *ebusgateway.ActivePassiveDeduplicator) error {
-		select {
-		case attachCalled <- struct{}{}:
-		default:
-		}
-		return nil
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	startHTTPServerFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore, *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
-		cancel()
-		return nil, nil, nil
-	}
-
-	cfg := ebusgateway.DefaultConfig()
-	cfg.Transport = transport.NewLoopback()
-	cfg.BroadcastListen = false
-	cfg.ObserveFirstEnabled = false
-	cfg.PassiveStateDirectApply = true
-
-	done := make(chan error, 1)
-	go func() {
-		done <- run(ctx, cfg)
-	}()
-
-	select {
-	case <-attachCalled:
-		t.Fatal("attachPassiveShadowProducerFn was called with observe-first global gate disabled")
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("run() error = %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("run() did not exit after context cancellation")
-	}
-}
-
 func TestRun_ProxySingleENSAutoUsesDefaultSelectionBeforeProxyResolution(t *testing.T) {
 	origWireObserveFirstObserversFn := wireObserveFirstObserversFn
 	origStartDiscoveryScanLoopFn := startDiscoveryScanLoopFn
-	origStartVaillantSemanticPollingFn := startVaillantSemanticPollingFn
 	origStartHTTPServerFn := startHTTPServerFn
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -621,7 +413,6 @@ func TestRun_ProxySingleENSAutoUsesDefaultSelectionBeforeProxyResolution(t *test
 		}
 		wireObserveFirstObserversFn = origWireObserveFirstObserversFn
 		startDiscoveryScanLoopFn = origStartDiscoveryScanLoopFn
-		startVaillantSemanticPollingFn = origStartVaillantSemanticPollingFn
 		startHTTPServerFn = origStartHTTPServerFn
 		if runErr != nil {
 			t.Errorf("run() error = %v", runErr)
@@ -629,8 +420,6 @@ func TestRun_ProxySingleENSAutoUsesDefaultSelectionBeforeProxyResolution(t *test
 	})
 
 	ready := make(chan struct{})
-	semanticSource := make(chan byte, 1)
-	semanticAuto := make(chan bool, 1)
 	expectedStartupSource := make(chan byte, 1)
 	expectedStartupAuto := make(chan bool, 1)
 	startupTargets := make(chan []byte, 1)
@@ -645,11 +434,6 @@ func TestRun_ProxySingleENSAutoUsesDefaultSelectionBeforeProxyResolution(t *test
 		startupTargets <- append([]byte(nil), cfg.StartupProbeTargets...)
 		close(ready)
 		return startupScanSignals{}
-	}
-	startVaillantSemanticPollingFn = func(_ context.Context, cfg ebusgateway.Config, _ *ebusgateway.Gateway, _ *graphql.LiveSemanticProvider, _ *graphql.BroadcastHub, _ <-chan struct{}) *vaillantSemanticPoller {
-		semanticSource <- cfg.ScanSource
-		semanticAuto <- cfg.ScanSourceAuto
-		return nil
 	}
 
 	startHTTPServerFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore, *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
@@ -683,23 +467,11 @@ func TestRun_ProxySingleENSAutoUsesDefaultSelectionBeforeProxyResolution(t *test
 	}
 
 	wantSource := byte(0x7F)
-	gotSemanticSource := <-semanticSource
-	if gotSemanticSource != wantSource {
-		t.Fatalf("semantic poller source = 0x%02X; want default-selected source 0x%02X", gotSemanticSource, wantSource)
+	if got := <-expectedStartupSource; got != wantSource {
+		t.Fatalf("startup confirmation source = 0x%02X; want default-selected source 0x%02X", got, wantSource)
 	}
-
-	{
-		got := <-semanticAuto
-		if got {
-			t.Fatal("semantic poller source remained auto; want explicit proxy startup source")
-		}
-	}
-
-	{
-		got := <-expectedStartupSource
-		if got != gotSemanticSource {
-			t.Fatalf("startup confirmation source = 0x%02X; want semantic source 0x%02X", got, gotSemanticSource)
-		}
+	if err := heatingFactory().EnqueueDiscoveryRefresh(heatingInstanceKey); err == nil {
+		t.Fatal("lent owner accepted discovery before startup confirmation")
 	}
 
 	{
@@ -978,7 +750,6 @@ func TestRun_ConfiguredDirectSourceSeedsStartupProbeTargets(t *testing.T) {
 func TestRun_DefersSemanticBootstrapUntilStartupConfirmationReadyOnPassiveObserveFirst(t *testing.T) {
 	origWireObserveFirstObserversFn := wireObserveFirstObserversFn
 	origStartDiscoveryScanLoopFn := startDiscoveryScanLoopFn
-	origStartVaillantSemanticPollingFn := startVaillantSemanticPollingFn
 	origStartPassiveTransactionReconstructor := startPassiveTransactionReconstructor
 	origStartBroadcastListenerWithReconstructorFn := startBroadcastListenerWithReconstructorFn
 	origStartHTTPServerFn := startHTTPServerFn
@@ -988,7 +759,6 @@ func TestRun_DefersSemanticBootstrapUntilStartupConfirmationReadyOnPassiveObserv
 	t.Cleanup(func() {
 		wireObserveFirstObserversFn = origWireObserveFirstObserversFn
 		startDiscoveryScanLoopFn = origStartDiscoveryScanLoopFn
-		startVaillantSemanticPollingFn = origStartVaillantSemanticPollingFn
 		startPassiveTransactionReconstructor = origStartPassiveTransactionReconstructor
 		startBroadcastListenerWithReconstructorFn = origStartBroadcastListenerWithReconstructorFn
 		startHTTPServerFn = origStartHTTPServerFn
@@ -996,8 +766,7 @@ func TestRun_DefersSemanticBootstrapUntilStartupConfirmationReadyOnPassiveObserv
 
 	firstPassDone := make(chan struct{})
 	semanticReady := make(chan struct{})
-	barrierObserved := make(chan bool, 1)
-	semanticStarted := make(chan struct{}, 1)
+	barrierObserved := make(chan (<-chan struct{}), 1)
 
 	wireObserveFirstObserversFn = func(*ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
 		return nil, nil, nil
@@ -1008,23 +777,6 @@ func TestRun_DefersSemanticBootstrapUntilStartupConfirmationReadyOnPassiveObserv
 			semanticBootstrapReady: semanticReady,
 		}
 	}
-	startVaillantSemanticPollingFn = func(ctx context.Context, cfg ebusgateway.Config, gateway *ebusgateway.Gateway, provider *graphql.LiveSemanticProvider, hub *graphql.BroadcastHub, startupBarrier <-chan struct{}) *vaillantSemanticPoller {
-		barrierObserved <- startupBarrier != nil
-		go func() {
-			if startupBarrier == nil {
-				return
-			}
-			select {
-			case <-ctx.Done():
-			case <-startupBarrier:
-				select {
-				case semanticStarted <- struct{}{}:
-				default:
-				}
-			}
-		}()
-		return nil
-	}
 	startPassiveTransactionReconstructor = func(context.Context, ebusgateway.Config) (*ebusgateway.PassiveTransactionReconstructor, error) {
 		return &ebusgateway.PassiveTransactionReconstructor{}, nil
 	}
@@ -1032,6 +784,7 @@ func TestRun_DefersSemanticBootstrapUntilStartupConfirmationReadyOnPassiveObserv
 		return nil, nil
 	}
 	startHTTPServerFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore, *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
+		barrierObserved <- activeHeatingConnection.scanRelease
 		return nil, nil, nil
 	}
 
@@ -1053,17 +806,18 @@ func TestRun_DefersSemanticBootstrapUntilStartupConfirmationReadyOnPassiveObserv
 		done <- run(ctx, cfg)
 	}()
 
+	var barrier <-chan struct{}
 	select {
-	case observed := <-barrierObserved:
-		if !observed {
+	case barrier = <-barrierObserved:
+		if barrier == nil {
 			t.Fatal("semantic startup barrier missing on passive observe-first path")
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("semantic poller was not initialized")
+		t.Fatal("semantic connection was not initialized")
 	}
 
 	select {
-	case <-semanticStarted:
+	case <-barrier:
 		t.Fatal("semantic bootstrap started before startup confirmation was ready")
 	case <-time.After(150 * time.Millisecond):
 	}
@@ -1071,7 +825,7 @@ func TestRun_DefersSemanticBootstrapUntilStartupConfirmationReadyOnPassiveObserv
 	close(firstPassDone)
 
 	select {
-	case <-semanticStarted:
+	case <-barrier:
 		t.Fatal("semantic bootstrap started after first pass but before semantic barrier readiness")
 	case <-time.After(150 * time.Millisecond):
 	}
@@ -1079,7 +833,7 @@ func TestRun_DefersSemanticBootstrapUntilStartupConfirmationReadyOnPassiveObserv
 	close(semanticReady)
 
 	select {
-	case <-semanticStarted:
+	case <-barrier:
 		t.Fatal("semantic bootstrap started despite degraded admission without override")
 	case <-time.After(200 * time.Millisecond):
 	}
@@ -1099,7 +853,6 @@ func TestRun_DefersSemanticBootstrapUntilStartupConfirmationReadyOnPassiveObserv
 func TestRun_OverrideClosesSemanticBarrierOnAdmissionFailure(t *testing.T) {
 	origWireObserveFirstObserversFn := wireObserveFirstObserversFn
 	origStartDiscoveryScanLoopFn := startDiscoveryScanLoopFn
-	origStartVaillantSemanticPollingFn := startVaillantSemanticPollingFn
 	origStartHTTPServerFn := startHTTPServerFn
 	// The state directory is made before the join below is registered, so it is
 	// removed only after the process has joined and written its host checkpoint.
@@ -1107,13 +860,11 @@ func TestRun_OverrideClosesSemanticBarrierOnAdmissionFailure(t *testing.T) {
 	t.Cleanup(func() {
 		wireObserveFirstObserversFn = origWireObserveFirstObserversFn
 		startDiscoveryScanLoopFn = origStartDiscoveryScanLoopFn
-		startVaillantSemanticPollingFn = origStartVaillantSemanticPollingFn
 		startHTTPServerFn = origStartHTTPServerFn
 	})
 
 	admissionFailed := make(chan struct{})
-	barrierObserved := make(chan bool, 1)
-	semanticStarted := make(chan struct{}, 1)
+	barrierObserved := make(chan (<-chan struct{}), 1)
 
 	wireObserveFirstObserversFn = func(*ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
 		return nil, nil, nil
@@ -1125,27 +876,11 @@ func TestRun_OverrideClosesSemanticBarrierOnAdmissionFailure(t *testing.T) {
 			admissionFailed:        admissionFailed,
 		}
 	}
-	startVaillantSemanticPollingFn = func(ctx context.Context, _ ebusgateway.Config, _ *ebusgateway.Gateway, _ *graphql.LiveSemanticProvider, _ *graphql.BroadcastHub, startupBarrier <-chan struct{}) *vaillantSemanticPoller {
-		barrierObserved <- startupBarrier != nil
-		go func() {
-			if startupBarrier == nil {
-				return
-			}
-			select {
-			case <-ctx.Done():
-			case <-startupBarrier:
-				select {
-				case semanticStarted <- struct{}{}:
-				default:
-				}
-			}
-		}()
-		return nil
-	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	startHTTPServerFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore, *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
+		barrierObserved <- activeHeatingConnection.scanRelease
 		return nil, nil, nil
 	}
 
@@ -1164,19 +899,20 @@ func TestRun_OverrideClosesSemanticBarrierOnAdmissionFailure(t *testing.T) {
 		done <- run(ctx, cfg)
 	}()
 
+	var barrier <-chan struct{}
 	select {
-	case observed := <-barrierObserved:
-		if !observed {
+	case barrier = <-barrierObserved:
+		if barrier == nil {
 			t.Fatal("semantic startup barrier missing on passive observe-first override path")
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("semantic poller was not initialized")
+		t.Fatal("semantic connection was not initialized")
 	}
 
 	close(admissionFailed)
 
 	select {
-	case <-semanticStarted:
+	case <-barrier:
 	case <-time.After(2 * time.Second):
 		t.Fatal("semantic bootstrap did not start after override admission failure")
 	}
@@ -1195,12 +931,10 @@ func TestRun_OverrideClosesSemanticBarrierOnAdmissionFailure(t *testing.T) {
 func TestRun_DoesNotDeferSemanticBootstrapOutsidePassiveObserveFirst(t *testing.T) {
 	origWireObserveFirstObserversFn := wireObserveFirstObserversFn
 	origStartDiscoveryScanLoopFn := startDiscoveryScanLoopFn
-	origStartVaillantSemanticPollingFn := startVaillantSemanticPollingFn
 	origStartHTTPServerFn := startHTTPServerFn
 	runtimeStateDir := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
 	startupWatchdog, stopStartupWatchdog := context.WithTimeout(context.Background(), 30*time.Second)
-	semanticRelease := make(chan struct{})
 	firstPassDone := make(chan struct{})
 	activeProbePassed := make(chan struct{})
 	semanticReady := make(chan struct{})
@@ -1214,7 +948,6 @@ func TestRun_DoesNotDeferSemanticBootstrapOutsidePassiveObserveFirst(t *testing.
 	t.Cleanup(func() {
 		stopStartupWatchdog()
 		cancel()
-		close(semanticRelease)
 		close(semanticReady)
 		// Cleanup gets its own headroom even when startup exhausted its watchdog.
 		cleanupWatchdog, stopCleanupWatchdog := context.WithTimeout(context.Background(), 30*time.Second)
@@ -1227,14 +960,13 @@ func TestRun_DoesNotDeferSemanticBootstrapOutsidePassiveObserveFirst(t *testing.
 		}
 		wireObserveFirstObserversFn = origWireObserveFirstObserversFn
 		startDiscoveryScanLoopFn = origStartDiscoveryScanLoopFn
-		startVaillantSemanticPollingFn = origStartVaillantSemanticPollingFn
 		startHTTPServerFn = origStartHTTPServerFn
 		if runErr != nil {
 			t.Errorf("run() error = %v", runErr)
 		}
 	})
 
-	barrierObserved := make(chan bool, 1)
+	barrierObserved := make(chan (<-chan struct{}), 1)
 
 	wireObserveFirstObserversFn = func(*ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
 		return nil, nil, nil
@@ -1248,13 +980,9 @@ func TestRun_DoesNotDeferSemanticBootstrapOutsidePassiveObserveFirst(t *testing.
 			semanticBootstrapReady: semanticReady,
 		}
 	}
-	startVaillantSemanticPollingFn = func(_ context.Context, _ ebusgateway.Config, _ *ebusgateway.Gateway, _ *graphql.LiveSemanticProvider, _ *graphql.BroadcastHub, startupBarrier <-chan struct{}) *vaillantSemanticPoller {
-		barrierObserved <- startupBarrier != nil
-		<-semanticRelease
-		return nil
-	}
 
 	startHTTPServerFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore, *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
+		barrierObserved <- activeHeatingConnection.scanRelease
 		return nil, nil, nil
 	}
 
@@ -1275,13 +1003,13 @@ func TestRun_DoesNotDeferSemanticBootstrapOutsidePassiveObserveFirst(t *testing.
 
 	select {
 	case observed := <-barrierObserved:
-		if observed {
+		if observed != nil {
 			t.Fatal("semantic startup barrier should be disabled outside passive observe-first path")
 		}
 	case <-done:
-		t.Fatalf("run() exited before semantic poller initialization: %v", runErr)
+		t.Fatalf("run() exited before semantic connection initialization: %v", runErr)
 	case <-startupWatchdog.Done():
-		t.Fatal("semantic poller was not initialized")
+		t.Fatal("semantic connection was not initialized")
 	}
 }
 

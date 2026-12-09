@@ -34,9 +34,16 @@ import (
 //
 // Codex P2 round 3 on PR #619 — single-bucket increments under `le_X`
 // labels were misleading; le_25000 must include faster frames.
-var adaptermuxSessionFrameLatencyBucketTotal = expvar.NewMap("adaptermux_session_frame_latency_us_bucket_total")
+var adaptermuxSessionFrameLatencyBucketTotal = registeredMetric("adaptermux_session_frame_latency_us_bucket_total", expvar.NewMap)
 
-var adaptermuxSessionBacklogFlushesTotal = expvar.NewInt("adaptermux_session_backlog_flushes_total")
+var adaptermuxSessionBacklogFlushesTotal = registeredMetric("adaptermux_session_backlog_flushes_total", expvar.NewInt)
+
+func registeredMetric[T expvar.Var](name string, register func(string) T) T {
+	if existing, ok := expvar.Get(name).(T); ok {
+		return existing
+	}
+	return register(name)
+}
 
 // adaptermuxSessionFrameLatencySlowThresholdMicros is the per-frame
 // latency above which we emit a structured log line so operators can

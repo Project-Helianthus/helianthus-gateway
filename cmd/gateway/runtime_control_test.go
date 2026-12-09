@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"go/ast"
 	"go/parser"
-	"go/printer"
 	"go/token"
 	"io"
 	"net"
@@ -99,6 +98,7 @@ type rctlEnv struct {
 	closed    [64]atomic.Bool
 	peersMu   sync.Mutex
 	peers     []net.Conn
+	heldWrite *heldWriteConn
 	release   chan struct{}
 	traceMu   sync.Mutex
 	trace     []string
@@ -159,7 +159,12 @@ func (env *rctlEnv) dial(ctx context.Context, _, _ string, _ time.Duration) (net
 	env.peersMu.Lock()
 	env.peers = append(env.peers, peer)
 	env.peersMu.Unlock()
-	return &rctlConn{Conn: client, env: env, index: n}, nil
+	conn := &rctlConn{Conn: client, env: env, index: n}
+	if env.heldWrite != nil && n == 1 {
+		env.heldWrite.Conn = conn
+		return env.heldWrite, nil
+	}
+	return conn, nil
 }
 
 func (env *rctlEnv) config() ebusgateway.Config {
@@ -622,8 +627,8 @@ func TestRuntimeControlLifecycleDurableStoppedBootAndLaterControl(t *testing.T) 
 	if closeAt, dialAt := env.index("close 2"), env.index("dial 3"); closeAt < 0 || dialAt < 0 || closeAt > dialAt {
 		t.Fatalf("RESTART did not close the predecessor before the successor dialled: trace %v", env.events())
 	}
-	if env.semantic.Load() != 1 {
-		t.Fatalf("process-scoped semantic poller created %d times; want once", env.semantic.Load())
+	if env.semantic.Load() != 0 {
+		t.Fatalf("legacy semantic poller started %d times", env.semantic.Load())
 	}
 	before := process.status()
 
@@ -1158,117 +1163,61 @@ func TestRuntimeControlFailedStartupTaskDegradesAdapterStatus(t *testing.T) {
 	}
 }
 
-// A failed process-surface step (passive shadow attach) must not mark the
-// process surface ready: the next admitted generation retries the missing
-// step and the degraded condition clears only after it succeeded.
-func TestRuntimeControlSurfaceRetriedAfterFailedSetup(t *testing.T) {
+func TestRuntimeControlLentOwnerFollowsAdmittedGeneration(t *testing.T) {
 	env := newRCtlEnv(t)
 	env.seed(false, nil)
-	dedup, err := ebusgateway.NewActivePassiveDeduplicator(ebusgateway.DefaultConfig())
-	if err != nil {
-		t.Fatal(err)
-	}
-	originalAttach := attachPassiveShadowProducerFn
-	t.Cleanup(func() { attachPassiveShadowProducerFn = originalAttach })
-	var attaches, pollers atomic.Int32
-	attachPassiveShadowProducerFn = func(*vaillantSemanticPoller, context.Context, *ebusgateway.ActivePassiveDeduplicator) error {
-		if attaches.Add(1) == 1 {
-			return errors.New("rctl: synthetic passive shadow attach failure")
-		}
-		return nil
-	}
-	process := env.start(rctlProcessOptions{config: func(cfg *ebusgateway.Config) {
-		cfg.ObserveFirstEnabled = true
-		cfg.PassiveStateDirectApply = true
-		wireObserveFirstObserversFn = func(*ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
-			return nil, dedup, nil
-		}
-		startVaillantSemanticPollingFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.LiveSemanticProvider, *graphql.BroadcastHub, <-chan struct{}) *vaillantSemanticPoller {
-			pollers.Add(1)
-			return &vaillantSemanticPoller{}
-		}
-	}})
+	process := env.start(rctlProcessOptions{})
 	process.waitObserved(drivermanager.ObservedRunning)
-	env.waitFor("first attach attempt", func() bool { return attaches.Load() == 1 })
-	env.waitFor("degraded condition", func() bool { return process.control.StartupCondition() != "" })
+	factory := heatingFactory()
+	admitted := func() bool {
+		return factory.EnqueueDiscoveryRefresh(heatingInstanceKey) == nil
+	}
+	env.waitFor("first generation admits the lent owner", admitted)
 
-	process.decide(runtimecontrol.MethodRestart)
-	env.waitFor("retried attach", func() bool { return attaches.Load() == 2 })
-	env.waitFor("condition cleared", func() bool { return process.control.StartupCondition() == "" })
-	if got := pollers.Load(); got != 1 {
-		t.Fatalf("semantic poller started %d times; want once", got)
-	}
-	env.waitFor("retried generation scan", func() bool { return env.discovery.Load() == 1 && env.background.Load() == 1 })
-	process.decide(runtimecontrol.MethodRestart)
-	env.waitFor("next generation scan", func() bool { return env.discovery.Load() == 2 })
-	if got := attaches.Load(); got != 2 {
-		t.Fatalf("attach attempts = %d; want no repeat after success", got)
-	}
+	process.decide(runtimecontrol.MethodStop)
+	process.waitObserved(drivermanager.ObservedStopped)
+	env.waitFor("withdrawn generation fences the lent owner", func() bool { return !admitted() })
+
+	process.decide(runtimecontrol.MethodStart)
+	process.waitObserved(drivermanager.ObservedRunning)
+	env.waitFor("successor generation re-admits the lent owner", admitted)
 }
 
-// The retained semantic poller is rebound to every admitted generation's
-// initiator and companion instead of keeping the first generation's.
-func TestRuntimeControlRetainedPollerRebindsSourcePerGeneration(t *testing.T) {
-	const sentinel = 0xEE
+type heldWriteConn struct {
+	net.Conn
+	entered chan struct{}
+	release <-chan struct{}
+	once    sync.Once
+}
+
+func (conn *heldWriteConn) Write(payload []byte) (int, error) {
+	conn.once.Do(func() { close(conn.entered) })
+	n, err := conn.Conn.Write(payload)
+	<-conn.release
+	return n, err
+}
+
+func TestRuntimeControlHeldWriteReleasesLeaseButWithholdsCloseProof(t *testing.T) {
 	env := newRCtlEnv(t)
 	env.seed(false, nil)
-	poller := &vaillantSemanticPoller{source: sentinel, companion: sentinel}
-	var started ebusgateway.Config
-	process := env.start(rctlProcessOptions{config: func(cfg *ebusgateway.Config) {
-		startVaillantSemanticPollingFn = func(_ context.Context, cfg ebusgateway.Config, _ *ebusgateway.Gateway, _ *graphql.LiveSemanticProvider, _ *graphql.BroadcastHub, _ <-chan struct{}) *vaillantSemanticPoller {
-			started = cfg
-			return poller
-		}
-	}})
+	entered, release := make(chan struct{}), make(chan struct{})
+	env.heldWrite = &heldWriteConn{entered: entered, release: release}
+	process := env.start(rctlProcessOptions{})
+	t.Cleanup(func() { close(release) })
 	process.waitObserved(drivermanager.ObservedRunning)
-	env.waitFor("poller rebound to the admitted generation", func() bool {
-		source, _ := poller.sourceAndCompanion()
-		return source != sentinel
-	})
-	if source, companion := poller.sourceAndCompanion(); source != started.ScanSource || companion != started.StartupCompanionTarget {
-		t.Fatalf("poller source/companion = %#02x/%#02x; want %#02x/%#02x", source, companion, started.ScanSource, started.StartupCompanionTarget)
+	select {
+	case <-entered:
+	case <-time.After(rctlBound):
+		t.Fatal("discovery did not reach the held write")
 	}
-	poller.setSourceAndCompanion(sentinel, sentinel)
-	process.decide(runtimecontrol.MethodRestart)
-	env.waitFor("successor generation rebinds the poller", func() bool {
-		source, _ := poller.sourceAndCompanion()
-		return source != sentinel
-	})
-}
 
-// The deduplicator observer is bound in the pass that creates the poller,
-// before the fallible capture step, so a retried generation cannot leave the
-// deduplicator as its own observer.
-func TestRuntimeControlWatchObserverBoundBeforeCaptureStep(t *testing.T) {
-	fset := token.NewFileSet()
-	files, text := lifecycleCompositionSources(t, fset)
-	if strings.Count(text, "deduplicator.SetWatchObserver(poller.shadow)") != 1 || strings.Count(text, "newLeafPromotionCaptureRuntime(") != 1 {
-		t.Fatal("the watch observer binding and the capture construction must each occur once in the lifecycle composition")
+	process.decide(runtimecontrol.MethodStop)
+	status := process.waitObserved(drivermanager.ObservedFailed)
+	if !env.closed[1].Load() {
+		t.Fatal("the held write kept its lease and prevented the endpoint close")
 	}
-	surface := lifecycleMethodDecl(t, files, "retainedEBusConsumers", "ensureProcessSurface")
-	calls := lifecycleSelectorCallPositions(surface.Body)
-	observer, capture, shadow := calls["bindWatchObserver"], calls["installCapture"], calls["attachShadowLane"]
-	if len(observer) != 1 || len(capture) != 1 || len(shadow) != 1 || observer[0] > capture[0] || capture[0] > shadow[0] {
-		t.Fatalf("watch observer binding %v must precede capture installation %v and the fallible shadow step %v", observer, capture, shadow)
-	}
-	for _, step := range []struct{ method, statement string }{
-		{"bindWatchObserver", "c.deduplicator.SetWatchObserver(poller.shadow)"},
-		{"installCapture", "newLeafPromotionCaptureRuntime(stateRoot, captureSource)"},
-	} {
-		declaration := lifecycleMethodDecl(t, files, "retainedEBusConsumers", step.method)
-		found := false
-		ast.Inspect(declaration.Body, func(node ast.Node) bool {
-			if call, ok := node.(*ast.CallExpr); ok {
-				var rendered strings.Builder
-				if err := printer.Fprint(&rendered, fset, call); err == nil && rendered.String() == step.statement {
-					found = true
-				}
-			}
-			return !found
-		})
-		if !found {
-			t.Fatalf("(*retainedEBusConsumers).%s does not hold %s", step.method, step.statement)
-		}
+	if status.Reason != drivermanager.ReasonCloseUnconfirmed || !status.SafetyQuarantined || env.dials.Load() != 1 {
+		t.Fatalf("held write settled as %s/%s with quarantine=%v after %d opens, want FAILED/CLOSE_UNCONFIRMED with quarantine and one open", status.ObservedState, status.Reason, status.SafetyQuarantined, env.dials.Load())
 	}
 }
 
@@ -1834,12 +1783,19 @@ func TestRuntimeControlMCPLifecycleThroughOrdinaryHTTP(t *testing.T) {
 	}
 	list := process.mcpList()
 	cached := service.List()
-	if len(list.Drivers) != 4 || list.CatalogRevision != strconv.FormatUint(uint64(cached.Revision), 10) ||
+	if len(list.Drivers) != len(cached.Drivers)+1 || list.CatalogRevision != strconv.FormatUint(uint64(cached.Revision), 10) ||
 		list.Drivers[0].DesiredRevision != strconv.FormatUint(uint64(cached.Drivers[0].DesiredRevision), 10) {
 		t.Fatalf("MCP list %+v differs from the service's cached view %+v", list, cached)
 	}
-	for i, d := range list.Drivers {
-		want := cached.Drivers[i]
+	byID := make(map[runtimecontrol.DriverID]rctlWireDriver, len(list.Drivers))
+	for _, d := range list.Drivers {
+		byID[runtimecontrol.DriverID(d.DriverID)] = d
+	}
+	if lent := byID[heatingStatusID]; !lent.Enabled {
+		t.Fatalf("lent runtime is missing or disabled: %+v", list)
+	}
+	for _, want := range cached.Drivers {
+		d := byID[want.DriverID]
 		if d.DriverID != string(want.DriverID) || d.Enabled != want.Enabled || d.ObservedState != string(want.ObservedState) || d.DesiredRevision != strconv.FormatUint(uint64(want.DesiredRevision), 10) {
 			t.Fatalf("MCP driver %+v differs from cached driver %+v", d, want)
 		}
@@ -1981,7 +1937,7 @@ func TestRuntimeControlMCPToolsWhileEBusFailed(t *testing.T) {
 			process.requireMCPTools()
 			failed := process.mcpWaitObserved(drivermanager.ObservedFailed)
 			t.Logf("FAILED view: enabled=%v desired=%s/%s reason=%s revision=%s", failed.Enabled, failed.DesiredState, failed.DesiredRevision, failed.Reason, failed.Revision)
-			if list := process.mcpList(); len(list.Drivers) != 4 || list.Drivers[0].ObservedState != string(drivermanager.ObservedFailed) {
+			if list := process.mcpList(); len(list.Drivers) != 5 || list.Drivers[0].ObservedState != string(drivermanager.ObservedFailed) {
 				t.Fatalf("list while FAILED = %+v", list)
 			}
 			expected := failed.DesiredRevision
@@ -2025,7 +1981,7 @@ func TestRuntimeControlMCPDisabledDriverStaysVisible(t *testing.T) {
 	if disabled.Enabled {
 		t.Fatalf("disabled driver reads %+v", disabled)
 	}
-	if list := process.mcpList(); len(list.Drivers) != 4 || list.Drivers[0].Enabled {
+	if list := process.mcpList(); len(list.Drivers) != 5 || list.Drivers[0].Enabled {
 		t.Fatalf("list = %+v; want the disabled driver visible", list)
 	}
 	args := rctlMutationArgs(primaryEBusDriverID, disabled.DesiredRevision)

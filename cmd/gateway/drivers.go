@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"slices"
 
 	fieldbus "github.com/Project-Helianthus/helianthus-canbusreg/driver"
+	heating "github.com/Project-Helianthus/helianthus-ebusreg/driver"
 	peer "github.com/Project-Helianthus/helianthus-eebusreg/driver"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	managed "github.com/Project-Helianthus/helianthus-modbusreg/driver"
@@ -26,8 +28,22 @@ const (
 	fieldbusLINK
 )
 
+var activeHeatingFactory *heating.Factory
+
+func newLentHeatingFactory(lend func(context.Context) (any, any, any, any, func() int, func() string, error)) *heating.Factory {
+	return heating.NewLentFactory(lend)
+}
+
+func heatingFactory() *heating.Factory {
+	return activeHeatingFactory
+}
+
 func gatewayDriverFactories() []driver.Factory {
-	return []driver.Factory{fieldbus.NewFactory(), new(managed.Factory), peer.NewFactory()}
+	factories := []driver.Factory{fieldbus.NewFactory(), new(managed.Factory), peer.NewFactory()}
+	if factory := heatingFactory(); factory != nil {
+		factories = append(factories, factory)
+	}
+	return factories
 }
 
 func hostInstanceRef(instance gatewayHostInstance) life.Ref {

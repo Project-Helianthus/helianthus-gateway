@@ -118,6 +118,10 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 	))
 	// Snapshot host enablement before the portal record narrows eligibility.
 	hostInstances := hostInstancesFromDescriptors(descriptors)
+	primaryApplication := portalConfig.application(primaryEBusDriverID, true)
+	if heatingFactory() != nil && !primaryApplication.withheld {
+		hostInstances = append(hostInstances, heatingHostInstance(cfg, primaryApplication.enabled))
+	}
 	instancesForHost, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg), declaredFieldbusInstances(flag.CommandLine)...)
 	hostInstances = append(hostInstances, instancesForHost...)
 	declared, hostRefused := configuredHostInstances(declaredHostInstances(flag.CommandLine), hostInstances)
@@ -167,7 +171,7 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 			})); err == nil {
 				result.hostInstances = append(result.hostInstances, hostInstancesFromDescriptors([]runtimecontrol.Descriptor{primary})...)
 				// The accepted selection is part of the frozen registration.
-				if !portalConfig.application(primaryEBusDriverID, true).enabled {
+				if !primaryApplication.enabled {
 					primary.Disposition = runtimecontrol.DispositionDisabled
 				}
 				_ = registry.Register(primary)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"sync"
@@ -1556,7 +1557,7 @@ func (health *ebusGenerationHealth) pendingReportLocked() (ebusFailureReporter, 
 	return health.reporter, health.correlation
 }
 
-// managedEBusGeneration keeps the blocking raw reader adapter-owned. Stable
+// managedEBusGeneration keeps blocking raw I/O adapter-owned. Stable
 // provider callbacks block only on results and return as soon as generation
 // context is canceled, allowing DriverRuntime to drain before CloseRequest.
 type managedEBusGeneration struct {
@@ -1568,11 +1569,64 @@ type managedEBusGeneration struct {
 	proxyListenerBound bool
 	proxyLifecycle     managedEBusProxyLifecycle
 	adapterCancel      context.CancelFunc
+	writes             generationWrites
 
 	closeRequest chan struct{}
 	closed       chan struct{}
 	closing      atomic.Bool
 	closeOnce    sync.Once
+}
+
+var errGenerationClosed = ebuserrors.ErrTransportClosed
+
+type generationWrites struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	mu      sync.Mutex
+	sealed  bool
+	running sync.WaitGroup
+}
+
+func (writes *generationWrites) run(nativeCtx context.Context, write func() (int, error)) (int, error) {
+	canceled := func() error {
+		if nativeCtx.Err() != nil {
+			return errGenerationClosed
+		}
+		return writes.ctx.Err()
+	}
+	writes.mu.Lock()
+	if writes.sealed {
+		writes.mu.Unlock()
+		return 0, errGenerationClosed
+	}
+	if err := canceled(); err != nil {
+		writes.mu.Unlock()
+		return 0, err
+	}
+	writes.running.Add(1)
+	writes.mu.Unlock()
+
+	type result struct {
+		written int
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		defer writes.running.Done()
+		if writes.ctx.Err() == nil {
+			written, err := write()
+			done <- result{written, err}
+		}
+	}()
+	select {
+	case <-writes.ctx.Done():
+		return 0, canceled()
+	case result := <-done:
+		if err := canceled(); err != nil {
+			return 0, err
+		}
+		return result.written, result.err
+	}
 }
 
 func (generation *managedEBusGeneration) fenceProxy() {
@@ -1611,6 +1665,7 @@ func newManagedEBusGenerationParts(ctx context.Context, active, passive transpor
 		closeRequest: make(chan struct{}),
 		closed:       make(chan struct{}),
 	}
+	generation.writes.ctx, generation.writes.cancel = context.WithCancel(ctx)
 	generation.active = newManagedEBusEndpoint(ctx, active, &generation.closing)
 	if passive != nil {
 		generation.passive = newManagedEBusEndpoint(ctx, passive, &generation.closing)
@@ -1680,6 +1735,9 @@ func (endpoint *managedEBusEndpoint) pump() {
 func (generation *managedEBusGeneration) closeWorker() {
 	<-generation.closeRequest
 	generation.closing.Store(true)
+	generation.writes.mu.Lock()
+	generation.writes.sealed = true
+	generation.writes.mu.Unlock()
 	generation.closeOnce.Do(func() {
 		if generation.closeFn != nil {
 			_ = generation.closeFn()
@@ -1687,6 +1745,8 @@ func (generation *managedEBusGeneration) closeWorker() {
 			_ = generation.active.raw.Close()
 		}
 	})
+	// Raw close can interrupt writes. Confirm retirement only after they exit.
+	generation.writes.running.Wait()
 	if generation.active != nil {
 		<-generation.active.pumpDone
 	}
@@ -1778,7 +1838,7 @@ func (endpoint *managedEBusEndpoint) readContext(ctx context.Context) managedEBu
 
 func (endpoint *managedEBusEndpoint) cancellationResult(ctx context.Context) (managedEBusReadResult, bool) {
 	if endpoint.ctx.Err() != nil {
-		return managedEBusReadResult{err: ebuserrors.ErrTransportClosed}, true
+		return managedEBusReadResult{err: errGenerationClosed}, true
 	}
 	if ctx.Err() != nil {
 		return managedEBusReadResult{err: ctx.Err()}, true
@@ -1790,7 +1850,11 @@ func (generation *managedEBusGeneration) Write(payload []byte) (int, error) {
 	if generation.active == nil || generation.active.raw == nil {
 		return 0, transport.ErrDriverUnavailable
 	}
-	return generation.active.raw.Write(payload)
+	// The caller can reuse its buffer as soon as cancellation returns.
+	payload = bytes.Clone(payload)
+	return generation.writes.run(generation.active.ctx, func() (int, error) {
+		return generation.active.raw.Write(payload)
+	})
 }
 
 // Close never owns teardown; DriverRuntime's CloseRequest does.
@@ -1806,7 +1870,10 @@ func (generation *managedEBusGeneration) StartArbitration(initiator byte) error 
 	if !ok {
 		return transport.ErrDriverUnavailable
 	}
-	return starter.StartArbitration(initiator)
+	_, err := generation.writes.run(generation.active.ctx, func() (int, error) {
+		return 0, starter.StartArbitration(initiator)
+	})
+	return err
 }
 
 func (generation *managedEBusGeneration) ArbitrationSendsSource() bool {
@@ -1835,7 +1902,10 @@ func (generation *managedEBusGeneration) SendResponderBytes(payload []byte) (int
 	if !ok {
 		return 0, transport.ErrDriverUnavailable
 	}
-	return responder.SendResponderBytes(payload)
+	payload = bytes.Clone(payload)
+	return generation.writes.run(generation.active.ctx, func() (int, error) {
+		return responder.SendResponderBytes(payload)
+	})
 }
 
 func (generation *managedEBusGeneration) PostGrantWindowExpiredCount() uint64 {

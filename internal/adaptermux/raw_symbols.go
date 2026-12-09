@@ -579,7 +579,7 @@ func (e *gatewayEscapeEchoError) Unwrap() error { return e.cause }
 
 // adaptermuxGatewayEscapeEchoFailuresTotal counts verification failures by step
 // and observed symbol (at most two steps times 257 keys).
-var adaptermuxGatewayEscapeEchoFailuresTotal = expvar.NewMap("adaptermux_gateway_escape_echo_failures_total")
+var adaptermuxGatewayEscapeEchoFailuresTotal = registeredMetric("adaptermux_gateway_escape_echo_failures_total", expvar.NewMap)
 
 // GatewayEscapeEchoSnapshot is the mux's view of failed gateway escape-pair
 // verifications since it started.

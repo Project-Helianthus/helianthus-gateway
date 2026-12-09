@@ -179,6 +179,13 @@ func (o *ebusGenerationOwners) startupStateFor(scope *ebusGenerationScope) *ebus
 // default-policy candidate, the configured candidate, the advisory warmup
 // selection and the installation of the admitted source.
 func (o *ebusGenerationOwners) runSourceAdmission(genCtx context.Context, scope *ebusGenerationScope) error {
+	// The task fence precedes native retirement. Release work waiting on a
+	// native write when that fence cancels this exact generation's tasks.
+	if driver := o.control.driver; driver != nil {
+		if generation := driver.runtime.current.Load(); generation != nil && driver.runtime.Generation() == uint64(scope.Key().Native) {
+			context.AfterFunc(genCtx, generation.writes.cancel)
+		}
+	}
 	genCfg := o.cfg
 	sourceSelection, err := o.defaultPolicyCandidate(genCtx, &genCfg)
 	if err != nil {
@@ -416,7 +423,7 @@ func (o *ebusGenerationOwners) runStartupScan(genCtx context.Context, scope *ebu
 	if !ready {
 		return nil
 	}
-	poller, passivePromoter := o.retained.pollerAndPromoter()
+	_, passivePromoter := o.retained.pollerAndPromoter()
 
 	startupCfg, startupSourceProvenance := o.startupScanConfig(genCfg, sourceSelection)
 
@@ -457,7 +464,7 @@ func (o *ebusGenerationOwners) runStartupScan(genCtx context.Context, scope *ebu
 	scope.Go(func(runCtx context.Context) {
 		startBackgroundFullScanFn(runCtx, startupCfg, o.gateway, o.builder, startupScanSignals.semanticBootstrapReady)
 	})
-	if passivePromoter != nil && poller != nil {
+	if passivePromoter != nil {
 		scope.Go(passivePromoter.Run)
 	}
 	return nil

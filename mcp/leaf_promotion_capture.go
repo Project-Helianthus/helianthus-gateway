@@ -14,6 +14,8 @@ import (
 
 const leafPromotionCaptureToolName = "helianthus_v1_leaf_promotion_capture"
 
+const LeafPromotionCaptureLiveInputHold = "R2-002"
+
 var leafPromotionCampaignID = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 type LeafPromotionCaptureRequest struct {
@@ -169,7 +171,7 @@ func validLeafPromotionCaptureReceipt(receipt LeafPromotionCaptureReceipt) bool 
 		return leafPromotionCampaignID.MatchString(receipt.CampaignID) &&
 			(receipt.Phase == "PRE_RESTART" || receipt.Phase == "POST_RESTART") &&
 			validSHA256Digest(receipt.WindowHash) && validSHA256Digest(receipt.ReceiptHash)
-	case "INVALID_REQUEST", "ACQUISITION_FAILED", "PERSISTENCE_FAILED", "INTERNAL":
+	case "INVALID_REQUEST", "ACQUISITION_FAILED", "PERSISTENCE_FAILED", "INTERNAL", LeafPromotionCaptureLiveInputHold:
 		return receipt.CampaignID == "" && receipt.Phase == "" &&
 			receipt.WindowHash == "" && receipt.ReceiptHash == ""
 	default:

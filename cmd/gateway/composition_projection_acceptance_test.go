@@ -961,7 +961,9 @@ func (p *m57Process) waitObserved(want map[runtimecontrol.DriverID]drivermanager
 	for {
 		drivers := p.drivers()
 		// Pin the complete fixture driver set even for subset waits.
-		ready := len(drivers) == len(m57Drivers)
+		ready := len(drivers) == len(m57Drivers)+1
+		lent, present := drivers[heatingStatusID]
+		ready = ready && present && lent.Enabled && lent.ObservedState == string(drivermanager.ObservedRunning)
 		for _, id := range m57Drivers {
 			_, present := drivers[id]
 			ready = ready && present

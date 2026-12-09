@@ -255,7 +255,7 @@ func (api *gatewayAPIComposition) composeGraphQLBuilder() {
 func (api *gatewayAPIComposition) composeSemanticRuntime() {
 	ctx, shell, builder := api.ctx, api.shell, api.builder
 	shell.acquire("semantic runtime")
-	semanticRuntime := graphql.WireSemantic(builder, api.gateway.Router, api.hub)
+	semanticRuntime := graphql.WireSemantic(builder, nil, api.hub)
 	api.semanticRuntime = semanticRuntime
 	api.portalSemanticProvider = wireEEBusPromotedSemanticGraphQL(ctx, builder, semanticRuntime.Provider(), shell.eebusAdapter)
 	builder.SetStatusProvider(newRuntimeStatusProviderForControl(semanticRuntime.Provider(), api.liveAdmittedEBusSource, shell.buildInfo, shell.releaseChecker.UpdatesAvailable, ebusAdapterLifecycleStatus(shell.ebusDriver)))
@@ -320,9 +320,28 @@ func (api *gatewayAPIComposition) serve(retained *retainedEBusConsumers) error {
 	if retained == nil {
 		return errors.New("gateway API composition: retained eBUS consumers are required")
 	}
+	retained.installCapture()
+	if activeHeatingConnection != nil && api.shell.semregHost.hasHeatingDeclaration() {
+		retained.heatingHost = api.shell.semregHost
+		if err := activeHeatingConnection.publish(api, retained.semanticBarrier); err != nil {
+			return err
+		}
+	}
 	server, advertiser, err := api.startControlPlane()
 	if err != nil {
 		return err
+	}
+	if retained.heatingHost != nil {
+		watchCtx, cancel := context.WithCancel(api.ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			retained.watchHeatingHost(watchCtx)
+		}()
+		api.shell.onShutdownFunc("heating instance watcher", func() {
+			cancel()
+			<-done
+		})
 	}
 	cfg, busObservability, deduplicator := api.cfg, api.busObservability, api.deduplicator
 	stopTransportWatch := api.stopTransportWatch

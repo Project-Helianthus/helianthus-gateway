@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	ebuserrors "github.com/Project-Helianthus/helianthus-ebusgo/errors"
 	"github.com/Project-Helianthus/helianthus-ebusgo/types"
@@ -20,6 +21,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-ebusreg/schema"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/vaillant/systemconfig"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	graphqlgo "github.com/graphql-go/graphql"
 	"github.com/graphql-go/graphql/language/ast"
 	"github.com/graphql-go/handler"
@@ -252,7 +254,7 @@ func NewSchema(builder *Builder, registry InvokeRegistry, invoker Invoker, hub *
 // generic semantic operation mutation and the extension that keeps the
 // supplied request variables for it. Without it the schema is the one that
 // existed before the route.
-func buildSchema(builder *Builder, registry InvokeRegistry, invoker Invoker, hub *BroadcastHub, semantic_operation bool) (graphqlgo.Schema, error) {
+func buildSchema(builder *Builder, registry InvokeRegistry, invoker Invoker, hub *BroadcastHub, semantic_operation bool, readFields ...graphqlgo.Fields) (graphqlgo.Schema, error) {
 	if builder == nil {
 		return graphqlgo.Schema{}, fmt.Errorf("graphql schema missing builder: %w", ebuserrors.ErrInvalidPayload)
 	}
@@ -260,6 +262,13 @@ func buildSchema(builder *Builder, registry InvokeRegistry, invoker Invoker, hub
 	types := buildSchemaTypes()
 	addEnergyTotalsToDevice(types.deviceType, types.energyTotals, builder)
 	queryType := buildQueryType(builder, types)
+	for _, fields := range readFields {
+		for name, field := range fields {
+			if queryType.Fields()[name] == nil {
+				queryType.AddFieldConfig(name, field)
+			}
+		}
+	}
 
 	var mutationType *graphqlgo.Object
 	if registry != nil && invoker != nil {
@@ -293,8 +302,41 @@ func NewInvokeHandler(builder *Builder, registry InvokeRegistry, invoker Invoker
 		return nil, err
 	}
 
+	base := newInvokeHTTPHandler(builder, &schema)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		runtime, _ := ctx.Value(semanticGraphContextKey{}).(*tree.Tree)
+		if runtime == nil {
+			base.ServeHTTP(w, r)
+			return
+		}
+		cut, err := runtime.Capture(ctx, tree.CutOptions{})
+		if err != nil {
+			base.ServeHTTP(w, r)
+			return
+		}
+		defer func() { _ = cut.Close() }()
+		fields, _, err := NamespaceFields(ctx, runtime, cut, cut.InstallationRoot(), nil)
+		const view = "ebusreg_view_ebusreg_query"
+		if err != nil || fields[view] == nil {
+			base.ServeHTTP(w, r)
+			return
+		}
+		composed, err := buildSchema(builder, registry, invoker, nil, true, graphqlgo.Fields{view: fields[view]})
+		if err != nil {
+			base.ServeHTTP(w, r)
+			return
+		}
+		if provider, ok := builder.semanticProvider().(interface{ EnergyReferenceTime() time.Time }); ok {
+			ctx = WithEnergyReadReference(ctx, provider.EnergyReferenceTime())
+		}
+		newInvokeHTTPHandler(builder, &composed).ServeHTTP(w, r.WithContext(ctx))
+	}), nil
+}
+
+func newInvokeHTTPHandler(builder *Builder, schema *graphqlgo.Schema) http.Handler {
 	return handler.New(&handler.Config{
-		Schema:   &schema,
+		Schema:   schema,
 		Pretty:   true,
 		GraphiQL: false,
 		RootObjectFn: func(_ context.Context, r *http.Request) map[string]interface{} {
@@ -304,7 +346,7 @@ func NewInvokeHandler(builder *Builder, registry InvokeRegistry, invoker Invoker
 			root[semanticOperationTransportRootKey] = semanticOperationTransportOf(r)
 			return root
 		},
-	}), nil
+	})
 }
 
 func buildMutationType(registry InvokeRegistry, invoker Invoker, boilerWriter BoilerConfigWriter, systemWriter SystemConfigWriter, scheduleWriter ScheduleWriter, mutationSourceProvider func() (byte, bool), boundProviders ...func() *ConfigBound) *graphqlgo.Object {
