@@ -11,7 +11,7 @@ import (
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 )
 
 // errRetainedEBusConsumersWiring reports a required collaborator that the
@@ -112,14 +112,10 @@ type retainedEBusConsumers struct {
 	listener      *ebusgateway.BroadcastListener
 	reconstructor *ebusgateway.PassiveTransactionReconstructor
 
-	surfaceReady         bool
-	surfacePollerStarted bool
-	surfaceCaptureDone   bool
-	surfaceShadowDone    bool
-	semanticPoller       *vaillantSemanticPoller
-	promoter             *ebusgateway.PassiveDiscoveryPromoter
-	probeReady           atomic.Bool
-	passiveAttached      bool
+	surfaceReady    bool
+	promoter        *ebusgateway.PassiveDiscoveryPromoter
+	probeReady      atomic.Bool
+	passiveAttached bool
 
 	semanticBarrier     chan struct{}
 	semanticBarrierOnce sync.Once
@@ -128,9 +124,11 @@ type retainedEBusConsumers struct {
 	insertSubscribeOnce sync.Once
 
 	admittedSourceMu sync.Mutex
-	// pollerRebound reports that a live admitted generation rebound the
-	// poller since the last withdrawal. Guarded by admittedSourceMu.
-	pollerRebound bool
+	heatingHost      *gatewayHost
+	heatingEpoch     life.SourceEpoch
+	heatingSource    byte
+	heatingGenCtx    context.Context
+	heatingCompanion byte
 }
 
 // newRetainedEBusConsumers validates the collaborators and creates the
@@ -222,7 +220,12 @@ func (c *retainedEBusConsumers) hasSemanticBarrier() bool {
 // closeSemanticBarrier opens the semantic barrier at most once.
 func (c *retainedEBusConsumers) closeSemanticBarrier() {
 	if c.semanticBarrier != nil {
-		c.semanticBarrierOnce.Do(func() { close(c.semanticBarrier) })
+		c.semanticBarrierOnce.Do(func() {
+			close(c.semanticBarrier)
+			c.admittedSourceMu.Lock()
+			defer c.admittedSourceMu.Unlock()
+			c.reconcileHeatingAdmission()
+		})
 	}
 }
 
@@ -246,7 +249,7 @@ func (c *retainedEBusConsumers) currentReconstructor() *ebusgateway.PassiveTrans
 func (c *retainedEBusConsumers) pollerAndPromoter() (*vaillantSemanticPoller, *ebusgateway.PassiveDiscoveryPromoter) {
 	c.surfaceMu.Lock()
 	defer c.surfaceMu.Unlock()
-	return c.semanticPoller, c.promoter
+	return nil, c.promoter
 }
 
 // publishReconstructor publishes a reconstructor that a generation created.
@@ -349,9 +352,7 @@ func (c *retainedEBusConsumers) installAdmittedSource(scope *ebusGenerationScope
 	return scope.Commit(func() {
 		c.admittedSourceMu.Lock()
 		c.builder.SetAdmittedMutationSource(source)
-		// On the source-selection path the source is installed after the
-		// surface task rebound the poller; resume it only now.
-		c.resumePollerLocked(scope.Context())
+		c.reconcileHeatingAdmission()
 		c.admittedSourceMu.Unlock()
 	})
 }
@@ -360,6 +361,7 @@ func (c *retainedEBusConsumers) clearAdmittedSource(scope *ebusGenerationScope) 
 	return scope.Commit(func() {
 		c.admittedSourceMu.Lock()
 		c.builder.ClearAdmittedMutationSource()
+		c.withdrawHeatingAdmission()
 		c.admittedSourceMu.Unlock()
 	})
 }
@@ -374,9 +376,8 @@ func (c *retainedEBusConsumers) withdrawAdmittedSource(force bool) {
 	defer c.admittedSourceMu.Unlock()
 	if force || !c.control.EBusAdmitted() {
 		c.builder.ClearAdmittedMutationSource()
-		c.pollerRebound = false
-		poller, _ := c.pollerAndPromoter()
-		poller.suspendAcquisition()
+		c.heatingGenCtx = nil
+		c.withdrawHeatingAdmission()
 	}
 }
 
@@ -394,151 +395,98 @@ func (c *retainedEBusConsumers) admittedSourceOrZero() byte {
 // the process context, so a stopped interval never tears them down. genCtx is
 // the calling generation's context; it ends when that generation is fenced.
 func (c *retainedEBusConsumers) ensureProcessSurface(genCtx context.Context, genCfg ebusgateway.Config) error {
+	c.admittedSourceMu.Lock()
+	c.heatingGenCtx = genCtx
+	c.heatingCompanion = resolveStartupScanSourceConfig(genCfg).StartupCompanionTarget
+	c.reconcileHeatingAdmission()
+	c.admittedSourceMu.Unlock()
 	c.surfaceMu.Lock()
-	ready, pollerStarted, poller := c.surfaceReady, c.surfacePollerStarted, c.semanticPoller
+	ready := c.surfaceReady
 	c.surfaceMu.Unlock()
-	c.rebindPollerSource(genCtx, poller, genCfg)
 	if ready {
 		return nil
 	}
-	// Readiness is recorded only after every fallible step succeeded; a
-	// failed step is retried by the next generation, and the stages that
-	// already completed are not repeated.
-	if !pollerStarted {
-		poller = c.startPoller(genCtx, genCfg)
-		c.bindGraphQLWriters(poller)
-		c.bindWatchObserver(poller)
+	if heatingFactory() != nil {
+		c.createPromoter()
+		c.bindEnrichmentAndWriters()
 	}
-	c.installCapture(poller)
-	if err := c.attachShadowLane(poller); err != nil {
-		return err
-	}
-	c.createPromoter(poller)
-	c.bindEnrichmentAndWriters(poller)
 	c.recordReadiness()
 	return nil
 }
 
-// rebindPollerSource rebinds the retained poller to the initiator and
-// companion of the admitted generation and then resumes its acquisition.
-// Every admitted generation calls it after its source admission, inside the
-// generation fence. The resume is serialized with withdrawAdmittedSource and
-// happens only while the generation is live and admitted, so neither a
-// withdrawal nor an installation that outlived its generation's fence can
-// leave the poller running on a withdrawn source.
-func (c *retainedEBusConsumers) rebindPollerSource(genCtx context.Context, poller *vaillantSemanticPoller, genCfg ebusgateway.Config) {
-	if poller == nil {
+func (c *retainedEBusConsumers) installCapture() {
+	c.eebusAdapter.SetLeafPromotionCapture(captureInputHold{})
+}
+
+func (c *retainedEBusConsumers) reconcileHeatingAdmission() {
+	if c.heatingHost == nil || c.heatingGenCtx == nil || c.heatingGenCtx.Err() != nil || !c.control.EBusAdmitted() {
 		return
 	}
-	poller.attachBoilerThermal(c.semanticHub, func() (*semhub.Handle, error) {
-		if c.control.bridge == nil {
-			return nil, errEBusControlNotPrepared
+	if c.semanticBarrier != nil {
+		select {
+		case <-c.semanticBarrier:
+		default:
+			return
 		}
-		view := c.control.bridge.View()
-		return c.control.bridge.PublicationHandle(view.Key)
-	})
-	resolved := resolveStartupScanSourceConfig(genCfg)
-	// Rebinding waits for an acquisition already in flight, so that it never
-	// continues with the successor's not yet validated source.
-	poller.pollMu.Lock()
-	poller.setSourceAndCompanion(resolved.ScanSource, resolved.StartupCompanionTarget)
-	poller.pollMu.Unlock()
-	c.admittedSourceMu.Lock()
-	if genCtx.Err() == nil && c.control.EBusAdmitted() {
-		c.pollerRebound = true
 	}
-	c.resumePollerLocked(genCtx)
-	c.admittedSourceMu.Unlock()
-}
-
-// resumePollerLocked resumes the retained poller's acquisition only while the
-// generation is live, admitted, has rebound the poller and has its source
-// installed (on the source-selection path that follows the active probe). The caller holds
-// admittedSourceMu.
-func (c *retainedEBusConsumers) resumePollerLocked(genCtx context.Context) {
-	if genCtx.Err() != nil || !c.control.EBusAdmitted() || !c.pollerRebound {
+	source, ok := c.builder.AdmittedMutationSource()
+	if !ok {
 		return
 	}
-	if _, ok := c.builder.AdmittedMutationSource(); !ok {
+	status, err := c.heatingHost.site.Snapshot(heatingRef)
+	if err != nil || status.ObservedState != life.ObservedRunning || (status.Epoch == c.heatingEpoch && source == c.heatingSource) {
 		return
 	}
-	poller, _ := c.pollerAndPromoter()
-	poller.resumeAcquisition()
-}
-
-// startPoller starts the retained semantic poller on the process context.
-func (c *retainedEBusConsumers) startPoller(genCtx context.Context, genCfg ebusgateway.Config) *vaillantSemanticPoller {
-	semanticCfg := resolveStartupScanSourceConfig(genCfg)
-	poller := startVaillantSemanticPollingFn(c.ctx, semanticCfg, c.gateway, c.semanticRuntime.Provider(), c.hub, c.semanticBarrier)
-	c.surfaceMu.Lock()
-	c.semanticPoller, c.surfacePollerStarted = poller, true
-	c.surfaceMu.Unlock()
-	c.rebindPollerSource(genCtx, poller, genCfg)
-	return poller
-}
-
-// bindGraphQLWriters binds the GraphQL writers and watch provider to the
-// poller in the pass that started it.
-func (c *retainedEBusConsumers) bindGraphQLWriters(poller *vaillantSemanticPoller) {
-	if poller == nil {
+	bridge := c.control.bridge
+	if bridge == nil {
 		return
 	}
-	gatedGraphQLWriter := admittedGraphQLSemanticWriter{
-		boiler:   poller,
-		system:   poller,
-		schedule: poller,
-		admitted: c.liveAdmittedSource,
-	}
-	c.lateGraphQLWriter.Bind(gatedGraphQLWriter)
-	c.lateGraphQLWatchProvider.Bind(newGraphQLWatchSummaryProvider(poller.shadow))
-}
-
-// bindWatchObserver is bound before any fallible step so a retried
-// generation cannot leave the deduplicator as its own observer.
-func (c *retainedEBusConsumers) bindWatchObserver(poller *vaillantSemanticPoller) {
-	if poller != nil && poller.shadow != nil && c.deduplicator != nil {
-		// Use the semantic shadow directly here. The broader runtime
-		// observer can fall back to the deduplicator itself, which would
-		// re-enter dedup locks while passive fingerprints are being built.
-		c.deduplicator.SetWatchObserver(poller.shadow)
-	}
-}
-
-// installCapture installs the shell capture once; its binding checks
-// admission per call.
-func (c *retainedEBusConsumers) installCapture(poller *vaillantSemanticPoller) {
-	if poller == nil || c.surfaceCaptureDone {
+	handle, err := bridge.PublicationHandle(bridge.View().Key)
+	if err != nil {
+		logHeatingFailure("publication authority", err)
 		return
 	}
-	captureSource := newLeafPromotionLiveSource(
-		poller,
-		c.eebusAdapter,
-		eebusMCPCommandRouter(c.eebusAdapter),
-		c.liveAdmittedSource,
-	)
-	stateRoot := c.leafCaptureStateRoot
-	c.eebusAdapter.SetLeafPromotionCapture(&lazyLeafPromotionCapture{
-		construct: func() (mcp.LeafPromotionCapture, error) {
-			return newLeafPromotionCaptureRuntime(stateRoot, captureSource)
-		},
-	})
-	c.surfaceCaptureDone = true
+	// The production qualification owner currently has no eligible binding.
+	if err := admitHeatingWithHub(source, c.heatingCompanion, c.semanticHub, handle, primaryEBusDriverID, ""); err != nil {
+		logHeatingFailure("admission", err)
+		return
+	}
+	c.heatingEpoch = status.Epoch
+	c.heatingSource = source
 }
 
-// attachShadowLane attaches the passive shadow producer once when an
-// observe-first direct-apply or external-write lane is enabled.
-func (c *retainedEBusConsumers) attachShadowLane(poller *vaillantSemanticPoller) error {
-	passiveShadowLaneEnabled := c.observeFirstFlags.PassiveStateDirectApply() ||
-		c.observeFirstFlags.PassiveConfigDirectApply() ||
-		c.observeFirstFlags.ExternalWritePolicy() != ebusgateway.ObserveFirstExternalWritePolicyRecordOnly
-	if poller != nil && c.deduplicator != nil && c.observeFirstFlags.ObserveFirstEnabled() && passiveShadowLaneEnabled && !c.surfaceShadowDone {
-		if err := attachPassiveShadowProducerFn(poller, c.ctx, c.deduplicator); err != nil {
-			return err
+func (c *retainedEBusConsumers) withdrawHeatingAdmission() {
+	if c.heatingEpoch == "" {
+		return
+	}
+	epoch := c.heatingEpoch
+	c.heatingEpoch = ""
+	if status, err := c.heatingHost.site.Snapshot(heatingRef); err == nil && status.ObservedState == life.ObservedRunning && status.Epoch == epoch {
+		logHeatingFailure("withdrawal", heatingFactory().Withdraw(heatingInstanceKey))
+	}
+}
+
+func (c *retainedEBusConsumers) watchHeatingHost(ctx context.Context) {
+	for {
+		_, changed, err := c.heatingHost.site.Watch(heatingRef)
+		if err != nil {
+			return
 		}
-		c.surfaceShadowDone = true
+		c.admittedSourceMu.Lock()
+		c.reconcileHeatingAdmission()
+		c.admittedSourceMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-changed:
+		}
 	}
-	return nil
 }
+
+type heatingConfigResult = vaillantConfigWriteResult
+type heatingProgramSlot = vaillantTimeProgramSlot
+type heatingProgramSlotResult = vaillantTimeProgramSlotResult
+type heatingProgramResult = vaillantTimeProgramWriteResult
 
 // createPromoter creates the runtime passive-promotion pipeline:
 // late-arriving devices (e.g. the regulator boots after the gateway)
@@ -546,18 +494,24 @@ func (c *retainedEBusConsumers) attachShadowLane(poller *vaillantSemanticPoller)
 // promoter confirms candidates with B524 coherency, registers them in the
 // registry, refreshes router planes, and signals semantic discovery refresh.
 // The promoter is process-scoped; its loop runs per generation.
-func (c *retainedEBusConsumers) createPromoter(poller *vaillantSemanticPoller) {
-	if c.busObservability == nil || c.busObservability.EvidenceBuffer() == nil || poller == nil {
+func (c *retainedEBusConsumers) createPromoter() {
+	if c.busObservability == nil || c.busObservability.EvidenceBuffer() == nil {
 		return
 	}
 	c.busObservability.SetAdmittedSourceProvider(c.admittedSourceOrZero)
 	created, err := ebusgateway.NewPassiveDiscoveryPromoter(ebusgateway.PassiveDiscoveryPromoterOptions{
-		Registry:          c.gateway.Registry,
-		EvidenceBuffer:    c.busObservability.EvidenceBuffer(),
-		ConfirmFn:         poller.ConfirmB524Coherent,
-		SemanticRefreshFn: poller.EnqueueDiscoveryRefresh,
-		RouterRefreshFn:   func() { _ = c.gateway.RefreshRouterPlanes() },
-		AdmittedSourceFn:  c.admittedSourceOrZero,
+		Registry:       c.gateway.Registry,
+		EvidenceBuffer: c.busObservability.EvidenceBuffer(),
+		ConfirmFn: func(ctx context.Context, target byte) bool {
+			coherent, err := heatingFactory().ConfirmB524Coherent(heatingInstanceKey, ctx, target)
+			logHeatingFailure("confirm discovery", err)
+			return coherent
+		},
+		SemanticRefreshFn: func() {
+			logHeatingFailure("discovery refresh", heatingFactory().EnqueueDiscoveryRefresh(heatingInstanceKey))
+		},
+		RouterRefreshFn:  func() { _ = c.gateway.RefreshRouterPlanes() },
+		AdmittedSourceFn: c.admittedSourceOrZero,
 	})
 	if err != nil {
 		log.Printf("passive_discovery_promoter init failed: %v", err)
@@ -572,11 +526,10 @@ func (c *retainedEBusConsumers) createPromoter(poller *vaillantSemanticPoller) {
 // per-address identity probe, gated on the startup admission barrier so no
 // ScanDirected traffic races the startup directed scan; the post-barrier
 // backfill catches up. It then binds the MCP writers and watch provider.
-func (c *retainedEBusConsumers) bindEnrichmentAndWriters(poller *vaillantSemanticPoller) {
-	if poller == nil {
-		return
-	}
-	c.addressTableInserter.SetEnrichmentRefreshFn(poller.EnqueueDiscoveryRefresh)
+func (c *retainedEBusConsumers) bindEnrichmentAndWriters() {
+	c.addressTableInserter.SetEnrichmentRefreshFn(func() {
+		logHeatingFailure("discovery refresh", heatingFactory().EnqueueDiscoveryRefresh(heatingInstanceKey))
+	})
 	if c.semanticBarrier == nil {
 		c.probeReady.Store(true)
 	}
@@ -584,7 +537,7 @@ func (c *retainedEBusConsumers) bindEnrichmentAndWriters(poller *vaillantSemanti
 		if !c.probeReady.Load() {
 			return
 		}
-		poller.EnqueueAddressIdentityProbe(addr)
+		logHeatingFailure("identity probe", heatingFactory().EnqueueAddressIdentityProbe(heatingInstanceKey, addr))
 	})
 	if c.semanticBarrier != nil {
 		go func() {
@@ -599,15 +552,16 @@ func (c *retainedEBusConsumers) bindEnrichmentAndWriters(poller *vaillantSemanti
 	} else {
 		c.addressTableInserter.BackfillUnidentifiedAddresses()
 	}
-	c.lateScheduleWriter.Bind(admittedMCPScheduleWriter{
-		writer:   poller,
-		admitted: c.liveAdmittedSource,
-	})
-	c.lateConfigWriter.Bind(admittedMCPConfigWriter{
-		writer:   &mcpConfigWriterAdapter{poller: poller},
-		admitted: c.liveAdmittedSource,
-	})
-	c.lateWatchProvider.Bind(newMCPWatchSummaryProvider(poller.shadow))
+	// The retained routing methods describe the existing static paths. These
+	// zero values carry route metadata only and never run acquisition.
+	routes := new(vaillantSemanticPoller)
+	configRoutes := &mcpConfigWriterAdapter{poller: routes}
+	writer := newHeatingWriter(routes.M8CommandRoutingState)
+	c.lateScheduleWriter.Bind(admittedMCPScheduleWriter{writer: writer, admitted: c.liveAdmittedSource})
+	c.lateConfigWriter.Bind(admittedMCPConfigWriter{writer: heatingMCPConfigWriter{configRoutes.M8CommandRoutingState, writer}, admitted: c.liveAdmittedSource})
+	c.lateGraphQLWriter.Bind(admittedGraphQLSemanticWriter{boiler: writer, system: writer, schedule: writer, admitted: c.liveAdmittedSource})
+	c.lateWatchProvider.Bind(heatingMCPWatchSummary{})
+	c.lateGraphQLWatchProvider.Bind(heatingGraphQLWatchSummary{})
 }
 
 // recordReadiness records the surface as ready; it runs after every

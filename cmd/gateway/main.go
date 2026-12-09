@@ -44,5 +44,11 @@ func main() {
 }
 
 func run(ctx context.Context, cfg ebusgateway.Config) error {
+	connection := newHeatingConnection()
+	activeHeatingConnection = connection
+	activeHeatingFactory = newLentHeatingFactory(connection.lend)
+	defer func() {
+		activeHeatingConnection, activeHeatingFactory = nil, nil
+	}()
 	return runGatewayLifecycle(ctx, cfg)
 }

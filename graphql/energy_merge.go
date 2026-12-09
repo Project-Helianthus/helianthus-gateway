@@ -5,6 +5,8 @@ import (
 	"log"
 	"sync"
 	"time"
+
+	"github.com/Project-Helianthus/helianthus-gateway/internal/processmetrics"
 )
 
 // EnergyDataSource indicates where an energy data point originated.
@@ -18,10 +20,10 @@ const (
 )
 
 var (
-	semanticEnergyMergesTotal     = expvar.NewMap("semantic_energy_merges_total")
-	semanticEnergyRejectionsTotal = expvar.NewMap("semantic_energy_rejections_total")
-	energyBroadcastSelectors      = expvar.NewMap("energy_broadcast_selectors")
-	energyBroadcastTransitions    = expvar.NewMap("energy_broadcast_freshness_transitions_total")
+	semanticEnergyMergesTotal     = processmetrics.Registered("semantic_energy_merges_total", expvar.NewMap)
+	semanticEnergyRejectionsTotal = processmetrics.Registered("semantic_energy_rejections_total", expvar.NewMap)
+	energyBroadcastSelectors      = processmetrics.Registered("energy_broadcast_selectors", expvar.NewMap)
+	energyBroadcastTransitions    = processmetrics.Registered("energy_broadcast_freshness_transitions_total", expvar.NewMap)
 )
 
 const (

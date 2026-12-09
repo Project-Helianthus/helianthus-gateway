@@ -15,19 +15,20 @@ import (
 	ebuserrors "github.com/Project-Helianthus/helianthus-ebusgo/errors"
 	"github.com/Project-Helianthus/helianthus-ebusgo/protocol"
 	"github.com/Project-Helianthus/helianthus-ebusgo/transport"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/processmetrics"
 )
 
 // Prometheus-style expvar metrics for adapter hardware telemetry.
 var (
-	adapterInfoSupported    = expvar.NewInt("ebus_adapter_info_supported")
-	adapterInfoHealth       = expvar.NewInt("ebus_adapter_info_health")
-	adapterTemperatureC     = expvar.NewFloat("ebus_adapter_temperature_celsius")
-	adapterSupplyVoltageMV  = expvar.NewFloat("ebus_adapter_supply_voltage_millivolts")
-	adapterBusVoltageMaxDV  = expvar.NewFloat("ebus_adapter_bus_voltage_max_decivolts")
-	adapterBusVoltageMinDV  = expvar.NewFloat("ebus_adapter_bus_voltage_min_decivolts")
-	adapterWiFiRSSIDBm      = expvar.NewFloat("ebus_adapter_wifi_rssi_dbm")
-	adapterRestartCount     = expvar.NewFloat("ebus_adapter_restart_count")
-	adapterInfoQueriesTotal = expvar.NewMap("ebus_adapter_info_queries_total")
+	adapterInfoSupported    = processmetrics.Registered("ebus_adapter_info_supported", expvar.NewInt)
+	adapterInfoHealth       = processmetrics.Registered("ebus_adapter_info_health", expvar.NewInt)
+	adapterTemperatureC     = processmetrics.Registered("ebus_adapter_temperature_celsius", expvar.NewFloat)
+	adapterSupplyVoltageMV  = processmetrics.Registered("ebus_adapter_supply_voltage_millivolts", expvar.NewFloat)
+	adapterBusVoltageMaxDV  = processmetrics.Registered("ebus_adapter_bus_voltage_max_decivolts", expvar.NewFloat)
+	adapterBusVoltageMinDV  = processmetrics.Registered("ebus_adapter_bus_voltage_min_decivolts", expvar.NewFloat)
+	adapterWiFiRSSIDBm      = processmetrics.Registered("ebus_adapter_wifi_rssi_dbm", expvar.NewFloat)
+	adapterRestartCount     = processmetrics.Registered("ebus_adapter_restart_count", expvar.NewFloat)
+	adapterInfoQueriesTotal = processmetrics.Registered("ebus_adapter_info_queries_total", expvar.NewMap)
 )
 
 var errAdapterInfoUnsupported = errors.New("adapter info unsupported")

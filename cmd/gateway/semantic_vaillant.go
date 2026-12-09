@@ -10,6 +10,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-ebusreg/registry"
 	"github.com/Project-Helianthus/helianthus-ebusreg/vaillant/productids"
 	"github.com/Project-Helianthus/helianthus-gateway"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/processmetrics"
 )
 
 const (
@@ -28,17 +29,17 @@ var (
 )
 
 var (
-	semanticReadBreakerTransitionsTotal  = expvar.NewMap("semantic_read_breaker_transitions_total")
-	semanticReadBreakerSuppressedTotal   = expvar.NewMap("semantic_read_breaker_suppressed_total")
-	semanticZonePresenceTransitionsTotal = expvar.NewMap("semantic_zone_presence_transitions_total")
-	semanticZoneCount                    = expvar.NewInt("semantic_zone_count")
-	semanticDHWStaleExpiryTotal          = expvar.NewInt("semantic_dhw_stale_expiry_total")
-	semanticDHWUpdatesTotal              = expvar.NewInt("semantic_dhw_updates_total")
-	semanticRegulatorState               = expvar.NewString("semantic_regulator_state")
-	semanticRegulatorTransitionsTotal    = expvar.NewMap("semantic_regulator_transitions_total")
+	semanticReadBreakerTransitionsTotal  = processmetrics.Registered("semantic_read_breaker_transitions_total", expvar.NewMap)
+	semanticReadBreakerSuppressedTotal   = processmetrics.Registered("semantic_read_breaker_suppressed_total", expvar.NewMap)
+	semanticZonePresenceTransitionsTotal = processmetrics.Registered("semantic_zone_presence_transitions_total", expvar.NewMap)
+	semanticZoneCount                    = processmetrics.Registered("semantic_zone_count", expvar.NewInt)
+	semanticDHWStaleExpiryTotal          = processmetrics.Registered("semantic_dhw_stale_expiry_total", expvar.NewInt)
+	semanticDHWUpdatesTotal              = processmetrics.Registered("semantic_dhw_updates_total", expvar.NewInt)
+	semanticRegulatorState               = processmetrics.Registered("semantic_regulator_state", expvar.NewString)
+	semanticRegulatorTransitionsTotal    = processmetrics.Registered("semantic_regulator_transitions_total", expvar.NewMap)
 	// semanticB524WidthMismatchTotal counts B524 replies whose value width
 	// does not match the fixed-width reader, keyed by reader kind.
-	semanticB524WidthMismatchTotal = expvar.NewMap("semantic_b524_width_mismatch_total")
+	semanticB524WidthMismatchTotal = processmetrics.Registered("semantic_b524_width_mismatch_total", expvar.NewMap)
 
 	passiveShadowSubscriberPriority = ebusgateway.DedupSubscriberCritical
 	passiveShadowSubscriberBuffer   = 256

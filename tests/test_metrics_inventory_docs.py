@@ -55,7 +55,30 @@ func main() {
     r.Calls=append(r.Calls,Call{path,fn.Name.Name,method,args,guards}); return true
    })
   }
-  ast.Inspect(f,func(n ast.Node) bool {c,ok:=n.(*ast.CallExpr); if !ok {return true}; s,ok:=c.Fun.(*ast.SelectorExpr); if !ok {return true}; id,ok:=s.X.(*ast.Ident); if !ok || id.Name!="expvar" || len(c.Args)!=1 {return true}; name,e:=strconv.Unquote(text(c.Args[0])); if e==nil {r.Expvar[name]=s.Sel.Name}; return true})
+  ast.Inspect(f, func(n ast.Node) bool {
+   call, ok := n.(*ast.CallExpr)
+   if !ok { return true }
+   callee, ok := call.Fun.(*ast.SelectorExpr)
+   if !ok { return true }
+   receiver, ok := callee.X.(*ast.Ident)
+   if !ok { return true }
+   var constructor ast.Expr
+   switch {
+   case receiver.Name == "expvar" && len(call.Args) == 1:
+    constructor = callee
+   case receiver.Name == "processmetrics" && callee.Sel.Name == "Registered" && len(call.Args) == 2:
+    constructor = call.Args[1]
+   default:
+    return true
+   }
+   selector, ok := constructor.(*ast.SelectorExpr)
+   if !ok { return true }
+   pkg, ok := selector.X.(*ast.Ident)
+   if !ok || pkg.Name != "expvar" { return true }
+   name, err := strconv.Unquote(text(call.Args[0]))
+   if err == nil { r.Expvar[name] = selector.Sel.Name }
+   return true
+  })
  }
  json.NewEncoder(os.Stdout).Encode(r)
 }

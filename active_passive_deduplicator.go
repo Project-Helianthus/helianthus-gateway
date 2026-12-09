@@ -12,6 +12,7 @@ import (
 
 	ebuserrors "github.com/Project-Helianthus/helianthus-ebusgo/errors"
 	"github.com/Project-Helianthus/helianthus-ebusgo/protocol"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/processmetrics"
 )
 
 const (
@@ -30,13 +31,13 @@ const (
 )
 
 var (
-	observeFirstDedupState                        = expvar.NewString("observe_first_dedup_state")
-	observeFirstDedupEpoch                        = expvar.NewInt("observe_first_dedup_epoch")
-	observeFirstDedupEpochResetTotal              = expvar.NewInt("observe_first_dedup_epoch_reset_total")
-	observeFirstDedupPendingFlushTotal            = expvar.NewMap("observe_first_dedup_pending_flush_total")
-	observeFirstDedupAdjudicationsTotal           = expvar.NewMap("observe_first_dedup_adjudications_total")
-	observeFirstDedupDegradedTransitionsTotal     = expvar.NewMap("observe_first_dedup_degraded_transitions_total")
-	observeFirstDedupLocalParticipantInboundTotal = expvar.NewInt("observe_first_dedup_local_participant_inbound_total")
+	observeFirstDedupState                        = processmetrics.Registered("observe_first_dedup_state", expvar.NewString)
+	observeFirstDedupEpoch                        = processmetrics.Registered("observe_first_dedup_epoch", expvar.NewInt)
+	observeFirstDedupEpochResetTotal              = processmetrics.Registered("observe_first_dedup_epoch_reset_total", expvar.NewInt)
+	observeFirstDedupPendingFlushTotal            = processmetrics.Registered("observe_first_dedup_pending_flush_total", expvar.NewMap)
+	observeFirstDedupAdjudicationsTotal           = processmetrics.Registered("observe_first_dedup_adjudications_total", expvar.NewMap)
+	observeFirstDedupDegradedTransitionsTotal     = processmetrics.Registered("observe_first_dedup_degraded_transitions_total", expvar.NewMap)
+	observeFirstDedupLocalParticipantInboundTotal = processmetrics.Registered("observe_first_dedup_local_participant_inbound_total", expvar.NewInt)
 )
 
 type DedupTransactionClass string

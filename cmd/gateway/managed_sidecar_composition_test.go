@@ -172,6 +172,7 @@ func TestM06ProductionRegistrationFailureIsolationAndShutdown(t *testing.T) {
 		}
 		return true
 	})
+	nativeIDs := []runtimecontrol.DriverID{primaryEBusDriverID, managedSunSpecID, managedGrowattID, managedEEBusID}
 	for _, entries := range [][]runtimecontrol.DriverID{
 		func() []runtimecontrol.DriverID {
 			var ids []runtimecontrol.DriverID
@@ -192,10 +193,10 @@ func TestM06ProductionRegistrationFailureIsolationAndShutdown(t *testing.T) {
 		for _, id := range entries {
 			counts[id]++
 		}
-		if len(counts) != 4 {
+		if len(counts) != len(nativeIDs) {
 			t.Fatalf("driver list = %v", entries)
 		}
-		for _, id := range []runtimecontrol.DriverID{primaryEBusDriverID, managedSunSpecID, managedGrowattID, managedEEBusID} {
+		for _, id := range nativeIDs {
 			if counts[id] != 1 {
 				t.Fatalf("%s listed %d times", id, counts[id])
 			}
@@ -228,8 +229,21 @@ func TestM06ProductionRegistrationFailureIsolationAndShutdown(t *testing.T) {
 	}
 	tool := rctlDecodeTool(t, result)
 	var list rctlWireList
-	if tool.isError || json.Unmarshal(tool.data, &list) != nil || len(list.Drivers) != 4 {
+	if tool.isError || json.Unmarshal(tool.data, &list) != nil {
 		t.Fatalf("ordinary MCP list unavailable: %+v", tool)
+	}
+	wantIDs := map[string]bool{"ebusreg.primary": true}
+	for _, id := range nativeIDs {
+		wantIDs[string(id)] = true
+	}
+	if len(list.Drivers) != len(wantIDs) {
+		t.Fatalf("ordinary MCP listed %d drivers, want %d", len(list.Drivers), len(wantIDs))
+	}
+	for _, driver := range list.Drivers {
+		if !wantIDs[driver.DriverID] {
+			t.Fatalf("ordinary MCP listed unexpected or duplicate driver %q", driver.DriverID)
+		}
+		delete(wantIDs, driver.DriverID)
 	}
 	process.stop()
 	for id, r := range natives {

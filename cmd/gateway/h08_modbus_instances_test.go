@@ -473,7 +473,7 @@ func TestH08DialFailureOnOneInstanceLeavesTheOtherRunning(t *testing.T) {
 		listed[d.DriverID] = d
 		order = append(order, d.DriverID)
 	}
-	if fmt.Sprint(order) != "[ebus.primary eebus.primary growatt.bms.rs485 modbus.sunspec modbus.sunspec.roof]" {
+	if fmt.Sprint(order) != "[ebus.primary ebusreg.primary eebus.primary growatt.bms.rs485 modbus.sunspec modbus.sunspec.roof]" {
 		t.Fatalf("MCP list order = %v", order)
 	}
 	if listed["modbus.sunspec"].ObservedState != "FAILED" || listed["modbus.sunspec.roof"].ObservedState != "RUNNING" {

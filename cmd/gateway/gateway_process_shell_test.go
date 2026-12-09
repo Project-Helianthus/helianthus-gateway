@@ -182,10 +182,12 @@ func TestGatewayProcessShellShutdownSequenceThroughLifecycle(t *testing.T) {
 		"register:control-plane context",
 		"register:composed surfaces",
 		"acquire:HTTP control plane",
+		"register:heating instance watcher",
 		"register:consumers",
 		"register:generation tasks",
 		"release:generation tasks",
 		"release:consumers",
+		"release:heating instance watcher",
 		"release:composed surfaces",
 		"release:control-plane context",
 		"release:gateway",
@@ -201,7 +203,7 @@ func TestGatewayProcessShellShutdownSequenceThroughLifecycle(t *testing.T) {
 		"release:endpoint redaction",
 	})
 	// The RCC harness records the HTTP shell start before any generation task.
-	if shell, poller := strings.Index(result.events, "http_shell("), strings.Index(result.events, "semantic_poller"); shell < 0 || poller < shell {
+	if shell, scan := strings.Index(result.events, "http_shell("), strings.Index(result.events, "discovery_scan("); shell < 0 || scan < shell {
 		t.Fatalf("the HTTP control plane did not start before the generation tasks: %s", result.events)
 	}
 }
@@ -218,6 +220,7 @@ func TestGatewayProcessShellOmitsReleasesOfAbsentResources(t *testing.T) {
 	requireProcessShellSteps(t, "release order", trace.phase("release"), []string{
 		"generation tasks",
 		"consumers",
+		"heating instance watcher",
 		"composed surfaces",
 		"control-plane context",
 		"gateway",

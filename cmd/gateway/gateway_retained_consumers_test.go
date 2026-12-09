@@ -1,9 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
-	"go/token"
+	"fmt"
+	"math"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,9 +20,9 @@ import (
 	eebusruntime "github.com/Project-Helianthus/helianthus-eebusreg"
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
 const retainedTestSource = byte(0x31)
@@ -337,39 +342,21 @@ func TestRetainedEBusConsumersCreatesBarrierOnlyForDeferredStartupScan(t *testin
 	}
 }
 
-// The process surface starts the poller once, on the process context and
-// behind the semantic barrier, and records readiness so a later generation
-// only rebinds.
-func TestRetainedEBusConsumersStartsPollerOnceBehindBarrier(t *testing.T) {
+func TestRetainedEBusConsumersRecordsSurfaceWithoutStartingLegacyAcquisition(t *testing.T) {
 	original := startVaillantSemanticPollingFn
 	t.Cleanup(func() { startVaillantSemanticPollingFn = original })
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	retained := newRetainedTestConsumers(t, ctx, retainedBarrierOptions(t))
-	var starts atomic.Int32
-	startVaillantSemanticPollingFn = func(pollCtx context.Context, _ ebusgateway.Config, _ *ebusgateway.Gateway, _ *graphql.LiveSemanticProvider, _ *graphql.BroadcastHub, barrier <-chan struct{}) *vaillantSemanticPoller {
-		starts.Add(1)
-		if pollCtx != ctx {
-			t.Error("poller does not run on the process context")
-		}
-		if barrier != (<-chan struct{})(retained.semanticBarrier) {
-			t.Error("poller does not wait on the retained semantic barrier")
-		}
+	startVaillantSemanticPollingFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.LiveSemanticProvider, *graphql.BroadcastHub, <-chan struct{}) *vaillantSemanticPoller {
+		t.Error("legacy acquisition was started")
 		return nil
 	}
-	for generation := 0; generation < 2; generation++ {
+	retained := newRetainedTestConsumers(t, context.Background(), retainedBarrierOptions(t))
+	for generation := 1; generation <= 2; generation++ {
 		if err := retained.ensureProcessSurface(context.Background(), retained.cfg); err != nil {
-			t.Fatalf("generation %d: ensureProcessSurface() error = %v", generation+1, err)
+			t.Fatalf("generation %d: ensureProcessSurface() error = %v", generation, err)
 		}
 	}
-	if got := starts.Load(); got != 1 {
-		t.Fatalf("poller started %d times; want 1", got)
-	}
-	retained.surfaceMu.Lock()
-	ready := retained.surfaceReady
-	retained.surfaceMu.Unlock()
-	if !ready {
-		t.Fatal("process surface readiness not recorded")
+	if !retained.surfaceReady {
+		t.Fatal("process surface readiness was not recorded")
 	}
 	retained.closeSemanticBarrier()
 }
@@ -390,275 +377,477 @@ func TestRetainedEBusConsumersSurfaceReportsPublishedReconstructor(t *testing.T)
 	}
 }
 
-// ensureProcessSurface keeps its steps in order: every generation rebinds the
-// retained poller first, the watch observer is bound before any fallible
-// step, and readiness is recorded after the last fallible step.
-func TestRetainedEBusConsumersProcessSurfaceStepsRunInOrder(t *testing.T) {
-	files, _ := lifecycleCompositionSources(t, token.NewFileSet())
-	surface := lifecycleMethodDecl(t, files, "retainedEBusConsumers", "ensureProcessSurface")
-	calls := lifecycleSelectorCallPositions(surface.Body)
-	last := token.NoPos
-	for _, step := range []string{
-		"rebindPollerSource",
-		"startPoller",
-		"bindGraphQLWriters",
-		"bindWatchObserver",
-		"installCapture",
-		"attachShadowLane",
-		"createPromoter",
-		"bindEnrichmentAndWriters",
-		"recordReadiness",
-	} {
-		if len(calls[step]) != 1 {
-			t.Fatalf("ensureProcessSurface calls %s %d times; want 1", step, len(calls[step]))
-		}
-		if calls[step][0] <= last {
-			t.Fatalf("ensureProcessSurface calls %s out of order", step)
-		}
-		last = calls[step][0]
-	}
-	// startPoller rebinds the poller it started to the admitted generation.
-	start := lifecycleMethodDecl(t, files, "retainedEBusConsumers", "startPoller")
-	if got := len(lifecycleSelectorCallPositions(start.Body)["rebindPollerSource"]); got != 1 {
-		t.Fatalf("startPoller rebinds the new poller %d times; want 1", got)
-	}
-}
-
-// --- The retained poller stays off the bus between generations ---
-//
-// The fixture composes the production executor, the generation task runner
-// and the retained consumers over the in-process control plant. Its two tasks
-// keep the production order: a source-admission task, held open per
-// generation by the test, and the semantic-surface task, which installs
-// through the generation fence. The poller's frame seam records the initiator
-// of every bus request, and a driver keeps submitting recurring acquisitions.
-
-// retainedPollerGateSource returns the synthetic initiator and companion that
-// the n-th admitted generation validates; consecutive generations differ.
-func retainedPollerGateSource(n int32) (byte, byte) {
-	sources := [...]byte{0x31, 0x71, 0xF1}
-	source := sources[int(n-1)%len(sources)]
-	return source, protocol.CompanionAddressForSource(source)
-}
-
-type retainedPollerGateFixture struct {
-	t        *testing.T
-	ctx      context.Context
-	plant    *ctlPlant
-	runner   *ebusGenerationTaskRunner
-	executor *ebusControlExecutor
-	retained *retainedEBusConsumers
-
-	admissions  atomic.Int32
-	entered     chan int32
-	withdrawals chan struct{}
-	submissions atomic.Int64
-
-	mu      sync.Mutex
-	holds   map[int32]chan struct{}
-	configs map[runtimecontrol.NativeGeneration]ebusgateway.Config
-	sends   []byte
-}
-
-func newRetainedPollerGateFixture(t *testing.T, plantOpts ctlPlantOptions) *retainedPollerGateFixture {
+func publishConnectedEnergyFrame(t *testing.T, gateway *ebusgateway.Gateway, day time.Time) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	f := &retainedPollerGateFixture{
-		t:           t,
-		ctx:         ctx,
-		plant:       newCtlPlant(t, plantOpts),
-		entered:     make(chan int32, 8),
-		withdrawals: make(chan struct{}, 8),
-		holds:       map[int32]chan struct{}{},
-		configs:     map[runtimecontrol.NativeGeneration]ebusgateway.Config{},
+	if gateway.RefreshRouterPlanes() == 0 {
+		t.Fatal("synthetic registry produced no broadcast planes")
 	}
-	t.Cleanup(func() {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		for _, hold := range f.holds {
-			select {
-			case <-hold:
-			default:
-				close(hold)
-			}
-		}
-	})
-	original := startVaillantSemanticPollingFn
-	t.Cleanup(func() { startVaillantSemanticPollingFn = original })
-	startVaillantSemanticPollingFn = func(pollCtx context.Context, _ ebusgateway.Config, _ *ebusgateway.Gateway, _ *graphql.LiveSemanticProvider, _ *graphql.BroadcastHub, _ <-chan struct{}) *vaillantSemanticPoller {
-		poller := &vaillantSemanticPoller{tasks: newSemanticTaskScheduler(), sendFrameFn: f.send}
-		go poller.tasks.run(pollCtx)
-		return poller
+	date := uint16(day.Year()-2000)<<9 | uint16(day.Month())<<5 | uint16(day.Day())
+	command := [2]byte{0xb5, 0x16}
+	frame := protocol.Frame{Primary: command[0], Secondary: command[1], Data: []byte{1, 0, 0xff, 4, 3, 0, 0, 0, 0, 0, 0}}
+	binary.LittleEndian.PutUint16(frame.Data[5:7], date)
+	binary.LittleEndian.PutUint32(frame.Data[7:], math.Float32bits(12500))
+	if errs := gateway.Router.HandleBroadcast(frame); len(errs) != 0 {
+		t.Fatal(errs)
 	}
-	opts := retainedTestOptions(t)
-	opts.Control = &gatewayRuntimeControl{bridge: f.plant.bridge}
-	f.retained = newRetainedTestConsumers(t, ctx, opts)
-	f.runner = genRunner(t, ebusGenerationTaskConfig{
-		Admitted: ebusControlGenerationAdmitted(f.plant.bridge),
-		Tasks: []ebusGenerationTask{
-			{Name: ebusTaskSourceAdmission, Run: f.admitSource},
-			{Name: ebusTaskSemanticSurface, Requires: []string{ebusTaskSourceAdmission}, Run: f.installSurface},
-		},
-	})
-	f.executor = &ebusControlExecutor{bridge: f.plant.bridge}
-	// The production withdrawal hook; a call that withdraws (forced, or with
-	// no generation admitted) is signalled to the test.
-	f.executor.bind(f.runner, func(force bool) {
-		f.retained.withdrawAdmittedSource(force)
-		if force || !f.retained.control.EBusAdmitted() {
-			select {
-			case f.withdrawals <- struct{}{}:
-			default:
-			}
-		}
-	})
-	f.plant.bridge.SetAdmitGate(f.executor.admitGate)
-	return f
 }
 
-func (f *retainedPollerGateFixture) hold(n int32) chan struct{} {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	hold := f.holds[n]
-	if hold == nil {
-		hold = make(chan struct{})
-		f.holds[n] = hold
+func connectedEnergySite(t *testing.T, ctx context.Context) (ebusgateway.Config, *ebusgateway.Gateway) {
+	t.Helper()
+	cfg := connectedPublicationConfig()
+	cfg.SemanticCachePath = t.TempDir() + "/cache.json"
+	cfg.BroadcastListen = true
+	cfg.ScanSource = connectedSiteAddresses.initiator
+	gateway, err := ebusgateway.New(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return hold
+	t.Cleanup(func() { _ = gateway.Close() })
+	gateway.Start(ctx)
+	registerConnectedSite(t, gateway)
+	return cfg, gateway
 }
 
-// completeValidation ends the held source validation of the n-th generation.
-func (f *retainedPollerGateFixture) completeValidation(n int32) { close(f.hold(n)) }
-
-func (f *retainedPollerGateFixture) admitSource(ctx context.Context, scope *ebusGenerationScope) error {
-	n := f.admissions.Add(1)
-	f.entered <- n
-	select {
-	case <-f.hold(n):
-	case <-ctx.Done():
-		return nil
-	}
-	source, companion := retainedPollerGateSource(n)
+func connectedPublicationConfig() ebusgateway.Config {
 	cfg := ebusgateway.DefaultConfig()
-	cfg.ScanSource, cfg.ScanSourceAuto, cfg.StartupCompanionTarget = source, false, companion
-	f.mu.Lock()
-	f.configs[scope.Key().Native] = cfg
-	f.mu.Unlock()
-	// Validation passed: install the source as the production admission does.
-	f.retained.installAdmittedSource(scope, source)
+	cfg.Transport = newConnectedPublicationWire()
+	return cfg
+}
+
+func newConnectedPublicationWire() connectedCountingWire {
+	return connectedCountingWire{newVaillantPublicationWire(newVaillantPublicationSite())}
+}
+
+type connectedInfoTransport struct {
+	transport.RawTransport
+	requests chan transport.AdapterInfoID
+}
+
+func (raw connectedInfoTransport) RequestInfo(id transport.AdapterInfoID) ([]byte, error) {
+	select {
+	case raw.requests <- id:
+	default:
+	}
+	return nil, errors.New("synthetic adapter information unavailable")
+}
+
+type connectedBarrierWire struct {
+	connectedCountingWire
+	info connectedInfoTransport
+}
+
+func (wire connectedBarrierWire) RequestInfo(id transport.AdapterInfoID) ([]byte, error) {
+	return wire.info.RequestInfo(id)
+}
+
+func TestConnectedDriverHonorsStartupScanBarrierForAdapterInfo(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	t.Cleanup(cancel)
+	raw := connectedInfoTransport{transport.NewLoopback(), make(chan transport.AdapterInfoID, 4)}
+	cfg := ebusgateway.DefaultConfig()
+	cfg.Transport = raw
+	cfg.SemanticCachePath = ""
+	cfg.ScanOnStart = true
+	gateway, err := ebusgateway.New(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = gateway.Close() })
+	gateway.Start(ctx)
+
+	opts := retainedTestOptions(t)
+	opts.Config = cfg
+	opts.SourceSelectionAdmit = true
+	opts.Gateway = gateway
+	opts.Builder = graphql.NewBuilder(gateway.Registry, nil)
+	opts.SemanticRuntime = graphql.WireSemantic(opts.Builder, nil, opts.Hub)
+	retained := newRetainedTestConsumers(t, ctx, opts)
+	connection := newHeatingConnection()
+	activeHeatingConnection = connection
+	activeHeatingFactory = newLentHeatingFactory(connection.lend)
+	t.Cleanup(func() { activeHeatingConnection, activeHeatingFactory = nil, nil })
+
+	host, err := openGatewayHost(ctx, t.TempDir()+"/runtime.json",
+		[]gatewayHostInstance{heatingHostInstance(cfg, true)}, heatingFactory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = host.Close(context.Background()) })
+	if err := host.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := connection.publish(&gatewayAPIComposition{
+		cfg: &cfg, gateway: gateway, semanticRuntime: opts.SemanticRuntime, hub: opts.Hub,
+	}, retained.semanticBarrier); err != nil {
+		t.Fatal(err)
+	}
+	waitForGatewayHostState(t, ctx, host, heatingRef, life.ObservedRunning)
+	select {
+	case <-retained.semanticBarrier:
+		t.Fatal("fixture opened the startup scan barrier")
+	default:
+	}
+	select {
+	case request := <-raw.requests:
+		t.Fatalf("driver issued %v on the lent transport while the Gateway startup scan barrier was closed and no source was admitted", request)
+	case <-time.After(100 * time.Millisecond):
+	}
+	retained.closeSemanticBarrier()
+	select {
+	case request := <-raw.requests:
+		if request != transport.AdapterInfoVersion {
+			t.Fatalf("first adapter request = %v, want version", request)
+		}
+	case <-ctx.Done():
+		t.Fatal("driver never requested adapter information after the startup scan barrier opened")
+	}
+}
+
+var startConnectedLegacyPolling = startVaillantSemanticPolling
+
+func TestConnectedLegacyAdapterInfoWaitsForStartupScanBarrier(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	t.Cleanup(cancel)
+	raw := connectedBarrierWire{
+		connectedCountingWire: newConnectedPublicationWire(),
+		info:                  connectedInfoTransport{requests: make(chan transport.AdapterInfoID, 4)},
+	}
+	cfg := ebusgateway.DefaultConfig()
+	cfg.Transport = raw
+	cfg.SemanticCachePath = ""
+	cfg.ScanOnStart = true
+	cfg.ScanSource = connectedSiteAddresses.initiator
+	gateway, err := ebusgateway.New(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = gateway.Close() })
+	gateway.Start(ctx)
+	registerConnectedSite(t, gateway)
+
+	opts := retainedTestOptions(t)
+	opts.Config = cfg
+	opts.SourceSelectionAdmit = true
+	opts.Gateway = gateway
+	retained := newRetainedTestConsumers(t, ctx, opts)
+	startConnectedLegacyPolling(ctx, cfg, gateway, opts.SemanticRuntime.Provider(), opts.Hub, retained.semanticBarrier)
+	select {
+	case request := <-raw.info.requests:
+		t.Fatalf("legacy poller issued %v before the startup scan barrier opened", request)
+	case <-time.After(100 * time.Millisecond):
+	}
+	retained.closeSemanticBarrier()
+	select {
+	case request := <-raw.info.requests:
+		if request != transport.AdapterInfoVersion {
+			t.Fatalf("first adapter request = %v, want version", request)
+		}
+	case <-ctx.Done():
+		t.Fatal("legacy poller never requested adapter information after the startup scan barrier opened")
+	}
+}
+
+type connectedRefresh interface {
+	HoldPolling()
+	SetPollTiming(func() time.Time, func(context.Context, time.Duration) bool)
+	RunRefreshStep(context.Context, string) error
+}
+
+type connectedSteppedFactory struct {
+	driver.Factory
+	ready chan connectedRefresh
+	now   func() time.Time
+}
+
+func (factory connectedSteppedFactory) Construct(ctx context.Context, plan driver.InstancePlan) (driver.Instance, error) {
+	instance, err := factory.Factory.Construct(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	refresh, ok := instance.(connectedRefresh)
+	if !ok {
+		return nil, errors.New("instance has no stepped refresh")
+	}
+	refresh.HoldPolling()
+	refresh.SetPollTiming(factory.now, func(context.Context, time.Duration) bool { return true })
+	factory.ready <- refresh
+	return instance, nil
+}
+
+type connectedPassiveStream struct {
+	transport.RawTransport
+	events chan transport.StreamEvent
+}
+
+type connectedCountingWire struct{ *vaillantPublicationWire }
+
+func (wire connectedCountingWire) StartArbitration(byte) error {
+	wire.mu.Lock()
+	defer wire.mu.Unlock()
+	wire.pending, wire.telegram = wire.pending[:0], wire.telegram[:0]
+	wire.escaped, wire.answered = false, false
 	return nil
 }
 
-func (f *retainedPollerGateFixture) installSurface(_ context.Context, scope *ebusGenerationScope) error {
-	f.mu.Lock()
-	cfg, ok := f.configs[scope.Key().Native]
-	f.mu.Unlock()
-	if !ok {
-		return nil
-	}
-	return installProcessSurface(scope, func() error { return f.retained.ensureProcessSurface(scope.Context(), cfg) })
-}
+func (connectedCountingWire) ArbitrationSendsSource() bool { return false }
 
-func (f *retainedPollerGateFixture) send(_ context.Context, frame protocol.Frame) (*protocol.Frame, error) {
-	f.mu.Lock()
-	f.sends = append(f.sends, frame.Source)
-	f.mu.Unlock()
-	return &protocol.Frame{}, nil
-}
-
-func (f *retainedPollerGateFixture) sendsSince(mark int) []byte {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]byte(nil), f.sends[mark:]...)
-}
-
-func (f *retainedPollerGateFixture) waitEntered(n int32) {
-	f.t.Helper()
-	deadline := time.After(rctlBound)
-	for {
-		select {
-		case got := <-f.entered:
-			if got == n {
-				return
-			}
-		case <-deadline:
-			f.t.Fatalf("source validation of generation %d did not start", n)
-		}
-	}
-}
-
-func (f *retainedPollerGateFixture) waitWithdrawal() {
-	f.t.Helper()
+func (stream connectedPassiveStream) ReadEventContext(ctx context.Context) (transport.StreamEvent, error) {
 	select {
-	case <-f.withdrawals:
-	case <-time.After(rctlBound):
-		f.t.Fatal("the predecessor generation was not withdrawn")
+	case event := <-stream.events:
+		return event, nil
+	case <-ctx.Done():
+		return transport.StreamEvent{}, ctx.Err()
 	}
 }
 
-// startFirstGeneration starts the first generation, completes its validation
-// and returns the retained poller once it carries that generation's source.
-func (f *retainedPollerGateFixture) startFirstGeneration(corr runtimecontrol.LifecycleCorrelation) *vaillantSemanticPoller {
-	f.t.Helper()
-	// Before any admission the withdrawal hook runs with nothing to suspend.
-	f.executor.sync(ctlCtx(f.t))
-	if err := f.executor.Start(ctlCtx(f.t), corr); err != nil {
-		f.t.Fatal(err)
-	}
-	f.waitEntered(1)
-	f.completeValidation(1)
-	want, _ := retainedPollerGateSource(1)
-	var poller *vaillantSemanticPoller
-	ctlWait(f.t, "first generation binds the retained poller", func() bool {
-		poller, _ = f.retained.pollerAndPromoter()
-		if poller == nil {
-			return false
-		}
-		source, _ := poller.sourceAndCompanion()
-		return source == want
-	})
-	// Withdrawals before the first admission concern no predecessor.
-	for drained := false; !drained; {
+func (stream connectedPassiveStream) exchange(t *testing.T, ctx context.Context, request protocol.Frame, response []byte) {
+	t.Helper()
+	send := func(value byte, escaped bool) {
+		t.Helper()
 		select {
-		case <-f.withdrawals:
-		default:
-			drained = true
+		case stream.events <- transport.StreamEvent{Kind: transport.StreamEventByte, Byte: value, WasEscaped: escaped}:
+		case <-ctx.Done():
+			t.Fatalf("passive fixture delivery: %v", ctx.Err())
 		}
 	}
-	f.drive(poller)
-	return poller
+	framed := func(payload []byte) {
+		for _, value := range append(payload, protocol.CRC(payload)) {
+			send(value, value == protocol.SymbolEscape || value == protocol.SymbolSyn)
+		}
+	}
+	send(protocol.SymbolSyn, false)
+	framed(append([]byte{request.Source, request.Target, request.Primary, request.Secondary, byte(len(request.Data))}, request.Data...))
+	if response != nil {
+		send(protocol.SymbolAck, false)
+		framed(append([]byte{byte(len(response))}, response...))
+		send(protocol.SymbolAck, false)
+	}
+	send(protocol.SymbolSyn, false)
 }
 
-// drive submits a recurring acquisition every millisecond through the
-// poller's schedule; each acquisition sends one request with the poller's
-// current initiator.
-func (f *retainedPollerGateFixture) drive(poller *vaillantSemanticPoller) {
-	acquire := func(ctx context.Context) {
-		source, _ := poller.sourceAndCompanion()
-		_, _ = poller.sendSemanticFrame(ctx, protocol.Frame{Source: source, Target: 0x08, Primary: 0x07, Secondary: 0x04})
-	}
-	go func() {
-		ticker := time.NewTicker(time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-f.ctx.Done():
+func TestConnectedPassiveReadEfficiencyAndInvalidation(t *testing.T) {
+	for _, policy := range []ebusgateway.ObserveFirstExternalWritePolicy{
+		ebusgateway.ObserveFirstExternalWritePolicyRecordOnly,
+		ebusgateway.ObserveFirstExternalWritePolicyInvalidateOnly,
+	} {
+		t.Run(string(policy), func(t *testing.T) {
+			var baseline, lent []connectedWatchSummaries
+			if !t.Run("baseline", func(t *testing.T) { baseline = testConnectedPassiveRead(t, policy, true) }) {
 				return
-			case <-ticker.C:
-				poller.enqueueTask(semanticTaskRefreshState, semanticTaskPriorityHigh, acquire)
-				f.submissions.Add(1)
+			}
+			if !t.Run("lent", func(t *testing.T) { lent = testConnectedPassiveRead(t, policy, false) }) {
+				return
+			}
+			if !reflect.DeepEqual(baseline, lent) {
+				t.Fatalf("watch summaries differ after identical traffic:\nbaseline %+v\nlent %+v", baseline, lent)
+			}
+		})
+	}
+}
+
+var connectedSiteAddresses = struct {
+	initiator, heatSource, controller byte
+}{vaillantPublicationSource, vaillantPublicationBoiler, vaillantPublicationController}
+
+var connectedSiteCommands = struct {
+	read, write byte
+}{vaillantB509OpcodeRead, vaillantB509OpcodeWrite}
+
+func registerConnectedSite(t *testing.T, gateway *ebusgateway.Gateway) {
+	t.Helper()
+	vaillantPublicationRegisterDevices(t, gateway.Registry)
+}
+
+type connectedWatchSummaries struct {
+	graphql graphql.WatchSummary
+	mcp     mcp.WatchSummary
+}
+
+func testConnectedPassiveRead(t *testing.T, policy ebusgateway.ObserveFirstExternalWritePolicy, legacy bool) []connectedWatchSummaries {
+	t.Helper()
+	const phaseBudget = 9 * time.Second
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	site := newVaillantPublicationSite()
+	site.b509[boiler_b509_water_pressure] = []byte{0, 0}
+	stream := connectedPassiveStream{transport.NewLoopback(), make(chan transport.StreamEvent)}
+	cfg := ebusgateway.DefaultConfig()
+	cfg.SemanticCachePath = ""
+	cfg.TransportConfig = ebusgateway.TransportConfig{Protocol: ebusgateway.TransportAdapterDirect, Network: "tcp", Address: "adapter.invalid:9999"}
+	cfg.Transport = connectedCountingWire{newVaillantPublicationWire(site)}
+	cfg.PassiveTransport = stream
+	cfg.BroadcastListen = true
+	cfg.ObserveFirstEnabled = true
+	cfg.PassiveStateDirectApply = true
+	cfg.PassiveConfigDirectApply = false
+	cfg.ExternalWritePolicy = policy
+	cfg.ScanSource = connectedSiteAddresses.initiator
+	cfg.StartupCompanionTarget = connectedSiteAddresses.controller
+	var requests atomic.Int32
+	first := make(chan protocol.Frame, 1)
+	selector := []byte{connectedSiteCommands.read, byte(boiler_b509_water_pressure >> 8), byte(boiler_b509_water_pressure & 0xff)}
+	cfg.BusConfig.Observer = protocol.BusObserverFunc(func(event protocol.BusEvent) error {
+		if event.Kind == protocol.BusEventRequestComplete && event.Request.Target == connectedSiteAddresses.heatSource && bytes.Equal(event.Request.Data, selector) {
+			requests.Add(1)
+			select {
+			case first <- event.Request:
+			default:
 			}
 		}
-	}()
+		return nil
+	})
+	store, dedup, err := wireObserveFirstObservers(&cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = dedup.Close(); _ = store.Close() })
+	gateway, err := ebusgateway.New(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = gateway.Close() })
+	gateway.Start(ctx)
+	registerConnectedSite(t, gateway)
+	reconstructor, err := ebusgateway.StartPassiveTransactionReconstructor(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reconstructor.Close() })
+	if err := dedup.AttachReconstructor(ctx, reconstructor); err != nil {
+		t.Fatal(err)
+	}
+	hub := graphql.NewBroadcastHub(nil)
+	runtime := graphql.WireSemantic(graphql.NewBuilder(gateway.Registry, nil), nil, hub)
+	var run func(context.Context, string)
+	var graphqlWatch graphql.WatchSummaryProvider
+	var mcpWatch mcp.WatchSummaryProvider
+	if legacy {
+		scheduleCtx, stopSchedule := context.WithCancel(ctx)
+		poller := startConnectedLegacyPolling(scheduleCtx, cfg, gateway, runtime.Provider(), hub, make(chan struct{}))
+		stopSchedule()
+		awaitConnectedCondition(t, ctx, "baseline task queue stopped", func() bool {
+			poller.tasks.mu.Lock()
+			defer poller.tasks.mu.Unlock()
+			return poller.tasks.stopped
+		})
+		dedup.SetWatchObserver(poller.shadow)
+		if err := poller.AttachPassiveShadowProducer(ctx, dedup); err != nil {
+			t.Fatal(err)
+		}
+		run = func(ctx context.Context, step string) {
+			if step == "discovery" {
+				poller.refreshDiscovery(ctx)
+			} else {
+				poller.refreshBoilerStatus(ctx)
+			}
+		}
+		graphqlWatch = newGraphQLWatchSummaryProvider(poller.shadow)
+		mcpWatch = newMCPWatchSummaryProvider(poller.shadow)
+	} else {
+		connection := newHeatingConnection()
+		activeHeatingFactory = newLentHeatingFactory(connection.lend)
+		t.Cleanup(func() { activeHeatingFactory = nil })
+		factory := connectedSteppedFactory{Factory: heatingFactory(), ready: make(chan connectedRefresh, 1), now: time.Now}
+		host, err := openGatewayHost(ctx, t.TempDir()+"/runtime.json", []gatewayHostInstance{heatingHostInstance(cfg, true)}, factory)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = host.Close(context.Background()) })
+		if err := connection.publish(&gatewayAPIComposition{
+			cfg: &cfg, gateway: gateway, semanticRuntime: runtime, hub: hub, busObservability: store, deduplicator: dedup,
+		}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := host.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		startupCtx, finishStartup := context.WithTimeout(ctx, phaseBudget)
+		defer finishStartup()
+		waitForGatewayHostState(t, startupCtx, host, heatingRef, life.ObservedRunning)
+		refresh := <-factory.ready
+		if err := heatingFactory().Admit(heatingInstanceKey, connectedSiteAddresses.initiator, connectedSiteAddresses.controller); err != nil {
+			t.Fatal(err)
+		}
+		run = func(ctx context.Context, step string) {
+			t.Helper()
+			if err := refresh.RunRefreshStep(ctx, step); err != nil {
+				t.Fatal(err)
+			}
+		}
+		graphqlWatch = heatingGraphQLWatchSummary{}
+		mcpWatch = heatingMCPWatchSummary{}
+	}
+	trafficCtx, finishTraffic := context.WithTimeout(ctx, phaseBudget)
+	defer finishTraffic()
+	snapshot := func() connectedWatchSummaries {
+		result := connectedWatchSummaries{graphql: graphqlWatch.Snapshot(), mcp: mcpWatch.Snapshot()}
+		result.graphql.LastUpdatedAt, result.mcp.LastUpdatedAt = nil, nil
+		return result
+	}
+	run(trafficCtx, "discovery")
+	run(trafficCtx, "boiler_fast")
+	var request protocol.Frame
+	select {
+	case request = <-first:
+	default:
+		t.Fatal("baseline refresh did not send the selected register request")
+	}
+	request.Source = 0x10
+	command := [2]byte{0x07, 0}
+	beacon := protocol.Frame{Source: request.Source, Target: protocol.AddressBroadcast, Primary: command[0], Secondary: command[1], Data: []byte{1}}
+	budgets := dedup.Budgets()
+	for range budgets.RecoveryEventThreshold {
+		stream.exchange(t, trafficCtx, beacon, nil)
+	}
+	// Start the recovery interval after the tap has received the beacon prefix.
+	time.Sleep(budgets.RecoveryHysteresis)
+	stream.exchange(t, trafficCtx, beacon, nil)
+	response := append(append([]byte(nil), selector...), 0x80, 0x01)
+	stream.exchange(t, trafficCtx, request, response)
+	waitForConnectedMetric(t, trafficCtx, store, "direct_apply_total", 1)
+	before := requests.Load()
+	run(trafficCtx, "boiler_fast")
+	if got := requests.Load(); got != before {
+		t.Fatalf("passive shadow hit sent %d requests", got-before)
+	}
+	status := runtime.Provider().BoilerStatus()
+	if status == nil || status.State.WaterPressureBar == nil || *status.State.WaterPressureBar != 1.5 {
+		t.Fatalf("passively refreshed status = %+v", status)
+	}
+	waitForConnectedMetric(t, trafficCtx, store, "passive_hits_total", 1)
+	summary := snapshot()
+	if summary.graphql.Inventory.TotalEntries == 0 || summary.mcp.Inventory.TotalEntries == 0 {
+		t.Fatalf("watch inventory did not survive both adapters: %+v", summary)
+	}
+	summaries := []connectedWatchSummaries{summary}
+	if policy == ebusgateway.ObserveFirstExternalWritePolicyInvalidateOnly {
+		request.Data = append([]byte{connectedSiteCommands.write}, selector[1:]...)
+		request.Data = append(request.Data, 0x40, 0x01)
+		stream.exchange(t, trafficCtx, request, append(append([]byte(nil), request.Data[:3]...), 0x01))
+		awaitConnectedCondition(t, trafficCtx, "passive write invalidation", func() bool {
+			for _, row := range graphqlWatch.Snapshot().Inventory.StateClasses {
+				if row.Class == "invalidated" && row.Count == 1 {
+					return true
+				}
+			}
+			return false
+		})
+		summaries = append(summaries, snapshot())
+		run(trafficCtx, "boiler_fast")
+		if got := requests.Load(); got != before+1 {
+			t.Fatalf("invalidated key sent %d requests; want one", got-before)
+		}
+	}
+	return summaries
 }
 
-// waitSendFrom waits for a request with source after mark.
-func (f *retainedPollerGateFixture) waitSendFrom(what string, source byte, mark int) {
-	f.t.Helper()
-	ctlWait(f.t, what, func() bool {
-		for _, got := range f.sendsSince(mark) {
-			if got == source {
+func waitForConnectedMetric(t *testing.T, ctx context.Context, store *ebusgateway.BusObservabilityStore, metric string, value int) {
+	t.Helper()
+	family := ebusgateway.NewB509WatchKey(connectedSiteAddresses.heatSource, boiler_b509_water_pressure).Family()
+	prefix := fmt.Sprintf("%s{family=%q,", metric, family)
+	awaitConnectedCondition(t, ctx, prefix, func() bool {
+		for _, line := range strings.Split(store.RenderPrometheus(), "\n") {
+			if strings.HasPrefix(line, prefix) && strings.HasSuffix(line, fmt.Sprintf("} %d", value)) {
 				return true
 			}
 		}
@@ -666,154 +855,101 @@ func (f *retainedPollerGateFixture) waitSendFrom(what string, source byte, mark 
 	})
 }
 
-// quiesce returns the request count once no acquisition holds the poller's
-// acquisition lock, so an acquisition already in flight is not counted
-// against the successor.
-func (f *retainedPollerGateFixture) quiesce(poller *vaillantSemanticPoller) int {
-	poller.pollMu.Lock()
-	defer poller.pollMu.Unlock()
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.sends)
-}
-
-// requireSilentUntilRebound holds the successor's validation open while the
-// recurring acquisitions keep being submitted, requires that the retained
-// poller sends nothing, then completes the validation and requires polling to
-// resume on the successor's source only.
-func (f *retainedPollerGateFixture) requireSilentUntilRebound(poller *vaillantSemanticPoller, successor int32) {
-	f.t.Helper()
-	f.waitWithdrawal()
-	f.waitEntered(successor)
-	mark := f.quiesce(poller)
-	submitted := f.submissions.Load()
-	ctlWait(f.t, "recurring acquisitions submitted while validation is held", func() bool {
-		return f.submissions.Load() >= submitted+50
-	})
-	predecessor, _ := retainedPollerGateSource(successor - 1)
-	if held := f.sendsSince(mark); len(held) != 0 {
-		f.t.Fatalf("retained poller sent %d requests (first initiator %#02x, predecessor %#02x) while the successor's source validation was held; want none", len(held), held[0], predecessor)
-	}
-	f.completeValidation(successor)
-	want, wantCompanion := retainedPollerGateSource(successor)
-	f.waitSendFrom("polling resumes on the successor's source", want, mark)
-	for i, got := range f.sendsSince(mark) {
-		if got != want {
-			f.t.Fatalf("request %d after the fence used initiator %#02x; want only the successor's %#02x", i, got, want)
-		}
-	}
-	if source, companion := poller.sourceAndCompanion(); source != want || companion != wantCompanion {
-		f.t.Fatalf("poller source/companion = %#02x/%#02x; want %#02x/%#02x", source, companion, want, wantCompanion)
-	}
-}
-
-// RESTART: the predecessor is stopped and a successor started; the poller
-// stays off the bus until the successor validated its source and rebound it.
-func TestRetainedPollerWaitsForSuccessorSourceAfterRestart(t *testing.T) {
-	f := newRetainedPollerGateFixture(t, ctlPlantOptions{budget: 1})
-	predecessor := ctlCorr("inc.poller.restart.e1", 1, 1)
-	poller := f.startFirstGeneration(predecessor)
-
-	if out := f.executor.Stop(ctlCtx(t), predecessor); !out.NativeClosed || !out.SemanticCleaned {
-		t.Fatalf("STOP outcome = %+v; want closed and cleaned", out)
-	}
-	if err := f.executor.Start(ctlCtx(t), ctlCorr("inc.poller.restart.e2", 1, 2)); err != nil {
-		t.Fatal(err)
-	}
-	f.requireSilentUntilRebound(poller, 2)
-}
-
-// Automatic replacement: the manager replaces the failed generation; the
-// poller stays off the bus until the replacement validated its source and
-// rebound it.
-func TestRetainedPollerWaitsForSuccessorSourceAfterReplacement(t *testing.T) {
-	f := newRetainedPollerGateFixture(t, ctlPlantOptions{budget: 50, initialDelay: 20 * time.Millisecond})
-	poller := f.startFirstGeneration(ctlCorr("inc.poller.replace.e1", 1, 1))
-	first, ok := ebusControlGeneration(f.plant.bridge)
-	if !ok {
-		t.Fatal("no admitted generation")
-	}
-	if !f.plant.bridge.ReportFailure(first.Control, drivermanager.Failure{Reason: drivermanager.Reason{Code: drivermanager.ReasonDependencyUnavailable, Retryable: true}}) {
-		t.Fatal("failure report refused")
-	}
-	ctlWait(t, "replacement generation admitted with its tasks", func() bool {
-		f.executor.sync(context.Background())
-		key, ok := ebusControlGeneration(f.plant.bridge)
-		status := f.runner.Status()
-		return ok && key.Native > first.Native && status.Key == key && status.Phase == ebusGenerationRunning
-	})
-	f.requireSilentUntilRebound(poller, 2)
-}
-
-// Control: the first generation polls on its own source as soon as its
-// semantic surface bound the poller; no resume step is needed.
-func TestRetainedPollerWaitsForSuccessorSourceFirstGenerationUnchanged(t *testing.T) {
-	f := newRetainedPollerGateFixture(t, ctlPlantOptions{budget: 1})
-	f.startFirstGeneration(ctlCorr("inc.poller.first.e1", 1, 1))
-	want, _ := retainedPollerGateSource(1)
-	f.waitSendFrom("first generation polls on its source", want, 0)
-	for i, got := range f.sendsSince(0) {
-		if got != want {
-			t.Fatalf("first-generation request %d used initiator %#02x; want %#02x", i, got, want)
-		}
-	}
-}
-
-func requirePollerSuspended(t *testing.T, poller *vaillantSemanticPoller, what string) {
+func awaitConnectedCondition(t *testing.T, ctx context.Context, label string, ready func() bool) {
 	t.Helper()
-	if _, suspended := (&semanticPollSchedule{pollMu: &poller.pollMu}).suspension(); !suspended {
-		t.Fatalf("%s resumed the retained poller; want it suspended", what)
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for !ready() {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("%s: %v", label, ctx.Err())
+		case <-tick.C:
+		}
 	}
 }
 
-// The resume needs a live generation, an admitted one and its installed
-// source. Each condition
-// is varied alone: a rebinding with a live context while no generation is
-// admitted, and a rebinding with an ended (fenced) context while the successor
-// is admitted, both leave acquisition suspended; the successor's own
-// rebinding resumes it.
-func TestRetainedPollerWaitsForSuccessorSourceResumeNeedsLiveAdmittedGeneration(t *testing.T) {
-	f := newRetainedPollerGateFixture(t, ctlPlantOptions{budget: 1})
-	predecessor := ctlCorr("inc.poller.guard.e1", 1, 1)
-	poller := f.startFirstGeneration(predecessor)
-	if out := f.executor.Stop(ctlCtx(t), predecessor); !out.NativeClosed || !out.SemanticCleaned {
-		t.Fatalf("STOP outcome = %+v; want closed and cleaned", out)
-	}
-	requirePollerSuspended(t, poller, "STOP")
-	source, companion := retainedPollerGateSource(1)
-	late := ebusgateway.DefaultConfig()
-	late.ScanSource, late.ScanSourceAuto, late.StartupCompanionTarget = source, false, companion
-
-	// Live context, no admitted generation.
-	f.retained.rebindPollerSource(context.Background(), poller, late)
-	requirePollerSuspended(t, poller, "a rebinding while no generation is admitted")
-
-	// Admitted successor, ended context of a fenced generation.
-	if err := f.executor.Start(ctlCtx(t), ctlCorr("inc.poller.guard.e2", 1, 2)); err != nil {
+func TestConnectedQualifiedBoilerFlowUsesAdmittedHub(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	t.Cleanup(cancel)
+	cfg := connectedPublicationConfig()
+	cfg.SemanticCachePath = ""
+	cfg.BroadcastListen = false
+	var flowReads atomic.Int32
+	selector := []byte{connectedSiteCommands.read, byte(boiler_b509_flow_temperature >> 8), byte(boiler_b509_flow_temperature & 0xff)}
+	cfg.BusConfig.Observer = protocol.BusObserverFunc(func(e protocol.BusEvent) error {
+		if e.Kind == protocol.BusEventRequestComplete && e.Request.Target == connectedSiteAddresses.heatSource && bytes.Equal(e.Request.Data, selector) {
+			flowReads.Add(1)
+		}
+		return nil
+	})
+	gateway, err := ebusgateway.New(ctx, cfg)
+	if err != nil {
 		t.Fatal(err)
 	}
-	f.waitEntered(2)
-	if !f.retained.control.EBusAdmitted() {
-		t.Fatal("successor not admitted while its validation is held")
+	t.Cleanup(func() { _ = gateway.Close() })
+	gateway.Start(ctx)
+	registerConnectedSite(t, gateway)
+	hub := graphql.NewBroadcastHub(nil)
+	runtime := graphql.WireSemantic(graphql.NewBuilder(gateway.Registry, nil), nil, hub)
+	connection := newHeatingConnection()
+	activeHeatingFactory = newLentHeatingFactory(connection.lend)
+	t.Cleanup(func() { activeHeatingFactory = nil })
+	factory := connectedSteppedFactory{Factory: heatingFactory(), ready: make(chan connectedRefresh, 1), now: time.Now}
+	host, err := openGatewayHost(ctx, t.TempDir()+"/runtime.json", []gatewayHostInstance{heatingHostInstance(cfg, true)}, factory)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// Admitted and rebound, but the source is not installed yet (the
-	// validation is still held): the poller stays suspended.
-	f.retained.rebindPollerSource(context.Background(), poller, late)
-	requirePollerSuspended(t, poller, "a rebinding before the source is installed")
-	// With the source installed, only the ended context still blocks.
-	f.retained.builder.SetAdmittedMutationSource(late.ScanSource)
-	fenced, cancel := context.WithCancel(context.Background())
-	cancel()
-	f.retained.rebindPollerSource(fenced, poller, late)
-	requirePollerSuspended(t, poller, "a rebinding by a fenced generation")
-
-	f.completeValidation(2)
-	want, _ := retainedPollerGateSource(2)
-	ctlWait(t, "the successor's rebinding resumes the poller", func() bool {
-		_, suspended := (&semanticPollSchedule{pollMu: &poller.pollMu}).suspension()
-		got, _ := poller.sourceAndCompanion()
-		return !suspended && got == want
-	})
+	t.Cleanup(func() { _ = host.Close(context.Background()) })
+	if err := connection.publish(&gatewayAPIComposition{
+		cfg: &cfg, gateway: gateway, semanticRuntime: runtime, hub: hub,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := host.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitForGatewayHostState(t, ctx, host, heatingRef, life.ObservedRunning)
+	refresh := <-factory.ready
+	base, handle, _ := m15Fixture(t)
+	base.binding.Identity.Target = connectedSiteAddresses.heatSource
+	base.attempt.Identity = base.binding.Identity
+	base.binding.Basis[0] = boilerThermalEvidence(base.attempt)
+	base.binding.Policy.FreshForNS = "5000000000"
+	base.binding.Policy.RetainForNS = "10000000000"
+	doc, err := json.Marshal(base.binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := admitHeatingWithHub(base.binding.Identity.Initiator, connectedSiteAddresses.controller, base.hub, handle, primaryEBusDriverID, string(doc)); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []string{"discovery", "boiler_fast"} {
+		if err := refresh.RunRefreshStep(ctx, step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status := runtime.Provider().BoilerStatus()
+	if status == nil || status.State.FlowTemperatureC == nil || *status.State.FlowTemperatureC != 40 || flowReads.Load() != 1 {
+		t.Fatalf("qualified flow read count %d, status %+v", flowReads.Load(), status)
+	}
+	view, err := base.hub.Inspect(base.binding.Identity.Asset)
+	if err != nil || len(view.Snapshot.Facts) != 1 || len(view.Snapshot.Facts[0].Candidates) != 1 {
+		t.Fatalf("qualified flow facts %+v: %v", view.Snapshot.Facts, err)
+	}
+	fact := view.Snapshot.Facts[0].Candidates[0]
+	if fact.SourceEpochID == nil || *fact.SourceEpochID != handle.Epoch() ||
+		fact.DriverGeneration == nil || *fact.DriverGeneration != handle.GenerationID() ||
+		fact.Origin.SourceID == nil || *fact.Origin.SourceID != handle.Source() {
+		t.Fatalf("publication is outside its admission: %+v", fact)
+	}
+	if err := heatingFactory().Withdraw(heatingInstanceKey); err != nil {
+		t.Fatal(err)
+	}
+	view, err = base.hub.Inspect(base.binding.Identity.Asset)
+	status = runtime.Provider().BoilerStatus()
+	if err != nil || len(view.Snapshot.Facts) != 0 || status == nil || status.State.FlowTemperatureC != nil || status.State.WaterPressureBar == nil || flowReads.Load() != 1 {
+		t.Fatalf("withdrawal facts %+v, status %+v, reads %d: %v", view.Snapshot.Facts, status, flowReads.Load(), err)
+	}
 }
 
 // The schedule gate: an acquisition holding the lock when the suspension
@@ -882,10 +1018,9 @@ func TestRetainedPollerWaitsForSuccessorSourceScheduleGate(t *testing.T) {
 // suspension gate: while the poller is suspended between generations it
 // waits, and it proceeds once acquisition resumes.
 func TestRetainedPollerWaitsForSuccessorSourceCaptureWindowLock(t *testing.T) {
-	poller := &vaillantSemanticPoller{}
+	source, poller := newRetainedPollerGateCaptureSource(t)
 	poller.suspendAcquisition()
 	t.Cleanup(poller.resumeAcquisition)
-	source := newRetainedPollerGateCaptureSource(t, poller)
 	type lockResult struct {
 		unlock func()
 		err    error
@@ -900,6 +1035,7 @@ func TestRetainedPollerWaitsForSuccessorSourceCaptureWindowLock(t *testing.T) {
 		t.Fatal("capture window locked the poller while it was suspended")
 	case <-time.After(50 * time.Millisecond):
 	}
+	poller.setSourceAndCompanion(0x31, 0x36)
 	poller.resumeAcquisition()
 	select {
 	case result := <-locked:
@@ -910,7 +1046,11 @@ func TestRetainedPollerWaitsForSuccessorSourceCaptureWindowLock(t *testing.T) {
 			poller.pollMu.Unlock()
 			t.Fatal("capture window returned without holding the poll lock")
 		}
+		initiator, companion := poller.sourceAndCompanion()
 		result.unlock()
+		if initiator != 0x31 || companion != 0x36 {
+			t.Fatalf("capture window source = %#02x/%#02x; want %#02x/%#02x", initiator, companion, 0x31, 0x36)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("capture window did not proceed after resume")
 	}
@@ -919,10 +1059,9 @@ func TestRetainedPollerWaitsForSuccessorSourceCaptureWindowLock(t *testing.T) {
 // A capture whose request ends while the poller stays suspended gives up
 // instead of waiting for a resume that may never come.
 func TestRetainedPollerWaitsForSuccessorSourceCaptureWindowGivesUpWithRequest(t *testing.T) {
-	poller := &vaillantSemanticPoller{}
+	source, poller := newRetainedPollerGateCaptureSource(t)
 	poller.suspendAcquisition()
 	t.Cleanup(poller.resumeAcquisition)
-	source := newRetainedPollerGateCaptureSource(t, poller)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
@@ -961,8 +1100,9 @@ func (retainedPollerGateSnapshotProvider) Snapshot() (eebusruntime.SnapshotV1, e
 
 type retainedPollerGateCommandRouter struct{ mcp.EEBusV1CommandRouter }
 
-func newRetainedPollerGateCaptureSource(t *testing.T, poller *vaillantSemanticPoller) *leafPromotionLiveSource {
+func newRetainedPollerGateCaptureSource(t *testing.T) (*leafPromotionLiveSource, *vaillantSemanticPoller) {
 	t.Helper()
+	poller := &vaillantSemanticPoller{}
 	source := newLeafPromotionLiveSource(
 		poller, retainedPollerGateSnapshotProvider{}, retainedPollerGateCommandRouter{},
 		func() (byte, bool) { return 0x31, true },
@@ -970,37 +1110,5 @@ func newRetainedPollerGateCaptureSource(t *testing.T, poller *vaillantSemanticPo
 	if source == nil {
 		t.Fatal("leaf promotion live source was not constructed")
 	}
-	return source
-}
-
-// Rebinding the poller's source waits for an acquisition already in flight.
-func TestRetainedPollerWaitsForSuccessorSourceRebindWaitsForInFlightAcquisition(t *testing.T) {
-	f := newRetainedPollerGateFixture(t, ctlPlantOptions{budget: 1})
-	poller := f.startFirstGeneration(ctlCorr("inc.poller.rebind.e1", 1, 1))
-	first, _ := retainedPollerGateSource(1)
-	second, companion := retainedPollerGateSource(2)
-	cfg := ebusgateway.DefaultConfig()
-	cfg.ScanSource, cfg.ScanSourceAuto, cfg.StartupCompanionTarget = second, false, companion
-
-	poller.pollMu.Lock()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		f.retained.rebindPollerSource(f.ctx, poller, cfg)
-	}()
-	select {
-	case <-done:
-		poller.pollMu.Unlock()
-		t.Fatal("rebinding completed while an acquisition held the poll lock")
-	case <-time.After(50 * time.Millisecond):
-	}
-	if got, _ := poller.sourceAndCompanion(); got != first {
-		poller.pollMu.Unlock()
-		t.Fatalf("source rebound to %#02x while an acquisition was in flight", got)
-	}
-	poller.pollMu.Unlock()
-	scheduleWait(t, done)
-	if got, _ := poller.sourceAndCompanion(); got != second {
-		t.Fatalf("source = %#02x after rebinding; want %#02x", got, second)
-	}
+	return source, poller
 }

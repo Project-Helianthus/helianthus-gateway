@@ -11,6 +11,7 @@ import (
 
 	"github.com/Project-Helianthus/helianthus-ebusgo/types"
 	"github.com/Project-Helianthus/helianthus-ebusreg/router"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/processmetrics"
 )
 
 type SemanticStartupPhase string
@@ -56,10 +57,10 @@ type phaseTransitionLog struct {
 }
 
 var (
-	semanticStartupPhaseTransitionsTotal = expvar.NewMap("semantic_startup_phase_transitions_total")
-	semanticStartupCurrentPhase          = expvar.NewString("semantic_startup_current_phase")
-	semanticCacheEpoch                   = expvar.NewInt("semantic_cache_epoch")
-	semanticLiveEpoch                    = expvar.NewInt("semantic_live_epoch")
+	semanticStartupPhaseTransitionsTotal = processmetrics.Registered("semantic_startup_phase_transitions_total", expvar.NewMap)
+	semanticStartupCurrentPhase          = processmetrics.Registered("semantic_startup_current_phase", expvar.NewString)
+	semanticCacheEpoch                   = processmetrics.Registered("semantic_cache_epoch", expvar.NewInt)
+	semanticLiveEpoch                    = processmetrics.Registered("semantic_live_epoch", expvar.NewInt)
 )
 
 // LiveSemanticProvider maintains semantic snapshots derived from bus data.
@@ -321,12 +322,15 @@ func (provider *LiveSemanticProvider) VaillantRegulatorCapability() VaillantRegu
 }
 
 func (provider *LiveSemanticProvider) SetVaillantRegulatorCapability(capability VaillantRegulatorCapability) {
+	provider.setRegulatorCapability(string(capability))
+}
+
+func (provider *LiveSemanticProvider) setRegulatorCapability(capability string) {
 	if provider == nil {
 		return
 	}
-	capability = NormalizeVaillantRegulatorCapability(capability)
 	provider.mu.Lock()
-	provider.vaillantRegulatorCapability = capability
+	provider.vaillantRegulatorCapability = VaillantRegulatorCapability(capability)
 	provider.mu.Unlock()
 }
 
@@ -465,7 +469,14 @@ func (provider *LiveSemanticProvider) EnergyTotals() *EnergyTotals {
 	if provider == nil || provider.energyMerge == nil {
 		return nil
 	}
-	snapshot := provider.energyMerge.SnapshotWithContext(provider.energyNow(), provider.currentEnergyPassiveState())
+	return provider.energyTotalsAt(provider.energyNow())
+}
+
+func (provider *LiveSemanticProvider) energyTotalsAt(reference time.Time) *EnergyTotals {
+	if provider == nil || provider.energyMerge == nil {
+		return nil
+	}
+	snapshot := provider.energyMerge.SnapshotWithContext(reference, provider.currentEnergyPassiveState())
 	if snapshot == nil {
 		return nil
 	}
@@ -1000,26 +1011,45 @@ func (provider *LiveSemanticProvider) logPhaseTransition(transition *phaseTransi
 // ApplyBroadcast updates semantic snapshots based on router broadcasts.
 // Returns the updated totals if energy data changed.
 func (provider *LiveSemanticProvider) ApplyBroadcast(event router.BroadcastEvent) (*EnergyTotals, bool) {
-	if provider == nil {
+	if provider == nil || len(event.Values) == 0 {
 		return nil, false
 	}
-	if len(event.Values) == 0 {
-		return nil, false
-	}
-
-	if updated := provider.applyEnergy(event.Values, provider.energyNow()); !updated {
+	if !provider.applyEnergy(event.Values, provider.energyNow()) {
 		return nil, false
 	}
 	return provider.EnergyTotals(), true
 }
 
+// ApplyBroadcastDocument ingests the values of a broadcast at its observation instant.
+func (provider *LiveSemanticProvider) ApplyBroadcastDocument(_ string, values map[string]any, observedAt time.Time) {
+	if provider == nil || len(values) == 0 {
+		return
+	}
+	decoded := make(map[string]types.Value, len(values))
+	for key, value := range values {
+		decoded[key] = types.Value{Value: value, Valid: true}
+	}
+	if observedAt.IsZero() {
+		observedAt = provider.energyNow()
+	}
+	provider.applyEnergy(decoded, observedAt)
+}
+
 // ApplyEnergyFromRegister updates semantic energy snapshots from register reads.
 // Returns true when the merge store accepted the value.
 func (provider *LiveSemanticProvider) ApplyEnergyFromRegister(key EnergyMergeKey, kwh float64) bool {
+	return provider.ApplyEnergyFromRegisterAt(key, kwh, time.Time{})
+}
+
+// ApplyEnergyFromRegisterAt ingests a register value at its observation instant.
+func (provider *LiveSemanticProvider) ApplyEnergyFromRegisterAt(key EnergyMergeKey, kwh float64, observedAt time.Time) bool {
 	if provider == nil || provider.energyMerge == nil {
 		return false
 	}
-	return provider.applyEnergyPoint(key, kwh, EnergySourceRegister, provider.energyNow())
+	if observedAt.IsZero() {
+		observedAt = provider.energyNow()
+	}
+	return provider.applyEnergyPoint(key, kwh, EnergySourceRegister, observedAt)
 }
 
 func (provider *LiveSemanticProvider) applyEnergy(values map[string]types.Value, now time.Time) bool {
