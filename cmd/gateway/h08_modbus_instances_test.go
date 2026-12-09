@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -720,6 +721,27 @@ func TestH08OneEntryDefaultDocumentMatchesV1ExceptPacing(t *testing.T) {
 	}
 	instancesV1, _ := modbusTCPInstancesFor(v1.ModbusTCPConfig)
 	instancesV2, _ := modbusTCPInstancesFor(v2.ModbusTCPConfig)
+	hostV1, err := configuredTCPHostInstances(instancesV1, "test-driver")
+	if err != nil || len(hostV1) != 1 {
+		t.Fatalf("single endpoint host records: %d, %v", len(hostV1), err)
+	}
+	hostV2, err := configuredTCPHostInstances(instancesV2, "test-driver")
+	if err != nil || len(hostV2) != 1 {
+		t.Fatalf("configured endpoint host records: %d, %v", len(hostV2), err)
+	}
+	if hostV1[0].Instance != hostV2[0].Instance || string(hostV1[0].Transport) != string(hostV2[0].Transport) {
+		t.Fatal("configured endpoint changed the original identity or transport")
+	}
+	if strings.Contains(string(hostV1[0].Options), `"pacing"`) || !strings.Contains(string(hostV2[0].Options), `"pacing"`) {
+		t.Fatal("host record changed the pacing distinction between configuration versions")
+	}
+	excluded := append(slices.Clone(instancesV1), instancesV2...)
+	excluded[0].enabled = false
+	excluded[1].withheld = "qualification-unavailable"
+	refused, err := configuredTCPHostInstances(excluded, "test-driver")
+	if err != nil || len(refused) != 0 {
+		t.Fatalf("disabled or withheld endpoints entered the host records: %d, %v", len(refused), err)
+	}
 	if instancesV1[0].cycle != instancesV2[0].cycle || instancesV1[0].unit != instancesV2[0].unit || !instancesV2[0].v1Slot {
 		t.Fatalf("cycle or unit differ: %+v vs %+v", instancesV1[0], instancesV2[0])
 	}

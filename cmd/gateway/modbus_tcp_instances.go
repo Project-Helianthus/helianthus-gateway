@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"log"
 	"time"
@@ -68,8 +69,8 @@ func modbusTCPDriverID(family modbusTCPFamily, label string) (runtimecontrol.Dri
 	return spec.base + runtimecontrol.DriverID("."+label), true
 }
 
-// modbusTCPInstance is the frozen construction input of one managed Modbus TCP
-// driver instance. config carries only that instance's endpoint and dial
+// modbusTCPInstance is the frozen construction input of one managed Modbus TCP endpoint.
+// config carries only that instance's endpoint and dial
 // timeout; pacing is nil for configuration v1, whose transport limits stay
 // exactly as they were.
 type modbusTCPInstance struct {
@@ -113,7 +114,7 @@ func modbusTCPV1SlotConfigured(cfg ebusgateway.ModbusTCPConfig) bool {
 
 var errModbusTCPInstanceSet = errors.New("modbus TCP instance set refused")
 
-// modbusTCPInstancesFor derives the Modbus TCP instance set in configuration
+// modbusTCPInstancesFor derives the endpoint instance set in configuration
 // order. Configuration v1 is always exactly one sunspec instance with the
 // existing driver ID, enabled only when the runtime is enabled. Configuration
 // v2 is revalidated as a whole: any invalid entry, or a duplicate label,
@@ -167,6 +168,28 @@ func modbusTCPInstancesFor(cfg ebusgateway.ModbusTCPConfig) ([]modbusTCPInstance
 	return instances, nil
 }
 
+func configuredTCPHostInstances(instances []modbusTCPInstance, kind string) ([]gatewayHostInstance, error) {
+	var configured []gatewayHostInstance
+	for _, instance := range instances {
+		if !instance.enabled || instance.withheld != "" {
+			continue
+		}
+		var pacing *tcpHostPacing
+		if instance.pacing != nil {
+			value := tcpHostPacing(*instance.pacing)
+			pacing = &value
+		}
+		record, err := tcpHostRecord(kind, string(instance.driverID), tcpHostTransport{
+			Endpoint: instance.config.Endpoint, DialTimeout: instance.config.DialTimeout,
+		}, instance.label, string(instance.family), instance.units, pacing)
+		if err != nil {
+			return nil, err
+		}
+		configured = append(configured, record)
+	}
+	return configured, nil
+}
+
 // validModbusTCPEntryBounds rechecks the resolved bounds of one entry so a
 // programmatic configuration cannot bypass the document validation.
 func validModbusTCPEntryBounds(family modbusTCPFamily, entry ebusgateway.ModbusTCPEndpointConfig) bool {
@@ -197,4 +220,42 @@ func modbusTCPLogf(instance modbusTCPInstance) func(string, ...any) {
 	return func(format string, args ...any) {
 		log.Printf(format+" driver=%s", append(args, instance.driverID)...)
 	}
+}
+
+type tcpHostTransport struct {
+	Endpoint    string        `json:"endpoint"`
+	DialTimeout time.Duration `json:"dial_timeout"`
+}
+
+type tcpHostOptions struct {
+	Label  string         `json:"label"`
+	Family string         `json:"family"`
+	Units  []int          `json:"units,omitempty"`
+	Pacing *tcpHostPacing `json:"pacing,omitempty"`
+}
+
+type tcpHostPacing struct {
+	Gap            time.Duration `json:"gap"`
+	Settle         time.Duration `json:"settle"`
+	Cycle          time.Duration `json:"cycle"`
+	BackoffFloor   time.Duration `json:"backoff_floor"`
+	BackoffCeiling time.Duration `json:"backoff_ceiling"`
+}
+
+func tcpHostRecord(kind, instance string, endpoint tcpHostTransport, label, family string, units []byte, pacing *tcpHostPacing) (gatewayHostInstance, error) {
+	transport, err := json.Marshal(endpoint)
+	if err != nil {
+		return gatewayHostInstance{}, err
+	}
+	options := tcpHostOptions{Label: label, Family: family, Pacing: pacing}
+	for _, unit := range units {
+		options.Units = append(options.Units, int(unit))
+	}
+	raw, err := json.Marshal(options)
+	if err != nil {
+		return gatewayHostInstance{}, err
+	}
+	return gatewayHostInstance{
+		Kind: kind, Instance: instance, Enabled: true, Transport: transport, Options: raw,
+	}, nil
 }
