@@ -204,6 +204,10 @@ func TestPassiveReconstructorGenerationFencePassiveObserveFirst(t *testing.T) {
 		t.Errorf("observe-first consumers attached %d times from a fenced generation; want none", len(attached))
 	}
 	requireSuccessorCreatesOwn(t, process, probe, fenced)
+	env.waitFor("successor attaches its own reconstructor", func() bool { return len(probe.attachedHandles()) == 1 })
+	if got, want := probe.attachedHandles()[0], probe.createdHandles()[1]; got != want {
+		t.Fatal("successor attached a different reconstructor than the one it constructed")
+	}
 }
 
 // (c) An unfenced generation publishes its reconstructor once and the next
@@ -242,6 +246,7 @@ func passiveObserveFirstOnlyConfig(cfg *ebusgateway.Config) {
 	cfg.BroadcastListen = true
 	cfg.StartupSource.Source = &source
 	cfg.StartupSource.Validate = false
+	configureIdleRCtlEndpoint(cfg)
 }
 
 // (d) The retained owner's publication method refuses a handle from a fenced

@@ -186,6 +186,26 @@ func (env *rctlEnv) config() ebusgateway.Config {
 	return cfg
 }
 
+// configureIdleRCtlEndpoint lets the live lent heating poller finish
+// discovery between admissions. The synthetic adapter accepts writes and
+// reports a receive timeout immediately. The underlying dial and native
+// close still go through the runtime control fixture's trace.
+func configureIdleRCtlEndpoint(cfg *ebusgateway.Config) {
+	dial := cfg.TransportConfig.Dial
+	cfg.TransportConfig.Dial = func(ctx context.Context, network, address string, timeout time.Duration) (net.Conn, error) {
+		conn, err := dial(ctx, network, address, timeout)
+		if err != nil {
+			return nil, err
+		}
+		return rctlIdleConn{Conn: conn}, nil
+	}
+}
+
+type rctlIdleConn struct{ net.Conn }
+
+func (rctlIdleConn) Read([]byte) (int, error)      { return 0, os.ErrDeadlineExceeded }
+func (rctlIdleConn) Write(buf []byte) (int, error) { return len(buf), nil }
+
 // rctlProcess is one runGatewayLifecycle incarnation.
 type rctlProcess struct {
 	env     *rctlEnv
@@ -1166,7 +1186,7 @@ func TestRuntimeControlFailedStartupTaskDegradesAdapterStatus(t *testing.T) {
 func TestRuntimeControlLentOwnerFollowsAdmittedGeneration(t *testing.T) {
 	env := newRCtlEnv(t)
 	env.seed(false, nil)
-	process := env.start(rctlProcessOptions{})
+	process := env.start(rctlProcessOptions{config: configureIdleRCtlEndpoint})
 	process.waitObserved(drivermanager.ObservedRunning)
 	factory := heatingFactory()
 	admitted := func() bool {
