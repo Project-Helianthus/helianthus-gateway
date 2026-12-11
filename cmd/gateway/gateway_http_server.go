@@ -174,6 +174,16 @@ type declaredInstanceRuntimeControl struct {
 
 func (s declaredInstanceRuntimeControl) List() runtimecontrol.Catalog {
 	catalog := s.Service.List()
+	if primary := s.declarations.primary; primary != nil {
+		if status, ok := primary.hostStatus(catalog.Revision); ok {
+			index := slices.IndexFunc(catalog.Drivers, func(entry runtimecontrol.DriverStatus) bool { return entry.DriverID == primary.ID() })
+			if index < 0 {
+				catalog.Drivers = append(catalog.Drivers, status)
+			} else {
+				catalog.Drivers[index] = status
+			}
+		}
+	}
 	for id, ref := range s.declarations.refs {
 		catalog.Drivers = append(catalog.Drivers, s.declarations.status(id, ref, catalog.Revision))
 	}
@@ -182,6 +192,9 @@ func (s declaredInstanceRuntimeControl) List() runtimecontrol.Catalog {
 }
 
 func (s declaredInstanceRuntimeControl) Get(id runtimecontrol.DriverID) (runtimecontrol.DriverStatus, error) {
+	if primary := s.declarations.primary; primary != nil && id == primary.ID() {
+		return primary.Get(id)
+	}
 	if ref, ok := s.declarations.refs[id]; ok {
 		return s.declarations.status(id, ref, s.Service.List().Revision), nil
 	}

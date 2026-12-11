@@ -51,6 +51,19 @@ type declaredInstanceSnapshots struct {
 	snapshot   func(life.Ref) (life.Status, error)
 	setDesired func(context.Context, life.Ref, life.Method, life.DesiredRevision) (life.DesiredView, error)
 	unmatched  []string
+	primary    *driverInstanceView
+}
+
+func (opened *gatewayHost) bindPrimaryInstanceView(id, hostID runtimecontrol.DriverID, service *runtimecontrol.Service, lent func(string) bool) *driverInstanceView {
+	view := &driverInstanceView{id: id, service: service, lent: lent}
+	if opened != nil && opened.declarations != nil {
+		declarations := opened.declarations
+		if ref, ok := declarations.refs[hostID]; ok {
+			view.declarations, view.ref = declarations, ref
+			declarations.primary = view
+		}
+	}
+	return view
 }
 
 func (d *declaredInstanceSnapshots) status(id runtimecontrol.DriverID, ref life.Ref, revision runtimecontrol.CatalogRevision) runtimecontrol.DriverStatus {

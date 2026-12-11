@@ -51,6 +51,8 @@ type gatewayPortalConfigRuntime struct {
 	adopted  bool
 	selected map[runtimecontrol.DriverID]bool
 
+	primaryInstance *driverInstanceView
+
 	mu      sync.Mutex
 	applied map[runtimecontrol.DriverID]portalConfigApplication
 	// operators feeds the operator-record section to the configuration
@@ -170,7 +172,11 @@ func (r *gatewayPortalConfigRuntime) callbacks(cfg ebusgateway.Config, control *
 			if service == nil {
 				return runtimecontrol.DriverStatus{}, false
 			}
-			status, err := service.Get(id)
+			readback := service.Get
+			if r.primaryInstance != nil {
+				readback = r.primaryInstance.Get
+			}
+			status, err := readback(id)
 			return status, err == nil
 		})
 	}

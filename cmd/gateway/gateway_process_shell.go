@@ -314,9 +314,20 @@ func (shell *gatewayProcessShell) acquireDriverAndControl() error {
 		}
 		return result
 	})
+	factory, lending := heatingFactory(), activeHeatingConnection != nil
+	instanceView := shell.semregHost.bindPrimaryInstanceView(primaryEBusDriverID, heatingStatusID, control.Service(), func(key string) bool {
+		// The lending composition also owns readback before its first generation
+		// is ready and between generations, when Lent reports false.
+		if lending {
+			return true
+		}
+		lent, _ := factory.Lent(key)
+		return lent
+	})
+	shell.portalConfig.primaryInstance = instanceView
 	if service := control.Service(); service == nil {
 		log.Printf("eBUS control service unavailable; continuing without eBUS")
-	} else if view, err := service.Get(primaryEBusDriverID); err == nil && view.ObservedState != "RUNNING" {
+	} else if view, err := instanceView.Get(instanceView.ID()); err == nil && view.ObservedState != "RUNNING" {
 		log.Printf("eBUS driver not running at startup; continuing desired=%s state=%s reason=%s", view.DesiredState, view.ObservedState, view.Reason)
 	}
 	return nil
