@@ -617,6 +617,7 @@ func TestRuntimeControlCharacterizationStatusSurfaces(t *testing.T) {
 // TestRuntimeControlCharacterizationPortalReadiness pins the readiness
 // projection and how Portal health/bootstrap expose it.
 func TestRuntimeControlCharacterizationPortalReadiness(t *testing.T) {
+	m71EndpointStateReset(t)
 	ready := func() string { return ebusProxyReadinessReady }
 	degraded := func() string { return ebusProxyReadinessDegraded }
 	cases := []struct {
