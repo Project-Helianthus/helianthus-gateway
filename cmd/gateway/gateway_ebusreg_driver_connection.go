@@ -357,3 +357,30 @@ func convertHeatingValue[T any](value any) (T, error) {
 	}
 	return result, err
 }
+
+// The registry uses a typed key for startup conditions and string keys for the
+// adapter views. Bind both to the same instance for status consumers.
+type heatingStatusViews interface {
+	Condition(driver.InstanceKey) string
+	ProxyReady(string) (bool, error)
+	Lent(string) (bool, error)
+}
+
+type heatingStatusFactory struct {
+	heatingStatusViews
+}
+
+func (factory heatingStatusFactory) Condition(key string) string {
+	return factory.heatingStatusViews.Condition(driver.InstanceKey(key))
+}
+
+func (host *gatewayHost) heatingObservedState() string {
+	if !host.hasHeatingDeclaration() {
+		return ""
+	}
+	status, err := host.declarations.snapshot(heatingRef)
+	if err != nil {
+		return ""
+	}
+	return string(status.ObservedState)
+}

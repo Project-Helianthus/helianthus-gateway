@@ -122,7 +122,13 @@ func newHTTPControlPlaneProviders(
 		}
 	}
 	mcpServer.SetAdmittedRPCSourceProvider(ebusSourceProvider)
-	mcpServer.SetStatusProvider(newMCPRuntimeStatusProviderForControl(semanticProvider, ebusSourceProvider, buildInfo, daemonUpdatesAvailable, ebusAdapterLifecycleStatus(ebusDriver), ebusAdapterConditionFor(ebusDriver)))
+	status := &adapterInstanceStatus{}
+	if surface := gatewayComposedSurfaceState.Load(); surface != nil && surface.adapterStatus != nil {
+		status = surface.adapterStatus
+	} else {
+		status.bindLegacyDriver(ebusDriver)
+	}
+	mcpServer.SetStatusProvider(newMCPRuntimeStatusProviderForControl(semanticProvider, ebusSourceProvider, buildInfo, daemonUpdatesAvailable, status.lifecycle, status.condition))
 	if busObservability != nil {
 		mcpServer.SetBusObservabilityProvider(newMCPBusObservabilityProvider(busObservability))
 	}
@@ -146,9 +152,10 @@ func newHTTPControlPlaneProviders(
 // plane starts, so the reads consult this holder instead of a constructor
 // argument.
 type gatewayComposedSurface struct {
-	tree         *tree.Tree
-	stateDir     string
-	declarations *declaredInstanceSnapshots
+	tree          *tree.Tree
+	stateDir      string
+	declarations  *declaredInstanceSnapshots
+	adapterStatus *adapterInstanceStatus
 }
 
 var (
@@ -177,9 +184,13 @@ func gatewayComposedStateDir() string {
 
 // bindGatewayComposedSurfaces publishes the opened host to the catalog source,
 // the semantic index, the action admission and the request-time holder.
-func bindGatewayComposedSurfaces(opened *gatewayHost, source catalogv1.SourceCapture) {
+func bindGatewayComposedSurfaces(opened *gatewayHost, source catalogv1.SourceCapture, adapter ...*adapterInstanceStatus) {
+	surface := &gatewayComposedSurface{}
+	if len(adapter) != 0 {
+		surface.adapterStatus = adapter[0]
+	}
 	if opened == nil || opened.site == nil || opened.site.Tree() == nil {
-		gatewayComposedSurfaceState.Store(nil)
+		gatewayComposedSurfaceState.Store(surface)
 		return
 	}
 	graphTree := opened.site.Tree()
@@ -193,7 +204,8 @@ func bindGatewayComposedSurfaces(opened *gatewayHost, source catalogv1.SourceCap
 			return gatewayServedPortalCapture(ctx, graphTree, concrete.PortalCatalogContributions())
 		})
 	}
-	gatewayComposedSurfaceState.Store(&gatewayComposedSurface{tree: graphTree, stateDir: opened.stateDir, declarations: opened.declarations})
+	surface.tree, surface.stateDir, surface.declarations = graphTree, opened.stateDir, opened.declarations
+	gatewayComposedSurfaceState.Store(surface)
 }
 
 // resetGatewayComposedSurfaces drops the holder and releases the metric lock.
