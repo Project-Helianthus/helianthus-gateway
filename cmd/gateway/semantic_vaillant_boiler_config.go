@@ -11,26 +11,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway"
 )
 
-// vaillantConfigWriteResult is the native outcome of a boiler or system
-// configuration write: Success reports a confirmed write and Error carries
-// the reason of a refused or failed one. The writer adapters map it to the
-// GraphQL and MCP results with the same field names.
-type vaillantConfigWriteResult struct {
-	Success bool
-	Error   string
-}
-
-// vaillantBoilerConfigWriter writes one boiler configuration field and
-// returns the native result.
-type vaillantBoilerConfigWriter interface {
-	SetBoilerConfig(ctx context.Context, fieldName string, rawValue string) vaillantConfigWriteResult
-}
-
-// vaillantSystemConfigWriter writes one system configuration field and
-// returns the native result.
-type vaillantSystemConfigWriter interface {
-	SetSystemConfig(ctx context.Context, fieldName string, rawValue string) vaillantConfigWriteResult
-}
+type vaillantConfigWriteResult = heatingConfigResult
 
 type boilerConfigFieldSpec struct {
 	addrs []uint16

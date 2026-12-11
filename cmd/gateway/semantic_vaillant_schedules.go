@@ -51,36 +51,9 @@ type vaillantScheduleProgram struct {
 	Days      []vaillantScheduleDay
 }
 
-// vaillantTimeProgramSlot is one slot of a time-program write request.
-type vaillantTimeProgramSlot struct {
-	StartHour    int
-	StartMinute  int
-	EndHour      int
-	EndMinute    int
-	TemperatureC *float64
-}
-
-// vaillantTimeProgramSlotResult is the B555 outcome of one written slot.
-type vaillantTimeProgramSlotResult struct {
-	SlotIndex int
-	Accepted  bool
-	ErrorCode int
-	ErrorDesc string
-}
-
-// vaillantTimeProgramWriteResult is the outcome of a time-program write.
-type vaillantTimeProgramWriteResult struct {
-	Success     bool
-	SlotResults []vaillantTimeProgramSlotResult
-	Error       string
-}
-
-// vaillantScheduleWriter writes zone and hot water time programs in native
-// form; the poller implements it.
-type vaillantScheduleWriter interface {
-	SetZoneTimeProgram(ctx context.Context, zone int, weekday int, slots []vaillantTimeProgramSlot) (*vaillantTimeProgramWriteResult, error)
-	SetDhwTimeProgram(ctx context.Context, weekday int, slots []vaillantTimeProgramSlot) (*vaillantTimeProgramWriteResult, error)
-}
+type vaillantTimeProgramSlot = heatingProgramSlot
+type vaillantTimeProgramSlotResult = heatingProgramSlotResult
+type vaillantTimeProgramWriteResult = heatingProgramResult
 
 // M8CommandRoutingState reports the time-program routes that the poller
 // serves as the schedule writer.
@@ -88,6 +61,10 @@ func (p *vaillantSemanticPoller) M8CommandRoutingState() (m8sourcestate.CommandR
 	if p == nil {
 		return m8sourcestate.CommandRoutingFragment{}, fmt.Errorf("schedule writer unavailable")
 	}
+	return ebusregScheduleRoutes()
+}
+
+func ebusregScheduleRoutes() (m8sourcestate.CommandRoutingFragment, error) {
 	return m8sourcestate.CommandRoutingFragment{Routes: []m8sourcestate.CommandRoute{
 		{SemanticPath: "/mcp/ebus_v1_semantic_schedules_set_dhw_time_program", Source: "ebus", Available: true},
 		{SemanticPath: "/mcp/ebus_v1_semantic_schedules_set_zone_time_program", Source: "ebus", Available: true},

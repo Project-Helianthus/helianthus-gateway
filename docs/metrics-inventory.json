@@ -1759,23 +1759,6 @@
       "writer.writeHelp",
       "writer.writeType"
     ],
-    "bus_observability_store.go:writeCounterSample": [
-      "writer.writeSample"
-    ],
-    "bus_observability_store.go:writeGaugeSample": [
-      "writer.writeSample"
-    ],
-    "bus_observability_store.go:writeHelp": [
-      "fmt.Fprintf"
-    ],
-    "bus_observability_store.go:writeSample": [
-      "fmt.Fprintf",
-      "writer.buffer.WriteByte",
-      "writer.buffer.WriteString"
-    ],
-    "bus_observability_store.go:writeType": [
-      "fmt.Fprintf"
-    ],
     "cmd/gateway/gateway_http_control_plane.go:registerHTTPControlPlaneCoreRoutes": [
       "mux.Handle"
     ],
@@ -1815,12 +1798,29 @@
     "semantic_prometheus.go:renderSemanticFact": [
       "emit"
     ],
+    "semantic_prometheus.go:writeCounterSample": [
+      "writer.writeSample"
+    ],
+    "semantic_prometheus.go:writeGaugeSample": [
+      "writer.writeSample"
+    ],
+    "semantic_prometheus.go:writeHelp": [
+      "fmt.Fprintf"
+    ],
+    "semantic_prometheus.go:writeSample": [
+      "fmt.Fprintf",
+      "writer.buffer.WriteByte",
+      "writer.buffer.WriteString"
+    ],
     "semantic_prometheus.go:writeSemanticMetrics": [
       "emit",
       "renderSemanticFact",
       "w.writeGaugeSample",
       "w.writeHelp",
       "w.writeType"
+    ],
+    "semantic_prometheus.go:writeType": [
+      "fmt.Fprintf"
     ],
     "semantic_prometheus_text.go:RenderSemanticPrometheus": [
       "buffer.String",

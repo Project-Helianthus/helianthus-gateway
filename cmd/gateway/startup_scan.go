@@ -1441,11 +1441,6 @@ func parseEbusdScanResultLine(line string) (ebusdScanResultRow, bool) {
 	}, true
 }
 
-func dialContext(ctx context.Context, network, address string, timeout time.Duration) (net.Conn, error) {
-	dialer := net.Dialer{Timeout: timeout}
-	return dialer.DialContext(ctx, network, address)
-}
-
 const vaillantIdentityEnrichTimeout = 30 * time.Second
 
 // Acquire qualifiers after serial enrichment with a separate budget so registry

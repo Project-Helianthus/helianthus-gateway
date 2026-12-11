@@ -1,15 +1,10 @@
 package main
 
-import (
-	"github.com/Project-Helianthus/helianthus-gateway/graphql"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
-)
+import "github.com/Project-Helianthus/helianthus-gateway/graphql"
 
 // The publication owner maps the native schedule programs that the poller
-// reads over B555 to the GraphQL schedules of the provider. The writer
-// adapters map MCP time-program slots to native slots and the native write
-// result back to its MCP form. A nil slice stays nil in every mapping so the
-// published and returned forms are unchanged.
+// reads over B555 to the GraphQL schedules of the provider. A nil slice stays
+// nil in every mapping.
 
 // publishSchedulePrograms replaces the provider's schedules with the given
 // native programs.
@@ -99,44 +94,4 @@ func scheduleDayFromNative(day vaillantScheduleDay) graphql.ScheduleDayProgram {
 		}
 	}
 	return out
-}
-
-// timeProgramSlotsFromMCP maps the MCP slots of a time-program write request
-// to native slots.
-func timeProgramSlotsFromMCP(slots []mcp.TimeProgramSlot) []vaillantTimeProgramSlot {
-	if slots == nil {
-		return nil
-	}
-	out := make([]vaillantTimeProgramSlot, len(slots))
-	for i, slot := range slots {
-		out[i] = vaillantTimeProgramSlot{
-			StartHour:    slot.StartHour,
-			StartMinute:  slot.StartMinute,
-			EndHour:      slot.EndHour,
-			EndMinute:    slot.EndMinute,
-			TemperatureC: slot.TemperatureC,
-		}
-	}
-	return out
-}
-
-// mcpTimeProgramWriteResult maps a native time-program write result and its
-// error to the MCP form; a nil result stays nil.
-func mcpTimeProgramWriteResult(result *vaillantTimeProgramWriteResult, err error) (*mcp.TimeProgramWriteResult, error) {
-	if result == nil {
-		return nil, err
-	}
-	out := &mcp.TimeProgramWriteResult{Success: result.Success, Error: result.Error}
-	if result.SlotResults != nil {
-		out.SlotResults = make([]mcp.TimeProgramSlotResult, len(result.SlotResults))
-		for i, slot := range result.SlotResults {
-			out.SlotResults[i] = mcp.TimeProgramSlotResult{
-				SlotIndex: slot.SlotIndex,
-				Accepted:  slot.Accepted,
-				ErrorCode: slot.ErrorCode,
-				ErrorDesc: slot.ErrorDesc,
-			}
-		}
-	}
-	return out, err
 }
