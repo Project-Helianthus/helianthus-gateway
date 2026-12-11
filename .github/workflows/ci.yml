@@ -106,13 +106,19 @@ jobs:
     # stays GitHub-hosted: race suite needs isolated CPU and the localhost-binding test is not runner-robust yet (CI migration val 3, see the follow-up issue linked in the PR body)
     name: test-gateway (${{ matrix.config }}, ${{ matrix.part }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.job_timeout_minutes }}
     strategy:
       fail-fast: false
       matrix:
         # scripts/ci_test_parts.py --parts must equal the length of this list.
         part: [0, 1, 2, 3]
         config: [race, nomatter]
+        # Leave 15 minutes above the Go timeout for checkout, setup and builds.
+        include:
+          - config: race
+            job_timeout_minutes: 90
+          - config: nomatter
+            job_timeout_minutes: 55
     steps:
       - uses: actions/checkout@v4
         with:
@@ -165,10 +171,20 @@ jobs:
             echo "part spec has no run expression" >&2
             exit 1
           fi
+          flags+=(-run "$run_expr")
           if [ -n "$bench_expr" ]; then
-            go test "${flags[@]}" -run "$run_expr" -bench "$bench_expr" -benchtime 1x ./cmd/gateway
-          else
-            go test "${flags[@]}" -run "$run_expr" ./cmd/gateway
+            flags+=(-bench "$bench_expr" -benchtime 1x)
+          fi
+          # Stream top-level progress and preserve the full Go output on failure.
+          log="$RUNNER_TEMP/cmd-gateway-test.log"
+          if ! go test -v "${flags[@]}" ./cmd/gateway | tee "$log" | awk '
+            /^=== (RUN|PAUSE|CONT) +[^\/[:space:]]+$/ ||
+            /^--- (PASS|FAIL|SKIP): [^\/[:space:]]+ \(/ ||
+            /^Benchmark[^[:space:]]+[[:space:]]+[0-9]+[[:space:]]/ ||
+            /^(ok|FAIL)[[:space:]]/ { print; fflush() }
+          '; then
+            cat "$log"
+            exit 1
           fi
 
   test:
