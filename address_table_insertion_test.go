@@ -526,7 +526,7 @@ func TestFirstObservation_SourceInserted(t *testing.T) {
 // registry, the inserter aliases them as a single device — so MCP/GraphQL
 // queries return one device with two addresses, not two unrelated entries.
 //
-// Per architecture/ebus_standard/12-source-address-table.md, 0x10 ↔ 0x15 is
+// Per architecture/ebus-standard/12-address-table.md, 0x10 ↔ 0x15 is
 // the canonical Heating regulator pair. After the inserter sees:
 //  1. positive ACK from 0x10 → some-target  (inserts 0x10 as initiator)
 //  2. positive ACK from some-source → 0x15  (inserts 0x15 as target — but
@@ -581,7 +581,7 @@ func TestCanonicalAliasing_SourceCompanionPair_AfterBothObserved(t *testing.T) {
 
 // TestCanonicalAliasing_FFAndZeroFour_BothDirections asserts the wrap-pair
 // aliasing for 0xFF ↔ 0x04. NETX3 publishes a target at 0x04 whose canonical
-// source is 0xFF (per architecture/ebus_standard/12-source-address-table.md
+// source is 0xFF (per architecture/ebus-standard/12-address-table.md
 // row 25, with byte-modulo arithmetic 0xFF + 0x05 = 0x04). Tests both
 // orderings: 0xFF first then 0x04 (forward) and 0x04 first then 0xFF
 // (reverse).

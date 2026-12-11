@@ -4,7 +4,7 @@
 //  1. The gateway MCP rpc.invoke path.
 //  2. Direct provider invocation from runtime callers (e.g. NM runtime).
 //
-// Per canonical plan §10 and architecture/ebus_standard/05-execution-safety.md:
+// Per canonical plan §10 and architecture/ebus-standard/05-execution-safety.md:
 //
 //   - Default-deny mutating/destructive/broadcast/memory_write.
 //   - Accept read_only_safe and read_only_bus_load for any caller.

@@ -85,8 +85,8 @@ The NM (network manager) stream has cadence + framing invariants that are indepe
 
 The 07 FF NM cadence contract is a merged normative obligation. M6a references — does not redefine — that contract:
 
-- [`helianthus-docs-ebus/architecture/ebus_standard/05-execution-safety.md`](https://github.com/Project-Helianthus/helianthus-docs-ebus/blob/main/architecture/ebus_standard/05-execution-safety.md) — execution-safety cadence floor.
-- [`helianthus-docs-ebus/architecture/ebus_standard/06-nm-adoption.md`](https://github.com/Project-Helianthus/helianthus-docs-ebus/blob/main/architecture/ebus_standard/06-nm-adoption.md) — NM adoption / stream invariants.
+- [`helianthus-docs-ebus/architecture/ebus-standard/05-execution-safety.md`](https://github.com/Project-Helianthus/helianthus-docs-ebus/blob/main/architecture/ebus-standard/05-execution-safety.md) — execution-safety cadence floor.
+- [`helianthus-docs-ebus/architecture/ebus-standard/06-nm-adoption.md`](https://github.com/Project-Helianthus/helianthus-docs-ebus/blob/main/architecture/ebus-standard/06-nm-adoption.md) — NM adoption / stream invariants.
 
 Concrete obligation: the gateway NM runtime MUST NOT emit an unsolicited 07 FF at a rate that violates the arbitration floor documented in the two chapters above. Observed via `internal/nmruntime/nm_runtime_test.go` cadence assertions. Any regression in those tests is a rollback trigger for the gateway (see §6).
 
@@ -100,7 +100,7 @@ Each subsection states (a) the concrete signals that would trigger rollback, (b)
 
 - **Rollback triggers:**
   - A consumer (M5_PORTAL or M5b HA) reports that a documented forward-compat rule (M4D ch.13 §4) contradicts observed producer emission.
-  - A Vaillant 0xB5 behavior documented in `architecture/ebus_standard/*` is refuted by a live-bus transcript from the BASV2 rig.
+  - A Vaillant 0xB5 behavior documented in `architecture/ebus-standard/*` is refuted by a live-bus transcript from the BASV2 rig.
 - **Mechanism:** revert the M4D doc lock PR (ch.13) via `gh pr revert` on the squash-merge SHA; the chapter returns to an earlier state the code no longer references. Code side (gateway + consumers) continues to emit minor=1 envelopes; only the normative prose rolls back.
 
 ### §6.2 helianthus-ebusgo

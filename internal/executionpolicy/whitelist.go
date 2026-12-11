@@ -8,7 +8,7 @@ import (
 
 // nmWhitelistEntry carries the FULL 14-axis identity tuple used to match
 // catalog identity keys against the system_nm_runtime compile-time whitelist
-// defined in architecture/ebus_standard/05-execution-safety.md §
+// defined in architecture/ebus-standard/05-execution-safety.md §
 // "system_nm_runtime Whitelist".
 //
 // AD09 INVARIANT: matching MUST be on the full 14-axis identity. Partial-axis
