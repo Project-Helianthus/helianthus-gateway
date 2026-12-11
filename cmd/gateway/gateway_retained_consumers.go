@@ -483,11 +483,6 @@ func (c *retainedEBusConsumers) watchHeatingHost(ctx context.Context) {
 	}
 }
 
-type heatingConfigResult = vaillantConfigWriteResult
-type heatingProgramSlot = vaillantTimeProgramSlot
-type heatingProgramSlotResult = vaillantTimeProgramSlotResult
-type heatingProgramResult = vaillantTimeProgramWriteResult
-
 // createPromoter creates the runtime passive-promotion pipeline:
 // late-arriving devices (e.g. the regulator boots after the gateway)
 // accumulate passive evidence in busObservability's EvidenceBuffer; the
@@ -552,13 +547,9 @@ func (c *retainedEBusConsumers) bindEnrichmentAndWriters() {
 	} else {
 		c.addressTableInserter.BackfillUnidentifiedAddresses()
 	}
-	// The retained routing methods describe the existing static paths. These
-	// zero values carry route metadata only and never run acquisition.
-	routes := new(vaillantSemanticPoller)
-	configRoutes := &mcpConfigWriterAdapter{poller: routes}
-	writer := newHeatingWriter(routes.M8CommandRoutingState)
+	writer := newHeatingWriter(ebusregScheduleRoutes)
 	c.lateScheduleWriter.Bind(admittedMCPScheduleWriter{writer: writer, admitted: c.liveAdmittedSource})
-	c.lateConfigWriter.Bind(admittedMCPConfigWriter{writer: heatingMCPConfigWriter{configRoutes.M8CommandRoutingState, writer}, admitted: c.liveAdmittedSource})
+	c.lateConfigWriter.Bind(admittedMCPConfigWriter{writer: heatingMCPConfigWriter{ebusregConfigRoutes, writer}, admitted: c.liveAdmittedSource})
 	c.lateGraphQLWriter.Bind(admittedGraphQLSemanticWriter{boiler: writer, system: writer, schedule: writer, admitted: c.liveAdmittedSource})
 	c.lateWatchProvider.Bind(heatingMCPWatchSummary{})
 	c.lateGraphQLWatchProvider.Bind(heatingGraphQLWatchSummary{})
