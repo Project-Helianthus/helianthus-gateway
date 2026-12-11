@@ -4,8 +4,8 @@ go 1.22.0
 
 require (
 	github.com/Project-Helianthus/helianthus-canbusreg v0.0.0-20261207073157-f5a6938adb36
-	github.com/Project-Helianthus/helianthus-ebusgo v0.5.1-0.20261209065616-ad02615c69e8
-	github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261209142848-8b14988257c1
+	github.com/Project-Helianthus/helianthus-ebusgo v0.5.1-0.20261210232631-471859c163f8
+	github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261211032312-977745ced436
 	github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261208001455-8abd35960ed6
 	github.com/Project-Helianthus/helianthus-modbus v0.3.1-0.20261206183628-8911411f0a44
 	github.com/Project-Helianthus/helianthus-modbusreg v0.6.8-0.20261207123558-076b8724b33d

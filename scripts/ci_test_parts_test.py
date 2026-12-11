@@ -138,6 +138,21 @@ class CommandTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_gateway_job_allows_go_timeout_to_report(self):
+        gateway = _job(WORKFLOW.read_text(encoding="utf-8"), "test-gateway")
+        self.assertIn("timeout-minutes: ${{ matrix.job_timeout_minutes }}", gateway)
+        for config in ("race", "nomatter"):
+            with self.subTest(config=config):
+                job_timeout = re.search(
+                    rf"(?m)^\s+- config: {config}\n\s+job_timeout_minutes: (\d+)$", gateway
+                )
+                go_timeout = re.search(
+                    rf"(?m)^\s+{config}\)\n\s+flags=\([^\n]* -timeout (\d+)m\b", gateway
+                )
+                self.assertIsNotNone(job_timeout)
+                self.assertIsNotNone(go_timeout)
+                self.assertGreater(int(job_timeout.group(1)), int(go_timeout.group(1)))
+
     def test_workflow_splits_cmd_gateway_and_keeps_the_test_check(self):
         text = WORKFLOW.read_text(encoding="utf-8")
         packages = _job(text, "test-packages")
