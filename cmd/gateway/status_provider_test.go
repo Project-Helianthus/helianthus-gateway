@@ -633,63 +633,62 @@ func TestRuntimeStatusProviderKeepsUnknownWithoutAdapterIdentity(t *testing.T) {
 	}
 }
 
-// TestRuntimeStatusProviderGatesAdapterStatusOnNativeAdmission pins the S6
-// status projection of the production composition: adapter status follows
-// current native admission, so retained firmware cannot make a STOPPED,
-// STARTING or FAILED adapter appear running; the firmware version itself
-// stays visible unchanged; daemon status keeps describing the process; MCP
-// and GraphQL agree in every state. A nil controller keeps the historical
-// projection.
 func TestRuntimeStatusProviderGatesAdapterStatusOnNativeAdmission(t *testing.T) {
 	semantic := graphql.NewLiveSemanticProvider()
 	semantic.SetAdapterHardwareInfo(&graphql.AdapterHardwareInfo{FirmwareVersion: "fw-retained-1"})
 	admitted := func() (byte, bool) { return 0x31, true }
 
-	plant := newCtlPlant(t, ctlPlantOptions{budget: 1})
-	gated := func() (graphql.ServiceStatus, mcp.ServiceStatus, graphql.ServiceStatus) {
-		lifecycle := ebusAdapterLifecycleStatus(plant.ctrl)
-		gql := newRuntimeStatusProviderForControl(semantic, admitted, gatewayBuildInfo{ReleaseVersion: "0.0.0-test"}, nil, lifecycle)
-		m := newMCPRuntimeStatusProviderForControl(semantic, admitted, gatewayBuildInfo{ReleaseVersion: "0.0.0-test"}, nil, lifecycle, ebusAdapterConditionFor(plant.ctrl))
-		return gql.AdapterStatus(), m.AdapterStatus(), gql.DaemonStatus()
-	}
-	check := func(label, want string) {
-		t.Helper()
-		gqlAdapter, mcpAdapter, daemon := gated()
-		if gqlAdapter.Status != want || mcpAdapter.Status != want {
-			t.Fatalf("%s: adapter status graphql=%q mcp=%q; want %q", label, gqlAdapter.Status, mcpAdapter.Status, want)
-		}
-		if gqlAdapter.FirmwareVersion != "fw-retained-1" || mcpAdapter.FirmwareVersion != "fw-retained-1" {
-			t.Fatalf("%s: retained firmware changed: graphql=%q mcp=%q", label, gqlAdapter.FirmwareVersion, mcpAdapter.FirmwareVersion)
-		}
-		if daemon.Status != "running" {
-			t.Fatalf("%s: daemon status = %q; want running", label, daemon.Status)
-		}
-	}
-
-	check("registered, never started", adapterStatusStopped)
-	corr := ctlCorr("inc.status.e1", 1, 1)
-	if err := plant.bridge.Start(ctlCtx(t), corr); err != nil {
-		t.Fatal(err)
-	}
-	check("admitted generation", "running")
-	plant.bridge.Stop(ctlCtx(t), corr)
-	check("stopped after admission", adapterStatusStopped)
-
-	failing := newCtlPlant(t, ctlPlantOptions{budget: 1})
-	failing.script(func(context.Context) error { return errors.New("synthetic endpoint offline") })
-	if err := failing.manager.StartAsync(context.Background(), primaryEBusDriverID); err != nil {
-		t.Fatal(err)
-	}
-	ctlWait(t, "failing construction leaves the admitted states", func() bool {
-		state := failing.snapshot().ObservedState
-		return state != drivermanager.ObservedStopped && state != drivermanager.ObservedRunning
-	})
-	if got := ebusAdapterLifecycleStatus(failing.ctrl)(); got != adapterStatusUnavailable {
-		t.Fatalf("adapter lifecycle while %s = %q; want %q", failing.snapshot().ObservedState, got, adapterStatusUnavailable)
+	var state string
+	factory := &instanceStatusFixture{}
+	status := &adapterInstanceStatus{factory: factory, hostState: func() string { return state }}
+	gql := newRuntimeStatusProviderForControl(semantic, admitted, gatewayBuildInfo{ReleaseVersion: "0.0.0-test"}, nil, status.lifecycle)
+	m := newMCPRuntimeStatusProviderForControl(semantic, admitted, gatewayBuildInfo{ReleaseVersion: "0.0.0-test"}, nil, status.lifecycle, status.condition)
+	for _, test := range []struct {
+		name, state, condition, want string
+	}{
+		{name: "registered, never started", state: "STOPPED", want: adapterStatusStopped},
+		{name: "admitted generation", state: "RUNNING", want: "running"},
+		{name: "stopped after admission", state: "STOPPED", want: adapterStatusStopped},
+		{name: "disabled", state: "DISABLED", want: adapterStatusStopped},
+		{name: "failed construction", state: "FAILED", want: adapterStatusUnavailable},
+		{name: "starting", state: "STARTING", want: adapterStatusUnavailable},
+		{name: "retrying", state: "BACKOFF", want: adapterStatusUnavailable},
+		{name: "stopping", state: "STOPPING", want: adapterStatusUnavailable},
+		{name: "unavailable", want: adapterStatusUnavailable},
+		{name: "degraded without condition", state: "DEGRADED", want: "running"},
+		{name: "degraded with condition", state: "DEGRADED", condition: "startup scan failed", want: adapterStatusDegraded},
+		{name: "running with condition", state: "RUNNING", condition: "startup scan failed", want: adapterStatusDegraded},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			state, factory.condition = test.state, test.condition
+			gqlAdapter, mcpAdapter := gql.AdapterStatus(), m.AdapterStatus()
+			if gqlAdapter.Status != test.want || mcpAdapter.Status != test.want || mcpAdapter.Condition != test.condition {
+				t.Fatalf("adapter status graphql=%+v mcp=%+v; want %q with MCP condition %q", gqlAdapter, mcpAdapter, test.want, test.condition)
+			}
+			if gqlAdapter.FirmwareVersion != "fw-retained-1" || mcpAdapter.FirmwareVersion != "fw-retained-1" {
+				t.Fatalf("retained firmware changed: graphql=%q mcp=%q", gqlAdapter.FirmwareVersion, mcpAdapter.FirmwareVersion)
+			}
+			if daemon := gql.DaemonStatus(); daemon.Status != "running" {
+				t.Fatalf("daemon status = %q; want running", daemon.Status)
+			}
+		})
 	}
 
-	legacy := newRuntimeStatusProviderForControl(semantic, admitted, gatewayBuildInfo{}, nil, ebusAdapterLifecycleStatus(nil))
+	legacy := newRuntimeStatusProviderForControl(semantic, admitted, gatewayBuildInfo{}, nil, (&adapterInstanceStatus{}).lifecycle)
 	if got := legacy.AdapterStatus().Status; got != "running" {
 		t.Fatalf("nil controller adapter status = %q; want the historical firmware projection", got)
 	}
+}
+
+// The legacy runtime-control characterization uses its own controller.
+func ebusAdapterLifecycleStatus(controller *ebusDriverController) func() string {
+	status := &adapterInstanceStatus{}
+	status.bindLegacyDriver(controller)
+	return status.lifecycle
+}
+
+func ebusAdapterConditionFor(controller *ebusDriverController) func() string {
+	status := &adapterInstanceStatus{}
+	status.bindLegacyDriver(controller)
+	return status.condition
 }

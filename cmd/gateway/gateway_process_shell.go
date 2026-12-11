@@ -119,6 +119,7 @@ type gatewayProcessShell struct {
 	eebusAdapter        *eebusRuntimeAdapter
 	eebusAdminHandler   http.HandlerFunc
 	semregHost          *gatewayHost
+	adapterStatus       adapterInstanceStatus
 }
 
 // newGatewayProcessShell validates the collaborators and registers the
@@ -339,6 +340,15 @@ func (shell *gatewayProcessShell) acquireDriverAndControl() error {
 // runtime-state loader.
 func (shell *gatewayProcessShell) acquireSemRegHost() error {
 	shell.acquire("semreg host")
+	status := &shell.adapterStatus
+	status.key = heatingInstanceKey
+	status.hostState = func() string { return shell.semregHost.heatingObservedState() }
+	status.proxyConfigured = shell.cfg.ProxyListenAddr != ""
+	status.lending = activeHeatingConnection != nil
+	factory := heatingFactory()
+	if factory != nil {
+		status.factory = heatingStatusFactory{factory}
+	}
 	var instances []gatewayHostInstance
 	if shell.sidecars != nil {
 		instances = shell.sidecars.hostInstances
@@ -360,6 +370,13 @@ func (shell *gatewayProcessShell) acquireSemRegHost() error {
 		}
 		return result
 	})
+	if factory != nil && assembly.hasHeatingDeclaration() {
+		admission := new(instanceAdmissionState)
+		if err := factory.AttachAdmissionTransition(heatingInstanceKey, admission.transition); err != nil {
+			return fmt.Errorf("semreg host admission: %w", err)
+		}
+		status.readAdmission = admission.current.Load
+	}
 	if err := assembly.Start(shell.ctx); err != nil {
 		return fmt.Errorf("semreg host: %w", err)
 	}

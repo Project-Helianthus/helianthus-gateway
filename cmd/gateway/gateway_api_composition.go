@@ -199,7 +199,9 @@ func (api *gatewayAPIComposition) composeGraphQLBuilder() {
 	cfg, shell, gateway := api.cfg, api.shell, api.gateway
 	shell.acquire("graphql builder")
 	builder := graphql.NewBuilder(gateway.Registry, nil)
-	liveAdmittedEBusSource := newManagedEBusSourceProvider(shell.ebusDriver, builder.AdmittedMutationSource)
+	shell.adapterStatus.bindLegacyDriver(shell.ebusDriver)
+	shell.adapterStatus.legacySource = newManagedEBusSourceProvider(shell.ebusDriver, builder.AdmittedMutationSource)
+	liveAdmittedEBusSource := shell.adapterStatus.admittedSource
 	builder.SetAdmittedMutationSourceProvider(liveAdmittedEBusSource)
 	api.builder, api.liveAdmittedEBusSource = builder, liveAdmittedEBusSource
 
@@ -258,7 +260,7 @@ func (api *gatewayAPIComposition) composeSemanticRuntime() {
 	semanticRuntime := graphql.WireSemantic(builder, nil, api.hub)
 	api.semanticRuntime = semanticRuntime
 	api.portalSemanticProvider = wireEEBusPromotedSemanticGraphQL(ctx, builder, semanticRuntime.Provider(), shell.eebusAdapter)
-	builder.SetStatusProvider(newRuntimeStatusProviderForControl(semanticRuntime.Provider(), api.liveAdmittedEBusSource, shell.buildInfo, shell.releaseChecker.UpdatesAvailable, ebusAdapterLifecycleStatus(shell.ebusDriver)))
+	builder.SetStatusProvider(newRuntimeStatusProviderForControl(semanticRuntime.Provider(), api.liveAdmittedEBusSource, shell.buildInfo, shell.releaseChecker.UpdatesAvailable, shell.adapterStatus.lifecycle))
 	semanticRuntime.SetBootLiveTimeout(api.cfg.BootLiveTimeout)
 	semanticRuntime.Start(ctx)
 	wireSemanticStartupObservability(api.busObservability, semanticRuntime)
@@ -405,7 +407,7 @@ func (api *gatewayAPIComposition) startControlPlane() (*http.Server, mdns.Advert
 		}
 		return startHTTPServer(
 			ctx, cfg, gateway, builder, hub, semanticProvider, eebusProvider, eebusCommandRouter,
-			modbusProvider, portalCatalogSource, scheduleWriter, configWriter, busObservability, lateWatchProvider, eebusAdminHandler, nil, ebusDriver.ProxyReadiness, liveAdmittedEBusSource, resolvedBuildInfo, daemonReleaseChecker.UpdatesAvailable, ebusDriver, control,
+			modbusProvider, portalCatalogSource, scheduleWriter, configWriter, busObservability, lateWatchProvider, eebusAdminHandler, nil, shell.adapterStatus.proxyReadiness, liveAdmittedEBusSource, resolvedBuildInfo, daemonReleaseChecker.UpdatesAvailable, ebusDriver, control,
 		)
 	}
 	// Keep the control plane alive through final transport retirement. The main
@@ -416,7 +418,7 @@ func (api *gatewayAPIComposition) startControlPlane() (*http.Server, mdns.Advert
 	// The HTTP and remote surfaces read this holder at request time. M2M is
 	// built earlier, so the bind has to precede the listener and the metric
 	// lock has to outlive it: shutdown runs last in, first out.
-	bindGatewayComposedSurfaces(shell.semregHost, api.portalCatalogSource)
+	bindGatewayComposedSurfaces(shell.semregHost, api.portalCatalogSource, &shell.adapterStatus)
 	shell.onShutdownFunc("composed surfaces", resetGatewayComposedSurfaces)
 	shell.acquire("HTTP control plane")
 	return startHTTPServerFn(

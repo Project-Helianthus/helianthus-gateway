@@ -6,7 +6,6 @@ import (
 
 	"github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 )
 
@@ -177,18 +176,16 @@ const (
 	adapterStatusDegraded = "degraded"
 )
 
-// ebusAdapterConditions maps a composed eBUS driver controller to the
-// condition reader of its control path (the failed start-critical task of
-// the admitted generation). The control composition registers it when it
-// binds the generation tasks, so the status surfaces built inside the HTTP
-// shell read it without a new constructor parameter.
-var ebusAdapterConditions sync.Map // *ebusDriverController -> func() string
+// The control composition registers each controller's startup condition.
+var ebusAdapterConditions sync.Map
 
-func ebusAdapterConditionFor(controller *ebusDriverController) func() string {
-	if controller == nil {
-		return nil
+func (status *adapterInstanceStatus) bindLegacyDriver(controller *ebusDriverController) {
+	if controller == nil || controller.manager == nil {
+		return
 	}
-	return func() string {
+	status.legacyState = func() string { return string(controller.Snapshot().ObservedState) }
+	status.legacyProxy = controller.ProxyReadiness
+	status.legacyCondition = func() string {
 		if reader, ok := ebusAdapterConditions.Load(controller); ok {
 			return reader.(func() string)()
 		}
@@ -223,30 +220,4 @@ func gateAdapterStatus(status graphql.ServiceStatus, lifecycle func() string) gr
 		status.Status = replacement
 	}
 	return status
-}
-
-// ebusAdapterLifecycleStatus derives the adapter status replacement from the
-// cached DriverManager snapshot (no endpoint I/O): "" while a generation is
-// admitted (RUNNING or DEGRADED), "stopped" while intentionally stopped or
-// disabled, and "unavailable" otherwise (starting, backoff, stopping,
-// failed). An admitted generation whose start-critical task failed reports
-// "degraded". A nil controller keeps the historical projection.
-func ebusAdapterLifecycleStatus(controller *ebusDriverController) func() string {
-	if controller == nil || controller.manager == nil {
-		return nil
-	}
-	condition := ebusAdapterConditionFor(controller)
-	return func() string {
-		switch controller.Snapshot().ObservedState {
-		case drivermanager.ObservedRunning, drivermanager.ObservedDegraded:
-			if condition() != "" {
-				return adapterStatusDegraded
-			}
-			return ""
-		case drivermanager.ObservedStopped, drivermanager.ObservedDisabled:
-			return adapterStatusStopped
-		default:
-			return adapterStatusUnavailable
-		}
-	}
 }

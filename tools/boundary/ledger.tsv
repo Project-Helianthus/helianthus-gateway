@@ -4767,8 +4767,6 @@ cmd/gateway/gateway_api_composition.go	name	ebus	GG08
 cmd/gateway/gateway_api_composition.go	name	ebus	GG08
 cmd/gateway/gateway_api_composition.go	name	ebus	GG08
 cmd/gateway/gateway_api_composition.go	name	ebus	GG08
-cmd/gateway/gateway_api_composition.go	name	ebus	GG08
-cmd/gateway/gateway_api_composition.go	name	ebus	GG08
 cmd/gateway/gateway_api_composition.go	name	eebus	GG10
 cmd/gateway/gateway_api_composition.go	name	eebus	GG10
 cmd/gateway/gateway_api_composition.go	name	eebus	GG10
@@ -5169,9 +5167,6 @@ cmd/gateway/gateway_http_portal_surface.go	name	modbus	GG09
 cmd/gateway/gateway_http_portal_surface.go	name	modbus	GG09
 cmd/gateway/gateway_http_portal_surface.go	name	modbus	GG09
 cmd/gateway/gateway_http_portal_surface.go	name	modbus	GG09
-cmd/gateway/gateway_http_providers.go	name	ebus	GG08
-cmd/gateway/gateway_http_providers.go	name	ebus	GG08
-cmd/gateway/gateway_http_providers.go	name	ebus	GG08
 cmd/gateway/gateway_http_providers.go	name	ebus	GG08
 cmd/gateway/gateway_http_providers.go	name	ebus	GG08
 cmd/gateway/gateway_http_providers.go	name	ebus	GG08
@@ -15984,14 +15979,6 @@ cmd/gateway/status_provider.go	name	ebus	GG08
 cmd/gateway/status_provider.go	name	ebus	GG08
 cmd/gateway/status_provider.go	name	ebus	GG08
 cmd/gateway/status_provider.go	name	ebus	GG08
-cmd/gateway/status_provider.go	name	ebus	GG08
-cmd/gateway/status_provider.go	name	ebus	GG08
-cmd/gateway/status_provider.go	name	ebus	GG08
-cmd/gateway/status_provider.go	name	ebus	GG08
-cmd/gateway/status_provider.go	name	ebus	GG08
-cmd/gateway/status_provider.go	name	ebus	GG08
-cmd/gateway/status_provider.go	name	ebus	GG08
-cmd/gateway/status_provider.go	name	ebus	GG08
 cmd/gateway/status_provider.go	name	vaillant	GG08
 cmd/gateway/status_provider.go	name	vaillant	GG08
 cmd/gateway/status_provider.go	name	vaillant	GG08
@@ -16000,7 +15987,6 @@ cmd/gateway/status_provider.go	name	vaillant	GG08
 cmd/gateway/status_provider_test.go	import	github.com/Project-Helianthus/helianthus-ebusgo/protocol	GG08
 cmd/gateway/status_provider_test.go	import	github.com/Project-Helianthus/helianthus-ebusgo/transport	GG08
 cmd/gateway/status_provider_test.go	import	github.com/Project-Helianthus/helianthus-gateway/internal/vaillant/b503session	GG08
-cmd/gateway/status_provider_test.go	name	ebus	GG08
 cmd/gateway/status_provider_test.go	name	ebus	GG08
 cmd/gateway/status_provider_test.go	name	ebus	GG08
 cmd/gateway/status_provider_test.go	name	ebus	GG08
