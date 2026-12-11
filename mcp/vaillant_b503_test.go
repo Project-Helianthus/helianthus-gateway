@@ -60,7 +60,7 @@ func (s *stubB503Dispatcher) InvokeB503Outcome(ctx context.Context, target byte,
 // newB503Server builds a gateway MCP Server, attaches the Vaillant B503
 // tools, and returns server + dispatcher stub + session manager so tests can
 // manipulate wire responses and FSM state.
-func newB503Server(t *testing.T, disp *stubB503Dispatcher, mgr *b503session.Manager) *Server {
+func newB503Server(t *testing.T, disp RPCDispatcher, mgr *b503session.Manager) *Server {
 	t.Helper()
 	reg := &testRegistry{entries: make(map[byte]registry.DeviceEntry)}
 	srv, err := NewServer(reg, &testInvoker{})
@@ -68,9 +68,8 @@ func newB503Server(t *testing.T, disp *stubB503Dispatcher, mgr *b503session.Mana
 		t.Fatalf("NewServer error = %v", err)
 	}
 	RegisterVaillantB503Tools(srv, VaillantB503Options{
-		Dispatcher:     disp,
-		SessionManager: mgr,
-		DefaultTarget:  0x08,
+		Operations:    LegacyB503Operations(disp, mgr),
+		DefaultTarget: 0x08,
 	})
 	return srv
 }
@@ -151,10 +150,8 @@ func TestVaillantB503LiveMonitorSession_RefreshingIsOwnedAndStable(t *testing.T)
 	}()
 	<-refreshStarted
 
-	session, err := srv.VaillantB503LiveMonitorSession(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("VaillantB503LiveMonitorSession: %v", err)
-	}
+	st, _ := b503StateFor(srv)
+	session := st.opts.Operations.Session(st.opts.DefaultTarget)
 	if session.State != "Refreshing" || !session.Owned {
 		t.Fatalf("session=%+v; want Refreshing with ownership held", session)
 	}

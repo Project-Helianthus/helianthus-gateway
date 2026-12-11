@@ -103,7 +103,7 @@ func inventoryProfiles() []inventoryProfile {
 		{name: "semantic_disabled", condition: "shared semantic provider absent; discovery remains configured", source: "mcp/semantic_snapshot.go", setup: func(t *testing.T, s *Server) { inventoryMust(t, RegisterSemanticSnapshotTool(s, nil)) }},
 		{name: "b503_disabled", condition: "invalid B503 options; registration withheld", source: "mcp/vaillant_b503.go", setup: func(_ *testing.T, s *Server) { RegisterVaillantB503Tools(s, VaillantB503Options{}) }},
 		{name: "b503_enabled", condition: "B503 dispatcher and session manager present", source: "mcp/vaillant_b503.go", setup: func(_ *testing.T, s *Server) {
-			RegisterVaillantB503Tools(s, VaillantB503Options{Dispatcher: &stubB503Dispatcher{}, SessionManager: newDefaultMgr()})
+			RegisterVaillantB503Tools(s, VaillantB503Options{Operations: LegacyB503Operations(&stubB503Dispatcher{}, newDefaultMgr())})
 		}},
 		{name: "bus_enabled", condition: "bus observability provider present", source: "mcp/server.go", setup: func(_ *testing.T, s *Server) { s.SetBusObservabilityProvider(&testBusObservabilityProvider{}) }},
 		{name: "identification_enabled", condition: "bus provider retains identification evidence", source: "mcp/identification_evidence.go", setup: func(_ *testing.T, s *Server) {
@@ -161,7 +161,7 @@ func inventoryMust(t *testing.T, err error) {
 func inventoryComposed(t *testing.T, s *Server) {
 	inventoryMust(t, RegisterRuntimeControlTools(s, &rcFake{}))
 	inventoryMust(t, RegisterSemanticSnapshotTool(s, &inventorySemantic{}))
-	RegisterVaillantB503Tools(s, VaillantB503Options{Dispatcher: &stubB503Dispatcher{}, SessionManager: newDefaultMgr()})
+	RegisterVaillantB503Tools(s, VaillantB503Options{Operations: LegacyB503Operations(&stubB503Dispatcher{}, newDefaultMgr())})
 	s.SetBusObservabilityProvider(&inventoryBus{testBusObservabilityProvider: &testBusObservabilityProvider{}})
 	s.SetWatchSummaryProvider(&testWatchSummaryProvider{})
 	RegisterModbusV1Tools(s, &inventoryModbus{teslaHSCV1FixtureProvider: &teslaHSCV1FixtureProvider{&modbusV1FixtureProvider{}}, mask: 7})

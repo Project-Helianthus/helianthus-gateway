@@ -194,9 +194,7 @@ func TestMCPInventoryRegistrationCoverage(t *testing.T) {
 		if err := registerRuntimeControlMCPTools(server, nil); err != nil {
 			t.Fatal(err)
 		}
-		if installVaillantB503(server, nil, nil, nil) == nil {
-			t.Fatal("B503 composition absent")
-		}
+		mcp.RegisterVaillantB503Tools(server, newB503GraphQLProvider().toolOptions())
 		names := gatewayInventoryNames(t, server)
 		wantSet := map[string]bool{}
 		for _, profile := range []string{"semantic_disabled", "runtime_disabled", "b503_enabled"} {
@@ -241,7 +239,7 @@ func inventoryRegistrationCallCoverage(t *testing.T) {
 			"startHTTPServer":                {"newHTTPControlPlaneProviders", "installGatewayHTTPMCPSurface"},
 			"registerRuntimeControlMCPTools": {"RegisterRuntimeControlTools"},
 		},
-		"gateway_http_mcp_surface.go":      {"installGatewayHTTPMCPSurface": {"installVaillantB503"}},
+		"gateway_http_mcp_surface.go":      {"installGatewayHTTPMCPSurface": {"RegisterVaillantB503Tools"}},
 		"gateway_http_providers.go":        {"newHTTPControlPlaneProviders": {"newHTTPControlPlaneSemanticHandlers", "registerRuntimeControlMCPTools", "RegisterEEBusV1Provider", "RegisterEEBusV1CommandRouter", "RegisterModbusV1Tools", "RegisterLeafPromotionCapture", "RegisterSynchronizedEvidenceCapture", "SetBusObservabilityProvider", "SetWatchSummaryProvider"}},
 		"vaillant_b503_wiring.go":          {"installVaillantB503": {"RegisterVaillantB503Tools"}},
 		"semantic_snapshot_provider.go":    {"newHTTPControlPlaneSemanticHandlers": {"NewServer", "RegisterSemanticSnapshotTool"}},
@@ -277,7 +275,7 @@ func inventoryRegistrationCallCoverage(t *testing.T) {
 				case *ast.SelectorExpr:
 					name = fun.Sel.Name
 				}
-				selected := strings.HasPrefix(name, "Register") || strings.HasPrefix(name, "register") && strings.HasSuffix(name, "Tool") || strings.HasSuffix(name, "Tools") || name == "NewServer" || name == "newHTTPControlPlaneProviders" || name == "newHTTPControlPlaneSemanticHandlers" || name == "installVaillantB503" || name == "installGatewayHTTPMCPSurface" || name == "SetBusObservabilityProvider" || name == "SetWatchSummaryProvider"
+				selected := strings.HasPrefix(name, "Register") || strings.HasPrefix(name, "register") && strings.HasSuffix(name, "Tool") || strings.HasSuffix(name, "Tools") || name == "NewServer" || name == "newHTTPControlPlaneProviders" || name == "newHTTPControlPlaneSemanticHandlers" || name == "installGatewayHTTPMCPSurface" || name == "SetBusObservabilityProvider" || name == "SetWatchSummaryProvider"
 				if selected {
 					got = append(got, name)
 				}

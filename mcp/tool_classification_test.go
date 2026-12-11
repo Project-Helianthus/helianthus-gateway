@@ -102,9 +102,8 @@ func testInstallB503ForClassification(server *Server) {
 		nil,
 	)
 	RegisterVaillantB503Tools(server, VaillantB503Options{
-		Dispatcher:     &stubB503Dispatcher{},
-		SessionManager: mgr,
-		DefaultTarget:  0x08,
+		Operations:    LegacyB503Operations(&stubB503Dispatcher{}, mgr),
+		DefaultTarget: 0x08,
 	})
 }
 
