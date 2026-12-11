@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -35,11 +36,16 @@ func TestPF02HostedRetainedRegisterReceipt(t *testing.T) {
 		t.Run(scope.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
 			defer cancel()
-			wire := &pf02Wire{connectedBarrierWire: connectedBarrierWire{connectedCountingWire: newConnectedPublicationWire()}}
+			flight := &pf02Flight{entered: make(chan struct{}), release: make(chan struct{}), ctx: ctx}
+			wire := &pf02Wire{
+				connectedBarrierWire: connectedBarrierWire{connectedCountingWire: newConnectedPublicationWire()},
+				flight:               flight,
+			}
 			if !scope.withController {
 				clear(wire.site.b524)
 			}
-			client := pf02StartGateway(t, ctx, cancel, wire, scope.withController)
+			client, gateway := pf02StartGateway(t, ctx, cancel, wire, scope.withController)
+			before := pf02WithdrawDuringSweep(t, ctx, wire, gateway)
 			busNode, keys := pf02WaitForMethods(t, ctx, client, len(scope.wantPoints))
 
 			expected := make(map[driver.MemberKey]pf02RetainedRow, len(keys))
@@ -80,12 +86,6 @@ func TestPF02HostedRetainedRegisterReceipt(t *testing.T) {
 				return len(expected) == len(keys)
 			})
 
-			// Withdraw acquisition and leave the host's retained method readable.
-			if err := heatingFactory().Withdraw(heatingInstanceKey); err != nil {
-				t.Fatal(err)
-			}
-
-			before := wire.sent()
 			if before.arbitrations == 0 || before.symbols == 0 {
 				t.Fatalf("acquisition did not use the managed transport: %+v", before)
 			}
@@ -158,6 +158,35 @@ func TestPF02HostedRetainedRegisterReceipt(t *testing.T) {
 			t.Logf("%d device scopes, zero transport sends during %d consumer calls", len(keys), 5*len(keys)+4)
 		})
 	}
+}
+
+func pf02WithdrawDuringSweep(t *testing.T, ctx context.Context, wire *pf02Wire, gateway *gatewaycore.Gateway) pf02WireActivity {
+	t.Helper()
+	select {
+	case <-wire.flight.entered:
+	case <-ctx.Done():
+		t.Fatalf("waiting for the in-flight sweep read: %v", ctx.Err())
+	}
+
+	if err := heatingFactory().Withdraw(heatingInstanceKey); err != nil {
+		t.Fatal(err)
+	}
+	withdrawn := wire.sent()
+	close(wire.flight.release)
+	// Each sweep read checks suspension before taking the next turn. The bus
+	// serializes this operation behind the transaction that already entered.
+	if err := pf02JoinTransaction(ctx, gateway.Bus.RawTransportOp); err != nil {
+		t.Fatalf("joining the in-flight sweep read: %v", err)
+	}
+	drained := wire.sent()
+	if drained.symbols <= withdrawn.symbols || drained.arbitrations != withdrawn.arbitrations {
+		t.Fatalf("expected trailing symbols from the same arbitration: %+v -> %+v", withdrawn, drained)
+	}
+	return drained
+}
+
+func pf02JoinTransaction[T any](ctx context.Context, run func(context.Context, func(T) error) error) error {
+	return run(ctx, func(T) error { return nil })
 }
 
 func pf02WaitForMethods(t *testing.T, ctx context.Context, client *http.Client, want int) (driver.NodeID, []driver.MemberKey) {
@@ -275,7 +304,7 @@ func pf02CallRegisters(ctx context.Context, client *http.Client, key driver.Memb
 	return rows, nil
 }
 
-func pf02StartGateway(t *testing.T, ctx context.Context, cancel context.CancelFunc, wire *pf02Wire, withController bool) *http.Client {
+func pf02StartGateway(t *testing.T, ctx context.Context, cancel context.CancelFunc, wire *pf02Wire, withController bool) (*http.Client, *gatewaycore.Gateway) {
 	t.Helper()
 	listener := newM57Listener()
 	originalListen := listenHTTPControlPlane
@@ -360,13 +389,13 @@ func pf02StartGateway(t *testing.T, ctx context.Context, cancel context.CancelFu
 		if gateway.Transport == nil || gateway.Transport == wire {
 			t.Fatalf("gateway exposed the fixture directly (%T)", gateway.Transport)
 		}
-		return client
+		return client, gateway
 	case <-done:
 		t.Fatalf("managed gateway exited before startup scan: %v", runErr)
 	case <-ctx.Done():
 		t.Fatalf("managed gateway did not start its startup scan: %v", ctx.Err())
 	}
-	return nil
+	return nil, nil
 }
 
 type pf02ToolError struct {
@@ -432,6 +461,13 @@ type pf02Wire struct {
 	connectedBarrierWire
 	arbitrations atomic.Int64
 	symbols      atomic.Int64
+	flight       *pf02Flight
+}
+
+type pf02Flight struct {
+	once             sync.Once
+	entered, release chan struct{}
+	ctx              context.Context
 }
 
 func (*pf02Wire) BytesAreUnescaped() bool { return true }
@@ -454,7 +490,26 @@ func (wire *pf02Wire) Reconnect() error {
 
 func (wire *pf02Wire) Write(payload []byte) (int, error) {
 	wire.symbols.Add(int64(len(payload)))
-	return wire.connectedCountingWire.Write(payload)
+	n, err := wire.connectedCountingWire.Write(payload)
+	// The sweep reads flue_gas_valve_active after the retained points on both
+	// sites. Pause after the request so its acknowledgement and end of
+	// transaction still have to be sent when withdrawal returns.
+	wire.mu.Lock()
+	telegram := wire.telegram
+	pause := wire.answered && len(telegram) == 9 &&
+		telegram[1] == connectedSiteAddresses.heatSource && telegram[2] == 0xb5 && telegram[3] == 0x09 &&
+		bytes.Equal(telegram[5:8], []byte{connectedSiteCommands.read, 0x3c, 0x00})
+	wire.mu.Unlock()
+	if pause {
+		wire.flight.once.Do(func() {
+			close(wire.flight.entered)
+			select {
+			case <-wire.flight.release:
+			case <-wire.flight.ctx.Done():
+			}
+		})
+	}
+	return n, err
 }
 
 type pf02WireActivity struct {
