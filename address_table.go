@@ -51,7 +51,7 @@ type CanonicalAddressView struct {
 
 // CanonicalAddressTableSnapshot returns a snapshot of all 50 canonical eBUS
 // addresses (25 sources + 25 companions per
-// architecture/ebus_standard/12-source-address-table.md), with each row
+// architecture/ebus-standard/12-address-table.md), with each row
 // labelled by its current runtime observation state. Addresses present in
 // the wrapped registry are marked Observed=true with their actual
 // DiscoverySource; addresses not yet observed are marked Observed=false

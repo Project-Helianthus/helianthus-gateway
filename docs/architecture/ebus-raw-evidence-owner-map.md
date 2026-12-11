@@ -106,7 +106,7 @@ Evidence grades Proven/Hypothesis/Unknown describe support for a claim;
 qualification/admission is a separate axis. Raw capture and discovery promotion
 alone establish neither. Public native contracts remain authoritative, including
 [runtime-state hint versus current admission](https://github.com/Project-Helianthus/helianthus-docs/blob/main/architecture/runtime-state.md).
-The public [native identification contract](https://github.com/Project-Helianthus/helianthus-docs-ebus/blob/main/architecture/ebus_standard/03-identification.md)
+The public [native identification contract](https://github.com/Project-Helianthus/helianthus-docs-ebus/blob/main/architecture/ebus-standard/03-identification.md)
 requires preservation of raw bytes and diagnostics. Byte layouts in the table
 describe current observer storage, not new wire or decoding requirements.
 
