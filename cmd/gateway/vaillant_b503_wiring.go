@@ -180,9 +180,8 @@ func installVaillantB503(s *mcp.Server, gw *ebusgateway.Gateway, cfg *ebusgatewa
 	}
 
 	mcp.RegisterVaillantB503Tools(s, mcp.VaillantB503Options{
-		Dispatcher:     disp,
-		SessionManager: mgr,
-		DefaultTarget:  defaultVaillantTarget,
+		Operations:    mcp.LegacyB503Operations(disp, mgr),
+		DefaultTarget: defaultVaillantTarget,
 	})
 
 	runtime.dispatcher = disp

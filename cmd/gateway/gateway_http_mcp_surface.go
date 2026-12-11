@@ -39,26 +39,15 @@ func (surface gatewayHTTPMCPSurface) validate() error {
 	return nil
 }
 
-// installGatewayHTTPMCPSurface installs, in this order: the Vaillant B503
-// tools with their driver lifecycle observer and the GraphQL provider that
-// shares their session manager, the responder capability, then the schedule
-// and configuration writers. Nothing is installed when a required input is
-// missing.
+// installGatewayHTTPMCPSurface binds the B503 tools and fields to the
+// registered driver's operations before installing the remaining capabilities.
 func installGatewayHTTPMCPSurface(surface gatewayHTTPMCPSurface) error {
 	if err := surface.validate(); err != nil {
 		return err
 	}
-	// The B503 tools are listed by tools/list and their forbidden-surface
-	// guards apply to the production build. MCP and GraphQL operate on one
-	// session manager, so a live-monitor session has a single owner across
-	// both surfaces.
-	b503rt := installVaillantB503(surface.server, surface.gateway, surface.cfg, surface.sourceProvider)
-	if b503rt != nil && surface.ebusDriver != nil {
-		surface.ebusDriver.SetLifecycleObserver(b503rt)
-	}
-	if b503rt != nil {
-		surface.builder.SetVaillantB503Provider(newB503GraphQLProvider(b503rt))
-	}
+	provider := newB503GraphQLProvider()
+	mcp.RegisterVaillantB503Tools(surface.server, provider.toolOptions())
+	surface.builder.SetVaillantB503Provider(provider)
 	installGatewayResponderCapability(*surface.cfg, surface.gateway)
 	if surface.scheduleWriter != nil {
 		surface.server.SetScheduleWriter(surface.scheduleWriter)

@@ -1,279 +1,210 @@
 package main
 
-// M2b_GATEWAY_GRAPHQL (execution-plans#19) — production wiring of the
-// graphql.VaillantB503Provider. Bridges the GraphQL resolver layer into
-// the same b503session.Manager + RPCDispatcher the MCP surface uses (see
-// vaillant_b503_wiring.go). A single Manager across MCP + GraphQL is
-// mandatory: GraphQL Enable/Read/Disable operating on a separate Manager
-// would break the single-owner session invariant.
-//
-// Until the production raw-frame dispatcher lands (M2b/M3 follow-up),
-// all wire-bound read paths surface UPSTREAM_RPC_FAILED / UNKNOWN via
-// the stub dispatcher. This matches the M5 BENCH-REPLACE gate: GraphQL
-// implementation is live, but schema-stable publication remains MUST-
-// gated on operator-attested live-bus captures per
-// matrix/M6a-vaillant-b503.md §8.
-
 import (
 	"context"
-	"encoding/hex"
 	"errors"
-	"fmt"
 
-	"github.com/Project-Helianthus/helianthus-ebusgo/protocol/vaillant/b503"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/vaillant/b503session"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 )
 
 type b503GraphQLProvider struct {
-	mgr        *b503session.Manager
-	dispatcher mcp.RPCDispatcher
-	mcpServer  *mcp.Server
-	defTarget  byte
+	operations mcp.B503Operations
 }
 
-func newB503GraphQLProvider(rt *b503Runtime) *b503GraphQLProvider {
-	if rt == nil {
-		return nil
+var _ graphql.VaillantB503Provider = (*b503GraphQLProvider)(nil)
+
+func newB503GraphQLProvider() *b503GraphQLProvider {
+	factory := heatingFactory()
+	const key = heatingInstanceKey
+	ops := mcp.B503Operations{
+		ErrorsGet: func(ctx context.Context, target byte) (mcp.B503Current, error) {
+			if factory == nil {
+				return mcp.B503Current{}, unavailableB503Read()
+			}
+			value, err := factory.ErrorsGet(key, ctx, target)
+			if err != nil {
+				return mcp.B503Current{}, b503ReadError(err.Code, err.Message)
+			}
+			return mcp.B503Current(value), nil
+		},
+		ServiceCurrent: func(ctx context.Context, target byte) (mcp.B503Current, error) {
+			if factory == nil {
+				return mcp.B503Current{}, unavailableB503Read()
+			}
+			value, err := factory.ServiceCurrentGet(key, ctx, target)
+			if err != nil {
+				return mcp.B503Current{}, b503ReadError(err.Code, err.Message)
+			}
+			return mcp.B503Current(value), nil
+		},
+		ErrorHistory: func(ctx context.Context, target byte, index *byte) (mcp.VaillantB503HistoryRecord, error) {
+			if factory == nil {
+				return mcp.VaillantB503HistoryRecord{}, unavailableB503Read()
+			}
+			value, err := factory.ErrorHistoryAt(key, ctx, target, index)
+			if err != nil {
+				return mcp.VaillantB503HistoryRecord{}, b503ReadError(err.Code, err.Message)
+			}
+			return mcp.VaillantB503HistoryRecord(value), nil
+		},
+		ServiceHistory: func(ctx context.Context, target byte, index *byte) (mcp.VaillantB503HistoryRecord, error) {
+			if factory == nil {
+				return mcp.VaillantB503HistoryRecord{}, unavailableB503Read()
+			}
+			value, err := factory.ServiceHistoryAt(key, ctx, target, index)
+			if err != nil {
+				return mcp.VaillantB503HistoryRecord{}, b503ReadError(err.Code, err.Message)
+			}
+			return mcp.VaillantB503HistoryRecord(value), nil
+		},
+		ErrorsHistory: func(ctx context.Context, target byte, limit int) (mcp.VaillantB503HistoryList, error) {
+			if factory == nil {
+				return unavailableB503History(unavailableB503Read()), nil
+			}
+			value, err := factory.ErrorsHistoryListWithLimit(key, ctx, target, &limit)
+			if err != nil {
+				if err.Code == "" {
+					return unavailableB503History(unavailableB503Read()), nil
+				}
+				return mcp.VaillantB503HistoryList{}, publicB503Error(err.Code, err.Message)
+			}
+			result := mcp.VaillantB503HistoryList{Records: make([]mcp.VaillantB503HistoryRecord, len(value.Records))}
+			for i, record := range value.Records {
+				result.Records[i] = mcp.VaillantB503HistoryRecord(record)
+			}
+			if value.Failure != nil {
+				failure := mcp.VaillantB503HistoryFailure(*value.Failure)
+				result.Failure = &failure
+			}
+			return result, nil
+		},
+		LiveMonitor: func(ctx context.Context, action, token string, target byte) (mcp.B503LiveResult, error) {
+			if factory != nil {
+				value, err := factory.LiveMonitor(key, ctx, action, token, target)
+				if err == nil {
+					return mcp.B503LiveResult(value), nil
+				}
+				if err.Code != "" {
+					return mcp.B503LiveResult{}, publicB503Error(err.Code, err.Message)
+				}
+			}
+			if action == "enable" {
+				return mcp.B503LiveResult{}, publicB503Error("UNKNOWN", "b503mcp: UNKNOWN")
+			}
+			return mcp.B503LiveResult{}, publicB503Error("SESSION_BUSY", "b503mcp: SESSION_BUSY")
+		},
+		Session: func(target byte) mcp.VaillantB503SessionStatus {
+			if factory != nil {
+				value, err := factory.LiveMonitorSession(key, target)
+				if err == nil {
+					return mcp.VaillantB503SessionStatus(value)
+				}
+			}
+			return mcp.VaillantB503SessionStatus{State: "Idle"}
+		},
+		Availability: func(ctx context.Context, target byte) mcp.B503Availability {
+			if factory != nil {
+				value, err := factory.AvailabilityAt(key, ctx, target)
+				if err == nil {
+					return mcp.B503Availability(value)
+				}
+			}
+			return mcp.AvailabilityUnknown
+		},
 	}
-	return &b503GraphQLProvider{
-		mgr:        rt.manager,
-		dispatcher: rt.dispatcher,
-		mcpServer:  rt.mcpServer,
-		defTarget:  defaultVaillantTarget,
+	return &b503GraphQLProvider{operations: ops}
+}
+
+func unavailableB503Read() mcp.B503OperationError {
+	return mcp.B503OperationError{Code: "TRANSPORT_DOWN", Message: "b503mcp: TRANSPORT_DOWN"}
+}
+
+func unavailableB503History(err mcp.B503OperationError) mcp.VaillantB503HistoryList {
+	return mcp.VaillantB503HistoryList{
+		Records: []mcp.VaillantB503HistoryRecord{},
+		Failure: &mcp.VaillantB503HistoryFailure{Code: err.Code, Message: err.Message},
 	}
 }
 
-func (p *b503GraphQLProvider) targetOr(target *byte) byte {
+func b503ReadError(code, message string) error {
+	if code == "" {
+		return unavailableB503Read()
+	}
+	return publicB503Error(code, message)
+}
+
+func publicB503Error(code, message string) error {
+	return mcp.B503OperationError{Code: code, Message: message}
+}
+
+func (p *b503GraphQLProvider) toolOptions() mcp.VaillantB503Options {
+	return mcp.VaillantB503Options{Operations: p.operations, DefaultTarget: defaultVaillantTarget}
+}
+
+func b503Target(target *byte) byte {
 	if target != nil {
 		return *target
 	}
-	return p.defTarget
-}
-
-// publicB503GraphQLError preserves the public operation code at the GraphQL
-// boundary. Stable B503 MCP reads and lifecycle operations normalize dispatcher
-// timeouts with other non-transport upstream failures, so GraphQL must preserve
-// that same public classification rather than expose a surface-specific code.
-func publicB503GraphQLError(err error) error {
-	if err == nil {
-		return nil
-	}
-	switch {
-	case errors.Is(err, b503session.ErrCleanupPending):
-		return fmt.Errorf("UNKNOWN: %w", err)
-	case errors.Is(err, b503session.ErrTransportDown):
-		return fmt.Errorf("TRANSPORT_DOWN: %w", err)
-	case errors.Is(err, b503session.ErrSessionBusy),
-		errors.Is(err, b503session.ErrWrongToken),
-		errors.Is(err, b503session.ErrTargetMismatch),
-		errors.Is(err, b503session.ErrNotActive):
-		return fmt.Errorf("SESSION_BUSY: %w", err)
-	case errors.Is(err, errRawFrameUpstreamTimeout):
-		return fmt.Errorf("UPSTREAM_RPC_FAILED: %w", err)
-	case errors.Is(err, errRawFrameUpstreamRPCFailed):
-		return fmt.Errorf("UPSTREAM_RPC_FAILED: %w", err)
-	case errors.Is(err, errRawFrameStaleEpoch):
-		return fmt.Errorf("UPSTREAM_RPC_FAILED: %w", err)
-	default:
-		return err
-	}
+	return defaultVaillantTarget
 }
 
 func (p *b503GraphQLProvider) Errors(ctx context.Context, target *byte) (graphql.VaillantB503Errors, error) {
-	resp, err := p.dispatcher.Invoke(ctx, p.targetOr(target), b503.EncodeCurrentError())
-	if err != nil {
-		return graphql.VaillantB503Errors{}, publicB503GraphQLError(err)
-	}
-	slots, err := b503.DecodeCurrentError(resp)
-	if err != nil {
-		return graphql.VaillantB503Errors{}, err
-	}
-	return slotsToGraphQL(slots), nil
+	value, err := p.operations.ErrorsGet(ctx, b503Target(target))
+	return graphql.VaillantB503Errors(value), err
 }
 
 func (p *b503GraphQLProvider) ServiceCurrent(ctx context.Context, target *byte) (graphql.VaillantB503Errors, error) {
-	resp, err := p.dispatcher.Invoke(ctx, p.targetOr(target), b503.EncodeCurrentService())
-	if err != nil {
-		return graphql.VaillantB503Errors{}, publicB503GraphQLError(err)
-	}
-	slots, err := b503.DecodeCurrentService(resp)
-	if err != nil {
-		return graphql.VaillantB503Errors{}, err
-	}
-	return slotsToGraphQL(slots), nil
+	value, err := p.operations.ServiceCurrent(ctx, b503Target(target))
+	return graphql.VaillantB503Errors(value), err
 }
 
-func (p *b503GraphQLProvider) ErrorHistory(ctx context.Context, target *byte, index *byte) (graphql.VaillantB503HistoryRecord, error) {
-	payload := b503.EncodeErrorHistory()
-	if index != nil {
-		payload = append(payload, *index)
-	}
-	resp, err := p.dispatcher.Invoke(ctx, p.targetOr(target), payload)
-	if err != nil {
-		return graphql.VaillantB503HistoryRecord{}, publicB503GraphQLError(err)
-	}
-	rec, err := b503.DecodeErrorHistory(resp)
-	if err != nil {
-		return graphql.VaillantB503HistoryRecord{}, err
-	}
-	return historyToGraphQL(rec), nil
+func (p *b503GraphQLProvider) ErrorHistory(ctx context.Context, target, index *byte) (graphql.VaillantB503HistoryRecord, error) {
+	value, err := p.operations.ErrorHistory(ctx, b503Target(target), index)
+	return graphql.VaillantB503HistoryRecord(value), err
+}
+
+func (p *b503GraphQLProvider) ServiceHistory(ctx context.Context, target, index *byte) (graphql.VaillantB503HistoryRecord, error) {
+	value, err := p.operations.ServiceHistory(ctx, b503Target(target), index)
+	return graphql.VaillantB503HistoryRecord(value), err
 }
 
 func (p *b503GraphQLProvider) ErrorsHistory(ctx context.Context, target *byte, limit int) (graphql.VaillantB503HistoryList, error) {
-	if p == nil || p.mcpServer == nil {
-		return graphql.VaillantB503HistoryList{}, errors.New("vaillant B503 MCP provider unavailable")
-	}
-	result, err := p.mcpServer.VaillantB503ErrorsHistoryList(ctx, target, limit)
+	value, err := p.operations.ErrorsHistory(ctx, b503Target(target), limit)
 	if err != nil {
 		return graphql.VaillantB503HistoryList{}, err
 	}
-	out := make([]graphql.VaillantB503HistoryRecord, len(result.Records))
-	for index, record := range result.Records {
-		out[index] = graphql.VaillantB503HistoryRecord{
-			Index:            record.Index,
-			FirstActiveError: cloneInt(record.FirstActiveError),
-			Slots:            cloneIntPointers(record.Slots),
-		}
+	result := graphql.VaillantB503HistoryList{Records: make([]graphql.VaillantB503HistoryRecord, len(value.Records))}
+	for i, record := range value.Records {
+		result.Records[i] = graphql.VaillantB503HistoryRecord(record)
 	}
-	var failure *graphql.VaillantB503HistoryFailure
-	if result.Failure != nil {
-		failure = &graphql.VaillantB503HistoryFailure{
-			Index: result.Failure.Index, Code: result.Failure.Code, Message: result.Failure.Message,
-		}
+	if value.Failure != nil {
+		failure := graphql.VaillantB503HistoryFailure(*value.Failure)
+		result.Failure = &failure
 	}
-	return graphql.VaillantB503HistoryList{Records: out, Failure: failure}, nil
-}
-
-func (p *b503GraphQLProvider) ServiceHistory(ctx context.Context, target *byte, index *byte) (graphql.VaillantB503HistoryRecord, error) {
-	payload := b503.EncodeServiceHistory()
-	if index != nil {
-		payload = append(payload, *index)
-	}
-	resp, err := p.dispatcher.Invoke(ctx, p.targetOr(target), payload)
-	if err != nil {
-		return graphql.VaillantB503HistoryRecord{}, publicB503GraphQLError(err)
-	}
-	rec, err := b503.DecodeServiceHistory(resp)
-	if err != nil {
-		return graphql.VaillantB503HistoryRecord{}, err
-	}
-	return historyToGraphQL(rec), nil
+	return result, nil
 }
 
 func (p *b503GraphQLProvider) LiveMonitor(ctx context.Context, action string, issuerToken *string, target *byte) (graphql.VaillantB503LiveMonitor, error) {
-	t := p.targetOr(target)
+	var token string
 	switch action {
-	case "enable":
-		dispatch := p.liveMonitorDispatch()
-		key, err := p.mgr.EnableOperation(ctx, t, dispatch)
-		if err != nil {
-			return graphql.VaillantB503LiveMonitor{}, publicB503GraphQLError(err)
-		}
-		// The GraphQL type has a dedicated issuerToken field (see
-		// graphql/vaillant_b503.go buildVaillantB503Types). Use it so
-		// callers receive the token verbatim for subsequent disable
-		// calls — do NOT re-hex-encode (the token is already a hex
-		// string from newIssuerToken()).
-		return graphql.VaillantB503LiveMonitor{IssuerToken: key.IssuerToken}, nil
-	case "read":
-		resp, err := p.mgr.ReadOperation(ctx, t, p.liveMonitorDispatch())
-		if err != nil {
-			return graphql.VaillantB503LiveMonitor{}, publicB503GraphQLError(err)
-		}
-		return graphql.VaillantB503LiveMonitor{RawHex: hex.EncodeToString(resp)}, nil
+	case "enable", "read":
 	case "disable":
 		if issuerToken == nil || *issuerToken == "" {
 			return graphql.VaillantB503LiveMonitor{}, errors.New("issuer_token required for disable")
 		}
-		// issuer_token is passed through verbatim — it's generated by
-		// b503session.newIssuerToken() as a hex-encoded opaque string
-		// and stored on Manager.activeToken as that same hex string.
-		// Hex-decoding here would mismatch the stored value and trap
-		// clients with SESSION_BUSY until idle timeout.
-		key := b503session.SessionKey{Transport: p.mgr.TransportKey(), IssuerToken: *issuerToken}
-		if err := p.mgr.DisableOperation(ctx, key, t, p.liveMonitorDispatch()); err != nil {
-			return graphql.VaillantB503LiveMonitor{}, publicB503GraphQLError(err)
-		}
-		return graphql.VaillantB503LiveMonitor{Disabled: true}, nil
+		token = *issuerToken
+	default:
+		return graphql.VaillantB503LiveMonitor{}, errors.New("invalid action (must be enable|read|disable)")
 	}
-	return graphql.VaillantB503LiveMonitor{}, errors.New("invalid action (must be enable|read|disable)")
+	value, err := p.operations.LiveMonitor(ctx, action, token, b503Target(target))
+	return graphql.VaillantB503LiveMonitor(value), err
 }
 
-func (p *b503GraphQLProvider) liveMonitorDispatch() b503session.DispatchFunc {
-	return func(ctx context.Context, target byte) b503session.DispatchOutcome {
-		return mcp.InvokeB503Operation(ctx, p.dispatcher, target, b503.EncodeLiveMonitorMain())
-	}
-}
-
-// Availability mirrors the MCP-layer VaillantB503AvailabilityCtx with the
-// spec §11 enum. Sanitization defense-in-depth is implemented in the
-// GraphQL layer (sanitizeAvailability) so EXPIRED can never leak even if
-// a future MCP-side change returned it.
 func (p *b503GraphQLProvider) Availability(ctx context.Context, target *byte) string {
-	if target == nil {
-		return string(p.mcpServer.VaillantB503AvailabilityCtx(ctx))
-	}
-	return string(p.mcpServer.VaillantB503AvailabilityAtCtx(ctx, *target))
+	return string(p.operations.Availability(ctx, b503Target(target)))
 }
 
-func (p *b503GraphQLProvider) LiveMonitorSession(ctx context.Context, target *byte) (graphql.VaillantB503Session, error) {
-	if p == nil || p.mcpServer == nil {
-		return graphql.VaillantB503Session{}, errors.New("vaillant B503 MCP provider unavailable")
-	}
-	session, err := p.mcpServer.VaillantB503LiveMonitorSession(ctx, target)
-	if err != nil {
-		return graphql.VaillantB503Session{}, err
-	}
-	return graphql.VaillantB503Session{State: session.State, Owned: session.Owned}, nil
-}
-
-func cloneInt(value *int) *int {
-	if value == nil {
-		return nil
-	}
-	copy := *value
-	return &copy
-}
-
-func cloneIntPointers(values []*int) []*int {
-	out := make([]*int, len(values))
-	for index, value := range values {
-		out[index] = cloneInt(value)
-	}
-	return out
-}
-
-func slotsToGraphQL(s b503.ErrorSlots) graphql.VaillantB503Errors {
-	out := graphql.VaillantB503Errors{Slots: make([]*int, 5)}
-	for i, v := range s.Slots {
-		if v != b503.EmptySlot {
-			n := int(v)
-			out.Slots[i] = &n
-		}
-	}
-	if v, ok := s.FirstActive(); ok {
-		n := int(v)
-		out.FirstActiveError = &n
-	}
-	return out
-}
-
-func historyToGraphQL(r b503.ErrorHistoryRecord) graphql.VaillantB503HistoryRecord {
-	out := graphql.VaillantB503HistoryRecord{
-		Index: int(r.Index),
-		Slots: make([]*int, 5),
-	}
-	for i, v := range r.Slots {
-		if v != b503.EmptySlot {
-			n := int(v)
-			out.Slots[i] = &n
-		}
-	}
-	if v, ok := r.FirstActive(); ok {
-		n := int(v)
-		out.FirstActiveError = &n
-	}
-	return out
+func (p *b503GraphQLProvider) LiveMonitorSession(_ context.Context, target *byte) (graphql.VaillantB503Session, error) {
+	return graphql.VaillantB503Session(p.operations.Session(b503Target(target))), nil
 }

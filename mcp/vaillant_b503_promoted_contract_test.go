@@ -62,20 +62,7 @@ func (dispatcher *promotedB503Dispatcher) Invoke(_ context.Context, _ byte, payl
 }
 
 func TestVaillantB503PromotedToolsGolden(t *testing.T) {
-	dispatcher := &promotedB503Dispatcher{}
-	server := newB503Server(t, &stubB503Dispatcher{
-		respByPrefix: map[string][]byte{
-			"\x00\x01": {0x19, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
-			"\x01\x01": {0x00, 0x19, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
-		},
-	}, newDefaultMgr())
-	// Replace only the dispatcher in the registered state so indexed responses
-	// are deterministic and distinct while retaining the shared test server.
-	state, ok := b503StateFor(server)
-	if !ok {
-		t.Fatal("B503 state unavailable")
-	}
-	state.opts.Dispatcher = dispatcher
+	server := newB503Server(t, &promotedB503Dispatcher{}, newDefaultMgr())
 
 	history := envelopeFromResult(t, doRPC(t, server.Handler(), rpcRequest{
 		JSONRPC: "2.0", ID: 1, Method: "tools/call",
@@ -156,9 +143,7 @@ func TestVaillantB503LiveMonitorSessionRefreshingGolden(t *testing.T) {
 
 func TestVaillantB503ErrorsHistoryListPreservesVerifiedPrefix(t *testing.T) {
 	failIndex := byte(1)
-	server := newB503Server(t, &stubB503Dispatcher{}, newDefaultMgr())
-	state, _ := b503StateFor(server)
-	state.opts.Dispatcher = &promotedB503Dispatcher{failIndex: &failIndex}
+	server := newB503Server(t, &promotedB503Dispatcher{failIndex: &failIndex}, newDefaultMgr())
 
 	envelope := envelopeFromResult(t, doRPC(t, server.Handler(), rpcRequest{
 		JSONRPC: "2.0", ID: 1, Method: "tools/call",
@@ -180,9 +165,7 @@ func TestVaillantB503ErrorsHistoryListPreservesVerifiedPrefix(t *testing.T) {
 
 func TestVaillantB503ErrorsHistoryListPreservesTransportDownClassification(t *testing.T) {
 	failIndex := byte(1)
-	server := newB503Server(t, &stubB503Dispatcher{}, newDefaultMgr())
-	state, _ := b503StateFor(server)
-	state.opts.Dispatcher = &promotedB503Dispatcher{failIndex: &failIndex, failErr: b503session.ErrTransportDown}
+	server := newB503Server(t, &promotedB503Dispatcher{failIndex: &failIndex, failErr: b503session.ErrTransportDown}, newDefaultMgr())
 
 	envelope := envelopeFromResult(t, doRPC(t, server.Handler(), rpcRequest{
 		JSONRPC: "2.0", ID: 1, Method: "tools/call",
@@ -197,9 +180,8 @@ func TestVaillantB503ErrorsHistoryListPreservesTransportDownClassification(t *te
 
 func TestVaillantB503ErrorsHistoryListPartialHashAndOrderingAreDeterministic(t *testing.T) {
 	failIndex := byte(2)
-	server := newB503Server(t, &stubB503Dispatcher{}, newDefaultMgr())
-	state, _ := b503StateFor(server)
-	state.opts.Dispatcher = &promotedB503Dispatcher{failIndex: &failIndex}
+	dispatcher := &promotedB503Dispatcher{failIndex: &failIndex}
+	server := newB503Server(t, dispatcher, newDefaultMgr())
 	call := rpcRequest{
 		JSONRPC: "2.0", ID: 1, Method: "tools/call",
 		Params: json.RawMessage(`{"name":"` + toolVaillantB503ErrorsHistoryListName + `","arguments":{"limit":4}}`),
@@ -218,7 +200,7 @@ func TestVaillantB503ErrorsHistoryListPartialHashAndOrderingAreDeterministic(t *
 	if int(failure["index"].(float64)) != 2 || failure["code"] != "UPSTREAM_RPC_FAILED" {
 		t.Fatalf("partial history failure=%#v; want first failed index 2", failure)
 	}
-	if got := state.opts.Dispatcher.(*promotedB503Dispatcher).calls; len(got) != 6 || got[0] != 0 || got[1] != 1 || got[2] != 2 || got[3] != 0 || got[4] != 1 || got[5] != 2 {
+	if got := dispatcher.calls; len(got) != 6 || got[0] != 0 || got[1] != 1 || got[2] != 2 || got[3] != 0 || got[4] != 1 || got[5] != 2 {
 		t.Fatalf("history calls=%v; each request must stop at failed index without probing later rows", got)
 	}
 }
@@ -249,13 +231,9 @@ func TestVaillantB503PromotedTools_CapabilityMetadataUsesRequestedTarget(t *test
 		defaultTarget   = byte(8)
 		requestedTarget = byte(21)
 	)
-	server := newB503Server(t, &stubB503Dispatcher{}, newDefaultMgr())
-	state, ok := b503StateFor(server)
-	if !ok {
-		t.Fatal("B503 state unavailable")
-	}
+	server := newB503Server(t, &targetAwarePromotedB503Dispatcher{availableTarget: requestedTarget}, newDefaultMgr())
+	state, _ := b503StateFor(server)
 	state.opts.DefaultTarget = defaultTarget
-	state.opts.Dispatcher = &targetAwarePromotedB503Dispatcher{availableTarget: requestedTarget}
 
 	for _, call := range []struct {
 		name string

@@ -222,9 +222,8 @@ func TestM6TruthTable_Row7_RefreshingUnknownAndTriggerDispatchedOnce(t *testing.
 	)
 	dispatcher := newRawFrameDispatcher(bus, gatewaySource, &sync.Mutex{}, mgr2, time.Second)
 	mcp.RegisterVaillantB503Tools(srv, mcp.VaillantB503Options{
-		Dispatcher:     dispatcher,
-		SessionManager: mgr2,
-		DefaultTarget:  defaultVaillantTarget,
+		Operations:    mcp.LegacyB503Operations(dispatcher, mgr2),
+		DefaultTarget: defaultVaillantTarget,
 	})
 	if _, err := mgr2.EnableOperation(context.Background(), defaultVaillantTarget, func(context.Context, byte) b503session.DispatchOutcome {
 		return b503session.DispatchOutcome{Emitted: true, Native: b503session.NativeACK, Transport: mgr2.TransportKey()}
@@ -339,9 +338,8 @@ func newTruthTableHarness(t *testing.T) (*mcp.Server, *b503session.Manager, *b50
 	)
 	disp := newRawFrameDispatcher(bus, gatewaySource, &sync.Mutex{}, mgr, time.Second)
 	mcp.RegisterVaillantB503Tools(srv, mcp.VaillantB503Options{
-		Dispatcher:     disp,
-		SessionManager: mgr,
-		DefaultTarget:  defaultVaillantTarget,
+		Operations:    mcp.LegacyB503Operations(disp, mgr),
+		DefaultTarget: defaultVaillantTarget,
 	})
 	return srv, mgr, bus
 }

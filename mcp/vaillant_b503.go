@@ -12,11 +12,7 @@ import (
 
 // --- public API contracts -------------------------------------------------
 
-// RPCDispatcher is the minimal substrate the B503 tools need to reach the
-// wire. Production wires this to the gateway's raw RPC substrate; tests
-// supply an in-memory stub. The target byte is the primary address
-// of the Vaillant device; payload is the 2-byte (family, selector) request
-// built by package b503.
+// RPCDispatcher is used by the retired gateway dispatcher and its fixtures.
 type RPCDispatcher interface {
 	Invoke(ctx context.Context, target byte, payload []byte) ([]byte, error)
 }
@@ -70,14 +66,42 @@ const (
 	AvailabilityUnknown       B503Availability = "UNKNOWN"
 )
 
-// VaillantB503Options is the bootstrap bundle for the B503 tool surface.
-// Dispatcher + SessionManager MUST be non-nil; DefaultTarget is the primary
-// address used when a caller omits `target_address`.
+// VaillantB503Options binds the seven tools to one set of typed operations.
 type VaillantB503Options struct {
-	Dispatcher     RPCDispatcher
-	SessionManager *b503session.Manager
-	DefaultTarget  byte
+	Operations    B503Operations
+	DefaultTarget byte
 }
+
+// B503Operations contains the fixed operations behind both compatibility surfaces.
+type B503Operations struct {
+	ErrorsGet      func(context.Context, byte) (B503Current, error)
+	ServiceCurrent func(context.Context, byte) (B503Current, error)
+	ErrorHistory   func(context.Context, byte, *byte) (VaillantB503HistoryRecord, error)
+	ServiceHistory func(context.Context, byte, *byte) (VaillantB503HistoryRecord, error)
+	ErrorsHistory  func(context.Context, byte, int) (VaillantB503HistoryList, error)
+	LiveMonitor    func(context.Context, string, string, byte) (B503LiveResult, error)
+	Session        func(byte) VaillantB503SessionStatus
+	Availability   func(context.Context, byte) B503Availability
+}
+
+type B503Current struct {
+	FirstActiveError *int
+	Slots            []*int
+}
+
+type B503LiveResult struct {
+	IssuerToken string
+	RawHex      string
+	Disabled    bool
+}
+
+// B503OperationError preserves the operation code and public message.
+type B503OperationError struct {
+	Code    string
+	Message string
+}
+
+func (e B503OperationError) Error() string { return e.Message }
 
 // VaillantB503HistoryRecord is the stable MCP view of one bounded B503
 // history record. Empty native slots remain nil so JSON preserves the
@@ -153,18 +177,12 @@ func b503StateFor(s *Server) (*b503State, bool) {
 
 // RegisterVaillantB503Tools installs the 7 Vaillant B503 tools on s.
 //
-// Options validation: Dispatcher and SessionManager MUST be non-nil. A
-// misconfigured bootstrap that passes a zero-value VaillantB503Options
-// would otherwise panic on the first tool call (nil interface dereference
-// in Dispatcher.Invoke), taking down the MCP process instead of returning
-// a structured error. Invalid options → registration is a no-op (no tools
-// appear in tools/list, no b503States entry); the calling code should
-// check its own configuration rather than silently-half-install.
+// Incomplete operations leave registration disabled.
 func RegisterVaillantB503Tools(s *Server, opts VaillantB503Options) {
-	if s == nil {
-		return
-	}
-	if opts.Dispatcher == nil || opts.SessionManager == nil {
+	ops := opts.Operations
+	if s == nil || ops.ErrorsGet == nil || ops.ServiceCurrent == nil ||
+		ops.ErrorHistory == nil || ops.ServiceHistory == nil || ops.ErrorsHistory == nil ||
+		ops.LiveMonitor == nil || ops.Session == nil || ops.Availability == nil {
 		return
 	}
 	st := &b503State{opts: opts, server: s}
@@ -279,15 +297,15 @@ func (s *Server) handleVaillantB503Call(ctx context.Context, name string, args m
 	}
 	switch name {
 	case toolVaillantB503ErrorsGetName:
-		return st.handleErrorsGet(ctx, args), true
+		return st.handleCurrent(ctx, args, st.opts.Operations.ErrorsGet), true
 	case toolVaillantB503ErrorsHistoryGetName:
-		return st.handleErrorsHistoryGet(ctx, args), true
+		return st.handleHistory(ctx, args, st.opts.Operations.ErrorHistory), true
 	case toolVaillantB503ErrorsHistoryListName:
 		return st.handleErrorsHistoryList(ctx, args), true
 	case toolVaillantB503ServiceCurrentGetName:
-		return st.handleServiceCurrentGet(ctx, args), true
+		return st.handleCurrent(ctx, args, st.opts.Operations.ServiceCurrent), true
 	case toolVaillantB503ServiceHistoryGetName:
-		return st.handleServiceHistoryGet(ctx, args), true
+		return st.handleHistory(ctx, args, st.opts.Operations.ServiceHistory), true
 	case toolVaillantB503LiveMonitorName:
 		return st.handleLiveMonitor(ctx, args), true
 	case toolVaillantB503LiveSessionGetName:
@@ -344,58 +362,40 @@ func historyLimit(args map[string]any) (int, error) {
 	return int(value), nil
 }
 
-func (st *b503State) handleErrorsGet(ctx context.Context, args map[string]any) map[string]any {
+func (st *b503State) handleCurrent(ctx context.Context, args map[string]any, read func(context.Context, byte) (B503Current, error)) map[string]any {
 	target, err := st.target(args)
 	if err != nil {
 		return st.errEnvelope(ctx, err)
 	}
-	resp, err := st.opts.Dispatcher.Invoke(ctx, target, b503.EncodeCurrentError())
+	result, err := read(ctx, target)
 	if err != nil {
-		return st.errEnvelope(ctx, normalizeB503OperationErr(err))
+		return st.errEnvelope(ctx, err)
 	}
-	slots, err := b503.DecodeCurrentError(resp)
-	if err != nil {
-		return st.errEnvelope(ctx, fmt.Errorf("%w: %v", errDecodeFailed, err))
-	}
-	return st.okEnvelope(ctx, slotsToMap(slots))
+	return st.okEnvelope(ctx, map[string]any{
+		"slots": result.Slots, "first_active_error": result.FirstActiveError,
+	})
 }
 
-func (st *b503State) handleServiceCurrentGet(ctx context.Context, args map[string]any) map[string]any {
+func (st *b503State) handleHistory(ctx context.Context, args map[string]any, read func(context.Context, byte, *byte) (VaillantB503HistoryRecord, error)) map[string]any {
 	target, err := st.target(args)
 	if err != nil {
 		return st.errEnvelope(ctx, err)
 	}
-	resp, err := st.opts.Dispatcher.Invoke(ctx, target, b503.EncodeCurrentService())
-	if err != nil {
-		return st.errEnvelope(ctx, normalizeB503OperationErr(err))
-	}
-	slots, err := b503.DecodeCurrentService(resp)
-	if err != nil {
-		return st.errEnvelope(ctx, fmt.Errorf("%w: %v", errDecodeFailed, err))
-	}
-	return st.okEnvelope(ctx, slotsToMap(slots))
-}
-
-func (st *b503State) handleErrorsHistoryGet(ctx context.Context, args map[string]any) map[string]any {
-	target, err := st.target(args)
+	idx, present, err := historyIndex(args)
 	if err != nil {
 		return st.errEnvelope(ctx, err)
 	}
-	payload := b503.EncodeErrorHistory()
-	if idx, present, err := historyIndex(args); err != nil {
+	var index *byte
+	if present {
+		index = &idx
+	}
+	result, err := read(ctx, target, index)
+	if err != nil {
 		return st.errEnvelope(ctx, err)
-	} else if present {
-		payload = append(payload, idx)
 	}
-	resp, err := st.opts.Dispatcher.Invoke(ctx, target, payload)
-	if err != nil {
-		return st.errEnvelope(ctx, normalizeB503OperationErr(err))
-	}
-	rec, err := b503.DecodeErrorHistory(resp)
-	if err != nil {
-		return st.errEnvelope(ctx, fmt.Errorf("%w: %v", errDecodeFailed, err))
-	}
-	return st.okEnvelope(ctx, historyToMap(rec))
+	return st.okEnvelope(ctx, map[string]any{
+		"index": result.Index, "slots": result.Slots, "first_active_error": result.FirstActiveError,
+	})
 }
 
 func (st *b503State) handleErrorsHistoryList(ctx context.Context, args map[string]any) map[string]any {
@@ -407,21 +407,146 @@ func (st *b503State) handleErrorsHistoryList(ctx context.Context, args map[strin
 	if err != nil {
 		return st.errEnvelopeAt(ctx, target, err)
 	}
-	result, err := st.errorsHistoryList(ctx, target, limit)
+	result, err := st.opts.Operations.ErrorsHistory(ctx, target, limit)
 	if err != nil {
 		return st.errEnvelopeAt(ctx, target, err)
 	}
 	return st.okEnvelopeAt(ctx, target, result)
 }
 
-func (st *b503State) errorsHistoryList(ctx context.Context, target byte, limit int) (VaillantB503HistoryList, error) {
+func (st *b503State) handleLiveMonitorSession(ctx context.Context, args map[string]any) map[string]any {
+	target, err := st.target(args)
+	if err != nil {
+		return st.errEnvelope(ctx, err)
+	}
+	return st.okEnvelopeAt(ctx, target, st.opts.Operations.Session(target))
+}
+
+func (st *b503State) handleLiveMonitor(ctx context.Context, args map[string]any) map[string]any {
+	raw, present := args["action"]
+	if !present {
+		return st.errEnvelope(ctx, fmt.Errorf("%w: action is required (enable|read|disable)", errInvalidArgument))
+	}
+	action, ok := raw.(string)
+	if !ok {
+		return st.errEnvelope(ctx, fmt.Errorf("%w: action must be a string (enable|read|disable)", errInvalidArgument))
+	}
+	switch action {
+	case "enable", "read", "disable":
+	default:
+		return st.errEnvelope(ctx, fmt.Errorf("%w: action must be one of enable|read|disable, got %q", errInvalidArgument, action))
+	}
+	target, err := st.target(args)
+	if err != nil {
+		return st.errEnvelope(ctx, err)
+	}
+	var token string
+	if action == "disable" {
+		rawToken, present := args["issuer_token"]
+		if !present {
+			return st.errEnvelope(ctx, fmt.Errorf("%w: issuer_token is required for disable", errInvalidArgument))
+		}
+		token, ok = rawToken.(string)
+		if !ok {
+			return st.errEnvelope(ctx, fmt.Errorf("%w: issuer_token must be a string", errInvalidArgument))
+		}
+		if token == "" {
+			return st.errEnvelope(ctx, fmt.Errorf("%w: issuer_token must be non-empty", errInvalidArgument))
+		}
+	}
+	result, err := st.opts.Operations.LiveMonitor(ctx, action, token, target)
+	if err != nil {
+		return st.errEnvelopeAt(ctx, target, err)
+	}
+	switch action {
+	case "enable":
+		return st.okEnvelope(ctx, map[string]any{"issuer_token": result.IssuerToken})
+	case "read":
+		return st.okEnvelope(ctx, map[string]any{"raw_hex": result.RawHex})
+	default:
+		return st.okEnvelope(ctx, map[string]any{"disabled": result.Disabled})
+	}
+}
+
+// LegacyB503Operations adapts the retired dispatcher for its retained callers.
+func LegacyB503Operations(dispatcher RPCDispatcher, manager *b503session.Manager) B503Operations {
+	current := func(ctx context.Context, target byte, payload []byte, decode func([]byte) (b503.ErrorSlots, error)) (B503Current, error) {
+		resp, err := dispatcher.Invoke(ctx, target, payload)
+		if err != nil {
+			return B503Current{}, normalizeB503OperationErr(err)
+		}
+		slots, err := decode(resp)
+		if err != nil {
+			return B503Current{}, fmt.Errorf("%w: %v", errDecodeFailed, err)
+		}
+		result := historyToRecord(b503.ErrorHistoryRecord{Slots: slots.Slots})
+		return B503Current{FirstActiveError: result.FirstActiveError, Slots: result.Slots}, nil
+	}
+	history := func(ctx context.Context, target byte, index *byte, payload []byte, decode func([]byte) (b503.ErrorHistoryRecord, error)) (VaillantB503HistoryRecord, error) {
+		if index != nil {
+			payload = append(payload, *index)
+		}
+		resp, err := dispatcher.Invoke(ctx, target, payload)
+		if err != nil {
+			return VaillantB503HistoryRecord{}, normalizeB503OperationErr(err)
+		}
+		record, err := decode(resp)
+		if err != nil {
+			return VaillantB503HistoryRecord{}, fmt.Errorf("%w: %v", errDecodeFailed, err)
+		}
+		return historyToRecord(record), nil
+	}
+	return B503Operations{
+		ErrorsGet: func(ctx context.Context, target byte) (B503Current, error) {
+			return current(ctx, target, b503.EncodeCurrentError(), b503.DecodeCurrentError)
+		},
+		ServiceCurrent: func(ctx context.Context, target byte) (B503Current, error) {
+			return current(ctx, target, b503.EncodeCurrentService(), b503.DecodeCurrentService)
+		},
+		ErrorHistory: func(ctx context.Context, target byte, index *byte) (VaillantB503HistoryRecord, error) {
+			return history(ctx, target, index, b503.EncodeErrorHistory(), b503.DecodeErrorHistory)
+		},
+		ServiceHistory: func(ctx context.Context, target byte, index *byte) (VaillantB503HistoryRecord, error) {
+			return history(ctx, target, index, b503.EncodeServiceHistory(), b503.DecodeServiceHistory)
+		},
+		ErrorsHistory: func(ctx context.Context, target byte, limit int) (VaillantB503HistoryList, error) {
+			return legacyB503HistoryList(ctx, dispatcher, target, limit)
+		},
+		LiveMonitor: func(ctx context.Context, action, token string, target byte) (B503LiveResult, error) {
+			dispatch := func(ctx context.Context, target byte) b503session.DispatchOutcome {
+				return InvokeB503Operation(ctx, dispatcher, target, b503.EncodeLiveMonitorMain())
+			}
+			switch action {
+			case "enable":
+				key, err := manager.EnableOperation(ctx, target, dispatch)
+				return B503LiveResult{IssuerToken: key.IssuerToken}, normalizeB503OperationErr(err)
+			case "read":
+				resp, err := manager.ReadOperation(ctx, target, dispatch)
+				return B503LiveResult{RawHex: hexString(resp)}, normalizeB503OperationErr(err)
+			default:
+				key := b503session.SessionKey{Transport: manager.TransportKey(), IssuerToken: token}
+				err := manager.DisableOperation(ctx, key, target, dispatch)
+				return B503LiveResult{Disabled: err == nil}, normalizeB503OperationErr(err)
+			}
+		},
+		Session: func(byte) VaillantB503SessionStatus {
+			snapshot := manager.StatusSnapshot()
+			return VaillantB503SessionStatus{State: snapshot.State.String(), Owned: snapshot.Owned}
+		},
+		Availability: func(ctx context.Context, target byte) B503Availability {
+			return legacyB503Availability(ctx, dispatcher, manager, target)
+		},
+	}
+}
+
+func legacyB503HistoryList(ctx context.Context, dispatcher RPCDispatcher, target byte, limit int) (VaillantB503HistoryList, error) {
 	if limit < 1 || limit > 16 {
 		return VaillantB503HistoryList{}, fmt.Errorf("%w: limit must be between 1 and 16", errInvalidArgument)
 	}
 	records := make([]VaillantB503HistoryRecord, 0, limit)
 	for index := 0; index < limit; index++ {
 		payload := append(b503.EncodeErrorHistory(), byte(index))
-		resp, err := st.opts.Dispatcher.Invoke(ctx, target, payload)
+		resp, err := dispatcher.Invoke(ctx, target, payload)
 		if err != nil {
 			normalized := normalizeB503OperationErr(err)
 			code, ok := classifyB503Error(normalized)
@@ -446,210 +571,6 @@ func (st *b503State) errorsHistoryList(ctx context.Context, target byte, limit i
 		records = append(records, historyToRecord(record))
 	}
 	return VaillantB503HistoryList{Records: records}, nil
-}
-
-func (st *b503State) handleLiveMonitorSession(ctx context.Context, args map[string]any) map[string]any {
-	target, err := st.target(args)
-	if err != nil {
-		return st.errEnvelope(ctx, err)
-	}
-	return st.okEnvelopeAt(ctx, target, st.liveMonitorSession())
-}
-
-func (st *b503State) liveMonitorSession() VaillantB503SessionStatus {
-	if st == nil || st.opts.SessionManager == nil {
-		return VaillantB503SessionStatus{State: "Idle"}
-	}
-	snapshot := st.opts.SessionManager.StatusSnapshot()
-	return VaillantB503SessionStatus{
-		State: snapshot.State.String(),
-		Owned: snapshot.Owned,
-	}
-}
-
-// VaillantB503ErrorsHistoryList exposes the exact stable MCP aggregate to the
-// GraphQL adapter. A nil target uses the registered default target.
-func (s *Server) VaillantB503ErrorsHistoryList(ctx context.Context, target *byte, limit int) (VaillantB503HistoryList, error) {
-	st, ok := b503StateFor(s)
-	if !ok || st == nil {
-		return VaillantB503HistoryList{}, errNotSupported
-	}
-	resolved := st.opts.DefaultTarget
-	if target != nil {
-		resolved = *target
-	}
-	return st.errorsHistoryList(ctx, resolved, limit)
-}
-
-// VaillantB503LiveMonitorSession exposes the exact stable MCP session-status
-// contract to the GraphQL adapter. The session gate is gateway-global, while
-// the optional target is validated by GraphQL before this method is called.
-func (s *Server) VaillantB503LiveMonitorSession(_ context.Context, _ *byte) (VaillantB503SessionStatus, error) {
-	st, ok := b503StateFor(s)
-	if !ok || st == nil {
-		return VaillantB503SessionStatus{}, errNotSupported
-	}
-	return st.liveMonitorSession(), nil
-}
-
-func (st *b503State) handleServiceHistoryGet(ctx context.Context, args map[string]any) map[string]any {
-	target, err := st.target(args)
-	if err != nil {
-		return st.errEnvelope(ctx, err)
-	}
-	payload := b503.EncodeServiceHistory()
-	if idx, present, err := historyIndex(args); err != nil {
-		return st.errEnvelope(ctx, err)
-	} else if present {
-		payload = append(payload, idx)
-	}
-	resp, err := st.opts.Dispatcher.Invoke(ctx, target, payload)
-	if err != nil {
-		return st.errEnvelope(ctx, normalizeB503OperationErr(err))
-	}
-	rec, err := b503.DecodeServiceHistory(resp)
-	if err != nil {
-		return st.errEnvelope(ctx, fmt.Errorf("%w: %v", errDecodeFailed, err))
-	}
-	return st.okEnvelope(ctx, historyToMap(rec))
-}
-
-func (st *b503State) handleLiveMonitor(ctx context.Context, args map[string]any) map[string]any {
-	// action is required and MUST be a string. Silently defaulting to
-	// "read" on absent or malformed input would turn malformed payloads
-	// (e.g. `{}` or `{"action": 1}`) into real read operations that
-	// refresh the idle timer and prolong SESSION_BUSY for other clients.
-	raw, present := args["action"]
-	if !present {
-		return st.errEnvelope(ctx, fmt.Errorf("%w: action is required (enable|read|disable)", errInvalidArgument))
-	}
-	action, ok := raw.(string)
-	if !ok {
-		return st.errEnvelope(ctx, fmt.Errorf("%w: action must be a string (enable|read|disable)", errInvalidArgument))
-	}
-	switch action {
-	case "enable", "read", "disable":
-		// valid
-	default:
-		return st.errEnvelope(ctx, fmt.Errorf("%w: action must be one of enable|read|disable, got %q", errInvalidArgument, action))
-	}
-	mgr := st.opts.SessionManager
-	if mgr == nil {
-		return st.errEnvelope(ctx, errNotSupported)
-	}
-
-	switch action {
-	case "enable":
-		target, err := st.target(args)
-		if err != nil {
-			return st.errEnvelope(ctx, err)
-		}
-		dispatch := func(dispatchCtx context.Context, dispatchTarget byte) b503session.DispatchOutcome {
-			return InvokeB503Operation(dispatchCtx, st.opts.Dispatcher, dispatchTarget, b503.EncodeLiveMonitorMain())
-		}
-		key, err := mgr.EnableOperation(ctx, target, dispatch)
-		if err != nil {
-			return st.errEnvelopeAt(ctx, target, normalizeB503OperationErr(err))
-		}
-		data := map[string]any{"issuer_token": key.IssuerToken}
-		return st.okEnvelope(ctx, data)
-
-	case "read":
-		// Resolver per spec §8 / plan AD14: surface the current FSM outcome
-		// literally and never leak EXPIRED. If OnEpochAdvance recently
-		// resolved with ErrTransportDown, publicize that literally rather
-		// than collapsing it to SESSION_BUSY.
-		// Validate arguments BEFORE touching session state. A malformed
-		// target_address must not refresh the idle timer (which would keep
-		// the session lock alive and prolong SESSION_BUSY for other
-		// clients) only to then fail with INVALID_ARGUMENT.
-		target, err := st.target(args)
-		if err != nil {
-			return st.errEnvelope(ctx, err)
-		}
-		dispatch := func(dispatchCtx context.Context, dispatchTarget byte) b503session.DispatchOutcome {
-			return InvokeB503Operation(dispatchCtx, st.opts.Dispatcher, dispatchTarget, b503.EncodeLiveMonitorMain())
-		}
-		resp, err := mgr.ReadOperation(ctx, target, dispatch)
-		if err != nil {
-			return st.errEnvelopeAt(ctx, target, normalizeB503OperationErr(err))
-		}
-		data := map[string]any{"raw_hex": hexString(resp)}
-		return st.okEnvelope(ctx, data)
-
-	case "disable":
-		target, err := st.target(args)
-		if err != nil {
-			return st.errEnvelope(ctx, err)
-		}
-		// issuer_token is mandatory for disable. Silently treating a missing
-		// or non-string token as empty masks malformed client payloads as
-		// SESSION_BUSY (via ErrWrongToken → normalized), keeps the session
-		// held longer while clients retry the wrong way, and defeats the
-		// purpose of issuer_token as a control-authority credential.
-		rawTok, present := args["issuer_token"]
-		if !present {
-			return st.errEnvelope(ctx, fmt.Errorf("%w: issuer_token is required for disable", errInvalidArgument))
-		}
-		tok, ok := rawTok.(string)
-		if !ok {
-			return st.errEnvelope(ctx, fmt.Errorf("%w: issuer_token must be a string", errInvalidArgument))
-		}
-		if tok == "" {
-			return st.errEnvelope(ctx, fmt.Errorf("%w: issuer_token must be non-empty", errInvalidArgument))
-		}
-		transport := mgr.TransportKey()
-		dispatch := func(dispatchCtx context.Context, dispatchTarget byte) b503session.DispatchOutcome {
-			return InvokeB503Operation(dispatchCtx, st.opts.Dispatcher, dispatchTarget, b503.EncodeLiveMonitorMain())
-		}
-		err = mgr.DisableOperation(ctx, b503session.SessionKey{Transport: transport, IssuerToken: tok}, target, dispatch)
-		if err != nil {
-			return st.errEnvelopeAt(ctx, target, normalizeB503OperationErr(err))
-		}
-		return st.okEnvelope(ctx, map[string]any{"disabled": true})
-	}
-	return st.errEnvelope(ctx, fmt.Errorf("%w: unknown action %q", errInvalidToken, action))
-}
-
-func slotsToMap(s b503.ErrorSlots) map[string]any {
-	slots := make([]any, 5)
-	for i, v := range s.Slots {
-		if v == b503.EmptySlot {
-			slots[i] = nil
-		} else {
-			slots[i] = int(v)
-		}
-	}
-	out := map[string]any{
-		"slots": slots,
-	}
-	if v, ok := s.FirstActive(); ok {
-		out["first_active_error"] = int(v)
-	} else {
-		out["first_active_error"] = nil
-	}
-	return out
-}
-
-func historyToMap(r b503.ErrorHistoryRecord) map[string]any {
-	slots := make([]any, 5)
-	for i, v := range r.Slots {
-		if v == b503.EmptySlot {
-			slots[i] = nil
-		} else {
-			slots[i] = int(v)
-		}
-	}
-	out := map[string]any{
-		"index": int(r.Index),
-		"slots": slots,
-	}
-	if v, ok := r.FirstActive(); ok {
-		out["first_active_error"] = int(v)
-	} else {
-		out["first_active_error"] = nil
-	}
-	return out
 }
 
 func historyToRecord(r b503.ErrorHistoryRecord) VaillantB503HistoryRecord {
@@ -739,6 +660,10 @@ func normalizeB503OperationErr(err error) error {
 
 // classifyB503Error maps b503mcp sentinels to public envelope codes.
 func classifyB503Error(err error) (string, bool) {
+	var operation B503OperationError
+	if errors.As(err, &operation) {
+		return operation.Code, true
+	}
 	switch {
 	case errors.Is(err, errSessionBusy):
 		return "SESSION_BUSY", true
@@ -828,44 +753,31 @@ func (s *Server) VaillantB503Availability() B503Availability {
 // honoring the caller's context for probe cancellation/deadline. Used
 // by st.b503Envelope so every B503 tool response reports a capability
 // derived under the same deadline as the response itself.
-//
-// Probe ordering (first match wins):
-//  1. Manager reports LastRefreshTransportDown → TRANSPORT_DOWN.
-//  2. Manager.State() ∈ {Enabling, Active, Refreshing} → SESSION_BUSY (a second
-//     action=enable would fail with SESSION_BUSY; publishing
-//     AVAILABLE here would contradict the error code clients receive).
-//  3. Probe succeeds → AVAILABLE.
-//  4. Probe returns ErrTransportDown → TRANSPORT_DOWN.
-//  5. Any other probe error → UNKNOWN (conservative — cannot
-//     distinguish "not supported" from "transient failure" or
-//     dispatcher-stub).
 func (s *Server) VaillantB503AvailabilityCtx(ctx context.Context) B503Availability {
 	st, ok := b503StateFor(s)
-	if !ok || st == nil {
+	if !ok {
 		return AvailabilityUnknown
 	}
-	return s.VaillantB503AvailabilityAtCtx(ctx, st.opts.DefaultTarget)
+	return st.opts.Operations.Availability(ctx, st.opts.DefaultTarget)
 }
 
-// VaillantB503AvailabilityAtCtx is the target-bound form of the capability
-// probe. It retains the same bounded current-error probe and is used by
-// GraphQL consumers that selected a target explicitly.
 func (s *Server) VaillantB503AvailabilityAtCtx(ctx context.Context, target byte) B503Availability {
 	st, ok := b503StateFor(s)
-	if !ok || st == nil {
+	if !ok {
 		return AvailabilityUnknown
 	}
-	if st.opts.Dispatcher == nil || st.opts.SessionManager == nil {
+	return st.opts.Operations.Availability(ctx, target)
+}
+
+func legacyB503Availability(ctx context.Context, dispatcher RPCDispatcher, manager *b503session.Manager, target byte) B503Availability {
+	manager.MarkQualifiedTarget(target)
+	if manager.TargetBlocked(target) {
 		return AvailabilityUnknown
 	}
-	st.opts.SessionManager.MarkQualifiedTarget(target)
-	if st.opts.SessionManager.TargetBlocked(target) {
-		return AvailabilityUnknown
-	}
-	if st.opts.SessionManager.LastRefreshTransportDown() {
+	if manager.LastRefreshTransportDown() {
 		return AvailabilityTransportDown
 	}
-	snapshot := st.opts.SessionManager.StatusSnapshot()
+	snapshot := manager.StatusSnapshot()
 	if snapshot.State == b503session.Refreshing {
 		return AvailabilityUnknown
 	}
@@ -877,7 +789,7 @@ func (s *Server) VaillantB503AvailabilityAtCtx(ctx context.Context, target byte)
 		// IsOwned() (rather than State()==Active) covers Refreshing too.
 		return AvailabilitySessionBusy
 	}
-	_, err := st.opts.Dispatcher.Invoke(ctx, target, b503.EncodeCurrentError())
+	_, err := dispatcher.Invoke(ctx, target, b503.EncodeCurrentError())
 	if err == nil {
 		return AvailabilityAvailable
 	}

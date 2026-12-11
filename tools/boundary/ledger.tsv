@@ -5135,10 +5135,7 @@ cmd/gateway/gateway_http_mcp_surface.go	import	github.com/Project-Helianthus/hel
 cmd/gateway/gateway_http_mcp_surface.go	name	ebus	GG08
 cmd/gateway/gateway_http_mcp_surface.go	name	ebus	GG08
 cmd/gateway/gateway_http_mcp_surface.go	name	ebus	GG08
-cmd/gateway/gateway_http_mcp_surface.go	name	ebus	GG08
-cmd/gateway/gateway_http_mcp_surface.go	name	ebus	GG08
 cmd/gateway/gateway_http_mcp_surface.go	name	ebusd	GG08
-cmd/gateway/gateway_http_mcp_surface.go	name	vaillant	GG08
 cmd/gateway/gateway_http_mcp_surface.go	name	vaillant	GG08
 cmd/gateway/gateway_http_mcp_surface.go	name	vaillant	GG08
 cmd/gateway/gateway_http_portal_surface.go	import	github.com/Project-Helianthus/helianthus-ebusreg/registry	GG08
@@ -10773,7 +10770,6 @@ cmd/gateway/mcp_tool_inventory_test.go	name	tesla	GG09
 cmd/gateway/mcp_tool_inventory_test.go	name	tesla	GG09
 cmd/gateway/mcp_tool_inventory_test.go	name	tesla	GG09
 cmd/gateway/mcp_tool_inventory_test.go	name	tesla	GG09
-cmd/gateway/mcp_tool_inventory_test.go	name	vaillant	GG08
 cmd/gateway/mcp_tool_inventory_test.go	name	vaillant	GG08
 cmd/gateway/mcp_tool_inventory_test.go	name	vaillant	GG08
 cmd/gateway/mcp_tool_inventory_test.go	name	vaillant	GG08
@@ -17301,12 +17297,6 @@ cmd/gateway/vaillant_b503_dispatcher_truthtable_test.go	name	vaillant	GG08
 cmd/gateway/vaillant_b503_dispatcher_truthtable_test.go	name	vaillant	GG08
 cmd/gateway/vaillant_b503_dispatcher_truthtable_test.go	name	vaillant	GG08
 cmd/gateway/vaillant_b503_dispatcher_truthtable_test.go	name	vaillant	GG08
-cmd/gateway/vaillant_b503_graphql_provider.go	import	github.com/Project-Helianthus/helianthus-ebusgo/protocol/vaillant/b503	GG08
-cmd/gateway/vaillant_b503_graphql_provider.go	import	github.com/Project-Helianthus/helianthus-gateway/internal/vaillant/b503session	GG08
-cmd/gateway/vaillant_b503_graphql_provider.go	name	vaillant	GG08
-cmd/gateway/vaillant_b503_graphql_provider.go	name	vaillant	GG08
-cmd/gateway/vaillant_b503_graphql_provider.go	name	vaillant	GG08
-cmd/gateway/vaillant_b503_graphql_provider.go	name	vaillant	GG08
 cmd/gateway/vaillant_b503_graphql_provider.go	name	vaillant	GG08
 cmd/gateway/vaillant_b503_graphql_provider.go	name	vaillant	GG08
 cmd/gateway/vaillant_b503_graphql_provider.go	name	vaillant	GG08
@@ -17355,8 +17345,6 @@ cmd/gateway/vaillant_b503_graphql_provider.go	name	vaillant	GG08
 cmd/gateway/vaillant_b503_graphql_provider.go	name	vaillant	GG08
 cmd/gateway/vaillant_b503_graphql_provider.go	name	vaillant	GG08
 cmd/gateway/vaillant_b503_mcp_graphql_parity_test.go	import	github.com/Project-Helianthus/helianthus-gateway/internal/vaillant/b503session	GG08
-cmd/gateway/vaillant_b503_mcp_graphql_parity_test.go	name	ebus	GG08
-cmd/gateway/vaillant_b503_mcp_graphql_parity_test.go	name	ebus	GG08
 cmd/gateway/vaillant_b503_mcp_graphql_parity_test.go	name	ebus	GG08
 cmd/gateway/vaillant_b503_mcp_graphql_parity_test.go	name	ebus	GG08
 cmd/gateway/vaillant_b503_mcp_graphql_parity_test.go	name	ebus	GG08
@@ -28447,8 +28435,6 @@ mcp/vaillant_b503.go	name	vaillant	GG08
 mcp/vaillant_b503.go	name	vaillant	GG08
 mcp/vaillant_b503.go	name	vaillant	GG08
 mcp/vaillant_b503.go	name	vaillant	GG08
-mcp/vaillant_b503.go	name	vaillant	GG08
-mcp/vaillant_b503.go	name	vaillant	GG08
 mcp/vaillant_b503_promoted_contract_test.go	import	github.com/Project-Helianthus/helianthus-gateway/internal/vaillant/b503session	GG08
 mcp/vaillant_b503_promoted_contract_test.go	name	vaillant	GG08
 mcp/vaillant_b503_promoted_contract_test.go	name	vaillant	GG08
@@ -28477,8 +28463,6 @@ mcp/vaillant_b503_promoted_contract_test.go	name	vaillant	GG08
 mcp/vaillant_b503_test.go	import	github.com/Project-Helianthus/helianthus-ebusreg/registry	GG08
 mcp/vaillant_b503_test.go	import	github.com/Project-Helianthus/helianthus-gateway/internal/vaillant/b503session	GG08
 mcp/vaillant_b503_test.go	name	ebus	GG08
-mcp/vaillant_b503_test.go	name	vaillant	GG08
-mcp/vaillant_b503_test.go	name	vaillant	GG08
 mcp/vaillant_b503_test.go	name	vaillant	GG08
 mcp/vaillant_b503_test.go	name	vaillant	GG08
 mcp/vaillant_b503_test.go	name	vaillant	GG08

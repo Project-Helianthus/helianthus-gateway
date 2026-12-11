@@ -187,6 +187,10 @@ jobs:
             exit 1
           fi
 
+      - name: Test shared monitor session
+        if: matrix.config == 'race' && matrix.part == 0
+        run: go test -race -count=1 -tags monitor_session_fixture -v -run '^TestB503RegisteredFactorySettledMonitor$' ./cmd/gateway
+
   test:
     # Required check name. Repository settings name this job; they are unchanged.
     # needs on the matrix job waits for every part. always() plus the result
