@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -530,5 +531,60 @@ func TestLifecycleLinesRefusedHookFailsTheConstruction(t *testing.T) {
 	_, err := wrapped.Construct(context.Background(), driver.InstancePlan{Driver: lines.ref.Driver, Instance: lines.ref.Instance, RetryPolicy: recoveryFixturePolicy()})
 	if err == nil || !strings.Contains(err.Error(), "already attempted to start") {
 		t.Fatalf("construction = %v; want the refusal", err)
+	}
+}
+
+// A unit that the driver reports while the watcher writes its output, just
+// before the watcher's context ends, is still written once with the native
+// generation of the instance that reported it. The select of the watcher
+// chooses at random between a ready wake and a ready cancellation, so the
+// scenario repeats.
+func TestLifecycleLinesFailedUnitQueuedBeforeShutdownIsWritten(t *testing.T) {
+	for round := 0; round < 30; round++ {
+		t.Run(fmt.Sprintf("round%d", round), func(t *testing.T) {
+			lines, _, _ := lifecycleFixture()
+			var (
+				mu      sync.Mutex
+				output  []string
+				factory *unitFixtureFactory
+				first   = true
+			)
+			watchCtx, stop := context.WithCancel(context.Background())
+			lines.logf = func(format string, args ...any) {
+				mu.Lock()
+				output = append(output, fmt.Sprintf(format, args...))
+				held := first
+				first = false
+				mu.Unlock()
+				if held {
+					// The watcher is inside its output: the driver reports a
+					// unit, then the gateway shuts down.
+					factory.instance(0).late("unit-b")
+					stop()
+				}
+			}
+			ctx, site, f, instances := startUnitFixtureHost(t, lines, [][]string{{"unit-a"}}, nil, recoveryFixtureStep{})
+			factory = f
+			waitRecoveryFixtureAdmission(t, ctx, instances[0])
+			waitRecoveryFixtureState(t, ctx, site, lines.ref, life.ObservedRunning)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				lines.follow(watchCtx, site)
+			}()
+			select {
+			case <-done:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			stop()
+			mu.Lock()
+			got := taskFailureLines(output)
+			mu.Unlock()
+			want := []string{unitFailureLine("unit-a", 11), unitFailureLine("unit-b", 11)}
+			if !slices.Equal(got, want) {
+				t.Fatalf("task lines:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+		})
 	}
 }

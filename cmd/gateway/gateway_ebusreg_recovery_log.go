@@ -205,6 +205,10 @@ func (l *recoveryLines) Lost(trigger string, generation int) {
 
 func (l *recoveryLines) follow(ctx context.Context, site *host.Site) {
 	var changed <-chan struct{}
+	// stopping is set once the context ends: the loop reads and writes once
+	// more, so a fact recorded while the previous output was written is not
+	// dropped by the shutdown that follows it.
+	stopping := false
 	for {
 		// Read status with the queue locked so terminal state from an earlier
 		// lifetime cannot settle a start that finished after the read.
@@ -223,9 +227,12 @@ func (l *recoveryLines) follow(ctx context.Context, site *host.Site) {
 		recorded, output := l.refreshLocked(status)
 		l.mu.Unlock()
 		l.emit(output)
+		if stopping {
+			return
+		}
 		select {
 		case <-ctx.Done():
-			return
+			stopping = true
 		case <-changed:
 			changed = nil
 		case <-recorded:
