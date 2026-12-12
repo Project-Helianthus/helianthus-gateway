@@ -371,6 +371,7 @@ func captureHTTPSurfaceAudit(t *testing.T) *bytes.Buffer {
 func TestGatewayHTTPSurfacesPortalOptionsMatchInlineComposition(t *testing.T) {
 	audit := captureHTTPSurfaceAudit(t)
 	fixture := newHTTPSurfaceFixture(t)
+	installStandardCatalog(fixture.surface.mcpServer, newLentHeatingFactory(nil))
 	// The second configuration takes every absent-collaborator branch.
 	sparse := fixture.surface
 	sparse.storageAvailable, sparse.busObservability, sparse.semanticProvider = false, nil, nil
@@ -464,6 +465,7 @@ func httpSurfaceMCPFixture(t *testing.T) gatewayHTTPMCPSurface {
 		t.Fatal(err)
 	}
 	cfg := ebusgateway.DefaultConfig()
+	installStandardCatalog(server, newLentHeatingFactory(nil))
 	// A protocol outside the published responder rows leaves the package-level
 	// responder capability untouched.
 	cfg.TransportConfig.Protocol = "fixture-unpublished"

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -388,50 +389,98 @@ func TestResponderCapabilityProvider_ENS_WithMuxBypass_ReportsNone(t *testing.T)
 	assertActiveInTransports(t, cap)
 }
 
-// TestM5Portal_EbusStandardServer_WiredInProduction asserts that the
-// gateway bootstrap hands the MCP sub-server into portal.Options. The
-// production wiring in main.go does:
-//
-//	portal.NewHandler(portal.Options{
-//	    ...
-//	    EbusStandardServer: mcpServer.EbusStandardServer(),
-//	})
-//
-// This smoke test mirrors that exact assignment. If mcp.NewServer stops
-// installing the ebus_standard sub-server, or if the accessor goes nil,
-// this test fails — preventing the regression flagged by Codex P1 on
-// PR #507 (portal.Options.EbusStandardServer omitted -> all four
-// /api/v1/ebus-standard/* routes return 404 in the real gateway process
-// despite tests with fakes passing).
 func TestM5Portal_EbusStandardServer_WiredInProduction(t *testing.T) {
-	mcpServer, err := mcp.NewServer(emptyMCPRegistry{}, nil)
-	if err != nil {
-		t.Fatalf("mcp.NewServer: %v", err)
+	surface := newHTTPSurfaceFixture(t).surface
+	server := surface.mcpServer
+	previousFactory, previousConnection := activeHeatingFactory, activeHeatingConnection
+	activeHeatingFactory, activeHeatingConnection = newLentHeatingFactory(nil), nil
+	t.Cleanup(func() { activeHeatingFactory, activeHeatingConnection = previousFactory, previousConnection })
+	t.Cleanup(clearResponderCapability)
+
+	handlerFor := func() http.Handler {
+		t.Helper()
+		opts, err := newGatewayHTTPPortalOptions(surface)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return portal.NewHandler(opts)
+	}
+	request := func(t *testing.T, handler http.Handler, method, path string, want int) []byte {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(method, path, nil))
+		if rec.Code != want {
+			t.Fatalf("%s %s returned %d, want %d: %s", method, path, rec.Code, want, rec.Body.String())
+		}
+		return rec.Body.Bytes()
 	}
 
-	sub := mcpServer.EbusStandardServer()
-	if sub == nil {
-		t.Fatalf("mcpServer.EbusStandardServer() is nil — RegisterEbusStandardTools not installed inside NewServer")
+	uninstalled := handlerFor()
+	if err := installGatewayHTTPMCPSurface(gatewayHTTPMCPSurface{
+		server: server, gateway: surface.gateway, builder: surface.builder, cfg: &surface.cfg,
+	}); err != nil {
+		t.Fatal(err)
 	}
+	installed := handlerFor()
+	prefix := "/api/v1/" + strings.ReplaceAll(standardNamespace, "_", "-") + "/"
+	knownID := standardNamespace + ".service_data.start_counts"
+	for _, tc := range []struct{ tool, args, route string }{
+		{standardServicesTool, `{}`, "services"},
+		{ebusstandard.ToolCommandsList, `{"pb":3}`, "commands?pb=3"},
+		{ebusstandard.ToolCommandGet, `{"id":"` + knownID + `"}`, "command?id=" + knownID},
+		{ebusstandard.ToolDecode, `{"pb":3,"sb":4,"direction":"request","frame_type":"addressed","payload_hex":"0102"}`, "decode?pb=3&sb=4&direction=request&frame_type=addressed&payload_hex=0102"},
+	} {
+		t.Run(tc.route, func(t *testing.T) {
+			path := prefix + tc.route
+			request(t, uninstalled, http.MethodGet, path, http.StatusNotFound)
+			request(t, installed, http.MethodPost, path, http.StatusMethodNotAllowed)
+			got := catalogEnvelopeWithoutTimestamp(t, request(t, installed, http.MethodGet, path, http.StatusOK))
+			want := catalogEnvelopeWithoutTimestamp(t, standardToolEnvelope(t, server.Handler(), tc.tool, tc.args))
+			if got != want {
+				t.Fatalf("Portal envelope = %s, MCP envelope = %s", got, want)
+			}
+			var env struct {
+				Data  map[string]any
+				Error any
+			}
+			if err := json.Unmarshal([]byte(got), &env); err != nil || env.Error != nil || env.Data["namespace"] != standardNamespace {
+				t.Fatalf("catalog response = %s (%v)", got, err)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		handler http.Handler
+		enabled bool
+	}{{uninstalled, false}, {installed, true}} {
+		var bootstrap struct {
+			Capabilities map[string]bool
+		}
+		body := request(t, tc.handler, http.MethodGet, "/api/v1/bootstrap", http.StatusOK)
+		if err := json.Unmarshal(body, &bootstrap); err != nil {
+			t.Fatal(err)
+		}
+		if got, present := bootstrap.Capabilities[standardNamespace]; !present || got != tc.enabled {
+			t.Fatalf("catalog capability = %t (present=%t), want %t", got, present, tc.enabled)
+		}
+	}
+}
 
-	// Exercise the exact assignment main.go uses. This must compile:
-	// mcp.EbusStandardSubServer -> portal.PortalEbusStandardServer
-	// (structural-typing compatibility is load-bearing — if either
-	// interface drifts, the production wiring breaks at build time.)
-	opts := standardPortalOptions(mcpServer)
-	if opts.EbusStandardServer == nil {
-		t.Fatalf("portal.Options.EbusStandardServer is nil after assignment")
+func catalogEnvelopeWithoutTimestamp(t *testing.T, body []byte) string {
+	t.Helper()
+	var env map[string]json.RawMessage
+	if err := json.Unmarshal(body, &env); err != nil {
+		t.Fatal(err)
 	}
-
-	// Dispatch a live call through the assigned interface to verify the
-	// method set reaches the real catalog, not a typed-nil wrapper.
-	data := opts.EbusStandardServer.ServicesList()
-	if data == nil {
-		t.Fatalf("EbusStandardServer.ServicesList() returned nil — catalog not reachable")
+	var meta map[string]json.RawMessage
+	if err := json.Unmarshal(env["meta"], &meta); err != nil {
+		t.Fatal(err)
 	}
-	if ns, ok := data["namespace"].(string); !ok || ns != standardNamespace {
-		t.Fatalf("ServicesList() namespace = %v, want %s", data["namespace"], standardNamespace)
+	if len(meta["data_timestamp"]) == 0 {
+		t.Fatal("catalog envelope is missing data_timestamp")
 	}
+	delete(meta, "data_timestamp")
+	env["meta"] = mustMarshalResponderFixture(t, meta)
+	return string(mustMarshalResponderFixture(t, env))
 }
 
 func TestResponderFactoryDocumentAndPublicEnvelopes(t *testing.T) {
