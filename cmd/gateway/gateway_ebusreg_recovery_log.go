@@ -122,6 +122,7 @@ type recoveryLines struct {
 	output       []string
 	failures     []unitFailure
 	lifecycle    lifecycleLog
+	schedules    []*retrySchedule
 	now          func() time.Time
 
 	epoch          life.SourceEpoch
@@ -269,9 +270,14 @@ func (l *recoveryLines) closeOut(followed <-chan struct{}) {
 func (l *recoveryLines) refreshLocked(status life.Status) (<-chan struct{}, []string) {
 	page := l.journal.Read(l.cursor)
 	l.cursor = page.Next
+	return l.settleLocked(page, status)
+}
+
+func (l *recoveryLines) settleLocked(page life.AdmissionPage, status life.Status) (<-chan struct{}, []string) {
 	l.renderPage(page, status)
 	l.lifecycleLines(status)
 	l.failureLines(status)
+	l.settleSchedules()
 	output := l.output
 	l.output = nil
 	return page.Changed, output
@@ -288,6 +294,7 @@ func (l *recoveryLines) renderPage(page life.AdmissionPage, status life.Status) 
 		clear(l.byStart)
 		clear(l.byGeneration)
 		l.queue = nil
+		l.schedules = nil
 		l.resetSeries()
 		l.starts = 0
 		l.lifecycle.admitted, l.lifecycle.recovered = 0, ""
@@ -317,6 +324,16 @@ func (l *recoveryLines) renderPage(page life.AdmissionPage, status life.Status) 
 func (l *recoveryLines) recordDecisions(events []life.AdmissionEvent) {
 	for _, event := range events {
 		attempt := l.byStart[event.Start]
+		// The schedule is kept with the identity of the failed start, even when
+		// that start was rendered on an earlier read: a BACKOFF status is tied
+		// to it by the ordinal and the due time that the event carries.
+		if event.Kind == life.NativeRetryScheduled && event.NextAttempt > 0 && !event.NextAttemptUTC.IsZero() &&
+			event.Start.InstanceID == l.ref.ID() {
+			l.schedules = append(l.schedules, &retrySchedule{
+				epoch: event.Start.Epoch, after: attempt, nextAttempt: event.NextAttempt,
+				nextAt: event.NextAttemptUTC.UTC(), successorAt: -1,
+			})
+		}
 		if attempt == nil {
 			continue
 		}
@@ -341,8 +358,12 @@ func (l *recoveryLines) render(attempt, next *recoveryAttempt, status life.Statu
 		// watch did not deliver the intervening STOPPED state.
 		if start.Epoch != l.epoch {
 			l.starts = 0
+			l.dropSchedulesOutside(start.Epoch)
 		}
 		l.epoch, l.hostGeneration = start.Epoch, start.HostGeneration
+	}
+	if !attempt.printedStart {
+		l.markSuccessor(attempt)
 	}
 	if attempt.lent {
 		l.resetSeries()

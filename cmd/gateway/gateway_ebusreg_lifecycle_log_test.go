@@ -777,3 +777,126 @@ func TestLifecycleLinesCloseOutWritesUnitsWithoutAWatcher(t *testing.T) {
 	<-done
 	requireOutputLines(t, taskFailureLines(*output), []string{unitFailureLine("unit-w", 11)})
 }
+
+// waitLifecycleBackoff returns the first host status that shows the BACKOFF
+// of the given retry ordinal.
+func waitLifecycleBackoff(t *testing.T, ctx context.Context, site *host.Site, ref life.Ref, next int) life.Status {
+	t.Helper()
+	for {
+		status, changed, err := site.Watch(ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status.ObservedState == life.ObservedBackoff && status.NextAttempt == next {
+			return status
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("waiting for the BACKOFF of attempt %d, last state %s: %v", next, status.ObservedState, ctx.Err())
+		case <-changed:
+		}
+	}
+}
+
+// A BACKOFF snapshot of the first series that the watcher holds while the
+// journal advances through the admission of the retry it scheduled and the
+// loss of that retry's generation is written before that retry, and never
+// after the loss. The BACKOFF of the loss's own series follows the loss with
+// its own deadline, even when the old snapshot is read again.
+func TestLifecycleLinesStaleBackoffOfAnEarlierSeriesStaysBeforeItsRetry(t *testing.T) {
+	lines, view, output := newRecoveryLinesFixture()
+	policy := recoveryFixturePolicy()
+	policy.InitialDelay, policy.MaxDelay = 300*time.Millisecond, 300*time.Millisecond
+	ctx, site, instances := startRecoveryFixtureHost(t, lines, policy,
+		recoveryFixtureStep{}, recoveryFixtureStep{failure: recoveryFixtureRetryableFailure{}}, recoveryFixtureStep{}, recoveryFixtureStep{})
+	waitRecoveryFixtureAdmission(t, ctx, instances[0])
+	instances[0].lose()
+	stale := waitLifecycleBackoff(t, ctx, site, lines.ref, 2)
+	waitRecoveryFixtureAdmission(t, ctx, instances[2])
+	instances[2].lose()
+	fresh := waitLifecycleBackoff(t, ctx, site, lines.ref, 1)
+	if stale.NextAttemptUTC.Equal(fresh.NextAttemptUTC) {
+		t.Fatalf("both schedules carry the deadline %s", stale.NextAttemptUTC)
+	}
+
+	// The journal holds the whole page; the retained snapshot is the older one.
+	lines.now = func() time.Time { return stale.NextAttemptUTC.Add(-100 * time.Millisecond) }
+	lines.refresh(stale)
+	lines.refresh(stale)
+	lines.now = func() time.Time { return fresh.NextAttemptUTC.Add(-100 * time.Millisecond) }
+	lines.refresh(fresh)
+	lines.refresh(fresh)
+
+	backoff := func(status life.Status, delay string) string {
+		return fmt.Sprintf("lifecycle BACKOFF (reason=RETRY_SCHEDULED, next_attempt=%d, next_attempt_at=%s, delay=%s, phase=fast)",
+			status.NextAttempt, status.NextAttemptUTC.UTC().Format(lifecycleTimeLayout), delay)
+	}
+	requireRecoveryLines(t, view, *output, []string{
+		"connection lost (reason=adapter_connection_lost, generation=11); " + recoveryFixtureSchedule,
+		"recovery attempt 1 (reason=adapter_connection_lost, phase=fast)",
+		`recovery attempt 1 failed (class=dial_refused, error="connect: connection refused")`,
+		backoff(stale, "100ms"),
+		"recovery attempt 2 (reason=retry_after_dial_refused, phase=fast)",
+		"recovery attempt 2 reconnected (generation=33); awaiting admission",
+		"recovered on attempt 2 (generation=33)",
+		"connection lost (reason=adapter_connection_lost, generation=33); " + recoveryFixtureSchedule,
+		backoff(fresh, "100ms"),
+	})
+}
+
+func (l *recoveryLines) settlePage(events []life.AdmissionEvent, status life.Status) {
+	l.mu.Lock()
+	_, output := l.settleLocked(life.AdmissionPage{Events: events}, status)
+	l.mu.Unlock()
+	l.emit(output)
+}
+
+// The journal names the retry after the failed attempt was rendered, and the
+// old snapshot reaches the read that holds the retry's admission and loss: the
+// schedule is still tied to the attempt that followed the failed one.
+func TestLifecycleLinesBackoffOfAConsumedFailedAttemptStaysBeforeItsRetry(t *testing.T) {
+	lines, view, output := lifecycleFixture()
+	start := life.NativeStart{InstanceID: lines.ref.ID(), Epoch: "one", HostGeneration: 1}
+	due := lifecycleBase.Add(2 * time.Second)
+
+	// The first generation ran and was lost; the retry that followed failed.
+	first := lines.begin(start, recoveryFixturePolicy())
+	lines.Started(11)
+	lines.Lost("adapter_connection_lost", 11)
+	lines.finish(first, false)
+	lines.settlePage([]life.AdmissionEvent{
+		{Kind: life.NativeAdmitted, Start: start}, {Kind: life.NativeLost, Start: start}, {Kind: life.NativeRetired, Start: start},
+	}, lifecycleBackoff(1, 1500*time.Millisecond))
+	failed := lines.begin(start, recoveryFixturePolicy())
+	lines.Failed("dial_refused", "connect: connection refused", "", false)
+	lines.finish(failed, false)
+	lines.settlePage(nil, lifecycleBackoff(1, 1500*time.Millisecond))
+
+	// The schedule of the failed attempt arrives on a later read, and so does
+	// the retry.
+	lines.settlePage([]life.AdmissionEvent{{Kind: life.NativeRetryScheduled, Start: start, NextAttempt: 2, NextAttemptUTC: due}}, lifecycleBackoff(1, 1500*time.Millisecond))
+	retry := lines.begin(start, recoveryFixturePolicy())
+	lines.Started(22)
+	retry.admitted = true
+	lines.Lost("adapter_connection_lost", 22)
+	lines.finish(retry, false)
+	events := []life.AdmissionEvent{
+		{Kind: life.NativeAdmitted, Start: start}, {Kind: life.NativeLost, Start: start}, {Kind: life.NativeRetired, Start: start},
+	}
+	lines.settlePage(events, lifecycleBackoff(2, 2*time.Second))
+	lines.settlePage(nil, lifecycleBackoff(2, 2*time.Second))
+	lines.settlePage(nil, lifecycleBackoff(1, 3*time.Second))
+
+	requireRecoveryLines(t, view, *output, []string{
+		lifecycleLossLine,
+		lifecycleFirstBackoff,
+		"recovery attempt 1 (reason=adapter_connection_lost, phase=fast)",
+		`recovery attempt 1 failed (class=dial_refused, error="connect: connection refused")`,
+		"lifecycle BACKOFF (reason=RETRY_SCHEDULED, next_attempt=2, next_attempt_at=2026-12-12T10:00:02.000Z, delay=2s, phase=fast)",
+		"recovery attempt 2 (reason=retry_after_dial_refused, phase=fast)",
+		"recovery attempt 2 reconnected (generation=22); awaiting admission",
+		"recovered on attempt 2 (generation=22)",
+		"connection lost (reason=adapter_connection_lost, generation=22); " + recoveryFixtureSchedule,
+		"lifecycle BACKOFF (reason=RETRY_SCHEDULED, next_attempt=1, next_attempt_at=2026-12-12T10:00:03.000Z, delay=3s, phase=fast)",
+	})
+}

@@ -131,16 +131,112 @@ func (l *recoveryLines) printRunningRecovered() {
 	l.printf("lifecycle RUNNING (generation=%d, recovered)", c.admitted)
 }
 
+// retrySchedule is a retry that the host journal recorded for a failed start:
+// the ordinal and the due time that its BACKOFF status carries. It ties that
+// status to the attempt that follows the failed one, whichever series and
+// whichever read the status arrives with.
+type retrySchedule struct {
+	epoch       life.SourceEpoch
+	nextAttempt int
+	nextAt      time.Time
+	// after is the failed start while it is still queued: the attempt that
+	// follows it is the successor. It is nil when that start was rendered on
+	// an earlier read, and the next attempt rendered is the successor.
+	after *recoveryAttempt
+	// successor is the attempt whose lines this read renders first after the
+	// failed one, and successorAt the position of its first line in the output.
+	successor   *recoveryAttempt
+	successorAt int
+	printed     bool
+}
+
+// markSuccessor records where the lines of the attempt being rendered begin,
+// for the schedules whose failed start precedes it.
+func (l *recoveryLines) markSuccessor(attempt *recoveryAttempt) {
+	for _, schedule := range l.schedules {
+		if schedule.successor != nil || schedule.after == attempt {
+			continue
+		}
+		if schedule.after != nil && l.byStart[schedule.after.start] == schedule.after {
+			continue
+		}
+		schedule.successor, schedule.successorAt = attempt, len(l.output)
+	}
+}
+
+func (l *recoveryLines) dropSchedulesOutside(epoch life.SourceEpoch) {
+	kept := l.schedules[:0]
+	for _, schedule := range l.schedules {
+		if schedule.epoch == epoch {
+			kept = append(kept, schedule)
+		}
+	}
+	clear(l.schedules[len(kept):])
+	l.schedules = kept
+}
+
+// settleSchedules ends a read: a schedule whose successor began, or whose
+// BACKOFF was written, cannot be the status of a later read, which is taken
+// after the journal page of this one.
+func (l *recoveryLines) settleSchedules() {
+	kept := l.schedules[:0]
+	for _, schedule := range l.schedules {
+		successor := schedule.successor
+		if schedule.printed || (successor != nil && (successor.printedStart || l.byStart[successor.start] != successor)) {
+			continue
+		}
+		schedule.successor, schedule.successorAt = nil, -1
+		kept = append(kept, schedule)
+	}
+	clear(l.schedules[len(kept):])
+	l.schedules = kept
+}
+
+func (l *recoveryLines) scheduleOf(observed lifecycleObservation) *retrySchedule {
+	for _, schedule := range l.schedules {
+		if !schedule.printed && schedule.nextAttempt == observed.nextAttempt && schedule.nextAt.Equal(observed.nextAt) {
+			return schedule
+		}
+	}
+	return nil
+}
+
+// insertLine places a line at a position of the output and keeps the recorded
+// positions of the successors that follow it.
+func (l *recoveryLines) insertLine(at int, line string) {
+	l.output = append(l.output, "")
+	copy(l.output[at+1:], l.output[at:])
+	l.output[at] = line
+	for _, schedule := range l.schedules {
+		if schedule.successor != nil && schedule.successorAt >= at {
+			schedule.successorAt++
+		}
+	}
+}
+
 func (l *recoveryLines) printLifecycleBackoff(observed lifecycleObservation) {
 	if observed.nextAttempt == 0 {
 		l.printf("lifecycle BACKOFF (reason=%s)", observed.reason)
 		return
 	}
 	line := l.backoffLine(observed)
-	// The status may have been read before the journal page: the page then
-	// already holds the attempt that this BACKOFF scheduled. The line precedes
-	// that attempt's lines, within the series that the page's latest loss or
-	// start failure opened.
+	// The status may have been read before the journal page. The journal names
+	// the retry that this BACKOFF scheduled, so the line precedes the lines of
+	// the attempt that followed the failed one, whatever the page holds after
+	// it, and a later series of the page is not given this schedule.
+	if schedule := l.scheduleOf(observed); schedule != nil {
+		schedule.printed = true
+		if schedule.successor != nil {
+			l.insertLine(schedule.successorAt, line)
+			return
+		}
+		l.output = append(l.output, line)
+		return
+	}
+	// The journal holds no schedule for this status: the loss of a generation
+	// carries none, and the next attempt's ordinal and due time are known only
+	// from the status. The line then precedes that attempt's lines within the
+	// series that the page's latest loss or start failure opened.
 	attempt := fmt.Sprintf("%s: recovery attempt %d (", l.prefix, observed.nextAttempt)
 	at := -1
 	for index := len(l.output) - 1; index >= 0; index-- {
@@ -157,9 +253,7 @@ func (l *recoveryLines) printLifecycleBackoff(observed lifecycleObservation) {
 		l.output = append(l.output, line)
 		return
 	}
-	l.output = append(l.output, "")
-	copy(l.output[at+1:], l.output[at:])
-	l.output[at] = line
+	l.insertLine(at, line)
 }
 
 func (l *recoveryLines) backoffLine(observed lifecycleObservation) string {
