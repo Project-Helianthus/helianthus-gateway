@@ -1,6 +1,10 @@
 package main
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	ebusgoTransport "github.com/Project-Helianthus/helianthus-ebusgo/transport"
@@ -8,6 +12,14 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp/ebusstandard"
 	"github.com/Project-Helianthus/helianthus-gateway/portal"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
+)
+
+const (
+	commandBridgeProtocol = ebusgateway.TransportEbusdTCP
+	commandBridgeAlias    = "ebusd"
+	standardNamespace     = "ebus_standard"
+	standardServicesTool  = ebusstandard.ToolServicesList
 )
 
 // muxBypassTransport is a RawTransport that does NOT satisfy
@@ -88,8 +100,8 @@ func TestResponderCapabilityProvider_CanonicalENS(t *testing.T) {
 // (matching the transports[] row label exactly).
 func TestResponderCapabilityProvider_CanonicalEbusdTCP(t *testing.T) {
 	for _, raw := range []ebusgateway.TransportProtocol{
-		ebusgateway.TransportEbusdTCP,
-		ebusgateway.TransportProtocol("ebusd"),
+		commandBridgeProtocol,
+		ebusgateway.TransportProtocol(commandBridgeAlias),
 		ebusgateway.TransportProtocol("EBUSD"),
 		ebusgateway.TransportProtocol("  ebusd-tcp  "),
 	} {
@@ -406,7 +418,7 @@ func TestM5Portal_EbusStandardServer_WiredInProduction(t *testing.T) {
 	// mcp.EbusStandardSubServer -> portal.PortalEbusStandardServer
 	// (structural-typing compatibility is load-bearing — if either
 	// interface drifts, the production wiring breaks at build time.)
-	opts := portal.Options{EbusStandardServer: sub}
+	opts := standardPortalOptions(mcpServer)
 	if opts.EbusStandardServer == nil {
 		t.Fatalf("portal.Options.EbusStandardServer is nil after assignment")
 	}
@@ -417,7 +429,202 @@ func TestM5Portal_EbusStandardServer_WiredInProduction(t *testing.T) {
 	if data == nil {
 		t.Fatalf("EbusStandardServer.ServicesList() returned nil — catalog not reachable")
 	}
-	if ns, ok := data["namespace"].(string); !ok || ns != "ebus_standard" {
-		t.Fatalf("ServicesList() namespace = %v, want ebus_standard", data["namespace"])
+	if ns, ok := data["namespace"].(string); !ok || ns != standardNamespace {
+		t.Fatalf("ServicesList() namespace = %v, want %s", data["namespace"], standardNamespace)
 	}
+}
+
+func TestResponderFactoryDocumentAndPublicEnvelopes(t *testing.T) {
+	const endpoint = "fixture.invalid:9999"
+	const serialPath = "/dev/ttyExample"
+	bridge := string(commandBridgeProtocol)
+	mixedCase := strings.NewReplacer("b", "B", "s", "S", "tcp", "TcP")
+	previousFactory, previousConnection := activeHeatingFactory, activeHeatingConnection
+	activeHeatingConnection = nil
+	t.Cleanup(func() { activeHeatingFactory, activeHeatingConnection = previousFactory, previousConnection })
+	t.Cleanup(clearResponderCapability)
+	for _, tc := range []struct {
+		name, protocol, network, endpoint string
+		active                            string
+		blocked                           bool
+	}{
+		{"ENH TCP", "enh", "tcp", endpoint, "ENH", false},
+		{"ENS TCP", "ens", "tcp", endpoint, "ENS", false},
+		{"ENH adapter-direct address", "enh", "tcp", "adapter-direct://" + endpoint, "ENH", true},
+		{"ENS adapter-direct address", "ens", "tcp", "adapter-direct-ens://" + endpoint, "ENS", true},
+		{"ENH bare serial path", "enh", "", serialPath, "ENH", true},
+		{"ENH explicit TCP with device-shaped path", "enh", "tcp", serialPath, "ENH", false},
+		{"ENS TCP URI with configured protocol", "ens", "", "ens://" + endpoint, "ENS", false},
+		{"ENS TCP URI without configured protocol", "", "", "ens://" + endpoint, "", false},
+		{"command bridge with ENH endpoint", commandBridgeAlias, "tcp", "enh://" + endpoint, bridge, false},
+		{"command bridge alias", commandBridgeAlias, "tcp", endpoint, bridge, true},
+		{"command bridge mixed-case alias", " " + mixedCase.Replace(commandBridgeAlias) + " ", "tcp", endpoint, bridge, true},
+		{"command bridge canonical", bridge, "tcp", endpoint, bridge, true},
+		{"command bridge mixed-case canonical", " " + mixedCase.Replace(bridge) + " ", "tcp", endpoint, bridge, true},
+		{"plain UDP", "udp-plain", "udp", endpoint, "", false},
+		{"plain TCP", "tcp-plain", "tcp", endpoint, "", false},
+		{"adapter-direct protocol", "adapter-direct", "tcp", endpoint, "", false},
+		{"empty protocol", "", "tcp", endpoint, "", false},
+		{"unknown protocol", "unknown", "tcp", endpoint, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Planning alone exercises the real factory document without opening a transport.
+			factory := newLentHeatingFactory(nil)
+			activeHeatingFactory = factory
+			plan := func(key, protocol, network, address string) {
+				t.Helper()
+				doc := mustMarshalResponderFixture(t, map[string]string{"protocol": protocol, "network": network, "address": address})
+				plans, err := factory.Plan(driver.Config{Instance: key, Enabled: true, Transport: doc})
+				if err != nil || len(plans) != 1 || string(plans[0].Instance) != key {
+					t.Fatalf("Plan(%q) = %v, %v", key, plans, err)
+				}
+			}
+			plan("primary", tc.protocol, tc.network, tc.endpoint)
+			plan("other", "enh", "tcp", endpoint)
+			wantDocument, wantPublic := expectedResponderEncodings(tc.active, tc.blocked)
+			document, present, err := factory.StandardResponderCapability("primary")
+			if err != nil || present != (wantDocument != "") || string(document) != wantDocument {
+				t.Fatalf("factory document = (%s, %t, %v)\nwant = %s", document, present, err, wantDocument)
+			}
+
+			surface := httpSurfaceMCPFixture(t)
+			surface.cfg.TransportConfig.Protocol = ebusgateway.TransportProtocol(tc.protocol)
+			// This fixture has no live transport. A configured-only builder would
+			// incorrectly claim support for the blocked cases.
+			if err := installGatewayHTTPMCPSurface(surface); err != nil {
+				t.Fatal(err)
+			}
+			assertStandardResponderSurfaces(t, surface.server, wantPublic)
+		})
+	}
+}
+
+func TestResponderInstallationKeepsLendingAuthority(t *testing.T) {
+	previousFactory, previousConnection := activeHeatingFactory, activeHeatingConnection
+	t.Cleanup(func() { activeHeatingFactory, activeHeatingConnection = previousFactory, previousConnection })
+	t.Cleanup(clearResponderCapability)
+
+	t.Run("before planning", func(t *testing.T) {
+		surface := httpSurfaceMCPFixture(t)
+		surface.cfg.TransportConfig.Protocol = ebusgateway.TransportENH
+		surface.cfg.TransportConfig.Address = "adapter-direct://fixture.invalid:9999"
+		surface.gateway.Transport = muxBypassTransport{}
+		activeHeatingConnection = newHeatingConnection()
+		activeHeatingFactory = newLentHeatingFactory(activeHeatingConnection.lend)
+		if err := installGatewayHTTPMCPSurface(surface); err != nil {
+			t.Fatal(err)
+		}
+		_, want := expectedResponderEncodings("ENH", true)
+		assertStandardResponderSurfaces(t, surface.server, want)
+
+		// The same unplanned factory has no answer in a driver-owned composition.
+		activeHeatingConnection = nil
+		surface = httpSurfaceMCPFixture(t)
+		if err := installGatewayHTTPMCPSurface(surface); err != nil {
+			t.Fatal(err)
+		}
+		assertStandardResponderSurfaces(t, surface.server, "")
+	})
+	for _, tc := range []struct {
+		name    string
+		lending bool
+		lent    bool
+	}{
+		{"between ready generations", true, false},
+		{"running lent instance", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			surface := httpSurfaceMCPFixture(t)
+			surface.cfg.TransportConfig.Protocol = ebusgateway.TransportENS
+			surface.gateway.Transport = responderCapableTransport{}
+			factory := &responderFactoryFixture{lent: tc.lent, lookupErr: fmt.Errorf("document must not be read")}
+			installGatewayResponderCapability(*surface.cfg, surface.gateway, factory, tc.lending)
+			_, want := expectedResponderEncodings("ENS", false)
+			assertStandardResponderSurfaces(t, surface.server, want)
+			if tc.lending && len(factory.ownershipKeys) != 0 {
+				t.Fatalf("active lending connection made ownership calls: %v", factory.ownershipKeys)
+			}
+			if !tc.lending {
+				assertResponderLookup(t, factory, false)
+			} else if len(factory.lookupKeys) != 0 {
+				t.Fatalf("active lending connection made document calls: %v", factory.lookupKeys)
+			}
+		})
+	}
+}
+
+func assertStandardResponderSurfaces(t *testing.T, server *mcp.Server, want string) {
+	t.Helper()
+	handler := portal.NewHandler(standardPortalOptions(server))
+	prefix := "/api/v1/" + strings.ReplaceAll(standardNamespace, "_", "-") + "/"
+	for _, surface := range []struct{ tool, args, route string }{
+		{standardServicesTool, `{}`, "services"},
+		{ebusstandard.ToolCommandsList, `{"pb":5}`, "commands?pb=5"},
+		{ebusstandard.ToolCommandGet, `{"id":"fixture-unknown"}`, "command?id=fixture-unknown"},
+		{ebusstandard.ToolDecode, `{"pb":5,"sb":4,"direction":"master_to_slave","frame_type":"MM","payload_hex":""}`, "decode?pb=5&sb=4&direction=master_to_slave&frame_type=MM&payload_hex="},
+	} {
+		t.Run(surface.route, func(t *testing.T) {
+			assertResponderMember(t, standardToolEnvelope(t, server.Handler(), surface.tool, surface.args), want)
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, prefix+surface.route, nil))
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("Portal %s returned %d: %s", surface.route, recorder.Code, recorder.Body.String())
+			}
+			assertResponderMember(t, recorder.Body.Bytes(), want)
+		})
+	}
+}
+
+func standardPortalOptions(server *mcp.Server) portal.Options {
+	return portal.Options{EbusStandardServer: server.EbusStandardServer()}
+}
+
+// These expectations encode the typed document and the legacy public member
+// directly. Neither expectation passes through the production composer.
+func expectedResponderEncodings(active string, blocked bool) (document, public string) {
+	if active == "" {
+		return "", ""
+	}
+	const (
+		surfaces     = `["FF_03","FF_04","FF_05","FF_06"]`
+		muxCode      = "transport_mux_bypass"
+		bridgeCode   = "command_bridge_no_companion_listen"
+		muxReason    = "runtime transport does not satisfy ResponderTransport (e.g. adapter-direct mux)"
+		bridgeReason = commandBridgeAlias + " command bridge does not expose a responder-role emission primitive"
+	)
+	makeRow := func(transport, state, scope, list, reason string) (string, string) {
+		publicReason := "null"
+		if reason != "" {
+			publicReason = fmt.Sprintf("%q", reason)
+		}
+		return fmt.Sprintf(`{"transport":%q,"state":%q,"scope":%q,"surfaces":%s,"reason":%q}`, transport, state, scope, list, reason),
+			fmt.Sprintf(`{"reason":%s,"scope":%q,"state":%q,"surfaces":%s,"transport":%q}`, publicReason, scope, state, list, transport)
+	}
+	rowState, rowScope, rowSurfaces, rowReason := "supported", "partial", surfaces, ""
+	if blocked {
+		rowState, rowScope, rowSurfaces, rowReason = "blocked", "none", "[]", muxCode
+	}
+	enhTyped, enhPublic := makeRow("ENH", rowState, rowScope, rowSurfaces, rowReason)
+	ensTyped, ensPublic := makeRow("ENS", rowState, rowScope, rowSurfaces, rowReason)
+	bridgeTyped, bridgePublic := makeRow(string(commandBridgeProtocol), "blocked", "none", "[]", bridgeCode)
+	activeCode, activeReason := "", ""
+	switch {
+	case active == string(commandBridgeProtocol):
+		rowScope, rowSurfaces, activeCode, activeReason = "none", "[]", bridgeCode, bridgeReason
+	case blocked:
+		activeCode, activeReason = muxCode, muxReason
+	}
+	typedRefusal, publicRefusal := "", "null"
+	if activeCode != "" {
+		publicRefusal = fmt.Sprintf(`{"code":%q,"reason":%q}`, activeCode, activeReason)
+		typedRefusal = `,"refusal":` + publicRefusal
+	}
+	return fmt.Sprintf(`{"version":"v1","active":{"transport":%q,"scope":%q,"surfaces":%s%s},"transports":[%s,%s,%s]}`,
+			active, rowScope, rowSurfaces, typedRefusal, enhTyped, ensTyped, bridgeTyped),
+		fmt.Sprintf(`{"active":{"refusal":%s,"scope":%q,"surfaces":%s,"transport":%q},"transports":[%s,%s,%s],"version":"v1"}`,
+			publicRefusal, rowScope, rowSurfaces, active, enhPublic, ensPublic, bridgePublic)
+}
+
+func clearResponderCapability() {
+	ebusstandard.SetResponderCapabilityProvider(nil)
 }

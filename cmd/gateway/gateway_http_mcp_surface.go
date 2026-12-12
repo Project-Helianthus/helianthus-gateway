@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 
@@ -48,7 +49,11 @@ func installGatewayHTTPMCPSurface(surface gatewayHTTPMCPSurface) error {
 	provider := newB503GraphQLProvider()
 	mcp.RegisterVaillantB503Tools(surface.server, provider.toolOptions())
 	surface.builder.SetVaillantB503Provider(provider)
-	installGatewayResponderCapability(*surface.cfg, surface.gateway)
+	var factory responderCapabilityFactory
+	if heating := heatingFactory(); heating != nil {
+		factory = heatingResponderFactory{heating}
+	}
+	installGatewayResponderCapability(*surface.cfg, surface.gateway, factory, activeHeatingConnection != nil)
 	if surface.scheduleWriter != nil {
 		surface.server.SetScheduleWriter(surface.scheduleWriter)
 	}
@@ -71,16 +76,59 @@ func attachGatewaySemanticGraph(server *mcp.Server) error {
 	return nil
 }
 
-// installGatewayResponderCapability publishes the package-level responder
-// capability before any MCP surface serves its first envelope; consumers treat
-// its absence as fail-closed. The live transport instance decides whether the
-// bus path can emit responder bytes, so a configured protocol whose active path
-// cannot respond is downgraded. A transport protocol that maps to none of the
-// published rows omits the capability entirely rather than widening the schema.
-func installGatewayResponderCapability(cfg ebusgateway.Config, gateway *ebusgateway.Gateway) {
-	if provider := buildResponderCapabilityProvider(cfg, gateway.Transport); provider != nil {
-		ebusstandard.SetResponderCapabilityProvider(provider)
-	} else {
+type responderCapabilityFactory interface {
+	Lent(string) (bool, error)
+	responderCapability(string) ([]byte, bool, error)
+}
+
+func installGatewayResponderCapability(cfg ebusgateway.Config, gateway *ebusgateway.Gateway, factory responderCapabilityFactory, lending bool) {
+	provider, err := gatewayResponderProvider(cfg, gateway, factory, lending)
+	ebusstandard.SetResponderCapabilityProvider(provider)
+	if err != nil {
+		log.Printf("warning: meta.capabilities.responder omitted: %v", err)
+	} else if provider == nil {
 		log.Printf("warning: meta.capabilities.responder omitted: transport protocol %q does not canonicalize to ENH/ENS/ebusd-tcp", cfg.TransportConfig.Protocol)
 	}
+}
+
+func gatewayResponderProvider(cfg ebusgateway.Config, gateway *ebusgateway.Gateway, factory responderCapabilityFactory, lending bool) (ebusstandard.ResponderCapabilityProvider, error) {
+	// The lending connection owns the live transport before and between ready generations.
+	if lending {
+		return buildResponderCapabilityProvider(cfg, gateway.Transport), nil
+	}
+	if factory == nil {
+		return nil, fmt.Errorf("responder capability factory unavailable")
+	}
+	lent, err := factory.Lent(heatingInstanceKey)
+	if err != nil {
+		return nil, fmt.Errorf("check primary transport ownership: %w", err)
+	}
+	if lent {
+		return buildResponderCapabilityProvider(cfg, gateway.Transport), nil
+	}
+
+	document, present, err := factory.responderCapability(heatingInstanceKey)
+	if err != nil {
+		return nil, fmt.Errorf("read primary responder capability: %w", err)
+	}
+	if !present {
+		return nil, nil
+	}
+	var capability ebusstandard.ResponderCapability
+	if err := json.Unmarshal(document, &capability); err != nil {
+		return nil, fmt.Errorf("decode responder capability: %w", err)
+	}
+	active := capability.Active
+	if capability.Version == "" || active.Transport == "" || active.Scope == "" || active.Surfaces == nil || len(capability.Transports) == 0 {
+		return nil, fmt.Errorf("incomplete responder capability document")
+	}
+	for _, row := range capability.Transports {
+		if row.Transport == "" || row.State == "" || row.Scope == "" || row.Surfaces == nil {
+			return nil, fmt.Errorf("incomplete responder capability transport row")
+		}
+	}
+	if active.Refusal != nil && (active.Refusal.Code == "" || active.Refusal.Reason == "") {
+		return nil, fmt.Errorf("incomplete responder capability refusal")
+	}
+	return func() ebusstandard.ResponderCapability { return capability }, nil
 }
