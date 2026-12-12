@@ -110,6 +110,7 @@ type gatewayProcessShell struct {
 	runtimeStateMgr     *runtimestate.Manager
 	runtimeState        *runtimestate.State
 	portalConfig        *gatewayPortalConfigRuntime
+	primaryInstance     *driverInstanceView
 	sidecars            *managedSidecars
 	bindings            *managedSidecarBindings
 	ebusDriver          *ebusDriverController
@@ -316,7 +317,7 @@ func (shell *gatewayProcessShell) acquireDriverAndControl() error {
 		return result
 	})
 	factory, lending := heatingFactory(), activeHeatingConnection != nil
-	instanceView := shell.semregHost.bindPrimaryInstanceView(primaryEBusDriverID, heatingStatusID, control.Service(), func(key string) bool {
+	instanceView := shell.semregHost.bindPrimaryInstanceView(shell.primaryInstance.ID(), heatingStatusID, control.Service(), func(key string) bool {
 		// The lending composition also owns readback before its first generation
 		// is ready and between generations, when Lent reports false.
 		if lending {
@@ -353,7 +354,30 @@ func (shell *gatewayProcessShell) acquireSemRegHost() error {
 	if shell.sidecars != nil {
 		instances = shell.sidecars.hostInstances
 	}
-	assembly, err := openGatewayHost(shell.ctx, shell.cfg.RuntimeStatePath, instances, gatewayDriverFactories()...)
+	shell.primaryInstance = &driverInstanceView{id: primaryEBusDriverID}
+	factories := gatewayDriverFactories()
+	recoveryFactory := heatingFactory()
+	var recovery *recoveryLines
+	if recoveryFactory != nil && activeHeatingConnection == nil {
+		for _, instance := range instances {
+			if instance.Enabled && hostInstanceRef(instance) == heatingRef {
+				recovery = newRecoveryLines(shell.primaryInstance, heatingRef, log.Printf)
+				break
+			}
+		}
+		if recovery != nil {
+			for index, candidate := range factories {
+				if candidate == recoveryFactory {
+					factories[index] = recoveryLogFactory{Factory: candidate, lines: recovery, lent: func(key string) bool {
+						lent, _ := recoveryFactory.Lent(key)
+						return lent
+					}}
+					break
+				}
+			}
+		}
+	}
+	assembly, err := openGatewayHost(shell.ctx, shell.cfg.RuntimeStatePath, instances, factories...)
 	if err != nil {
 		if gatewayHostStateDirUnavailable(err, gatewayRuntimeStateDir(shell.cfg.RuntimeStatePath)) {
 			log.Printf("semreg host: %v", err)
@@ -362,7 +386,9 @@ func (shell *gatewayProcessShell) acquireSemRegHost() error {
 		return fmt.Errorf("semreg host: %w", err)
 	}
 	shell.semregHost = assembly
+	watchCtx, stopWatch := context.WithCancel(shell.ctx)
 	shell.onShutdown("semreg host", func(result error) error {
+		stopWatch()
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := assembly.Close(closeCtx); err != nil {
@@ -377,8 +403,18 @@ func (shell *gatewayProcessShell) acquireSemRegHost() error {
 		}
 		status.readAdmission = admission.current.Load
 	}
-	if err := assembly.Start(shell.ctx); err != nil {
+	startCtx := shell.ctx
+	if recovery != nil {
+		if err := recoveryFactory.AttachAttemptObserver(heatingRef.Instance, recovery); err != nil {
+			return fmt.Errorf("attach recovery log: %w", err)
+		}
+		startCtx = recovery.context(startCtx)
+	}
+	if err := assembly.Start(startCtx); err != nil {
 		return fmt.Errorf("semreg host: %w", err)
+	}
+	if recovery != nil {
+		go recovery.follow(watchCtx, assembly.site)
 	}
 	return nil
 }
