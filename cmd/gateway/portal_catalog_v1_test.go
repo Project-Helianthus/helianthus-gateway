@@ -1814,16 +1814,28 @@ func TestPortalCatalogAdmitsNamedLensMember(t *testing.T) {
 
 func TestPortalClaimExpiresAtNativeDispatch(t *testing.T) {
 	factory := newSurfaceDriverFactory(false)
-	mux, contributions := portalServedFixture(t, factory)
-	publishSurfaceManifests(t, contributions)
+	mux, source := portalServedFixtureSource(t, factory)
+	publishSurfaceManifests(t, source.PortalCatalogContributions())
+	// Retain the published catalog rows for this fixed generation. The
+	// native dispatch still resolves the method and checks its live status.
+	captured, err := source.servedCapture(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	source.bindServedCut(func(context.Context) (catalogv1.Capture, error) { return captured, nil })
 	catalog := portalReadServedFixture(t, mux)
 	action, digest := portalSurfaceAction(t, catalog)
 	claim := portalSurfaceClaim(catalog, action, digest, "expires-at-dispatch")
 	claim.Deadline = time.Now().Add(2 * time.Second)
+	expiry, cancel := context.WithDeadline(context.Background(), claim.Deadline)
+	defer cancel()
 	reached := false
 	gatewayNativeDispatchBarrier = func() {
 		reached = true
-		time.Sleep(time.Until(claim.Deadline))
+		if !time.Now().Before(claim.Deadline) {
+			t.Fatal("claim had already expired on entry to the native dispatch barrier")
+		}
+		<-expiry.Done()
 	}
 	t.Cleanup(func() { gatewayNativeDispatchBarrier = nil })
 	raw, err := json.Marshal(map[string]any{"operationName": "PortalActionInvokeV1", "variables": map[string]any{"claim": claim}})
@@ -1831,12 +1843,18 @@ func TestPortalClaimExpiresAtNativeDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := portalMuxPost(t, mux, "/graphql/portal/v1", string(raw))
-	if !reached || factory.pairingSum() != 0 || !bytes.Contains(body, []byte(context.DeadlineExceeded.Error())) {
+	if !reached || factory.pairingSum() != 0 || string(body) != `{"errors":[{"message":"context deadline exceeded"}]}`+"\n" {
 		t.Fatalf("reached=%t native calls=%d response=%s", reached, factory.pairingSum(), body)
 	}
 }
 
 func portalServedFixture(t *testing.T, factory *surfaceDriverFactory) (*http.ServeMux, *gatewayPortalCatalogContributions) {
+	t.Helper()
+	mux, source := portalServedFixtureSource(t, factory)
+	return mux, source.PortalCatalogContributions()
+}
+
+func portalServedFixtureSource(t *testing.T, factory *surfaceDriverFactory) (*http.ServeMux, *gatewayPortalCatalogSource) {
 	t.Helper()
 	t.Cleanup(resetGatewayComposedSurfaces)
 	opened, _, _ := openSurfaceHostWithFactory(t, t.TempDir(), factory)
@@ -1845,13 +1863,13 @@ func portalServedFixture(t *testing.T, factory *surfaceDriverFactory) (*http.Ser
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := newGatewayPortalCatalogSource(nil, nil, nil, contributions)
+	source := newGatewayPortalCatalogSource(nil, nil, nil, contributions).(*gatewayPortalCatalogSource)
 	bindGatewayComposedSurfaces(opened, source)
 	mux := http.NewServeMux()
 	registerHTTPPortalRoutes(mux, "/portal", portal.Options{SharedSemanticView: func(context.Context) (semanticview.View, error) {
 		return semanticview.View{}, nil
 	}}, source)
-	return mux, contributions
+	return mux, source
 }
 
 func portalReadServedFixture(t *testing.T, mux *http.ServeMux) catalogv1.Catalog {

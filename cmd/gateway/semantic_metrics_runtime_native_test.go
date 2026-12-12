@@ -268,27 +268,27 @@ func TestNativePointScrapeRequiresDeclaredFreshQuantity(t *testing.T) {
 }
 
 func TestNativePointScrapeManagedDriverClasses(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
-	defer cancel()
 	wire := &pf02Wire{
 		connectedBarrierWire: connectedBarrierWire{connectedCountingWire: newConnectedPublicationWire()},
-		flight:               &pf02Flight{entered: make(chan struct{}), release: make(chan struct{}), ctx: ctx},
+		flight:               &pf02Flight{entered: make(chan struct{}), release: make(chan struct{})},
 	}
-	client, gateway := pf02StartGateway(t, ctx, cancel, wire, true)
-	before := pf02WithdrawDuringSweep(t, ctx, wire, gateway)
-	pf02WaitForMethods(t, ctx, client, 2)
+	ctx, client, gateway := pf02StartGateway(t, wire, true)
 	boiler := `{device="boiler",driver_instance="primary",point="flow_temperature",protocol="` + fixtureNativeProtocol
 	controller := `{device="controller",driver_instance="primary",index="0",point="zone_room_temperature",protocol="` + fixtureNativeProtocol
-	want := []string{
-		`helianthus_native_temperature` + boiler + `",unit="kelvin"} 313.15` + "\n",
-		`helianthus_native_temperature` + controller + `",unit="kelvin"} 293.65` + "\n",
-		`helianthus_native_point_age` + boiler + `",unit="seconds"} `,
-		`helianthus_native_point_age` + controller + `",unit="seconds"} `,
+	want := []struct{ prefix, value string }{
+		{`helianthus_native_temperature` + boiler + `",unit="kelvin"} `, "313.15"},
+		{`helianthus_native_temperature` + controller + `",unit="kelvin"} `, "293.65"},
+		{`helianthus_native_point_age` + boiler + `",unit="seconds"} `, ""},
+		{`helianthus_native_point_age` + controller + `",unit="seconds"} `, ""},
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://pf02.invalid/metrics", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Scrape immediately after the sweep is suspended and drained. The MCP
+	// inventory walk belongs to the receipt test and ages the held samples.
+	before := pf02WithdrawDuringSweep(t, ctx, wire, gateway)
+	scrapeStarted := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -298,10 +298,14 @@ func TestNativePointScrapeManagedDriverClasses(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || err != nil {
 		t.Fatalf("scrape status %d, body error %v", resp.StatusCode, err)
 	}
+	t.Logf("managed scrape took %s", time.Since(scrapeStarted))
 	body := string(data)
-	for _, line := range want {
-		if got := strings.Count(body, line); got != 1 {
-			t.Errorf("scrape has %d samples matching %q, want 1", got, line)
+	for _, series := range want {
+		if got := strings.Count(body, series.prefix); got != 1 {
+			t.Errorf("scrape has %d samples matching %q, want 1", got, series.prefix)
+		}
+		if series.value != "" && !strings.Contains(body, series.prefix+series.value+"\n") {
+			t.Errorf("scrape did not render %q", series.prefix+series.value)
 		}
 	}
 	if t.Failed() {
