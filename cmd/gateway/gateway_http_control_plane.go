@@ -22,24 +22,57 @@ import (
 )
 
 func newHTTPControlPlaneGraphQLHandlers(
-	gateway *ebusgateway.Gateway,
 	builder *graphql.Builder,
 	hub *graphql.BroadcastHub,
+	readers currentReaders,
 ) (http.Handler, http.Handler, http.Handler, error) {
-	queryHandler, err := graphql.NewInvokeHandler(builder, gateway.Registry, gateway.Router)
+	query, err := newReaderHandler(readers, func(registry mcp.Registry, router mcp.Invoker) (http.Handler, error) {
+		return graphql.NewInvokeHandler(builder, registry, router)
+	})
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	queryHandler = gatewaySemanticGraphQueryHandler(queryHandler)
-	snapshotHandler, err := graphql.NewProjectionSnapshotHandler(builder)
+	snapshot, err := graphql.NewProjectionSnapshotHandler(builder)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	subscriptionHandler, err := graphql.NewSubscriptionHandler(builder, gateway.Registry, gateway.Router, hub)
+	subscription, err := newReaderHandler(readers, func(registry mcp.Registry, router mcp.Invoker) (http.Handler, error) {
+		return graphql.NewSubscriptionHandler(builder, registry, router, hub)
+	})
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return queryHandler, snapshotHandler, subscriptionHandler, nil
+	return gatewaySemanticGraphQueryHandler(query), snapshot, subscription, nil
+}
+
+func newReaderHandler(readers currentReaders, build func(mcp.Registry, mcp.Invoker) (http.Handler, error)) (http.Handler, error) {
+	registry, router := readers()
+	handler, err := build(registry, router)
+	if err != nil {
+		return nil, err
+	}
+	var mu sync.Mutex
+	handlerForRequest := func() (http.Handler, error) {
+		currentRegistry, currentRouter := readers()
+		mu.Lock()
+		defer mu.Unlock()
+		if currentRegistry != registry || currentRouter != router {
+			currentHandler, err := build(currentRegistry, currentRouter)
+			if err != nil {
+				return nil, err
+			}
+			registry, router, handler = currentRegistry, currentRouter, currentHandler
+		}
+		return handler, nil
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler, err := handlerForRequest()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}), nil
 }
 
 type httpControlPlaneRoutePlan struct {

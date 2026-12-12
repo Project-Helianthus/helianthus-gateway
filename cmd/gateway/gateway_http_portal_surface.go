@@ -79,7 +79,7 @@ func newGatewayHTTPPortalOptions(surface gatewayHTTPPortalSurface) (portal.Optio
 		SemanticStorage:        surface.semanticStorage,
 		ModbusProvider:         portalModbusProvider,
 		RawModbusAudit:         logGatewayPortalRawModbusAudit,
-		ListRegistry:           gatewayPortalRegistryDevices(surface.builder, surface.gateway),
+		ListRegistry:           gatewayPortalRegistryDevices(surface.mcpServer.CurrentRegistry),
 		ListSemantic:           gatewayPortalSemanticSnapshot(surface.semanticProvider),
 		GetBusObservability:    getPortalBusObservability,
 		ListProjections:        gatewayPortalProjectionDevices(surface.builder),
@@ -115,15 +115,16 @@ func gatewayPortalBusObservability(store *ebusgateway.BusObservabilityStore) fun
 
 // gatewayPortalRegistryDevices lists the registry devices with their planes and
 // method names, labelled with the display name and role of the current schema.
-func gatewayPortalRegistryDevices(builder *graphql.Builder, gateway *ebusgateway.Gateway) func() []portal.RegistryDevice {
+func gatewayPortalRegistryDevices(currentRegistry func() mcp.Registry) func() []portal.RegistryDevice {
 	return func() []portal.RegistryDevice {
-		schemaSnapshot := builder.FreshSchema()
+		devices := currentRegistry()
+		schemaSnapshot, _ := graphql.BuildSchema(devices)
 		schemaByAddr := make(map[byte]graphql.Device, len(schemaSnapshot.Devices))
 		for _, sd := range schemaSnapshot.Devices {
 			schemaByAddr[sd.Address] = sd
 		}
 		items := make([]portal.RegistryDevice, 0)
-		gateway.Registry.Iterate(func(entry registry.DeviceEntry) bool {
+		devices.Iterate(func(entry registry.DeviceEntry) bool {
 			if entry == nil {
 				return true
 			}
