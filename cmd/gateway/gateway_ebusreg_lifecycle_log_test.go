@@ -86,6 +86,44 @@ func TestLifecycleLinesRecoveredLineBeforeRunning(t *testing.T) {
 		"recovered on attempt 1 (generation=22)",
 		"lifecycle RUNNING (generation=22, recovered)",
 	})
+
+	// The watcher read RUNNING for the recovered generation before the journal
+	// page that holds both its admission and its later loss: the loss is the
+	// last line of that generation, now and on every later refresh with the
+	// same stale status, and a genuinely later admission still writes its own
+	// recovered and RUNNING lines.
+	lines, view, output = lifecycleFixture()
+	lifecycleLostGeneration(lines)
+	second = lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
+	lines.Started(22)
+	lines.finish(second, false)
+	second.admitted = true
+	lines.Lost("adapter_connection_lost", 22)
+	second.lost, second.retired = true, true
+	lines.refresh(lifecycleRunning())
+	lines.refresh(lifecycleRunning())
+	wantLost := []string{
+		lifecycleLossLine,
+		lifecycleFirstBackoff,
+		"recovery attempt 1 (reason=adapter_connection_lost, phase=fast)",
+		"recovery attempt 1 reconnected (generation=22); awaiting admission",
+		"recovered on attempt 1 (generation=22)",
+		"connection lost (reason=adapter_connection_lost, generation=22); " + recoveryFixtureSchedule,
+	}
+	requireRecoveryLines(t, view, *output, wantLost)
+
+	third := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
+	lines.Started(33)
+	lines.finish(third, false)
+	third.admitted = true
+	lines.refresh(lifecycleRunning())
+	lines.refresh(lifecycleRunning())
+	requireRecoveryLines(t, view, *output, append(wantLost,
+		"recovery attempt 1 (reason=adapter_connection_lost, phase=fast)",
+		"recovery attempt 1 reconnected (generation=33); awaiting admission",
+		"recovered on attempt 1 (generation=33)",
+		"lifecycle RUNNING (generation=33, recovered)",
+	))
 }
 
 // A loss replayed when the generation is bound is not a recovery: its

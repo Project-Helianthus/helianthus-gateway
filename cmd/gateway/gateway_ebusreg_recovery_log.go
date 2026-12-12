@@ -381,6 +381,11 @@ func (l *recoveryLines) render(attempt, next *recoveryAttempt, status life.Statu
 		if !l.awaiting {
 			l.attempts, l.reason = 0, attempt.trigger
 		}
+		if attempt.admitted && !attempt.earlyLoss && l.lifecycle.admitted == attempt.generation {
+			// The watcher may hold a RUNNING status that was read before this
+			// page: the loss ends the generation, so no RUNNING line follows it.
+			l.lifecycle.admitted, l.lifecycle.recovered = 0, ""
+		}
 		l.starts = 0
 		attempt.lost = false
 	}
