@@ -2,6 +2,7 @@ package ebusgateway
 
 import (
 	"bytes"
+	"sync"
 )
 
 // NativeObservation is one numeric member a driver published in its namespace.
@@ -10,6 +11,7 @@ import (
 // NativeValue and NativeUnit stay in the published unit; the renderer does
 // not replace them.
 type NativeObservation struct {
+	Identity       string // Opaque scoped member reference used only for series ownership.
 	Protocol       string
 	Device         string
 	Point          string
@@ -51,16 +53,35 @@ var nativeFamilies = []nativeFamily{
 // RenderNativePrometheus writes every published numeric native point and its
 // held age. Unknown and stale points emit no value, and emit no samples when
 // no age is held. An undecodable or undocumented point is absent. There is no
-// count limit. Overflow is the number of value
-// series omitted because their label set was already emitted, and it is 0
-// when none were omitted.
+// count limit. Each call starts a separate target.
 func RenderNativePrometheus(points []NativeObservation) string {
+	var renderer NativePrometheusRenderer
+	return renderer.RenderScrape(points)
+}
+
+// NativePrometheusRenderer keeps native label ownership for one scrape target.
+// Its zero value is ready to use.
+type NativePrometheusRenderer struct {
+	mu     sync.Mutex
+	owners map[nativePointKey]string
+}
+
+// RenderScrape publishes one scrape using the target's existing label reservations.
+func (r *NativePrometheusRenderer) RenderScrape(points []NativeObservation) string {
 	var buffer bytes.Buffer
-	writeNativePoints(newPrometheusWriter(&buffer), points)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.writeNativePoints(newPrometheusWriter(&buffer), points)
 	return buffer.String()
 }
 
-func writeNativePoints(w *prometheusWriter, points []NativeObservation) {
+// Value and age share these labels. Their unit labels describe their respective
+// families, so ownership is decided before adding the family-specific unit.
+type nativePointKey struct {
+	protocol, device, index, point, driverInstance string
+}
+
+func (r *NativePrometheusRenderer) writeNativePoints(w *prometheusWriter, points []NativeObservation) {
 	w.writeHelp("helianthus_native_temperature", "Native temperature in kelvin.")
 	w.writeType("helianthus_native_temperature", "gauge")
 	w.writeHelp("helianthus_native_temperature_difference", "Native temperature difference in kelvin.")
@@ -91,24 +112,35 @@ func writeNativePoints(w *prometheusWriter, points []NativeObservation) {
 	w.writeType("helianthus_native_point_age", "gauge")
 	w.writeHelp("helianthus_native_render_overflow", "Native value series omitted from this scrape.")
 	w.writeType("helianthus_native_render_overflow", "gauge")
-	seen := map[string]struct{}{}
+	seen := map[nativePointKey]struct{}{}
 	omitted := 0
-	for i := range points {
-		point := points[i]
-		labels, value, ok := nativeSample(point)
-		if labels == nil {
+	for _, point := range points {
+		labels, value, hasValue := nativeSample(point)
+		age, held := nativeAge(point)
+		if labels == nil || (!hasValue && !held) {
 			continue
 		}
-		age, held := nativeAge(point)
+		key := nativePointKey{
+			protocol: labels["protocol"], device: labels["device"], index: labels["index"],
+			point: labels["point"], driverInstance: labels["driver_instance"],
+		}
+		owner, reserved := r.owners[key]
+		_, emitted := seen[key]
+		if (reserved && owner != point.Identity) || emitted {
+			if hasValue {
+				omitted++
+			}
+			continue
+		}
+		if r.owners == nil {
+			r.owners = make(map[nativePointKey]string)
+		}
+		r.owners[key] = point.Identity
+		seen[key] = struct{}{}
 		if held {
 			w.writeGaugeSample("helianthus_native_point_age", age, nativePointLabels(ageLabels(labels)))
 		}
-		if ok {
-			if _, dup := seen[nativeSeriesKey(labels)]; dup {
-				omitted++
-				continue
-			}
-			seen[nativeSeriesKey(labels)] = struct{}{}
+		if hasValue {
 			writeNativeFamilySample(w, point.Quantity, value, labels)
 		}
 	}
@@ -129,10 +161,6 @@ func ageLabels(labels map[string]string) map[string]string {
 	}
 	out["unit"] = "seconds"
 	return out
-}
-
-func nativeSeriesKey(labels map[string]string) string {
-	return labels["protocol"] + "\x00" + labels["device"] + "\x00" + labels["index"] + "\x00" + labels["point"] + "\x00" + labels["unit"] + "\x00" + labels["driver_instance"]
 }
 
 func nativeSample(point NativeObservation) (map[string]string, float64, bool) {

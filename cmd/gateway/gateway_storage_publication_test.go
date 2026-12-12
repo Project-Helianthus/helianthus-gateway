@@ -282,13 +282,22 @@ func (i *surfaceInstance) register(ctx context.Context, session driver.Session) 
 	}); err != nil {
 		return err
 	}
-	transport, err := native.Node(hookNodeSpec("transport.one", nil))
+	transportSpec := hookNodeSpec("transport.one", nil)
+	transportSpec.Kind = "native.device.meter"
+	transportSpec.Contract = "ebusreg.retained_point"
+	transport, err := native.Node(transportSpec)
 	if err != nil {
 		return err
 	}
 	state.transport = transport
-	if err := native.ReadMember(transport, hookMemberSpec("count", "unit.count"), func(context.Context) ([]byte, error) {
-		return []byte(surfacePointValue(state.key)), nil
+	countSpec := hookMemberSpec("count", "unit.count")
+	countSpec.Schema, countSpec.Mode = "ebusreg.retained_point.number", "retained"
+	observed, ok := native.(driver.ObservedNativeRegistry)
+	if !ok {
+		return errors.New("native registry has no retained observation port")
+	}
+	if err := observed.ObserveMember(transport, countSpec, func(context.Context) (driver.NativeObservation, error) {
+		return driver.NativeObservation{Encoded: []byte(surfacePointValue(state.key)), Freshness: semreg.FreshnessFresh}, nil
 	}); err != nil {
 		return err
 	}

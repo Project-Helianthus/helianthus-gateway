@@ -34,9 +34,7 @@ func TestPF02HostedRetainedRegisterReceipt(t *testing.T) {
 		{"controller-capable", true, []string{boilerPoint, controllerPoint}},
 	} {
 		t.Run(scope.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
-			defer cancel()
-			flight := &pf02Flight{entered: make(chan struct{}), release: make(chan struct{}), ctx: ctx}
+			flight := &pf02Flight{entered: make(chan struct{}), release: make(chan struct{})}
 			wire := &pf02Wire{
 				connectedBarrierWire: connectedBarrierWire{connectedCountingWire: newConnectedPublicationWire()},
 				flight:               flight,
@@ -44,9 +42,11 @@ func TestPF02HostedRetainedRegisterReceipt(t *testing.T) {
 			if !scope.withController {
 				clear(wire.site.b524)
 			}
-			client, gateway := pf02StartGateway(t, ctx, cancel, wire, scope.withController)
+			ctx, client, gateway := pf02StartGateway(t, wire, scope.withController)
 			before := pf02WithdrawDuringSweep(t, ctx, wire, gateway)
+			inventoryStarted := time.Now()
 			busNode, keys := pf02WaitForMethods(t, ctx, client, len(scope.wantPoints))
+			t.Logf("paginated method inventory took %s", time.Since(inventoryStarted))
 
 			expected := make(map[driver.MemberKey]pf02RetainedRow, len(keys))
 			var lastErr error
@@ -162,6 +162,7 @@ func TestPF02HostedRetainedRegisterReceipt(t *testing.T) {
 
 func pf02WithdrawDuringSweep(t *testing.T, ctx context.Context, wire *pf02Wire, gateway *gatewaycore.Gateway) pf02WireActivity {
 	t.Helper()
+	started := time.Now()
 	select {
 	case <-wire.flight.entered:
 	case <-ctx.Done():
@@ -182,6 +183,7 @@ func pf02WithdrawDuringSweep(t *testing.T, ctx context.Context, wire *pf02Wire, 
 	if drained.symbols <= withdrawn.symbols || drained.arbitrations != withdrawn.arbitrations {
 		t.Fatalf("expected trailing symbols from the same arbitration: %+v -> %+v", withdrawn, drained)
 	}
+	t.Logf("waiting for and draining the in-flight sweep took %s", time.Since(started))
 	return drained
 }
 
@@ -224,6 +226,9 @@ func pf02WaitForMethods(t *testing.T, ctx context.Context, client *http.Client, 
 		}
 		keys = keys[:0]
 		for _, child := range children {
+			if child.Descriptor.Contract == retainedPointContract {
+				continue
+			}
 			methods, err := pf02ListMembers(ctx, client, child.Node, "method")
 			lastErr = err
 			if err != nil {
@@ -244,22 +249,31 @@ func pf02WaitForMethods(t *testing.T, ctx context.Context, client *http.Client, 
 }
 
 type pf02Member struct {
-	Node driver.NodeID    `json:"node"`
-	Key  driver.MemberKey `json:"key"`
+	Node       driver.NodeID    `json:"node"`
+	Key        driver.MemberKey `json:"key"`
+	Descriptor tree.Descriptor  `json:"descriptor"`
 }
 
 func pf02ListMembers(ctx context.Context, client *http.Client, node driver.NodeID, kind string) ([]pf02Member, error) {
-	var result struct {
-		Members []pf02Member `json:"members"`
-		Next    string       `json:"next"`
-	}
-	err := pf02CallTool(ctx, client, "driver_members_list", map[string]any{
+	args := map[string]any{
 		"namespace": heatingKind, "instance": heatingInstanceKey, "node": node, "kind": kind, "page_size": 100,
-	}, &result)
-	if err == nil && result.Next != "" {
-		return nil, errors.New("fixture member list exceeded one page")
 	}
-	return result.Members, err
+	var members []pf02Member
+	for {
+		var page struct {
+			Cut     tree.CutID   `json:"cut"`
+			Members []pf02Member `json:"members"`
+			Next    string       `json:"next"`
+		}
+		if err := pf02CallTool(ctx, client, "driver_members_list", args, &page); err != nil {
+			return nil, err
+		}
+		members = append(members, page.Members...)
+		if page.Next == "" {
+			return members, nil
+		}
+		args["cut"], args["page_token"] = page.Cut, page.Next
+	}
 }
 
 type pf02RetainedRow struct {
@@ -304,16 +318,21 @@ func pf02CallRegisters(ctx context.Context, client *http.Client, key driver.Memb
 	return rows, nil
 }
 
-func pf02StartGateway(t *testing.T, ctx context.Context, cancel context.CancelFunc, wire *pf02Wire, withController bool) (*http.Client, *gatewaycore.Gateway) {
+func pf02StartGateway(t *testing.T, wire *pf02Wire, withController bool) (context.Context, *http.Client, *gatewaycore.Gateway) {
 	t.Helper()
+	const deadline = 55 * time.Second
 	listener := newM57Listener()
+	listening := make(chan struct{})
 	originalListen := listenHTTPControlPlane
 	originalScan, originalRelease := startDiscoveryScanLoopFn, startGatewayReleaseChecker
 	t.Cleanup(func() {
 		listenHTTPControlPlane = originalListen
 		startDiscoveryScanLoopFn, startGatewayReleaseChecker = originalScan, originalRelease
 	})
-	listenHTTPControlPlane = func(string, string) (net.Listener, error) { return listener, nil }
+	listenHTTPControlPlane = func(string, string) (net.Listener, error) {
+		close(listening)
+		return listener, nil
+	}
 	startGatewayReleaseChecker = func(*releasecheck.Checker, context.Context) {}
 	inventory := newControllerlessSite(t, controllerlessWireTiming)
 	targets := []byte{connectedSiteAddresses.heatSource}
@@ -366,19 +385,38 @@ func pf02StartGateway(t *testing.T, ctx context.Context, cancel context.CancelFu
 	withRuntimeControlTestState(t, &cfg)
 	client := &http.Client{Transport: &http.Transport{DialContext: listener.dial, DisableKeepAlives: true}}
 
+	runCtx, stop := context.WithCancel(context.Background())
+	wire.flight.ctx = runCtx
+	startupStarted := time.Now()
 	done := make(chan struct{})
 	var runErr error
 	go func() {
 		defer close(done)
-		runErr = run(ctx, cfg)
+		runErr = run(runCtx, cfg)
 	}()
 	t.Cleanup(func() {
-		cancel()
+		stop()
 		<-done
 		if runErr != nil {
 			t.Errorf("managed gateway: %v", runErr)
 		}
 	})
+	// Give control-plane startup its own bound so loading the standard MCP
+	// catalog cannot consume the acquisition and consumer deadline.
+	startup, cancelStartup := context.WithTimeout(runCtx, deadline)
+	defer cancelStartup()
+	select {
+	case <-listening:
+		t.Logf("control-plane startup took %s", time.Since(startupStarted))
+	case <-done:
+		t.Fatalf("managed gateway exited before HTTP startup: %v", runErr)
+	case <-startup.Done():
+		t.Fatalf("managed gateway did not start its HTTP listener: %v", startup.Err())
+	}
+	ctx, cancel := context.WithTimeout(runCtx, deadline)
+	t.Cleanup(cancel)
+	// An expired operation must also unblock the paused transport during withdrawal.
+	context.AfterFunc(ctx, stop)
 	select {
 	case gateway := <-discovered:
 		select {
@@ -389,13 +427,13 @@ func pf02StartGateway(t *testing.T, ctx context.Context, cancel context.CancelFu
 		if gateway.Transport == nil || gateway.Transport == wire {
 			t.Fatalf("gateway exposed the fixture directly (%T)", gateway.Transport)
 		}
-		return client, gateway
+		return ctx, client, gateway
 	case <-done:
 		t.Fatalf("managed gateway exited before startup scan: %v", runErr)
 	case <-ctx.Done():
 		t.Fatalf("managed gateway did not start its startup scan: %v", ctx.Err())
 	}
-	return nil, nil
+	return nil, nil, nil
 }
 
 type pf02ToolError struct {
