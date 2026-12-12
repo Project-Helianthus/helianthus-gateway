@@ -798,49 +798,90 @@ func waitLifecycleBackoff(t *testing.T, ctx context.Context, site *host.Site, re
 	}
 }
 
-// A BACKOFF snapshot of the first series that the watcher holds while the
-// journal advances through the admission of the retry it scheduled and the
-// loss of that retry's generation is written before that retry, and never
-// after the loss. The BACKOFF of the loss's own series follows the loss with
-// its own deadline, even when the old snapshot is read again.
-func TestLifecycleLinesStaleBackoffOfAnEarlierSeriesStaysBeforeItsRetry(t *testing.T) {
-	lines, view, output := newRecoveryLinesFixture()
+// lifecycleTwoLossSchedules runs one host lifetime with two losses: the first
+// loss commits retry 1, whose start fails and commits retry 2, and the retry
+// after that is admitted and lost, committing retry 1 again. It returns the
+// three BACKOFF statuses in the order the host showed them.
+func lifecycleTwoLossSchedules(t *testing.T) (lines *recoveryLines, view *driverInstanceView, output *[]string, first, stale, fresh life.Status) {
+	t.Helper()
+	lines, view, output = newRecoveryLinesFixture()
 	policy := recoveryFixturePolicy()
 	policy.InitialDelay, policy.MaxDelay = 300*time.Millisecond, 300*time.Millisecond
 	ctx, site, instances := startRecoveryFixtureHost(t, lines, policy,
 		recoveryFixtureStep{}, recoveryFixtureStep{failure: recoveryFixtureRetryableFailure{}}, recoveryFixtureStep{}, recoveryFixtureStep{})
 	waitRecoveryFixtureAdmission(t, ctx, instances[0])
 	instances[0].lose()
-	stale := waitLifecycleBackoff(t, ctx, site, lines.ref, 2)
+	// The schedule that the first loss committed: retry 1, the ordinal that the
+	// second loss reuses.
+	first = waitLifecycleBackoff(t, ctx, site, lines.ref, 1)
+	stale = waitLifecycleBackoff(t, ctx, site, lines.ref, 2)
 	waitRecoveryFixtureAdmission(t, ctx, instances[2])
 	instances[2].lose()
-	fresh := waitLifecycleBackoff(t, ctx, site, lines.ref, 1)
-	if stale.NextAttemptUTC.Equal(fresh.NextAttemptUTC) {
-		t.Fatalf("both schedules carry the deadline %s", stale.NextAttemptUTC)
+	fresh = waitLifecycleBackoff(t, ctx, site, lines.ref, 1)
+	if stale.NextAttemptUTC.Equal(fresh.NextAttemptUTC) || first.NextAttemptUTC.Equal(fresh.NextAttemptUTC) || first.NextAttemptUTC.Equal(stale.NextAttemptUTC) {
+		t.Fatalf("schedules share a deadline: first=%s stale=%s fresh=%s", first.NextAttemptUTC, stale.NextAttemptUTC, fresh.NextAttemptUTC)
 	}
+	return lines, view, output, first, stale, fresh
+}
 
-	// The journal holds the whole page; the retained snapshot is the older one.
-	lines.now = func() time.Time { return stale.NextAttemptUTC.Add(-100 * time.Millisecond) }
-	lines.refresh(stale)
-	lines.refresh(stale)
-	lines.now = func() time.Time { return fresh.NextAttemptUTC.Add(-100 * time.Millisecond) }
-	lines.refresh(fresh)
-	lines.refresh(fresh)
+func lifecycleBackoffLine(status life.Status) string {
+	return fmt.Sprintf("lifecycle BACKOFF (reason=RETRY_SCHEDULED, next_attempt=%d, next_attempt_at=%s, delay=100ms, phase=fast)",
+		status.NextAttempt, status.NextAttemptUTC.UTC().Format(lifecycleTimeLayout))
+}
 
-	backoff := func(status life.Status, delay string) string {
-		return fmt.Sprintf("lifecycle BACKOFF (reason=RETRY_SCHEDULED, next_attempt=%d, next_attempt_at=%s, delay=%s, phase=fast)",
-			status.NextAttempt, status.NextAttemptUTC.UTC().Format(lifecycleTimeLayout), delay)
-	}
-	requireRecoveryLines(t, view, *output, []string{
-		"connection lost (reason=adapter_connection_lost, generation=11); " + recoveryFixtureSchedule,
-		"recovery attempt 1 (reason=adapter_connection_lost, phase=fast)",
-		`recovery attempt 1 failed (class=dial_refused, error="connect: connection refused")`,
-		backoff(stale, "100ms"),
-		"recovery attempt 2 (reason=retry_after_dial_refused, phase=fast)",
-		"recovery attempt 2 reconnected (generation=33); awaiting admission",
-		"recovered on attempt 2 (generation=33)",
-		"connection lost (reason=adapter_connection_lost, generation=33); " + recoveryFixtureSchedule,
-		backoff(fresh, "100ms"),
+// A BACKOFF snapshot of the first series that the watcher holds while the
+// journal advances through the admission of the retry it scheduled and the
+// loss of that retry's generation is written before that retry, and never
+// after the loss. The BACKOFF of the loss's own series follows the loss with
+// its own deadline, even when the old snapshot is read again.
+func TestLifecycleLinesStaleBackoffOfAnEarlierSeriesStaysBeforeItsRetry(t *testing.T) {
+	t.Run("retry after a failed start", func(t *testing.T) {
+		lines, view, output, _, stale, fresh := lifecycleTwoLossSchedules(t)
+		// The journal holds the whole page; the retained snapshot is the older one.
+		lines.now = func() time.Time { return stale.NextAttemptUTC.Add(-100 * time.Millisecond) }
+		lines.refresh(stale)
+		lines.refresh(stale)
+		lines.now = func() time.Time { return fresh.NextAttemptUTC.Add(-100 * time.Millisecond) }
+		lines.refresh(fresh)
+		lines.refresh(fresh)
+
+		requireRecoveryLines(t, view, *output, []string{
+			"connection lost (reason=adapter_connection_lost, generation=11); " + recoveryFixtureSchedule,
+			"recovery attempt 1 (reason=adapter_connection_lost, phase=fast)",
+			`recovery attempt 1 failed (class=dial_refused, error="connect: connection refused")`,
+			lifecycleBackoffLine(stale),
+			"recovery attempt 2 (reason=retry_after_dial_refused, phase=fast)",
+			"recovery attempt 2 reconnected (generation=33); awaiting admission",
+			"recovered on attempt 2 (generation=33)",
+			"connection lost (reason=adapter_connection_lost, generation=33); " + recoveryFixtureSchedule,
+			lifecycleBackoffLine(fresh),
+		})
+	})
+
+	// The schedule that the first loss committed is the only status the watcher
+	// holds while the journal already shows the retry's failure, the next retry's
+	// admission and the second loss: it precedes the retry it scheduled, and the
+	// second loss's schedule, which reuses its ordinal 1, follows the second loss.
+	t.Run("coalesced schedule of the first loss", func(t *testing.T) {
+		lines, view, output, first, _, fresh := lifecycleTwoLossSchedules(t)
+		lines.now = func() time.Time { return first.NextAttemptUTC.Add(-100 * time.Millisecond) }
+		lines.refresh(first)
+		lines.refresh(first)
+		lines.now = func() time.Time { return fresh.NextAttemptUTC.Add(-100 * time.Millisecond) }
+		lines.refresh(fresh)
+		lines.refresh(fresh)
+
+		requireRecoveryLines(t, view, *output, []string{
+			"connection lost (reason=adapter_connection_lost, generation=11); " + recoveryFixtureSchedule,
+			lifecycleBackoffLine(first),
+			"recovery attempt 1 (reason=adapter_connection_lost, phase=fast)",
+			`recovery attempt 1 failed (class=dial_refused, error="connect: connection refused")`,
+			"recovery attempt 2 (reason=retry_after_dial_refused, phase=fast)",
+			"recovery attempt 2 reconnected (generation=33); awaiting admission",
+			"recovered on attempt 2 (generation=33)",
+			"connection lost (reason=adapter_connection_lost, generation=33); " + recoveryFixtureSchedule,
+			lifecycleBackoffLine(fresh),
+		})
 	})
 }
 
