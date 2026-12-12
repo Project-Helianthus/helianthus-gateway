@@ -547,20 +547,25 @@ func TestLifecycleLinesFailedUnitQueuedBeforeShutdownIsWritten(t *testing.T) {
 				mu      sync.Mutex
 				output  []string
 				factory *unitFixtureFactory
-				first   = true
+				calls   int
 			)
 			watchCtx, stop := context.WithCancel(context.Background())
 			lines.logf = func(format string, args ...any) {
 				mu.Lock()
 				output = append(output, fmt.Sprintf(format, args...))
-				held := first
-				first = false
+				calls++
+				call := calls
 				mu.Unlock()
-				if held {
+				switch call {
+				case 1:
 					// The watcher is inside its output: the driver reports a
 					// unit, then the gateway shuts down.
 					factory.instance(0).late("unit-b")
 					stop()
+				case 2:
+					// The watcher is inside its final output: the unit comes
+					// from the start-up work that the host's close joins.
+					factory.instance(0).late("unit-c")
 				}
 			}
 			ctx, site, f, instances := startUnitFixtureHost(t, lines, [][]string{{"unit-a"}}, nil, recoveryFixtureStep{})
@@ -578,10 +583,13 @@ func TestLifecycleLinesFailedUnitQueuedBeforeShutdownIsWritten(t *testing.T) {
 				t.Fatal(ctx.Err())
 			}
 			stop()
+			// The shutdown writes what the watcher's last read missed, once.
+			lines.drain()
+			lines.drain()
 			mu.Lock()
 			got := taskFailureLines(output)
 			mu.Unlock()
-			want := []string{unitFailureLine("unit-a", 11), unitFailureLine("unit-b", 11)}
+			want := []string{unitFailureLine("unit-a", 11), unitFailureLine("unit-b", 11), unitFailureLine("unit-c", 11)}
 			if !slices.Equal(got, want) {
 				t.Fatalf("task lines:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 			}

@@ -93,10 +93,17 @@ func newScriptedEndpoint(t *testing.T, stream bool) *scriptedEndpoint {
 	return endpoint
 }
 
+// bound returns the address the endpoint listens on or last listened on.
+func (endpoint *scriptedEndpoint) bound() string {
+	endpoint.mu.Lock()
+	defer endpoint.mu.Unlock()
+	return endpoint.address
+}
+
 // open (re)binds the endpoint's address and accepts sessions.
 func (endpoint *scriptedEndpoint) open() {
 	endpoint.t.Helper()
-	listener, err := net.Listen("tcp", endpoint.address)
+	listener, err := net.Listen("tcp", endpoint.bound())
 	if err != nil {
 		endpoint.t.Fatalf("listen scripted endpoint: %v", err)
 	}

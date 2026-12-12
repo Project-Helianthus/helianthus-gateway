@@ -387,12 +387,19 @@ func (shell *gatewayProcessShell) acquireSemRegHost() error {
 	}
 	shell.semregHost = assembly
 	watchCtx, stopWatch := context.WithCancel(shell.ctx)
+	var followed chan struct{}
 	shell.onShutdown("semreg host", func(result error) error {
 		stopWatch()
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := assembly.Close(closeCtx); err != nil {
 			log.Printf("semreg host close: %v", err)
+		}
+		if followed != nil {
+			// The close joined the driver's start-up work: a unit it reported
+			// after the watcher's last read is written once the watcher ended.
+			<-followed
+			recovery.drain()
 		}
 		return result
 	})
@@ -414,7 +421,11 @@ func (shell *gatewayProcessShell) acquireSemRegHost() error {
 		return fmt.Errorf("semreg host: %w", err)
 	}
 	if recovery != nil {
-		go recovery.follow(watchCtx, assembly.site)
+		followed = make(chan struct{})
+		go func() {
+			defer close(followed)
+			recovery.follow(watchCtx, assembly.site)
+		}()
 	}
 	return nil
 }

@@ -241,6 +241,19 @@ func (l *recoveryLines) follow(ctx context.Context, site *host.Site) {
 	}
 }
 
+// drain writes the failed units that the driver reported after the last read
+// of follow: the host's close joins the driver's start-up work only after the
+// watcher ended. The caller waits for follow to return and for the host to
+// close, so no other writer is running and every native owner has stopped.
+func (l *recoveryLines) drain() {
+	l.mu.Lock()
+	l.failureLines(life.Status{ObservedState: life.ObservedStopped})
+	output := l.output
+	l.output = nil
+	l.mu.Unlock()
+	l.emit(output)
+}
+
 func (l *recoveryLines) refreshLocked(status life.Status) (<-chan struct{}, []string) {
 	page := l.journal.Read(l.cursor)
 	l.cursor = page.Next
