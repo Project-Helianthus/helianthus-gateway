@@ -269,6 +269,9 @@ type unitFixtureFactory struct {
 	// during runs inside the Start of the instance of the same index, after
 	// its generation began.
 	during map[int]func()
+	// before names the units that the instance of the same index reports from
+	// inside its Start, before it calls Started.
+	before [][]string
 	built  []*unitFixtureInstance
 	attach error
 }
@@ -285,6 +288,9 @@ func (f *unitFixtureFactory) Construct(ctx context.Context, plan driver.Instance
 		instance.inline = f.script[len(f.built)]
 	}
 	instance.during = f.during[len(f.built)]
+	if len(f.before) > len(f.built) {
+		instance.before = f.before[len(f.built)]
+	}
 	f.built = append(f.built, instance)
 	return instance, nil
 }
@@ -307,12 +313,16 @@ type unitFixtureInstance struct {
 	*recoveryFixtureInstance
 	hook   func(string, error)
 	inline []string
+	before []string
 	during func()
 }
 
 // Start reports the scripted units after the embedded start, as the driver
 // does for a unit that fails while its start returns.
 func (i *unitFixtureInstance) Start(ctx context.Context, session driver.Session) error {
+	for _, name := range i.before {
+		i.hook(name, errors.New("synthetic "+name))
+	}
 	err := i.recoveryFixtureInstance.Start(ctx, session)
 	for _, name := range i.inline {
 		i.hook(name, errors.New("synthetic "+name))
@@ -443,6 +453,58 @@ func TestLifecycleLinesFailedUnitOfAFailedStartWritesNoTaskLine(t *testing.T) {
 		"recovery attempt 1 reconnected (generation=22); awaiting admission",
 		"recovered on attempt 1 (generation=22)",
 		"lifecycle RUNNING (generation=22, recovered)",
+	})
+}
+
+// The driver may report a unit before it calls Started. When that start
+// succeeds and is admitted, the failure is written once with the native
+// generation the start then received.
+func TestLifecycleLinesFailedUnitReportedBeforeStartedIsWrittenWithItsGeneration(t *testing.T) {
+	lines, _, output := lifecycleFixture()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	base := &recoveryFixtureFactory{ref: lines.ref, policy: recoveryFixturePolicy(), pending: make(chan *recoveryFixtureInstance, 1)}
+	fixture := &recoveryFixtureInstance{lines: lines, generation: 11, returned: make(chan struct{}), loss: make(chan struct{})}
+	base.pending <- fixture
+	factory := &unitFixtureFactory{recoveryFixtureFactory: base, before: [][]string{{"unit-early"}}}
+	site, err := host.Open(ctx, host.Config{
+		StateDir: t.TempDir(), Instances: []host.InstanceConfig{{Kind: lines.ref.Driver, Instance: lines.ref.Instance, Enabled: true}},
+	}, recoveryLogFactory{Factory: factory, lines: lines, lent: func(string) bool { return false }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := site.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := site.Start(lines.context(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	waitRecoveryFixtureAdmission(t, ctx, fixture)
+	running := waitRecoveryFixtureState(t, ctx, site, lines.ref, life.ObservedRunning)
+	lines.refresh(running)
+	lines.refresh(running)
+	requireOutputLines(t, taskFailureLines(*output), []string{unitFailureLine("unit-early", 11)})
+}
+
+// An admitted generation that is lost into a safety quarantine before the
+// watcher's first read still ran: the loss line is followed by the FAILED line
+// and the restart request.
+func TestLifecycleLinesFirstReadAfterAdmissionAndQuarantineWritesFailedLine(t *testing.T) {
+	lines, view, output := lifecycleFixture()
+	first := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
+	lines.Started(11)
+	lines.Lost("adapter_connection_lost", 11)
+	lines.finish(first, false)
+	first.admitted, first.lost, first.retired = true, true, true
+	failed := lifecycleRunning()
+	failed.ObservedState, failed.Reason, failed.SafetyQuarantined = life.ObservedFailed, "CLOSE_UNCONFIRMED", true
+	lines.refresh(failed)
+	lines.refresh(failed)
+	requireRecoveryLines(t, view, *output, []string{
+		lifecycleLossLine,
+		"lifecycle FAILED (reason=CLOSE_UNCONFIRMED, safety_quarantined=true); retrying cannot heal this condition, automatic recovery ended, request helianthus_runtime_restart once it is corrected",
 	})
 }
 

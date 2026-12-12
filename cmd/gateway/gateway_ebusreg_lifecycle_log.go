@@ -37,6 +37,9 @@ type lifecycleLog struct {
 	// recovered is the epoch whose latest admitted generation has a recovered
 	// line written and no RUNNING line yet.
 	recovered life.SourceEpoch
+	// ran is the epoch of the latest generation the host admitted: the epoch
+	// has been native even if the watcher never sampled RUNNING.
+	ran life.SourceEpoch
 }
 
 // noteRetry records that the epoch's opening start failed into a scheduled retry.
@@ -57,6 +60,9 @@ func (l *recoveryLines) lifecycleLines(status life.Status) {
 	}
 	if !c.engaged && c.retried == status.Epoch {
 		c.engaged, c.last = true, lifecycleObservation{}
+	}
+	if c.ran != "" && c.ran == status.Epoch {
+		c.engaged = true
 	}
 	if c.recovered != "" && c.recovered == status.Epoch {
 		// A recovered line was written: the epoch ran, even if the watch
@@ -171,24 +177,24 @@ func (l *recoveryLines) admissionPending() bool {
 
 // unitFailure is a start-up unit that the driver reported failed.
 type unitFailure struct {
-	attempt    *recoveryAttempt
-	name       string
-	err        error
-	generation int
+	attempt *recoveryAttempt
+	name    string
+	err     error
 }
 
 // unitFailed records the failure that the driver's hook reports for the
-// instance. It does not call the host and does not log. A failure that
-// accompanies a start that did not succeed has no native generation: the
-// start's own failure line names it.
+// instance. It does not call the host and does not log. The driver may report
+// a unit before it calls Started, so the generation is read when the line is
+// written: a failure of a start that did not succeed has none, and the start's
+// own failure line names it.
 func (l *recoveryLines) unitFailed(owner *recoveryLogInstance, name string, err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	attempt := owner.attempt
-	if attempt == nil || attempt.generation == 0 {
+	if attempt == nil {
 		return
 	}
-	l.failures = append(l.failures, unitFailure{attempt: attempt, name: name, err: err, generation: attempt.generation})
+	l.failures = append(l.failures, unitFailure{attempt: attempt, name: name, err: err})
 	select {
 	case l.wake <- struct{}{}:
 	default:
@@ -202,14 +208,18 @@ func (l *recoveryLines) failureLines(status life.Status) {
 	for _, failure := range l.failures {
 		attempt := failure.attempt
 		gone := l.byStart[attempt.start] != attempt
-		if attempt.lent {
+		if !attempt.finished {
+			kept = append(kept, failure)
+			continue
+		}
+		if attempt.lent || attempt.generation == 0 {
 			continue
 		}
 		if !gone && (!attempt.printedStart || (!attempt.admitted && !attempt.retired && !attempt.lost && !settled)) {
 			kept = append(kept, failure)
 			continue
 		}
-		l.output = append(l.output, generationTaskFailureLine(failure.name, uint64(failure.generation), failure.err))
+		l.output = append(l.output, generationTaskFailureLine(failure.name, uint64(attempt.generation), failure.err))
 	}
 	clear(l.failures[len(kept):])
 	l.failures = kept

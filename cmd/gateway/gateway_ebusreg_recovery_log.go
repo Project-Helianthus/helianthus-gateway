@@ -350,6 +350,11 @@ func (l *recoveryLines) render(attempt, next *recoveryAttempt, status life.Statu
 	}
 	if attempt.admitted && attempt.generation != 0 {
 		l.lifecycle.admitted = attempt.generation
+		if attempt.lost || attempt.retired {
+			// The generation ran and ended before the watcher may have read
+			// RUNNING: its epoch is engaged for the terminal lines.
+			l.lifecycle.ran = attempt.start.Epoch
+		}
 	}
 	if attempt.lost && attempt.trigger != "" {
 		l.printf("connection lost (reason=%s, generation=%d); %s", attempt.trigger, attempt.generation, recoverySchedule(attempt.policy))
