@@ -258,6 +258,7 @@ func (l *recoveryLines) renderPage(page life.AdmissionPage, status life.Status) 
 		l.queue = nil
 		l.resetSeries()
 		l.starts = 0
+		l.lifecycle.admitted, l.lifecycle.recovered = 0, ""
 		return
 	}
 	l.recordDecisions(page.Events)
@@ -341,6 +342,7 @@ func (l *recoveryLines) render(attempt, next *recoveryAttempt, status life.Statu
 	if attempt.admitted && !attempt.earlyLoss && !attempt.printedAdmission {
 		if l.awaiting {
 			l.printf("recovered on attempt %d (generation=%d)", l.attempts, attempt.generation)
+			l.lifecycle.recovered = attempt.start.Epoch
 		}
 		l.resetSeries()
 		l.starts = 0

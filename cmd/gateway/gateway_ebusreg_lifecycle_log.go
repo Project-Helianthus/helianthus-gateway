@@ -34,6 +34,9 @@ type lifecycleLog struct {
 	budget  int
 	// admitted is the generation of the latest start the host admitted.
 	admitted int
+	// recovered is the epoch whose latest admitted generation has a recovered
+	// line written and no RUNNING line yet.
+	recovered life.SourceEpoch
 }
 
 // noteRetry records that the epoch's opening start failed into a scheduled retry.
@@ -55,6 +58,11 @@ func (l *recoveryLines) lifecycleLines(status life.Status) {
 	if !c.engaged && c.retried == status.Epoch {
 		c.engaged, c.last = true, lifecycleObservation{}
 	}
+	if c.recovered != "" && c.recovered == status.Epoch {
+		// A recovered line was written: the epoch ran, even if the watch
+		// never saw the BACKOFF between.
+		c.engaged = true
+	}
 	if l.startsPending() {
 		return
 	}
@@ -63,6 +71,14 @@ func (l *recoveryLines) lifecycleLines(status life.Status) {
 		observed.nextAttempt, observed.nextAt = status.NextAttempt, status.NextAttemptUTC.UTC()
 	}
 	if observed.same(c.last) {
+		// The epoch ran, and a recovery the watch never saw as BACKOFF
+		// still owes the RUNNING line of its recovered generation.
+		if status.ObservedState == life.ObservedRunning {
+			c.engaged = true
+			if c.recovered == status.Epoch && !l.admissionPending() {
+				l.printRunningRecovered()
+			}
+		}
 		return
 	}
 	switch status.ObservedState {
@@ -74,7 +90,7 @@ func (l *recoveryLines) lifecycleLines(status life.Status) {
 			if l.admissionPending() {
 				return
 			}
-			l.printf("lifecycle RUNNING (generation=%d, recovered)", c.admitted)
+			l.printRunningRecovered()
 		}
 		c.engaged = true
 	case life.ObservedDegraded:
@@ -93,6 +109,18 @@ func (l *recoveryLines) lifecycleLines(status life.Status) {
 		return
 	}
 	c.last = observed
+}
+
+// printRunningRecovered writes the RUNNING line of the latest admitted
+// generation. After a journal gap no admission is known, and no line is
+// written rather than one that names a generation the host did not admit.
+func (l *recoveryLines) printRunningRecovered() {
+	c := &l.lifecycle
+	c.recovered = ""
+	if c.admitted == 0 {
+		return
+	}
+	l.printf("lifecycle RUNNING (generation=%d, recovered)", c.admitted)
 }
 
 func (l *recoveryLines) printLifecycleBackoff(observed lifecycleObservation) {

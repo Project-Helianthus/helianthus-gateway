@@ -182,6 +182,60 @@ func TestLifecycleLinesDegradedAndFailedAfterAnEngagedEpoch(t *testing.T) {
 	})
 }
 
+// An epoch that opened RUNNING ran: a direct transition to FAILED, with no
+// BACKOFF or DEGRADED between, still writes the failure and the restart request.
+func TestLifecycleLinesRunningThenFailedDirectlyWritesTheFailedLine(t *testing.T) {
+	lines, view, output := lifecycleFixture()
+	lines.refresh(lifecycleRunning())
+	failed := lifecycleRunning()
+	failed.ObservedState, failed.Reason, failed.SafetyQuarantined = life.ObservedFailed, "CLOSE_UNCONFIRMED", true
+	lines.refresh(failed)
+	lines.refresh(failed)
+	requireRecoveryLines(t, view, *output, []string{
+		"lifecycle FAILED (reason=CLOSE_UNCONFIRMED, safety_quarantined=true); retrying cannot heal this condition, automatic recovery ended, request helianthus_runtime_restart once it is corrected",
+	})
+}
+
+// A recovery whose intermediate states the watch coalesced leaves the status
+// RUNNING/NONE as before the loss; the replacement still gets its RUNNING line
+// after its recovered line.
+func TestLifecycleLinesCoalescedRecoveryWritesRunningAfterRecovered(t *testing.T) {
+	lines, view, output := lifecycleFixture()
+	lines.refresh(lifecycleRunning())
+	first := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
+	lines.Started(11)
+	lines.finish(first, false)
+	first.admitted = true
+	lines.refresh(lifecycleRunning())
+	lines.Lost("adapter_connection_lost", 11)
+	first.lost, first.retired = true, true
+	second := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
+	lines.Started(22)
+	lines.finish(second, false)
+	second.admitted = true
+	lines.refresh(lifecycleRunning())
+	lines.refresh(lifecycleRunning())
+	requireRecoveryLines(t, view, *output, []string{
+		lifecycleLossLine,
+		"recovery attempt 1 (reason=adapter_connection_lost, phase=fast)",
+		"recovery attempt 1 reconnected (generation=22); awaiting admission",
+		"recovered on attempt 1 (generation=22)",
+		"lifecycle RUNNING (generation=22, recovered)",
+	})
+}
+
+// After the admission journal overran, nothing establishes which generation the
+// replacement is: the RUNNING line is not written with an older one.
+func TestLifecycleLinesGapAfterBackoffWritesNoRunningWithoutAdmission(t *testing.T) {
+	lines, view, output := lifecycleFixture()
+	lifecycleLostGeneration(lines)
+	lines.mu.Lock()
+	lines.renderPage(life.AdmissionPage{Gap: true}, lifecycleBackoff(1, 1500*time.Millisecond))
+	lines.mu.Unlock()
+	lines.refresh(lifecycleRunning())
+	requireRecoveryLines(t, view, *output, []string{lifecycleLossLine, lifecycleFirstBackoff})
+}
+
 // An opening start that the host refused for good never ran in its epoch, so
 // it has no lifecycle line: the start attempt line names it.
 func TestLifecycleLinesOpeningFailureWithoutRetryWritesNoFailedLine(t *testing.T) {
