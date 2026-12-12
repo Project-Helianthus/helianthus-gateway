@@ -220,6 +220,28 @@ func waitRecoveryFixtureState(t *testing.T, ctx context.Context, site *host.Site
 	}
 }
 
+func requireRecoveryFixtureDecision(t *testing.T, ctx context.Context, site *host.Site, ref life.Ref, method life.Method, revision life.DesiredRevision) {
+	t.Helper()
+	// STOPPED can be published before the terminal work slot is pruned.
+	ticker := time.NewTicker(2 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		_, err := site.SetDesired(ctx, ref, method, revision)
+		if err == nil {
+			return
+		}
+		var refusal *life.Refusal
+		if !errors.As(err, &refusal) || refusal.Code != life.RefusalTransitionBusy {
+			t.Fatalf("%s at desired revision %d: %v", method, revision, err)
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("waiting for %s at desired revision %d: %v (last refusal: %v)", method, revision, ctx.Err(), err)
+		case <-ticker.C:
+		}
+	}
+}
+
 const recoveryFixtureSchedule = "recovery continues while desired RUNNING (5 fast attempts, then backoff from 1s doubling to 5m0s)"
 const recoveryFixtureBootFailure = `start attempt 1 failed (class=dial_refused, error="connect: connection refused")`
 
@@ -298,9 +320,7 @@ func TestRecoveryLinesExplicitStopEndsSeries(t *testing.T) {
 			if method == life.MethodStop {
 				stopped := waitRecoveryFixtureState(t, ctx, site, lines.ref, life.ObservedStopped)
 				lines.refresh(stopped)
-				if _, err := site.SetDesired(ctx, lines.ref, life.MethodStart, stopped.DesiredRevision); err != nil {
-					t.Fatal(err)
-				}
+				requireRecoveryFixtureDecision(t, ctx, site, lines.ref, life.MethodStart, stopped.DesiredRevision)
 			}
 			waitRecoveryFixtureStart(t, ctx, instances[1])
 			running := waitRecoveryFixtureState(t, ctx, site, lines.ref, life.ObservedRunning)
@@ -359,9 +379,7 @@ func TestRecoveryLinesBootOrdinalResetsAfterUnobservedStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	stopped := waitRecoveryFixtureState(t, ctx, site, lines.ref, life.ObservedStopped)
-	if _, err := site.SetDesired(ctx, lines.ref, life.MethodStart, stopped.DesiredRevision); err != nil {
-		t.Fatal(err)
-	}
+	requireRecoveryFixtureDecision(t, ctx, site, lines.ref, life.MethodStart, stopped.DesiredRevision)
 	second := waitRecoveryFixtureState(t, ctx, site, lines.ref, life.ObservedFailed)
 	if first.Epoch == second.Epoch {
 		t.Fatalf("STOP followed by START reused epoch %q", first.Epoch)
