@@ -685,3 +685,95 @@ func TestLifecycleLinesDrainWritesTheFailedUnitOfAStartTheWatcherNeverRendered(t
 	lines.drain()
 	requireOutputLines(t, taskFailureLines(*output), []string{unitFailureLine("unit-z", 11)})
 }
+
+// A BACKOFF status read before the journal page, while the page already holds
+// the retry that the BACKOFF scheduled, is written before that retry's lines.
+func TestLifecycleLinesStaleBackoffPrecedesTheAttemptItScheduled(t *testing.T) {
+	lines, view, output := lifecycleFixture()
+	first := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
+	lines.Started(11)
+	lines.Lost("adapter_connection_lost", 11)
+	lines.finish(first, false)
+	first.admitted, first.lost, first.retired = true, true, true
+	second := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
+	lines.Started(22)
+	lines.finish(second, false)
+	second.admitted = true
+	// The retained snapshot is the scheduled BACKOFF; the journal already holds
+	// the admission of its replacement.
+	lines.refresh(lifecycleBackoff(1, 1500*time.Millisecond))
+	lines.refresh(lifecycleRunning())
+	requireRecoveryLines(t, view, *output, []string{
+		lifecycleLossLine,
+		lifecycleFirstBackoff,
+		"recovery attempt 1 (reason=adapter_connection_lost, phase=fast)",
+		"recovery attempt 1 reconnected (generation=22); awaiting admission",
+		"recovered on attempt 1 (generation=22)",
+		"lifecycle RUNNING (generation=22, recovered)",
+	})
+}
+
+// The BACKOFF of a later series is not moved before the attempts of an earlier
+// series that the same page holds.
+func TestLifecycleLinesBackoffStaysAfterTheLossOfItsOwnSeries(t *testing.T) {
+	lines, _, output := lifecycleFixture()
+	first := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
+	lines.Started(11)
+	lines.Lost("adapter_connection_lost", 11)
+	lines.finish(first, false)
+	first.admitted, first.lost, first.retired = true, true, true
+	second := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
+	lines.Started(22)
+	lines.Lost("adapter_connection_lost", 22)
+	lines.finish(second, false)
+	second.admitted, second.lost, second.retired = true, true, true
+	lines.refresh(lifecycleBackoff(1, 1500*time.Millisecond))
+	got := *output
+	backoff := indexOfLine(got, "lifecycle BACKOFF")
+	attempt := indexOfLine(got, "recovery attempt 1 (")
+	lastLoss := -1
+	for index, line := range got {
+		if strings.Contains(line, "connection lost (reason=adapter_connection_lost, generation=22)") {
+			lastLoss = index
+		}
+	}
+	if backoff < 0 || attempt < 0 || lastLoss < 0 || backoff < lastLoss {
+		t.Fatalf("backoff=%d attempt=%d lastLoss=%d\n%s", backoff, attempt, lastLoss, strings.Join(got, "\n"))
+	}
+}
+
+// A start the host refused leaves no watcher: the shutdown still writes the
+// unit that an instance reported.
+func TestLifecycleLinesCloseOutWritesUnitsWithoutAWatcher(t *testing.T) {
+	lines, _, output := lifecycleFixture()
+	attempt := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
+	lines.Started(11)
+	lines.unitFailed(&recoveryLogInstance{lines: lines, attempt: attempt}, "unit-y", errors.New("synthetic unit-y"))
+	lines.finish(attempt, false)
+	attempt.admitted = true
+	lines.closeOut(nil)
+	lines.closeOut(nil)
+	requireOutputLines(t, taskFailureLines(*output), []string{unitFailureLine("unit-y", 11)})
+
+	// With a watcher, the close-out waits for it.
+	lines, _, output = lifecycleFixture()
+	attempt = lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
+	lines.Started(11)
+	lines.unitFailed(&recoveryLogInstance{lines: lines, attempt: attempt}, "unit-w", errors.New("synthetic unit-w"))
+	lines.finish(attempt, false)
+	attempt.admitted = true
+	followed := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		lines.closeOut(followed)
+	}()
+	select {
+	case <-done:
+		t.Fatal("close-out did not wait for the watcher")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(followed)
+	<-done
+	requireOutputLines(t, taskFailureLines(*output), []string{unitFailureLine("unit-w", 11)})
+}

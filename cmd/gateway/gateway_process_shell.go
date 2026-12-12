@@ -395,11 +395,8 @@ func (shell *gatewayProcessShell) acquireSemRegHost() error {
 		if err := assembly.Close(closeCtx); err != nil {
 			log.Printf("semreg host close: %v", err)
 		}
-		if followed != nil {
-			// The close joined the driver's start-up work: a unit it reported
-			// after the watcher's last read is written once the watcher ended.
-			<-followed
-			recovery.drain()
+		if recovery != nil {
+			recovery.closeOut(followed)
 		}
 		return result
 	})

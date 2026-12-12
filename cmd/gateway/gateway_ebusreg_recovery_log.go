@@ -254,6 +254,18 @@ func (l *recoveryLines) drain() {
 	l.emit(output)
 }
 
+// closeOut is the shutdown's last write, after the host's close joined the
+// driver's start-up work: a unit it reported after the watcher's last read is
+// written once the watcher ended. A start the host refused leaves no watcher
+// (followed is nil), and the units its instances reported are written all the
+// same.
+func (l *recoveryLines) closeOut(followed <-chan struct{}) {
+	if followed != nil {
+		<-followed
+	}
+	l.drain()
+}
+
 func (l *recoveryLines) refreshLocked(status life.Status) (<-chan struct{}, []string) {
 	page := l.journal.Read(l.cursor)
 	l.cursor = page.Next

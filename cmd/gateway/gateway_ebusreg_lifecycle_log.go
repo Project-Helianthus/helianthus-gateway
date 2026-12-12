@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
@@ -134,6 +136,33 @@ func (l *recoveryLines) printLifecycleBackoff(observed lifecycleObservation) {
 		l.printf("lifecycle BACKOFF (reason=%s)", observed.reason)
 		return
 	}
+	line := l.backoffLine(observed)
+	// The status may have been read before the journal page: the page then
+	// already holds the attempt that this BACKOFF scheduled. The line precedes
+	// that attempt's lines, within the series that the page's latest loss or
+	// start failure opened.
+	attempt := fmt.Sprintf("%s: recovery attempt %d (", l.prefix, observed.nextAttempt)
+	at := -1
+	for index := len(l.output) - 1; index >= 0; index-- {
+		text := l.output[index]
+		if strings.HasPrefix(text, attempt) {
+			at = index
+			break
+		}
+		if strings.HasPrefix(text, l.prefix+": connection lost (") || strings.HasPrefix(text, l.prefix+": start attempt ") {
+			break
+		}
+	}
+	if at < 0 {
+		l.output = append(l.output, line)
+		return
+	}
+	l.output = append(l.output, "")
+	copy(l.output[at+1:], l.output[at:])
+	l.output[at] = line
+}
+
+func (l *recoveryLines) backoffLine(observed lifecycleObservation) string {
 	delay := observed.nextAt.Sub(l.clock())
 	if delay < 0 {
 		delay = 0
@@ -142,8 +171,8 @@ func (l *recoveryLines) printLifecycleBackoff(observed lifecycleObservation) {
 	if observed.nextAttempt <= l.lifecycle.budget {
 		phase = "fast"
 	}
-	l.printf("lifecycle BACKOFF (reason=%s, next_attempt=%d, next_attempt_at=%s, delay=%s, phase=%s)",
-		observed.reason, observed.nextAttempt, observed.nextAt.Format(lifecycleTimeLayout), delay.Round(time.Millisecond), phase)
+	return fmt.Sprintf("%s: lifecycle BACKOFF (reason=%s, next_attempt=%d, next_attempt_at=%s, delay=%s, phase=%s)",
+		l.prefix, observed.reason, observed.nextAttempt, observed.nextAt.Format(lifecycleTimeLayout), delay.Round(time.Millisecond), phase)
 }
 
 func (l *recoveryLines) clock() time.Time {
