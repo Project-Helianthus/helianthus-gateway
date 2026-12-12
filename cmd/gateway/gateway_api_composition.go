@@ -198,7 +198,8 @@ func (api *gatewayAPIComposition) composeGateway() error {
 func (api *gatewayAPIComposition) composeGraphQLBuilder() {
 	cfg, shell, gateway := api.cfg, api.shell, api.gateway
 	shell.acquire("graphql builder")
-	builder := graphql.NewBuilder(gateway.Registry, nil)
+	readers := gatewayReaders(gateway.Registry, gateway.Router, &shell.adapterStatus, heatingFactory())
+	builder := graphql.NewBuilder(readerSnapshots(readers.registry, mcp.Registry.IterateSnapshots), nil)
 	shell.adapterStatus.bindLegacyDriver(shell.ebusDriver)
 	shell.adapterStatus.legacySource = newManagedEBusSourceProvider(shell.ebusDriver, builder.AdmittedMutationSource)
 	liveAdmittedEBusSource := shell.adapterStatus.admittedSource

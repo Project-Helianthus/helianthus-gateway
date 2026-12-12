@@ -470,6 +470,7 @@ type SemanticProvider interface {
 type Server struct {
 	registry                    Registry
 	invoker                     Invoker
+	readerSource                func() (Registry, Invoker)
 	statusProvider              StatusProvider
 	bus                         BusObservabilityProvider
 	identificationEvidence      IdentificationEvidenceProvider
@@ -921,6 +922,24 @@ func (s *Server) admittedRPCSource() (byte, bool) {
 		return s.rpcSourceProvider()
 	}
 	return s.rpcSource, s.rpcSourceAdmitted
+}
+
+// SetReaderSource installs the live registry and router source before serving.
+func (s *Server) SetReaderSource(source func() (Registry, Invoker)) {
+	s.readerSource = source
+}
+
+// CurrentRegistry returns the registry for the current request.
+func (s *Server) CurrentRegistry() Registry {
+	registry, _ := s.currentReaders()
+	return registry
+}
+
+func (s *Server) currentReaders() (Registry, Invoker) {
+	if s.readerSource == nil {
+		return s.registry, s.invoker
+	}
+	return s.readerSource()
 }
 
 func (s *Server) Handler() http.Handler {
@@ -1438,10 +1457,11 @@ func (s *Server) handleToolsCall(ctx context.Context, params json.RawMessage) (a
 		}
 		return callToolResultText(mustJSON(newToolEnvelopeWithConsistency(methods, nil, consistency)), false), nil
 	case toolInvokeV1Name:
-		if s.invoker == nil {
+		registry, invoker := s.currentReaders()
+		if invoker == nil {
 			return nil, rpcErrorInternal("server missing invoker")
 		}
-		policy, err := s.enforceInvokeV1Safety(call.Arguments)
+		policy, err := enforceInvokeV1Safety(registry, call.Arguments)
 		if err != nil {
 			return callToolResultText(mustJSON(newToolEnvelope(nil, err)), true), nil
 		}
@@ -1476,7 +1496,7 @@ func (s *Server) handleToolsCall(ctx context.Context, params json.RawMessage) (a
 		}
 		defer cancel()
 
-		out, err := s.invoke(invokeCtx, call.Arguments)
+		out, err := s.invoke(invokeCtx, registry, invoker, call.Arguments)
 		if err != nil {
 			return callToolResultText(mustJSON(newToolEnvelope(nil, err)), true), nil
 		}
@@ -1735,6 +1755,7 @@ func (s *Server) captureSnapshot() (snapshotID string, createdAt time.Time, err 
 	now := time.Now().UTC()
 	bus := s.snapshotBusObservability(nil)
 	watch := s.snapshotWatchSummary(nil)
+	registry := s.CurrentRegistry()
 	snapshot := snapshotState{
 		id:             id,
 		createdAt:      now,
@@ -1757,8 +1778,8 @@ func (s *Server) captureSnapshot() (snapshotID string, createdAt time.Time, err 
 		system:         s.snapshotSystem(nil),
 		schedules:      s.snapshotSchedules(nil),
 		adapterInfo:    s.snapshotAdapterInfo(nil),
-		devices:        s.listDevices(nil),
-		addressSlots:   s.snapshotAddressSlots(),
+		devices:        listLiveDevices(registry),
+		addressSlots:   snapshotAddressSlots(registry),
 	}
 
 	s.snapshotMu.Lock()
@@ -1987,6 +2008,10 @@ func classifyToolError(err error) (code string, retriable bool, sourceLayer stri
 }
 
 func (s *Server) enforceInvokeV1Safety(args map[string]any) (invokeV1Policy, error) {
+	return enforceInvokeV1Safety(s.CurrentRegistry(), args)
+}
+
+func enforceInvokeV1Safety(reg Registry, args map[string]any) (invokeV1Policy, error) {
 	policy := invokeV1Policy{
 		timeout: defaultInvokeTimeout,
 	}
@@ -2022,7 +2047,7 @@ func (s *Server) enforceInvokeV1Safety(args map[string]any) (invokeV1Policy, err
 		policy.timeout = timeout
 	}
 
-	methodKnown, methodReadOnly, err := s.lookupMethodMutability(address, planeName, methodName)
+	methodKnown, methodReadOnly, err := lookupMethodMutability(reg, address, planeName, methodName)
 	if err != nil {
 		return invokeV1Policy{}, err
 	}
@@ -2046,8 +2071,8 @@ func (s *Server) enforceInvokeV1Safety(args map[string]any) (invokeV1Policy, err
 	return policy, nil
 }
 
-func (s *Server) lookupMethodMutability(address byte, planeName string, methodName string) (methodKnown bool, methodReadOnly bool, err error) {
-	entry, ok := s.registry.Lookup(address)
+func lookupMethodMutability(reg Registry, address byte, planeName string, methodName string) (methodKnown bool, methodReadOnly bool, err error) {
+	entry, ok := reg.Lookup(address)
 	if !ok {
 		return false, false, fmt.Errorf("unknown device 0x%02x: %w", address, ebuserrors.ErrNoSuchDevice)
 	}
@@ -2443,6 +2468,10 @@ func (s *Server) listDevices(snapshot *snapshotState) []deviceInfo {
 	if snapshot != nil {
 		return cloneDeviceInfoList(snapshot.devices)
 	}
+	return listLiveDevices(s.CurrentRegistry())
+}
+
+func listLiveDevices(reg Registry) []deviceInfo {
 	out := make([]deviceInfo, 0)
 	// P9 — race-free identity-field reads via IterateSnapshots. Each
 	// callback receives a value-typed DeviceEntrySnapshot built under
@@ -2450,10 +2479,10 @@ func (s *Server) listDevices(snapshot *snapshotState) []deviceInfo {
 	// runs. Planes are still fetched via a separate Lookup (residual
 	// race surface for the Planes interface tree — deferred to a
 	// Plane-aware ebusreg snapshot API; documented in the PR body).
-	s.registry.IterateSnapshots(func(snap registry.DeviceEntrySnapshot) bool {
+	reg.IterateSnapshots(func(snap registry.DeviceEntrySnapshot) bool {
 		// list view: project the primary address's slot state.
 		// Per-alias detail is reachable via devices.get(address=alias).
-		out = append(out, buildDeviceInfoFromSnapshot(snap, s.registry, snap.PrimaryDisplayAddress()))
+		out = append(out, buildDeviceInfoFromSnapshot(snap, reg, snap.PrimaryDisplayAddress()))
 		return true
 	})
 	sort.Slice(out, func(i, j int) bool {
@@ -2493,7 +2522,8 @@ func (s *Server) getDevice(args map[string]any, snapshot *snapshotState) (device
 	// Identity fields come from the value-typed snapshot; Planes are
 	// fetched via a live Lookup inside buildDeviceInfoFromSnapshot
 	// (residual race surface: Planes interface tree only).
-	snap, ok := s.registry.LookupEntrySnapshot(address)
+	reg := s.CurrentRegistry()
+	snap, ok := reg.LookupEntrySnapshot(address)
 	if !ok {
 		return deviceInfo{}, fmt.Errorf("unknown device 0x%02x: %w", address, ebuserrors.ErrNoSuchDevice)
 	}
@@ -2502,7 +2532,7 @@ func (s *Server) getDevice(args map[string]any, snapshot *snapshotState) (device
 	// aliases at different DiscoverySource levels, the operator gets
 	// the slot they asked about — not the primary's potentially-
 	// different label.
-	return buildDeviceInfoFromSnapshot(snap, s.registry, address), nil
+	return buildDeviceInfoFromSnapshot(snap, reg, address), nil
 }
 
 func (s *Server) listPlanes(args map[string]any, snapshot *snapshotState) ([]planeInfo, error) {
@@ -2517,7 +2547,7 @@ func (s *Server) listPlanes(args map[string]any, snapshot *snapshotState) ([]pla
 		}
 		return clonePlaneInfoList(device.Planes), nil
 	}
-	entry, ok := s.registry.Lookup(address)
+	entry, ok := s.CurrentRegistry().Lookup(address)
 	if !ok {
 		return nil, fmt.Errorf("unknown device 0x%02x: %w", address, ebuserrors.ErrNoSuchDevice)
 	}
@@ -2548,7 +2578,7 @@ func (s *Server) listMethods(args map[string]any, snapshot *snapshotState) ([]me
 		return nil, fmt.Errorf("unknown plane %q: %w", planeName, ebuserrors.ErrInvalidPayload)
 	}
 
-	entry, ok := s.registry.Lookup(address)
+	entry, ok := s.CurrentRegistry().Lookup(address)
 	if !ok {
 		return nil, fmt.Errorf("unknown device 0x%02x: %w", address, ebuserrors.ErrNoSuchDevice)
 	}
@@ -3590,13 +3620,17 @@ func buildDeviceInfoFromSnapshot(snap registry.DeviceEntrySnapshot, reg Registry
 // Iterates the registry's known device entries and projects each
 // alias address. Empty when the registry has no entries.
 func (s *Server) snapshotAddressSlots() map[byte]addressSlotLabels {
+	return snapshotAddressSlots(s.CurrentRegistry())
+}
+
+func snapshotAddressSlots(reg Registry) map[byte]addressSlotLabels {
 	out := make(map[byte]addressSlotLabels)
-	if s.registry == nil {
+	if reg == nil {
 		return nil
 	}
-	s.registry.IterateSnapshots(func(snap registry.DeviceEntrySnapshot) bool {
+	reg.IterateSnapshots(func(snap registry.DeviceEntrySnapshot) bool {
 		for _, addr := range snap.Addresses {
-			discovery, verification := lookupDiscoveryLabels(s.registry, addr)
+			discovery, verification := lookupDiscoveryLabels(reg, addr)
 			if discovery == "" && verification == "" {
 				continue
 			}
@@ -3806,7 +3840,7 @@ func findPlane(planes []registry.Plane, planeName string) (registry.Plane, bool)
 	return nil, false
 }
 
-func (s *Server) invoke(ctx context.Context, args map[string]any) (any, error) {
+func (s *Server) invoke(ctx context.Context, reg Registry, invoker Invoker, args map[string]any) (any, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -3835,7 +3869,7 @@ func (s *Server) invoke(ctx context.Context, args map[string]any) (any, error) {
 		return nil, err
 	}
 
-	entry, ok := s.registry.Lookup(address)
+	entry, ok := reg.Lookup(address)
 	if !ok {
 		return nil, fmt.Errorf("unknown device 0x%02x: %w", address, ebuserrors.ErrNoSuchDevice)
 	}
@@ -3856,7 +3890,7 @@ func (s *Server) invoke(ctx context.Context, args map[string]any) (any, error) {
 		return nil, fmt.Errorf("plane %q not invokable: %w", planeName, ebuserrors.ErrInvalidPayload)
 	}
 
-	return s.invoker.Invoke(ctx, routerPlane, methodName, params)
+	return invoker.Invoke(ctx, routerPlane, methodName, params)
 }
 
 func parseAddress(raw any) (byte, error) {

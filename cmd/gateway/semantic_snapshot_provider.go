@@ -53,14 +53,18 @@ func (p *hubSemanticSnapshotProvider) Capture(ctx context.Context, ids []semreg.
 // before either handler can serve requests. Each surface captures once per read.
 func newHTTPControlPlaneSemanticHandlers(gateway *ebusgateway.Gateway, builder *graphql.Builder, broadcast *graphql.BroadcastHub, provider *hubSemanticSnapshotProvider) (http.Handler, http.Handler, http.Handler, *mcp.Server, error) {
 	builder.SetSemanticSnapshotProvider(provider)
-	query, snapshot, subscription, err := newHTTPControlPlaneGraphQLHandlers(gateway, builder, broadcast)
+	status := composedReaderStatus()
+	readers := gatewayReaders(gateway.Registry, gateway.Router, status, heatingFactory())
+	query, snapshot, subscription, err := newHTTPControlPlaneGraphQLHandlers(builder, broadcast, readers)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	server, err := mcp.NewServer(gateway.Registry, gateway.Router)
+	registry, router := readers()
+	server, err := mcp.NewServer(registry, router)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
+	server.SetReaderSource(readers)
 	if err := mcp.RegisterSemanticSnapshotTool(server, provider); err != nil {
 		return nil, nil, nil, nil, err
 	}
