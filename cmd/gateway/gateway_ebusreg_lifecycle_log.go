@@ -203,7 +203,9 @@ func (l *recoveryLines) unitFailed(owner *recoveryLogInstance, name string, err 
 
 // failureLines prints the failed units whose generation's lines were printed.
 func (l *recoveryLines) failureLines(status life.Status) {
-	settled := status.ObservedState == life.ObservedStopped || status.ObservedState == life.ObservedFailed || status.ObservedState == life.ObservedBackoff
+	// A BACKOFF read may still be the one that preceded the start: the host's
+	// decision on a started generation is its admission, loss or retirement.
+	settled := status.ObservedState == life.ObservedStopped || status.ObservedState == life.ObservedFailed
 	kept := l.failures[:0]
 	for _, failure := range l.failures {
 		attempt := failure.attempt

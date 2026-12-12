@@ -596,3 +596,54 @@ func TestLifecycleLinesFailedUnitQueuedBeforeShutdownIsWritten(t *testing.T) {
 		})
 	}
 }
+
+func indexOfLine(output []string, fragment string) int {
+	for index, line := range output {
+		if strings.Contains(line, fragment) {
+			return index
+		}
+	}
+	return -1
+}
+
+// A retry that finished and reported a failed unit is not settled by the
+// BACKOFF read that preceded it: the unit's line waits for the admission, so
+// it follows the recovered line and the RUNNING line of its generation.
+func TestLifecycleLinesFailedUnitWaitsForAdmissionDespiteStaleBackoff(t *testing.T) {
+	lines, _, output := lifecycleFixture()
+	lifecycleLostGeneration(lines)
+	second := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
+	lines.Started(22)
+	lines.unitFailed(&recoveryLogInstance{lines: lines, attempt: second}, "unit-q", errors.New("synthetic unit-q"))
+	lines.finish(second, false)
+	// The host still shows the BACKOFF that preceded the retry.
+	lines.refresh(lifecycleBackoff(1, 1500*time.Millisecond))
+	if got := taskFailureLines(*output); len(got) != 0 {
+		t.Fatalf("failed unit written before the admission: %q\n%s", got, strings.Join(*output, "\n"))
+	}
+	second.admitted = true
+	lines.refresh(lifecycleRunning())
+	lines.refresh(lifecycleRunning())
+	requireOutputLines(t, taskFailureLines(*output), []string{unitFailureLine("unit-q", 22)})
+	recovered := indexOfLine(*output, "recovered on attempt 1 (generation=22)")
+	running := indexOfLine(*output, "lifecycle RUNNING (generation=22, recovered)")
+	task := indexOfLine(*output, "generation task failed task=unit-q")
+	if recovered < 0 || running < recovered || task < running {
+		t.Fatalf("order recovered=%d running=%d task=%d\n%s", recovered, running, task, strings.Join(*output, "\n"))
+	}
+}
+
+// A start that finishes after the watcher's last read, and reports a failed
+// unit, is rendered by the drain that follows the host's close: its unit line
+// is written once.
+func TestLifecycleLinesDrainWritesTheFailedUnitOfAStartTheWatcherNeverRendered(t *testing.T) {
+	lines, _, output := lifecycleFixture()
+	attempt := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
+	lines.Started(11)
+	lines.unitFailed(&recoveryLogInstance{lines: lines, attempt: attempt}, "unit-z", errors.New("synthetic unit-z"))
+	lines.finish(attempt, false)
+	attempt.admitted = true
+	lines.drain()
+	lines.drain()
+	requireOutputLines(t, taskFailureLines(*output), []string{unitFailureLine("unit-z", 11)})
+}

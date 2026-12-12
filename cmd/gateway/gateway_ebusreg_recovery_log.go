@@ -247,9 +247,9 @@ func (l *recoveryLines) follow(ctx context.Context, site *host.Site) {
 // close, so no other writer is running and every native owner has stopped.
 func (l *recoveryLines) drain() {
 	l.mu.Lock()
-	l.failureLines(life.Status{ObservedState: life.ObservedStopped})
-	output := l.output
-	l.output = nil
+	// A start that finished after the last read has not been rendered yet:
+	// its lines precede its failed units.
+	_, output := l.refreshLocked(life.Status{ObservedState: life.ObservedStopped})
 	l.mu.Unlock()
 	l.emit(output)
 }
