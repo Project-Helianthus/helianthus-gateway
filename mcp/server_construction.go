@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	ebuserrors "github.com/Project-Helianthus/helianthus-ebusgo/errors"
-	ebusstdcat "github.com/Project-Helianthus/helianthus-ebusreg/catalog/ebusstandard"
 )
 
 func NewServer(reg Registry, invoker Invoker) (*Server, error) {
@@ -24,12 +23,7 @@ func NewServer(reg Registry, invoker Invoker) (*Server, error) {
 	}
 	server.tools = defaultServerTools()
 
-	// Wire the ebus_standard L7 MCP surfaces (M4_GATEWAY_MCP). The
-	// embedded catalog is SHA256-pinned and consumed read-only; see
-	// mcp/ebus_standard_wiring.go. Without this call the four
-	// ebus.v1.ebus_standard.* surfaces are unreachable at runtime because
-	// handleToolsCall rejects unknown tool names before dispatch.
-	RegisterEbusStandardTools(server, ebusstdcat.MustEmbeddedCatalog())
+	RegisterEbusStandardTools(server)
 
 	return server, nil
 }

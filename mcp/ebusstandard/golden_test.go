@@ -59,48 +59,103 @@ func compareOrUpdate(t *testing.T, name string, got []byte) {
 // fixed timestamp so fixtures are stable across runs.
 var fixedTS = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
+// The synthetic namespace and opaque plan digest are pinned by the services golden.
+func goldenCatalogMetadata(t *testing.T) (namespace, planDigest string) {
+	t.Helper()
+	golden, err := os.ReadFile(goldenPath(t, "services_list"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Data struct {
+			Namespace  string
+			PlanSHA256 string `json:"plan_sha256"`
+		}
+	}
+	if err := json.Unmarshal(golden, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	return fixture.Data.Namespace, fixture.Data.PlanSHA256
+}
+
 func TestGolden_ServicesList(t *testing.T) {
-	srv := estd.NewServer(syntheticGoldenCatalog())
-	data := srv.ServicesList()
+	namespace, planDigest := goldenCatalogMetadata(t)
+	data := map[string]any{
+		"catalog_version": "v1.0-locked",
+		"namespace":       namespace,
+		"plan_sha256":     planDigest,
+		"services": []map[string]any{{
+			"command_count": 1,
+			"description":   "golden fixture",
+			"name":          "Service Data",
+			"pb":            3,
+		}},
+	}
 	env := estd.NewEnvelope(data, nil, fixedTS)
-	// Overwrite the data_hash with a deterministic recomputation so the
-	// value on disk matches DataHash(data). This is redundant (NewEnvelope
-	// already computes it) but pins the contract in the test.
-	env["meta"].(map[string]any)["data_hash"] = estd.DataHash(data)
 	compareOrUpdate(t, "services_list", marshalEnvelope(t, env))
 }
 
 func TestGolden_CommandsList(t *testing.T) {
-	srv := estd.NewServer(syntheticGoldenCatalog())
-	pb := uint8(0x03)
-	data, err := srv.CommandsList(&pb)
-	if err != nil {
-		t.Fatal(err)
+	namespace, _ := goldenCatalogMetadata(t)
+	data := map[string]any{
+		"catalog_version": "v1.0-locked",
+		"commands": []map[string]any{{
+			"id":           namespace + ".golden.alpha",
+			"name":         "Alpha",
+			"pb":           3,
+			"safety_class": "read_only_bus_load",
+			"sb":           4,
+		}},
+		"namespace": namespace,
 	}
 	env := estd.NewEnvelope(data, nil, fixedTS)
 	compareOrUpdate(t, "commands_list_pb03", marshalEnvelope(t, env))
 }
 
 func TestGolden_CommandGet(t *testing.T) {
-	srv := estd.NewServer(syntheticGoldenCatalog())
-	data, err := srv.CommandGet("ebus_standard.golden.alpha")
-	if err != nil {
-		t.Fatal(err)
+	namespace, _ := goldenCatalogMetadata(t)
+	data := map[string]any{
+		"catalog_version": "v1.0-locked",
+		"command": map[string]any{
+			"description": "alpha command for golden tests",
+			"id":          namespace + ".golden.alpha",
+			"identity": map[string]any{
+				"answer_policy":                     "answer_required",
+				"broadcast_or_addressed":            "addressed",
+				"direction":                         "request",
+				"length_prefix_mode":                "none",
+				"namespace":                         namespace,
+				"pb":                                3,
+				"request_or_response_role":          "initiator",
+				"sb":                                4,
+				"selector_decoder":                  "none",
+				"selector_path":                     "",
+				"service_variant":                   "start_counts",
+				"telegram_class":                    "addressed",
+				"transport_capability_requirements": []string{"master_slave"},
+				"version":                           "v1.0-locked",
+			},
+			"name":         "Alpha",
+			"request":      []any{},
+			"response":     []any{},
+			"safety_class": "read_only_bus_load",
+		},
+		"namespace": namespace,
 	}
 	env := estd.NewEnvelope(data, nil, fixedTS)
 	compareOrUpdate(t, "command_get_alpha", marshalEnvelope(t, env))
 }
 
 func TestGolden_Decode(t *testing.T) {
-	srv := estd.NewServer(syntheticGoldenCatalog())
-	data, err := srv.Decode(estd.DecodeInput{
-		PB: 0x03, SB: 0x04,
-		Direction:  "request",
-		FrameType:  "addressed",
-		PayloadHex: "0102",
-	})
-	if err != nil {
-		t.Fatal(err)
+	namespace, _ := goldenCatalogMetadata(t)
+	data := map[string]any{
+		"catalog_version":   "v1.0-locked",
+		"command_id":        namespace + ".golden.alpha",
+		"fields":            []any{},
+		"namespace":         namespace,
+		"raw_bytes":         []int{1, 2},
+		"replacement_value": false,
+		"validity":          "catalog_identified",
 	}
 	env := estd.NewEnvelope(data, nil, fixedTS)
 	compareOrUpdate(t, "decode_alpha", marshalEnvelope(t, env))

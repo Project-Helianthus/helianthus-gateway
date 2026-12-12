@@ -70024,22 +70024,6 @@
     },
     {
       "consumer_files": [],
-      "current_name": "Alpha",
-      "evidence_class": "Unknown",
-      "full_identity": "declaration/mcp/ebusstandard/golden_catalog_test.go/declared_name/0/Alpha",
-      "kind": "declared_name",
-      "native_semantic_identity": "not declared",
-      "open_question": "Native or semantic meaning and complete consumer binding are not declared for this discovery occurrence; retain its public spelling pending a separately scoped decision.",
-      "role_decomposition": "not declared",
-      "source_file": "mcp/ebusstandard/golden_catalog_test.go",
-      "source_occurrence": 0,
-      "status": "provisional",
-      "target": null,
-      "unit": "not declared",
-      "value_class": "not declared"
-    },
-    {
-      "consumer_files": [],
       "current_name": "TestGolden_ServicesList",
       "evidence_class": "Unknown",
       "full_identity": "declaration/mcp/ebusstandard/golden_test.go/go_identifier/0/TestGolden_ServicesList",
@@ -72316,50 +72300,6 @@
       "value_class": "not declared"
     },
     {
-      "consumer_files": [
-        "ha-integration/custom_components/helianthus/strings.json",
-        "vrc-explorer/tests/test_transport_enhanced_tcp.py",
-        "ebusgo/transport/enh_transport_test.go",
-        "ebusgo/transport/enh_transport_unescape_test.go",
-        "ebusgo/transport/post_started_ordering_test.go"
-      ],
-      "current_name": "Server",
-      "evidence_class": "Unknown",
-      "full_identity": "declaration/mcp/ebusstandard/server.go/go_identifier/0/Server",
-      "kind": "go_identifier",
-      "native_semantic_identity": "not declared",
-      "open_question": "",
-      "role_decomposition": {
-        "classification": "go_identifier",
-        "register_grammar": "not_applicable"
-      },
-      "source_file": "mcp/ebusstandard/server.go",
-      "source_occurrence": 0,
-      "status": "unchanged",
-      "target": "Server",
-      "unit": "not declared",
-      "value_class": "not declared"
-    },
-    {
-      "consumer_files": [],
-      "current_name": "NewServer",
-      "evidence_class": "Unknown",
-      "full_identity": "declaration/mcp/ebusstandard/server.go/go_identifier/1/NewServer",
-      "kind": "go_identifier",
-      "native_semantic_identity": "not declared",
-      "open_question": "",
-      "role_decomposition": {
-        "classification": "go_identifier",
-        "register_grammar": "not_applicable"
-      },
-      "source_file": "mcp/ebusstandard/server.go",
-      "source_occurrence": 1,
-      "status": "unchanged",
-      "target": "NewServer",
-      "unit": "not declared",
-      "value_class": "not declared"
-    },
-    {
       "consumer_files": [],
       "current_name": "DecodeInput",
       "evidence_class": "Unknown",
@@ -72375,196 +72315,6 @@
       "source_occurrence": 2,
       "status": "unchanged",
       "target": "DecodeInput",
-      "unit": "not declared",
-      "value_class": "not declared"
-    },
-    {
-      "consumer_files": [],
-      "current_name": "TestServer_ServicesList_IncludesKnownServices",
-      "evidence_class": "Unknown",
-      "full_identity": "declaration/mcp/ebusstandard/server_test.go/go_identifier/0/TestServer_ServicesList_IncludesKnownServices",
-      "kind": "go_identifier",
-      "native_semantic_identity": "not declared",
-      "open_question": "",
-      "role_decomposition": {
-        "classification": "go_identifier",
-        "register_grammar": "not_applicable"
-      },
-      "source_file": "mcp/ebusstandard/server_test.go",
-      "source_occurrence": 0,
-      "status": "unchanged",
-      "target": "TestServer_ServicesList_IncludesKnownServices",
-      "unit": "not declared",
-      "value_class": "not declared"
-    },
-    {
-      "consumer_files": [],
-      "current_name": "TestServer_ServicesList_Sorted",
-      "evidence_class": "Unknown",
-      "full_identity": "declaration/mcp/ebusstandard/server_test.go/go_identifier/1/TestServer_ServicesList_Sorted",
-      "kind": "go_identifier",
-      "native_semantic_identity": "not declared",
-      "open_question": "",
-      "role_decomposition": {
-        "classification": "go_identifier",
-        "register_grammar": "not_applicable"
-      },
-      "source_file": "mcp/ebusstandard/server_test.go",
-      "source_occurrence": 1,
-      "status": "unchanged",
-      "target": "TestServer_ServicesList_Sorted",
-      "unit": "not declared",
-      "value_class": "not declared"
-    },
-    {
-      "consumer_files": [],
-      "current_name": "TestServer_CommandsList_FilterByPB",
-      "evidence_class": "Unknown",
-      "full_identity": "declaration/mcp/ebusstandard/server_test.go/go_identifier/2/TestServer_CommandsList_FilterByPB",
-      "kind": "go_identifier",
-      "native_semantic_identity": "not declared",
-      "open_question": "",
-      "role_decomposition": {
-        "classification": "go_identifier",
-        "register_grammar": "not_applicable"
-      },
-      "source_file": "mcp/ebusstandard/server_test.go",
-      "source_occurrence": 2,
-      "status": "unchanged",
-      "target": "TestServer_CommandsList_FilterByPB",
-      "unit": "not declared",
-      "value_class": "not declared"
-    },
-    {
-      "consumer_files": [],
-      "current_name": "TestServer_CommandGet_ReturnsFullIdentity",
-      "evidence_class": "Unknown",
-      "full_identity": "declaration/mcp/ebusstandard/server_test.go/go_identifier/3/TestServer_CommandGet_ReturnsFullIdentity",
-      "kind": "go_identifier",
-      "native_semantic_identity": "not declared",
-      "open_question": "",
-      "role_decomposition": {
-        "classification": "go_identifier",
-        "register_grammar": "not_applicable"
-      },
-      "source_file": "mcp/ebusstandard/server_test.go",
-      "source_occurrence": 3,
-      "status": "unchanged",
-      "target": "TestServer_CommandGet_ReturnsFullIdentity",
-      "unit": "not declared",
-      "value_class": "not declared"
-    },
-    {
-      "consumer_files": [],
-      "current_name": "TestServer_CommandGet_UnknownReturnsSentinel",
-      "evidence_class": "Unknown",
-      "full_identity": "declaration/mcp/ebusstandard/server_test.go/go_identifier/4/TestServer_CommandGet_UnknownReturnsSentinel",
-      "kind": "go_identifier",
-      "native_semantic_identity": "not declared",
-      "open_question": "",
-      "role_decomposition": {
-        "classification": "go_identifier",
-        "register_grammar": "not_applicable"
-      },
-      "source_file": "mcp/ebusstandard/server_test.go",
-      "source_occurrence": 4,
-      "status": "unchanged",
-      "target": "TestServer_CommandGet_UnknownReturnsSentinel",
-      "unit": "not declared",
-      "value_class": "not declared"
-    },
-    {
-      "consumer_files": [],
-      "current_name": "TestServer_Decode_HandlesKnownIdentity",
-      "evidence_class": "Unknown",
-      "full_identity": "declaration/mcp/ebusstandard/server_test.go/go_identifier/5/TestServer_Decode_HandlesKnownIdentity",
-      "kind": "go_identifier",
-      "native_semantic_identity": "not declared",
-      "open_question": "",
-      "role_decomposition": {
-        "classification": "go_identifier",
-        "register_grammar": "not_applicable"
-      },
-      "source_file": "mcp/ebusstandard/server_test.go",
-      "source_occurrence": 5,
-      "status": "unchanged",
-      "target": "TestServer_Decode_HandlesKnownIdentity",
-      "unit": "not declared",
-      "value_class": "not declared"
-    },
-    {
-      "consumer_files": [],
-      "current_name": "TestServer_Decode_UnknownIdentityReturnsSentinel",
-      "evidence_class": "Unknown",
-      "full_identity": "declaration/mcp/ebusstandard/server_test.go/go_identifier/6/TestServer_Decode_UnknownIdentityReturnsSentinel",
-      "kind": "go_identifier",
-      "native_semantic_identity": "not declared",
-      "open_question": "",
-      "role_decomposition": {
-        "classification": "go_identifier",
-        "register_grammar": "not_applicable"
-      },
-      "source_file": "mcp/ebusstandard/server_test.go",
-      "source_occurrence": 6,
-      "status": "unchanged",
-      "target": "TestServer_Decode_UnknownIdentityReturnsSentinel",
-      "unit": "not declared",
-      "value_class": "not declared"
-    },
-    {
-      "consumer_files": [],
-      "current_name": "TestServer_Decode_RequiresDirectionAndFrameType",
-      "evidence_class": "Unknown",
-      "full_identity": "declaration/mcp/ebusstandard/server_test.go/go_identifier/7/TestServer_Decode_RequiresDirectionAndFrameType",
-      "kind": "go_identifier",
-      "native_semantic_identity": "not declared",
-      "open_question": "",
-      "role_decomposition": {
-        "classification": "go_identifier",
-        "register_grammar": "not_applicable"
-      },
-      "source_file": "mcp/ebusstandard/server_test.go",
-      "source_occurrence": 7,
-      "status": "unchanged",
-      "target": "TestServer_Decode_RequiresDirectionAndFrameType",
-      "unit": "not declared",
-      "value_class": "not declared"
-    },
-    {
-      "consumer_files": [],
-      "current_name": "TestServer_Decode_BadHexReturnsInvalidPayload",
-      "evidence_class": "Unknown",
-      "full_identity": "declaration/mcp/ebusstandard/server_test.go/go_identifier/8/TestServer_Decode_BadHexReturnsInvalidPayload",
-      "kind": "go_identifier",
-      "native_semantic_identity": "not declared",
-      "open_question": "",
-      "role_decomposition": {
-        "classification": "go_identifier",
-        "register_grammar": "not_applicable"
-      },
-      "source_file": "mcp/ebusstandard/server_test.go",
-      "source_occurrence": 8,
-      "status": "unchanged",
-      "target": "TestServer_Decode_BadHexReturnsInvalidPayload",
-      "unit": "not declared",
-      "value_class": "not declared"
-    },
-    {
-      "consumer_files": [],
-      "current_name": "TestToolNames_Canonical",
-      "evidence_class": "Unknown",
-      "full_identity": "declaration/mcp/ebusstandard/server_test.go/go_identifier/9/TestToolNames_Canonical",
-      "kind": "go_identifier",
-      "native_semantic_identity": "not declared",
-      "open_question": "",
-      "role_decomposition": {
-        "classification": "go_identifier",
-        "register_grammar": "not_applicable"
-      },
-      "source_file": "mcp/ebusstandard/server_test.go",
-      "source_occurrence": 9,
-      "status": "unchanged",
-      "target": "TestToolNames_Canonical",
       "unit": "not declared",
       "value_class": "not declared"
     },
@@ -140234,12 +139984,10 @@
     "mcp/ebusstandard/envelope_test.go",
     "mcp/ebusstandard/forward_compat_test.go",
     "mcp/ebusstandard/forward_compat_unknown_active_transport_test.go",
-    "mcp/ebusstandard/golden_catalog_test.go",
     "mcp/ebusstandard/golden_test.go",
     "mcp/ebusstandard/responder_capability.go",
     "mcp/ebusstandard/responder_capability_test.go",
     "mcp/ebusstandard/server.go",
-    "mcp/ebusstandard/server_test.go",
     "mcp/ebusstandard/testdata/command_get_alpha.golden.json",
     "mcp/ebusstandard/testdata/commands_list_pb03.golden.json",
     "mcp/ebusstandard/testdata/decode_alpha.golden.json",

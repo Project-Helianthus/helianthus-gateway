@@ -3,17 +3,17 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
-	ebusregstandard "github.com/Project-Helianthus/helianthus-ebusreg/catalog/ebusstandard"
 	"github.com/Project-Helianthus/helianthus-ebusreg/registry"
 	mcpstandard "github.com/Project-Helianthus/helianthus-gateway/mcp/ebusstandard"
 )
 
 func TestRegisterEbusStandardTools_AddsFourSurfaces(t *testing.T) {
 	s := &Server{}
-	RegisterEbusStandardTools(s, ebusregstandard.MustEmbeddedCatalog())
+	RegisterEbusStandardTools(s)
 	want := map[string]bool{
 		mcpstandard.ToolServicesList: false,
 		mcpstandard.ToolCommandsList: false,
@@ -30,11 +30,45 @@ func TestRegisterEbusStandardTools_AddsFourSurfaces(t *testing.T) {
 			t.Fatalf("tool %q not registered", name)
 		}
 	}
+
+	var documented []Tool
+	inventoryMust(t, json.Unmarshal(namingDocumentedTools(t, "## Current default registration contract"), &documented))
+	selectCatalog := func(tools []Tool) []Tool {
+		var catalog []Tool
+		for _, tool := range tools {
+			if _, ok := want[tool.Name]; ok {
+				catalog = append(catalog, tool)
+			}
+		}
+		return catalog
+	}
+	expected := selectCatalog(documented)
+	if len(expected) != len(want) {
+		t.Fatalf("documented catalog tools = %d, want %d", len(expected), len(want))
+	}
+	for _, profile := range inventoryProfiles() {
+		t.Run(profile.name, func(t *testing.T) {
+			server, err := NewServer(&testRegistry{}, &testInvoker{})
+			inventoryMust(t, err)
+			if profile.setup != nil {
+				profile.setup(t, server)
+			}
+			want := expected
+			if profile.sourceScope {
+				// Explicit source scope limits discovery to its documented allowlist.
+				want = nil
+			}
+			actual := selectCatalog(inventoryTools(t, server, profile))
+			if !reflect.DeepEqual(actual, want) {
+				t.Fatalf("catalog descriptors = %#v, want %#v", actual, want)
+			}
+		})
+	}
 }
 
 func TestHandleEbusStandardCall_ServicesList_EnvelopeShape(t *testing.T) {
 	s := &Server{}
-	RegisterEbusStandardTools(s, ebusregstandard.MustEmbeddedCatalog())
+	s.SetStandardCatalogServer(standardCatalogFixture{})
 	result, handled := s.handleEbusStandardCall(mcpstandard.ToolServicesList, map[string]any{})
 	if !handled {
 		t.Fatal("services.list must be handled")
@@ -62,7 +96,7 @@ func TestHandleEbusStandardCall_ServicesList_EnvelopeShape(t *testing.T) {
 
 func TestHandleEbusStandardCall_UnknownNotHandled(t *testing.T) {
 	s := &Server{}
-	RegisterEbusStandardTools(s, ebusregstandard.MustEmbeddedCatalog())
+	s.SetStandardCatalogServer(standardCatalogFixture{})
 	_, handled := s.handleEbusStandardCall("ebus.v1.unknown", nil)
 	if handled {
 		t.Fatal("unknown tool must not be claimed by ebus_standard dispatcher")
@@ -71,7 +105,7 @@ func TestHandleEbusStandardCall_UnknownNotHandled(t *testing.T) {
 
 func TestHandleEbusStandardCall_CommandsListFiltersByPB(t *testing.T) {
 	s := &Server{}
-	RegisterEbusStandardTools(s, ebusregstandard.MustEmbeddedCatalog())
+	s.SetStandardCatalogServer(standardCatalogFixture{})
 	result, handled := s.handleEbusStandardCall(mcpstandard.ToolCommandsList, map[string]any{"pb": 3})
 	if !handled {
 		t.Fatal("commands.list must be handled")
@@ -88,7 +122,7 @@ func TestHandleEbusStandardCall_CommandsListFiltersByPB(t *testing.T) {
 // unfiltered catalog as a success). Regression for PR #505 r3106745676.
 func TestHandleEbusStandardCall_CommandsListRejectsInvalidPB(t *testing.T) {
 	s := &Server{}
-	RegisterEbusStandardTools(s, ebusregstandard.MustEmbeddedCatalog())
+	s.SetStandardCatalogServer(standardCatalogFixture{})
 	result, handled := s.handleEbusStandardCall(mcpstandard.ToolCommandsList, map[string]any{"pb": "not-a-number"})
 	if !handled {
 		t.Fatal("commands.list must be handled")
@@ -115,7 +149,7 @@ func TestHandleEbusStandardCall_CommandsListRejectsInvalidPB(t *testing.T) {
 // behavior for well-formed input). Regression for PR #505 r3106745676.
 func TestHandleEbusStandardCall_CommandsListAbsentPBUnfiltered(t *testing.T) {
 	s := &Server{}
-	RegisterEbusStandardTools(s, ebusregstandard.MustEmbeddedCatalog())
+	s.SetStandardCatalogServer(standardCatalogFixture{})
 	result, handled := s.handleEbusStandardCall(mcpstandard.ToolCommandsList, map[string]any{})
 	if !handled {
 		t.Fatal("commands.list must be handled")
@@ -132,7 +166,7 @@ func TestHandleEbusStandardCall_CommandsListAbsentPBUnfiltered(t *testing.T) {
 // r3106745674.
 func TestHandleEbusStandardCall_EnvelopeContainsConsistencyMeta(t *testing.T) {
 	s := &Server{}
-	RegisterEbusStandardTools(s, ebusregstandard.MustEmbeddedCatalog())
+	s.SetStandardCatalogServer(standardCatalogFixture{})
 	result, handled := s.handleEbusStandardCall(mcpstandard.ToolServicesList, map[string]any{})
 	if !handled {
 		t.Fatal("services.list must be handled")
@@ -173,8 +207,10 @@ func TestNewServer_WiresEbusStandardSurfaces(t *testing.T) {
 			t.Fatalf("tool %q not registered on NewServer — handleToolsCall will reject as unknown", name)
 		}
 	}
-	if server.ebusStandardServer == nil {
-		t.Fatal("ebusStandardServer sub-dispatcher not installed by NewServer")
+	for _, name := range required {
+		if result, handled := server.handleEbusStandardCall(name, nil); handled || result != nil {
+			t.Fatalf("uninstalled catalog handled %q: %v", name, result)
+		}
 	}
 }
 
@@ -185,7 +221,12 @@ func TestNewServer_WiresEbusStandardSurfaces(t *testing.T) {
 // command. Regression for PR #505 r3106756020.
 func TestHandleEbusStandardCall_DecodeRejectsMissingSelectors(t *testing.T) {
 	s := &Server{}
-	RegisterEbusStandardTools(s, ebusregstandard.MustEmbeddedCatalog())
+	s.SetStandardCatalogServer(standardCatalogFixture{decode: func(in mcpstandard.DecodeInput) (map[string]any, error) {
+		if in.Direction != "" || in.FrameType != "" {
+			t.Fatalf("missing selectors became %#v", in)
+		}
+		return nil, mcpstandard.ErrInvalidPayload
+	}})
 	// direction + frame_type absent
 	result, handled := s.handleEbusStandardCall(mcpstandard.ToolDecode, map[string]any{
 		"pb":          3,
@@ -217,7 +258,13 @@ func TestHandleEbusStandardCall_DecodeRejectsMissingSelectors(t *testing.T) {
 // payload_hex) still succeeds after the tightening above.
 func TestHandleEbusStandardCall_DecodeAcceptsFullSelectors(t *testing.T) {
 	s := &Server{}
-	RegisterEbusStandardTools(s, ebusregstandard.MustEmbeddedCatalog())
+	s.SetStandardCatalogServer(standardCatalogFixture{decode: func(in mcpstandard.DecodeInput) (map[string]any, error) {
+		want := mcpstandard.DecodeInput{PB: 3, SB: 4, Direction: "request", FrameType: "addressed", PayloadHex: "0102"}
+		if in != want {
+			t.Fatalf("decode input = %#v, want %#v", in, want)
+		}
+		return map[string]any{}, nil
+	}})
 	result, handled := s.handleEbusStandardCall(mcpstandard.ToolDecode, map[string]any{
 		"pb":          3,
 		"sb":          4,
@@ -264,7 +311,7 @@ func TestToUint8_RejectsFractionalFloat64(t *testing.T) {
 // INVALID_PAYLOAD. Regression for PR #505 r3106756021.
 func TestHandleEbusStandardCall_DecodeRejectsFractionalPB(t *testing.T) {
 	s := &Server{}
-	RegisterEbusStandardTools(s, ebusregstandard.MustEmbeddedCatalog())
+	s.SetStandardCatalogServer(standardCatalogFixture{})
 	result, handled := s.handleEbusStandardCall(mcpstandard.ToolDecode, map[string]any{
 		"pb":          3.9,
 		"sb":          4,
@@ -298,7 +345,7 @@ func TestHandleEbusStandardCall_DecodeRejectsFractionalPB(t *testing.T) {
 // Regression for PR #505 r3106794322 + r3106904917.
 func TestHandleEbusStandardCall_DecodeRejectsMissingPayloadHex(t *testing.T) {
 	s := &Server{}
-	RegisterEbusStandardTools(s, ebusregstandard.MustEmbeddedCatalog())
+	s.SetStandardCatalogServer(standardCatalogFixture{})
 	cases := []struct {
 		name string
 		args map[string]any
@@ -352,7 +399,7 @@ func TestHandleEbusStandardCall_DecodeRejectsMissingPayloadHex(t *testing.T) {
 // r3106794325.
 func TestHandleEbusStandardCall_CommandGetRejectsMissingID(t *testing.T) {
 	s := &Server{}
-	RegisterEbusStandardTools(s, ebusregstandard.MustEmbeddedCatalog())
+	s.SetStandardCatalogServer(standardCatalogFixture{})
 	cases := []struct {
 		name string
 		args map[string]any
@@ -390,7 +437,7 @@ func TestHandleEbusStandardCall_CommandGetRejectsMissingID(t *testing.T) {
 // short-circuited by the new INVALID_PAYLOAD guard.
 func TestHandleEbusStandardCall_CommandGetDispatchesNonexistent(t *testing.T) {
 	s := &Server{}
-	RegisterEbusStandardTools(s, ebusregstandard.MustEmbeddedCatalog())
+	s.SetStandardCatalogServer(standardCatalogFixture{})
 	result, handled := s.handleEbusStandardCall(mcpstandard.ToolCommandGet, map[string]any{"id": "definitely-not-a-real-command-id"})
 	if !handled {
 		t.Fatal("command.get must be handled")
@@ -404,20 +451,21 @@ func TestHandleEbusStandardCall_CommandGetDispatchesNonexistent(t *testing.T) {
 		t.Fatalf("envelope JSON: %v", err)
 	}
 	errObj, _ := env["error"].(map[string]any)
-	if code, _ := errObj["code"].(string); code == "INVALID_PAYLOAD" {
-		t.Fatalf("nonexistent id must not map to INVALID_PAYLOAD; got %s", text)
+	if code, _ := errObj["code"].(string); code != "UNKNOWN_COMMAND" {
+		t.Fatalf("nonexistent id must map to UNKNOWN_COMMAND; got %s", text)
 	}
 }
 
 // TestNewServer_DispatchesEbusStandardServicesList pins end-to-end that
 // a tools/call for ebus_v1_ebus_standard_services_list is dispatched
-// (not rejected as unknown) by a default NewServer instance.
+// through the installed catalog provider.
 func TestNewServer_DispatchesEbusStandardServicesList(t *testing.T) {
 	reg := &testRegistry{entries: map[byte]registry.DeviceEntry{}}
 	server, err := NewServer(reg, &testInvoker{})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
+	server.SetStandardCatalogServer(standardCatalogFixture{})
 	params, err := json.Marshal(map[string]any{
 		"name":      mcpstandard.ToolServicesList,
 		"arguments": map[string]any{},
@@ -456,7 +504,11 @@ func TestNewServer_DispatchesEbusStandardServicesList(t *testing.T) {
 //   - payload_hex: "00AA"        → VALID, 2-byte decode
 func TestHandleEbusStandardCall_DecodeAcceptsEmptyPayloadHex(t *testing.T) {
 	s := &Server{}
-	RegisterEbusStandardTools(s, ebusregstandard.MustEmbeddedCatalog())
+	var payloads []string
+	s.SetStandardCatalogServer(standardCatalogFixture{decode: func(in mcpstandard.DecodeInput) (map[string]any, error) {
+		payloads = append(payloads, in.PayloadHex)
+		return nil, mcpstandard.ErrUnknownCommand
+	}})
 
 	// Case 1: empty string — must NOT be INVALID_PAYLOAD. It may still
 	// produce UNKNOWN_COMMAND if the (pb,sb,direction,frame_type) tuple
@@ -522,4 +574,31 @@ func TestHandleEbusStandardCall_DecodeAcceptsEmptyPayloadHex(t *testing.T) {
 			t.Fatalf("valid hex payload must NOT be rejected as INVALID_PAYLOAD, got envelope=%+v", env3)
 		}
 	}
+	if len(payloads) != 2 || payloads[0] != "" || payloads[1] != "00AA" {
+		t.Fatalf("decode received payloads %q, want empty and non-empty strings", payloads)
+	}
+}
+
+type standardCatalogFixture struct {
+	decode func(mcpstandard.DecodeInput) (map[string]any, error)
+}
+
+func (standardCatalogFixture) ServicesList() map[string]any {
+	return map[string]any{"services": []any{}}
+}
+
+func (standardCatalogFixture) CommandsList(pb *uint8) (map[string]any, error) {
+	data := map[string]any{"commands": []any{}}
+	if pb != nil {
+		data["pb"] = *pb
+	}
+	return data, nil
+}
+
+func (standardCatalogFixture) CommandGet(string) (map[string]any, error) {
+	return nil, mcpstandard.ErrUnknownCommand
+}
+
+func (f standardCatalogFixture) Decode(in mcpstandard.DecodeInput) (map[string]any, error) {
+	return f.decode(in)
 }

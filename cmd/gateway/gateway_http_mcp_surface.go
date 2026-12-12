@@ -52,6 +52,7 @@ func installGatewayHTTPMCPSurface(surface gatewayHTTPMCPSurface) error {
 	var factory responderCapabilityFactory
 	if heating := heatingFactory(); heating != nil {
 		factory = heatingResponderFactory{heating}
+		installStandardCatalog(surface.server, heating)
 	}
 	installGatewayResponderCapability(*surface.cfg, surface.gateway, factory, activeHeatingConnection != nil)
 	if surface.scheduleWriter != nil {
@@ -61,6 +62,17 @@ func installGatewayHTTPMCPSurface(surface gatewayHTTPMCPSurface) error {
 		surface.server.SetConfigWriter(surface.configWriter)
 	}
 	return attachGatewaySemanticGraph(surface.server)
+}
+
+func installStandardCatalog(server *mcp.Server, factory standardCatalogFactory) {
+	server.SetStandardCatalogServer(&standardCatalogProvider[ebusstandard.DecodeInput]{
+		factory: factory,
+		decodeFields: func(in ebusstandard.DecodeInput) (uint8, uint8, string, string, string) {
+			return in.PB, in.SB, in.Direction, in.FrameType, in.PayloadHex
+		},
+		unknownCommand: ebusstandard.ErrUnknownCommand,
+		invalidPayload: ebusstandard.ErrInvalidPayload,
+	})
 }
 
 // attachGatewaySemanticGraph registers the four semantic reads and the driver
