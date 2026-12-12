@@ -38,6 +38,12 @@ func heatingFactory() *heating.Factory {
 	return activeHeatingFactory
 }
 
+type heatingResponderFactory struct{ *heating.Factory }
+
+func (factory heatingResponderFactory) responderCapability(key string) ([]byte, bool, error) {
+	return factory.StandardResponderCapability(driver.InstanceKey(key))
+}
+
 func gatewayDriverFactories() []driver.Factory {
 	factories := []driver.Factory{fieldbus.NewFactory(), new(managed.Factory), peer.NewFactory()}
 	if factory := heatingFactory(); factory != nil {
