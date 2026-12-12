@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -424,20 +425,47 @@ func TestM5Portal_EbusStandardServer_WiredInProduction(t *testing.T) {
 	installed := handlerFor()
 	prefix := "/api/v1/" + strings.ReplaceAll(standardNamespace, "_", "-") + "/"
 	knownID := standardNamespace + ".service_data.start_counts"
-	for _, tc := range []struct{ tool, args, route string }{
-		{standardServicesTool, `{}`, "services"},
-		{ebusstandard.ToolCommandsList, `{"pb":3}`, "commands?pb=3"},
-		{ebusstandard.ToolCommandGet, `{"id":"` + knownID + `"}`, "command?id=" + knownID},
-		{ebusstandard.ToolDecode, `{"pb":3,"sb":4,"direction":"request","frame_type":"addressed","payload_hex":"0102"}`, "decode?pb=3&sb=4&direction=request&frame_type=addressed&payload_hex=0102"},
+	// Each digest pins the full MCP envelope, excluding the request timestamp.
+	for _, tc := range []struct {
+		tool, args, route string
+		envelopeSHA256    string
+	}{
+		{
+			tool:           standardServicesTool,
+			args:           `{}`,
+			route:          "services",
+			envelopeSHA256: "ae5a1edf83c9e1a06fdf7ae668177f924da0f47c70f4a2feb527b34d36f18fc4",
+		},
+		{
+			tool:           ebusstandard.ToolCommandsList,
+			args:           `{"pb":3}`,
+			route:          "commands?pb=3",
+			envelopeSHA256: "c40c7a958bcf9235702927fc470f9157610a23f8a977e21cc884d62ad04d1e56",
+		},
+		{
+			tool:           ebusstandard.ToolCommandGet,
+			args:           `{"id":"` + knownID + `"}`,
+			route:          "command?id=" + knownID,
+			envelopeSHA256: "2a1e3ba6f744d5d44f85710accebcf0422b10fe797324f2a973dfbb6b8c61c30",
+		},
+		{
+			tool:           ebusstandard.ToolDecode,
+			args:           `{"pb":3,"sb":4,"direction":"request","frame_type":"addressed","payload_hex":"0102"}`,
+			route:          "decode?pb=3&sb=4&direction=request&frame_type=addressed&payload_hex=0102",
+			envelopeSHA256: "3ba826a8ce5781bf0e8835255aaa474b668b7ca47916cb5208fc0ba67ea1dc23",
+		},
 	} {
 		t.Run(tc.route, func(t *testing.T) {
 			path := prefix + tc.route
 			request(t, uninstalled, http.MethodGet, path, http.StatusNotFound)
 			request(t, installed, http.MethodPost, path, http.StatusMethodNotAllowed)
 			got := catalogEnvelopeWithoutTimestamp(t, request(t, installed, http.MethodGet, path, http.StatusOK))
-			want := catalogEnvelopeWithoutTimestamp(t, standardToolEnvelope(t, server.Handler(), tc.tool, tc.args))
-			if got != want {
-				t.Fatalf("Portal envelope = %s, MCP envelope = %s", got, want)
+			mcpEnvelope := catalogEnvelopeWithoutTimestamp(t, standardToolEnvelope(t, server.Handler(), tc.tool, tc.args))
+			if got != mcpEnvelope {
+				t.Fatalf("Portal envelope = %s, MCP envelope = %s", got, mcpEnvelope)
+			}
+			if digest := fmt.Sprintf("%x", sha256.Sum256([]byte(mcpEnvelope))); digest != tc.envelopeSHA256 {
+				t.Fatalf("MCP envelope SHA-256 = %s, want %s\nMCP envelope: %s", digest, tc.envelopeSHA256, mcpEnvelope)
 			}
 			var env struct {
 				Data  map[string]any
