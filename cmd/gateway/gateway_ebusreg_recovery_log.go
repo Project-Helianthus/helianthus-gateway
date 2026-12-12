@@ -1,0 +1,393 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strings"
+	"sync"
+
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/host"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
+)
+
+// recoveryLogFactory exposes the exact host Start identity to the callback recorder.
+type recoveryLogFactory struct {
+	driver.Factory
+	lines *recoveryLines
+	lent  func(string) bool
+}
+
+func (f recoveryLogFactory) Construct(ctx context.Context, plan driver.InstancePlan) (driver.Instance, error) {
+	instance, err := f.Factory.Construct(ctx, plan)
+	if err != nil || instance == nil || plan.Driver != f.lines.ref.Driver || plan.Instance != f.lines.ref.Instance {
+		return instance, err
+	}
+	return &recoveryLogInstance{
+		Instance: instance, lines: f.lines, policy: plan.RetryPolicy,
+		lent: func() bool { return f.lent(string(plan.Instance)) },
+	}, nil
+}
+
+type recoveryLogInstance struct {
+	driver.Instance
+	lines  *recoveryLines
+	policy driver.RetryPolicy
+	lent   func() bool
+}
+
+func (i *recoveryLogInstance) Start(ctx context.Context, session driver.Session) error {
+	start, ok := life.NativeStartFromContext(ctx)
+	if !ok {
+		return i.Instance.Start(ctx, session)
+	}
+	attempt := i.lines.begin(start, i.policy)
+	err := i.Instance.Start(ctx, session)
+	i.lines.finish(attempt, i.lent())
+	return err
+}
+
+func (i *recoveryLogInstance) TerminalFailure() <-chan struct{} {
+	if source, ok := i.Instance.(driver.TerminalFailureSource); ok {
+		return source.TerminalFailure()
+	}
+	return nil
+}
+
+func (i *recoveryLogInstance) TerminalFailureDetail() driver.FailureDetail {
+	if source, ok := i.Instance.(driver.TerminalFailureDetailSource); ok {
+		return source.TerminalFailureDetail()
+	}
+	return driver.FailureDetail{}
+}
+
+type recoveryAttempt struct {
+	start            life.NativeStart
+	policy           driver.RetryPolicy
+	generation       int
+	failure          *recoveryFailure
+	trigger          string
+	finished         bool
+	lent             bool
+	admitted         bool
+	retryScheduled   bool
+	lost             bool
+	retired          bool
+	earlyLoss        bool
+	printedStart     bool
+	printedAdmission bool
+}
+
+type recoveryFailure struct {
+	category, cause, handshake string
+	rejected                   bool
+}
+
+type recoveryLines struct {
+	prefix  string
+	ref     life.Ref
+	logf    func(string, ...any)
+	journal life.AdmissionObservation
+	wake    chan struct{}
+
+	mu           sync.Mutex
+	cursor       uint64
+	starting     *recoveryAttempt
+	queue        []*recoveryAttempt
+	byStart      map[life.NativeStart]*recoveryAttempt
+	byGeneration map[int]*recoveryAttempt
+	output       []string
+
+	epoch          life.SourceEpoch
+	hostGeneration life.DriverGeneration
+	starts         int
+	attempts       int
+	reason         string
+	awaiting       bool
+}
+
+func newRecoveryLines(view *driverInstanceView, ref life.Ref, logf func(string, ...any)) *recoveryLines {
+	return &recoveryLines{
+		prefix: string(view.ID()), ref: ref, logf: logf, wake: make(chan struct{}, 1),
+		byStart: make(map[life.NativeStart]*recoveryAttempt), byGeneration: make(map[int]*recoveryAttempt),
+	}
+}
+
+func (l *recoveryLines) context(ctx context.Context) context.Context {
+	return life.WithAdmissionObservation(ctx, &l.journal)
+}
+
+func (l *recoveryLines) begin(start life.NativeStart, policy driver.RetryPolicy) *recoveryAttempt {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	attempt := &recoveryAttempt{start: start, policy: policy}
+	l.queue = append(l.queue, attempt)
+	l.byStart[start] = attempt
+	l.starting = attempt
+	return attempt
+}
+
+func (l *recoveryLines) finish(attempt *recoveryAttempt, lent bool) {
+	l.mu.Lock()
+	attempt.finished, attempt.lent = true, lent
+	l.starting = nil
+	l.mu.Unlock()
+	select {
+	case l.wake <- struct{}{}:
+	default:
+	}
+}
+
+// The driver callbacks record facts without calling the host or writing logs.
+func (l *recoveryLines) Started(generation int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if attempt := l.starting; attempt != nil && l.byStart[attempt.start] == attempt {
+		attempt.generation = generation
+		l.byGeneration[generation] = attempt
+	}
+}
+
+func (l *recoveryLines) Failed(category, cause, handshake string, rejected bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.starting != nil {
+		l.starting.failure = &recoveryFailure{category: category, cause: cause, handshake: handshake, rejected: rejected}
+	}
+}
+
+func (l *recoveryLines) Lost(trigger string, generation int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	attempt := l.byGeneration[generation]
+	if attempt == nil {
+		return
+	}
+	attempt.trigger = trigger
+	// The driver reports loss before closing its terminal signal. Compare
+	// against admission already recorded at the callback, even if the host
+	// admits during the interval before observing that signal.
+	admitted := attempt.admitted
+	for _, event := range l.journal.Read(l.cursor).Events {
+		if event.Start == attempt.start && event.Kind == life.NativeAdmitted {
+			admitted = true
+		}
+	}
+	attempt.earlyLoss = !admitted
+}
+
+func (l *recoveryLines) follow(ctx context.Context, site *host.Site) {
+	var changed <-chan struct{}
+	for {
+		// Read status with the queue locked so terminal state from an earlier
+		// lifetime cannot settle a start that finished after the read.
+		l.mu.Lock()
+		var status life.Status
+		var err error
+		if changed == nil {
+			status, changed, err = site.Watch(l.ref)
+		} else {
+			status, err = site.Snapshot(l.ref)
+		}
+		if err != nil {
+			l.mu.Unlock()
+			return
+		}
+		recorded, output := l.refreshLocked(status)
+		l.mu.Unlock()
+		l.emit(output)
+		select {
+		case <-ctx.Done():
+			return
+		case <-changed:
+			changed = nil
+		case <-recorded:
+		case <-l.wake:
+		}
+	}
+}
+
+func (l *recoveryLines) refreshLocked(status life.Status) (<-chan struct{}, []string) {
+	page := l.journal.Read(l.cursor)
+	l.cursor = page.Next
+	l.renderPage(page, status)
+	output := l.output
+	l.output = nil
+	return page.Changed, output
+}
+
+func (l *recoveryLines) emit(output []string) {
+	for _, line := range output {
+		l.logf("%s", line)
+	}
+}
+
+func (l *recoveryLines) renderPage(page life.AdmissionPage, status life.Status) {
+	if page.Gap {
+		clear(l.byStart)
+		clear(l.byGeneration)
+		l.queue = nil
+		l.resetSeries()
+		l.starts = 0
+		return
+	}
+	l.recordDecisions(page.Events)
+	for len(l.queue) > 0 {
+		attempt := l.queue[0]
+		var next *recoveryAttempt
+		if len(l.queue) > 1 {
+			next = l.queue[1]
+		}
+		if !attempt.finished || !l.render(attempt, next, status) {
+			break
+		}
+		delete(l.byStart, attempt.start)
+		delete(l.byGeneration, attempt.generation)
+		l.queue[0] = nil
+		l.queue = l.queue[1:]
+	}
+	if status.DesiredState == life.DesiredStopped {
+		l.resetSeries()
+		l.starts = 0
+	}
+}
+
+func (l *recoveryLines) recordDecisions(events []life.AdmissionEvent) {
+	for _, event := range events {
+		attempt := l.byStart[event.Start]
+		if attempt == nil {
+			continue
+		}
+		switch event.Kind {
+		case life.NativeAdmitted:
+			attempt.admitted = true
+		case life.NativeRetryScheduled:
+			attempt.retryScheduled = true
+		case life.NativeLost:
+			attempt.lost = true
+		case life.NativeRetired:
+			attempt.retired = true
+		}
+	}
+}
+
+func (l *recoveryLines) render(attempt, next *recoveryAttempt, status life.Status) bool {
+	start := attempt.start
+	if start.Epoch != l.epoch || start.HostGeneration != l.hostGeneration {
+		l.resetSeries()
+		// A new source epoch also closes the boot sequence, even if the
+		// watch did not deliver the intervening STOPPED state.
+		if start.Epoch != l.epoch {
+			l.starts = 0
+		}
+		l.epoch, l.hostGeneration = start.Epoch, start.HostGeneration
+	}
+	if attempt.lent {
+		l.resetSeries()
+		l.starts = 0
+		return true
+	}
+	if !attempt.printedStart {
+		if l.reason == "" && attempt.failure != nil {
+			return l.renderStartFailure(attempt, next, status)
+		}
+		if l.reason != "" {
+			if l.awaiting {
+				l.reason = "retry_after_admission_refused"
+			}
+			l.attempts++
+			l.printf("recovery attempt %d (reason=%s, phase=%s)", l.attempts, l.reason, recoveryPhase(l.attempts, attempt.policy.Budget))
+			if failure := attempt.failure; failure != nil {
+				l.printf("recovery attempt %d failed (%s)", l.attempts, failure.fields())
+				l.reason, l.awaiting = "retry_after_"+failure.category, false
+				return true
+			}
+			if attempt.generation != 0 {
+				l.printf("recovery attempt %d reconnected (generation=%d); awaiting admission", l.attempts, attempt.generation)
+				l.awaiting = true
+			}
+		}
+		attempt.printedStart = true
+	}
+	if attempt.admitted && !attempt.earlyLoss && !attempt.printedAdmission {
+		if l.awaiting {
+			l.printf("recovered on attempt %d (generation=%d)", l.attempts, attempt.generation)
+		}
+		l.resetSeries()
+		l.starts = 0
+		attempt.printedAdmission = true
+	}
+	if attempt.lost && attempt.trigger != "" {
+		l.printf("connection lost (reason=%s, generation=%d); %s", attempt.trigger, attempt.generation, recoverySchedule(attempt.policy))
+		if !l.awaiting {
+			l.attempts, l.reason = 0, attempt.trigger
+		}
+		l.starts = 0
+		attempt.lost = false
+	}
+	return attempt.retired || next != nil
+}
+
+func (l *recoveryLines) renderStartFailure(attempt, next *recoveryAttempt, status life.Status) bool {
+	start, failure := attempt.start, attempt.failure
+	sameLifetime := status.Epoch == start.Epoch && status.Generation == start.HostGeneration
+	settled := next != nil || status.ObservedState == life.ObservedStopped ||
+		(sameLifetime && status.ObservedState == life.ObservedFailed)
+	if !attempt.retryScheduled && !failure.rejected && !settled {
+		return false
+	}
+	l.starts++
+	if attempt.retryScheduled {
+		l.printf("start attempt %d failed (%s); %s", l.starts, failure.fields(), recoverySchedule(attempt.policy))
+		l.reason = "retry_after_" + failure.category
+	} else {
+		l.printf("start attempt %d failed (%s)", l.starts, failure.fields())
+	}
+	return true
+}
+
+func (l *recoveryLines) resetSeries() {
+	l.attempts, l.reason, l.awaiting = 0, "", false
+}
+
+func (l *recoveryLines) printf(format string, args ...any) {
+	l.output = append(l.output, l.prefix+": "+fmt.Sprintf(format, args...))
+}
+
+func recoveryPhase(attempt, budget int) string {
+	if attempt <= budget {
+		return "fast"
+	}
+	return "persistent"
+}
+
+func recoverySchedule(policy driver.RetryPolicy) string {
+	if policy.Persistent.Enabled {
+		return fmt.Sprintf("recovery continues while desired RUNNING (%d fast attempts, then backoff from %s doubling to %s)", policy.Budget, policy.Persistent.InitialDelay, policy.Persistent.MaxDelay)
+	}
+	return fmt.Sprintf("bounded recovery scheduled (at most %d attempts)", policy.Budget)
+}
+
+const recoveryErrorTextLimit = 160
+
+var recoveryEndpointLike = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://\S*|\S+@\S+|\[[0-9a-f:.%]*\](:[0-9]+)?|\b[0-9]{1,3}(\.[0-9]{1,3}){3}(:[0-9]+)?\b|\b[a-z0-9-]+(\.[a-z0-9-]+)*:[0-9]{1,5}\b`)
+
+func recoveryErrorText(cause string) string {
+	text := strings.Join(strings.Fields(recoveryEndpointLike.ReplaceAllString(cause, "<redacted>")), " ")
+	if len(text) > recoveryErrorTextLimit {
+		text = text[:recoveryErrorTextLimit]
+	}
+	return text
+}
+
+func recoveryHandshakeSuffix(handshake string) string {
+	if handshake == "" {
+		return ""
+	}
+	return ", handshake=(" + handshake + ")"
+}
+
+func (f *recoveryFailure) fields() string {
+	return fmt.Sprintf("class=%s, error=%q%s", f.category, recoveryErrorText(f.cause), recoveryHandshakeSuffix(f.handshake))
+}
