@@ -5,14 +5,10 @@ import (
 	"math"
 	"time"
 
-	ebusregstandard "github.com/Project-Helianthus/helianthus-ebusreg/catalog/ebusstandard"
 	mcpstandard "github.com/Project-Helianthus/helianthus-gateway/mcp/ebusstandard"
 )
 
-// EbusStandardSubServer is the in-package interface backed by
-// mcp/ebusstandard.Server. Typed as an interface so the main Server
-// struct can hold a nil-equatable value when the sub-server is not
-// installed, while tests can substitute a fake.
+// EbusStandardSubServer serves the catalog answers installed by the gateway.
 //
 // Exported so the gateway bootstrap can pass the same sub-server instance
 // into the portal handler via Options.EbusStandardServer without forcing
@@ -39,12 +35,10 @@ type EbusStandardSubServer interface {
 // invocations is performed by internal/executionpolicy at the provider
 // boundary (helianthus-ebusreg). These MCP surfaces are themselves
 // read_only_safe — they describe the catalog and decode observed bytes.
-func RegisterEbusStandardTools(s *Server, cat ebusregstandard.Catalog) {
+func RegisterEbusStandardTools(s *Server) {
 	if s == nil {
 		return
 	}
-	sub := mcpstandard.NewServer(cat)
-
 	s.tools = append(s.tools,
 		Tool{
 			Name:        mcpstandard.ToolServicesList,
@@ -96,16 +90,14 @@ func RegisterEbusStandardTools(s *Server, cat ebusregstandard.Catalog) {
 		},
 	)
 
+}
+
+// SetStandardCatalogServer installs the catalog provider during gateway composition.
+func (s *Server) SetStandardCatalogServer(sub EbusStandardSubServer) {
 	s.ebusStandardServer = sub
 }
 
-// EbusStandardServer returns the in-process L7 catalog sub-server after
-// RegisterEbusStandardTools has installed it (otherwise nil). The gateway
-// bootstrap injects the returned value into portal.Options.EbusStandardServer
-// so the M5_PORTAL read-only consumer UI reaches the same catalog as the
-// MCP surfaces — without this accessor the portal handler would see nil
-// and the /api/v1/ebus-standard/* routes would 404 in production even
-// though the MCP tools are live.
+// EbusStandardServer returns the installed catalog provider, if any.
 func (s *Server) EbusStandardServer() EbusStandardSubServer {
 	if s == nil {
 		return nil
