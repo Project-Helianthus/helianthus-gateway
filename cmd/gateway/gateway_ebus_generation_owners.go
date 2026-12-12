@@ -152,9 +152,15 @@ func (o *ebusGenerationOwners) taskConfig() ebusGenerationTaskConfig {
 		},
 		Admitted: o.control.GenerationAdmitted(),
 		Failure: func(key ebusGenerationKey, task string, err error) {
-			log.Printf("ebus generation task failed task=%s native_generation=%d err=%v", task, key.Native, err)
+			log.Print(generationTaskFailureLine(task, uint64(key.Native), err))
 		},
 	}
+}
+
+// generationTaskFailureLine is the one text of a failed start-up unit. The
+// generation runner and the host's unit hook both print it.
+func generationTaskFailureLine(task string, native uint64, err error) string {
+	return fmt.Sprintf("ebus generation task failed task=%s native_generation=%d err=%v", task, native, err)
 }
 
 // startupStateFor returns the startup state of the scope's generation. Only

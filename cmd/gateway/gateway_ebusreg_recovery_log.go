@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/host"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
@@ -24,10 +25,22 @@ func (f recoveryLogFactory) Construct(ctx context.Context, plan driver.InstanceP
 	if err != nil || instance == nil || plan.Driver != f.lines.ref.Driver || plan.Instance != f.lines.ref.Instance {
 		return instance, err
 	}
-	return &recoveryLogInstance{
+	wrapped := &recoveryLogInstance{
 		Instance: instance, lines: f.lines, policy: plan.RetryPolicy,
 		lent: func() bool { return f.lent(string(plan.Instance)) },
-	}, nil
+	}
+	if source, ok := f.Factory.(unitFailureSource); ok {
+		if err := source.AttachStartupUnitFailure(plan.Instance, wrapped.unitFailed); err != nil {
+			return nil, err
+		}
+	}
+	return wrapped, nil
+}
+
+// unitFailureSource is the driver's registration of the hook that reports a
+// failed start-up unit of the instance just constructed.
+type unitFailureSource interface {
+	AttachStartupUnitFailure(key driver.InstanceKey, hook func(name string, err error)) error
 }
 
 type recoveryLogInstance struct {
@@ -35,6 +48,12 @@ type recoveryLogInstance struct {
 	lines  *recoveryLines
 	policy driver.RetryPolicy
 	lent   func() bool
+	// attempt is the latest start of this instance, guarded by the lock of lines.
+	attempt *recoveryAttempt
+}
+
+func (i *recoveryLogInstance) unitFailed(name string, err error) {
+	i.lines.unitFailed(i, name, err)
 }
 
 func (i *recoveryLogInstance) Start(ctx context.Context, session driver.Session) error {
@@ -43,6 +62,9 @@ func (i *recoveryLogInstance) Start(ctx context.Context, session driver.Session)
 		return i.Instance.Start(ctx, session)
 	}
 	attempt := i.lines.begin(start, i.policy)
+	i.lines.mu.Lock()
+	i.attempt = attempt
+	i.lines.mu.Unlock()
 	err := i.Instance.Start(ctx, session)
 	i.lines.finish(attempt, i.lent())
 	return err
@@ -98,6 +120,9 @@ type recoveryLines struct {
 	byStart      map[life.NativeStart]*recoveryAttempt
 	byGeneration map[int]*recoveryAttempt
 	output       []string
+	failures     []unitFailure
+	lifecycle    lifecycleLog
+	now          func() time.Time
 
 	epoch          life.SourceEpoch
 	hostGeneration life.DriverGeneration
@@ -122,6 +147,7 @@ func (l *recoveryLines) begin(start life.NativeStart, policy driver.RetryPolicy)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	attempt := &recoveryAttempt{start: start, policy: policy}
+	l.lifecycle.budget = policy.Budget
 	l.queue = append(l.queue, attempt)
 	l.byStart[start] = attempt
 	l.starting = attempt
@@ -212,6 +238,8 @@ func (l *recoveryLines) refreshLocked(status life.Status) (<-chan struct{}, []st
 	page := l.journal.Read(l.cursor)
 	l.cursor = page.Next
 	l.renderPage(page, status)
+	l.lifecycleLines(status)
+	l.failureLines(status)
 	output := l.output
 	l.output = nil
 	return page.Changed, output
@@ -318,6 +346,9 @@ func (l *recoveryLines) render(attempt, next *recoveryAttempt, status life.Statu
 		l.starts = 0
 		attempt.printedAdmission = true
 	}
+	if attempt.admitted && attempt.generation != 0 {
+		l.lifecycle.admitted = attempt.generation
+	}
 	if attempt.lost && attempt.trigger != "" {
 		l.printf("connection lost (reason=%s, generation=%d); %s", attempt.trigger, attempt.generation, recoverySchedule(attempt.policy))
 		if !l.awaiting {
@@ -339,6 +370,7 @@ func (l *recoveryLines) renderStartFailure(attempt, next *recoveryAttempt, statu
 	}
 	l.starts++
 	if attempt.retryScheduled {
+		l.lifecycle.noteRetry(start.Epoch)
 		l.printf("start attempt %d failed (%s); %s", l.starts, failure.fields(), recoverySchedule(attempt.policy))
 		l.reason = "retry_after_" + failure.category
 	} else {

@@ -1,0 +1,418 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/host"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
+)
+
+var lifecycleBase = time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+
+func lifecycleFixture() (*recoveryLines, *driverInstanceView, *[]string) {
+	lines, view, output := newRecoveryLinesFixture()
+	lines.now = func() time.Time { return lifecycleBase }
+	return lines, view, output
+}
+
+func lifecycleBackoff(next int, due time.Duration) life.Status {
+	return life.Status{
+		DesiredState: life.DesiredRunning, ObservedState: life.ObservedBackoff, Reason: life.ReasonRetryScheduled,
+		Epoch: "one", NextAttempt: next, NextAttemptUTC: lifecycleBase.Add(due),
+	}
+}
+
+func lifecycleRunning() life.Status {
+	return life.Status{DesiredState: life.DesiredRunning, ObservedState: life.ObservedRunning, Reason: life.ReasonNone, Epoch: "one"}
+}
+
+// lifecycleLostGeneration runs a first generation that was admitted and then
+// lost, and leaves the retry scheduled.
+func lifecycleLostGeneration(lines *recoveryLines) {
+	first := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
+	lines.Started(11)
+	lines.Lost("adapter_connection_lost", 11)
+	lines.finish(first, false)
+	first.admitted, first.lost, first.retired = true, true, true
+	lines.refresh(lifecycleBackoff(1, 1500*time.Millisecond))
+}
+
+const lifecycleLossLine = "connection lost (reason=adapter_connection_lost, generation=11); " + recoveryFixtureSchedule
+const lifecycleFirstBackoff = "lifecycle BACKOFF (reason=RETRY_SCHEDULED, next_attempt=1, next_attempt_at=2026-12-12T10:00:01.500Z, delay=1.5s, phase=fast)"
+
+func countLines(output []string, fragment string) int {
+	count := 0
+	for _, line := range output {
+		if strings.Contains(line, fragment) {
+			count++
+		}
+	}
+	return count
+}
+
+// The recovered line of a generation precedes the RUNNING line of the same
+// generation, whichever of the two the watcher learns first.
+func TestLifecycleLinesRecoveredLineBeforeRunning(t *testing.T) {
+	lines, view, output := lifecycleFixture()
+	lifecycleLostGeneration(lines)
+
+	second := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
+	lines.Started(22)
+	lines.finish(second, false)
+	// The host shows RUNNING before the admission reaches the journal.
+	lines.refresh(lifecycleRunning())
+	for _, line := range *output {
+		if strings.Contains(line, "recovered on attempt") || strings.Contains(line, "lifecycle RUNNING") {
+			t.Fatalf("logged before the admission of the generation: %q", line)
+		}
+	}
+	second.admitted = true
+	lines.refresh(lifecycleRunning())
+	lines.refresh(lifecycleRunning())
+
+	requireRecoveryLines(t, view, *output, []string{
+		lifecycleLossLine,
+		lifecycleFirstBackoff,
+		"recovery attempt 1 (reason=adapter_connection_lost, phase=fast)",
+		"recovery attempt 1 reconnected (generation=22); awaiting admission",
+		"recovered on attempt 1 (generation=22)",
+		"lifecycle RUNNING (generation=22, recovered)",
+	})
+}
+
+// A loss replayed when the generation is bound is not a recovery: its
+// recovered line is withheld, the series goes on, and the RUNNING line of the
+// generation is still written.
+func TestLifecycleLinesReplayedLossIsNotRecovery(t *testing.T) {
+	lines, _, output := lifecycleFixture()
+	lifecycleLostGeneration(lines)
+
+	second := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
+	lines.Started(22)
+	lines.Lost("adapter_connection_lost", 22)
+	lines.finish(second, false)
+	second.admitted, second.lost = true, true
+	lines.refresh(lifecycleRunning())
+
+	text := strings.Join(*output, "\n")
+	if strings.Contains(text, "recovered on attempt") {
+		t.Fatalf("replayed loss reported as recovery:\n%s", text)
+	}
+	if !lines.awaiting || lines.attempts != 1 {
+		t.Fatalf("the series was reset: awaiting=%t attempts=%d\n%s", lines.awaiting, lines.attempts, text)
+	}
+	if got := countLines(*output, "lifecycle RUNNING (generation=22, recovered)"); got != 1 {
+		t.Fatalf("RUNNING line written %d times; want once\n%s", got, text)
+	}
+}
+
+// The first RUNNING of an epoch whose opening start failed into a scheduled
+// retry is the recovered RUNNING, even when the watch never showed the
+// BACKOFF. An epoch that opened RUNNING writes none.
+func TestLifecycleLinesFirstRunningOfARecoveringBootIsRecovered(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		recovering bool
+		want       int
+	}{
+		{"opened in recovery", true, 1},
+		{"opened running", false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines, _, output := lifecycleFixture()
+			var generation life.DriverGeneration
+			if tc.recovering {
+				failed := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
+				lines.Failed("dial_refused", "connect: connection refused", "", false)
+				lines.finish(failed, false)
+				failed.retryScheduled = true
+				lines.refresh(life.Status{DesiredState: life.DesiredRunning, ObservedState: life.ObservedStarting, Epoch: "one", Generation: generation})
+			}
+			next := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
+			lines.Started(33)
+			lines.finish(next, false)
+			next.admitted = true
+			lines.refresh(lifecycleRunning())
+			lines.refresh(lifecycleRunning())
+			if got := countLines(*output, "lifecycle RUNNING (generation=33, recovered)"); got != tc.want {
+				t.Fatalf("RUNNING lines = %d; want %d; lines:\n%s", got, tc.want, strings.Join(*output, "\n"))
+			}
+		})
+	}
+}
+
+func TestLifecycleLinesBackoffDelayAndPhaseFollowTheHostClock(t *testing.T) {
+	lines, view, output := lifecycleFixture()
+	lines.lifecycle.budget = 5
+	lines.refresh(lifecycleBackoff(5, 1500*time.Millisecond))
+	lines.refresh(lifecycleBackoff(6, 2*time.Second+400*time.Microsecond))
+	// A due time already past the clock never prints a negative delay.
+	lines.refresh(lifecycleBackoff(7, -time.Second))
+	lines.refresh(lifecycleBackoff(7, -time.Second))
+	short := lifecycleBackoff(0, 0)
+	short.NextAttemptUTC = time.Time{}
+	lines.refresh(short)
+	requireRecoveryLines(t, view, *output, []string{
+		"lifecycle BACKOFF (reason=RETRY_SCHEDULED, next_attempt=5, next_attempt_at=2026-12-12T10:00:01.500Z, delay=1.5s, phase=fast)",
+		"lifecycle BACKOFF (reason=RETRY_SCHEDULED, next_attempt=6, next_attempt_at=2026-12-12T10:00:02.000Z, delay=2s, phase=persistent)",
+		"lifecycle BACKOFF (reason=RETRY_SCHEDULED, next_attempt=7, next_attempt_at=2026-12-12T09:59:59.000Z, delay=0s, phase=persistent)",
+		"lifecycle BACKOFF (reason=RETRY_SCHEDULED)",
+	})
+}
+
+func TestLifecycleLinesDegradedAndFailedAfterAnEngagedEpoch(t *testing.T) {
+	lines, view, output := lifecycleFixture()
+	lines.refresh(lifecycleRunning())
+	degraded := lifecycleRunning()
+	degraded.ObservedState, degraded.Reason = life.ObservedDegraded, "SAMPLE_REASON"
+	lines.refresh(degraded)
+	failed := lifecycleRunning()
+	failed.ObservedState, failed.Reason, failed.SafetyQuarantined = life.ObservedFailed, "CLOSE_UNCONFIRMED", true
+	lines.refresh(failed)
+	requireRecoveryLines(t, view, *output, []string{
+		"lifecycle DEGRADED (reason=SAMPLE_REASON)",
+		"lifecycle FAILED (reason=CLOSE_UNCONFIRMED, safety_quarantined=true); retrying cannot heal this condition, automatic recovery ended, request helianthus_runtime_restart once it is corrected",
+	})
+}
+
+// An opening start that the host refused for good never ran in its epoch, so
+// it has no lifecycle line: the start attempt line names it.
+func TestLifecycleLinesOpeningFailureWithoutRetryWritesNoFailedLine(t *testing.T) {
+	lines, view, output := lifecycleFixture()
+	attempt := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
+	lines.Failed("config_rejected", "invalid syntax", "", true)
+	lines.finish(attempt, false)
+	lines.refresh(life.Status{DesiredState: life.DesiredRunning, ObservedState: life.ObservedFailed, Reason: life.ReasonConfigInvalid, Epoch: "one"})
+	requireRecoveryLines(t, view, *output, []string{`start attempt 1 failed (class=config_rejected, error="invalid syntax")`})
+}
+
+// A new epoch starts the transitions afresh.
+func TestLifecycleLinesNewEpochOpensRunningSilently(t *testing.T) {
+	lines, view, output := lifecycleFixture()
+	lines.refresh(lifecycleBackoff(1, time.Second))
+	opened := lifecycleRunning()
+	opened.Epoch = "two"
+	lines.refresh(opened)
+	requireRecoveryLines(t, view, *output, []string{
+		"lifecycle BACKOFF (reason=RETRY_SCHEDULED, next_attempt=1, next_attempt_at=2026-12-12T10:00:01.000Z, delay=1s, phase=persistent)",
+	})
+}
+
+// unitFixtureFactory registers the hook of the instance it constructed last,
+// as the driver's factory does, and scripts the units each instance reports
+// from inside its Start.
+type unitFixtureFactory struct {
+	*recoveryFixtureFactory
+	mu     sync.Mutex
+	script [][]string
+	// during runs inside the Start of the instance of the same index, after
+	// its generation began.
+	during map[int]func()
+	built  []*unitFixtureInstance
+	attach error
+}
+
+func (f *unitFixtureFactory) Construct(ctx context.Context, plan driver.InstancePlan) (driver.Instance, error) {
+	built, err := f.recoveryFixtureFactory.Construct(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	instance := &unitFixtureInstance{recoveryFixtureInstance: built.(*recoveryFixtureInstance)}
+	if len(f.script) > len(f.built) {
+		instance.inline = f.script[len(f.built)]
+	}
+	instance.during = f.during[len(f.built)]
+	f.built = append(f.built, instance)
+	return instance, nil
+}
+
+func (f *unitFixtureFactory) AttachStartupUnitFailure(_ driver.InstanceKey, hook func(string, error)) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.attach != nil {
+		return f.attach
+	}
+	latest := f.built[len(f.built)-1]
+	if latest.hook != nil {
+		return errors.New("instance already has a startup unit failure hook")
+	}
+	latest.hook = hook
+	return nil
+}
+
+type unitFixtureInstance struct {
+	*recoveryFixtureInstance
+	hook   func(string, error)
+	inline []string
+	during func()
+}
+
+// Start reports the scripted units after the embedded start, as the driver
+// does for a unit that fails while its start returns.
+func (i *unitFixtureInstance) Start(ctx context.Context, session driver.Session) error {
+	err := i.recoveryFixtureInstance.Start(ctx, session)
+	for _, name := range i.inline {
+		i.hook(name, errors.New("synthetic "+name))
+	}
+	if i.during != nil {
+		i.during()
+	}
+	return err
+}
+
+// late reports a unit from work the start joined.
+func (i *unitFixtureInstance) late(name string) {
+	i.hook(name, errors.New("synthetic "+name))
+}
+
+func startUnitFixtureHost(t *testing.T, lines *recoveryLines, script [][]string, during map[int]func(), steps ...recoveryFixtureStep) (context.Context, *host.Site, *unitFixtureFactory, []*recoveryFixtureInstance) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	base := &recoveryFixtureFactory{ref: lines.ref, policy: recoveryFixturePolicy(), pending: make(chan *recoveryFixtureInstance, len(steps))}
+	factory := &unitFixtureFactory{recoveryFixtureFactory: base, script: script, during: during}
+	var fixtures []*recoveryFixtureInstance
+	for index, step := range steps {
+		instance := &recoveryFixtureInstance{
+			lines: lines, generation: (index + 1) * 11, held: step.held, failure: step.failure,
+			returned: make(chan struct{}), loss: make(chan struct{}),
+		}
+		fixtures = append(fixtures, instance)
+		base.pending <- instance
+	}
+	site, err := host.Open(ctx, host.Config{
+		StateDir: t.TempDir(), Instances: []host.InstanceConfig{{Kind: lines.ref.Driver, Instance: lines.ref.Instance, Enabled: true}},
+	}, recoveryLogFactory{Factory: factory, lines: lines, lent: func(string) bool { return false }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := site.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := site.Start(lines.context(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	return ctx, site, factory, fixtures
+}
+
+func (f *unitFixtureFactory) instance(index int) *unitFixtureInstance {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.built[index]
+}
+
+func requireOutputLines(t *testing.T, got, want []string) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Fatalf("lines:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func taskFailureLines(output []string) []string {
+	var found []string
+	for _, line := range output {
+		if strings.Contains(line, "generation task failed task=") {
+			found = append(found, line)
+		}
+	}
+	return found
+}
+
+func unitFailureLine(name string, generation uint64) string {
+	return generationTaskFailureLine(name, generation, errors.New("synthetic "+name))
+}
+
+// A unit that fails while the start returns, and one that fails afterwards
+// from the work the start joined, are printed once each with the generation of
+// the start of their own instance, in the order the driver reported them. A
+// failure of the replaced instance that arrives after its successor started
+// keeps the generation of its own start.
+func TestLifecycleLinesFailedUnitsCarryTheirOwnGeneration(t *testing.T) {
+	lines, _, output := lifecycleFixture()
+	var factory *unitFixtureFactory
+	// The replaced instance's joined work reports while its successor starts.
+	during := map[int]func(){1: func() { factory.instance(0).late("unit-during-successor-start") }}
+	ctx, site, f, instances := startUnitFixtureHost(t, lines, [][]string{{"unit-a"}, {"unit-b"}}, during, recoveryFixtureStep{}, recoveryFixtureStep{})
+	factory = f
+	waitRecoveryFixtureAdmission(t, ctx, instances[0])
+	running := waitRecoveryFixtureState(t, ctx, site, lines.ref, life.ObservedRunning)
+	lines.refresh(running)
+	requireOutputLines(t, taskFailureLines(*output), []string{unitFailureLine("unit-a", 11)})
+
+	instances[0].lose()
+	waitRecoveryFixtureAdmission(t, ctx, instances[1])
+	latest := waitRecoveryFixtureState(t, ctx, site, lines.ref, life.ObservedRunning)
+	factory.instance(0).late("unit-late-first")
+	factory.instance(1).late("unit-late-second")
+	lines.refresh(latest)
+	requireOutputLines(t, taskFailureLines(*output), []string{
+		unitFailureLine("unit-a", 11),
+		unitFailureLine("unit-b", 22),
+		unitFailureLine("unit-during-successor-start", 11),
+		unitFailureLine("unit-late-first", 11),
+		unitFailureLine("unit-late-second", 22),
+	})
+	// Each line is written once, however often the status is read again.
+	lines.refresh(latest)
+	if got := len(taskFailureLines(*output)); got != 5 {
+		t.Fatalf("task failure lines = %d; want 5\n%s", got, strings.Join(*output, "\n"))
+	}
+}
+
+// The failed unit of a start that did not succeed has no native generation:
+// no task line names one, and the start attempt line carries the failure.
+func TestLifecycleLinesFailedUnitOfAFailedStartWritesNoTaskLine(t *testing.T) {
+	lines, view, output := lifecycleFixture()
+	ctx, site, factory, instances := startUnitFixtureHost(t, lines, [][]string{{"unit-x"}, nil}, nil,
+		recoveryFixtureStep{failure: recoveryFixtureRetryableFailure{}}, recoveryFixtureStep{})
+	waitRecoveryFixtureAdmission(t, ctx, instances[1])
+	latest := waitRecoveryFixtureState(t, ctx, site, lines.ref, life.ObservedRunning)
+	factory.instance(0).late("unit-y")
+	lines.refresh(latest)
+	if got := taskFailureLines(*output); len(got) != 0 {
+		t.Fatalf("task lines for a failed start: %q", got)
+	}
+	requireRecoveryLines(t, view, filterPrefixed(*output, view), []string{
+		recoveryFixtureBootFailure + "; " + recoveryFixtureSchedule,
+		"recovery attempt 1 (reason=retry_after_dial_refused, phase=fast)",
+		"recovery attempt 1 reconnected (generation=22); awaiting admission",
+		"recovered on attempt 1 (generation=22)",
+		"lifecycle RUNNING (generation=22, recovered)",
+	})
+}
+
+func filterPrefixed(output []string, view *driverInstanceView) []string {
+	prefix := string(view.ID()) + ": "
+	var kept []string
+	for _, line := range output {
+		if strings.HasPrefix(line, prefix) && !strings.Contains(line, "lifecycle BACKOFF") {
+			kept = append(kept, line)
+		}
+	}
+	return kept
+}
+
+// A hook the driver refuses fails the construction, so no line is lost
+// silently.
+func TestLifecycleLinesRefusedHookFailsTheConstruction(t *testing.T) {
+	lines, _, _ := lifecycleFixture()
+	base := &recoveryFixtureFactory{ref: lines.ref, policy: recoveryFixturePolicy(), pending: make(chan *recoveryFixtureInstance, 1)}
+	base.pending <- &recoveryFixtureInstance{lines: lines, returned: make(chan struct{}), loss: make(chan struct{})}
+	refusing := &unitFixtureFactory{recoveryFixtureFactory: base, attach: errors.New("already attempted to start")}
+	wrapped := recoveryLogFactory{Factory: refusing, lines: lines, lent: func(string) bool { return false }}
+	_, err := wrapped.Construct(context.Background(), driver.InstancePlan{Driver: lines.ref.Driver, Instance: lines.ref.Instance, RetryPolicy: recoveryFixturePolicy()})
+	if err == nil || !strings.Contains(err.Error(), "already attempted to start") {
+		t.Fatalf("construction = %v; want the refusal", err)
+	}
+}
