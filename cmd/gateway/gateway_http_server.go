@@ -161,7 +161,7 @@ func registerRuntimeControlMCPTools(server *mcp.Server, control *gatewayRuntimeC
 	if composed := control.Service(); composed != nil {
 		service = composed
 		if surface := gatewayComposedSurfaceState.Load(); surface != nil && surface.declarations != nil {
-			service = declaredInstanceRuntimeControl{Service: composed, declarations: surface.declarations}
+			service = primaryInstanceRuntimeControl{declaredInstanceRuntimeControl{Service: composed, declarations: surface.declarations}}
 		}
 	}
 	return mcp.RegisterRuntimeControlTools(server, service)

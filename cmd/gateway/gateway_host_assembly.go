@@ -36,6 +36,7 @@ type gatewayHostInstance struct {
 	Transport json.RawMessage
 	Options   json.RawMessage
 	statusID  runtimecontrol.DriverID
+	withheld  bool
 }
 
 // gatewayHost is the process's SemReg host.
@@ -48,6 +49,7 @@ type gatewayHost struct {
 
 type declaredInstanceSnapshots struct {
 	refs       map[runtimecontrol.DriverID]life.Ref
+	withheld   map[life.Ref]bool
 	snapshot   func(life.Ref) (life.Status, error)
 	setDesired func(context.Context, life.Ref, life.Method, life.DesiredRevision) (life.DesiredView, error)
 	unmatched  []string
@@ -89,6 +91,10 @@ func (d *declaredInstanceSnapshots) status(id runtimecontrol.DriverID, ref life.
 	out.NextAttemptUTC = status.NextAttemptUTC
 	out.LastFailureClass = drivermanager.FailureClass(status.LastFailureClass)
 	out.LastFailureCause = status.LastFailureCause
+	if d.withheld[ref] {
+		out.ObservedState = drivermanager.ObservedFailed
+		out.Reason = drivermanager.ReasonConfigInvalid
+	}
 	return out
 }
 
@@ -234,14 +240,19 @@ func openGatewayHost(ctx context.Context, statePath string, instances []gatewayH
 	}
 	opened := &gatewayHost{site: site, stateDir: cfg.StateDir}
 	refs := make(map[runtimecontrol.DriverID]life.Ref)
+	withheld := make(map[life.Ref]bool)
 	for _, instance := range instances {
 		if instance.statusID != "" {
-			refs[instance.statusID] = hostInstanceRef(instance)
+			ref := hostInstanceRef(instance)
+			refs[instance.statusID] = ref
+			if instance.withheld {
+				withheld[ref] = true
+			}
 		}
 	}
 	if len(refs) != 0 {
 		opened.declarations = &declaredInstanceSnapshots{
-			refs: refs, snapshot: site.Snapshot, setDesired: site.SetDesired, unmatched: site.Unmatched(),
+			refs: refs, withheld: withheld, snapshot: site.Snapshot, setDesired: site.SetDesired, unmatched: site.Unmatched(),
 		}
 	}
 	return opened, nil

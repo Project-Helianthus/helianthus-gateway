@@ -119,8 +119,10 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 	// Snapshot host enablement before the portal record narrows eligibility.
 	hostInstances := hostInstancesFromDescriptors(descriptors)
 	primaryApplication := portalConfig.application(primaryEBusDriverID, true)
-	if heatingFactory() != nil && !primaryApplication.withheld {
-		hostInstances = append(hostInstances, heatingHostInstance(cfg, primaryApplication.enabled))
+	if heatingFactory() != nil && (!primaryApplication.withheld || activeHeatingConnection == nil) {
+		instance := heatingHostInstance(cfg, primaryApplication.enabled && !primaryApplication.withheld)
+		instance.withheld = primaryApplication.withheld
+		hostInstances = append(hostInstances, instance)
 	}
 	instancesForHost, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg), declaredFieldbusInstances(flag.CommandLine)...)
 	hostInstances = append(hostInstances, instancesForHost...)
