@@ -224,6 +224,9 @@ func pf02WaitForMethods(t *testing.T, ctx context.Context, client *http.Client, 
 		}
 		keys = keys[:0]
 		for _, child := range children {
+			if child.Descriptor.Contract == retainedPointContract {
+				continue
+			}
 			methods, err := pf02ListMembers(ctx, client, child.Node, "method")
 			lastErr = err
 			if err != nil {
@@ -244,22 +247,31 @@ func pf02WaitForMethods(t *testing.T, ctx context.Context, client *http.Client, 
 }
 
 type pf02Member struct {
-	Node driver.NodeID    `json:"node"`
-	Key  driver.MemberKey `json:"key"`
+	Node       driver.NodeID    `json:"node"`
+	Key        driver.MemberKey `json:"key"`
+	Descriptor tree.Descriptor  `json:"descriptor"`
 }
 
 func pf02ListMembers(ctx context.Context, client *http.Client, node driver.NodeID, kind string) ([]pf02Member, error) {
-	var result struct {
-		Members []pf02Member `json:"members"`
-		Next    string       `json:"next"`
-	}
-	err := pf02CallTool(ctx, client, "driver_members_list", map[string]any{
+	args := map[string]any{
 		"namespace": heatingKind, "instance": heatingInstanceKey, "node": node, "kind": kind, "page_size": 100,
-	}, &result)
-	if err == nil && result.Next != "" {
-		return nil, errors.New("fixture member list exceeded one page")
 	}
-	return result.Members, err
+	var members []pf02Member
+	for {
+		var page struct {
+			Cut     tree.CutID   `json:"cut"`
+			Members []pf02Member `json:"members"`
+			Next    string       `json:"next"`
+		}
+		if err := pf02CallTool(ctx, client, "driver_members_list", args, &page); err != nil {
+			return nil, err
+		}
+		members = append(members, page.Members...)
+		if page.Next == "" {
+			return members, nil
+		}
+		args["cut"], args["page_token"] = page.Cut, page.Next
+	}
 }
 
 type pf02RetainedRow struct {

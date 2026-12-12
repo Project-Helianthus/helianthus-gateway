@@ -53,17 +53,17 @@ func TestNativePointRouteComposedScrape(t *testing.T) {
 	retained := semreg.Uint64("9000000000")
 	const received = int64(92 * time.Second)
 	published := []namespacePublished{
-		{namespace: "family.alpha", instance: "inst.a", kind: "node.outdoor", point: "water_pressure", unit: "unit.bar", channel: "2", encoded: "1.25", freshness: semreg.FreshnessFresh, received: received, age: &retained},
-		{namespace: "family.alpha", instance: "inst.b", kind: "node.outdoor", point: "water_pressure", unit: "unit.bar", channel: "2", encoded: "1.25", freshness: semreg.FreshnessFresh, received: received, age: &retained},
-		{namespace: "family.beta", instance: "inst.c", kind: "node.battery", point: "pack_temperature", unit: "unit.celsius", encoded: "20", freshness: semreg.FreshnessFresh, received: received, age: &retained},
-		{namespace: "family.beta", instance: "inst.c", kind: "node.battery", point: "coolant_flow", unit: "unit.litre_per_minute", encoded: "12", freshness: semreg.FreshnessFresh, received: received, age: &retained},
-		{namespace: "family.beta", instance: "inst.c", kind: "node.battery", point: "stored_energy", unit: "unit.kilowatt_hour", encoded: "2.5", freshness: semreg.FreshnessFresh, received: received, age: &retained},
-		{namespace: "family.beta", instance: "inst.c", kind: "node.battery", point: "fan_speed", unit: "unit.revolution_per_minute", encoded: "3000", freshness: semreg.FreshnessFresh, received: received, age: &retained},
-		{namespace: "family.beta", instance: "inst.c", kind: "node.battery", point: "charge_level", unit: "unit.percent", encoded: "45", freshness: semreg.FreshnessFresh, received: received, age: &retained},
-		{namespace: "family.alpha", instance: "inst.a", kind: "node.meter", point: "stale_power", unit: "unit.watt", encoded: "12.5", freshness: semreg.FreshnessStale, received: received, age: &retained},
+		{namespace: "family.alpha", instance: "inst.a", kind: "outdoor", point: "water_pressure", unit: "unit.bar", channel: "2", encoded: "1.25", freshness: semreg.FreshnessFresh, received: received, age: &retained},
+		{namespace: "family.alpha", instance: "inst.b", kind: "outdoor", point: "water_pressure", unit: "unit.bar", channel: "2", encoded: "1.25", freshness: semreg.FreshnessFresh, received: received, age: &retained},
+		{namespace: "family.beta", instance: "inst.c", kind: "battery", point: "pack_temperature", unit: "unit.celsius", encoded: "20", freshness: semreg.FreshnessFresh, received: received, age: &retained},
+		{namespace: "family.beta", instance: "inst.c", kind: "battery", point: "coolant_flow", unit: "unit.litre_per_minute", encoded: "12", freshness: semreg.FreshnessFresh, received: received, age: &retained},
+		{namespace: "family.beta", instance: "inst.c", kind: "battery", point: "stored_energy", unit: "unit.kilowatt_hour", encoded: "2.5", freshness: semreg.FreshnessFresh, received: received, age: &retained},
+		{namespace: "family.beta", instance: "inst.c", kind: "battery", point: "fan_speed", unit: "unit.revolution_per_minute", encoded: "3000", freshness: semreg.FreshnessFresh, received: received, age: &retained},
+		{namespace: "family.beta", instance: "inst.c", kind: "battery", point: "charge_level", unit: "unit.percent", encoded: "45", freshness: semreg.FreshnessFresh, received: received, age: &retained},
+		{namespace: "family.alpha", instance: "inst.a", kind: "meter", point: "stale_power", unit: "unit.watt", encoded: "12.5", freshness: semreg.FreshnessStale, received: received, age: &retained},
 	}
 	for i := 1; i <= 1025; i++ {
-		published = append(published, namespacePublished{namespace: "family.alpha", instance: "inst.a", kind: "node.meter", point: "point-" + strconv.Itoa(i), unit: "unit.watt", encoded: strconv.Itoa(i), freshness: semreg.FreshnessFresh, received: received, age: &retained})
+		published = append(published, namespacePublished{namespace: "family.alpha", instance: "inst.a", kind: "meter", point: "point-" + strconv.Itoa(i), unit: "unit.watt", encoded: strconv.Itoa(i), freshness: semreg.FreshnessFresh, received: received, age: &retained})
 	}
 	runtimeTree := namespaceFixture(t, published)
 	metrics.tree = runtimeTree
@@ -80,7 +80,17 @@ func TestNativePointRouteComposedScrape(t *testing.T) {
 	if len(metrics.domains) != 0 || len(metrics.native) != 0 {
 		t.Fatal("scrape filled the injected lists")
 	}
-	for _, line := range composedRouteExpectation {
+	// The shared expectation records the former namespace and kind labels.
+	// Keep its independent sample values and check the published labels here.
+	publishedLabels := strings.NewReplacer(
+		`protocol="family.alpha"`, `protocol="`+fixtureNativeProtocol+`"`,
+		`protocol="family.beta"`, `protocol="`+fixtureNativeProtocol+`"`,
+		`device="node.outdoor"`, `device="outdoor"`,
+		`device="node.battery"`, `device="battery"`,
+		`device="node.meter"`, `device="meter"`,
+	)
+	for _, original := range composedRouteExpectation {
+		line := publishedLabels.Replace(original)
 		if !strings.Contains(body, "\n"+line+"\n") {
 			t.Fatalf("missing %s\n%s", line, body)
 		}
@@ -92,7 +102,7 @@ func TestNativePointRouteComposedScrape(t *testing.T) {
 		t.Fatalf("age series = %d; want 1033 (2 pressure, 5 battery, 1 stale, 1025 power)", got)
 	}
 	for _, line := range strings.Split(body, "\n") {
-		unindexed := strings.Contains(line, `device="node.battery"`) || strings.Contains(line, `device="node.meter"`)
+		unindexed := strings.Contains(line, `device="battery"`) || strings.Contains(line, `device="meter"`)
 		if unindexed && strings.Contains(line, "index=") {
 			t.Fatalf("unindexed point carried an index: %s", line)
 		}

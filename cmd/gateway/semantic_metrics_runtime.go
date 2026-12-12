@@ -58,6 +58,9 @@ type gatewaySemanticMetrics struct {
 	// tree holds the retained namespace members of the drivers.
 	tree *tree.Tree
 
+	// Native label ownership lasts for this metrics target.
+	nativeRenderer ebusgateway.NativePrometheusRenderer
+
 	mu       sync.Mutex
 	registry semanticmetrics.Registry
 	// assets are the distinct assets of the bindings that can still export a
@@ -158,7 +161,7 @@ func (m *gatewaySemanticMetrics) sections(ctx context.Context) (string, string, 
 	}
 	retained, err := m.namespaceObservations(ctx, at)
 	failure = errors.Join(failure, err)
-	native := ebusgateway.RenderNativePrometheus(append(append([]ebusgateway.NativeObservation{}, m.native...), retained...))
+	native := m.nativeRenderer.RenderScrape(append(append([]ebusgateway.NativeObservation{}, m.native...), retained...))
 	m.note(failure)
 	return text, cut, native
 }
