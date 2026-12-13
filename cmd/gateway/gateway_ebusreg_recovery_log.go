@@ -123,7 +123,12 @@ type recoveryLines struct {
 	failures     []unitFailure
 	lifecycle    lifecycleLog
 	schedules    []*retrySchedule
-	now          func() time.Time
+	// marks are the attempt lines written by the current read, and series counts
+	// the lines that opened a series: structured positions for placing a status
+	// that no journal schedule names.
+	marks  []attemptMark
+	series int
+	now    func() time.Time
 
 	epoch          life.SourceEpoch
 	hostGeneration life.DriverGeneration
@@ -167,10 +172,12 @@ func (l *recoveryLines) finish(attempt *recoveryAttempt, lent bool) {
 }
 
 // The driver callbacks record facts without calling the host or writing logs.
+// They belong to the start that the driver is running, which l.starting
+// identifies whatever the journal has reported or lost.
 func (l *recoveryLines) Started(generation int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if attempt := l.starting; attempt != nil && l.byStart[attempt.start] == attempt {
+	if attempt := l.starting; attempt != nil {
 		attempt.generation = generation
 		l.byGeneration[generation] = attempt
 	}
@@ -279,7 +286,7 @@ func (l *recoveryLines) settleLocked(page life.AdmissionPage, status life.Status
 	l.failureLines(status)
 	l.settleSchedules()
 	output := l.output
-	l.output = nil
+	l.output, l.marks = nil, nil
 	return page.Changed, output
 }
 
@@ -294,6 +301,17 @@ func (l *recoveryLines) renderPage(page life.AdmissionPage, status life.Status) 
 		clear(l.byStart)
 		clear(l.byGeneration)
 		l.queue = nil
+		// The gap invalidates the decisions the journal lost. The start that the
+		// driver is still running is not one of them: no decision about it can
+		// have been recorded, and its callbacks, failed units and replacement
+		// loss keep that exact start.
+		if attempt := l.starting; attempt != nil {
+			l.queue = append(l.queue, attempt)
+			l.byStart[attempt.start] = attempt
+			if attempt.generation != 0 {
+				l.byGeneration[attempt.generation] = attempt
+			}
+		}
 		l.schedules = nil
 		l.resetSeries()
 		l.starts = 0
@@ -330,8 +348,8 @@ func (l *recoveryLines) recordDecisions(events []life.AdmissionEvent) {
 		if event.Kind == life.NativeRetryScheduled && event.NextAttempt > 0 && !event.NextAttemptUTC.IsZero() &&
 			event.Start.InstanceID == l.ref.ID() {
 			l.schedules = append(l.schedules, &retrySchedule{
-				epoch: event.Start.Epoch, after: attempt, nextAttempt: event.NextAttempt,
-				nextAt: event.NextAttemptUTC.UTC(), successorAt: -1,
+				epoch: event.Start.Epoch, hostGeneration: event.Start.HostGeneration, after: attempt,
+				nextAttempt: event.NextAttempt, nextAt: event.NextAttemptUTC.UTC(), successorAt: -1,
 			})
 		}
 		if attempt == nil {
@@ -358,7 +376,6 @@ func (l *recoveryLines) render(attempt, next *recoveryAttempt, status life.Statu
 		// watch did not deliver the intervening STOPPED state.
 		if start.Epoch != l.epoch {
 			l.starts = 0
-			l.dropSchedulesOutside(start.Epoch)
 		}
 		l.epoch, l.hostGeneration = start.Epoch, start.HostGeneration
 	}
@@ -379,6 +396,7 @@ func (l *recoveryLines) render(attempt, next *recoveryAttempt, status life.Statu
 				l.reason = "retry_after_admission_refused"
 			}
 			l.attempts++
+			l.markAttempt(start.Epoch, l.attempts)
 			l.printf("recovery attempt %d (reason=%s, phase=%s)", l.attempts, l.reason, recoveryPhase(l.attempts, attempt.policy.Budget))
 			if failure := attempt.failure; failure != nil {
 				l.printf("recovery attempt %d failed (%s)", l.attempts, failure.fields())
@@ -410,6 +428,7 @@ func (l *recoveryLines) render(attempt, next *recoveryAttempt, status life.Statu
 		}
 	}
 	if attempt.lost && attempt.trigger != "" {
+		l.series++
 		l.printf("connection lost (reason=%s, generation=%d); %s", attempt.trigger, attempt.generation, recoverySchedule(attempt.policy))
 		if !l.awaiting {
 			l.attempts, l.reason = 0, attempt.trigger
@@ -434,6 +453,7 @@ func (l *recoveryLines) renderStartFailure(attempt, next *recoveryAttempt, statu
 		return false
 	}
 	l.starts++
+	l.series++
 	if attempt.retryScheduled {
 		l.lifecycle.noteRetry(start.Epoch)
 		l.printf("start attempt %d failed (%s); %s", l.starts, failure.fields(), recoverySchedule(attempt.policy))

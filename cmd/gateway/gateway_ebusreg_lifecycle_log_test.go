@@ -311,8 +311,11 @@ type unitFixtureFactory struct {
 	// before names the units that the instance of the same index reports from
 	// inside its Start, before it calls Started.
 	before [][]string
-	built  []*unitFixtureInstance
-	attach error
+	// between runs inside the Start of the instance of the same index, after
+	// its early units and before it calls Started.
+	between map[int]func()
+	built   []*unitFixtureInstance
+	attach  error
 }
 
 func (f *unitFixtureFactory) Construct(ctx context.Context, plan driver.InstancePlan) (driver.Instance, error) {
@@ -327,6 +330,7 @@ func (f *unitFixtureFactory) Construct(ctx context.Context, plan driver.Instance
 		instance.inline = f.script[len(f.built)]
 	}
 	instance.during = f.during[len(f.built)]
+	instance.between = f.between[len(f.built)]
 	if len(f.before) > len(f.built) {
 		instance.before = f.before[len(f.built)]
 	}
@@ -350,10 +354,11 @@ func (f *unitFixtureFactory) AttachStartupUnitFailure(_ driver.InstanceKey, hook
 
 type unitFixtureInstance struct {
 	*recoveryFixtureInstance
-	hook   func(string, error)
-	inline []string
-	before []string
-	during func()
+	hook    func(string, error)
+	inline  []string
+	before  []string
+	between func()
+	during  func()
 }
 
 // Start reports the scripted units after the embedded start, as the driver
@@ -361,6 +366,9 @@ type unitFixtureInstance struct {
 func (i *unitFixtureInstance) Start(ctx context.Context, session driver.Session) error {
 	for _, name := range i.before {
 		i.hook(name, errors.New("synthetic "+name))
+	}
+	if i.between != nil {
+		i.between()
 	}
 	err := i.recoveryFixtureInstance.Start(ctx, session)
 	for _, name := range i.inline {
@@ -379,10 +387,16 @@ func (i *unitFixtureInstance) late(name string) {
 
 func startUnitFixtureHost(t *testing.T, lines *recoveryLines, script [][]string, during map[int]func(), steps ...recoveryFixtureStep) (context.Context, *host.Site, *unitFixtureFactory, []*recoveryFixtureInstance) {
 	t.Helper()
+	return startUnitFixtureHostWith(t, lines, func(f *unitFixtureFactory) { f.script, f.during = script, during }, steps...)
+}
+
+func startUnitFixtureHostWith(t *testing.T, lines *recoveryLines, configure func(*unitFixtureFactory), steps ...recoveryFixtureStep) (context.Context, *host.Site, *unitFixtureFactory, []*recoveryFixtureInstance) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
 	base := &recoveryFixtureFactory{ref: lines.ref, policy: recoveryFixturePolicy(), pending: make(chan *recoveryFixtureInstance, len(steps))}
-	factory := &unitFixtureFactory{recoveryFixtureFactory: base, script: script, during: during}
+	factory := &unitFixtureFactory{recoveryFixtureFactory: base}
+	configure(factory)
 	var fixtures []*recoveryFixtureInstance
 	for index, step := range steps {
 		instance := &recoveryFixtureInstance{
@@ -939,5 +953,181 @@ func TestLifecycleLinesBackoffOfAConsumedFailedAttemptStaysBeforeItsRetry(t *tes
 		"recovered on attempt 2 (generation=22)",
 		"connection lost (reason=adapter_connection_lost, generation=22); " + recoveryFixtureSchedule,
 		"lifecycle BACKOFF (reason=RETRY_SCHEDULED, next_attempt=1, next_attempt_at=2026-12-12T10:00:03.000Z, delay=3s, phase=fast)",
+	})
+}
+
+// lifecycleTwoEpochSchedules runs a host through a loss that commits retry 1,
+// a restart that begins a new epoch, and a second loss in that epoch that
+// commits retry 1 again at another deadline, and returns the BACKOFF status of
+// each epoch. With retryRuns the first epoch's retry starts and is admitted
+// before the restart; without it the restart cancels that retry.
+func lifecycleTwoEpochSchedules(t *testing.T, retryRuns bool) (lines *recoveryLines, view *driverInstanceView, output *[]string, old, fresh life.Status) {
+	t.Helper()
+	lines, view, output = newRecoveryLinesFixture()
+	policy := recoveryFixturePolicy()
+	policy.InitialDelay, policy.MaxDelay = time.Second, time.Second
+	steps := []recoveryFixtureStep{{}, {}, {}}
+	opening, retry := 1, 2
+	if retryRuns {
+		steps = append(steps, recoveryFixtureStep{})
+		opening, retry = 2, 3
+	}
+	ctx, site, instances := startRecoveryFixtureHost(t, lines, policy, steps...)
+	waitRecoveryFixtureAdmission(t, ctx, instances[0])
+	instances[0].lose()
+	old = waitLifecycleBackoff(t, ctx, site, lines.ref, 1)
+	if retryRuns {
+		waitRecoveryFixtureAdmission(t, ctx, instances[1])
+		waitRecoveryFixtureState(t, ctx, site, lines.ref, life.ObservedRunning)
+	}
+	current, _, err := site.Watch(lines.ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireRecoveryFixtureDecision(t, ctx, site, lines.ref, life.MethodRestart, current.DesiredRevision)
+	waitRecoveryFixtureAdmission(t, ctx, instances[opening])
+	instances[opening].lose()
+	fresh = waitLifecycleBackoff(t, ctx, site, lines.ref, 1)
+	waitRecoveryFixtureAdmission(t, ctx, instances[retry])
+	if old.Epoch == fresh.Epoch || old.NextAttempt != fresh.NextAttempt || old.NextAttemptUTC.Equal(fresh.NextAttemptUTC) {
+		t.Fatalf("epochs do not reuse the ordinal at distinct deadlines: old=%+v fresh=%+v", old, fresh)
+	}
+	return lines, view, output, old, fresh
+}
+
+// The watcher's snapshot is a BACKOFF of the first epoch, or of the second, and
+// the journal already holds the second epoch's loss and retry. Each snapshot is
+// written once, after the loss that scheduled it and before the retry of its
+// own epoch, though both epochs schedule retry 1; a retry of the other epoch is
+// never its successor.
+func TestLifecycleLinesBackoffOfEitherEpochStaysWithinItsLifetime(t *testing.T) {
+	const lost = "connection lost (reason=adapter_connection_lost, generation=%d); " + recoveryFixtureSchedule
+	attemptLines := func(generation int) []string {
+		return []string{
+			"recovery attempt 1 (reason=adapter_connection_lost, phase=fast)",
+			fmt.Sprintf("recovery attempt 1 reconnected (generation=%d); awaiting admission", generation),
+			fmt.Sprintf("recovered on attempt 1 (generation=%d)", generation),
+		}
+	}
+	for _, retryRuns := range []bool{false, true} {
+		name := "restart cancels the retry"
+		first := []string{fmt.Sprintf(lost, 11)}
+		second := []string{fmt.Sprintf(lost, 22)}
+		secondAttempt := attemptLines(33)
+		if retryRuns {
+			name = "retry ran before the restart"
+			first = append(first, attemptLines(22)...)
+			second = []string{fmt.Sprintf(lost, 33)}
+			secondAttempt = attemptLines(44)
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Run("snapshot of the first epoch", func(t *testing.T) {
+				lines, view, output, old, _ := lifecycleTwoEpochSchedules(t, retryRuns)
+				lines.now = func() time.Time { return old.NextAttemptUTC.Add(-100 * time.Millisecond) }
+				lines.refresh(old)
+				lines.refresh(old)
+				want := append([]string{first[0], lifecycleBackoffLine(old)}, first[1:]...)
+				want = append(want, second...)
+				want = append(want, secondAttempt...)
+				requireRecoveryLines(t, view, *output, want)
+			})
+			t.Run("snapshot of the second epoch", func(t *testing.T) {
+				lines, view, output, _, fresh := lifecycleTwoEpochSchedules(t, retryRuns)
+				lines.now = func() time.Time { return fresh.NextAttemptUTC.Add(-100 * time.Millisecond) }
+				lines.refresh(fresh)
+				lines.refresh(fresh)
+				want := append([]string{}, first...)
+				want = append(want, second...)
+				want = append(want, lifecycleBackoffLine(fresh))
+				want = append(want, secondAttempt...)
+				requireRecoveryLines(t, view, *output, want)
+			})
+		})
+	}
+}
+
+// forceJournalGap makes the next read of the journal report a gap, as an
+// overrun of its window does, and reads it.
+func forceJournalGap(lines *recoveryLines) {
+	lines.mu.Lock()
+	lines.cursor = ^uint64(0)
+	lines.mu.Unlock()
+	lines.refresh(life.Status{})
+}
+
+// A journal gap discards the decisions it lost, not the driver's own record of
+// the start that is still in flight: its generation, its failed units and the
+// loss that the driver reports for it stay with that exact start. The gap
+// falls between the unit's report and Started, after Started, or after the
+// start returned.
+func TestLifecycleLinesJournalGapKeepsTheStartInFlight(t *testing.T) {
+	gap := func(lines *recoveryLines) func() { return func() { forceJournalGap(lines) } }
+
+	t.Run("gap between the failed unit and Started", func(t *testing.T) {
+		lines, _, output := lifecycleFixture()
+		ctx, site, _, instances := startUnitFixtureHostWith(t, lines, func(f *unitFixtureFactory) {
+			f.before, f.between = [][]string{{"unit-early"}}, map[int]func(){0: gap(lines)}
+		}, recoveryFixtureStep{})
+		waitRecoveryFixtureStart(t, ctx, instances[0])
+		running := waitRecoveryFixtureState(t, ctx, site, lines.ref, life.ObservedRunning)
+		lines.refresh(running)
+		lines.refresh(running)
+		requireOutputLines(t, taskFailureLines(*output), []string{unitFailureLine("unit-early", 11)})
+	})
+
+	t.Run("gap after Started", func(t *testing.T) {
+		lines, view, output := lifecycleFixture()
+		ctx, site, _, instances := startUnitFixtureHostWith(t, lines, func(f *unitFixtureFactory) {
+			f.script, f.during = [][]string{{"unit-a"}}, map[int]func(){0: gap(lines)}
+		}, recoveryFixtureStep{}, recoveryFixtureStep{})
+		waitRecoveryFixtureStart(t, ctx, instances[0])
+		waitRecoveryFixtureState(t, ctx, site, lines.ref, life.ObservedRunning)
+		instances[0].lose()
+		waitRecoveryFixtureAdmission(t, ctx, instances[1])
+		running := waitRecoveryFixtureState(t, ctx, site, lines.ref, life.ObservedRunning)
+		lines.refresh(running)
+		lines.refresh(running)
+		requireRecoveryLines(t, view, filterPrefixed(*output, view), []string{
+			"connection lost (reason=adapter_connection_lost, generation=11); " + recoveryFixtureSchedule,
+			"recovery attempt 1 (reason=adapter_connection_lost, phase=fast)",
+			"recovery attempt 1 reconnected (generation=22); awaiting admission",
+			"recovered on attempt 1 (generation=22)",
+			"lifecycle RUNNING (generation=22, recovered)",
+		})
+		requireOutputLines(t, taskFailureLines(*output), []string{unitFailureLine("unit-a", 11)})
+	})
+
+	t.Run("gap after the start returned", func(t *testing.T) {
+		lines, _, output := lifecycleFixture()
+		ctx, site, _, instances := startUnitFixtureHost(t, lines, [][]string{{"unit-a"}}, nil, recoveryFixtureStep{})
+		waitRecoveryFixtureAdmission(t, ctx, instances[0])
+		running := waitRecoveryFixtureState(t, ctx, site, lines.ref, life.ObservedRunning)
+		forceJournalGap(lines)
+		lines.refresh(running)
+		lines.refresh(running)
+		requireOutputLines(t, taskFailureLines(*output), []string{unitFailureLine("unit-a", 11)})
+	})
+
+	// The failed start has no generation: its unit is not written, and the
+	// replacement that succeeds does not inherit it.
+	t.Run("failed start with no generation and a succeeding replacement", func(t *testing.T) {
+		lines, view, output := lifecycleFixture()
+		ctx, site, _, instances := startUnitFixtureHostWith(t, lines, func(f *unitFixtureFactory) {
+			f.before, f.between = [][]string{{"unit-x"}, nil}, map[int]func(){0: gap(lines)}
+		}, recoveryFixtureStep{failure: recoveryFixtureRetryableFailure{}}, recoveryFixtureStep{})
+		waitRecoveryFixtureAdmission(t, ctx, instances[1])
+		running := waitRecoveryFixtureState(t, ctx, site, lines.ref, life.ObservedRunning)
+		lines.refresh(running)
+		lines.refresh(running)
+		if got := taskFailureLines(*output); len(got) != 0 {
+			t.Fatalf("task lines for a failed start: %q", got)
+		}
+		requireRecoveryLines(t, view, filterPrefixed(*output, view), []string{
+			recoveryFixtureBootFailure + "; " + recoveryFixtureSchedule,
+			"recovery attempt 1 (reason=retry_after_dial_refused, phase=fast)",
+			"recovery attempt 1 reconnected (generation=22); awaiting admission",
+			"recovered on attempt 1 (generation=22)",
+			"lifecycle RUNNING (generation=22, recovered)",
+		})
 	})
 }
