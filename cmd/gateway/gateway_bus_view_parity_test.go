@@ -18,6 +18,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 )
 
 const lentBusView = "ebusreg_view_ebusreg_query"
@@ -53,6 +54,8 @@ const lentBusSelections = `
 type lentBusParityProvider struct {
 	graphqlBusObservabilityProviderAdapter
 	busReads, identificationReads atomic.Int32
+	lastBus                       atomic.Pointer[graphql.BusObservabilitySnapshot]
+	lastIdentification            atomic.Pointer[graphql.IdentificationEvidenceSnapshot]
 	omitCadence                   bool
 	afterCapture                  func()
 }
@@ -64,12 +67,14 @@ func (provider *lentBusParityProvider) Snapshot() graphql.BusObservabilitySnapsh
 		snapshot.Summary.Status.PublisherCadenceSec = 0
 		snapshot.Summary.Status.PublisherCadenceSource = ""
 	}
+	provider.lastBus.Store(&snapshot)
 	return snapshot
 }
 
 func (provider *lentBusParityProvider) IdentificationEvidence() graphql.IdentificationEvidenceSnapshot {
 	provider.identificationReads.Add(1)
 	snapshot := provider.graphqlBusObservabilityProviderAdapter.IdentificationEvidence()
+	provider.lastIdentification.Store(&snapshot)
 	if provider.afterCapture != nil {
 		provider.afterCapture()
 	}
@@ -174,6 +179,8 @@ func TestGatewayLentBusViewParity(t *testing.T) {
 		t.Fatalf("missing status fields were synthesized: %v", status)
 	}
 	checkLentBusListCounts(t, empty, 0, 0, 0, 0)
+	graphTree := shell.semregHost.site.Tree()
+	checkLentBusCapture(t, ctx, graphTree, provider, 0, 0, 0)
 
 	at := *store.Snapshot().Summary.LastUpdatedAt
 	for i, secondary := range []byte{4, 5} {
@@ -194,6 +201,7 @@ func TestGatewayLentBusViewParity(t *testing.T) {
 		return &gatewaycore.BusObservabilityStartup{Phase: "LIVE_READY", CacheEpoch: 17, LiveEpoch: 29, LastUpdatedAt: &at}
 	})
 	provider.omitCadence = false
+	checkLentBusCapture(t, ctx, graphTree, provider, 4, 2, 4)
 
 	// Change the host after it provides the first root's records. All other
 	// roots in this operation must use that capture, even across surfaces.
@@ -285,6 +293,24 @@ func TestGatewayLentBusViewParity(t *testing.T) {
 		t.Fatalf("legacy query after withdrawal: %s", errors)
 	}
 	checkLentBusListCounts(t, legacy, 0, 5, 3, 4)
+}
+
+func checkLentBusCapture(t *testing.T, ctx context.Context, graphTree *tree.Tree, provider *lentBusParityProvider, messages, periodicity, identification int) {
+	t.Helper()
+	busReads, evidenceReads := provider.busReads.Load(), provider.identificationReads.Load()
+	cut, err := graphTree.Capture(ctx, tree.CutOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cut.Close() }()
+	if buses, identities := provider.busReads.Load()-busReads, provider.identificationReads.Load()-evidenceReads; buses != 1 || identities != 1 {
+		t.Fatalf("provider calls during native capture = (%d, %d), want (1, 1)", buses, identities)
+	}
+	bus, evidence := provider.lastBus.Load(), provider.lastIdentification.Load()
+	if gotMessages, gotPeriodicity, gotIdentification := len(bus.Messages), len(bus.Periodicity), len(evidence.Exchanges); gotMessages != messages || gotPeriodicity != periodicity || gotIdentification != identification {
+		t.Fatalf("native capture read (%d messages, %d periodicity entries, %d identification exchanges), want (%d, %d, %d)",
+			gotMessages, gotPeriodicity, gotIdentification, messages, periodicity, identification)
+	}
 }
 
 func executeLentBusQuery(t *testing.T, ctx context.Context, handler http.Handler, query string) (map[string]any, []json.RawMessage) {
