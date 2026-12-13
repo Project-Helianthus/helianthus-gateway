@@ -34,6 +34,10 @@ func newLentHeatingFactory(lend func(context.Context) (any, any, any, any, func(
 	return heating.NewLentFactory(lend)
 }
 
+func newOwningHeatingFactory() *heating.Factory {
+	return heating.NewFactory()
+}
+
 func heatingFactory() *heating.Factory {
 	return activeHeatingFactory
 }

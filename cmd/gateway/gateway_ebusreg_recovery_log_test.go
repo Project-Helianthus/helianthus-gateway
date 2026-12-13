@@ -277,6 +277,7 @@ func TestRecoveryLinesSeriesSurvivesRefusedAdmission(t *testing.T) {
 		"recovery attempt 1 (reason=adapter_connection_lost, phase=fast)",
 		"recovery attempt 1 reconnected (generation=44); awaiting admission",
 		"recovered on attempt 1 (generation=44)",
+		"lifecycle RUNNING (generation=44, recovered)",
 	})
 }
 
@@ -400,6 +401,7 @@ func TestRecoveryLinesBootScheduleSurvivesCoalescedBackoff(t *testing.T) {
 		"recovery attempt 1 (reason=retry_after_dial_refused, phase=fast)",
 		"recovery attempt 1 reconnected (generation=22); awaiting admission",
 		"recovered on attempt 1 (generation=22)",
+		"lifecycle RUNNING (generation=22, recovered)",
 	})
 }
 
@@ -489,7 +491,7 @@ func TestRecoveryLinesHandshakeSuffix(t *testing.T) {
 		lines.refresh(life.Status{DesiredState: life.DesiredRunning, ObservedState: life.ObservedBackoff, Reason: life.ReasonRetryScheduled, Epoch: start.Epoch, Generation: start.HostGeneration})
 		fields := "class=invalid_payload, " + issue1373InvalidPayloadText + ", handshake=(" + handshake + ")"
 		if attemptIndex == 0 {
-			want = append(want, "start attempt 1 failed ("+fields+"); "+recoveryFixtureSchedule)
+			want = append(want, "start attempt 1 failed ("+fields+"); "+recoveryFixtureSchedule, "lifecycle BACKOFF (reason=RETRY_SCHEDULED)")
 			continue
 		}
 		want = append(want,
