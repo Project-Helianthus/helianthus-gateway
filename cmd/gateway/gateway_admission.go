@@ -31,8 +31,12 @@ func recordBusAdmissionTransitionWithStabilityRefresh(ctx context.Context, store
 	}()
 }
 
-func shouldStartPassiveObserveFirst(cfg ebusgateway.Config) bool {
+func passiveObserveFirstConfigured(cfg ebusgateway.Config) bool {
 	return cfg.BroadcastListen && ebusgateway.PassiveTransportSupported(cfg)
+}
+
+func shouldStartPassiveObserveFirst(cfg ebusgateway.Config) bool {
+	return passiveObserveFirstConfigured(cfg) && ownedHeatingBusSource() == nil
 }
 
 func waitForStartupScanFirstPass(ctx context.Context, cfg ebusgateway.Config, firstPassDone <-chan struct{}) {
@@ -48,6 +52,10 @@ func waitForStartupScanFirstPass(ctx context.Context, cfg ebusgateway.Config, fi
 func wireObserveFirstObservers(cfg *ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
 	if cfg == nil {
 		return nil, nil, nil
+	}
+
+	if source := ownedHeatingBusSource(); source != nil {
+		return newOwnedHeatingObservability(*cfg, source), nil, nil
 	}
 
 	observer := &runtimeWatchObserver{primary: cfg.WatchObserver}

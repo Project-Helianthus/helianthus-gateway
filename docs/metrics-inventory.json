@@ -1745,6 +1745,17 @@
       "writer.writeHelp",
       "writer.writeType"
     ],
+    "bus_observability_host_metrics.go:renderOwnedPrometheus": [
+      "buffer.String",
+      "buffer.WriteString",
+      "newPrometheusWriter",
+      "store.owned.source.BusMetrics",
+      "writeAdapterDiagnostics",
+      "writeEnergyBroadcastMetrics",
+      "writeRolloutMetrics",
+      "writeSemanticMetrics",
+      "writeTransportRuntimeMetrics"
+    ],
     "bus_observability_store.go:MetricsHandler": [
       "store.RenderPrometheus",
       "w.Write"
@@ -1752,10 +1763,31 @@
     "bus_observability_store.go:RenderPrometheus": [
       "buffer.String",
       "newPrometheusWriter",
+      "store.renderOwnedPrometheus",
+      "writeAdapterDiagnostics",
+      "writeEnergyBroadcastMetrics",
+      "writeRolloutMetrics",
       "writeSemanticMetrics",
       "writeTransportRuntimeMetrics",
       "writer.writeCounterSample",
       "writer.writeGaugeSample",
+      "writer.writeHelp",
+      "writer.writeType"
+    ],
+    "bus_observability_store.go:writeAdapterDiagnostics": [
+      "writer.writeCounterSample",
+      "writer.writeGaugeSample",
+      "writer.writeHelp",
+      "writer.writeType"
+    ],
+    "bus_observability_store.go:writeEnergyBroadcastMetrics": [
+      "writer.writeCounterSample",
+      "writer.writeGaugeSample",
+      "writer.writeHelp",
+      "writer.writeType"
+    ],
+    "bus_observability_store.go:writeRolloutMetrics": [
+      "writer.writeCounterSample",
       "writer.writeHelp",
       "writer.writeType"
     ],
@@ -1828,5 +1860,44 @@
       "writeSemanticMetrics"
     ]
   },
-  "route": "/metrics (default; configurable MetricsPath)"
+  "route": "/metrics (default; configurable MetricsPath)",
+  "store_renderer_guards": {
+    "bus_observability_host_metrics.go:renderOwnedPrometheus": {
+      "buffer.WriteString": [],
+      "refreshEnergy": [
+        "refreshEnergy != nil"
+      ],
+      "store.owned.source.BusMetrics": [],
+      "writeAdapterDiagnostics": [
+        "adapter != nil"
+      ],
+      "writeEnergyBroadcastMetrics": [],
+      "writeRolloutMetrics": [
+        "rollout != nil"
+      ],
+      "writeSemanticMetrics": [
+        "semantic != nil"
+      ],
+      "writeTransportRuntimeMetrics": []
+    },
+    "bus_observability_store.go:RenderPrometheus": {
+      "energyMetricsRefresher": [
+        "energyMetricsRefresher != nil"
+      ],
+      "store.renderOwnedPrometheus": [
+        "store.HasOwnedBusSource()"
+      ],
+      "writeAdapterDiagnostics": [
+        "haveAdaptermuxDiag"
+      ],
+      "writeEnergyBroadcastMetrics": [],
+      "writeRolloutMetrics": [
+        "haveV8Rollout"
+      ],
+      "writeSemanticMetrics": [
+        "haveSemanticMetricsProvider"
+      ],
+      "writeTransportRuntimeMetrics": []
+    }
+  }
 }

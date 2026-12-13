@@ -28,7 +28,10 @@ func currentIdentificationEvidenceStore() *ebusgateway.IdentificationEvidenceSto
 // empty snapshot until it exists.
 
 func (adapter mcpBusObservabilityProviderAdapter) IdentificationEvidence() mcp.IdentificationEvidenceSnapshot {
-	snapshot := currentIdentificationEvidenceStore().Snapshot()
+	snapshot, owned := adapter.store.OwnedIdentificationEvidence()
+	if !owned {
+		snapshot = currentIdentificationEvidenceStore().Snapshot()
+	}
 	out := mcp.IdentificationEvidenceSnapshot{SessionID: snapshot.SessionID}
 	for _, ex := range snapshot.Exchanges {
 		out.Exchanges = append(out.Exchanges, mcp.IdentificationEvidenceExchange{
@@ -40,7 +43,10 @@ func (adapter mcpBusObservabilityProviderAdapter) IdentificationEvidence() mcp.I
 }
 
 func (adapter graphqlBusObservabilityProviderAdapter) IdentificationEvidence() graphql.IdentificationEvidenceSnapshot {
-	snapshot := currentIdentificationEvidenceStore().Snapshot()
+	snapshot, owned := adapter.store.OwnedIdentificationEvidence()
+	if !owned {
+		snapshot = currentIdentificationEvidenceStore().Snapshot()
+	}
 	out := graphql.IdentificationEvidenceSnapshot{SessionID: snapshot.SessionID}
 	for _, ex := range snapshot.Exchanges {
 		out.Exchanges = append(out.Exchanges, graphql.IdentificationEvidenceExchange{

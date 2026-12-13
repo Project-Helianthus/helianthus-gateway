@@ -94,10 +94,11 @@ Production uses an empty registry, so the configured upper bounds above are impl
 **Proven** here means source renderer support. This source-based inventory is not
 an observed scrape, production measurement, health assessment or qualification.
 The structured companion is [metrics-inventory.json](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/metrics-inventory.json).
-The table lists all 123 declared families, including the 33 dynamic field-table
-families above. Its owner page is this page for every row; the source column links
-to each implementation owner. The linked transport and semantic contracts above
-retain their interpretation boundaries. Metric renaming is outside this inventory.
+The table lists the 123 families declared by the gateway, including the 33
+dynamic field-table families above. The source column links to the gateway
+declarations. The owned route delegates the native portion to the driver as
+described below. The linked transport and semantic contracts above retain their
+interpretation boundaries.
 
 The four per-fact families (`helianthus_semantic_fact_value`,
 `helianthus_semantic_fact_state`, `helianthus_semantic_evidence_age` and
@@ -111,9 +112,19 @@ stays in ampere-hour and a percent on a ratio fact is exported as a 0–1 ratio.
 
 The HTTP server registers the configurable metrics mount only with a bus
 observability store. The handler renders that store first, then the shared-hub
-Thermal/Infrastructure renderer, then Huawei transport events. The store invokes
-runtime status (which invokes baud availability), optional detached PV/storage/EVSE
-semantic metrics and its own observation writers. The standalone
+Thermal/Infrastructure renderer, then Huawei transport events. When the driver
+borrows the gateway bus, the store renders observations from the gateway's
+collector. For a driver-owned bus, the store appends the running instance's
+`BusMetrics` text. If that read fails, the gateway still emits its own metrics.
+Both store paths invoke runtime status and baud availability, optional detached
+PV/storage/EVSE semantic metrics, and the same adapter diagnostics, v8 rollout
+and energy broadcast writers. Adapter diagnostics and rollout each require their
+own provider. Both paths refresh energy freshness when a refresher is installed
+and emit energy families after at least one broadcast energy value is accepted.
+[Lent renderer](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/bus_observability_store.go)
+[Owned renderer](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/bus_observability_host_metrics.go)
+
+The standalone
 [semantic text helper](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/semantic_prometheus_text.go) calls that same detached
 semantic renderer; it does not add another family to the composed route. There is
 no automatic expvar, Go runtime or process collector forwarding on this route.
@@ -122,9 +133,13 @@ The dynamic paths are finite: the detached semantic emitter forwards its declare
 eight gauge names; Thermal/Infrastructure iterates the field-to-name table and
 uses each row's name in value HELP, TYPE and slot samples, alongside the fixed
 availability family. Huawei's formatted sample uses a fixed family name. The
-source guard parses these writer calls and the field table, checks the dynamic
-format sites and detects changed renderer call dependencies requiring retracing.
-Unaccounted dynamic output blocks the inventory claim.
+source contract parses these writer calls and the field table and checks the
+dynamic format sites. For shared store writers it follows the lent call sites
+to recover the gateway declarations' emission guards. It records both store
+paths' call guards in `store_renderer_guards`, including the owned dispatch and
+the call that appends the driver output. The driver owns the delegated text. The
+inventory checks the delegation edge, and the running-factory composition test
+checks the received HELP, TYPE and sample lines.
 
 In the table, labels are renderer keys; `connector` is optional on detached
 semantic fact families and appears only for allocated-current connector slots.

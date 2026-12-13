@@ -454,19 +454,74 @@ func (store *BusObservabilityStore) RenderPrometheus() {
             self.assertIn("PASSIVE_SMOKE_REPORT is required", result.stdout)
 
     def test_baud_presence_is_only_metrics_exception(self) -> None:
-        allowed = (REPO_ROOT / "bus_observability_store.go").read_text(encoding="utf-8")
-        # Reconstruct the source immediately before the configured-presence
-        # addition; the older runtime-snapshot fixture remains immutable.
-        base = allowed
-        for addition, previous in (
-            ("\t// Captured before defaults; independent of readiness and transport counters.\n\tebusConfigured bool\n\n", ""),
-            ("// PreserveEBusConfigurationPresence captures operator configuration before runtime\n// wrappers or defaults are injected. Repeated calls retain the original fact.\nfunc (cfg *Config) PreserveEBusConfigurationPresence() {\n\tif cfg.ebusConfigurationPresence == nil {\n\t\tpresent := cfg.ebusConfigured()\n\t\tcfg.ebusConfigurationPresence = &present\n\t}\n}\n\nfunc (cfg Config) ebusConfigured() bool {\n\tif cfg.ebusConfigurationPresence != nil {\n\t\treturn *cfg.ebusConfigurationPresence\n\t}\n\treturn cfg.Transport != nil || cfg.PassiveTransport != nil ||\n\t\tcfg.TransportConfig.Protocol != \"\" || cfg.TransportConfig.Address != \"\"\n}\n\nfunc NewBusObservabilityStore(cfg Config) *BusObservabilityStore {\n\tebusConfigured := cfg.ebusConfigured()\n",
-             "func NewBusObservabilityStore(cfg Config) *BusObservabilityStore {\n"),
-            ("\t\tcfg:            cfg,\n\t\tnow:            time.Now,\n\t\tebusConfigured: ebusConfigured,", "\t\tcfg: cfg,\n\t\tnow: time.Now,"),
-            ("writeTransportRuntimeMetrics(writer, transportRuntimeStatus, store.ebusConfigured)", "writeTransportRuntimeMetrics(writer, transportRuntimeStatus)"),
+        # Freeze the historical diff, including the constructor layout and
+        # pre-default capture that the classifier matches.
+        constructor_header = "func NewBusObservabilityStore(cfg Config) *BusObservabilityStore {\n"
+        constructor = constructor_header + '''\
+\tcfg = applyDefaults(cfg)
+\tstore := &BusObservabilityStore{
+\t\tcfg: cfg,
+\t\tnow: time.Now,
+\t}
+\treturn store
+}
+'''
+        base = '''\
+package gateway
+
+import "time"
+
+type BusObservabilityStore struct {
+\tcfg Config
+
+\tnow func() time.Time
+}
+
+''' + constructor + '''
+func (store *BusObservabilityStore) RenderPrometheus() string {
+\twriter := newPrometheusWriter(buffer)
+\twriteTransportRuntimeMetrics(writer, transportRuntimeStatus)
+\treturn buffer.String()
+}
+'''
+        preserve_presence = '''\
+// PreserveEBusConfigurationPresence captures operator configuration before runtime
+// wrappers or defaults are injected. Repeated calls retain the original fact.
+func (cfg *Config) PreserveEBusConfigurationPresence() {
+\tif cfg.ebusConfigurationPresence == nil {
+\t\tpresent := cfg.ebusConfigured()
+\t\tcfg.ebusConfigurationPresence = &present
+\t}
+}
+
+func (cfg Config) ebusConfigured() bool {
+\tif cfg.ebusConfigurationPresence != nil {
+\t\treturn *cfg.ebusConfigurationPresence
+\t}
+\treturn cfg.Transport != nil || cfg.PassiveTransport != nil ||
+\t\tcfg.TransportConfig.Protocol != "" || cfg.TransportConfig.Address != ""
+}
+
+'''
+        configured_constructor = constructor.replace(
+            constructor_header, constructor_header + "\tebusConfigured := cfg.ebusConfigured()\n"
+        ).replace(
+            "\t\tcfg: cfg,\n\t\tnow: time.Now,\n",
+            "\t\tcfg:            cfg,\n\t\tnow:            time.Now,\n\t\tebusConfigured: ebusConfigured,\n",
+        )
+        allowed = base
+        for previous, addition in (
+            ("\tnow func() time.Time\n", "\t// Captured before defaults; independent of readiness and transport counters.\n\tebusConfigured bool\n\n\tnow func() time.Time\n"),
+            (constructor, preserve_presence + configured_constructor),
+            ("writeTransportRuntimeMetrics(writer, transportRuntimeStatus)", "writeTransportRuntimeMetrics(writer, transportRuntimeStatus, store.ebusConfigured)"),
         ):
-            self.assertEqual(base.count(addition), 1)
-            base = base.replace(addition, previous)
+            self.assertEqual(allowed.count(previous), 1)
+            allowed = allowed.replace(previous, addition)
+
+        shared_constructor = (
+            constructor_header + "\treturn newBusObservabilityHost(cfg)\n}\n\n"
+            + configured_constructor.replace("NewBusObservabilityStore", "newBusObservabilityHost", 1)
+        )
         repo_path, _ = self._create_temp_repo(
             "bus_observability_store.go", base_text=base, modified_text=allowed
         )
@@ -491,6 +546,7 @@ func (store *BusObservabilityStore) RenderPrometheus() {
                     allowed.replace("\tcfg = applyDefaults(cfg)", "\tstorePassiveMutation()\n\tcfg = applyDefaults(cfg)"),
                     allowed.replace("\tebusConfigured :=", "\tstore.mu.Lock()\n\tebusConfigured :="),
                     allowed.replace("store.ebusConfigured)", "true)"),
+                    allowed.replace(configured_constructor, shared_constructor),
                 ):
                     self.assertNotEqual(hostile, allowed)
                     tracked.write_text(hostile, encoding="utf-8")
@@ -499,7 +555,7 @@ func (store *BusObservabilityStore) RenderPrometheus() {
                         env=self._script_env(PASSIVE_SMOKE_GATE_BASE_REF="HEAD"),
                         text=True, capture_output=True, check=False,
                     )
-                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotEqual(result.returncode, 0, msg=hostile)
                     self.assertIn("PASSIVE_SMOKE_REPORT is required", result.stdout)
 
     def test_config_ebus_presence_field_exemption_is_exact(self) -> None:

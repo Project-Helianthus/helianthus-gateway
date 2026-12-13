@@ -13,13 +13,17 @@ ROOT = Path(__file__).resolve().parents[1]
 PAGE = "docs/observability/semantic-prometheus-coverage.md"
 PUBLIC_MAIN = "https://github.com/Project-Helianthus/helianthus-gateway/blob/main/"
 SOURCES = [
-    "bus_observability_store.go", "runtime_transport_metrics.go",
+    "bus_observability_store.go", "bus_observability_host_metrics.go", "runtime_transport_metrics.go",
     "baud_observation_metrics.go", "semantic_prometheus.go",
     "internal/semanticmetrics/metrics.go", "cmd/gateway/huawei_transport_metrics.go",
     "cmd/gateway/semantic_metrics_runtime.go", "cmd/gateway/gateway_http_server.go",
     "cmd/gateway/gateway_http_control_plane.go", "cmd/gateway/gateway_http_providers.go",
     "semantic_prometheus_text.go", "semantic_prometheus_native.go",
+    "cmd/gateway/semantic_vaillant_adapter_info.go",
 ]
+LENT_RENDERER = ("bus_observability_store.go", "RenderPrometheus")
+OWNED_RENDERER = ("bus_observability_host_metrics.go", "renderOwnedPrometheus")
+SHARED_STORE_WRITERS = {"writeAdapterDiagnostics", "writeRolloutMetrics", "writeEnergyBroadcastMetrics"}
 
 # Parse Go syntax rather than treating literal name matches as an output graph.
 # The dynamic writer and format sites below are resolved explicitly, fail closed.
@@ -89,11 +93,39 @@ def literal(expr):
     return json.loads(expr)
 
 
+def store_renderer_guards(analysis):
+    """Record each route's conditions on the calls that select or compose its output."""
+    common = SHARED_STORE_WRITERS | {"writeSemanticMetrics", "writeTransportRuntimeMetrics"}
+    methods = {
+        LENT_RENDERER: common | {"store.renderOwnedPrometheus", "energyMetricsRefresher"},
+        OWNED_RENDERER: common | {"store.owned.source.BusMetrics", "buffer.WriteString", "refreshEnergy"},
+    }
+    result = {}
+    for c in analysis["Calls"]:
+        caller = c["Source"], c["Function"]
+        if c["Method"] in methods.get(caller, ()):
+            calls = result.setdefault(":".join(caller), {})
+            assert c["Method"] not in calls, f"multiple renderer calls: {caller}: {c['Method']}"
+            calls[c["Method"]] = c["Guards"]
+    return result
+
+
+def sample_guards(call, lent_calls):
+    guards = set(call["Guards"])
+    if call["Source"] == LENT_RENDERER[0] and call["Function"] in SHARED_STORE_WRITERS:
+        # Follow the lent renderer to the extracted blocks. Validate the owned
+        # renderer's corresponding call conditions in the route snapshot.
+        assert call["Function"] in lent_calls, f"missing lent renderer call: {call['Function']}"
+        guards.update(lent_calls[call["Function"]])
+    return guards
+
+
 def expected_families(analysis):
     """Resolve literal writer sites and the two finite dynamic renderers."""
     families = {}
     samples = {}
     guards = {}
+    lent_calls = store_renderer_guards(analysis).get(":".join(LENT_RENDERER), {})
     for c in analysis["Calls"]:
         method, args = c["Method"], c["Args"]
         if method.endswith(".writeType"):
@@ -112,7 +144,7 @@ def expected_families(analysis):
                 sample = 'labelMap("protocol", "x", "device", "x", "index", "x", "point", "x", "unit", "x", "driver_instance", "x")'
             samples.setdefault(name, []).append(sample)
             # Only conditions shared by every alternative emission are guards.
-            path_guards = set(c["Guards"])
+            path_guards = sample_guards(c, lent_calls)
             if name in guards:
                 guards[name].intersection_update(path_guards)
             else:
@@ -218,21 +250,25 @@ def inspect_go():
     with tempfile.TemporaryDirectory(dir=scratch) as directory:
         helper = Path(directory) / "inspect.go"
         helper.write_text(ANALYZER)
-        env = dict(os.environ, GO111MODULE="off", GOWORK="off", GOPROXY="off", GOSUMDB="off", GOTOOLCHAIN="local", GOFLAGS="-buildvcs=false")
+        env = dict(os.environ, GO111MODULE="off", GOWORK="off", GOPROXY="off", GOSUMDB="off", GOTOOLCHAIN="local")
         # Compile the stdlib-only parser independently of gateway dependencies.
         exe = Path(directory) / "inspect"
-        built = subprocess.run(["go", "build", "-o", str(exe), str(helper)], cwd=ROOT, env=env, capture_output=True, text=True, timeout=90)
+        built = subprocess.run(["go", "build", "-buildvcs=false", "-o", str(exe), str(helper)], cwd=ROOT, env=env, capture_output=True, text=True, timeout=90)
         assert built.returncode == 0, built.stderr
-        def inspect(paths):
-            parsed = subprocess.run([str(exe), *map(str, paths)], cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)
+        def inspect(paths, overrides=None):
+            inputs = {str((overrides or {}).get(str(path), path)): str(path) for path in paths}
+            parsed = subprocess.run([str(exe), *inputs], cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)
             assert parsed.returncode == 0, parsed.stderr
-            return json.loads(parsed.stdout)
+            result = json.loads(parsed.stdout)
+            for call in result["Calls"]:
+                call["Source"] = inputs[call["Source"]]
+            return result
         yield inspect
 
 
 @pytest.fixture(scope="module")
 def analysis(inspect_go):
-    return inspect_go([*SOURCES, "cmd/gateway/semantic_vaillant_adapter_info.go"])
+    return inspect_go(SOURCES)
 
 
 def test_guards_require_every_emission_path(inspect_go, tmp_path):
@@ -288,6 +324,7 @@ def validate(inventory, page, analysis):
     assert inventory["expvar_only"] == expvar, "false expvar promotion"
     assert not (set(expvar) & set(expected))
     assert inventory["renderer_calls"] == renderer_calls(analysis), "renderer composition changed; retrace output paths"
+    assert inventory["store_renderer_guards"] == store_renderer_guards(analysis), "store renderer call guards changed"
     for name in expvar:
         assert f"`{name}`" in page
     assert inventory["evidence"] == "Proven: source renderer support; no scrape or physical qualification inferred"
@@ -358,16 +395,44 @@ def test_dynamic_writer_fails_closed(analysis):
         expected_families(changed)
 
 
+@pytest.mark.parametrize(("renderer", "condition", "body", "rejection"), [
+    (LENT_RENDERER, "haveAdaptermuxDiag", "writeAdapterDiagnostics(writer, adaptermuxDiag)",
+     "_adaptermux_active_arbitration_held: wrong source_guards"),
+    (LENT_RENDERER, "haveV8Rollout", "writeRolloutMetrics(writer, v8Rollout)",
+     "helianthus_payload_aa_auto_syn_absorbed_total: wrong source_guards"),
+    (OWNED_RENDERER, "adapter != nil", "writeAdapterDiagnostics(writer, adapter())",
+     "store renderer call guards changed"),
+    (OWNED_RENDERER, "rollout != nil", "writeRolloutMetrics(writer, rollout())",
+     "store renderer call guards changed"),
+    (LENT_RENDERER, "energyHasData", 'writer.writeHelp("energy_broadcast_selectors",',
+     "energy_broadcast_freshness_transitions_total: wrong source_guards"),
+])
+def test_removing_emission_guard_fails_inventory(inspect_go, tmp_path, renderer, condition, body, rejection):
+    path = renderer[0]
+    source = (ROOT / path).read_text()
+    guarded = f"if {condition} {{\n\t\t{body}"
+    assert source.count(guarded) == 1
+    # Keep a Go block and all writer calls, but remove the condition selecting them.
+    mutated = tmp_path / Path(path).name
+    mutated.write_text(source.replace(guarded, f"{{\n\t\t{body}"))
+    changed = inspect_go(SOURCES, {path: mutated})
+    inventory = json.loads((ROOT / "docs/metrics-inventory.json").read_text())
+    with pytest.raises(AssertionError, match=re.escape(rejection) + r"(?:\n|$)"):
+        validate(inventory, (ROOT / PAGE).read_text(), changed)
+
+
 # Restrict the graph to metrics composition and output operations. Data
 # preparation, validation, sorting and unrelated HTTP routes are not exposition.
 OUTPUT_ROOTS = {"RenderPrometheus", "writeTransportRuntimeMetrics", "writeBaudObservationMetrics", "writeSemanticMetrics", "renderSemanticFact", "Render", "text", "writeSample", "writeGaugeSample", "writeCounterSample", "writeType", "writeHelp", "newGatewayMetricsHandler", "MetricsHandler", "startHTTPServer", "newHTTPControlPlaneProviders", "registerHTTPControlPlaneCoreRoutes", "RenderSemanticPrometheus", "sections"}
+OUTPUT_ROOTS |= SHARED_STORE_WRITERS | {OWNED_RENDERER[1]}
 COMPOSITION_CALLS = {
     "newHTTPControlPlaneProviders", "newGatewayMetricsHandler", "newGatewaySemanticMetrics", "gatewaySemanticMetricRegistry",
     "store.MetricsHandler", "store.RenderPrometheus", "transport.ServeHTTP",
     "semantic.text", "semantic.sections", "huaweiWireCounters.text", "semanticmetrics.Render",
     "newPrometheusWriter", "writeSemanticMetrics", "renderSemanticFact",
     "writeTransportRuntimeMetrics", "writeBaudObservationMetrics", "emit",
-}
+    "store.renderOwnedPrometheus", "store.owned.source.BusMetrics",
+} | SHARED_STORE_WRITERS
 OUTPUT_RECEIVERS = {"writer", "w", "writer.buffer", "buffer", "availability", "samples", "values"}
 OUTPUT_METHODS = {"writeHelp", "writeType", "writeSample", "writeGaugeSample", "writeCounterSample", "Write", "WriteString", "WriteByte", "String"}
 
@@ -426,6 +491,18 @@ def test_finite_format_renderers_and_route_composition(analysis):
         ],
         "cmd/gateway/semantic_metrics_runtime.go": ["transport := store.MetricsHandler()", "transport.ServeHTTP(w, r)", "semanticmetrics.Render(view, registry)", "semantic.sections(r.Context())", "huaweiWireCounters.text()", "return semanticmetrics.Registry{}"],
         "cmd/gateway/gateway_http_control_plane.go": ['mux.Handle("/debug/vars", expvar.Handler())', "mux.Handle(plan.metricsPath, metricsHandler)", "if hasBusObservability {"],
+        "bus_observability_store.go": [
+            "return store.renderOwnedPrometheus()",
+            "if adaptermuxDiagProvider != nil {\n\t\tadaptermuxDiag = adaptermuxDiagProvider()\n\t\thaveAdaptermuxDiag = true",
+            "if v8RolloutProvider != nil {\n\t\tv8Rollout = v8RolloutProvider()\n\t\thaveV8Rollout = true",
+            'energyHasData := readExpvarNamedMapInt("semantic_energy_merges_total", "broadcast") > 0',
+        ],
+        "bus_observability_host_metrics.go": [
+            "adapter := store.adaptermuxDiagProvider", "rollout := store.v8RolloutProvider",
+            "engine, err := store.owned.source.BusMetrics(store.owned.key)",
+            'if err != nil {\n\t\tengine = ""', "buffer.WriteString(engine)",
+            "refreshEnergy(now, passiveState)",
+        ],
         "runtime_transport_metrics.go": ["writeBaudObservationMetrics(writer, ebusConfigured)"],
         "baud_observation_metrics.go": ["if !ebusConfigured {\n\t\treturn"],
         "internal/semanticmetrics/metrics.go": ['const availabilityName = "helianthus_semantic_field_available"', "for _, m := range metrics {", "if samples.Len() > 0 {"],
@@ -456,8 +533,11 @@ def test_renderer_snapshot_ignores_unrelated_calls(analysis):
     ("cmd/gateway/gateway_http_server.go", "startHTTPServer", "newHTTPControlPlaneProviders"),
     ("cmd/gateway/gateway_http_providers.go", "newHTTPControlPlaneProviders", "newGatewaySemanticMetrics"),
     ("cmd/gateway/gateway_http_providers.go", "newHTTPControlPlaneProviders", "gatewaySemanticMetricRegistry"),
+    (*LENT_RENDERER, "store.renderOwnedPrometheus"),
+    (*OWNED_RENDERER, "store.owned.source.BusMetrics"),
+    (*OWNED_RENDERER, "buffer.WriteString"),
 ])
-def test_renderer_snapshot_requires_provider_composition(analysis, source, function, method):
+def test_renderer_snapshot_requires_composition(analysis, source, function, method):
     changed = copy.deepcopy(analysis)
     changed["Calls"] = [c for c in changed["Calls"] if
                         (c["Source"], c["Function"], c["Method"]) != (source, function, method)]

@@ -28,11 +28,10 @@ func newMCPBusObservabilityProvider(store *ebusgateway.BusObservabilityStore) mc
 }
 
 func (adapter graphqlBusObservabilityProviderAdapter) Snapshot() graphql.BusObservabilitySnapshot {
-	if adapter.store == nil {
+	snapshot, available := adapter.store.ReadSnapshot()
+	if !available {
 		return graphql.BusObservabilitySnapshot{}
 	}
-
-	snapshot := adapter.store.Snapshot()
 	return graphql.BusObservabilitySnapshot{
 		Summary:     mapGraphQLBusSummary(snapshot.Summary),
 		Messages:    mapGraphQLBusMessages(snapshot.Messages),
@@ -41,11 +40,10 @@ func (adapter graphqlBusObservabilityProviderAdapter) Snapshot() graphql.BusObse
 }
 
 func (adapter mcpBusObservabilityProviderAdapter) Snapshot() mcp.BusObservabilitySnapshot {
-	if adapter.store == nil {
+	snapshot, available := adapter.store.ReadSnapshot()
+	if !available {
 		return mcp.BusObservabilitySnapshot{}
 	}
-
-	snapshot := adapter.store.Snapshot()
 	return mcp.BusObservabilitySnapshot{
 		Summary:     mapMCPBusSummary(snapshot.Summary),
 		Messages:    mapMCPBusMessages(snapshot.Messages),
