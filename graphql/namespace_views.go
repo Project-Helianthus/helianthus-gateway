@@ -3,6 +3,7 @@ package graphql
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"regexp"
 	"sort"
@@ -333,7 +334,7 @@ func namespaceViewResolve(f tree.ViewField) gql.FieldResolveFn {
 			if err != nil {
 				return nil, namespaceErrorFrom(err)
 			}
-			return source.decode(f, value.Encoded)
+			return source.member(f, value)
 		}
 		if source.embedded != nil {
 			return source.coerce(f.Name, f.Type, source.embedded[f.Name])
@@ -346,10 +347,31 @@ func namespaceViewResolve(f tree.ViewField) gql.FieldResolveFn {
 			if err != nil {
 				return nil, namespaceErrorFrom(err)
 			}
-			return source.decode(f, value.Encoded)
+			return source.member(f, value)
 		}
 		return nil, nil
 	}
+}
+
+// member answers one view member from the tree's read envelope. Only a value
+// the tree reports as holding a sample is decoded; a member without one is
+// described but unavailable, which is not malformed JSON. A nullable field
+// answers null and a required field answers an availability error, so GraphQL
+// null propagation applies as for any other required value. A status the engine
+// does not know is treated as unavailable.
+func (s namespaceViewSource) member(f tree.ViewField, value tree.Value) (any, error) {
+	switch value.Status {
+	case tree.StatusCurrent, tree.StatusLiveOnly, tree.StatusChanged:
+		return s.decode(f, value.Encoded)
+	}
+	if f.Type.Nullable {
+		return nil, nil
+	}
+	detail := "view member is unavailable for " + f.Name + ": " + string(value.Status)
+	if value.Instance != nil && value.Instance.Name != "" {
+		detail += ", instance " + value.Instance.Name
+	}
+	return nil, namespaceError{err: errors.New(detail), code: "unavailable"}
 }
 
 func (s namespaceViewSource) decode(f tree.ViewField, encoded []byte) (any, error) {

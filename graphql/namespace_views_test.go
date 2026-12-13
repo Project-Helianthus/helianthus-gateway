@@ -3,7 +3,9 @@ package graphql
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -604,5 +606,275 @@ func TestNamespaceViewRecordNamedLikeMutationOrBuiltInTypeKeepsSchemaBuildable(t
 			namespaceMust(t, err)
 			namespaceAssertCode(t, namespaceExecute(f.ctx, schema, `{ sample_view_`+record+` }`, nil), "sample_view_"+record, "invalid_value")
 		})
+	}
+}
+
+// viewGauge declares one record whose fields cover both resolver paths (a
+// member read directly and a member read through a projector with inputs), a
+// nullable and a required declaration of each, and a valid sibling of each.
+type viewGauge struct {
+	reg     *tree.InstanceRegistry
+	binding viewBinding
+	reads   int
+	// projections counts projector calls by field; an unavailable member never reaches it.
+	projections map[string]int
+}
+
+var viewGaugeSubjects = []string{"direct_optional", "direct_required", "input_optional", "input_required"}
+
+// declare registers the members and the view at the binding's generation. The
+// subject members use subject, the siblings always hold valid data.
+func (g *viewGauge) declare(t *testing.T, subject driver.ObservedReader, sibling string) {
+	t.Helper()
+	observe := func(local string, read driver.ObservedReader) driver.MemberKey {
+		namespaceMust(t, g.reg.ObserveMember(g.reg.Root(), driver.MemberSpec{Local: driver.MemberID(local), Schema: "schema.view", Units: "unit.view", Mode: "retained", Scope: "diagnostics"},
+			func(ctx context.Context) (driver.NativeObservation, error) {
+				g.reads++
+				return read(ctx)
+			}))
+		return g.binding.member(local)
+	}
+	valid := func(text string) driver.ObservedReader {
+		return func(context.Context) (driver.NativeObservation, error) {
+			return driver.NativeObservation{Encoded: []byte(strconv.Quote(text))}, nil
+		}
+	}
+	g.projections = map[string]int{}
+	project := func(field string) driver.ViewProjector {
+		return func(retained []byte, _ driver.ViewInputs) ([]byte, error) {
+			g.projections[field]++
+			return retained, nil
+		}
+	}
+	inputs := []driver.ViewInput{{Name: "limit", Type: driver.ViewInputInt32}}
+	fields := []driver.ViewField{
+		{Name: "direct_optional", Type: viewScalar("String", true), Member: observe("direct_optional", subject)},
+		{Name: "direct_required", Type: viewScalar("String", false), Member: observe("direct_required", subject)},
+		{Name: "direct_sibling", Type: viewScalar("String", true), Member: observe("direct_sibling", valid(sibling))},
+		{Name: "input_optional", Type: viewScalar("String", true), Member: observe("input_optional", subject), Inputs: inputs, Project: project("input_optional")},
+		{Name: "input_required", Type: viewScalar("String", false), Member: observe("input_required", subject), Inputs: inputs, Project: project("input_required")},
+		{Name: "input_sibling", Type: viewScalar("String", true), Member: observe("input_sibling", valid(sibling)), Inputs: inputs, Project: project("input_sibling")},
+	}
+	root := driver.ViewRecord{Name: "gauge", Fields: fields}
+	namespaceMust(t, g.reg.View(driver.ViewSpec{Root: root.Name, Records: []driver.ViewRecord{root}}))
+}
+
+func viewGaugeQuery(selection string) string {
+	return `{ sample_view_gauge(instance:"one") { ` + selection + ` } }`
+}
+
+func viewGaugeFixture(t *testing.T, subject driver.ObservedReader, sibling string) (*viewFixture, *viewGauge) {
+	t.Helper()
+	g := &viewGauge{}
+	f := newViewFixture(t, viewFixtureOnlyNamespace("sample", "one"), func(f *viewFixture, bind map[string]viewBinding) {
+		b := bind["sample/one"]
+		g.reg, g.binding = b.reg, b
+		g.declare(t, subject, sibling)
+	})
+	return f, g
+}
+
+func viewFence(f *viewFixture, generation uint64) {
+	f.runtime.Registry.Fence(tree.Fence{Instance: tree.InstanceRef{Driver: "owner_sample", Instance: "one"}, Generation: generation})
+}
+
+// viewAvailability checks one withdrawn or unobserved subject against both
+// resolver paths, nullable and required, with a valid sibling beside it.
+func viewAvailability(t *testing.T, f *viewFixture, g *viewGauge, schema gql.Schema, status, sibling string, secrets ...string) {
+	t.Helper()
+	for _, path := range []string{"direct", "input"} {
+		optional, required, neighbour := path+"_optional", path+"_required", path+"_sibling"
+		// A nullable member is null and does not disturb its sibling: a sibling
+		// with valid data is served, one withdrawn with it is null.
+		result := namespaceExecute(f.ctx, schema, viewGaugeQuery(optional+" "+neighbour), nil)
+		got := viewJSON(t, result)
+		served := "null"
+		if sibling != "" {
+			served = strconv.Quote(sibling)
+		}
+		if want := `{"sample_view_gauge":{"` + optional + `":null,"` + neighbour + `":` + served + `}}`; got != want {
+			t.Fatalf("%s nullable = %s; want %s", path, got, want)
+		}
+		// A required member keeps GraphQL null propagation and reports why.
+		result = namespaceExecute(f.ctx, schema, viewGaugeQuery(required), nil)
+		data, _ := result.Data.(map[string]any)
+		if len(result.Errors) != 1 || data["sample_view_gauge"] != nil {
+			t.Fatalf("%s required = %+v; want a null root and one error", path, result)
+		}
+		issue := result.Errors[0]
+		if issue.Extensions["code"] != "unavailable" ||
+			!strings.Contains(issue.Message, required) || !strings.Contains(issue.Message, status) ||
+			strings.Contains(issue.Message, "not JSON") || strings.Contains(issue.Message, "invalid_value") {
+			t.Fatalf("%s required error = %q (%v); want an availability error naming %s and %s", path, issue.Message, issue.Extensions, required, status)
+		}
+		// Asked beside a sibling, the required member still yields one error
+		// and the sibling is lost to propagation.
+		result = namespaceExecute(f.ctx, schema, viewGaugeQuery(required+" "+neighbour), nil)
+		if len(result.Errors) != 1 {
+			t.Fatalf("%s required with sibling errors = %+v", path, result.Errors)
+		}
+	}
+	if g.projections["input_optional"] != 0 || g.projections["input_required"] != 0 {
+		t.Fatalf("a projector ran for an unavailable member: %v", g.projections)
+	}
+	for _, query := range []string{viewGaugeQuery(strings.Join(viewGaugeSubjects, " ")), viewGaugeQuery("direct_optional input_optional")} {
+		out, _ := json.Marshal(namespaceExecute(f.ctx, schema, query, nil))
+		for _, secret := range secrets {
+			if strings.Contains(string(out), secret) {
+				t.Fatalf("%s served %q", query, secret)
+			}
+		}
+	}
+}
+
+func TestNamespaceViewUnavailableMembersAreNotMalformedJSON(t *testing.T) {
+	stale := driver.NativeObservation{Encoded: []byte(`"stale-value"`), Freshness: semreg.FreshnessStale}
+	absent := driver.NativeObservation{Absent: true}
+	for _, tc := range []struct {
+		name, status string
+		observation  driver.NativeObservation
+	}{
+		{"absent", "absent", absent},
+		{"stale", "stale", stale},
+		{"expired", "stale", driver.NativeObservation{Encoded: []byte(`"expired-value"`), Freshness: semreg.FreshnessExpired}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, g := viewGaugeFixture(t, func(context.Context) (driver.NativeObservation, error) { return tc.observation, nil }, "sibling")
+			viewAvailability(t, f, g, f.schema(t), tc.status, "sibling", "stale-value", "expired-value")
+		})
+	}
+}
+
+func TestNamespaceViewWithdrawnInstanceIsUnavailableNotMalformedJSON(t *testing.T) {
+	f, g := viewGaugeFixture(t, func(context.Context) (driver.NativeObservation, error) {
+		return driver.NativeObservation{Encoded: []byte(`"withdrawn-value"`)}, nil
+	}, "sibling")
+	schema := f.schema(t)
+	served := viewJSON(t, namespaceExecute(f.ctx, schema, viewGaugeQuery("direct_optional direct_required input_optional input_required direct_sibling input_sibling"), nil))
+	const want = `{"sample_view_gauge":{"direct_optional":"withdrawn-value","direct_required":"withdrawn-value","direct_sibling":"sibling","input_optional":"withdrawn-value","input_required":"withdrawn-value","input_sibling":"sibling"}}`
+	if served != want {
+		t.Fatalf("before withdrawal = %s; want %s", served, want)
+	}
+
+	clear(g.projections)
+	viewFence(f, 1)
+	reads := g.reads
+	viewAvailability(t, f, g, schema, "unavailable", "", "withdrawn-value")
+	if g.reads != reads {
+		t.Fatalf("a withdrawn member was read %d more times", g.reads-reads)
+	}
+
+	// The tree still describes the view after the withdrawal; a request on a new
+	// cut sees the same description and the same unavailable members.
+	viewAvailability(t, f, g, f.schema(t), "unavailable", "", "withdrawn-value")
+
+	// After re-registration a new request serves the new registration, and the
+	// request built before it still serves nothing from the withdrawn one.
+	reg, err := f.runtime.Registry.Bind("sample", "one", 2)
+	namespaceMust(t, err)
+	g.reg, g.binding = reg, viewBinding{"sample", "one", reg}
+	g.declare(t, func(context.Context) (driver.NativeObservation, error) {
+		return driver.NativeObservation{Encoded: []byte(`"fresh-value"`)}, nil
+	}, "sibling")
+	got := viewJSON(t, namespaceExecute(f.ctx, f.schema(t), viewGaugeQuery("direct_optional direct_required input_optional input_required direct_sibling input_sibling"), nil))
+	if want := strings.ReplaceAll(want, "withdrawn-value", "fresh-value"); got != want {
+		t.Fatalf("after re-registration = %s; want %s", got, want)
+	}
+	clear(g.projections)
+	viewAvailability(t, f, g, schema, "unavailable", "", "withdrawn-value", "fresh-value")
+}
+
+func TestNamespaceViewMalformedCurrentValueStaysAnError(t *testing.T) {
+	f, g := viewGaugeFixture(t, func(context.Context) (driver.NativeObservation, error) {
+		return driver.NativeObservation{Encoded: []byte(`{"broken"`)}, nil
+	}, "sibling")
+	schema := f.schema(t)
+	for _, path := range []string{"direct", "input"} {
+		// A nullable member with a malformed current value is still an error,
+		// and its valid sibling is still served.
+		result := namespaceExecute(f.ctx, schema, viewGaugeQuery(path+"_optional "+path+"_sibling"), nil)
+		data, _ := result.Data.(map[string]any)["sample_view_gauge"].(map[string]any)
+		if len(result.Errors) != 1 || result.Errors[0].Extensions["code"] != "invalid_value" ||
+			!strings.Contains(result.Errors[0].Message, "view member is not JSON for "+path+"_optional") ||
+			data[path+"_optional"] != nil || data[path+"_sibling"] != "sibling" {
+			t.Fatalf("%s nullable malformed = %+v", path, result)
+		}
+		result = namespaceExecute(f.ctx, schema, viewGaugeQuery(path+"_required"), nil)
+		namespaceAssertCode(t, result, "sample_view_gauge", "invalid_value")
+		if !strings.Contains(result.Errors[0].Message, "view member is not JSON for "+path+"_required") {
+			t.Fatalf("%s required malformed message = %q", path, result.Errors[0].Message)
+		}
+	}
+	if g.projections["input_optional"] == 0 || g.projections["input_required"] == 0 {
+		t.Fatalf("a malformed current value did not reach its projector: %v", g.projections)
+	}
+}
+
+func TestNamespaceViewNullCurrentValueKeepsNullability(t *testing.T) {
+	f, _ := viewGaugeFixture(t, func(context.Context) (driver.NativeObservation, error) {
+		return driver.NativeObservation{Encoded: []byte(`null`)}, nil
+	}, "sibling")
+	schema := f.schema(t)
+	for _, path := range []string{"direct", "input"} {
+		if got, want := viewJSON(t, namespaceExecute(f.ctx, schema, viewGaugeQuery(path+"_optional "+path+"_sibling"), nil)),
+			`{"sample_view_gauge":{"`+path+`_optional":null,"`+path+`_sibling":"sibling"}}`; got != want {
+			t.Fatalf("%s nullable = %s; want %s", path, got, want)
+		}
+		result := namespaceExecute(f.ctx, schema, viewGaugeQuery(path+"_required"), nil)
+		namespaceAssertCode(t, result, "sample_view_gauge", "invalid_value")
+		if !strings.Contains(result.Errors[0].Message, "view field is null: "+path+"_required") {
+			t.Fatalf("%s required null message = %q", path, result.Errors[0].Message)
+		}
+	}
+}
+
+func TestNamespaceViewUnavailableMemberStillChecksArguments(t *testing.T) {
+	f, g := viewGaugeFixture(t, func(context.Context) (driver.NativeObservation, error) {
+		return driver.NativeObservation{Absent: true}, nil
+	}, "sibling")
+	schema := f.schema(t)
+	namespaceAssertCode(t, namespaceExecute(f.ctx, schema, viewGaugeQuery("input_required(limit:2147483648)"), nil), "sample_view_gauge", "invalid_value")
+	result := namespaceExecute(f.ctx, schema, viewGaugeQuery(`input_optional(limit:"1")`), nil)
+	if len(result.Errors) != 1 || !strings.Contains(result.Errors[0].Message, `Expected type "Int"`) {
+		t.Fatalf("argument type check = %+v", result.Errors)
+	}
+	if g.projections["input_optional"] != 0 || g.projections["input_required"] != 0 {
+		t.Fatalf("a projector ran for an unavailable member: %v", g.projections)
+	}
+}
+
+func TestNamespaceViewMemberStatusEnvelope(t *testing.T) {
+	nullable := tree.ViewField{Name: "reading", Type: viewScalar("String", true)}
+	required := tree.ViewField{Name: "reading", Type: viewScalar("String", false)}
+	for _, tc := range []struct {
+		status   tree.Status
+		sampled  bool
+		instance *tree.InstanceState
+	}{
+		{tree.StatusCurrent, true, nil}, {tree.StatusLiveOnly, true, nil}, {tree.StatusChanged, true, nil},
+		{tree.StatusAbsent, false, nil}, {tree.StatusStale, false, nil},
+		{tree.StatusUnavailable, false, &tree.InstanceState{Name: "stopped", Generation: 1}},
+		{tree.Status("future_status"), false, nil}, {"", false, nil},
+	} {
+		value := tree.Value{Status: tc.status, Encoded: []byte(`"x"`), Instance: tc.instance}
+		got, err := namespaceViewSource{}.member(nullable, value)
+		if err != nil || (tc.sampled && got != "x") || (!tc.sampled && got != nil) {
+			t.Fatalf("%q nullable = %v, %v", tc.status, got, err)
+		}
+		got, err = namespaceViewSource{}.member(required, value)
+		if tc.sampled {
+			if err != nil || got != "x" {
+				t.Fatalf("%q required = %v, %v", tc.status, got, err)
+			}
+			continue
+		}
+		var coded namespaceError
+		if !errors.As(err, &coded) || coded.code != "unavailable" || got != nil ||
+			!strings.Contains(err.Error(), "reading") || !strings.Contains(err.Error(), string(tc.status)) {
+			t.Fatalf("%q required = %v, %v; want an availability error", tc.status, got, err)
+		}
+		if tc.instance != nil && !strings.Contains(err.Error(), "instance stopped") {
+			t.Fatalf("%q required error %q omits the instance state", tc.status, err)
+		}
 	}
 }

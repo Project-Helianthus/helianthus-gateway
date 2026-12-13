@@ -261,15 +261,36 @@ func TestGatewayLentBusViewParity(t *testing.T) {
 	for _, root := range []string{"bus_summary", "bus_messages", "bus_periodicity", "bus_identification_evidence"} {
 		query := `{ lent: ` + lentBusView + `(instance: "primary") { ` + root + ` { __typename } } }`
 		withdrawn, withdrawalErrors := executeLentBusQuery(t, ctx, handler, query)
-		if lent, _ := withdrawn["lent"].(map[string]any); lent[root] != nil {
+		lent, _ := withdrawn["lent"].(map[string]any)
+		if lent[root] != nil {
 			t.Fatalf("withdrawn instance still served %s: %v", root, lent[root])
 		}
+		viewMissing := false
 		for _, issue := range withdrawalErrors {
 			message := string(issue)
-			missingView := strings.Contains(message, "Cannot query field") && strings.Contains(message, lentBusView)
-			missingRecord := strings.Contains(message, "invalid_value: view member is not JSON for "+root)
-			if !missingView && !missingRecord {
-				t.Fatalf("unexpected GraphQL error after instance withdrawal: %s", issue)
+			if strings.Contains(message, "not JSON") || strings.Contains(message, "invalid_value") {
+				t.Fatalf("withdrawal of %s reported a decoding failure for a missing observation: %s", root, issue)
+			}
+			if strings.Contains(message, "Cannot query field") && strings.Contains(message, lentBusView) {
+				viewMissing = true
+			}
+		}
+		switch {
+		case viewMissing:
+			if len(withdrawalErrors) != 1 {
+				t.Fatalf("withdrawn view reported more than the missing field for %s: %s", root, withdrawalErrors)
+			}
+		case root == "bus_identification_evidence":
+			// The attached identification root is non-null: the unavailable member
+			// nulls the view and reports why.
+			if len(withdrawalErrors) != 1 || !strings.Contains(string(withdrawalErrors[0]), "view member is unavailable for "+root) ||
+				!strings.Contains(string(withdrawalErrors[0]), `"unavailable"`) || withdrawn["lent"] != nil {
+				t.Fatalf("required %s of a withdrawn view = %v, %s", root, withdrawn, withdrawalErrors)
+			}
+		default:
+			// The other three roots are nullable: null, and no error.
+			if len(withdrawalErrors) != 0 || lent == nil {
+				t.Fatalf("nullable %s of a withdrawn view = %v, %s", root, withdrawn, withdrawalErrors)
 			}
 		}
 	}
