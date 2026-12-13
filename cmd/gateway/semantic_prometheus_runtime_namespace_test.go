@@ -61,12 +61,15 @@ func (namespaceOperations) Outcome(context.Context, tree.ReceiptID) (driver.Oper
 	return driver.OperationResult{}, nil
 }
 
+var fixtureNativeProtocol = "ebusreg"[:4]
+
 // namespacePublished is one member a synthetic driver registers: the family it
 // publishes under, its instance, the node kind that carries it, its retained
 // observation and the unit and channel it declares.
 type namespacePublished struct {
 	namespace, instance, kind, point, unit, channel string
-	encoded                                         string
+	encoded, contract, schema                       string
+	scalarOnly                                      bool
 	freshness                                       semreg.Freshness
 	received                                        int64
 	age                                             *semreg.Uint64
@@ -125,15 +128,19 @@ func namespaceFixture(t *testing.T, published []namespacePublished) *tree.Tree {
 			entry = &nodes{registry: registry, device: map[string]driver.NodeRef{}, root: transport}
 			bound[id] = entry
 		}
-		device, ok := entry.device[item.kind]
+		contract := driver.SchemaRef(item.contract)
+		if contract == "" {
+			contract = "ebusreg.retained_point"
+		}
+		device, ok := entry.device[item.kind+"/"+string(contract)]
 		if !ok {
 			var err error
 			parent := entry.root
-			device, err = entry.registry.Node(driver.NodeSpec{Parent: &parent, Kind: semreg.DefinitionID(item.kind), Local: driver.NodeID("device." + item.kind), Contract: "contract.test"})
+			device, err = entry.registry.Node(driver.NodeSpec{Parent: &parent, Kind: semreg.DefinitionID("native.device." + item.kind), Local: driver.NodeID("device." + item.kind + "." + string(contract)), Contract: contract})
 			if err != nil {
 				t.Fatal(err)
 			}
-			entry.device[item.kind] = device
+			entry.device[item.kind+"/"+string(contract)] = device
 		}
 		observation := tree.Observation{
 			Encoded: []byte(item.encoded), Freshness: item.freshness, Age: item.age,
@@ -142,7 +149,19 @@ func namespaceFixture(t *testing.T, published []namespacePublished) *tree.Tree {
 		if item.received != 0 {
 			observation.ReceivedAt = &semreg.TimePoint{UnixNanoseconds: semreg.Int64(strconv.FormatInt(item.received, 10)), ClockID: "clock.utc", UncertaintyNS: "0"}
 		}
-		spec := driver.MemberSpec{Local: driver.MemberID(item.point), Schema: "schema.number", Units: semreg.DefinitionID(item.unit), Mode: "retained", Scope: "scope.test", Channel: item.channel}
+		schema := driver.SchemaRef(item.schema)
+		if schema == "" {
+			schema = "ebusreg.retained_point.number"
+		}
+		spec := driver.MemberSpec{Local: driver.MemberID(item.point), Schema: schema, Units: semreg.DefinitionID(item.unit), Mode: "retained", Scope: "scope.test", Channel: item.channel}
+		if item.scalarOnly {
+			if err := entry.registry.ReadMember(device, spec, func(context.Context) ([]byte, error) {
+				return observation.Encoded, item.readErr
+			}); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
 		if err := entry.registry.ObserveMember(device, spec, func(context.Context) (tree.Observation, error) {
 			return observation, item.readErr
 		}); err != nil {
@@ -159,7 +178,7 @@ func namespaceFixture(t *testing.T, published []namespacePublished) *tree.Tree {
 // declarations and the unit conversions, never from the exposition.
 //
 // Every published field is varied and each line pins one production mutation:
-// the family string (protocol label from the namespace), the instance
+// the registry contract (protocol label differs from the namespace), the instance
 // (driver_instance label from the member key), the node kind (device label),
 // the member local id (point label), the channel (index label present only
 // when published), the unit (family and converted value) and the retained
@@ -167,16 +186,16 @@ func namespaceFixture(t *testing.T, published []namespacePublished) *tree.Tree {
 func TestNativePointNamespaceComposedScrape(t *testing.T) {
 	const received = int64(92 * time.Second)
 	published := []namespacePublished{
-		{namespace: "family.alpha", instance: "inst.a", kind: "node.outdoor", point: "water_pressure", unit: "unit.bar", channel: "2", encoded: "1.25", freshness: semreg.FreshnessFresh, received: received},
-		{namespace: "family.alpha", instance: "inst.b", kind: "node.outdoor", point: "water_pressure", unit: "unit.bar", channel: "2", encoded: "1.25", freshness: semreg.FreshnessFresh, received: received},
-		{namespace: "family.beta", instance: "inst.c", kind: "node.battery", point: "pack_temperature", unit: "unit.celsius", encoded: "20", freshness: semreg.FreshnessFresh, received: received},
-		{namespace: "family.beta", instance: "inst.c", kind: "node.battery", point: "fan_speed", unit: "unit.revolution_per_minute", encoded: "3000", freshness: semreg.FreshnessFresh, received: received},
-		{namespace: "family.alpha", instance: "inst.a", kind: "node.meter", point: "stale_power", unit: "unit.watt", encoded: "12.5", freshness: semreg.FreshnessStale, received: received},
-		{namespace: "family.alpha", instance: "inst.a", kind: "node.meter", point: "text_point", unit: "unit.watt", encoded: "not a number", freshness: semreg.FreshnessFresh, received: received},
-		{namespace: "family.alpha", instance: "inst.a", kind: "node.meter", point: "undocumented_unit", unit: "unit.unlisted", encoded: "7", freshness: semreg.FreshnessFresh, received: received},
+		{namespace: "family.alpha", instance: "inst.a", kind: "outdoor", point: "water_pressure", unit: "unit.bar", channel: "2", encoded: "1.25", freshness: semreg.FreshnessFresh, received: received},
+		{namespace: "family.alpha", instance: "inst.b", kind: "outdoor", point: "water_pressure", unit: "unit.bar", channel: "2", encoded: "1.25", freshness: semreg.FreshnessFresh, received: received},
+		{namespace: "family.beta", instance: "inst.c", kind: "battery", point: "pack_temperature", unit: "unit.celsius", encoded: "20", freshness: semreg.FreshnessFresh, received: received},
+		{namespace: "family.beta", instance: "inst.c", kind: "battery", point: "fan_speed", unit: "unit.revolution_per_minute", encoded: "3000", freshness: semreg.FreshnessFresh, received: received},
+		{namespace: "family.alpha", instance: "inst.a", kind: "meter", point: "stale_power", unit: "unit.watt", encoded: "12.5", freshness: semreg.FreshnessStale, received: received},
+		{namespace: "family.alpha", instance: "inst.a", kind: "meter", point: "text_point", unit: "unit.watt", encoded: "not a number", freshness: semreg.FreshnessFresh, received: received},
+		{namespace: "family.alpha", instance: "inst.a", kind: "meter", point: "undocumented_unit", unit: "unit.unlisted", encoded: "7", freshness: semreg.FreshnessFresh, received: received},
 	}
 	for i := 1; i <= 1025; i++ {
-		published = append(published, namespacePublished{namespace: "family.alpha", instance: "inst.a", kind: "node.meter", point: "point-" + strconv.Itoa(i), unit: "unit.watt", encoded: strconv.Itoa(i), freshness: semreg.FreshnessFresh, received: received})
+		published = append(published, namespacePublished{namespace: "family.alpha", instance: "inst.a", kind: "meter", point: "point-" + strconv.Itoa(i), unit: "unit.watt", encoded: strconv.Itoa(i), freshness: semreg.FreshnessFresh, received: received})
 	}
 	runtimeTree := namespaceFixture(t, published)
 	metrics, err := newGatewaySemanticMetrics(nil, gatewaySemanticMetricRegistry())
@@ -187,16 +206,16 @@ func TestNativePointNamespaceComposedScrape(t *testing.T) {
 	metrics.tree = runtimeTree
 	body := metrics.text(context.Background())
 	for _, line := range []string{
-		`helianthus_native_pressure{device="node.outdoor",driver_instance="inst.a",index="2",point="water_pressure",protocol="family.alpha",unit="pascals"} 125000`,
-		`helianthus_native_pressure{device="node.outdoor",driver_instance="inst.b",index="2",point="water_pressure",protocol="family.alpha",unit="pascals"} 125000`,
-		`helianthus_native_point_age{device="node.outdoor",driver_instance="inst.a",index="2",point="water_pressure",protocol="family.alpha",unit="seconds"} 9`,
-		`helianthus_native_point_age{device="node.outdoor",driver_instance="inst.b",index="2",point="water_pressure",protocol="family.alpha",unit="seconds"} 9`,
-		`helianthus_native_temperature{device="node.battery",driver_instance="inst.c",point="pack_temperature",protocol="family.beta",unit="kelvin"} 293.15`,
-		`helianthus_native_point_age{device="node.battery",driver_instance="inst.c",point="pack_temperature",protocol="family.beta",unit="seconds"} 9`,
-		`helianthus_native_rotational_speed{device="node.battery",driver_instance="inst.c",point="fan_speed",protocol="family.beta",unit="hertz"} 50`,
-		`helianthus_native_point_age{device="node.meter",driver_instance="inst.a",point="stale_power",protocol="family.alpha",unit="seconds"} 9`,
-		`helianthus_native_power{device="node.meter",driver_instance="inst.a",point="point-1025",protocol="family.alpha",unit="watts"} 1025`,
-		`helianthus_native_point_age{device="node.meter",driver_instance="inst.a",point="point-1025",protocol="family.alpha",unit="seconds"} 9`,
+		`helianthus_native_pressure{device="outdoor",driver_instance="inst.a",index="2",point="water_pressure",protocol="` + fixtureNativeProtocol + `",unit="pascals"} 125000`,
+		`helianthus_native_pressure{device="outdoor",driver_instance="inst.b",index="2",point="water_pressure",protocol="` + fixtureNativeProtocol + `",unit="pascals"} 125000`,
+		`helianthus_native_point_age{device="outdoor",driver_instance="inst.a",index="2",point="water_pressure",protocol="` + fixtureNativeProtocol + `",unit="seconds"} 9`,
+		`helianthus_native_point_age{device="outdoor",driver_instance="inst.b",index="2",point="water_pressure",protocol="` + fixtureNativeProtocol + `",unit="seconds"} 9`,
+		`helianthus_native_temperature{device="battery",driver_instance="inst.c",point="pack_temperature",protocol="` + fixtureNativeProtocol + `",unit="kelvin"} 293.15`,
+		`helianthus_native_point_age{device="battery",driver_instance="inst.c",point="pack_temperature",protocol="` + fixtureNativeProtocol + `",unit="seconds"} 9`,
+		`helianthus_native_rotational_speed{device="battery",driver_instance="inst.c",point="fan_speed",protocol="` + fixtureNativeProtocol + `",unit="hertz"} 50`,
+		`helianthus_native_point_age{device="meter",driver_instance="inst.a",point="stale_power",protocol="` + fixtureNativeProtocol + `",unit="seconds"} 9`,
+		`helianthus_native_power{device="meter",driver_instance="inst.a",point="point-1025",protocol="` + fixtureNativeProtocol + `",unit="watts"} 1025`,
+		`helianthus_native_point_age{device="meter",driver_instance="inst.a",point="point-1025",protocol="` + fixtureNativeProtocol + `",unit="seconds"} 9`,
 		`helianthus_native_render_overflow 0`,
 	} {
 		if !strings.Contains(body, line+"\n") {
@@ -206,7 +225,7 @@ func TestNativePointNamespaceComposedScrape(t *testing.T) {
 	if strings.Count(body, "helianthus_native_power{") != 1025 {
 		t.Fatalf("power series = %d; want the 1025 distinct fresh points", strings.Count(body, "helianthus_native_power{"))
 	}
-	for _, absent := range []string{`point="stale_power",protocol="family.alpha",unit="watts"`, `point="text_point"`, `point="undocumented_unit"`} {
+	for _, absent := range []string{`point="stale_power",protocol="` + fixtureNativeProtocol + `",unit="watts"`, `point="text_point"`, `point="undocumented_unit"`} {
 		if strings.Contains(body, absent) {
 			t.Fatalf("%s was exported", absent)
 		}
@@ -252,7 +271,7 @@ func TestNativePointNamespaceComposedScrape(t *testing.T) {
 	handler := newGatewayMetricsHandler(ebusgateway.NewBusObservabilityStore(ebusgateway.Config{}), metrics)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `helianthus_native_rotational_speed{device="node.battery",driver_instance="inst.c",point="fan_speed",protocol="family.beta",unit="hertz"} 50`) {
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `helianthus_native_rotational_speed{device="battery",driver_instance="inst.c",point="fan_speed",protocol="`+fixtureNativeProtocol+`",unit="hertz"} 50`) {
 		t.Fatalf("route did not serve the namespace points: %d", response.Code)
 	}
 }
@@ -261,13 +280,13 @@ func TestNativePointNamespaceReadStates(t *testing.T) {
 	const received = int64(92 * time.Second)
 	retained, stale, zero := semreg.Uint64("90000000000"), semreg.Uint64("21500000000"), semreg.Uint64("0")
 	published := []namespacePublished{
-		{namespace: "family.alpha", instance: "inst.a", kind: "node.outdoor", point: "fresh_pressure", unit: "unit.bar", channel: "4", encoded: "1.25", freshness: semreg.FreshnessFresh, received: received, age: &retained},
-		{namespace: "family.beta", instance: "inst.b", kind: "node.meter", point: "stale_power", unit: "unit.watt", encoded: "12.5", freshness: semreg.FreshnessStale, received: received, age: &stale},
-		{namespace: "family.beta", instance: "inst.b", kind: "node.meter", point: "absent_power", unit: "unit.watt", absent: true, received: received, age: &zero},
-		{namespace: "family.beta", instance: "inst.b", kind: "node.meter", point: "failed_power", unit: "unit.watt", readErr: errors.New("retained read failed")},
-		{namespace: "family.beta", instance: "inst.c", kind: "node.meter", point: "failed_power", unit: "unit.watt", encoded: "7", freshness: semreg.FreshnessFresh, received: received},
-		{namespace: "family.beta", instance: "inst.c", kind: "node.meter", point: "absent_power", unit: "unit.watt", encoded: "8", freshness: semreg.FreshnessFresh, received: received},
-		{namespace: "family.beta", instance: "inst.b", kind: "node.meter", point: "derived_power", unit: "unit.watt", encoded: "13", freshness: semreg.FreshnessFresh, received: received, derived: true},
+		{namespace: "family.alpha", instance: "inst.a", kind: "outdoor", point: "fresh_pressure", unit: "unit.bar", channel: "4", encoded: "1.25", freshness: semreg.FreshnessFresh, received: received, age: &retained},
+		{namespace: "family.beta", instance: "inst.b", kind: "meter", point: "stale_power", unit: "unit.watt", encoded: "12.5", freshness: semreg.FreshnessStale, received: received, age: &stale},
+		{namespace: "family.beta", instance: "inst.b", kind: "meter", point: "absent_power", unit: "unit.watt", absent: true, received: received, age: &zero},
+		{namespace: "family.beta", instance: "inst.b", kind: "meter", point: "failed_power", unit: "unit.watt", readErr: errors.New("retained read failed")},
+		{namespace: "family.beta", instance: "inst.c", kind: "meter", point: "failed_power", unit: "unit.watt", encoded: "7", freshness: semreg.FreshnessFresh, received: received},
+		{namespace: "family.beta", instance: "inst.c", kind: "meter", point: "absent_power", unit: "unit.watt", encoded: "8", freshness: semreg.FreshnessFresh, received: received},
+		{namespace: "family.beta", instance: "inst.b", kind: "meter", point: "derived_power", unit: "unit.watt", encoded: "13", freshness: semreg.FreshnessFresh, received: received, derived: true},
 	}
 	metrics, err := newGatewaySemanticMetrics(nil, gatewaySemanticMetricRegistry())
 	if err != nil {
@@ -286,20 +305,20 @@ func TestNativePointNamespaceReadStates(t *testing.T) {
 		want  []string
 	}{
 		{"fresh_pressure", []string{
-			`helianthus_native_point_age{device="node.outdoor",driver_instance="inst.a",index="4",point="fresh_pressure",protocol="family.alpha",unit="seconds"} 90`,
-			`helianthus_native_pressure{device="node.outdoor",driver_instance="inst.a",index="4",point="fresh_pressure",protocol="family.alpha",unit="pascals"} 125000`,
+			`helianthus_native_point_age{device="outdoor",driver_instance="inst.a",index="4",point="fresh_pressure",protocol="` + fixtureNativeProtocol + `",unit="seconds"} 90`,
+			`helianthus_native_pressure{device="outdoor",driver_instance="inst.a",index="4",point="fresh_pressure",protocol="` + fixtureNativeProtocol + `",unit="pascals"} 125000`,
 		}},
 		{"stale_power", []string{
-			`helianthus_native_point_age{device="node.meter",driver_instance="inst.b",point="stale_power",protocol="family.beta",unit="seconds"} 21.5`,
+			`helianthus_native_point_age{device="meter",driver_instance="inst.b",point="stale_power",protocol="` + fixtureNativeProtocol + `",unit="seconds"} 21.5`,
 		}},
 		{"absent_power", []string{
-			`helianthus_native_point_age{device="node.meter",driver_instance="inst.b",point="absent_power",protocol="family.beta",unit="seconds"} 0`,
-			`helianthus_native_point_age{device="node.meter",driver_instance="inst.c",point="absent_power",protocol="family.beta",unit="seconds"} 9`,
-			`helianthus_native_power{device="node.meter",driver_instance="inst.c",point="absent_power",protocol="family.beta",unit="watts"} 8`,
+			`helianthus_native_point_age{device="meter",driver_instance="inst.b",point="absent_power",protocol="` + fixtureNativeProtocol + `",unit="seconds"} 0`,
+			`helianthus_native_point_age{device="meter",driver_instance="inst.c",point="absent_power",protocol="` + fixtureNativeProtocol + `",unit="seconds"} 9`,
+			`helianthus_native_power{device="meter",driver_instance="inst.c",point="absent_power",protocol="` + fixtureNativeProtocol + `",unit="watts"} 8`,
 		}},
 		{"failed_power", []string{
-			`helianthus_native_point_age{device="node.meter",driver_instance="inst.c",point="failed_power",protocol="family.beta",unit="seconds"} 9`,
-			`helianthus_native_power{device="node.meter",driver_instance="inst.c",point="failed_power",protocol="family.beta",unit="watts"} 7`,
+			`helianthus_native_point_age{device="meter",driver_instance="inst.c",point="failed_power",protocol="` + fixtureNativeProtocol + `",unit="seconds"} 9`,
+			`helianthus_native_power{device="meter",driver_instance="inst.c",point="failed_power",protocol="` + fixtureNativeProtocol + `",unit="watts"} 7`,
 		}},
 		{"derived_power", nil},
 	} {
@@ -338,7 +357,7 @@ func TestNativePointFailedReadWithHeldAge(t *testing.T) {
 	// A failed callback on the pinned tree drops its metadata. Exercise the
 	// value envelope separately so a failure that supplies an age keeps it.
 	point := ebusgateway.NativeObservation{
-		Protocol: "family.alpha", Device: "node.meter", DriverInstance: "inst.a",
+		Protocol: fixtureNativeProtocol, Device: "meter", DriverInstance: "inst.a",
 		Point: "power", Quantity: "power", NativeUnit: "watt",
 	}
 	age := semreg.Uint64("3000000000")
@@ -358,7 +377,7 @@ func TestNativePointFailedReadWithHeldAge(t *testing.T) {
 				t.Fatal("failed read was dropped despite its held age")
 			}
 			text := ebusgateway.RenderNativePrometheus([]ebusgateway.NativeObservation{observation})
-			const ageSample = `helianthus_native_point_age{device="node.meter",driver_instance="inst.a",point="power",protocol="family.alpha",unit="seconds"} 3`
+			ageSample := `helianthus_native_point_age{device="meter",driver_instance="inst.a",point="power",protocol="` + fixtureNativeProtocol + `",unit="seconds"} 3`
 			if !strings.Contains(text, ageSample+"\n") || strings.Contains(text, "helianthus_native_power{") {
 				t.Fatalf("wanted age %q and no value, got:\n%s", ageSample, text)
 			}

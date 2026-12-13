@@ -234,36 +234,12 @@ func TestAppendPortalSnapshotUsesMatchedCurrentBindingAndEpochScalars(t *testing
 //
 // The accepted call is the one that reaches gatewayHostActionAdmission.Revalidate
 // and then Invoke. The idempotency key selects one native execution and is not
-// the procedure input. Two different keys each execute once. The member key of
-// the setup procedure is varied the same way:
-//
-//   - Namespace: Dispatch builds the native segment from the key. A different
-//     namespace does not call the registered procedure.
-//   - Instance: hookNode requires the node instance. A different instance does
-//     not call the procedure.
-//   - Node: hookNode refuses a device node before prepare, so the device
-//     procedure is not called. The instance procedure is called while that
-//     device does not exist yet.
-//   - Local: a different local id does not call pairing.
+// the procedure input. Two different keys each execute once.
 func TestPortalCatalogRuntimeHandlerInstallsProductionDescriptors(t *testing.T) {
 	dir := t.TempDir()
 	t.Cleanup(resetGatewayComposedSurfaces)
-	opened, factory, started := openSurfaceHost(t, dir, true)
+	opened, factory, _ := openSurfaceHost(t, dir, false)
 	t.Cleanup(func() { _ = opened.Close(context.Background()) })
-	t.Cleanup(func() {
-		factory.release()
-		if started == nil {
-			return
-		}
-		select {
-		case err := <-started:
-			if err != nil {
-				t.Errorf("surface start: %v", err)
-			}
-		case <-time.After(8 * time.Second):
-			t.Errorf("surface start did not return")
-		}
-	})
 	contributions, err := newGatewayPortalCatalogContributions()
 	if err != nil {
 		t.Fatal(err)
@@ -281,6 +257,11 @@ func TestPortalCatalogRuntimeHandlerInstallsProductionDescriptors(t *testing.T) 
 	registerHTTPPortalRoutes(mux, "/portal", portal.Options{SharedSemanticView: func(context.Context) (semanticview.View, error) {
 		return semanticview.View{}, nil
 	}}, source)
+	for _, instance := range surfaceHostInstances() {
+		if got := hookObserved(opened, surfaceDriverKind, driver.InstanceKey(instance.Instance)); got != string(life.ObservedRunning) {
+			t.Fatalf("instance %s is %s before the Portal request matrix, want RUNNING", instance.Instance, got)
+		}
+	}
 	paths := []string{"/graphql/portal/v1", "/portal/graphql/portal/v1"}
 	for _, path := range paths {
 		body := portalMuxPost(t, mux, path, `{"operationName":"PortalCatalogV1","variables":{}}`)
@@ -317,17 +298,46 @@ func TestPortalCatalogRuntimeHandlerInstallsProductionDescriptors(t *testing.T) 
 	rejectAction, rejectDigest := portalSurfaceAction(t, catalog)
 	portalRejectClaimFields(t, mux, paths[0], portalSurfaceClaim(catalog, rejectAction, rejectDigest, "marker-reject"), factory)
 
+	body := portalMuxPost(t, mux, paths[0], `{"operationName":"PortalCatalogV1","variables":{}}`)
+	for _, want := range []string{`"resource:surface:surface.one"`, `"resource:surface:surface.two"`} {
+		if !bytes.Contains(body, []byte(want)) {
+			t.Fatalf("catalog omitted %s after both instances started: %s", want, body)
+		}
+	}
+	entries, err := contributions.index.catalogElements(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	portalAssertPresentationExcluded(t, entries, body)
+}
+
+// Hold startup only while exercising instance setup and its member key.
+// Release it before checking that setup rejects the registered device node.
+func TestPortalSetupDispatchBeforeDeviceRegistration(t *testing.T) {
+	opened, factory, started := openSurfaceHost(t, t.TempDir(), true)
+	t.Cleanup(func() { _ = opened.Close(context.Background()) })
+	t.Cleanup(func() {
+		factory.release()
+		select {
+		case err := <-started:
+			if err != nil {
+				t.Errorf("surface start: %v", err)
+			}
+		case <-time.After(8 * time.Second):
+			t.Errorf("surface start did not return")
+		}
+	})
 	state := factory.readyState()
 	if state == nil || state.device.ID != "" {
 		t.Fatalf("setup ran after the device existed: %+v", state)
 	}
 	marker := []byte("before-device")
 	calls := state.pairing.Load()
-	outcome, err := (gatewaySetupSurface{tree: opened.site.Tree()}).Dispatch(context.Background(), hookMemberKey(string(surfaceDriverKind), state.key, state.root, "pairing"), marker)
+	setup := gatewaySetupSurface{tree: opened.site.Tree()}
+	outcome, err := setup.Dispatch(context.Background(), hookMemberKey(string(surfaceDriverKind), state.key, state.root, "pairing"), marker)
 	if err != nil || !bytes.Contains(outcome.Native, marker) || state.pairing.Load() != calls+1 || state.deviceCalls.Load() != 0 {
 		t.Fatalf("instance setup before the device: %v %s calls %d", err, outcome.Native, state.pairing.Load())
 	}
-	setup := gatewaySetupSurface{tree: opened.site.Tree()}
 	if err := dispatchDangles(setup.Dispatch(context.Background(), hookMemberKey("family.other", state.key, state.root, "pairing"), marker)); err != nil || state.pairing.Load() != calls+1 {
 		t.Fatalf("wrong namespace called pairing: %v calls %d", err, state.pairing.Load())
 	}
@@ -345,17 +355,6 @@ func TestPortalCatalogRuntimeHandlerInstallsProductionDescriptors(t *testing.T) 
 	if _, err := setup.Dispatch(context.Background(), hookMemberKey(string(surfaceDriverKind), state.key, state.device, "pairing"), marker); !errors.Is(err, errGatewayHookLevel) || state.deviceCalls.Load() != 0 {
 		t.Fatalf("device setup = %v device calls %d", err, state.deviceCalls.Load())
 	}
-	body := portalMuxPost(t, mux, paths[0], `{"operationName":"PortalCatalogV1","variables":{}}`)
-	for _, want := range []string{`"resource:surface:surface.one"`, `"resource:surface:surface.two"`} {
-		if !bytes.Contains(body, []byte(want)) {
-			t.Fatalf("catalog omitted %s after both instances started: %s", want, body)
-		}
-	}
-	entries, err := contributions.index.catalogElements(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	portalAssertPresentationExcluded(t, entries, body)
 }
 
 func portalMuxPost(t *testing.T, mux *http.ServeMux, path, payload string) []byte {
@@ -1815,16 +1814,28 @@ func TestPortalCatalogAdmitsNamedLensMember(t *testing.T) {
 
 func TestPortalClaimExpiresAtNativeDispatch(t *testing.T) {
 	factory := newSurfaceDriverFactory(false)
-	mux, contributions := portalServedFixture(t, factory)
-	publishSurfaceManifests(t, contributions)
+	mux, source := portalServedFixtureSource(t, factory)
+	publishSurfaceManifests(t, source.PortalCatalogContributions())
+	// Retain the published catalog rows for this fixed generation. The
+	// native dispatch still resolves the method and checks its live status.
+	captured, err := source.servedCapture(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	source.bindServedCut(func(context.Context) (catalogv1.Capture, error) { return captured, nil })
 	catalog := portalReadServedFixture(t, mux)
 	action, digest := portalSurfaceAction(t, catalog)
 	claim := portalSurfaceClaim(catalog, action, digest, "expires-at-dispatch")
 	claim.Deadline = time.Now().Add(2 * time.Second)
+	expiry, cancel := context.WithDeadline(context.Background(), claim.Deadline)
+	defer cancel()
 	reached := false
 	gatewayNativeDispatchBarrier = func() {
 		reached = true
-		time.Sleep(time.Until(claim.Deadline))
+		if !time.Now().Before(claim.Deadline) {
+			t.Fatal("claim had already expired on entry to the native dispatch barrier")
+		}
+		<-expiry.Done()
 	}
 	t.Cleanup(func() { gatewayNativeDispatchBarrier = nil })
 	raw, err := json.Marshal(map[string]any{"operationName": "PortalActionInvokeV1", "variables": map[string]any{"claim": claim}})
@@ -1832,12 +1843,18 @@ func TestPortalClaimExpiresAtNativeDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := portalMuxPost(t, mux, "/graphql/portal/v1", string(raw))
-	if !reached || factory.pairingSum() != 0 || !bytes.Contains(body, []byte(context.DeadlineExceeded.Error())) {
+	if !reached || factory.pairingSum() != 0 || string(body) != `{"errors":[{"message":"context deadline exceeded"}]}`+"\n" {
 		t.Fatalf("reached=%t native calls=%d response=%s", reached, factory.pairingSum(), body)
 	}
 }
 
 func portalServedFixture(t *testing.T, factory *surfaceDriverFactory) (*http.ServeMux, *gatewayPortalCatalogContributions) {
+	t.Helper()
+	mux, source := portalServedFixtureSource(t, factory)
+	return mux, source.PortalCatalogContributions()
+}
+
+func portalServedFixtureSource(t *testing.T, factory *surfaceDriverFactory) (*http.ServeMux, *gatewayPortalCatalogSource) {
 	t.Helper()
 	t.Cleanup(resetGatewayComposedSurfaces)
 	opened, _, _ := openSurfaceHostWithFactory(t, t.TempDir(), factory)
@@ -1846,13 +1863,13 @@ func portalServedFixture(t *testing.T, factory *surfaceDriverFactory) (*http.Ser
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := newGatewayPortalCatalogSource(nil, nil, nil, contributions)
+	source := newGatewayPortalCatalogSource(nil, nil, nil, contributions).(*gatewayPortalCatalogSource)
 	bindGatewayComposedSurfaces(opened, source)
 	mux := http.NewServeMux()
 	registerHTTPPortalRoutes(mux, "/portal", portal.Options{SharedSemanticView: func(context.Context) (semanticview.View, error) {
 		return semanticview.View{}, nil
 	}}, source)
-	return mux, contributions
+	return mux, source
 }
 
 func portalReadServedFixture(t *testing.T, mux *http.ServeMux) catalogv1.Catalog {

@@ -277,6 +277,7 @@ func TestRecoveryLinesSeriesSurvivesRefusedAdmission(t *testing.T) {
 		"recovery attempt 1 (reason=adapter_connection_lost, phase=fast)",
 		"recovery attempt 1 reconnected (generation=44); awaiting admission",
 		"recovered on attempt 1 (generation=44)",
+		"lifecycle RUNNING (generation=44, recovered)",
 	})
 }
 

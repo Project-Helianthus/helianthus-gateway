@@ -55,3 +55,43 @@ func TestSemanticPrometheusNativePoints(t *testing.T) {
 		t.Fatalf("power series = %d", strings.Count(text, "helianthus_native_power{"))
 	}
 }
+
+func TestNativePrometheusOwnershipUsesSharedLabelTuple(t *testing.T) {
+	value, age := 5.0, 2.0
+	base := NativeObservation{
+		Identity: "opaque.baseline", Protocol: "family.alpha", Device: "meter",
+		Point: "power", DriverInstance: "inst.a", Index: "2", Indexed: true,
+		Quantity: "power", NativeUnit: "watt", NativeValue: &value, AgeSeconds: &age, Fresh: true,
+	}
+	for _, tc := range []struct {
+		name      string
+		change    func(*NativeObservation)
+		wantAges  int
+		wantPower int
+		overflow  string
+	}{
+		{"protocol", func(p *NativeObservation) { p.Protocol = "family.beta" }, 2, 2, "0"},
+		{"device", func(p *NativeObservation) { p.Device = "controller" }, 2, 2, "0"},
+		{"point", func(p *NativeObservation) { p.Point = "other_power" }, 2, 2, "0"},
+		{"driver_instance", func(p *NativeObservation) { p.DriverInstance = "inst.b" }, 2, 2, "0"},
+		{"index", func(p *NativeObservation) { p.Index = "3" }, 2, 2, "0"},
+		{"unindexed", func(p *NativeObservation) { p.Indexed = false }, 2, 2, "0"},
+		{"quantity_and_unit", func(p *NativeObservation) { p.Quantity, p.NativeUnit = "time", "second" }, 1, 1, "1"},
+		{"same_identity", func(p *NativeObservation) { p.Identity = base.Identity }, 1, 1, "1"},
+		{"different_identity", func(p *NativeObservation) {}, 1, 1, "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			other := base
+			other.Identity = "opaque.replacement"
+			tc.change(&other)
+			body := RenderNativePrometheus([]NativeObservation{base, other})
+			if strings.Count(body, "helianthus_native_point_age{") != tc.wantAges ||
+				strings.Count(body, "helianthus_native_power{") != tc.wantPower ||
+				strings.Contains(body, "helianthus_native_time{") ||
+				!strings.Contains(body, "helianthus_native_render_overflow "+tc.overflow+"\n") ||
+				strings.Contains(body, "opaque.") {
+				t.Fatalf("unexpected native series:\n%s", body)
+			}
+		})
+	}
+}

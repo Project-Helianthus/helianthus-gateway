@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
 // namespaceUnit is the quantity and the unit name a published unit identifier
@@ -45,12 +47,9 @@ var namespaceUnits = map[semreg.DefinitionID]namespaceUnit{
 
 // namespaceObservations reads every numeric attribute member the drivers have
 // registered in their namespaces, from the retained observations of one tree
-// cut. Nothing is sent to a device. The protocol label is the namespace the
-// driver published, the device label is the kind of the node that carries the
-// member, the point label is the member's stable local identifier, the index
-// label is the member's channel when it publishes one, and driver_instance is
-// the instance of the member key. An undocumented, undecodable or derived
-// value is excluded. Unknown and stale points carry only their held age.
+// cut. Labels come from the owning point declaration and its member binding.
+// The scoped reference is used only for ownership. Unknown and stale points
+// carry only their held age.
 func (m *gatewaySemanticMetrics) namespaceObservations(ctx context.Context, at time.Time) ([]ebusgateway.NativeObservation, error) {
 	if m.tree == nil {
 		return nil, nil
@@ -83,27 +82,68 @@ func namespacePoint(ctx context.Context, cut *tree.TreeCut, ref tree.Ref, at tim
 	if err != nil || descriptor.Withdrawn {
 		return ebusgateway.NativeObservation{}, false
 	}
-	unit, ok := namespaceUnits[descriptor.Unit]
-	if !ok {
-		return ebusgateway.NativeObservation{}, false
-	}
 	key, err := tree.ParseKey(string(ref))
 	if err != nil {
 		return ebusgateway.NativeObservation{}, false
 	}
 	node, err := cut.Describe(ctx, tree.Ref(key.Node.String()))
-	if err != nil || node.NodeKind == "" {
+	if err != nil || node.Withdrawn {
 		return ebusgateway.NativeObservation{}, false
 	}
-	point := ebusgateway.NativeObservation{
-		Protocol: string(descriptor.Namespace), Device: string(node.NodeKind), Point: descriptor.Local,
-		DriverInstance: string(descriptor.Instance.Instance), Quantity: unit.quantity, NativeUnit: unit.unit,
+	point, ok := declaredNativePoint(node, descriptor)
+	if !ok {
+		return ebusgateway.NativeObservation{}, false
 	}
-	if descriptor.Channel != "" {
-		point.Index, point.Indexed = descriptor.Channel, true
-	}
+	point.Identity = string(ref)
 	value, err := cut.Read(ctx, ref, tree.ReadOptions{})
 	return namespaceReadObservation(point, value, err, at)
+}
+
+// The retained point contract qualifies its class in the node kind and
+// admits members selected by its owning registry. The contract ID names the
+// registry owner, while the labels name the published protocol and class.
+const retainedPointContract driver.SchemaRef = "ebusreg.retained_point"
+
+var nativeDeviceClass = regexp.MustCompile(`^[a-z][a-z0-9]*(_[a-z0-9]+)*$`)
+
+func declaredNativePoint(node, member tree.Descriptor) (ebusgateway.NativeObservation, bool) {
+	if node.Contract != retainedPointContract || member.Mode != "retained" || member.Local == "" {
+		return ebusgateway.NativeObservation{}, false
+	}
+	device, qualified := strings.CutPrefix(string(node.NodeKind), "native.device.")
+	unit, knownUnit := namespaceUnits[member.Unit]
+	if !qualified || !nativeDeviceClass.MatchString(device) || !knownUnit {
+		return ebusgateway.NativeObservation{}, false
+	}
+	switch member.Schema {
+	case retainedPointContract + ".number":
+		if member.Unit == "unit.kelvin" {
+			return ebusgateway.NativeObservation{}, false
+		}
+	case retainedPointContract + ".temperature", retainedPointContract + ".temperature_difference":
+		if unit.quantity != "temperature" {
+			return ebusgateway.NativeObservation{}, false
+		}
+		if member.Schema == retainedPointContract+".temperature_difference" {
+			unit.quantity = "temperature_difference"
+		}
+	default:
+		return ebusgateway.NativeObservation{}, false
+	}
+
+	point := ebusgateway.NativeObservation{
+		Protocol: strings.TrimSuffix(string(node.Contract), "reg.retained_point"),
+		Device:   device, Point: member.Local, DriverInstance: string(member.Instance.Instance),
+		Quantity: unit.quantity, NativeUnit: unit.unit,
+	}
+	if member.Channel != "" {
+		index, err := strconv.ParseUint(member.Channel, 10, 64)
+		if err != nil || strconv.FormatUint(index, 10) != member.Channel {
+			return ebusgateway.NativeObservation{}, false
+		}
+		point.Index, point.Indexed = member.Channel, true
+	}
+	return point, true
 }
 
 func namespaceReadObservation(point ebusgateway.NativeObservation, value tree.Value, readErr error, at time.Time) (ebusgateway.NativeObservation, bool) {
@@ -115,7 +155,7 @@ func namespaceReadObservation(point ebusgateway.NativeObservation, value tree.Va
 			age := float64(nanoseconds) / float64(time.Second)
 			point.AgeSeconds = &age
 		}
-	} else if value.ReceivedAt != nil {
+	} else if value.ReceivedAt != nil && value.ReceivedAt.ClockID == "clock.utc" {
 		if nanoseconds, err := strconv.ParseInt(string(value.ReceivedAt.UnixNanoseconds), 10, 64); err == nil {
 			age := at.Sub(time.Unix(0, nanoseconds)).Seconds()
 			point.AgeSeconds = &age
@@ -126,6 +166,9 @@ func namespaceReadObservation(point ebusgateway.NativeObservation, value tree.Va
 	}
 	switch value.Status {
 	case tree.StatusCurrent, tree.StatusLiveOnly, tree.StatusChanged:
+		if value.Freshness != semreg.FreshnessFresh {
+			return point, true
+		}
 		number, err := strconv.ParseFloat(strings.TrimSpace(string(value.Encoded)), 64)
 		if err != nil || math.IsNaN(number) || math.IsInf(number, 0) {
 			return ebusgateway.NativeObservation{}, false

@@ -151,7 +151,7 @@ func startEbusregProcess(t *testing.T, logs *processLogs, endpoint *scriptedEndp
 	cfg.RuntimeStatePath = filepath.Join(t.TempDir(), "runtime.json")
 	cfg.TransportConfig.Protocol = protocol
 	cfg.TransportConfig.Network = "tcp"
-	cfg.TransportConfig.Address = endpoint.address
+	cfg.TransportConfig.Address = endpoint.bound()
 	cfg.TransportConfig.Dial = nil
 	cfg.TransportConfig.DialTimeout = time.Second
 	instance := heatingHostInstance(cfg, true)
@@ -327,7 +327,7 @@ func (p *ebusregProcess) requireClean() {
 	if p.logs.count(regexp.QuoteMeta(p.prefix+"lifecycle FAILED")) != 0 {
 		p.t.Fatalf("recovery logged a terminal state:\n%s", p.logs.relevant(""))
 	}
-	host, port, err := net.SplitHostPort(p.endpoint.address)
+	host, port, err := net.SplitHostPort(p.endpoint.bound())
 	if err != nil {
 		p.t.Fatal(err)
 	}

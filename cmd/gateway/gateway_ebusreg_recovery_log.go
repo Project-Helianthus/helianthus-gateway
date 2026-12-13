@@ -99,6 +99,10 @@ type recoveryAttempt struct {
 	earlyLoss        bool
 	printedStart     bool
 	printedAdmission bool
+	// admissionNoted is set once the start's admission reached the lifecycle
+	// lines: a start is admitted once, and its loss is final, so a later read of
+	// the same queued start does not admit it again.
+	admissionNoted bool
 }
 
 type recoveryFailure struct {
@@ -122,7 +126,17 @@ type recoveryLines struct {
 	output       []string
 	failures     []unitFailure
 	lifecycle    lifecycleLog
-	now          func() time.Time
+	schedules    []*retrySchedule
+	// executed are the schedules whose retry was written without their BACKOFF,
+	// and scheduled counts the schedules recorded.
+	executed  []*retrySchedule
+	scheduled uint64
+	// marks are the attempt lines written by the current read, and series counts
+	// the lines that opened a series: structured positions for placing a status
+	// that no journal schedule names.
+	marks  []attemptMark
+	series int
+	now    func() time.Time
 
 	epoch          life.SourceEpoch
 	hostGeneration life.DriverGeneration
@@ -166,10 +180,12 @@ func (l *recoveryLines) finish(attempt *recoveryAttempt, lent bool) {
 }
 
 // The driver callbacks record facts without calling the host or writing logs.
+// They belong to the start that the driver is running, which l.starting
+// identifies whatever the journal has reported or lost.
 func (l *recoveryLines) Started(generation int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if attempt := l.starting; attempt != nil && l.byStart[attempt.start] == attempt {
+	if attempt := l.starting; attempt != nil {
 		attempt.generation = generation
 		l.byGeneration[generation] = attempt
 	}
@@ -205,6 +221,10 @@ func (l *recoveryLines) Lost(trigger string, generation int) {
 
 func (l *recoveryLines) follow(ctx context.Context, site *host.Site) {
 	var changed <-chan struct{}
+	// stopping is set once the context ends: the loop reads and writes once
+	// more, so a fact recorded while the previous output was written is not
+	// dropped by the shutdown that follows it.
+	stopping := false
 	for {
 		// Read status with the queue locked so terminal state from an earlier
 		// lifetime cannot settle a start that finished after the read.
@@ -223,9 +243,12 @@ func (l *recoveryLines) follow(ctx context.Context, site *host.Site) {
 		recorded, output := l.refreshLocked(status)
 		l.mu.Unlock()
 		l.emit(output)
+		if stopping {
+			return
+		}
 		select {
 		case <-ctx.Done():
-			return
+			stopping = true
 		case <-changed:
 			changed = nil
 		case <-recorded:
@@ -234,14 +257,44 @@ func (l *recoveryLines) follow(ctx context.Context, site *host.Site) {
 	}
 }
 
+// drain writes the failed units that the driver reported after the last read
+// of follow: the host's close joins the driver's start-up work only after the
+// watcher ended. The caller waits for follow to return and for the host to
+// close, so no other writer is running and every native owner has stopped.
+func (l *recoveryLines) drain() {
+	l.mu.Lock()
+	// A start that finished after the last read has not been rendered yet:
+	// its lines precede its failed units.
+	_, output := l.refreshLocked(life.Status{ObservedState: life.ObservedStopped})
+	l.mu.Unlock()
+	l.emit(output)
+}
+
+// closeOut is the shutdown's last write, after the host's close joined the
+// driver's start-up work: a unit it reported after the watcher's last read is
+// written once the watcher ended. A start the host refused leaves no watcher
+// (followed is nil), and the units its instances reported are written all the
+// same.
+func (l *recoveryLines) closeOut(followed <-chan struct{}) {
+	if followed != nil {
+		<-followed
+	}
+	l.drain()
+}
+
 func (l *recoveryLines) refreshLocked(status life.Status) (<-chan struct{}, []string) {
 	page := l.journal.Read(l.cursor)
 	l.cursor = page.Next
+	return l.settleLocked(page, status)
+}
+
+func (l *recoveryLines) settleLocked(page life.AdmissionPage, status life.Status) (<-chan struct{}, []string) {
 	l.renderPage(page, status)
 	l.lifecycleLines(status)
 	l.failureLines(status)
+	l.settleSchedules()
 	output := l.output
-	l.output = nil
+	l.output, l.marks = nil, nil
 	return page.Changed, output
 }
 
@@ -256,8 +309,21 @@ func (l *recoveryLines) renderPage(page life.AdmissionPage, status life.Status) 
 		clear(l.byStart)
 		clear(l.byGeneration)
 		l.queue = nil
+		// The gap invalidates the decisions the journal lost. The start that the
+		// driver is still running is not one of them: no decision about it can
+		// have been recorded, and its callbacks, failed units and replacement
+		// loss keep that exact start.
+		if attempt := l.starting; attempt != nil {
+			l.queue = append(l.queue, attempt)
+			l.byStart[attempt.start] = attempt
+			if attempt.generation != 0 {
+				l.byGeneration[attempt.generation] = attempt
+			}
+		}
+		l.schedules, l.executed = nil, nil
 		l.resetSeries()
 		l.starts = 0
+		l.lifecycle.admitted, l.lifecycle.recovered = 0, ""
 		return
 	}
 	l.recordDecisions(page.Events)
@@ -284,6 +350,17 @@ func (l *recoveryLines) renderPage(page life.AdmissionPage, status life.Status) 
 func (l *recoveryLines) recordDecisions(events []life.AdmissionEvent) {
 	for _, event := range events {
 		attempt := l.byStart[event.Start]
+		// The schedule is kept with the identity of the failed start, even when
+		// that start was rendered on an earlier read: a BACKOFF status is tied
+		// to it by the ordinal and the due time that the event carries.
+		if event.Kind == life.NativeRetryScheduled && event.NextAttempt > 0 && !event.NextAttemptUTC.IsZero() &&
+			event.Start.InstanceID == l.ref.ID() {
+			l.scheduled++
+			l.schedules = append(l.schedules, &retrySchedule{
+				seq: l.scheduled, epoch: event.Start.Epoch, hostGeneration: event.Start.HostGeneration, after: attempt,
+				nextAttempt: event.NextAttempt, nextAt: event.NextAttemptUTC.UTC(), successorAt: -1,
+			})
+		}
 		if attempt == nil {
 			continue
 		}
@@ -310,6 +387,10 @@ func (l *recoveryLines) render(attempt, next *recoveryAttempt, status life.Statu
 			l.starts = 0
 		}
 		l.epoch, l.hostGeneration = start.Epoch, start.HostGeneration
+		l.retireExecutedOutside(start)
+	}
+	if !attempt.printedStart {
+		l.markSuccessor(attempt)
 	}
 	if attempt.lent {
 		l.resetSeries()
@@ -325,6 +406,7 @@ func (l *recoveryLines) render(attempt, next *recoveryAttempt, status life.Statu
 				l.reason = "retry_after_admission_refused"
 			}
 			l.attempts++
+			l.markAttempt(start.Epoch, l.attempts)
 			l.printf("recovery attempt %d (reason=%s, phase=%s)", l.attempts, l.reason, recoveryPhase(l.attempts, attempt.policy.Budget))
 			if failure := attempt.failure; failure != nil {
 				l.printf("recovery attempt %d failed (%s)", l.attempts, failure.fields())
@@ -341,18 +423,33 @@ func (l *recoveryLines) render(attempt, next *recoveryAttempt, status life.Statu
 	if attempt.admitted && !attempt.earlyLoss && !attempt.printedAdmission {
 		if l.awaiting {
 			l.printf("recovered on attempt %d (generation=%d)", l.attempts, attempt.generation)
+			l.lifecycle.recovered = attempt.start.Epoch
 		}
 		l.resetSeries()
 		l.starts = 0
 		attempt.printedAdmission = true
 	}
 	if attempt.admitted && attempt.generation != 0 {
-		l.lifecycle.admitted = attempt.generation
+		if !attempt.admissionNoted {
+			attempt.admissionNoted = true
+			l.lifecycle.admitted = attempt.generation
+		}
+		if attempt.lost || attempt.retired {
+			// The generation ran and ended before the watcher may have read
+			// RUNNING: its epoch is engaged for the terminal lines.
+			l.lifecycle.ran = attempt.start.Epoch
+		}
 	}
 	if attempt.lost && attempt.trigger != "" {
+		l.series++
 		l.printf("connection lost (reason=%s, generation=%d); %s", attempt.trigger, attempt.generation, recoverySchedule(attempt.policy))
 		if !l.awaiting {
 			l.attempts, l.reason = 0, attempt.trigger
+		}
+		if attempt.admitted && !attempt.earlyLoss && l.lifecycle.admitted == attempt.generation {
+			// The watcher may hold a RUNNING status that was read before this
+			// page: the loss ends the generation, so no RUNNING line follows it.
+			l.lifecycle.admitted, l.lifecycle.recovered = 0, ""
 		}
 		l.starts = 0
 		attempt.lost = false
@@ -369,6 +466,7 @@ func (l *recoveryLines) renderStartFailure(attempt, next *recoveryAttempt, statu
 		return false
 	}
 	l.starts++
+	l.series++
 	if attempt.retryScheduled {
 		l.lifecycle.noteRetry(start.Epoch)
 		l.printf("start attempt %d failed (%s); %s", l.starts, failure.fields(), recoverySchedule(attempt.policy))
