@@ -303,6 +303,9 @@ func (c *retainedEBusConsumers) subscribeAddressTableInserter() {
 // attachPassiveObserveFirst attaches the observe-first consumers and the
 // broadcast listener to the published reconstructor, once each.
 func (c *retainedEBusConsumers) attachPassiveObserveFirst() error {
+	if c.busObservability.HasOwnedBusSource() {
+		return nil
+	}
 	active := c.currentReconstructor()
 	if active == nil {
 		return nil

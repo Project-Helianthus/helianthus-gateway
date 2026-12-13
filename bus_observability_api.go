@@ -199,8 +199,21 @@ type BusObservabilitySnapshot struct {
 }
 
 func (store *BusObservabilityStore) Snapshot() BusObservabilitySnapshot {
+	snapshot, available := store.ReadSnapshot()
+	if !available && store.HasOwnedBusSource() {
+		snapshot.Summary.Status.Capability.PassiveState = "unavailable"
+	}
+	return snapshot
+}
+
+// ReadSnapshot reports whether the selected bus source supplied a summary.
+func (store *BusObservabilityStore) ReadSnapshot() (BusObservabilitySnapshot, bool) {
 	if store == nil {
-		return BusObservabilitySnapshot{}
+		return BusObservabilitySnapshot{}, false
+	}
+
+	if store.HasOwnedBusSource() {
+		return store.ownedSnapshot()
 	}
 
 	startup := store.startupSurface()
@@ -218,7 +231,7 @@ func (store *BusObservabilityStore) Snapshot() BusObservabilitySnapshot {
 		Summary:     store.summaryLocked(now, reconstructor.TapStatus, startup, reconstructor, holdReason),
 		Messages:    store.recentMessagesLocked(store.recentLen),
 		Periodicity: store.periodicitySnapshotLocked(),
-	}
+	}, true
 }
 
 func (store *BusObservabilityStore) recentMessagesLocked(limit int) []BusMessageRecord {
@@ -490,6 +503,10 @@ func (store *BusObservabilityStore) specimenTotalCountLocked() int {
 func (store *BusObservabilityStore) ProtocolSpecimens(family string) []ProtocolSpecimenExport {
 	if store == nil {
 		return nil
+	}
+
+	if store.HasOwnedBusSource() {
+		return readBusDocument[[]ProtocolSpecimenExport](store.owned.source.BusProtocolSpecimens(store.owned.key, family))
 	}
 	store.mu.RLock()
 	defer store.mu.RUnlock()

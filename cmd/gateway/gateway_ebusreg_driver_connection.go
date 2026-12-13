@@ -26,6 +26,24 @@ const heatingStatusID runtimecontrol.DriverID = heatingKind + "." + heatingInsta
 
 var activeHeatingConnection *heatingConnection
 
+// A configured lender owns the retained views even before the instance starts
+// and between generations, when Lent reports false.
+func ownedHeatingBusSource() gatewaycore.OwnedBusReadSource {
+	factory := heatingFactory()
+	if factory == nil || activeHeatingConnection != nil {
+		return nil
+	}
+	lent, _ := factory.Lent(heatingInstanceKey)
+	if lent {
+		return nil
+	}
+	return factory
+}
+
+func newOwnedHeatingObservability(cfg gatewaycore.Config, source gatewaycore.OwnedBusReadSource) *gatewaycore.BusObservabilityStore {
+	return gatewaycore.NewOwnedBusObservabilityStore(cfg, source, heatingInstanceKey)
+}
+
 type heatingConnection struct {
 	ready       chan struct{}
 	scanRelease <-chan struct{}
@@ -64,7 +82,7 @@ func (connection *heatingConnection) publish(api *gatewayAPIComposition, scanRel
 	if err := factory.AttachDocumentSink(heatingInstanceKey, &connection.sink); err != nil {
 		return err
 	}
-	if shouldStartPassiveObserveFirst(*api.cfg) && api.deduplicator != nil {
+	if passiveObserveFirstConfigured(*api.cfg) && api.deduplicator != nil {
 		var lane interface {
 			AttachLentLane(func(any) error, func(any)) func()
 		} = api.deduplicator
