@@ -125,9 +125,10 @@ func (api *gatewayAPIComposition) compose() error {
 // observe-first observers and installs the providers that read them.
 func (api *gatewayAPIComposition) composeStartupObservability() error {
 	ctx, cfg, shell := api.ctx, api.cfg, api.shell
+	adapterDirect := adapterDirectProxyEnabled(cfg.TransportConfig)
 	// Warn if --proxy-listen is set but adapter-direct transport was not
 	// activated (the proxy endpoint requires the adapter multiplexer).
-	if cfg.ProxyListenAddr != "" && !adapterDirectProxyEnabled(cfg.TransportConfig) {
+	if cfg.ProxyListenAddr != "" && !adapterDirect {
 		log.Printf("warning: --proxy-listen requires adapter-direct transport; proxy endpoint not started")
 	}
 	shell.acquire("startup source selection")
@@ -153,7 +154,7 @@ func (api *gatewayAPIComposition) composeStartupObservability() error {
 	}
 	wireSemanticMetricsProvider(busObservability, *cfg, shell.bindings, shell.teslaHSCRetained)
 
-	wireAdaptermuxDiagnosticProviders(busObservability, shell.adapterClassifier)
+	wireAdaptermuxDiagnosticProviders(busObservability, shell.adapterClassifier, shell.adapterStatus.key, shell.adapterStatus.lending, adapterDirect)
 	return nil
 }
 
@@ -177,7 +178,7 @@ func (api *gatewayAPIComposition) composeGateway() error {
 
 	gateway.Start(ctx)
 
-	wireV8RolloutObservability(api.busObservability, gateway.Bus, shell.adapterClassifier)
+	wireV8RolloutObservability(api.busObservability, gateway.Bus, shell.adapterClassifier, shell.adapterStatus.key, shell.adapterStatus.lending)
 
 	// When enabled, plant the static seed entries into the registry at
 	// startup. They make known addresses that do not answer an active scan
