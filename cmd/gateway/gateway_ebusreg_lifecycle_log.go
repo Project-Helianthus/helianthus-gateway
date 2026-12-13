@@ -11,6 +11,7 @@ const lifecycleTimeLayout = "2006-01-02T15:04:05.000Z07:00"
 
 type lifecycleObservation struct {
 	epoch       life.SourceEpoch
+	generation  life.DriverGeneration
 	state       life.ObservedState
 	reason      life.ReasonCode
 	quarantined bool
@@ -74,7 +75,7 @@ func (l *recoveryLines) lifecycleLines(status life.Status) {
 	if l.startsPending() {
 		return
 	}
-	observed := lifecycleObservation{epoch: status.Epoch, state: status.ObservedState, reason: status.Reason, quarantined: status.SafetyQuarantined}
+	observed := lifecycleObservation{epoch: status.Epoch, generation: status.Generation, state: status.ObservedState, reason: status.Reason, quarantined: status.SafetyQuarantined}
 	if status.ObservedState == life.ObservedBackoff && status.NextAttempt > 0 && !status.NextAttemptUTC.IsZero() {
 		observed.nextAttempt, observed.nextAt = status.NextAttempt, status.NextAttemptUTC.UTC()
 	}
@@ -91,6 +92,13 @@ func (l *recoveryLines) lifecycleLines(status life.Status) {
 	}
 	switch status.ObservedState {
 	case life.ObservedBackoff:
+		// A sample of a retry that an earlier read already wrote cannot precede
+		// that retry any more and must not announce it as upcoming: it writes no
+		// line and leaves the state of the watcher as it is.
+		if executed := l.executedOf(observed); executed != nil {
+			l.retireExecuted(executed.seq)
+			return
+		}
 		c.engaged = true
 		l.printLifecycleBackoff(observed)
 	case life.ObservedRunning:
@@ -137,6 +145,8 @@ func (l *recoveryLines) printRunningRecovered() {
 // ties the status to the attempt that follows the failed or lost one in the
 // same lifetime, whichever series and whichever read the status arrives with.
 type retrySchedule struct {
+	// seq orders the schedules as the journal recorded them.
+	seq            uint64
 	epoch          life.SourceEpoch
 	hostGeneration life.DriverGeneration
 	nextAttempt    int
@@ -186,12 +196,18 @@ func (l *recoveryLines) markSuccessor(attempt *recoveryAttempt) {
 
 // settleSchedules ends a read: a schedule whose successor began, whose lifetime
 // ended, or whose BACKOFF was written, cannot be the status of a later read,
-// which is taken after the journal page of this one.
+// which is taken after the journal page of this one. A schedule whose retry was
+// written without its BACKOFF is kept as executed: the host may still publish
+// that sample on a later read, when the retry's lines are already committed.
 func (l *recoveryLines) settleSchedules() {
 	kept := l.schedules[:0]
 	for _, schedule := range l.schedules {
 		successor := schedule.successor
-		if schedule.printed || schedule.closed || (successor != nil && (successor.printedStart || l.byStart[successor.start] != successor)) {
+		executed := successor != nil && (successor.printedStart || l.byStart[successor.start] != successor)
+		if schedule.printed || schedule.closed || executed {
+			if executed && !schedule.printed && !schedule.closed && schedule.epoch == l.epoch && schedule.hostGeneration == l.hostGeneration {
+				l.executed = append(l.executed, schedule)
+			}
 			continue
 		}
 		schedule.successor, schedule.successorAt = nil, -1
@@ -199,6 +215,44 @@ func (l *recoveryLines) settleSchedules() {
 	}
 	clear(l.schedules[len(kept):])
 	l.schedules = kept
+}
+
+// executedOf returns the executed schedule that the observation samples: the
+// same native lifetime, ordinal and due time, never the ordinal alone.
+func (l *recoveryLines) executedOf(observed lifecycleObservation) *retrySchedule {
+	for _, schedule := range l.executed {
+		if schedule.epoch == observed.epoch && schedule.hostGeneration == observed.generation &&
+			schedule.nextAttempt == observed.nextAttempt && schedule.nextAt.Equal(observed.nextAt) {
+			return schedule
+		}
+	}
+	return nil
+}
+
+// retireExecuted drops the executed schedules recorded before seq: the host
+// publishes its samples in order, so once one is observed no earlier one comes.
+func (l *recoveryLines) retireExecuted(seq uint64) {
+	kept := l.executed[:0]
+	for _, schedule := range l.executed {
+		if schedule.seq >= seq {
+			kept = append(kept, schedule)
+		}
+	}
+	clear(l.executed[len(kept):])
+	l.executed = kept
+}
+
+// retireExecutedOutside drops the executed schedules of every lifetime but the
+// one that the journal moved to.
+func (l *recoveryLines) retireExecutedOutside(start life.NativeStart) {
+	kept := l.executed[:0]
+	for _, schedule := range l.executed {
+		if schedule.sameLifetime(start) {
+			kept = append(kept, schedule)
+		}
+	}
+	clear(l.executed[len(kept):])
+	l.executed = kept
 }
 
 func (l *recoveryLines) scheduleOf(observed lifecycleObservation) *retrySchedule {
@@ -255,6 +309,7 @@ func (l *recoveryLines) printLifecycleBackoff(observed lifecycleObservation) {
 	// line follows the lifetime's last line.
 	if schedule := l.scheduleOf(observed); schedule != nil {
 		schedule.printed = true
+		l.retireExecuted(schedule.seq)
 		if schedule.positioned() {
 			l.insertLine(schedule.successorAt, line)
 			return

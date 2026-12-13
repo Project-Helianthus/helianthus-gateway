@@ -99,6 +99,10 @@ type recoveryAttempt struct {
 	earlyLoss        bool
 	printedStart     bool
 	printedAdmission bool
+	// admissionNoted is set once the start's admission reached the lifecycle
+	// lines: a start is admitted once, and its loss is final, so a later read of
+	// the same queued start does not admit it again.
+	admissionNoted bool
 }
 
 type recoveryFailure struct {
@@ -123,6 +127,10 @@ type recoveryLines struct {
 	failures     []unitFailure
 	lifecycle    lifecycleLog
 	schedules    []*retrySchedule
+	// executed are the schedules whose retry was written without their BACKOFF,
+	// and scheduled counts the schedules recorded.
+	executed  []*retrySchedule
+	scheduled uint64
 	// marks are the attempt lines written by the current read, and series counts
 	// the lines that opened a series: structured positions for placing a status
 	// that no journal schedule names.
@@ -312,7 +320,7 @@ func (l *recoveryLines) renderPage(page life.AdmissionPage, status life.Status) 
 				l.byGeneration[attempt.generation] = attempt
 			}
 		}
-		l.schedules = nil
+		l.schedules, l.executed = nil, nil
 		l.resetSeries()
 		l.starts = 0
 		l.lifecycle.admitted, l.lifecycle.recovered = 0, ""
@@ -347,8 +355,9 @@ func (l *recoveryLines) recordDecisions(events []life.AdmissionEvent) {
 		// to it by the ordinal and the due time that the event carries.
 		if event.Kind == life.NativeRetryScheduled && event.NextAttempt > 0 && !event.NextAttemptUTC.IsZero() &&
 			event.Start.InstanceID == l.ref.ID() {
+			l.scheduled++
 			l.schedules = append(l.schedules, &retrySchedule{
-				epoch: event.Start.Epoch, hostGeneration: event.Start.HostGeneration, after: attempt,
+				seq: l.scheduled, epoch: event.Start.Epoch, hostGeneration: event.Start.HostGeneration, after: attempt,
 				nextAttempt: event.NextAttempt, nextAt: event.NextAttemptUTC.UTC(), successorAt: -1,
 			})
 		}
@@ -378,6 +387,7 @@ func (l *recoveryLines) render(attempt, next *recoveryAttempt, status life.Statu
 			l.starts = 0
 		}
 		l.epoch, l.hostGeneration = start.Epoch, start.HostGeneration
+		l.retireExecutedOutside(start)
 	}
 	if !attempt.printedStart {
 		l.markSuccessor(attempt)
@@ -420,7 +430,10 @@ func (l *recoveryLines) render(attempt, next *recoveryAttempt, status life.Statu
 		attempt.printedAdmission = true
 	}
 	if attempt.admitted && attempt.generation != 0 {
-		l.lifecycle.admitted = attempt.generation
+		if !attempt.admissionNoted {
+			attempt.admissionNoted = true
+			l.lifecycle.admitted = attempt.generation
+		}
 		if attempt.lost || attempt.retired {
 			// The generation ran and ended before the watcher may have read
 			// RUNNING: its epoch is engaged for the terminal lines.

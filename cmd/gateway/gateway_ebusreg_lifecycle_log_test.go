@@ -124,6 +124,53 @@ func TestLifecycleLinesRecoveredLineBeforeRunning(t *testing.T) {
 		"recovered on attempt 1 (generation=33)",
 		"lifecycle RUNNING (generation=33, recovered)",
 	))
+
+	// One read consumes the recovered generation's loss while the host still
+	// serves the older BACKOFF, and a later read holds its retirement with a
+	// delayed RUNNING: the lost generation stays lost whether or not another read
+	// comes between, no RUNNING line follows the loss, and a genuinely later
+	// admission still writes its own recovered and RUNNING lines.
+	for _, refreshBetween := range []bool{false, true} {
+		t.Run(fmt.Sprintf("loss and retirement on separate reads, refresh between %t", refreshBetween), func(t *testing.T) {
+			lines, view, output := lifecycleFixture()
+			lifecycleLostGeneration(lines)
+			second := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
+			lines.Started(22)
+			lines.finish(second, false)
+			second.admitted = true
+			lines.Lost("adapter_connection_lost", 22)
+			second.lost = true
+			lines.refresh(lifecycleBackoff(1, 1500*time.Millisecond))
+			if refreshBetween {
+				lines.refresh(lifecycleBackoff(1, 1500*time.Millisecond))
+			}
+			second.retired = true
+			lines.refresh(lifecycleRunning())
+			lines.refresh(lifecycleRunning())
+			wantLost := []string{
+				lifecycleLossLine,
+				lifecycleFirstBackoff,
+				"recovery attempt 1 (reason=adapter_connection_lost, phase=fast)",
+				"recovery attempt 1 reconnected (generation=22); awaiting admission",
+				"recovered on attempt 1 (generation=22)",
+				"connection lost (reason=adapter_connection_lost, generation=22); " + recoveryFixtureSchedule,
+			}
+			requireRecoveryLines(t, view, *output, wantLost)
+
+			third := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
+			lines.Started(33)
+			lines.finish(third, false)
+			third.admitted = true
+			lines.refresh(lifecycleRunning())
+			lines.refresh(lifecycleRunning())
+			requireRecoveryLines(t, view, *output, append(wantLost,
+				"recovery attempt 1 (reason=adapter_connection_lost, phase=fast)",
+				"recovery attempt 1 reconnected (generation=33); awaiting admission",
+				"recovered on attempt 1 (generation=33)",
+				"lifecycle RUNNING (generation=33, recovered)",
+			))
+		})
+	}
 }
 
 // A loss replayed when the generation is bound is not a recovery: its
@@ -896,6 +943,55 @@ func TestLifecycleLinesStaleBackoffOfAnEarlierSeriesStaysBeforeItsRetry(t *testi
 			"connection lost (reason=adapter_connection_lost, generation=33); " + recoveryFixtureSchedule,
 			lifecycleBackoffLine(fresh),
 		})
+	})
+
+	// The journal page already holds the retry that the schedule of the failed
+	// start announced, while the host still serves the sample before it. The retry
+	// is written with that page and cannot be reordered afterwards: the matching
+	// sample that the host publishes on a later read, repeated or after an empty
+	// page, is a superseded sample of an executed retry and writes no line, and
+	// does not hide the schedule of a later loss that reuses an ordinal.
+	t.Run("delayed matching sample after its retry was rendered", func(t *testing.T) {
+		lines, view, output, first, stale, fresh := lifecycleTwoLossSchedules(t)
+		lines.now = func() time.Time { return first.NextAttemptUTC.Add(-100 * time.Millisecond) }
+		lines.refresh(first)
+		lines.now = func() time.Time { return stale.NextAttemptUTC.Add(-100 * time.Millisecond) }
+		lines.refresh(stale)
+		lines.refresh(stale)
+		lines.refresh(stale)
+		lines.now = func() time.Time { return fresh.NextAttemptUTC.Add(-100 * time.Millisecond) }
+		lines.refresh(fresh)
+		lines.refresh(fresh)
+
+		requireRecoveryLines(t, view, *output, []string{
+			"connection lost (reason=adapter_connection_lost, generation=11); " + recoveryFixtureSchedule,
+			lifecycleBackoffLine(first),
+			"recovery attempt 1 (reason=adapter_connection_lost, phase=fast)",
+			`recovery attempt 1 failed (class=dial_refused, error="connect: connection refused")`,
+			"recovery attempt 2 (reason=retry_after_dial_refused, phase=fast)",
+			"recovery attempt 2 reconnected (generation=33); awaiting admission",
+			"recovered on attempt 2 (generation=33)",
+			"connection lost (reason=adapter_connection_lost, generation=33); " + recoveryFixtureSchedule,
+			lifecycleBackoffLine(fresh),
+		})
+	})
+
+	// The evidence of an executed retry belongs to the journal that holds it: a
+	// gap invalidates it, and the same sample is then the only fact left.
+	t.Run("a journal gap retires the evidence of an executed retry", func(t *testing.T) {
+		lines, _, output, first, stale, _ := lifecycleTwoLossSchedules(t)
+		lines.now = func() time.Time { return first.NextAttemptUTC.Add(-100 * time.Millisecond) }
+		lines.refresh(first)
+		lines.now = func() time.Time { return stale.NextAttemptUTC.Add(-100 * time.Millisecond) }
+		lines.refresh(stale)
+		if got := countLines(*output, "next_attempt=2"); got != 0 {
+			t.Fatalf("superseded sample written %d times before the gap", got)
+		}
+		forceJournalGap(lines)
+		lines.refresh(stale)
+		if got := countLines(*output, "next_attempt=2"); got != 1 {
+			t.Fatalf("sample after a journal gap written %d times, want 1", got)
+		}
 	})
 }
 
