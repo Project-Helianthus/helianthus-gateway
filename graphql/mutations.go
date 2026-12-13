@@ -304,7 +304,8 @@ func NewInvokeHandler(builder *Builder, registry InvokeRegistry, invoker Invoker
 
 	base := newInvokeHTTPHandler(builder, &schema)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
+		ctx := context.WithValue(r.Context(), busViewRequestKey{}, newBusObservabilitySnapshotCache(builder))
+		r = r.WithContext(ctx)
 		runtime, _ := ctx.Value(semanticGraphContextKey{}).(*tree.Tree)
 		if runtime == nil {
 			base.ServeHTTP(w, r)
@@ -339,8 +340,11 @@ func newInvokeHTTPHandler(builder *Builder, schema *graphqlgo.Schema) http.Handl
 		Schema:   schema,
 		Pretty:   true,
 		GraphiQL: false,
-		RootObjectFn: func(_ context.Context, r *http.Request) map[string]interface{} {
+		RootObjectFn: func(ctx context.Context, r *http.Request) map[string]interface{} {
 			root := newGraphQLRootObject(builder)
+			if cache := busViewRequestCache(ctx, builder); cache != nil {
+				root[busObservabilitySnapshotCacheRootKey] = cache
+			}
 			// Request-line and header facts for the semantic_operation
 			// resolver only; the body is never read here.
 			root[semanticOperationTransportRootKey] = semanticOperationTransportOf(r)

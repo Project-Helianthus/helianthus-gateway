@@ -337,3 +337,17 @@ func (c projectDriverConfig) selectionFlavor() (string, error) {
 	}
 	return flavor, nil
 }
+
+func attachHeatingBusView(factory *heating.Factory, connection *heatingConnection) error {
+	return factory.AttachLentBusView(heatingInstanceKey, func(ctx context.Context) (*heating.LentBusViewSnapshot, error) {
+		builder := connection.busView.Load()
+		if builder == nil {
+			return nil, nil
+		}
+		document, err := builder.LentBusViewDocument(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return heating.NewLentBusViewSnapshot(document)
+	})
+}

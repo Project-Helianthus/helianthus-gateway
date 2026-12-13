@@ -386,10 +386,14 @@ func (shell *gatewayProcessShell) acquireSemRegHost() error {
 		return fmt.Errorf("semreg host: %w", err)
 	}
 	shell.semregHost = assembly
+	connection := activeHeatingConnection
 	watchCtx, stopWatch := context.WithCancel(shell.ctx)
 	var followed chan struct{}
 	shell.onShutdown("semreg host", func(result error) error {
 		stopWatch()
+		if connection != nil {
+			connection.busView.Store(nil)
+		}
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := assembly.Close(closeCtx); err != nil {
@@ -406,6 +410,11 @@ func (shell *gatewayProcessShell) acquireSemRegHost() error {
 			return fmt.Errorf("semreg host admission: %w", err)
 		}
 		status.readAdmission = admission.current.Load
+		if connection != nil {
+			if err := attachHeatingBusView(factory, connection); err != nil {
+				return fmt.Errorf("semreg host bus view: %w", err)
+			}
+		}
 	}
 	startCtx := shell.ctx
 	if recovery != nil {
