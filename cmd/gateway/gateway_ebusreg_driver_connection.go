@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sync/atomic"
 	"time"
 
 	gatewaycore "github.com/Project-Helianthus/helianthus-gateway"
@@ -35,6 +36,7 @@ type heatingConnection struct {
 	refresh     func() int
 	passive     func() string
 	sink        heatingDocumentSink
+	busView     atomic.Pointer[graphql.Builder]
 }
 
 func newHeatingConnection() *heatingConnection {
@@ -91,6 +93,7 @@ func (connection *heatingConnection) publish(api *gatewayAPIComposition, scanRel
 	connection.refresh = gateway.RefreshRouterPlanes
 	connection.scanRelease = scanRelease
 	connection.sink = heatingDocumentSink{provider: api.semanticRuntime.Provider(), hub: api.hub}
+	connection.busView.Store(api.builder)
 	close(connection.ready)
 	return nil
 }

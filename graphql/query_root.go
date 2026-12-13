@@ -200,7 +200,7 @@ func buildQueryType(builder *Builder, types graphqlSchemaTypes) *graphqlgo.Objec
 					if err != nil {
 						return nil, err
 					}
-					return resolveIdentificationEvidence(builder, limit), nil
+					return resolveBusIdentification(builder, params.Info.RootValue, limit), nil
 				},
 			},
 			"watch_summary": &graphqlgo.Field{

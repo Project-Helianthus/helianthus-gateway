@@ -1,7 +1,11 @@
 package graphql
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -235,11 +239,15 @@ func (staticBusObservabilityProvider) Snapshot() BusObservabilitySnapshot {
 
 const busObservabilitySnapshotCacheRootKey = "_busObservabilitySnapshotCache"
 
+type busViewRequestKey struct{}
+
 type busObservabilitySnapshotCache struct {
-	provider BusObservabilityProvider
+	builder *Builder
 
 	once     sync.Once
 	snapshot *BusObservabilitySnapshot
+	evidence *Builder
+	document func() ([]byte, error)
 }
 
 func newGraphQLRootObject(builder *Builder) map[string]any {
@@ -251,13 +259,17 @@ func newGraphQLRootObject(builder *Builder) map[string]any {
 }
 
 func newBusObservabilitySnapshotCache(builder *Builder) *busObservabilitySnapshotCache {
-	cache := &busObservabilitySnapshotCache{
-		provider: staticBusObservabilityProvider{},
-	}
-	if builder != nil {
-		cache.provider = builder.busObservabilityProvider()
-	}
+	cache := &busObservabilitySnapshotCache{builder: builder}
+	cache.document = sync.OnceValues(cache.marshalLentBusView)
 	return cache
+}
+
+func busViewRequestCache(ctx context.Context, builder *Builder) *busObservabilitySnapshotCache {
+	cache, _ := ctx.Value(busViewRequestKey{}).(*busObservabilitySnapshotCache)
+	if cache != nil && cache.builder == builder {
+		return cache
+	}
+	return nil
 }
 
 func busObservabilitySnapshotCacheFromRoot(rootValue any) *busObservabilitySnapshotCache {
@@ -278,11 +290,198 @@ func (cache *busObservabilitySnapshotCache) Snapshot() *BusObservabilitySnapshot
 	}
 
 	cache.once.Do(func() {
-		snapshot := cloneBusObservabilitySnapshot(cache.provider.Snapshot())
+		var bus BusObservabilityProvider
+		var identification IdentificationEvidenceProvider
+		if builder := cache.builder; builder != nil {
+			builder.mu.RLock()
+			bus, identification = builder.bus, builder.identificationEvidence
+			builder.mu.RUnlock()
+		}
+		var snapshot BusObservabilitySnapshot
+		if bus != nil {
+			snapshot = cloneBusObservabilitySnapshot(bus.Snapshot())
+		}
 		cache.snapshot = &snapshot
+		if identification != nil {
+			evidence := identification.IdentificationEvidence()
+			evidence.Exchanges = slices.Clone(evidence.Exchanges)
+			for i := range evidence.Exchanges {
+				exchange := &evidence.Exchanges[i]
+				exchange.Request = bytes.Clone(exchange.Request)
+				exchange.Response = bytes.Clone(exchange.Response)
+			}
+			// Reuse the legacy evidence projection, including its limit ordering.
+			cache.evidence = &Builder{identificationEvidence: retainedIdentificationEvidence{evidence}}
+		}
 	})
 
 	return cache.snapshot
+}
+
+type retainedIdentificationEvidence struct {
+	snapshot IdentificationEvidenceSnapshot
+}
+
+func (evidence retainedIdentificationEvidence) IdentificationEvidence() IdentificationEvidenceSnapshot {
+	return evidence.snapshot
+}
+
+func resolveBusIdentification(builder *Builder, rootValue any, limit int) *identificationEvidenceList {
+	if cache := busObservabilitySnapshotCacheFromRoot(rootValue); cache != nil {
+		cache.Snapshot()
+		return resolveIdentificationEvidence(cache.evidence, limit)
+	}
+	return resolveIdentificationEvidence(builder, limit)
+}
+
+// LentBusViewDocument returns the detached host records for an instance read.
+// The invocation handler shares the capture with the typed roots via ctx.
+func (builder *Builder) LentBusViewDocument(ctx context.Context) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cache := busViewRequestCache(ctx, builder)
+	if cache == nil {
+		cache = newBusObservabilitySnapshotCache(builder)
+	}
+	document, err := cache.document()
+	return bytes.Clone(document), err
+}
+
+func (cache *busObservabilitySnapshotCache) marshalLentBusView() ([]byte, error) {
+	snapshot := cache.Snapshot()
+	summary := busSummaryForSnapshot(snapshot)
+	messages := busMessagesForSnapshot(snapshot, 0)
+	periodicity := busPeriodicityForSnapshot(snapshot, 0)
+	var status, summaryRecord map[string]any
+	if summary != nil {
+		status = busViewStatus(summary.Status)
+		var prefixResync, invalidSource uint64
+		if summary.Reconstructor != nil {
+			prefixResync = summary.Reconstructor.PrefixResyncSkippedTotal
+			invalidSource = summary.Reconstructor.InvalidSrcClassSkippedTotal
+		}
+		summaryRecord = map[string]any{
+			"status": status, "last_updated_at": graphqlTimeString(summary.LastUpdatedAt),
+			"messages":    map[string]int{"count": summary.Messages.Count, "capacity": summary.Messages.Capacity},
+			"periodicity": map[string]int{"count": summary.Periodicity.Count, "capacity": summary.Periodicity.Capacity},
+			"counters": map[string]string{
+				"series_budget_overflow_total":      strconv.FormatUint(summary.Counters.SeriesBudgetOverflowTotal, 10),
+				"periodicity_budget_overflow_total": strconv.FormatUint(summary.Counters.PeriodicityBudgetOverflowTotal, 10),
+			},
+			"reconstructor_prefix_resync_skipped_total":     strconv.FormatUint(prefixResync, 10),
+			"reconstructor_invalid_src_class_skipped_total": strconv.FormatUint(invalidSource, 10),
+		}
+	}
+	messageItems := make([]map[string]any, 0, len(messages.Items))
+	for _, item := range messages.Items {
+		messageItems = append(messageItems, map[string]any{
+			"scope": item.Scope, "family": item.Family, "frame_type": item.FrameType, "outcome": item.Outcome,
+			"observed_at": busViewOptional(item.ObservedAt), "source_address": item.SourceAddress,
+			"target_address": item.TargetAddress, "request_len": item.RequestLen, "response_len": item.ResponseLen,
+		})
+	}
+	periodicityItems := make([]map[string]any, 0, len(periodicity.Items))
+	for _, item := range periodicity.Items {
+		periodicityItems = append(periodicityItems, map[string]any{
+			"source_bucket": item.SourceBucket, "target_bucket": item.TargetBucket, "family": item.Family,
+			"primary": item.Primary, "secondary": item.Secondary, "state": item.State,
+			"last_seen": busViewOptional(item.LastSeen), "sample_count": item.SampleCount,
+			"last_interval": busViewOptional(item.LastInterval), "mean_interval": busViewOptional(item.MeanInterval),
+			"min_interval": busViewOptional(item.MinInterval), "max_interval": busViewOptional(item.MaxInterval),
+		})
+	}
+	return json.Marshal(map[string]any{
+		"bus_summary": summaryRecord,
+		"bus_messages": map[string]any{
+			"count": messages.Count, "capacity": messages.Capacity, "items": messageItems,
+		},
+		"bus_periodicity": map[string]any{
+			"count": periodicity.Count, "capacity": periodicity.Capacity, "items": periodicityItems,
+		},
+		"bus_identification_evidence": resolveIdentificationEvidence(cache.evidence, 0),
+	})
+}
+
+func busViewStatus(status *BusObservabilityStatus) map[string]any {
+	if status == nil {
+		return nil
+	}
+	capability, warmup, timing, flags := status.Capability, status.Warmup, status.TimingQuality, status.FeatureFlags
+	var startup map[string]any
+	if value := status.Startup; value != nil {
+		startup = map[string]any{
+			"phase": value.Phase, "reason": busViewOptional(value.Reason),
+			"last_updated_at": graphqlTimeString(value.LastUpdatedAt),
+			"cache_epoch":     strconv.FormatUint(value.CacheEpoch, 10), "live_epoch": strconv.FormatUint(value.LiveEpoch, 10),
+		}
+	}
+	var elapsed any
+	if warmup.ElapsedSeconds > 0 {
+		elapsed = warmup.ElapsedSeconds
+	}
+	return map[string]any{
+		"last_updated_at": graphqlTimeString(status.LastUpdatedAt), "transport_class": status.TransportClass,
+		"publisher_cadence_sec": status.PublisherCadenceSec, "publisher_cadence_source": status.PublisherCadenceSource,
+		"startup": startup, "bus_admission": busViewAdmission(status.BusAdmission),
+		"capability": map[string]any{
+			"active_supported": capability.ActiveSupported, "passive_supported": capability.PassiveSupported,
+			"broadcast_supported": capability.BroadcastSupported, "passive_available": capability.PassiveAvailable,
+			"passive_state": capability.PassiveState, "passive_reason": busViewOptional(capability.PassiveReason),
+			"endpoint_state": capability.EndpointState, "tap_connected": capability.TapConnected,
+		},
+		"warmup": map[string]any{
+			"state": warmup.State, "blocker": busViewOptional(warmup.Blocker), "elapsed_seconds": elapsed,
+			"completed_transactions": warmup.CompletedTransactions, "required_transactions": warmup.RequiredTransactions,
+			"completion_mode": busViewOptional(warmup.CompletionMode),
+		},
+		"timing_quality": map[string]string{
+			"active": timing.Active, "passive": timing.Passive, "busy": timing.Busy, "periodicity": timing.Periodicity,
+		},
+		"degraded": map[string]any{"active": status.Degraded.Active, "reasons": status.Degraded.Reasons},
+		"feature_flags": map[string]any{
+			"observe_first_enabled": flags.ObserveFirstEnabled, "passive_state_direct_apply": flags.PassiveStateDirectApply,
+			"passive_config_direct_apply": flags.PassiveConfigDirectApply, "external_write_policy": flags.ExternalWritePolicy,
+			"last_updated_at": graphqlTimeString(flags.LastUpdatedAt), "normalizations": flags.Normalizations,
+		},
+	}
+}
+
+func busViewAdmission(admission *BusAdmission) map[string]any {
+	if admission == nil {
+		return nil
+	}
+	var selection, probe map[string]any
+	if value := admission.SourceSelection; value != nil {
+		if active := value.ActiveProbe; active != nil {
+			probe = map[string]any{
+				"target": active.Target, "opcode": busViewOptional(active.Opcode), "status": busViewOptional(active.Status),
+			}
+		}
+		rejected := make([]map[string]any, 0, len(value.RejectedCandidates))
+		for _, candidate := range value.RejectedCandidates {
+			rejected = append(rejected, map[string]any{
+				"source": candidate.Source, "reason": busViewOptional(candidate.Reason),
+				"occupancy_state":     busViewOptional(candidate.OccupancyState),
+				"evidence_provenance": busViewOptional(candidate.EvidenceProvenance),
+			})
+		}
+		selection = map[string]any{
+			"state": value.State, "mode": busViewOptional(value.Mode), "outcome": busViewOptional(value.Outcome),
+			"reason": busViewOptional(value.Reason), "selected_source": value.SelectedSource, "failed_source": value.FailedSource,
+			"companion_target": value.CompanionTarget, "active_probe": probe, "retryable": value.Retryable,
+			"next_action": busViewOptional(value.NextAction), "last_successful_source": value.LastSuccessfulSource,
+			"automatic_retry_scheduled": value.AutomaticRetryScheduled, "rejected_candidates": rejected,
+		}
+	}
+	return map[string]any{"source_selection": selection}
+}
+
+func busViewOptional(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
 }
 
 func cloneBusObservabilitySnapshot(source BusObservabilitySnapshot) BusObservabilitySnapshot {
@@ -300,6 +499,11 @@ func cloneBusSummary(source *BusSummary) *BusSummary {
 	out := *source
 	out.LastUpdatedAt = cloneTimePtr(source.LastUpdatedAt)
 	out.Status = cloneBusObservabilityStatus(source.Status)
+	if source.Reconstructor != nil {
+		reconstructor := *source.Reconstructor
+		reconstructor.Recoveries = slices.Clone(reconstructor.Recoveries)
+		out.Reconstructor = &reconstructor
+	}
 	return &out
 }
 
@@ -1766,6 +1970,10 @@ func resolveBusSummary(builder *Builder, rootValue any) *BusSummary {
 	if snapshot == nil {
 		return nil
 	}
+	return busSummaryForSnapshot(snapshot)
+}
+
+func busSummaryForSnapshot(snapshot *BusObservabilitySnapshot) *BusSummary {
 	if snapshot.Summary == nil {
 		if len(snapshot.Messages) == 0 && len(snapshot.Periodicity) == 0 {
 			return &BusSummary{}
@@ -1780,7 +1988,10 @@ func resolveBusMessages(builder *Builder, rootValue any, limit int) *BusMessages
 	if snapshot == nil {
 		return nil
 	}
+	return busMessagesForSnapshot(snapshot, limit)
+}
 
+func busMessagesForSnapshot(snapshot *BusObservabilitySnapshot, limit int) *BusMessagesList {
 	result := &BusMessagesList{
 		Items: trimBusMessages(snapshot.Messages, limit),
 	}
@@ -1800,7 +2011,10 @@ func resolveBusPeriodicity(builder *Builder, rootValue any, limit int) *BusPerio
 	if snapshot == nil {
 		return nil
 	}
+	return busPeriodicityForSnapshot(snapshot, limit)
+}
 
+func busPeriodicityForSnapshot(snapshot *BusObservabilitySnapshot, limit int) *BusPeriodicityList {
 	result := &BusPeriodicityList{
 		Items: trimBusPeriodicity(snapshot.Periodicity, limit),
 	}
