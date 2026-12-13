@@ -82,6 +82,37 @@ type v8RolloutExpvarSource struct {
 
 type v8AdminClassifierProvider struct {
 	withClassifier func(func(*v8classifier.Classifier))
+	ownedEvents    func(peek bool) (v8AdminEventsResponse, bool)
+}
+
+func wireV8AdminEvents(withClassifier func(func(*v8classifier.Classifier)), key string, lending bool) {
+	provider := &v8AdminClassifierProvider{withClassifier: withClassifier}
+	if factory := heatingFactory(); factory != nil && !lending {
+		diagnostics := currentOwnedAdapterView(key, factory.Lent, factory.AdapterDiagnostics)
+		provider.ownedEvents = func(peek bool) (v8AdminEventsResponse, bool) {
+			view, ok := diagnostics()
+			if !ok {
+				return v8AdminEventsResponse{}, false
+			}
+			events, dropped := view.V8AdminEvents(peek)
+			resp := v8AdminEventsResponse{
+				Events:  make([]v8AdminEventJSON, len(events)),
+				Dropped: dropped,
+			}
+			for i, event := range events {
+				resp.Events[i] = v8AdminEventJSON{
+					At:         event.At,
+					Kind:       event.Kind,
+					FSMState:   event.FSMState,
+					Byte:       fmt.Sprintf("0x%02X", event.Byte),
+					WasEscaped: event.WasEscaped,
+				}
+			}
+			return resp, true
+		}
+	}
+	v8AdminEventsCurrentClassifier.Store(nil)
+	v8AdminEventsCurrentProvider.Store(provider)
 }
 
 func withCurrentV8AdminClassifier(callback func(*v8classifier.Classifier)) {
@@ -195,10 +226,38 @@ func handleV8AdminEvents(w http.ResponseWriter, r *http.Request) {
 
 	peekOnly := r.URL.Query().Get("peek") == "true"
 
-	resp := v8AdminEventsResponse{
-		Events: []v8AdminEventJSON{},
-	}
+	resp := readV8AdminEvents(peekOnly)
 
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if peekOnly {
+		// Peek is idempotent. `private` keeps shared
+		// intermediary caches (CDNs, reverse proxies) from
+		// storing the response on behalf of unrelated
+		// operators — this is a debug surface, not public
+		// content. `max-age=1` keeps tooling that polls every
+		// few seconds from seeing stale data while still
+		// allowing the browser's own cache to debounce
+		// duplicate-refresh storms. Codex round-2 LOW on
+		// PR #657.
+		w.Header().Set("Cache-Control", "private, max-age=1")
+	} else {
+		// Drain is destructive, the same response is never
+		// valid twice. Tools that cache the response would
+		// silently mask new events.
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	if err := json.NewEncoder(w).Encode(resp); err != nil {
+		log.Printf("/debug/v8/admin-events: encode error: %v", err)
+	}
+}
+
+func readV8AdminEvents(peekOnly bool) v8AdminEventsResponse {
+	if provider := v8AdminEventsCurrentProvider.Load(); provider != nil && provider.ownedEvents != nil {
+		if resp, ok := provider.ownedEvents(peekOnly); ok {
+			return resp
+		}
+	}
+	resp := v8AdminEventsResponse{Events: []v8AdminEventJSON{}}
 	withCurrentV8AdminClassifier(func(classifier *v8classifier.Classifier) {
 		var events []v8classifier.ClassifierAdminEvent
 		var dropped uint64
@@ -226,26 +285,5 @@ func handleV8AdminEvents(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	})
-
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	if peekOnly {
-		// Peek is idempotent. `private` keeps shared
-		// intermediary caches (CDNs, reverse proxies) from
-		// storing the response on behalf of unrelated
-		// operators — this is a debug surface, not public
-		// content. `max-age=1` keeps tooling that polls every
-		// few seconds from seeing stale data while still
-		// allowing the browser's own cache to debounce
-		// duplicate-refresh storms. Codex round-2 LOW on
-		// PR #657.
-		w.Header().Set("Cache-Control", "private, max-age=1")
-	} else {
-		// Drain is destructive, the same response is never
-		// valid twice. Tools that cache the response would
-		// silently mask new events.
-		w.Header().Set("Cache-Control", "no-store")
-	}
-	if err := json.NewEncoder(w).Encode(resp); err != nil {
-		log.Printf("/debug/v8/admin-events: encode error: %v", err)
-	}
+	return resp
 }
