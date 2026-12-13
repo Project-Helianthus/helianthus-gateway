@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -268,57 +271,110 @@ func TestNativePointScrapeRequiresDeclaredFreshQuantity(t *testing.T) {
 }
 
 func TestNativePointScrapeManagedDriverClasses(t *testing.T) {
-	wire := &pf02Wire{
-		connectedBarrierWire: connectedBarrierWire{connectedCountingWire: newConnectedPublicationWire()},
-		flight:               &pf02Flight{entered: make(chan struct{}), release: make(chan struct{})},
-	}
-	ctx, client, gateway := pf02StartGateway(t, wire, true)
-	boiler := `{device="boiler",driver_instance="primary",point="flow_temperature",protocol="` + fixtureNativeProtocol
-	controller := `{device="controller",driver_instance="primary",index="0",point="zone_room_temperature",protocol="` + fixtureNativeProtocol
-	want := []struct{ prefix, value string }{
-		{`helianthus_native_temperature` + boiler + `",unit="kelvin"} `, "313.15"},
-		{`helianthus_native_temperature` + controller + `",unit="kelvin"} `, "293.65"},
-		{`helianthus_native_point_age` + boiler + `",unit="seconds"} `, ""},
-		{`helianthus_native_point_age` + controller + `",unit="seconds"} `, ""},
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://pf02.invalid/metrics", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Scrape immediately after the sweep is suspended and drained. The MCP
-	// inventory walk belongs to the receipt test and ages the held samples.
-	before := pf02WithdrawDuringSweep(t, ctx, wire, gateway)
-	scrapeStarted := time.Now()
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	data, err := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK || err != nil {
-		t.Fatalf("scrape status %d, body error %v", resp.StatusCode, err)
-	}
-	t.Logf("managed scrape took %s", time.Since(scrapeStarted))
-	body := string(data)
-	for _, series := range want {
-		if got := strings.Count(body, series.prefix); got != 1 {
-			t.Errorf("scrape has %d samples matching %q, want 1", got, series.prefix)
-		}
-		if series.value != "" && !strings.Contains(body, series.prefix+series.value+"\n") {
-			t.Errorf("scrape did not render %q", series.prefix+series.value)
-		}
-	}
-	if t.Failed() {
-		for _, line := range strings.Split(body, "\n") {
-			if strings.Contains(line, `point="flow_temperature"`) || strings.Contains(line, `point="zone_room_temperature"`) {
-				t.Log(line)
+	for _, scope := range []struct {
+		name           string
+		withController bool
+	}{
+		{"boiler-only", false},
+		{"controller-capable", true},
+	} {
+		t.Run(scope.name, func(t *testing.T) {
+			wire := &pf02Wire{
+				connectedBarrierWire: connectedBarrierWire{connectedCountingWire: newConnectedPublicationWire()},
+				flight:               &pf02Flight{entered: make(chan struct{}), release: make(chan struct{})},
 			}
+			if scope.withController {
+				const cylinderLoadingOffset = 0x0029
+				const cylinderLoadingStartHysteresis = 0x0027
+				wire.site.local(localRegulator.group, regulatorInstance, cylinderLoadingOffset, vpF32(5))
+				wire.site.local(localRegulator.group, regulatorInstance, cylinderLoadingStartHysteresis, vpF32(math.NaN()))
+			} else {
+				clear(wire.site.b524)
+			}
+
+			started := time.Now()
+			ctx, client, gateway := pf02StartGateway(t, wire, scope.withController)
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://pf02.invalid/metrics", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Pause acquisition after the selected reads so the scrape sees
+			// retained data on an otherwise idle bus.
+			before := pf02WithdrawDuringSweep(t, ctx, wire, gateway)
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			data, err := io.ReadAll(resp.Body)
+			if resp.StatusCode != http.StatusOK || err != nil {
+				t.Fatalf("scrape status %d, body error %v", resp.StatusCode, err)
+			}
+			// Raw operations can overtake requests from the fixture's source.
+			// Give queued requests enough turns to reach starvation promotion.
+			const queuePromotionTurns = 8
+			for range queuePromotionTurns {
+				if err := pf02JoinTransaction(ctx, gateway.Bus.RawTransportOp); err != nil {
+					t.Fatalf("draining the bus after the scrape: %v", err)
+				}
+			}
+			if after := wire.sent(); after != before {
+				t.Fatalf("scrape changed transport activity from %+v to %+v", before, after)
+			}
+
+			want := map[string]string{}
+			add := func(device, index, point, family, value string) {
+				labels := fmt.Sprintf(`{device=%q,driver_instance="primary",%spoint=%q,protocol=%q,unit=`, device, index, point, fixtureNativeProtocol)
+				want[`helianthus_native_point_age`+labels+`"seconds"}`] = ""
+				if value != "" {
+					want["helianthus_native_"+family+labels+`"kelvin"}`] = value
+				}
+			}
+			add("boiler", "", "flow_temperature", "temperature", "313.15")
+			if scope.withController {
+				add("controller", "", "flow_temperature", "temperature", "315.65")
+				add("controller", `index="0",`, "zone_room_temperature", "temperature", "293.65")
+				add("controller", `index="1",`, "zone_room_temperature", "temperature", "294.65")
+				add("controller", "", "cylinder_loading_offset", "temperature_difference", "5")
+				add("controller", "", "cylinder_loading_start_hysteresis", "", "")
+			}
+			checkManagedNativeSamples(t, string(data), want, time.Since(started))
+			t.Log("managed scrape completed with zero additional arbitrations or symbols after the bus drained")
+		})
+	}
+}
+
+func checkManagedNativeSamples(t *testing.T, body string, want map[string]string, maxAge time.Duration) {
+	t.Helper()
+	for _, line := range strings.Split(body, "\n") {
+		if !strings.HasPrefix(line, "helianthus_native_") {
+			continue
+		}
+		isManagedPoint := strings.Contains(line, `point="flow_temperature"`) ||
+			strings.Contains(line, `point="zone_room_temperature"`) ||
+			strings.Contains(line, `point="cylinder_loading_offset"`) ||
+			strings.Contains(line, `point="cylinder_loading_start_hysteresis"`) ||
+			strings.Contains(line, `point="flame_sensing_asic_output"`)
+		if !isManagedPoint {
+			continue
+		}
+		series, sample, _ := strings.Cut(line, " ")
+		value, ok := want[series]
+		if !ok {
+			t.Errorf("unexpected or duplicate native sample %q", line)
+			continue
+		}
+		delete(want, series)
+		if value == "" {
+			age, err := strconv.ParseFloat(sample, 64)
+			if err != nil || math.IsNaN(age) || age < 0 || age > maxAge.Seconds() {
+				t.Errorf("invalid held age %q", line)
+			}
+		} else if sample != value {
+			t.Errorf("sample %q = %q, want %q", series, sample, value)
 		}
 	}
-	if strings.Contains(body, `point="flame_sensing_asic_output"`) {
-		t.Fatal("opaque boiler point was exported")
-	}
-	if after := wire.sent(); after != before {
-		t.Fatalf("scrape changed transport activity from %+v to %+v", before, after)
+	for series := range want {
+		t.Errorf("missing native sample %q", series)
 	}
 }

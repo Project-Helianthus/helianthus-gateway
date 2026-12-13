@@ -129,45 +129,106 @@ func wireSemanticMetricsProvider(busObservability *ebusgateway.BusObservabilityS
 // counters through the bus observability Prometheus surface. A classifier
 // without the optional seams (no multiplexer) leaves the providers unset, and
 // the ebus_adaptermux_syn_seen_* metrics are absent.
-func wireAdaptermuxDiagnosticProviders(busObservability *ebusgateway.BusObservabilityStore, adapterClassifier activeTxnClassifier) {
+func wireAdaptermuxDiagnosticProviders(busObservability *ebusgateway.BusObservabilityStore, adapterClassifier activeTxnClassifier, key string, lending, adapterDirect bool) {
+	if adapterDirect && !lending {
+		if factory := heatingFactory(); factory != nil {
+			diagnostics := currentOwnedAdapterView(key, factory.Lent, factory.AdapterDiagnostics)
+			busObservability.SetActiveArbitrationHoldProvider(func() string {
+				if view, ok := diagnostics(); ok {
+					return view.ActiveArbitrationHoldReason()
+				}
+				return activeArbitrationHoldReason(adapterClassifier)
+			})
+			busObservability.SetAdaptermuxDiagProvider(func() ebusgateway.AdaptermuxDiagSnapshot {
+				if view, ok := diagnostics(); ok {
+					s := view.CumulativeActiveTxnSnapshot()
+					return ebusgateway.AdaptermuxDiagSnapshot{
+						SynSuppressedPreEcho:               s.SynSuppressedPreEcho,
+						SynSeenDuringGrantWindow:           s.SynSeenDuringGrantWindow,
+						SynSeenWhileInterWriteEmpty:        s.SynSeenWhileInterWriteEmpty,
+						SynSeenAfterTransportWindowExpired: s.SynSeenAfterTransportWindowExpired,
+						SynSuppressedBetweenWrites:         s.SynSuppressedBetweenWrites,
+						InactiveReasonCounts:               s.InactiveReasonCounts,
+						StaleActiveBytesDiscarded:          s.StaleActiveBytesDiscarded,
+						InterWriteDrainTotal:               s.InterWriteDrainTotal,
+						ForeignInitiatorReleases:           s.ForeignInitiatorReleases,
+						EscapePairLeadFailures:             s.EscapePairLeadFailures,
+						EscapePairSuffixFailures:           s.EscapePairSuffixFailures,
+						ActiveArbitrationHeld:              view.ActiveArbitrationHoldReason() != "",
+					}
+				}
+				return legacyAdaptermuxDiagSnapshot(adapterClassifier)
+			})
+			busObservability.SetEscapePairFailureGenerationProvider(func() (uint64, uint64, uint64) {
+				if view, ok := diagnostics(); ok {
+					return view.LiveEscapePairFailures()
+				}
+				return legacyEscapePairFailures(adapterClassifier)
+			})
+			return
+		}
+	}
 	if holder, ok := adapterClassifier.(activeArbitrationHolder); ok {
 		busObservability.SetActiveArbitrationHoldProvider(holder.ActiveArbitrationHoldReason)
 	}
-	if snap, ok := adapterClassifier.(adaptermuxDiagSnapshotter); ok {
+	if _, ok := adapterClassifier.(adaptermuxDiagSnapshotter); ok {
 		busObservability.SetAdaptermuxDiagProvider(func() ebusgateway.AdaptermuxDiagSnapshot {
-			var s adaptermux.ActiveTxnSnapshot
-			if cumulative, ok := adapterClassifier.(interface {
-				CumulativeActiveTxnSnapshot() adaptermux.ActiveTxnSnapshot
-			}); ok {
-				s = cumulative.CumulativeActiveTxnSnapshot()
-			} else {
-				s = snap.ActiveTxnSnapshot()
-			}
-			return ebusgateway.AdaptermuxDiagSnapshot{
-				SynSuppressedPreEcho:               s.SynSuppressedPreEcho,
-				SynSeenDuringGrantWindow:           s.SynSeenDuringGrantWindow,
-				SynSeenWhileInterWriteEmpty:        s.SynSeenWhileInterWriteEmpty,
-				SynSeenAfterTransportWindowExpired: s.SynSeenAfterTransportWindowExpired,
-				SynSuppressedBetweenWrites:         s.SynSuppressedBetweenWrites,
-				InactiveReasonCounts:               inactiveReasonCounts(s.InactiveReasonCounts),
-				StaleActiveBytesDiscarded:          s.StaleActiveBytesDiscarded,
-				InterWriteDrainTotal:               s.InterWriteDrainTotal,
-				ForeignInitiatorReleases:           s.ForeignInitiatorReleases,
-				EscapePairLeadFailures:             s.EscapePairLeadFailures,
-				EscapePairSuffixFailures:           s.EscapePairSuffixFailures,
-				ActiveArbitrationHeld:              activeArbitrationHoldReason(adapterClassifier) != "",
-			}
+			return legacyAdaptermuxDiagSnapshot(adapterClassifier)
 		})
 		busObservability.SetEscapePairFailureGenerationProvider(func() (uint64, uint64, uint64) {
-			if live, ok := adapterClassifier.(interface {
-				LiveEscapePairFailures() (lead, suffix, generation uint64)
-			}); ok {
-				return live.LiveEscapePairFailures()
-			}
-			s := snap.ActiveTxnSnapshot()
-			return s.EscapePairLeadFailures, s.EscapePairSuffixFailures, 0
+			return legacyEscapePairFailures(adapterClassifier)
 		})
 	}
+}
+
+// A planned key keeps its diagnostics view while its instance is stopped.
+func currentOwnedAdapterView[View any](key string, lent func(string) (bool, error), lookup func(string) (View, error)) func() (View, bool) {
+	return func() (View, bool) {
+		if isLent, err := lent(key); err != nil || isLent {
+			var zero View
+			return zero, false
+		}
+		view, err := lookup(key)
+		return view, err == nil
+	}
+}
+
+func legacyAdaptermuxDiagSnapshot(adapterClassifier activeTxnClassifier) ebusgateway.AdaptermuxDiagSnapshot {
+	var s adaptermux.ActiveTxnSnapshot
+	if cumulative, ok := adapterClassifier.(interface {
+		CumulativeActiveTxnSnapshot() adaptermux.ActiveTxnSnapshot
+	}); ok {
+		s = cumulative.CumulativeActiveTxnSnapshot()
+	} else if snap, ok := adapterClassifier.(adaptermuxDiagSnapshotter); ok {
+		s = snap.ActiveTxnSnapshot()
+	}
+	return ebusgateway.AdaptermuxDiagSnapshot{
+		SynSuppressedPreEcho:               s.SynSuppressedPreEcho,
+		SynSeenDuringGrantWindow:           s.SynSeenDuringGrantWindow,
+		SynSeenWhileInterWriteEmpty:        s.SynSeenWhileInterWriteEmpty,
+		SynSeenAfterTransportWindowExpired: s.SynSeenAfterTransportWindowExpired,
+		SynSuppressedBetweenWrites:         s.SynSuppressedBetweenWrites,
+		InactiveReasonCounts:               inactiveReasonCounts(s.InactiveReasonCounts),
+		StaleActiveBytesDiscarded:          s.StaleActiveBytesDiscarded,
+		InterWriteDrainTotal:               s.InterWriteDrainTotal,
+		ForeignInitiatorReleases:           s.ForeignInitiatorReleases,
+		EscapePairLeadFailures:             s.EscapePairLeadFailures,
+		EscapePairSuffixFailures:           s.EscapePairSuffixFailures,
+		ActiveArbitrationHeld:              activeArbitrationHoldReason(adapterClassifier) != "",
+	}
+}
+
+func legacyEscapePairFailures(adapterClassifier activeTxnClassifier) (uint64, uint64, uint64) {
+	if live, ok := adapterClassifier.(interface {
+		LiveEscapePairFailures() (lead, suffix, generation uint64)
+	}); ok {
+		return live.LiveEscapePairFailures()
+	}
+	if snap, ok := adapterClassifier.(adaptermuxDiagSnapshotter); ok {
+		s := snap.ActiveTxnSnapshot()
+		return s.EscapePairLeadFailures, s.EscapePairSuffixFailures, 0
+	}
+	return 0, 0, 0
 }
 
 // v8ClassifierAccessors returns the current-generation classifier callback and
@@ -201,11 +262,21 @@ func v8ClassifierAccessors(adapterClassifier activeTxnClassifier) (func(func(*v8
 // /debug/v8/admin-events. The bus counters are published on every transport;
 // without an adapter-direct classifier the shadow counter reads 0 and the
 // admin-events response stays empty while the HTTP contract is preserved.
-func wireV8RolloutObservability(busObservability *ebusgateway.BusObservabilityStore, bus *protocol.Bus, adapterClassifier activeTxnClassifier) {
+func wireV8RolloutObservability(busObservability *ebusgateway.BusObservabilityStore, bus *protocol.Bus, adapterClassifier activeTxnClassifier, key string, lending bool) {
 	if busObservability == nil || bus == nil {
 		return
 	}
-	withClassifier, shadowDropCountFn := v8ClassifierAccessors(adapterClassifier)
+	withClassifier, legacyShadowDropCount := v8ClassifierAccessors(adapterClassifier)
+	shadowDropCountFn := legacyShadowDropCount
+	if factory := heatingFactory(); factory != nil && !lending {
+		diagnostics := currentOwnedAdapterView(key, factory.Lent, factory.AdapterDiagnostics)
+		shadowDropCountFn = func() uint64 {
+			if view, ok := diagnostics(); ok {
+				return view.V8ShadowWouldHaveDroppedTotal()
+			}
+			return legacyShadowDropCount()
+		}
+	}
 	busObservability.SetV8RolloutProvider(func() ebusgateway.V8RolloutSnapshot {
 		return ebusgateway.V8RolloutSnapshot{
 			Round9AbsorbEntered:            bus.Round9AbsorbEntered(),
@@ -225,8 +296,7 @@ func wireV8RolloutObservability(busObservability *ebusgateway.BusObservabilitySt
 	})
 	// Production operations execute inside stable driver admission, so a
 	// classifier pointer cannot escape across replacement.
-	v8AdminEventsCurrentClassifier.Store(nil)
-	v8AdminEventsCurrentProvider.Store(&v8AdminClassifierProvider{withClassifier: withClassifier})
+	wireV8AdminEvents(withClassifier, key, lending)
 	publishV8RolloutExpvarsOnce()
 }
 
