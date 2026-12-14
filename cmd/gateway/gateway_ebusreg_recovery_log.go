@@ -16,8 +16,9 @@ import (
 // recoveryLogFactory exposes the exact host Start identity to the callback recorder.
 type recoveryLogFactory struct {
 	driver.Factory
-	lines *recoveryLines
-	lent  func(string) bool
+	lines       *recoveryLines
+	lent        func(string) bool
+	publication *ownedHeatingPublication
 }
 
 func (f recoveryLogFactory) Construct(ctx context.Context, plan driver.InstancePlan) (driver.Instance, error) {
@@ -27,7 +28,8 @@ func (f recoveryLogFactory) Construct(ctx context.Context, plan driver.InstanceP
 	}
 	wrapped := &recoveryLogInstance{
 		Instance: instance, lines: f.lines, policy: plan.RetryPolicy,
-		lent: func() bool { return f.lent(string(plan.Instance)) },
+		lent:        func() bool { return f.lent(string(plan.Instance)) },
+		publication: f.publication,
 	}
 	if source, ok := f.Factory.(unitFailureSource); ok {
 		if err := source.AttachStartupUnitFailure(plan.Instance, wrapped.unitFailed); err != nil {
@@ -45,9 +47,10 @@ type unitFailureSource interface {
 
 type recoveryLogInstance struct {
 	driver.Instance
-	lines  *recoveryLines
-	policy driver.RetryPolicy
-	lent   func() bool
+	lines       *recoveryLines
+	policy      driver.RetryPolicy
+	lent        func() bool
+	publication *ownedHeatingPublication
 	// attempt is the latest start of this instance, guarded by the lock of lines.
 	attempt *recoveryAttempt
 }
@@ -65,9 +68,27 @@ func (i *recoveryLogInstance) Start(ctx context.Context, session driver.Session)
 	i.lines.mu.Lock()
 	i.attempt = attempt
 	i.lines.mu.Unlock()
+	if i.publication != nil {
+		i.publication.begin(start)
+	}
 	err := i.Instance.Start(ctx, session)
 	i.lines.finish(attempt, i.lent())
 	return err
+}
+
+func (i *recoveryLogInstance) Stop(ctx context.Context) driver.CloseReport {
+	if i.publication != nil {
+		i.lines.mu.Lock()
+		attempt := i.attempt
+		i.lines.mu.Unlock()
+		if attempt != nil {
+			// Publication cleanup cannot replace the native close report.
+			if err := i.publication.withdraw(attempt.start); err != nil {
+				i.lines.logf("%v", err)
+			}
+		}
+	}
+	return i.Instance.Stop(ctx)
 }
 
 func (i *recoveryLogInstance) TerminalFailure() <-chan struct{} {
