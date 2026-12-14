@@ -181,7 +181,7 @@ jobs:
             /^=== (RUN|PAUSE|CONT) +[^\/[:space:]]+$/ ||
             /^--- (PASS|FAIL|SKIP): [^\/[:space:]]+ \(/ ||
             /^Benchmark[^[:space:]]+[[:space:]]+[0-9]+[[:space:]]/ ||
-            /^    managed_session_replay_test\.go:[0-9]+: (MANIFEST_RESULT|MANIFEST_INPUT|MANIFEST_FIELD|REPLAY_OPTIONAL_DIAGNOSTIC_READS|REPLAY_ADDITION|REPLAY_DIFFERENCE|REPLAY_OUTCOME) / ||
+            /^    managed_session_replay_test\.go:[0-9]+: (MANIFEST_RESULT|MANIFEST_INPUT|MANIFEST_FIELD|REPLAY_OPTIONAL_DIAGNOSTIC_READS|REPLAY_ADDITION|REPLAY_DIFFERENCE|REPLAY_FIELD_PATH|REPLAY_HARNESS_STATUS|REPLAY_OUTCOME) / ||
             /^(ok|FAIL)[[:space:]]/ { print; fflush() }
           '; then
             cat "$log"
