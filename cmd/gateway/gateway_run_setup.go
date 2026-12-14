@@ -121,6 +121,7 @@ type gatewayRuntimeControlOptions struct {
 	Hub          *semhub.Hub
 	Store        *runtimestate.Manager
 	InstanceGUID string
+	ownedHeating bool
 	// Disabled is the configured disposition of ebus.primary. Disabled
 	// configuration wins over durable desired state.
 	Disabled bool
@@ -216,7 +217,9 @@ func startGatewayRuntimeControl(ctx context.Context, opts gatewayRuntimeControlO
 	primaryEnabled, portalWithheld := opts.PortalConfig.configure(id, !opts.Disabled)
 	composed := opts
 	composed.Disabled = !primaryEnabled
-	control.bridge, control.withheld = composeEBusPrimary(control.registry, composed, incarnation)
+	if !opts.ownedHeating {
+		control.bridge, control.withheld = composeEBusPrimary(control.registry, composed, incarnation)
+	}
 	if control.withheld == nil {
 		control.withheld = portalWithheld
 	}
@@ -317,7 +320,7 @@ func composeEBusPrimary(registry *runtimecontrol.Registry, opts gatewayRuntimeCo
 	if opts.Driver == nil || opts.Driver.manager == nil || opts.Hub == nil {
 		return nil, fmt.Errorf("%w: eBUS manager or hub unavailable", errEBusControlInvalidConfig)
 	}
-	source, err := ebusPrimarySourceID(opts.InstanceGUID)
+	source, err := primaryHeatingSourceID(opts.InstanceGUID)
 	if err != nil {
 		return nil, err
 	}
@@ -356,6 +359,10 @@ func composeEBusPrimary(registry *runtimecontrol.Registry, opts gatewayRuntimeCo
 		return bridge, err
 	}
 	return bridge, nil
+}
+
+func primaryHeatingSourceID(instanceGUID string) (runtimecontrol.SourceID, error) {
+	return ebusPrimarySourceID(instanceGUID)
 }
 
 // Service returns the control service, nil only when it could not be built.

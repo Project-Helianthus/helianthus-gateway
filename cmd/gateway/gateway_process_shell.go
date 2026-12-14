@@ -12,6 +12,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/releasecheck"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
+	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 )
 
 // gatewayProcessShellStepObserver receives the name of every process-shell
@@ -121,6 +122,7 @@ type gatewayProcessShell struct {
 	eebusAdminHandler   http.HandlerFunc
 	semregHost          *gatewayHost
 	adapterStatus       adapterInstanceStatus
+	heatingPublication  *ownedHeatingPublication
 }
 
 // newGatewayProcessShell validates the collaborators and registers the
@@ -302,6 +304,7 @@ func (shell *gatewayProcessShell) acquireDriverAndControl() error {
 		Store:        shell.runtimeStateMgr,
 		InstanceGUID: shell.runtimeStateMgr.State().Meta.InstanceGUID,
 		PortalConfig: shell.portalConfig,
+		ownedHeating: shell.heatingPublication != nil,
 	}))
 	shell.control = control
 	gatewayRuntimeControlStarted(control)
@@ -366,12 +369,17 @@ func (shell *gatewayProcessShell) acquireSemRegHost() error {
 			}
 		}
 		if recovery != nil {
+			if shell.semanticHub != nil && shell.runtimeStateMgr != nil {
+				if source, err := primaryHeatingSourceID(shell.runtimeStateMgr.State().Meta.InstanceGUID); err == nil {
+					shell.heatingPublication = newOwnedHeatingPublication(shell.semanticHub, semreg.SourceID(source), string(shell.primaryInstance.ID()), heatingRef, &recovery.journal)
+				}
+			}
 			for index, candidate := range factories {
 				if candidate == recoveryFactory {
 					factories[index] = recoveryLogFactory{Factory: candidate, lines: recovery, lent: func(key string) bool {
 						lent, _ := recoveryFactory.Lent(key)
 						return lent
-					}}
+					}, publication: shell.heatingPublication}
 					break
 				}
 			}
@@ -389,8 +397,15 @@ func (shell *gatewayProcessShell) acquireSemRegHost() error {
 	connection := activeHeatingConnection
 	watchCtx, stopWatch := context.WithCancel(shell.ctx)
 	var followed chan struct{}
+	var publicationFollowed chan struct{}
 	shell.onShutdown("semreg host", func(result error) error {
 		stopWatch()
+		if publication := shell.heatingPublication; publication != nil {
+			if publicationFollowed != nil {
+				<-publicationFollowed
+			}
+			result = errors.Join(result, publication.close())
+		}
 		if connection != nil {
 			connection.busView.Store(nil)
 		}
@@ -425,6 +440,13 @@ func (shell *gatewayProcessShell) acquireSemRegHost() error {
 	}
 	if err := assembly.Start(startCtx); err != nil {
 		return fmt.Errorf("semreg host: %w", err)
+	}
+	if publication := shell.heatingPublication; publication != nil {
+		publicationFollowed = make(chan struct{})
+		go func() {
+			defer close(publicationFollowed)
+			publication.follow(watchCtx, func(err error) { log.Printf("%v", err) })
+		}()
 	}
 	if recovery != nil {
 		followed = make(chan struct{})
