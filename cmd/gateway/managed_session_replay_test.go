@@ -291,13 +291,43 @@ func serveManagedReplay(peer managedReplayPeer, script []managedReplayExchange, 
 	}
 }
 
+// managedReplayStartupSOCWord is the state-of-charge word the peer serves in
+// every observation but the last. The instance's start performs the first
+// observation and the MCP request the last one, so a response that returned the
+// start's observation instead of reading again would carry this word and not
+// the operand's.
+const (
+	managedReplayStartupSOCRead = 13
+	managedReplayStartupSOCWord = 8
+	managedReplayStartupSOCSeen = 60
+)
+
+// startupBaseReads are the base reads of an observation that is not the last.
+// They equal the operand's reads except for one state-of-charge word.
+func (f *managedReplayFixture) startupBaseReads() []managedReplayRead {
+	reads := f.baseReads()
+	for i := range reads {
+		if reads[i].Offset == managedReplayStartupSOCRead && len(reads[i].Words) > managedReplayStartupSOCWord {
+			reads[i].Words = slices.Clone(reads[i].Words)
+			reads[i].Words[managedReplayStartupSOCWord] = managedReplayStartupSOCSeen
+		}
+	}
+	return reads
+}
+
 // managedReplayScript is the sequence the real instance performs for each
 // observation: the four base reads, then the three optional diagnostic reads.
+// The last observation serves the operand's words; the earlier ones serve a
+// different state-of-charge word.
 func (f *managedReplayFixture) script(observations int) []managedReplayExchange {
 	unit := f.Donor.SourceKey.Unit
 	var script []managedReplayExchange
 	for n := 0; n < observations; n++ {
-		for _, read := range f.baseReads() {
+		reads := f.baseReads()
+		if n != observations-1 {
+			reads = f.startupBaseReads()
+		}
+		for _, read := range reads {
 			script = append(script, managedReplayExchange{
 				label:   fmt.Sprintf("observation %d base %d/%d", n+1, read.Offset, read.Count),
 				request: managedRTURequest(unit, read), reply: managedRTUReply(unit, read.Words),
@@ -513,6 +543,30 @@ func compareManagedReplay(fixture *managedReplayFixture, expected, actual any) (
 	return report, nil
 }
 
+// managedReplayStatusField reports the status member of the method response.
+// The response is read as received: a response without the member reports it
+// absent and never equal, and nothing is filled in from the operand.
+func managedReplayStatusField(expected int, data []byte) managedReplayField {
+	field := managedReplayField{Path: "native.status", Expected: expected}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		return field
+	}
+	raw, present := members["status"]
+	if !present {
+		return field
+	}
+	var observed any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&observed); err != nil {
+		return field
+	}
+	field.Observed, field.Present = observed, true
+	field.Equal = managedValuesEqual(json.Number(strconv.Itoa(expected)), observed)
+	return field
+}
+
 // The consistency test needs no device. It checks the fixture against itself
 // and against two published frames.
 func TestManagedSessionReplayFixtureIsConsistent(t *testing.T) {
@@ -665,6 +719,30 @@ func TestManagedSessionReplayDetectsDifferences(t *testing.T) {
 			t.Fatalf("closed gaps = %v", report.ClosedGaps)
 		}
 	})
+	t.Run("diagnostic member with no record", func(t *testing.T) {
+		for name, edit := range map[string]func(root map[string]any){
+			"Diagnostic.Outbound": func(root map[string]any) { root["Diagnostic"].(map[string]any)["Outbound"] = true },
+			"Diagnostic.Typed.Outbound": func(root map[string]any) {
+				root["Diagnostic"].(map[string]any)["Typed"].(map[string]any)["Outbound"] = true
+			},
+			"Diagnostic.Windows[0].Outbound": func(root map[string]any) {
+				root["Diagnostic"].(map[string]any)["Windows"].([]any)[0].(map[string]any)["Outbound"] = true
+			},
+			"Diagnostic.Typed.Revision.Outbound": func(root map[string]any) {
+				root["Diagnostic"].(map[string]any)["Typed"].(map[string]any)["Revision"].(map[string]any)["Outbound"] = true
+			},
+		} {
+			grown := fixture.sample(t)
+			edit(grown.(map[string]any))
+			report, err := compareManagedReplay(fixture, expected, grown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(report.UnexpectedAdditions, []string{name}) || len(report.failures()) != 1 {
+				t.Errorf("%s: unexpected = %v, failures = %v", name, report.UnexpectedAdditions, report.failures())
+			}
+		}
+	})
 	t.Run("member with no record", func(t *testing.T) {
 		grown := fixture.sample(t)
 		grown.(map[string]any)["Status"].(map[string]any)["Outbound"] = true
@@ -676,6 +754,78 @@ func TestManagedSessionReplayDetectsDifferences(t *testing.T) {
 			t.Fatalf("unexpected = %v", report.UnexpectedAdditions)
 		}
 	})
+}
+
+// The start's observation must differ from the request's observation in one
+// word, and the request's observation must carry the operand's words exactly.
+func TestManagedSessionReplayStartupObservationDiffers(t *testing.T) {
+	fixture := loadManagedReplayFixture(t)
+	script := fixture.script(2)
+	per := len(fixture.baseReads()) + len(fixture.OptionalDiagnosticReads)
+	if len(script) != 2*per {
+		t.Fatalf("script has %d exchanges, want %d", len(script), 2*per)
+	}
+	start, request := script[:per], script[per:]
+	differing := 0
+	for i := range start {
+		if !bytes.Equal(start[i].request, request[i].request) {
+			t.Fatalf("exchange %d requests differ between the observations", i)
+		}
+		if !bytes.Equal(start[i].reply, request[i].reply) {
+			differing++
+		}
+	}
+	if differing != 1 {
+		t.Fatalf("%d replies differ between the start and the request, want exactly 1", differing)
+	}
+	want := fixture.baseReads()
+	for i, read := range want {
+		if !bytes.Equal(request[i].reply, managedRTUReply(fixture.Donor.SourceKey.Unit, read.Words)) {
+			t.Fatalf("the request's base reply %d is not the operand's", i)
+		}
+	}
+	// The one differing word is the one the operand reports as the state of charge.
+	expected := fixture.expected(t)
+	var leaves []managedLeaf
+	flattenManaged("", expected, &leaves)
+	for _, leaf := range leaves {
+		if leaf.path == "native_observation.slices[1].words" {
+			words := leaf.value.([]any)
+			if !managedValuesEqual(words[managedReplayStartupSOCWord], json.Number(strconv.Itoa(int(want[1].Words[managedReplayStartupSOCWord])))) ||
+				managedValuesEqual(words[managedReplayStartupSOCWord], json.Number(strconv.Itoa(managedReplayStartupSOCSeen))) {
+				t.Fatalf("the replaced word is not a different state-of-charge word")
+			}
+		}
+	}
+	// A response that returned the start's observation is a mismatch.
+	cached := fixture.sample(t)
+	root := cached.(map[string]any)
+	root["Slices"].([]any)[1].(map[string]any)["Words"].([]any)[managedReplayStartupSOCWord] = json.Number(strconv.Itoa(managedReplayStartupSOCSeen))
+	root["Status"].(map[string]any)["SOCPercent"] = json.Number(strconv.Itoa(managedReplayStartupSOCSeen))
+	report, err := compareManagedReplay(fixture, expected, cached)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(report.Mismatched, []string{"native_observation.slices[1].words", "status.soc_percent"}) {
+		t.Fatalf("the start's observation was not detected: %v", report.Mismatched)
+	}
+}
+
+// The status of the manifest line comes from the response, never from the operand.
+func TestManagedSessionReplayStatusFieldReadsTheResponse(t *testing.T) {
+	absent := managedReplayStatusField(0, []byte(`{"native":"e30="}`))
+	if absent.Present || absent.Equal || absent.Observed != nil {
+		t.Fatalf("a response without status reported %+v", absent)
+	}
+	if bad := managedReplayStatusField(0, []byte(`not json`)); bad.Present || bad.Equal {
+		t.Fatalf("an unreadable response reported %+v", bad)
+	}
+	if zero := managedReplayStatusField(0, []byte(`{"native":"e30=","status":0}`)); !zero.Present || !zero.Equal {
+		t.Fatalf("status 0 reported %+v", zero)
+	}
+	if other := managedReplayStatusField(0, []byte(`{"native":"e30=","status":2}`)); !other.Present || other.Equal {
+		t.Fatalf("status 2 reported %+v", other)
+	}
 }
 
 // This test drives the peer over an in-memory link. It shows that an altered
@@ -1121,12 +1271,13 @@ func TestManagedSessionReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	statusField := managedReplayStatusField(fixture.Donor.Status, data)
 	extra := []managedReplayField{
 		{Path: "native.calls", Expected: fixture.Donor.SourceKey.Calls, Observed: observedCalls, Present: true, Equal: slices.Equal(observedCalls, fixture.Donor.SourceKey.Calls)},
 		{Path: "native.unit", Expected: fixture.Donor.SourceKey.Unit, Observed: fixture.Donor.SourceKey.Unit, Present: true, Equal: true},
 		{Path: "native.read_count", Expected: len(fixture.Donor.SourceKey.Calls), Observed: len(observedCalls), Present: true, Equal: len(observedCalls) == len(fixture.Donor.SourceKey.Calls)},
 		{Path: "native.write_count", Expected: 0, Observed: writes, Present: true, Equal: writes == 0},
-		{Path: "native.status", Expected: fixture.Donor.Status, Observed: 0, Present: true, Equal: fixture.Donor.Status == 0},
+		statusField,
 		{Path: "source_key.tool", Expected: fixture.Donor.SourceKey.Tool, Observed: "driver_method_call:" + fixture.Method, Present: true, Equal: false},
 	}
 	managedReplayLines(t, fixture, report, extra)
@@ -1136,6 +1287,9 @@ func TestManagedSessionReplay(t *testing.T) {
 		if field.Equal {
 			equal++
 		}
+	}
+	if !statusField.Present {
+		t.Logf("REPLAY_DIFFERENCE native.status: operand %d, absent from the real response; no applicable record for this case", fixture.Donor.Status)
 	}
 	t.Logf("REPLAY_DIFFERENCE source_key.tool: operand %q, observed driver_method_call:%s; no applicable record for this case", fixture.Donor.SourceKey.Tool, fixture.Method)
 	for _, path := range report.DeclaredAbsent {
@@ -1154,6 +1308,9 @@ func TestManagedSessionReplay(t *testing.T) {
 	t.Logf("REPLAY_OUTCOME case=%s compared=%d equal=%d mismatched=%d absent=%d closed_gaps=%d unexpected=%d base_reads=%d optional_diagnostic_reads=%d write_count=%d",
 		fixture.Case, len(report.Fields), equal, len(report.Mismatched), len(report.DeclaredAbsent)+len(report.UndeclaredAbsent),
 		len(report.ClosedGaps), len(report.UnexpectedAdditions), len(observedCalls), len(optional), writes)
+	if statusField.Present && !statusField.Equal {
+		t.Errorf("native.status: operand %v, response %v", statusField.Expected, statusField.Observed)
+	}
 	for _, failure := range report.failures() {
 		t.Errorf("%s", failure)
 	}
