@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -454,26 +455,46 @@ func TestOwnedAdapterDiagnosticsThroughHostReplacement(t *testing.T) {
 	isolateV8AdminProvider(t)
 	t.Setenv(v8classifier.EnvVarName, "shadow")
 	endpoint, sessions := newDiagnosticsScriptedEndpoint(t)
-	process := startEbusregProcess(t, captureProcessLogs(t), endpoint, processClasses[0].protocol, nil)
-	first := process.waitRunning()
-	t.Log("first generation running")
-	factory := heatingFactory()
-	key := process.shell.adapterStatus.key
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	cfg := rccOwnedConfig()
+	cfg.TransportConfig.Protocol = processClasses[0].protocol
+	cfg.TransportConfig.Address = endpoint.bound()
+	cfg.ScanOnStart = false
+	cfg.BroadcastListen = false
+	cfg.ObserveFirstEnabled = false
+	cfg.SemanticCachePath = filepath.Join(t.TempDir(), "cache.json")
+	factory := newOwningHeatingFactory()
+	previous := activeHeatingFactory
+	activeHeatingFactory = factory
+	t.Cleanup(func() { activeHeatingFactory = previous })
+	step := connectedSteppedFactory{Factory: factory, ready: make(chan connectedRefresh, 2), now: time.Now}
+	lines := newRecoveryLines(&driverInstanceView{id: "fixture.primary"}, heatingRef, t.Logf)
+	host, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "runtime.json"), []gatewayHostInstance{heatingHostInstance(cfg, true)},
+		recoveryLogFactory{Factory: step, lines: lines, lent: func(string) bool { return false }, bind: factory.AwaitAdmission})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := host.Close(context.WithoutCancel(ctx)); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := host.Start(lines.context(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	first := waitForGatewayHostState(t, ctx, host, heatingRef, life.ObservedRunning)
+	key := heatingInstanceKey
 	if lent, err := factory.Lent(key); err != nil || lent {
 		t.Fatalf("instance lending = %t, %v", lent, err)
 	}
 
-	cfg := connectedPublicationConfig()
-	wire := newConnectedPublicationWire()
-	cfg.Transport = &wire
-	gateway, err := gatewaycore.New(process.ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
+	store := newOwnedHeatingObservability(cfg, factory)
+	if store == nil || !store.HasOwnedBusSource() {
+		t.Fatal("process did not compose the instance collector")
 	}
-	t.Cleanup(func() { _ = gateway.Close() })
-	store := gatewaycore.NewBusObservabilityStore(cfg)
-	wireAdaptermuxDiagnosticProviders(store, process.shell.adapterClassifier, key, process.shell.adapterStatus.lending, true)
-	wireV8RolloutObservability(store, gateway.Bus, process.shell.adapterClassifier, key, process.shell.adapterStatus.lending)
+	wireAdaptermuxDiagnosticProviders(store, nil, key, false, true)
+	wireV8RolloutObservability(store, nil, nil, key, false)
 
 	const peek, peekCache, drainCache = "?peek=true", "private, max-age=1", "no-store"
 	checkTotals := func(resets, shadow int) {
@@ -545,7 +566,7 @@ func TestOwnedAdapterDiagnosticsThroughHostReplacement(t *testing.T) {
 		case <-time.After(scriptBound):
 			t.Fatal("no driver session")
 		}
-		probeCtx, cancel := context.WithCancel(process.ctx)
+		probeCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		probeDone := make(chan struct{})
 		go func() {
@@ -578,20 +599,25 @@ func TestOwnedAdapterDiagnosticsThroughHostReplacement(t *testing.T) {
 	firstSession := exercise(1)
 	firstEvents := emitShadow(firstSession, 300)
 	checkTotals(1, 300)
+	other, err := factory.AdapterDiagnostics("other")
+	if err == nil {
+		t.Fatalf("undeclared key inherited the primary classifier total: %d", other.V8ShadowWouldHaveDroppedTotal())
+	}
 	if drained := fetchDiagnosticsAdminEvents(t, "", drainCache); !reflect.DeepEqual(drained, firstEvents) {
 		t.Fatal("overflowed buffer drain differed from peek")
 	}
 	// Leave an event buffered and its shadow increment unscraped.
 	emitShadow(firstSession, 1)
-	process.decide(life.MethodStop, first.DesiredRevision)
-	stopped := waitForGatewayHostState(t, process.ctx, process.shell.semregHost, heatingRef, life.ObservedStopped)
+	requireRecoveryFixtureDecision(t, ctx, host.site, heatingRef, life.MethodStop, first.DesiredRevision)
+	stopped := waitForGatewayHostState(t, ctx, host, heatingRef, life.ObservedStopped)
 	checkEvents(0, time.Time{})
 	checkTotals(1, 301)
-	process.decide(life.MethodStart, stopped.DesiredRevision)
-	replacement := process.waitRunning()
+	requireRecoveryFixtureDecision(t, ctx, host.site, heatingRef, life.MethodStart, stopped.DesiredRevision)
+	replacement := waitForGatewayHostState(t, ctx, host, heatingRef, life.ObservedRunning)
 	if replacement.Epoch == first.Epoch {
 		t.Fatal("host reused the first epoch")
 	}
+	checkTotals(1, 301)
 	// Request the new generation's events before its first metrics scrape.
 	nextEvents := emitShadow(exercise(2), 2)
 	if drained := fetchDiagnosticsAdminEvents(t, "", drainCache); !reflect.DeepEqual(drained, nextEvents) {

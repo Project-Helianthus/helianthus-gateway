@@ -158,11 +158,13 @@ func h08AwaitStates(t *testing.T, process *rctlProcess, want map[runtimecontrol.
 	service := process.control.Service()
 	ctx, cancel := context.WithTimeout(context.Background(), rctlBound)
 	defer cancel()
+	refresh := time.NewTicker(5 * time.Millisecond)
+	defer refresh.Stop()
 	for {
 		changed := service.EventNotify()
 		done := true
 		for id, state := range want {
-			status, err := service.Get(id)
+			status, err := process.lifecycle.Get(id)
 			if err != nil || status.ObservedState != state {
 				done = false
 			}
@@ -172,10 +174,11 @@ func h08AwaitStates(t *testing.T, process *rctlProcess, want map[runtimecontrol.
 		}
 		select {
 		case <-changed:
+		case <-refresh.C:
 		case <-ctx.Done():
 			got := map[runtimecontrol.DriverID]string{}
 			for id := range want {
-				status, _ := service.Get(id)
+				status, _ := process.lifecycle.Get(id)
 				got[id] = string(status.ObservedState) + "/" + string(status.Reason)
 			}
 			t.Fatalf("states = %v, want %v", got, want)
@@ -541,7 +544,7 @@ func TestH08RestartingOneInstanceLeavesTheOtherGenerationUnchanged(t *testing.T)
 	h08AwaitStates(t, process, map[runtimecontrol.DriverID]drivermanager.ObservedState{
 		managedSunSpecID: drivermanager.ObservedRunning, "modbus.sunspec.roof": drivermanager.ObservedRunning,
 	})
-	manager := process.control.driver.manager
+	manager := process.sidecarManager
 	before, _ := manager.Snapshot(string(managedSunSpecID))
 	beforeStatus := h08Status(t, process, managedSunSpecID)
 	roof := h08Status(t, process, "modbus.sunspec.roof")

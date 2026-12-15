@@ -3,21 +3,14 @@ package main
 import (
 	"context"
 	"flag"
-	"net/http"
-	"path/filepath"
-	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/Project-Helianthus/helianthus-ebusgo/protocol"
-	"github.com/Project-Helianthus/helianthus-ebusgo/transport"
-	"github.com/Project-Helianthus/helianthus-ebusreg/router"
 	"github.com/Project-Helianthus/helianthus-gateway"
-	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/adaptermux/v8classifier"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
-	"github.com/Project-Helianthus/helianthus-gateway/mdns"
 )
 
 type fixedLocalSnapshotter struct {
@@ -42,11 +35,13 @@ func (observer staticRuntimeWatchObserver) Observe(key ebusgateway.WatchKey) ebu
 	return ebusgateway.WatchObservation{State: ebusgateway.WatchObservationStateCatalogMiss}
 }
 
+const fixtureSourceFlag = "-source-addr"
+
 func TestBindFlags_SourceAddrAuto(t *testing.T) {
 	cfg := ebusgateway.DefaultConfig()
 	fs := flag.NewFlagSet("gateway-test", flag.ContinueOnError)
 	bindFlags(fs, &cfg)
-	if err := fs.Parse([]string{"-source-addr", "auto"}); err != nil {
+	if err := fs.Parse([]string{fixtureSourceFlag, "auto"}); err != nil {
 		t.Fatalf("parse source-addr auto: %v", err)
 	}
 	if cfg.ScanSource != 0x00 {
@@ -61,7 +56,7 @@ func TestBindFlags_SourceAddrExplicitZeroEnablesAuto(t *testing.T) {
 	cfg := ebusgateway.DefaultConfig()
 	fs := flag.NewFlagSet("gateway-test", flag.ContinueOnError)
 	bindFlags(fs, &cfg)
-	if err := fs.Parse([]string{"-source-addr", "0x00"}); err != nil {
+	if err := fs.Parse([]string{fixtureSourceFlag, "0x00"}); err != nil {
 		t.Fatalf("parse source-addr 0x00: %v", err)
 	}
 	if cfg.ScanSource != 0x00 {
@@ -76,7 +71,7 @@ func TestBindFlags_SourceAddrExplicitDisablesAuto(t *testing.T) {
 	cfg := ebusgateway.DefaultConfig()
 	fs := flag.NewFlagSet("gateway-test", flag.ContinueOnError)
 	bindFlags(fs, &cfg)
-	if err := fs.Parse([]string{"-source-addr", "0xF0"}); err != nil {
+	if err := fs.Parse([]string{fixtureSourceFlag, "0xF0"}); err != nil {
 		t.Fatalf("parse source-addr 0xF0: %v", err)
 	}
 	if cfg.ScanSource != 0xF0 {
@@ -394,230 +389,79 @@ func TestShouldStartPassiveObserveFirst(t *testing.T) {
 }
 
 func TestRun_ProxySingleENSAutoUsesDefaultSelectionBeforeProxyResolution(t *testing.T) {
-	origWireObserveFirstObserversFn := wireObserveFirstObserversFn
-	origStartDiscoveryScanLoopFn := startDiscoveryScanLoopFn
-	origStartHTTPServerFn := startHTTPServerFn
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	var runErr error
-	// The state directory is made before the join below is registered, so it is
-	// removed only after the process has joined and written its host checkpoint.
-	stateDir := t.TempDir()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case <-done:
-		case <-time.After(30 * time.Second):
-			// Do not restore hooks while a worker may still be reading them.
-			t.Fatal("run() did not exit after context cancellation; hooks not restored")
-		}
-		wireObserveFirstObserversFn = origWireObserveFirstObserversFn
-		startDiscoveryScanLoopFn = origStartDiscoveryScanLoopFn
-		startHTTPServerFn = origStartHTTPServerFn
-		if runErr != nil {
-			t.Errorf("run() error = %v", runErr)
-		}
-	})
-
-	ready := make(chan struct{})
-	expectedStartupSource := make(chan byte, 1)
-	expectedStartupAuto := make(chan bool, 1)
-	startupTargets := make(chan []byte, 1)
-
-	wireObserveFirstObserversFn = func(*ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
-		return nil, nil, nil
-	}
-	startDiscoveryScanLoopFn = func(_ context.Context, cfg ebusgateway.Config, _ *ebusgateway.Gateway, _ *graphql.Builder, _ activeTxnClassifier) startupScanSignals {
-		resolved := resolveStartupScanSourceConfig(cfg)
-		expectedStartupSource <- resolved.ScanSource
-		expectedStartupAuto <- resolved.ScanSourceAuto
-		startupTargets <- append([]byte(nil), cfg.StartupProbeTargets...)
-		close(ready)
-		return startupScanSignals{}
-	}
-
-	startHTTPServerFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore, *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
-		return nil, nil, nil
-	}
-
-	cfg := ebusgateway.DefaultConfig()
-	cfg.Transport = transport.NewLoopback()
-	cfg.TransportConfig.Protocol = ebusgateway.TransportEbusdTCP
-	cfg.ScanOnStart = true
-	cfg.BroadcastListen = false
-	cfg.ScanSource = 0x00
-	cfg.ScanSourceAuto = true
-	cfg.TransportConfig.Protocol = ebusgateway.TransportENS
-	cfg.TransportConfig.Network = "tcp"
-	cfg.TransportConfig.Address = "127.0.0.1:19001"
-
-	withRuntimeControlTestState(t, &cfg)
-	cfg.RuntimeStatePath = filepath.Join(stateDir, "runtime_state.json")
-	go func() {
-		defer close(done)
-		runErr = run(ctx, cfg)
-	}()
-
-	select {
-	case <-ready:
-	case <-done:
-		t.Fatalf("run() exited before startup observations were ready: %v", runErr)
-	case <-time.After(30 * time.Second):
-		t.Fatal("startup observations were not ready")
-	}
-
-	wantSource := byte(0x7F)
-	if got := <-expectedStartupSource; got != wantSource {
-		t.Fatalf("startup confirmation source = 0x%02X; want default-selected source 0x%02X", got, wantSource)
-	}
-	if err := heatingFactory().EnqueueDiscoveryRefresh(heatingInstanceKey); err == nil {
-		t.Fatal("lent owner accepted discovery before startup confirmation")
-	}
-
-	{
-		got := <-expectedStartupAuto
-		if got {
-			t.Fatal("startup confirmation source remained auto; want explicit proxy startup source")
-		}
-	}
-
-	{
-		got := <-startupTargets
-		// Structural fallback: when source-selection's passive warmup
-		// observed no probable targets, the startup probe seed is the
-		// bounded Vaillant structural set so 0x15 (regulator) and 0x26
-		// (primary controller) enter discovery — not the boiler alone.
-		want := []byte{0x08, 0x15, 0x26}
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("startup probe targets = % X; want % X", got, want)
-		}
-	}
+	checkOwnedStartupProbeTargets(t, ebusgateway.TransportENS, 0, true, 0x7f)
 }
 
 func TestRun_DefaultSourceSelectionSeedsStartupProbeTargets(t *testing.T) {
-	origWireObserveFirstObserversFn := wireObserveFirstObserversFn
-	origStartDiscoveryScanLoopFn := startDiscoveryScanLoopFn
-	origStartVaillantSemanticPollingFn := startVaillantSemanticPollingFn
-	origStartHTTPServerFn := startHTTPServerFn
-	ctx, cancelRun := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	observed := make(chan struct{})
-	httpReady := make(chan struct{})
-	var runErr error
+	checkOwnedStartupProbeTargets(t, ebusgateway.TransportENH, 0, true, 0x7f)
+}
 
-	cancel := func() {
+func checkOwnedStartupProbeTargets(t *testing.T, protocolKind ebusgateway.TransportProtocol, configured byte, auto bool, wantSource byte) {
+	t.Helper()
+	probes := make(chan [2]byte, 32)
+	reply := make(chan struct{})
+	var replyOnce sync.Once
+	release := func() { replyOnce.Do(func() { close(reply) }) }
+	defer release()
+	wire := &pf02Wire{
+		connectedBarrierWire: connectedBarrierWire{connectedCountingWire: newConnectedPublicationWire()},
+		identities: map[byte]controllerlessDevice{
+			0x08: {deviceID: "BAI00", serialRaw: controllerlessSerialRaw(controllerlessCatalogPart(t, "Boiler"))},
+		},
+		observeProbe: func(source, target byte) {
+			select {
+			case probes <- [2]byte{source, target}:
+			default:
+			}
+			<-reply
+		},
+	}
+	address := wire.listen(t)
+	env := newRCtlEnv(t)
+	process := env.start(rctlProcessOptions{config: func(cfg *ebusgateway.Config) {
+		cfg.TransportConfig.Protocol = protocolKind
+		cfg.TransportConfig.Address = address
+		cfg.TransportConfig.Dial = nil
+		cfg.ScanSource = configured
+		cfg.ScanSourceAuto = auto
+		cfg.ScanRequestTimeout = 100 * time.Millisecond
+		cfg.SemanticRequestTimeout = 100 * time.Millisecond
+		cfg.ObserveFirstEnabled = false
+	}})
+	// Observe the effective source and every fallback target on the actual
+	// startup scan. The empty passive inventory yields the bounded target set.
+	remaining := map[byte]struct{}{0x08: {}, 0x15: {}, 0x26: {}}
+	deadline := issue1135HangGuard(t)
+	statusCheck := time.NewTicker(5 * time.Millisecond)
+	defer statusCheck.Stop()
+	for len(remaining) != 0 {
 		select {
-		case <-observed:
-		default:
-			t.Error("event order: cancellation before startup config was observed")
+		case probe := <-probes:
+			if len(remaining) == 3 {
+				if err := heatingFactory().EnqueueDiscoveryRefresh(heatingInstanceKey); err == nil {
+					t.Fatal("owner accepted a discovery refresh before startup confirmation")
+				}
+				release()
+			}
+			if probe[0] != wantSource {
+				t.Fatalf("scan source = 0x%02X; want 0x%02X", probe[0], wantSource)
+			}
+			if probe[1] != 0x08 && probe[1] != 0x15 && probe[1] != 0x26 {
+				t.Fatalf("scan probed outside the fallback set: 0x%02X", probe[1])
+			}
+			delete(remaining, probe[1])
+		case <-statusCheck.C:
+			if condition := process.adapter.condition(); condition != "" {
+				t.Fatalf("startup failed before all fallback targets were probed: %s", condition)
+			}
+		case err := <-process.done:
+			process.cancel()
+			process.cancel = nil
+			t.Fatalf("run returned before all startup targets were probed: %v", err)
+		case <-deadline:
+			t.Fatalf("startup scan did not probe targets %v", remaining)
 		}
-		select {
-		case <-httpReady:
-		default:
-			t.Error("event order: cancellation before HTTP readiness")
-		}
-		cancelRun()
 	}
-	restoreHooks := func() {
-		select {
-		case <-done:
-		default:
-			t.Error("event order: hook restoration before run completed; hooks not restored")
-			return
-		}
-		wireObserveFirstObserversFn = origWireObserveFirstObserversFn
-		startDiscoveryScanLoopFn = origStartDiscoveryScanLoopFn
-		startVaillantSemanticPollingFn = origStartVaillantSemanticPollingFn
-		startHTTPServerFn = origStartHTTPServerFn
-	}
-	// The state directory is made before the join below is registered, so it is
-	// removed only after the process has joined and written its host checkpoint.
-	stateDir := t.TempDir()
-	t.Cleanup(func() {
-		// Assertion failures also cancel and join before restoring shared hooks.
-		cancelRun()
-		select {
-		case <-done:
-		case <-issue1135HangGuard(t):
-			t.Fatal("run() did not exit after context cancellation; hooks not restored")
-		}
-		restoreHooks()
-		if runErr != nil {
-			t.Errorf("run() error = %v", runErr)
-		}
-	})
-
-	type startupCapture struct {
-		source  byte
-		auto    bool
-		targets []byte
-	}
-	startupCfg := make(chan startupCapture, 1)
-	wireObserveFirstObserversFn = func(*ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
-		return nil, nil, nil
-	}
-	startDiscoveryScanLoopFn = func(_ context.Context, cfg ebusgateway.Config, _ *ebusgateway.Gateway, _ *graphql.Builder, _ activeTxnClassifier) startupScanSignals {
-		startupCfg <- startupCapture{
-			source:  cfg.ScanSource,
-			auto:    cfg.ScanSourceAuto,
-			targets: append([]byte(nil), cfg.StartupProbeTargets...),
-		}
-		return startupScanSignals{}
-	}
-	startVaillantSemanticPollingFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.LiveSemanticProvider, *graphql.BroadcastHub, <-chan struct{}) *vaillantSemanticPoller {
-		return nil
-	}
-	startHTTPServerFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore, *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
-		close(httpReady)
-		return nil, nil, nil
-	}
-
-	cfg := ebusgateway.DefaultConfig()
-	cfg.Transport = transport.NewLoopback()
-	cfg.TransportConfig.Protocol = ebusgateway.TransportENS
-	// Disable release discovery; transport and HTTP remain in memory.
-	cfg.HTTPAddr = ""
-	cfg.BroadcastListen = false
-	cfg.ScanOnStart = true
-	cfg.ScanSource = 0x00
-	cfg.ScanSourceAuto = true
-
-	withRuntimeControlTestState(t, &cfg)
-	cfg.RuntimeStatePath = filepath.Join(stateDir, "runtime_state.json")
-	go func() {
-		defer close(done)
-		runErr = run(ctx, cfg)
-	}()
-
-	select {
-	case <-httpReady:
-	case <-done:
-		t.Fatalf("run() exited before HTTP prerequisite was ready: %v", runErr)
-	case <-issue1135HangGuard(t):
-		t.Fatal("HTTP prerequisite was not ready")
-	}
-
-	select {
-	case got := <-startupCfg:
-		close(observed)
-		if got.source != 0x7F {
-			t.Errorf("startup source = 0x%02X; want default-selected source 0x7F", got.source)
-		}
-		if got.auto {
-			t.Error("startup source remained auto; want explicit default-selected source")
-		}
-		// No probable targets were observed: retain the exact structural fallback.
-		wantTargets := []byte{0x08, 0x15, 0x26}
-		if !reflect.DeepEqual(got.targets, wantTargets) {
-			t.Errorf("startup probe targets = % X; want % X", got.targets, wantTargets)
-		}
-	case <-done:
-		t.Fatalf("run() exited before startup scan config was observed: %v", runErr)
-	case <-issue1135HangGuard(t):
-		t.Fatal("startup scan config was not observed")
-	}
-
-	cancel()
 }
 
 // issue1135HangGuard bounds a broken barrier without making elapsed time an
@@ -634,459 +478,181 @@ func issue1135HangGuard(t *testing.T) <-chan time.Time {
 }
 
 func TestRun_ConfiguredDirectSourceSeedsStartupProbeTargets(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		source byte
-	}{
-		{name: "configured-upper", source: 0xF0},
-		{name: "configured-lower", source: 0x31},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			origWireObserveFirstObserversFn := wireObserveFirstObserversFn
-			origStartDiscoveryScanLoopFn := startDiscoveryScanLoopFn
-			origStartVaillantSemanticPollingFn := startVaillantSemanticPollingFn
-			origStartHTTPServerFn := startHTTPServerFn
-			ctx, cancel := context.WithCancel(context.Background())
-			done := make(chan struct{})
-			var runErr error
-			// The state directory is made before the join below is registered, so it is
-			// removed only after the process has joined and written its host checkpoint.
-			stateDir := t.TempDir()
-			t.Cleanup(func() {
-				cancel()
-				select {
-				case <-done:
-				case <-issue1135HangGuard(t):
-					// Do not restore hooks while a worker may still be reading them.
-					t.Fatal("run() did not exit after context cancellation; hooks not restored")
-				}
-				wireObserveFirstObserversFn = origWireObserveFirstObserversFn
-				startDiscoveryScanLoopFn = origStartDiscoveryScanLoopFn
-				startVaillantSemanticPollingFn = origStartVaillantSemanticPollingFn
-				startHTTPServerFn = origStartHTTPServerFn
-				if runErr != nil {
-					t.Errorf("run() error = %v", runErr)
-				}
-			})
-
-			type startupCapture struct {
-				source  byte
-				auto    bool
-				targets []byte
-			}
-			startupCfg := make(chan startupCapture, 1)
-			httpReady := make(chan struct{})
-			wireObserveFirstObserversFn = func(*ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
-				return nil, nil, nil
-			}
-			startDiscoveryScanLoopFn = func(_ context.Context, cfg ebusgateway.Config, _ *ebusgateway.Gateway, _ *graphql.Builder, _ activeTxnClassifier) startupScanSignals {
-				startupCfg <- startupCapture{
-					source:  cfg.ScanSource,
-					auto:    cfg.ScanSourceAuto,
-					targets: append([]byte(nil), cfg.StartupProbeTargets...),
-				}
-				return startupScanSignals{}
-			}
-			startVaillantSemanticPollingFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.LiveSemanticProvider, *graphql.BroadcastHub, <-chan struct{}) *vaillantSemanticPoller {
-				return nil
-			}
-
-			startHTTPServerFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore, *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
-				close(httpReady)
-				return nil, nil, nil
-			}
-
-			cfg := ebusgateway.DefaultConfig()
-			cfg.Transport = transport.NewLoopback()
-			cfg.TransportConfig.Protocol = ebusgateway.TransportENS
-			// Disable release discovery and isolate persisted runtime state.
-			// Transport and HTTP use in-memory fakes.
-			cfg.HTTPAddr = ""
-			cfg.RuntimeStatePath = filepath.Join(t.TempDir(), "runtime-state.json")
-			cfg.BroadcastListen = false
-			cfg.ScanOnStart = true
-			cfg.ScanSource = tc.source
-			cfg.ScanSourceAuto = false
-
-			withRuntimeControlTestState(t, &cfg)
-			cfg.RuntimeStatePath = filepath.Join(stateDir, "runtime_state.json")
-			go func() {
-				defer close(done)
-				runErr = run(ctx, cfg)
-			}()
-
-			select {
-			case <-httpReady:
-			case <-done:
-				t.Fatalf("run() exited before HTTP prerequisite was ready: %v", runErr)
-			case <-issue1135HangGuard(t):
-				t.Fatal("HTTP prerequisite was not ready")
-			}
-
-			select {
-			case got := <-startupCfg:
-				if got.source != tc.source {
-					t.Errorf("startup source = 0x%02X; want configured source 0x%02X", got.source, tc.source)
-				}
-				if got.auto {
-					t.Error("startup source remained auto; want configured direct source")
-				}
-				// Structural fallback: configured-direct path with no observed
-				// probable targets seeds the bounded Vaillant structural set
-				// (sanitized vs source/companion) — not the boiler alone.
-				wantTargets := []byte{0x08, 0x15, 0x26}
-				if !reflect.DeepEqual(got.targets, wantTargets) {
-					t.Errorf("startup probe targets = % X; want % X", got.targets, wantTargets)
-				}
-			case <-done:
-				t.Fatalf("run() exited before startup scan config was observed: %v", runErr)
-			case <-issue1135HangGuard(t):
-				t.Fatal("startup scan config was not observed")
-			}
-		})
-	}
+	t.Run("configured-upper", func(t *testing.T) {
+		checkOwnedStartupProbeTargets(t, ebusgateway.TransportENH, 0xf0, false, 0xf0)
+	})
+	t.Run("configured-lower", func(t *testing.T) {
+		checkOwnedStartupProbeTargets(t, ebusgateway.TransportENH, 0x31, false, 0x31)
+	})
 }
 
 func TestRun_DefersSemanticBootstrapUntilStartupConfirmationReadyOnPassiveObserveFirst(t *testing.T) {
-	origWireObserveFirstObserversFn := wireObserveFirstObserversFn
-	origStartDiscoveryScanLoopFn := startDiscoveryScanLoopFn
-	origStartPassiveTransactionReconstructor := startPassiveTransactionReconstructor
-	origStartBroadcastListenerWithReconstructorFn := startBroadcastListenerWithReconstructorFn
-	origStartHTTPServerFn := startHTTPServerFn
-	// The state directory is made before the join below is registered, so it is
-	// removed only after the process has joined and written its host checkpoint.
-	stateDir := t.TempDir()
-	t.Cleanup(func() {
-		wireObserveFirstObserversFn = origWireObserveFirstObserversFn
-		startDiscoveryScanLoopFn = origStartDiscoveryScanLoopFn
-		startPassiveTransactionReconstructor = origStartPassiveTransactionReconstructor
-		startBroadcastListenerWithReconstructorFn = origStartBroadcastListenerWithReconstructorFn
-		startHTTPServerFn = origStartHTTPServerFn
-	})
+	logs := captureProcessLogs(t)
+	firstProbe := make(chan struct{})
+	resume := make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	endpoint := newScriptedEndpointWithArbitrationHook(t, false, sync.OnceFunc(func() {
+		close(firstProbe)
+		<-resume
+	}))
+	endpoint.refuseArbitration.Store(true)
 
-	firstPassDone := make(chan struct{})
-	semanticReady := make(chan struct{})
-	barrierObserved := make(chan (<-chan struct{}), 1)
-
-	wireObserveFirstObserversFn = func(*ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
-		return nil, nil, nil
+	env := newRCtlEnv(t)
+	process := env.start(rctlProcessOptions{config: func(cfg *ebusgateway.Config) {
+		cfg.TransportConfig.Protocol = ebusgateway.TransportENH
+		cfg.TransportConfig.Address = endpoint.bound()
+		cfg.TransportConfig.Dial = nil
+		cfg.BroadcastListen = true
+		cfg.ObserveFirstEnabled = true
+		cfg.StartupProbeTargets = []byte{0x08}
+	}})
+	process.waitObserved("RUNNING")
+	signals, err := heatingFactory().StartupScanSignals(heatingInstanceKey)
+	if err != nil {
+		t.Fatal(err)
 	}
-	startDiscoveryScanLoopFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, activeTxnClassifier) startupScanSignals {
-		return startupScanSignals{
-			firstPassDone:          firstPassDone,
-			semanticBootstrapReady: semanticReady,
+	if signals.SemanticBootstrapReady == nil {
+		t.Fatal("semantic startup barrier missing on passive observe-first path")
+	}
+	deadline := issue1135HangGuard(t)
+	select {
+	case <-firstProbe:
+	case <-deadline:
+		t.Fatal("the native scan did not request arbitration")
+	}
+	assertWaiting := func(stage string) {
+		t.Helper()
+		select {
+		case <-signals.SemanticBootstrapReady:
+			t.Fatalf("semantic bootstrap was released %s", stage)
+		default:
+		}
+		if logs.count("semantic poller: startup barrier cleared") != 0 {
+			t.Fatalf("semantic polling started %s", stage)
 		}
 	}
-	startPassiveTransactionReconstructor = func(context.Context, ebusgateway.Config) (*ebusgateway.PassiveTransactionReconstructor, error) {
-		return &ebusgateway.PassiveTransactionReconstructor{}, nil
-	}
-	startBroadcastListenerWithReconstructorFn = func(context.Context, *router.BusEventRouter, *ebusgateway.PassiveTransactionReconstructor) (*ebusgateway.BroadcastListener, error) {
-		return nil, nil
-	}
-	startHTTPServerFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore, *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
-		barrierObserved <- activeHeatingConnection.scanRelease
-		return nil, nil, nil
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	cfg := ebusgateway.DefaultConfig()
-	cfg.Transport = transport.NewLoopback()
-	// DriverManager owns both active and passive generations when broadcast
-	// observe-first is enabled; keep this injected runtime fully in-memory.
-	cfg.PassiveTransport = transport.NewLoopback()
-	cfg.BroadcastListen = true
-	cfg.ScanOnStart = true
-
-	done := make(chan error, 1)
-	withRuntimeControlTestState(t, &cfg)
-	cfg.RuntimeStatePath = filepath.Join(stateDir, "runtime_state.json")
-	go func() {
-		done <- run(ctx, cfg)
-	}()
-
-	var barrier <-chan struct{}
+	assertWaiting("before the first pass finished")
+	release()
 	select {
-	case barrier = <-barrierObserved:
-		if barrier == nil {
-			t.Fatal("semantic startup barrier missing on passive observe-first path")
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("semantic connection was not initialized")
+	case <-signals.FirstPassDone:
+	case <-deadline:
+		t.Fatal("the native first pass did not finish")
 	}
-
-	select {
-	case <-barrier:
-		t.Fatal("semantic bootstrap started before startup confirmation was ready")
-	case <-time.After(150 * time.Millisecond):
+	assertWaiting("after the first pass and before confirmation")
+	if source, admitted := process.adapter.admittedSource(); admitted {
+		t.Fatalf("unconfirmed startup admitted source %02x", source)
 	}
-
-	close(firstPassDone)
-
-	select {
-	case <-barrier:
-		t.Fatal("semantic bootstrap started after first pass but before semantic barrier readiness")
-	case <-time.After(150 * time.Millisecond):
-	}
-
-	close(semanticReady)
-
-	select {
-	case <-barrier:
-		t.Fatal("semantic bootstrap started despite degraded admission without override")
-	case <-time.After(200 * time.Millisecond):
-	}
-
-	cancel()
-
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("run() error = %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("run() did not exit after context cancellation")
+	process.stop()
+	if logs.count("semantic poller: startup barrier cleared") != 0 {
+		t.Fatal("semantic polling started without confirmation or an override")
 	}
 }
 
 func TestRun_OverrideClosesSemanticBarrierOnAdmissionFailure(t *testing.T) {
-	origWireObserveFirstObserversFn := wireObserveFirstObserversFn
-	origStartDiscoveryScanLoopFn := startDiscoveryScanLoopFn
-	origStartHTTPServerFn := startHTTPServerFn
-	// The state directory is made before the join below is registered, so it is
-	// removed only after the process has joined and written its host checkpoint.
-	stateDir := t.TempDir()
-	t.Cleanup(func() {
-		wireObserveFirstObserversFn = origWireObserveFirstObserversFn
-		startDiscoveryScanLoopFn = origStartDiscoveryScanLoopFn
-		startHTTPServerFn = origStartHTTPServerFn
-	})
-
-	admissionFailed := make(chan struct{})
-	barrierObserved := make(chan (<-chan struct{}), 1)
-
-	wireObserveFirstObserversFn = func(*ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
-		return nil, nil, nil
+	endpoint := newScriptedEndpoint(t, false)
+	endpoint.refuseArbitration.Store(true)
+	env := newRCtlEnv(t)
+	process := env.start(rctlProcessOptions{config: func(cfg *ebusgateway.Config) {
+		cfg.TransportConfig.Protocol = ebusgateway.TransportENH
+		cfg.TransportConfig.Address = endpoint.bound()
+		cfg.TransportConfig.Dial = nil
+		cfg.BroadcastListen = true
+		cfg.ObserveFirstEnabled = true
+		cfg.StartupSource.Source = &cfg.ScanSource
+		cfg.StartupSource.Validate = false
+		// With no bounded targets, the native scan fails and closes the
+		// admission-failure signal without waiting on the endpoint.
+		cfg.StartupProbeTargets = nil
+	}})
+	process.waitObserved("RUNNING")
+	signals, err := heatingFactory().StartupScanSignals(heatingInstanceKey)
+	if err != nil {
+		t.Fatal(err)
 	}
-	startDiscoveryScanLoopFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, activeTxnClassifier) startupScanSignals {
-		return startupScanSignals{
-			firstPassDone:          make(chan struct{}),
-			semanticBootstrapReady: make(chan struct{}),
-			admissionFailed:        admissionFailed,
-		}
+	if signals.SemanticBootstrapReady == nil {
+		t.Fatal("semantic startup barrier missing on passive observe-first override path")
 	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	startHTTPServerFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore, *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
-		barrierObserved <- activeHeatingConnection.scanRelease
-		return nil, nil, nil
-	}
-
-	overrideSource := uint8(0x7F)
-	cfg := ebusgateway.DefaultConfig()
-	cfg.Transport = transport.NewLoopback()
-	cfg.PassiveTransport = transport.NewLoopback()
-	cfg.BroadcastListen = true
-	cfg.ScanOnStart = true
-	cfg.StartupSource.Source = &overrideSource
-
-	done := make(chan error, 1)
-	withRuntimeControlTestState(t, &cfg)
-	cfg.RuntimeStatePath = filepath.Join(stateDir, "runtime_state.json")
-	go func() {
-		done <- run(ctx, cfg)
-	}()
-
-	var barrier <-chan struct{}
+	deadline := issue1135HangGuard(t)
 	select {
-	case barrier = <-barrierObserved:
-		if barrier == nil {
-			t.Fatal("semantic startup barrier missing on passive observe-first override path")
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("semantic connection was not initialized")
+	case <-signals.AdmissionFailed:
+	case <-deadline:
+		t.Fatal("the native scan did not report admission failure")
 	}
-
-	close(admissionFailed)
-
 	select {
-	case <-barrier:
-	case <-time.After(2 * time.Second):
+	case <-signals.SemanticBootstrapReady:
+	case <-deadline:
 		t.Fatal("semantic bootstrap did not start after override admission failure")
 	}
-
-	cancel()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("run() error = %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("run() did not exit after context cancellation")
-	}
+	process.stop()
 }
 
 func TestRun_DoesNotDeferSemanticBootstrapOutsidePassiveObserveFirst(t *testing.T) {
-	origWireObserveFirstObserversFn := wireObserveFirstObserversFn
-	origStartDiscoveryScanLoopFn := startDiscoveryScanLoopFn
-	origStartHTTPServerFn := startHTTPServerFn
-	runtimeStateDir := t.TempDir()
-	ctx, cancel := context.WithCancel(context.Background())
-	startupWatchdog, stopStartupWatchdog := context.WithTimeout(context.Background(), 30*time.Second)
-	firstPassDone := make(chan struct{})
-	activeProbePassed := make(chan struct{})
-	semanticReady := make(chan struct{})
-	close(firstPassDone)
-	close(activeProbePassed)
-	done := make(chan struct{})
-	var runErr error
-	// The state directory is made before the join below is registered, so it is
-	// removed only after the process has joined and written its host checkpoint.
-	stateDir := t.TempDir()
-	t.Cleanup(func() {
-		stopStartupWatchdog()
-		cancel()
-		close(semanticReady)
-		// Cleanup gets its own headroom even when startup exhausted its watchdog.
-		cleanupWatchdog, stopCleanupWatchdog := context.WithTimeout(context.Background(), 30*time.Second)
-		defer stopCleanupWatchdog()
-		select {
-		case <-done:
-		case <-cleanupWatchdog.Done():
-			// Never restore hooks while run may still read them.
-			t.Fatal("run() did not exit after cancellation and barrier release; hooks not restored")
-		}
-		wireObserveFirstObserversFn = origWireObserveFirstObserversFn
-		startDiscoveryScanLoopFn = origStartDiscoveryScanLoopFn
-		startHTTPServerFn = origStartHTTPServerFn
-		if runErr != nil {
-			t.Errorf("run() error = %v", runErr)
-		}
-	})
-
-	barrierObserved := make(chan (<-chan struct{}), 1)
-
-	wireObserveFirstObserversFn = func(*ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
-		return nil, nil, nil
+	logs := captureProcessLogs(t)
+	wire := &pf02Wire{
+		connectedBarrierWire: connectedBarrierWire{connectedCountingWire: newConnectedPublicationWire()},
+		identities: map[byte]controllerlessDevice{
+			0x08: {deviceID: "BAI00", serialRaw: controllerlessSerialRaw(controllerlessCatalogPart(t, "Boiler"))},
+		},
 	}
-	startDiscoveryScanLoopFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, activeTxnClassifier) startupScanSignals {
-		// Scan readiness is deterministic; passive semantic readiness stays
-		// unreleased until cleanup. It must not gate this initializer.
-		return startupScanSignals{
-			firstPassDone:          firstPassDone,
-			activeProbePassed:      activeProbePassed,
-			semanticBootstrapReady: semanticReady,
-		}
+	address := wire.listen(t)
+	env := newRCtlEnv(t)
+	process := env.start(rctlProcessOptions{config: func(cfg *ebusgateway.Config) {
+		cfg.TransportConfig.Protocol = ebusgateway.TransportENH
+		cfg.TransportConfig.Address = address
+		cfg.TransportConfig.Dial = nil
+		cfg.BroadcastListen = false
+		cfg.ObserveFirstEnabled = false
+		cfg.StartupSource.Source = &cfg.ScanSource
+		cfg.StartupProbeTargets = []byte{0x08}
+		cfg.ScanRequestTimeout = 100 * time.Millisecond
+		cfg.SemanticRequestTimeout = 100 * time.Millisecond
+	}})
+	process.waitObserved("RUNNING")
+	signals, err := heatingFactory().StartupScanSignals(heatingInstanceKey)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	startHTTPServerFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore, *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
-		barrierObserved <- activeHeatingConnection.scanRelease
-		return nil, nil, nil
-	}
-
-	cfg := ebusgateway.DefaultConfig()
-	cfg.HTTPAddr = "" // Keep release discovery offline.
-	cfg.RuntimeStatePath = runtimeStateDir + "/runtime-state.json"
-	cfg.Transport = transport.NewLoopback()
-	cfg.TransportConfig.Protocol = ebusgateway.TransportEbusdTCP
-	cfg.ScanOnStart = true
-	cfg.BroadcastListen = false
-
-	withRuntimeControlTestState(t, &cfg)
-	cfg.RuntimeStatePath = filepath.Join(stateDir, "runtime_state.json")
-	go func() {
-		defer close(done)
-		runErr = run(ctx, cfg)
-	}()
-
+	deadline := issue1135HangGuard(t)
 	select {
-	case observed := <-barrierObserved:
-		if observed != nil {
-			t.Fatal("semantic startup barrier should be disabled outside passive observe-first path")
-		}
-	case <-done:
-		t.Fatalf("run() exited before semantic connection initialization: %v", runErr)
-	case <-startupWatchdog.Done():
-		t.Fatal("semantic connection was not initialized")
+	case <-signals.FirstPassDone:
+	case <-deadline:
+		t.Fatal("the native first pass did not finish")
 	}
+	select {
+	case <-signals.ActiveProbePassed:
+	case <-deadline:
+		t.Fatal("the native probe did not resolve")
+	}
+	logs.waitMatch(t, 0, "semantic poller: startup barrier cleared, starting polling loops")
+	if got := wire.accepted.Load(); got != 1 {
+		t.Fatalf("active-only process opened %d connections, want 1", got)
+	}
+	process.stop()
 }
 
-func TestRun_WaitsForStartupScanFirstPassBeforePassiveObserveFirst(t *testing.T) {
-	origWireObserveFirstObserversFn := wireObserveFirstObserversFn
-	origStartDiscoveryScanLoopFn := startDiscoveryScanLoopFn
-	origStartPassiveTransactionReconstructor := startPassiveTransactionReconstructor
-	origStartBroadcastListenerWithReconstructorFn := startBroadcastListenerWithReconstructorFn
-	origStartHTTPServerFn := startHTTPServerFn
-	// The state directory is made before the join below is registered, so it is
-	// removed only after the process has joined and written its host checkpoint.
-	stateDir := t.TempDir()
-	t.Cleanup(func() {
-		wireObserveFirstObserversFn = origWireObserveFirstObserversFn
-		startDiscoveryScanLoopFn = origStartDiscoveryScanLoopFn
-		startPassiveTransactionReconstructor = origStartPassiveTransactionReconstructor
-		startBroadcastListenerWithReconstructorFn = origStartBroadcastListenerWithReconstructorFn
-		startHTTPServerFn = origStartHTTPServerFn
+func TestRun_StartsPassiveObservationBeforeStartupScanCompletes(t *testing.T) {
+	endpoint := newScriptedEndpoint(t, false)
+	endpoint.refuseArbitration.Store(true)
+	env := newRCtlEnv(t)
+	process := env.start(rctlProcessOptions{config: func(cfg *ebusgateway.Config) {
+		cfg.TransportConfig.Protocol = ebusgateway.TransportENH
+		cfg.TransportConfig.Address = endpoint.bound()
+		cfg.TransportConfig.Dial = nil
+		cfg.BroadcastListen = true
+		cfg.ObserveFirstEnabled = true
+		cfg.StartupSource.Source = &cfg.ScanSource
+		cfg.StartupProbeTargets = []byte{0x08}
+	}})
+	// The endpoint rejects each active arbitration, so no successful scan
+	// can supply a first pass. The passive connection must still start.
+	env.waitFor("passive connection and active scan attempt", func() bool {
+		return endpoint.sessionCount() == 2 && endpoint.requestCount(1, scriptRequestStart) != 0
 	})
-
-	passiveStarted := make(chan struct{}, 1)
-
-	wireObserveFirstObserversFn = func(*ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
-		return nil, nil, nil
+	if count := endpoint.requestCount(2, scriptRequestStart); count != 0 {
+		t.Fatalf("passive connection attempted %d arbitrations", count)
 	}
-	startDiscoveryScanLoopFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, activeTxnClassifier) startupScanSignals {
-		return startupScanSignals{
-			firstPassDone:          make(chan struct{}),
-			semanticBootstrapReady: make(chan struct{}),
-		}
-	}
-	startHTTPServerFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore, *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
-		return nil, nil, nil
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	startPassiveTransactionReconstructor = func(context.Context, ebusgateway.Config) (*ebusgateway.PassiveTransactionReconstructor, error) {
-		select {
-		case passiveStarted <- struct{}{}:
-		default:
-		}
-		cancel()
-		return &ebusgateway.PassiveTransactionReconstructor{}, nil
-	}
-	startBroadcastListenerWithReconstructorFn = func(context.Context, *router.BusEventRouter, *ebusgateway.PassiveTransactionReconstructor) (*ebusgateway.BroadcastListener, error) {
-		return nil, nil
-	}
-
-	cfg := ebusgateway.DefaultConfig()
-	cfg.Transport = transport.NewLoopback()
-	// DriverManager owns both active and passive generations when broadcast
-	// observe-first is enabled; keep this injected runtime fully in-memory.
-	cfg.PassiveTransport = transport.NewLoopback()
-	cfg.BroadcastListen = true
-	cfg.ScanOnStart = true
-
-	done := make(chan error, 1)
-	withRuntimeControlTestState(t, &cfg)
-	cfg.RuntimeStatePath = filepath.Join(stateDir, "runtime_state.json")
-	go func() {
-		done <- run(ctx, cfg)
-	}()
-
-	select {
-	case <-passiveStarted:
-	case <-time.After(2 * time.Second):
-		t.Fatal("passive reconstructor did not start before startup scan on source-selection-capable transport")
-	}
-
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("run() error = %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("run() did not exit after context cancellation")
-	}
+	process.stop()
 }
 
 func TestBindFlags_PortalPath(t *testing.T) {

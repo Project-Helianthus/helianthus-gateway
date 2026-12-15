@@ -35,6 +35,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strconv"
@@ -721,6 +722,8 @@ func (l *m57Lookup) Lookup(route operation.Route, kind semreg.DefinitionRef) (se
 // --- process harness ------------------------------------------------------------
 
 type m57Options struct {
+	proxyTransport    bool
+	passive           bool
 	sunspecLeaseErr   error
 	eebusConstructErr error
 }
@@ -728,20 +731,22 @@ type m57Options struct {
 // m57Process is one runGatewayLifecycle incarnation behind the production
 // HTTP control plane.
 type m57Process struct {
-	t        *testing.T
-	env      *rctlEnv
-	cfg      ebusgateway.Config
-	cancel   context.CancelFunc
-	done     chan error
-	control  *gatewayRuntimeControl
-	listener *m57Listener
-	client   *http.Client
-	operator *m57Closer
-	sunspec  *m57Sidecar
-	eebus    *m57Sidecar
-	owner    *m57Owner
-	lookup   *m57Lookup
-	thermal  *m57Publication
+	t                *testing.T
+	env              *rctlEnv
+	cfg              ebusgateway.Config
+	cancel           context.CancelFunc
+	done             chan error
+	control          *gatewayRuntimeControl
+	listener         *m57Listener
+	client           *http.Client
+	operator         *m57Closer
+	sunspec          *m57Sidecar
+	eebus            *m57Sidecar
+	owner            *m57Owner
+	lookup           *m57Lookup
+	thermal          *m57Publication
+	endpoint         *scriptedEndpoint
+	hostDialAttempts atomic.Int32
 
 	mu      sync.Mutex
 	listens []string
@@ -851,6 +856,28 @@ func m57Start(t *testing.T, opts m57Options) *m57Process {
 	}
 
 	cfg := env.config()
+	p.endpoint = newScriptedEndpoint(t, true)
+	cfg.TransportConfig.Protocol = processClasses[0].protocol
+	if opts.proxyTransport {
+		cfg.TransportConfig.Protocol = processClasses[1].protocol
+		p.endpoint.refuseArbitration.Store(true)
+	}
+	cfg.TransportConfig.Address = p.endpoint.bound()
+	cfg.TransportConfig.Dial = nil
+	if opts.passive {
+		cfg.BroadcastListen = true
+		cfg.TransportConfig.Dial = func(context.Context, string, string, time.Duration) (net.Conn, error) {
+			p.hostDialAttempts.Add(1)
+			return nil, errors.New("process attempted to open the adapter outside the instance")
+		}
+	}
+	cfg.TransportConfig.ReadTimeout = 100 * time.Millisecond
+	cfg.TransportConfig.WriteTimeout = 100 * time.Millisecond
+	cfg.SemanticRequestTimeout = 100 * time.Millisecond
+	cfg.ScanOnStart = false
+	source := byte(rctlSource)
+	cfg.StartupSource.Source = &source
+	cfg.SemanticCachePath = filepath.Join(t.TempDir(), "cache.json")
 	cfg.HTTPAddr = "127.0.0.1:0"
 	cfg.MDNSAdvertise = false
 	cfg.PortalConfigRoot = t.TempDir()
@@ -1118,12 +1145,29 @@ func (p *m57Process) requireAdmitted(asset semanticview.Asset, driver runtimecon
 	}
 }
 
+func (p *m57Process) currentHeatingHandle() (*semhub.Handle, error) {
+	publication := p.control.publication
+	if publication == nil {
+		return nil, errors.New("publication authority unavailable")
+	}
+	publication.mu.Lock()
+	start := publication.start
+	publication.mu.Unlock()
+	handle, err := publication.publicationHandle(start)
+	if err == nil && handle == nil {
+		err = errors.New("publication authority unavailable")
+	}
+	return handle, err
+}
+
 func (p *m57Process) ebusHandle() *semhub.Handle {
 	p.t.Helper()
-	handle, err := p.control.bridge.PublicationHandle(p.control.bridge.View().Key)
-	if err != nil {
-		p.t.Fatalf("ebus.primary publication handle: %v", err)
-	}
+	var handle *semhub.Handle
+	m06Wait(p.t, func() bool {
+		var err error
+		handle, err = p.currentHeatingHandle()
+		return err == nil
+	})
 	return handle
 }
 
@@ -1293,7 +1337,7 @@ func (p *m57Process) stopAndRequireJoined() {
 			p.t.Errorf("source %s (%s) still admitted after shutdown", source.Source, source.Driver)
 		}
 	}
-	if handle, err := p.control.bridge.PublicationHandle(p.control.bridge.View().Key); err == nil || handle != nil {
+	if handle, err := p.currentHeatingHandle(); err == nil || handle != nil {
 		p.t.Error("eBUS bridge issued a publication handle after shutdown")
 	}
 }
@@ -1506,7 +1550,16 @@ func TestM57LifecycleToolsReplaceGenerationsAndRefuseLatePublication(t *testing.
 // successor epoch, a retired-generation publication is refused, and a request
 // naming the retired generation is not sent.
 func TestM57RestartRejectsLateOperationCompletion(t *testing.T) {
-	p := m57Start(t, m57Options{})
+	t.Run("adapter_direct", func(t *testing.T) {
+		m57RestartRejectsLateOperationCompletion(t, m57Options{})
+	})
+	t.Run("proxy_class", func(t *testing.T) {
+		m57RestartRejectsLateOperationCompletion(t, m57Options{proxyTransport: true})
+	})
+}
+
+func m57RestartRejectsLateOperationCompletion(t *testing.T, opts m57Options) {
+	p := m57Start(t, opts)
 	running := map[runtimecontrol.DriverID]drivermanager.ObservedState{}
 	for _, id := range m57Drivers {
 		running[id] = drivermanager.ObservedRunning
@@ -1524,7 +1577,7 @@ func TestM57RestartRejectsLateOperationCompletion(t *testing.T) {
 	// The native owner republishes the requested mode through whichever
 	// generation is admitted when it completes.
 	republish := func() error {
-		handle, err := p.control.bridge.PublicationHandle(p.control.bridge.View().Key)
+		handle, err := p.currentHeatingHandle()
 		if err != nil {
 			return err
 		}
@@ -1564,7 +1617,7 @@ func TestM57RestartRejectsLateOperationCompletion(t *testing.T) {
 	}
 	p.decide(mcp.RuntimeControlRestartTool, primaryEBusDriverID)
 	m06Wait(t, func() bool {
-		handle, err := p.control.bridge.PublicationHandle(p.control.bridge.View().Key)
+		handle, err := p.currentHeatingHandle()
 		return err == nil && handle.Epoch() != retired.Epoch()
 	})
 	if err := p.thermal.publish(hub, retired, m57Mode("auto")); semreg.ErrorIdentifier(err) != semreg.StaleSourceEpoch {
@@ -1623,7 +1676,7 @@ var m65Shapes = []m65Shape{
 	{
 		name: "successor source epoch", driver: primaryEBusDriverID, stale: semreg.StaleSourceEpoch,
 		handle: func(p *m57Process) (*semhub.Handle, error) {
-			return p.control.bridge.PublicationHandle(p.control.bridge.View().Key)
+			return p.currentHeatingHandle()
 		},
 		succeeds: func(retired, next *semhub.Handle) bool { return next.Epoch() != retired.Epoch() },
 	},

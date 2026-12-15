@@ -192,6 +192,10 @@ jobs:
         if: matrix.config == 'race' && matrix.part == 0
         run: go test -race -count=1 -tags monitor_session_fixture -v -run '^TestB503RegisteredFactorySettledMonitor$' ./cmd/gateway
 
+      - name: Test owned eBUS teardown
+        if: matrix.config == 'race' && matrix.part == 0
+        run: go test -race -count=1 -tags owned_teardown_fixture -v -run '^(TestRuntimeControlDrainingTasksBlockReplacement|TestRuntimeControlHeldWriteReleasesLeaseButWithholdsCloseProof)$' ./cmd/gateway
+
       - name: Test managed vehicle-peer observation grants
         if: matrix.config == 'race' && matrix.part == 0
         run: go test -race -count=1 -tags vehicle_peer_fixture -v -run '^TestManagedVehiclePeerObservationGrants$' ./cmd/gateway

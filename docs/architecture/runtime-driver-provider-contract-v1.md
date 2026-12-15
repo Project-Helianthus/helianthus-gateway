@@ -524,8 +524,8 @@ the S0 slice of the registration companion
 registry with coherent list/get reads, and the typed lifecycle-adapter seam
 (`NewAdapter` over a factory returning a `drivermanager.Runtime`). By itself
 it performs no construction, desired-state persistence, lifecycle control or
-runtime composition (the production registration of `ebus.primary` is
-section 7, S4/S6/S7 shell integration), and it imports only the standard
+runtime composition (see the lending composition under S4/S6/S7 for the
+registration of `ebus.primary`), and it imports only the standard
 library and `internal/drivermanager`.
 
 `Register` validates a whole batch, disabled entries included, and installs it
@@ -712,10 +712,10 @@ The receipt, idempotency-ledger and operation-record transaction that this
 section described before the D3 amendment is withdrawn. Package
 [`internal/runtimecontrol`](https://github.com/Project-Helianthus/helianthus-gateway/tree/main/internal/runtimecontrol) implements the
 S1/S2.1/S5/S6.1 slice of the lifecycle page as an internal `Service`. It
-performs no endpoint I/O of its own and has no authentication (D4). Its
-production registration is section 7 (S4/S6/S7 shell integration), its only
-external surface is the ordinary MCP adapter below (S2/D4 ordinary MCP
-lifecycle tools), and it still imports only the standard library and
+performs no endpoint I/O of its own and has no authentication (D4). S4/S6/S7
+describes its registration in the lending composition. The ordinary MCP
+adapter below (S2/D4 ordinary MCP lifecycle tools) is its only external
+surface. The service imports only the standard library and
 `internal/drivermanager`.
 
 **Seams.** The service reaches the S3 store only through the `Store`
@@ -2411,12 +2411,47 @@ reach the service through `Service.ObserveNative`, described with the shell
 integration below, so a manager-driven `BACKOFF`, retry or terminal `FAILED`
 after `RUNNING` is visible in the service view as well as the bridge view.
 
-### S4/S6/S7 shell integration (implemented production composition)
+### S4/S6/S7 shell integration
 
-This subsection records how `runGatewayLifecycle` installs the bridge, the
-desired-state service and the generation task runner. It implements the
-"Shell and preparation order", "STOP and generation task ownership", S6 and
-S7 sections of the helianthus-docs runtime driver lifecycle for `ebus.primary`.
+#### Owning composition
+
+**Startup and control (S4).** The Gateway declares the primary instance and
+passes its transport and acquisition options to the SemReg host. SemReg owns the
+durable desired state and its revisions in the host lifecycle store. The
+Gateway derives the source identity from the persisted instance GUID before the
+host can start acquisition. A missing or invalid source identity keeps the
+instance unopened and presents it as failed. Portal deselection leaves the
+retained intent in the host store. A refused host control store keeps the
+host's failed lifecycle catalog available through HTTP and MCP while the host
+refuses decisions.
+
+The Gateway uses the host startup recovery hook to restore its committed D5
+payload once, before the host reconciles any instance. The sidecar control
+service uses the same restoration result and still owns its existing control
+store and readback. A failure for the primary keeps it unopened and reports
+`FAILED/DEPENDENCY_UNAVAILABLE`, including with retained `STOPPED` intent. An
+applicable START from `STOPPED` or RESTART from `RUNNING` refuses at row 7. Other
+instances continue under their own eligibility and desired state. Unowned
+material stays committed for the named driver.
+
+**Status (S6).** The daemon status describes the process. The primary lifecycle
+status and desired revision come from the SemReg host catalog. The admitted
+source, proxy readiness and adapter status use the current driver instance.
+Until its native attempt is admitted, the retained readers expose no device
+inventory and refuse invokes.
+
+**Retained evidence (S7).** The driver opens and joins its own active and
+passive work. Each construction, including recovery, receives the same Gateway
+bindings for persisted hints, admission and publication. After reconnecting,
+the instance rebuilds its registry, bus views and session counters from startup
+discovery and observed traffic. The source hint and known bus members carry
+over, and adapter rollout totals accumulate across replacements for the same
+instance. The host fences publications from the retired generation.
+
+#### Lending composition
+
+The earlier lending composition uses `runGatewayLifecycle` to install the
+bridge, the desired-state service and the generation task runner.
 
 Composition order (before any eBUS endpoint, before the HTTP shell):
 

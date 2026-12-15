@@ -6,13 +6,19 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
+	"github.com/Project-Helianthus/helianthus-gateway/graphql"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/releasecheck"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
 // gatewayProcessShellStepObserver receives the name of every process-shell
@@ -123,6 +129,13 @@ type gatewayProcessShell struct {
 	semregHost          *gatewayHost
 	adapterStatus       adapterInstanceStatus
 	heatingPublication  *ownedHeatingPublication
+	broadcast           *graphql.BroadcastHub
+	liveSemantic        *graphql.LiveSemanticProvider
+	ownedObservability  *ebusgateway.BusObservabilityStore
+	startupDiagnostics  *ownedStartupDiagnostics
+
+	heatingIdentityError error
+	identityPersistError error
 }
 
 // newGatewayProcessShell validates the collaborators and registers the
@@ -235,7 +248,8 @@ func (shell *gatewayProcessShell) acquireEvidenceAndState() error {
 	// are tolerated: Manager.Load returns an empty state on missing/corrupt
 	// and the gateway continues without a hint.
 	shell.acquire("runtime state")
-	runtimeStateMgr, runtimeState := initRuntimeStateManager(shell.ctx, *shell.cfg, shell.buildInfo)
+	runtimeStateMgr, runtimeState, identityErr := loadGatewayRuntimeState(shell.ctx, *shell.cfg, shell.buildInfo)
+	shell.identityPersistError = identityErr
 	shell.runtimeStateMgr, shell.runtimeState = runtimeStateMgr, runtimeState
 	shell.onShutdown("runtime state", func(result error) error {
 		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -273,39 +287,61 @@ func (shell *gatewayProcessShell) acquireDriverAndControl() error {
 	sidecars := prepareManagedSidecars(shell.ctx, *shell.cfg, shell.semanticHub, shell.runtimeStateMgr.State().Meta.InstanceGUID, shell.portalContributions, shell.portalConfig)
 	shell.sidecars = sidecars
 	shell.bindings = &managedSidecarBindings{sidecars: sidecars}
-	if err := shell.acquireSemRegHost(); err != nil {
-		return err
-	}
-	shell.acquire("eBUS driver")
-	ebusDriver, err := prepareGatewayEBusDriver(shell.cfg, sidecars.driverConfigs()...)
-	if err != nil {
-		return err
-	}
-	shell.ebusDriver = ebusDriver
-	shell.onShutdown("eBUS driver", func(result error) error {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*defaultEBusDriverDrainTimeout+time.Second)
-		defer cancel()
-		if err := errors.Join(ebusDriver.Shutdown(stopCtx), sidecars.shutdownError()); err != nil {
-			result = errors.Join(result, fmt.Errorf("shutdown eBUS driver: %w", err))
+	var options gatewayRuntimeControlOptions
+	if shell.ownsHeating() {
+		manager, err := drivermanager.New(drivermanager.Config{Drivers: sidecars.driverConfigs()})
+		if err != nil {
+			return err
 		}
-		return result
-	})
-	shell.adapterClassifier = ebusDriver.classifier
-	// Compose the frozen registration and the durable control service before
-	// eBUS reconciliation. The service is the single owner of eBUS startup: it
-	// restores D5 material, prepares the inert source and then reconciles
-	// durable desired state through the manager-to-hub bridge. Nothing else
-	// starts the DriverManager, and no failure here is a process error.
+		sidecars.bind(manager, nil)
+		options = shell.runtimeControlOptions()
+		// Register the existing sidecars before the managed adapter may write
+		// during restoration. If it needs readback, its service can start with
+		// the registered catalog and install the bounded resolver.
+		storeConfigs, _ := options.Sidecars.serviceConfigs()
+		options.registerControlDrivers(shell.ctx, storeConfigs)
+		options.sidecarsRegistered = true
+		recovery := newOwnedStartupRecovery(options.Recovery, sidecars)
+		hostErr := shell.acquireSemRegHostWithRestore(recovery)
+		options.Recovery = recovery
+		shell.onShutdown("sidecar manager", func(result error) error {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*defaultEBusDriverDrainTimeout+time.Second)
+			defer cancel()
+			return errors.Join(result, manager.Shutdown(ctx), sidecars.shutdownError())
+		})
+		if hostErr != nil {
+			return hostErr
+		}
+		options.publication = shell.heatingPublication
+	} else {
+		if err := shell.acquireSemRegHost(); err != nil {
+			return err
+		}
+		shell.acquire("eBUS driver")
+		legacy, err := prepareGatewayEBusDriver(shell.cfg, sidecars.driverConfigs()...)
+		if err != nil {
+			return err
+		}
+		shell.ebusDriver = legacy
+		shell.onShutdown("eBUS driver", func(result error) error {
+			stopCtx, cancel := context.WithTimeout(context.Background(), 2*defaultEBusDriverDrainTimeout+time.Second)
+			defer cancel()
+			if err := errors.Join(legacy.Shutdown(stopCtx), sidecars.shutdownError()); err != nil {
+				result = errors.Join(result, fmt.Errorf("shutdown eBUS driver: %w", err))
+			}
+			return result
+		})
+		shell.adapterClassifier = legacy.classifier
+		options = shell.runtimeControlOptions()
+	}
+	// The sidecar service uses the owning host's D5 result. For a lent
+	// instance it still owns eBUS reconciliation and prepares the inert eBUS
+	// source after restoring D5 material.
 	shell.acquire("runtime control")
-	control := startGatewayRuntimeControl(shell.ctx, gatewayRuntimeControlOptionsFor(gatewayRuntimeControlOptions{
-		Sidecars:     sidecars,
-		Driver:       ebusDriver,
-		Hub:          shell.semanticHub,
-		Store:        shell.runtimeStateMgr,
-		InstanceGUID: shell.runtimeStateMgr.State().Meta.InstanceGUID,
-		PortalConfig: shell.portalConfig,
-		ownedHeating: shell.heatingPublication != nil,
-	}))
+	control := startGatewayRuntimeControl(shell.ctx, options)
+	if shell.ownsHeating() {
+		control.withheld = shell.heatingIdentityError
+	}
 	shell.control = control
 	gatewayRuntimeControlStarted(control)
 	shell.onShutdown("runtime control", func(result error) error {
@@ -330,7 +366,7 @@ func (shell *gatewayProcessShell) acquireDriverAndControl() error {
 		return lent
 	})
 	shell.portalConfig.primaryInstance = instanceView
-	if service := control.Service(); service == nil {
+	if service := control.Service(); service == nil && !shell.ownsHeating() {
 		log.Printf("eBUS control service unavailable; continuing without eBUS")
 	} else if view, err := instanceView.Get(instanceView.ID()); err == nil && view.ObservedState != "RUNNING" {
 		log.Printf("eBUS driver not running at startup; continuing desired=%s state=%s reason=%s", view.DesiredState, view.ObservedState, view.Reason)
@@ -342,7 +378,28 @@ func (shell *gatewayProcessShell) acquireDriverAndControl() error {
 // passes the configured driver options through as host enablement. The shell
 // logs and skips a state directory it cannot create or write, following the
 // runtime-state loader.
+func (shell *gatewayProcessShell) ownsHeating() bool {
+	return heatingFactory() != nil && activeHeatingConnection == nil
+}
+
+func (shell *gatewayProcessShell) runtimeControlOptions() gatewayRuntimeControlOptions {
+	return gatewayRuntimeControlOptionsFor(gatewayRuntimeControlOptions{
+		Sidecars:     shell.sidecars,
+		Driver:       shell.ebusDriver,
+		Hub:          shell.semanticHub,
+		Store:        shell.runtimeStateMgr,
+		InstanceGUID: shell.runtimeStateMgr.State().Meta.InstanceGUID,
+		PortalConfig: shell.portalConfig,
+		ownedHeating: shell.ownsHeating(),
+		publication:  shell.heatingPublication,
+	})
+}
+
 func (shell *gatewayProcessShell) acquireSemRegHost() error {
+	return shell.acquireSemRegHostWithRestore(nil)
+}
+
+func (shell *gatewayProcessShell) acquireSemRegHostWithRestore(startupRecovery *ownedStartupRecovery) error {
 	shell.acquire("semreg host")
 	status := &shell.adapterStatus
 	status.key = heatingInstanceKey
@@ -357,35 +414,73 @@ func (shell *gatewayProcessShell) acquireSemRegHost() error {
 	if shell.sidecars != nil {
 		instances = shell.sidecars.hostInstances
 	}
+	var source runtimecontrol.SourceID
+	if shell.ownsHeating() && shell.runtimeStateMgr != nil {
+		source, shell.heatingIdentityError = primaryHeatingSourceID(shell.runtimeStateMgr.State().Meta.InstanceGUID)
+		if shell.identityPersistError != nil {
+			shell.heatingIdentityError = errors.Join(errPrimarySourceIdentityUnavailable, shell.identityPersistError)
+		}
+		if shell.heatingIdentityError != nil {
+			instances = slices.Clone(instances)
+			for i := range instances {
+				instance := &instances[i]
+				if hostInstanceRef(*instance) == heatingRef {
+					instance.Enabled = false
+					instance.withheld = true
+				}
+			}
+			log.Printf("primary source identity: %v", shell.heatingIdentityError)
+		}
+	}
 	shell.primaryInstance = &driverInstanceView{id: primaryEBusDriverID}
 	factories := gatewayDriverFactories()
-	recoveryFactory := heatingFactory()
 	var recovery *recoveryLines
-	if recoveryFactory != nil && activeHeatingConnection == nil {
-		for _, instance := range instances {
-			if instance.Enabled && hostInstanceRef(instance) == heatingRef {
-				recovery = newRecoveryLines(shell.primaryInstance, heatingRef, log.Printf)
+	if shell.ownsHeating() {
+		shell.broadcast = graphql.NewBroadcastHub(nil)
+		shell.liveSemantic = graphql.NewLiveSemanticProvider()
+		shell.ownedObservability = newOwnedHeatingObservability(*shell.cfg, factory)
+		selection, err := composeStartupSourceSelection(*shell.cfg, true)
+		if err != nil {
+			return err
+		}
+		shell.startupDiagnostics = newOwnedStartupDiagnostics(selection, shell.ownedObservability, shell.ctx, shell.cfg.StateMinStabilitySeconds)
+		selection.startArtifactEmission(shell.ctx)
+		shell.onShutdownFunc("final source-selection artifact", selection.emitFinalArtifact)
+	}
+	if shell.ownsHeating() && slices.ContainsFunc(instances, func(instance gatewayHostInstance) bool {
+		return instance.Enabled && hostInstanceRef(instance) == heatingRef
+	}) {
+		recovery = newRecoveryLines(shell.primaryInstance, heatingRef, log.Printf)
+		if shell.semanticHub != nil && source != "" {
+			shell.heatingPublication = newOwnedHeatingPublication(shell.semanticHub, semreg.SourceID(source), string(shell.primaryInstance.ID()), heatingRef, &recovery.journal)
+		}
+		for index, candidate := range factories {
+			if candidate == factory {
+				factories[index] = recoveryLogFactory{Factory: candidate, lines: recovery, lent: func(key string) bool {
+					lent, _ := factory.Lent(key)
+					return lent
+				}, publication: shell.heatingPublication, bind: func(key driver.InstanceKey) error {
+					if shell.runtimeStateMgr == nil {
+						return nil
+					}
+					return bindHeatingRuntimeState(factory, key, shell.runtimeStateMgr)
+				}}
 				break
 			}
 		}
-		if recovery != nil {
-			if shell.semanticHub != nil && shell.runtimeStateMgr != nil {
-				if source, err := primaryHeatingSourceID(shell.runtimeStateMgr.State().Meta.InstanceGUID); err == nil {
-					shell.heatingPublication = newOwnedHeatingPublication(shell.semanticHub, semreg.SourceID(source), string(shell.primaryInstance.ID()), heatingRef, &recovery.journal)
-				}
-			}
-			for index, candidate := range factories {
-				if candidate == recoveryFactory {
-					factories[index] = recoveryLogFactory{Factory: candidate, lines: recovery, lent: func(key string) bool {
-						lent, _ := recoveryFactory.Lent(key)
-						return lent
-					}, publication: shell.heatingPublication}
-					break
-				}
-			}
+	}
+	var assembly *gatewayHost
+	var restore func(context.Context) ([]life.Ref, error)
+	var appRestoreErr error
+	if startupRecovery != nil {
+		store := &runtimeControlStore{m: shell.runtimeStateMgr}
+		restore = func(ctx context.Context) ([]life.Ref, error) {
+			refs, err := startupRecovery.restoreBeforeHostStart(ctx, store, assembly.declarations)
+			appRestoreErr = err
+			return refs, err
 		}
 	}
-	assembly, err := openGatewayHost(shell.ctx, shell.cfg.RuntimeStatePath, instances, factories...)
+	assembly, err := openGatewayHostWithRestore(shell.ctx, shell.cfg.RuntimeStatePath, instances, restore, factories...)
 	if err != nil {
 		if gatewayHostStateDirUnavailable(err, gatewayRuntimeStateDir(shell.cfg.RuntimeStatePath)) {
 			log.Printf("semreg host: %v", err)
@@ -400,12 +495,6 @@ func (shell *gatewayProcessShell) acquireSemRegHost() error {
 	var publicationFollowed chan struct{}
 	shell.onShutdown("semreg host", func(result error) error {
 		stopWatch()
-		if publication := shell.heatingPublication; publication != nil {
-			if publicationFollowed != nil {
-				<-publicationFollowed
-			}
-			result = errors.Join(result, publication.close())
-		}
 		if connection != nil {
 			connection.busView.Store(nil)
 		}
@@ -414,32 +503,31 @@ func (shell *gatewayProcessShell) acquireSemRegHost() error {
 		if err := assembly.Close(closeCtx); err != nil {
 			log.Printf("semreg host close: %v", err)
 		}
+		if publication := shell.heatingPublication; publication != nil {
+			if publicationFollowed != nil {
+				<-publicationFollowed
+			}
+			result = errors.Join(result, publication.close())
+		}
 		if recovery != nil {
 			recovery.closeOut(followed)
 		}
 		return result
 	})
-	if factory != nil && assembly.hasHeatingDeclaration() {
-		admission := new(instanceAdmissionState)
-		if err := factory.AttachAdmissionTransition(heatingInstanceKey, admission.transition); err != nil {
-			return fmt.Errorf("semreg host admission: %w", err)
-		}
-		status.readAdmission = admission.current.Load
-		if connection != nil {
-			if err := attachHeatingBusView(factory, connection); err != nil {
-				return fmt.Errorf("semreg host bus view: %w", err)
-			}
-		}
-	}
-	startCtx := shell.ctx
-	if recovery != nil {
-		if err := recoveryFactory.AttachAttemptObserver(heatingRef.Instance, recovery); err != nil {
-			return fmt.Errorf("attach recovery log: %w", err)
-		}
-		startCtx = recovery.context(startCtx)
+	startCtx, err := shell.bindHeatingHostBeforeStart(assembly, connection, recovery)
+	if err != nil {
+		return err
 	}
 	if err := assembly.Start(startCtx); err != nil {
-		return fmt.Errorf("semreg host: %w", err)
+		switch {
+		case assembly.controlStoreWithheld(err):
+			log.Printf("semreg host: %v", err)
+			return nil
+		case assembly.applicationRecoveryWithheld(err, appRestoreErr):
+			log.Printf("semreg host: %v", err)
+		default:
+			return fmt.Errorf("semreg host: %w", err)
+		}
 	}
 	if publication := shell.heatingPublication; publication != nil {
 		publicationFollowed = make(chan struct{})
@@ -456,6 +544,56 @@ func (shell *gatewayProcessShell) acquireSemRegHost() error {
 		}()
 	}
 	return nil
+}
+
+func (shell *gatewayProcessShell) bindHeatingHostBeforeStart(assembly *gatewayHost, connection *heatingConnection, recovery *recoveryLines) (context.Context, error) {
+	factory := heatingFactory()
+	status := &shell.adapterStatus
+	if factory != nil && assembly.hasHeatingDeclaration() {
+		admission := new(instanceAdmissionState)
+		if err := factory.AttachAdmissionTransition(heatingInstanceKey, func(phase string, source, companion byte, reason string) {
+			admission.transition(phase, source, companion, reason)
+			if diagnostics := shell.startupDiagnostics; diagnostics != nil {
+				diagnostics.transition(phase, source, companion, reason)
+			}
+		}); err != nil {
+			return nil, fmt.Errorf("semreg host admission: %w", err)
+		}
+		status.readAdmission = admission.current.Load
+		if shell.ownsHeating() {
+			if err := factory.AttachDocumentSink(heatingInstanceKey, &heatingDocumentSink{provider: shell.liveSemantic, hub: shell.broadcast}); err != nil {
+				return nil, err
+			}
+			if err := factory.AttachStartupSelectionObserver(heatingInstanceKey, shell.startupDiagnostics); err != nil {
+				return nil, err
+			}
+			if publication := shell.heatingPublication; publication != nil {
+				if err := factory.AttachAdmittedSourceNotifier(heatingInstanceKey, func(source, companion byte, _ string) {
+					publication.admitCurrent(source, companion)
+				}); err != nil {
+					return nil, err
+				}
+			}
+			if shell.runtimeStateMgr != nil {
+				if err := factory.AttachStartupSourceHint(heatingInstanceKey, runtimeSourceHint(shell.runtimeStateMgr)); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if connection != nil {
+			if err := attachHeatingBusView(factory, connection); err != nil {
+				return nil, fmt.Errorf("semreg host bus view: %w", err)
+			}
+		}
+	}
+	startCtx := shell.ctx
+	if recovery != nil {
+		if err := factory.AttachAttemptObserver(heatingRef.Instance, recovery); err != nil {
+			return nil, fmt.Errorf("attach recovery log: %w", err)
+		}
+		startCtx = recovery.context(startCtx)
+	}
+	return startCtx, nil
 }
 
 func (shell *gatewayProcessShell) acquireRetainedEVSEOwner() error {

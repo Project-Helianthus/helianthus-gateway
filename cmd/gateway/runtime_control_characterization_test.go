@@ -1,54 +1,21 @@
 package main
 
-// G5 PR 1a.1 characterization baseline (issue #1147).
-//
-// These tests pin the CURRENT gateway composition before the G5 production
-// edits (1a.2 registry seam, 1b durable control, 1c bridge):
-//
-//   - runGatewayLifecycle startup ordering through the existing package
-//     seams (release-checker sidecar, runtime-state load, eBUS driver
-//     preparation and asynchronous start, observe-first wiring, HTTP shell,
-//     WaitRunning, semantic poller, discovery scan, background full scan),
-//     including the slow and failing bootstrap shell behaviour as observed;
-//   - B503 session issuance (epoch advance on driver activation) and
-//     withdrawal (owner release on driver withdrawal) across start, replace,
-//     reported failure, recovery, stop and late observer registration;
-//   - GraphQL daemon/adapter status and MCP runtime status from the gateway
-//     status providers across admission states;
-//   - Portal health/bootstrap readiness projection;
-//   - instance-GUID handling at runtime-state initialisation.
-//
-// They describe what the one-shot process does today; they do not claim the
-// current code supports durable lifecycle control (that acceptance is J15).
-// Every pinned value carries a "changes when" note naming the later
-// production change that may legitimately alter it. A later PR that changes a
-// value must update the expectation here and justify it in its PR body.
-//
-// Regeneration: expectations are inline. On mismatch each test prints the
-// complete observed block between "--- observed ---" markers:
-//
-//	go test ./cmd/gateway -run Characterization -count=1 -v
-//
-// Determinism: ordering is established by synchronous seam callbacks and
-// channels, never by sleeps. time.After appears only as a fail-safe bound on
-// a channel wait that, on current production, completes immediately. Wall
-// clock values in payloads (portal time_utc) are asserted and replaced.
-// Inputs are synthetic; transports are in-process fakes (net.Pipe or a
-// failing dialer), so no device, socket bind or network is used.
+// These tests characterize startup ordering, runtime-state identity and the
+// operator surfaces. Startup uses the owning driver on a scripted local
+// endpoint. The dedicated generation and status cases retain their isolated
+// fixtures.
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -136,20 +103,10 @@ func rccFileState(path string) string {
 	return "present(guid=other)"
 }
 
-func rccTransportClass(raw transport.RawTransport) string {
-	if raw == nil {
-		return "nil"
-	}
-	_, err := raw.ReadByte()
-	switch {
-	case errors.Is(err, transport.ErrDriverUnavailable):
-		return "driver_unavailable"
-	case err == nil:
-		return "readable"
-	default:
-		return "other_error"
-	}
-}
+type rccConfig = ebusgateway.Config
+type rccGateway = ebusgateway.Gateway
+type rccBusObservability = ebusgateway.BusObservabilityStore
+type rccShadow = ebusgateway.ShadowCache
 
 type rccDialMode int
 
@@ -177,113 +134,86 @@ type rccLifecycleResult struct {
 	dialCalls int32
 }
 
-// runRCCLifecycle drives runGatewayLifecycle through the existing seams and
-// returns the ordered seam trace. The runtime-state file is observed at each
-// seam to place the runtime-state load in the ordering.
+// runRCCLifecycle records the state file and the actual owned transport at
+// each boundary. No startup hook substitutes for the driver's scan.
 func runRCCLifecycle(t *testing.T, options rccLifecycleOptions) rccLifecycleResult {
 	t.Helper()
-	originalWire := wireObserveFirstObserversFn
-	originalDiscovery := startDiscoveryScanLoopFn
-	originalSemantic := startVaillantSemanticPollingFn
 	originalHTTP := startHTTPServerFn
-	originalBackground := startBackgroundFullScanFn
+	originalWire := wireObserveFirstObserversFn
 	originalRelease := startGatewayReleaseChecker
 	t.Cleanup(func() {
-		wireObserveFirstObserversFn = originalWire
-		startDiscoveryScanLoopFn = originalDiscovery
-		startVaillantSemanticPollingFn = originalSemantic
 		startHTTPServerFn = originalHTTP
-		startBackgroundFullScanFn = originalBackground
+		wireObserveFirstObserversFn = originalWire
 		startGatewayReleaseChecker = originalRelease
 	})
 
 	statePath := filepath.Join(t.TempDir(), "runtime_state.json")
 	recorder := &rccRecorder{}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 3*rccFailSafe)
 	defer cancel()
-	dialStarted := make(chan struct{}, 1)
-	dialRelease := make(chan struct{})
-	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { close(dialRelease) }) }
-	defer release()
-	var dialCalls atomic.Int32
+	initStarted := make(chan struct{})
+	httpReady := make(chan struct{})
+	endpoint := newScriptedEndpoint(t, false)
+	endpoint.refuseArbitration.Store(true)
+	var initOnce sync.Once
+	initReply := func(_ int, _ int) []byte {
+		initOnce.Do(func() {
+			recorder.add("owned_transport(runtime_state=%s)", rccFileState(statePath))
+			close(initStarted)
+		})
+		switch options.dial {
+		case rccDialFailing:
+			frame := scriptEncode(scriptReplyFault, 0x01)
+			return frame[:]
+		case rccDialBlockedUntilCanceled:
+			return nil
+		default:
+			if !options.releaseDialAtHTTP {
+				return scriptReset(0x01)
+			}
+			select {
+			case <-httpReady:
+				return scriptReset(0x01)
+			case <-ctx.Done():
+				return nil
+			}
+		}
+	}
+	endpoint.initReply.Store(&initReply)
 
 	startGatewayReleaseChecker = func(*releasecheck.Checker, context.Context) {
 		recorder.add("release_checker(runtime_state=%s)", rccFileState(statePath))
 	}
-	wireObserveFirstObserversFn = func(cfg *ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
-		recorder.add("observe_first_wiring(runtime_state=%s ebus_transport_prepared=%v)", rccFileState(statePath), cfg.Transport != nil)
-		if options.observability {
-			return ebusgateway.NewBusObservabilityStore(*cfg), nil, nil
-		}
-		return nil, nil, nil
-	}
-	startHTTPServerFn = func(_ context.Context, _ ebusgateway.Config, gateway *ebusgateway.Gateway, builder *graphql.Builder, _ *graphql.BroadcastHub, _ graphql.SemanticProvider, schedule mcp.ScheduleWriter, _ mcp.ConfigWriter, _ *ebusgateway.BusObservabilityStore, _ *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
-		// The eBUS construction attempt must already be in flight when the
-		// HTTP shell starts; waiting here (fail-safe bounded) proves the
-		// driver start was issued before HTTP.
-		constructionStarted := "true"
+	startHTTPServerFn = func(_ context.Context, _ rccConfig, gateway *rccGateway, builder *graphql.Builder, _ *graphql.BroadcastHub, _ graphql.SemanticProvider, schedule mcp.ScheduleWriter, _ mcp.ConfigWriter, _ *rccBusObservability, _ *rccShadow) (*http.Server, mdns.Advertiser, error) {
+		constructionStarted := false
 		select {
-		case <-dialStarted:
-		case <-time.After(rccFailSafe):
-			constructionStarted = "false"
+		case <-initStarted:
+			constructionStarted = true
+		case <-ctx.Done():
 		}
 		_, admitted := builder.AdmittedMutationSource()
 		writeResult, _ := schedule.SetZoneTimeProgram(context.Background(), 0, 0, nil)
-		recorder.add("http_shell(runtime_state=%s construction_started=%s transport=%s admitted=%v schedule_write=%s)",
-			rccFileState(statePath), constructionStarted, rccTransportClass(gateway.Transport), admitted, writeResult.Error)
-		if options.releaseDialAtHTTP {
-			release()
-		}
-		if options.cancelAt == "http" {
+		recorder.add("http_shell(runtime_state=%s construction_started=%v gateway_bus=%v admitted=%v schedule_write=%s)",
+			rccFileState(statePath), constructionStarted, gateway != nil, admitted, writeResult.Error)
+		close(httpReady)
+		if options.dial != rccDialHealthyAfterRelease || options.cancelAt == "http" || !options.scanOnStart {
 			cancel()
+			if options.dial == rccDialBlockedUntilCanceled {
+				endpoint.drop()
+			}
 		}
 		return nil, nil, nil
 	}
-	startDiscoveryScanLoopFn = func(_ context.Context, cfg ebusgateway.Config, _ *ebusgateway.Gateway, builder *graphql.Builder, _ activeTxnClassifier) startupScanSignals {
-		_, admitted := builder.AdmittedMutationSource()
-		recorder.add("discovery_scan(admitted=%v)", admitted)
-		return startupScanSignals{}
-	}
-	startBackgroundFullScanFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, <-chan struct{}) {
-		recorder.add("background_full_scan")
-		if options.cancelAt == "background" {
-			cancel()
-		}
-	}
 
-	client, peer := net.Pipe()
-	t.Cleanup(func() { _ = peer.Close(); _ = client.Close() })
-	cfg := ebusgateway.DefaultConfig()
-	cfg.Transport = nil
-	cfg.TransportConfig.Protocol = ebusgateway.TransportTCPPlain
-	cfg.TransportConfig.Network = "tcp"
-	cfg.TransportConfig.Address = "characterization.invalid:1"
+	cfg := rccOwnedConfig()
+	cfg.TransportConfig.Address = endpoint.bound()
 	cfg.TransportConfig.DialTimeout = time.Second
-	cfg.TransportConfig.Dial = func(dialCtx context.Context, _, _ string, _ time.Duration) (net.Conn, error) {
-		dialCalls.Add(1)
-		select {
-		case dialStarted <- struct{}{}:
-		default:
-		}
-		switch options.dial {
-		case rccDialFailing:
-			return nil, errors.New("characterization: endpoint offline")
-		case rccDialBlockedUntilCanceled:
-			<-dialCtx.Done()
-			return nil, dialCtx.Err()
-		default:
-			select {
-			case <-dialRelease:
-				return client, nil
-			case <-dialCtx.Done():
-				return nil, dialCtx.Err()
-			}
-		}
-	}
-	cfg.BroadcastListen = false
+	cfg.BroadcastListen = options.observability
+	cfg.ObserveFirstEnabled = false
+	cfg.SemanticCachePath = filepath.Join(t.TempDir(), "cache.json")
 	cfg.ScanOnStart = options.scanOnStart
 	cfg.ScanInterval = time.Hour
+	cfg.StartupProbeTargets = []byte{connectedSiteAddresses.heatSource}
 	cfg.RuntimeStatePath = statePath
 	cfg.InstanceGUID = rccGUID
 	cfg.InstanceGUIDSource = "runtime_state"
@@ -294,12 +224,47 @@ func runRCCLifecycle(t *testing.T, options rccLifecycleOptions) rccLifecycleResu
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, cfg) }()
 	var runErr error
-	select {
-	case runErr = <-done:
-	case <-time.After(3 * rccFailSafe):
-		t.Fatalf("runGatewayLifecycle did not return; trace so far: %s", recorder.joined())
+	exited := false
+	if options.dial == rccDialHealthyAfterRelease && options.scanOnStart && options.cancelAt != "http" {
+		awaitConnectedCondition(t, ctx, "owned startup scan after HTTP", func() bool {
+			select {
+			case runErr = <-done:
+				exited = true
+				return true
+			case <-httpReady:
+				if endpoint.requestCount(1, scriptRequestStart) == 0 {
+					return false
+				}
+				scan, err := heatingFactory().StartupScanSignals(heatingInstanceKey)
+				if err != nil {
+					return false
+				}
+				select {
+				case <-scan.FirstPassDone:
+					return true
+				default:
+					return false
+				}
+			default:
+				return false
+			}
+		})
+		if !exited {
+			recorder.add("owned_discovery_scan")
+			cancel()
+		}
 	}
-	return rccLifecycleResult{events: recorder.joined(), runErr: runErr, dialCalls: dialCalls.Load()}
+	if !exited {
+		select {
+		case runErr = <-done:
+		case <-time.After(3 * rccFailSafe):
+			t.Fatalf("runGatewayLifecycle did not return; trace so far: %s", recorder.joined())
+		}
+	}
+	if options.dial != rccDialHealthyAfterRelease && endpoint.requestCount(1, scriptRequestStart) != 0 {
+		recorder.add("unexpected_owned_scan")
+	}
+	return rccLifecycleResult{events: recorder.joined(), runErr: runErr, dialCalls: int32(endpoint.sessionCount())}
 }
 
 func rccErr(err error) string {
@@ -312,19 +277,19 @@ func rccErr(err error) string {
 // TestRuntimeControlCharacterizationLifecycleOrderingHealthy pins the startup
 // order for a delayed but healthy eBUS endpoint with startup scan enabled.
 func TestRuntimeControlCharacterizationLifecycleOrderingHealthy(t *testing.T) {
-	result := runRCCLifecycle(t, rccLifecycleOptions{dial: rccDialHealthyAfterRelease, scanOnStart: true, cancelAt: "background", releaseDialAtHTTP: true})
+	result := runRCCLifecycle(t, rccLifecycleOptions{dial: rccDialHealthyAfterRelease, scanOnStart: true, releaseDialAtHTTP: true})
 	requireRCCPinned(t, []rccPinned{
 		{
 			label: "startup order",
 			got:   result.events,
 			want: "release_checker(runtime_state=absent)" +
-				" -> observe_first_wiring(runtime_state=present(guid=configured) ebus_transport_prepared=true)" +
-				" -> http_shell(runtime_state=present(guid=configured) construction_started=true transport=driver_unavailable admitted=false schedule_write=source selection not active)" +
-				" -> discovery_scan(admitted=false) -> background_full_scan",
+				" -> owned_transport(runtime_state=present(guid=configured))" +
+				" -> http_shell(runtime_state=present(guid=configured) construction_started=true gateway_bus=false admitted=false schedule_write=source selection not active)" +
+				" -> owned_discovery_scan",
 			changesBy: "1a.2 registry seam or 1b durable control reorders sidecars, runtime-state load, driver start, HTTP shell or the WaitRunning-gated scan phase",
 		},
 		{label: "run result", got: rccErr(result.runErr), want: "nil", changesBy: "1b durable control returns a service-level stop error"},
-		{label: "dial attempts", got: fmt.Sprint(result.dialCalls), want: "1", changesBy: "1b durable control dials more than once for a healthy first generation"},
+		{label: "dial attempts", got: fmt.Sprint(result.dialCalls), want: "1", changesBy: "the owning driver opens more than one connection with passive observation disabled"},
 	})
 }
 
@@ -332,8 +297,8 @@ func TestRuntimeControlCharacterizationLifecycleOrderingHealthy(t *testing.T) {
 // HTTP-shell-first behaviour when eBUS construction is slow or failing.
 func TestRuntimeControlCharacterizationSlowAndFailingBootstrapShell(t *testing.T) {
 	const shellPrefix = "release_checker(runtime_state=absent)" +
-		" -> observe_first_wiring(runtime_state=present(guid=configured) ebus_transport_prepared=true)" +
-		" -> http_shell(runtime_state=present(guid=configured) construction_started=true transport=driver_unavailable admitted=false schedule_write=source selection not active)"
+		" -> owned_transport(runtime_state=present(guid=configured))" +
+		" -> http_shell(runtime_state=present(guid=configured) construction_started=true gateway_bus=false admitted=false schedule_write=source selection not active)"
 	cases := []struct {
 		name      string
 		options   rccLifecycleOptions
@@ -342,13 +307,13 @@ func TestRuntimeControlCharacterizationSlowAndFailingBootstrapShell(t *testing.T
 	}{
 		{
 			name:      "slow_construction_scan_on_start_canceled_before_running",
-			options:   rccLifecycleOptions{dial: rccDialBlockedUntilCanceled, scanOnStart: true, cancelAt: "http"},
+			options:   rccLifecycleOptions{dial: rccDialBlockedUntilCanceled, scanOnStart: true},
 			want:      shellPrefix,
 			changesBy: "1b durable control starts the semantic poller or scans without waiting for the first RUNNING generation (WaitRunning gate today returns before any scan work when canceled)",
 		},
 		{
 			name:      "failing_construction_scan_on_start_canceled_before_running",
-			options:   rccLifecycleOptions{dial: rccDialFailing, scanOnStart: true, cancelAt: "http"},
+			options:   rccLifecycleOptions{dial: rccDialFailing, scanOnStart: true},
 			want:      shellPrefix,
 			changesBy: "1b durable control changes WaitRunning gating while the driver is in BACKOFF",
 		},
@@ -357,7 +322,7 @@ func TestRuntimeControlCharacterizationSlowAndFailingBootstrapShell(t *testing.T
 			// admitted generation, so a failing endpoint runs none of it
 			// with or without startup scan; the shell still starts.
 			name:      "failing_construction_without_startup_scan",
-			options:   rccLifecycleOptions{dial: rccDialFailing, scanOnStart: false, cancelAt: "http"},
+			options:   rccLifecycleOptions{dial: rccDialFailing, scanOnStart: false},
 			want:      shellPrefix,
 			changesBy: "a later change runs post-start eBUS work without an admitted generation",
 		},

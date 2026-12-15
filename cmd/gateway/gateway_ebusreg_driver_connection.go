@@ -82,23 +82,7 @@ func (connection *heatingConnection) publish(api *gatewayAPIComposition, scanRel
 	if err := factory.AttachDocumentSink(heatingInstanceKey, &connection.sink); err != nil {
 		return err
 	}
-	if passiveObserveFirstConfigured(*api.cfg) && api.deduplicator != nil {
-		var lane interface {
-			AttachLentLane(func(any) error, func(any)) func()
-		} = api.deduplicator
-		if err := factory.AttachLentPassive(heatingInstanceKey, lane.AttachLentLane); err != nil {
-			return err
-		}
-	}
-	store := api.busObservability
-	if store != nil {
-		if err := factory.AttachLentWatchEfficiency(heatingInstanceKey, func(doc []byte) {
-			logHeatingFailure("read metrics", gatewaycore.ObserveLentWatchRead(store, doc))
-		}, func(doc []byte) {
-			logHeatingFailure("direct apply metrics", gatewaycore.ObserveLentWatchDirectApply(store, doc))
-		}); err != nil {
-			return err
-		}
+	if store := api.busObservability; store != nil {
 		connection.passive = func() string {
 			return store.Snapshot().Summary.Status.Capability.PassiveState
 		}
@@ -114,41 +98,6 @@ func (connection *heatingConnection) publish(api *gatewayAPIComposition, scanRel
 	connection.busView.Store(api.builder)
 	close(connection.ready)
 	return nil
-}
-
-func heatingHostInstance(cfg gatewaycore.Config, enabled bool) gatewayHostInstance {
-	transportConfig := cfg.TransportConfig
-	transport, err := json.Marshal(map[string]any{
-		"protocol": transportConfig.Protocol, "network": transportConfig.Network, "address": transportConfig.Address,
-		"read_timeout": transportConfig.ReadTimeout.String(), "write_timeout": transportConfig.WriteTimeout.String(),
-		"dial_timeout": transportConfig.DialTimeout.String(),
-	})
-	if err != nil {
-		panic(err)
-	}
-	options, err := json.Marshal(map[string]any{
-		"scan": false, "semantic_cache_path": cfg.SemanticCachePath,
-		"state_interval": cfg.SemanticStateInterval.String(), "config_interval": cfg.SemanticConfigInterval.String(),
-		"discovery_interval": cfg.SemanticDiscoveryInterval.String(), "energy_interval": cfg.SemanticEnergyInterval.String(),
-		"request_timeout": cfg.SemanticRequestTimeout.String(), "dhw_stale_ttl": cfg.SemanticDHWStaleTTL.String(),
-		"regulator_recheck_interval":         cfg.SemanticRegulatorRecheckInterval.String(),
-		"regulator_absence_grace":            cfg.SemanticRegulatorAbsenceGrace.String(),
-		"read_breaker_open_cooldown":         cfg.SemanticReadBreakerOpenCooldown.String(),
-		"read_breaker_failure_budget":        cfg.SemanticReadBreakerFailureBudget,
-		"read_breaker_half_open_probe_limit": cfg.SemanticReadBreakerHalfOpenProbeLimit,
-		"zone_presence_miss_threshold":       cfg.SemanticZonePresenceMissThreshold,
-		"zone_presence_hit_threshold":        cfg.SemanticZonePresenceHitThreshold,
-		"observe_first":                      cfg.ObserveFirstEnabled, "passive_state_direct_apply": cfg.PassiveStateDirectApply,
-		"passive_config_direct_apply": cfg.PassiveConfigDirectApply, "external_write_policy": cfg.ExternalWritePolicy,
-		"broadcast_listen": cfg.BroadcastListen,
-	})
-	if err != nil {
-		panic(err)
-	}
-	return gatewayHostInstance{
-		Kind: heatingKind, Instance: heatingInstanceKey, Enabled: enabled, Options: options,
-		Transport: transport, statusID: heatingStatusID,
-	}
 }
 
 var heatingRef = life.Ref{Driver: driver.DriverKind(heatingKind), Instance: heatingInstanceKey}

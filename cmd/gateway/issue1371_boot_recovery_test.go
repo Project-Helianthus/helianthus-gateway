@@ -15,19 +15,17 @@ package main
 // same, and an operator RESTART during the boot backoff recovers at once.
 //
 // The process tests drive the production composition against the scripted
-// loopback endpoint of issue1367_recovery_test.go, with the production retry
-// policy and the injected manager clock of issue1369_persistent_recovery_test.go.
-// The budget test composes the same manager, bridge, service and watch with a
-// narrowed service budget, which the process composition does not expose.
+// loopback endpoint and the host's production retry policy. The budget
+// characterization uses an isolated controller and service with a narrowed
+// operation budget.
 
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net"
-	"strings"
+	"regexp"
 	"sync"
 	"testing"
 	"time"
@@ -38,175 +36,47 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 )
 
-// issue1371BootSchedule is the start line of a boot refused by the endpoint.
-const issue1371BootSchedule = `ebus.primary: start attempt 1 failed (class=dial_refused, error="connect: connection refused"); recovery continues while desired RUNNING (5 fast attempts, then backoff from 1s doubling to 5m0s)`
-
-// withIssue1371Seams installs the #1369 seams and a retry wait that, before
-// the #1369 wait, waits for the process (the opening START schedules its
-// first retry before the HTTP shell, and so the process, is up) and for the
-// BACKOFF line of the scheduled attempt, so the log order of each attempt is
-// deterministic.
-func withIssue1371Seams(t *testing.T, clock *issue1369Clock, logs *issue1367Logs) {
-	t.Helper()
-	withIssue1369Seams(t, clock)
-	ebusDriverRetryClock.wait = func(ctx context.Context, delay time.Duration) bool {
-		deadline := time.Now().Add(3 * rctlBound)
-		for clock.process.Load() == nil {
-			if ctx.Err() != nil || time.Now().After(deadline) {
-				return false
-			}
-			time.Sleep(time.Millisecond)
-		}
-		if retry := clock.process.Load().control.driver.Snapshot().Retry; retry != nil {
-			line := fmt.Sprintf("ebus.primary: lifecycle BACKOFF (reason=RETRY_SCHEDULED, next_attempt=%d, next_attempt_at=%s,",
-				retry.Attempt, retry.NotBeforeUTC.UTC().Format(ebusRecoveryTimeLayout))
-			for !strings.Contains(logs.text(), line) && ctx.Err() == nil && time.Now().Before(deadline) {
-				time.Sleep(time.Millisecond)
-			}
-		}
-		return clock.wait(ctx, delay)
-	}
-}
-
-func startIssue1371Process(t *testing.T, clock *issue1369Clock, endpoint *issue1367Endpoint, protocol ebusgateway.TransportProtocol) *rctlProcess {
-	t.Helper()
-	process := startIssue1367Process(t, endpoint, protocol)
-	clock.process.Store(process)
-	return process
-}
-
-// issue1371RequireOneEpoch asserts the boot's observed events: no FAILED,
-// one lifecycle correlation throughout (no restart), a BACKOFF, and RUNNING
-// only as the final event once the endpoint is up (want RUNNING), never
-// while it is down.
-func issue1371RequireOneEpoch(t *testing.T, process *rctlProcess, want drivermanager.ObservedState) runtimecontrol.Event {
-	t.Helper()
-	var events []runtimecontrol.Event
-	for _, event := range issue1367ObservedSince(process, 0) {
-		if event.Epoch != "" {
-			events = append(events, event)
-		}
-	}
-	if len(events) == 0 || events[len(events)-1].ObservedState != want {
-		t.Fatalf("observed events = %+v; want the last one %s", events, want)
-	}
-	backoff, running := false, 0
-	for _, event := range events {
-		if event.ObservedState == drivermanager.ObservedFailed {
-			t.Fatalf("the boot published a terminal state: %+v", events)
-		}
-		if event.ObservedState == drivermanager.ObservedRunning {
-			running++
-		}
-		if event.Epoch != events[0].Epoch || event.Generation != events[0].Generation {
-			t.Fatalf("the boot changed the lifecycle correlation (a restart): %+v", events)
-		}
-		backoff = backoff || event.ObservedState == drivermanager.ObservedBackoff
-	}
-	if !backoff {
-		t.Fatalf("observed events = %+v; want the boot BACKOFF", events)
-	}
-	if wantRunning := map[bool]int{true: 1, false: 0}[want == drivermanager.ObservedRunning]; running != wantRunning {
-		t.Fatalf("observed events = %+v; want %d RUNNING (RUNNING only once the endpoint is up)", events, wantRunning)
-	}
-	return events[0]
-}
-
 func TestIssue1371DownAtBootBacksOffThenRunsWhenTheEndpointAppears(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		protocol ebusgateway.TransportProtocol
-		stream   bool
-	}{
-		{"adapter_direct", ebusgateway.TransportAdapterDirect, true},
-		{"proxy_class", ebusgateway.TransportENH, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			clock := newIssue1369Clock(issue1369NoJitter)
-			logs := captureIssue1367Logs(t)
-			withIssue1371Seams(t, clock, logs)
-			endpoint := newIssue1367Endpoint(t, tc.stream)
+	for _, class := range processClasses {
+		t.Run(class.name, func(t *testing.T) {
+			logs := captureProcessLogs(t)
+			endpoint := newScriptedEndpoint(t, class.stream)
+			endpoint.refuseArbitration.Store(true)
 			endpoint.refuse()
-
-			// The adapter stays down through the five fast attempts and the
-			// first persistent one; the service view is inspected while the
-			// sixth waits, and the adapter appears before the seventh.
-			const pauseAt, healAt = 6, 7
-			paused, resume := make(chan struct{}), make(chan struct{})
-			var release sync.Once
-			clock.setOnRetry(func(attempt int) issue1369Action {
-				switch attempt {
-				case pauseAt:
-					close(paused)
-					<-resume
-				case healAt:
-					endpoint.open()
-				}
-				return issue1369Proceed
+			p := startEbusregProcess(t, logs, endpoint, class.protocol, map[string]any{"request_timeout": "100ms"})
+			first := p.waitBackoff(1)
+			p.requireRecoveringView(first, 1)
+			const persistent, healAt = 6, 7
+			waiting := p.waitBackoff(persistent)
+			p.requireRecoveringView(waiting, persistent)
+			if waiting.Epoch != first.Epoch || waiting.DesiredRevision != first.DesiredRevision {
+				t.Fatalf("boot recovery changed epoch or desired revision: first %+v, persistent %+v", first, waiting)
+			}
+			logs.waitMatch(t, 0, p.backoff(persistent))
+			logs.onLine(p.attemptFailed(persistent, regexp.QuoteMeta(processRefused)), endpoint.open)
+			p.requireRecoveredView(first, 0)
+			lines := []string{p.bootFailureLine(regexp.QuoteMeta(processRefused))}
+			failed := make([][2]string, persistent)
+			for i := range failed {
+				failed[i] = [2]string{"dial_refused", regexp.QuoteMeta(processRefused)}
+			}
+			lines = append(lines, p.attempts("retry_after_dial_refused", failed...)...)
+			logs.requireOrdered(t, 0, lines...)
+			requireRecoveryMemberLines(t, logs, endpoint, healAt)
+			if logs.count(p.literal("start attempt 2")) != 0 {
+				t.Fatalf("the boot recovery logged a second start:\n%s", logs.relevant(primaryHeatingDriverID))
+			}
+			p.requireBackoffSchedule(0)
+			waitOwnedBusRead(t, "adapter information request on the recovered session", func() bool {
+				return endpoint.requestCount(1, scriptRequestInfo) != 0
 			})
-			process := startIssue1371Process(t, clock, endpoint, tc.protocol)
-			t.Cleanup(func() { release.Do(func() { close(resume) }) })
-			select {
-			case <-paused:
-			case <-time.After(3 * rctlBound):
-				t.Fatalf("the boot recovery never reached attempt %d; recovery log:\n%s", pauseAt, issue1367RecoveryLines(logs.text()))
-			}
-
-			waiting := process.status()
-			schedule := process.control.driver.Snapshot()
-			if waiting.ObservedState != drivermanager.ObservedBackoff || waiting.Reason != drivermanager.ReasonRetryScheduled ||
-				waiting.NextAttempt != pauseAt || schedule.Retry == nil || !waiting.NextAttemptUTC.Equal(schedule.Retry.NotBeforeUTC) {
-				t.Fatalf("service view while down = %+v (manager %+v); want BACKOFF/RETRY_SCHEDULED with next attempt %d", waiting, schedule.Retry, pauseAt)
-			}
-			if waiting.DesiredState != runtimecontrol.DesiredRunning || waiting.SafetyQuarantined {
-				t.Fatalf("service view while down = %+v; want desired RUNNING, not quarantined", waiting)
-			}
-			if !schedule.Retry.Persistent || schedule.Retry.BudgetRemaining != 0 || schedule.DesiredState != drivermanager.DesiredRunning {
-				t.Fatalf("manager schedule = %+v desired %s; want the persistent phase while desired RUNNING", schedule.Retry, schedule.DesiredState)
-			}
-			requireIssue1367List(t, process, drivermanager.ObservedBackoff, drivermanager.ReasonRetryScheduled)
-			if got, reason := portalConfigReadbackStatus(waiting); got != "pending" || reason != "backoff" {
-				t.Fatalf("Portal readback while down = %s/%s; want pending/backoff", got, reason)
-			}
-			if got := process.adapterStatus(); got != adapterStatusUnavailable {
-				t.Fatalf("adapter status while down = %q; want %q", got, adapterStatusUnavailable)
-			}
-			issue1371RequireOneEpoch(t, process, drivermanager.ObservedBackoff)
-			release.Do(func() { close(resume) })
-
-			status := waitIssue1367Status(t, process, drivermanager.ObservedRunning, drivermanager.ReasonNone, logs)
-			retries := clock.recorded()
-			if len(retries) != healAt {
-				t.Fatalf("scheduled retries = %d; want %d", len(retries), healAt)
-			}
-			issue1369RequireSchedule(t, retries, waiting.DesiredRevision, issue1369NoJitter)
-			if status.NextAttempt != 0 || !status.NextAttemptUTC.IsZero() || status.DesiredRevision != waiting.DesiredRevision {
-				t.Fatalf("running view = %+v; want no schedule and the unchanged desired revision %d (no restart)", status, waiting.DesiredRevision)
-			}
-			if got, reason := portalConfigReadbackStatus(status); got != "effective" || reason != "running" {
-				t.Fatalf("Portal readback once up = %s/%s; want effective/running", got, reason)
-			}
-			requireIssue1367List(t, process, drivermanager.ObservedRunning, drivermanager.ReasonNone)
 			if endpoint.sessionCount() != 1 {
-				t.Fatalf("endpoint sessions = %d; want the one that came up", endpoint.sessionCount())
+				t.Fatalf("expected the recovered adapter alone to answer the host, got %d sessions", endpoint.sessionCount())
 			}
-			requireIssue1367Version(t, process, 1)
-			issue1371RequireOneEpoch(t, process, drivermanager.ObservedRunning)
-
-			running := process.control.driver.Snapshot()
-			lines := []string{issue1371BootSchedule}
-			lines = append(lines, issue1369AttemptLines(retries, healAt-1, "retry_after_dial_refused")...)
-			lines = append(lines,
-				fmt.Sprintf("ebus.primary: recovery attempt %d reconnected (generation=%d); awaiting admission", healAt, running.Generation),
-				fmt.Sprintf("ebus.primary: recovered on attempt %d (generation=%d)", healAt, running.Generation),
-				fmt.Sprintf("ebus.primary: lifecycle RUNNING (generation=%d, recovered)", running.Generation))
-			logs.requireOrdered(t, lines...)
-			if logs.count("ebus.primary: lifecycle FAILED") != 0 || logs.count("ebus.primary: start attempt 2") != 0 {
-				t.Fatalf("the boot recovery logged a terminal state or a second start:\n%s", issue1367RecoveryLines(logs.text()))
-			}
-			issue1369RequireNoEndpointInRecoveryLines(t, logs, endpoint)
+			p.requireClean()
 		})
 	}
 }
@@ -217,76 +87,48 @@ func TestIssue1371DownAtBootBacksOffThenRunsWhenTheEndpointAppears(t *testing.T)
 // retryable handshake failure (TestIssue1373FailedInitHandshakeAtBootEntersRecoveryAndRuns).
 
 func TestIssue1371RestartDuringBootBackoffRecoversAndResetsSchedule(t *testing.T) {
-	clock := newIssue1369Clock(issue1369NoJitter)
-	logs := captureIssue1367Logs(t)
-	withIssue1371Seams(t, clock, logs)
-	endpoint := newIssue1367Endpoint(t, false)
+	logs := captureProcessLogs(t)
+	endpoint := newScriptedEndpoint(t, false)
+	endpoint.refuseArbitration.Store(true)
 	endpoint.refuse()
-
-	// The sixth attempt is due in the persistent phase; its wait holds like a
-	// delay of minutes until something cancels it.
-	const blockAt = 6
-	clock.setOnRetry(func(attempt int) issue1369Action {
-		if attempt == blockAt {
-			return issue1369Block
-		}
-		return issue1369Proceed
-	})
-	process := startIssue1371Process(t, clock, endpoint, ebusgateway.TransportENH)
-	clock.waitBlocked(t, blockAt, logs)
-	waiting := process.status()
-	if waiting.ObservedState != drivermanager.ObservedBackoff || waiting.NextAttempt != blockAt {
-		t.Fatalf("service view = %+v; want BACKOFF with next attempt %d", waiting, blockAt)
+	p := startEbusregProcess(t, logs, endpoint, processClasses[1].protocol, map[string]any{"request_timeout": "100ms"})
+	boot := p.waitBackoff(1)
+	const persistent = 6
+	waiting := p.waitBackoff(persistent)
+	p.requireRecoveringView(waiting, persistent)
+	if waiting.Epoch != boot.Epoch || waiting.DesiredRevision != boot.DesiredRevision {
+		t.Fatalf("boot recovery changed epoch or desired revision: first %+v, persistent %+v", boot, waiting)
 	}
-	boot := issue1371RequireOneEpoch(t, process, drivermanager.ObservedBackoff)
 
-	// The adapter is back; the operator does not wait for the backoff.
+	// Restart while the first persistent retry is still waiting.
 	endpoint.open()
-	process.decide(runtimecontrol.MethodRestart)
-	restarted := waitIssue1367Status(t, process, drivermanager.ObservedRunning, drivermanager.ReasonNone, logs)
-	if restarted.DesiredRevision <= waiting.DesiredRevision || restarted.NextAttempt != 0 {
-		t.Fatalf("restarted view = %+v; want a new desired revision after %d and no schedule", restarted, waiting.DesiredRevision)
-	}
-	// The retry goroutine counts the canceled wait after the cancel, which is
-	// not ordered before the RUNNING of the restarted generation.
-	clock.waitReleased(t, 1, logs)
-	if len(clock.recorded()) != blockAt || logs.count(fmt.Sprintf("ebus.primary: recovery attempt %d ", blockAt)) != 0 {
-		t.Fatalf("the boot recovery went on after the RESTART: %d retries\n%s", len(clock.recorded()), issue1367RecoveryLines(logs.text()))
-	}
-	events := issue1367ObservedSince(process, 0)
-	if last := events[len(events)-1]; last.Epoch == boot.Epoch {
-		t.Fatalf("RESTART kept the boot epoch %s", boot.Epoch)
-	}
-	if endpoint.sessionCount() != 1 {
-		t.Fatalf("endpoint sessions = %d; want one", endpoint.sessionCount())
-	}
-	requireIssue1367Version(t, process, 1)
-
-	// The RESTART reset the schedule: the next loss opens a new series at the
-	// first fast attempt with the full budget and the first delay.
-	restartedGeneration := process.control.driver.Snapshot().Generation
-	clock.setOnRetry(func(attempt int) issue1369Action {
-		if attempt == 2 {
-			endpoint.open()
-		}
-		return issue1369Proceed
+	p.decide(life.MethodRestart, waiting.DesiredRevision)
+	restarted := p.waitStatus("RUNNING in the replacement epoch", func(s life.Status) bool {
+		return s.ObservedState == life.ObservedRunning && s.DesiredRevision > waiting.DesiredRevision
 	})
+	if restarted.Epoch == boot.Epoch || restarted.NextAttempt != 0 || !restarted.NextAttemptUTC.IsZero() {
+		t.Fatalf("restarted status = %+v, want a new epoch with no schedule", restarted)
+	}
+	requireRecoveryMemberLines(t, logs, endpoint, persistent-1)
+	if endpoint.sessionCount() != 1 {
+		t.Fatalf("restart opened %d sessions, want 1", endpoint.sessionCount())
+	}
+	p.requireBackoffSchedule(0)
+
+	offset := len(logs.text())
+	logs.onLine(p.attemptFailed(1, regexp.QuoteMeta(processRefused)), endpoint.open)
 	endpoint.refuse()
 	endpoint.drop()
-	issue1367DetectProxyLoss(t, process, logs)
-	retries := clock.waitRetries(t, blockAt+2, logs)[blockAt:]
-	waitIssue1367Status(t, process, drivermanager.ObservedRunning, drivermanager.ReasonNone, logs)
-	issue1369RequireSchedule(t, retries, restarted.DesiredRevision, issue1369NoJitter)
-	if retries[0].delay != time.Second || retries[1].delay != 2*time.Second {
-		t.Fatalf("delays after the RESTART = %s, %s; want the fast schedule from 1s", retries[0].delay, retries[1].delay)
+	p.requireRecoveringView(p.waitBackoff(1), 1)
+	p.requireRecoveringView(p.waitBackoff(2), 2)
+	p.requireRecoveredView(restarted, offset)
+	logs.requireOrdered(t, offset, p.literal("connection lost (reason=transport_closed, generation=")+`\d+`+regexp.QuoteMeta("); "+processSchedule))
+	logs.requireOrdered(t, offset, p.attempts("transport_closed", [2]string{"dial_refused", regexp.QuoteMeta(processRefused)})...)
+	p.requireBackoffSchedule(offset)
+	if endpoint.sessionCount() != 2 {
+		t.Fatalf("recovery left %d sessions, want the restart and recovery sessions", endpoint.sessionCount())
 	}
-	logs.requireOrdered(t,
-		issue1371BootSchedule,
-		fmt.Sprintf("ebus.primary: connection lost (reason=transport_closed, generation=%d)", restartedGeneration),
-		"ebus.primary: recovery attempt 1 (reason=transport_closed, phase=fast)",
-		"ebus.primary: recovery attempt 2 (reason=retry_after_dial_refused, phase=fast)",
-		"ebus.primary: recovered on attempt 2 (generation=")
-	requireIssue1367Version(t, process, endpoint.sessionCount())
+	p.requireClean()
 }
 
 // issue1371Stack is the manager, bridge, service and manager watch of the
@@ -405,8 +247,7 @@ func TestIssue1371OperationBudgetBoundsOnlyTheOpeningAttempt(t *testing.T) {
 	const budget = 300 * time.Millisecond
 
 	t.Run("recovery outlives the budget", func(t *testing.T) {
-		clock := newIssue1369Clock(issue1369NoJitter)
-		withIssue1369Seams(t, clock)
+		withIssue1369Seams(t)
 		logs := captureIssue1367Logs(t)
 		gate := make(chan struct{})
 		var release sync.Once
@@ -470,8 +311,7 @@ func TestIssue1371OperationBudgetBoundsOnlyTheOpeningAttempt(t *testing.T) {
 	})
 
 	t.Run("opening attempt in flight past the budget", func(t *testing.T) {
-		clock := newIssue1369Clock(issue1369NoJitter)
-		withIssue1369Seams(t, clock)
+		withIssue1369Seams(t)
 		logs := captureIssue1367Logs(t)
 		dialed := make(chan struct{}, 1)
 		cfg := issue1371ENHConfig("adapter.invalid:9999")

@@ -22,6 +22,15 @@ type ExplorerBus interface {
 	Send(ctx context.Context, frame protocol.Frame) (*protocol.Frame, error)
 }
 
+// ExplorerReads performs the admitted instance's read operations.
+type ExplorerReads interface {
+	Group(context.Context, byte, byte, byte, byte) ([]byte, error)
+	Instance(context.Context, byte, byte, byte, byte, byte) ([]byte, error)
+	Register(context.Context, byte, byte, byte, byte, byte, uint16) ([]byte, error)
+	SettingsRegister(context.Context, byte, byte, byte, uint16) ([]byte, error)
+	Identification(context.Context, byte, byte, byte) ([]byte, error)
+}
+
 // ErrExplorerSourceUnavailable means no current-session eBUS source is
 // admitted for Explorer traffic. Callers must surface this as unavailable and
 // must not fall back to a configured or historical source address.
@@ -124,6 +133,7 @@ type explorerStore struct {
 	mu             sync.Mutex
 	current        *ExplorerScanState
 	bus            ExplorerBus
+	reads          ExplorerReads
 	sourceProvider func() (byte, bool)
 	cancel         context.CancelFunc
 
@@ -181,6 +191,20 @@ func (bus admittedExplorerBus) Send(ctx context.Context, frame protocol.Frame) (
 
 func (es *explorerStore) sendWithRetry(ctx context.Context, frame protocol.Frame) (*protocol.Frame, error) {
 	return explorerSendWithRetry(ctx, admittedExplorerBus{store: es}, frame)
+}
+
+func (es *explorerStore) readWithRetry(ctx context.Context, frame protocol.Frame, read func(context.Context, byte) ([]byte, error)) (*protocol.Frame, error) {
+	if es.reads == nil {
+		return es.sendWithRetry(ctx, frame)
+	}
+	return retryExplorerRead(ctx, func(ctx context.Context) (*protocol.Frame, error) {
+		source, err := es.resolveSource(frame.Source)
+		if err != nil {
+			return nil, err
+		}
+		data, err := read(ctx, source)
+		return &protocol.Frame{Data: data}, err
+	})
 }
 
 func cloneExplorerScanState(state *ExplorerScanState) *ExplorerScanState {
@@ -661,7 +685,9 @@ func (es *explorerStore) readB524GroupDescriptor(ctx context.Context, target, so
 		Data:      []byte{opcode, 0x00, group, 0x00, 0x00, 0x00},
 	}
 
-	resp, err := es.sendWithRetry(ctx, frame)
+	resp, err := es.readWithRetry(ctx, frame, func(ctx context.Context, admitted byte) ([]byte, error) {
+		return es.reads.Group(ctx, admitted, target, opcode, group)
+	})
 	if err != nil {
 		return 0, err
 	}
@@ -693,7 +719,9 @@ func (es *explorerStore) probeInstance(ctx context.Context, target, source, opco
 		Data:      []byte{opcode, 0x00, group, instance, 0x00, 0x00},
 	}
 
-	resp, err := es.sendWithRetry(ctx, frame)
+	resp, err := es.readWithRetry(ctx, frame, func(ctx context.Context, admitted byte) ([]byte, error) {
+		return es.reads.Instance(ctx, admitted, target, opcode, group, instance)
+	})
 	if err != nil {
 		return false, err
 	}
@@ -726,7 +754,9 @@ func (es *explorerStore) readB524Register(ctx context.Context, target, source, o
 		Data:      []byte{opcode, 0x00, group, instance, byte(addr), byte(addr >> 8)},
 	}
 
-	resp, err := es.sendWithRetry(ctx, frame)
+	resp, err := es.readWithRetry(ctx, frame, func(ctx context.Context, admitted byte) ([]byte, error) {
+		return es.reads.Register(ctx, admitted, target, opcode, group, instance, addr)
+	})
 	if err != nil {
 		result.Error = err.Error()
 		return result, err
@@ -772,7 +802,9 @@ func (es *explorerStore) readB509Register(ctx context.Context, target, source by
 		Data:      []byte{opcode, byte(addr >> 8), byte(addr)},
 	}
 
-	resp, err := es.sendWithRetry(ctx, frame)
+	resp, err := es.readWithRetry(ctx, frame, func(ctx context.Context, admitted byte) ([]byte, error) {
+		return es.reads.SettingsRegister(ctx, admitted, target, opcode, addr)
+	})
 	if err != nil {
 		result.Error = err.Error()
 		return result, err
@@ -899,7 +931,9 @@ func (es *explorerStore) readScanID(ctx context.Context, target, source byte) (E
 			Secondary: 0x09,
 			Data:      []byte{qq},
 		}
-		resp, err := es.sendWithRetry(ctx, frame)
+		resp, err := es.readWithRetry(ctx, frame, func(ctx context.Context, admitted byte) ([]byte, error) {
+			return es.reads.Identification(ctx, admitted, target, qq)
+		})
 		if err != nil {
 			if errors.Is(err, ErrExplorerSourceUnavailable) {
 				return ExplorerScanIDResult{}, err
@@ -1290,10 +1324,16 @@ const (
 // explorerSendWithRetry sends a frame on the bus with retry logic.
 // Mirrors the retry pattern from semantic_vaillant.go readB524Value.
 func explorerSendWithRetry(ctx context.Context, bus ExplorerBus, frame protocol.Frame) (*protocol.Frame, error) {
+	return retryExplorerRead(ctx, func(ctx context.Context) (*protocol.Frame, error) {
+		return bus.Send(ctx, frame)
+	})
+}
+
+func retryExplorerRead(ctx context.Context, read func(context.Context) (*protocol.Frame, error)) (*protocol.Frame, error) {
 	var lastErr error
 	for attempt := 0; attempt < explorerMaxAttempts; attempt++ {
 		reqCtx, cancel := context.WithTimeout(ctx, explorerReadTimeout)
-		resp, err := bus.Send(reqCtx, frame)
+		resp, err := read(reqCtx)
 		cancel()
 
 		if err != nil {

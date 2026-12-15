@@ -425,6 +425,7 @@ func m71StartWith(t *testing.T, stateRoot string, opts m71Options) (*m71Process,
 	}
 
 	cfg := env.config()
+	configureOfflineProcessTransport(t, &cfg)
 	cfg.HTTPAddr = "127.0.0.1:0"
 	cfg.MDNSAdvertise = false
 	cfg.PortalConfigRoot = t.TempDir()

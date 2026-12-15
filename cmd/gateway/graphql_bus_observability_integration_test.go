@@ -4,16 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/Project-Helianthus/helianthus-ebusgo/protocol"
-	"github.com/Project-Helianthus/helianthus-ebusgo/transport"
 	"github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/releasecheck"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/mdns"
 )
@@ -86,61 +88,68 @@ func TestGraphQLBusObservabilityProviderAdapter_ParityWithMCPAdapter(t *testing.
 }
 
 func TestRun_WiresBusObservabilityIntoGraphQLQueries(t *testing.T) {
-	origWireObserveFirstObserversFn := wireObserveFirstObserversFn
-	origStartDiscoveryScanLoopFn := startDiscoveryScanLoopFn
-	origStartVaillantSemanticPollingFn := startVaillantSemanticPollingFn
-	origStartHTTPServerFn := startHTTPServerFn
-	startupAt := time.Date(2026, time.March, 12, 17, 45, 0, 0, time.UTC)
-	t.Cleanup(func() {
-		wireObserveFirstObserversFn = origWireObserveFirstObserversFn
-		startDiscoveryScanLoopFn = origStartDiscoveryScanLoopFn
-		startVaillantSemanticPollingFn = origStartVaillantSemanticPollingFn
-		startHTTPServerFn = origStartHTTPServerFn
-	})
-
-	wireObserveFirstObserversFn = func(cfg *ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
-		store := ebusgateway.NewBusObservabilityStore(*cfg)
-		store.SetStartupSurfaceProvider(func() *ebusgateway.BusObservabilityStartup {
-			return &ebusgateway.BusObservabilityStartup{
-				LastUpdatedAt: &startupAt,
-				Phase:         string(graphql.SemanticStartupPhaseLiveReady),
-				CacheEpoch:    1,
-				LiveEpoch:     3,
-			}
-		})
-		if err := store.OnBusEvent(protocol.BusEvent{
-			Kind: protocol.BusEventAttemptComplete,
-			Request: protocol.Frame{
-				Source:    0x08,
-				Target:    0x15,
-				Primary:   0xB5,
-				Secondary: 0x09,
-				Data:      []byte{0x03},
-			},
-			HasRequest: true,
-		}); err != nil {
-			t.Fatalf("OnBusEvent error = %v", err)
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := listener.Close(); err != nil {
+			t.Errorf("close test listener: %v", err)
 		}
-		return store, nil, nil
-	}
-	startDiscoveryScanLoopFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, activeTxnClassifier) startupScanSignals {
-		return startupScanSignals{}
-	}
-	startVaillantSemanticPollingFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.LiveSemanticProvider, *graphql.BroadcastHub, <-chan struct{}) *vaillantSemanticPoller {
-		return nil
-	}
+	}()
+	originalHTTP, originalRelease := startHTTPServerFn, startGatewayReleaseChecker
+	t.Cleanup(func() {
+		startHTTPServerFn, startGatewayReleaseChecker = originalHTTP, originalRelease
+	})
+	startGatewayReleaseChecker = func(*releasecheck.Checker, context.Context) {}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	startHTTPServerFn = func(_ context.Context, cfg ebusgateway.Config, gateway *ebusgateway.Gateway, builder *graphql.Builder, hub *graphql.BroadcastHub, semanticProvider graphql.SemanticProvider, scheduleWriter mcp.ScheduleWriter, _ mcp.ConfigWriter, busObservability *ebusgateway.BusObservabilityStore, _ *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
-		if busObservability == nil {
-			t.Fatal("busObservability = nil; want runtime wiring to pass the store")
+		if gateway != nil || busObservability == nil || !busObservability.HasOwnedBusSource() {
+			t.Fatal("control plane did not receive the instance-owned collector")
 		}
-		busObservability.RecordBusAdmissionTransition("active", 0x7F, 0x08, "active_probe_passed")
-		handler, err := graphql.NewInvokeHandler(builder, gateway.Registry, gateway.Router)
+		if err := listener.SetDeadline(time.Now().Add(scriptBound)); err != nil {
+			t.Fatal(err)
+		}
+		accept := func() *net.TCPConn {
+			t.Helper()
+			conn, err := listener.AcceptTCP()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			return conn
+		}
+		accept()
+		passive := accept()
+		waitOwnedBusRead(t, "passive endpoint", func() bool {
+			return busObservability.Snapshot().Summary.Status.Capability.TapConnected
+		})
+		event := testPassiveTransactionEvent(time.Time{}, 0x10, 0x08, 0xB5, 0x09)
+		symbols := append([]byte{scriptIdleSymbol}, escapeOwnedFixtureBytes(gatewayWireupFrameBytes(event.Request))...)
+		symbols = append(symbols, 0)
+		symbols = append(symbols, escapeOwnedFixtureBytes(gatewayWireupResponseSegmentBytes(event.Response.Data))...)
+		symbols = append(symbols, 0, scriptIdleSymbol)
+		if _, err := passive.Write(symbols); err != nil {
+			t.Fatal(err)
+		}
+		waitOwnedBusRead(t, "instance collector message", func() bool {
+			return busObservability.Snapshot().Summary.Messages.Count == 1
+		})
+		waitOwnedBusRead(t, "settled startup admission", func() bool {
+			summary := busObservability.Snapshot().Summary
+			return summary.Status.BusAdmission != nil && summary.Status.BusAdmission.State == "degraded"
+		})
+		waitOwnedBusRead(t, "active admission overlay", func() bool {
+			return busObservability.RecordBusAdmissionTransition("active", 0x7F, 0x08, "active_probe_passed")
+		})
+		handler, _, _, err := newHTTPControlPlaneGraphQLHandlers(builder, hub, func() (mcp.Registry, mcp.Invoker) {
+			return emptyMCPRegistry{}, nil
+		})
 		if err != nil {
-			t.Fatalf("NewInvokeHandler error = %v", err)
+			t.Fatal(err)
 		}
 
 		body := bytes.NewBufferString(`{"query":"{ bus_summary { last_updated_at messages { count capacity } status { last_updated_at transport_class publisher_cadence_sec publisher_cadence_source capability { active_supported } bus_admission { source_selection { state outcome selected_source companion_target reason active_probe { target status } retryable automatic_retry_scheduled next_action } } startup { last_updated_at phase cache_epoch live_epoch reason } feature_flags { last_updated_at } } } bus_messages(limit: 1) { count items { family source_address target_address } } }"}`)
@@ -309,9 +318,18 @@ func TestRun_WiresBusObservabilityIntoGraphQLQueries(t *testing.T) {
 	}
 
 	cfg := ebusgateway.DefaultConfig()
-	cfg.Transport = transport.NewLoopback()
+	cfg.TransportConfig.Protocol = ebusgateway.TransportTCPPlain
+	cfg.TransportConfig.Network = "tcp"
+	cfg.TransportConfig.Address = listener.Addr().String()
 	cfg.GraphQLPath = "/graphql"
-	cfg.BroadcastListen = false
+	cfg.BroadcastListen = true
+	cfg.ScanSource = 0
+	cfg.ScanSourceAuto = false
+	cfg.StateMinStabilitySeconds = ebusgateway.StartupAdmissionStateMinStabilitySecondsMin
+	cfg.MDNSAdvertise = false
+	cfg.PortalConfigRoot = t.TempDir()
+	cfg.SemanticCachePath = filepath.Join(cfg.PortalConfigRoot, "cache.json")
+	withRuntimeControlTestState(t, &cfg)
 	cfg.ScanOnStart = false
 	cfg.SemanticStateInterval = 7 * time.Minute
 

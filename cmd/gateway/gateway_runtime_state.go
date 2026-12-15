@@ -7,6 +7,7 @@ import (
 	"log"
 	"runtime/debug"
 	"sort"
+	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
@@ -16,6 +17,11 @@ import (
 )
 
 func initRuntimeStateManager(ctx context.Context, cfg ebusgateway.Config, buildInfo gatewayBuildInfo) (*runtimestate.Manager, *runtimestate.State) {
+	mgr, state, _ := loadGatewayRuntimeState(ctx, cfg, buildInfo)
+	return mgr, state
+}
+
+func loadGatewayRuntimeState(ctx context.Context, cfg ebusgateway.Config, buildInfo gatewayBuildInfo) (*runtimestate.Manager, *runtimestate.State, error) {
 	mgr := runtimestate.New(runtimestate.Options{
 		Path:         cfg.RuntimeStatePath,
 		GatewayBuild: gatewayBuildString(buildInfo),
@@ -31,9 +37,11 @@ func initRuntimeStateManager(ctx context.Context, cfg ebusgateway.Config, buildI
 	// meta.{schema_version, instance_guid, written_at} within ~1 s so the
 	// crash-before-first-periodic-persist window is closed. Provenance per
 	// AD27.
+	var identityErr error
 	if cfg.InstanceGUID != "" {
 		source := identitySourceFromCfg(cfg.InstanceGUIDSource)
 		if perr := mgr.EagerPersistInstanceGUID(ctx, cfg.InstanceGUID, source); perr != nil {
+			identityErr = perr
 			log.Printf("runtime_state: eager-persist instance_guid failed (continuing): %v", perr)
 		}
 	} else if perr := mgr.Flush(ctx); perr != nil {
@@ -44,7 +52,7 @@ func initRuntimeStateManager(ctx context.Context, cfg ebusgateway.Config, buildI
 		log.Printf("runtime_state: start failed (continuing without periodic persister): %v", serr)
 	}
 
-	return mgr, state
+	return mgr, state, identityErr
 }
 
 func projectGatewayReadiness(ebusProxyReadiness func() string, snapshot eebusRuntimeLifecycleSnapshot) portal.RuntimeReadiness {
@@ -86,7 +94,7 @@ func identitySourceFromCfg(raw string) runtimestate.IdentitySource {
 }
 
 // --- runtime control composition: durable store bridge, D5 adapter and
-// ebus.primary identity ---
+// primary identity ---
 //
 // internal/runtimecontrol may import neither internal/runtimestate nor the
 // semantic hub, so the production bridge from the J09 runtime_control
@@ -354,10 +362,10 @@ func (r *controlRecovery) ReadbackResolved() {
 	}
 }
 
-// errEBusPrimaryIdentityUnavailable reports that the configured owner
+// errPrimarySourceIdentityUnavailable reports that the configured owner
 // identity of ebus.primary (the persisted instance GUID) is missing, so no
 // source identity can be derived and the driver is withheld.
-var errEBusPrimaryIdentityUnavailable = errors.New("ebus.primary: no configured instance GUID; source identity unavailable")
+var errPrimarySourceIdentityUnavailable = errors.New("ebus.primary: no configured instance GUID; source identity unavailable")
 
 // ebusPrimarySourceID derives the stable configured source of ebus.primary
 // from its DriverID and the configured owner identity (the persisted
@@ -367,7 +375,7 @@ var errEBusPrimaryIdentityUnavailable = errors.New("ebus.primary: no configured 
 func ebusPrimarySourceID(instanceGUID string) (runtimecontrol.SourceID, error) {
 	guid, err := normalizeInstanceGUID(instanceGUID)
 	if err != nil || guid == "" {
-		return "", errEBusPrimaryIdentityUnavailable
+		return "", errPrimarySourceIdentityUnavailable
 	}
 	id, err := semhub.NativeID(semhub.KindSource, "ebus", primaryEBusDriverID, guid)
 	if err != nil {
@@ -428,4 +436,34 @@ func exactModuleVersion(version string) bool {
 		}
 	}
 	return true
+}
+
+func runtimeSourceHint(manager *runtimestate.Manager) func() (byte, bool) {
+	return func() (byte, bool) { return runtimestate.HintFromState(manager.State()) }
+}
+
+func knownRuntimeMembers(manager *runtimestate.Manager) []runtimestate.KnownBusMember {
+	current := manager.State().EBus
+	if current == nil {
+		return nil
+	}
+	return current.KnownBusMembers
+}
+
+func recordAdmittedSourceInRuntimeState(
+	mgr *runtimestate.Manager,
+	admittedSource byte,
+	companion byte,
+	selectionMethod runtimestate.SelectionMethod,
+	hasCompanion bool,
+) {
+	self := runtimestate.Self{
+		LastAdmittedSource: admittedSource,
+		LastAdmittedAt:     time.Now().UTC(),
+		SelectionMethod:    selectionMethod,
+	}
+	if hasCompanion {
+		self.CompanionTarget = &companion
+	}
+	mgr.UpdateSelf(self)
 }

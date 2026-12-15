@@ -154,8 +154,8 @@ func startEbusregProcess(t *testing.T, logs *processLogs, endpoint *scriptedEndp
 	cfg.TransportConfig.Address = endpoint.bound()
 	cfg.TransportConfig.Dial = nil
 	cfg.TransportConfig.DialTimeout = time.Second
+	cfg.ScanSource = 49
 	instance := heatingHostInstance(cfg, true)
-	instance.Transport = append(bytes.TrimSuffix(instance.Transport, []byte("}")), []byte(`,"scan_source":49}`)...)
 	merged := map[string]any{"scan": false, "startup_source_override": 49}
 	maps.Copy(merged, options)
 	var err error
@@ -254,7 +254,11 @@ func (p *ebusregProcess) backoff(next int) string {
 }
 
 func (p *ebusregProcess) attemptStart(attempt int, reason string) string {
-	return p.literal(fmt.Sprintf("recovery attempt %d (reason=%s, phase=fast)", attempt, reason))
+	phase := "fast"
+	if attempt > 5 {
+		phase = "persistent"
+	}
+	return p.literal(fmt.Sprintf("recovery attempt %d (reason=%s, phase=%s)", attempt, reason, phase))
 }
 
 func (p *ebusregProcess) attemptFailed(attempt int, fields string) string {
@@ -293,7 +297,7 @@ func (p *ebusregProcess) attempts(reason string, failed ...[2]string) []string {
 var backoffLine = regexp.MustCompile(`lifecycle BACKOFF \(reason=\S+, next_attempt=(\d+), next_attempt_at=(\S+), delay=(\S+), phase=(\w+)\)`)
 
 // requireBackoffSchedule asserts, for each BACKOFF line, the attempt ordinal,
-// the due time in UTC and a delay that fits the policy's fast schedule: the
+// the due time in UTC and a delay that fits the fast or persistent schedule: the
 // delay is the due time minus the clock of the watcher, so it is at most the
 // nominal delay of the attempt spread by the policy's jitter.
 func (p *ebusregProcess) requireBackoffSchedule(offset int) {
@@ -312,8 +316,15 @@ func (p *ebusregProcess) requireBackoffSchedule(offset int) {
 		if err != nil {
 			p.t.Fatal(err)
 		}
-		nominal := time.Second << (next - 1)
-		if next > 5 || delay < 0 || delay > nominal+nominal/5+100*time.Millisecond {
+		phase, ordinal, ceiling := "fast", next, 30*time.Second
+		if next > 5 {
+			phase, ordinal, ceiling = "persistent", next-5, 5*time.Minute
+		}
+		nominal := time.Second
+		for step := 1; step < ordinal && nominal < ceiling; step++ {
+			nominal = min(2*nominal, ceiling)
+		}
+		if next < 1 || match[4] != phase || delay < 0 || delay > min(nominal+nominal/5, ceiling)+100*time.Millisecond {
 			p.t.Fatalf("BACKOFF for attempt %d has delay %s; want within the jitter of %s", next, delay, nominal)
 		}
 	}
@@ -394,9 +405,10 @@ var processClasses = []processClass{
 // recoverAfterLoss loses the connection of a running instance, refuses the
 // dial of the first failures attempts and lets the next one through. It asserts
 // the log, the states and the schedule of the whole series.
-func recoverAfterLoss(t *testing.T, class processClass, stall bool, failures int) {
+func recoverAfterLoss(t *testing.T, class processClass, stall bool, failures int) *ebusregProcess {
 	logs := captureProcessLogs(t)
 	endpoint := newScriptedEndpoint(t, class.stream)
+	endpoint.refuseArbitration.Store(true)
 	p := startEbusregProcess(t, logs, endpoint, class.protocol, nil)
 	first := p.waitRunning()
 	logs.onLine(p.attemptFailed(failures, regexp.QuoteMeta(processRefused)), endpoint.open)
@@ -404,8 +416,13 @@ func recoverAfterLoss(t *testing.T, class processClass, stall bool, failures int
 	endpoint.refuse()
 	loseConnection(t, endpoint, stall)
 
-	waiting := p.waitBackoff(1)
-	p.requireRecoveringView(waiting, 1)
+	for attempt := 1; attempt <= failures+1; attempt++ {
+		waiting := p.waitBackoff(attempt)
+		p.requireRecoveringView(waiting, attempt)
+		if waiting.Epoch != first.Epoch || waiting.DesiredRevision != first.DesiredRevision {
+			t.Fatalf("retry %d changed the epoch or desired revision: %+v", attempt, waiting)
+		}
+	}
 	p.requireRecoveredView(first, offset)
 
 	failed := make([][2]string, failures)
@@ -419,6 +436,7 @@ func recoverAfterLoss(t *testing.T, class processClass, stall bool, failures int
 	if got := endpoint.sessionCount(); got != 2 {
 		t.Fatalf("endpoint sessions = %d; want the first and the reconnect", got)
 	}
+	return p
 }
 
 func TestEbusregRecoveryAdapterDirectStallRecoversThroughLoggedBackoff(t *testing.T) {
@@ -881,4 +899,62 @@ func TestEbusregFailedStartupUnitIsLoggedWithItsNativeGeneration(t *testing.T) {
 	if got := logs.count(regexp.QuoteMeta(want)); got != 1 {
 		t.Fatalf("the failed unit was logged %d times; want once", got)
 	}
+}
+
+func TestProcessOpensOneActiveAndOnePassiveConnection(t *testing.T) {
+	p := m57Start(t, m57Options{proxyTransport: true, passive: true})
+	p.waitObserved(nil)
+	defer func() {
+		if t.Failed() {
+			t.Logf("adapter connections: %d; active arbitration requests: %d", p.endpoint.sessionCount(), p.endpoint.requestCount(1, scriptRequestStart))
+		}
+	}()
+	m06Wait(t, func() bool {
+		return p.endpoint.sessionCount() >= 2 && p.endpoint.requestCount(1, scriptRequestStart) > 0
+	})
+	p.stopAndRequireJoined()
+	if count := p.endpoint.sessionCount(); count != 2 {
+		t.Fatalf("adapter connections: got %d, want one active and one passive", count)
+	}
+	if starts, sends := p.endpoint.requestCount(2, scriptRequestStart), p.endpoint.requestCount(2, scriptRequestSend); starts != 0 || sends != 0 {
+		t.Fatalf("passive connection sent %d starts and %d symbols", starts, sends)
+	}
+	if calls := p.hostDialAttempts.Load(); calls != 0 {
+		t.Fatalf("process attempted %d adapter dials outside the instance", calls)
+	}
+}
+
+func TestOwnedRestartRetiresSilentArbitration(t *testing.T) {
+	logs := captureProcessLogs(t)
+	endpoint := newScriptedEndpoint(t, true)
+	process := startEbusregProcess(t, logs, endpoint, processClasses[1].protocol, map[string]any{
+		"scan":                  true,
+		"scan_request_timeout":  "15s",
+		"startup_probe_targets": []int{8},
+	})
+	first := process.waitRunning()
+	m06Wait(t, func() bool {
+		return endpoint.requestCount(1, scriptRequestStart) > 0
+	})
+	// The loopback peer never answers START. Restart must release the
+	// in-flight arbitration and close its connection before replacing it.
+	process.decide(life.MethodRestart, first.DesiredRevision)
+	terminal := process.waitStatus("restart settled", func(s life.Status) bool {
+		return s.DesiredRevision > first.DesiredRevision &&
+			(s.SafetyQuarantined || (s.ObservedState == life.ObservedRunning && s.Epoch != first.Epoch))
+	})
+	if terminal.ObservedState != life.ObservedRunning || terminal.SafetyQuarantined || terminal.Epoch == first.Epoch {
+		t.Fatalf("restart after unanswered arbitration: %+v; predecessor was %s", terminal, first.Epoch)
+	}
+	m06Wait(t, func() bool {
+		endpoint.mu.Lock()
+		defer endpoint.mu.Unlock()
+		if endpoint.opened != 2 || len(endpoint.sessions) != 1 {
+			return false
+		}
+		for session := range endpoint.sessions {
+			return session.index == 2
+		}
+		return false
+	})
 }

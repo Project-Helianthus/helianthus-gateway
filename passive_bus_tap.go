@@ -94,9 +94,6 @@ type PassiveBusTap struct {
 
 	statusMu sync.RWMutex
 	status   PassiveTapStatus
-
-	lentSinkMu sync.RWMutex
-	lentSink   func(event any)
 }
 
 type passiveEscapeDecoder struct {
@@ -432,13 +429,6 @@ func (tap *PassiveBusTap) sleepReconnectDelay(attempt int) bool {
 	}
 }
 
-// SetLentSymbolSink sets the callback for decoded symbols and stream boundaries.
-func (tap *PassiveBusTap) SetLentSymbolSink(sink func(event any)) {
-	tap.lentSinkMu.Lock()
-	defer tap.lentSinkMu.Unlock()
-	tap.lentSink = sink
-}
-
 func (tap *PassiveBusTap) emit(event PassiveTapEvent) {
 	if tap == nil || tap.consumer == nil {
 		return
@@ -448,29 +438,6 @@ func (tap *PassiveBusTap) emit(event PassiveTapEvent) {
 	}
 	tap.consumer.OnPassiveTapEvent(event)
 
-	tap.lentSinkMu.RLock()
-	sink := tap.lentSink
-	tap.lentSinkMu.RUnlock()
-	if sink != nil {
-		if streamEvent, ok := lentStreamEvent(event); ok {
-			sink(streamEvent)
-		}
-	}
-}
-
-func lentStreamEvent(event PassiveTapEvent) (transport.StreamEvent, bool) {
-	switch event.Kind {
-	case PassiveTapEventSymbol:
-		return transport.StreamEvent{
-			Kind:       transport.StreamEventByte,
-			Byte:       event.Symbol,
-			WasEscaped: event.WasEscaped,
-		}, true
-	case PassiveTapEventConnected, PassiveTapEventDisconnected, PassiveTapEventReset, PassiveTapEventDecodeFault:
-		return transport.StreamEvent{Kind: transport.StreamEventReset}, true
-	default:
-		return transport.StreamEvent{}, false
-	}
 }
 
 func reconnectDelay(attempt int, initial, max time.Duration) time.Duration {

@@ -22,6 +22,7 @@ var errRetainedEBusConsumersWiring = errors.New("retained eBUS consumers: missin
 // consumers. Bus observability and the deduplicator are optional; every other
 // collaborator is required.
 type retainedEBusConsumerOptions struct {
+	Owned bool
 	// Config is the validated process configuration. Each generation passes
 	// its own admitted configuration to EnsureProcessSurface.
 	Config ebusgateway.Config
@@ -52,7 +53,7 @@ type retainedEBusConsumerOptions struct {
 	Deduplicator     *ebusgateway.ActivePassiveDeduplicator
 }
 
-// retainedEBusConsumers owns the eBUS consumers that live across eBUS
+// retainedEBusConsumers owns the consumers that live across
 // generations: the semantic poller and its late-bound writers, the passive
 // reconstructor and broadcast listener, the passive discovery promoter, the
 // semantic startup barrier, the address-table subscription and the
@@ -139,13 +140,13 @@ func newRetainedEBusConsumers(ctx context.Context, opts retainedEBusConsumerOpti
 		missing bool
 	}{
 		{"process context", ctx == nil},
-		{"gateway", opts.Gateway == nil},
+		{"gateway", opts.Gateway == nil && !opts.Owned},
 		{"builder", opts.Builder == nil},
 		{"semantic runtime", opts.SemanticRuntime == nil},
 		{"semantic publication hub", opts.SemanticHub == nil},
 		{"broadcast hub", opts.Hub == nil},
 		{"runtime control", opts.Control == nil},
-		{"address-table inserter", opts.AddressTableInserter == nil},
+		{"address-table inserter", opts.AddressTableInserter == nil && !opts.Owned},
 		{"eeBUS runtime adapter", opts.EEBusAdapter == nil},
 		{"admitted source", opts.AdmittedSource == nil},
 		{"schedule writer", opts.ScheduleWriter == nil},
@@ -183,7 +184,9 @@ func newRetainedEBusConsumers(ctx context.Context, opts retainedEBusConsumerOpti
 		deduplicator:             opts.Deduplicator,
 	}
 	c.subscribeInserter = subscribeAddressTableInserterTo
-	if cfg.ScanOnStart && (shouldStartPassiveObserveFirst(cfg) || opts.SourceSelectionAdmit) {
+	if opts.Owned {
+		c.bindOwnerWriters()
+	} else if cfg.ScanOnStart && (shouldStartPassiveObserveFirst(cfg) || opts.SourceSelectionAdmit) {
 		c.semanticBarrier = make(chan struct{})
 	}
 	return c, nil
@@ -486,7 +489,7 @@ func (c *retainedEBusConsumers) watchHeatingHost(ctx context.Context) {
 	}
 }
 
-// createPromoter creates the runtime passive-promotion pipeline:
+// createPromoter creates the passive promotion pipeline.
 // late-arriving devices (e.g. the regulator boots after the gateway)
 // accumulate passive evidence in busObservability's EvidenceBuffer; the
 // promoter confirms candidates with B524 coherency, registers them in the
@@ -550,6 +553,10 @@ func (c *retainedEBusConsumers) bindEnrichmentAndWriters() {
 	} else {
 		c.addressTableInserter.BackfillUnidentifiedAddresses()
 	}
+	c.bindOwnerWriters()
+}
+
+func (c *retainedEBusConsumers) bindOwnerWriters() {
 	writer := newHeatingWriter(ebusregScheduleRoutes)
 	c.lateScheduleWriter.Bind(admittedMCPScheduleWriter{writer: writer, admitted: c.liveAdmittedSource})
 	c.lateConfigWriter.Bind(admittedMCPConfigWriter{writer: heatingMCPConfigWriter{ebusregConfigRoutes, writer}, admitted: c.liveAdmittedSource})

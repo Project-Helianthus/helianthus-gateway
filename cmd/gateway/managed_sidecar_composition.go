@@ -25,12 +25,13 @@ import (
 )
 
 const (
-	managedGrowattCANID  runtimecontrol.DriverID = "growatt.bms.can"
-	managedGrowattPCSID  runtimecontrol.DriverID = "growatt.bms.pcs.can"
-	managedGrowattLINKID runtimecontrol.DriverID = "growatt.bms.link.can"
-	managedSunSpecID     runtimecontrol.DriverID = "modbus.sunspec"
-	managedGrowattID     runtimecontrol.DriverID = "growatt.bms.rs485"
-	managedEEBusID       runtimecontrol.DriverID = "eebus.primary"
+	primaryHeatingDriverID                         = "ebus.primary"
+	managedGrowattCANID    runtimecontrol.DriverID = "growatt.bms.can"
+	managedGrowattPCSID    runtimecontrol.DriverID = "growatt.bms.pcs.can"
+	managedGrowattLINKID   runtimecontrol.DriverID = "growatt.bms.link.can"
+	managedSunSpecID       runtimecontrol.DriverID = "modbus.sunspec"
+	managedGrowattID       runtimecontrol.DriverID = "growatt.bms.rs485"
+	managedEEBusID         runtimecontrol.DriverID = "eebus.primary"
 )
 
 type managedSidecars struct {
@@ -118,7 +119,10 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 	))
 	// Snapshot host enablement before the portal record narrows eligibility.
 	hostInstances := hostInstancesFromDescriptors(descriptors)
-	primaryApplication := portalConfig.application(primaryEBusDriverID, true)
+	primaryApplication := portalConfig.application(primaryHeatingDriverID, true)
+	if heatingFactory() != nil && activeHeatingConnection == nil {
+		_, _ = portalConfig.configure(primaryHeatingDriverID, true)
+	}
 	if heatingFactory() != nil && (!primaryApplication.withheld || activeHeatingConnection == nil) {
 		instance := heatingHostInstance(cfg, primaryApplication.enabled && !primaryApplication.withheld)
 		instance.withheld = primaryApplication.withheld
@@ -171,7 +175,9 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 				}
 				return result.primary, nil
 			})); err == nil {
-				result.hostInstances = append(result.hostInstances, hostInstancesFromDescriptors([]runtimecontrol.Descriptor{primary})...)
+				if heatingFactory() == nil || activeHeatingConnection != nil {
+					result.hostInstances = append(result.hostInstances, hostInstancesFromDescriptors([]runtimecontrol.Descriptor{primary})...)
+				}
 				// The accepted selection is part of the frozen registration.
 				if !primaryApplication.enabled {
 					primary.Disposition = runtimecontrol.DispositionDisabled

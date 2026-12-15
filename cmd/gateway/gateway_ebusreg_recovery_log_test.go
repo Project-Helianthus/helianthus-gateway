@@ -69,9 +69,16 @@ func (f *recoveryFixtureFactory) Plan(config driver.Config) ([]driver.InstancePl
 	return []driver.InstancePlan{{Driver: f.ref.Driver, Instance: driver.InstanceKey(config.Instance), RetryPolicy: f.policy}}, nil
 }
 
-func (f *recoveryFixtureFactory) Construct(context.Context, driver.InstancePlan) (driver.Instance, error) {
+func (f *recoveryFixtureFactory) Construct(ctx context.Context, _ driver.InstancePlan) (driver.Instance, error) {
 	select {
 	case attempt := <-f.pending:
+		if attempt.construct != nil {
+			select {
+			case <-attempt.construct:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
 		return attempt, nil
 	default:
 		return nil, errors.New("unexpected synthetic start")
@@ -79,6 +86,7 @@ func (f *recoveryFixtureFactory) Construct(context.Context, driver.InstancePlan)
 }
 
 type recoveryFixtureInstance struct {
+	construct  <-chan struct{}
 	lines      *recoveryLines
 	generation int
 	held       bool
@@ -125,8 +133,9 @@ func (i *recoveryFixtureInstance) Stop(ctx context.Context) driver.CloseReport {
 }
 
 type recoveryFixtureStep struct {
-	held    bool
-	failure error
+	construct <-chan struct{}
+	held      bool
+	failure   error
 }
 
 type recoveryFixtureRetryableFailure struct{}
@@ -142,7 +151,7 @@ func startRecoveryFixtureHost(t *testing.T, lines *recoveryLines, policy driver.
 	var instances []*recoveryFixtureInstance
 	for index, step := range steps {
 		instance := &recoveryFixtureInstance{
-			lines: lines, generation: (index + 1) * 11, held: step.held, failure: step.failure,
+			lines: lines, generation: (index + 1) * 11, held: step.held, failure: step.failure, construct: step.construct,
 			returned: make(chan struct{}), loss: make(chan struct{}),
 		}
 		instances = append(instances, instance)

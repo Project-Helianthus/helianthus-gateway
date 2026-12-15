@@ -40,7 +40,7 @@ type gatewayHTTPPortalSurface struct {
 
 func (surface gatewayHTTPPortalSurface) validate() error {
 	switch {
-	case surface.gateway == nil:
+	case surface.gateway == nil && heatingFactory() == nil:
 		return fmt.Errorf("gateway missing for http portal surface")
 	case surface.builder == nil:
 		return fmt.Errorf("graphql builder missing for http portal surface")
@@ -62,7 +62,7 @@ func newGatewayHTTPPortalOptions(surface gatewayHTTPPortalSurface) (portal.Optio
 	cfg := surface.cfg
 	portalModbusProvider := portalTCPModbusProvider(surface.modbusProvider)
 	getPortalBusObservability := gatewayPortalBusObservability(surface.busObservability)
-	return portal.Options{
+	opts := portal.Options{
 		Config:                 surface.portalConfig.callbacks(cfg, surface.runtimeControl),
 		GraphQLPath:            cfg.GraphQLPath,
 		SnapshotPath:           cfg.SnapshotPath,
@@ -84,13 +84,18 @@ func newGatewayHTTPPortalOptions(surface gatewayHTTPPortalSurface) (portal.Optio
 		GetBusObservability:    getPortalBusObservability,
 		ListProjections:        gatewayPortalProjectionDevices(surface.builder),
 		GetProjection:          gatewayPortalProjectionGraph(surface.builder),
-		ExplorerBus:            surface.gateway.Bus,
 		ExplorerSourceProvider: surface.ebusSourceProvider,
 		// The in-process L7 catalog sub-server is the instance the MCP server
 		// installed, so both surfaces reach the same embedded catalog. A nil
 		// server would make the Portal's ebus-standard routes answer 404.
 		EbusStandardServer: surface.mcpServer.EbusStandardServer(),
-	}, nil
+	}
+	if surface.gateway == nil {
+		opts.ExplorerReads = ownedExplorerReads()
+	} else if surface.gateway.Bus != nil {
+		opts.ExplorerBus = surface.gateway.Bus
+	}
+	return opts, nil
 }
 
 // logGatewayPortalRawModbusAudit writes one sanitized audit line per Portal

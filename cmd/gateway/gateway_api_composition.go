@@ -95,7 +95,7 @@ func newGatewayAPIComposition(ctx context.Context, shell *gatewayProcessShell, c
 		{"semantic publication hub", func() bool { return shell.semanticHub == nil }},
 		{"release checker", func() bool { return shell.releaseChecker == nil }},
 		{"managed sidecar bindings", func() bool { return shell.bindings == nil }},
-		{"eBUS driver", func() bool { return shell.ebusDriver == nil }},
+		{"eBUS driver", func() bool { return shell.ebusDriver == nil && !shell.ownsHeating() }},
 		{"runtime control", func() bool { return shell.control == nil }},
 		{"eeBUS adapter", func() bool { return shell.eebusAdapter == nil }},
 		{"eeBUS admin handler", func() bool { return shell.eebusAdminHandler == nil }},
@@ -113,9 +113,12 @@ func (api *gatewayAPIComposition) compose() error {
 	if err := api.composeStartupObservability(); err != nil {
 		return err
 	}
-	if err := api.composeGateway(); err != nil {
-		return err
+	if !api.shell.ownsHeating() {
+		if err := api.composeGateway(); err != nil {
+			return err
+		}
 	}
+	api.composeRolloutObservability()
 	api.composeGraphQLBuilder()
 	api.composeSemanticRuntime()
 	return api.composeLateBoundWriters()
@@ -125,34 +128,40 @@ func (api *gatewayAPIComposition) compose() error {
 // observe-first observers and installs the providers that read them.
 func (api *gatewayAPIComposition) composeStartupObservability() error {
 	ctx, cfg, shell := api.ctx, api.cfg, api.shell
+	evse := shell.teslaHSCRetained
 	adapterDirect := adapterDirectProxyEnabled(cfg.TransportConfig)
 	// Warn if --proxy-listen is set but adapter-direct transport was not
 	// activated (the proxy endpoint requires the adapter multiplexer).
 	if cfg.ProxyListenAddr != "" && !adapterDirect {
 		log.Printf("warning: --proxy-listen requires adapter-direct transport; proxy endpoint not started")
 	}
-	shell.acquire("startup source selection")
-	startupSelection, err := newStartupSourceSelection(*cfg)
-	if err != nil {
-		return err
-	}
-	// The generation owners hold the remaining source-selection values.
-	api.startupSelection = startupSelection
-	startupSelection.startArtifactEmission(ctx)
-	shell.onShutdownFunc("final source-selection artifact", startupSelection.emitFinalArtifact)
+	if shell.ownsHeating() {
+		api.busObservability = shell.ownedObservability
+		api.startupSelection = shell.startupDiagnostics.selection
+	} else {
+		shell.acquire("startup source selection")
+		startupSelection, err := newStartupSourceSelection(*cfg)
+		if err != nil {
+			return err
+		}
+		api.startupSelection = startupSelection
+		startupSelection.startArtifactEmission(ctx)
+		shell.onShutdownFunc("final source-selection artifact", startupSelection.emitFinalArtifact)
 
-	shell.acquire("observe-first observers")
-	busObservability, deduplicator, err := wireObserveFirstObserversFn(cfg)
-	if err != nil {
-		return err
+		shell.acquire("observe-first observers")
+		busObservability, deduplicator, err := wireObserveFirstObserversFn(cfg)
+		if err != nil {
+			return err
+		}
+		api.busObservability, api.deduplicator = busObservability, deduplicator
 	}
-	api.busObservability, api.deduplicator = busObservability, deduplicator
+	busObservability := api.busObservability
 	api.stopTransportWatch = func() {}
 	if busObservability != nil {
 		api.stopTransportWatch = shell.bindings.observeTransports(ctx, *cfg, busObservability)
 		shell.onShutdownFunc("transport watch", api.stopTransportWatch)
 	}
-	wireSemanticMetricsProvider(busObservability, *cfg, shell.bindings, shell.teslaHSCRetained)
+	wireSemanticMetricsProvider(busObservability, *cfg, shell.bindings, evse)
 
 	wireAdaptermuxDiagnosticProviders(busObservability, shell.adapterClassifier, shell.adapterStatus.key, shell.adapterStatus.lending, adapterDirect)
 	return nil
@@ -178,8 +187,6 @@ func (api *gatewayAPIComposition) composeGateway() error {
 
 	gateway.Start(ctx)
 
-	wireV8RolloutObservability(api.busObservability, gateway.Bus, shell.adapterClassifier, shell.adapterStatus.key, shell.adapterStatus.lending)
-
 	// When enabled, plant the static seed entries into the registry at
 	// startup. They make known addresses that do not answer an active scan
 	// visible from MCP, GraphQL and Portal before passive observation produces
@@ -193,19 +200,33 @@ func (api *gatewayAPIComposition) composeGateway() error {
 	return nil
 }
 
+func (api *gatewayAPIComposition) composeRolloutObservability() {
+	shell := api.shell
+	wireV8RolloutObservability(api.busObservability, rolloutBus(api.gateway), shell.adapterClassifier, shell.adapterStatus.key, shell.adapterStatus.lending)
+}
+
 // composeGraphQLBuilder creates the GraphQL builder with the live admitted
 // source, the address-table inserter and its runtime-state observer, and the
 // broadcast hub on the gateway router plane.
 func (api *gatewayAPIComposition) composeGraphQLBuilder() {
 	cfg, shell, gateway := api.cfg, api.shell, api.gateway
 	shell.acquire("graphql builder")
-	readers := gatewayReaders(gateway.Registry, gateway.Router, &shell.adapterStatus, heatingFactory())
+	readers := readersForGateway(gateway, &shell.adapterStatus)
 	builder := graphql.NewBuilder(readerSnapshots(readers.registry, mcp.Registry.IterateSnapshots), nil)
 	shell.adapterStatus.bindLegacyDriver(shell.ebusDriver)
 	shell.adapterStatus.legacySource = newManagedEBusSourceProvider(shell.ebusDriver, builder.AdmittedMutationSource)
 	liveAdmittedEBusSource := shell.adapterStatus.admittedSource
 	builder.SetAdmittedMutationSourceProvider(liveAdmittedEBusSource)
 	api.builder, api.liveAdmittedEBusSource = builder, liveAdmittedEBusSource
+	if api.busObservability != nil {
+		builder.SetBusObservabilityProvider(newGraphQLBusObservabilityProvider(api.busObservability))
+	}
+	wireSourceSelectionBaselineEvidence(api.startupSelection.artifactBuilder, api.busObservability)
+	builder.SetGatewayIdentityProvider(newRuntimeGatewayIdentityProvider(*cfg))
+	if shell.ownsHeating() {
+		api.hub = shell.broadcast
+		return
+	}
 
 	// The address table and its inserter consume the passive reconstructor's
 	// classified events to insert passively observed addresses into the
@@ -242,11 +263,6 @@ func (api *gatewayAPIComposition) composeGraphQLBuilder() {
 		runtimeStateMgr.RefreshKnownBusMemberPresence(addr, observedAt, runtimestate.LastSource(reportedSource))
 	})
 	api.addressTableInserter = addressTableInserter
-	if api.busObservability != nil {
-		builder.SetBusObservabilityProvider(newGraphQLBusObservabilityProvider(api.busObservability))
-	}
-	wireSourceSelectionBaselineEvidence(api.startupSelection.artifactBuilder, api.busObservability)
-	builder.SetGatewayIdentityProvider(newRuntimeGatewayIdentityProvider(*cfg))
 	shell.acquire("router plane")
 	hub := graphql.NewBroadcastHub(nil)
 	gateway.AddRouterPlane(hub)
@@ -259,7 +275,8 @@ func (api *gatewayAPIComposition) composeGraphQLBuilder() {
 func (api *gatewayAPIComposition) composeSemanticRuntime() {
 	ctx, shell, builder := api.ctx, api.shell, api.builder
 	shell.acquire("semantic runtime")
-	semanticRuntime := graphql.WireSemantic(builder, nil, api.hub)
+	semanticRuntime := graphql.NewSemanticRuntime(nil, shell.liveSemantic, api.hub)
+	builder.SetSemanticProvider(semanticRuntime.Provider())
 	api.semanticRuntime = semanticRuntime
 	api.portalSemanticProvider = wireEEBusPromotedSemanticGraphQL(ctx, builder, semanticRuntime.Provider(), shell.eebusAdapter)
 	builder.SetStatusProvider(newRuntimeStatusProviderForControl(semanticRuntime.Provider(), api.liveAdmittedEBusSource, shell.buildInfo, shell.releaseChecker.UpdatesAvailable, shell.adapterStatus.lifecycle))
@@ -298,6 +315,7 @@ func (api *gatewayAPIComposition) retainedConsumerOptions() retainedEBusConsumer
 	selection := api.startupSelection
 	return retainedEBusConsumerOptions{
 		Config:               *api.cfg,
+		Owned:                api.shell.ownsHeating(),
 		SourceSelectionAdmit: selection.admissionPath == ebusgateway.TransportAdmissionSourceSelectionCapable && !selection.overrideSet,
 		Gateway:              api.gateway,
 		Builder:              api.builder,

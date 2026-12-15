@@ -17,7 +17,6 @@ import (
 	"time"
 
 	gatewaycore "github.com/Project-Helianthus/helianthus-gateway"
-	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/releasecheck"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
@@ -43,8 +42,7 @@ func TestPF02HostedRetainedRegisterReceipt(t *testing.T) {
 			if !scope.withController {
 				clear(wire.site.b524)
 			}
-			ctx, client, gateway := pf02StartGateway(t, wire, scope.withController)
-			before := pf02WithdrawDuringSweep(t, ctx, wire, gateway)
+			ctx, client, before := pf02StartGateway(t, wire, scope.withController)
 			inventoryStarted := time.Now()
 			busNode, keys := pf02WaitForMethods(t, ctx, client, len(scope.wantPoints))
 			t.Logf("paginated method inventory took %s", time.Since(inventoryStarted))
@@ -165,41 +163,36 @@ func TestPF02HostedRetainedRegisterReceipt(t *testing.T) {
 	}
 }
 
-func pf02WithdrawDuringSweep(t *testing.T, ctx context.Context, wire *pf02Wire, gateway *gatewaycore.Gateway) pf02WireActivity {
-	t.Helper()
+func pf02WithdrawDuringSweep(ctx context.Context, wire *pf02Wire) (pf02WireActivity, error) {
 	ctx, cancel := context.WithTimeout(ctx, pf02PhaseTimeout)
 	defer cancel()
 	release := sync.OnceFunc(func() { close(wire.flight.release) })
 	stopRelease := context.AfterFunc(ctx, release)
 	defer stopRelease()
 
-	started := time.Now()
 	select {
 	case <-wire.flight.entered:
 	case <-ctx.Done():
-		t.Fatalf("waiting for the in-flight sweep read: %v", ctx.Err())
+		return pf02WireActivity{}, fmt.Errorf("waiting for the in-flight sweep read: %w", ctx.Err())
 	}
 
 	if err := heatingFactory().Withdraw(heatingInstanceKey); err != nil {
-		t.Fatal(err)
+		return pf02WireActivity{}, err
 	}
 	withdrawn := wire.sent()
 	release()
-	// Each sweep read checks suspension before taking the next turn. The bus
-	// serializes this operation behind the transaction that already entered.
-	if err := pf02JoinTransaction(ctx, gateway.Bus.RawTransportOp); err != nil {
-		t.Fatalf("joining the in-flight sweep read: %v", err)
+	// The adapter acknowledges completion of the very exchange suspended
+	// at withdrawal, including its closing symbol.
+	select {
+	case <-wire.flight.drained:
+	case <-ctx.Done():
+		return pf02WireActivity{}, fmt.Errorf("joining the in-flight sweep read: %w", ctx.Err())
 	}
 	drained := wire.sent()
 	if drained.symbols <= withdrawn.symbols || drained.arbitrations != withdrawn.arbitrations {
-		t.Fatalf("expected trailing symbols from the same arbitration: %+v -> %+v", withdrawn, drained)
+		return pf02WireActivity{}, fmt.Errorf("expected trailing symbols from the same arbitration: %+v -> %+v", withdrawn, drained)
 	}
-	t.Logf("waiting for and draining the in-flight sweep took %s", time.Since(started))
-	return drained
-}
-
-func pf02JoinTransaction[T any](ctx context.Context, run func(context.Context, func(T) error) error) error {
-	return run(ctx, func(T) error { return nil })
+	return drained, nil
 }
 
 func pf02WaitForMethods(t *testing.T, ctx context.Context, client *http.Client, want int) (driver.NodeID, []driver.MemberKey) {
@@ -337,7 +330,14 @@ const (
 	pf02ReadSecondary = 0x09
 )
 
-func pf02StartGateway(t *testing.T, wire *pf02Wire, withController bool) (context.Context, *http.Client, *gatewaycore.Gateway) {
+func rccOwnedConfig() gatewaycore.Config {
+	cfg := gatewaycore.DefaultConfig()
+	cfg.TransportConfig.Protocol = gatewaycore.TransportENH
+	cfg.TransportConfig.Network = "tcp"
+	return cfg
+}
+
+func pf02StartGateway(t *testing.T, wire *pf02Wire, withController bool) (context.Context, *http.Client, pf02WireActivity) {
 	t.Helper()
 	// This site has local zones and no timer programs or paired peripherals.
 	// Their startup reads would age the boiler sample before the sweep pauses.
@@ -356,50 +356,43 @@ func pf02StartGateway(t *testing.T, wire *pf02Wire, withController bool) (contex
 	listener := newM57Listener()
 	listening := make(chan struct{})
 	originalListen := listenHTTPControlPlane
-	originalScan, originalRelease := startDiscoveryScanLoopFn, startGatewayReleaseChecker
+	originalRelease := startGatewayReleaseChecker
 	t.Cleanup(func() {
 		listenHTTPControlPlane = originalListen
-		startDiscoveryScanLoopFn, startGatewayReleaseChecker = originalScan, originalRelease
+		startGatewayReleaseChecker = originalRelease
 	})
 	listenHTTPControlPlane = func(string, string) (net.Listener, error) {
 		close(listening)
 		return listener, nil
 	}
 	startGatewayReleaseChecker = func(*releasecheck.Checker, context.Context) {}
-	inventory := newControllerlessSite(t, controllerlessWireTiming)
+
+	wire.identities = map[byte]controllerlessDevice{
+		connectedSiteAddresses.heatSource: {
+			deviceID: "BAI00", serialRaw: controllerlessSerialRaw(controllerlessCatalogPart(t, "Boiler")),
+		},
+	}
 	targets := []byte{connectedSiteAddresses.heatSource}
-	inventory.addDevice(connectedSiteAddresses.heatSource, controllerlessDevice{
-		deviceID: "BAI00", serialRaw: controllerlessSerialRaw(controllerlessCatalogPart(t, "Boiler")),
-	})
 	if withController {
 		targets = append(targets, connectedSiteAddresses.controller)
-		inventory.addDevice(connectedSiteAddresses.controller, controllerlessDevice{
+		wire.identities[connectedSiteAddresses.controller] = controllerlessDevice{
 			deviceID: "CTLV2", serialRaw: controllerlessSerialRaw("0000000001"),
-		})
-	}
-	discovered := make(chan *gatewaycore.Gateway, 1)
-	scanErr := make(chan error, 1)
-	startDiscoveryScanLoopFn = func(scanCtx context.Context, cfg gatewaycore.Config, gateway *gatewaycore.Gateway, _ *graphql.Builder, _ activeTxnClassifier) startupScanSignals {
-		entries, err := registryScanDirectedFn(scanCtx, inventory, gateway.Registry, cfg.ScanSource, targets)
-		if err != nil || len(entries) != len(targets) {
-			scanErr <- fmt.Errorf("startup inventory contains %d of %d devices: %v", len(entries), len(targets), err)
 		}
-		if err == nil && len(entries) == len(targets) {
-			for _, entry := range entries {
-				if entry.SerialNumber() == "" {
-					scanErr <- errors.New("startup inventory is missing a fixture identity")
-					break
-				}
-			}
-		}
-		ready := make(chan struct{})
-		close(ready)
-		discovered <- gateway
-		return startupScanSignals{firstPassDone: ready, activeProbePassed: ready, semanticBootstrapReady: ready, done: ready}
 	}
-
-	cfg := gatewaycore.DefaultConfig()
-	wire.configure(&cfg)
+	runCtx, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	wire.flight.ctx = runCtx
+	wire.flight.drained = make(chan struct{})
+	cfg := rccOwnedConfig()
+	cfg.TransportConfig.Address = wire.listen(t)
+	cfg.StartupProbeTargets = targets
+	cfg.ScanOnStart = true
+	cfg.ScanInterval = time.Hour
+	cfg.ScanRequestTimeout = 100 * time.Millisecond
+	cfg.StartupSource.Source = &connectedSiteAddresses.initiator
+	cfg.EnableStaticSeedTable = false
+	cfg.BroadcastListen = false
+	cfg.ObserveFirstEnabled = false
 	cfg.HTTPAddr = ":0"
 	cfg.MDNSAdvertise = false
 	cfg.PortalPath = ""
@@ -419,8 +412,6 @@ func pf02StartGateway(t *testing.T, wire *pf02Wire, withController bool) (contex
 		Timeout:   pf02PhaseTimeout,
 	}
 
-	runCtx, stop := context.WithCancel(context.Background())
-	wire.flight.ctx = runCtx
 	startupStarted := time.Now()
 	done := make(chan struct{})
 	var runErr error
@@ -435,6 +426,15 @@ func pf02StartGateway(t *testing.T, wire *pf02Wire, withController bool) (contex
 			t.Errorf("managed gateway: %v", runErr)
 		}
 	})
+	type withdrawalResult struct {
+		activity pf02WireActivity
+		err      error
+	}
+	withdrawn := make(chan withdrawalResult, 1)
+	go func() {
+		activity, err := pf02WithdrawDuringSweep(runCtx, wire)
+		withdrawn <- withdrawalResult{activity, err}
+	}()
 	// Give control-plane startup its own bound so loading the standard MCP
 	// catalog cannot consume the acquisition and consumer deadline.
 	startup, cancelStartup := context.WithTimeout(runCtx, pf02PhaseTimeout)
@@ -449,23 +449,39 @@ func pf02StartGateway(t *testing.T, wire *pf02Wire, withController bool) (contex
 	}
 	scan, cancelScan := context.WithTimeout(runCtx, pf02PhaseTimeout)
 	defer cancelScan()
+	factory := heatingFactory()
+	var lastInventory string
+	defer func() {
+		if t.Failed() {
+			t.Logf("last startup inventory: %s", lastInventory)
+		}
+	}()
+	awaitConnectedCondition(t, scan, "startup inventory", func() bool {
+		reg, err := factory.Registry(heatingInstanceKey)
+		if err != nil {
+			lastInventory = err.Error()
+			return false
+		}
+		for _, target := range targets {
+			entry, ok := reg.LookupEntrySnapshot(target)
+			if !ok || entry.SerialNumber == "" {
+				lastInventory = fmt.Sprintf("target %02x present=%t device=%s identity=%t", target, ok, entry.DeviceID, entry.SerialNumber != "")
+				return false
+			}
+		}
+		return true
+	})
 	select {
-	case gateway := <-discovered:
-		select {
-		case err := <-scanErr:
-			t.Fatal(err)
-		default:
+	case result := <-withdrawn:
+		if result.err != nil {
+			t.Fatal(result.err)
 		}
-		if gateway.Transport == nil || gateway.Transport == wire {
-			t.Fatalf("gateway exposed the fixture directly (%T)", gateway.Transport)
-		}
-		return runCtx, client, gateway
-	case <-done:
-		t.Fatalf("managed gateway exited before startup scan: %v", runErr)
+		t.Logf("sweep drained through the owning transport: %+v", result.activity)
+		return runCtx, client, result.activity
 	case <-scan.Done():
-		t.Fatalf("managed gateway did not start its startup scan: %v", scan.Err())
+		t.Fatal(scan.Err())
 	}
-	return nil, nil, nil
+	return nil, nil, pf02WireActivity{}
 }
 
 type pf02ToolError struct {
@@ -567,15 +583,56 @@ func TestPF02WireEscapedSymbols(t *testing.T) {
 // Count at the transport edge while the existing publication wire supplies replies.
 type pf02Wire struct {
 	connectedBarrierWire
-	arbitrations atomic.Int64
-	symbols      atomic.Int64
-	flight       *pf02Flight
+	arbitrations   atomic.Int64
+	symbols        atomic.Int64
+	barriers       atomic.Int64
+	flight         *pf02Flight
+	payloadEcho    atomic.Pointer[pf02PayloadEcho]
+	session        atomic.Pointer[scriptedSession]
+	accepted       atomic.Int64
+	identities     map[byte]controllerlessDevice
+	identityProbes atomic.Int64
+	observeProbe   func(source, target byte)
+}
+
+type pf02PayloadEcho struct {
+	idles int
+	omit  bool
 }
 
 type pf02Flight struct {
 	once             sync.Once
+	drainOnce        sync.Once
 	entered, release chan struct{}
+	drained          chan struct{}
 	ctx              context.Context
+}
+
+func (wire *pf02Wire) listen(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			session := &scriptedSession{conn: conn, index: int(wire.accepted.Add(1))}
+			wire.session.Store(session)
+			wire.serveAdapter(session)
+			wire.session.CompareAndSwap(session, nil)
+		}
+	}()
+	t.Cleanup(func() {
+		_ = listener.Close()
+		<-done
+	})
+	return listener.Addr().String()
 }
 
 // Route the synthetic wire through the Gateway's existing adapter transport.
@@ -593,7 +650,11 @@ func (wire *pf02Wire) configure(cfg *gatewaycore.Config) {
 func (*pf02Wire) ArbitrationSendsSource() bool { return true }
 
 func (wire *pf02Wire) StartArbitration(source byte) error {
-	wire.arbitrations.Add(1)
+	if wire.flight != nil && source == retainedTestSource {
+		wire.barriers.Add(1)
+	} else {
+		wire.arbitrations.Add(1)
+	}
 	wire.mu.Lock()
 	defer wire.mu.Unlock()
 	wire.pending = wire.pending[:0]
@@ -622,6 +683,9 @@ func (wire *pf02Wire) serveAdapter(session *scriptedSession) {
 		switch command {
 		case scriptRequestInit:
 			reply = scriptReset(0x01)
+		case scriptRequestInfo:
+			size, content := scriptEncode(scriptReplyInfo, 1), scriptEncode(scriptReplyInfo, 1)
+			reply = append(size[:], content[:]...)
 		case requestStart:
 			_ = wire.StartArbitration(value)
 			frame := scriptEncode(replyStarted, value)
@@ -642,6 +706,7 @@ func (wire *pf02Wire) adapterSend(value byte) []byte {
 	const escapeSymbol = 0xa9
 	wire.mu.Lock()
 	terminator := wire.answered && value == scriptIdleSymbol
+	finish := terminator && wire.flight != nil && wire.flight.drained != nil
 	wire.mu.Unlock()
 	symbols := []byte{value}
 	switch {
@@ -660,13 +725,32 @@ func (wire *pf02Wire) adapterSend(value byte) []byte {
 		reply = append(reply, frame[:]...)
 	}
 	wire.pending = wire.pending[:0]
+	if value == scriptIdleSymbol && !terminator {
+		if script := wire.payloadEcho.Swap(nil); script != nil {
+			idle := scriptEncode(scriptReplyReceived, scriptIdleSymbol)
+			prefix := bytes.Repeat(idle[:], script.idles)
+			if script.omit {
+				return prefix
+			}
+			reply = append(prefix, reply...)
+		}
+	}
+	if finish {
+		select {
+		case <-wire.flight.entered:
+			wire.flight.drainOnce.Do(func() { close(wire.flight.drained) })
+		default:
+		}
+	}
 	return reply
 }
 
 func (wire *pf02Wire) Write(symbols []byte) (int, error) {
 	const negativeAck = 0xff
-	wire.symbols.Add(int64(len(symbols)))
 	wire.mu.Lock()
+	if wire.flight == nil || len(wire.telegram) == 0 || wire.telegram[0] != retainedTestSource {
+		wire.symbols.Add(int64(len(symbols)))
+	}
 	for _, symbol := range symbols {
 		wire.pending = append(wire.pending, symbol)
 		pending, answered := len(wire.pending), wire.answered
@@ -674,8 +758,12 @@ func (wire *pf02Wire) Write(symbols []byte) (int, error) {
 		if !answered && wire.answered && len(wire.pending) == pending {
 			// Reject unsupported probes and let the next request start with
 			// its own source byte.
-			wire.pending = append(wire.pending, negativeAck)
-			wire.telegram, wire.answered = wire.telegram[:0], false
+			if reply := wire.identify(); reply != nil {
+				wire.pending = append(wire.pending, connectedResponseSymbols(reply)...)
+			} else {
+				wire.pending = append(wire.pending, negativeAck)
+				wire.telegram, wire.answered = wire.telegram[:0], false
+			}
 		}
 	}
 	// The sweep reads flue_gas_valve_active after the retained points on both
@@ -690,7 +778,7 @@ func (wire *pf02Wire) Write(symbols []byte) (int, error) {
 	case wire.notify <- struct{}{}:
 	default:
 	}
-	if pause {
+	if pause && wire.flight != nil {
 		wire.flight.once.Do(func() {
 			close(wire.flight.entered)
 			select {
@@ -700,6 +788,82 @@ func (wire *pf02Wire) Write(symbols []byte) (int, error) {
 		})
 	}
 	return len(symbols), nil
+}
+
+func (wire *pf02Wire) identify() []byte {
+	telegram := wire.telegram
+	if len(telegram) < 6 {
+		return nil
+	}
+	if wire.observeProbe != nil && telegram[2] == 0x07 && telegram[3] == 0x04 && telegram[4] == 0 {
+		wire.observeProbe(telegram[0], telegram[1])
+	}
+	device, ok := wire.identities[telegram[1]]
+	if !ok {
+		return nil
+	}
+	switch {
+	case telegram[2] == 0x07 && telegram[3] == 0x04 && telegram[4] == 0:
+		wire.identityProbes.Add(1)
+		return append(append([]byte{0xb5}, device.deviceID...), 1, 0, 1, 0)
+	case telegram[2] == pf02ReadPrimary && telegram[3] == pf02ReadSecondary &&
+		telegram[4] == 1 && telegram[5] >= 0x24 && telegram[5] <= 0x27:
+		serial := fmt.Sprintf("%-32s", device.serialRaw)
+		offset := int(telegram[5]-0x24) * 8
+		return append([]byte{0}, serial[offset:offset+8]...)
+	}
+	return nil
+}
+
+// The actual method router uses the owned bus queue. Eight known fixture
+// reads give any competing queued request its starvation-promotion turns.
+func (wire *pf02Wire) drainAfterScrape(ctx context.Context) error {
+	factory := heatingFactory()
+	reg, err := factory.Registry(heatingInstanceKey)
+	if err != nil {
+		return err
+	}
+	entry, ok := reg.Lookup(connectedSiteAddresses.heatSource)
+	if !ok {
+		return errors.New("fixture heat source left the registry")
+	}
+	target, err := factory.Router(heatingInstanceKey)
+	if err != nil {
+		return err
+	}
+	for _, plane := range entry.Planes() {
+		for _, method := range plane.Methods() {
+			if method.Name() == "get_register" {
+				return wire.drainWithReads(ctx, func(ctx context.Context, address uint16) error {
+					return invokeFixtureBarrier(ctx, target.Invoke, plane, method.Name(), address)
+				})
+			}
+		}
+	}
+	return errors.New("fixture heat source has no register reader")
+}
+
+func invokeFixtureBarrier[P any](ctx context.Context, invoke func(context.Context, P, string, map[string]any) (any, error), candidate any, method string, address uint16) error {
+	plane, ok := candidate.(P)
+	if !ok {
+		return errors.New("fixture register plane cannot be routed")
+	}
+	_, err := invoke(ctx, plane, method, map[string]any{"source": retainedTestSource, "addr": address})
+	return err
+}
+
+func (wire *pf02Wire) drainWithReads(ctx context.Context, read func(context.Context, uint16) error) error {
+	const turns = 8
+	before := wire.barriers.Load()
+	for i := uint16(0); i < turns; i++ {
+		if err := read(ctx, 0x70+i); err != nil {
+			return err
+		}
+	}
+	if got := wire.barriers.Load() - before; got != turns {
+		return fmt.Errorf("draining the owned queue sent %d fixture reads, want %d", got, turns)
+	}
+	return nil
 }
 
 type pf02WireActivity struct {

@@ -129,7 +129,7 @@ func TestMainStartsControlPlaneBeforeWarmupAndRetiresItInLIFOOrder(t *testing.T)
 		"release:consumers",
 		"release:control-plane context",
 	})
-	if shell, scan := strings.Index(result.events, "http_shell("), strings.Index(result.events, "discovery_scan("); shell < 0 || scan < shell {
+	if shell, scan := strings.Index(result.events, "http_shell("), strings.Index(result.events, "owned_discovery_scan"); shell < 0 || scan < shell {
 		t.Fatalf("the HTTP control plane did not start before the generation tasks: %s", result.events)
 	}
 	_, compositionText := lifecycleCompositionSources(t, token.NewFileSet())

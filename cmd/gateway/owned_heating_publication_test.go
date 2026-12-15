@@ -2,8 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -314,4 +319,317 @@ func TestOwnedHeatingPublicationRejectedStartAndUnconfirmedClose(t *testing.T) {
 		default:
 		}
 	})
+}
+
+func TestOwnedHeatingDeclarationRefreshesControlDelivery(t *testing.T) {
+	first, second := &ownedHeatingTestInstance{}, &ownedHeatingTestInstance{}
+	ctx, site, owner := startOwnedHeatingTest(t, first, second)
+	start := receiveOwnedHeatingStart(t, ctx, first)
+	waitRecoveryFixtureState(t, ctx, site, heatingRef, life.ObservedRunning)
+	owner.admit(start)
+	current := requireOwnedHeatingHandle(t, owner, start)
+	subject := m57ThermalPublication()
+	packs := []semreg.PackValidator{subject.validator}
+
+	var original, rebound, successor atomic.Int32
+	callback := func(count *atomic.Int32) func(semreg.Snapshot) error {
+		return func(semreg.Snapshot) error {
+			count.Add(1)
+			return nil
+		}
+	}
+	declare := owner.declarer(current)
+	if err := declare(subject.asset, current.Source(), packs, callback(&original)); err != nil {
+		t.Fatal(err)
+	}
+	if err := declare(subject.asset, current.Source(), packs, callback(&rebound)); err != nil {
+		t.Fatal(err)
+	}
+	if original.Load() != 0 || rebound.Load() != 0 {
+		t.Fatal("declaring the asset delivered a control event")
+	}
+	if err := subject.publish(owner.hub, current, m57Mode("heat")); err != nil {
+		t.Fatal(err)
+	}
+	close(first.loss)
+	start = receiveOwnedHeatingStart(t, ctx, second)
+	waitRecoveryFixtureState(t, ctx, site, heatingRef, life.ObservedRunning)
+	owner.admit(start)
+	handle := requireOwnedHeatingHandle(t, owner, start)
+	if original.Load() != 0 || rebound.Load() != 1 {
+		t.Fatalf("first fence reached original=%d rebound=%d", original.Load(), rebound.Load())
+	}
+	if err := owner.declarer(handle)(subject.asset, handle.Source(), packs, callback(&successor)); err != nil {
+		t.Fatal(err)
+	}
+	if err := declare(subject.asset, current.Source(), packs, callback(&original)); err == nil {
+		t.Fatal("stale registration replaced the successor callback")
+	}
+	if successor.Load() != 0 {
+		t.Fatal("replacement declaration delivered a control event")
+	}
+	if err := subject.publish(owner.hub, handle, m57Mode("off")); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.withdraw(start); err != nil {
+		t.Fatal(err)
+	}
+	if original.Load() != 0 || rebound.Load() != 1 || successor.Load() != 1 {
+		t.Fatalf("replacement fence reached original=%d rebound=%d successor=%d", original.Load(), rebound.Load(), successor.Load())
+	}
+}
+
+func TestOwnedHeatingQualifiedWithdrawalOrders(t *testing.T) {
+	for _, loss := range []bool{false, true} {
+		for _, readerFirst := range []bool{false, true} {
+			t.Run(fmt.Sprintf("loss=%v/reader_first=%v", loss, readerFirst), func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				t.Cleanup(cancel)
+				hub, err := semhub.New(semhub.Options{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				lines := newRecoveryLines(&driverInstanceView{id: "fixture.primary"}, heatingRef, t.Logf)
+				const asset = "asset:synthetic-boiler"
+				const sourceID = "source:synthetic-boiler"
+				lifetime := newOwnedHeatingPublication(hub, sourceID, string(lines.prefix), heatingRef, &lines.journal)
+				factory := newOwningHeatingFactory()
+				wire := &pf02Wire{
+					connectedBarrierWire: connectedBarrierWire{connectedCountingWire: newConnectedPublicationWire()},
+					identities: map[byte]controllerlessDevice{
+						connectedSiteAddresses.heatSource: {
+							deviceID: "BAI00", serialRaw: controllerlessSerialRaw(controllerlessCatalogPart(t, "Boiler")),
+						},
+					},
+				}
+				cfg := rccOwnedConfig()
+				cfg.TransportConfig.Address = wire.listen(t)
+				cfg.ScanOnStart = true
+				cfg.ScanInterval = time.Hour
+				cfg.BroadcastListen = false
+				cfg.ObserveFirstEnabled = false
+				cfg.SemanticCachePath = filepath.Join(t.TempDir(), "cache.json")
+				cfg.StartupProbeTargets = []byte{connectedSiteAddresses.heatSource}
+				source := connectedSiteAddresses.initiator
+				cfg.StartupSource.Source = &source
+				cfg.ScanSource = source
+				step := connectedSteppedFactory{Factory: factory, ready: make(chan connectedRefresh, 2), now: time.Now}
+				reports := make(chan driver.CloseReport, 4)
+				lost := make(chan struct{})
+				wrapped := &qualifiedCloseObserver{Factory: recoveryLogFactory{
+					Factory: step, lines: lines, lent: func(string) bool { return false }, publication: lifetime,
+				}, reports: reports, lost: lost}
+				host, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "runtime.json"), []gatewayHostInstance{heatingHostInstance(cfg, true)}, wrapped)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := host.Close(context.WithoutCancel(ctx)); err != nil {
+						t.Error(err)
+					}
+				})
+				if err := host.Start(lines.context(ctx)); err != nil {
+					t.Fatal(err)
+				}
+				waitForGatewayHostState(t, ctx, host, heatingRef, life.ObservedRunning)
+				lifetime.mu.Lock()
+				start := lifetime.start
+				lifetime.mu.Unlock()
+				lifetime.admit(start)
+				handle := ownedHeatingHandle(t, lifetime, start)
+				if handle == nil {
+					t.Fatal("owned start has no publication authority")
+				}
+				scan, err := factory.StartupScanSignals(heatingInstanceKey)
+				if err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case <-scan.SemanticBootstrapReady:
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+				refresh := <-step.ready
+				if err := refresh.RunRefreshStep(ctx, "discovery"); err != nil {
+					t.Fatal(err)
+				}
+				flow, err := factory.OwnedBoilerFlow(heatingRef.Instance)
+				if err != nil {
+					t.Fatal(err)
+				}
+				declare := lifetime.declarer(handle)
+				entered := make(chan struct{})
+				release := make(chan struct{})
+				var withdrawing atomic.Bool
+				var first atomic.Bool
+				defer func() {
+					select {
+					case <-release:
+					default:
+						close(release)
+					}
+				}()
+				qualification := fmt.Sprintf(`{
+					"Identity":{"Asset":%q,"Source":%q,"Epoch":%q,"Generation":%q,"Binding":"binding:synthetic-boiler",
+						"Service":"service:synthetic-boiler","Product":"synthetic-boiler-family","Profile":"boiler.synthetic",
+						"Revision":"1","Codec":"DATA2c","ResponseForm":"operation_selector",
+						"Initiator":%d,"Target":8,"PB":181,"SB":9,"Operation":13,"Selector":[24,0]},
+					"Qualified":true,
+					"Basis":[{"owner":"test.synthetic","kind":"identity.witness","digest":"sha256:%x","contract":"semreg.kernel.v1","access":"authorized","redaction":"metadata_only"}],
+					"Policy":{"policy_id":"policy:synthetic-boiler","version":"1.0.0","fresh_for_ns":"10000000000","retain_for_ns":"20000000000","max_wall_uncertainty_ns":"0"}
+				}`, asset, sourceID, handle.Epoch(), fmt.Sprint(handle.Generation()), source, sha256.Sum256([]byte("synthetic flow")))
+				if err := flow.Bind(source, 0, handle, qualification,
+					func(id semreg.AssetID, source semreg.SourceID, packs []semreg.PackValidator, fenced func(semreg.Snapshot) error) error {
+						if withdrawing.Load() && first.CompareAndSwap(false, true) {
+							close(entered)
+							select {
+							case <-release:
+							case <-ctx.Done():
+								return ctx.Err()
+							}
+						}
+						return declare(id, source, packs, fenced)
+					},
+					func(authority any, id semreg.AssetID) (any, error) {
+						if authority != handle {
+							return nil, errors.New("wrong authority")
+						}
+						tx, err := hub.Begin(handle, id)
+						if err != nil {
+							return nil, err
+						}
+						return heatingTransaction{tx}, nil
+					}, hub.ReadAdmitted,
+					func(id semreg.AssetID) (semreg.Snapshot, error) {
+						view, err := hub.Inspect(id)
+						return view.Snapshot, err
+					},
+				); err != nil {
+					t.Fatal(err)
+				}
+				if err := refresh.RunRefreshStep(ctx, "boiler_fast"); err != nil {
+					t.Fatal(err)
+				}
+				view, err := hub.Inspect(asset)
+				if err != nil || len(view.Snapshot.Facts) == 0 {
+					t.Fatalf("qualified refresh did not publish flow: %v", err)
+				}
+				withdrawing.Store(true)
+				if loss {
+					close(lost)
+				} else {
+					running, err := host.site.Snapshot(heatingRef)
+					if err != nil {
+						t.Fatal(err)
+					}
+					requireRecoveryFixtureDecision(t, ctx, host.site, heatingRef, life.MethodStop, running.DesiredRevision)
+				}
+				select {
+				case <-entered:
+				case report := <-reports:
+					t.Fatalf("driver closed before waiting for withdrawal: %+v", report)
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+				var refreshed <-chan error
+				if readerFirst {
+					probe := make(chan error, 1)
+					refreshed = probe
+					go func() {
+						got, err := lifetime.publicationHandle(start)
+						if got != nil {
+							err = errors.New("reader obtained retiring publication authority")
+						}
+						probe <- err
+					}()
+					awaitConnectedCondition(t, ctx, "hub control revocation", func() bool {
+						info, ok := hub.Source(sourceID)
+						return ok && !info.Live
+					})
+				}
+				close(release)
+				select {
+				case report := <-reports:
+					if !report.Confirmed || report.Err != nil {
+						t.Fatalf("qualified native close: %+v", report)
+					}
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+				if refreshed != nil {
+					select {
+					case err := <-refreshed:
+						if err != nil {
+							t.Fatal(err)
+						}
+					case <-ctx.Done():
+						t.Fatal(ctx.Err())
+					}
+				}
+				cleaned, err := hub.Inspect(asset)
+				if err != nil || len(cleaned.Snapshot.Facts) != 0 {
+					t.Fatalf("withdrawn projection has %d live facts: %v", len(cleaned.Snapshot.Facts), err)
+				}
+				if tx, err := hub.Begin(handle, asset); err == nil {
+					tx.Abort()
+					t.Fatal("the predecessor retained ordinary publication authority")
+				}
+				if !loss {
+					waitForGatewayHostState(t, ctx, host, heatingRef, life.ObservedStopped)
+					stopped, err := host.site.Snapshot(heatingRef)
+					if err != nil {
+						t.Fatal(err)
+					}
+					requireRecoveryFixtureDecision(t, ctx, host.site, heatingRef, life.MethodStart, stopped.DesiredRevision)
+				}
+				waitForGatewayHostState(t, ctx, host, heatingRef, life.ObservedRunning)
+				lifetime.mu.Lock()
+				replacement := lifetime.start
+				lifetime.mu.Unlock()
+				if replacement == start {
+					t.Fatal("the host reused the predecessor's start")
+				}
+				lifetime.admit(replacement)
+				next := ownedHeatingHandle(t, lifetime, replacement)
+				if next == nil || next == handle || (next.Epoch() == handle.Epoch() && next.Generation() == handle.Generation()) {
+					t.Fatal("the replacement did not receive new publication authority")
+				}
+				if err := declare(asset, handle.Source(), nil, func(semreg.Snapshot) error { return nil }); err == nil {
+					t.Fatal("the predecessor registered a callback after replacement")
+				}
+			})
+		}
+	}
+}
+
+type qualifiedCloseObserver struct {
+	driver.Factory
+	reports chan driver.CloseReport
+	lost    <-chan struct{}
+	first   sync.Once
+}
+
+func (f *qualifiedCloseObserver) Construct(ctx context.Context, plan driver.InstancePlan) (driver.Instance, error) {
+	i, err := f.Factory.Construct(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	wrapped := i.(*recoveryLogInstance)
+	var lost <-chan struct{}
+	f.first.Do(func() { lost = f.lost })
+	return &qualifiedCloseInstance{wrapped, f.reports, lost}, nil
+}
+
+type qualifiedCloseInstance struct {
+	*recoveryLogInstance
+	reports chan driver.CloseReport
+	lost    <-chan struct{}
+}
+
+func (i *qualifiedCloseInstance) TerminalFailure() <-chan struct{} { return i.lost }
+
+func (i *qualifiedCloseInstance) Stop(ctx context.Context) driver.CloseReport {
+	report := i.recoveryLogInstance.Stop(ctx)
+	i.reports <- report
+	return report
 }

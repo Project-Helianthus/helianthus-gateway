@@ -471,6 +471,25 @@ func TestEscapePair_SerialWrongEchoFailsAsCollisionLoggedAndCounted(t *testing.T
 			}
 			adapter.takeWire()
 			adapter.corrupt(test.leadEcho, test.suffixEcho)
+			if test.leadEcho != nil {
+				mux.gatewaySuffixCommitHook = func() {
+					// If pacing expires first, let the real serial reader
+					// resolve the wrong echo before testing the commit veto.
+					guard := time.NewTimer(escapePairTestGuard)
+					defer guard.Stop()
+					poll := time.NewTicker(time.Millisecond)
+					defer poll.Stop()
+					for mux.gatewayLeadWait.Load() != nil {
+						select {
+						case <-poll.C:
+						case <-guard.C:
+							return
+						case <-mux.ctx.Done():
+							return
+						}
+					}
+				}
+			}
 			key := fmt.Sprintf("%s_observed_0x%02X", test.wantStep, test.wantObserved)
 			countBefore := escapeFailureCount(key)
 

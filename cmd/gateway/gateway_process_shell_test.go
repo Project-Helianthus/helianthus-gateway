@@ -91,7 +91,6 @@ var processShellAcquisitionOrder = []string{
 	"stale eeBUS operator socket clean-up",
 	"managed sidecars",
 	"semreg host",
-	"eBUS driver",
 	"runtime control",
 	"retained EVSE owner",
 	"eeBUS adapter",
@@ -99,16 +98,9 @@ var processShellAcquisitionOrder = []string{
 	"evidence configuration",
 }
 
-// apiCompositionAcquisitionOrder is the order of the API composition steps
-// that every started process runs; the static seed runs only when it is
-// enabled, right after the gateway.
+// apiCompositionAcquisitionOrder is the process-owned API startup order.
 var apiCompositionAcquisitionOrder = []string{
-	"startup source selection",
-	"observe-first observers",
-	"gateway",
 	"graphql builder",
-	"address-table inserter",
-	"router plane",
 	"semantic runtime",
 	"late-bound writers",
 	"graphql builder start",
@@ -156,9 +148,9 @@ func TestGatewayProcessShellShutdownSequenceThroughLifecycle(t *testing.T) {
 		"acquire:stale eeBUS operator socket clean-up",
 		"acquire:managed sidecars",
 		"acquire:semreg host",
+		"register:final source-selection artifact",
 		"register:semreg host",
-		"acquire:eBUS driver",
-		"register:eBUS driver",
+		"register:sidecar manager",
 		"acquire:runtime control",
 		"register:runtime control",
 		"acquire:retained EVSE owner",
@@ -166,44 +158,33 @@ func TestGatewayProcessShellShutdownSequenceThroughLifecycle(t *testing.T) {
 		"acquire:eeBUS adapter",
 		"acquire:eeBUS admin handler",
 		"acquire:evidence configuration",
-		"acquire:startup source selection",
-		"register:final source-selection artifact",
-		"acquire:observe-first observers",
 		"register:transport watch",
-		"acquire:gateway",
-		"register:gateway",
-		"acquire:static seed",
 		"acquire:graphql builder",
-		"acquire:address-table inserter",
-		"acquire:router plane",
 		"acquire:semantic runtime",
 		"acquire:late-bound writers",
 		"acquire:graphql builder start",
 		"register:control-plane context",
 		"register:composed surfaces",
 		"acquire:HTTP control plane",
-		"register:heating instance watcher",
 		"register:consumers",
 		"register:generation tasks",
 		"release:generation tasks",
 		"release:consumers",
-		"release:heating instance watcher",
 		"release:composed surfaces",
 		"release:control-plane context",
-		"release:gateway",
 		"release:transport watch",
-		"release:final source-selection artifact",
 		"release:retained EVSE owner",
 		"release:runtime control",
-		"release:eBUS driver",
+		"release:sidecar manager",
 		"release:semreg host",
+		"release:final source-selection artifact",
 		"release:portal configuration",
 		"release:runtime state",
 		"release:synchronized evidence sidecar",
 		"release:endpoint redaction",
 	})
 	// The RCC harness records the HTTP shell start before any generation task.
-	if shell, scan := strings.Index(result.events, "http_shell("), strings.Index(result.events, "discovery_scan("); shell < 0 || scan < shell {
+	if shell, scan := strings.Index(result.events, "http_shell("), strings.Index(result.events, "owned_discovery_scan"); shell < 0 || scan < shell {
 		t.Fatalf("the HTTP control plane did not start before the generation tasks: %s", result.events)
 	}
 }
@@ -220,14 +201,13 @@ func TestGatewayProcessShellOmitsReleasesOfAbsentResources(t *testing.T) {
 	requireProcessShellSteps(t, "release order", trace.phase("release"), []string{
 		"generation tasks",
 		"consumers",
-		"heating instance watcher",
 		"composed surfaces",
 		"control-plane context",
-		"gateway",
-		"final source-selection artifact",
+		"transport watch",
 		"runtime control",
-		"eBUS driver",
+		"sidecar manager",
 		"semreg host",
+		"final source-selection artifact",
 		"portal configuration",
 		"runtime state",
 		"endpoint redaction",
@@ -266,8 +246,9 @@ func TestGatewayProcessShellReleasesOnlyAcquiredResourcesOnFailure(t *testing.T)
 		requireProcessShellSteps(t, "releases", trace.phase("release"), []string{
 			"retained EVSE owner",
 			"runtime control",
-			"eBUS driver",
+			"sidecar manager",
 			"semreg host",
+			"final source-selection artifact",
 			"portal configuration",
 			"runtime state",
 			"synchronized evidence sidecar",
@@ -279,27 +260,19 @@ func TestGatewayProcessShellReleasesOnlyAcquiredResourcesOnFailure(t *testing.T)
 // A failed API composition step stops the startup with its own error and runs
 // only the releases registered before it, last in, first out.
 func TestGatewayProcessShellReleasesOnlyComposedAPIOnFailure(t *testing.T) {
-	t.Run("observe-first observers", func(t *testing.T) {
+	t.Run("gateway observer stays dormant", func(t *testing.T) {
 		trace := observeProcessShellSteps(t)
+		called := false
 		result := runRCCLifecycle(t, rccLifecycleOptions{configure: func(*ebusgateway.Config) {
-			// runRCCLifecycle restores the seam it replaced when the test ends.
 			wireObserveFirstObserversFn = func(*ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
+				called = true
 				return nil, nil, errors.New("synthetic observer failure")
 			}
 		}})
-		if result.runErr == nil || result.runErr.Error() != "synthetic observer failure" {
-			t.Fatalf("run result = %v; want the observer failure", result.runErr)
+		if called || result.runErr != nil {
+			t.Fatalf("former observer was reached or prevented startup: called=%v error=%v", called, result.runErr)
 		}
-		requireProcessShellSteps(t, "acquisitions", trace.phase("acquire"), processAcquisitionOrder("startup source selection", "observe-first observers"))
-		requireProcessShellSteps(t, "releases", trace.phase("release"), []string{
-			"final source-selection artifact",
-			"runtime control",
-			"eBUS driver",
-			"semreg host",
-			"portal configuration",
-			"runtime state",
-			"endpoint redaction",
-		})
+		requireProcessShellSteps(t, "acquisitions", trace.phase("acquire"), processAcquisitionOrder(apiCompositionAcquisitionOrder...))
 	})
 	t.Run("HTTP control plane", func(t *testing.T) {
 		trace := observeProcessShellSteps(t)
@@ -315,12 +288,11 @@ func TestGatewayProcessShellReleasesOnlyComposedAPIOnFailure(t *testing.T) {
 		requireProcessShellSteps(t, "releases", trace.phase("release"), []string{
 			"composed surfaces",
 			"control-plane context",
-			"gateway",
 			"transport watch",
-			"final source-selection artifact",
 			"runtime control",
-			"eBUS driver",
+			"sidecar manager",
 			"semreg host",
+			"final source-selection artifact",
 			"portal configuration",
 			"runtime state",
 			"endpoint redaction",

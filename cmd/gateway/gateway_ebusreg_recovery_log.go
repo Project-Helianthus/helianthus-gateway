@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -19,6 +20,7 @@ type recoveryLogFactory struct {
 	lines       *recoveryLines
 	lent        func(string) bool
 	publication *ownedHeatingPublication
+	bind        func(driver.InstanceKey) error
 }
 
 func (f recoveryLogFactory) Construct(ctx context.Context, plan driver.InstancePlan) (driver.Instance, error) {
@@ -33,10 +35,20 @@ func (f recoveryLogFactory) Construct(ctx context.Context, plan driver.InstanceP
 	}
 	if source, ok := f.Factory.(unitFailureSource); ok {
 		if err := source.AttachStartupUnitFailure(plan.Instance, wrapped.unitFailed); err != nil {
-			return nil, err
+			return nil, discardUnstartedInstance(ctx, instance, err)
+		}
+	}
+	if f.bind != nil {
+		if err := f.bind(plan.Instance); err != nil {
+			return nil, discardUnstartedInstance(ctx, instance, err)
 		}
 	}
 	return wrapped, nil
+}
+
+func discardUnstartedInstance(ctx context.Context, instance driver.Instance, err error) error {
+	report := instance.Stop(context.WithoutCancel(ctx))
+	return errors.Join(err, report.Err)
 }
 
 // unitFailureSource is the driver's registration of the hook that reports a
@@ -89,6 +101,12 @@ func (i *recoveryLogInstance) Stop(ctx context.Context) driver.CloseReport {
 		}
 	}
 	return i.Instance.Stop(ctx)
+}
+
+func (i *recoveryLogInstance) FenceWithdrawal() {
+	if instance, ok := i.Instance.(interface{ FenceWithdrawal() }); ok {
+		instance.FenceWithdrawal()
+	}
 }
 
 func (i *recoveryLogInstance) TerminalFailure() <-chan struct{} {

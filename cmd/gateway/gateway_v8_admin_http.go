@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Project-Helianthus/helianthus-ebusgo/protocol"
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/adaptermux/v8classifier"
@@ -31,27 +30,8 @@ var (
 	admissionStabilityRefreshDelay            = time.Duration(ebusgateway.StartupAdmissionStateMinStabilitySecondsDefault)*time.Second + 200*time.Millisecond
 	instanceGUIDPattern                       = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
-	// v8RolloutExpvarCurrent holds the currently-active bus +
-	// classifier references that back the five helianthus_round9_* /
-	// helianthus_payload_aa_* / helianthus_v8_shadow_* expvars
-	// mirrored onto /debug/vars.
-	//
-	// Why a process-global atomic and not a plain sync.Once-captured
-	// closure: expvar.Publish panics on duplicate names, so the
-	// publishes themselves must be one-shot. But the test harness re-
-	// enters run() with a fresh *Gateway / *protocol.Bus and a fresh
-	// *adaptermux.Mux per scenario. A naive sync.Once that captures
-	// the first bus would leave /debug/vars reading stale counters
-	// from the dead first gateway while /metrics serves the live
-	// counters from the new BusObservabilityStore provider — a
-	// genuine surface-inconsistency bug flagged in PR #655 round-1
-	// review.
-	//
-	// Indirection: publish the expvar.Funcs ONCE with closures that
-	// dereference v8RolloutExpvarCurrent.Load() at every scrape.
-	// run() updates the pointer on each invocation; old gateways
-	// stop being scraped because nothing holds their bus reference
-	// any more.
+	// Expvar callbacks resolve the same counter reader as the metrics
+	// endpoint. Registration stays process-wide; each run supplies its reader.
 	v8RolloutExpvarPublishOnce sync.Once
 	v8RolloutExpvarCurrent     atomic.Pointer[v8RolloutExpvarSource]
 
@@ -68,16 +48,9 @@ var (
 	v8AdminEventsCurrentProvider   atomic.Pointer[v8AdminClassifierProvider]
 )
 
-// v8RolloutExpvarSource is the indirection layer for the five
-// helianthus_*_total expvar surfaces. Nil-classifier is intentional —
-// non-adapter-direct transports run with classifier=nil and rely on
-// v8classifier.Classifier.ShadowWouldHaveDroppedTotal()'s nil-receiver
-// contract (returns 0). bus must not be nil: gateway.Bus is always
-// non-nil after a successful ebusgateway.New(), and the wiring site
-// guards on it.
+// v8RolloutExpvarSource reads the same counters as the metrics endpoint.
 type v8RolloutExpvarSource struct {
-	bus               *protocol.Bus
-	shadowDropCountFn func() uint64
+	read func() ebusgateway.V8RolloutSnapshot
 }
 
 type v8AdminClassifierProvider struct {

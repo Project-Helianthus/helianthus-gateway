@@ -2,16 +2,17 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/Project-Helianthus/helianthus-ebusgo/transport"
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
@@ -106,22 +107,11 @@ func (p *gatewayTestProcess) stop() {
 }
 
 func TestIssue851RunKeepsHTTPShellAliveWhenEBusConstructionFails(t *testing.T) {
-	originalWire := wireObserveFirstObserversFn
-	originalDiscovery := startDiscoveryScanLoopFn
-	originalSemantic := startVaillantSemanticPollingFn
 	originalHTTP := startHTTPServerFn
-	t.Cleanup(func() {
-		wireObserveFirstObserversFn = originalWire
-		startDiscoveryScanLoopFn = originalDiscovery
-		startVaillantSemanticPollingFn = originalSemantic
-		startHTTPServerFn = originalHTTP
-	})
+	t.Cleanup(func() { startHTTPServerFn = originalHTTP })
 
 	wireObserveFirstObserversFn = func(*ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
 		return nil, nil, nil
-	}
-	startDiscoveryScanLoopFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, activeTxnClassifier) startupScanSignals {
-		return startupScanSignals{}
 	}
 	startVaillantSemanticPollingFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.LiveSemanticProvider, *graphql.BroadcastHub, <-chan struct{}) *vaillantSemanticPoller {
 		return nil
@@ -131,28 +121,30 @@ func TestIssue851RunKeepsHTTPShellAliveWhenEBusConstructionFails(t *testing.T) {
 	defer cancel()
 	httpStarted := make(chan struct{}, 1)
 	var surfaceErr error
+	endpoint := newScriptedEndpoint(t, false)
+	endpoint.rejectInit.Store(true)
 	startHTTPServerFn = func(_ context.Context, _ ebusgateway.Config, gateway *ebusgateway.Gateway, _ *graphql.Builder, _ *graphql.BroadcastHub, _ graphql.SemanticProvider, _ mcp.ScheduleWriter, _ mcp.ConfigWriter, _ *ebusgateway.BusObservabilityStore, _ *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
-		if gateway == nil || gateway.Registry == nil || gateway.Router == nil || gateway.Transport == nil {
-			surfaceErr = errors.New("HTTP shell received an incomplete stable gateway")
-		} else if _, err := gateway.Transport.ReadByte(); !errors.Is(err, transport.ErrDriverUnavailable) {
-			surfaceErr = errors.New("stable eBUS provider did not return typed unavailable state")
+		if gateway != nil {
+			surfaceErr = errors.New("HTTP shell received a shadow gateway")
+
+		}
+		waitOwnedBusRead(t, "failed adapter handshake", func() bool {
+			return endpoint.requestCount(1, scriptRequestInit) > 0
+		})
+		if _, err := heatingFactory().Registry(heatingInstanceKey); err == nil {
+			surfaceErr = errors.New("registry remained available after a rejected handshake")
 		}
 		httpStarted <- struct{}{}
 		cancel()
 		return nil, nil, nil
 	}
 
-	var dialCalls atomic.Int32
 	cfg := ebusgateway.DefaultConfig()
+	cfg.HTTPAddr = ""
 	cfg.Transport = nil
-	cfg.TransportConfig.Protocol = ebusgateway.TransportTCPPlain
+	cfg.TransportConfig.Protocol = ebusgateway.TransportENH
 	cfg.TransportConfig.Network = "tcp"
-	cfg.TransportConfig.Address = "secret-user:secret-password@example.invalid:9999"
-	cfg.TransportConfig.DialTimeout = 5 * time.Millisecond
-	cfg.TransportConfig.Dial = func(context.Context, string, string, time.Duration) (net.Conn, error) {
-		dialCalls.Add(1)
-		return nil, errors.New("secret endpoint unavailable")
-	}
+	cfg.TransportConfig.Address = endpoint.bound()
 	cfg.BroadcastListen = false
 	cfg.ScanOnStart = false
 	cfg.RuntimeStatePath = filepath.Join(t.TempDir(), "runtime-state.json")
@@ -177,35 +169,18 @@ func TestIssue851RunKeepsHTTPShellAliveWhenEBusConstructionFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run returned fatal eBUS construction/shutdown error: %v", err)
 	}
-	if dialCalls.Load() == 0 {
+	if endpoint.requestCount(1, scriptRequestInit) == 0 {
 		t.Fatal("test did not exercise eBUS construction")
 	}
 }
 
 func TestIssue851HTTPShellStartsWhileEBusConstructionIsBlocked(t *testing.T) {
-	originalWire := wireObserveFirstObserversFn
-	originalDiscovery := startDiscoveryScanLoopFn
-	originalSemantic := startVaillantSemanticPollingFn
 	originalHTTP := startHTTPServerFn
-	t.Cleanup(func() {
-		wireObserveFirstObserversFn = originalWire
-		startDiscoveryScanLoopFn = originalDiscovery
-		startVaillantSemanticPollingFn = originalSemantic
-		startHTTPServerFn = originalHTTP
-	})
-	wireObserveFirstObserversFn = func(*ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
-		return nil, nil, nil
-	}
-	startDiscoveryScanLoopFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, activeTxnClassifier) startupScanSignals {
-		return startupScanSignals{}
-	}
-	startVaillantSemanticPollingFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.LiveSemanticProvider, *graphql.BroadcastHub, <-chan struct{}) *vaillantSemanticPoller {
-		return nil
-	}
+	t.Cleanup(func() { startHTTPServerFn = originalHTTP })
 
-	dialStarted := make(chan struct{}, 1)
-	dialRelease := make(chan struct{})
-	releaseDial := sync.OnceFunc(func() { close(dialRelease) })
+	initStarted := make(chan struct{}, 1)
+	initRelease := make(chan struct{})
+	releaseInit := sync.OnceFunc(func() { close(initRelease) })
 	httpStarted := make(chan struct{}, 1)
 	startHTTPServerFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore, *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
 		httpStarted <- struct{}{}
@@ -213,27 +188,32 @@ func TestIssue851HTTPShellStartsWhileEBusConstructionIsBlocked(t *testing.T) {
 	}
 
 	cfg := ebusgateway.DefaultConfig()
+	cfg.HTTPAddr = ""
 	cfg.Transport = nil
-	cfg.TransportConfig.Protocol = ebusgateway.TransportTCPPlain
+	cfg.TransportConfig.Protocol = ebusgateway.TransportENH
 	cfg.TransportConfig.Network = "tcp"
-	cfg.TransportConfig.Address = "blocked.invalid:9999"
-	cfg.TransportConfig.Dial = func(context.Context, string, string, time.Duration) (net.Conn, error) {
+	endpoint := newScriptedEndpoint(t, false)
+	endpoint.refuseArbitration.Store(true)
+	initReply := func(int, int) []byte {
 		select {
-		case dialStarted <- struct{}{}:
+		case initStarted <- struct{}{}:
 		default:
 		}
-		<-dialRelease // deliberately ignores context
-		return nil, errors.New("offline")
+		<-initRelease
+		rejected := scriptEncode(scriptReplyFault, 0x01)
+		return rejected[:]
 	}
+	endpoint.initReply.Store(&initReply)
+	cfg.TransportConfig.Address = endpoint.bound()
 	cfg.BroadcastListen = false
 	cfg.ScanOnStart = false
 	cfg.RuntimeStatePath = filepath.Join(t.TempDir(), "runtime-state.json")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	withRuntimeControlTestState(t, &cfg)
-	process := startGatewayTestProcess(t, ctx, cancel, releaseDial, func(ctx context.Context) error { return run(ctx, cfg) })
+	process := startGatewayTestProcess(t, ctx, cancel, releaseInit, func(ctx context.Context) error { return run(ctx, cfg) })
 	select {
-	case <-dialStarted:
+	case <-initStarted:
 	case err := <-process.done:
 		process.observe(err)
 		t.Fatalf("run exited before the blocked dial started: %v", err)
@@ -248,7 +228,7 @@ func TestIssue851HTTPShellStartsWhileEBusConstructionIsBlocked(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("HTTP shell waited for blocked eBUS construction")
 	}
-	releaseDial()
+	releaseInit()
 	cancel()
 	exited, err := process.exitedWithin(3 * time.Second)
 	if !exited {
@@ -260,67 +240,63 @@ func TestIssue851HTTPShellStartsWhileEBusConstructionIsBlocked(t *testing.T) {
 }
 
 func TestIssue851DelayedHealthyDriverWakesOneImmediateStartupScan(t *testing.T) {
-	originalWire := wireObserveFirstObserversFn
-	originalDiscovery := startDiscoveryScanLoopFn
-	originalSemantic := startVaillantSemanticPollingFn
 	originalHTTP := startHTTPServerFn
-	t.Cleanup(func() {
-		wireObserveFirstObserversFn = originalWire
-		startDiscoveryScanLoopFn = originalDiscovery
-		startVaillantSemanticPollingFn = originalSemantic
-		startHTTPServerFn = originalHTTP
-	})
-	wireObserveFirstObserversFn = func(*ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
-		return nil, nil, nil
-	}
-	startVaillantSemanticPollingFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.LiveSemanticProvider, *graphql.BroadcastHub, <-chan struct{}) *vaillantSemanticPoller {
-		return nil
-	}
+	t.Cleanup(func() { startHTTPServerFn = originalHTTP })
 
-	dialStarted := make(chan struct{}, 1)
-	dialRelease := make(chan struct{})
-	releaseDial := sync.OnceFunc(func() { close(dialRelease) })
+	initStarted := make(chan struct{}, 1)
+	initRelease := make(chan struct{})
+	releaseInit := sync.OnceFunc(func() { close(initRelease) })
 	httpStarted := make(chan struct{}, 1)
-	scanStarted := make(chan struct{}, 1)
-	var scanCalls atomic.Int32
 	startHTTPServerFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore, *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
 		httpStarted <- struct{}{}
 		return nil, nil, nil
 	}
-	startDiscoveryScanLoopFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, activeTxnClassifier) startupScanSignals {
-		scanCalls.Add(1)
-		select {
-		case scanStarted <- struct{}{}:
-		default:
-		}
-		return startupScanSignals{}
-	}
 
-	client, peer := net.Pipe()
-	t.Cleanup(func() { _ = peer.Close() })
 	cfg := ebusgateway.DefaultConfig()
+	cfg.HTTPAddr = ""
 	cfg.Transport = nil
-	cfg.TransportConfig.Protocol = ebusgateway.TransportTCPPlain
+	cfg.TransportConfig.Protocol = ebusgateway.TransportENH
 	cfg.TransportConfig.Network = "tcp"
-	cfg.TransportConfig.Address = "delayed.invalid:9999"
-	cfg.TransportConfig.Dial = func(context.Context, string, string, time.Duration) (net.Conn, error) {
-		select {
-		case dialStarted <- struct{}{}:
-		default:
-		}
-		<-dialRelease
-		return client, nil
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
 	}
+	wire := &pf02Wire{
+		connectedBarrierWire: connectedBarrierWire{connectedCountingWire: newConnectedPublicationWire()},
+		identities: map[byte]controllerlessDevice{0x08: {
+			deviceID: "BAI00", serialRaw: controllerlessSerialRaw(controllerlessCatalogPart(t, "Boiler")),
+		}},
+	}
+	served := make(chan struct{})
+	t.Cleanup(func() {
+		releaseInit()
+		_ = listener.Close()
+		<-served
+	})
+	go func() {
+		defer close(served)
+		conn, err := listener.AcceptTCP()
+		if err != nil {
+			return
+		}
+		close(initStarted)
+		<-initRelease
+		wire.serveAdapter(&scriptedSession{conn: conn})
+	}()
+	cfg.TransportConfig.Address = listener.Addr().String()
 	cfg.BroadcastListen = false
 	cfg.ScanOnStart = true
+	source := byte(0x31)
+	cfg.StartupSource.Source = &source
+	cfg.StartupProbeTargets = []byte{0x08}
 	cfg.ScanInterval = time.Minute
 	cfg.RuntimeStatePath = filepath.Join(t.TempDir(), "runtime-state.json")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	withRuntimeControlTestState(t, &cfg)
-	process := startGatewayTestProcess(t, ctx, cancel, releaseDial, func(ctx context.Context) error { return run(ctx, cfg) })
+	process := startGatewayTestProcess(t, ctx, cancel, releaseInit, func(ctx context.Context) error { return run(ctx, cfg) })
 	select {
-	case <-dialStarted:
+	case <-initStarted:
 	case err := <-process.done:
 		process.observe(err)
 		t.Fatalf("run() exited before the delayed dial started: %v", err)
@@ -335,24 +311,27 @@ func TestIssue851DelayedHealthyDriverWakesOneImmediateStartupScan(t *testing.T) 
 	case <-time.After(15 * time.Second):
 		t.Fatal("HTTP shell waited for delayed healthy eBUS construction")
 	}
-	select {
-	case <-scanStarted:
-		t.Fatal("startup scan ran before the first correlated RUNNING generation")
-	case <-time.After(25 * time.Millisecond):
+	if got := wire.identityProbes.Load(); got != 0 {
+		t.Fatalf("scan sent %d probes before the adapter answered", got)
 	}
-
-	releaseDial()
-	select {
-	case <-scanStarted:
-	case err := <-process.done:
-		process.observe(err)
-		t.Fatalf("run() exited before delayed healthy startup scan: %v", err)
-	case <-time.After(time.Second):
-		t.Fatal("RUNNING notification did not wake the initial scan immediately")
+	releaseInit()
+	firstScan := time.NewTimer(time.Second)
+	defer firstScan.Stop()
+	sample := time.NewTicker(time.Millisecond)
+	defer sample.Stop()
+	for wire.identityProbes.Load() == 0 {
+		select {
+		case <-sample.C:
+		case err := <-process.done:
+			process.observe(err)
+			t.Fatalf("run() exited before delayed healthy startup scan: %v", err)
+		case <-firstScan.C:
+			t.Fatal("owner did not begin its initial scan after the adapter answered")
+		}
 	}
 	time.Sleep(25 * time.Millisecond)
-	if got := scanCalls.Load(); got != 1 {
-		t.Fatalf("startup scan calls = %d, want exactly one", got)
+	if got := wire.identityProbes.Load(); got != 1 {
+		t.Fatalf("initial startup identity probes = %d, want exactly one", got)
 	}
 	cancel()
 	exited, err := process.exitedWithin(3 * time.Second)
@@ -365,33 +344,16 @@ func TestIssue851DelayedHealthyDriverWakesOneImmediateStartupScan(t *testing.T) 
 }
 
 func TestIssue851HTTPShellStartsBeforeENHSourceSelectionWarmup(t *testing.T) {
-	originalWire := wireObserveFirstObserversFn
-	originalDiscovery := startDiscoveryScanLoopFn
-	originalSemantic := startVaillantSemanticPollingFn
 	originalHTTP := startHTTPServerFn
-	t.Cleanup(func() {
-		wireObserveFirstObserversFn = originalWire
-		startDiscoveryScanLoopFn = originalDiscovery
-		startVaillantSemanticPollingFn = originalSemantic
-		startHTTPServerFn = originalHTTP
-	})
-	wireObserveFirstObserversFn = func(*ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
-		return nil, nil, nil
-	}
-	startDiscoveryScanLoopFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, activeTxnClassifier) startupScanSignals {
-		return startupScanSignals{}
-	}
-	startVaillantSemanticPollingFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.LiveSemanticProvider, *graphql.BroadcastHub, <-chan struct{}) *vaillantSemanticPoller {
-		return nil
-	}
+	t.Cleanup(func() { startHTTPServerFn = originalHTTP })
 
-	dialStarted := make(chan struct{}, 1)
-	dialRelease := make(chan struct{})
-	releaseDial := sync.OnceFunc(func() { close(dialRelease) })
+	initStarted := make(chan struct{}, 1)
+	initRelease := make(chan struct{})
+	releaseInit := sync.OnceFunc(func() { close(initRelease) })
 	httpStarted := make(chan struct{}, 1)
 	var surfaceErr error
 	startHTTPServerFn = func(_ context.Context, _ ebusgateway.Config, gateway *ebusgateway.Gateway, builder *graphql.Builder, _ *graphql.BroadcastHub, _ graphql.SemanticProvider, schedule mcp.ScheduleWriter, config mcp.ConfigWriter, _ *ebusgateway.BusObservabilityStore, _ *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
-		if gateway == nil || gateway.Transport == nil || builder == nil || schedule == nil || config == nil {
+		if gateway != nil || builder == nil || schedule == nil || config == nil {
 			surfaceErr = errors.New("early HTTP shell received nil runtime binding")
 		} else if _, admitted := builder.AdmittedMutationSource(); admitted {
 			surfaceErr = errors.New("early HTTP shell exposed an admitted write source")
@@ -405,27 +367,32 @@ func TestIssue851HTTPShellStartsBeforeENHSourceSelectionWarmup(t *testing.T) {
 	}
 
 	cfg := ebusgateway.DefaultConfig()
+	cfg.HTTPAddr = ""
 	cfg.Transport = nil
 	cfg.TransportConfig.Protocol = ebusgateway.TransportENH
 	cfg.TransportConfig.Network = "tcp"
-	cfg.TransportConfig.Address = "blocked.invalid:8888"
-	cfg.TransportConfig.Dial = func(context.Context, string, string, time.Duration) (net.Conn, error) {
+	endpoint := newScriptedEndpoint(t, false)
+	endpoint.refuseArbitration.Store(true)
+	initReply := func(int, int) []byte {
 		select {
-		case dialStarted <- struct{}{}:
+		case initStarted <- struct{}{}:
 		default:
 		}
-		<-dialRelease // deliberately ignores context
-		return nil, errors.New("offline")
+		<-initRelease
+		rejected := scriptEncode(scriptReplyFault, 0x01)
+		return rejected[:]
 	}
+	endpoint.initReply.Store(&initReply)
+	cfg.TransportConfig.Address = endpoint.bound()
 	cfg.BroadcastListen = true
 	cfg.ScanOnStart = false
 	cfg.RuntimeStatePath = filepath.Join(t.TempDir(), "runtime-state.json")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	withRuntimeControlTestState(t, &cfg)
-	process := startGatewayTestProcess(t, ctx, cancel, releaseDial, func(ctx context.Context) error { return run(ctx, cfg) })
+	process := startGatewayTestProcess(t, ctx, cancel, releaseInit, func(ctx context.Context) error { return run(ctx, cfg) })
 	select {
-	case <-dialStarted:
+	case <-initStarted:
 	case err := <-process.done:
 		process.observe(err)
 		t.Fatalf("run exited before the ENH dial started: %v", err)
@@ -443,7 +410,7 @@ func TestIssue851HTTPShellStartsBeforeENHSourceSelectionWarmup(t *testing.T) {
 	if surfaceErr != nil {
 		t.Fatal(surfaceErr)
 	}
-	releaseDial()
+	releaseInit()
 	cancel()
 	exited, err := process.exitedWithin(3 * time.Second)
 	if !exited {
@@ -455,31 +422,20 @@ func TestIssue851HTTPShellStartsBeforeENHSourceSelectionWarmup(t *testing.T) {
 }
 
 func TestIssue851RunCanonicalizesURIOverrideForAllRuntimePolicies(t *testing.T) {
-	originalWire := wireObserveFirstObserversFn
-	originalDiscovery := startDiscoveryScanLoopFn
-	originalSemantic := startVaillantSemanticPollingFn
 	originalHTTP := startHTTPServerFn
-	t.Cleanup(func() {
-		wireObserveFirstObserversFn = originalWire
-		startDiscoveryScanLoopFn = originalDiscovery
-		startVaillantSemanticPollingFn = originalSemantic
-		startHTTPServerFn = originalHTTP
-	})
+	t.Cleanup(func() { startHTTPServerFn = originalHTTP })
 
 	tests := []struct {
-		name          string
-		uri           string
-		wantProtocol  ebusgateway.TransportProtocol
-		wantNetwork   string
-		wantAddress   string
-		wantAdmission bool
-		wantSource    byte
+		name         string
+		uri          string
+		wantProtocol ebusgateway.TransportProtocol
+		wantNetwork  string
 	}{
-		{name: "ebusd", uri: "ebusd://127.0.0.1:8888", wantProtocol: ebusgateway.TransportEbusdTCP, wantNetwork: "tcp", wantAddress: "127.0.0.1:8888", wantAdmission: true, wantSource: ebusgateway.DefaultConfig().ScanSource},
-		{name: "tcp plain", uri: "tcp-plain://127.0.0.1:9999", wantProtocol: ebusgateway.TransportTCPPlain, wantNetwork: "tcp", wantAddress: "127.0.0.1:9999"},
-		{name: "udp plain", uri: "udp-plain://127.0.0.1:9999", wantProtocol: ebusgateway.TransportUDPPlain, wantNetwork: "udp", wantAddress: "127.0.0.1:9999"},
-		{name: "adapter direct enh", uri: "adapter-direct://127.0.0.1:1", wantProtocol: ebusgateway.TransportAdapterDirect, wantNetwork: "tcp", wantAddress: "127.0.0.1:1"},
-		{name: "adapter direct ens", uri: "adapter-direct-ens://127.0.0.1:1", wantProtocol: adapterDirectENSProtocol, wantNetwork: "tcp", wantAddress: "127.0.0.1:1"},
+		{name: "ebusd", uri: "ebusd://127.0.0.1:8888", wantProtocol: ebusgateway.TransportEbusdTCP, wantNetwork: "tcp"},
+		{name: "tcp plain", uri: "tcp-plain://127.0.0.1:9999", wantProtocol: ebusgateway.TransportTCPPlain, wantNetwork: "tcp"},
+		{name: "udp plain", uri: "udp-plain://127.0.0.1:9999", wantProtocol: ebusgateway.TransportUDPPlain, wantNetwork: "udp"},
+		{name: "adapter direct enh", uri: "adapter-direct://127.0.0.1:1", wantProtocol: ebusgateway.TransportAdapterDirect, wantNetwork: "tcp"},
+		{name: "adapter direct ens", uri: "adapter-direct-ens://127.0.0.1:1", wantProtocol: adapterDirectENSProtocol, wantNetwork: "tcp"},
 	}
 
 	for _, test := range tests {
@@ -489,25 +445,9 @@ func TestIssue851RunCanonicalizesURIOverrideForAllRuntimePolicies(t *testing.T) 
 				admitted bool
 				source   byte
 			}
-			wireObserved := make(chan ebusgateway.Config, 1)
-			discoveryObserved := make(chan runtimeObservation, 1)
 			httpObserved := make(chan runtimeObservation, 1)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-
-			wireObserveFirstObserversFn = func(cfg *ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
-				wireObserved <- *cfg
-				return nil, nil, nil
-			}
-			startDiscoveryScanLoopFn = func(_ context.Context, cfg ebusgateway.Config, _ *ebusgateway.Gateway, builder *graphql.Builder, _ activeTxnClassifier) startupScanSignals {
-				source, admitted := builder.AdmittedMutationSource()
-				discoveryObserved <- runtimeObservation{cfg: cfg, admitted: admitted, source: source}
-				cancel()
-				return startupScanSignals{}
-			}
-			startVaillantSemanticPollingFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.LiveSemanticProvider, *graphql.BroadcastHub, <-chan struct{}) *vaillantSemanticPoller {
-				return nil
-			}
 
 			startHTTPServerFn = func(_ context.Context, cfg ebusgateway.Config, _ *ebusgateway.Gateway, builder *graphql.Builder, _ *graphql.BroadcastHub, _ graphql.SemanticProvider, _ mcp.ScheduleWriter, _ mcp.ConfigWriter, _ *ebusgateway.BusObservabilityStore, _ *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
 				source, admitted := builder.AdmittedMutationSource()
@@ -516,14 +456,24 @@ func TestIssue851RunCanonicalizesURIOverrideForAllRuntimePolicies(t *testing.T) 
 			}
 
 			cfg := ebusgateway.DefaultConfig()
+			cfg.HTTPAddr = ""
 			cfg.Transport = nil
 			cfg.TransportConfig.Protocol = ebusgateway.TransportENH
 			cfg.TransportConfig.Network = "unix"
-			cfg.TransportConfig.Address = test.uri
-			cfg.TransportConfig.DialTimeout = time.Millisecond
-			cfg.TransportConfig.Dial = func(context.Context, string, string, time.Duration) (net.Conn, error) {
-				return nil, errors.New("test transport unavailable")
+			endpoint := newScriptedEndpoint(t, false)
+			endpoint.closeOnAccept.Store(true)
+			address := endpoint.bound()
+			if test.wantNetwork == "udp" {
+				socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = socket.Close() })
+				address = socket.LocalAddr().String()
 			}
+			scheme, _, _ := strings.Cut(test.uri, "://")
+			cfg.TransportConfig.Address = scheme + "://" + address
+			cfg.TransportConfig.DialTimeout = time.Millisecond
 			cfg.BroadcastListen = false
 			cfg.ScanOnStart = false
 			cfg.ScanSource = 0
@@ -543,26 +493,18 @@ func TestIssue851RunCanonicalizesURIOverrideForAllRuntimePolicies(t *testing.T) 
 			}
 			assertCanonical := func(label string, observed ebusgateway.Config) {
 				t.Helper()
-				if observed.TransportConfig.Protocol != test.wantProtocol || observed.TransportConfig.Network != test.wantNetwork || observed.TransportConfig.Address != test.wantAddress {
-					t.Fatalf("%s transport = protocol:%q network:%q address:%q, want %q/%q/%q", label, observed.TransportConfig.Protocol, observed.TransportConfig.Network, observed.TransportConfig.Address, test.wantProtocol, test.wantNetwork, test.wantAddress)
+				if observed.TransportConfig.Protocol != test.wantProtocol || observed.TransportConfig.Network != test.wantNetwork || observed.TransportConfig.Address != address {
+					t.Fatalf("%s transport = protocol:%q network:%q address:%q, want %q/%q/%q", label, observed.TransportConfig.Protocol, observed.TransportConfig.Network, observed.TransportConfig.Address, test.wantProtocol, test.wantNetwork, address)
 				}
 			}
 			assertCanonical("HTTP", httpResult.cfg)
-			select {
-			case observed := <-wireObserved:
-				assertCanonical("observer wiring", observed)
-			default:
-				t.Fatal("observer wiring did not receive runtime config")
+			var instanceTransport heatingTransportOptions
+			if err := json.Unmarshal(heatingHostInstance(httpResult.cfg, true).Transport, &instanceTransport); err != nil {
+				t.Fatal(err)
 			}
-			// G5 (#1222): discovery and source admission are owned by an
-			// admitted eBUS generation; with a failing endpoint neither runs.
-			select {
-			case discoveryResult := <-discoveryObserved:
-				t.Fatalf("discovery ran without an admitted eBUS generation (admitted=%v)", discoveryResult.admitted)
-			case <-time.After(100 * time.Millisecond):
+			if instanceTransport.Protocol != string(test.wantProtocol) || instanceTransport.Network != test.wantNetwork || instanceTransport.Address != address {
+				t.Fatalf("owner transport document = %+v", instanceTransport)
 			}
-			_ = test.wantAdmission
-			_ = test.wantSource
 			cancel()
 			if httpResult.admitted || httpResult.source != 0 {
 				t.Fatalf("early HTTP admitted source = 0x%02X admitted=%v, want fail-closed 0x00/false", httpResult.source, httpResult.admitted)
