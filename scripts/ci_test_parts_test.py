@@ -74,6 +74,16 @@ class AssignmentTests(unittest.TestCase):
             else:
                 self.assertNotIn("bench ", lines)
 
+    def test_successive_sorted_groups_rotate_the_starting_part(self):
+        names = [f"TestCase{index:02d}" for index in range(18)]
+        assigned = parts.assign(list(reversed(names)), 4)
+        self.assertEqual(assigned, [
+            [names[index] for index in (0, 7, 10, 13, 16)],
+            [names[index] for index in (1, 4, 11, 14, 17)],
+            [names[index] for index in (2, 5, 8, 15)],
+            [names[index] for index in (3, 6, 9, 12)],
+        ])
+
     def test_part_count_and_index_change_which_names_a_leg_runs(self):
         # Catches a leg that ignores its part index or always uses one part.
         four = parts.assign(NAMES, 4)
@@ -117,8 +127,8 @@ class AssignmentTests(unittest.TestCase):
 
 class CommandTests(unittest.TestCase):
     def test_command_is_stable_and_fails_on_an_empty_part(self):
-        first = self._run(listed(NAMES), ["--parts", "4", "--part", "0"])
-        second = self._run(listed(list(reversed(NAMES))), ["--parts", "4", "--part", "0"])
+        first = self._run(listed(NAMES), ["--parts", "4", "--part", "1"])
+        second = self._run(listed(list(reversed(NAMES))), ["--parts", "4", "--part", "1"])
         self.assertEqual(first.returncode, 0)
         self.assertEqual(first.stdout, second.stdout)
         self.assertTrue(first.stdout.startswith("run ^(?:"))

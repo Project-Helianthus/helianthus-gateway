@@ -5,10 +5,11 @@ Reads the stdout of `go test -list '.*'` on stdin. That command prints one
 top-level name per line (tests, examples that check output, fuzz targets, and
 benchmarks) and then a summary line such as `ok <package> <time>`.
 
-Names are sorted, then dealt round-robin: sorted index i belongs to part
-i mod N. The same list and part count always produce the same parts. The parts
-are disjoint and their union is the list. An empty part is an error, so a leg
-does not run `go test` with its default of every test.
+Names are sorted and dealt in groups of N. Each group starts one part later
+than the prior group, so names at the same position in successive groups do
+not all land in one part. The parts are deterministic and disjoint, and their
+union is the list. An empty part is an error, so a leg does not run `go test`
+with its default of every test.
 
 Stdout, on success:
     run <regex>
@@ -57,7 +58,7 @@ def parse_list(text):
 
 
 def assign(names, part_count):
-    """Deal sorted names round-robin into part_count parts.
+    """Deal sorted names with a rotating start for each group.
 
     Each part keeps sorted order. The result is a partition of names.
     """
@@ -66,7 +67,8 @@ def assign(names, part_count):
     ordered = sorted(names)
     parts = [[] for _ in range(part_count)]
     for index, name in enumerate(ordered):
-        parts[index % part_count].append(name)
+        group, column = divmod(index, part_count)
+        parts[(column + group) % part_count].append(name)
     require_partition(ordered, parts)
     return parts
 
