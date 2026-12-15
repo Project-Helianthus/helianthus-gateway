@@ -59,16 +59,19 @@ func TestEbusregInstanceFollowsTheHostStore(t *testing.T) {
 	closeOld()
 
 	host, _ := startPrimaryTestHost(t, ctx, path, append(peers, instance), factory, peerFactory)
+	// Settle the peer startup publications before constructing the catalog
+	// view used to compare separate List and Get calls.
+	var peerRevisions []life.DesiredRevision
+	for _, peer := range peers {
+		peerRevisions = append(peerRevisions, waitForGatewayHostState(t, ctx, host, hostInstanceRef(peer), life.ObservedRunning).DesiredRevision)
+	}
+
 	host.bindPrimaryInstanceView(id, instance.statusID, control.Service(), func(string) bool { return false })
 	call := primaryTestTools(t, host, control)
 	beforeList := listDeclaredInstanceTest(t, call)
 	before := requireCatalogReadback(t, call, beforeList, string(id))
 	if !before.Enabled || before.DesiredState != "STOPPED" || before.ObservedState != "STOPPED" {
 		t.Fatalf("new instance on an existing site = %+v, want enabled and STOPPED", before)
-	}
-	var peerRevisions []life.DesiredRevision
-	for _, peer := range peers {
-		peerRevisions = append(peerRevisions, waitForGatewayHostState(t, ctx, host, hostInstanceRef(peer), life.ObservedRunning).DesiredRevision)
 	}
 
 	start := call(mcp.RuntimeControlStartTool, rctlMutationArgs(id, before.DesiredRevision))
