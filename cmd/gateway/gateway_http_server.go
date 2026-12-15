@@ -161,7 +161,7 @@ func registerRuntimeControlMCPTools(server *mcp.Server, control *gatewayRuntimeC
 	if composed := control.Service(); composed != nil {
 		service = composed
 		if surface := gatewayComposedSurfaceState.Load(); surface != nil && surface.declarations != nil {
-			service = primaryInstanceRuntimeControl{declaredInstanceRuntimeControl{Service: composed, declarations: surface.declarations}}
+			service = newRuntimeCatalogView(composed, surface.declarations)
 		}
 	}
 	return mcp.RegisterRuntimeControlTools(server, service)
@@ -172,33 +172,25 @@ type declaredInstanceRuntimeControl struct {
 	declarations *declaredInstanceSnapshots
 }
 
-func (s declaredInstanceRuntimeControl) List() runtimecontrol.Catalog {
-	catalog := s.Service.List()
-	if primary := s.declarations.primary; primary != nil {
-		if status, ok := primary.hostStatus(catalog.Revision); ok {
-			index := slices.IndexFunc(catalog.Drivers, func(entry runtimecontrol.DriverStatus) bool { return entry.DriverID == primary.ID() })
-			if index < 0 {
-				catalog.Drivers = append(catalog.Drivers, status)
-			} else {
-				catalog.Drivers[index] = status
-			}
-		}
+func (v *runtimeCatalogView) List() runtimecontrol.Catalog {
+	if view := v.readCatalog(); view != nil {
+		out := *view
+		out.Drivers = slices.Clone(view.Drivers)
+		return out
 	}
-	for id, ref := range s.declarations.refs {
-		catalog.Drivers = append(catalog.Drivers, s.declarations.status(id, ref, catalog.Revision))
-	}
-	slices.SortFunc(catalog.Drivers, func(a, b runtimecontrol.DriverStatus) int { return cmp.Compare(a.DriverID, b.DriverID) })
-	return catalog
+	return runtimecontrol.Catalog{}
 }
 
-func (s declaredInstanceRuntimeControl) Get(id runtimecontrol.DriverID) (runtimecontrol.DriverStatus, error) {
-	if primary := s.declarations.primary; primary != nil && id == primary.ID() {
-		return primary.Get(id)
+func (v *runtimeCatalogView) Get(id runtimecontrol.DriverID) (runtimecontrol.DriverStatus, error) {
+	if view := v.readCatalog(); view != nil {
+		index, ok := slices.BinarySearchFunc(view.Drivers, id, func(entry runtimecontrol.DriverStatus, id runtimecontrol.DriverID) int {
+			return cmp.Compare(entry.DriverID, id)
+		})
+		if ok {
+			return view.Drivers[index], nil
+		}
 	}
-	if ref, ok := s.declarations.refs[id]; ok {
-		return s.declarations.status(id, ref, s.Service.List().Revision), nil
-	}
-	return s.Service.Get(id)
+	return runtimecontrol.DriverStatus{}, &runtimecontrol.Refusal{Code: runtimecontrol.RefusalNotFound, Row: 2, Reason: "driver not registered"}
 }
 
 // registerHTTPPortalRoutes declares catalog availability at the same boundary
