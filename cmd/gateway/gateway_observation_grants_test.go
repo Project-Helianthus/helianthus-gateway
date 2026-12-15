@@ -2,12 +2,19 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Project-Helianthus/helianthus-gateway/internal/portalconfig"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
+	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
 func TestTrustedObservationGrantReachesHostPlanning(t *testing.T) {
@@ -82,5 +89,93 @@ func TestTrustedObservationGrantReachesHostPlanning(t *testing.T) {
 	ordinary := `{"format":"` + portalconfig.OperatorRecordsFormat + `","revision":"0","records":[],"observation_grants":` + grant + `}`
 	if _, err := portalconfig.DecodeOperatorRecords([]byte(ordinary)); err == nil {
 		t.Fatal("operator-record requests accepted host-local grants")
+	}
+}
+
+func TestTrustedObservationGrantsPlanTwoPeerVehicles(t *testing.T) {
+	const peerKind = "ee" + "bus-inbound"
+	const ownerKind = "fixture-owner"
+	root := t.TempDir()
+	var instances []gatewayHostInstance
+	var grants []portalconfig.ObservationGrant
+	var want []string
+	for index, fixture := range []struct {
+		name, role, ski string
+		entity          uint
+	}{
+		{name: "first", role: "energy_guard", ski: strings.Repeat("01", 20), entity: 7},
+		{name: "second", role: "energy_broker", ski: strings.Repeat("02", 20), entity: 8},
+	} {
+		vehicle := "resource.fixture.vehicle." + fixture.name
+		owner := "owner-" + fixture.name
+		observer := "peer-" + fixture.name
+		options := fmt.Sprintf(`{
+			"Enabled":true,"StateRoot":%q,"Interface":"fixture-interface",
+			"ListenAddress":%q,"PairingPolicy":"closed",
+			"OutputVehiclePeers":[{"Vehicle":%q,"Role":%q,"RemoteSKI":%q,"RemoteEntity":[%d]}]
+		}`, filepath.Join(root, observer), fmt.Sprintf("192.0.2.%d:4711", index+1), vehicle, fixture.role, fixture.ski, fixture.entity)
+		instances = append(instances,
+			gatewayHostInstance{Kind: ownerKind, Instance: owner, Enabled: true},
+			gatewayHostInstance{Kind: peerKind, Instance: observer, Enabled: true, Options: json.RawMessage(options)},
+		)
+		const roleDimension = "evse.dimension.coordination_peer_role"
+		grants = append(grants, portalconfig.ObservationGrant{
+			Owner:    portalconfig.ObservationGrantInstance{Driver: ownerKind, Instance: driver.InstanceKey(owner)},
+			Observer: portalconfig.ObservationGrantInstance{Driver: peerKind, Instance: driver.InstanceKey(observer)},
+			Resource: semreg.ResourceID(vehicle),
+			Keys: []semreg.FactKey{{
+				PackID: "helianthus.pack.evse", PackVersion: "1.0.0", FactID: "evse.coordination.peer.counter",
+				Dimensions: []semreg.Dimension{
+					{ID: roleDimension, Value: semreg.Value{Kind: semreg.ValueSymbol, Symbol: &semreg.Symbol{Namespace: roleDimension, Token: fixture.role, Known: true}}},
+					{ID: "evse.dimension.vehicle", Value: semreg.Value{Kind: semreg.ValueText, Text: &vehicle}},
+				},
+			}},
+			Priority: 3,
+			Freshness: semreg.FreshnessPolicy{
+				PolicyID: "policy.fixture.peer", Version: "1.0.0", FreshForNS: "1", RetainForNS: "2", MaxWallUncertaintyNS: "0",
+			},
+		})
+		want = append(want, ownerKind+"/"+owner, peerKind+"/"+observer)
+	}
+	slices.Sort(want)
+	document, err := json.Marshal(grants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, portalconfig.ObservationGrantsFile), document, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bindGatewayTrustedHost(root)
+	t.Cleanup(clearGatewayTrustedHost)
+
+	factories := append(gatewayDriverFactories(), gatewayHostTestFactory{kind: ownerKind})
+	opened := openPlannedHostForTest(t, instances, factories...)
+	got := enabledHostRefs(opened)
+	slices.Sort(got)
+	if unmatched := opened.Unmatched(); !slices.Equal(got, want) || len(unmatched) != 0 {
+		t.Fatalf("enabled plan = %v, unmatched = %v, want %v and no unmatched", got, unmatched, want)
+	}
+	for _, grant := range grants {
+		if _, err := os.Stat(filepath.Join(root, string(grant.Observer.Instance))); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("planning touched peer state for %s: %v", grant.Observer.Instance, err)
+		}
+	}
+	t.Logf("enabled plan = %v, unmatched = %v", got, opened.Unmatched())
+
+	for _, grant := range grants {
+		t.Run("missing "+string(grant.Observer.Instance), func(t *testing.T) {
+			withoutObserver := slices.DeleteFunc(slices.Clone(instances), func(instance gatewayHostInstance) bool {
+				return instance.Kind == peerKind && instance.Instance == string(grant.Observer.Instance)
+			})
+			ctx := context.Background()
+			rejected, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "state.json"), withoutObserver, factories...)
+			if rejected != nil {
+				t.Cleanup(func() { _ = rejected.Close(ctx) })
+			}
+			if !errors.Is(err, life.ErrInvalidConfig) || !strings.Contains(err.Error(), "invalid observation grant") {
+				t.Fatalf("host planning error = %v, want missing observer rejection", err)
+			}
+			t.Log(err)
+		})
 	}
 }

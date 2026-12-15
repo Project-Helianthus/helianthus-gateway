@@ -62,6 +62,7 @@ echo "==> go test (race)"
 go test -race -short -count=1 -timeout 90m ./...
 go test -race -short -count=1 -timeout 90m -tags nomatter ./cmd/gateway
 go test -race -count=1 -tags monitor_session_fixture -v -run '^TestB503RegisteredFactorySettledMonitor$' ./cmd/gateway
+go test -race -count=1 -tags vehicle_peer_fixture -v -run '^TestManagedVehiclePeerObservationGrants$' ./cmd/gateway
 GOMODCACHE="$(go env GOMODCACHE)" python3 scripts/check_no_matter_profile.py
 
 echo "==> validating source-selection artifact schema coverage"
