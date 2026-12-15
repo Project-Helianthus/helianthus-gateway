@@ -5,14 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strconv"
 	"testing"
 	"time"
 
 	gateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/portalconfig"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/portal"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
@@ -40,15 +38,43 @@ func TestEbusregEntryShowsRetryFields(t *testing.T) {
 func TestLossRetryShowsClassAndCause(t *testing.T) {
 	fixture := newInstanceViewFixture(t)
 	fixture.bind()
+	sidecars := fixture.control.Service().List()
+	if sidecars.Revision == 0 || len(sidecars.Drivers) == 0 {
+		t.Fatalf("want a nonempty committed sidecar view, got %+v", sidecars)
+	}
+	var prior uint64
 	for _, want := range []*portal.ConfigDriverRecovery{
 		{Attempt: 1, NextAttemptAt: "2000-01-01T00:00:01Z", LastFailureClass: "TRANSPORT_CLOSED", LastFailureCause: "connection lost (adapter_connection_lost)"},
 		{Attempt: 2, NextAttemptAt: "2000-01-01T00:00:03Z", LastFailureClass: "DIAL_FAILED", LastFailureCause: "connect: connection refused"},
 		{Attempt: 3, NextAttemptAt: "2000-01-01T00:00:08Z", LastFailureClass: "DIAL_FAILED", LastFailureCause: "connect: connection refused"},
 	} {
 		fixture.statuses[fixture.ref] = instanceViewBackoff(t, want)
+		if fixture.call != nil {
+			fixture.publishHost()
+			waitForCatalog(t, func() bool {
+				var readback struct {
+					Driver struct {
+						Recovery *portal.ConfigDriverRecovery `json:"recovery"`
+					}
+				}
+				result := fixture.call(mcp.RuntimeControlGetTool, fmt.Sprintf(`{"DriverID":%q}`, fixture.id))
+				return !result.isError && json.Unmarshal(result.data, &readback) == nil &&
+					readback.Driver.Recovery != nil && *readback.Driver.Recovery == *want
+			})
+		}
 		row := fixture.requireReadback(t, fixture.id, want)
-		if row.ObservedState != "BACKOFF" || row.Reason != "RETRY_SCHEDULED" {
+		revision := rctlRevision(t, row.Revision)
+		if row.ObservedState != "BACKOFF" || row.Reason != "RETRY_SCHEDULED" || row.DesiredRevision != "23" || revision <= prior {
 			t.Fatalf("attempt %d readback = %+v", want.Attempt, row)
+		}
+		prior = revision
+		if got := fixture.control.Service().List(); !sameRuntimeCatalog(got, sidecars) {
+			t.Fatalf("retry changed the sidecar view: %+v -> %+v", sidecars, got)
+		}
+		alias := fixture.requireReadback(t, fixture.hostID, want)
+		alias.DriverID = row.DriverID
+		if alias != row {
+			t.Fatalf("host and compatibility entries differ: %+v / %+v", alias, row)
 		}
 		fixture.requirePortal(t, "pending", "backoff", want)
 	}
@@ -61,6 +87,7 @@ func TestEbusregEntryShowsRejectedConfiguration(t *testing.T) {
 		ObservedState: life.ObservedFailed, Reason: life.ReasonConfigInvalid,
 	}
 	fixture.bind()
+	fixture.register(t)
 
 	row := fixture.requireReadback(t, fixture.id, nil)
 	if row.ObservedState != "FAILED" || row.Reason != "CONFIG_INVALID" {
@@ -100,13 +127,14 @@ func TestOtherDeclaredInstancesKeepTheirAnswers(t *testing.T) {
 		t.Fatalf("baseline entries = %+v / %+v", beforeFieldbus, beforeOther)
 	}
 	fixture.bind()
+	fixture.register(t)
 	if got := fixture.requireReadback(t, fixture.id, nil); got.ObservedState != "STARTING" {
 		t.Fatalf("primary readback = %+v, want STARTING", got)
 	}
-	if got := fixture.requireReadback(t, fieldbusID, nil); got != beforeFieldbus {
+	if got := fixture.requireReadback(t, fieldbusID, nil); !sameRuntimeEntry(got, beforeFieldbus) {
 		t.Errorf("fieldbus readback = %+v, want %+v", got, beforeFieldbus)
 	}
-	if got := fixture.requireReadback(t, otherID, nil); got != beforeOther {
+	if got := fixture.requireReadback(t, otherID, nil); !sameRuntimeEntry(got, beforeOther) {
 		t.Errorf("declared readback = %+v, want %+v", got, beforeOther)
 	}
 }
@@ -131,6 +159,7 @@ func TestEbusregEntryUsesGatewayReadbackWhileLent(t *testing.T) {
 	fixture.requirePortal(t, "withheld", "evidence_unavailable", nil)
 	// Instance is the Lent key. An unrelated key must not keep this view lent.
 	fixture.lentKey = "other"
+	fixture.register(t)
 	if got := fixture.requireReadback(t, fixture.id, nil); got.ObservedState != "RUNNING" || !got.Enabled {
 		t.Fatalf("readback after lending ends = %+v, want the host's running entry", got)
 	}
@@ -147,36 +176,20 @@ type instanceViewFixture struct {
 	statuses map[life.Ref]life.Status
 	lentKey  string
 	call     func(string, string) rctlToolResult
+	source   *syntheticCatalogSource
 }
 
 func newInstanceViewFixture(t *testing.T) *instanceViewFixture {
 	t.Helper()
-	ctx := context.Background()
 	ref := life.Ref{Driver: "ebusreg", Instance: "selected"}
 	hostID := runtimecontrol.DriverID(string(ref.Driver) + "." + string(ref.Instance))
 	id := runtimecontrol.DriverID("gateway." + string(ref.Instance))
-	store := runtimestate.New(runtimestate.Options{Path: ctlStatePath(t)})
-	if _, err := store.Load(ctx); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Stop(ctx) })
-	if _, err := store.BootstrapControl(ctx, []runtimestate.ControlDriverConfig{{DriverID: string(id)}}); err != nil {
-		t.Fatal(err)
-	}
-	service, err := runtimecontrol.New(runtimecontrol.Options{
-		Store: &runtimeControlStore{m: store}, Recovery: rctlNoRecovery{}, Incarnation: "instance-view",
-		Drivers: []runtimecontrol.DriverConfig{{DriverID: id, Executor: &rctlCountingExecutor{}}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := service.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(service.Close)
+	service := newRuntimeCatalogSidecar(t, id, false)
 	statuses := map[life.Ref]life.Status{}
+	source := newSyntheticCatalogSource(t)
 	declarations := &declaredInstanceSnapshots{
-		refs: map[runtimecontrol.DriverID]life.Ref{hostID: ref},
+		refs:  map[runtimecontrol.DriverID]life.Ref{hostID: ref},
+		watch: source.watch,
 		snapshot: func(ref life.Ref) (life.Status, error) {
 			status, ok := statuses[ref]
 			if !ok {
@@ -188,7 +201,7 @@ func newInstanceViewFixture(t *testing.T) *instanceViewFixture {
 	return &instanceViewFixture{
 		host: &gatewayHost{declarations: declarations}, control: &gatewayRuntimeControl{service: service},
 		portal: &gatewayPortalConfigRuntime{applied: map[runtimecontrol.DriverID]portalConfigApplication{id: {host: true, enabled: true}}},
-		ref:    ref, id: id, hostID: hostID, statuses: statuses,
+		ref:    ref, id: id, hostID: hostID, statuses: statuses, source: source,
 	}
 }
 
@@ -198,9 +211,19 @@ func (f *instanceViewFixture) bind() {
 
 func (f *instanceViewFixture) register(t *testing.T) {
 	t.Helper()
+	f.publishHost()
 	previous := gatewayComposedSurfaceState.Swap(&gatewayComposedSurface{declarations: f.host.declarations})
 	t.Cleanup(func() { gatewayComposedSurfaceState.Store(previous) })
 	f.call = serveDeclaredInstanceTools(t, f.control)
+}
+
+func (f *instanceViewFixture) publishHost() {
+	var statuses []life.DriverStatus
+	for ref, status := range f.statuses {
+		status.InstanceID = ref.ID()
+		statuses = append(statuses, status)
+	}
+	f.source.publish(statuses)
 }
 
 func (f *instanceViewFixture) requireReadback(t *testing.T, id runtimecontrol.DriverID, want *portal.ConfigDriverRecovery) rctlWireDriver {
@@ -235,10 +258,14 @@ func (f *instanceViewFixture) requireReadback(t *testing.T, id runtimecontrol.Dr
 			t.Fatal(err)
 		}
 	}
-	revision := strconv.FormatUint(uint64(f.control.Service().List().Revision), 10)
-	if list.CatalogRevision != revision || get.CatalogRevision != revision || get.Driver.Revision != revision {
-		t.Fatalf("list/get catalog revisions %q / %q and entry revision %q, want %q",
-			list.CatalogRevision, get.CatalogRevision, get.Driver.Revision, revision)
+	if get.CatalogRevision != list.CatalogRevision || get.Driver.Revision != list.CatalogRevision {
+		t.Fatalf("list/get catalog revisions %q / %q and entry revision %q",
+			list.CatalogRevision, get.CatalogRevision, get.Driver.Revision)
+	}
+	for i, entry := range list.Drivers {
+		if entry.Revision != list.CatalogRevision || (i > 0 && list.Drivers[i-1].DriverID >= entry.DriverID) {
+			t.Fatalf("incoherent or unordered list: %+v", list)
+		}
 	}
 	index := slices.IndexFunc(list.Drivers, func(row row) bool { return row.DriverID == string(id) })
 	if index < 0 || slices.ContainsFunc(list.Drivers[index+1:], func(row row) bool { return row.DriverID == string(id) }) {

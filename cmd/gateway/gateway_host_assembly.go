@@ -51,6 +51,7 @@ type declaredInstanceSnapshots struct {
 	refs       map[runtimecontrol.DriverID]life.Ref
 	withheld   map[life.Ref]bool
 	snapshot   func(life.Ref) (life.Status, error)
+	watch      func() (life.Catalog, <-chan struct{})
 	setDesired func(context.Context, life.Ref, life.Method, life.DesiredRevision) (life.DesiredView, error)
 	unmatched  []string
 	primary    *driverInstanceView
@@ -69,9 +70,13 @@ func (opened *gatewayHost) bindPrimaryInstanceView(id, hostID runtimecontrol.Dri
 }
 
 func (d *declaredInstanceSnapshots) status(id runtimecontrol.DriverID, ref life.Ref, revision runtimecontrol.CatalogRevision) runtimecontrol.DriverStatus {
-	out := runtimecontrol.DriverStatus{DriverID: id, Revision: revision}
 	status, err := d.snapshot(ref)
-	if err != nil {
+	return d.projectStatus(id, ref, status, err == nil, revision)
+}
+
+func (d *declaredInstanceSnapshots) projectStatus(id runtimecontrol.DriverID, ref life.Ref, status life.Status, found bool, revision runtimecontrol.CatalogRevision) runtimecontrol.DriverStatus {
+	out := runtimecontrol.DriverStatus{DriverID: id, Revision: revision}
+	if !found {
 		out.Enabled = true
 		out.DesiredState = runtimecontrol.DesiredRunning
 		out.ObservedState = drivermanager.ObservedFailed
@@ -252,7 +257,8 @@ func openGatewayHost(ctx context.Context, statePath string, instances []gatewayH
 	}
 	if len(refs) != 0 {
 		opened.declarations = &declaredInstanceSnapshots{
-			refs: refs, withheld: withheld, snapshot: site.Snapshot, setDesired: site.SetDesired, unmatched: site.Unmatched(),
+			refs: refs, withheld: withheld, snapshot: site.Snapshot, watch: site.WatchLifecycleCatalog,
+			setDesired: site.SetDesired, unmatched: site.Unmatched(),
 		}
 	}
 	return opened, nil

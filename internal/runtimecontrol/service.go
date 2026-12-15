@@ -290,7 +290,7 @@ type Service struct {
 	// they run once a publication succeeds.
 	releases   []func()
 	retryArmed bool
-	view       atomic.Pointer[Catalog]
+	view       catalogCache
 
 	// readbackArmed is set while the bounded readback resolver runs.
 	readbackArmed atomic.Bool
@@ -541,6 +541,9 @@ func (s *Service) Close() {
 		d.mu.Unlock()
 	}
 	s.wg.Wait()
+	s.viewMu.Lock()
+	s.view.close()
+	s.viewMu.Unlock()
 }
 
 func (s *Service) openAdmission() {
@@ -581,6 +584,9 @@ func initialObservation(rec ControlRecord, blocked bool) observation {
 func (s *Service) publishWithheld(catalog ControlCatalog, readable bool) {
 	s.viewMu.Lock()
 	defer s.viewMu.Unlock()
+	if s.view.closed {
+		return
+	}
 	records := map[DriverID]ControlRecord{}
 	if readable {
 		for _, rec := range catalog.Drivers {
@@ -1282,6 +1288,9 @@ func (s *Service) deferPublication(event *Event) {
 func (s *Service) publish(events []Event) bool {
 	s.viewMu.Lock()
 	defer s.viewMu.Unlock()
+	if s.view.closed {
+		return false
+	}
 	catalog, err := s.store.Catalog()
 	if err != nil || catalog.ReadOnly {
 		return false

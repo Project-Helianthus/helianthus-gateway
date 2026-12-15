@@ -24,7 +24,17 @@ func TestEbusregInstanceFollowsTheHostStore(t *testing.T) {
 	instance := heatingHostInstance(gateway.DefaultConfig(), true)
 	ref := hostInstanceRef(instance)
 	factory := gatewayHostTestFactory{kind: ref.Driver}
-	control := &gatewayRuntimeControl{service: &runtimecontrol.Service{}}
+	const sidecarID runtimecontrol.DriverID = "sidecar.sample"
+	sidecar := newRuntimeCatalogSidecar(t, sidecarID, true)
+	control := &gatewayRuntimeControl{service: sidecar}
+	waitForCatalog(t, func() bool {
+		status, _ := sidecar.Get(sidecarID)
+		return status.ObservedState == "RUNNING"
+	})
+	stableSidecars := sidecar.List()
+	if stableSidecars.Revision == 0 || len(stableSidecars.Drivers) != 1 {
+		t.Fatalf("want a committed nonempty sidecar catalog, got %+v", stableSidecars)
+	}
 	id := portalConfigDriverIDs[0]
 
 	freshPath := filepath.Join(t.TempDir(), "runtime_state.json")
@@ -51,7 +61,8 @@ func TestEbusregInstanceFollowsTheHostStore(t *testing.T) {
 	host, _ := startPrimaryTestHost(t, ctx, path, append(peers, instance), factory, peerFactory)
 	host.bindPrimaryInstanceView(id, instance.statusID, control.Service(), func(string) bool { return false })
 	call := primaryTestTools(t, host, control)
-	before := getDeclaredInstanceTest(t, call, string(id))
+	beforeList := listDeclaredInstanceTest(t, call)
+	before := requireCatalogReadback(t, call, beforeList, string(id))
 	if !before.Enabled || before.DesiredState != "STOPPED" || before.ObservedState != "STOPPED" {
 		t.Fatalf("new instance on an existing site = %+v, want enabled and STOPPED", before)
 	}
@@ -65,6 +76,17 @@ func TestEbusregInstanceFollowsTheHostStore(t *testing.T) {
 		t.Fatalf("start new instance = %+v", start)
 	}
 	running := waitForGatewayHostState(t, ctx, host, ref, life.ObservedRunning)
+	waitForCatalog(t, func() bool { return getDeclaredInstanceTest(t, call, string(id)).ObservedState == "RUNNING" })
+	afterList := listDeclaredInstanceTest(t, call)
+	after := requireCatalogReadback(t, call, afterList, string(id))
+	alias := requireCatalogReadback(t, call, afterList, string(instance.statusID))
+	alias.DriverID = after.DriverID
+	if alias != after || rctlRevision(t, after.Revision) <= rctlRevision(t, before.Revision) {
+		t.Fatalf("host START did not publish one advanced view: before %+v, after %+v, alias %+v", before, after, alias)
+	}
+	if got := sidecar.List(); !sameRuntimeCatalog(stableSidecars, got) {
+		t.Fatalf("host START changed the sidecar catalog: %+v -> %+v", stableSidecars, got)
+	}
 	rctlWantDesired(t, "start", start, runtimecontrol.DesiredRunning, uint64(running.DesiredRevision))
 	if running.DesiredRevision <= life.DesiredRevision(rctlRevision(t, before.DesiredRevision)) {
 		t.Fatalf("start did not advance the revision: %+v", running)
@@ -82,6 +104,22 @@ func TestEbusregInstanceFollowsTheHostStore(t *testing.T) {
 	rctlWantDesired(t, "conflict view", rctlToolResult{data: stale.data}, runtimecontrol.DesiredRunning, uint64(running.DesiredRevision))
 	if !stale.isError || stale.code != "REVISION_CONFLICT" || !stale.retriable {
 		t.Fatalf("stale stop = %+v", stale)
+	}
+	if repeated := listDeclaredInstanceTest(t, call); repeated.CatalogRevision != afterList.CatalogRevision || !slices.Equal(repeated.Drivers, afterList.Drivers) {
+		t.Fatalf("reads or the stale command changed the view: %+v -> %+v", afterList, repeated)
+	}
+	beforeSidecar := requireCatalogReadback(t, call, afterList, string(sidecarID))
+	legacyStop := call(mcp.RuntimeControlStopTool, rctlMutationArgs(sidecarID, beforeSidecar.DesiredRevision))
+	if legacyStop.isError {
+		t.Fatalf("sidecar STOP: %+v", legacyStop)
+	}
+	waitForCatalog(t, func() bool { return getDeclaredInstanceTest(t, call, string(sidecarID)).ObservedState == "STOPPED" })
+	finalList := listDeclaredInstanceTest(t, call)
+	finalSidecar := requireCatalogReadback(t, call, finalList, string(sidecarID))
+	rctlWantDesired(t, "sidecar stop", legacyStop, runtimecontrol.DesiredStopped, rctlRevision(t, finalSidecar.DesiredRevision))
+	if finalSidecar.DesiredRevision == beforeSidecar.DesiredRevision || rctlRevision(t, finalSidecar.Revision) <= rctlRevision(t, after.Revision) ||
+		!sameRuntimeEntry(requireCatalogReadback(t, call, finalList, string(id)), after) {
+		t.Fatalf("sidecar STOP did not advance a view with stable host entries: %+v -> %+v", afterList, finalList)
 	}
 
 	if data, err := os.ReadFile(path); err != nil || string(data) != oldRecord {
@@ -164,6 +202,7 @@ func TestPrimaryInstanceControlUsesGatewayWhileLent(t *testing.T) {
 		t.Fatalf("start while lent made %d host decisions", decisions)
 	}
 	f.lentKey = "other"
+	f.register(t)
 	rctlWantDesired(t, "start after lending", f.call(mcp.RuntimeControlStartTool, rctlMutationArgs(f.id, "17")), runtimecontrol.DesiredRunning, 18)
 	if decisions != 1 {
 		t.Fatalf("start after lending made %d host decisions", decisions)
@@ -297,14 +336,15 @@ func TestOtherDeclaredInstancesAnswerAsBefore(t *testing.T) {
 		}
 		return life.DesiredView{DesiredState: life.DesiredRunning, DesiredRevision: revision + 1}, nil
 	}
-	f.register(t)
 	for _, id := range append(sidecarIDs, otherKindID, otherKeyID) {
 		f.host.declarations.primary = nil
+		f.register(t)
 		before := f.requireReadback(t, id, nil)
 		args := rctlMutationArgs(id, before.DesiredRevision)
 		baseline := f.call(mcp.RuntimeControlStartTool, args)
 		f.bind()
-		if after := f.requireReadback(t, id, nil); after != before {
+		f.register(t)
+		if after := f.requireReadback(t, id, nil); !sameRuntimeEntry(after, before) {
 			t.Fatalf("status for %s changed: %+v to %+v", id, before, after)
 		}
 		after := f.call(mcp.RuntimeControlStartTool, args)

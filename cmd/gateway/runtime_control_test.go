@@ -1803,7 +1803,10 @@ func TestRuntimeControlMCPLifecycleThroughOrdinaryHTTP(t *testing.T) {
 	}
 	list := process.mcpList()
 	cached := service.List()
-	if len(list.Drivers) != len(cached.Drivers)+1 || list.CatalogRevision != strconv.FormatUint(uint64(cached.Revision), 10) ||
+	if list.CatalogRevision != stopped.Revision || rctlRevision(t, list.CatalogRevision) <= uint64(cached.Revision) {
+		t.Fatalf("MCP list catalog revision %s, primary get revision %s, sidecar revision %d", list.CatalogRevision, stopped.Revision, cached.Revision)
+	}
+	if len(list.Drivers) != len(cached.Drivers)+1 ||
 		list.Drivers[0].DesiredRevision != strconv.FormatUint(uint64(cached.Drivers[0].DesiredRevision), 10) {
 		t.Fatalf("MCP list %+v differs from the service's cached view %+v", list, cached)
 	}
