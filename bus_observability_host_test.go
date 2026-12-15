@@ -11,10 +11,16 @@ import (
 )
 
 type busReadFixture struct {
+	snapshot                                            []byte
 	summary, messages, periodicity, specimens, evidence []byte
 	metrics                                             string
 	err                                                 error
 	reads                                               []string
+}
+
+func (fixture *busReadFixture) BusSnapshot(key string) ([]byte, error) {
+	fixture.reads = append(fixture.reads, "snapshot "+key)
+	return fixture.snapshot, fixture.err
 }
 
 func (fixture *busReadFixture) BusSummary(key string) ([]byte, error) {
@@ -52,6 +58,7 @@ func TestOwnedBusHostComposesAndReadsIndependentEvidence(t *testing.T) {
 	cfg.SemanticStateInterval = 7 * time.Minute
 	at := time.Unix(1, 0).UTC()
 	source := &busReadFixture{
+		snapshot:    []byte(`{"summary":{"status":{"capability":{"passive_state":"available"}},"messages":{"count":2,"capacity":8},"periodicity":{"count":1,"capacity":4}},"messages":[{"Family":"0704"},{"Family":"0705"}],"periodicity":[{"Family":"0704","SampleCount":1}]}`),
 		summary:     []byte(`{"status":{"capability":{"passive_state":"available"}},"messages":{"count":2,"capacity":8},"periodicity":{"count":1,"capacity":4}}`),
 		messages:    []byte(`[{"Family":"0704"},{"Family":"0705"}]`),
 		periodicity: []byte(`[{"Family":"0704","SampleCount":1}]`),
@@ -77,6 +84,9 @@ func TestOwnedBusHostComposesAndReadsIndependentEvidence(t *testing.T) {
 
 	store.SetActiveArbitrationHoldProvider(func() string { return "fixture_hold" })
 	snapshot := store.Snapshot()
+	if len(source.reads) != 2 || source.reads[1] != "snapshot first" {
+		t.Fatalf("snapshot did not use a single combined read: %v", source.reads)
+	}
 	status := snapshot.Summary.Status
 	if status.Startup.LiveEpoch != 5 || status.Startup.CacheEpoch != 3 || status.BusAdmission.State != "active" ||
 		status.PublisherCadenceSec != 420 || status.PublisherCadenceSource != "config.semantic_state_interval" ||
@@ -131,15 +141,14 @@ func TestOwnedBusHostComposesAndReadsIndependentEvidence(t *testing.T) {
 
 func TestOwnedBusHostUnavailableReads(t *testing.T) {
 	source := &busReadFixture{
-		summary:  []byte(`{"status":{"capability":`),
-		messages: []byte(`[{"Scope":"partial"},false]`),
+		snapshot: []byte(`{"summary":{"status":{"capability":`),
 		metrics:  "discard on error",
 	}
 	store := NewOwnedBusObservabilityStore(DefaultConfig(), source, "fixture")
 	if got := store.Snapshot(); got.Summary.LastUpdatedAt != nil || len(source.reads) != 1 {
 		t.Fatalf("malformed summary returned a snapshot: %+v from %v", got, source.reads)
 	}
-	source.summary = []byte(`{"messages":{"count":1}}`)
+	source.snapshot = []byte(`{"summary":{"messages":{"count":1}},"messages":[{"Scope":"partial"},false]}`)
 	if got, available := store.ReadSnapshot(); !available || got.Summary.Messages.Count != 1 || got.Messages != nil {
 		t.Fatalf("a malformed list replaced a valid summary or returned partial records: %+v", got)
 	}
@@ -159,5 +168,35 @@ func TestOwnedBusHostUnavailableReads(t *testing.T) {
 	if metrics := store.RenderPrometheus(); strings.Contains(metrics, source.metrics) ||
 		!strings.Contains(metrics, "# TYPE helianthus_transport_runtime_status gauge\n") {
 		t.Fatal("an unavailable driver affected host metrics")
+	}
+}
+
+func TestOwnedBusHostEmptyCaptureAndChangingStandaloneReads(t *testing.T) {
+	source := &busReadFixture{
+		snapshot:    []byte(`{"summary":{"messages":{"count":0},"periodicity":{"count":0}}}`),
+		summary:     []byte(`{"messages":{"count":0},"periodicity":{"count":0}}`),
+		messages:    []byte(`[{"Family":"0704"}]`),
+		periodicity: []byte(`[{"Family":"0704","SampleCount":1}]`),
+	}
+	store := NewOwnedBusObservabilityStore(DefaultConfig(), source, "second")
+	got, available := store.ReadSnapshot()
+	messages, _ := json.Marshal(got.Messages)
+	periodicity, _ := json.Marshal(got.Periodicity)
+	if !available || got.Summary.Messages.Count != 0 || got.Summary.Periodicity.Count != 0 ||
+		string(messages) != "null" || string(periodicity) != "[]" ||
+		strings.Join(source.reads, ",") != "snapshot second" {
+		t.Fatalf("empty capture = %+v, available=%t, reads=%v, lists=%s/%s", got, available, source.reads, messages, periodicity)
+	}
+	if items := store.RecentMessages(0); len(items) != 1 || items[0].Family != "0704" {
+		t.Fatalf("standalone messages = %+v", items)
+	}
+	if items := store.PeriodicitySnapshot(); len(items) != 1 || items[0].SampleCount != 1 {
+		t.Fatalf("standalone periodicity = %+v", items)
+	}
+	for _, invalid := range []string{`{}`, `{"summary":null}`, `{"summary":[]}`} {
+		source.snapshot = []byte(invalid)
+		if got, available := store.ReadSnapshot(); available {
+			t.Fatalf("%s produced an available capture: %+v", invalid, got)
+		}
 	}
 }

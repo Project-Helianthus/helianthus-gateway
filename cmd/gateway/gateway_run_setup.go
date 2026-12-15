@@ -116,12 +116,14 @@ var errEBusGenerationTasksDraining = errors.New("ebus control: predecessor gener
 // gatewayRuntimeControlOptions is the composition input. Recovery, Disabled,
 // Now and the timeouts are test seams; production supplies none of them.
 type gatewayRuntimeControlOptions struct {
-	Sidecars     *managedSidecars
-	Driver       *ebusDriverController
-	Hub          *semhub.Hub
-	Store        *runtimestate.Manager
-	InstanceGUID string
-	ownedHeating bool
+	Sidecars           *managedSidecars
+	Driver             *ebusDriverController
+	Hub                *semhub.Hub
+	Store              *runtimestate.Manager
+	InstanceGUID       string
+	ownedHeating       bool
+	publication        *ownedHeatingPublication
+	sidecarsRegistered bool
 	// Disabled is the configured disposition of ebus.primary. Disabled
 	// configuration wins over durable desired state.
 	Disabled bool
@@ -138,13 +140,14 @@ type gatewayRuntimeControlOptions struct {
 
 // gatewayRuntimeControl is the composed control path of one process.
 type gatewayRuntimeControl struct {
-	hub      *semhub.Hub
-	service  *runtimecontrol.Service
-	registry *runtimecontrol.Registry
-	store    *runtimestate.Manager
-	driver   *ebusDriverController
-	bridge   *ebusControlRuntime
-	executor *ebusControlExecutor
+	publication *ownedHeatingPublication
+	hub         *semhub.Hub
+	service     *runtimecontrol.Service
+	registry    *runtimecontrol.Registry
+	store       *runtimestate.Manager
+	driver      *ebusDriverController
+	bridge      *ebusControlRuntime
+	executor    *ebusControlExecutor
 	// withheld is the reason ebus.primary could not be composed (missing
 	// identity, native version or registration, or a Portal record that did
 	// not load), nil when it was.
@@ -185,11 +188,22 @@ func (view controlHubOwnership) SourceOwner(source runtimecontrol.SourceID) (run
 	return runtimecontrol.DriverID(info.Driver), true
 }
 
-func startGatewayRuntimeControl(ctx context.Context, opts gatewayRuntimeControlOptions) *gatewayRuntimeControl {
-	report := opts.OnError
-	if report == nil {
-		report = func(err error) { log.Printf("runtime control: %v", err) }
+func (opts gatewayRuntimeControlOptions) reportError(err error) {
+	if opts.OnError != nil {
+		opts.OnError(err)
+		return
 	}
+	log.Printf("runtime control: %v", err)
+}
+
+func (opts gatewayRuntimeControlOptions) registerControlDrivers(ctx context.Context, configs []runtimestate.ControlDriverConfig) {
+	if _, err := opts.Store.BootstrapControl(ctx, configs); err != nil {
+		opts.reportError(fmt.Errorf("register drivers in runtime_control: %w (load=%s)", err, opts.Store.ControlLoad().Disposition))
+	}
+}
+
+func startGatewayRuntimeControl(ctx context.Context, opts gatewayRuntimeControlOptions) *gatewayRuntimeControl {
+	report := opts.reportError
 	incarnation := opts.Incarnation
 	if incarnation == "" {
 		incarnation = newGatewayIncarnation()
@@ -200,6 +214,7 @@ func startGatewayRuntimeControl(ctx context.Context, opts gatewayRuntimeControlO
 		store:        opts.Store,
 		driver:       opts.Driver,
 		portalConfig: opts.PortalConfig,
+		publication:  opts.publication,
 	}
 	if opts.Sidecars != nil {
 		control.registry = opts.Sidecars.registry
@@ -214,45 +229,36 @@ func startGatewayRuntimeControl(ctx context.Context, opts gatewayRuntimeControlO
 	// The accepted Portal selection narrows configured eligibility only; a
 	// record that did not load withholds the driver, failed and unopened.
 	// It is applied before registration so the descriptor carries it.
-	primaryEnabled, portalWithheld := opts.PortalConfig.configure(id, !opts.Disabled)
-	composed := opts
-	composed.Disabled = !primaryEnabled
+	storeConfigs, serviceConfigs := opts.Sidecars.serviceConfigs()
+	recovery := &controlRecovery{inner: opts.Recovery, withheld: opts.Sidecars.portalWithheld()}
 	if !opts.ownedHeating {
+		primaryEnabled, portalWithheld := opts.PortalConfig.configure(id, !opts.Disabled)
+		composed := opts
+		composed.Disabled = !primaryEnabled
 		control.bridge, control.withheld = composeEBusPrimary(control.registry, composed, incarnation)
+		if control.withheld == nil {
+			control.withheld = portalWithheld
+		}
+		if control.withheld != nil {
+			report(fmt.Errorf("ebus.primary withheld: %w", control.withheld))
+		}
+		control.executor = &ebusControlExecutor{bridge: control.bridge, withheld: control.withheld}
+		if gated, ok := any(control.bridge).(interface {
+			SetAdmitGate(func(context.Context) error)
+		}); ok && control.bridge != nil {
+			gated.SetAdmitGate(control.executor.admitGate)
+		}
+		storeConfigs = append(storeConfigs, runtimestate.ControlDriverConfig{DriverID: primaryEBusDriverID, Enabled: primaryEnabled})
+		serviceConfigs = append(serviceConfigs, runtimecontrol.DriverConfig{DriverID: id, Executor: control.executor})
+		recovery.prepare = map[runtimecontrol.DriverID]func(context.Context) error{id: control.executor.prepare}
 	}
-	if control.withheld == nil {
-		control.withheld = portalWithheld
-	}
-	if control.withheld != nil {
-		report(fmt.Errorf("ebus.primary withheld: %w", control.withheld))
-	}
-	control.executor = &ebusControlExecutor{bridge: control.bridge, withheld: control.withheld}
-	// The bridge consults the task runner before it admits a manager-driven
-	// same-epoch replacement, so a DRAINING predecessor blocks native
-	// admission and not only the successor's tasks. Installed before the
-	// service (the only start owner) runs.
-	if gated, ok := any(control.bridge).(interface {
-		SetAdmitGate(func(context.Context) error)
-	}); ok && control.bridge != nil {
-		gated.SetAdmitGate(control.executor.admitGate)
-	}
-
-	// 3: durable registration. A failed load disposition writes nothing and
-	// presents every configured driver as FAILED.
-	sidecarStore, sidecarService := opts.Sidecars.serviceConfigs()
-	storeConfigs := append([]runtimestate.ControlDriverConfig{{DriverID: primaryEBusDriverID, Enabled: primaryEnabled}}, sidecarStore...)
-	serviceConfigs := append([]runtimecontrol.DriverConfig{{DriverID: id, Executor: control.executor}}, sidecarService...)
-	if _, err := opts.Store.BootstrapControl(ctx, storeConfigs); err != nil {
-		report(fmt.Errorf("register drivers in runtime_control: %w (load=%s)", err, opts.Store.ControlLoad().Disposition))
+	if !opts.sidecarsRegistered {
+		opts.registerControlDrivers(ctx, storeConfigs)
 	}
 
-	prepare := control.executor.prepare
-	recovery := &controlRecovery{inner: opts.Recovery, drivers: []runtimecontrol.DriverID{id},
-		prepare: map[runtimecontrol.DriverID]func(context.Context) error{id: prepare}}
-	for _, d := range sidecarService {
+	for _, d := range serviceConfigs {
 		recovery.drivers = append(recovery.drivers, d.DriverID)
 	}
-	recovery.withheld = opts.Sidecars.portalWithheld()
 	service, err := runtimecontrol.New(runtimecontrol.Options{
 		Store:       &runtimeControlStore{m: opts.Store},
 		Recovery:    recovery,

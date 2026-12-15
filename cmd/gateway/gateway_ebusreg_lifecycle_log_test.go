@@ -861,24 +861,65 @@ func waitLifecycleBackoff(t *testing.T, ctx context.Context, site *host.Site, re
 
 // lifecycleTwoLossSchedules runs one host lifetime with two losses: the first
 // loss commits retry 1, whose start fails and commits retry 2, and the retry
-// after that is admitted and lost, committing retry 1 again. It returns the
-// three BACKOFF statuses in the order the host showed them.
+// after that is admitted and lost, committing retry 1 again. Build the three
+// retained BACKOFF samples from committed schedules, which survive coalesced
+// status reads.
 func lifecycleTwoLossSchedules(t *testing.T) (lines *recoveryLines, view *driverInstanceView, output *[]string, first, stale, fresh life.Status) {
 	t.Helper()
 	lines, view, output = newRecoveryLinesFixture()
 	policy := recoveryFixturePolicy()
 	policy.InitialDelay, policy.MaxDelay = 300*time.Millisecond, 300*time.Millisecond
+	release := make(chan struct{})
 	ctx, site, instances := startRecoveryFixtureHost(t, lines, policy,
-		recoveryFixtureStep{}, recoveryFixtureStep{failure: recoveryFixtureRetryableFailure{}}, recoveryFixtureStep{}, recoveryFixtureStep{})
-	waitRecoveryFixtureAdmission(t, ctx, instances[0])
+		recoveryFixtureStep{}, recoveryFixtureStep{failure: recoveryFixtureRetryableFailure{}}, recoveryFixtureStep{}, recoveryFixtureStep{construct: release})
+	t.Cleanup(func() { close(release) })
+	firstStart := waitRecoveryFixtureAdmission(t, ctx, instances[0])
 	instances[0].lose()
-	// The schedule that the first loss committed: retry 1, the ordinal that the
-	// second loss reuses.
-	first = waitLifecycleBackoff(t, ctx, site, lines.ref, 1)
-	stale = waitLifecycleBackoff(t, ctx, site, lines.ref, 2)
-	waitRecoveryFixtureAdmission(t, ctx, instances[2])
+	recovered := waitRecoveryFixtureAdmission(t, ctx, instances[2])
+	// Deliberately observe RUNNING before reading any schedules. Both earlier
+	// BACKOFF statuses have already been superseded in the host's watch.
+	running := waitRecoveryFixtureState(t, ctx, site, lines.ref, life.ObservedRunning)
 	instances[2].lose()
-	fresh = waitLifecycleBackoff(t, ctx, site, lines.ref, 1)
+
+	var schedules []life.AdmissionEvent
+	var cursor uint64
+	for len(schedules) < 3 {
+		page := lines.journal.Read(cursor)
+		if page.Gap {
+			t.Fatal("lost committed retry schedules from the fixture journal")
+		}
+		cursor = page.Next
+		for _, event := range page.Events {
+			if event.Kind == life.NativeRetryScheduled && event.Start.InstanceID == lines.ref.ID() {
+				schedules = append(schedules, event)
+			}
+		}
+		if len(schedules) >= 3 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("waiting for three committed retry schedules, got %d: %v", len(schedules), ctx.Err())
+		case <-page.Changed:
+		}
+	}
+	if len(schedules) != 3 || schedules[0].Start != firstStart || schedules[2].Start != recovered {
+		t.Fatalf("unexpected schedule origins: %+v", schedules)
+	}
+	for i, ordinal := range []int{1, 2, 1} {
+		schedule := schedules[i]
+		if schedule.NextAttempt != ordinal || schedule.NextAttemptUTC.IsZero() || schedule.Start.Epoch != running.Epoch {
+			t.Fatalf("schedule %d does not identify retry %d in epoch %q: %+v", i, ordinal, running.Epoch, schedule)
+		}
+	}
+	backoff := func(schedule life.AdmissionEvent) life.Status {
+		return life.Status{
+			DesiredState: running.DesiredState, ObservedState: life.ObservedBackoff, Reason: life.ReasonRetryScheduled,
+			Epoch: schedule.Start.Epoch, Generation: schedule.Start.HostGeneration,
+			NextAttempt: schedule.NextAttempt, NextAttemptUTC: schedule.NextAttemptUTC,
+		}
+	}
+	first, stale, fresh = backoff(schedules[0]), backoff(schedules[1]), backoff(schedules[2])
 	if stale.NextAttemptUTC.Equal(fresh.NextAttemptUTC) || first.NextAttemptUTC.Equal(fresh.NextAttemptUTC) || first.NextAttemptUTC.Equal(stale.NextAttemptUTC) {
 		t.Fatalf("schedules share a deadline: first=%s stale=%s fresh=%s", first.NextAttemptUTC, stale.NextAttemptUTC, fresh.NextAttemptUTC)
 	}

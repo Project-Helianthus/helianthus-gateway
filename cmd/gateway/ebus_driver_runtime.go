@@ -16,7 +16,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 )
 
-const primaryEBusDriverID = "ebus.primary"
+const primaryEBusDriverID = primaryHeatingDriverID
 
 const (
 	defaultEBusDriverDrainTimeout     = 2 * time.Second

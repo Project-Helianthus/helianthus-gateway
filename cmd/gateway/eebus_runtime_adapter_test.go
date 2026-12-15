@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Project-Helianthus/helianthus-ebusgo/transport"
 	eebusruntime "github.com/Project-Helianthus/helianthus-eebusreg"
 	"github.com/Project-Helianthus/helianthus-eebusreg/eebusraw"
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
@@ -282,11 +281,11 @@ func TestMSP05BStartedAdapterShutdownIsIdempotent(t *testing.T) {
 func TestMSP05BRunJoinsLaterErrorWithSidecarShutdown(t *testing.T) {
 	originalResolver := resolveEEBusInterfaceAddressesFn
 	originalFactory := newEEBusRuntimeFn
-	originalWire := wireObserveFirstObserversFn
+	originalHTTP := startHTTPServerFn
 	t.Cleanup(func() {
 		resolveEEBusInterfaceAddressesFn = originalResolver
 		newEEBusRuntimeFn = originalFactory
-		wireObserveFirstObserversFn = originalWire
+		startHTTPServerFn = originalHTTP
 	})
 
 	runtime := &msp05bRuntime{shutdownErr: errors.New("sidecar shutdown failed")}
@@ -297,7 +296,7 @@ func TestMSP05BRunJoinsLaterErrorWithSidecarShutdown(t *testing.T) {
 	newEEBusRuntimeFn = func(eebusruntime.Config) (eebusruntime.Runtime, error) {
 		return runtime, nil
 	}
-	wireObserveFirstObserversFn = func(*ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
+	startHTTPServerFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore, *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
 		return nil, nil, laterErr
 	}
 
@@ -541,11 +540,25 @@ func msp05bGatewayRunConfig(t *testing.T) ebusgateway.Config {
 	t.Helper()
 	cfg := ebusgateway.DefaultConfig()
 	cfg.EEBusConfig = msp05bEnabledConfig()
-	cfg.Transport = transport.NewLoopback()
-	cfg.BroadcastListen = false
+	cfg.HTTPAddr = ""
+	configureOfflineProcessTransport(t, &cfg)
 	cfg.RuntimeStatePath = filepath.Join(t.TempDir(), "runtime-state.json")
 	withManagedSidecarRunState(t, &cfg)
 	return cfg
+}
+
+// A sidecar fixture keeps the primary endpoint on a reserved local address
+// even when the heating connection is expected to fail.
+func configureOfflineProcessTransport(t *testing.T, cfg *ebusgateway.Config) {
+	t.Helper()
+	endpoint := newScriptedEndpoint(t, false)
+	endpoint.closeOnAccept.Store(true)
+	cfg.Transport = nil
+	cfg.TransportConfig.Network = "tcp"
+	cfg.TransportConfig.Address = endpoint.bound()
+	cfg.TransportConfig.Dial = nil
+	cfg.BroadcastListen = false
+	cfg.ScanOnStart = false
 }
 
 // Sidecars now obey durable intent and reconcile asynchronously. Provision the

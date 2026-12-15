@@ -16,11 +16,14 @@ const (
 	scriptFrameSecond = 0x80
 	scriptFrameMask   = 0xC0
 
-	scriptRequestInit = 0x0
-	scriptRequestInfo = 0x3
+	scriptRequestInit  = 0x0
+	scriptRequestSend  = 0x1
+	scriptRequestStart = 0x2
+	scriptRequestInfo  = 0x3
 
 	scriptReplyReset    = 0x0
 	scriptReplyReceived = 0x1
+	scriptReplyStarted  = 0x2
 	scriptReplyInfo     = 0x3
 	scriptReplyFault    = 0xB
 
@@ -60,14 +63,20 @@ type scriptedEndpoint struct {
 	rejectInit atomic.Bool
 	// initReply answers the n-th init request (from one) of the session with
 	// the given index.
-	initReply     atomic.Pointer[func(session, request int) []byte]
-	closeOnAccept atomic.Bool
+	initReply              atomic.Pointer[func(session, request int) []byte]
+	closeOnAccept          atomic.Bool
+	refuseArbitration      atomic.Bool
+	beforeArbitrationReply func()
+	onAccept               func()
+	onClose                func(int)
+	busReply               func(*scriptedSession) func(command, data byte) error
 
 	mu       sync.Mutex
 	listener net.Listener
 	accepts  chan struct{}
 	sessions map[*scriptedSession]struct{}
 	opened   int
+	requests map[int]map[byte]int
 	wg       sync.WaitGroup
 	// idles counts streamed idle symbols across sessions.
 	idles atomic.Int64
@@ -82,8 +91,12 @@ type scriptedSession struct {
 }
 
 func newScriptedEndpoint(t *testing.T, stream bool) *scriptedEndpoint {
+	return newScriptedEndpointWithArbitrationHook(t, stream, nil)
+}
+
+func newScriptedEndpointWithArbitrationHook(t *testing.T, stream bool, beforeReply func()) *scriptedEndpoint {
 	t.Helper()
-	endpoint := &scriptedEndpoint{t: t, stream: stream, address: "127.0.0.1:0", sessions: map[*scriptedSession]struct{}{}}
+	endpoint := &scriptedEndpoint{t: t, stream: stream, beforeArbitrationReply: beforeReply, address: "127.0.0.1:0", sessions: map[*scriptedSession]struct{}{}}
 	endpoint.open()
 	t.Cleanup(func() {
 		endpoint.refuse()
@@ -125,6 +138,9 @@ func (endpoint *scriptedEndpoint) open() {
 			session := &scriptedSession{conn: conn, index: endpoint.opened, stall: make(chan struct{})}
 			endpoint.sessions[session] = struct{}{}
 			endpoint.wg.Add(1)
+			if endpoint.onAccept != nil {
+				endpoint.onAccept()
+			}
 			endpoint.mu.Unlock()
 			if endpoint.closeOnAccept.Load() {
 				_ = conn.Close()
@@ -179,6 +195,12 @@ func (endpoint *scriptedEndpoint) sessionCount() int {
 	return endpoint.opened
 }
 
+func (endpoint *scriptedEndpoint) requestCount(session int, command byte) int {
+	endpoint.mu.Lock()
+	defer endpoint.mu.Unlock()
+	return endpoint.requests[session][command]
+}
+
 func (session *scriptedSession) write(frames ...[2]byte) error {
 	session.writeMu.Lock()
 	defer session.writeMu.Unlock()
@@ -203,8 +225,18 @@ func (endpoint *scriptedEndpoint) serve(session *scriptedSession) {
 		_ = session.conn.Close()
 		endpoint.mu.Lock()
 		delete(endpoint.sessions, session)
+		if endpoint.onClose != nil {
+			endpoint.onClose(session.index)
+		}
 		endpoint.mu.Unlock()
 	}()
+	endpoint.mu.Lock()
+	makeBusReply := endpoint.busReply
+	endpoint.mu.Unlock()
+	var busReply func(command, data byte) error
+	if makeBusReply != nil {
+		busReply = makeBusReply(session)
+	}
 	ready := make(chan struct{})
 	var readyOnce sync.Once
 	// ended releases the streamer of a session that closed before the info
@@ -249,8 +281,23 @@ func (endpoint *scriptedEndpoint) serve(session *scriptedSession) {
 		if _, err := io.ReadFull(session.conn, pair[1:]); err != nil {
 			return
 		}
-		command, _, ok := scriptDecode(pair[0], pair[1])
+		command, data, ok := scriptDecode(pair[0], pair[1])
 		if !ok {
+			continue
+		}
+		endpoint.mu.Lock()
+		if endpoint.requests == nil {
+			endpoint.requests = make(map[int]map[byte]int)
+		}
+		if endpoint.requests[session.index] == nil {
+			endpoint.requests[session.index] = make(map[byte]int)
+		}
+		endpoint.requests[session.index][command]++
+		endpoint.mu.Unlock()
+		if busReply != nil && (command == scriptRequestStart || command == scriptRequestSend) {
+			if err := busReply(command, data); err != nil {
+				return
+			}
 			continue
 		}
 		switch command {
@@ -266,6 +313,15 @@ func (endpoint *scriptedEndpoint) serve(session *scriptedSession) {
 			}
 			if len(reply) > 0 && session.writeRaw(reply) != nil {
 				return
+			}
+		case scriptRequestStart:
+			if endpoint.beforeArbitrationReply != nil {
+				endpoint.beforeArbitrationReply()
+			}
+			if endpoint.refuseArbitration.Load() {
+				if session.write(scriptEncode(scriptReplyFault, 0x01)) != nil {
+					return
+				}
 			}
 		case scriptRequestInfo:
 			if session.write(scriptEncode(scriptReplyInfo, 0x01), scriptEncode(scriptReplyInfo, byte(session.index))) != nil {

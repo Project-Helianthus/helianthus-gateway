@@ -150,7 +150,7 @@ func httpSurfaceInlinePortalOptions(s gatewayHTTPPortalSurface) portal.Options {
 			return s.busObservability.Snapshot().Summary
 		}
 	}
-	return portal.Options{
+	opts := portal.Options{
 		Config:                 s.portalConfig.callbacks(cfg, s.runtimeControl),
 		GraphQLPath:            cfg.GraphQLPath,
 		SnapshotPath:           cfg.SnapshotPath,
@@ -272,10 +272,13 @@ func httpSurfaceInlinePortalOptions(s gatewayHTTPPortalSurface) portal.Options {
 			}
 			return portal.ProjectionGraph{}, false
 		},
-		ExplorerBus:            gateway.Bus,
 		ExplorerSourceProvider: s.ebusSourceProvider,
 		EbusStandardServer:     s.mcpServer.EbusStandardServer(),
 	}
+	if gateway.Bus != nil {
+		opts.ExplorerBus = gateway.Bus
+	}
+	return opts
 }
 
 // httpSurfacePortalView evaluates every field of the options: values are kept,

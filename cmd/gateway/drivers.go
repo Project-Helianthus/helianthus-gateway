@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"time"
 
 	fieldbus "github.com/Project-Helianthus/helianthus-canbusreg/driver"
 	heating "github.com/Project-Helianthus/helianthus-ebusreg/driver"
 	peer "github.com/Project-Helianthus/helianthus-eebusreg/driver"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
+	"github.com/Project-Helianthus/helianthus-gateway/portal"
 	managed "github.com/Project-Helianthus/helianthus-modbusreg/driver"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
@@ -350,4 +353,93 @@ func attachHeatingBusView(factory *heating.Factory, connection *heatingConnectio
 		}
 		return heating.NewLentBusViewSnapshot(document)
 	})
+}
+
+type heatingRuntimeState struct{ manager *runtimestate.Manager }
+
+func (state heatingRuntimeState) State() []heating.KnownBusMember {
+	current := knownRuntimeMembers(state.manager)
+	members := make([]heating.KnownBusMember, 0, len(current))
+	for _, member := range current {
+		var identity *heating.KnownBusMemberIdentity
+		if member.Identity != nil {
+			identity = &heating.KnownBusMemberIdentity{
+				Manufacturer: member.Identity.Manufacturer, DeviceID: member.Identity.DeviceID, SN: member.Identity.SN,
+			}
+		}
+		members = append(members, heating.KnownBusMember{
+			Addr: member.Addr, CompanionAddr: member.CompanionAddr, Identity: identity,
+			LastSeenAt: member.LastSeenAt, LastSource: string(member.LastSource), Confidence: string(member.Confidence),
+		})
+	}
+	return members
+}
+
+func (state heatingRuntimeState) UpsertKnownBusMember(member heating.KnownBusMember) {
+	var identity *runtimestate.Identity
+	if member.Identity != nil {
+		identity = &runtimestate.Identity{
+			Manufacturer: member.Identity.Manufacturer, DeviceID: member.Identity.DeviceID, SN: member.Identity.SN,
+		}
+	}
+	state.manager.UpsertKnownBusMember(runtimestate.KnownBusMember{
+		Addr: member.Addr, CompanionAddr: member.CompanionAddr, Identity: identity,
+		LastSeenAt: member.LastSeenAt, LastSource: runtimestate.LastSource(member.LastSource),
+		Confidence: runtimestate.Confidence(member.Confidence),
+	})
+}
+
+func (state heatingRuntimeState) RefreshKnownBusMemberPresence(addr byte, at time.Time, source string) {
+	state.manager.RefreshKnownBusMemberPresence(addr, at, runtimestate.LastSource(source))
+}
+
+func (state heatingRuntimeState) EvictKnownBusMember(addr byte) {
+	state.manager.EvictKnownBusMember(addr)
+}
+
+func (state heatingRuntimeState) UpdateSelf(self heating.RuntimeBusSelf) {
+	state.manager.UpdateSelf(runtimestate.Self{
+		LastAdmittedSource: self.LastAdmittedSource, LastAdmittedAt: self.LastAdmittedAt,
+		SelectionMethod: runtimestate.SelectionMethod(self.SelectionMethod), CompanionTarget: self.CompanionTarget,
+	})
+}
+
+func bindHeatingRuntimeState(factory *heating.Factory, key driver.InstanceKey, manager *runtimestate.Manager) error {
+	return factory.AttachRuntimeState(key, heatingRuntimeState{manager})
+}
+
+type explorerReader struct{ factory *heating.Factory }
+
+func ownedExplorerReads() portal.ExplorerReads {
+	return explorerReader{factory: heatingFactory()}
+}
+
+func explorerResult(data []byte, err error) ([]byte, error) {
+	if heating.ExplorerSourceUnavailable(err) {
+		return nil, fmt.Errorf("%w: %v", portal.ErrExplorerSourceUnavailable, err)
+	}
+	if errors.Is(err, heating.ErrExplorerEmptyResponse) {
+		return nil, errors.New("empty response")
+	}
+	return data, err
+}
+
+func (r explorerReader) Group(ctx context.Context, source, target, opcode, group byte) ([]byte, error) {
+	return explorerResult(r.factory.ExplorerB524GroupDescriptor(heatingInstanceKey, ctx, source, target, opcode, group))
+}
+
+func (r explorerReader) Instance(ctx context.Context, source, target, opcode, group, instance byte) ([]byte, error) {
+	return explorerResult(r.factory.ExplorerB524Instance(heatingInstanceKey, ctx, source, target, opcode, group, instance))
+}
+
+func (r explorerReader) Register(ctx context.Context, source, target, opcode, group, instance byte, addr uint16) ([]byte, error) {
+	return explorerResult(r.factory.ExplorerB524Register(heatingInstanceKey, ctx, source, target, opcode, group, instance, addr))
+}
+
+func (r explorerReader) SettingsRegister(ctx context.Context, source, target, opcode byte, addr uint16) ([]byte, error) {
+	return explorerResult(r.factory.ExplorerB509Register(heatingInstanceKey, ctx, source, target, opcode, addr))
+}
+
+func (r explorerReader) Identification(ctx context.Context, source, target, chunk byte) ([]byte, error) {
+	return explorerResult(r.factory.ExplorerIdentificationChunk(heatingInstanceKey, ctx, source, target, chunk))
 }

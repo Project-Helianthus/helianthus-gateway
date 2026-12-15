@@ -9,19 +9,20 @@ type instanceStatusFactory interface {
 }
 
 type instanceAdmission struct {
-	source byte
+	source    byte
+	companion byte
 }
 
 type instanceAdmissionState struct {
 	current atomic.Pointer[instanceAdmission]
 }
 
-func (state *instanceAdmissionState) transition(phase string, source, _ byte, _ string) {
+func (state *instanceAdmissionState) transition(phase string, source, companion byte, _ string) {
 	if phase != "active" || source == 0 {
 		state.current.Store(nil)
 		return
 	}
-	state.current.Store(&instanceAdmission{source: source})
+	state.current.Store(&instanceAdmission{source: source, companion: companion})
 }
 
 type adapterInstanceStatus struct {

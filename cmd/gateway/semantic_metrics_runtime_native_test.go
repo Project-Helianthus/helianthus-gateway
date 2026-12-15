@@ -293,14 +293,11 @@ func TestNativePointScrapeManagedDriverClasses(t *testing.T) {
 			}
 
 			started := time.Now()
-			ctx, client, gateway := pf02StartGateway(t, wire, scope.withController)
+			ctx, client, before := pf02StartGateway(t, wire, scope.withController)
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://pf02.invalid/metrics", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Pause acquisition after the selected reads so the scrape sees
-			// retained data on an otherwise idle bus.
-			before := pf02WithdrawDuringSweep(t, ctx, wire, gateway)
 			resp, err := client.Do(req)
 			if err != nil {
 				t.Fatal(err)
@@ -310,13 +307,9 @@ func TestNativePointScrapeManagedDriverClasses(t *testing.T) {
 			if resp.StatusCode != http.StatusOK || err != nil {
 				t.Fatalf("scrape status %d, body error %v", resp.StatusCode, err)
 			}
-			// Raw operations can overtake requests from the fixture's source.
-			// Give queued requests enough turns to reach starvation promotion.
-			const queuePromotionTurns = 8
-			for range queuePromotionTurns {
-				if err := pf02JoinTransaction(ctx, gateway.Bus.RawTransportOp); err != nil {
-					t.Fatalf("draining the bus after the scrape: %v", err)
-				}
+
+			if err := wire.drainAfterScrape(ctx); err != nil {
+				t.Fatalf("draining the bus after the scrape: %v", err)
 			}
 			if after := wire.sent(); after != before {
 				t.Fatalf("scrape changed transport activity from %+v to %+v", before, after)

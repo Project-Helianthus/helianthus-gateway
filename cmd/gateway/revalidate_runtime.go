@@ -379,35 +379,3 @@ type revalidateCounterAdapter struct{}
 func (revalidateCounterAdapter) Inc(o runtimestate.RevalidationOutcome) {
 	revalidateOutcomesTotal.Add(string(o), 1)
 }
-
-// recordAdmittedSourceInRuntimeState writes ebus.self with the validated
-// source, companion (if any), and SelectionMethod. Cache mutation only —
-// no bus traffic — so it's safe to call synchronously regardless of
-// startup-scan progress. The M5 revalidator (the generation-owned
-// runRuntimeStateRevalidatorLoop) is intentionally separate so the caller
-// can defer it to post-validation (after startupScanSignals.activeProbePassed) and
-// avoid emitting directed 07 04 probes during the startup admission
-// scan window. (Codex P2 follow-up on PR #615.)
-//
-// hasCompanion gates whether companion is written. Synchronous static-
-// path admissions don't have a SourceAddressSelection result and
-// therefore no companion to record (CompanionTarget remains nil per
-// AD03 — "no valid companion per bit-pattern rule" — rather than
-// synthesising one).
-func recordAdmittedSourceInRuntimeState(
-	mgr *runtimestate.Manager,
-	admittedSource byte,
-	companion byte,
-	selectionMethod runtimestate.SelectionMethod,
-	hasCompanion bool,
-) {
-	self := runtimestate.Self{
-		LastAdmittedSource: admittedSource,
-		LastAdmittedAt:     time.Now().UTC(),
-		SelectionMethod:    selectionMethod,
-	}
-	if hasCompanion {
-		self.CompanionTarget = &companion
-	}
-	mgr.UpdateSelf(self)
-}

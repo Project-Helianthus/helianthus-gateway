@@ -12,8 +12,7 @@ package main
 // attempt.
 //
 // The process tests drive the production composition against the scripted
-// loopback endpoint of issue1367_recovery_test.go, with the production retry
-// policy and the injected manager clock of issue1369_persistent_recovery_test.go.
+// loopback endpoint with the host's production retry policy.
 
 import (
 	"bytes"
@@ -32,324 +31,115 @@ import (
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 )
-
-// issue1373Malformed is an ENH second byte without a first byte: the
-// adapter's INIT answer does not match the expected schema.
-var issue1373Malformed = []byte{0x80}
-
-func issue1373Resetted(features byte) []byte {
-	frame := transport.EncodeENH(transport.ENHResResetted, features)
-	return frame[:]
-}
-
-// issue1373IncidentInit answers INIT like the observed adapter: features
-// 0x00 for three requests, then malformed payloads.
-func issue1373IncidentInit(_, request int) []byte {
-	if request <= 3 {
-		return issue1373Resetted(0x00)
-	}
-	return issue1373Malformed
-}
-
-func issue1373MalformedInit(int, int) []byte { return issue1373Malformed }
-
-func issue1373RejectedInit(int, int) []byte {
-	frame := transport.EncodeENH(transport.ENHResErrorEBUS, 0x01)
-	return frame[:]
-}
 
 const issue1373InvalidPayloadText = `error="ebus: payload does not match expected schema"`
 
-// issue1373Handshake scripts one way the adapter fails the INIT handshake and
-// the fields of the attempt line it produces.
-type issue1373Handshake struct {
-	name     string
-	protocol ebusgateway.TransportProtocol
-	stream   bool
-	reply    func(session, request int) []byte
-	// fields are the failed attempt's log fields.
-	fields string
-}
-
-var issue1373Handshakes = []issue1373Handshake{
-	{"adapter_direct_features_then_malformed", ebusgateway.TransportAdapterDirect, true, issue1373IncidentInit,
-		"class=invalid_payload, " + issue1373InvalidPayloadText + ", handshake=(init_attempts=5, features_seen=0x00/0x00/0x00, payload_class=invalid_payload/invalid_payload)"},
-	{"adapter_direct_rejected", ebusgateway.TransportAdapterDirect, true, issue1373RejectedInit,
-		"class=invalid_payload, " + issue1373InvalidPayloadText + ", handshake=(init_attempts=5, features_seen=none, payload_class=invalid_payload/invalid_payload/invalid_payload/invalid_payload/invalid_payload)"},
-	{"proxy_class_malformed", ebusgateway.TransportENH, false, issue1373MalformedInit,
-		"class=invalid_payload, " + issue1373InvalidPayloadText + ", handshake=(init_attempts=1, features_seen=none, payload_class=invalid_payload)"},
-	{"proxy_class_rejected", ebusgateway.TransportENH, false, issue1373RejectedInit,
-		"class=invalid_payload, " + issue1373InvalidPayloadText + ", handshake=(init_attempts=1, features_seen=none, payload_class=invalid_payload)"},
-}
-
-// issue1373AttemptLines is the ordered log of one series: each BACKOFF with
-// its schedule, each attempt with its phase and reason, and each failed
-// attempt with its fields.
-func issue1373AttemptLines(retries []issue1369Retry, firstReason string, failed []string) []string {
-	var lines []string
-	reason := firstReason
-	for n := range retries {
-		attempt := n + 1
-		phase := "fast"
-		if attempt > 5 {
-			phase = "persistent"
-		}
-		lines = append(lines,
-			fmt.Sprintf("ebus.primary: lifecycle BACKOFF (reason=RETRY_SCHEDULED, next_attempt=%d, next_attempt_at=%s, delay=%s, phase=%s)",
-				attempt, retries[n].snapshot.Retry.NotBeforeUTC.UTC().Format(ebusRecoveryTimeLayout), retries[n].delay.Round(time.Millisecond), phase),
-			fmt.Sprintf("ebus.primary: recovery attempt %d (reason=%s, phase=%s)", attempt, reason, phase))
-		if n < len(failed) {
-			lines = append(lines, fmt.Sprintf("ebus.primary: recovery attempt %d failed (%s)", attempt, failed[n]))
-			reason = "retry_after_" + strings.TrimPrefix(strings.SplitN(failed[n], ",", 2)[0], "class=")
-		}
-	}
-	return lines
-}
-
-func issue1373Repeat(fields string, n int) []string {
-	out := make([]string, n)
-	for i := range out {
-		out[i] = fields
-	}
-	return out
-}
-
-// issue1373RequireRecovered asserts the end of a recovery without a restart:
-// RUNNING in the service view, MCP list and Portal with the unchanged desired
-// revision and no schedule, the manager at the next generation, and the
-// version answered by the session that healed.
-func issue1373RequireRecovered(t *testing.T, process *rctlProcess, endpoint *issue1367Endpoint, logs *issue1367Logs, desired runtimecontrol.DesiredRevision, generation uint64) drivermanager.Snapshot {
+func requireHandshakeRecovery(t *testing.T, p *ebusregProcess, before life.Status, offset, sessions int) {
 	t.Helper()
-	status := waitIssue1367Status(t, process, drivermanager.ObservedRunning, drivermanager.ReasonNone, logs)
-	if status.NextAttempt != 0 || !status.NextAttemptUTC.IsZero() || status.DesiredRevision != desired {
-		t.Fatalf("recovered view = %+v; want no schedule and the unchanged desired revision %d (no restart)", status, desired)
+	p.requireRecoveredView(before, offset)
+	if got := p.endpoint.sessionCount(); got != sessions {
+		t.Fatalf("endpoint sessions = %d, want %d", got, sessions)
 	}
-	if got, reason := portalConfigReadbackStatus(status); got != "effective" || reason != "running" {
-		t.Fatalf("Portal readback after recovery = %s/%s; want effective/running", got, reason)
+	waitOwnedBusRead(t, "adapter information request on the recovered session", func() bool {
+		return p.endpoint.requestCount(sessions, scriptRequestInfo) != 0
+	})
+	if p.logs.count("CONFIG_INVALID") != 0 {
+		t.Fatalf("transport failure was logged as a rejected configuration:\n%s", p.logs.relevant(primaryHeatingDriverID))
 	}
-	requireIssue1367List(t, process, drivermanager.ObservedRunning, drivermanager.ReasonNone)
-	recovered := process.control.driver.Snapshot()
-	if recovered.ObservedState != drivermanager.ObservedRunning || recovered.Generation != generation || recovered.Retry != nil {
-		t.Fatalf("manager snapshot = %s generation %d retry %+v; want RUNNING generation %d", recovered.ObservedState, recovered.Generation, recovered.Retry, generation)
-	}
-	requireIssue1367Version(t, process, endpoint.sessionCount())
-	if logs.count("ebus.primary: lifecycle FAILED") != 0 || logs.count("CONFIG_INVALID") != 0 {
-		t.Fatalf("recovery logged a terminal state:\n%s", issue1367RecoveryLines(logs.text()))
-	}
-	issue1369RequireNoEndpointInRecoveryLines(t, logs, endpoint)
-	return recovered
+	p.requireBackoffSchedule(offset)
+	p.requireClean()
 }
 
-// After the stall (adapter-direct) or the loss (proxy class) the adapter
-// answers INIT badly for two attempts; the series continues on schedule and
-// the third attempt, answered with features 0x01, recovers without a
-// restart.
+// A stall or connection loss leads to two failed handshakes. The third
+// attempt recovers on the original desired revision and host epoch.
 func TestIssue1373FailedInitHandshakeDuringRecoveryIsRetriedUntilTheAdapterAnswers(t *testing.T) {
 	if testing.Short() {
 		t.Skip("measured slow test: runs in the full suite (docs/testing/slow-test-inventory.md)")
 	}
-	for _, tc := range issue1373Handshakes {
+	for _, tc := range processHandshakes {
 		t.Run(tc.name, func(t *testing.T) {
-			clock := newIssue1369Clock(issue1369NoJitter)
-			withIssue1369Seams(t, clock)
-			logs := captureIssue1367Logs(t)
-			endpoint := newIssue1367Endpoint(t, tc.stream)
-			process := startIssue1369Process(t, clock, endpoint, tc.protocol)
-			first := process.control.driver.Snapshot()
-			before := process.status()
-			cursor := process.control.Service().List().EventCursor
-
-			const healAt = 3
+			logs := captureProcessLogs(t)
+			endpoint := newScriptedEndpoint(t, tc.class.stream)
+			endpoint.refuseArbitration.Store(true)
+			p := startEbusregProcess(t, logs, endpoint, tc.class.protocol, map[string]any{"request_timeout": "100ms"})
+			before := p.waitRunning()
+			offset := len(logs.text())
 			reply := tc.reply
 			endpoint.initReply.Store(&reply)
-			clock.setOnRetry(func(attempt int) issue1369Action {
-				if attempt == healAt {
-					endpoint.initReply.Store(nil)
-				}
-				return issue1369Proceed
-			})
-			loss := ebusLossAdapterConnection
-			if tc.stream {
-				endpoint.stall()
-			} else {
-				loss = ebusLossTransportClosed
-				endpoint.drop()
-				issue1367DetectProxyLoss(t, process, logs)
-			}
+			logs.onLine(p.attemptFailed(2, tc.fields), func() { endpoint.initReply.Store(nil) })
+			loseConnection(t, endpoint, tc.class.stream)
 
-			retries := clock.waitRetries(t, healAt, logs)
-			recovered := issue1373RequireRecovered(t, process, endpoint, logs, before.DesiredRevision, first.Generation+1)
-			issue1369RequireSchedule(t, retries, before.DesiredRevision, issue1369NoJitter)
-			if len(clock.recorded()) != healAt || endpoint.sessionCount() != 1+healAt {
-				t.Fatalf("scheduled retries = %d, sessions = %d; want %d and %d", len(clock.recorded()), endpoint.sessionCount(), healAt, 1+healAt)
-			}
-			issue1369RequireNoTerminalEvent(t, process, cursor)
-
-			// The loss line (recovery log) and the first BACKOFF line (manager
-			// watch) come from different goroutines and have no fixed order:
-			// the loss line is required before the first attempt, and the
-			// BACKOFF line opens the ordered sequence below.
-			lossLine := fmt.Sprintf("ebus.primary: connection lost (reason=%s, generation=%d); %s", loss, first.Generation, issue1373Schedule)
-			logs.requireOrdered(t, lossLine, fmt.Sprintf("ebus.primary: recovery attempt 1 (reason=%s, phase=fast)", loss))
-			lines := issue1373AttemptLines(retries, loss, issue1373Repeat(tc.fields, healAt-1))
-			lines = append(lines,
-				fmt.Sprintf("ebus.primary: recovery attempt %d reconnected (generation=%d); awaiting admission", healAt, recovered.Generation),
-				fmt.Sprintf("ebus.primary: recovered on attempt %d (generation=%d)", healAt, recovered.Generation),
-				fmt.Sprintf("ebus.primary: lifecycle RUNNING (generation=%d, recovered)", recovered.Generation))
-			logs.requireOrdered(t, lines...)
-			if tc.stream {
-				// The multiplexer's own INIT lines still reach the process log.
-				issue1373RequireMuxInitLines(t, logs, tc.reply, healAt-1)
+			p.requireRecoveringView(p.waitBackoff(1), 1)
+			requireHandshakeRecovery(t, p, before, offset, 4)
+			logs.requireOrdered(t, offset, p.loss(tc.class.loss, 1))
+			failure := [2]string{"invalid_payload", tc.fields}
+			logs.requireOrdered(t, offset, p.attempts(tc.class.loss, failure, failure)...)
+			if tc.class.stream {
+				requireMuxInitLines(t, logs, tc.reply, 2)
 			}
 		})
 	}
 }
 
-// issue1373Schedule is the schedule text of the production policy.
-const issue1373Schedule = "recovery continues while desired RUNNING (5 fast attempts, then backoff from 1s doubling to 5m0s)"
-
-// issue1373RequireMuxInitLines asserts that the multiplexer's per-attempt
-// INIT lines of every failed construction reached the process log.
-func issue1373RequireMuxInitLines(t *testing.T, logs *issue1367Logs, reply func(int, int) []byte, failed int) {
-	t.Helper()
-	for request := 1; request <= 5; request++ {
-		want := fmt.Sprintf("adaptermux: INIT attempt %d failed: ", request)
-		if bytes.Equal(reply(0, request), issue1373Resetted(0x00)) {
-			want = fmt.Sprintf("adaptermux: INIT attempt %d: features=0x00 (want 0x01), retrying", request)
-		}
-		if got := logs.count(want); got < failed {
-			t.Fatalf("process log has %d lines %q; want one per failed construction (%d)", got, want, failed)
-		}
-	}
-}
-
-// At boot the adapter answers INIT badly for the opening START's first
-// attempt and the first retry; the START is admitted into the recovery and
-// reaches RUNNING at the second retry, in one epoch.
 func TestIssue1373FailedInitHandshakeAtBootEntersRecoveryAndRuns(t *testing.T) {
-	for _, tc := range []issue1373Handshake{issue1373Handshakes[0], issue1373Handshakes[2]} {
+	for _, tc := range []processHandshake{processHandshakes[0], processHandshakes[2]} {
 		t.Run(tc.name, func(t *testing.T) {
-			clock := newIssue1369Clock(issue1369NoJitter)
-			logs := captureIssue1367Logs(t)
-			withIssue1371Seams(t, clock, logs)
-			endpoint := newIssue1367Endpoint(t, tc.stream)
+			logs := captureProcessLogs(t)
+			endpoint := newScriptedEndpoint(t, tc.class.stream)
+			endpoint.refuseArbitration.Store(true)
 			reply := tc.reply
 			endpoint.initReply.Store(&reply)
+			logs.onLine(regexp.QuoteMeta("recovery attempt 1 failed ("), func() { endpoint.initReply.Store(nil) })
+			p := startEbusregProcess(t, logs, endpoint, tc.class.protocol, map[string]any{"request_timeout": "100ms"})
 
-			const healAt = 2
-			clock.setOnRetry(func(attempt int) issue1369Action {
-				if attempt == healAt {
-					endpoint.initReply.Store(nil)
-				}
-				return issue1369Proceed
-			})
-			process := startIssue1371Process(t, clock, endpoint, tc.protocol)
-			retries := clock.waitRetries(t, healAt, logs)
-			desired := process.status().DesiredRevision
-			waitIssue1367Status(t, process, drivermanager.ObservedRunning, drivermanager.ReasonNone, logs)
-			running := issue1373RequireRecovered(t, process, endpoint, logs, desired, process.control.driver.Snapshot().Generation)
-			issue1369RequireSchedule(t, retries, desired, issue1369NoJitter)
-			if len(clock.recorded()) != healAt || endpoint.sessionCount() != 1+healAt {
-				t.Fatalf("scheduled retries = %d, sessions = %d; want %d and %d", len(clock.recorded()), endpoint.sessionCount(), healAt, 1+healAt)
+			first := p.waitBackoff(1)
+			p.requireRecoveringView(first, 1)
+			requireHandshakeRecovery(t, p, first, 0, 3)
+			lines := []string{p.bootFailureLine(tc.fields)}
+			lines = append(lines, p.attempts("retry_after_invalid_payload", [2]string{"invalid_payload", tc.fields})...)
+			logs.requireOrdered(t, 0, lines...)
+			if logs.count(p.literal("start attempt 2")) != 0 {
+				t.Fatalf("the boot recovery logged a second start:\n%s", logs.relevant(primaryHeatingDriverID))
 			}
-			issue1371RequireOneEpoch(t, process, drivermanager.ObservedRunning)
-
-			lines := []string{fmt.Sprintf("ebus.primary: start attempt 1 failed (%s); %s", tc.fields, issue1373Schedule)}
-			lines = append(lines, issue1373AttemptLines(retries, "retry_after_invalid_payload", issue1373Repeat(tc.fields, healAt-1))...)
-			lines = append(lines,
-				fmt.Sprintf("ebus.primary: recovered on attempt %d (generation=%d)", healAt, running.Generation),
-				fmt.Sprintf("ebus.primary: lifecycle RUNNING (generation=%d, recovered)", running.Generation))
-			logs.requireOrdered(t, lines...)
-			if logs.count("ebus.primary: start attempt 2") != 0 {
-				t.Fatalf("the boot recovery logged a second start:\n%s", issue1367RecoveryLines(logs.text()))
+			if tc.class.stream {
+				requireMuxInitLines(t, logs, tc.reply, 2)
 			}
 		})
 	}
 }
 
-// The endpoint accepts and drops every connection for two attempts and then
-// refuses dials into the persistent phase; once it answers again the seventh
-// attempt recovers, every delay on the production schedule.
 func TestIssue1373ClosedEndpointRecoversOnSchedule(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		protocol  ebusgateway.TransportProtocol
-		stream    bool
+		class     processClass
 		handshake string
 	}{
-		{"adapter_direct", ebusgateway.TransportAdapterDirect, true,
-			`handshake=\(init_attempts=5, features_seen=none, payload_class=transport_closed/transport_closed/transport_closed/transport_closed/transport_closed\)`},
-		{"proxy_class", ebusgateway.TransportENH, false,
-			`handshake=\(init_attempts=1, features_seen=none, payload_class=transport_closed\)`},
+		{processClasses[0], `handshake=\(init_attempts=5, features_seen=none, payload_class=transport_closed/transport_closed/transport_closed/transport_closed/transport_closed\)`},
+		{processClasses[1], `handshake=\(init_attempts=1, features_seen=none, payload_class=transport_closed\)`},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			clock := newIssue1369Clock(issue1369NoJitter)
-			withIssue1369Seams(t, clock)
-			logs := captureIssue1367Logs(t)
-			endpoint := newIssue1367Endpoint(t, tc.stream)
-			process := startIssue1369Process(t, clock, endpoint, tc.protocol)
-			first := process.control.driver.Snapshot()
-			before := process.status()
-			cursor := process.control.Service().List().EventCursor
-
-			const refuseAt, healAt = 3, 7
+		t.Run(tc.class.name, func(t *testing.T) {
+			logs := captureProcessLogs(t)
+			endpoint := newScriptedEndpoint(t, tc.class.stream)
+			endpoint.refuseArbitration.Store(true)
+			p := startEbusregProcess(t, logs, endpoint, tc.class.protocol, map[string]any{"request_timeout": "100ms"})
+			before := p.waitRunning()
+			offset := len(logs.text())
 			endpoint.closeOnAccept.Store(true)
-			clock.setOnRetry(func(attempt int) issue1369Action {
-				switch attempt {
-				case refuseAt:
-					endpoint.refuse()
-					endpoint.closeOnAccept.Store(false)
-				case healAt:
-					endpoint.open()
-				}
-				return issue1369Proceed
+			closed := [2]string{"transport_closed", `class=transport_closed, error="[^"]*", ` + tc.handshake}
+			refused := [2]string{"dial_refused", regexp.QuoteMeta(processRefused)}
+			logs.onLine(p.attemptFailed(2, closed[1]), func() {
+				endpoint.refuse()
+				endpoint.closeOnAccept.Store(false)
 			})
-			loss := ebusLossAdapterConnection
-			if tc.stream {
-				endpoint.stall()
-			} else {
-				loss = ebusLossTransportClosed
-				endpoint.drop()
-				issue1367DetectProxyLoss(t, process, logs)
-			}
+			logs.onLine(p.attemptFailed(6, refused[1]), endpoint.open)
+			loseConnection(t, endpoint, tc.class.stream)
 
-			retries := clock.waitRetries(t, healAt, logs)
-			recovered := issue1373RequireRecovered(t, process, endpoint, logs, before.DesiredRevision, first.Generation+1)
-			issue1369RequireSchedule(t, retries, before.DesiredRevision, issue1369NoJitter)
-			if len(clock.recorded()) != healAt || endpoint.sessionCount() != 1+(refuseAt-1)+1 {
-				t.Fatalf("scheduled retries = %d, sessions = %d; want %d and %d", len(clock.recorded()), endpoint.sessionCount(), healAt, refuseAt+1)
-			}
-			issue1369RequireNoTerminalEvent(t, process, cursor)
-
-			// The text of a dropped connection depends on when the drop is
-			// seen (end of stream or reset); its class does not.
-			text := logs.text()
-			for attempt := 1; attempt < refuseAt; attempt++ {
-				pattern := regexp.MustCompile(fmt.Sprintf(`ebus\.primary: recovery attempt %d failed \(class=transport_closed, error="[^"]*", %s\)`, attempt, tc.handshake))
-				if !pattern.MatchString(text) {
-					t.Fatalf("attempt %d line does not match %s; recovery log:\n%s", attempt, pattern, issue1367RecoveryLines(text))
-				}
-			}
-			refused := `class=dial_refused, error="connect: connection refused"`
-			// The loss line and the first BACKOFF line are written by
-			// different goroutines and are not ordered against each other.
-			logs.requireOrdered(t,
-				fmt.Sprintf("ebus.primary: connection lost (reason=%s, generation=%d); %s", loss, first.Generation, issue1373Schedule),
-				fmt.Sprintf("ebus.primary: recovery attempt 1 (reason=%s, phase=fast)", loss))
-			var lines []string
-			attemptLines := issue1373AttemptLines(retries, loss, append([]string{"class=transport_closed", "class=transport_closed"}, issue1373Repeat(refused, healAt-refuseAt)...))
-			for _, line := range attemptLines {
-				// The dropped-connection lines are matched above.
-				if strings.Contains(line, "failed (class=transport_closed") {
-					line = strings.TrimSuffix(line, ")")
-				}
-				lines = append(lines, line)
-			}
-			lines = append(lines,
-				fmt.Sprintf("ebus.primary: recovered on attempt %d (generation=%d)", healAt, recovered.Generation),
-				fmt.Sprintf("ebus.primary: lifecycle RUNNING (generation=%d, recovered)", recovered.Generation))
-			logs.requireOrdered(t, lines...)
+			p.requireRecoveringView(p.waitBackoff(1), 1)
+			p.requireRecoveringView(p.waitBackoff(6), 6)
+			requireHandshakeRecovery(t, p, before, offset, 4)
+			logs.requireOrdered(t, offset, p.loss(tc.class.loss, 1))
+			logs.requireOrdered(t, offset, p.attempts(tc.class.loss, closed, closed, refused, refused, refused, refused)...)
 		})
 	}
 }
@@ -373,44 +163,38 @@ func TestIssue1373ValidationRejectedConfigurationFailsBeforeAnyDial(t *testing.T
 		}, `ebus.primary: start attempt 1 failed (class=config_rejected, ` + issue1373InvalidPayloadText + `)`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			clock := newIssue1369Clock(issue1369NoJitter)
-			logs := captureIssue1367Logs(t)
-			withIssue1371Seams(t, clock, logs)
-			endpoint := newIssue1367Endpoint(t, true)
+			logs := captureProcessLogs(t)
+			endpoint := newScriptedEndpoint(t, true)
 			env := newRCtlEnv(t)
 			process := env.start(rctlProcessOptions{mcp: true, config: func(cfg *ebusgateway.Config) {
 				cfg.TransportConfig.Network = "tcp"
-				cfg.TransportConfig.Address = endpoint.address
+				cfg.TransportConfig.Address = endpoint.bound()
 				cfg.TransportConfig.Dial = nil
 				cfg.TransportConfig.DialTimeout = time.Second
 				tc.config(cfg)
 			}})
-			clock.process.Store(process)
 
-			failed := waitIssue1367Status(t, process, drivermanager.ObservedFailed, drivermanager.ReasonConfigInvalid, logs)
-			if failed.SafetyQuarantined || failed.DesiredState != runtimecontrol.DesiredRunning || failed.NextAttempt != 0 {
-				t.Fatalf("terminal view = %+v; want desired RUNNING, not quarantined, no schedule", failed)
+			failed := process.waitObserved(drivermanager.ObservedFailed)
+			if failed.Reason != drivermanager.ReasonConfigInvalid || failed.SafetyQuarantined ||
+				failed.DesiredState != runtimecontrol.DesiredRunning || failed.NextAttempt != 0 || !failed.NextAttemptUTC.IsZero() {
+				t.Fatalf("terminal view = %+v; want CONFIG_INVALID, desired RUNNING, no quarantine or schedule", failed)
 			}
 			requireIssue1367List(t, process, drivermanager.ObservedFailed, drivermanager.ReasonConfigInvalid)
 			if got, reason := portalConfigReadbackStatus(failed); got != "error" || reason != "config_invalid" {
 				t.Fatalf("Portal readback = %s/%s; want error/config_invalid", got, reason)
 			}
-			// The failed START stopped the manager after its one attempt.
-			if snapshot := process.control.driver.Snapshot(); snapshot.Retry != nil || snapshot.Generation != 0 || snapshot.Attempt != 1 {
-				t.Fatalf("manager snapshot = %+v; want one attempt, nothing constructed, no retry", snapshot)
+			logs.requireOrdered(t, 0, regexp.QuoteMeta(tc.line))
+			process.stop()
+			if attempts := logs.count(regexp.QuoteMeta(primaryHeatingDriverID + ": start attempt ")); attempts != 1 {
+				t.Fatalf("startup attempts = %d, want 1", attempts)
 			}
-			time.Sleep(50 * time.Millisecond)
-			if len(clock.recorded()) != 0 || endpoint.sessionCount() != 0 {
-				t.Fatalf("scheduled retries = %d, endpoint sessions = %d; want no retry and no dial", len(clock.recorded()), endpoint.sessionCount())
+			if sessions := endpoint.sessionCount(); sessions != 0 {
+				t.Fatalf("endpoint sessions = %d, want 0", sessions)
 			}
-			for _, event := range issue1367ObservedSince(process, 0) {
-				if event.ObservedState == drivermanager.ObservedBackoff {
-					t.Fatalf("a rejected configuration published BACKOFF: %+v", event)
+			for _, unwanted := range []string{"recovery continues", "recovery attempt", "handshake=", "lifecycle BACKOFF", "lifecycle RUNNING"} {
+				if logs.count(regexp.QuoteMeta(unwanted)) != 0 {
+					t.Fatalf("a rejected configuration logged %q:\n%s", unwanted, logs.relevant(primaryHeatingDriverID))
 				}
-			}
-			logs.requireOrdered(t, tc.line)
-			if logs.count("recovery continues") != 0 || logs.count("ebus.primary: recovery attempt") != 0 || logs.count("handshake=") != 0 {
-				t.Fatalf("a rejected configuration opened a recovery or reached a handshake:\n%s", issue1367RecoveryLines(logs.text()))
 			}
 		})
 	}

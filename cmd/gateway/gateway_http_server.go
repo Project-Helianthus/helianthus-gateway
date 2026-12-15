@@ -52,7 +52,7 @@ func startHTTPServer(
 	if err := validatePortalCatalogRoute(cfg); err != nil {
 		return nil, nil, err
 	}
-	if gateway == nil {
+	if gateway == nil && heatingFactory() == nil {
 		return nil, nil, fmt.Errorf("gateway missing for http server")
 	}
 	if builder == nil {

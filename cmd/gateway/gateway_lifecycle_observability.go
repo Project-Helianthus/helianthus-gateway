@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/Project-Helianthus/helianthus-ebusgo/protocol"
-	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
+	gatewaycore "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/adaptermux"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/adaptermux/v8classifier"
@@ -27,9 +27,9 @@ const startupSourceSelectionArtifactPath = "/tmp/helianthus-source-selection-art
 // startupSourceSelection carries the startup source-selection values that the
 // lifecycle and its admitted generations read.
 type startupSourceSelection struct {
-	admissionPath   ebusgateway.TransportAdmissionPath
-	metrics         *ebusgateway.StartupSourceSelectionMetrics
-	artifactBuilder *ebusgateway.SourceSelectionArtifactBuilder
+	admissionPath   gatewaycore.TransportAdmissionPath
+	metrics         *gatewaycore.StartupSourceSelectionMetrics
+	artifactBuilder *gatewaycore.SourceSelectionArtifactBuilder
 	overrideSet     bool
 	overrideSource  byte
 }
@@ -43,24 +43,30 @@ type startupSourceSelection struct {
 // underlying transport (ENH/ENS), so the source-address selector runs through
 // the shared PassiveTransactionReconstructor regardless of multiplexer
 // presence.
-func newStartupSourceSelection(cfg ebusgateway.Config) (startupSourceSelection, error) {
+func newStartupSourceSelection(cfg gatewaycore.Config) (startupSourceSelection, error) {
+	return composeStartupSourceSelection(cfg, false)
+}
+
+func composeStartupSourceSelection(cfg gatewaycore.Config, ownerLogsSelection bool) (startupSourceSelection, error) {
 	var selection startupSourceSelection
-	admissionPath, adapterDirectSpecialCased := ebusgateway.ResolveAdmissionPath(cfg.TransportConfig.Protocol)
-	if adapterDirectSpecialCased {
+	admissionPath, adapterDirectSpecialCased := gatewaycore.ResolveAdmissionPath(cfg.TransportConfig.Protocol)
+	if !ownerLogsSelection && adapterDirectSpecialCased {
 		log.Printf("startup source selection: adapter-direct multiplexer detected; treating as source-selection-capable (underlying transport is always ENH/ENS)")
-	} else if admissionPath == ebusgateway.TransportAdmissionStaticFallback && cfg.TransportConfig.Protocol != ebusgateway.TransportEbusdTCP {
+	} else if !ownerLogsSelection && admissionPath == gatewaycore.TransportAdmissionStaticFallback && cfg.TransportConfig.Protocol != gatewaycore.TransportEbusdTCP {
 		log.Printf("startup source selection: classifier produced static-fallback for transport protocol=%q (unknown/empty)", cfg.TransportConfig.Protocol)
 	}
-	metrics := ebusgateway.GetOrInitStartupSourceSelectionMetrics()
-	artifactBuilder := ebusgateway.NewSourceSelectionArtifactBuilder(string(cfg.TransportConfig.Protocol))
+	metrics := gatewaycore.GetOrInitStartupSourceSelectionMetrics()
+	artifactBuilder := gatewaycore.NewSourceSelectionArtifactBuilder(string(cfg.TransportConfig.Protocol))
 	if err := artifactBuilder.SetSourceSelectionMode("degraded_no_events"); err != nil {
 		return selection, fmt.Errorf("set startup source-selection mode: %w", err)
 	}
-	overrideSet := admissionPath == ebusgateway.TransportAdmissionSourceSelectionCapable && cfg.StartupSource.Source != nil
+	overrideSet := admissionPath == gatewaycore.TransportAdmissionSourceSelectionCapable && cfg.StartupSource.Source != nil
 	overrideSource := byte(0x00)
 	if overrideSet {
 		overrideSource = *cfg.StartupSource.Source
-		log.Print(ebusgateway.FormatStartupSourceSelectionExplicitLog(overrideSource))
+		if !ownerLogsSelection {
+			log.Print(gatewaycore.FormatStartupSourceSelectionExplicitLog(overrideSource))
+		}
 		metrics.SetExplicitSourceActive(true)
 		metrics.RecordExplicitValidateOnly()
 		artifactBuilder.SetExplicitSource(overrideSource)
@@ -114,9 +120,9 @@ func (selection startupSourceSelection) emitFinalArtifact() {
 // configured. The callback reaches only immutable SemReg current views; it
 // cannot invoke the Growatt observe/publish path or any native transport
 // operation.
-func wireSemanticMetricsProvider(busObservability *ebusgateway.BusObservabilityStore, cfg ebusgateway.Config, bindings *managedSidecarBindings, teslaHSCRetained *teslaHSCRetainedOwner) {
+func wireSemanticMetricsProvider(busObservability *gatewaycore.BusObservabilityStore, cfg gatewaycore.Config, bindings *managedSidecarBindings, teslaHSCRetained *teslaHSCRetainedOwner) {
 	if busObservability != nil && (cfg.ModbusTCPConfig.Enabled || cfg.ModbusTCPConfig.GrowattBMSRS485.Enabled || cfg.PrometheusEVSEEnabled) {
-		busObservability.SetSemanticMetricsProvider(func(at time.Time) []ebusgateway.SemanticMetricsDomain {
+		busObservability.SetSemanticMetricsProvider(func(at time.Time) []gatewaycore.SemanticMetricsDomain {
 			// The Tesla owner supplies only its detached retained publication. It
 			// cannot acquire, publish, or execute a native operation from a scrape.
 			return bindings.semanticMetrics(cfg, teslaHSCRetained, at)
@@ -129,7 +135,7 @@ func wireSemanticMetricsProvider(busObservability *ebusgateway.BusObservabilityS
 // counters through the bus observability Prometheus surface. A classifier
 // without the optional seams (no multiplexer) leaves the providers unset, and
 // the ebus_adaptermux_syn_seen_* metrics are absent.
-func wireAdaptermuxDiagnosticProviders(busObservability *ebusgateway.BusObservabilityStore, adapterClassifier activeTxnClassifier, key string, lending, adapterDirect bool) {
+func wireAdaptermuxDiagnosticProviders(busObservability *gatewaycore.BusObservabilityStore, adapterClassifier activeTxnClassifier, key string, lending, adapterDirect bool) {
 	if adapterDirect && !lending {
 		if factory := heatingFactory(); factory != nil {
 			diagnostics := currentOwnedAdapterView(key, factory.Lent, factory.AdapterDiagnostics)
@@ -139,10 +145,10 @@ func wireAdaptermuxDiagnosticProviders(busObservability *ebusgateway.BusObservab
 				}
 				return activeArbitrationHoldReason(adapterClassifier)
 			})
-			busObservability.SetAdaptermuxDiagProvider(func() ebusgateway.AdaptermuxDiagSnapshot {
+			busObservability.SetAdaptermuxDiagProvider(func() gatewaycore.AdaptermuxDiagSnapshot {
 				if view, ok := diagnostics(); ok {
 					s := view.CumulativeActiveTxnSnapshot()
-					return ebusgateway.AdaptermuxDiagSnapshot{
+					return gatewaycore.AdaptermuxDiagSnapshot{
 						SynSuppressedPreEcho:               s.SynSuppressedPreEcho,
 						SynSeenDuringGrantWindow:           s.SynSeenDuringGrantWindow,
 						SynSeenWhileInterWriteEmpty:        s.SynSeenWhileInterWriteEmpty,
@@ -172,7 +178,7 @@ func wireAdaptermuxDiagnosticProviders(busObservability *ebusgateway.BusObservab
 		busObservability.SetActiveArbitrationHoldProvider(holder.ActiveArbitrationHoldReason)
 	}
 	if _, ok := adapterClassifier.(adaptermuxDiagSnapshotter); ok {
-		busObservability.SetAdaptermuxDiagProvider(func() ebusgateway.AdaptermuxDiagSnapshot {
+		busObservability.SetAdaptermuxDiagProvider(func() gatewaycore.AdaptermuxDiagSnapshot {
 			return legacyAdaptermuxDiagSnapshot(adapterClassifier)
 		})
 		busObservability.SetEscapePairFailureGenerationProvider(func() (uint64, uint64, uint64) {
@@ -193,7 +199,7 @@ func currentOwnedAdapterView[View any](key string, lent func(string) (bool, erro
 	}
 }
 
-func legacyAdaptermuxDiagSnapshot(adapterClassifier activeTxnClassifier) ebusgateway.AdaptermuxDiagSnapshot {
+func legacyAdaptermuxDiagSnapshot(adapterClassifier activeTxnClassifier) gatewaycore.AdaptermuxDiagSnapshot {
 	var s adaptermux.ActiveTxnSnapshot
 	if cumulative, ok := adapterClassifier.(interface {
 		CumulativeActiveTxnSnapshot() adaptermux.ActiveTxnSnapshot
@@ -202,7 +208,7 @@ func legacyAdaptermuxDiagSnapshot(adapterClassifier activeTxnClassifier) ebusgat
 	} else if snap, ok := adapterClassifier.(adaptermuxDiagSnapshotter); ok {
 		s = snap.ActiveTxnSnapshot()
 	}
-	return ebusgateway.AdaptermuxDiagSnapshot{
+	return gatewaycore.AdaptermuxDiagSnapshot{
 		SynSuppressedPreEcho:               s.SynSuppressedPreEcho,
 		SynSeenDuringGrantWindow:           s.SynSeenDuringGrantWindow,
 		SynSeenWhileInterWriteEmpty:        s.SynSeenWhileInterWriteEmpty,
@@ -256,47 +262,63 @@ func v8ClassifierAccessors(adapterClassifier activeTxnClassifier) (func(func(*v8
 	return withClassifier, shadowDropCountFn
 }
 
+func rolloutBus(gateway *gatewaycore.Gateway) *protocol.Bus {
+	if gateway == nil {
+		return nil
+	}
+	return gateway.Bus
+}
+
 // wireV8RolloutObservability publishes the four protocol.Bus rollout counters
 // and the classifier shadow-mode counter on the Prometheus surface and on
 // /debug/vars, and installs the classifier callback for
 // /debug/v8/admin-events. The bus counters are published on every transport;
 // without an adapter-direct classifier the shadow counter reads 0 and the
 // admin-events response stays empty while the HTTP contract is preserved.
-func wireV8RolloutObservability(busObservability *ebusgateway.BusObservabilityStore, bus *protocol.Bus, adapterClassifier activeTxnClassifier, key string, lending bool) {
-	if busObservability == nil || bus == nil {
+func wireV8RolloutObservability(busObservability *gatewaycore.BusObservabilityStore, bus *protocol.Bus, adapterClassifier activeTxnClassifier, key string, lending bool) {
+	if busObservability == nil {
 		return
 	}
-	withClassifier, legacyShadowDropCount := v8ClassifierAccessors(adapterClassifier)
-	shadowDropCountFn := legacyShadowDropCount
+	withClassifier, shadowDropCount := v8ClassifierAccessors(adapterClassifier)
+	var read func() gatewaycore.V8RolloutSnapshot
 	if factory := heatingFactory(); factory != nil && !lending {
 		diagnostics := currentOwnedAdapterView(key, factory.Lent, factory.AdapterDiagnostics)
-		shadowDropCountFn = func() uint64 {
-			if view, ok := diagnostics(); ok {
-				return view.V8ShadowWouldHaveDroppedTotal()
+		read = func() gatewaycore.V8RolloutSnapshot {
+			view, ok := diagnostics()
+			if !ok {
+				return gatewaycore.V8RolloutSnapshot{}
 			}
-			return legacyShadowDropCount()
+			totals := view.BusRolloutTotals()
+			return gatewaycore.V8RolloutSnapshot{
+				Round9AbsorbEntered:            totals.Round9AbsorbEntered,
+				PayloadAaAutoSynAbsorbed:       totals.PayloadAaAutoSynAbsorbed,
+				PayloadAaAutoSynRecovered:      totals.PayloadAaAutoSynRecovered,
+				PayloadAaAutoSynDrainExhausted: totals.PayloadAaAutoSynDrainExhausted,
+				V8ShadowWouldHaveDroppedTotal:  view.V8ShadowWouldHaveDroppedTotal(),
+			}
 		}
+	} else if bus != nil {
+		read = func() gatewaycore.V8RolloutSnapshot {
+			return gatewaycore.V8RolloutSnapshot{
+				Round9AbsorbEntered:            bus.Round9AbsorbEntered(),
+				PayloadAaAutoSynAbsorbed:       bus.PayloadAaAutoSynAbsorbed(),
+				PayloadAaAutoSynRecovered:      bus.PayloadAaAutoSynRecovered(),
+				PayloadAaAutoSynDrainExhausted: bus.PayloadAaAutoSynDrainExhausted(),
+				V8ShadowWouldHaveDroppedTotal:  shadowDropCount(),
+			}
+		}
+	} else {
+		return
 	}
-	busObservability.SetV8RolloutProvider(func() ebusgateway.V8RolloutSnapshot {
-		return ebusgateway.V8RolloutSnapshot{
-			Round9AbsorbEntered:            bus.Round9AbsorbEntered(),
-			PayloadAaAutoSynAbsorbed:       bus.PayloadAaAutoSynAbsorbed(),
-			PayloadAaAutoSynRecovered:      bus.PayloadAaAutoSynRecovered(),
-			PayloadAaAutoSynDrainExhausted: bus.PayloadAaAutoSynDrainExhausted(),
-			V8ShadowWouldHaveDroppedTotal:  shadowDropCountFn(),
-		}
-	})
-	// The /debug/vars names match the Prometheus metric names one to one.
-	// expvar.Publish runs once per process (it panics on duplicate names);
-	// its callbacks read the current source, which every lifecycle run
-	// replaces, so both surfaces read the same bus.
-	v8RolloutExpvarCurrent.Store(&v8RolloutExpvarSource{
-		bus:               bus,
-		shadowDropCountFn: shadowDropCountFn,
-	})
 	// Production operations execute inside stable driver admission, so a
 	// classifier pointer cannot escape across replacement.
 	wireV8AdminEvents(withClassifier, key, lending)
+	publishV8Rollout(busObservability, read)
+}
+
+func publishV8Rollout(busObservability *gatewaycore.BusObservabilityStore, read func() gatewaycore.V8RolloutSnapshot) {
+	busObservability.SetV8RolloutProvider(read)
+	v8RolloutExpvarCurrent.Store(&v8RolloutExpvarSource{read: read})
 	publishV8RolloutExpvarsOnce()
 }
 
@@ -304,45 +326,23 @@ func wireV8RolloutObservability(busObservability *ebusgateway.BusObservabilitySt
 // the first call of the process.
 func publishV8RolloutExpvarsOnce() {
 	v8RolloutExpvarPublishOnce.Do(func() {
-		expvar.Publish("helianthus_round9_absorb_entered_total",
-			expvar.Func(func() any {
+		for _, counter := range []struct {
+			name  string
+			value func(gatewaycore.V8RolloutSnapshot) uint64
+		}{
+			{"helianthus_round9_absorb_entered_total", func(s gatewaycore.V8RolloutSnapshot) uint64 { return s.Round9AbsorbEntered }},
+			{"helianthus_payload_aa_auto_syn_absorbed_total", func(s gatewaycore.V8RolloutSnapshot) uint64 { return s.PayloadAaAutoSynAbsorbed }},
+			{"helianthus_payload_aa_auto_syn_recovered_total", func(s gatewaycore.V8RolloutSnapshot) uint64 { return s.PayloadAaAutoSynRecovered }},
+			{"helianthus_payload_aa_auto_syn_drain_exhausted_total", func(s gatewaycore.V8RolloutSnapshot) uint64 { return s.PayloadAaAutoSynDrainExhausted }},
+			{"helianthus_v8_shadow_would_have_dropped_total", func(s gatewaycore.V8RolloutSnapshot) uint64 { return s.V8ShadowWouldHaveDroppedTotal }},
+		} {
+			expvar.Publish(counter.name, expvar.Func(func() any {
 				if src := v8RolloutExpvarCurrent.Load(); src != nil {
-					return src.bus.Round9AbsorbEntered()
+					return counter.value(src.read())
 				}
 				return uint64(0)
 			}))
-		expvar.Publish("helianthus_payload_aa_auto_syn_absorbed_total",
-			expvar.Func(func() any {
-				if src := v8RolloutExpvarCurrent.Load(); src != nil {
-					return src.bus.PayloadAaAutoSynAbsorbed()
-				}
-				return uint64(0)
-			}))
-		expvar.Publish("helianthus_payload_aa_auto_syn_recovered_total",
-			expvar.Func(func() any {
-				if src := v8RolloutExpvarCurrent.Load(); src != nil {
-					return src.bus.PayloadAaAutoSynRecovered()
-				}
-				return uint64(0)
-			}))
-		expvar.Publish("helianthus_payload_aa_auto_syn_drain_exhausted_total",
-			expvar.Func(func() any {
-				if src := v8RolloutExpvarCurrent.Load(); src != nil {
-					return src.bus.PayloadAaAutoSynDrainExhausted()
-				}
-				return uint64(0)
-			}))
-		expvar.Publish("helianthus_v8_shadow_would_have_dropped_total",
-			expvar.Func(func() any {
-				if src := v8RolloutExpvarCurrent.Load(); src != nil {
-					// Non-adapter-direct transports install no counter callback.
-					if src.shadowDropCountFn == nil {
-						return uint64(0)
-					}
-					return src.shadowDropCountFn()
-				}
-				return uint64(0)
-			}))
+		}
 	})
 }
 
@@ -350,11 +350,11 @@ func publishV8RolloutExpvarsOnce() {
 // per_baseline_address_evidence_counts at emit time from the bus
 // observability recent messages, counting each baseline address as source or
 // target.
-func wireSourceSelectionBaselineEvidence(artifactBuilder *ebusgateway.SourceSelectionArtifactBuilder, busObservability *ebusgateway.BusObservabilityStore) {
+func wireSourceSelectionBaselineEvidence(artifactBuilder *gatewaycore.SourceSelectionArtifactBuilder, busObservability *gatewaycore.BusObservabilityStore) {
 	if busObservability != nil {
 		artifactBuilder.SetBaselineEvidenceProvider(func() map[string]int {
 			counts := make(map[string]int)
-			for _, addr := range ebusgateway.VaillantBaselineTopologySeed {
+			for _, addr := range gatewaycore.VaillantBaselineTopologySeed {
 				counts[fmt.Sprintf("%02X", addr)] = 0
 			}
 			// 1024 is the default observe-first capacity, large enough to
@@ -378,9 +378,9 @@ func wireSourceSelectionBaselineEvidence(artifactBuilder *ebusgateway.SourceSele
 // wireSemanticStartupObservability connects the semantic provider and the bus
 // observability store: the startup surface, the energy passive state and the
 // energy freshness metrics.
-func wireSemanticStartupObservability(busObservability *ebusgateway.BusObservabilityStore, semanticRuntime *graphql.SemanticRuntime) {
+func wireSemanticStartupObservability(busObservability *gatewaycore.BusObservabilityStore, semanticRuntime *graphql.SemanticRuntime) {
 	if busObservability != nil && semanticRuntime.Provider() != nil {
-		busObservability.SetStartupSurfaceProvider(func() *ebusgateway.BusObservabilityStartup {
+		busObservability.SetStartupSurfaceProvider(func() *gatewaycore.BusObservabilityStartup {
 			return semanticStartupSurface(semanticRuntime.Provider())
 		})
 		semanticRuntime.Provider().SetEnergyPassiveStateProvider(func() string {

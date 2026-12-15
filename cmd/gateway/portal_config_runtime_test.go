@@ -75,7 +75,12 @@ func (natives *m28Natives) counts() map[runtimecontrol.DriverID][2]int32 {
 }
 
 func m28Options(root string) rctlProcessOptions {
-	return rctlProcessOptions{mcp: true, config: func(c *ebusgateway.Config) { c.PortalConfigRoot = root }}
+	return rctlProcessOptions{mcp: true, config: func(c *ebusgateway.Config) {
+		c.PortalConfigRoot = root
+		// This fixture verifies configured eligibility and durable intent.
+		// The enabled driver connects without an admitted source at the site.
+		c.ScanSource = 0
+	}}
 }
 
 func m28WaitObserved(t *testing.T, process *rctlProcess, id runtimecontrol.DriverID, want drivermanager.ObservedState) runtimecontrol.DriverStatus {
@@ -339,8 +344,10 @@ func TestM28RetainedPrimaryDeselectionDisablesWithoutRewritingIntent(t *testing.
 	if opened := env.dials.Load() - dials; opened != 0 || status.Enabled || status.DesiredState != runtimecontrol.DesiredRunning || status.DesiredRevision != intent {
 		t.Fatalf("deselected ebus.primary opened %d endpoints with view %+v; want disabled, unopened, RUNNING intent at revision %d", opened, status, intent)
 	}
-	if registered, err := second.control.Registry().Get(primaryEBusDriverID); err != nil || registered.Driver.Disposition != runtimecontrol.DispositionDisabled {
-		t.Fatalf("deselected ebus.primary registered as %+v (%v); want a disabled descriptor", registered.Driver, err)
+	declarations := second.lifecycle.declarations
+	declared, err := declarations.snapshot(heatingRef)
+	if err != nil || declared.Enabled || declared.ObservedState != life.ObservedDisabled {
+		t.Fatalf("deselected driver registered as %+v (%v); want a disabled declaration", declared, err)
 	}
 	after := natives.counts()
 	for _, id := range m28SidecarIDs {
@@ -359,8 +366,23 @@ func TestM28RetainedPrimaryDeselectionDisablesWithoutRewritingIntent(t *testing.
 		managedSunSpecID:    {m28Bool(true), true, "effective", "running"},
 	})
 	second.stop()
-	if stored := env.storedRecord(); stored.DesiredState != runtimestate.DesiredRunning || runtimecontrol.DesiredRevision(stored.DesiredRevision) != intent {
-		t.Fatalf("durable intent rewritten: %+v; want RUNNING at revision %d", stored, intent)
+	cfg := env.config()
+	cfg.TransportConfig.Address = "127.0.0.1:0"
+	host, err := openGatewayHost(context.Background(), cfg.RuntimeStatePath, []gatewayHostInstance{heatingHostInstance(cfg, false)}, newOwningHeatingFactory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := host.Close(context.Background()); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := host.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := host.site.Snapshot(heatingRef)
+	if err != nil || stored.DesiredState != life.DesiredRunning || runtimecontrol.DesiredRevision(stored.DesiredRevision) != intent {
+		t.Fatalf("durable intent rewritten: %+v (%v); want RUNNING at revision %d", stored, err, intent)
 	}
 }
 
@@ -461,8 +483,22 @@ func TestM28CorruptStoreKeepsShellAndWithholdsRecordControlledDrivers(t *testing
 			if bootstrap.StatusCode != http.StatusOK {
 				t.Fatalf("Portal bootstrap status %d", bootstrap.StatusCode)
 			}
-			if listed := process.mcpList(); len(listed.Drivers) != len(portalConfigDriverIDs) {
-				t.Fatalf("MCP runtime list %+v; want every Portal-controlled driver", listed)
+			listed := process.mcpList()
+			wantWithheld := map[string]bool{string(heatingStatusID): true}
+			for _, id := range portalConfigDriverIDs {
+				wantWithheld[string(id)] = true
+			}
+			for _, row := range listed.Drivers {
+				if !wantWithheld[row.DriverID] {
+					continue
+				}
+				if row.ObservedState != string(drivermanager.ObservedFailed) {
+					t.Fatalf("MCP runtime driver %+v; want failed while Portal configuration is unavailable", row)
+				}
+				delete(wantWithheld, row.DriverID)
+			}
+			if len(wantWithheld) != 0 {
+				t.Fatalf("MCP runtime list %+v; missing withheld drivers %v", listed, wantWithheld)
 			}
 			code, view := m28Config(t, process, http.MethodGet, nil)
 			if code != tc.status || view.Desired != nil || view.Error == nil || view.Error.Code != tc.code {

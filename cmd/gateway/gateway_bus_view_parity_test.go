@@ -60,6 +60,104 @@ type lentBusParityProvider struct {
 	afterCapture                  func()
 }
 
+type recordedBusDocuments struct {
+	gatewaycore.OwnedBusReadSource
+	capture gatewaycore.BusObservabilitySnapshot
+}
+
+func (docs recordedBusDocuments) BusSnapshot(string) ([]byte, error) {
+	return json.Marshal(docs.capture)
+}
+
+func (docs recordedBusDocuments) BusSummary(string) ([]byte, error) {
+	return json.Marshal(docs.capture.Summary)
+}
+
+func (docs recordedBusDocuments) BusMessages(string) ([]byte, error) {
+	return json.Marshal(docs.capture.Messages)
+}
+
+func (docs recordedBusDocuments) BusPeriodicity(string) ([]byte, error) {
+	return json.Marshal(docs.capture.Periodicity)
+}
+
+func TestCapturedBusAndEnergyProjections(t *testing.T) {
+	cfg := gatewaycore.DefaultConfig()
+	cfg.TransportConfig.Protocol = gatewaycore.TransportENS
+	cfg.BroadcastListen = true
+	legacy := gatewaycore.NewBusObservabilityStore(cfg)
+	t.Cleanup(func() { _ = legacy.Close() })
+	observed := time.Now().UTC().Truncate(time.Second).Add(-5 * time.Second)
+	for i, command := range []byte{0x09, 0x24, 0x09} {
+		at := observed.Add(time.Duration(i) * time.Second)
+		event := testPassiveTransactionEvent(at, 0x10, 0x08, 0xB5, command)
+		event.Timing.RequestStart = at.Add(-time.Duration(i+1) * 10 * time.Millisecond)
+		legacy.OnPassiveClassifiedEvent(event)
+	}
+	recorded := legacy.Snapshot()
+	owned := gatewaycore.NewOwnedBusObservabilityStore(cfg, recordedBusDocuments{capture: recorded}, heatingInstanceKey)
+	t.Cleanup(func() { _ = owned.Close() })
+
+	for _, store := range []*gatewaycore.BusObservabilityStore{legacy, owned} {
+		mcpSnapshot := newMCPBusObservabilityProvider(store).Snapshot()
+		graphSnapshot := graphQLSnapshotToMCPShape(t, newGraphQLBusObservabilityProvider(store).Snapshot())
+		if !reflect.DeepEqual(mcpSnapshot.Messages, graphSnapshot.Messages) ||
+			!reflect.DeepEqual(mcpSnapshot.Periodicity, graphSnapshot.Periodicity) ||
+			!reflect.DeepEqual(mcpSnapshot.Summary.Busy, graphSnapshot.Summary.Busy) {
+			t.Fatalf("bus projections disagree: MCP %+v, GraphQL %+v", mcpSnapshot, graphSnapshot)
+		}
+	}
+	base := newMCPBusObservabilityProvider(legacy).Snapshot()
+	candidate := newMCPBusObservabilityProvider(owned).Snapshot()
+	if !reflect.DeepEqual(base.Messages, candidate.Messages) ||
+		!reflect.DeepEqual(base.Periodicity, candidate.Periodicity) ||
+		!reflect.DeepEqual(base.Summary.Busy, candidate.Summary.Busy) {
+		t.Fatalf("recorded bus projections disagree: base %+v, candidate %+v", base, candidate)
+	}
+	if len(base.Messages) != 3 || base.Messages[0].Family != "B509" || base.Messages[1].Family != "B524" ||
+		base.Messages[2].Family != "B509" ||
+		len(base.Periodicity) != 2 || base.Periodicity[1].LastInterval != "2s" ||
+		base.Summary.Busy == nil || base.Summary.Busy.TotalSeconds != 0.06 {
+		t.Fatalf("capture lacks the expected order, interval or busy time: %+v", base)
+	}
+
+	legacyEnergy, ownedEnergy := graphql.NewLiveSemanticProvider(), graphql.NewLiveSemanticProvider()
+	energyObserved := time.Date(2026, time.March, 12, 12, 0, 0, 0, time.UTC)
+	ctx, cancel := context.WithTimeout(context.Background(), scriptBound)
+	defer cancel()
+	_, gateway := connectedEnergySite(t, ctx)
+	publishConnectedEnergyFrame(t, gateway, energyObserved)
+	select {
+	case event := <-gateway.Router.Events():
+		legacyEnergy.SetEnergyClock(func() time.Time { return energyObserved })
+		if _, accepted := legacyEnergy.ApplyBroadcast(event); !accepted {
+			t.Fatal("legacy energy projection declined the synthetic point")
+		}
+		values := make(map[string]any, len(event.Values))
+		for key, value := range event.Values {
+			if value.Valid {
+				values[key] = value.Value
+			}
+		}
+		sink := heatingDocumentSink{provider: ownedEnergy}
+		sink.EnergyClock(func() time.Time { return energyObserved })
+		sink.BroadcastAt(event.Plane, values, energyObserved)
+	case <-ctx.Done():
+		t.Fatal("missing synthetic energy broadcast")
+	}
+	for _, provider := range []*graphql.LiveSemanticProvider{legacyEnergy, ownedEnergy} {
+		provider.SetEnergyClock(func() time.Time { return energyObserved.Add(15 * time.Second) })
+	}
+	if !reflect.DeepEqual(legacyEnergy.EnergyTotals(), ownedEnergy.EnergyTotals()) {
+		t.Fatalf("GraphQL energy differs: base %+v, candidate %+v", legacyEnergy.EnergyTotals(), ownedEnergy.EnergyTotals())
+	}
+	want := newMCPSemanticProvider(legacyEnergy).EnergyTotals()
+	got := newMCPSemanticProvider(ownedEnergy).EnergyTotals()
+	if !reflect.DeepEqual(want, got) || got == nil || got.Gas.Climate.Today != 12.5 || got.Gas.Climate.TodayMeta.AgeSeconds != 15 {
+		t.Fatalf("MCP energy differs: base %+v, candidate %+v", want, got)
+	}
+}
+
 func (provider *lentBusParityProvider) Snapshot() graphql.BusObservabilitySnapshot {
 	provider.busReads.Add(1)
 	snapshot := provider.graphqlBusObservabilityProviderAdapter.Snapshot()

@@ -83,31 +83,34 @@ func runGatewayLifecycle(ctx context.Context, cfg ebusgateway.Config) (result er
 	// generation ever reported an admission outcome.
 	retained.openSemanticBarrierOnProcessExit()
 
-	// The eBUS generation owners hold the generation-owned post-start tasks;
-	// every effect they install goes through the generation scope, and every
-	// goroutine they start is joined with the generation.
 	control := shell.control
-	generationOwners, err := newEBusGenerationOwners(ctx, ebusGenerationOwnerOptions{
-		Config:              cfg,
-		Selection:           api.startupSelection,
-		RuntimeStateManager: shell.runtimeStateMgr,
-		RuntimeState:        shell.runtimeState,
-		Gateway:             api.gateway,
-		Builder:             api.builder,
-		AdapterClassifier:   shell.adapterClassifier,
-		Control:             control,
-		Retained:            retained,
-		BusObservability:    api.busObservability,
-	})
-	if err != nil {
-		return err
+	var generationTasks *ebusGenerationTaskRunner
+	if !shell.ownsHeating() {
+		// The generation owners hold post-start tasks;
+		// every effect they install goes through the generation scope, and every
+		// goroutine they start is joined with the generation.
+		generationOwners, err := newEBusGenerationOwners(ctx, ebusGenerationOwnerOptions{
+			Config:              cfg,
+			Selection:           api.startupSelection,
+			RuntimeStateManager: shell.runtimeStateMgr,
+			RuntimeState:        shell.runtimeState,
+			Gateway:             api.gateway,
+			Builder:             api.builder,
+			AdapterClassifier:   shell.adapterClassifier,
+			Control:             control,
+			Retained:            retained,
+			BusObservability:    api.busObservability,
+		})
+		if err != nil {
+			return err
+		}
+		generationTasks, err = newEBusGenerationTaskRunner(generationOwners.taskConfig())
+		if err != nil {
+			return fmt.Errorf("ebus generation tasks: %w", err)
+		}
 	}
-	generationTasks, err := newEBusGenerationTaskRunner(generationOwners.taskConfig())
-	if err != nil {
-		return fmt.Errorf("ebus generation tasks: %w", err)
-	}
-	// The generation tasks are fenced and joined before the shell and the
-	// process consumers are torn down (this release runs first).
+	// Revoke operator mutation admission before closing the process consumers.
+	// For a lending fixture the same close also joins its generation tasks.
 	shell.onShutdown("generation tasks", func(result error) error {
 		closeCtx, cancel := context.WithTimeout(context.Background(), defaultEBusGenerationJoinTimeout+time.Second)
 		defer cancel()
@@ -116,7 +119,9 @@ func runGatewayLifecycle(ctx context.Context, cfg ebusgateway.Config) (result er
 		}
 		return result
 	})
-	control.BindTasks(ctx, generationTasks, retained.withdrawAdmittedSource)
+	if generationTasks != nil {
+		control.BindTasks(ctx, generationTasks, retained.withdrawAdmittedSource)
+	}
 	<-ctx.Done()
 	return nil
 }

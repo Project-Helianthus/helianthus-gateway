@@ -279,7 +279,15 @@ func TestM69AddonEEBusStartFailureIsClassifiedLoggedAndRetried(t *testing.T) {
 			if status.ObservedState != drivermanager.ObservedFailed || status.Reason != drivermanager.ReasonProviderUnavailable {
 				t.Fatalf("eebus.primary = %s/%s; want FAILED/PROVIDER_UNAVAILABLE", status.ObservedState, status.Reason)
 			}
-			snapshot, _ := process.control.driver.manager.Snapshot(string(managedEEBusID))
+			manager := process.sidecarManager
+			if manager == nil {
+				t.Fatal("managed sidecar manager was not bound")
+			}
+			driverID := string(managedEEBusID)
+			snapshot, ok := manager.Snapshot(driverID)
+			if !ok {
+				t.Fatalf("managed sidecar %q is not registered", driverID)
+			}
 			if snapshot.ObservedState != drivermanager.ObservedFailed || snapshot.Reason.Code != drivermanager.ReasonProviderUnavailable {
 				t.Fatalf("manager = %s/%s; want FAILED/PROVIDER_UNAVAILABLE", snapshot.ObservedState, snapshot.Reason.Code)
 			}

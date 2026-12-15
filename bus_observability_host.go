@@ -4,6 +4,7 @@ import "encoding/json"
 
 // OwnedBusReadSource is the running driver's read-only observability surface.
 type OwnedBusReadSource interface {
+	BusSnapshot(string) ([]byte, error)
 	BusSummary(string) ([]byte, error)
 	BusMessages(string) ([]byte, error)
 	BusPeriodicity(string) ([]byte, error)
@@ -52,7 +53,16 @@ func (owned *ownedBusObservability) summary() *BusObservabilitySummary {
 }
 
 func (store *BusObservabilityStore) ownedSnapshot() (BusObservabilitySnapshot, bool) {
-	summary := store.owned.summary()
+	var document struct {
+		Summary     *BusObservabilitySummary `json:"summary"`
+		Messages    json.RawMessage          `json:"messages"`
+		Periodicity json.RawMessage          `json:"periodicity"`
+	}
+	data, err := store.owned.source.BusSnapshot(store.owned.key)
+	if err != nil || json.Unmarshal(data, &document) != nil {
+		return BusObservabilitySnapshot{}, false
+	}
+	summary := document.Summary
 	if summary == nil {
 		return BusObservabilitySnapshot{}, false
 	}
@@ -69,10 +79,16 @@ func (store *BusObservabilityStore) ownedSnapshot() (BusObservabilitySnapshot, b
 	summary.Status.PublisherCadenceSec = store.cfg.SemanticStateInterval.Seconds()
 	summary.Status.PublisherCadenceSource = busObservabilityPublisherCadenceSource
 
+	periodicity := readBusDocument[[]BusPeriodicityEntry](document.Periodicity, nil)
+	if len(document.Periodicity) == 0 {
+		// The combined document omits empty lists. The standalone
+		// periodicity read represents an empty list as an array.
+		periodicity = []BusPeriodicityEntry{}
+	}
 	return BusObservabilitySnapshot{
 		Summary:     *summary,
-		Messages:    store.owned.messages(),
-		Periodicity: store.owned.periodicity(),
+		Messages:    readBusDocument[[]BusMessageRecord](document.Messages, nil),
+		Periodicity: periodicity,
 	}, true
 }
 

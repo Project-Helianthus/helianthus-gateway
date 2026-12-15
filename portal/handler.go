@@ -87,8 +87,9 @@ type Options struct {
 	GetBusObservability       func() any
 	ListProjections           func() []ProjectionDevice
 	GetProjection             func(address byte, plane string) (ProjectionGraph, bool)
-	ExplorerBus               ExplorerBus // nil disables explorer
-	ExplorerSource            byte        // static fallback for standalone/test handlers
+	ExplorerBus               ExplorerBus
+	ExplorerReads             ExplorerReads
+	ExplorerSource            byte // static fallback for standalone/test handlers
 	ExplorerSourceProvider    func() (byte, bool)
 	// EbusStandardServer is the in-process L7 catalog sub-server consumed
 	// by the M5_PORTAL read-only consumer UI. Nil disables the
@@ -652,8 +653,9 @@ func NewHandler(opts Options) http.Handler {
 		snapshots:     newSnapshotStore(50),
 		sessions:      newSessionStore(100),
 	}
-	if opts.ExplorerBus != nil {
+	if opts.ExplorerBus != nil || opts.ExplorerReads != nil {
 		h.explorer = newExplorerStore(opts.ExplorerBus, opts.ExplorerSource, opts.ExplorerSourceProvider)
+		h.explorer.reads = opts.ExplorerReads
 	}
 	return h
 }

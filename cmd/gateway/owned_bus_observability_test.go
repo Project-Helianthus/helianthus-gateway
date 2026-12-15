@@ -146,7 +146,8 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 		t.Fatalf("MCP identification = %+v", got)
 	}
 
-	for _, command := range [][2]byte{{7, 4}, {7, 5}, {7, 4}, {0xb5, 9}, {0xb5, 0x16}, {0xb5, 0x24}, {0xb5, 0x55}} {
+	writePassive := func(command [2]byte) {
+		t.Helper()
 		event := testPassiveTransactionEvent(time.Time{}, 0x10, 0x08, command[0], command[1])
 		symbols := append([]byte{scriptIdleSymbol}, escapeOwnedFixtureBytes(gatewayWireupFrameBytes(event.Request))...)
 		symbols = append(symbols, 0)
@@ -155,6 +156,9 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 		if _, err := passive.Write(symbols); err != nil {
 			t.Fatal(err)
 		}
+	}
+	for _, command := range [][2]byte{{7, 4}, {7, 5}, {7, 4}, {0xb5, 9}, {0xb5, 0x16}, {0xb5, 0x24}, {0xb5, 0x55}} {
+		writePassive(command)
 	}
 	waitOwnedBusRead(t, "passive observations", func() bool {
 		snapshot := store.Snapshot()
@@ -235,6 +239,38 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 		t.Fatalf("MCP did not read composed state: %+v", got)
 	}
 
+	interleaved := &advancingBusCapture{
+		OwnedBusReadSource: factory,
+		advance: func() {
+			writePassive([2]byte{0xb5, 9})
+			waitOwnedBusRead(t, "next passive observation", func() bool {
+				return countOwnedPassiveMessages(store.Snapshot().Messages) == 8
+			})
+		},
+	}
+	captureStore := gatewaycore.NewOwnedBusObservabilityStore(cfg, interleaved, heatingInstanceKey)
+	t.Cleanup(func() { _ = captureStore.Close() })
+	captureBuilder := graphql.NewBuilder(emptyMCPRegistry{}, nil)
+	captureBuilder.SetBusObservabilityProvider(newGraphQLBusObservabilityProvider(captureStore))
+	captureHandler, _, _, err := newHTTPControlPlaneGraphQLHandlers(captureBuilder, graphql.NewBroadcastHub(nil), func() (mcp.Registry, mcp.Invoker) {
+		return emptyMCPRegistry{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unfiltered := "{ " + fmt.Sprintf(lentBusSelections, "", "", "") + " }"
+	for _, count := range []int{snapshot.Summary.Messages.Count, snapshot.Summary.Messages.Count + 1} {
+		data, queryErrors := executeLentBusQuery(t, ctx, captureHandler, unfiltered)
+		if len(queryErrors) != 0 {
+			t.Fatalf("unfiltered GraphQL reads: %s", queryErrors)
+		}
+		checkLentBusListCounts(t, data, 0, count, snapshot.Summary.Periodicity.Count, 1)
+		summary := data["bus_summary"].(map[string]any)
+		if summary["messages"].(map[string]any)["count"] != float64(count) {
+			t.Fatalf("summary and retained records disagree: %v", summary)
+		}
+	}
+
 	_, energyGateway := connectedEnergySite(t, ctx)
 	semantic := graphql.WireSemantic(nil, energyGateway.Router, nil)
 	wireSemanticStartupObservability(store, semantic)
@@ -281,6 +317,30 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 	}
 	t.Logf("matched %d passive observations, %d periodicity entries, %d specimen families and %d independent identification exchange",
 		countOwnedPassiveMessages(snapshot.Messages), len(snapshot.Periodicity), snapshot.Summary.SpecimenFamilies, len(evidence.Exchanges))
+}
+
+type advancingBusCapture struct {
+	gatewaycore.OwnedBusReadSource
+	advance func()
+}
+
+func (source *advancingBusCapture) BusSnapshot(key string) ([]byte, error) {
+	data, err := source.OwnedBusReadSource.BusSnapshot(key)
+	source.advanceOnce()
+	return data, err
+}
+
+func (source *advancingBusCapture) BusSummary(key string) ([]byte, error) {
+	data, err := source.OwnedBusReadSource.BusSummary(key)
+	source.advanceOnce()
+	return data, err
+}
+
+func (source *advancingBusCapture) advanceOnce() {
+	if advance := source.advance; advance != nil {
+		source.advance = nil
+		advance()
+	}
 }
 
 func countOwnedPassiveMessages(messages []gatewaycore.BusMessageRecord) int {

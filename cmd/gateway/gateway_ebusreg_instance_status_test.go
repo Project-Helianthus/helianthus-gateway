@@ -144,7 +144,7 @@ func TestHostInstanceLentViewUsesCurrentGatewayAuthority(t *testing.T) {
 	}
 }
 
-func TestLentInstanceBoundListenerAndAdmittedSource(t *testing.T) {
+func TestOwnedInstanceBoundListenerAndAdmittedSource(t *testing.T) {
 	address := newIssue851AdapterServer(t)
 	env := newRCtlEnv(t)
 	env.seed(false, nil)
@@ -153,6 +153,8 @@ func TestLentInstanceBoundListenerAndAdmittedSource(t *testing.T) {
 		cfg.TransportConfig.Address = address
 		cfg.TransportConfig.Dial = nil
 		cfg.ProxyListenAddr = "127.0.0.1:0"
+		cfg.StartupSource.Source = &cfg.ScanSource
+		cfg.ScanOnStart = false
 	}})
 	process.waitObserved("RUNNING")
 	surface := gatewayComposedSurfaceState.Load()

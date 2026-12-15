@@ -4,16 +4,17 @@ go 1.22.0
 
 require (
 	github.com/Project-Helianthus/helianthus-canbusreg v0.0.0-20261207073157-f5a6938adb36
-	github.com/Project-Helianthus/helianthus-ebusgo v0.5.1-0.20261212101250-b8624b1eacff
-	github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261213130639-bd5372863063
+	github.com/Project-Helianthus/helianthus-ebusgo v0.5.1-0.20261214191310-1c5b6086d997
+	github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261215151504-6b0ba73d276c
 	github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261215161842-28b120b397d5
 	github.com/Project-Helianthus/helianthus-modbus v0.3.1-0.20261206183628-8911411f0a44
 	github.com/Project-Helianthus/helianthus-modbusreg v0.6.8-0.20261207123558-076b8724b33d
-	github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261215070839-697084e3b9cc
+	github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261215152228-3f040af6b848
 	github.com/grandcat/zeroconf v1.0.0
 	github.com/graphql-go/graphql v0.8.1
 	github.com/graphql-go/handler v0.2.4
 	github.com/machinebox/graphql v0.2.2
+	github.com/miekg/dns v1.1.62
 	golang.org/x/mod v0.21.0
 	golang.org/x/sys v0.30.0
 	golang.org/x/text v0.22.0
@@ -30,7 +31,6 @@ require (
 	github.com/enbility/zeroconf/v2 v2.0.0-20240920094356-be1cae74fda6 // indirect
 	github.com/godbus/dbus/v5 v5.1.0 // indirect
 	github.com/golanguzb70/lrucache v1.2.0 // indirect
-	github.com/miekg/dns v1.1.62 // indirect
 	github.com/rickb777/date v1.21.1 // indirect
 	github.com/rickb777/plural v1.4.2 // indirect
 	gitlab.com/c0b/go-ordered-json v0.0.0-20201030195603-febf46534d5a // indirect

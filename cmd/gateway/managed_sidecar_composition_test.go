@@ -156,13 +156,12 @@ func TestM06ProductionRegistrationFailureIsolationAndShutdown(t *testing.T) {
 	natives := m06Factories(t, managedGrowattID, "")
 	env := newRCtlEnv(t)
 	process := env.start(rctlProcessOptions{})
-	binding, err := process.control.Registry().Binding(primaryEBusDriverID)
-	if err != nil {
-		t.Fatal(err)
+	process.waitObserved(drivermanager.ObservedRunning)
+	if process.control.driver != nil {
+		t.Fatal("primary instance still has a legacy runtime")
 	}
-	primary, err := binding.Adapter.Construct(context.Background(), binding.Construction)
-	if err != nil || primary != process.control.driver.runtime {
-		t.Fatal("primary binding no longer returns the shared eBUS runtime")
+	if _, err := heatingFactory().Registry(heatingInstanceKey); err != nil {
+		t.Fatalf("primary owns no registry: %v", err)
 	}
 	m06Wait(t, func() bool {
 		for _, r := range natives {
@@ -172,34 +171,17 @@ func TestM06ProductionRegistrationFailureIsolationAndShutdown(t *testing.T) {
 		}
 		return true
 	})
-	nativeIDs := []runtimecontrol.DriverID{primaryEBusDriverID, managedSunSpecID, managedGrowattID, managedEEBusID}
-	for _, entries := range [][]runtimecontrol.DriverID{
-		func() []runtimecontrol.DriverID {
-			var ids []runtimecontrol.DriverID
-			for _, d := range process.control.Registry().List().Drivers {
-				ids = append(ids, d.DriverID)
-			}
-			return ids
-		}(),
-		func() []runtimecontrol.DriverID {
-			var ids []runtimecontrol.DriverID
-			for _, d := range process.control.Service().List().Drivers {
-				ids = append(ids, d.DriverID)
-			}
-			return ids
-		}(),
-	} {
-		counts := map[runtimecontrol.DriverID]int{}
-		for _, id := range entries {
-			counts[id]++
-		}
-		if len(counts) != len(nativeIDs) {
-			t.Fatalf("driver list = %v", entries)
-		}
-		for _, id := range nativeIDs {
-			if counts[id] != 1 {
-				t.Fatalf("%s listed %d times", id, counts[id])
-			}
+	nativeIDs := []runtimecontrol.DriverID{primaryEBusDriverID, heatingStatusID, managedSunSpecID, managedGrowattID, managedEEBusID}
+	counts := map[runtimecontrol.DriverID]int{}
+	for _, entry := range process.lifecycle.List().Drivers {
+		counts[entry.DriverID]++
+	}
+	if len(counts) != len(nativeIDs) {
+		t.Fatalf("driver list = %v", counts)
+	}
+	for _, id := range nativeIDs {
+		if counts[id] != 1 {
+			t.Fatalf("%s listed %d times", id, counts[id])
 		}
 	}
 	m06Wait(t, func() bool {
@@ -232,7 +214,7 @@ func TestM06ProductionRegistrationFailureIsolationAndShutdown(t *testing.T) {
 	if tool.isError || json.Unmarshal(tool.data, &list) != nil {
 		t.Fatalf("ordinary MCP list unavailable: %+v", tool)
 	}
-	wantIDs := map[string]bool{"ebusreg.primary": true}
+	wantIDs := make(map[string]bool, len(nativeIDs))
 	for _, id := range nativeIDs {
 		wantIDs[string(id)] = true
 	}
@@ -487,7 +469,7 @@ func TestM06ConstructionFailureKeepsSiblingRegistered(t *testing.T) {
 	if natives[managedGrowattID].starts.Load() != 0 {
 		t.Fatal("failed construction opened a native generation")
 	}
-	if len(process.control.Registry().List().Drivers) != 4 {
+	if len(process.lifecycle.List().Drivers) != 5 {
 		t.Fatal("construction failure lost the configured descriptor")
 	}
 	process.stop()

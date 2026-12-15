@@ -830,15 +830,26 @@ class PassiveHarnessDriverAdmissionTests(unittest.TestCase):
                 self.assertIn("passive case P01: eBUS driver withheld", result.stderr)
 
     def test_matched_text_is_what_the_gateway_logs(self) -> None:
-        # The harness matches "ebus.primary withheld"; both gateway reports of a
-        # withheld primary driver render that text.
         self.assertIn("'ebus.primary withheld'", self._function_source("ebus_driver_admitted"))
-        driver = (REPO_ROOT / "cmd" / "gateway" / "ebus_driver_runtime.go").read_text(encoding="utf-8")
-        self.assertIn('primaryEBusDriverID = "ebus.primary"', driver)
-        setup = (REPO_ROOT / "cmd" / "gateway" / "gateway_run_setup.go").read_text(encoding="utf-8")
-        self.assertIn('"ebus.primary withheld: %w"', setup)
-        portal = (REPO_ROOT / "cmd" / "gateway" / "portal_config_runtime.go").read_text(encoding="utf-8")
-        self.assertIn('%s withheld until local repair", r.errorCode(), id)', portal)
+        gateway = REPO_ROOT / "cmd" / "gateway"
+        driver = (gateway / "ebus_driver_runtime.go").read_text(encoding="utf-8")
+        self.assertRegex(driver, r"(?m)^const primaryEBusDriverID\s*=\s*primaryHeatingDriverID$")
+
+        composition = (gateway / "managed_sidecar_composition.go").read_text(encoding="utf-8")
+        self.assertRegex(composition, r'(?m)^\s*primaryHeatingDriverID\s*=\s*"ebus\.primary"$')
+        self.assertIn("portalConfig.configure(primaryHeatingDriverID, true)", composition)
+
+        setup = (gateway / "gateway_run_setup.go").read_text(encoding="utf-8")
+        self.assertIn("id := runtimecontrol.DriverID(primaryEBusDriverID)", setup)
+        self.assertIn("opts.PortalConfig.configure(id, !opts.Disabled)", setup)
+        self.assertIn('report(fmt.Errorf("ebus.primary withheld: %w", control.withheld))', setup)
+
+        portal = (gateway / "portal_config_runtime.go").read_text(encoding="utf-8")
+        self.assertIn(
+            'log.Printf("portal configuration: record did not load (%s); '
+            '%s withheld until local repair", r.errorCode(), id)',
+            portal,
+        )
 
     def test_every_gateway_start_and_smoke_checks_admission(self) -> None:
         restart = self._function_source("restart_gateway_with_passive_mode")

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"strconv"
 	"sync"
@@ -31,6 +32,9 @@ type ownedHeatingPublication struct {
 	start         life.NativeStart
 	running       bool
 	admitted      bool
+	admission     *instanceAdmission
+	bound         *instanceAdmission
+	declarationMu sync.Mutex
 	closed        bool
 	handle        *semhub.Handle
 	issuedTo      life.NativeStart
@@ -49,7 +53,8 @@ func (p *ownedHeatingPublication) begin(start life.NativeStart) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !p.closed && start.InstanceID == p.ref.ID() && start != p.start {
-		p.start, p.running, p.admitted = start, false, false
+		p.clearStart()
+		p.start = start
 	}
 }
 
@@ -67,6 +72,20 @@ func (p *ownedHeatingPublication) admit(start life.NativeStart) {
 	}
 }
 
+// The driver drains admission callbacks before a replacement can Start.
+func (p *ownedHeatingPublication) admitCurrent(source, companion byte) {
+	if source == 0 {
+		return
+	}
+	p.mu.Lock()
+	start := p.start
+	if start != (life.NativeStart{}) {
+		p.admission = &instanceAdmission{source: source, companion: companion}
+	}
+	p.mu.Unlock()
+	p.admit(start)
+}
+
 func (p *ownedHeatingPublication) withdraw(start life.NativeStart) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -80,6 +99,7 @@ func (p *ownedHeatingPublication) withdraw(start life.NativeStart) error {
 
 func (p *ownedHeatingPublication) clearStart() {
 	p.start, p.running, p.admitted = life.NativeStart{}, false, false
+	p.admission, p.bound = nil, nil
 }
 
 // publicationHandle selects the live handle for this attempt. A retired
@@ -103,9 +123,18 @@ func (p *ownedHeatingPublication) follow(ctx context.Context, report func(error)
 	for {
 		p.mu.Lock()
 		changed, err := p.refresh()
+		start, admission := p.start, p.admission
+		bind := err == nil && p.running && p.admitted && admission != nil && admission != p.bound
+		if bind {
+			p.bound = admission
+		}
 		p.mu.Unlock()
 		if err != nil {
 			report(err)
+		} else if bind {
+			if err := p.bindCurrent(start, admission); err != nil {
+				report(err)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -235,4 +264,62 @@ func (p *ownedHeatingPublication) evidence(kind semreg.DefinitionID) []semreg.Ev
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%d", p.source, p.handle.Epoch(), p.handle.Generation())))
 	return []semreg.EvidenceRef{{Owner: "helianthus.gateway.runtime", Kind: kind, Digest: semreg.Digest(fmt.Sprintf("sha256:%x", sum)),
 		Contract: semreg.ContractKernelV1, Access: semreg.EvidenceAccessAuthorized, Redaction: semreg.RedactionMetadataOnly}}
+}
+
+func (p *ownedHeatingPublication) bindCurrent(start life.NativeStart, admission *instanceAdmission) error {
+	handle, err := p.publicationHandle(start)
+	if err != nil || handle == nil {
+		return err
+	}
+	flow, err := heatingFactory().OwnedBoilerFlow(heatingRef.Instance)
+	if err != nil {
+		return err
+	}
+	p.mu.Lock()
+	current := p.start == start && p.handle == handle && p.admission == admission
+	p.mu.Unlock()
+	if !current {
+		return nil
+	}
+	// The production qualification owner has no eligible binding.
+	return flow.Bind(admission.source, admission.companion, handle, "", p.declarer(handle),
+		func(authority any, asset semreg.AssetID) (any, error) {
+			if authority != handle {
+				return nil, errors.New("heating publication authority changed")
+			}
+			tx, err := p.hub.Begin(handle, asset)
+			if err != nil {
+				return nil, err
+			}
+			return heatingTransaction{tx}, nil
+		},
+		p.hub.ReadAdmitted,
+		func(asset semreg.AssetID) (semreg.Snapshot, error) {
+			view, err := p.hub.Inspect(asset)
+			return view.Snapshot, err
+		},
+	)
+}
+
+func (p *ownedHeatingPublication) declarer(handle *semhub.Handle) func(semreg.AssetID, semreg.SourceID, []semreg.PackValidator, func(semreg.Snapshot) error) error {
+	return func(asset semreg.AssetID, source semreg.SourceID, validators []semreg.PackValidator, fenced func(semreg.Snapshot) error) error {
+		p.declarationMu.Lock()
+		defer p.declarationMu.Unlock()
+		info, ok := p.hub.Source(source)
+		if !ok || source != p.source || !info.Live || info.Driver != p.driver ||
+			info.Epoch != handle.Epoch() || info.Generation != handle.Generation() {
+			return errors.New("heating declaration authority changed")
+		}
+		declaration, err := p.hub.Declare(semhub.AssetSpec{
+			AssetID: asset, SourceID: source, Driver: p.driver,
+			Validators: validators, Graph: semanticFamilyGraph(semanticFamilyThermal),
+		})
+		if err != nil {
+			return err
+		}
+		declaration.SetReprojection(func(event semhub.ControlEvent) error {
+			return fenced(event.View.Snapshot)
+		})
+		return nil
+	}
 }

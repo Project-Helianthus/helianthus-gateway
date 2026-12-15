@@ -235,7 +235,12 @@ func gatewayOperatorStatements(joins []portalconfig.TrustedCertifiedJoin) ([]run
 }
 
 func openGatewayHost(ctx context.Context, statePath string, instances []gatewayHostInstance, factories ...driver.Factory) (*gatewayHost, error) {
+	return openGatewayHostWithRestore(ctx, statePath, instances, nil, factories...)
+}
+
+func openGatewayHostWithRestore(ctx context.Context, statePath string, instances []gatewayHostInstance, restore func(context.Context) ([]life.Ref, error), factories ...driver.Factory) (*gatewayHost, error) {
 	cfg := gatewayHostConfig(statePath, instances)
+	cfg.RestoreBeforeStart = restore
 	if err := gatewayTrustedHostConfig(&cfg); err != nil {
 		return nil, err
 	}
@@ -266,6 +271,25 @@ func openGatewayHost(ctx context.Context, statePath string, instances []gatewayH
 
 func (opened *gatewayHost) Start(ctx context.Context) error {
 	return opened.site.Start(ctx)
+}
+
+// A refused control store has already published the served instances as
+// failed. Retain the host for reads and its typed decision refusals.
+func (opened *gatewayHost) controlStoreWithheld(err error) bool {
+	var refusal *life.Refusal
+	if !errors.As(err, &refusal) || refusal.Code != life.RefusalFailedPrecondition || refusal.Row != 3 {
+		return false
+	}
+	catalog, _ := opened.site.WatchLifecycleCatalog()
+	if len(catalog.Drivers) == 0 {
+		return false
+	}
+	for _, status := range catalog.Drivers {
+		if status.ObservedState != life.ObservedFailed || status.Reason != life.ReasonInternalError {
+			return false
+		}
+	}
+	return true
 }
 
 func (opened *gatewayHost) Close(ctx context.Context) error {

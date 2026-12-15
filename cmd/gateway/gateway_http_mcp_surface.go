@@ -30,7 +30,7 @@ func (surface gatewayHTTPMCPSurface) validate() error {
 	switch {
 	case surface.server == nil:
 		return fmt.Errorf("mcp server missing for http mcp surface")
-	case surface.gateway == nil:
+	case surface.gateway == nil && heatingFactory() == nil:
 		return fmt.Errorf("gateway missing for http mcp surface")
 	case surface.builder == nil:
 		return fmt.Errorf("graphql builder missing for http mcp surface")
@@ -115,7 +115,7 @@ func gatewayResponderProvider(cfg ebusgateway.Config, gateway *ebusgateway.Gatew
 	if err != nil {
 		return nil, fmt.Errorf("check primary transport ownership: %w", err)
 	}
-	if lent {
+	if lent && gateway != nil {
 		return buildResponderCapabilityProvider(cfg, gateway.Transport), nil
 	}
 

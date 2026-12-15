@@ -555,8 +555,9 @@ type connectedRefresh interface {
 
 type connectedSteppedFactory struct {
 	driver.Factory
-	ready chan connectedRefresh
-	now   func() time.Time
+	ready          chan connectedRefresh
+	now            func() time.Time
+	awaitAdmission func(driver.InstanceKey) error
 }
 
 func (factory connectedSteppedFactory) Construct(ctx context.Context, plan driver.InstancePlan) (driver.Instance, error) {
@@ -567,6 +568,11 @@ func (factory connectedSteppedFactory) Construct(ctx context.Context, plan drive
 	refresh, ok := instance.(connectedRefresh)
 	if !ok {
 		return nil, errors.New("instance has no stepped refresh")
+	}
+	if factory.awaitAdmission != nil {
+		if err := factory.awaitAdmission(plan.Instance); err != nil {
+			return nil, err
+		}
 	}
 	refresh.HoldPolling()
 	refresh.SetPollTiming(factory.now, func(context.Context, time.Duration) bool { return true })
@@ -600,6 +606,22 @@ func (stream connectedPassiveStream) ReadEventContext(ctx context.Context) (tran
 	}
 }
 
+func connectedResponseSymbols(reply []byte) []byte {
+	segment := append([]byte{byte(len(reply))}, reply...)
+	symbols := []byte{protocol.SymbolAck}
+	for _, value := range append(segment, protocol.CRC(segment)) {
+		switch value {
+		case protocol.SymbolEscape:
+			symbols = append(symbols, protocol.SymbolEscape, 0)
+		case protocol.SymbolSyn:
+			symbols = append(symbols, protocol.SymbolEscape, 1)
+		default:
+			symbols = append(symbols, value)
+		}
+	}
+	return symbols
+}
+
 func (stream connectedPassiveStream) exchange(t *testing.T, ctx context.Context, request protocol.Frame, response []byte) {
 	t.Helper()
 	send := func(value byte, escaped bool) {
@@ -631,15 +653,15 @@ func TestConnectedPassiveReadEfficiencyAndInvalidation(t *testing.T) {
 		ebusgateway.ObserveFirstExternalWritePolicyInvalidateOnly,
 	} {
 		t.Run(string(policy), func(t *testing.T) {
-			var baseline, lent []connectedWatchSummaries
+			var baseline, owned []connectedWatchSummaries
 			if !t.Run("baseline", func(t *testing.T) { baseline = testConnectedPassiveRead(t, policy, true) }) {
 				return
 			}
-			if !t.Run("lent", func(t *testing.T) { lent = testConnectedPassiveRead(t, policy, false) }) {
+			if !t.Run("owned", func(t *testing.T) { owned = testConnectedPassiveRead(t, policy, false) }) {
 				return
 			}
-			if !reflect.DeepEqual(baseline, lent) {
-				t.Fatalf("watch summaries differ after identical traffic:\nbaseline %+v\nlent %+v", baseline, lent)
+			if !reflect.DeepEqual(baseline, owned) {
+				t.Fatalf("watch summaries differ after identical traffic:\nbaseline %+v\nowned %+v", baseline, owned)
 			}
 		})
 	}
@@ -655,8 +677,10 @@ var connectedSiteCommands = struct {
 
 func registerConnectedSite(t *testing.T, gateway *ebusgateway.Gateway) {
 	t.Helper()
-	vaillantPublicationRegisterDevices(t, gateway.Registry)
+	registerConnectedDevices(t, gateway.Registry)
 }
+
+var registerConnectedDevices = vaillantPublicationRegisterDevices
 
 type connectedWatchSummaries struct {
 	graphql graphql.WatchSummary
@@ -670,12 +694,11 @@ func testConnectedPassiveRead(t *testing.T, policy ebusgateway.ObserveFirstExter
 	t.Cleanup(cancel)
 	site := newVaillantPublicationSite()
 	site.b509[boiler_b509_water_pressure] = []byte{0, 0}
+	wire := connectedCountingWire{newVaillantPublicationWire(site)}
 	stream := connectedPassiveStream{transport.NewLoopback(), make(chan transport.StreamEvent)}
 	cfg := ebusgateway.DefaultConfig()
 	cfg.SemanticCachePath = ""
 	cfg.TransportConfig = ebusgateway.TransportConfig{Protocol: ebusgateway.TransportAdapterDirect, Network: "tcp", Address: "adapter.invalid:9999"}
-	cfg.Transport = connectedCountingWire{newVaillantPublicationWire(site)}
-	cfg.PassiveTransport = stream
 	cfg.BroadcastListen = true
 	cfg.ObserveFirstEnabled = true
 	cfg.PassiveStateDirectApply = true
@@ -686,13 +709,104 @@ func testConnectedPassiveRead(t *testing.T, policy ebusgateway.ObserveFirstExter
 	var requests atomic.Int32
 	first := make(chan protocol.Frame, 1)
 	selector := []byte{connectedSiteCommands.read, byte(boiler_b509_water_pressure >> 8), byte(boiler_b509_water_pressure & 0xff)}
-	cfg.BusConfig.Observer = protocol.BusObserverFunc(func(event protocol.BusEvent) error {
-		if event.Kind == protocol.BusEventRequestComplete && event.Request.Target == connectedSiteAddresses.heatSource && bytes.Equal(event.Request.Data, selector) {
+	record := func(request protocol.Frame) {
+		if request.Target == connectedSiteAddresses.heatSource && bytes.Equal(request.Data, selector) {
 			requests.Add(1)
 			select {
-			case first <- event.Request:
+			case first <- request:
 			default:
 			}
+		}
+	}
+	hub := graphql.NewBroadcastHub(nil)
+	provider := graphql.NewLiveSemanticProvider()
+	var store *ebusgateway.BusObservabilityStore
+	var exchange func(*testing.T, context.Context, protocol.Frame, []byte)
+	var run func(context.Context, string)
+	var graphqlWatch graphql.WatchSummaryProvider
+	var mcpWatch mcp.WatchSummaryProvider
+	if legacy {
+		cfg.Transport = wire
+		cfg.PassiveTransport = stream
+		store, run, graphqlWatch, mcpWatch = connectedBaselinePassiveRead(t, ctx, cfg, provider, hub, record)
+		exchange = stream.exchange
+	} else {
+		store, run, exchange = connectedOwnedPassiveRead(t, ctx, cfg, wire, provider, hub, record, phaseBudget)
+		graphqlWatch = heatingGraphQLWatchSummary{}
+		mcpWatch = heatingMCPWatchSummary{}
+	}
+
+	trafficCtx, finishTraffic := context.WithTimeout(ctx, phaseBudget)
+	defer finishTraffic()
+	snapshot := func() connectedWatchSummaries {
+		result := connectedWatchSummaries{graphql: graphqlWatch.Snapshot(), mcp: mcpWatch.Snapshot()}
+		result.graphql.LastUpdatedAt, result.mcp.LastUpdatedAt = nil, nil
+		return result
+	}
+	run(trafficCtx, "discovery")
+	run(trafficCtx, "boiler_fast")
+	var request protocol.Frame
+	select {
+	case request = <-first:
+	default:
+		t.Fatal("initial refresh did not send the selected register request")
+	}
+	request.Source = 0x10
+	command := [2]byte{0x07, 0}
+	beacon := protocol.Frame{Source: request.Source, Target: protocol.AddressBroadcast, Primary: command[0], Secondary: command[1], Data: []byte{1}}
+	for range cfg.PassiveDedupRecoveryEventThreshold {
+		exchange(t, trafficCtx, beacon, nil)
+	}
+	// Start the recovery interval after the tap has received the beacon prefix.
+	time.Sleep(cfg.PassiveDedupRecoveryHysteresis)
+	exchange(t, trafficCtx, beacon, nil)
+	response := append(append([]byte(nil), selector...), 0x80, 0x01)
+	exchange(t, trafficCtx, request, response)
+	waitForConnectedMetric(t, trafficCtx, store, "direct_apply_total", 1)
+	before := requests.Load()
+	run(trafficCtx, "boiler_fast")
+	if got := requests.Load(); got != before {
+		t.Fatalf("passive shadow hit sent %d requests", got-before)
+	}
+	status := provider.BoilerStatus()
+	if status == nil || status.State.WaterPressureBar == nil {
+		t.Fatal("passively refreshed boiler status has no water pressure")
+	}
+	if pressure := *status.State.WaterPressureBar; pressure != 1.5 {
+		t.Fatalf("passively refreshed water pressure = %g, want 1.5", pressure)
+	}
+	waitForConnectedMetric(t, trafficCtx, store, "passive_hits_total", 1)
+	summary := snapshot()
+	if summary.graphql.Inventory.TotalEntries == 0 || summary.mcp.Inventory.TotalEntries == 0 {
+		t.Fatalf("watch inventory did not survive both adapters: %+v", summary)
+	}
+	summaries := []connectedWatchSummaries{summary}
+	if policy == ebusgateway.ObserveFirstExternalWritePolicyInvalidateOnly {
+		request.Data = append([]byte{connectedSiteCommands.write}, selector[1:]...)
+		request.Data = append(request.Data, 0x40, 0x01)
+		exchange(t, trafficCtx, request, append(append([]byte(nil), request.Data[:3]...), 0x01))
+		awaitConnectedCondition(t, trafficCtx, "passive write invalidation", func() bool {
+			for _, row := range graphqlWatch.Snapshot().Inventory.StateClasses {
+				if row.Class == "invalidated" && row.Count == 1 {
+					return true
+				}
+			}
+			return false
+		})
+		summaries = append(summaries, snapshot())
+		run(trafficCtx, "boiler_fast")
+		if got := requests.Load(); got != before+1 {
+			t.Fatalf("invalidated key sent %d requests; want one", got-before)
+		}
+	}
+	return summaries
+}
+
+func connectedBaselinePassiveRead(t *testing.T, ctx context.Context, cfg ebusgateway.Config, provider *graphql.LiveSemanticProvider, hub *graphql.BroadcastHub, record func(protocol.Frame)) (*ebusgateway.BusObservabilityStore, func(context.Context, string), graphql.WatchSummaryProvider, mcp.WatchSummaryProvider) {
+	t.Helper()
+	cfg.BusConfig.Observer = protocol.BusObserverFunc(func(event protocol.BusEvent) error {
+		if event.Kind == protocol.BusEventRequestComplete {
+			record(event.Request)
 		}
 		return nil
 	})
@@ -716,129 +830,134 @@ func testConnectedPassiveRead(t *testing.T, policy ebusgateway.ObserveFirstExter
 	if err := dedup.AttachReconstructor(ctx, reconstructor); err != nil {
 		t.Fatal(err)
 	}
-	hub := graphql.NewBroadcastHub(nil)
-	runtime := graphql.WireSemantic(graphql.NewBuilder(gateway.Registry, nil), nil, hub)
-	var run func(context.Context, string)
-	var graphqlWatch graphql.WatchSummaryProvider
-	var mcpWatch mcp.WatchSummaryProvider
-	if legacy {
-		scheduleCtx, stopSchedule := context.WithCancel(ctx)
-		poller := startConnectedLegacyPolling(scheduleCtx, cfg, gateway, runtime.Provider(), hub, make(chan struct{}))
-		stopSchedule()
-		awaitConnectedCondition(t, ctx, "baseline task queue stopped", func() bool {
-			poller.tasks.mu.Lock()
-			defer poller.tasks.mu.Unlock()
-			return poller.tasks.stopped
-		})
-		dedup.SetWatchObserver(poller.shadow)
-		if err := poller.AttachPassiveShadowProducer(ctx, dedup); err != nil {
-			t.Fatal(err)
-		}
-		run = func(ctx context.Context, step string) {
-			if step == "discovery" {
-				poller.refreshDiscovery(ctx)
-			} else {
-				poller.refreshBoilerStatus(ctx)
-			}
-		}
-		graphqlWatch = newGraphQLWatchSummaryProvider(poller.shadow)
-		mcpWatch = newMCPWatchSummaryProvider(poller.shadow)
-	} else {
-		connection := newHeatingConnection()
-		activeHeatingFactory = newLentHeatingFactory(connection.lend)
-		t.Cleanup(func() { activeHeatingFactory = nil })
-		factory := connectedSteppedFactory{Factory: heatingFactory(), ready: make(chan connectedRefresh, 1), now: time.Now}
-		host, err := openGatewayHost(ctx, t.TempDir()+"/runtime.json", []gatewayHostInstance{heatingHostInstance(cfg, true)}, factory)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = host.Close(context.Background()) })
-		if err := connection.publish(&gatewayAPIComposition{
-			cfg: &cfg, gateway: gateway, semanticRuntime: runtime, hub: hub, busObservability: store, deduplicator: dedup,
-		}, nil); err != nil {
-			t.Fatal(err)
-		}
-		if err := host.Start(ctx); err != nil {
-			t.Fatal(err)
-		}
-		startupCtx, finishStartup := context.WithTimeout(ctx, phaseBudget)
-		defer finishStartup()
-		waitForGatewayHostState(t, startupCtx, host, heatingRef, life.ObservedRunning)
-		refresh := <-factory.ready
-		if err := heatingFactory().Admit(heatingInstanceKey, connectedSiteAddresses.initiator, connectedSiteAddresses.controller); err != nil {
-			t.Fatal(err)
-		}
-		run = func(ctx context.Context, step string) {
-			t.Helper()
-			if err := refresh.RunRefreshStep(ctx, step); err != nil {
-				t.Fatal(err)
-			}
-		}
-		graphqlWatch = heatingGraphQLWatchSummary{}
-		mcpWatch = heatingMCPWatchSummary{}
+	scheduleCtx, stopSchedule := context.WithCancel(ctx)
+	poller := startConnectedLegacyPolling(scheduleCtx, cfg, gateway, provider, hub, make(chan struct{}))
+	stopSchedule()
+	awaitConnectedCondition(t, ctx, "baseline task queue stopped", func() bool {
+		poller.tasks.mu.Lock()
+		defer poller.tasks.mu.Unlock()
+		return poller.tasks.stopped
+	})
+	dedup.SetWatchObserver(poller.shadow)
+	if err := poller.AttachPassiveShadowProducer(ctx, dedup); err != nil {
+		t.Fatal(err)
 	}
-	trafficCtx, finishTraffic := context.WithTimeout(ctx, phaseBudget)
-	defer finishTraffic()
-	snapshot := func() connectedWatchSummaries {
-		result := connectedWatchSummaries{graphql: graphqlWatch.Snapshot(), mcp: mcpWatch.Snapshot()}
-		result.graphql.LastUpdatedAt, result.mcp.LastUpdatedAt = nil, nil
-		return result
+	run := func(ctx context.Context, step string) {
+		if step == "discovery" {
+			poller.refreshDiscovery(ctx)
+		} else {
+			poller.refreshBoilerStatus(ctx)
+		}
 	}
-	run(trafficCtx, "discovery")
-	run(trafficCtx, "boiler_fast")
-	var request protocol.Frame
+	return store, run, newGraphQLWatchSummaryProvider(poller.shadow), newMCPWatchSummaryProvider(poller.shadow)
+}
+
+func connectedOwnedPassiveRead(t *testing.T, ctx context.Context, cfg ebusgateway.Config, active connectedCountingWire, provider *graphql.LiveSemanticProvider, hub *graphql.BroadcastHub, record func(protocol.Frame), phaseBudget time.Duration) (*ebusgateway.BusObservabilityStore, func(context.Context, string), func(*testing.T, context.Context, protocol.Frame, []byte)) {
+	t.Helper()
+	endpoint := newScriptedEndpoint(t, false)
+	passiveReady := make(chan *scriptedSession, 1)
+	wire := &pf02Wire{connectedBarrierWire: connectedBarrierWire{connectedCountingWire: active}}
+	endpoint.mu.Lock()
+	endpoint.busReply = func(session *scriptedSession) func(byte, byte) error {
+		if session.index == 2 {
+			passiveReady <- session
+		}
+		return func(command, data byte) error {
+			if command == scriptRequestStart {
+				_ = wire.StartArbitration(data)
+				return session.write(scriptEncode(scriptReplyStarted, data))
+			}
+			wire.mu.Lock()
+			wasAnswered := wire.answered
+			wire.mu.Unlock()
+			reply := wire.adapterSend(data)
+			wire.mu.Lock()
+			if telegram := wire.telegram; !wasAnswered && wire.answered && len(telegram) >= 6 {
+				record(protocol.Frame{Source: telegram[0], Target: telegram[1], Primary: telegram[2], Secondary: telegram[3], Data: bytes.Clone(telegram[5 : len(telegram)-1])})
+			}
+			wire.mu.Unlock()
+			return session.writeRaw(reply)
+		}
+	}
+	endpoint.mu.Unlock()
+	cfg.TransportConfig = rccOwnedConfig().TransportConfig
+	cfg.TransportConfig.Address = endpoint.bound()
+	cfg.ScanOnStart = false
+	previous := activeHeatingFactory
+	activeHeatingFactory = newOwningHeatingFactory()
+	t.Cleanup(func() { activeHeatingFactory = previous })
+	owner := heatingFactory()
+	factory := connectedSteppedFactory{
+		Factory: owner, ready: make(chan connectedRefresh, 1), now: time.Now,
+		awaitAdmission: owner.AwaitAdmission,
+	}
+	host, err := openGatewayHost(ctx, t.TempDir()+"/runtime.json", []gatewayHostInstance{heatingHostInstance(cfg, true)}, factory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = host.Close(context.Background()) })
+	if err := owner.AttachDocumentSink(heatingInstanceKey, &heatingDocumentSink{provider: provider, hub: hub}); err != nil {
+		t.Fatal(err)
+	}
+	if err := host.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	startupCtx, finishStartup := context.WithTimeout(ctx, phaseBudget)
+	defer finishStartup()
+	waitForGatewayHostState(t, startupCtx, host, heatingRef, life.ObservedRunning)
+	devices, err := owner.Registry(heatingInstanceKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerConnectedDevices(t, devices)
+	if err := owner.Admit(heatingInstanceKey, connectedSiteAddresses.initiator, connectedSiteAddresses.controller); err != nil {
+		t.Fatal(err)
+	}
+	store := newOwnedHeatingObservability(cfg, owner)
+	var passive *scriptedSession
 	select {
-	case request = <-first:
-	default:
-		t.Fatal("baseline refresh did not send the selected register request")
+	case passive = <-passiveReady:
+	case <-startupCtx.Done():
+		t.Fatalf("owned passive connection: %v", startupCtx.Err())
 	}
-	request.Source = 0x10
-	command := [2]byte{0x07, 0}
-	beacon := protocol.Frame{Source: request.Source, Target: protocol.AddressBroadcast, Primary: command[0], Secondary: command[1], Data: []byte{1}}
-	budgets := dedup.Budgets()
-	for range budgets.RecoveryEventThreshold {
-		stream.exchange(t, trafficCtx, beacon, nil)
-	}
-	// Start the recovery interval after the tap has received the beacon prefix.
-	time.Sleep(budgets.RecoveryHysteresis)
-	stream.exchange(t, trafficCtx, beacon, nil)
-	response := append(append([]byte(nil), selector...), 0x80, 0x01)
-	stream.exchange(t, trafficCtx, request, response)
-	waitForConnectedMetric(t, trafficCtx, store, "direct_apply_total", 1)
-	before := requests.Load()
-	run(trafficCtx, "boiler_fast")
-	if got := requests.Load(); got != before {
-		t.Fatalf("passive shadow hit sent %d requests", got-before)
-	}
-	status := runtime.Provider().BoilerStatus()
-	if status == nil || status.State.WaterPressureBar == nil || *status.State.WaterPressureBar != 1.5 {
-		t.Fatalf("passively refreshed status = %+v", status)
-	}
-	waitForConnectedMetric(t, trafficCtx, store, "passive_hits_total", 1)
-	summary := snapshot()
-	if summary.graphql.Inventory.TotalEntries == 0 || summary.mcp.Inventory.TotalEntries == 0 {
-		t.Fatalf("watch inventory did not survive both adapters: %+v", summary)
-	}
-	summaries := []connectedWatchSummaries{summary}
-	if policy == ebusgateway.ObserveFirstExternalWritePolicyInvalidateOnly {
-		request.Data = append([]byte{connectedSiteCommands.write}, selector[1:]...)
-		request.Data = append(request.Data, 0x40, 0x01)
-		stream.exchange(t, trafficCtx, request, append(append([]byte(nil), request.Data[:3]...), 0x01))
-		awaitConnectedCondition(t, trafficCtx, "passive write invalidation", func() bool {
-			for _, row := range graphqlWatch.Snapshot().Inventory.StateClasses {
-				if row.Class == "invalidated" && row.Count == 1 {
-					return true
-				}
-			}
-			return false
-		})
-		summaries = append(summaries, snapshot())
-		run(trafficCtx, "boiler_fast")
-		if got := requests.Load(); got != before+1 {
-			t.Fatalf("invalidated key sent %d requests; want one", got-before)
+	awaitConnectedCondition(t, startupCtx, "owned passive tap connected", func() bool {
+		return store.Snapshot().Summary.Status.Capability.TapConnected
+	})
+	t.Cleanup(func() {
+		if starts, sends := endpoint.requestCount(2, scriptRequestStart), endpoint.requestCount(2, scriptRequestSend); starts != 0 || sends != 0 {
+			t.Errorf("passive connection sent %d starts and %d symbols", starts, sends)
+		}
+	})
+	refresh := <-factory.ready
+	run := func(ctx context.Context, step string) {
+		t.Helper()
+		if err := refresh.RunRefreshStep(ctx, step); err != nil {
+			t.Fatal(err)
 		}
 	}
-	return summaries
+	return store, run, passive.exchange
+}
+
+func (session *scriptedSession) exchange(t *testing.T, ctx context.Context, request protocol.Frame, response []byte) {
+	t.Helper()
+	symbols := append([]byte{protocol.SymbolSyn}, escapeOwnedFixtureBytes(gatewayWireupFrameBytes(request))...)
+	if response != nil {
+		symbols = append(symbols, protocol.SymbolAck)
+		symbols = append(symbols, escapeOwnedFixtureBytes(gatewayWireupResponseSegmentBytes(response))...)
+		symbols = append(symbols, protocol.SymbolAck)
+	}
+	symbols = append(symbols, protocol.SymbolSyn)
+	frames := make([][2]byte, 0, len(symbols))
+	for _, symbol := range symbols {
+		frames = append(frames, scriptEncode(scriptReplyReceived, symbol))
+	}
+	deadline, _ := ctx.Deadline()
+	if err := session.conn.SetWriteDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.write(frames...); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func waitForConnectedMetric(t *testing.T, ctx context.Context, store *ebusgateway.BusObservabilityStore, metric string, value int) {

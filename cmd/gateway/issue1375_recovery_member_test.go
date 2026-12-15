@@ -7,15 +7,21 @@ package main
 // Once the driver runs again every surface drops it.
 //
 // The tests drive the production composition against the scripted loopback
-// endpoint of issue1367_recovery_test.go, with the production retry policy and
-// the injected manager clock. They read the ordinary MCP endpoint of the
-// composed process over HTTP, hold each reading to the public contract's rule
-// for the driver object, and compare the Portal row with the same schedule.
+// endpoint with the host's production retry policy. They read the ordinary
+// MCP endpoint over HTTP, validate the public driver object, and compare the
+// Portal row with the same host schedule.
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"flag"
+	"net"
+	"os"
+	"os/exec"
+	"reflect"
+	"regexp"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -26,49 +32,8 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol/contractcheck"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/portal"
+	"github.com/miekg/dns"
 )
-
-// issue1375Pause holds a retry wait so the surfaces can be read at a stable
-// point: the schedule is published before the wait runs.
-type issue1375Pause struct {
-	paused chan int
-	resume chan struct{}
-	done   chan struct{}
-	once   sync.Once
-}
-
-func newIssue1375Pause(t *testing.T) *issue1375Pause {
-	t.Helper()
-	pause := &issue1375Pause{paused: make(chan int, 16), resume: make(chan struct{}, 16), done: make(chan struct{})}
-	t.Cleanup(pause.open)
-	return pause
-}
-
-// open ends every hold. A test defers it, so a failed test frees the retry wait
-// before the process shuts down.
-func (pause *issue1375Pause) open() { pause.once.Do(func() { close(pause.done) }) }
-
-func (pause *issue1375Pause) hold(attempt int) {
-	pause.paused <- attempt
-	select {
-	case <-pause.resume:
-	case <-pause.done:
-	}
-}
-
-func (pause *issue1375Pause) next(t *testing.T, want int, logs *issue1367Logs) {
-	t.Helper()
-	select {
-	case got := <-pause.paused:
-		if got != want {
-			t.Fatalf("held attempt %d; want %d", got, want)
-		}
-	case <-time.After(3 * rctlBound):
-		t.Fatalf("no retry wait reached attempt %d; recovery log:\n%s", want, issue1367RecoveryLines(logs.text()))
-	}
-}
-
-func (pause *issue1375Pause) release() { pause.resume <- struct{}{} }
 
 // issue1375Drivers reads helianthus_runtime_list and helianthus_runtime_get over
 // the ordinary MCP endpoint and returns the ebus.primary driver object of each.
@@ -84,14 +49,27 @@ func issue1375Drivers(t *testing.T, process *rctlProcess) (listed, got map[strin
 	if err != nil {
 		t.Fatal(err)
 	}
+	var owner map[string]any
 	for _, driver := range value.(map[string]any)["drivers"].([]any) {
 		object := driver.(map[string]any)
-		if object["driver_id"] == primaryEBusDriverID {
+		switch object["driver_id"] {
+		case primaryHeatingDriverID:
 			listed = object
+			continue
+		case string(heatingStatusID):
+			owner = object
 			continue
 		}
 		if _, ok := object["recovery"]; ok {
 			t.Fatalf("driver %v carries a recovery member", object["driver_id"])
+		}
+	}
+	if owner == nil || !contractcheck.Driver(owner) {
+		t.Fatalf("native driver row is refused by the contract: %v", owner)
+	}
+	for _, field := range []string{"observed_state", "reason", "recovery"} {
+		if !reflect.DeepEqual(owner[field], listed[field]) {
+			t.Fatalf("%s diverged between the native and retained rows: %v versus %v", field, owner[field], listed[field])
 		}
 	}
 	get := process.tool(mcp.RuntimeControlGetTool, `{"DriverID":"`+primaryEBusDriverID+`"}`)
@@ -118,7 +96,7 @@ func issue1375ProcessPortalRow(t *testing.T, process *rctlProcess) portal.Config
 	runtime := &gatewayPortalConfigRuntime{applied: map[runtimecontrol.DriverID]portalConfigApplication{primaryEBusDriverID: {host: true, enabled: true}}}
 	record := &portalconfig.Record{Format: portalconfig.Format, Revision: "1", Drivers: []portalconfig.Driver{{ID: string(primaryEBusDriverID), Enabled: true}}}
 	states := runtime.driverStates(record, func(id runtimecontrol.DriverID) (runtimecontrol.DriverStatus, bool) {
-		status, err := process.control.Service().Get(id)
+		status, err := process.lifecycle.Get(id)
 		return status, err == nil
 	})
 	if len(states) != 1 {
@@ -127,15 +105,15 @@ func issue1375ProcessPortalRow(t *testing.T, process *rctlProcess) portal.Config
 	return states[0]
 }
 
-// issue1375RequireRecovery asserts the member on both tools and the Portal row
-// at the retry the manager is holding.
-func issue1375RequireRecovery(t *testing.T, process *rctlProcess, attempt int, class, cause string) {
+// issue1375RequireRecovery compares both tools and the Portal row with
+// the host schedule during the observed retry interval.
+func issue1375RequireRecovery(t *testing.T, process *rctlProcess, logs *processLogs, attempt int, class, cause string, trigger func()) {
 	t.Helper()
-	schedule := process.control.driver.Snapshot().Retry
-	if schedule == nil || schedule.Attempt != attempt {
-		t.Fatalf("manager schedule = %+v; want attempt %d", schedule, attempt)
+	status := issue1375WaitForRetry(t, process, logs, attempt, trigger)
+	if status.LastFailureClass != drivermanager.FailureClass(class) || status.LastFailureCause != cause {
+		t.Fatalf("host failure = %q/%q; want %q/%q for attempt %d", status.LastFailureClass, status.LastFailureCause, class, cause, attempt)
 	}
-	due := schedule.NotBeforeUTC.UTC().Format(time.RFC3339Nano)
+	due := status.NextAttemptUTC.UTC().Format(time.RFC3339Nano)
 	listed, got := issue1375Drivers(t, process)
 	for name, driver := range map[string]map[string]any{"list": listed, "get": got} {
 		recovery, ok := driver["recovery"].(map[string]any)
@@ -173,190 +151,248 @@ func issue1375RequireNoRecovery(t *testing.T, process *rctlProcess, state string
 	}
 }
 
-// issue1375RequireRetryFailures asserts, for every retry the manager scheduled,
-// the failure its schedule recorded and the same failure in the service view.
-func issue1375RequireRetryFailures(t *testing.T, retries []issue1369Retry, want func(attempt int) drivermanager.FailureDetail) {
+func issue1375WaitForRetry(t *testing.T, process *rctlProcess, logs *processLogs, attempt int, trigger func()) runtimecontrol.DriverStatus {
 	t.Helper()
-	for n, retry := range retries {
-		attempt := n + 1
-		detail := want(attempt)
-		if got := retry.snapshot.Retry.LastFailure; got != detail {
-			t.Errorf("retry %d manager failure = %+v; want %+v", attempt, got, detail)
+	deadline := time.NewTimer(processBound)
+	defer deadline.Stop()
+	publication := process.lifecycle.current.Load()
+	if trigger != nil {
+		trigger()
+	}
+	for {
+		status := process.status()
+		if status.ObservedState == drivermanager.ObservedBackoff && status.NextAttempt == attempt {
+			if status.NextAttemptUTC.IsZero() || status.Reason != drivermanager.ReasonRetryScheduled {
+				t.Fatalf("host did not publish the schedule for attempt %d: %+v", attempt, status)
+			}
+			return status
 		}
-		if retry.view.LastFailureClass != detail.Class || retry.view.LastFailureCause != detail.Cause {
-			t.Errorf("retry %d service view failure = %q/%q; want %q/%q", attempt, retry.view.LastFailureClass, retry.view.LastFailureCause, detail.Class, detail.Cause)
+		if status.ObservedState == drivermanager.ObservedFailed || status.NextAttempt > attempt {
+			t.Fatalf("host did not publish attempt %d: %+v\n%s", attempt, status, logs.relevant(primaryHeatingDriverID))
 		}
-		if view, ok := retry.view.Recovery(); !ok || view.Attempt != attempt || string(view.FailureClass) != string(detail.Class) {
-			t.Errorf("retry %d recovery view = %+v, %t", attempt, view, ok)
+		select {
+		case <-publication.superseded:
+			publication = process.lifecycle.current.Load()
+		case <-deadline.C:
+			t.Fatalf("host did not reach attempt %d: %+v\n%s", attempt, status, logs.relevant(primaryHeatingDriverID))
 		}
 	}
 }
 
-// A connection lost after RUNNING: the first retry reports the loss by its
-// closed trigger, the following ones the refused dials, and RUNNING drops the
-// member.
+const issue1375FixtureHost = "recovery-member.invalid."
+const issue1375ResolverChild = "issue1375-resolver-fixture"
+
+// Run each cold-start scenario in its own test process. The in-memory resolver
+// can then gate the real TCP dial without replacing the process-wide resolver
+// of any other tests. Unrelated names receive a local negative reply.
+func issue1375FixtureDial(t *testing.T) (permit func(), inChild bool) {
+	t.Helper()
+	if flag.Arg(0) != issue1375ResolverChild {
+		parts := strings.Split(t.Name(), "/")
+		for index, part := range parts {
+			parts[index] = "^" + regexp.QuoteMeta(part) + "$"
+		}
+		ctx := context.Background()
+		if deadline, ok := t.Deadline(); ok {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, deadline)
+			defer cancel()
+		}
+		child := exec.CommandContext(ctx, os.Args[0], "-test.run="+strings.Join(parts, "/"), "-test.v", issue1375ResolverChild)
+		output, err := child.CombinedOutput()
+		if err != nil {
+			t.Fatalf("isolated fixture: %v\n%s", err, output)
+		}
+		if !bytes.Contains(output, []byte("--- PASS: "+t.Name()+" (")) {
+			t.Fatalf("isolated fixture did not run %s:\n%s", t.Name(), output)
+		}
+		t.Logf("%s", output)
+		return nil, false
+	}
+
+	permits := make(chan struct{}, 1)
+	previous := net.DefaultResolver
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		client, peer := net.Pipe()
+		go func() {
+			stop := context.AfterFunc(ctx, func() { _ = peer.Close() })
+			defer stop()
+			defer func() { _ = peer.Close() }()
+			wire := &dns.Conn{Conn: peer}
+			question, err := wire.ReadMsg()
+			if err != nil {
+				return
+			}
+			answer := new(dns.Msg).SetReply(question)
+			if len(question.Question) != 1 || question.Question[0].Name != issue1375FixtureHost {
+				answer.Rcode = dns.RcodeNameError
+			} else if question.Question[0].Qtype == dns.TypeA {
+				select {
+				case <-permits:
+				case <-ctx.Done():
+					return
+				}
+				answer.Answer = []dns.RR{&dns.A{
+					Hdr: dns.RR_Header{Name: issue1375FixtureHost, Rrtype: dns.TypeA, Class: dns.ClassINET},
+					A:   net.IPv4(127, 0, 0, 1),
+				}}
+			}
+			_ = wire.WriteMsg(answer)
+		}()
+		return client, nil
+	}}
+	t.Cleanup(func() { net.DefaultResolver = previous })
+	return func() {
+		t.Helper()
+		select {
+		case permits <- struct{}{}:
+		default:
+			t.Fatal("previous fixture dial did not consume its permit")
+		}
+	}, true
+}
+
+func startRecoveryMemberProcess(t *testing.T, class processClass, endpoint *scriptedEndpoint, holdDial bool) *rctlProcess {
+	t.Helper()
+	return newRCtlEnv(t).start(rctlProcessOptions{mcp: true, config: func(cfg *ebusgateway.Config) {
+		cfg.TransportConfig.Protocol = class.protocol
+		cfg.TransportConfig.Address = endpoint.bound()
+		if holdDial {
+			_, port, err := net.SplitHostPort(cfg.TransportConfig.Address)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.TransportConfig.Address = net.JoinHostPort(issue1375FixtureHost, port)
+			// The fixture holds DNS until the HTTP shell is ready under its
+			// existing startup bound. Native retry delays are unaffected.
+			cfg.TransportConfig.DialTimeout = rctlBound
+		}
+		cfg.TransportConfig.Dial = nil
+		cfg.StartupSource.Source = &cfg.ScanSource
+		cfg.ScanOnStart = false
+		cfg.SemanticRequestTimeout = 100 * time.Millisecond
+	}})
+}
+
+func requireRecoveryMemberLines(t *testing.T, logs *processLogs, endpoint *scriptedEndpoint, attempts int) {
+	t.Helper()
+	prefix := primaryHeatingDriverID + ": "
+	patterns := make([]string, 0, attempts)
+	for attempt := 1; attempt <= attempts; attempt++ {
+		patterns = append(patterns, regexp.QuoteMeta(prefix+"recovery attempt "+itoa(attempt)+" ("))
+	}
+	logs.requireOrdered(t, 0, patterns...)
+	if got := logs.count(regexp.QuoteMeta(prefix+"recovery attempt ") + `[0-9]+ \(`); got != attempts {
+		t.Fatalf("recovery attempts = %d, want %d", got, attempts)
+	}
+	host, _, err := net.SplitHostPort(endpoint.bound())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtureHost := strings.TrimSuffix(issue1375FixtureHost, ".")
+	for _, line := range strings.Split(logs.text(), "\n") {
+		if strings.Contains(line, prefix) && (strings.Contains(line, host) || strings.Contains(line, fixtureHost)) {
+			t.Fatalf("recovery line names the endpoint: %q", line)
+		}
+	}
+}
+
+// After loss, the first retry exposes the closed trigger and the next
+// three expose refused dials. RUNNING clears the member on every surface.
 func TestIssue1375LossRecoveryPublishesTheMemberAtEachRetry(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		protocol ebusgateway.TransportProtocol
-		stream   bool
-		loss     string
-	}{
-		{"adapter_direct", ebusgateway.TransportAdapterDirect, true, "connection lost (adapter_connection_lost)"},
-		{"proxy_class", ebusgateway.TransportENH, false, "connection lost (transport_closed)"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			clock := newIssue1369Clock(issue1369NoJitter)
-			withIssue1369Seams(t, clock)
-			logs := captureIssue1367Logs(t)
-			endpoint := newIssue1367Endpoint(t, tc.stream)
-			process := startIssue1369Process(t, clock, endpoint, tc.protocol)
+	for _, class := range processClasses {
+		t.Run(class.name, func(t *testing.T) {
+			logs := captureProcessLogs(t)
+			endpoint := newScriptedEndpoint(t, class.stream)
+			endpoint.refuseArbitration.Store(true)
+			process := startRecoveryMemberProcess(t, class, endpoint, false)
+			process.waitObserved(drivermanager.ObservedRunning)
 			issue1375RequireNoRecovery(t, process, "RUNNING")
 
-			const healAt = 4
-			pause := newIssue1375Pause(t)
-			defer pause.open()
-			clock.setOnRetry(func(attempt int) issue1369Action {
-				switch attempt {
-				case 1, 3:
-					pause.hold(attempt)
-				case healAt:
-					endpoint.open()
-				}
-				return issue1369Proceed
+			issue1375RequireRecovery(t, process, logs, 1, "TRANSPORT_CLOSED", "connection lost ("+class.loss+")", func() {
+				endpoint.refuse()
+				loseConnection(t, endpoint, class.stream)
 			})
-			endpoint.refuse()
-			if tc.stream {
-				endpoint.stall()
-			} else {
-				endpoint.drop()
-				issue1367DetectProxyLoss(t, process, logs)
+			for attempt := 2; attempt <= 4; attempt++ {
+				issue1375RequireRecovery(t, process, logs, attempt, "DIAL_FAILED", "connect: connection refused", nil)
 			}
-
-			pause.next(t, 1, logs)
-			issue1375RequireRecovery(t, process, 1, "TRANSPORT_CLOSED", tc.loss)
-			pause.release()
-			pause.next(t, 3, logs)
-			issue1375RequireRecovery(t, process, 3, "DIAL_FAILED", "connect: connection refused")
-			pause.release()
-
-			waitIssue1367Status(t, process, drivermanager.ObservedRunning, drivermanager.ReasonNone, logs)
+			endpoint.open()
+			process.waitObserved(drivermanager.ObservedRunning)
 			issue1375RequireNoRecovery(t, process, "RUNNING")
-			retries := clock.recorded()
-			if len(retries) != healAt {
-				t.Fatalf("scheduled retries = %d; want %d", len(retries), healAt)
-			}
-			issue1375RequireRetryFailures(t, retries, func(attempt int) drivermanager.FailureDetail {
-				if attempt == 1 {
-					return drivermanager.FailureDetail{Class: drivermanager.FailureTransportClosed, Cause: tc.loss}
-				}
-				return drivermanager.FailureDetail{Class: drivermanager.FailureDialFailed, Cause: "connect: connection refused"}
-			})
-			issue1369RequireNoEndpointInRecoveryLines(t, logs, endpoint)
+			requireRecoveryMemberLines(t, logs, endpoint, 4)
 		})
 	}
 }
 
-// An adapter that is down when the process starts: the opening START is
-// admitted into the recovery, and every retry of it reports the refused dial.
 func TestIssue1375BootRecoveryPublishesTheMemberAtEachRetry(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		protocol ebusgateway.TransportProtocol
-		stream   bool
-	}{
-		{"adapter_direct", ebusgateway.TransportAdapterDirect, true},
-		{"proxy_class", ebusgateway.TransportENH, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			clock := newIssue1369Clock(issue1369NoJitter)
-			logs := captureIssue1367Logs(t)
-			withIssue1371Seams(t, clock, logs)
-			endpoint := newIssue1367Endpoint(t, tc.stream)
+	for _, class := range processClasses {
+		t.Run(class.name, func(t *testing.T) {
+			permit, inChild := issue1375FixtureDial(t)
+			if !inChild {
+				return
+			}
+			logs := captureProcessLogs(t)
+			endpoint := newScriptedEndpoint(t, class.stream)
+			endpoint.refuseArbitration.Store(true)
 			endpoint.refuse()
 
-			const healAt = 3
-			pause := newIssue1375Pause(t)
-			defer pause.open()
-			clock.setOnRetry(func(attempt int) issue1369Action {
-				switch attempt {
-				case 1, 2:
-					pause.hold(attempt)
-				case healAt:
-					endpoint.open()
-				}
-				return issue1369Proceed
-			})
-			process := startIssue1371Process(t, clock, endpoint, tc.protocol)
-			pause.next(t, 1, logs)
-			issue1375RequireRecovery(t, process, 1, "DIAL_FAILED", "connect: connection refused")
-			pause.release()
-			pause.next(t, 2, logs)
-			issue1375RequireRecovery(t, process, 2, "DIAL_FAILED", "connect: connection refused")
-			pause.release()
-
-			waitIssue1367Status(t, process, drivermanager.ObservedRunning, drivermanager.ReasonNone, logs)
-			issue1375RequireNoRecovery(t, process, "RUNNING")
-			retries := clock.recorded()
-			if len(retries) != healAt {
-				t.Fatalf("scheduled retries = %d; want %d", len(retries), healAt)
+			process := startRecoveryMemberProcess(t, class, endpoint, true)
+			for attempt := 1; attempt <= 3; attempt++ {
+				issue1375RequireRecovery(t, process, logs, attempt, "DIAL_FAILED", "connect: connection refused", permit)
 			}
-			issue1375RequireRetryFailures(t, retries, func(int) drivermanager.FailureDetail {
-				return drivermanager.FailureDetail{Class: drivermanager.FailureDialFailed, Cause: "connect: connection refused"}
-			})
-			issue1369RequireNoEndpointInRecoveryLines(t, logs, endpoint)
+			endpoint.open()
+			permit()
+			process.waitObserved(drivermanager.ObservedRunning)
+			issue1375RequireNoRecovery(t, process, "RUNNING")
+			requireRecoveryMemberLines(t, logs, endpoint, 3)
 		})
 	}
 }
 
-// An adapter that is reachable but fails the INIT handshake is OTHER, and one
-// that accepts and drops the connection is TRANSPORT_CLOSED; neither names the
-// endpoint. A silent INIT outlasts the opening START's budget, so its TIMEOUT
-// class is covered by the class mapping tests.
 func TestIssue1375HandshakeFailuresPublishTheirClass(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
-		setup func(*issue1367Endpoint)
+		setup func(*scriptedEndpoint)
 		class string
 		cause string
 	}{
-		{"malformed INIT answer", func(e *issue1367Endpoint) { reply := issue1373MalformedInit; e.initReply.Store(&reply) },
+		{"malformed INIT answer", func(e *scriptedEndpoint) { reply := scriptMalformed; e.initReply.Store(&reply) },
 			"OTHER", "ebus: payload does not match expected schema"},
-		{"rejected INIT", func(e *issue1367Endpoint) { reply := issue1373RejectedInit; e.initReply.Store(&reply) },
+		{"rejected INIT", func(e *scriptedEndpoint) { reply := scriptRejected; e.initReply.Store(&reply) },
 			"OTHER", "ebus: payload does not match expected schema"},
-		{"connection dropped", func(e *issue1367Endpoint) { e.closeOnAccept.Store(true) },
+		{"connection dropped", func(e *scriptedEndpoint) {
+			// Leave the first handshake pending until the HTTP readers are mounted.
+			reply := func(int, int) []byte { return nil }
+			e.initReply.Store(&reply)
+		},
 			"TRANSPORT_CLOSED", "ebus: transport connection closed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			clock := newIssue1369Clock(issue1369NoJitter)
-			logs := captureIssue1367Logs(t)
-			withIssue1371Seams(t, clock, logs)
-			endpoint := newIssue1367Endpoint(t, false)
+			permit, inChild := issue1375FixtureDial(t)
+			if !inChild {
+				return
+			}
+			logs := captureProcessLogs(t)
+			endpoint := newScriptedEndpoint(t, false)
+			endpoint.refuseArbitration.Store(true)
 			tc.setup(endpoint)
-			pause := newIssue1375Pause(t)
-			defer pause.open()
-			clock.setOnRetry(func(attempt int) issue1369Action {
-				switch attempt {
-				case 1:
-					pause.hold(attempt)
-				case 2:
-					endpoint.initReply.Store(nil)
-					endpoint.closeOnAccept.Store(false)
-				}
-				return issue1369Proceed
-			})
-			process := startIssue1371Process(t, clock, endpoint, ebusgateway.TransportENH)
-			pause.next(t, 1, logs)
-			issue1375RequireRecovery(t, process, 1, tc.class, tc.cause)
-			pause.release()
-			waitIssue1367Status(t, process, drivermanager.ObservedRunning, drivermanager.ReasonNone, logs)
-			issue1375RequireNoRecovery(t, process, "RUNNING")
-			issue1369RequireNoEndpointInRecoveryLines(t, logs, endpoint)
-			for _, line := range strings.Split(logs.text(), "\n") {
-				if strings.Contains(line, "recovery") && strings.Contains(line, endpoint.address) {
-					t.Fatalf("recovery line names the endpoint: %q", line)
+			process := startRecoveryMemberProcess(t, processClasses[1], endpoint, true)
+			firstFailure := func() {
+				permit()
+				if tc.name == "connection dropped" {
+					m06Wait(t, func() bool { return endpoint.requestCount(1, scriptRequestInit) > 0 })
+					endpoint.closeOnAccept.Store(true)
+					endpoint.drop()
 				}
 			}
+			issue1375RequireRecovery(t, process, logs, 1, tc.class, tc.cause, firstFailure)
+			issue1375RequireRecovery(t, process, logs, 2, tc.class, tc.cause, permit)
+			endpoint.initReply.Store(nil)
+			endpoint.closeOnAccept.Store(false)
+			permit()
+			process.waitObserved(drivermanager.ObservedRunning)
+			issue1375RequireNoRecovery(t, process, "RUNNING")
+			requireRecoveryMemberLines(t, logs, endpoint, 2)
 		})
 	}
 }
