@@ -1,0 +1,3 @@
+## Managed storage read replay through the gateway MCP surface
+
+Add a test-only replay of the registered managed Modbus factory. A synthetic RS-485 peer answers the four fixed Growatt storage reads, and the declared instance is planned, started and read through the gateway host and its MCP method call. The replay compares the response field by field with the published operand of the prior-source comparison case, checks unit 7, the exact requests, the reply words and a zero write count, separates the optional diagnostic reads, and reports every difference that has no applicable record. No runtime, configuration, dependency or boundary change.

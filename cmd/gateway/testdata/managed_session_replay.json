@@ -1,0 +1,1234 @@
+{
+  "case": "bb04-growatt-prior-native-mcp",
+  "row": "growatt-prior-native-mcp",
+  "assertion": "native",
+  "operand": {
+    "repository": "Project-Helianthus/helianthus-docs-semantic",
+    "path": "acceptance/vectors/current/modbusreg/bb04/bb04-growatt-prior-native-mcp.donor-output.json",
+    "note": "source_key, fields and status are copied verbatim from the published operand; nothing here is derived from a gateway run"
+  },
+  "comparison_input": {
+    "repository": "Project-Helianthus/helianthus-modbusreg",
+    "path": "driver/rows/storage/testdata/growatt_native_mcp_comparison.json"
+  },
+  "declared_instance": {
+    "kind": "modbusreg",
+    "instance": "storage",
+    "transport": {
+      "baud": 9600,
+      "parity": "none",
+      "stop_bits": 1,
+      "response_timeout": 1000000000,
+      "max_response_delay": 100000000,
+      "max_quiescence": 200000000
+    },
+    "options": {
+      "growatt_bms_rs485": {
+        "unit_id": 7,
+        "battery": "battery",
+        "system": "system",
+        "freshness": {
+          "policy_id": "policy:replay",
+          "version": "1.0.0",
+          "fresh_for_ns": "60000000000",
+          "retain_for_ns": "300000000000",
+          "max_wall_uncertainty_ns": "0"
+        }
+      }
+    }
+  },
+  "method": "observe-growatt-storage",
+  "optional_diagnostic_reads": [
+    {
+      "offset": 112,
+      "count": 1,
+      "words": [
+        7
+      ]
+    },
+    {
+      "offset": 113,
+      "count": 16,
+      "words": [
+        3301,
+        3302,
+        3300,
+        3305,
+        3310,
+        3299,
+        3308,
+        3307,
+        3306,
+        3304,
+        3303,
+        3309,
+        3311,
+        3312,
+        3313,
+        3314
+      ]
+    },
+    {
+      "offset": 129,
+      "count": 16,
+      "words": [
+        3295,
+        3296,
+        0,
+        3350,
+        3310,
+        3310,
+        3310,
+        3310,
+        3310,
+        3310,
+        3310,
+        3310,
+        3310,
+        3310,
+        3310,
+        3310
+      ]
+    }
+  ],
+  "donor": {
+    "source_key": {
+      "calls": [
+        [
+          1,
+          7
+        ],
+        [
+          13,
+          29
+        ],
+        [
+          256,
+          12
+        ],
+        [
+          269,
+          2
+        ]
+      ],
+      "reply_words": {
+        "1": [
+          258,
+          772,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "13": [
+          516,
+          769,
+          0,
+          0,
+          0,
+          0,
+          2,
+          0,
+          75,
+          5200,
+          65436,
+          25,
+          0,
+          3200,
+          5000,
+          0,
+          0,
+          110,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "256": [
+          100,
+          123,
+          3300,
+          0,
+          512,
+          5,
+          6,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "269": [
+          0,
+          0
+        ]
+      },
+      "tool": "modbus_v1_growatt_bms_rs485_status_get",
+      "unit": 7
+    },
+    "fields": {
+      "mcp.data": {
+        "identity": {
+          "bms_company": 4,
+          "bms_generation": 2,
+          "gauge_version": "3.4",
+          "mcu_software_version": "1.2",
+          "pack_company": 1,
+          "pack_generation": 3
+        },
+        "native_observation": {
+          "revision": {
+            "cumulative_revision": "2.02",
+            "family": "1xSxxP ESS",
+            "file_revision": "Rev2.01",
+            "header_version": "V2.0"
+          },
+          "slices": [
+            {
+              "offset": 1,
+              "words": [
+                258,
+                772,
+                0,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "offset": 13,
+              "words": [
+                516,
+                769,
+                0,
+                0,
+                0,
+                0,
+                2,
+                0,
+                75,
+                5200,
+                65436,
+                25,
+                0,
+                3200,
+                5000,
+                0,
+                0,
+                110,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "offset": 256,
+              "words": [
+                100,
+                123,
+                3300,
+                0,
+                512,
+                5,
+                6,
+                0,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "offset": 269,
+              "words": [
+                0,
+                0
+              ]
+            }
+          ],
+          "unit_id": 7
+        },
+        "profile": "growatt.bms.rs485.1xsxxp.v2_02.readonly.v1",
+        "qualified": true,
+        "revision": {
+          "cumulative_revision": "2.02",
+          "family": "1xSxxP ESS",
+          "file_revision": "Rev2.01",
+          "header_version": "V2.0"
+        },
+        "status": {
+          "cycle_count": 110,
+          "operating_state": "charging",
+          "soc_percent": 75
+        },
+        "telemetry": {
+          "average_cell_voltage_volts": 3.3,
+          "continuous_charge_seconds": 100,
+          "cumulative_charge_amp_hours": 0.5,
+          "cumulative_discharge_amp_hours": 0.6,
+          "current_cycle_charge_amp_hours": 12.3,
+          "floating_pack_voltage_volts": 51.2,
+          "full_charge_capacity_amp_hours": 50,
+          "pack_current_amps": -1,
+          "pack_voltage_volts": 52,
+          "remaining_capacity_amp_hours": 32,
+          "temperature_celsius": 25
+        }
+      }
+    },
+    "status": 0
+  },
+  "field_map": {
+    "identity.bms_company": "Status.BMSCompany",
+    "identity.bms_generation": "Status.BMSGeneration",
+    "identity.gauge_version": "Status.GaugeVersion",
+    "identity.mcu_software_version": "Status.MCUSoftwareVersion",
+    "identity.pack_company": "Status.PackCompany",
+    "identity.pack_generation": "Status.PackGeneration",
+    "revision.cumulative_revision": "Status.Revision.CumulativeRevision",
+    "revision.family": "Status.Revision.Family",
+    "revision.file_revision": "Status.Revision.FileRevision",
+    "revision.header_version": "Status.Revision.HeaderVersion",
+    "native_observation.revision.cumulative_revision": "Status.Revision.CumulativeRevision",
+    "native_observation.revision.family": "Status.Revision.Family",
+    "native_observation.revision.file_revision": "Status.Revision.FileRevision",
+    "native_observation.revision.header_version": "Status.Revision.HeaderVersion",
+    "status.cycle_count": "Status.CycleCount",
+    "status.operating_state": "Status.OperatingState",
+    "status.soc_percent": "Status.SOCPercent",
+    "telemetry.average_cell_voltage_volts": "Status.AverageCellVoltageVolts",
+    "telemetry.continuous_charge_seconds": "Status.ContinuousChargeSeconds",
+    "telemetry.cumulative_charge_amp_hours": "Status.CumulativeChargeAmpHours",
+    "telemetry.cumulative_discharge_amp_hours": "Status.CumulativeDischargeAmpHours",
+    "telemetry.current_cycle_charge_amp_hours": "Status.CurrentCycleChargeAmpHours",
+    "telemetry.floating_pack_voltage_volts": "Status.FloatingPackVoltageVolts",
+    "telemetry.full_charge_capacity_amp_hours": "Status.FullChargeCapacityAmpHours",
+    "telemetry.pack_current_amps": "Status.PackCurrentAmps",
+    "telemetry.pack_voltage_volts": "Status.PackVoltageVolts",
+    "telemetry.remaining_capacity_amp_hours": "Status.RemainingCapacityAmpHours",
+    "telemetry.temperature_celsius": "Status.TemperatureCelsius",
+    "native_observation.slices[0].offset": "Slices[0].Offset",
+    "native_observation.slices[0].words": "Slices[0].Words",
+    "native_observation.slices[1].offset": "Slices[1].Offset",
+    "native_observation.slices[1].words": "Slices[1].Words",
+    "native_observation.slices[2].offset": "Slices[2].Offset",
+    "native_observation.slices[2].words": "Slices[2].Words",
+    "native_observation.slices[3].offset": "Slices[3].Offset",
+    "native_observation.slices[3].words": "Slices[3].Words"
+  },
+  "declared_absent": [
+    {
+      "expected": "profile",
+      "probes": [
+        "Profile",
+        "Status.Profile"
+      ]
+    },
+    {
+      "expected": "qualified",
+      "probes": [
+        "Qualified",
+        "Status.Qualified"
+      ]
+    },
+    {
+      "expected": "native_observation.unit_id",
+      "probes": [
+        "UnitID",
+        "Unit",
+        "Status.UnitID",
+        "NativeObservation.UnitID"
+      ]
+    }
+  ],
+  "approved_addition_prefixes": [
+    "Status.StatusWords.Conditions",
+    "Status.StatusWords.Flags",
+    "Status.StatusWords.RawBits",
+    "Status.StatusWords.RawWords"
+  ],
+  "unrecorded_addition_prefixes": [
+    "Receipt",
+    "Diagnostic.ReportedGroupWord",
+    "Diagnostic.Windows[0].Offset",
+    "Diagnostic.Windows[0].Words",
+    "Diagnostic.Windows[1].Offset",
+    "Diagnostic.Windows[1].Words",
+    "Diagnostic.Windows[2].Offset",
+    "Diagnostic.Windows[2].Words",
+    "Diagnostic.Typed.Revision.Family",
+    "Diagnostic.Typed.Revision.FileRevision",
+    "Diagnostic.Typed.Revision.HeaderVersion",
+    "Diagnostic.Typed.Revision.CumulativeRevision",
+    "Diagnostic.Typed.BatteryID",
+    "Diagnostic.Typed.ReportedGroupID",
+    "Diagnostic.Typed.CellVoltageGroups[0].Offset",
+    "Diagnostic.Typed.CellVoltageGroups[0].Millivolts",
+    "Diagnostic.Typed.CellVoltageGroups[1].Offset",
+    "Diagnostic.Typed.CellVoltageGroups[1].Millivolts",
+    "Diagnostic.Typed.NativeBalanceStates",
+    "Status.StatusWords.BatteryID",
+    "Status.StatusWords.BatteryIDOK",
+    "Status.StatusWords.ExtensionWords"
+  ],
+  "comparator_sample": {
+    "note": "The native status the driver reader marshals for the same replies and the three optional diagnostic windows, captured once with the driver package outside the gateway. It only feeds the comparison self-checks; it is never an actual or expected side of the replay.",
+    "value": {
+      "Status": {
+        "Revision": {
+          "Family": "1xSxxP ESS",
+          "FileRevision": "Rev2.01",
+          "HeaderVersion": "V2.0",
+          "CumulativeRevision": "2.02"
+        },
+        "MCUSoftwareVersion": "1.2",
+        "GaugeVersion": "3.4",
+        "BMSCompany": 4,
+        "BMSGeneration": 2,
+        "PackCompany": 1,
+        "PackGeneration": 3,
+        "OperatingState": "charging",
+        "SOCPercent": 75,
+        "PackVoltageVolts": 52,
+        "PackCurrentAmps": -1,
+        "TemperatureCelsius": 25,
+        "RemainingCapacityAmpHours": 32,
+        "FullChargeCapacityAmpHours": 50,
+        "CycleCount": 110,
+        "ContinuousChargeSeconds": 100,
+        "CurrentCycleChargeAmpHours": 12.3,
+        "AverageCellVoltageVolts": 3.3,
+        "FloatingPackVoltageVolts": 51.2,
+        "CumulativeChargeAmpHours": 0.5,
+        "CumulativeDischargeAmpHours": 0.6,
+        "StatusWords": {
+          "Conditions": [
+            {
+              "Offset": 34,
+              "Bit": 0,
+              "Name": "cell_overvoltage_warning",
+              "Set": false
+            },
+            {
+              "Offset": 34,
+              "Bit": 1,
+              "Name": "cell_undervoltage_warning",
+              "Set": false
+            },
+            {
+              "Offset": 34,
+              "Bit": 2,
+              "Name": "pack_overvoltage_warning",
+              "Set": false
+            },
+            {
+              "Offset": 34,
+              "Bit": 3,
+              "Name": "pack_undervoltage_warning",
+              "Set": false
+            },
+            {
+              "Offset": 34,
+              "Bit": 4,
+              "Name": "discharge_overcurrent_warning",
+              "Set": false
+            },
+            {
+              "Offset": 34,
+              "Bit": 5,
+              "Name": "charge_overcurrent_warning",
+              "Set": false
+            },
+            {
+              "Offset": 34,
+              "Bit": 6,
+              "Name": "discharge_overtemperature_warning",
+              "Set": false
+            },
+            {
+              "Offset": 34,
+              "Bit": 7,
+              "Name": "discharge_undertemperature_warning",
+              "Set": false
+            },
+            {
+              "Offset": 34,
+              "Bit": 8,
+              "Name": "charge_overtemperature_warning",
+              "Set": false
+            },
+            {
+              "Offset": 34,
+              "Bit": 9,
+              "Name": "charge_undertemperature_warning",
+              "Set": false
+            },
+            {
+              "Offset": 34,
+              "Bit": 10,
+              "Name": "mosfet_overtemperature_warning",
+              "Set": false
+            },
+            {
+              "Offset": 34,
+              "Bit": 11,
+              "Name": "ambient_overtemperature_warning",
+              "Set": false
+            },
+            {
+              "Offset": 34,
+              "Bit": 12,
+              "Name": "ambient_undertemperature_warning",
+              "Set": false
+            },
+            {
+              "Offset": 34,
+              "Bit": 13,
+              "Name": "low_pack_voltage_shutdown_warning",
+              "Set": false
+            },
+            {
+              "Offset": 263,
+              "Bit": 0,
+              "Name": "external_can_communication_fault",
+              "Set": false
+            },
+            {
+              "Offset": 263,
+              "Bit": 1,
+              "Name": "internal_can_communication_fault",
+              "Set": false
+            },
+            {
+              "Offset": 263,
+              "Bit": 2,
+              "Name": "low_state_of_charge_level_one_fault",
+              "Set": false
+            },
+            {
+              "Offset": 263,
+              "Bit": 3,
+              "Name": "low_state_of_charge_level_two_fault",
+              "Set": false
+            },
+            {
+              "Offset": 263,
+              "Bit": 4,
+              "Name": "short_circuit_fault",
+              "Set": false
+            },
+            {
+              "Offset": 263,
+              "Bit": 5,
+              "Name": "precharge_fault",
+              "Set": false
+            },
+            {
+              "Offset": 263,
+              "Bit": 6,
+              "Name": "external_rs485_communication_fault",
+              "Set": false
+            },
+            {
+              "Offset": 263,
+              "Bit": 7,
+              "Name": "internal_serial_communication_fault",
+              "Set": false
+            },
+            {
+              "Offset": 263,
+              "Bit": 8,
+              "Name": "leakage_current_fault",
+              "Set": false
+            },
+            {
+              "Offset": 263,
+              "Bit": 9,
+              "Name": "frontend_chip_fault",
+              "Set": false
+            },
+            {
+              "Offset": 263,
+              "Bit": 10,
+              "Name": "main_power_supply_fault",
+              "Set": false
+            },
+            {
+              "Offset": 263,
+              "Bit": 11,
+              "Name": "sensor_power_supply_fault",
+              "Set": false
+            },
+            {
+              "Offset": 263,
+              "Bit": 12,
+              "Name": "eeprom_fault",
+              "Set": false
+            },
+            {
+              "Offset": 263,
+              "Bit": 13,
+              "Name": "real_time_clock_fault",
+              "Set": false
+            },
+            {
+              "Offset": 263,
+              "Bit": 14,
+              "Name": "cell_missing_fault",
+              "Set": false
+            },
+            {
+              "Offset": 263,
+              "Bit": 15,
+              "Name": "temperature_sample_missing_fault",
+              "Set": false
+            },
+            {
+              "Offset": 264,
+              "Bit": 0,
+              "Name": "pack_voltage_sample_fault",
+              "Set": false
+            },
+            {
+              "Offset": 264,
+              "Bit": 1,
+              "Name": "pack_current_sample_fault",
+              "Set": false
+            },
+            {
+              "Offset": 264,
+              "Bit": 2,
+              "Name": "load_voltage_sample_fault",
+              "Set": false
+            },
+            {
+              "Offset": 264,
+              "Bit": 3,
+              "Name": "external_flash_fault",
+              "Set": false
+            },
+            {
+              "Offset": 264,
+              "Bit": 4,
+              "Name": "calibration_parameter_load_fault",
+              "Set": false
+            },
+            {
+              "Offset": 264,
+              "Bit": 5,
+              "Name": "charge_mosfet_close_fault",
+              "Set": false
+            },
+            {
+              "Offset": 264,
+              "Bit": 6,
+              "Name": "charge_mosfet_open_fault",
+              "Set": false
+            },
+            {
+              "Offset": 264,
+              "Bit": 7,
+              "Name": "discharge_mosfet_close_fault",
+              "Set": false
+            },
+            {
+              "Offset": 264,
+              "Bit": 8,
+              "Name": "discharge_mosfet_open_fault",
+              "Set": false
+            },
+            {
+              "Offset": 264,
+              "Bit": 9,
+              "Name": "mosfet_overtemperature_protection",
+              "Set": false
+            },
+            {
+              "Offset": 264,
+              "Bit": 10,
+              "Name": "mosfet_overtemperature_warning",
+              "Set": false
+            }
+          ],
+          "Flags": [
+            {
+              "Offset": 31,
+              "Bit": 14,
+              "Name": "reserved",
+              "Set": false
+            },
+            {
+              "Offset": 31,
+              "Bit": 15,
+              "Name": "reserved",
+              "Set": false
+            },
+            {
+              "Offset": 19,
+              "Bit": 2,
+              "Name": "error_byte_valid",
+              "Set": false
+            },
+            {
+              "Offset": 265,
+              "Bit": 0,
+              "Name": "cell_balance",
+              "Set": false
+            },
+            {
+              "Offset": 265,
+              "Bit": 1,
+              "Name": "cell_balance",
+              "Set": false
+            },
+            {
+              "Offset": 265,
+              "Bit": 2,
+              "Name": "cell_balance",
+              "Set": false
+            },
+            {
+              "Offset": 265,
+              "Bit": 3,
+              "Name": "cell_balance",
+              "Set": false
+            },
+            {
+              "Offset": 265,
+              "Bit": 4,
+              "Name": "cell_balance",
+              "Set": false
+            },
+            {
+              "Offset": 265,
+              "Bit": 5,
+              "Name": "cell_balance",
+              "Set": false
+            },
+            {
+              "Offset": 265,
+              "Bit": 6,
+              "Name": "cell_balance",
+              "Set": false
+            },
+            {
+              "Offset": 265,
+              "Bit": 7,
+              "Name": "cell_balance",
+              "Set": false
+            },
+            {
+              "Offset": 265,
+              "Bit": 8,
+              "Name": "cell_balance",
+              "Set": false
+            },
+            {
+              "Offset": 265,
+              "Bit": 9,
+              "Name": "cell_balance",
+              "Set": false
+            },
+            {
+              "Offset": 265,
+              "Bit": 10,
+              "Name": "cell_balance",
+              "Set": false
+            },
+            {
+              "Offset": 265,
+              "Bit": 11,
+              "Name": "cell_balance",
+              "Set": false
+            },
+            {
+              "Offset": 265,
+              "Bit": 12,
+              "Name": "cell_balance",
+              "Set": false
+            },
+            {
+              "Offset": 265,
+              "Bit": 13,
+              "Name": "cell_balance",
+              "Set": false
+            },
+            {
+              "Offset": 265,
+              "Bit": 14,
+              "Name": "cell_balance",
+              "Set": false
+            },
+            {
+              "Offset": 265,
+              "Bit": 15,
+              "Name": "cell_balance",
+              "Set": false
+            }
+          ],
+          "BatteryID": 0,
+          "BatteryIDOK": true,
+          "ExtensionWords": [
+            {
+              "Offset": 256,
+              "Name": "continuous_charge_time",
+              "Unit": "s",
+              "Scale": 1,
+              "Raw": 100,
+              "Value": 100
+            },
+            {
+              "Offset": 257,
+              "Name": "current_cycle_charge_capacity",
+              "Unit": "Ah",
+              "Scale": 0.1,
+              "Raw": 123,
+              "Value": 12.3
+            },
+            {
+              "Offset": 258,
+              "Name": "average_cell_voltage",
+              "Unit": "mV",
+              "Scale": 1,
+              "Raw": 3300,
+              "Value": 3300
+            },
+            {
+              "Offset": 260,
+              "Name": "floating_pack_voltage",
+              "Unit": "V",
+              "Scale": 0.1,
+              "Raw": 512,
+              "Value": 51.2
+            },
+            {
+              "Offset": 261,
+              "Name": "cumulative_charge_capacity",
+              "Unit": "Ah",
+              "Scale": 0.1,
+              "Raw": 5,
+              "Value": 0.5
+            },
+            {
+              "Offset": 262,
+              "Name": "cumulative_discharge_capacity",
+              "Unit": "Ah",
+              "Scale": 0.1,
+              "Raw": 6,
+              "Value": 0.6
+            }
+          ],
+          "RawBits": null,
+          "RawWords": [
+            {
+              "Offset": 13,
+              "Name": "",
+              "Word": 516
+            },
+            {
+              "Offset": 14,
+              "Name": "",
+              "Word": 769
+            },
+            {
+              "Offset": 15,
+              "Name": "",
+              "Word": 0
+            },
+            {
+              "Offset": 16,
+              "Name": "",
+              "Word": 0
+            },
+            {
+              "Offset": 17,
+              "Name": "",
+              "Word": 0
+            },
+            {
+              "Offset": 18,
+              "Name": "",
+              "Word": 0
+            },
+            {
+              "Offset": 19,
+              "Name": "",
+              "Word": 2
+            },
+            {
+              "Offset": 20,
+              "Name": "",
+              "Word": 0
+            },
+            {
+              "Offset": 21,
+              "Name": "",
+              "Word": 75
+            },
+            {
+              "Offset": 22,
+              "Name": "",
+              "Word": 5200
+            },
+            {
+              "Offset": 23,
+              "Name": "",
+              "Word": 65436
+            },
+            {
+              "Offset": 24,
+              "Name": "",
+              "Word": 25
+            },
+            {
+              "Offset": 25,
+              "Name": "",
+              "Word": 0
+            },
+            {
+              "Offset": 26,
+              "Name": "",
+              "Word": 3200
+            },
+            {
+              "Offset": 27,
+              "Name": "",
+              "Word": 5000
+            },
+            {
+              "Offset": 28,
+              "Name": "",
+              "Word": 0
+            },
+            {
+              "Offset": 29,
+              "Name": "",
+              "Word": 0
+            },
+            {
+              "Offset": 30,
+              "Name": "",
+              "Word": 110
+            },
+            {
+              "Offset": 31,
+              "Name": "",
+              "Word": 0
+            },
+            {
+              "Offset": 32,
+              "Name": "",
+              "Word": 0
+            },
+            {
+              "Offset": 33,
+              "Name": "",
+              "Word": 0
+            },
+            {
+              "Offset": 34,
+              "Name": "",
+              "Word": 0
+            },
+            {
+              "Offset": 35,
+              "Name": "",
+              "Word": 0
+            },
+            {
+              "Offset": 36,
+              "Name": "",
+              "Word": 0
+            },
+            {
+              "Offset": 37,
+              "Name": "",
+              "Word": 0
+            },
+            {
+              "Offset": 38,
+              "Name": "",
+              "Word": 0
+            },
+            {
+              "Offset": 39,
+              "Name": "",
+              "Word": 0
+            },
+            {
+              "Offset": 40,
+              "Name": "",
+              "Word": 0
+            },
+            {
+              "Offset": 41,
+              "Name": "",
+              "Word": 0
+            },
+            {
+              "Offset": 259,
+              "Name": "",
+              "Word": 0
+            },
+            {
+              "Offset": 263,
+              "Name": "",
+              "Word": 0
+            },
+            {
+              "Offset": 264,
+              "Name": "",
+              "Word": 0
+            },
+            {
+              "Offset": 265,
+              "Name": "cell_balance",
+              "Word": 0
+            },
+            {
+              "Offset": 266,
+              "Name": "",
+              "Word": 0
+            },
+            {
+              "Offset": 267,
+              "Name": "",
+              "Word": 0
+            },
+            {
+              "Offset": 269,
+              "Name": "",
+              "Word": 0
+            },
+            {
+              "Offset": 270,
+              "Name": "",
+              "Word": 0
+            }
+          ]
+        }
+      },
+      "Slices": [
+        {
+          "Offset": 1,
+          "Words": [
+            258,
+            772,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "Offset": 13,
+          "Words": [
+            516,
+            769,
+            0,
+            0,
+            0,
+            0,
+            2,
+            0,
+            75,
+            5200,
+            65436,
+            25,
+            0,
+            3200,
+            5000,
+            0,
+            0,
+            110,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "Offset": 256,
+          "Words": [
+            100,
+            123,
+            3300,
+            0,
+            512,
+            5,
+            6,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "Offset": 269,
+          "Words": [
+            0,
+            0
+          ]
+        }
+      ],
+      "Receipt": {
+        "ObservationID": "",
+        "Wall": "0001-01-01T00:00:00Z",
+        "Mono": 0,
+        "ClockEpoch": "",
+        "Evidence": null
+      },
+      "Diagnostic": {
+        "ReportedGroupWord": 7,
+        "Windows": [
+          {
+            "Offset": 112,
+            "Words": [
+              7
+            ]
+          },
+          {
+            "Offset": 113,
+            "Words": [
+              3301,
+              3302,
+              3300,
+              3305,
+              3310,
+              3299,
+              3308,
+              3307,
+              3306,
+              3304,
+              3303,
+              3309,
+              3311,
+              3312,
+              3313,
+              3314
+            ]
+          },
+          {
+            "Offset": 129,
+            "Words": [
+              3295,
+              3296,
+              0,
+              3350,
+              3310,
+              3310,
+              3310,
+              3310,
+              3310,
+              3310,
+              3310,
+              3310,
+              3310,
+              3310,
+              3310,
+              3310
+            ]
+          }
+        ],
+        "Typed": {
+          "Revision": {
+            "Family": "1xSxxP ESS",
+            "FileRevision": "Rev2.01",
+            "HeaderVersion": "V2.0",
+            "CumulativeRevision": "2.02"
+          },
+          "BatteryID": 0,
+          "ReportedGroupID": 7,
+          "CellVoltageGroups": [
+            {
+              "Offset": 113,
+              "Millivolts": [
+                3301,
+                3302,
+                3300,
+                3305,
+                3310,
+                3299,
+                3308,
+                3307,
+                3306,
+                3304,
+                3303,
+                3309,
+                3311,
+                3312,
+                3313,
+                3314
+              ]
+            },
+            {
+              "Offset": 129,
+              "Millivolts": [
+                3295,
+                3296,
+                0,
+                3350,
+                3310,
+                3310,
+                3310,
+                3310,
+                3310,
+                3310,
+                3310,
+                3310,
+                3310,
+                3310,
+                3310,
+                3310
+              ]
+            }
+          ],
+          "NativeBalanceStates": [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ]
+        }
+      }
+    }
+  }
+}
