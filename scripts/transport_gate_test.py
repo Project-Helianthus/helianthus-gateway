@@ -17,6 +17,7 @@ CONFIG_CLASSIFIER = REPO_ROOT / "scripts" / "semreg_public_config_classifier.py"
 PROMETHEUS_LIFECYCLE_CLASSIFIER = REPO_ROOT / "scripts" / "semreg_prometheus_transport_classifier.py"
 MATTER_FEED_CLASSIFIER = REPO_ROOT / "scripts" / "matter_feed_transport_classifier.py"
 MATTER_FEED_API_PATCH = SCRIPT_DIR / "testdata" / "matter_feed_api_composition.patch"
+FEED_FIXTURE_ROOT = SCRIPT_DIR / "fixtures" / "transport-gate" / "matter-feed-gateway-sources"
 
 
 def declared_adaptermux_v2_cells() -> list[tuple[str, str, str, str, str]]:
@@ -302,20 +303,27 @@ type Config struct {
         )
         return repo_path, report_path
 
-    def _matter_feed_live_sources(self) -> dict[str, str]:
-        # Undo only the profile extraction in memory. The historical classifier
-        # patch must still reverse-apply to real code, including moved bodies.
+    def _matter_feed_fixture_sources(self, fixture_root: pathlib.Path) -> dict[str, str]:
+        # Match the patch's module path and undo the Matter profile extraction in memory.
+        # The patch must still reverse-apply to the frozen sources, including moved bodies.
         paths = (
             "cmd/gateway/gateway_run_lifecycle.go",
             "cmd/gateway/m2m_graphql_config.go",
             "cmd/gateway/m2m_graphql_runtime.go",
             "config.go",
+            "cmd/gateway/matter_profile_enabled.go",
         )
-        sources = {path: (REPO_ROOT / path).read_text(encoding="utf-8") for path in paths}
-        profile = (REPO_ROOT / "cmd/gateway/matter_profile_enabled.go").read_text(encoding="utf-8")
+        sources = {
+            path: (fixture_root / f"{path}.txt").read_text(encoding="utf-8").replace(
+                "github.com/Project-Helianthus/helianthus-ebusgateway",
+                "github.com/Project-Helianthus/helianthus-gateway",
+            )
+            for path in paths
+        }
+        profile = sources.pop(paths[4])
 
         def replace_once(text: str, old: str, new: str) -> str:
-            self.assertEqual(text.count(old), 1, msg=f"live profile anchor changed: {old}")
+            self.assertEqual(text.count(old), 1, msg=f"historical profile anchor changed: {old}")
             return text.replace(old, new, 1)
 
         def function_body(name: str) -> str:
@@ -357,8 +365,8 @@ type Config struct {
         sources[paths[2]] = runtime
         return sources
 
-    def _create_matter_feed_api_repo(self) -> pathlib.Path:
-        sources = self._matter_feed_live_sources()
+    def _create_matter_feed_api_repo(self, fixture_root: pathlib.Path = FEED_FIXTURE_ROOT) -> pathlib.Path:
+        sources = self._matter_feed_fixture_sources(fixture_root)
         temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(temp_dir.cleanup)
         repo_path = pathlib.Path(temp_dir.name)
@@ -386,7 +394,7 @@ type Config struct {
         self.assertEqual(subprocess.run(["git", "rev-list", "--count", "HEAD"], cwd=repo_path, check=True, capture_output=True, text=True).stdout.strip(), "1")
         return repo_path
 
-    def test_matter_feed_fixture_rejects_drift_in_live_composition(self) -> None:
+    def test_matter_feed_fixture_rejects_drift_in_historical_composition(self) -> None:
         mutations = (
             ("cmd/gateway/matter_profile_enabled.go", "ReplayLimit: 64", "ReplayLimit: 65"),
             ("cmd/gateway/gateway_run_lifecycle.go", "teslaHSCRetained, portalCatalogSource, bindings)", "nil, portalCatalogSource, bindings)"),
@@ -394,18 +402,14 @@ type Config struct {
         )
         for path, old, new in mutations:
             with self.subTest(path=path), tempfile.TemporaryDirectory() as directory:
-                root = pathlib.Path(directory)
-                for source in (*self._matter_feed_live_sources(), "cmd/gateway/matter_profile_enabled.go"):
-                    target = root / source
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(REPO_ROOT / source, target)
-                target = root / path
+                root = pathlib.Path(directory) / "sources"
+                shutil.copytree(FEED_FIXTURE_ROOT, root)
+                target = root / f"{path}.txt"
                 text = target.read_text(encoding="utf-8")
                 self.assertEqual(text.count(old), 1)
                 target.write_text(text.replace(old, new), encoding="utf-8")
-                with mock.patch(__name__ + ".REPO_ROOT", root):
-                    with self.assertRaises(AssertionError):
-                        self._create_matter_feed_api_repo()
+                with self.assertRaises(AssertionError):
+                    self._create_matter_feed_api_repo(root)
 
     def test_matter_feed_api_composition_exemption_is_exact(self) -> None:
         repo_path = self._create_matter_feed_api_repo()
