@@ -276,16 +276,53 @@ func serveManagedReplay(peer managedReplayPeer, script []managedReplayExchange, 
 		}
 	}
 	close(wire.served)
+	buffer := make([]byte, 256)
 	for {
-		frame, err := readManagedReplayFrame(peer, 1, stop, 25*time.Millisecond)
-		if errors.Is(err, errManagedReplayStopped) {
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		_ = peer.SetReadDeadline(time.Now().Add(25 * time.Millisecond))
+		n, err := peer.Read(buffer)
+		wire.lateTraffic(buffer[:n])
+		if err != nil && !managedReplayTimeout(err) {
 			return
 		}
-		if len(frame) != 0 {
-			wire.record(frame)
-			wire.violate("traffic after the script: %x", frame)
-		}
-		if err != nil && !managedReplayTimeout(err) {
+	}
+}
+
+// lateTraffic records bytes that arrive after the script as one chunk, so that
+// the function code of a queued request is counted, and flags them.
+func (w *managedReplayWire) lateTraffic(chunk []byte) {
+	if len(chunk) == 0 {
+		return
+	}
+	w.record(chunk)
+	w.violate("traffic after the script: %x", chunk)
+}
+
+// settleManagedReplay waits for the peer to read to the end of the stream. A
+// closed link reports its end only after every byte the instance queued, so a
+// request queued after the last scripted reply is read before the peer stops.
+func settleManagedReplay(finished <-chan struct{}, wait time.Duration) bool {
+	select {
+	case <-finished:
+		return true
+	case <-time.After(wait):
+		return false
+	}
+}
+
+// drainManagedReplay reads what is still queued for the peer after it stopped
+// and records it as late traffic.
+func drainManagedReplay(peer managedReplayPeer, wire *managedReplayWire) {
+	buffer := make([]byte, 256)
+	for {
+		_ = peer.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+		n, err := peer.Read(buffer)
+		wire.lateTraffic(buffer[:n])
+		if err != nil {
 			return
 		}
 	}
@@ -543,28 +580,34 @@ func compareManagedReplay(fixture *managedReplayFixture, expected, actual any) (
 	return report, nil
 }
 
-// managedReplayStatusField reports the status member of the method response.
-// The response is read as received: a response without the member reports it
-// absent and never equal, and nothing is filled in from the operand.
-func managedReplayStatusField(expected int, data []byte) managedReplayField {
-	field := managedReplayField{Path: "native.status", Expected: expected}
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(data, &members); err != nil {
-		return field
+// managedReplayHarnessFields are the manifest fields the replay observes
+// outside the response: the reads and the unit seen on the wire, and the write
+// count. The root status of the operand is the exit code of the execution, so
+// it is reported at the harness boundary and no field here stands for it. It is
+// not the "status" object of mcp.data, which the comparison covers.
+func managedReplayHarnessFields(fixture *managedReplayFixture, frames [][]byte, calls [][2]uint16, writes int) []managedReplayField {
+	var units []byte
+	for _, frame := range frames {
+		if len(frame) != 0 && !slices.Contains(units, frame[0]) {
+			units = append(units, frame[0])
+		}
 	}
-	raw, present := members["status"]
-	if !present {
-		return field
+	unit := managedReplayField{Path: "native.unit", Expected: fixture.Donor.SourceKey.Unit, Present: len(units) != 0}
+	switch len(units) {
+	case 0:
+	case 1:
+		unit.Observed = units[0]
+		unit.Equal = units[0] == fixture.Donor.SourceKey.Unit
+	default:
+		unit.Observed = units
 	}
-	var observed any
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	if err := decoder.Decode(&observed); err != nil {
-		return field
+	return []managedReplayField{
+		{Path: "native.calls", Expected: fixture.Donor.SourceKey.Calls, Observed: calls, Present: true, Equal: slices.Equal(calls, fixture.Donor.SourceKey.Calls)},
+		unit,
+		{Path: "native.read_count", Expected: len(fixture.Donor.SourceKey.Calls), Observed: len(calls), Present: true, Equal: len(calls) == len(fixture.Donor.SourceKey.Calls)},
+		{Path: "native.write_count", Expected: 0, Observed: writes, Present: true, Equal: writes == 0},
+		{Path: "source_key.tool", Expected: fixture.Donor.SourceKey.Tool, Observed: "driver_method_call:" + fixture.Method, Present: true, Equal: false},
 	}
-	field.Observed, field.Present = observed, true
-	field.Equal = managedValuesEqual(json.Number(strconv.Itoa(expected)), observed)
-	return field
 }
 
 // The consistency test needs no device. It checks the fixture against itself
@@ -621,6 +664,13 @@ func TestManagedSessionReplayFixtureIsConsistent(t *testing.T) {
 			}
 		}
 	}
+	// The donor wrapper required its two revision tuples to agree.
+	for _, member := range []string{"cumulative_revision", "family", "file_revision", "header_version"} {
+		top, nested := words["revision."+member], words["native_observation.revision."+member]
+		if top == nil || !managedValuesEqual(top, nested) {
+			t.Fatalf("the operand's revision tuples disagree on %s: %v and %v", member, top, nested)
+		}
+	}
 	if number, ok := words["native_observation.unit_id"].(json.Number); !ok || number != "7" {
 		t.Fatalf("operand unit = %v", words["native_observation.unit_id"])
 	}
@@ -647,7 +697,7 @@ func TestManagedSessionReplayDetectsDifferences(t *testing.T) {
 	if failures := baseline.failures(); len(failures) != 0 {
 		t.Fatalf("baseline differs: %v", failures)
 	}
-	if len(baseline.DeclaredAbsent) != 7 || len(baseline.Fields) != 39 || len(baseline.UnexpectedAdditions) != 0 {
+	if len(baseline.DeclaredAbsent) != 3 || len(baseline.Fields) != 39 || len(baseline.UnexpectedAdditions) != 0 {
 		t.Fatalf("baseline: %d fields, absent %v, unexpected %v", len(baseline.Fields), baseline.DeclaredAbsent, baseline.UnexpectedAdditions)
 	}
 	for _, prefix := range fixture.ApprovedAdditionPrefixes {
@@ -683,6 +733,85 @@ func TestManagedSessionReplayDetectsDifferences(t *testing.T) {
 		}
 		if !slices.Equal(report.Mismatched, []string{"telemetry.pack_voltage_volts"}) {
 			t.Fatalf("mismatches = %v", report.Mismatched)
+		}
+	})
+	t.Run("revision tuples are both compared with the response", func(t *testing.T) {
+		revision := func(t *testing.T, edit func(root map[string]any)) managedReplayReport {
+			t.Helper()
+			raw, err := json.Marshal(expected)
+			if err != nil {
+				t.Fatal(err)
+			}
+			altered := decodeManagedJSON(t, raw)
+			edit(altered.(map[string]any))
+			report, err := compareManagedReplay(fixture, altered, actual)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return report
+		}
+		// The literal shape difference stays visible: the two operand tuples
+		// map onto the one response tuple.
+		for _, path := range []string{"revision.family", "native_observation.revision.family"} {
+			if fixture.FieldMap[path] != "Status.Revision.Family" {
+				t.Fatalf("%s maps to %q", path, fixture.FieldMap[path])
+			}
+		}
+		absent := slices.Clone(baseline.DeclaredAbsent)
+		slices.Sort(absent)
+		if got := absent; !slices.Equal(got, []string{"native_observation.unit_id", "profile", "qualified"}) {
+			t.Fatalf("declared absences = %v", got)
+		}
+		equal := 0
+		for _, field := range baseline.Fields {
+			if strings.HasSuffix(field.Path, "revision.family") && field.Present && field.Equal {
+				equal++
+			}
+		}
+		if equal != 2 {
+			t.Fatalf("%d revision family leaves compared equal, want 2", equal)
+		}
+		if report := revision(t, func(root map[string]any) {
+			root["native_observation"].(map[string]any)["revision"].(map[string]any)["family"] = "altered"
+		}); !slices.Equal(report.Mismatched, []string{"native_observation.revision.family"}) {
+			t.Fatalf("a changed nested tuple was not detected exactly: %v", report.Mismatched)
+		}
+		if report := revision(t, func(root map[string]any) {
+			root["revision"].(map[string]any)["file_revision"] = "altered"
+		}); !slices.Equal(report.Mismatched, []string{"revision.file_revision"}) {
+			t.Fatalf("a changed top-level tuple was not detected exactly: %v", report.Mismatched)
+		}
+		// A response without its tuple is not filled from the optional
+		// diagnostic tuple: both operand tuples are reported absent.
+		damaged := fixture.sample(t)
+		root := damaged.(map[string]any)
+		delete(root["Status"].(map[string]any), "Revision")
+		if _, ok := root["Diagnostic"].(map[string]any)["Typed"].(map[string]any)["Revision"]; !ok {
+			t.Fatal("the sample carries no diagnostic revision tuple to test against")
+		}
+		report, err := compareManagedReplay(fixture, expected, damaged)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{
+			"native_observation.revision.cumulative_revision", "native_observation.revision.family",
+			"native_observation.revision.file_revision", "native_observation.revision.header_version",
+			"revision.cumulative_revision", "revision.family", "revision.file_revision", "revision.header_version",
+		}
+		got := slices.Clone(report.UndeclaredAbsent)
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Fatalf("a missing response tuple reported absent %v", got)
+		}
+		// A changed response member differs from both operand tuples.
+		changed := fixture.sample(t)
+		changed.(map[string]any)["Status"].(map[string]any)["Revision"].(map[string]any)["Family"] = "altered"
+		report, err = compareManagedReplay(fixture, expected, changed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(report.Mismatched, []string{"native_observation.revision.family", "revision.family"}) {
+			t.Fatalf("a changed response member differs from %v", report.Mismatched)
 		}
 	})
 	t.Run("missing output field", func(t *testing.T) {
@@ -811,22 +940,144 @@ func TestManagedSessionReplayStartupObservationDiffers(t *testing.T) {
 	}
 }
 
-// The status of the manifest line comes from the response, never from the operand.
-func TestManagedSessionReplayStatusFieldReadsTheResponse(t *testing.T) {
-	absent := managedReplayStatusField(0, []byte(`{"native":"e30="}`))
-	if absent.Present || absent.Equal || absent.Observed != nil {
-		t.Fatalf("a response without status reported %+v", absent)
+// The unit of the manifest line comes from the requests the peer received, and
+// the operand's root status is not a response field.
+func TestManagedSessionReplayHarnessFieldsReadTheWire(t *testing.T) {
+	fixture := loadManagedReplayFixture(t)
+	calls := fixture.Donor.SourceKey.Calls
+	find := func(fields []managedReplayField, path string) (managedReplayField, bool) {
+		for _, field := range fields {
+			if field.Path == path {
+				return field, true
+			}
+		}
+		return managedReplayField{}, false
 	}
-	if bad := managedReplayStatusField(0, []byte(`not json`)); bad.Present || bad.Equal {
-		t.Fatalf("an unreadable response reported %+v", bad)
+	requests := func(units ...byte) [][]byte {
+		var frames [][]byte
+		for _, unit := range units {
+			frames = append(frames, managedRTURequest(unit, fixture.baseReads()[0]))
+		}
+		return frames
 	}
-	if zero := managedReplayStatusField(0, []byte(`{"native":"e30=","status":0}`)); !zero.Present || !zero.Equal {
-		t.Fatalf("status 0 reported %+v", zero)
+	fields := managedReplayHarnessFields(fixture, requests(7, 7, 7), calls, 0)
+	if unit, _ := find(fields, "native.unit"); !unit.Present || !unit.Equal || unit.Observed != byte(7) {
+		t.Fatalf("unit 7 on the wire reported %+v", unit)
 	}
-	if other := managedReplayStatusField(0, []byte(`{"native":"e30=","status":2}`)); !other.Present || other.Equal {
-		t.Fatalf("status 2 reported %+v", other)
+	if _, found := find(fields, "native.status"); found {
+		t.Fatal("the harness fields carry a native.status, which no response member or wire frame measures")
+	}
+	for name, frames := range map[string][][]byte{"other unit": requests(7, 8), "single other unit": requests(8)} {
+		fields := managedReplayHarnessFields(fixture, frames, calls, 0)
+		if unit, _ := find(fields, "native.unit"); !unit.Present || unit.Equal {
+			t.Fatalf("%s reported %+v", name, unit)
+		}
+	}
+	if unit, _ := find(managedReplayHarnessFields(fixture, nil, calls, 0), "native.unit"); unit.Present || unit.Equal || unit.Observed != nil {
+		t.Fatalf("no request reported %+v", unit)
+	}
+	if write, _ := find(managedReplayHarnessFields(fixture, requests(7), calls, 1), "native.write_count"); write.Equal {
+		t.Fatalf("a write was reported equal: %+v", write)
 	}
 }
+
+// A request that the instance queued after the last scripted reply must be
+// read, recorded and counted before the replay ends.
+func TestManagedSessionReplayLateRequestIsRecorded(t *testing.T) {
+	fixture := loadManagedReplayFixture(t)
+	script := fixture.script(1)[:1]
+	write := managedRTUSeal([]byte{7, 0x06, 0x00, 0x70, 0x00, 0x01})
+	run := func(t *testing.T, endOfStream bool) *managedReplayWire {
+		t.Helper()
+		link := &managedReplayQueue{}
+		wire := newManagedReplayWire()
+		stop := make(chan struct{})
+		finished := make(chan struct{})
+		go func() {
+			defer close(finished)
+			serveManagedReplay(link, script, wire, stop)
+		}()
+		link.push(script[0].request)
+		select {
+		case <-wire.served:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the peer did not finish the script")
+		}
+		if endOfStream {
+			// The write is queued after the last reply and the link is closed at once.
+			link.push(write)
+			link.close()
+			if !settleManagedReplay(finished, 5*time.Second) {
+				t.Fatal("the peer did not read to the end of the stream")
+			}
+			return wire
+		}
+		// The peer stopped before the write was queued: the drain finds it.
+		if settleManagedReplay(finished, 300*time.Millisecond) {
+			t.Fatal("the peer ended without an end of stream")
+		}
+		close(stop)
+		<-finished
+		link.push(write)
+		drainManagedReplay(link, wire)
+		return wire
+	}
+	for name, endOfStream := range map[string]bool{"closed link": true, "open link": false} {
+		t.Run(name, func(t *testing.T) {
+			wire := run(t, endOfStream)
+			frames, violations := wire.snapshot()
+			if len(frames) != 2 || wire.writeFunctions() != 1 || len(violations) != 1 {
+				t.Fatalf("frames %d writes %d violations %v", len(frames), wire.writeFunctions(), violations)
+			}
+		})
+	}
+}
+
+// managedReplayQueue is an in-memory peer whose reads return what was queued,
+// then the end of the stream once closed, and a timeout while open.
+type managedReplayQueue struct {
+	mu     sync.Mutex
+	in     []byte
+	out    []byte
+	closed bool
+}
+
+func (q *managedReplayQueue) push(data []byte) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.in = append(q.in, data...)
+}
+
+func (q *managedReplayQueue) close() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.closed = true
+}
+
+func (q *managedReplayQueue) Read(buffer []byte) (int, error) {
+	q.mu.Lock()
+	n := copy(buffer, q.in)
+	q.in = q.in[n:]
+	closed := q.closed
+	q.mu.Unlock()
+	switch {
+	case n != 0:
+		return n, nil
+	case closed:
+		return 0, io.EOF
+	}
+	time.Sleep(5 * time.Millisecond)
+	return 0, os.ErrDeadlineExceeded
+}
+
+func (q *managedReplayQueue) Write(data []byte) (int, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.out = append(q.out, data...)
+	return len(data), nil
+}
+
+func (q *managedReplayQueue) SetReadDeadline(time.Time) error { return nil }
 
 // This test drives the peer over an in-memory link. It shows that an altered
 // request or a write function is recorded and that the write count sees it.
@@ -1226,7 +1477,12 @@ func TestManagedSessionReplay(t *testing.T) {
 		t.Fatalf("the peer did not serve the whole script; violations: %v", violations)
 	}
 	closeHost()
+	// The peer reads to the end of the closed link before it stops, and what is
+	// still queued after that is read too, so a request queued after the last
+	// scripted reply is recorded and counted.
+	settleManagedReplay(finished, 10*time.Second)
 	stopPeer()
+	drainManagedReplay(pair.peer, wire)
 
 	frames, violations := wire.snapshot()
 	for _, violation := range violations {
@@ -1271,15 +1527,7 @@ func TestManagedSessionReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	statusField := managedReplayStatusField(fixture.Donor.Status, data)
-	extra := []managedReplayField{
-		{Path: "native.calls", Expected: fixture.Donor.SourceKey.Calls, Observed: observedCalls, Present: true, Equal: slices.Equal(observedCalls, fixture.Donor.SourceKey.Calls)},
-		{Path: "native.unit", Expected: fixture.Donor.SourceKey.Unit, Observed: fixture.Donor.SourceKey.Unit, Present: true, Equal: true},
-		{Path: "native.read_count", Expected: len(fixture.Donor.SourceKey.Calls), Observed: len(observedCalls), Present: true, Equal: len(observedCalls) == len(fixture.Donor.SourceKey.Calls)},
-		{Path: "native.write_count", Expected: 0, Observed: writes, Present: true, Equal: writes == 0},
-		statusField,
-		{Path: "source_key.tool", Expected: fixture.Donor.SourceKey.Tool, Observed: "driver_method_call:" + fixture.Method, Present: true, Equal: false},
-	}
+	extra := managedReplayHarnessFields(fixture, frames, observedCalls, writes)
 	managedReplayLines(t, fixture, report, extra)
 	t.Logf("REPLAY_OPTIONAL_DIAGNOSTIC_READS count=%d reads=%+v (not part of the operand's four calls)", len(optional), optional)
 	equal := 0
@@ -1287,9 +1535,6 @@ func TestManagedSessionReplay(t *testing.T) {
 		if field.Equal {
 			equal++
 		}
-	}
-	if !statusField.Present {
-		t.Logf("REPLAY_DIFFERENCE native.status: operand %d, absent from the real response; no applicable record for this case", fixture.Donor.Status)
 	}
 	t.Logf("REPLAY_DIFFERENCE source_key.tool: operand %q, observed driver_method_call:%s; no applicable record for this case", fixture.Donor.SourceKey.Tool, fixture.Method)
 	for _, path := range report.DeclaredAbsent {
@@ -1305,12 +1550,21 @@ func TestManagedSessionReplay(t *testing.T) {
 			t.Logf("REPLAY_ADDITION %s: %d leaves of the class #1805 names (named conditions, unknown bits, raw words)", prefix, count)
 		}
 	}
-	t.Logf("REPLAY_OUTCOME case=%s compared=%d equal=%d mismatched=%d absent=%d closed_gaps=%d unexpected=%d base_reads=%d optional_diagnostic_reads=%d write_count=%d",
-		fixture.Case, len(report.Fields), equal, len(report.Mismatched), len(report.DeclaredAbsent)+len(report.UndeclaredAbsent),
-		len(report.ClosedGaps), len(report.UnexpectedAdditions), len(observedCalls), len(optional), writes)
-	if statusField.Present && !statusField.Equal {
-		t.Errorf("native.status: operand %v, response %v", statusField.Expected, statusField.Observed)
+	// The operand's two revision tuples sit at different JSON paths and are both
+	// compared against the one tuple the response carries.
+	for _, field := range report.Fields {
+		if strings.Contains(field.Path, "revision.") {
+			t.Logf("REPLAY_FIELD_PATH mcp.data.%s observed at %s present=%t equal=%t", field.Path, field.ObservedPath, field.Present, field.Equal)
+		}
 	}
+	verdict := "pass"
+	if t.Failed() || writes != 0 || len(report.failures()) != 0 {
+		verdict = "fail"
+	}
+	t.Logf("REPLAY_HARNESS_STATUS operand_status=%d reported_by=exit code of this test process (the manifest harness boundary); mcp.data.status is a compared object and not this value; outcome=%s", fixture.Donor.Status, verdict)
+	t.Logf("REPLAY_OUTCOME case=%s compared=%d equal=%d mismatched=%d absent=%d closed_gaps=%d unexpected=%d base_reads=%d optional_diagnostic_reads=%d write_count=%d outcome=%s",
+		fixture.Case, len(report.Fields), equal, len(report.Mismatched), len(report.DeclaredAbsent)+len(report.UndeclaredAbsent),
+		len(report.ClosedGaps), len(report.UnexpectedAdditions), len(observedCalls), len(optional), writes, verdict)
 	for _, failure := range report.failures() {
 		t.Errorf("%s", failure)
 	}

@@ -306,6 +306,10 @@
     "revision.family": "Status.Revision.Family",
     "revision.file_revision": "Status.Revision.FileRevision",
     "revision.header_version": "Status.Revision.HeaderVersion",
+    "native_observation.revision.cumulative_revision": "Status.Revision.CumulativeRevision",
+    "native_observation.revision.family": "Status.Revision.Family",
+    "native_observation.revision.file_revision": "Status.Revision.FileRevision",
+    "native_observation.revision.header_version": "Status.Revision.HeaderVersion",
     "status.cycle_count": "Status.CycleCount",
     "status.operating_state": "Status.OperatingState",
     "status.soc_percent": "Status.SOCPercent",
@@ -351,34 +355,6 @@
         "Unit",
         "Status.UnitID",
         "NativeObservation.UnitID"
-      ]
-    },
-    {
-      "expected": "native_observation.revision.cumulative_revision",
-      "probes": [
-        "NativeObservation",
-        "Status.NativeObservation"
-      ]
-    },
-    {
-      "expected": "native_observation.revision.family",
-      "probes": [
-        "NativeObservation",
-        "Status.NativeObservation"
-      ]
-    },
-    {
-      "expected": "native_observation.revision.file_revision",
-      "probes": [
-        "NativeObservation",
-        "Status.NativeObservation"
-      ]
-    },
-    {
-      "expected": "native_observation.revision.header_version",
-      "probes": [
-        "NativeObservation",
-        "Status.NativeObservation"
       ]
     }
   ],
