@@ -43,3 +43,24 @@ func (store *IdentificationEvidenceStore) Snapshot() IdentificationEvidenceSnaps
 	}
 	return store.store.Snapshot()
 }
+
+// SetLentIdentificationEvidence associates the lending observer with this host.
+func (store *BusObservabilityStore) SetLentIdentificationEvidence(evidence *IdentificationEvidenceStore) {
+	store.mu.Lock()
+	store.identificationEvidence = evidence
+	store.mu.Unlock()
+}
+
+// IdentificationEvidence reads the evidence for the selected observation source.
+func (store *BusObservabilityStore) IdentificationEvidence() IdentificationEvidenceSnapshot {
+	if store == nil {
+		return IdentificationEvidenceSnapshot{}
+	}
+	if snapshot, owned := store.OwnedIdentificationEvidence(); owned {
+		return snapshot
+	}
+	store.mu.RLock()
+	evidence := store.identificationEvidence
+	store.mu.RUnlock()
+	return evidence.Snapshot()
+}

@@ -202,9 +202,7 @@ func TestGatewayLentBusViewParity(t *testing.T) {
 	store := gatewaycore.NewBusObservabilityStore(cfg)
 	t.Cleanup(func() { _ = store.Close() })
 	emptyEvidence := gatewaycore.NewIdentificationEvidenceStore(nil)
-	previousEvidence := currentIdentificationEvidenceStore()
-	publishIdentificationEvidenceStore(emptyEvidence)
-	t.Cleanup(func() { publishIdentificationEvidenceStore(previousEvidence) })
+	store.SetLentIdentificationEvidence(emptyEvidence)
 	builder := graphql.NewBuilder(gateway.Registry, nil)
 	provider := &lentBusParityProvider{
 		graphqlBusObservabilityProviderAdapter: graphqlBusObservabilityProviderAdapter{store: store},
@@ -287,8 +285,8 @@ func TestGatewayLentBusViewParity(t *testing.T) {
 			store.OnPassiveClassifiedEvent(testPassiveTransactionEvent(observedAt, 0x10, 0x08, 0x07, secondary))
 		}
 	}
-	identificationEvidenceSharedStore(t)
-	evidence := currentIdentificationEvidenceStore()
+	evidence := identificationEvidenceFixture(t)
+	store.SetLentIdentificationEvidence(evidence)
 	retainedEvidence := evidence.Snapshot()
 	store.SetAdmissionStabilityWindow(gatewaycore.NewAdmissionStabilityWindow(0))
 	if store.RecordBusAdmissionTransition("active", 0x7f, 0x08, "active_probe_passed") ||
@@ -307,7 +305,7 @@ func TestGatewayLentBusViewParity(t *testing.T) {
 	provider.afterCapture = func() {
 		if changed.CompareAndSwap(false, true) {
 			store.OnPassiveClassifiedEvent(testPassiveTransactionEvent(at.Add(5*time.Second), 0x10, 0x08, 0x07, 6))
-			publishIdentificationEvidenceStore(emptyEvidence)
+			store.SetLentIdentificationEvidence(emptyEvidence)
 			store.RecordBusAdmissionTransition("degraded", 0x7f, 0x08, "operator_action_required")
 		}
 	}
@@ -331,7 +329,7 @@ func TestGatewayLentBusViewParity(t *testing.T) {
 	before := store.Snapshot()
 	next := read(0)
 	checkLentBusListCounts(t, next, 0, 5, 3, 0)
-	publishIdentificationEvidenceStore(evidence)
+	store.SetLentIdentificationEvidence(evidence)
 	checkLentBusListCounts(t, read(10), 10, 5, 3, 4)
 	if got := next["bus_summary"].(map[string]any)["status"].(map[string]any)["bus_admission"]; !reflect.DeepEqual(got, status["bus_admission"]) {
 		t.Fatalf("unstable admission replaced the host's stabilized observation: %v", got)

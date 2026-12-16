@@ -71,111 +71,6 @@ func TestBusObservabilityStoreRecentRingEvictsOldestButCountersAdvance(t *testin
 	}
 }
 
-func TestBusObservabilityStoreRecordsSourceSelectionAdmissionStatus(t *testing.T) {
-	store := NewBusObservabilityStore(DefaultConfig())
-
-	if changed := store.RecordBusAdmissionTransition("active", 0x7F, 0x08, "active_probe_passed"); !changed {
-		t.Fatal("RecordBusAdmissionTransition changed = false; want true")
-	}
-
-	snapshot := store.Snapshot()
-	admission := snapshot.Summary.Status.BusAdmission
-	if admission == nil {
-		t.Fatal("BusAdmission = nil; want active admission")
-	}
-	if admission.State != "active" || admission.Source != 0x7F || admission.CompanionTarget != 0x08 || admission.Reason != "active_probe_passed" {
-		t.Fatalf("BusAdmission = %+v; want active 0x7F/0x08 active_probe_passed", admission)
-	}
-	selection := admission.SourceSelection
-	if selection == nil {
-		t.Fatal("BusAdmission.SourceSelection = nil; want nested source-selection status")
-	}
-	if selection.State != "active" ||
-		selection.Outcome != "active_probe_passed" ||
-		selection.SelectedSource == nil ||
-		*selection.SelectedSource != 0x7F ||
-		selection.CompanionTarget == nil ||
-		*selection.CompanionTarget != 0x08 ||
-		selection.ActiveProbe == nil ||
-		selection.ActiveProbe.Target == nil ||
-		*selection.ActiveProbe.Target != 0x08 ||
-		selection.ActiveProbe.Status != "active_probe_passed" ||
-		selection.Retryable ||
-		selection.AutomaticRetryScheduled {
-		t.Fatalf("SourceSelection = %+v; want active admitted source-selection status", selection)
-	}
-}
-
-func TestBusObservabilityStoreRefreshesAdmissionMetadataForStableState(t *testing.T) {
-	store := NewBusObservabilityStore(DefaultConfig())
-	window := NewAdmissionStabilityWindow(30)
-	base := time.Now().UTC()
-	window.now = func() time.Time { return base }
-	store.SetAdmissionStabilityWindow(window)
-
-	if changed := store.RecordBusAdmissionTransition("pending", 0x00, 0x00, "source_selection_warmup_in_progress"); changed {
-		t.Fatal("first pending observation changed = true; want stability window to hold emission")
-	}
-	if admission := store.Snapshot().Summary.Status.BusAdmission; admission != nil {
-		t.Fatalf("BusAdmission = %+v; want nil before pending state is stable", admission)
-	}
-
-	window.now = func() time.Time { return base.Add(31 * time.Second) }
-	if changed := store.RecordBusAdmissionTransition("pending", 0x00, 0x00, "source_selection_warmup_in_progress"); !changed {
-		t.Fatal("stable pending observation changed = false; want emitted pending state")
-	}
-
-	window.now = func() time.Time { return base.Add(32 * time.Second) }
-	if changed := store.RecordBusAdmissionTransition("pending", 0x7F, 0x08, "active_probe_pending"); !changed {
-		t.Fatal("same-state metadata refresh changed = false; want source-selection details refreshed")
-	}
-
-	admission := store.Snapshot().Summary.Status.BusAdmission
-	if admission == nil || admission.State != "pending" || admission.Source != 0x7F || admission.CompanionTarget != 0x08 || admission.Reason != "active_probe_pending" {
-		t.Fatalf("BusAdmission after metadata refresh = %+v; want pending 0x7F/0x08 active_probe_pending", admission)
-	}
-	selection := admission.SourceSelection
-	if selection == nil ||
-		selection.State != "pending" ||
-		selection.Outcome != "not_started" ||
-		selection.SelectedSource == nil ||
-		*selection.SelectedSource != 0x7F ||
-		selection.CompanionTarget == nil ||
-		*selection.CompanionTarget != 0x08 ||
-		selection.ActiveProbe == nil ||
-		selection.ActiveProbe.Target == nil ||
-		*selection.ActiveProbe.Target != 0x08 ||
-		selection.ActiveProbe.Status != "active_probe_pending" {
-		t.Fatalf("SourceSelection after metadata refresh = %+v; want pending source/companion active probe metadata", selection)
-	}
-}
-
-func TestBusObservabilityStoreRecordsDegradedSourceSelectionWithoutInventedRetry(t *testing.T) {
-	store := NewBusObservabilityStore(DefaultConfig())
-
-	if changed := store.RecordBusAdmissionTransition("degraded", 0xF7, 0xFC, "active_probe_failed"); !changed {
-		t.Fatal("RecordBusAdmissionTransition changed = false; want degraded admission")
-	}
-
-	admission := store.Snapshot().Summary.Status.BusAdmission
-	if admission == nil || admission.State != "degraded" || admission.Source != 0xF7 || admission.CompanionTarget != 0xFC || admission.Reason != "active_probe_failed" {
-		t.Fatalf("BusAdmission = %+v; want degraded 0xF7/0xFC active_probe_failed", admission)
-	}
-	selection := admission.SourceSelection
-	if selection == nil ||
-		selection.State != "degraded" ||
-		selection.Outcome != "operator_action_required" ||
-		selection.FailedSource == nil ||
-		*selection.FailedSource != 0xF7 ||
-		selection.SelectedSource != nil ||
-		selection.CompanionTarget == nil ||
-		*selection.CompanionTarget != 0xFC ||
-		selection.Retryable ||
-		selection.NextAction != "" {
-		t.Fatalf("SourceSelection = %+v; want degraded failure without invented retry semantics", selection)
-	}
-}
-
 func TestBusObservabilityStorePeriodicityBudgetEvictsLRU(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.BroadcastListen = true
@@ -405,55 +300,6 @@ func TestBusObservabilityStoreKeepsFeatureFlagTimestampProcessLifetimeImmutableA
 	}
 	if !snapshot.Summary.Status.FeatureFlags.LastUpdatedAt.Equal(base) {
 		t.Fatalf("FeatureFlags.LastUpdatedAt = %s; want stable %s", snapshot.Summary.Status.FeatureFlags.LastUpdatedAt, base)
-	}
-}
-
-func TestBusObservabilityStoreExposesPublisherCadenceFromSemanticStateInterval(t *testing.T) {
-	cfg := DefaultConfig()
-	cfg.SemanticStateInterval = 7 * time.Minute
-	store := NewBusObservabilityStore(cfg)
-
-	snapshot := store.Snapshot()
-	if snapshot.Summary.Status.LastUpdatedAt == nil {
-		t.Fatal("Snapshot() missing status timestamp; want populated snapshot")
-	}
-	if got, want := snapshot.Summary.Status.PublisherCadenceSec, cfg.SemanticStateInterval.Seconds(); got != want {
-		t.Fatalf("PublisherCadenceSec = %v; want %v", got, want)
-	}
-	if got, want := snapshot.Summary.Status.PublisherCadenceSource, busObservabilityPublisherCadenceSource; got != want {
-		t.Fatalf("PublisherCadenceSource = %q; want %q", got, want)
-	}
-}
-
-func TestBusObservabilityStoreIncludesStartupSurfaceInSnapshot(t *testing.T) {
-	cfg := DefaultConfig()
-	store := NewBusObservabilityStore(cfg)
-	startupUpdatedAt := time.Now().UTC().Truncate(time.Second)
-	store.SetStartupSurfaceProvider(func() *BusObservabilityStartup {
-		return &BusObservabilityStartup{
-			LastUpdatedAt: &startupUpdatedAt,
-			Phase:         string(graphql.SemanticStartupPhaseLiveReady),
-			CacheEpoch:    2,
-			LiveEpoch:     5,
-		}
-	})
-
-	snapshot := store.Snapshot()
-	startup := snapshot.Summary.Status.Startup
-	if startup == nil {
-		t.Fatal("Snapshot().Summary.Status.Startup = nil; want startup surface")
-	}
-	if startup.Phase != string(graphql.SemanticStartupPhaseLiveReady) {
-		t.Fatalf("Startup.Phase = %q; want LIVE_READY", startup.Phase)
-	}
-	if startup.CacheEpoch != 2 || startup.LiveEpoch != 5 {
-		t.Fatalf("Startup epochs = (%d,%d); want (2,5)", startup.CacheEpoch, startup.LiveEpoch)
-	}
-	if startup.LastUpdatedAt == nil {
-		t.Fatal("Startup.LastUpdatedAt = nil; want provider-owned timestamp")
-	}
-	if !startup.LastUpdatedAt.Equal(startupUpdatedAt) {
-		t.Fatalf("Startup.LastUpdatedAt = %s; want %s", startup.LastUpdatedAt, startupUpdatedAt)
 	}
 }
 
@@ -1145,40 +991,9 @@ func TestBusObservabilityStoreTransportLimitationClassifiesBroadcastUnavailable(
 	}
 }
 
-func TestBusObservabilityStoreRenderPrometheusOmitsEnergyBroadcastMetricsWithoutData(t *testing.T) {
-	store := NewBusObservabilityStore(DefaultConfig())
-
-	metrics := store.RenderPrometheus()
-	if strings.Contains(metrics, `energy_broadcast_selectors`) {
-		t.Fatalf("RenderPrometheus emits energy_broadcast_selectors without data:\n%s", metrics)
-	}
-	if strings.Contains(metrics, `energy_broadcast_freshness_transitions_total`) {
-		t.Fatalf("RenderPrometheus emits energy_broadcast_freshness_transitions_total without data:\n%s", metrics)
-	}
-}
-
-func TestBusObservabilityStoreEnergyFreshnessMetricsTrackPassiveAndAgingWithoutNewReads(t *testing.T) {
-	cfg := DefaultConfig()
-	cfg.BroadcastListen = true
-	cfg.TransportConfig.Protocol = TransportENH
-	cfg.TransportConfig.Network = "tcp"
-	cfg.TransportConfig.Address = "127.0.0.1:19001"
-
-	store := NewBusObservabilityStore(cfg)
-	base := time.Date(2026, time.February, 26, 12, 0, 0, 0, time.UTC)
-	now := base
-	store.now = func() time.Time { return now }
-	store.mu.Lock()
-	store.passive.startupWindowClosed = true
-	store.passive.state = "warming_up"
-	store.mu.Unlock()
-
-	semantic := graphql.NewLiveSemanticProvider()
-	semantic.SetEnergyClock(func() time.Time { return now })
-	store.SetEnergyFreshnessMetricsRefresher(func(observedAt time.Time, passiveState string) {
-		semantic.RefreshEnergyFreshnessMetrics(observedAt, passiveState)
-	})
-
+// seedHostEnergyBroadcast supplies the native broadcast fixture to the host scrape test.
+func seedHostEnergyBroadcast(t *testing.T, semantic *graphql.LiveSemanticProvider) {
+	t.Helper()
 	_, updated := semantic.ApplyBroadcast(router.BroadcastEvent{
 		Values: map[string]types.Value{
 			"wh":     {Valid: true, Value: float64(1000)},
@@ -1192,37 +1007,6 @@ func TestBusObservabilityStoreEnergyFreshnessMetricsTrackPassiveAndAgingWithoutN
 	})
 	if !updated {
 		t.Fatal("ApplyBroadcast() updated = false; want true")
-	}
-
-	now = now.Add(1 * time.Minute)
-	staleAfterWarmBefore := readExpvarNamedMapInt("energy_broadcast_selectors", "stale")
-	metricsWarm := store.RenderPrometheus()
-	staleAfterWarm := readExpvarNamedMapInt("energy_broadcast_selectors", "stale")
-	if staleAfterWarm < staleAfterWarmBefore {
-		t.Fatalf("energy_broadcast_selectors[stale] = %d; want >= %d", staleAfterWarm, staleAfterWarmBefore)
-	}
-
-	warmToStaleBefore := readExpvarNamedMapInt("energy_broadcast_freshness_transitions_total", "warming_up->stale")
-
-	now = now.Add(9 * time.Minute)
-	store.mu.Lock()
-	store.passive.state = "available"
-	store.mu.Unlock()
-	metricsAged := store.RenderPrometheus()
-	staleAfterAged := readExpvarNamedMapInt("energy_broadcast_selectors", "stale")
-	warmToStaleAfter := readExpvarNamedMapInt("energy_broadcast_freshness_transitions_total", "warming_up->stale")
-
-	if staleAfterAged <= staleAfterWarm {
-		t.Fatalf("energy_broadcast_selectors[stale] after aging = %d; want > %d", staleAfterAged, staleAfterWarm)
-	}
-	if warmToStaleAfter <= warmToStaleBefore {
-		t.Fatalf("energy_broadcast_freshness_transitions_total[warming_up->stale] = %d; want > %d", warmToStaleAfter, warmToStaleBefore)
-	}
-	if !strings.Contains(metricsWarm, "energy_broadcast_selectors") || !strings.Contains(metricsAged, "energy_broadcast_selectors") {
-		t.Fatalf("RenderPrometheus missing energy freshness selectors metric:\nwarm:\n%s\naged:\n%s", metricsWarm, metricsAged)
-	}
-	if !strings.Contains(metricsAged, "recomputed at scrape time") {
-		t.Fatalf("RenderPrometheus help text does not describe scrape-time recomputation:\n%s", metricsAged)
 	}
 }
 
@@ -1941,109 +1725,6 @@ func TestEvidenceBuffer_StrongEvidenceRequiresCoherentB524Echo(t *testing.T) {
 		if addr == 0x42 {
 			t.Fatalf("phantom address 0x42 promoted after single non-coherent B524 response; phantom-promotion guard violated. promoted=%v", promoted)
 		}
-	}
-}
-
-// TestRenderPrometheus_V8RolloutCountersOmittedWhenProviderUnset pins
-// the test-only no-provider degradation contract: when no v8 rollout
-// provider is wired (e.g. a store constructed directly in a unit
-// test that does not exercise the cmd/gateway wiring), RenderPrometheus
-// must NOT emit any helianthus_round9_*, helianthus_payload_aa_*, or
-// helianthus_v8_* counter.
-//
-// IMPORTANT: in PRODUCTION the provider is registered unconditionally
-// — gateway.Bus exists on every transport, so the four bus counters
-// (round-9 + 3 payload_aa_*) report on ebusd-tcp as well as
-// adapter-direct. The fifth counter reports 0 via the classifier
-// nil-receiver contract when the mux is absent. This test exists
-// only to keep test setups free of dangling counter samples that
-// would imply a v8 rollout the test was not designed to exercise.
-func TestRenderPrometheus_V8RolloutCountersOmittedWhenProviderUnset(t *testing.T) {
-	store := NewBusObservabilityStore(DefaultConfig())
-	metrics := store.RenderPrometheus()
-
-	for _, family := range []string{
-		"helianthus_round9_absorb_entered_total",
-		"helianthus_payload_aa_auto_syn_absorbed_total",
-		"helianthus_payload_aa_auto_syn_recovered_total",
-		"helianthus_payload_aa_auto_syn_drain_exhausted_total",
-		"helianthus_v8_shadow_would_have_dropped_total",
-	} {
-		if strings.Contains(metrics, family) {
-			t.Errorf("metrics unexpectedly contains %q with no provider set; v8 family must degrade cleanly when adapter-direct is not in use", family)
-		}
-	}
-}
-
-// TestRenderPrometheus_V8RolloutCountersEmittedFromProvider pins the
-// wiring contract: when SetV8RolloutProvider returns a non-zero
-// snapshot, the five counter samples are emitted with the exact
-// metric names referenced by the operator alert spec
-// (helianthus-docs-ebus/deployment/prometheus-alerts.md). The values
-// in the rendered output must match the snapshot returned by the
-// provider — confirms no field is dropped or misordered between
-// V8RolloutSnapshot and the writeCounterSample calls.
-func TestRenderPrometheus_V8RolloutCountersEmittedFromProvider(t *testing.T) {
-	store := NewBusObservabilityStore(DefaultConfig())
-	store.SetV8RolloutProvider(func() V8RolloutSnapshot {
-		return V8RolloutSnapshot{
-			Round9AbsorbEntered:            7,
-			PayloadAaAutoSynAbsorbed:       23,
-			PayloadAaAutoSynRecovered:      5,
-			PayloadAaAutoSynDrainExhausted: 2,
-			V8ShadowWouldHaveDroppedTotal:  11,
-		}
-	})
-
-	metrics := store.RenderPrometheus()
-
-	for name, want := range map[string]string{
-		"helianthus_round9_absorb_entered_total":               "7",
-		"helianthus_payload_aa_auto_syn_absorbed_total":        "23",
-		"helianthus_payload_aa_auto_syn_recovered_total":       "5",
-		"helianthus_payload_aa_auto_syn_drain_exhausted_total": "2",
-		"helianthus_v8_shadow_would_have_dropped_total":        "11",
-	} {
-		// Each sample is emitted as a line "<name> <value>\n"
-		// without label braces (no label dimensions on these
-		// counters). Search for the exact "name value" substring
-		// to assert both presence and field mapping.
-		line := name + " " + want
-		if !strings.Contains(metrics, line) {
-			t.Errorf("metrics missing line %q\nfull surface:\n%s", line, metrics)
-		}
-	}
-}
-
-// TestRenderPrometheus_V8RolloutProviderInvokedPerScrape pins that
-// the provider is invoked on every RenderPrometheus call (the
-// counters are read fresh from atomic.Uint64 underneath). Without
-// this, a counter increment between scrapes would be invisible to
-// alert rules — defeating the rate-based alerts in prometheus-alerts.md.
-func TestRenderPrometheus_V8RolloutProviderInvokedPerScrape(t *testing.T) {
-	store := NewBusObservabilityStore(DefaultConfig())
-
-	calls := 0
-	store.SetV8RolloutProvider(func() V8RolloutSnapshot {
-		calls++
-		return V8RolloutSnapshot{Round9AbsorbEntered: uint64(calls)}
-	})
-
-	first := store.RenderPrometheus()
-	second := store.RenderPrometheus()
-	third := store.RenderPrometheus()
-
-	if calls != 3 {
-		t.Errorf("provider invoked %d times across 3 RenderPrometheus calls; want 3 (one per scrape)", calls)
-	}
-	if !strings.Contains(first, "helianthus_round9_absorb_entered_total 1") {
-		t.Errorf("first scrape missing fresh value=1; got:\n%s", first)
-	}
-	if !strings.Contains(second, "helianthus_round9_absorb_entered_total 2") {
-		t.Errorf("second scrape missing fresh value=2; got:\n%s", second)
-	}
-	if !strings.Contains(third, "helianthus_round9_absorb_entered_total 3") {
-		t.Errorf("third scrape missing fresh value=3; got:\n%s", third)
 	}
 }
 

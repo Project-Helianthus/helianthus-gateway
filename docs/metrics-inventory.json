@@ -683,7 +683,7 @@
       "omission": "Entire family omitted until first accepted broadcast merge; then fixed states or state pairs include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
       "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "source": "bus_observability_host_metrics.go",
       "source_guards": [
         "energyHasData"
       ],
@@ -698,7 +698,7 @@
       "omission": "Entire family omitted until first accepted broadcast merge; then fixed states or state pairs include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
       "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "source": "bus_observability_host_metrics.go",
       "source_guards": [
         "energyHasData"
       ],
@@ -1277,7 +1277,7 @@
       "omission": "Entire family omitted without provider; counters include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
       "production": "Lifecycle installs the bus snapshot provider; nil classifier contributes zero shadow drops.",
-      "source": "bus_observability_store.go",
+      "source": "bus_observability_host_metrics.go",
       "source_guards": [
         "haveV8Rollout"
       ],
@@ -1290,7 +1290,7 @@
       "omission": "Entire family omitted without provider; counters include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
       "production": "Lifecycle installs the bus snapshot provider; nil classifier contributes zero shadow drops.",
-      "source": "bus_observability_store.go",
+      "source": "bus_observability_host_metrics.go",
       "source_guards": [
         "haveV8Rollout"
       ],
@@ -1303,7 +1303,7 @@
       "omission": "Entire family omitted without provider; counters include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
       "production": "Lifecycle installs the bus snapshot provider; nil classifier contributes zero shadow drops.",
-      "source": "bus_observability_store.go",
+      "source": "bus_observability_host_metrics.go",
       "source_guards": [
         "haveV8Rollout"
       ],
@@ -1316,7 +1316,7 @@
       "omission": "Entire family omitted without provider; counters include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
       "production": "Lifecycle installs the bus snapshot provider; nil classifier contributes zero shadow drops.",
-      "source": "bus_observability_store.go",
+      "source": "bus_observability_host_metrics.go",
       "source_guards": [
         "haveV8Rollout"
       ],
@@ -1703,7 +1703,7 @@
       "omission": "Entire family omitted without provider; counters include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
       "production": "Lifecycle installs the bus snapshot provider; nil classifier contributes zero shadow drops.",
-      "source": "bus_observability_store.go",
+      "source": "bus_observability_host_metrics.go",
       "source_guards": [
         "haveV8Rollout"
       ],
@@ -1745,6 +1745,14 @@
       "writer.writeHelp",
       "writer.writeType"
     ],
+    "bus_observability_host_metrics.go:MetricsHandler": [
+      "store.RenderPrometheus",
+      "w.Write"
+    ],
+    "bus_observability_host_metrics.go:RenderPrometheus": [
+      "store.renderLentPrometheus",
+      "store.renderOwnedPrometheus"
+    ],
     "bus_observability_host_metrics.go:renderOwnedPrometheus": [
       "buffer.String",
       "buffer.WriteString",
@@ -1756,14 +1764,20 @@
       "writeSemanticMetrics",
       "writeTransportRuntimeMetrics"
     ],
-    "bus_observability_store.go:MetricsHandler": [
-      "store.RenderPrometheus",
-      "w.Write"
+    "bus_observability_host_metrics.go:writeEnergyBroadcastMetrics": [
+      "writer.writeCounterSample",
+      "writer.writeGaugeSample",
+      "writer.writeHelp",
+      "writer.writeType"
     ],
-    "bus_observability_store.go:RenderPrometheus": [
+    "bus_observability_host_metrics.go:writeRolloutMetrics": [
+      "writer.writeCounterSample",
+      "writer.writeHelp",
+      "writer.writeType"
+    ],
+    "bus_observability_store.go:renderLentPrometheus": [
       "buffer.String",
       "newPrometheusWriter",
-      "store.renderOwnedPrometheus",
       "writeAdapterDiagnostics",
       "writeEnergyBroadcastMetrics",
       "writeRolloutMetrics",
@@ -1777,17 +1791,6 @@
     "bus_observability_store.go:writeAdapterDiagnostics": [
       "writer.writeCounterSample",
       "writer.writeGaugeSample",
-      "writer.writeHelp",
-      "writer.writeType"
-    ],
-    "bus_observability_store.go:writeEnergyBroadcastMetrics": [
-      "writer.writeCounterSample",
-      "writer.writeGaugeSample",
-      "writer.writeHelp",
-      "writer.writeType"
-    ],
-    "bus_observability_store.go:writeRolloutMetrics": [
-      "writer.writeCounterSample",
       "writer.writeHelp",
       "writer.writeType"
     ],
@@ -1821,6 +1824,23 @@
       "samples.String",
       "values.String"
     ],
+    "prometheus_writer.go:writeCounterSample": [
+      "writer.writeSample"
+    ],
+    "prometheus_writer.go:writeGaugeSample": [
+      "writer.writeSample"
+    ],
+    "prometheus_writer.go:writeHelp": [
+      "fmt.Fprintf"
+    ],
+    "prometheus_writer.go:writeSample": [
+      "fmt.Fprintf",
+      "writer.buffer.WriteByte",
+      "writer.buffer.WriteString"
+    ],
+    "prometheus_writer.go:writeType": [
+      "fmt.Fprintf"
+    ],
     "runtime_transport_metrics.go:writeTransportRuntimeMetrics": [
       "writeBaudObservationMetrics",
       "writer.writeGaugeSample",
@@ -1830,29 +1850,12 @@
     "semantic_prometheus.go:renderSemanticFact": [
       "emit"
     ],
-    "semantic_prometheus.go:writeCounterSample": [
-      "writer.writeSample"
-    ],
-    "semantic_prometheus.go:writeGaugeSample": [
-      "writer.writeSample"
-    ],
-    "semantic_prometheus.go:writeHelp": [
-      "fmt.Fprintf"
-    ],
-    "semantic_prometheus.go:writeSample": [
-      "fmt.Fprintf",
-      "writer.buffer.WriteByte",
-      "writer.buffer.WriteString"
-    ],
     "semantic_prometheus.go:writeSemanticMetrics": [
       "emit",
       "renderSemanticFact",
       "w.writeGaugeSample",
       "w.writeHelp",
       "w.writeType"
-    ],
-    "semantic_prometheus.go:writeType": [
-      "fmt.Fprintf"
     ],
     "semantic_prometheus_text.go:RenderSemanticPrometheus": [
       "buffer.String",
@@ -1862,6 +1865,12 @@
   },
   "route": "/metrics (default; configurable MetricsPath)",
   "store_renderer_guards": {
+    "bus_observability_host_metrics.go:RenderPrometheus": {
+      "store.renderLentPrometheus": [],
+      "store.renderOwnedPrometheus": [
+        "store.HasOwnedBusSource()"
+      ]
+    },
     "bus_observability_host_metrics.go:renderOwnedPrometheus": {
       "buffer.WriteString": [],
       "refreshEnergy": [
@@ -1880,12 +1889,9 @@
       ],
       "writeTransportRuntimeMetrics": []
     },
-    "bus_observability_store.go:RenderPrometheus": {
+    "bus_observability_store.go:renderLentPrometheus": {
       "energyMetricsRefresher": [
         "energyMetricsRefresher != nil"
-      ],
-      "store.renderOwnedPrometheus": [
-        "store.HasOwnedBusSource()"
       ],
       "writeAdapterDiagnostics": [
         "haveAdaptermuxDiag"

@@ -3,11 +3,8 @@ package ebusgateway
 import (
 	"bytes"
 	"context"
-	"expvar"
 	"fmt"
-	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -60,13 +57,71 @@ type BusObservabilityStore struct {
 
 	now func() time.Time
 
+	mu sync.RWMutex
+
+	startupSurfaceProvider func() *BusObservabilityStartup
+
+	// adaptermuxDiagProvider returns the latest adaptermux diagnostic
+	// snapshot. Set via SetAdaptermuxDiagProvider; nil when no
+	// adaptermux is wired (e.g. in tests). When non-nil, RenderPrometheus
+	// emits the batch-21 forensic counters
+	// (ebus_adaptermux_syn_seen_*) alongside the rest of the surface.
+	adaptermuxDiagProvider func() AdaptermuxDiagSnapshot
+	// activeArbitrationHoldProvider returns the adapter multiplexer's
+	// active arbitration hold reason, "" when not held. Set via
+	// SetActiveArbitrationHoldProvider; nil when no adaptermux is wired.
+	activeArbitrationHoldProvider func() string
+	// v8RolloutProvider returns the latest snapshot of the v8 frame-
+	// atomic-visibility rollout counters: round-9 legacy-fallback
+	// entries plus the three payload_aa_* counters from
+	// helianthus-ebusgo's protocol.Bus, AND the v8 classifier shadow-
+	// mode would-have-dropped counter from
+	// internal/adaptermux/v8classifier.Classifier.
+	//
+	// Set via SetV8RolloutProvider; nil ONLY in tests that construct
+	// the store directly without going through cmd/gateway/main.go.
+	// In production, gateway.Bus exists on every transport (ebusd-tcp
+	// and adapter-direct both build a protocol.Bus), so the provider
+	// is registered unconditionally — meaning the four
+	// helianthus_round9_* / helianthus_payload_aa_* counters fire on
+	// every transport. The fifth counter
+	// (helianthus_v8_shadow_would_have_dropped_total) reports 0
+	// when the classifier is nil (non-adapter-direct) by the
+	// v8classifier.Classifier nil-receiver contract.
+	//
+	// When this provider is nil, RenderPrometheus omits the entire
+	// counter family — the test-only degradation contract. See
+	// deployment/prometheus-alerts.md for the
+	// HelianthusRound9FiredUnderProxy and
+	// HelianthusV8ShadowWouldHaveDroppedGrowing alert wiring.
+	v8RolloutProvider func() V8RolloutSnapshot
+
+	// semanticMetricsProvider returns detached, already-evaluated SemReg views.
+	// It is invoked after the store snapshot is released: a /metrics request must
+	// never take the store lock across a driver or publication lock.
+	semanticMetricsProvider func(time.Time) []SemanticMetricsDomain
+
+	// transportRuntimeStatus is a two-entry, Gateway-owned lifecycle snapshot.
+	// It is updated by composition/lifecycle transitions and is deliberately
+	// rendered without calling into Modbus or eeBUS native runtime APIs.
+	transportRuntimeStatus map[TransportRuntimeProtocol]TransportRuntimeStatus
+
+	energyFreshnessMetricsRefresher func(now time.Time, passiveState string)
+	busAdmission                    *BusAdmission
+	admissionStabilityWindow        *AdmissionStabilityWindow
+
+	busObservabilityCollector
+}
+
+// busObservabilityCollector holds the observations for the lent bus.
+type busObservabilityCollector struct {
+	identificationEvidence *IdentificationEvidenceStore
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
 	reconstructor *PassiveTransactionReconstructor
-
-	mu sync.RWMutex
 
 	transportClass       string
 	activeTimingQuality  string
@@ -121,59 +176,8 @@ type BusObservabilityStore struct {
 
 	specimens specimens.Store
 
-	startupSurfaceProvider func() *BusObservabilityStartup
-
-	// adaptermuxDiagProvider returns the latest adaptermux diagnostic
-	// snapshot. Set via SetAdaptermuxDiagProvider; nil when no
-	// adaptermux is wired (e.g. in tests). When non-nil, RenderPrometheus
-	// emits the batch-21 forensic counters
-	// (ebus_adaptermux_syn_seen_*) alongside the rest of the surface.
-	adaptermuxDiagProvider func() AdaptermuxDiagSnapshot
-	// activeArbitrationHoldProvider returns the adapter multiplexer's
-	// active arbitration hold reason, "" when not held. Set via
-	// SetActiveArbitrationHoldProvider; nil when no adaptermux is wired.
-	activeArbitrationHoldProvider func() string
 	// escapePairFailureProvider returns the mux escape-pair failure counts.
 	escapePairFailureProvider func() (lead, suffix, generation uint64)
-
-	// v8RolloutProvider returns the latest snapshot of the v8 frame-
-	// atomic-visibility rollout counters: round-9 legacy-fallback
-	// entries plus the three payload_aa_* counters from
-	// helianthus-ebusgo's protocol.Bus, AND the v8 classifier shadow-
-	// mode would-have-dropped counter from
-	// internal/adaptermux/v8classifier.Classifier.
-	//
-	// Set via SetV8RolloutProvider; nil ONLY in tests that construct
-	// the store directly without going through cmd/gateway/main.go.
-	// In production, gateway.Bus exists on every transport (ebusd-tcp
-	// and adapter-direct both build a protocol.Bus), so the provider
-	// is registered unconditionally — meaning the four
-	// helianthus_round9_* / helianthus_payload_aa_* counters fire on
-	// every transport. The fifth counter
-	// (helianthus_v8_shadow_would_have_dropped_total) reports 0
-	// when the classifier is nil (non-adapter-direct) by the
-	// v8classifier.Classifier nil-receiver contract.
-	//
-	// When this provider is nil, RenderPrometheus omits the entire
-	// counter family — the test-only degradation contract. See
-	// deployment/prometheus-alerts.md for the
-	// HelianthusRound9FiredUnderProxy and
-	// HelianthusV8ShadowWouldHaveDroppedGrowing alert wiring.
-	v8RolloutProvider func() V8RolloutSnapshot
-
-	// semanticMetricsProvider returns detached, already-evaluated SemReg views.
-	// It is invoked after the store snapshot is released: a /metrics request must
-	// never take the store lock across a driver or publication lock.
-	semanticMetricsProvider func(time.Time) []SemanticMetricsDomain
-
-	// transportRuntimeStatus is a two-entry, Gateway-owned lifecycle snapshot.
-	// It is updated by composition/lifecycle transitions and is deliberately
-	// rendered without calling into Modbus or eeBUS native runtime APIs.
-	transportRuntimeStatus map[TransportRuntimeProtocol]TransportRuntimeStatus
-
-	energyFreshnessMetricsRefresher func(now time.Time, passiveState string)
-	busAdmission                    *BusAdmission
-	admissionStabilityWindow        *AdmissionStabilityWindow
 
 	// evidence buffers passive observations for the runtime discovery
 	// promotion pipeline. Late-arriving devices (e.g. a regulator that
@@ -191,114 +195,6 @@ type BusObservabilityStore struct {
 	// Nil-safe: when unset the store records all non-self-evident
 	// traffic (which is the historical / test default).
 	evidenceSourceProvider func() byte
-}
-
-// SetAdmissionStabilityWindow installs the AD08 / AD22 flap-mitigation
-// window on the store. When set, RecordBusAdmissionTransition will only
-// flip the envelope's bus_admission field after the new state has been
-// stable for state_min_stability_s. Caller (cmd/gateway/main.go) constructs
-// the window from cfg.StateMinStabilitySeconds and passes it once at
-// startup. If unset, RecordBusAdmissionTransition writes through
-// immediately (legacy behavior; tests may use this mode).
-func (store *BusObservabilityStore) SetAdmissionStabilityWindow(window *AdmissionStabilityWindow) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	store.admissionStabilityWindow = window
-}
-
-// RecordBusAdmissionTransition is the production-side setter for the
-// additive bus_admission field per AD08. The state argument MUST be one
-// of {"pending", "active", "degraded"}; source/companionTarget are byte
-// values from source-address selection or override; reason is non-empty only when
-// state="degraded".
-//
-// When an AdmissionStabilityWindow is installed (production path), the
-// state observation is gated through it; transient flaps within the
-// window do NOT flip the envelope nor data_hash. When no window is
-// installed, the transition is applied immediately (test path).
-//
-// Returns true if the envelope's bus_admission field actually changed
-// as a result of this call (including stability-window-mediated flips).
-func (store *BusObservabilityStore) RecordBusAdmissionTransition(state string, source, companionTarget byte, reason string) bool {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	emittedState := state
-	if store.admissionStabilityWindow != nil {
-		var flipped bool
-		emittedState, flipped = store.admissionStabilityWindow.Observe(state)
-		if !flipped && (emittedState == "" || emittedState != state) {
-			return false
-		}
-	}
-	store.busAdmission = &BusAdmission{
-		State:           emittedState,
-		Source:          source,
-		CompanionTarget: companionTarget,
-		Reason:          reason,
-		SourceSelection: busAdmissionSourceSelectionFromTransition(emittedState, source, companionTarget, reason),
-	}
-	return true
-}
-
-func busAdmissionSourceSelectionFromTransition(state string, source, companionTarget uint8, reason string) *BusAdmissionSourceSelection {
-	selection := &BusAdmissionSourceSelection{
-		State:   state,
-		Outcome: busAdmissionSourceSelectionOutcome(state, reason),
-		Reason:  reason,
-	}
-	if source != 0 {
-		if state == "degraded" {
-			selection.FailedSource = uint8Ptr(source)
-		} else {
-			selection.SelectedSource = uint8Ptr(source)
-		}
-		if state == "active" {
-			selection.LastSuccessfulSource = uint8Ptr(source)
-		}
-	}
-	if companionTarget != 0 {
-		selection.CompanionTarget = uint8Ptr(companionTarget)
-	}
-	if status := busAdmissionActiveProbeStatus(state, reason); status != "" {
-		selection.ActiveProbe = &BusAdmissionActiveProbe{
-			Target: selection.CompanionTarget,
-			Status: status,
-		}
-	}
-	return selection
-}
-
-func busAdmissionSourceSelectionOutcome(state, reason string) string {
-	switch reason {
-	case "active_probe_pending":
-		return "not_started"
-	case "active_probe_passed":
-		return "active_probe_passed"
-	case "source_selection_warmup_in_progress":
-		return "not_started"
-	}
-	if state == "active" {
-		return "active_probe_passed"
-	}
-	if state == "degraded" {
-		return "operator_action_required"
-	}
-	return "not_started"
-}
-
-func busAdmissionActiveProbeStatus(state, reason string) string {
-	switch reason {
-	case "active_probe_pending", "active_probe_passed", "active_probe_failed":
-		return reason
-	}
-	if state == "active" {
-		return "active_probe_passed"
-	}
-	return ""
-}
-
-func uint8Ptr(value uint8) *uint8 {
-	return &value
 }
 
 type BusMessageRecord struct {
@@ -483,11 +379,9 @@ func NewBusObservabilityStore(cfg Config) *BusObservabilityStore {
 		probeOutcomes:    make(map[string]uint64),
 		transitions:      make(map[string]uint64),
 	}
-	// Evidence buffer feeds the runtime passive-promotion pipeline.
-	// 128 entries / Vaillant baseline seed are the long-standing
-	// defaults validated by evidence_buffer_test.go. Construction
-	// failure is logged but non-fatal — the store still operates as
-	// a pure observability sink without the promotion pathway.
+	// The passive-promotion pipeline uses a 128-entry evidence buffer
+	// with the Vaillant baseline seed. If construction fails, the
+	// collector still records observations without passive promotion.
 	if buf, err := NewEvidenceBuffer(128, VaillantBaselineTopologySeed); err == nil {
 		store.evidence = buf
 	}
@@ -533,28 +427,6 @@ func (store *BusObservabilityStore) SetAdmittedSourceProvider(provider func() by
 	store.mu.Lock()
 	store.evidenceSourceProvider = provider
 	store.mu.Unlock()
-}
-
-func (store *BusObservabilityStore) SetStartupSurfaceProvider(provider func() *BusObservabilityStartup) {
-	if store == nil {
-		return
-	}
-	store.mu.Lock()
-	store.startupSurfaceProvider = provider
-	store.mu.Unlock()
-}
-
-func (store *BusObservabilityStore) startupSurface() *BusObservabilityStartup {
-	if store == nil {
-		return nil
-	}
-	store.mu.RLock()
-	provider := store.startupSurfaceProvider
-	store.mu.RUnlock()
-	if provider == nil {
-		return nil
-	}
-	return cloneBusObservabilityStartup(provider())
 }
 
 func (store *BusObservabilityStore) OnBusEvent(event protocol.BusEvent) error {
@@ -1082,22 +954,6 @@ func (store *BusObservabilityStore) ensureWatchEfficiencyBucketLocked(bucket wat
 	return series
 }
 
-func (store *BusObservabilityStore) MetricsHandler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-		_, _ = w.Write([]byte(store.RenderPrometheus()))
-	})
-}
-
-func (store *BusObservabilityStore) SetEnergyFreshnessMetricsRefresher(refresher func(now time.Time, passiveState string)) {
-	if store == nil {
-		return
-	}
-	store.mu.Lock()
-	store.energyFreshnessMetricsRefresher = refresher
-	store.mu.Unlock()
-}
-
 // AdaptermuxDiagSnapshot is the subset of adaptermux's
 // activeTxnDiag snapshot exposed via the Prometheus surface for
 // batch-21 forensic instrumentation. Field semantics match the
@@ -1162,49 +1018,6 @@ type AdaptermuxDiagSnapshot struct {
 	ActiveArbitrationHeld bool
 }
 
-// SetAdaptermuxDiagProvider registers a snapshot provider callback for
-// batch-21 forensic counters. Wired in cmd/gateway/main.go after the
-// adaptermux is constructed; the callback closes over the mux and is
-// invoked on each /metrics scrape. nil-store and nil-provider are no-
-// ops (defensive — keeps test setup that does not exercise adaptermux
-// from blowing up).
-func (store *BusObservabilityStore) SetAdaptermuxDiagProvider(provider func() AdaptermuxDiagSnapshot) {
-	if store == nil {
-		return
-	}
-	store.mu.Lock()
-	store.adaptermuxDiagProvider = provider
-	store.mu.Unlock()
-}
-
-// SetActiveArbitrationHoldProvider registers the source of the active
-// arbitration hold reason ("" when not held). A non-empty reason is listed in
-// the bus summary's degraded reasons. nil-store and nil-provider are no-ops for
-// the summary.
-func (store *BusObservabilityStore) SetActiveArbitrationHoldProvider(provider func() string) {
-	if store == nil {
-		return
-	}
-	store.mu.Lock()
-	store.activeArbitrationHoldProvider = provider
-	store.mu.Unlock()
-}
-
-// activeArbitrationHoldReason reads the hold provider outside store.mu, like
-// startupSurface: the provider reads adapter multiplexer state.
-func (store *BusObservabilityStore) activeArbitrationHoldReason() string {
-	if store == nil {
-		return ""
-	}
-	store.mu.RLock()
-	provider := store.activeArbitrationHoldProvider
-	store.mu.RUnlock()
-	if provider == nil {
-		return ""
-	}
-	return provider()
-}
-
 // V8RolloutSnapshot is the per-scrape view of the frame-atomic-visibility
 // v8 rollout counters. Three of the four payload_aa_* counters live on
 // helianthus-ebusgo's *protocol.Bus (entered/recovered/exhausted), the
@@ -1266,32 +1079,6 @@ type V8RolloutSnapshot struct {
 	V8ShadowWouldHaveDroppedTotal uint64
 }
 
-// SetV8RolloutProvider registers a snapshot provider callback for the
-// v8 frame-atomic-visibility rollout counters. Wired in cmd/gateway/main.go
-// after the gateway's protocol.Bus and the adaptermux's v8 classifier are
-// constructed; the callback closes over both. nil-store and nil-provider
-// are no-ops so tests that do not exercise the v8 path are unaffected.
-func (store *BusObservabilityStore) SetV8RolloutProvider(provider func() V8RolloutSnapshot) {
-	if store == nil {
-		return
-	}
-	store.mu.Lock()
-	store.v8RolloutProvider = provider
-	store.mu.Unlock()
-}
-
-// SetSemanticMetricsProvider installs the read-only PV/Storage SemReg view
-// supplier used by the existing /metrics renderer. The supplier must neither
-// acquire native data nor publish; nil removes the optional semantic section.
-func (store *BusObservabilityStore) SetSemanticMetricsProvider(provider func(time.Time) []SemanticMetricsDomain) {
-	if store == nil {
-		return
-	}
-	store.mu.Lock()
-	store.semanticMetricsProvider = provider
-	store.mu.Unlock()
-}
-
 // SetTransportRuntimeStatus records one finite lifecycle result for the
 // Modbus TCP or eeBUS runtime. Callers invoke this at lifecycle transitions;
 // RenderPrometheus only copies the stored value and never reaches a runtime.
@@ -1316,15 +1103,7 @@ func (store *BusObservabilityStore) SetTransportRuntimeStatus(status TransportRu
 	store.mu.Unlock()
 }
 
-func (store *BusObservabilityStore) RenderPrometheus() string {
-	if store == nil {
-		return ""
-	}
-
-	if store.HasOwnedBusSource() {
-		return store.renderOwnedPrometheus()
-	}
-
+func (store *BusObservabilityStore) renderLentPrometheus() string {
 	store.mu.Lock()
 	now := store.now()
 	snapshot := store.reconstructorSnapshotLocked()
@@ -1862,63 +1641,6 @@ func writeAdapterDiagnostics(writer *prometheusWriter, adaptermuxDiag Adaptermux
 		"1 while the adapter multiplexer holds active arbitration because the adapter answers out of step (no START request is sent; passive reception continues), else 0.")
 	writer.writeType("ebus_adaptermux_active_arbitration_held", "gauge")
 	writer.writeGaugeSample("ebus_adaptermux_active_arbitration_held", activeArbitrationHeld, nil)
-}
-
-func writeRolloutMetrics(writer *prometheusWriter, v8Rollout V8RolloutSnapshot) {
-	writer.writeHelp("helianthus_round9_absorb_entered_total",
-		"Count of transactions that entered the legacy pre-v8 round-9 absorb path in helianthus-ebusgo's protocol.Bus. Under the frame-atomic-visibility v8 deployment this counter should stay flat — any growth fires HelianthusRound9FiredUnderProxy and indicates either an upstream regression or a corner case the v8 path does not yet cover (see frame-atomic-visibility-v8 §1.12 / I8).")
-	writer.writeType("helianthus_round9_absorb_entered_total", "counter")
-	writer.writeCounterSample("helianthus_round9_absorb_entered_total",
-		float64(v8Rollout.Round9AbsorbEntered), nil)
-
-	writer.writeHelp("helianthus_payload_aa_auto_syn_absorbed_total",
-		"Count of wire SYN bytes the round-9 absorb path consumed during payload-0xAA writes in protocol.Bus. Forensic counter paired with helianthus_round9_absorb_entered_total — ratio gives the per-firing byte cost of the legacy-fallback path.")
-	writer.writeType("helianthus_payload_aa_auto_syn_absorbed_total", "counter")
-	writer.writeCounterSample("helianthus_payload_aa_auto_syn_absorbed_total",
-		float64(v8Rollout.PayloadAaAutoSynAbsorbed), nil)
-
-	writer.writeHelp("helianthus_payload_aa_auto_syn_recovered_total",
-		"Count of transactions where the round-9 absorb path's drain successfully recovered to a clean terminator after consuming wire SYNs. Forensic — ratio recovered/entered shows how often the fallback actually rescued the transaction vs hit drain exhaustion.")
-	writer.writeType("helianthus_payload_aa_auto_syn_recovered_total", "counter")
-	writer.writeCounterSample("helianthus_payload_aa_auto_syn_recovered_total",
-		float64(v8Rollout.PayloadAaAutoSynRecovered), nil)
-
-	writer.writeHelp("helianthus_payload_aa_auto_syn_drain_exhausted_total",
-		"Count of transactions where the round-9 absorb path exhausted its drain budget without recovering. Forensic — non-zero indicates the round-9 fallback is running but failing to rescue; the transaction will surface as a bus error.")
-	writer.writeType("helianthus_payload_aa_auto_syn_drain_exhausted_total", "counter")
-	writer.writeCounterSample("helianthus_payload_aa_auto_syn_drain_exhausted_total",
-		float64(v8Rollout.PayloadAaAutoSynDrainExhausted), nil)
-
-	writer.writeHelp("helianthus_v8_shadow_would_have_dropped_total",
-		"Count of bytes the v8 classifier WOULD have dropped under ModeEnforce but did NOT drop in ModeShadow (frame-atomic-visibility-v8 §4.7 — B3.7 shadow divergence). HelianthusV8ShadowWouldHaveDroppedGrowing alert fires on rate > 0 in shadow mode; operators must assess enforce-mode safety before rolling out. ModeOff and ModeEnforce both report 0 here by design.")
-	writer.writeType("helianthus_v8_shadow_would_have_dropped_total", "counter")
-	writer.writeCounterSample("helianthus_v8_shadow_would_have_dropped_total",
-		float64(v8Rollout.V8ShadowWouldHaveDroppedTotal), nil)
-}
-
-func writeEnergyBroadcastMetrics(writer *prometheusWriter) {
-	energyStates := []string{"never_seen", "fresh", "warming_up", "stale", "unavailable"}
-	// Only emit energy broadcast metrics when at least one broadcast energy
-	// value has ever been accepted by the merge store.  Buses without B516
-	// energy response broadcasts produce 25 constant-zero series that clutter
-	// dashboards.
-	energyHasData := readExpvarNamedMapInt("semantic_energy_merges_total", "broadcast") > 0
-	if energyHasData {
-		writer.writeHelp("energy_broadcast_selectors", "Current energy selector freshness state counts (recomputed at scrape time).")
-		writer.writeType("energy_broadcast_selectors", "gauge")
-		for _, state := range energyStates {
-			writer.writeGaugeSample("energy_broadcast_selectors", float64(readExpvarNamedMapInt("energy_broadcast_selectors", state)), labelMap("state", state))
-		}
-
-		writer.writeHelp("energy_broadcast_freshness_transitions_total", "Energy freshness state transitions by selector, including scrape-time recomputation transitions.")
-		writer.writeType("energy_broadcast_freshness_transitions_total", "counter")
-		for _, from := range energyStates {
-			for _, to := range energyStates {
-				key := from + "->" + to
-				writer.writeCounterSample("energy_broadcast_freshness_transitions_total", float64(readExpvarNamedMapInt("energy_broadcast_freshness_transitions_total", key)), labelMap("from", from, "to", to))
-			}
-		}
-	}
 }
 
 func (store *BusObservabilityStore) recordActiveFrameLocked(event protocol.BusEvent) {
@@ -3363,49 +3085,6 @@ func cloneStringUint64Map(input map[string]uint64) map[string]uint64 {
 		output[key] = value
 	}
 	return output
-}
-
-func readExpvarInt(value *expvar.Int) int64 {
-	if value == nil {
-		return 0
-	}
-	raw, err := strconv.ParseInt(value.String(), 10, 64)
-	if err != nil {
-		return 0
-	}
-	return raw
-}
-
-func readExpvarMapInt(value *expvar.Map, key string) int64 {
-	if value == nil {
-		return 0
-	}
-	var result int64
-	value.Do(func(kv expvar.KeyValue) {
-		if kv.Key != key {
-			return
-		}
-		raw, err := strconv.ParseInt(kv.Value.String(), 10, 64)
-		if err == nil {
-			result = raw
-		}
-	})
-	return result
-}
-
-func readExpvarNamedMapInt(name, key string) int64 {
-	if strings.TrimSpace(name) == "" {
-		return 0
-	}
-	value := expvar.Get(name)
-	if value == nil {
-		return 0
-	}
-	mapped, ok := value.(*expvar.Map)
-	if !ok {
-		return 0
-	}
-	return readExpvarMapInt(mapped, key)
 }
 
 func readDedupDegradedState() float64 {

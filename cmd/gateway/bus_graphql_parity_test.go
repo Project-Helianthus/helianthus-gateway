@@ -240,9 +240,7 @@ func TestBusGraphQLParityRetainedEvidence(t *testing.T) {
 	at := *store.Snapshot().Summary.LastUpdatedAt
 	evidenceAt := time.Unix(100, 123).UTC()
 	evidence := ebusgateway.NewIdentificationEvidenceStore(func() time.Time { return evidenceAt })
-	previous := currentIdentificationEvidenceStore()
-	publishIdentificationEvidenceStore(evidence)
-	t.Cleanup(func() { publishIdentificationEvidenceStore(previous) })
+	store.SetLentIdentificationEvidence(evidence)
 	reg := registry.NewDeviceRegistry(nil)
 	invoker := &busParityInvoker{}
 	server, err := mcp.NewServer(reg, invoker)
@@ -393,9 +391,6 @@ const busParityNotice = "Raw bytes of the directed 07 04 identification exchange
 // This is a discrepancy handoff, not a claim of null parity. A contract owner
 // must decide whether the empty GraphQL wrapper or the MCP null should change.
 func TestBusGraphQLParityAbsentSummaryDiscrepancy(t *testing.T) {
-	previous := currentIdentificationEvidenceStore()
-	publishIdentificationEvidenceStore(nil)
-	t.Cleanup(func() { publishIdentificationEvidenceStore(previous) })
 	reg := registry.NewDeviceRegistry(nil)
 	server, err := mcp.NewServer(reg, &busParityInvoker{})
 	if err != nil {
