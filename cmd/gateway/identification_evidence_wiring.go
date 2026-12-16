@@ -1,37 +1,15 @@
 package main
 
 import (
-	"sync/atomic"
-
-	"github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 )
 
-// identificationEvidenceStore holds the raw 07 04 evidence store chained into
-// the bus observer by wireObserveFirstObservers. It is read-only to the MCP
-// and GraphQL surfaces.
-var identificationEvidenceStore atomic.Pointer[ebusgateway.IdentificationEvidenceStore]
-
-func publishIdentificationEvidenceStore(store *ebusgateway.IdentificationEvidenceStore) {
-	identificationEvidenceStore.Store(store)
-}
-
-func currentIdentificationEvidenceStore() *ebusgateway.IdentificationEvidenceStore {
-	return identificationEvidenceStore.Load()
-}
-
-// The bus-observability provider adapters also satisfy the optional
-// identification-evidence provider interfaces of the MCP server and GraphQL
-// builder, which discover them when the bus-observability provider is set.
-// Both read the store published by wireObserveFirstObservers and return an
-// empty snapshot until it exists.
+// The bus-observability adapters expose identification evidence through the
+// optional provider interfaces used by both public read surfaces.
 
 func (adapter mcpBusObservabilityProviderAdapter) IdentificationEvidence() mcp.IdentificationEvidenceSnapshot {
-	snapshot, owned := adapter.store.OwnedIdentificationEvidence()
-	if !owned {
-		snapshot = currentIdentificationEvidenceStore().Snapshot()
-	}
+	snapshot := adapter.store.IdentificationEvidence()
 	out := mcp.IdentificationEvidenceSnapshot{SessionID: snapshot.SessionID}
 	for _, ex := range snapshot.Exchanges {
 		out.Exchanges = append(out.Exchanges, mcp.IdentificationEvidenceExchange{
@@ -43,10 +21,7 @@ func (adapter mcpBusObservabilityProviderAdapter) IdentificationEvidence() mcp.I
 }
 
 func (adapter graphqlBusObservabilityProviderAdapter) IdentificationEvidence() graphql.IdentificationEvidenceSnapshot {
-	snapshot, owned := adapter.store.OwnedIdentificationEvidence()
-	if !owned {
-		snapshot = currentIdentificationEvidenceStore().Snapshot()
-	}
+	snapshot := adapter.store.IdentificationEvidence()
 	out := graphql.IdentificationEvidenceSnapshot{SessionID: snapshot.SessionID}
 	for _, ex := range snapshot.Exchanges {
 		out.Exchanges = append(out.Exchanges, graphql.IdentificationEvidenceExchange{

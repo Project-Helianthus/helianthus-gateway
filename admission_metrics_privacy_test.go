@@ -82,88 +82,102 @@ func TestK02AdmissionErrorIdentityAmplification(t *testing.T) {
 }
 
 func TestK02RuntimeLabelDimensions(t *testing.T) {
-	// Fixed dimensions documented in docs/transport-prometheus-runtime-v1.md.
-	protocols := []string{"modbus_tcp", "eebus"}
-	states := []string{"disabled", "starting", "ready", "degraded", "retired", "unknown"}
-	reasons := []string{"not_configured", "none", "startup_failed", "shutdown", "unknown"}
-	outcomes := []string{"unavailable", "pending", "available", "unknown"}
-	store := NewBusObservabilityStore(DefaultConfig())
-	const metric = "helianthus_transport_runtime_status"
-	seen := make(map[string]bool)
-	for _, p := range protocols {
-		for _, state := range states {
-			for _, reason := range reasons {
-				for _, outcome := range outcomes {
-					store.SetTransportRuntimeStatus(TransportRuntimeStatus{
-						Protocol: TransportRuntimeProtocol(p), State: TransportRuntimeState(state),
-						Reason: reason, Outcome: TransportRuntimeOutcome(outcome),
-					})
-					output := store.RenderPrometheus()
-					shape := k02ExpositionShape(t, output)
-					key := fmt.Sprintf(`%s{outcome=%q,protocol=%q,reason=%q,state=%q}`, metric, outcome, p, reason, state)
-					if !shape[key] || !strings.Contains(output, key+" 1\n") {
-						t.Fatalf("documented runtime tuple missing: %s", key)
-					}
-					if count := strings.Count(output, "\n"+metric+"{"); count != len(protocols) {
-						t.Fatalf("runtime series per scrape = %d; want %d", count, len(protocols))
-					}
-					seen[key] = true
-				}
-			}
-		}
-	}
-	if want := len(protocols) * len(states) * len(reasons) * len(outcomes); len(seen) != want {
-		t.Fatalf("documented runtime dimension product = %d; want %d", len(seen), want)
-	}
-
-	for _, p := range protocols {
-		for _, field := range []string{"state", "reason", "outcome", "protocol"} {
-			t.Run(p+"/"+field, func(t *testing.T) {
-				store := NewBusObservabilityStore(DefaultConfig())
-				store.SetTransportRuntimeStatus(TransportRuntimeStatus{
-					Protocol: TransportRuntimeProtocol(p), State: TransportRuntimeStateReady,
-					Reason: TransportRuntimeReasonNone, Outcome: TransportRuntimeOutcomeAvailable,
-				})
-				before := k02ExpositionShape(t, store.RenderPrometheus())
-				var baseline map[string]bool
-				for i := 0; i < 512; i++ {
-					identity := fmt.Sprintf("%s_%s_%d", k02SecretMarker, field, i)
-					status := TransportRuntimeStatus{
-						Protocol: TransportRuntimeProtocol(p), State: TransportRuntimeStateReady,
-						Reason: TransportRuntimeReasonNone, Outcome: TransportRuntimeOutcomeAvailable,
-						Revision: uint64(i + 1),
-					}
-					switch field {
-					case "state":
-						status.State = TransportRuntimeState(identity)
-					case "reason":
-						status.Reason = identity
-					case "outcome":
-						status.Outcome = TransportRuntimeOutcome(identity)
-					case "protocol":
-						status.Protocol = TransportRuntimeProtocol(identity)
-					}
-					store.SetTransportRuntimeStatus(status)
-					shape := k02ExpositionShape(t, store.RenderPrometheus())
-					if field == "protocol" && !reflect.DeepEqual(shape, before) {
-						t.Fatal("unknown protocol changed the supported series")
-					}
-					if i == 0 {
-						baseline = shape
-					} else if !reflect.DeepEqual(shape, baseline) {
-						t.Fatalf("input %d amplified label sets or changed metric metadata", i)
-					}
-					if field != "protocol" {
-						key := fmt.Sprintf(`%s{outcome="unknown",protocol=%q,reason="unknown",state="unknown"}`, metric, p)
-						if !shape[key] {
-							t.Fatal("invalid runtime label did not fail closed to the unknown tuple")
+	for _, route := range []struct {
+		name string
+		open func(Config) *BusObservabilityStore
+	}{
+		{"lending", NewBusObservabilityStore},
+		{"owned", func(cfg Config) *BusObservabilityStore {
+			return NewOwnedBusObservabilityStore(cfg, &busReadFixture{}, "fixture")
+		}},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			// Fixed dimensions documented in docs/transport-prometheus-runtime-v1.md.
+			protocols := []string{"modbus_tcp", "eebus"}
+			states := []string{"disabled", "starting", "ready", "degraded", "retired", "unknown"}
+			reasons := []string{"not_configured", "none", "startup_failed", "shutdown", "unknown"}
+			outcomes := []string{"unavailable", "pending", "available", "unknown"}
+			store := route.open(DefaultConfig())
+			const metric = "helianthus_transport_runtime_status"
+			seen := make(map[string]bool)
+			for _, p := range protocols {
+				for _, state := range states {
+					for _, reason := range reasons {
+						for _, outcome := range outcomes {
+							store.SetTransportRuntimeStatus(TransportRuntimeStatus{
+								Protocol: TransportRuntimeProtocol(p), State: TransportRuntimeState(state),
+								Reason: reason, Outcome: TransportRuntimeOutcome(outcome),
+							})
+							output := store.RenderPrometheus()
+							shape := k02ExpositionShape(t, output)
+							key := fmt.Sprintf(`%s{outcome=%q,protocol=%q,reason=%q,state=%q}`, metric, outcome, p, reason, state)
+							if !shape[key] || !strings.Contains(output, key+" 1\n") {
+								t.Fatalf("documented runtime tuple missing: %s", key)
+							}
+							if count := strings.Count(output, "\n"+metric+"{"); count != len(protocols) {
+								t.Fatalf("runtime series per scrape = %d; want %d", count, len(protocols))
+							}
+							seen[key] = true
 						}
 					}
 				}
-			})
-		}
+			}
+			if want := len(protocols) * len(states) * len(reasons) * len(outcomes); len(seen) != want {
+				t.Fatalf("documented runtime dimension product = %d; want %d", len(seen), want)
+			}
+
+			for _, p := range protocols {
+				for _, field := range []string{"state", "reason", "outcome", "protocol"} {
+					t.Run(p+"/"+field, func(t *testing.T) {
+						store := route.open(DefaultConfig())
+						store.SetTransportRuntimeStatus(TransportRuntimeStatus{
+							Protocol: TransportRuntimeProtocol(p), State: TransportRuntimeStateReady,
+							Reason: TransportRuntimeReasonNone, Outcome: TransportRuntimeOutcomeAvailable,
+						})
+						before := k02ExpositionShape(t, store.RenderPrometheus())
+						var baseline map[string]bool
+						for i := 0; i < 512; i++ {
+							identity := fmt.Sprintf("%s_%s_%d", k02SecretMarker, field, i)
+							status := TransportRuntimeStatus{
+								Protocol: TransportRuntimeProtocol(p), State: TransportRuntimeStateReady,
+								Reason: TransportRuntimeReasonNone, Outcome: TransportRuntimeOutcomeAvailable,
+								Revision: uint64(i + 1),
+							}
+							switch field {
+							case "state":
+								status.State = TransportRuntimeState(identity)
+							case "reason":
+								status.Reason = identity
+							case "outcome":
+								status.Outcome = TransportRuntimeOutcome(identity)
+							case "protocol":
+								status.Protocol = TransportRuntimeProtocol(identity)
+							}
+							store.SetTransportRuntimeStatus(status)
+							shape := k02ExpositionShape(t, store.RenderPrometheus())
+							if field == "protocol" && !reflect.DeepEqual(shape, before) {
+								t.Fatal("unknown protocol changed the supported series")
+							}
+							if i == 0 {
+								baseline = shape
+							} else if !reflect.DeepEqual(shape, baseline) {
+								t.Fatalf("input %d amplified label sets or changed metric metadata", i)
+							}
+							if field != "protocol" {
+								key := fmt.Sprintf(`%s{outcome="unknown",protocol=%q,reason="unknown",state="unknown"}`, metric, p)
+								if !shape[key] {
+									t.Fatal("invalid runtime label did not fail closed to the unknown tuple")
+								}
+							}
+						}
+					})
+				}
+			}
+		})
 	}
 }
+
+var admissionMetricRuntimeProtocols = []string{"modbus_tcp", "eebus"}
 
 func TestM54AbsoluteMetricSeriesMatrix(t *testing.T) {
 	store := NewBusObservabilityStore(DefaultConfig())
@@ -203,7 +217,7 @@ func TestM54AbsoluteMetricSeriesMatrix(t *testing.T) {
 	// cannot change this absolute bound. Runtime exposes one row per protocol,
 	// rather than the Cartesian product of its state/reason/outcome vocabulary.
 	const runtimeMetric = "helianthus_transport_runtime_status"
-	protocols := []string{"modbus_tcp", "eebus"}
+	protocols := admissionMetricRuntimeProtocols
 	wantSeries := len(errors) + len(subclasses) + len(protocols)
 	var baseline map[string]bool
 	for i := 0; i < 512; i++ {
@@ -268,5 +282,74 @@ func TestM54AbsoluteMetricSeriesMatrix(t *testing.T) {
 				t.Fatalf("missing fail-closed runtime sample %q", want)
 			}
 		}
+	}
+}
+
+// The driver owns the counters. Exercise the host scrape against samples from
+// the mixed matrix's first sweep, including the native metric metadata.
+func TestOwnedBusAdmissionMetricIdentityAmplification(t *testing.T) {
+	errorMetric, _, _ := strings.Cut(echoMismatchErrorSeries, "{")
+	metrics := "# HELP " + errorMetric + " Bounded observe-first error counters.\n" +
+		"# TYPE " + errorMetric + " counter\n" +
+		echoMismatchErrorSeries + " 8\n" +
+		subclassSeries("post_grant_collision_target") + " 2\n"
+	const runtimeMetric = "helianthus_transport_runtime_status"
+	runtimeProtocols := admissionMetricRuntimeProtocols
+	for _, scenario := range []struct {
+		identityPrefix string
+		runtime        bool
+	}{
+		{"identity", false},
+		{"request", true},
+	} {
+		t.Run(scenario.identityPrefix, func(t *testing.T) {
+			source := &busReadFixture{
+				metrics:  metrics,
+				snapshot: []byte(`{"summary":{"status":{}}}`),
+			}
+			store := NewOwnedBusObservabilityStore(DefaultConfig(), source, "fixture")
+			t.Cleanup(func() { _ = store.Close() })
+
+			var baseline map[string]bool
+			for i := 0; i < 512; i++ {
+				identity := fmt.Sprintf("%s_%s_%d", k02SecretMarker, scenario.identityPrefix, i)
+				store.RecordBusAdmissionTransition("degraded", byte(i), byte(i+1), identity)
+				admission := store.Snapshot().Summary.Status.BusAdmission
+				if admission == nil || admission.State != "degraded" || admission.Source != byte(i) ||
+					admission.CompanionTarget != byte(i+1) || admission.Reason != identity {
+					t.Fatalf("input %d did not reach the owned host admission snapshot", i)
+				}
+				if scenario.runtime {
+					for _, p := range runtimeProtocols {
+						store.SetTransportRuntimeStatus(TransportRuntimeStatus{
+							Protocol: TransportRuntimeProtocol(p), State: TransportRuntimeState(identity),
+							Reason: identity, Outcome: TransportRuntimeOutcome(identity), Revision: uint64(i + 1),
+						})
+					}
+				}
+
+				output := store.RenderPrometheus()
+				shape := k02ExpositionShape(t, output)
+				if i == 0 {
+					baseline = shape
+				} else if !reflect.DeepEqual(shape, baseline) {
+					t.Fatalf("input %d changed metric names, label sets, series count, or HELP/TYPE text", i)
+				}
+				if !strings.HasSuffix(output, metrics) {
+					t.Fatalf("input %d changed the owner metric samples or metadata", i)
+				}
+				if count := strings.Count(output, "\n"+runtimeMetric+"{"); count != len(runtimeProtocols) {
+					t.Fatalf("runtime series per scrape = %d; want %d", count, len(runtimeProtocols))
+				}
+				if scenario.runtime {
+					for _, p := range runtimeProtocols {
+						want := fmt.Sprintf(`%s{outcome="unknown",protocol=%q,reason="unknown",state="unknown"} 1`+"\n", runtimeMetric, p)
+						if !strings.Contains(output, want) {
+							t.Fatalf("missing fail-closed runtime sample %q", want)
+						}
+					}
+				}
+			}
+		})
 	}
 }

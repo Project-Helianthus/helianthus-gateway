@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -22,7 +23,7 @@ type normalisedEvidence struct {
 	Items                                   []string
 }
 
-func identificationEvidenceSharedStore(t *testing.T) {
+func identificationEvidenceFixture(t *testing.T) *ebusgateway.IdentificationEvidenceStore {
 	t.Helper()
 	clock := time.Date(2026, 10, 14, 8, 0, 0, 0, time.UTC)
 	store := ebusgateway.NewIdentificationEvidenceStore(func() time.Time { clock = clock.Add(time.Second); return clock })
@@ -35,17 +36,16 @@ func identificationEvidenceSharedStore(t *testing.T) {
 			t.Fatalf("OnBusEvent: %v", err)
 		}
 	}
-	publishIdentificationEvidenceStore(store)
-	t.Cleanup(func() { publishIdentificationEvidenceStore(nil) })
+	return store
 }
 
-func mcpIdentificationEvidence(t *testing.T, limitArg string) (*normalisedEvidence, bool) {
+func mcpIdentificationEvidence(t *testing.T, store *ebusgateway.BusObservabilityStore, limitArg string) (*normalisedEvidence, bool) {
 	t.Helper()
 	server, err := mcp.NewServer(emptyMCPRegistry{}, nil)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
-	server.SetBusObservabilityProvider(newMCPBusObservabilityProvider(nil))
+	server.SetBusObservabilityProvider(newMCPBusObservabilityProvider(store))
 	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ebus_v1_bus_identification_evidence_list","arguments":` + limitArg + `}}`
 	response := mcpRPC(t, server.Handler(), body)
 	content, _ := response.Result["content"].([]any)
@@ -75,10 +75,10 @@ func mcpIdentificationEvidence(t *testing.T, limitArg string) (*normalisedEviden
 
 func formatNum(v any) string { b, _ := json.Marshal(v); return string(b) }
 
-func graphqlIdentificationEvidence(t *testing.T, limitArg string) (*normalisedEvidence, bool) {
+func graphqlIdentificationEvidence(t *testing.T, store *ebusgateway.BusObservabilityStore, limitArg string) (*normalisedEvidence, bool) {
 	t.Helper()
 	builder := graphql.NewBuilder(nil, nil)
-	builder.SetBusObservabilityProvider(newGraphQLBusObservabilityProvider(nil))
+	builder.SetBusObservabilityProvider(newGraphQLBusObservabilityProvider(store))
 	handler, err := graphql.NewHandler(builder)
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)
@@ -135,7 +135,9 @@ func graphqlIdentificationEvidence(t *testing.T, limitArg string) (*normalisedEv
 // normalised payloads (ordering, timestamps, session identity, count, limit)
 // and identical accept/reject behaviour for invalid limits.
 func TestIdentificationEvidenceMCPAndGraphQLAgreeOnSharedStore(t *testing.T) {
-	identificationEvidenceSharedStore(t)
+	store := ebusgateway.NewBusObservabilityStore(ebusgateway.DefaultConfig())
+	t.Cleanup(func() { _ = store.Close() })
+	store.SetLentIdentificationEvidence(identificationEvidenceFixture(t))
 	cases := []struct {
 		name, mcpArgs, gqlLimit string
 		wantErr                 bool
@@ -152,8 +154,8 @@ func TestIdentificationEvidenceMCPAndGraphQLAgreeOnSharedStore(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			m, mErr := mcpIdentificationEvidence(t, tc.mcpArgs)
-			g, gErr := graphqlIdentificationEvidence(t, tc.gqlLimit)
+			m, mErr := mcpIdentificationEvidence(t, store, tc.mcpArgs)
+			g, gErr := graphqlIdentificationEvidence(t, store, tc.gqlLimit)
 			if mErr != tc.wantErr || gErr != tc.wantErr {
 				t.Fatalf("error mismatch: mcp=%v graphql=%v want=%v", mErr, gErr, tc.wantErr)
 			}
@@ -165,6 +167,70 @@ func TestIdentificationEvidenceMCPAndGraphQLAgreeOnSharedStore(t *testing.T) {
 			}
 			if !reflect.DeepEqual(m, g) {
 				t.Fatalf("surface drift\nmcp:     %+v\ngraphql: %+v", m, g)
+			}
+		})
+	}
+}
+
+type identificationReadFixture struct {
+	ebusgateway.OwnedBusReadSource
+	capture, evidence       []byte
+	captureErr, evidenceErr error
+}
+
+func (source identificationReadFixture) BusSnapshot(string) ([]byte, error) {
+	return source.capture, source.captureErr
+}
+
+func (source identificationReadFixture) BusIdentificationEvidence(string) ([]byte, error) {
+	return source.evidence, source.evidenceErr
+}
+
+func TestOwnedIdentificationEvidenceSurfaceParityAcrossIndependentFailures(t *testing.T) {
+	cfg := ebusgateway.DefaultConfig()
+	lent := ebusgateway.NewBusObservabilityStore(cfg)
+	t.Cleanup(func() { _ = lent.Close() })
+	evidence := identificationEvidenceFixture(t)
+	lent.SetLentIdentificationEvidence(evidence)
+	want, failed := mcpIdentificationEvidence(t, lent, `{}`)
+	if failed || want.Count != 4 || len(want.Items) != 4 || want.SessionID == "" {
+		t.Fatal("lending route did not serve the reference evidence")
+	}
+	document, err := json.Marshal(evidence.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture := []byte(`{"summary":{"messages":{"count":3}}}`)
+	readErr := errors.New("fixture read unavailable")
+	for _, tc := range []struct {
+		name                            string
+		source                          identificationReadFixture
+		busAvailable, evidenceAvailable bool
+	}{
+		{"both available", identificationReadFixture{capture: capture, evidence: document}, true, true},
+		{"bus read fails", identificationReadFixture{capture: capture, captureErr: readErr, evidence: document}, false, true},
+		{"evidence read fails", identificationReadFixture{capture: capture, evidence: document, evidenceErr: readErr}, true, false},
+		{"evidence document fails", identificationReadFixture{capture: capture, evidence: []byte(`{"SessionID":"partial","exchanges":[false]}`)}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			owned := ebusgateway.NewOwnedBusObservabilityStore(cfg, tc.source, "fixture")
+			if snapshot, available := owned.ReadSnapshot(); available != tc.busAvailable ||
+				(available && snapshot.Summary.Messages.Count != 3) {
+				t.Fatal("availability or contents of the bus snapshot changed")
+			}
+			m, mErr := mcpIdentificationEvidence(t, owned, `{}`)
+			g, gErr := graphqlIdentificationEvidence(t, owned, "")
+			if mErr || gErr || !reflect.DeepEqual(m, g) {
+				t.Fatalf("owned evidence differs between surfaces: MCP error %t, GraphQL error %t", mErr, gErr)
+			}
+			if tc.evidenceAvailable {
+				if !reflect.DeepEqual(m, want) {
+					t.Fatal("owned evidence disagrees with the lending reference")
+				}
+			} else if m.Count != 0 || len(m.Items) != 0 || m.SessionID != "" ||
+				m.Class != want.Class || m.Qualification != want.Qualification ||
+				m.Notice != want.Notice || m.Decoded != want.Decoded {
+				t.Fatal("failed owned read did not return the empty raw evidence envelope")
 			}
 		})
 	}

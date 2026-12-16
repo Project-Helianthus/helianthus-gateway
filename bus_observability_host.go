@@ -100,3 +100,161 @@ func (store *BusObservabilityStore) OwnedIdentificationEvidence() (Identificatio
 	}
 	return readBusDocument[IdentificationEvidenceSnapshot](store.owned.source.BusIdentificationEvidence(store.owned.key)), true
 }
+
+// SetAdmissionStabilityWindow installs the AD08 / AD22 flap-mitigation
+// window on the store. When set, RecordBusAdmissionTransition will only
+// flip the envelope's bus_admission field after the new state has been
+// stable for state_min_stability_s. Caller (cmd/gateway/main.go) constructs
+// the window from cfg.StateMinStabilitySeconds and passes it once at
+// startup. If unset, RecordBusAdmissionTransition writes through
+// immediately (legacy behavior; tests may use this mode).
+func (store *BusObservabilityStore) SetAdmissionStabilityWindow(window *AdmissionStabilityWindow) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.admissionStabilityWindow = window
+}
+
+// RecordBusAdmissionTransition is the production-side setter for the
+// additive bus_admission field per AD08. The state argument MUST be one
+// of {"pending", "active", "degraded"}; source/companionTarget are byte
+// values from source-address selection or override; reason is non-empty only when
+// state="degraded".
+//
+// When an AdmissionStabilityWindow is installed (production path), the
+// state observation is gated through it; transient flaps within the
+// window do NOT flip the envelope nor data_hash. When no window is
+// installed, the transition is applied immediately (test path).
+//
+// Returns true if the envelope's bus_admission field actually changed
+// as a result of this call (including stability-window-mediated flips).
+func (store *BusObservabilityStore) RecordBusAdmissionTransition(state string, source, companionTarget byte, reason string) bool {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	emittedState := state
+	if store.admissionStabilityWindow != nil {
+		var flipped bool
+		emittedState, flipped = store.admissionStabilityWindow.Observe(state)
+		if !flipped && (emittedState == "" || emittedState != state) {
+			return false
+		}
+	}
+	store.busAdmission = &BusAdmission{
+		State:           emittedState,
+		Source:          source,
+		CompanionTarget: companionTarget,
+		Reason:          reason,
+		SourceSelection: busAdmissionSourceSelectionFromTransition(emittedState, source, companionTarget, reason),
+	}
+	return true
+}
+
+func busAdmissionSourceSelectionFromTransition(state string, source, companionTarget uint8, reason string) *BusAdmissionSourceSelection {
+	selection := &BusAdmissionSourceSelection{
+		State:   state,
+		Outcome: busAdmissionSourceSelectionOutcome(state, reason),
+		Reason:  reason,
+	}
+	if source != 0 {
+		if state == "degraded" {
+			selection.FailedSource = uint8Ptr(source)
+		} else {
+			selection.SelectedSource = uint8Ptr(source)
+		}
+		if state == "active" {
+			selection.LastSuccessfulSource = uint8Ptr(source)
+		}
+	}
+	if companionTarget != 0 {
+		selection.CompanionTarget = uint8Ptr(companionTarget)
+	}
+	if status := busAdmissionActiveProbeStatus(state, reason); status != "" {
+		selection.ActiveProbe = &BusAdmissionActiveProbe{
+			Target: selection.CompanionTarget,
+			Status: status,
+		}
+	}
+	return selection
+}
+
+func busAdmissionSourceSelectionOutcome(state, reason string) string {
+	switch reason {
+	case "active_probe_pending":
+		return "not_started"
+	case "active_probe_passed":
+		return "active_probe_passed"
+	case "source_selection_warmup_in_progress":
+		return "not_started"
+	}
+	if state == "active" {
+		return "active_probe_passed"
+	}
+	if state == "degraded" {
+		return "operator_action_required"
+	}
+	return "not_started"
+}
+
+func busAdmissionActiveProbeStatus(state, reason string) string {
+	switch reason {
+	case "active_probe_pending", "active_probe_passed", "active_probe_failed":
+		return reason
+	}
+	if state == "active" {
+		return "active_probe_passed"
+	}
+	return ""
+}
+
+func uint8Ptr(value uint8) *uint8 {
+	return &value
+}
+
+func (store *BusObservabilityStore) SetStartupSurfaceProvider(provider func() *BusObservabilityStartup) {
+	if store == nil {
+		return
+	}
+	store.mu.Lock()
+	store.startupSurfaceProvider = provider
+	store.mu.Unlock()
+}
+
+func (store *BusObservabilityStore) startupSurface() *BusObservabilityStartup {
+	if store == nil {
+		return nil
+	}
+	store.mu.RLock()
+	provider := store.startupSurfaceProvider
+	store.mu.RUnlock()
+	if provider == nil {
+		return nil
+	}
+	return cloneBusObservabilityStartup(provider())
+}
+
+// SetActiveArbitrationHoldProvider registers the source of the active
+// arbitration hold reason ("" when not held). A non-empty reason is listed in
+// the bus summary's degraded reasons. nil-store and nil-provider are no-ops for
+// the summary.
+func (store *BusObservabilityStore) SetActiveArbitrationHoldProvider(provider func() string) {
+	if store == nil {
+		return
+	}
+	store.mu.Lock()
+	store.activeArbitrationHoldProvider = provider
+	store.mu.Unlock()
+}
+
+// activeArbitrationHoldReason reads the hold provider outside store.mu, like
+// startupSurface: the provider reads adapter multiplexer state.
+func (store *BusObservabilityStore) activeArbitrationHoldReason() string {
+	if store == nil {
+		return ""
+	}
+	store.mu.RLock()
+	provider := store.activeArbitrationHoldProvider
+	store.mu.RUnlock()
+	if provider == nil {
+		return ""
+	}
+	return provider()
+}
