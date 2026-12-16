@@ -90,16 +90,6 @@ type semanticTraversal struct {
 	NotIncluded []graph.NotIncludedAsset `json:"not_included,omitempty"`
 }
 
-type semanticElementCatalog struct {
-	Digest  semreg.Digest   `json:"digest"`
-	Status  graph.Status    `json:"status"`
-	Planes  []graph.Plane   `json:"planes"`
-	Lenses  []graph.Lens    `json:"lenses"`
-	Entries []graph.Element `json:"entries"`
-}
-
-func (c semanticElementCatalog) Validate() error { return c.Digest.Validate() }
-
 type semanticLensArguments struct {
 	CutID     *semreg.Digest           `json:"cut_id"`
 	Lens      semreg.DefinitionID      `json:"lens"`
@@ -177,8 +167,7 @@ func (s *Server) readSemanticGraph(ctx context.Context, name string, raw json.Ra
 		if err := decodeTreeArguments(raw, duplicate, &struct{}{}); err != nil {
 			return nil, err
 		}
-		result, err := s.semanticGraph.Catalog(ctx)
-		return semanticElementCatalog(result), err
+		return s.semanticGraph.Catalog(ctx)
 	default:
 		return nil, &semreg.Error{ID: semreg.InvalidValue, Detail: "unknown graph read"}
 	}

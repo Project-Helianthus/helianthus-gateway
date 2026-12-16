@@ -40,8 +40,8 @@ func loadSemanticGraphVectors(t *testing.T) semanticGraphVectors {
 	return vectors
 }
 
-// API-3 and CAT-8: use the public catalog document shipped by the pinned
-// module as an input, not the runtime registry or a recorded MCP response.
+// API-3 and CAT-8: load the public catalog document from the pinned module
+// and its pack declarations independently of the runtime read.
 func graphVectorCatalog(t *testing.T, vectors semanticGraphVectors) ([]byte, *graph.Catalog) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -61,7 +61,7 @@ func graphVectorCatalog(t *testing.T, vectors semanticGraphVectors) ([]byte, *gr
 	}
 	raw, err := os.ReadFile(filepath.Join(moduleDir, vectors.Catalog.Document))
 	inventoryMust(t, err)
-	catalog, err := graph.Decode(raw)
+	catalog, err := graph.Load(raw)
 	inventoryMust(t, err)
 	if count := len(catalog.Elements()); count != vectors.Catalog.EntryCount {
 		t.Fatalf("public catalog has %d entries, vector expects %d", count, vectors.Catalog.EntryCount)
@@ -98,6 +98,7 @@ func TestSemanticGraphVectors(t *testing.T) {
 	replace := strings.NewReplacer(
 		`"$catalog"`, fmt.Sprintf("%q", graphFixtureDigest(string(catalogBytes))),
 		`"$catalog_entries"`, graphVectorRecords(t, catalog.Elements()),
+		`"$catalog_field_metadata"`, graphVectorRecords(t, catalog.FieldMetadata()),
 		`"$catalog_lenses"`, graphVectorRecords(t, catalog.Lenses()),
 		`"$catalog_planes"`, graphVectorRecords(t, catalog.Planes()),
 		`"$cut"`, fmt.Sprintf("%q", ref.CutID),

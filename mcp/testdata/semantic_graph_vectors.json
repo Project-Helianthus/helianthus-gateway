@@ -76,6 +76,7 @@
       "data": {
         "digest": "$catalog",
         "entries": "$catalog_entries",
+        "field_metadata": "$catalog_field_metadata",
         "lenses": "$catalog_lenses",
         "planes": "$catalog_planes",
         "status": "accepted"

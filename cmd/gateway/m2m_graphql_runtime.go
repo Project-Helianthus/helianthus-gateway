@@ -248,16 +248,6 @@ type gatewayGraphTraversal struct {
 	NotIncluded []graph.NotIncludedAsset `json:"not_included,omitempty"`
 }
 
-type gatewayGraphCatalog struct {
-	Digest  semreg.Digest   `json:"digest"`
-	Status  graph.Status    `json:"status"`
-	Planes  []graph.Plane   `json:"planes"`
-	Lenses  []graph.Lens    `json:"lenses"`
-	Entries []graph.Element `json:"entries"`
-}
-
-func (c gatewayGraphCatalog) Validate() error { return c.Digest.Validate() }
-
 func gatewayGraphTree() (*tree.Tree, error) {
 	graphTree := gatewayComposedTree()
 	if graphTree == nil {
@@ -335,8 +325,7 @@ func gatewaySemanticElementCatalogRead(ctx context.Context, _ map[string]any) (j
 	if err != nil {
 		return nil, err
 	}
-	result, err := graphTree.Catalog(ctx)
-	return gatewayGraphFinish(gatewayGraphCatalog(result), err)
+	return gatewayGraphFinish(graphTree.Catalog(ctx))
 }
 
 func currentGrowattStoragePublic(ctx context.Context, asset string, growatt ...*growattBMSRS485ProductionProvider) (json.RawMessage, error) {

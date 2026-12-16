@@ -475,7 +475,7 @@ func surfaceCaptureStable(t *testing.T, opened *gatewayHost, dir string) surface
 	if err != nil {
 		t.Fatal(err)
 	}
-	canonical, err := semreg.CanonicalJSON(gatewayGraphCatalog(catalog))
+	canonical, err := semreg.CanonicalJSON(catalog)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -703,7 +703,8 @@ func TestSemanticGraphComposedHostParity(t *testing.T) {
 	base := "http://" + server.Addr
 	surfaceAssertSlotHeld(t, dir)
 	surfaceAssertDriverVisible(t, base, contributions)
-	surfaceAssertSemanticParity(t, base, surfaceRemoteHandler(t, opened.site.Tree(), source))
+	graphTree := opened.site.Tree()
+	surfaceAssertSemanticParity(t, base, surfaceRemoteHandler(t, graphTree, source), graphTree)
 	surfaceAssertNativeMCP(t, base, factory)
 
 	if err := shutdownHTTPControlPlane(server); err != nil {
@@ -1023,7 +1024,7 @@ func surfaceGraphReads() []surfaceGraphRead {
 	}
 }
 
-func surfaceAssertSemanticParity(t *testing.T, base string, remote http.Handler) {
+func surfaceAssertSemanticParity(t *testing.T, base string, remote http.Handler, graphTree *tree.Tree) {
 	t.Helper()
 	for _, read := range surfaceGraphReads() {
 		localBody, localCode := surfaceLocalGraph(t, base+"/graphql", read)
@@ -1034,6 +1035,9 @@ func surfaceAssertSemanticParity(t *testing.T, base string, remote http.Handler)
 		}
 		if !bytes.Equal(localBody, remoteBody) || !bytes.Equal(localBody, mcpBody) {
 			t.Fatalf("%s canonical bytes differ local=%d remote=%d mcp=%d", read.name, len(localBody), len(remoteBody), len(mcpBody))
+		}
+		if read.tool == mcp.SemanticCatalogGetTool {
+			assertCatalogMatchesRuntime(t, graphTree, localBody)
 		}
 	}
 	rejected := surfaceGraphRead{name: "rejected", operation: "SemanticResources", query: "query Other { semantic_resources(page_size: 1) }", variables: map[string]any{"page_size": 1}}
@@ -1046,6 +1050,75 @@ func surfaceAssertSemanticParity(t *testing.T, base string, remote http.Handler)
 	mcpBody, mcpCode := surfaceMCPGraph(t, base+"/mcp", bad)
 	if localCode != "invalid_value" || remoteCode != "invalid_value" || mcpCode != "invalid_value" {
 		t.Fatalf("malformed token codes local=%s remote=%s mcp=%s bodies %s %s %s", localCode, remoteCode, mcpCode, localBody, remoteBody, mcpBody)
+	}
+}
+
+func assertCatalogMatchesRuntime(t *testing.T, graphTree *tree.Tree, body []byte) {
+	t.Helper()
+	want, err := graphTree.Catalog(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(want.Entries) == 0 {
+		t.Fatal("runtime catalog fixture has no entries")
+	}
+	canonical, err := semreg.CanonicalJSON(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(body, canonical) {
+		t.Fatalf("served catalog differs from the canonical runtime result: served=%d runtime=%d bytes", len(body), len(canonical))
+	}
+	if want.Digest != graph.PinnedDigest {
+		t.Fatalf("served digest %q differs from the accepted catalog digest %q", want.Digest, graph.PinnedDigest)
+	}
+	assertCatalogFieldEndpoints(t, want.FieldMetadata)
+	t.Logf("local GraphQL, remote M2M and MCP matched the runtime catalog: %d bytes, %d entries, %d field declarations, accepted digest preserved",
+		len(body), len(want.Entries), len(want.FieldMetadata))
+}
+
+func assertCatalogFieldEndpoints(t *testing.T, fields []graph.CatalogFieldMetadata) {
+	t.Helper()
+	unknownUnit := semreg.DefinitionRef{
+		Pack: semreg.PackRef{ID: "helianthus.pack.evse", Version: "1.0.0"},
+		ID:   "evse.vehicle.approximate_efficiency", Version: "1.0.0",
+	}
+	index := slices.IndexFunc(fields, func(field graph.CatalogFieldMetadata) bool { return field.Definition == unknownUnit })
+	if index < 0 || fields[index].Unit != (graph.CatalogFieldUnit{State: graph.FieldMetadataUnknown}) {
+		t.Fatalf("field %s must have an unknown unit with no reference", unknownUnit.ID)
+	}
+
+	for _, expected := range []struct {
+		pack, definition, unit semreg.DefinitionID
+		bound                  semreg.Decimal
+		inclusive              bool
+	}{
+		{"helianthus.pack.evse", "evse.coordination.curve.duration", "unit.second", semreg.Decimal{Coefficient: "0"}, false},
+		{"helianthus.pack.pv", "pv.energy.generated", "unit.joule", semreg.Decimal{Coefficient: "36", Exponent10: 17}, true},
+	} {
+		pack := semreg.PackRef{ID: expected.pack, Version: "1.0.0"}
+		ref := semreg.DefinitionRef{Pack: pack, ID: expected.definition, Version: "1.0.0"}
+		index := slices.IndexFunc(fields, func(field graph.CatalogFieldMetadata) bool { return field.Definition == ref })
+		if index < 0 {
+			t.Fatalf("served catalog lacks field declaration %s", expected.definition)
+		}
+		field := fields[index]
+		unit := semreg.DefinitionRef{Pack: pack, ID: expected.unit, Version: "1.0.0"}
+		if field.ValueKind != semreg.ValueQuantity || field.Unit.State != graph.FieldMetadataDeclared ||
+			field.Unit.Ref == nil || *field.Unit.Ref != unit {
+			t.Fatalf("field %s canonical unit differs from %v", expected.definition, unit)
+		}
+		bound := field.Maximum
+		if expected.definition == "evse.coordination.curve.duration" {
+			bound = field.Minimum
+			if field.Maximum != (graph.CatalogFieldBound{State: graph.FieldMetadataUnbounded}) {
+				t.Fatalf("curve duration has a spurious maximum: %+v", field.Maximum)
+			}
+		}
+		if bound.State != graph.FieldMetadataDeclared || bound.Value == nil || *bound.Value != expected.bound ||
+			bound.Inclusive == nil || *bound.Inclusive != expected.inclusive {
+			t.Fatalf("field %s bound differs from %+v with inclusive=%t", expected.definition, expected.bound, expected.inclusive)
+		}
 	}
 }
 
@@ -1110,6 +1183,9 @@ func surfaceRemoteGraph(t *testing.T, handler http.Handler, read surfaceGraphRea
 	handler.ServeHTTP(res, req)
 	if res.Code != http.StatusOK {
 		t.Fatalf("remote %s status %d %s", read.name, res.Code, res.Body.String())
+	}
+	if read.operation == "SemanticElementCatalog" {
+		t.Logf("serialized outer M2M catalog response body: %d bytes", res.Body.Len())
 	}
 	return surfaceGraphPayload(t, res.Body.Bytes(), surfaceGraphRoot(read))
 }
