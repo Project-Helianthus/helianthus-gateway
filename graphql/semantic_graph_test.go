@@ -415,7 +415,10 @@ func TestSemanticGraphElementCatalog(t *testing.T) {
 	const field = "semantic_element_catalog"
 	got := querySemanticGraph(t, schema, ctx, field, "", "")
 	catalog := cuts.newest.Catalog
-	want := map[string]any{"digest": catalog.Digest(), "entries": catalog.Elements(), "lenses": catalog.Lenses(), "planes": catalog.Planes(), "status": catalog.Status()}
+	want := map[string]any{
+		"digest": catalog.Digest(), "entries": catalog.Elements(), "field_metadata": catalog.FieldMetadata(),
+		"lenses": catalog.Lenses(), "planes": catalog.Planes(), "status": catalog.Status(),
+	}
 	bytes, err := json.Marshal(want)
 	semanticGraphMust(t, err)
 	canonical, err := semreg.CanonicalJSON(decodeSemanticGraph[semanticGraphFixtureRecord](t, string(bytes)))

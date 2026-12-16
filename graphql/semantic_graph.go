@@ -38,16 +38,6 @@ type semanticGraphTraversal struct {
 	NotIncluded []graph.NotIncludedAsset `json:"not_included,omitempty"`
 }
 
-type semanticGraphCatalog struct {
-	Digest  semreg.Digest   `json:"digest"`
-	Status  graph.Status    `json:"status"`
-	Planes  []graph.Plane   `json:"planes"`
-	Lenses  []graph.Lens    `json:"lenses"`
-	Entries []graph.Element `json:"entries"`
-}
-
-func (c semanticGraphCatalog) Validate() error { return c.Digest.Validate() }
-
 func addSemanticGraphQueries(fields graphqlgo.Fields) {
 	text := graphqlgo.String
 	requiredText := graphqlgo.NewNonNull(text)
@@ -126,8 +116,7 @@ func addSemanticGraphQueries(fields graphqlgo.Fields) {
 
 	fields["semantic_element_catalog"] = semanticGraphField("Read the element catalog (API-3).", nil,
 		func(ctx context.Context, runtime *tree.Tree, _ struct{}) (semreg.Record, error) {
-			result, err := runtime.Catalog(ctx)
-			return semanticGraphCatalog(result), err
+			return runtime.Catalog(ctx)
 		})
 }
 

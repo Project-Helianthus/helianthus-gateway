@@ -391,10 +391,11 @@ func TestSemanticGraphCatalog(t *testing.T) {
 	s := graphFixtureServer(t, runtime)
 	catalog := cuts.newest.Catalog
 	data := callSemanticGraph(t, s, SemanticCatalogGetTool, `{}`, "")
-	var got semanticElementCatalog
+	var got tree.CatalogResult
 	inventoryMust(t, json.Unmarshal(data, &got))
 	if got.Digest != catalog.Digest() || got.Status != catalog.Status() || !reflect.DeepEqual(got.Planes, catalog.Planes()) ||
-		!reflect.DeepEqual(got.Lenses, catalog.Lenses()) || !reflect.DeepEqual(got.Entries, catalog.Elements()) {
+		!reflect.DeepEqual(got.Lenses, catalog.Lenses()) || !reflect.DeepEqual(got.Entries, catalog.Elements()) ||
+		!reflect.DeepEqual(got.FieldMetadata, catalog.FieldMetadata()) {
 		t.Fatal("published catalog differs from the tree's catalog")
 	}
 	if again := callSemanticGraph(t, s, SemanticCatalogGetTool, `{}`, ""); !bytes.Equal(again, data) {
@@ -402,6 +403,23 @@ func TestSemanticGraphCatalog(t *testing.T) {
 	}
 	callSemanticGraph(t, s, SemanticCatalogGetTool, `{"planes":[]}`, "invalid_value")
 	callSemanticGraph(t, s, SemanticCatalogGetTool, `null`, "invalid_value")
+
+	withoutMetadata, err := graph.Decode(catalog.Bytes())
+	inventoryMust(t, err)
+	cuts.newest.Catalog = withoutMetadata
+	served := callSemanticGraph(t, s, SemanticCatalogGetTool, `{}`, "")
+	var fields map[string]json.RawMessage
+	inventoryMust(t, json.Unmarshal(served, &fields))
+	if string(fields["field_metadata"]) != "[]" {
+		t.Fatalf("catalog without declarations has field_metadata %s, want []", fields["field_metadata"])
+	}
+	var accepted map[string]json.RawMessage
+	inventoryMust(t, json.Unmarshal(data, &accepted))
+	for _, name := range []string{"digest", "status", "planes", "lenses", "entries"} {
+		if !bytes.Equal(accepted[name], fields[name]) {
+			t.Errorf("catalog member %s changed when declarations were unavailable", name)
+		}
+	}
 }
 
 func TestSemanticGraphDescriptionsCiteContract(t *testing.T) {
