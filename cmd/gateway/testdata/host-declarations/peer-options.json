@@ -1,0 +1,84 @@
+{
+  "kind": "eebus-inbound",
+  "operatorSocketFlag": "eebus-operator-socket-dir",
+  "addonArgs": [
+    "-eebus-enabled=true",
+    "-eebus-listen-port", "4712",
+    "-eebus-interfaces", "${interface}",
+    "-eebus-subnets", "192.0.2.3/24,127.0.0.1/32,192.0.2.4/24",
+    "-eebus-state-root", "${stateRoot}",
+    "-eebus-remote-ski-allowlist", "0123456789ABCDEF0123456789ABCDEF01234567, 0123456789abcdef0123456789abcdef01234567 ",
+    "-eebus-pairing-window-mode", "closed"
+  ],
+  "addonOptions": {
+    "Enabled": true,
+    "StateRoot": "${stateRoot}",
+    "DiscoveryEnabled": false,
+    "PairingPolicy": "closed",
+    "interfaces": ["${interface}"],
+    "subnets": ["127.0.0.1/32", "192.0.2.0/24"],
+    "listen_port": 4712,
+    "remote_ski_allowlist": ["0123456789abcdef0123456789abcdef01234567"]
+  },
+  "cases": [
+    {"name": "enabled_default_discovery", "addon": true, "enabled": true},
+    {
+      "name": "addon_discovery_enabled",
+      "addon": true,
+      "enabled": true,
+      "args": ["-eebus-discovery-enabled=true"],
+      "options": {"DiscoveryEnabled": true}
+    },
+    {
+      "name": "addon_discovery_disabled",
+      "addon": true,
+      "enabled": true,
+      "args": ["-eebus-discovery-enabled=false", "-eebus-remote-ski-allowlist="],
+      "options": {"DiscoveryEnabled": false, "remote_ski_allowlist": []}
+    },
+    {
+      "name": "disabled_defaults",
+      "options": {
+        "Enabled": false,
+        "StateRoot": "",
+        "DiscoveryEnabled": false,
+        "PairingPolicy": "closed",
+        "interfaces": [],
+        "subnets": [],
+        "listen_port": 0,
+        "remote_ski_allowlist": []
+      }
+    },
+    {
+      "name": "legacy_certificate_path_refused",
+      "addon": true,
+      "enabled": true,
+      "args": ["-eebus-certificate-path=/fixture/cert.pem"],
+      "options": {"certificate_path": "/fixture/cert.pem"},
+      "refusal": "does not accept legacy credential paths"
+    },
+    {
+      "name": "legacy_private_key_path_refused",
+      "addon": true,
+      "enabled": true,
+      "args": ["-eebus-private-key-path=/fixture/key.pem"],
+      "options": {"private_key_path": "/fixture/key.pem"},
+      "refusal": "does not accept legacy credential paths"
+    },
+    {
+      "name": "legacy_trust_store_path_refused",
+      "addon": true,
+      "enabled": true,
+      "args": ["-eebus-trust-store-path=/fixture/trust.json"],
+      "options": {"trust_store_path": "/fixture/trust.json"},
+      "refusal": "does not accept legacy credential paths"
+    },
+    {
+      "name": "disabled_active_fields_refused",
+      "addon": true,
+      "args": ["-eebus-enabled=false"],
+      "options": {"Enabled": false},
+      "refusal": "disabled eeBUS configuration contains active fields"
+    }
+  ]
+}
