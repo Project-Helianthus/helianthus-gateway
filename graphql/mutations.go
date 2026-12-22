@@ -253,8 +253,9 @@ func NewSchema(builder *Builder, registry InvokeRegistry, invoker Invoker, hub *
 // buildSchema builds the gateway schema; semantic_operation adds the one
 // generic semantic operation mutation and the extension that keeps the
 // supplied request variables for it. Without it the schema is the one that
-// existed before the route.
-func buildSchema(builder *Builder, registry InvokeRegistry, invoker Invoker, hub *BroadcastHub, semantic_operation bool, readFields ...graphqlgo.Fields) (graphqlgo.Schema, error) {
+// existed before the route. A namespaces function adds the driver namespace
+// fields to the root objects.
+func buildSchema(builder *Builder, registry InvokeRegistry, invoker Invoker, hub *BroadcastHub, semantic_operation bool, namespaces ...schemaNamespaces) (graphqlgo.Schema, error) {
 	if builder == nil {
 		return graphqlgo.Schema{}, fmt.Errorf("graphql schema missing builder: %w", ebuserrors.ErrInvalidPayload)
 	}
@@ -262,21 +263,16 @@ func buildSchema(builder *Builder, registry InvokeRegistry, invoker Invoker, hub
 	types := buildSchemaTypes()
 	addEnergyTotalsToDevice(types.deviceType, types.energyTotals, builder)
 	queryType := buildQueryType(builder, types)
-	for _, fields := range readFields {
-		for name, field := range fields {
-			if queryType.Fields()[name] == nil {
-				queryType.AddFieldConfig(name, field)
-			}
-		}
-	}
 
 	var mutationType *graphqlgo.Object
+	var operation *graphqlgo.Field
 	if registry != nil && invoker != nil {
 		mutationType = buildMutationType(registry, invoker, builder.boilerConfigWriter(), builder.systemConfigWriter(), builder.scheduleWriter(), builder.mutationSourceForRequest, builder.systemConfigBound)
 		if semantic_operation {
 			// The one generic semantic operation route; it reads the builder's
 			// injected router per request and never uses the eBUS invoker.
-			mutationType.AddFieldConfig(semanticOperationFieldName, semanticOperationField(builder))
+			operation = semanticOperationField(builder)
+			mutationType.AddFieldConfig(semanticOperationFieldName, operation)
 		}
 	}
 
@@ -285,12 +281,14 @@ func buildSchema(builder *Builder, registry InvokeRegistry, invoker Invoker, hub
 		subscriptionType = buildSubscriptionType(hub, types)
 	}
 
-	schema, err := graphqlgo.NewSchema(graphqlgo.SchemaConfig{
-		Query:        queryType,
-		Mutation:     mutationType,
-		Subscription: subscriptionType,
-	})
-	if err == nil && semantic_operation && mutationType != nil {
+	roots := graphqlgo.SchemaConfig{Query: queryType, Mutation: mutationType, Subscription: subscriptionType}
+	for _, add := range namespaces {
+		if err := add(&roots, operation); err != nil {
+			return graphqlgo.Schema{}, err
+		}
+	}
+	schema, err := graphqlgo.NewSchema(roots)
+	if err == nil && operation != nil {
 		schema.AddExtensions(semanticOperationVariablesExtension{})
 	}
 	return schema, err
@@ -311,27 +309,21 @@ func NewInvokeHandler(builder *Builder, registry InvokeRegistry, invoker Invoker
 			base.ServeHTTP(w, r)
 			return
 		}
-		cut, err := runtime.Capture(ctx, tree.CutOptions{})
-		if err != nil {
-			base.ServeHTTP(w, r)
+		composed, release, err := namespaceQuerySchema(ctx, runtime, builder, registry, invoker)
+		if err != nil && !partlyServed(err) {
+			serveWithoutNamespaces(w, r, base, &schema, err)
 			return
 		}
-		defer func() { _ = cut.Close() }()
-		fields, _, err := NamespaceFields(ctx, runtime, cut, cut.InstallationRoot(), nil)
-		const view = "ebusreg_view_ebusreg_query"
-		if err != nil || fields[view] == nil {
-			base.ServeHTTP(w, r)
-			return
-		}
-		composed, err := buildSchema(builder, registry, invoker, nil, true, graphqlgo.Fields{view: fields[view]})
-		if err != nil {
-			base.ServeHTTP(w, r)
-			return
-		}
+		defer release()
 		if provider, ok := builder.semanticProvider().(interface{ EnergyReferenceTime() time.Time }); ok {
 			ctx = WithEnergyReadReference(ctx, provider.EnergyReferenceTime())
 		}
-		newInvokeHTTPHandler(builder, &composed).ServeHTTP(w, r.WithContext(ctx))
+		served := newInvokeHTTPHandler(builder, &composed)
+		if err != nil {
+			serveWithoutNamespaces(w, r.WithContext(ctx), served, &composed, err)
+			return
+		}
+		served.ServeHTTP(w, r.WithContext(ctx))
 	}), nil
 }
 

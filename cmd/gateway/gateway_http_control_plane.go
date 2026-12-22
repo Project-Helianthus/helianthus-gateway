@@ -42,7 +42,7 @@ func newHTTPControlPlaneGraphQLHandlers(
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return gatewaySemanticGraphQueryHandler(query), snapshot, subscription, nil
+	return gatewaySemanticGraphQueryHandler(query), snapshot, gatewaySemanticGraphQueryHandler(subscription), nil
 }
 
 func newReaderHandler(readers currentReaders, build func(mcp.Registry, mcp.Invoker) (http.Handler, error)) (http.Handler, error) {

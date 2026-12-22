@@ -3561,13 +3561,10 @@ class PortalShell extends HTMLElement {
     if (!gridEl || !Number.isInteger(target_address)) return;
     const epoch = this._vaillantB503Epoch || 0;
     try {
-      const env = await this._gqlRequest(
-        "query VaillantB503Projection($target_address: Int) { vaillant_capabilities(target_address: $target_address) { vaillant_b503 { reason } } }",
-        { target_address },
-      );
+      const env = await this._callNativeMethod("vaillant_capabilities", { target_address });
       // Projection selection may have changed while this request was in flight.
       const selected = Number(this.querySelector('[data-role="projection-device-select"]')?.value);
-      if (loadGeneration !== (this._projectionLoadGeneration || 0) || epoch !== (this._vaillantB503Epoch || 0) || selected !== target_address || env?.data?.vaillant_capabilities?.vaillant_b503?.reason !== "AVAILABLE") return;
+      if (loadGeneration !== (this._projectionLoadGeneration || 0) || epoch !== (this._vaillantB503Epoch || 0) || selected !== target_address || env?.data?.vaillant_b503?.reason !== "AVAILABLE") return;
       const card = document.createElement ? document.createElement("button") : null;
       if (!card) return;
       card.type = "button";
@@ -5173,7 +5170,8 @@ class PortalShell extends HTMLElement {
   // ---------------------------------------------------------------------
   // M3_PORTAL — Vaillant B503 pane (issue #521)
   //
-  // Read-only surface over the GraphQL Vaillant B503 queries:
+  // Read-only surface over these native methods of the driver that serves
+  // them, found by local name in the tree and called in its namespace:
   //   - vaillant_capabilities      (availability gate)
   //   - vaillant_errors            (Errors tab: first_active_error + 5 slots)
   //   - vaillant_service_current    (Service tab: same shape)
@@ -5206,6 +5204,62 @@ class PortalShell extends HTMLElement {
     if (options?.signal) request.signal = options.signal;
     const resp = await fetch(endpoint, request);
     return resp.json();
+  }
+
+  // Finds the key of a native method by its local name. The tree is read from
+  // the installation root and then once for all driver instances, so the page
+  // knows neither a driver nor a path. A key outlives the driver's generation;
+  // it is kept until a call through it fails.
+  async _nativeMethodKey(local, options) {
+    const known = this._nativeMethodKeys?.get(local);
+    if (known) return known;
+    const read = async (query, variables) => {
+      const env = await this._gqlRequest(query, variables, options);
+      if (env?.errors?.length) throw new Error(env.errors[0].message || "tree request failed");
+      return env?.data || {};
+    };
+    const root = await read("query NativeInstances { tree_list { entries { node { descriptor { ref } } } } }");
+    const refs = (root.tree_list?.entries || []).map((entry) => entry.node?.descriptor?.ref).filter(Boolean);
+    const keys = new Map();
+    if (refs.length) {
+      const fields = refs.map((_, i) => `n${i}: tree_list(node: $n${i}) { entries { method { descriptor { withdrawn key { namespace instance node local } } } } }`);
+      const pages = await read(
+        `query NativeMethods(${refs.map((_, i) => `$n${i}: String`).join(", ")}) { ${fields.join(" ")} }`,
+        Object.fromEntries(refs.map((ref, i) => [`n${i}`, ref])),
+      );
+      for (const [i] of refs.entries()) {
+        for (const entry of pages[`n${i}`]?.entries || []) {
+          const method = entry.method?.descriptor;
+          if (method?.key && !method.withdrawn && !keys.has(method.key.local)) keys.set(method.key.local, method.key);
+        }
+      }
+    }
+    this._nativeMethodKeys = keys;
+    const key = keys.get(local);
+    if (!key) throw new Error("no hosted driver serves this request");
+    return key;
+  }
+
+  // Calls a native method and returns its JSON result as `data`, or its failure
+  // as the first of `errors`.
+  async _callNativeMethod(local, args, options) {
+    const key = await this._nativeMethodKey(local, options);
+    if (!/^[a-z][a-z0-9_]*$/.test(key.namespace)) throw new Error("namespace has no GraphQL name");
+    const field = `${key.namespace}_call`;
+    const input = btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(args))));
+    const env = await this._gqlRequest(
+      `mutation NativeCall($key: member_key_input!, $input: String) { ${field}(key: $key, input: $input) { native error } }`,
+      { key, input },
+      options,
+    );
+    const result = env?.data?.[field];
+    if (env?.errors?.length || !result) {
+      this._nativeMethodKeys = undefined;
+      return { errors: env?.errors?.length ? env.errors : [{ message: "native method returned no result" }] };
+    }
+    if (typeof result.native !== "string") return { errors: [{ message: result.error || "native method failed" }] };
+    const data = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(result.native), (c) => c.charCodeAt(0))));
+    return data?.error ? { errors: [data.error] } : { data };
   }
 
   bindVaillantB503Events() {
@@ -5377,8 +5431,8 @@ class PortalShell extends HTMLElement {
 	  },
 	};
 	this._vaillantB503CapabilityInFlight = inFlight;
-	Promise.resolve(this._gqlRequest(
-	  "query VaillantB503Cap($target_address: Int) { vaillant_capabilities(target_address: $target_address) { vaillant_b503 { available reason } } }",
+	Promise.resolve(this._callNativeMethod(
+	  "vaillant_capabilities",
 	  { target_address: context.target },
 	  controller ? { signal: controller.signal } : undefined,
 	)).then(
@@ -5390,8 +5444,7 @@ class PortalShell extends HTMLElement {
 	  const result = await inFlight.promise;
 	  if (result.cancelled) return;
 	  const env = result.env;
-      const cap = env && env.data && env.data.vaillant_capabilities
-        && env.data.vaillant_capabilities.vaillant_b503;
+      const cap = env && env.data && env.data.vaillant_b503;
       if (cap && typeof cap.reason === "string") {
         reason = cap.reason;
       }
@@ -5658,16 +5711,13 @@ class PortalShell extends HTMLElement {
     if (this._vaillantB503CapabilityReason === "PENDING") return;
     const context = this._vaillantB503RequestContext();
     try {
-      const env = await this._gqlRequest(
-        "query VaillantErrors($target_address: Int) { vaillant_errors(target_address: $target_address) { first_active_error slots } }",
-        { target_address: context.target },
-      );
+      const env = await this._callNativeMethod("vaillant_errors", { target_address: context.target });
       if (!this._isCurrentVaillantB503Context(context)) return;
       if (env && env.errors && env.errors.length) {
         if (body) body.innerHTML = `<div class="error">${escapeHtml(env.errors[0].message || "error")}</div>`;
         return;
       }
-      const payload = env && env.data && env.data.vaillant_errors;
+      const payload = env && env.data;
       this._renderB503SlotList(body, payload || { first_active_error: null, slots: [] });
     } catch (err) {
       if (this._isCurrentVaillantB503Context(context) && body) body.innerHTML = `<div class="error">${escapeHtml(String(err))}</div>`;
@@ -5679,16 +5729,13 @@ class PortalShell extends HTMLElement {
     if (this._vaillantB503CapabilityReason === "PENDING") return;
     const context = this._vaillantB503RequestContext();
     try {
-      const env = await this._gqlRequest(
-        "query VaillantServiceCurrent($target_address: Int) { vaillant_service_current(target_address: $target_address) { first_active_error slots } }",
-        { target_address: context.target },
-      );
+      const env = await this._callNativeMethod("vaillant_service_current", { target_address: context.target });
       if (!this._isCurrentVaillantB503Context(context)) return;
       if (env && env.errors && env.errors.length) {
         if (body) body.innerHTML = `<div class="error">${escapeHtml(env.errors[0].message || "error")}</div>`;
         return;
       }
-      const payload = env && env.data && env.data.vaillant_service_current;
+      const payload = env && env.data;
       this._renderB503SlotList(body, payload || { first_active_error: null, slots: [] });
     } catch (err) {
       if (this._isCurrentVaillantB503Context(context) && body) body.innerHTML = `<div class="error">${escapeHtml(String(err))}</div>`;
@@ -5703,21 +5750,18 @@ class PortalShell extends HTMLElement {
       return;
     }
     const context = this._vaillantB503RequestContext();
-    const variables = { action: String(action), target_address: context.target };
+    const args = { action: String(action), target_address: context.target };
     if (action === "disable" && this._vaillantB503LiveToken) {
-      variables.issuer_token = this._vaillantB503LiveToken;
+      args.issuer_token = this._vaillantB503LiveToken;
     }
     // Explicit disable, like nav-away cleanup, owns only the pair submitted
     // with this request. A same-target enable can replace that pair while the
     // disable response is pending.
-    const submittedToken = action === "disable" ? variables.issuer_token : null;
+    const submittedToken = action === "disable" ? args.issuer_token : null;
     const submittedTarget = action === "disable" ? context.target : null;
 	let lifecycleChanged = false;
     try {
-      const env = await this._gqlRequest(
-        "query VaillantLive($action: String!, $issuer_token: String, $target_address: Int) { vaillant_live_monitor(action: $action, issuer_token: $issuer_token, target_address: $target_address) { issuer_token raw_hex disabled } }",
-        variables,
-      );
+      const env = await this._callNativeMethod("vaillant_live_monitor", args);
       if (env && env.errors && env.errors.length) {
         if (status) status.textContent = env.errors[0].message || "error";
         // A rejected explicit disable must remain visible while retaining its
@@ -5728,7 +5772,7 @@ class PortalShell extends HTMLElement {
 		if (this._isVaillantB503LiveMonitorSessionVisible()) await this.refreshVaillantLiveMonitorSession();
         return;
       }
-      const payload = env && env.data && env.data.vaillant_live_monitor;
+      const payload = env && env.data;
       if (!payload) return;
       if (!this._isCurrentVaillantB503Context(context)) {
         if (action === "disable" && payload.disabled === true &&
@@ -5862,8 +5906,8 @@ class PortalShell extends HTMLElement {
 	  if (controller) controller.abort();
 	  finish({ error: new Error("B503 session-status request timed out") });
 	}, vaillantB503SessionStatusTimeoutMs);
-	Promise.resolve(this._gqlRequest(
-	  "query VaillantLiveMonitorSession($target_address: Int) { vaillant_live_monitor_session(target_address: $target_address) { state owned } }",
+	Promise.resolve(this._callNativeMethod(
+	  "vaillant_live_monitor_session",
 	  { target_address: request.target },
 	  controller ? { signal: controller.signal } : undefined,
 	)).then(
@@ -5919,7 +5963,7 @@ class PortalShell extends HTMLElement {
 
   _vaillantB503LiveMonitorSessionFromEnvelope(env) {
 	if (env?.errors?.length) return null;
-	const session = env?.data?.vaillant_live_monitor_session;
+	const session = env?.data;
 	if (!session || typeof session.state !== "string" || typeof session.owned !== "boolean") return null;
 	return session;
   }
@@ -6054,12 +6098,12 @@ class PortalShell extends HTMLElement {
 
   async _disableVaillantB503Pair(token, target, status) {
     try {
-      const env = await this._gqlRequest(
-        "query VaillantLiveDisable($action: String!, $issuer_token: String, $target_address: Int) { vaillant_live_monitor(action: $action, issuer_token: $issuer_token, target_address: $target_address) { disabled } }",
+      const env = await this._callNativeMethod(
+        "vaillant_live_monitor",
         { action: "disable", issuer_token: token, target_address: target },
       );
       const message = env?.errors?.[0]?.message;
-      const disabled = env?.data?.vaillant_live_monitor?.disabled === true;
+      const disabled = env?.data?.disabled === true;
       if (message || !disabled) {
         if (status) status.textContent = `Disable pending: ${message || "gateway did not confirm session closure."}`;
         return false;
@@ -6144,17 +6188,14 @@ class PortalShell extends HTMLElement {
     // target identity. Returning A after B must retain A's last-known rows.
     const cacheKey = context.target === null ? "default" : String(context.target);
     try {
-      const env = await this._gqlRequest(
-        "query VaillantErrorsHistory($target_address: Int, $limit: Int) { vaillant_errors_history(target_address: $target_address, limit: $limit) { records { index first_active_error slots } failure { index code message } } }",
-        { target_address: context.target, limit: 5 },
-      );
+      const env = await this._callNativeMethod("vaillant_errors_history", { target_address: context.target, limit: 5 });
       if (!this._isCurrentVaillantB503Context(context)) return;
       if (env?.errors?.length) {
         const prior = this._vaillantB503HistoryRows(cacheKey);
         this._renderVaillantErrorsHistory(body, prior, { code: "UPSTREAM_RPC_FAILED", message: env.errors[0].message || "History unavailable" });
         return;
       }
-      const result = env?.data?.vaillant_errors_history;
+      const result = env?.data;
       const rows = Array.isArray(result?.records) ? result.records : [];
       const failure = result?.failure && typeof result.failure === "object" ? result.failure : null;
       const prior = this._vaillantB503HistoryRows(cacheKey);
