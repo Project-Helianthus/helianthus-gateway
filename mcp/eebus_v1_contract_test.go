@@ -128,11 +128,6 @@ func msp06TestServer(t *testing.T, provider EEBusV1Provider) (*Server, *msp06Clo
 	return server, clock
 }
 
-func msp06Call(t *testing.T, handler http.Handler, tool string, arguments map[string]any) msp06CallResult {
-	t.Helper()
-	return msp06CallWithHeaders(t, handler, tool, arguments, nil)
-}
-
 func msp06CallWithHeaders(t *testing.T, handler http.Handler, tool string, arguments map[string]any, headers map[string]string) msp06CallResult {
 	t.Helper()
 	params, err := json.Marshal(map[string]any{"name": strings.ReplaceAll(tool, ".", "_"), "arguments": arguments})
@@ -252,24 +247,6 @@ func msp06Snapshot(t *testing.T, runtimeLabel string) eebusruntime.SnapshotV1 {
 		t.Fatalf("construct test snapshot: %v", err)
 	}
 	return snapshot
-}
-
-func msp06Map(t *testing.T, value any, path string) map[string]any {
-	t.Helper()
-	result, ok := value.(map[string]any)
-	if !ok {
-		t.Fatalf("%s type = %T, want object", path, value)
-	}
-	return result
-}
-
-func msp06Slice(t *testing.T, value any, path string) []any {
-	t.Helper()
-	result, ok := value.([]any)
-	if !ok {
-		t.Fatalf("%s type = %T, want array", path, value)
-	}
-	return result
 }
 
 func msp06AssertKeys(t *testing.T, value map[string]any, path string, keys ...string) {

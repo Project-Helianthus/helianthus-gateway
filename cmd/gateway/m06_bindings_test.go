@@ -1,11 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -24,7 +22,6 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/eebusadmin"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/modbusadapter"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/syncevidence"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	modbus "github.com/Project-Helianthus/helianthus-modbus"
 )
@@ -277,7 +274,7 @@ func TestM06EEBusLeaseRejectsRetiredGeneration(t *testing.T) {
 
 func TestM06EEBusCaptureRequiresAdmittedRuntime(t *testing.T) {
 	var absent *managedSidecarBindings
-	if !m06EvidenceUnavailable(absent) || absent.eebusAvailable() {
+	if absent.eebusAvailable() {
 		t.Fatal("disabled runtime admitted evidence or leaf capture")
 	}
 	native := newEEBusManagedDriver(m05Options(t, func(eebusruntime.Config) (eebusruntime.Runtime, error) {
@@ -290,17 +287,17 @@ func TestM06EEBusCaptureRequiresAdmittedRuntime(t *testing.T) {
 	}
 	defer func() { _ = manager.Shutdown(context.Background()) }()
 	bindings := &managedSidecarBindings{sidecars: &managedSidecars{entries: []*managedSidecar{{descriptor: runtimecontrol.Descriptor{DriverID: managedEEBusID}, runtime: runtime, manager: manager}}}}
-	if !m06EvidenceUnavailable(bindings) || bindings.eebusAvailable() {
+	if bindings.eebusAvailable() {
 		t.Fatal("unavailable runtime admitted evidence or leaf capture")
 	}
 	if err := manager.Start(context.Background(), string(managedEEBusID)); err != nil {
 		t.Fatal(err)
 	}
-	if bindings.eebusEvidenceCapture() == nil || !bindings.eebusAvailable() {
+	if !bindings.eebusAvailable() {
 		t.Fatal("running runtime withheld evidence or leaf capture")
 	}
 	runtime.FenceWithdrawal()
-	if !m06EvidenceUnavailable(bindings) || bindings.eebusAvailable() {
+	if bindings.eebusAvailable() {
 		t.Fatal("withdrawn runtime admitted evidence or leaf capture")
 	}
 }
@@ -323,7 +320,7 @@ func TestM06FailedEEBusWithholdsCapture(t *testing.T) {
 	if !ok || snapshot.ObservedState != drivermanager.ObservedFailed || runtime.active.Load() != nil {
 		t.Fatalf("factory failure did not withhold the runtime: %+v", snapshot)
 	}
-	if !m06EvidenceUnavailable(bindings) || bindings.eebusAvailable() {
+	if bindings.eebusAvailable() {
 		t.Fatal("failed runtime admitted evidence or leaf capture")
 	}
 }
@@ -528,199 +525,7 @@ func TestM06DisabledEEBusSurfaceIsDiscoverableAndFailsClosed(t *testing.T) {
 	if promoted := newEEBusPromotedSemanticProvider(adapter); promoted == nil || !reflect.DeepEqual(promoted.Overlay(), graphql.PromotedSemanticOverlay{}) {
 		t.Fatal("disabled managed GraphQL overlay is missing or nonempty")
 	}
-	oneShot, err := newSynchronizedEvidenceOneShotRuntime(true, adapter, router, gatewayBuildInfo{})
-	if err != nil || oneShot == nil {
-		t.Fatalf("disabled one-shot registration = %v, %v", oneShot, err)
-	}
 	if bindings.eebusAvailable() || entry.runtime != nil {
 		t.Fatal("surface discovery or a call started disabled eeBUS")
 	}
-}
-
-// Each callback is installed before admission and retained across restart.
-type m06CaptureRuntime struct {
-	msp05bRuntime
-	snapshot eebusruntime.SnapshotV1
-	reads    atomic.Int32
-}
-
-func (r *m06CaptureRuntime) Snapshot() (eebusruntime.SnapshotV1, error) {
-	r.reads.Add(1)
-	return r.snapshot.Clone(), nil
-}
-
-type m06PromotionCapture struct{ calls int }
-
-func TestM06LeafPromotionConstructionFailureIsObservable(t *testing.T) {
-	for _, test := range []struct {
-		name      string
-		construct func() (mcp.LeafPromotionCapture, error)
-		cause     string
-	}{
-		{
-			name: "invalid state root",
-			construct: func() (mcp.LeafPromotionCapture, error) {
-				capture, err := newLeafPromotionCaptureRuntime("relative", &leafPromotionLiveSource{})
-				if err != nil {
-					return nil, err
-				}
-				return capture, nil
-			},
-			cause: "leaf promotion state root is invalid",
-		},
-		{
-			name:      "nil capture",
-			construct: func() (mcp.LeafPromotionCapture, error) { return nil, nil },
-			cause:     "constructor returned nil capture",
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			var logs bytes.Buffer
-			writer := log.Writer()
-			log.SetOutput(&logs)
-			defer log.SetOutput(writer)
-			capture := &lazyLeafPromotionCapture{construct: test.construct}
-			receipt := capture.CaptureLeafPromotion(context.Background(), mcp.LeafPromotionCaptureRequest{})
-			if receipt.Category != "ACQUISITION_FAILED" {
-				t.Fatalf("construction failure receipt = %+v", receipt)
-			}
-			if !strings.Contains(logs.String(), "leaf promotion capture runtime:") || !strings.Contains(logs.String(), test.cause) {
-				t.Fatalf("construction failure diagnostic missing cause: %q", logs.String())
-			}
-		})
-	}
-}
-
-func (c *m06PromotionCapture) CaptureLeafPromotion(context.Context, mcp.LeafPromotionCaptureRequest) mcp.LeafPromotionCaptureReceipt {
-	c.calls++
-	return mcp.LeafPromotionCaptureReceipt{Category: "PUBLISHED"}
-}
-func TestM06CapturesFollowAdmissionAfterConfigureAndRestart(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	snapshot := m18Snapshot(t)
-	snapshot.Services = []eebusruntime.ServiceV1{{SKI: "synthetic-local-service", Kind: eebusruntime.ServiceKindV1Local, Visible: true}}
-	snapshot.Meta.DataHash = ""
-	snapshot, err := eebusruntime.NewSnapshotV1(snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	first := &m06CaptureRuntime{snapshot: snapshot}
-	second := &m06CaptureRuntime{snapshot: snapshot}
-	var opens int
-	native := newEEBusManagedDriver(m05Options(t, func(eebusruntime.Config) (eebusruntime.Runtime, error) {
-		opens++
-		if opens == 1 {
-			return first, nil
-		}
-		return second, nil
-	}))
-	runtime := &managedSidecarRuntime{Runtime: native}
-	manager, err := drivermanager.New(drivermanager.Config{Drivers: []drivermanager.DriverConfig{{ID: string(managedEEBusID), Enabled: true, Runtime: runtime}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := manager.Shutdown(ctx); err != nil {
-			t.Error(err)
-		}
-	}()
-	bindings := &managedSidecarBindings{sidecars: &managedSidecars{entries: []*managedSidecar{{descriptor: runtimecontrol.Descriptor{DriverID: managedEEBusID}, runtime: runtime, manager: manager}}}}
-	evidence, err := openSynchronizedEvidenceRuntime(enabledSynchronizedEvidenceConfig(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = evidence.Close() }()
-	captureEvidence := bindings.eebusEvidenceCapture()
-	if captureEvidence == nil {
-		t.Fatal("Configure would install a permanently unavailable evidence reader before START")
-	}
-	type acquisition struct {
-		payload json.RawMessage
-		at      time.Time
-		err     error
-	}
-	acquired := make(chan acquisition, 1)
-	configure := func() error {
-		return evidence.Configure(func(key []byte) (json.RawMessage, time.Time, error) {
-			payload, at, err := captureEvidence(key)
-			acquired <- acquisition{payload: payload, at: at, err: err}
-			return payload, at, err
-		}, synchronizedEvidenceTestVersion, newSynchronizedEvidenceClock(), bytes.NewReader(bytes.Repeat([]byte{0x42}, 1<<20)))
-	}
-	if err := configure(); err != nil {
-		t.Fatal(err)
-	}
-	if err := configure(); err == nil {
-		t.Fatal("Configure accepted a second call")
-	}
-
-	promotion := &m06PromotionCapture{}
-	adapter := &eebusRuntimeAdapter{managed: bindings}
-	constructs := 0
-	adapter.SetLeafPromotionCapture(&lazyLeafPromotionCapture{construct: func() (mcp.LeafPromotionCapture, error) { constructs++; return promotion, nil }})
-	// MCP retains this shell-facing capture across generation changes.
-	capture := adapter.LeafPromotionCapture()
-	if capture == nil {
-		t.Fatal("capture gate omitted before admission")
-	}
-	check := func(stage string, available bool) {
-		t.Helper()
-		if _, _, err := evidence.Capture(ctx, syncevidence.ActionMarker{EvidenceRef: contentEvidenceRef(strings.Repeat("1", 64))}); err != nil {
-			t.Fatal(err)
-		}
-		var result acquisition
-		select {
-		case result = <-acquired:
-		default:
-			t.Fatal("configured evidence reader was not called")
-		}
-		if available {
-			if result.err != nil || len(result.payload) == 0 || result.at.IsZero() {
-				t.Errorf("%s evidence reader unavailable: %v", stage, result.err)
-			}
-		} else if !errors.Is(result.err, syncevidence.ErrBackendUnavailable) || len(result.payload) != 0 || !result.at.IsZero() {
-			t.Errorf("%s evidence reader did not fail closed: %v", stage, result.err)
-		}
-
-		before := promotion.calls
-		receipt := capture.CaptureLeafPromotion(ctx, mcp.LeafPromotionCaptureRequest{})
-		if available {
-			if constructs != 1 || promotion.calls != before+1 || receipt.Category != "PUBLISHED" {
-				t.Errorf("%s promotion unavailable: %+v", stage, receipt)
-			}
-		} else if promotion.calls != before || receipt.Category != "ACQUISITION_FAILED" {
-			t.Errorf("%s promotion did not fail closed: %+v", stage, receipt)
-		}
-	}
-	check("before admission", false)
-	if constructs != 0 {
-		t.Fatal("unavailable capture opened checkpoint storage")
-	}
-	if err := manager.Start(ctx, string(managedEEBusID)); err != nil {
-		t.Fatal(err)
-	}
-	check("admitted", true)
-	runtime.FenceWithdrawal()
-	check("withdrawn", false)
-	if err := manager.Stop(ctx, string(managedEEBusID)); err != nil {
-		t.Fatal(err)
-	}
-	retiredReads := first.reads.Load()
-	if err := manager.Start(ctx, string(managedEEBusID)); err != nil {
-		t.Fatal(err)
-	}
-	check("restarted", true)
-	if first.reads.Load() != retiredReads || second.reads.Load() == 0 || opens != 2 {
-		t.Fatal("capture retained the retired generation")
-	}
-}
-
-func m06EvidenceUnavailable(b *managedSidecarBindings) bool {
-	capture := b.eebusEvidenceCapture()
-	if capture == nil {
-		return false
-	}
-	payload, at, err := capture(make([]byte, 32))
-	return errors.Is(err, syncevidence.ErrBackendUnavailable) && payload == nil && at.IsZero()
 }

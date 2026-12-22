@@ -167,12 +167,6 @@ func (*heatingDocumentSink) Undeliverable(plane string, err error) {
 	log.Printf("heating publication %q: %v", plane, err)
 }
 
-type captureInputHold struct{}
-
-func (captureInputHold) CaptureLeafPromotion(context.Context, mcp.LeafPromotionCaptureRequest) mcp.LeafPromotionCaptureReceipt {
-	return mcp.LeafPromotionCaptureReceipt{Category: mcp.LeafPromotionCaptureLiveInputHold}
-}
-
 func logHeatingFailure(action string, err error) {
 	if err != nil {
 		log.Print(fmt.Errorf("heating %s: %w", action, err))

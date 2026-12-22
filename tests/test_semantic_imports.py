@@ -523,6 +523,8 @@ class SemanticImportsTest(unittest.TestCase):
 
 BOUNDARY = ROOT / "tools/boundary"
 SNIPPETS = BOUNDARY / "testdata/snippets"
+# Copies of two scanned files and their ledger lines, so the cases below do not depend on the files staying in the tree.
+FROZEN = BOUNDARY / "testdata/frozen"
 BOUNDARY_FILES = ("check.py", "vocabulary.json", "exceptions.json", "guard_operands.json")
 REGISTRY = "internal/promotioncapture/contracts/leaf-promotion-captured-multi-leaf-registry-v1.json"
 CAPTURE = "scripts/capture_m8_source_window.sh"
@@ -539,6 +541,7 @@ def _load_boundary():
 
 boundary = _load_boundary()
 REAL_LEDGER = boundary.read_ledger_text((BOUNDARY / "ledger.tsv").read_text(encoding="utf-8"))
+FROZEN_LEDGER = boundary.read_ledger_text((FROZEN / "ledger.tsv").read_text(encoding="utf-8"))
 
 
 def ledger_text(rows):
@@ -591,10 +594,11 @@ class BoundaryCheckTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
 
     def test_shell_protocol_calls_ratchet_against_the_ledger(self):
-        text = (ROOT / CAPTURE).read_text(encoding="utf-8")
-        owners = {row[3] for row in REAL_LEDGER if row[0] == CAPTURE}
+        text = (FROZEN / "capture_m8_source_window.sh.txt").read_text(encoding="utf-8")
+        rows = [row for row in FROZEN_LEDGER if row[0] == CAPTURE]
+        owners = {row[3] for row in rows}
         self.assertEqual({"GG10"}, owners)
-        root = self.install(self.tree({CAPTURE: text}), self.rows_for({CAPTURE}))
+        root = self.install(self.tree({CAPTURE: text}), rows)
         self.assertEqual(0, self.cli(root).returncode)
         target = root / CAPTURE
         cases = {
@@ -708,8 +712,8 @@ class BoundaryCheckTest(unittest.TestCase):
                 self.assertEqual(clean, self.at(rel, text) == [])
 
     def test_register_table_items_are_exact_mappings(self):
-        text = (ROOT / REGISTRY).read_text(encoding="utf-8")
-        root = self.install(self.tree({REGISTRY: text}), self.rows_for({REGISTRY}))
+        text = (FROZEN / Path(REGISTRY).name).read_text(encoding="utf-8")
+        root = self.install(self.tree({REGISTRY: text}), [row for row in FROZEN_LEDGER if row[0] == REGISTRY])
         self.assertEqual(0, self.cli(root).returncode)
 
         def entry(data, path):
