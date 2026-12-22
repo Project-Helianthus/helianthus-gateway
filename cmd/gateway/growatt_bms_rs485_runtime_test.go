@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -337,6 +340,74 @@ func TestBatteryReadsObserveTheBatteryFirst(t *testing.T) {
 		}
 	}
 	expect(9)
+}
+
+// TestPortalStorageConfigurationReachesTheBattery takes a Portal storage
+// configuration that names the configured battery asset from its validation to
+// the read of the Portal client. The configured asset names only the battery.
+func TestPortalStorageConfigurationReachesTheBattery(t *testing.T) {
+	var observed atomic.Int64
+	drivers := &scriptedDrivers{silent: map[runtimecontrol.DriverID]bool{managedGrowattID: true}, methods: map[runtimecontrol.DriverID]map[string]scriptedMethod{managedGrowattID: {
+		"observe-growatt-storage": func(ctx context.Context, session driver.Session, _ []byte) ([]byte, error) {
+			if observed.Add(1) == 1 {
+				if err := publishBatteryPack(ctx, session); err != nil {
+					return nil, err
+				}
+			}
+			return []byte(batteryObservation(true)), nil
+		},
+	}}}
+	bindings := scriptedBindings(t, drivers, managedGrowattID)
+	reserved, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := reserved.Addr().String()
+	if err := reserved.Close(); err != nil {
+		t.Fatal(err)
+	}
+	certs, dir, battery := newM2MTLSCertificates(t), t.TempDir(), growattProductionConfig()
+	cfg := ebusgateway.Config{
+		ModbusTCPConfig: ebusgateway.ModbusTCPConfig{GrowattBMSRS485: battery},
+		M2MGraphQL: ebusgateway.M2MGraphQLConfig{
+			ListenAddr: address, ServerName: "m2m.gateway.test",
+			ServerCertFile: certs.serverCertFile, ServerKeyFile: certs.serverKeyFile,
+			AllowedAssets: []string{battery.AssetID},
+		},
+		PortalStorage: ebusgateway.PortalStorageConfig{
+			SemanticEnabled: true, M2MURL: "https://" + address + "/graphql/m2m/v1", M2MServerName: "m2m.gateway.test",
+			M2MCAFile:     certs.caFile,
+			M2MClientCert: writeM2MPEM(t, dir, "client.pem", "CERTIFICATE", certs.goodClient.Certificate[0]),
+			M2MClientKey:  writeM2MPEM(t, dir, "client-key.pem", "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(certs.goodClient.PrivateKey.(*rsa.PrivateKey))),
+			AssetRef:      battery.AssetID,
+		},
+	}
+	if err := cfg.ValidatePortalStorage(); err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := newM2MGraphQLRuntimeWithRoutes(cfg, bindings, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = runtime.Close() })
+	read, err := newPortalStorageClient(cfg.PortalStorage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := read(context.Background())
+	if err != nil || strings.Contains(string(response.Body), `"errors"`) || !strings.Contains(string(response.Body), string(managedInstanceAsset(managedGrowattID))) {
+		t.Fatalf("storage response = %s, %v", response.Body, err)
+	}
+	if got := observed.Load(); got != 1 {
+		t.Fatalf("%d battery observations; want 1", got)
+	}
+	if raw, ok := bindings.storageCurrentRead(cfg)(context.Background(), "asset:other"); ok {
+		t.Fatalf("another asset returned %s", raw)
+	}
+	cfg.ModbusTCPConfig.GrowattBMSRS485.Enabled = false
+	if raw, ok := bindings.storageCurrentRead(cfg)(context.Background(), battery.AssetID); ok {
+		t.Fatalf("the asset of a disabled block returned %s", raw)
+	}
 }
 
 // TestTransportMetricsFollowTheDriverText: the answer ends with the driver's

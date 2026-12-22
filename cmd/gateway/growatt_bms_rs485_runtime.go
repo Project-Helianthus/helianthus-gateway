@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	modbus "github.com/Project-Helianthus/helianthus-modbus"
 	"github.com/Project-Helianthus/helianthus-modbusreg/growatt"
@@ -68,4 +69,17 @@ func (b *managedSidecarBindings) batteryCurrentRead(ctx context.Context, asset s
 		}
 	}
 	return hostSemanticCurrentRead(b.hostTree, hostStoragePack)(ctx, asset)
+}
+
+// storageCurrentRead is the typed storage read of one configuration. The host
+// assigns the asset of the battery instance and the driver takes no asset
+// operand, so the configured battery asset names that instance here.
+func (b *managedSidecarBindings) storageCurrentRead(config ebusgateway.Config) func(context.Context, string) (json.RawMessage, bool) {
+	battery := config.ModbusTCPConfig.GrowattBMSRS485
+	return func(ctx context.Context, asset string) (json.RawMessage, bool) {
+		if battery.Enabled && battery.AssetID != "" && asset == battery.AssetID {
+			asset = string(managedInstanceAsset(managedGrowattID))
+		}
+		return b.batteryCurrentRead(ctx, asset)
+	}
 }
