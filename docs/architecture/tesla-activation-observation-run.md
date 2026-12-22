@@ -2,7 +2,8 @@
 
 ## Status
 
-This page describes the gateway's `tesla-observe` subcommand: a NO_SEND
+This page describes the `tesla-observe` subcommand, which the modbusreg driver
+owns and the gateway reaches through its selected driver factory: a NO_SEND
 observation run for the Tesla Wall Connector Gen3 HSC family. The run produces
 local review input for the second-site
 [activation evidence worksheet](https://github.com/Project-Helianthus/helianthus-docs-modbus/blob/main/protocols/tesla/activation-evidence-worksheet.md).
@@ -29,8 +30,8 @@ only after the owner has reviewed a filled worksheet.
 
 ## Observation hook
 
-`internal/teslaobserve` owns one receive-only byte source per endpoint
-instance and follows the hook contract:
+The driver package `driver/evse/observe` owns one receive-only byte source per
+endpoint instance and follows the hook contract:
 
 - Inputs are explicit and checked before any byte is read: endpoint label
   (`[a-z0-9._-]`, never a path), opaque instance, expected nonzero
