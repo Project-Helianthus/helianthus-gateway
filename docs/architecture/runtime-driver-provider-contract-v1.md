@@ -2448,6 +2448,31 @@ discovery and observed traffic. The source hint and known bus members carry
 over, and adapter rollout totals accumulate across replacements for the same
 instance. The host fences publications from the retired generation.
 
+#### Driver of the build profile
+
+The default build adds one driver to the host: the Matter bridge of
+`helianthus-matterreg`, constructed by its public driver factory. The gateway
+binds the two options of that factory as flags, `-matter-library-enabled` and
+`-matter-endpoint-store`, and does not interpret them. The `nomatter` build
+defines neither flag.
+
+- **Off.** Without `-matter-library-enabled` the factory is not registered. The
+  host catalog has no instance of the driver.
+- **On.** The factory is registered after the other drivers, and its options
+  become one more declared host instance. The host plans, starts, recovers and
+  stops the bridge as it does every other instance. STOP, START and RESTART
+  use the host lifecycle controls, and the desired state is in the host
+  lifecycle store. A failed start leaves the instance `FAILED` under the
+  host's recovery policy. Other instances continue.
+- **Refused.** The factory refuses options without a store directory. The
+  gateway then reports a refused host instance with `CONFIG_INVALID`,
+  constructs no bridge and continues with its other drivers.
+
+The bridge reads SemReg through the session that the host gives it and sends
+operations through the scoped operations of that session. The gateway has no
+Matter projection, no feed and no route for it. The store directory belongs to
+the bridge, which keeps its fabrics there.
+
 #### Lending composition
 
 The earlier lending composition uses `runGatewayLifecycle` to install the
@@ -3109,7 +3134,7 @@ code that is not connected to that composition stays unavailable.
 | Growatt BMS RS-485 1xSxxP ESS V2.02 | When every `growatt-bms-rs485-*` configuration value is explicit and valid, `modbus_v1_growatt_bms_rs485_status_get` exposes the qualified native status and `semantic_v1_storage_growatt_current_get` publishes the accepted seven-fact Storage projection. The same detached SemReg report is available through mTLS GraphQL `SemanticStorageCurrent` and the Portal Storage endpoint when those surfaces are configured. | The endpoint owns serial opening, FC03 correlation, framing, immutable request/response ADU receipts, recovery, transport generation, and close. Gateway owns exact tuple/unit admission, stable asset/source/driver identity, serialized publication, and public routing; `helianthus-modbusreg` owns the four-slice observer and decoder. The semantic path is read-only, performs no Ah-to-kWh conversion, withholds `soft_starting`, and records explicit current, operating-state, and counter-continuity loss. No TCP dependency, scan, broadcast, retry loop, write, or control is introduced. |
 | Huawei EMMA acquisition, Growatt Protocol II, OutBack AXS, Fronius-specific status, and Tesla FC100/WC optional tools other than the retained current-limit read | Typed read/injected-provider contracts exist in the repository, but the production `gatewayModbusMCPProvider` does not implement their optional provider interfaces. | `unavailable` or `uncomposed` at this baseline. Later INT-07 composition must use exact qualified profile/version evidence. No write is inferred from a decoder, fixture, or provisional ACK/readback record. |
 | Gree CAN and Growatt CAN | No production provider is composed by this gateway baseline. | `unavailable` here. Receive-only registry readiness remains native evidence, not a gateway operation or transmit grant. |
-| Matter output | No production output binding is composed. | No read, write, or conformance claim. INT-13 owns the later versioned target mapping. |
+| Matter output | The default build registers the bridge of `helianthus-matterreg` with the SemReg host when `-matter-library-enabled` is set. The bridge serves the target mappings of that module and is off by default. The `nomatter` build has no such driver. | The host owns its lifecycle, see [Driver of the build profile](#driver-of-the-build-profile). The saved operator output binding is not applied. The bridge uses development attestation: no certification or conformance claim. |
 
 The exact currently registered profile-facing operation names relevant to this
 contract are:

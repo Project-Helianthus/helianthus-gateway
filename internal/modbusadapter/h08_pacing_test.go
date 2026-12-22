@@ -195,10 +195,10 @@ func TestH08PacingContendedAdmissionEndsWithCallerBound(t *testing.T) {
 			plan := h08ReadPlan(t)
 			var releaseOnce sync.Once
 			releaseWorker := func() { releaseOnce.Do(func() { close(endpoint.enqueueRelease) }) }
-			workerDone := make(chan error, 1)
+			workerDone := make(chan struct{})
 			go func() {
-				_, err := adapter.ExecuteRead(context.Background(), plan)
-				workerDone <- err
+				defer close(workerDone)
+				_, _ = adapter.ExecuteRead(context.Background(), plan)
 			}()
 			defer func() {
 				releaseWorker()
@@ -231,8 +231,8 @@ func TestH08PacingContendedAdmissionEndsWithCallerBound(t *testing.T) {
 				}
 			case <-time.After(time.Second):
 				releaseWorker()
-				<-callerDone
-				t.Error("caller remained blocked behind active worker after its deadline")
+				err := <-callerDone
+				t.Errorf("caller remained blocked behind active worker after its deadline: %v", err)
 			}
 			endpoint.mu.Lock()
 			defer endpoint.mu.Unlock()

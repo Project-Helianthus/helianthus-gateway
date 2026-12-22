@@ -195,7 +195,7 @@ func aa27Config(clock *aa27Clock, launcher *aa27Launcher, allocator *aa27Allocat
 	return Config{
 		Self:          aa27Self,
 		Executable:    "/opt/gateway/bin/gateway",
-		ProcessArgs:   []string{"/opt/gateway/bin/gateway", "-matter-library-enabled=true"},
+		ProcessArgs:   []string{"/opt/gateway/bin/gateway", "-synthetic-gateway-option=true"},
 		BaseEnv:       []string{"PATH=/usr/bin", "GOGC=50", "GOMEMLIMIT=2GiB", "GODEBUG=madvdontneed=1", "GOMAXPROCS=4", "LANG=C"},
 		Descriptors:   aa27Layout,
 		Runtime:       aa27Policy,
@@ -436,7 +436,7 @@ func TestAA27ParseChildArgvAcceptsOnlyTheExactPlan(t *testing.T) {
 	args := argv[1:]
 	cases := map[string][]string{
 		"flag alone":            {ChildFlag},
-		"trailing gateway flag": append(append([]string(nil), args...), "-matter-library-enabled"),
+		"trailing gateway flag": append(append([]string(nil), args...), "-synthetic-gateway-option"),
 		"missing field":         args[:len(args)-1],
 		"wrong selector":        append([]string{"--internal-other"}, args[1:]...),
 	}

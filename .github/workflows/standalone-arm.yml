@@ -1,0 +1,42 @@
+name: Standalone ARM builds
+on:
+  pull_request:
+    paths:
+      - '**/*.go'
+      - go.mod
+      - go.sum
+      - scripts/build_standalone_arm.sh
+      - tests/test_standalone_artifacts.py
+      - .github/workflows/standalone-arm.yml
+
+permissions:
+  contents: read
+
+jobs:
+  standalone-arm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python3 -m pip install pytest
+      - run: python3 -m pytest -q -p no:cacheprovider tests/test_standalone_artifacts.py
+      # The build script runs offline. The module list also needs the go.mod
+      # files of modules that the build itself does not download.
+      - name: Provision modules
+        run: |
+          go mod download
+          go list -m all > /dev/null
+      - run: scripts/build_standalone_arm.sh dist/standalone-arm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: standalone-arm
+          path: dist/standalone-arm/helianthus-gateway-*
+          if-no-files-found: error

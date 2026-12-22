@@ -67,8 +67,8 @@ func TestF19d_EscapeDecodedAA_TreatedAsData(t *testing.T) {
 	escapes := make([]bool, len(wire))
 	escapes[6] = true
 	// If CRC happens to also be 0xAA, mark it too; otherwise leave
-	// false (the byte isn't a SYN candidate so the flag doesn't
-	// matter for this test).
+	// false (the byte isn't a SYN candidate so the flag has no
+	// effect in this test).
 	if wire[8] == 0xAA {
 		escapes[8] = true
 	}

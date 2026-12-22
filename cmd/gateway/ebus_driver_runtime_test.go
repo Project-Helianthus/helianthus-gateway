@@ -874,8 +874,8 @@ func TestIssue851PassiveTapCloseFencesReadThatStartsAfterCloseSnapshot(t *testin
 		}
 	case <-time.After(250 * time.Millisecond):
 		_ = runtime.Stop(context.Background())
-		<-tapCloseDone
-		t.Fatal("PassiveBusTap.Close blocked on read admitted after stable Close")
+		err := <-tapCloseDone
+		t.Fatalf("PassiveBusTap.Close blocked on read admitted after stable Close: %v", err)
 	}
 	select {
 	case <-passive.readStarted:

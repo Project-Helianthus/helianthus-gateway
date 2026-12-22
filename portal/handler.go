@@ -848,16 +848,16 @@ func (ss *snapshotStore) latestTwo() (SnapshotEnvelope, SnapshotEnvelope, bool) 
 	from := ss.items[len(ss.items)-2]
 	to := ss.items[len(ss.items)-1]
 	return SnapshotEnvelope{
-			ID:         from.ID,
-			Label:      from.Label,
-			CapturedAt: from.CapturedAt,
-			Payload:    cloneMap(from.Payload),
-		}, SnapshotEnvelope{
-			ID:         to.ID,
-			Label:      to.Label,
-			CapturedAt: to.CapturedAt,
-			Payload:    cloneMap(to.Payload),
-		}, true
+		ID:         from.ID,
+		Label:      from.Label,
+		CapturedAt: from.CapturedAt,
+		Payload:    cloneMap(from.Payload),
+	}, SnapshotEnvelope{
+		ID:         to.ID,
+		Label:      to.Label,
+		CapturedAt: to.CapturedAt,
+		Payload:    cloneMap(to.Payload),
+	}, true
 }
 
 func cloneMap(payload map[string]any) map[string]any {

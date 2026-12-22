@@ -181,11 +181,11 @@ func (mb *b503DispatcherMockBus) Send(ctx context.Context, frame protocol.Frame)
 	mb.mu.Lock()
 	defer mb.mu.Unlock()
 	if len(frame.Data) >= 2 {
-		key := string([]byte{frame.Data[0], frame.Data[1]})
-		if e, ok := mb.errByPrefix[key]; ok {
+		key := frame.Data[:2]
+		if e, ok := mb.errByPrefix[string(key)]; ok {
 			return nil, e
 		}
-		if r, ok := mb.respByPrefix[key]; ok {
+		if r, ok := mb.respByPrefix[string(key)]; ok {
 			out := cloneFrame(*r)
 			return &out, nil
 		}
