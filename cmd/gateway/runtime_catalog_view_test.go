@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
@@ -12,10 +14,20 @@ import (
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 )
 
+// identifiedStatePath returns a state file that holds a synthetic instance GUID.
+func identifiedStatePath(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "runtime_state.json")
+	if err := os.WriteFile(path, []byte(`{"schema_version":1,"meta":{"instance_guid":"`+rccGUID+`","written_at":"2001-02-03T04:05:06Z"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func newRuntimeCatalogSidecar(t *testing.T, id runtimecontrol.DriverID, enabled bool) *runtimecontrol.Service {
 	t.Helper()
 	ctx := context.Background()
-	store := runtimestate.New(runtimestate.Options{Path: ctlStatePath(t)})
+	store := runtimestate.New(runtimestate.Options{Path: identifiedStatePath(t)})
 	if _, err := store.Load(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +187,7 @@ func TestRuntimeCatalogConcurrentObservations(t *testing.T) {
 	sidecarStart := service.List()
 	declarations := &declaredInstanceSnapshots{
 		refs: map[runtimecontrol.DriverID]life.Ref{hostID: ref}, watch: source.watch,
-		primary: &driverInstanceView{id: primaryID, ref: ref, lent: func(string) bool { return false }},
+		primary: &driverInstanceView{id: primaryID, ref: ref},
 	}
 	publish := func(attempt int) {
 		source.publish([]life.DriverStatus{{

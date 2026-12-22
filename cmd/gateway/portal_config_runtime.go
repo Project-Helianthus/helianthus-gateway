@@ -29,7 +29,7 @@ import (
 // compiled set, independent of registration outcomes, so a refused
 // registration never invalidates an accepted record. The record requires
 // exactly this set, so changing it needs a documented, supported record migration.
-var portalConfigDriverIDs = []runtimecontrol.DriverID{primaryEBusDriverID, managedEEBusID, managedGrowattID, managedSunSpecID}
+var portalConfigDriverIDs = []runtimecontrol.DriverID{primaryHeatingDriverID, managedEEBusID, managedGrowattID, managedSunSpecID}
 
 // portalConfigRecordFile is the store's record inside the host-owned root.
 const portalConfigRecordFile = "portal-config.json"
@@ -102,7 +102,7 @@ func openGatewayPortalConfigRuntime(cfg ebusgateway.Config) *gatewayPortalConfig
 // private eeBUS descriptor seam itself, which constructs nothing.
 func portalConfigHostEnabled(cfg ebusgateway.Config, id runtimecontrol.DriverID) bool {
 	switch id {
-	case primaryEBusDriverID:
+	case primaryHeatingDriverID:
 		return true
 	case managedEEBusID:
 		return managedEEBusDescriptor(cfg, runtimecontrol.SourceID(managedEEBusID)).Disposition == runtimecontrol.DispositionEnabled

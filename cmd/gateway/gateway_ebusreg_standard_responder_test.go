@@ -11,18 +11,10 @@ import (
 )
 
 type responderFactoryFixture struct {
-	lent          bool
-	ownershipErr  error
-	document      []byte
-	present       bool
-	lookupErr     error
-	ownershipKeys []string
-	lookupKeys    []string
-}
-
-func (factory *responderFactoryFixture) Lent(key string) (bool, error) {
-	factory.ownershipKeys = append(factory.ownershipKeys, key)
-	return factory.lent, factory.ownershipErr
+	document   []byte
+	present    bool
+	lookupErr  error
+	lookupKeys []string
 }
 
 func (factory *responderFactoryFixture) responderCapability(key string) ([]byte, bool, error) {
@@ -51,7 +43,7 @@ func TestInstallResponderCapabilityClearsUnavailableAnswer(t *testing.T) {
 		wantLog string
 	}{
 		{"missing factory", nil, "responder capability factory unavailable"},
-		{"unplanned primary", &responderFactoryFixture{ownershipErr: errors.New("instance was not planned")}, "instance was not planned"},
+		{"unplanned primary", &responderFactoryFixture{lookupErr: errors.New("instance was not planned")}, "instance was not planned"},
 		{"no row", &responderFactoryFixture{}, "transport protocol \"fixture-unpublished\" does not canonicalize"},
 		{"lookup error", &responderFactoryFixture{document: []byte(document), present: true, lookupErr: errors.New("fixture lookup failed")}, "fixture lookup failed"},
 		{"malformed JSON", &responderFactoryFixture{document: []byte("{"), present: true}, "decode responder capability"},
@@ -61,35 +53,32 @@ func TestInstallResponderCapabilityClearsUnavailableAnswer(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			seed := &responderFactoryFixture{document: []byte(document), present: true}
-			installGatewayResponderCapability(*surface.cfg, surface.gateway, seed, false)
-			assertResponderLookup(t, seed, true)
+			installGatewayResponderCapability(*surface.cfg, seed)
+			assertResponderLookup(t, seed)
 			assertInstalled(t, public)
-			assertResponderLookup(t, seed, true)
+			assertResponderLookup(t, seed)
 
 			output.Reset()
 			var factory responderCapabilityFactory
 			if tc.factory != nil {
 				factory = tc.factory
 			}
-			installGatewayResponderCapability(*surface.cfg, surface.gateway, factory, false)
+			installGatewayResponderCapability(*surface.cfg, factory)
 			assertInstalled(t, "")
 			if !strings.Contains(output.String(), omitted) || !strings.Contains(output.String(), tc.wantLog) {
 				t.Fatalf("diagnostic = %q, want %q and %q", output.String(), omitted, tc.wantLog)
 			}
 			if tc.factory != nil {
-				assertResponderLookup(t, tc.factory, tc.factory.ownershipErr == nil)
+				assertResponderLookup(t, tc.factory)
 			}
 		})
 	}
 }
 
-func assertResponderLookup(t *testing.T, factory *responderFactoryFixture, wantDocument bool) {
+func assertResponderLookup(t *testing.T, factory *responderFactoryFixture) {
 	t.Helper()
-	if keys := factory.ownershipKeys; len(keys) != 1 || keys[0] != "primary" {
-		t.Fatalf("ownership keys = %v, want [primary]", keys)
-	}
-	if keys := factory.lookupKeys; wantDocument && (len(keys) != 1 || keys[0] != "primary") || !wantDocument && len(keys) != 0 {
-		t.Fatalf("document keys = %v, want lookup of primary = %t", keys, wantDocument)
+	if keys := factory.lookupKeys; len(keys) != 1 || keys[0] != "primary" {
+		t.Fatalf("document keys = %v, want [primary]", keys)
 	}
 }
 

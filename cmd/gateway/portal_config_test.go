@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 	"io"
 	"net"
 	"net/http"
@@ -126,7 +127,7 @@ func TestPortalConfigShutdownReleasesWriterWithOpenWebSocket(t *testing.T) {
 		defer func() { _ = conn.Close() }()
 		_, _, _ = conn.ReadMessage()
 	})
-	server, _, err := startHTTPControlPlaneListener(context.Background(), cfg, mux, nil, nil, nil, store)
+	server, _, err := startHTTPControlPlaneListener(context.Background(), cfg, mux, nil, nil, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +180,7 @@ func testPortalConfigComposition(t *testing.T, production bool) {
 			cfg.PortalConfigRoot = root
 			cfg.HTTPAddr = net.JoinHostPort(net.IPv6loopback.String(), "8080")
 			registry := runtimecontrol.NewRegistry(nil)
-			descriptor, err := newEBusPrimaryDescriptor(runtimecontrol.NativeContractRef{Owner: "example.org/native", Contract: "synthetic", Version: "synthetic"}, ctlSource, newEBusPrimaryLifecycleAdapter(cfg))
+			descriptor, err := newEBusPrimaryDescriptor(runtimecontrol.NativeContractRef{Owner: "example.org/native", Contract: "synthetic", Version: "synthetic"}, "source:ebus-primary-synthetic", unavailablePrimaryLifecycle())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -249,7 +250,7 @@ func testPortalConfigComposition(t *testing.T, production bool) {
 				if view.Desired != nil || view.Error == nil || view.Error.Code != "invalid_record" {
 					t.Fatalf("failed-load view: %+v", view)
 				}
-				record := portalconfig.Record{Format: portalconfig.Format, Revision: "0", Drivers: []portalconfig.Driver{{ID: string(primaryEBusDriverID), Enabled: true}}}
+				record := portalconfig.Record{Format: portalconfig.Format, Revision: "0", Drivers: []portalconfig.Driver{{ID: string(primaryHeatingDriverID), Enabled: true}}}
 				body, err := json.Marshal(record)
 				if err != nil {
 					t.Fatal(err)
@@ -261,10 +262,10 @@ func testPortalConfigComposition(t *testing.T, production bool) {
 				}
 				return
 			}
-			if view.Desired == nil || len(view.Desired.Drivers) == 0 || view.Desired.Drivers[0].ID != string(primaryEBusDriverID) || !view.Desired.Drivers[0].Enabled || view.Desired.Sharing != (portalconfig.Sharing{}) || view.Desired.AdapterProxy || view.Desired.OutputBindings.Matter {
+			if view.Desired == nil || len(view.Desired.Drivers) == 0 || view.Desired.Drivers[0].ID != string(primaryHeatingDriverID) || !view.Desired.Drivers[0].Enabled || view.Desired.Sharing != (portalconfig.Sharing{}) || view.Desired.AdapterProxy || view.Desired.OutputBindings.Matter {
 				t.Fatalf("host seed: %+v", view.Desired)
 			}
-			wantDrivers := []portalconfig.Driver{{ID: string(primaryEBusDriverID), Enabled: true}}
+			wantDrivers := []portalconfig.Driver{{ID: string(primaryHeatingDriverID), Enabled: true}}
 			if production {
 				wantDrivers = append(wantDrivers,
 					portalconfig.Driver{ID: string(managedEEBusID)},
@@ -367,7 +368,7 @@ func TestPortalConfigListenerFailureReleasesWriter(t *testing.T) {
 	cfg.PortalConfigRoot = t.TempDir()
 	cfg.HTTPAddr = "invalid-listen-address"
 	store := openGatewayPortalConfig(cfg, nil)
-	if _, _, err := startHTTPControlPlaneListener(context.Background(), cfg, http.NewServeMux(), nil, nil, nil, store); err == nil {
+	if _, _, err := startHTTPControlPlaneListener(context.Background(), cfg, http.NewServeMux(), nil, nil, store); err == nil {
 		t.Fatal("invalid listener address accepted")
 	}
 	reopened := openGatewayPortalConfig(cfg, nil)
@@ -381,7 +382,7 @@ func TestPortalConfigDisabledDriverSeed(t *testing.T) {
 	cfg := ebusgateway.DefaultConfig()
 	cfg.PortalConfigRoot = t.TempDir()
 	registry := runtimecontrol.NewRegistry(nil)
-	descriptor, err := newEBusPrimaryDescriptor(runtimecontrol.NativeContractRef{Owner: "example.org/native", Contract: "synthetic", Version: "synthetic"}, ctlSource, newEBusPrimaryLifecycleAdapter(cfg))
+	descriptor, err := newEBusPrimaryDescriptor(runtimecontrol.NativeContractRef{Owner: "example.org/native", Contract: "synthetic", Version: "synthetic"}, "source:ebus-primary-synthetic", unavailablePrimaryLifecycle())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -431,7 +432,7 @@ func testPortalConfigRetainsWriterUntilRequestDrains(t *testing.T, listen bool) 
 	})
 	server := &http.Server{Addr: "gateway.test", Handler: &httpControlPlaneHandler{Handler: mux, closeResources: func() { _ = store.Close() }}}
 	if listen {
-		server, _, err = startHTTPControlPlaneListener(context.Background(), cfg, mux, nil, nil, nil, store)
+		server, _, err = startHTTPControlPlaneListener(context.Background(), cfg, mux, nil, nil, store)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -619,7 +620,7 @@ func TestPortalConfigDefaultHTTPBindingPUT(t *testing.T) {
 	cfg := ebusgateway.DefaultConfig()
 	cfg.PortalConfigRoot = t.TempDir()
 	registry := runtimecontrol.NewRegistry(nil)
-	descriptor, err := newEBusPrimaryDescriptor(runtimecontrol.NativeContractRef{Owner: "example.org/native", Contract: "synthetic", Version: "synthetic"}, ctlSource, newEBusPrimaryLifecycleAdapter(cfg))
+	descriptor, err := newEBusPrimaryDescriptor(runtimecontrol.NativeContractRef{Owner: "example.org/native", Contract: "synthetic", Version: "synthetic"}, "source:ebus-primary-synthetic", unavailablePrimaryLifecycle())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -779,7 +780,7 @@ func TestPortalConfigHTTPListenerBind(t *testing.T) {
 			// semantics as the fixed-port plan tested above.
 			endpoint := net.JoinHostPort(host, "0")
 			cfg.HTTPAddr, _ = gatewayPortalHTTPAddress(endpoint)
-			server, _, err := startHTTPControlPlaneListener(context.Background(), cfg, http.NewServeMux(), nil, nil, nil)
+			server, _, err := startHTTPControlPlaneListener(context.Background(), cfg, http.NewServeMux(), nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -801,4 +802,11 @@ func TestPortalConfigHTTPListenerBind(t *testing.T) {
 			}
 		})
 	}
+}
+
+// unavailablePrimaryLifecycle constructs no runtime.
+func unavailablePrimaryLifecycle() runtimecontrol.LifecycleAdapter {
+	return runtimecontrol.NewAdapter(func(context.Context, runtimecontrol.Construction) (drivermanager.Runtime, error) {
+		return nil, drivermanager.ErrUnavailable
+	})
 }

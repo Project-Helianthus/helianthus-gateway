@@ -524,9 +524,8 @@ the S0 slice of the registration companion
 registry with coherent list/get reads, and the typed lifecycle-adapter seam
 (`NewAdapter` over a factory returning a `drivermanager.Runtime`). By itself
 it performs no construction, desired-state persistence, lifecycle control or
-runtime composition (see the lending composition under S4/S6/S7 for the
-registration of `ebus.primary`), and it imports only the standard
-library and `internal/drivermanager`.
+runtime composition (see S4/S6/S7 for the owner of `ebus.primary`), and it
+imports only the standard library and `internal/drivermanager`.
 
 `Register` validates a whole batch, disabled entries included, and installs it
 in one step or not at all. Per descriptor, in order: format, `DriverID`,
@@ -713,7 +712,7 @@ section described before the D3 amendment is withdrawn. Package
 [`internal/runtimecontrol`](https://github.com/Project-Helianthus/helianthus-gateway/tree/main/internal/runtimecontrol) implements the
 S1/S2.1/S5/S6.1 slice of the lifecycle page as an internal `Service`. It
 performs no endpoint I/O of its own and has no authentication (D4). S4/S6/S7
-describes its registration in the lending composition. The ordinary MCP
+describes the composition. The ordinary MCP
 adapter below (S2/D4 ordinary MCP lifecycle tools) is its only external
 surface. The service imports only the standard library and
 `internal/drivermanager`.
@@ -2302,10 +2301,9 @@ new cleanup reservation and never releases the consumed generation for reuse.
 
 ### S4 manager-to-hub bridge (implemented callable composition)
 
-This subsection records the implemented S4/A3/A4 bridge of the
-[helianthus-docs runtime driver lifecycle](https://github.com/Project-Helianthus/helianthus-docs/blob/main/architecture/runtime-driver-lifecycle.md)
-for the lifecycle-only `ebus.primary` driver. The next subsection records
-how process startup installs it.
+This subsection records the DriverManager side of the S4/A3/A4 bridge of the
+[helianthus-docs runtime driver lifecycle](https://github.com/Project-Helianthus/helianthus-docs/blob/main/architecture/runtime-driver-lifecycle.md).
+The next subsection records the owner of the `ebus.primary` driver.
 
 DriverManager hooks (`internal/drivermanager`):
 
@@ -2341,75 +2339,9 @@ DriverManager hooks (`internal/drivermanager`):
    therefore attach to a manager that was composed elsewhere. `Watch` returns
    a snapshot and a channel that closes at the next observed transition.
 
-The `ebus.primary` bridge (`cmd/gateway`, `ebusControlRuntime`) implements the
-service's `LifecycleExecutor`:
-
-1. `Prepare` admits the configured source's inert first hub epoch at
-   generation 1 before any endpoint is constructed, including when desired
-   state is `STOPPED`. It declares no asset, so the epoch barrier is empty and
-   complete. The source identity and the native contract reference are
-   supplied by the caller and are required. No placeholder is installed and
-   no identity is derived from an endpoint.
-2. Correlation. Each service correlation becomes a full key: `DriverID`,
-   `SourceID`, source epoch, driver generation and the operation's lifecycle
-   sequence. The service correlation carries no `SourceID` yet, so the bridge
-   binds the one configured source. A different driver or source is refused.
-   The first START of the incarnation claims the inert epoch. A new epoch
-   after a fenced predecessor requires proven native close and the
-   predecessor's hub retirement, and then admits exactly one hub-native
-   successor through `AdmitSuccessor`. The successor carries an opaque
-   operation identity derived from the key, so repeated or concurrent calls
-   for one operation resolve to that one successor. A repeated `Start` of the
-   same key joins the start in flight or returns its recorded result. It
-   never calls DriverManager again, so no native budget is renewed. A late or
-   stale key (another epoch, generation or sequence) and a key whose STOP
-   arrived before it bound are refused before any hub or native work.
-3. Admission. The bridge calls `StartAsync` once per accepted operation and
-   reports success only when DriverManager published `RUNNING` for a native
-   generation that the hold mapped to this epoch. On the first admission of
-   an epoch, the hold checks that the claimed hub generation is live; a
-   mismatch fails closed (LIFE-10). On a manager-driven retry or failure
-   replacement, the hold keeps the epoch, fences the old driver generation
-   and activates the next one through `Fence` and `Activate`, outside manager
-   locks and with admission still held. The explicit
-   `{key, native generation}` mapping is recorded before admission. Driver
-   generation restarts at 1 in every epoch, while native generation is
-   process monotonic. Mappings are process-local and historical after process
-   loss. Executor errors are closed and non-retryable (`ReasonCode` only), so
-   the service never adds a second native retry loop. A failed start fences
-   the epoch and requests the manager-owned close on the bridge's independent
-   cleanup deadline before it returns, so nothing stays open.
-4. Stop. `Stop` fences the epoch at once, which immediately rejects late
-   construction, health and publication. It then runs two independent
-   obligations. The native one is one manager-owned `StopWithReport`, which
-   repeated calls join and which revokes leases, B503 issuance and proxy
-   readiness at the manager's existing withdrawal boundary. The semantic one
-   is hub `RetireEpoch` of the asset-free epoch, run once the withdrawal
-   fence is visible. Neither obligation waits for the other's success.
-   `NativeClosed` reports only a proven close class. `UNCONFIRMED`
-   quarantines the bridge and blocks every successor whatever the epoch.
-   `INTERNAL_ERROR` is retried by the next `Stop`. A retirement failure keeps
-   the epoch unretired, which blocks succession, and the next `Stop` or
-   succession retries it.
-5. Views and gates. `View`, `Admitted`, `PublicationHandle` and
-   `ReportFailure` read one manager snapshot, so admission and observed
-   `RUNNING` are visible together. Semantic capabilities are always empty.
-   Native capabilities are the manager's effective invocation gates, reported
-   only while the exact key is admitted. The lifecycle-only source publishes
-   nothing. The publication gate exists so that a stale key never obtains a
-   live handle. The hub seam has no declaration, transaction or withdrawal
-   method.
-
-LIFE applicability for this asset-free adapter: LIFE-01–LIFE-10 and the A2
-rows LIFE-05, LIFE-25, LIFE-26, LIFE-31 and LIFE-32 have named fake-endpoint
-tests. The bridge tests and the J10 service tests together cover LIFE-02.
-The rows that need semantic assets, staged activation batches, per-asset
-cursors or shared assets (LIFE-14–LIFE-24 and LIFE-27–LIFE-30, LIFE-22
-included) do not apply to an asset-free source. They stay with the first
-family migration that declares assets. Executor-originated observations
-reach the service through `Service.ObserveNative`, described with the shell
-integration below, so a manager-driven `BACKOFF`, retry or terminal `FAILED`
-after `RUNNING` is visible in the service view as well as the bridge view.
+The gateway composes these hooks for its managed sidecars. The eBUS driver
+module owns the native attempts, retries and close reports of the primary
+instance, and the SemReg host owns its epochs.
 
 ### S4/S6/S7 shell integration
 
@@ -2447,273 +2379,6 @@ the instance rebuilds its registry, bus views and session counters from startup
 discovery and observed traffic. The source hint and known bus members carry
 over, and adapter rollout totals accumulate across replacements for the same
 instance. The host fences publications from the retired generation.
-
-#### Lending composition
-
-The earlier lending composition uses `runGatewayLifecycle` to install the
-bridge, the desired-state service and the generation task runner.
-
-Composition order (before any eBUS endpoint, before the HTTP shell):
-
-1. The configured source of `ebus.primary` is derived from its `DriverID`
-   and the configured owner identity, the persisted instance GUID, as a
-   hub-native source identifier. It never uses an endpoint, address,
-   connection handle or discovery result. The native contract reference
-   names the public eBUS transport module, its `transport.DriverRuntime`
-   contract and the exact module version linked into the binary. When the
-   build records no exact version (a workspace build reports a devel
-   version, or a Replace directive substitutes the module), the reference
-   names the module path with the `devel` marker, registration is admitted
-   and status presents the reference verbatim. A process without an instance
-   GUID has no source identity: `ebus.primary` is withheld and presented
-   `FAILED`, and no placeholder is installed.
-2. The bridge binds its DriverManager hooks to the existing manager before
-   anything can start it. Then the descriptor is validated, frozen and
-   registered in the shared production registry (southbound, lifecycle-only,
-   one source, no hooks), alongside the managed sidecar descriptors.
-   The accepted configured selection determines its enabled disposition.
-3. The configured drivers are registered in the durable store: the one-time
-   seed when no control state exists and an instance GUID is persisted, a
-   mark-only registration otherwise. A failed load disposition (corrupt,
-   unreadable, unsupported or locked control state, or a missing GUID for
-   the seed) writes nothing and presents `FAILED`. A disabled configured
-   disposition wins over durable desired state and never rewrites it.
-4. The service starts. Its recovery step first restores committed D5
-   material: through a managed recovery adapter when the composition has
-   one; with no managed owner, committed material fails the drivers it names
-   closed and stays committed unchanged. Only then is each driver that
-   restoration did not withhold prepared: for `ebus.primary`, the inert hub
-   admission with an empty, complete epoch barrier, also when desired state
-   is `STOPPED`. Then the reconcilers start. When durable intent is
-   `RUNNING`, startup waits, within a short bound, until the reconciler's
-   first native start reached DriverManager, never for `RUNNING`.
-
-The production composition has no managed semantic asset, so it uses the
-lifecycle-only recovery adapter. The bridge from the store to the service's
-`Store` seam lives in `cmd/gateway`, because `internal/runtimecontrol` may not
-import the store or the hub.
-
-Single startup owner. The historical unconditional DriverManager start and
-the one-shot wait for the first `RUNNING` generation are removed. Only the
-service's reconciliation, through the bridge, starts, stops or replaces the
-eBUS generation; DriverManager stays the only native retry owner. No
-composition failure is a process error: HTTP, health, MCP, GraphQL and status
-start when eBUS is stopped, starting, failing, withheld or failed to load.
-
-Executor. The service's executor for `ebus.primary` is the bridge plus the
-task runner:
-
-1. `Start` consults the runner first. While a predecessor generation's tasks
-   are `DRAINING` (fenced, not joined), one bounded join is attempted. A drain
-   that outlives it refuses the start with `DEPENDENCY_UNAVAILABLE`, so no
-   successor is started; the start can be requested again once the drain
-   joined.
-2. `Stop` fences the runner's generation before the bridge's own STOP fence,
-   outside every bridge and manager lock, so no effect of the stopped
-   generation lands after the bridge fences. The admitted mutation source is
-   withdrawn at the same point. The bridge then runs the two independent
-   obligations, and the tasks get one bounded drain. A generation that does
-   not join stays `DRAINING` with its pending names.
-3. Task synchronization runs after every start and stop and on every
-   DriverManager change, so a manager-driven same-epoch replacement, a loss
-   of admission or a late admission is reconciled without a lifecycle
-   decision. A generation that is not yet admitted is simply retried on the
-   next change.
-
-Generation tasks. A task set is owned by the full admitted generation key:
-`DriverID`, `SourceID`, epoch and driver generation must be set, plus the
-native-generation mapping. The lifecycle sequence may be 0: it names the
-untyped process-start attempt of durable desired `RUNNING`, which has no
-typed work slot, and the epoch plus the process-monotonic native generation
-keep the key unique. The post-start eBUS steps run as four ordered,
-start-critical tasks (source admission, semantic surface, startup scan,
-passive observe-first) once per admitted generation: current-session source validation and admission (default
-policy, configured source, passive advisory warmup, or static and override
-admission), the startup discovery scan, the M5 revalidation loop, background
-full scanning and the passive promotion loop. A later START from `STOPPED`
-and a manager-driven replacement rerun them. The task reuses the existing
-native selection, scan, revalidation, background scan and promotion
-functions. Every effect it installs, such as the admitted mutation source,
-goes through the generation scope, and the goroutines it starts are joined
-with the generation. Process-scoped consumers are created once, by the first
-admitted generation, and survive stopped periods: the semantic poller and
-its writers, the passive reconstructor and listener, the address-table
-inserter subscription and the promoter. Their I/O through the stable
-transport reports unavailability while no generation is admitted. A task
-failure is logged with its native generation and never starts, restarts or
-replaces a generation. A failed start-critical task (for example the passive
-reconstructor start or the passive shadow attach) keeps the shell and the native generation up, skips its dependent
-tasks and is presented on the adapter status as `degraded`; MCP names the
-task in the adapter status `condition`. Best-effort work (revalidation,
-background scanning, passive promotion) runs as joined helpers that log and
-continue. The startup discovery scan loop reports its completion through the
-scan signals, and the generation is not joined before that loop returned.
-
-Status (S6). Daemon status keeps describing the process. Adapter status
-follows current native admission from the cached DriverManager snapshot, with
-no endpoint I/O. While a generation is admitted (`RUNNING` or `DEGRADED`) the
-historical projection applies. While `STOPPED` or `DISABLED` the adapter
-reports `stopped`, and while starting, backing off, stopping or failed it
-reports `unavailable`; an admitted generation with a failed start-critical
-task reports `degraded`. The retained firmware version stays visible unchanged
-as identity evidence. MCP and GraphQL use the same projection. The admitted
-initiator address and proxy readiness keep deriving from live DriverManager
-admission (proxy `DISABLED`/`DEGRADED`/`READY`).
-
-Retained evidence (S7). Bus observability, identification evidence and the
-active/passive deduplicator stay process-scoped. STOP, START and RESTART
-neither move, clear nor reset them. Capture pauses while no generation is
-admitted, and existing records keep their identity, provenance and age.
-
-Process exit closes mutation admission first: the service accepts no further
-decision and its reconcilers stop without writing. Durable desired `RUNNING`
-or `STOPPED` and in-flight work stay exactly as committed, and no STOP
-operation is synthesized. The generation tasks are then fenced and joined
-(bounded) before the shell and the process consumers are torn down, and
-DriverManager shuts the native generation down through its existing owner.
-Cached list and get views stay readable until teardown.
-
-A manager-driven same-epoch replacement is admitted by the bridge's
-admission hold only after the predecessor generation's tasks joined: the
-hold withdraws them (fence, one bounded join) and refuses while they drain,
-as a retryable dependency failure that DriverManager retries within its own
-budget.
-
-Manager-owned recovery after `RUNNING`. When a generation reports its own
-loss (the adapter-direct mux delegates a terminal read error or the AM27
-blackhole, the proxy listener fails, or a consumer call finds the provider
-transport closed), DriverManager withdraws the generation and runs the
-`ebus.primary` retry policy. Five fast replacement attempts come first: the
-first after one second, each further delay doubled up to thirty seconds.
-While the driver is desired `RUNNING` the series then never ends by itself:
-the persistent phase restarts at one second and doubles up to five minutes.
-Every delay carries 20% jitter and is clamped to its phase's bounds, so a
-delay on the cap lies between four and five minutes. The proxy class reaches
-the same owner and follows the same policy. The AM27 threshold itself is
-unchanged.
-
-Only a retryable failure continues the series: a dial failure, a timeout, a
-closed or refused endpoint, a refused admission while the predecessor's
-tasks drain, and every answer of the peer. A failed INIT handshake (the
-adapter answers with features that do not confirm the requested ones, rejects
-INIT or drops the connection) and a malformed adapter payload are the peer's
-answer: a degraded or restarting adapter produces them, so they never prove a
-local configuration error. A failure that retrying cannot heal ends the
-series `FAILED` with its own reason, and these are limited to conditions that
-are provably local: a configuration that local validation rejected before any
-dial as `CONFIG_INVALID` (an endpoint that does not normalize, a missing
-network or address, a protocol the gateway cannot open over the configured
-network, an adapter-direct option that does not parse), a lifecycle identity
-mismatch (the hub source no longer carries the epoch and generation the
-bridge holds) as `INTERNAL_ERROR`, an unavailable or superseded runtime as
-`PROVIDER_UNAVAILABLE`, and an unconfirmed close as `CLOSE_UNCONFIRMED` with
-quarantine. The proxy class runs the same validation before its dial, so a
-failure after the dial is always the peer's. An explicit `STOP` ends the
-series with `STOPPED`. An operator `RESTART`, also one during a backoff wait,
-cancels the wait at once and opens a new epoch whose next failure series
-starts again with the full fast budget.
-`RETRY_EXHAUSTED` is not reached by `ebus.primary`.
-
-An injected transport is a one-shot resource: the factory cannot reconstruct
-it after consumption. If its INIT fails, the first attempt ends terminally
-with `PROVIDER_UNAVAILABLE`, preserving the INIT cause without scheduling a
-retry. This does not classify the peer's answer as invalid configuration.
-
-Opening START admitted into recovery. The opening START of an epoch (process
-start, `START` after `STOP`, `RESTART`) runs under the service's
-per-operation budget of thirty seconds, and that budget bounds only its first
-attempt. When the first attempt fails for a retryable reason (a dial failure,
-a timeout, a closed transport, a failed INIT handshake), DriverManager
-schedules the first retry of a persistent series, and the bridge admits the
-START into that recovery at the first manager snapshot that shows it:
-`BACKOFF` with `RETRY_SCHEDULED`, the schedule, a persistent series
-(`RetrySnapshot.Persistent`), desired `RUNNING`, and a manager revision after
-the bridge dispatched this epoch's start.
-`Start` then returns `runtimecontrol.RecoveringStart` with that `BACKOFF`.
-The service admits the epoch like a `RUNNING` one: the slot completes, the
-cleanup obligations pass to the admitted generation, so `STOP` and
-`RESTART` withdraw it, and a repeated `START` is a no-op. The service
-publishes the `BACKOFF` with its schedule instead of `RUNNING`. From then on
-the recovery is the one described above: the same policy and terminal set,
-the same forwarded transitions, the same view and the same log lines. The
-failed start is logged with its class, cause text and the schedule, and each
-retry is a recovery attempt whose first reason is the failed start's class.
-The first successful construction is admitted as the epoch's generation, and
-`RUNNING` reaches the service as a native observation. A terminal class
-still fails the START with its own reason, because DriverManager publishes
-`FAILED` for it and never schedules a retry. A first attempt that is still in
-flight when the budget ends fails the START as before. A `RecoveringStart`
-whose observation the service cannot admit is a failed start: its generation
-is withdrawn. Drivers with a bounded policy are unchanged: their retries
-stay within the opening START's budget.
-
-The gateway logs the loss with its closed trigger category and the schedule,
-every visible `BACKOFF` with the next attempt's number, due time (UTC), delay
-and phase, every replacement attempt with its number, phase and reason (the
-trigger, then the previous attempt's error class), every failed attempt with
-its closed error class and cause text, and the admitted recovered generation.
-A failed attempt whose connection reached the INIT handshake also carries the
-handshake outcome: `handshake=(init_attempts=N, features_seen=..., payload_class=...)`
-names the INIT attempts made inside the construction (the adapter-direct
-multiplexer retries INIT up to five times, the proxy class sends one), the
-features byte of every answer that did not confirm the requested features,
-and the payload class of every INIT attempt that failed (`invalid_payload`,
-`timeout`, `transport_closed`, `adapter_host_error`, `adapter_reset` or
-`failed`). The class of a rejected configuration is `config_rejected`, and
-it never carries a handshake. A failed start outside a recovery series is
-logged the same way. The cause text is the innermost cause of the failure
-(the socket call and its errno, a resolver's verdict, an i/o timeout or a
-protocol sentinel). The wrapping that names the dialed address is dropped,
-anything address-like that remains is redacted, and the text is bounded to
-one line, so no line names an endpoint.
-
-The gateway's manager watch forwards these manager-driven transitions to the
-service through `Service.ObserveNative`, once the epoch's opening START has
-succeeded or was admitted into recovery: `BACKOFF` with `RETRY_SCHEDULED`
-and its schedule (the ordinal of the next attempt within the failure series
-and its due time), a retry
-`STARTING`, the recovered `RUNNING` or `DEGRADED` generation, and the
-terminal `FAILED` of a failure that retrying cannot heal (or
-`CLOSE_UNCONFIRMED` with quarantine). The service's own reconciler applies
-such an observation only while the driver has no work slot, no held decision
-and no attempt in flight, and only for the source epoch and driver generation
-of the admitted generation. A stale or foreign observation is dropped.
-`STOPPING`, `STOPPED` and `DISABLED` are never accepted from an executor, and
-a schedule is accepted only with `BACKOFF`, with both of its fields set. An
-observation changes no desired state, slot, budget or cleanup obligation, so
-a `FAILED` generation is still withdrawn by a later `STOP` or `RESTART`. A
-quarantining observation blocks admission like a service-observed unconfirmed
-close. As a result `helianthus_runtime_list`, `helianthus_runtime_get` and
-the Portal driver readback leave `RUNNING` as soon as the transport is lost.
-They never show `RUNNING` over a closed transport. The service view's
-`DriverStatus` carries the schedule as `NextAttempt` and `NextAttemptUTC`
-while it shows that `BACKOFF`, together with the failure that scheduled the
-retry (`LastFailureClass` and `LastFailureCause`), and zero values in every
-other state; service events stay categorical and do not carry them. The
-failure comes from DriverManager: its classifier attaches a `FailureDetail`
-(a closed class and a cause text) to the failure of a start or replacement
-attempt, and the loss reporter attaches the closed trigger of a lost
-connection. The manager stores it in `RetrySnapshot.LastFailure` with the
-schedule and never interprets it, so it takes no part in any retry decision.
-The class maps from the error categories of the recovery log: a failed dial
-(`dial_refused`, `dial_unreachable`, `dial_failed`) is `DIAL_FAILED`; a dial or
-INIT timeout (`dial_timeout`, `handshake_timeout`) or an exceeded deadline is
-`TIMEOUT`; a closed transport (`transport_closed`), an adapter that reset the
-connection and a lost adapter connection or transport are `TRANSPORT_CLOSED`;
-every other category, and a lost proxy listener or provider, is `OTHER`. The
-cause text is the log's redacted innermost cause, or `connection lost (trigger)`
-with the closed trigger for a lost connection, and the service reduces it again
-before it enters the view:
-printable ASCII on one line, every address shape of the public contract
-(IP and hardware address groups, `host:port`, URL schemes, paths, `user@host`,
-dotted host names and the host label after `dial`, `lookup`, `resolve` or
-`connect to`) replaced, at most 160 characters. The `helianthus.runtime.*`
-MCP projection renders the `recovery` member from this view only (see "Data."
-above), and so does the Portal driver row. An operator
-`helianthus_runtime_restart` starts a new epoch.
-
-Limits of this composition: the service correlation carries no `SourceID`
-and the driver-to-native generation mapping stays process-local.
 
 ### Automatic start retry of managed Modbus drivers
 
@@ -3296,11 +2961,9 @@ outside this composition.
 
 Exact public source anchors for these statements:
 
-- eBUS manager configuration and declared capabilities:
-  [`cmd/gateway/ebus_driver_runtime.go#L18-L94`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/ebus_driver_runtime.go#L18-L94)
-- eBUS source/write admission and lifecycle callbacks:
-  [`cmd/gateway/ebus_driver_runtime.go#L241-L282`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/ebus_driver_runtime.go#L241-L282) and
-  [`#L345-L573`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/ebus_driver_runtime.go#L345-L573)
+- eBUS source/write admission and lifecycle readback:
+  [`cmd/gateway/gateway_ebusreg_driver_connection.go`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/gateway_ebusreg_driver_connection.go) and
+  [`cmd/gateway/gateway_ebusreg_instance_status.go`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/gateway_ebusreg_instance_status.go)
 - eBUS public tool inventory, invoke guard, and B503 read-only surface:
   [`mcp/server_tools.go#L1-L369`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/mcp/server_tools.go#L1-L369),
   [`mcp/server.go#L1932-L1989`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/mcp/server.go#L1932-L1989), and
@@ -3506,10 +3169,10 @@ qualification, freshness and physical acceptance.
 | S2; CTL-01–19 adapter obligations | [mcp/runtime_control.go](../../mcp/runtime_control.go), `runtime_control_test.go`, `runtime_control_characterization_test.go` delegate the ordinary five tools to the service, with closed decoding and deterministic envelopes | Delivered ordinary MCP adapter over the shared production registry, including managed sidecars; complete current-source CTL matrix acceptance remains unverified. No experimental namespace or lifecycle GraphQL graduation is claimed. |
 | S3; CTL-12–19 | [internal/runtimestate/runtime_control.go](../../internal/runtimestate/runtime_control.go), `runtime_control_test.go` cover reset fencing, issued-revision mark, serialization/readback, bootstrap and disabled state. P09 tests cover requested-kind allocation, monotonic work progression, valid correlation progression and preservation of the reserved slot | Delivered durable storage safeguards; clearing the final slot still relies on the service to settle terminal obligations. Full production recovery acceptance remains unverified. |
 | S3.7–S3.9; LIFE-06/19/21/23/24/26–30 recovery aspects | [internal/runtimecontrol/recovery.go](../../internal/runtimecontrol/recovery.go), `recovery_test.go`; P11 in `recovery_restore_edges_test.go` covers retained-intent clock highs, scoped install refusal, reprojection failure and empty restore without replay. P06 in [internal/semhub/restore.go](../../internal/semhub/restore.go), `restore_test.go` validates fence/control coverage, exact prior admission, declaration/published ownership, succession ordinals and historical control re-export | Delivered synthetic recorder/checkpoint safeguards. Reprojection failure keeps reads closed without inventing a driver restore failure. Direct publishers are not migrated; shared-asset and full production D5 restoration remain partial/unverified. |
-| S4; LIFE-01–10/25/26/31/32 asset-free subset | [cmd/gateway/ebus_control_runtime.go](../../cmd/gateway/ebus_control_runtime.go), `ebus_control_runtime_test.go`, with service tests for failure isolation, implement admission, classified close, independent obligations and successor reservation for the lifecycle-only source | Delivered bounded bridge, not semantic-asset activation or family qualification. Durable source/native mapping and production residual acceptance remain. |
+| S4; LIFE-01–10/25/26/31/32 asset-free subset | The SemReg host owns the epochs of the primary instance; [cmd/gateway/gateway_ebusreg_instance_control.go](../../cmd/gateway/gateway_ebusreg_instance_control.go) and its test map its lifecycle to the ordinary control service | Not a semantic-asset activation or family qualification. |
 | S5 | Registry hook refusals in [internal/runtimecontrol/registry_test.go](../../internal/runtimecontrol/registry_test.go); [cmd/gateway/managed_sidecar_composition_test.go](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/managed_sidecar_composition_test.go) covers shared registry/service/MCP listing, disabled and desired-stopped selection, sidecar STOP/RESTART, failure isolation, replacement drain and no duplicate eager starts | Managed sidecar composition is delivered. Complete S5/DM-HOOKS acceptance for each registered family remains to be established; typed registration and these bounded fixtures do not establish universal lifecycle coverage. |
 | S6; LIFE-02 and status parity | [cmd/gateway/gateway_run_setup.go](../../cmd/gateway/gateway_run_setup.go), `runtime_control_test.go`, `runtime_control_characterization_test.go`; [mcp/runtime_control_characterization_test.go](../../mcp/runtime_control_characterization_test.go) covers shell/status and payload behavior | Delivered shell integration and cached status surfaces. Full current-source parity/CI and production failure acceptance remain unverified; retained identity cannot grant admission. |
-| S7; task drain and retained evidence | [cmd/gateway/ebus_generation_tasks.go](../../cmd/gateway/ebus_generation_tasks.go), `ebus_generation_tasks_test.go`; P13 tracks active invocations after their parent task returns, reports pending names and requires fencing, the exclusive gate and zero active work before join. MCP characterization covers retained evidence across STOP | Delivered pending-work/join semantics; process-scoped evidence keeps identity, provenance, age and partial last-known-good fields. Store/observer relocation remains #1021/DM-RAW; no #1020 or native wire acceptance closure. |
+| S7; task drain and retained evidence | The eBUS driver module drains its generation tasks and retains its evidence. MCP characterization in this repository covers the retained readback across STOP | Store/observer relocation remains #1021/DM-RAW; no #1020 or native wire acceptance closure. |
 | P14 observation seam; LIFE-08/09 | [internal/runtimecontrol/native.go](../../internal/runtimecontrol/native.go), `service.go`, `executor_observations_test.go` reject superseded epoch/generation publication and signal a resynchronization gap for superseded deferred events | Partial: `reconcile.go`'s `corr` omits `SourceID`; these guards do not prove full source identity or durable native-generation mapping. Those mappings remain undelivered. |
 | LIFE-11–13 | `internal/semhub` generation fencing and retained history, with checkpoint tests in `restore_test.go` | Hub/kernel evidence is distinct from end-to-end production acceptance; current complete vector execution remains unverified here. |
 | LIFE-14–24/27–30 semantic-asset paths, including LIFE-22 | Synthetic hub/recorder tests cover parts of staging, replay, ordering and cleanup; the lifecycle-only eBUS source has no assets to exercise them | Partial, not satisfied by an empty barrier. Registered managed families must still establish applicable staged-asset, per-asset cursor, shared-asset isolation and production restoration acceptance. |

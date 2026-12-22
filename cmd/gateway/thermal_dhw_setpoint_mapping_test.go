@@ -617,3 +617,11 @@ func thermalDhwTestNoAliases(t *testing.T, input, output reflect.Value, path str
 		}
 	}
 }
+
+func thermalAssertPlacement(t *testing.T, target *semreg.FieldMetadata, field, dimension, unit semreg.DefinitionID) {
+	t.Helper()
+	pack := thermal.New().Pack()
+	if target == nil || target.Ref.ID != field || target.Ref.Pack != pack || target.Dimension.ID != dimension || target.Dimension.Pack != pack || target.CanonicalUnit == nil || target.CanonicalUnit.ID != unit {
+		t.Fatalf("placement = %+v; want %s on %s in %s", target, field, dimension, unit)
+	}
+}

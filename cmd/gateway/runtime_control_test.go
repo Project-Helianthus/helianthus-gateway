@@ -5,11 +5,10 @@ package main
 //
 // Every test drives the real composition: the durable runtime_control store
 // (runtimestate, file backed in a temp dir), the desired-state service, the
-// frozen registry, the semantic hub, the ebus.primary manager-to-hub bridge,
-// the generation task runner and the shell. Only the package seams that the
-// existing lifecycle tests already replace are stubbed (observe-first
-// wiring, HTTP listener, semantic poller, discovery and background scans);
-// the eBUS endpoint is an in-process net.Pipe behind the configured dialer.
+// frozen registry, the semantic hub, the owned instance and the shell. Only
+// the package seams that the existing lifecycle tests already replace are
+// stubbed (the HTTP listener and the release checker); the eBUS endpoint is
+// an in-process scripted adapter behind the configured address.
 // No device or network is used, the only socket bind is the loopback
 // ephemeral listener of the ordinary MCP tests (G5 PR 2, below), and every
 // wait is bounded.
@@ -40,7 +39,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Project-Helianthus/helianthus-ebusgo/transport"
 	"github.com/Project-Helianthus/helianthus-ebusreg/registry"
 	"github.com/Project-Helianthus/helianthus-ebusreg/router"
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
@@ -103,10 +101,6 @@ type rctlEnv struct {
 	release   chan struct{}
 	traceMu   sync.Mutex
 	trace     []string
-	discovery atomic.Int32
-	semantic  atomic.Int32
-	// background counts running background-scan tasks.
-	background atomic.Int32
 }
 
 func newRCtlEnv(t *testing.T) *rctlEnv {
@@ -182,7 +176,7 @@ func (env *rctlEnv) config() ebusgateway.Config {
 	return cfg
 }
 
-// configureIdleRCtlEndpoint lets the live lent heating poller finish
+// configureIdleRCtlEndpoint lets the live heating poller finish
 // discovery between admissions. The synthetic adapter accepts writes and
 // reports a receive timeout immediately. The underlying dial and native
 // close still go through the runtime control fixture's trace.
@@ -233,18 +227,12 @@ type rctlProcessOptions struct {
 func (env *rctlEnv) start(opts rctlProcessOptions) *rctlProcess {
 	t := env.t
 	t.Helper()
-	originalDiscovery := startDiscoveryScanLoopFn
-	originalSemantic := startVaillantSemanticPollingFn
 	originalHTTP := startHTTPServerFn
-	originalBackground := startBackgroundFullScanFn
 	originalRelease := startGatewayReleaseChecker
 	originalOptions := gatewayRuntimeControlOptionsFor
 	originalStarted := gatewayRuntimeControlStarted
 	t.Cleanup(func() {
-		startDiscoveryScanLoopFn = originalDiscovery
-		startVaillantSemanticPollingFn = originalSemantic
 		startHTTPServerFn = originalHTTP
-		startBackgroundFullScanFn = originalBackground
 		startGatewayReleaseChecker = originalRelease
 		gatewayRuntimeControlOptionsFor = originalOptions
 		gatewayRuntimeControlStarted = originalStarted
@@ -257,38 +245,7 @@ func (env *rctlEnv) start(opts rctlProcessOptions) *rctlProcess {
 	var composed *gatewayRuntimeControl
 	shell := make(chan *graphql.Builder, 1)
 	startGatewayReleaseChecker = func(*releasecheck.Checker, context.Context) {}
-	startVaillantSemanticPollingFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.LiveSemanticProvider, *graphql.BroadcastHub, <-chan struct{}) *vaillantSemanticPoller {
-		env.semantic.Add(1)
-		env.event("semantic_poller")
-		return nil
-	}
-	startDiscoveryScanLoopFn = func(ctx context.Context, cfg ebusgateway.Config, _ *ebusgateway.Gateway, _ *graphql.Builder, _ activeTxnClassifier) startupScanSignals {
-		n := env.discovery.Add(1)
-		env.event("discovery %d", n)
-		// The synthetic startup scan validates the configured source at
-		// once; the bootstrap signal stays open, so background scanning
-		// waits on it inside its own task.
-		passed, done, loopDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
-		close(passed)
-		close(done)
-		// The synthetic scan loop exits only after the generation context
-		// ends, and a little later, so the join is observable.
-		go func() {
-			<-ctx.Done()
-			time.Sleep(20 * time.Millisecond)
-			env.event("discovery_exit %d", n)
-			close(loopDone)
-		}()
-		return startupScanSignals{firstPassDone: done, activeProbePassed: passed, done: loopDone}
-	}
-	startBackgroundFullScanFn = func(ctx context.Context, _ ebusgateway.Config, _ *ebusgateway.Gateway, _ *graphql.Builder, _ <-chan struct{}) {
-		env.background.Add(1)
-		env.event("background_start")
-		<-ctx.Done()
-		env.event("background_end")
-		env.background.Add(-1)
-	}
-	startHTTPServerFn = func(ctx context.Context, cfg ebusgateway.Config, gateway *ebusgateway.Gateway, builder *graphql.Builder, hub *graphql.BroadcastHub, semanticProvider graphql.SemanticProvider, scheduleWriter mcp.ScheduleWriter, configWriter mcp.ConfigWriter, busObservability *ebusgateway.BusObservabilityStore, _ *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
+	startHTTPServerFn = func(ctx context.Context, cfg ebusgateway.Config, builder *graphql.Builder, hub *graphql.BroadcastHub, semanticProvider graphql.SemanticProvider, scheduleWriter mcp.ScheduleWriter, configWriter mcp.ConfigWriter, busObservability *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
 		env.event("http_shell")
 		if surface := gatewayComposedSurfaceState.Load(); surface != nil && surface.declarations != nil {
 			process.lifecycle = newRuntimeCatalogView(composed.Service(), surface.declarations)
@@ -300,9 +257,9 @@ func (env *rctlEnv) start(opts rctlProcessOptions) *rctlProcess {
 		}
 		cfg.HTTPAddr = "127.0.0.1:0"
 		cfg.MDNSAdvertise = false
-		server, advertiser, err := startHTTPServer(ctx, cfg, gateway, builder, hub, semanticProvider, nil, nil, nil, nil,
+		server, advertiser, err := startHTTPServer(ctx, cfg, builder, hub, semanticProvider, nil, nil, nil, nil,
 			scheduleWriter, configWriter, busObservability, nil, http.NotFoundHandler(), nil, nil, nil,
-			gatewayBuildInfo{ReleaseVersion: "0.0.0-rctl", BuildID: "rctl"}, func() bool { return false }, composed.driver, composed)
+			gatewayBuildInfo{ReleaseVersion: "0.0.0-rctl", BuildID: "rctl"}, func() bool { return false }, composed)
 		if err == nil {
 			process.mcpURL = "http://" + server.Addr + cfg.MCPPath
 		}
@@ -310,7 +267,6 @@ func (env *rctlEnv) start(opts rctlProcessOptions) *rctlProcess {
 		return server, advertiser, err
 	}
 	gatewayRuntimeControlOptionsFor = func(o gatewayRuntimeControlOptions) gatewayRuntimeControlOptions {
-		o.CleanupTimeout = 2 * time.Second
 		for _, sidecar := range o.Sidecars.entries {
 			if sidecar.manager != nil {
 				process.sidecarManager = sidecar.manager
@@ -425,12 +381,12 @@ func (process *rctlProcess) status() runtimecontrol.DriverStatus {
 	t := process.env.t
 	t.Helper()
 	begin := time.Now()
-	status, err := process.lifecycle.Get(primaryEBusDriverID)
+	status, err := process.lifecycle.Get(primaryHeatingDriverID)
 	if elapsed := time.Since(begin); elapsed > rctlReadBound {
 		t.Fatalf("Get took %s; want within %s", elapsed, rctlReadBound)
 	}
 	if err != nil {
-		t.Fatalf("Get(%s) = %v", primaryEBusDriverID, err)
+		t.Fatalf("Get(%s) = %v", primaryHeatingDriverID, err)
 	}
 	return status
 }
@@ -463,7 +419,7 @@ func (process *rctlProcess) decide(method runtimecontrol.Method) runtimecontrol.
 	t := process.env.t
 	t.Helper()
 	status := process.status()
-	request := rctlMutationArgs(primaryEBusDriverID, strconv.FormatUint(uint64(status.DesiredRevision), 10))
+	request := rctlMutationArgs(primaryHeatingDriverID, strconv.FormatUint(uint64(status.DesiredRevision), 10))
 	ctx, cancel := context.WithTimeout(context.Background(), rctlBound)
 	defer cancel()
 	view, err := process.lifecycle.Control(ctx, method, []byte(request))
@@ -471,31 +427,6 @@ func (process *rctlProcess) decide(method runtimecontrol.Method) runtimecontrol.
 		t.Fatalf("%s = %v", method, err)
 	}
 	return view
-}
-
-// rctlDecide submits one decision at the current revision, retrying only
-// the refusal table's retryable rows (for example the documented short
-// pruning window) within the bound.
-func rctlDecide(t *testing.T, service *runtimecontrol.Service, method runtimecontrol.Method, id runtimecontrol.DriverID) runtimecontrol.DesiredView {
-	t.Helper()
-	deadline := time.Now().Add(rctlBound)
-	for {
-		status, err := service.Get(id)
-		if err != nil {
-			t.Fatalf("Get(%s) = %v", id, err)
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), rctlBound)
-		view, err := service.Decide(ctx, method, runtimecontrol.Request{DriverID: id, ExpectedRevision: status.DesiredRevision})
-		cancel()
-		if err == nil {
-			return view
-		}
-		var refusal *runtimecontrol.Refusal
-		if !errors.As(err, &refusal) || !refusal.Retryable() || time.Now().After(deadline) {
-			t.Fatalf("%s = %v", method, err)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
 }
 
 func (process *rctlProcess) adapterStatus() string {
@@ -553,17 +484,17 @@ func (env *rctlEnv) seed(stopped bool, recovery *runtimestate.ControlRecovery) {
 	if err := manager.EagerPersistInstanceGUID(ctx, env.guid, runtimestate.IdentitySourceRuntimeState); err != nil {
 		t.Fatalf("EagerPersistInstanceGUID() = %v", err)
 	}
-	if _, err := manager.BootstrapControl(ctx, []runtimestate.ControlDriverConfig{{DriverID: primaryEBusDriverID, Enabled: true}}); err != nil {
+	if _, err := manager.BootstrapControl(ctx, []runtimestate.ControlDriverConfig{{DriverID: primaryHeatingDriverID, Enabled: true}}); err != nil {
 		t.Fatalf("BootstrapControl() = %v", err)
 	}
 	if stopped {
-		view, err := manager.ControlDriver(primaryEBusDriverID)
+		view, err := manager.ControlDriver(primaryHeatingDriverID)
 		if err != nil {
 			t.Fatalf("ControlDriver() = %v", err)
 		}
 		decideCtx, cancel := context.WithTimeout(ctx, rctlBound)
 		defer cancel()
-		_, err = manager.DecideControl(decideCtx, runtimestate.ControlStop, runtimestate.ControlRequest{DriverID: primaryEBusDriverID, ExpectedRevision: view.DesiredRevision},
+		_, err = manager.DecideControl(decideCtx, runtimestate.ControlStop, runtimestate.ControlRequest{DriverID: primaryHeatingDriverID, ExpectedRevision: view.DesiredRevision},
 			func(in runtimestate.ControlPlanInput) (runtimestate.ControlPlan, *runtimestate.ControlRefusal) {
 				return runtimestate.ControlPlan{Current: &runtimestate.ControlTransition{Kind: runtimestate.TransitionStop, Phase: runtimestate.PhasePending}}, nil
 			})
@@ -572,7 +503,7 @@ func (env *rctlEnv) seed(stopped bool, recovery *runtimestate.ControlRecovery) {
 		}
 		// Settle the seeded STOP like a completed operation: nothing ever
 		// opened, so the slot is cleared without a correlation.
-		if err := manager.CommitControlWork(ctx, primaryEBusDriverID, nil, nil); err != nil {
+		if err := manager.CommitControlWork(ctx, primaryHeatingDriverID, nil, nil); err != nil {
 			t.Fatalf("settle seeded STOP = %v", err)
 		}
 	}
@@ -673,7 +604,7 @@ func TestRuntimeControlLifecycleDurableStoppedBootAndLaterControl(t *testing.T) 
 		t.Fatalf("endpoint opens while desired STOPPED = %d; want only the previous process connection", got)
 	}
 	publicList := process.mcpList()
-	if len(publicList.Drivers) == 0 || publicList.Drivers[0].DriverID != string(primaryEBusDriverID) ||
+	if len(publicList.Drivers) == 0 || publicList.Drivers[0].DriverID != string(primaryHeatingDriverID) ||
 		publicList.Drivers[0].DesiredState != string(runtimecontrol.DesiredStopped) ||
 		publicList.Drivers[0].ObservedState != string(drivermanager.ObservedStopped) {
 		t.Fatalf("MCP list after stopped boot = %+v", publicList.Drivers)
@@ -694,7 +625,7 @@ func TestRuntimeControlLifecycleDurableStoppedBootAndLaterControl(t *testing.T) 
 		}
 	}
 	registered := process.control.Registry().List()
-	if len(registered.Drivers) != 4 || registered.Drivers[0].DriverID != primaryEBusDriverID || len(registered.Drivers[0].Sources) != 1 || len(registered.Drivers[0].Hooks) != 0 {
+	if len(registered.Drivers) != 4 || registered.Drivers[0].DriverID != primaryHeatingDriverID || len(registered.Drivers[0].Sources) != 1 || len(registered.Drivers[0].Hooks) != 0 {
 		t.Fatalf("registry = %+v; want four registered drivers and lifecycle-only ebus.primary with one source and no hooks", registered.Drivers)
 	}
 	wantSource, _ := ebusPrimarySourceID(rctlGUID)
@@ -707,7 +638,7 @@ func TestRuntimeControlLifecycleDurableStoppedBootAndLaterControl(t *testing.T) 
 	if got := process.adapterStatus(); got != adapterStatusStopped {
 		t.Fatalf("adapter status while STOPPED = %q; want %q", got, adapterStatusStopped)
 	}
-	if wire.identityProbes.Load() != beforeBootScans || env.semantic.Load() != 0 {
+	if wire.identityProbes.Load() != beforeBootScans {
 		t.Fatalf("post-start work ran with no admitted generation: trace %v", env.events())
 	}
 
@@ -755,9 +686,6 @@ func TestRuntimeControlLifecycleDurableStoppedBootAndLaterControl(t *testing.T) 
 	}
 	if handle, _ := process.control.publication.publicationHandle(secondStart); handle != nil {
 		t.Fatal("replaced native attempt obtained a publication handle")
-	}
-	if env.semantic.Load() != 0 {
-		t.Fatalf("legacy semantic poller started %d times", env.semantic.Load())
 	}
 	before := process.status()
 
@@ -835,15 +763,15 @@ func TestRuntimeControlLifecycleShellStartsWhateverEBusDoes(t *testing.T) {
 		if env.dials.Load() != 0 {
 			t.Fatalf("missing GUID opened %d endpoints; want 0", env.dials.Load())
 		}
-		if process.control.withheld == nil || !errors.Is(process.control.withheld, errPrimarySourceIdentityUnavailable) {
-			t.Fatalf("withheld = %v; want the missing source identity", process.control.withheld)
+		if process.control.publication != nil {
+			t.Fatal("a missing source identity still bound a publication")
 		}
 		registered := process.control.Registry().List().Drivers
 		if len(registered) != 3 {
 			t.Fatalf("registered %d drivers without eBUS source identity; want three disabled sidecars", len(registered))
 		}
 		for _, d := range registered {
-			if d.DriverID == primaryEBusDriverID || d.Disposition != runtimecontrol.DispositionDisabled {
+			if d.DriverID == primaryHeatingDriverID || d.Disposition != runtimecontrol.DispositionDisabled {
 				t.Fatalf("missing eBUS identity registered unexpected descriptor: %+v", d)
 			}
 		}
@@ -892,7 +820,7 @@ func (r *rctlManagedRecovery) Restore(_ context.Context, material *runtimecontro
 		r.restored = append([]byte(nil), material.Payload...)
 	}
 	if r.fail {
-		return &runtimecontrol.RestoreError{Drivers: []runtimecontrol.DriverID{primaryEBusDriverID}, Err: errors.New("rctl: synthetic restore failure")}
+		return &runtimecontrol.RestoreError{Drivers: []runtimecontrol.DriverID{primaryHeatingDriverID}, Err: errors.New("rctl: synthetic restore failure")}
 	}
 	return nil
 }
@@ -908,7 +836,7 @@ func (r *rctlManagedRecovery) Secure(context.Context, runtimecontrol.DriverID, r
 // FAILED with the shell up; with no managed owner the material fails the
 // named driver closed and stays committed unchanged.
 func TestRuntimeControlLifecycleNonemptyRecoveryPrecedesNativeOpen(t *testing.T) {
-	material := &runtimestate.ControlRecovery{DriverIDs: []string{primaryEBusDriverID}, MaxDesiredRevision: 1, Payload: []byte(`{"synthetic":"d5"}`)}
+	material := &runtimestate.ControlRecovery{DriverIDs: []string{primaryHeatingDriverID}, MaxDesiredRevision: 1, Payload: []byte(`{"synthetic":"d5"}`)}
 	source, err := ebusPrimarySourceID(rctlGUID)
 	if err != nil {
 		t.Fatal(err)
@@ -1036,184 +964,7 @@ func declareOwnedRecoveryPeer(t *testing.T) (*scriptedEndpoint, runtimecontrol.D
 	return endpoint, declaredHostStatusID(hostInstanceRef(instance))
 }
 
-// TestRuntimeControlTwoDriversStayResponsive composes the control service
-// with ebus.primary (real bridge over a fake endpoint, real store and hub)
-// and a second fixture driver whose start blocks: ebus.primary decisions,
-// list and get stay responsive and its lifecycle completes while the other
-// driver is blocked.
-func TestRuntimeControlTwoDriversStayResponsive(t *testing.T) {
-	env := newRCtlEnv(t)
-	ctx := context.Background()
-	store := runtimestate.New(runtimestate.Options{Path: env.statePath})
-	if _, err := store.Load(ctx); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Stop(context.Background()) })
-	if err := store.EagerPersistInstanceGUID(ctx, rctlGUID, runtimestate.IdentitySourceRuntimeState); err != nil {
-		t.Fatal(err)
-	}
-	const fixture = runtimecontrol.DriverID("fixture.blocked")
-	if _, err := store.BootstrapControl(ctx, []runtimestate.ControlDriverConfig{{DriverID: primaryEBusDriverID, Enabled: true}, {DriverID: string(fixture), Enabled: true}}); err != nil {
-		t.Fatal(err)
-	}
-	cfg := env.config()
-	driver, err := prepareGatewayEBusDriver(&cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = driver.Shutdown(context.Background()) })
-	hub, err := semhub.New(semhub.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry := runtimecontrol.NewRegistry(controlHubOwnership{hub: hub})
-	bridge, err := composeEBusPrimary(registry, gatewayRuntimeControlOptions{Driver: driver, Hub: hub, InstanceGUID: rctlGUID, CleanupTimeout: 2 * time.Second}, "rctl-two")
-	if err != nil {
-		t.Fatal(err)
-	}
-	executor := &ebusControlExecutor{bridge: bridge}
-	blocked := make(chan struct{})
-	t.Cleanup(func() { close(blocked) })
-	other := &rctlBlockingExecutor{release: blocked}
-	service, err := runtimecontrol.New(runtimecontrol.Options{
-		Store: &runtimeControlStore{m: store},
-		Recovery: &controlRecovery{drivers: []runtimecontrol.DriverID{fixture, primaryEBusDriverID},
-			prepare: map[runtimecontrol.DriverID]func(context.Context) error{primaryEBusDriverID: executor.prepare}},
-		Drivers:     []runtimecontrol.DriverConfig{{DriverID: primaryEBusDriverID, Executor: executor}, {DriverID: fixture, Executor: other}},
-		Incarnation: "rctl-two",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := service.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(service.Close)
-	env.waitFor("blocked fixture start", func() bool { return other.started.Load() })
-
-	read := func() runtimecontrol.DriverStatus {
-		begin := time.Now()
-		list := service.List()
-		status, err := service.Get(primaryEBusDriverID)
-		if elapsed := time.Since(begin); elapsed > rctlReadBound || err != nil || len(list.Drivers) != 2 {
-			t.Fatalf("list/get took %s (err %v, %d drivers); want both drivers within %s", elapsed, err, len(list.Drivers), rctlReadBound)
-		}
-		return status
-	}
-	env.waitFor("ebus.primary RUNNING beside a blocked driver", func() bool { return read().ObservedState == drivermanager.ObservedRunning })
-	decide := func(method runtimecontrol.Method) {
-		read()
-		begin := time.Now()
-		rctlDecide(t, service, method, primaryEBusDriverID)
-		if elapsed := time.Since(begin); elapsed > 5*time.Second {
-			t.Fatalf("%s took %s beside a blocked driver", method, elapsed)
-		}
-	}
-	decide(runtimecontrol.MethodStop)
-	env.waitFor("ebus.primary STOPPED beside a blocked driver", func() bool { return read().ObservedState == drivermanager.ObservedStopped })
-	decide(runtimecontrol.MethodStart)
-	env.waitFor("ebus.primary RUNNING again", func() bool { return read().ObservedState == drivermanager.ObservedRunning })
-	if fixtureStatus, _ := service.Get(fixture); fixtureStatus.ObservedState != drivermanager.ObservedStarting {
-		t.Fatalf("fixture observed %s; want it still STARTING (blocked)", fixtureStatus.ObservedState)
-	}
-}
-
-type rctlBlockingExecutor struct {
-	release <-chan struct{}
-	started atomic.Bool
-}
-
-func (executor *rctlBlockingExecutor) Start(ctx context.Context, _ runtimecontrol.LifecycleCorrelation) error {
-	executor.started.Store(true)
-	select {
-	case <-executor.release:
-	case <-ctx.Done():
-	}
-	return errors.New("rctl: fixture never became ready")
-}
-
-func (executor *rctlBlockingExecutor) Stop(context.Context, runtimecontrol.LifecycleCorrelation) runtimecontrol.StopOutcome {
-	return runtimecontrol.StopOutcome{NativeClosed: true, SemanticCleaned: true}
-}
-
 func semregSourceID(id runtimecontrol.SourceID) semreg.SourceID { return semreg.SourceID(id) }
-
-// TestRuntimeControlUnconfirmedCloseReportsFailedCloseUnconfirmed drives the
-// composed executor (bridge plus runner) through the real service and store:
-// a native close the manager cannot confirm is never trusted as a nil Stop.
-// The bridge reports the UNCONFIRMED close class as an unproven native
-// obligation while the semantic retirement completes independently, and the
-// service presents FAILED/CLOSE_UNCONFIRMED, quarantined, with replacement
-// blocked even after semantic success.
-func TestRuntimeControlUnconfirmedCloseReportsFailedCloseUnconfirmed(t *testing.T) {
-	plant := newCtlPlant(t, ctlPlantOptions{budget: 1, drain: 50 * time.Millisecond, noPrepare: true})
-	plant.gateNextClose()
-	ctx := context.Background()
-	store := runtimestate.New(runtimestate.Options{Path: filepath.Join(t.TempDir(), "runtime_state.json")})
-	if _, err := store.Load(ctx); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Stop(context.Background()) })
-	if err := store.EagerPersistInstanceGUID(ctx, rctlGUID, runtimestate.IdentitySourceRuntimeState); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.BootstrapControl(ctx, []runtimestate.ControlDriverConfig{{DriverID: primaryEBusDriverID, Enabled: true}}); err != nil {
-		t.Fatal(err)
-	}
-	executor := &ebusControlExecutor{bridge: plant.bridge}
-	service, err := runtimecontrol.New(runtimecontrol.Options{
-		Store: &runtimeControlStore{m: store},
-		Recovery: &controlRecovery{drivers: []runtimecontrol.DriverID{primaryEBusDriverID},
-			prepare: map[runtimecontrol.DriverID]func(context.Context) error{primaryEBusDriverID: executor.prepare}},
-		Drivers:     []runtimecontrol.DriverConfig{{DriverID: primaryEBusDriverID, Executor: executor}},
-		Incarnation: "rctl-unconfirmed",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := service.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(service.Close)
-	get := func() runtimecontrol.DriverStatus {
-		status, err := service.Get(primaryEBusDriverID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return status
-	}
-	ctlWait(t, "seeded RUNNING", func() bool { return get().ObservedState == drivermanager.ObservedRunning })
-	rctlDecide(t, service, runtimecontrol.MethodStop, primaryEBusDriverID)
-	ctlWait(t, "FAILED/CLOSE_UNCONFIRMED", func() bool {
-		status := get()
-		return status.ObservedState == drivermanager.ObservedFailed && status.Reason == drivermanager.ReasonCloseUnconfirmed
-	})
-	status := get()
-	if !status.SafetyQuarantined {
-		t.Fatalf("status = %+v; want quarantined", status)
-	}
-	if view := plant.bridge.View(); view.CloseClass != drivermanager.CloseUnconfirmed || !view.Quarantined {
-		t.Fatalf("bridge view = %+v; want the UNCONFIRMED close class and quarantine", view)
-	}
-	if retired := plant.successionRecords(); len(retired) != 0 {
-		t.Fatalf("a successor was journalled after an unconfirmed close: %+v", retired)
-	}
-	before := plant.constructed()
-	startCtx, cancel := context.WithTimeout(ctx, rctlBound)
-	defer cancel()
-	_, err = service.Decide(startCtx, runtimecontrol.MethodStart, runtimecontrol.Request{DriverID: primaryEBusDriverID, ExpectedRevision: status.DesiredRevision})
-	var refusal *runtimecontrol.Refusal
-	if !errors.As(err, &refusal) || refusal.Code != runtimecontrol.RefusalFailedPrecondition {
-		t.Fatalf("START after an unconfirmed close = %v; want FAILED_PRECONDITION (quarantine blocks admission)", err)
-	}
-	time.Sleep(50 * time.Millisecond)
-	if got := plant.constructed(); got != before {
-		t.Fatalf("START after an unconfirmed close constructed %d endpoints; want none", got-before)
-	}
-	if after := get(); after.ObservedState != drivermanager.ObservedFailed || after.Reason != drivermanager.ReasonCloseUnconfirmed {
-		t.Fatalf("after START: %+v; want FAILED/CLOSE_UNCONFIRMED retained", after)
-	}
-}
 
 // withRuntimeControlTestState gives a lifecycle test a writable durable
 // control store and a configured instance GUID, so the one-time RUNNING seed
@@ -1261,72 +1012,13 @@ func TestRuntimeControlNativeContractDevelMarker(t *testing.T) {
 	env := newRCtlEnv(t)
 	process := env.start(rctlProcessOptions{})
 	process.waitObserved(drivermanager.ObservedRunning)
-	got, err := process.control.Registry().Get(primaryEBusDriverID)
+	got, err := process.control.Registry().Get(primaryHeatingDriverID)
 	if err != nil || got.Driver.NativeContract != devel {
 		t.Fatalf("registry entry = %+v (err %v); want the devel reference verbatim", got.Driver.NativeContract, err)
 	}
 }
 
-// TestRuntimeControlFailedStartupTaskDegradesAdapterStatus: a failed
-// start-critical generation task keeps the shell and the native generation
-// up but is presented on the adapter status as degraded, naming the task
-// (MCP condition, GraphQL status); the condition clears with the generation.
-func TestRuntimeControlFailedStartupTaskDegradesAdapterStatus(t *testing.T) {
-	plant := newCtlPlant(t, ctlPlantOptions{budget: 1})
-	executor := &ebusControlExecutor{bridge: plant.bridge}
-	control := &gatewayRuntimeControl{bridge: plant.bridge, executor: executor, driver: plant.ctrl}
-	t.Cleanup(func() { ebusAdapterConditions.Delete(plant.ctrl) })
-	var dependent atomic.Int32
-	runner, err := newEBusGenerationTaskRunner(ebusGenerationTaskConfig{
-		Tasks: []ebusGenerationTask{
-			{Name: ebusTaskSourceAdmission, Run: func(context.Context, *ebusGenerationScope) error { return nil }},
-			{Name: ebusTaskSemanticSurface, Requires: []string{ebusTaskSourceAdmission}, Run: func(context.Context, *ebusGenerationScope) error {
-				return errors.New("rctl: synthetic passive shadow attach failure")
-			}},
-			{Name: ebusTaskStartupScan, Requires: []string{ebusTaskSemanticSurface}, Run: func(context.Context, *ebusGenerationScope) error {
-				dependent.Add(1)
-				return nil
-			}},
-		},
-		Admitted: ebusControlGenerationAdmitted(plant.bridge),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	control.BindTasks(context.Background(), runner, nil)
-	semantic := graphql.NewLiveSemanticProvider()
-	semantic.SetAdapterHardwareInfo(&graphql.AdapterHardwareInfo{FirmwareVersion: "fw-rctl"})
-	lifecycle, condition := ebusAdapterLifecycleStatus(plant.ctrl), ebusAdapterConditionFor(plant.ctrl)
-	mcpStatus := func() mcp.ServiceStatus {
-		return newMCPRuntimeStatusProviderForControl(semantic, nil, gatewayBuildInfo{}, nil, lifecycle, condition).AdapterStatus()
-	}
-	gqlStatus := func() graphql.ServiceStatus {
-		return newRuntimeStatusProviderForControl(semantic, nil, gatewayBuildInfo{}, nil, lifecycle).AdapterStatus()
-	}
-
-	corr := ctlCorr("inc.degraded.e1", 1, 1)
-	if err := executor.Start(ctlCtx(t), corr); err != nil {
-		t.Fatal(err)
-	}
-	ctlWait(t, "failed start-critical task recorded", func() bool { return control.StartupCondition() != "" })
-	want := "generation task " + ebusTaskSemanticSurface + " failed"
-	if got := mcpStatus(); got.Status != adapterStatusDegraded || got.Condition != want || got.FirmwareVersion != "fw-rctl" {
-		t.Fatalf("MCP adapter status = %+v; want degraded naming %q", got, want)
-	}
-	if got := gqlStatus(); got.Status != adapterStatusDegraded {
-		t.Fatalf("GraphQL adapter status = %+v; want degraded", got)
-	}
-	if plant.snapshot().ObservedState != drivermanager.ObservedRunning || dependent.Load() != 0 {
-		t.Fatalf("native generation %s, dependents ran %d; want RUNNING kept and dependents skipped", plant.snapshot().ObservedState, dependent.Load())
-	}
-	plant.bridge.Stop(ctlCtx(t), corr)
-	executor.sync(context.Background())
-	if got := mcpStatus(); got.Status != adapterStatusStopped || got.Condition != "" {
-		t.Fatalf("MCP adapter status after STOP = %+v; want stopped with no condition", got)
-	}
-}
-
-func TestRuntimeControlLentOwnerFollowsAdmittedGeneration(t *testing.T) {
+func TestRuntimeControlOwnerFollowsAdmittedGeneration(t *testing.T) {
 	env := newRCtlEnv(t)
 	process := env.start(rctlProcessOptions{mcp: true, config: configureIdleRCtlEndpoint})
 	process.waitObserved(drivermanager.ObservedRunning)
@@ -1334,11 +1026,11 @@ func TestRuntimeControlLentOwnerFollowsAdmittedGeneration(t *testing.T) {
 	admitted := func() bool {
 		return factory.EnqueueDiscoveryRefresh(heatingInstanceKey) == nil
 	}
-	env.waitFor("first generation admits the lent owner", admitted)
+	env.waitFor("first generation admits the owner", admitted)
 
 	process.decide(runtimecontrol.MethodStop)
 	process.waitObserved(drivermanager.ObservedStopped)
-	env.waitFor("withdrawn generation fences the lent owner", func() bool { return !admitted() })
+	env.waitFor("withdrawn generation fences the owner", func() bool { return !admitted() })
 
 	revision := process.status().DesiredRevision
 	result := process.mcpDecide(mcp.RuntimeControlStartTool, strconv.FormatUint(uint64(revision), 10))
@@ -1346,164 +1038,7 @@ func TestRuntimeControlLentOwnerFollowsAdmittedGeneration(t *testing.T) {
 		t.Fatalf("successor START = %s %s", result.code, result.message)
 	}
 	process.waitObserved(drivermanager.ObservedRunning)
-	env.waitFor("successor generation re-admits the lent owner", admitted)
-}
-
-// Delayed identity enrichment launched by the startup scan is joinable, so a
-// generation can wait for it before a successor starts.
-func TestRuntimeControlDelayedIdentityEnrichmentIsJoinable(t *testing.T) {
-	gateway, err := ebusgateway.New(context.Background(), ebusgateway.Config{Transport: transport.NewLoopback()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = gateway.Close() })
-	gateway.Registry.Register(registry.DeviceInfo{Address: 0x15, Manufacturer: "Vaillant", DeviceID: "BASV2"})
-
-	originalEnrich, originalDelay := enrichVaillantIdentityFn, postStartupIdentityRetryDelay
-	t.Cleanup(func() {
-		enrichVaillantIdentityFn, postStartupIdentityRetryDelay = originalEnrich, originalDelay
-	})
-	postStartupIdentityRetryDelay = time.Millisecond
-	entered, release := make(chan struct{}), make(chan struct{})
-	var enterOnce sync.Once
-	enrichVaillantIdentityFn = func(context.Context, *ebusgateway.Gateway, ebusgateway.Config) {
-		enterOnce.Do(func() { close(entered) })
-		<-release
-	}
-	schedulePostStartupIdentityRetry(context.Background(), gateway, nil, ebusgateway.DefaultConfig(), nil)
-	select {
-	case <-entered:
-	case <-time.After(rctlBound):
-		t.Fatal("delayed enrichment did not start")
-	}
-	joined := make(chan struct{})
-	go func() { postStartupIdentityRetryWG.Wait(); close(joined) }()
-	select {
-	case <-joined:
-		t.Fatal("join returned while delayed enrichment was still running")
-	case <-time.After(50 * time.Millisecond):
-	}
-	close(release)
-	select {
-	case <-joined:
-	case <-time.After(rctlBound):
-		t.Fatal("join did not return after delayed enrichment finished")
-	}
-}
-
-// TestRuntimeControlReplacementAdmissionWithdrawsPredecessorSource: the
-// bridge's replacement admission gate clears the predecessor's admitted
-// source before the replacement can be admitted, also while the drain has
-// not joined.
-func TestRuntimeControlReplacementAdmissionWithdrawsPredecessorSource(t *testing.T) {
-	plant := newCtlPlant(t, ctlPlantOptions{budget: 1})
-	runner, err := newEBusGenerationTaskRunner(ebusGenerationTaskConfig{
-		Tasks: []ebusGenerationTask{{Name: "idle", Run: func(ctx context.Context, _ *ebusGenerationScope) error {
-			<-ctx.Done()
-			return nil
-		}}},
-		Admitted: ebusControlGenerationAdmitted(plant.bridge),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var withdrawals []bool
-	executor := &ebusControlExecutor{bridge: plant.bridge}
-	executor.bind(runner, func(force bool) { withdrawals = append(withdrawals, force) })
-	if err := executor.Start(ctlCtx(t), ctlCorr("inc.withdraw.e1", 1, 1)); err != nil {
-		t.Fatal(err)
-	}
-	if runner.Status().Phase != ebusGenerationRunning {
-		t.Fatalf("runner phase = %s; want RUNNING", runner.Status().Phase)
-	}
-	withdrawals = nil
-	if err := executor.admitGate(ctlCtx(t)); err != nil {
-		t.Fatal(err)
-	}
-	if len(withdrawals) != 1 || !withdrawals[0] {
-		t.Fatalf("withdrawals = %v; want one forced withdrawal before the replacement is admitted", withdrawals)
-	}
-}
-
-// A generation fenced before its semantic-surface install creates no
-// process-scoped consumer; an unfenced one installs and reports the error.
-func TestRuntimeControlSurfaceInstallRefusedAfterFence(t *testing.T) {
-	adm := &genAdmission{}
-	scopes := make(chan *ebusGenerationScope, 1)
-	runner := genRunner(t, ebusGenerationTaskConfig{Admitted: adm.admitted, JoinTimeout: 50 * time.Millisecond, Tasks: []ebusGenerationTask{
-		{Name: "surface", Run: func(_ context.Context, scope *ebusGenerationScope) error { scopes <- scope; return nil }},
-	}})
-	key := genKey("inc.surface.e1", 1, 1, 1)
-	adm.set(key)
-	if err := runner.Admit(key); err != nil {
-		t.Fatal(err)
-	}
-	scope := <-scopes
-	want := errors.New("rctl: install failure")
-	if err := installProcessSurface(scope, func() error { return want }); !errors.Is(err, want) {
-		t.Fatalf("live install = %v; want the install error", err)
-	}
-	if !runner.Fence(key) {
-		t.Fatal("Fence reported false")
-	}
-	installs := 0
-	if err := installProcessSurface(scope, func() error { installs++; return want }); err != nil || installs != 0 {
-		t.Fatalf("fenced install = %v after %d installs; want none", err, installs)
-	}
-}
-
-// A STOP whose generation fence times out behind an in-flight effect defers
-// the bridge STOP fence: the native endpoint stays open and nothing is
-// reported cleaned, until a later STOP finds the generation serialized.
-func TestRuntimeControlStopDefersBridgeFenceWhileEffectInFlight(t *testing.T) {
-	plant := newCtlPlant(t, ctlPlantOptions{budget: 1})
-	scopes := make(chan *ebusGenerationScope, 1)
-	runner, err := newEBusGenerationTaskRunner(ebusGenerationTaskConfig{
-		Tasks: []ebusGenerationTask{{Name: "idle", Run: func(_ context.Context, scope *ebusGenerationScope) error {
-			scopes <- scope
-			return nil
-		}}},
-		Admitted:    ebusControlGenerationAdmitted(plant.bridge),
-		JoinTimeout: 50 * time.Millisecond,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	executor := &ebusControlExecutor{bridge: plant.bridge}
-	executor.bind(runner, func(bool) {})
-	corr := ctlCorr("inc.defer.e1", 1, 1)
-	if err := executor.Start(ctlCtx(t), corr); err != nil {
-		t.Fatal(err)
-	}
-	var scope *ebusGenerationScope
-	select {
-	case scope = <-scopes:
-	case <-time.After(rctlBound):
-		t.Fatal("task did not start")
-	}
-	inCommit, release := make(chan struct{}), make(chan struct{})
-	go scope.Commit(func() { close(inCommit); <-release })
-	select {
-	case <-inCommit:
-	case <-time.After(rctlBound):
-		t.Fatal("commit did not start")
-	}
-	out := executor.Stop(ctlCtx(t), corr)
-	if out.NativeClosed || out.SemanticCleaned {
-		t.Fatalf("STOP outcome = %+v; want nothing cleaned while the effect is in flight", out)
-	}
-	if view := plant.bridge.View(); !view.Admitted {
-		t.Fatalf("bridge view = %+v; want the generation still admitted (bridge fence deferred)", view)
-	}
-	close(release)
-	var final runtimecontrol.StopOutcome
-	ctlWait(t, "deferred STOP completes", func() bool {
-		final = executor.Stop(ctlCtx(t), corr)
-		return final.NativeClosed
-	})
-	if !final.SemanticCleaned {
-		t.Fatalf("final STOP outcome = %+v; want cleaned", final)
-	}
+	env.waitFor("successor generation re-admits the owner", admitted)
 }
 
 // --- G5 PR 2 (issue #1227): the composed control service through ordinary MCP ---
@@ -1716,7 +1251,7 @@ func (process *rctlProcess) mcpGet() rctlWireDriver {
 	t := process.env.t
 	t.Helper()
 	begin := time.Now()
-	result := process.tool(mcp.RuntimeControlGetTool, `{"DriverID":"`+primaryEBusDriverID+`"}`)
+	result := process.tool(mcp.RuntimeControlGetTool, `{"DriverID":"`+primaryHeatingDriverID+`"}`)
 	if elapsed := time.Since(begin); elapsed > rctlReadBound {
 		t.Fatalf("get took %s; want within %s", elapsed, rctlReadBound)
 	}
@@ -1758,7 +1293,7 @@ func (process *rctlProcess) mcpDecide(tool, expected string) rctlToolResult {
 	process.env.t.Helper()
 	deadline := time.Now().Add(rctlBound)
 	for {
-		result := process.tool(tool, rctlMutationArgs(primaryEBusDriverID, expected))
+		result := process.tool(tool, rctlMutationArgs(primaryHeatingDriverID, expected))
 		if result.code != string(runtimecontrol.RefusalTransitionBusy) || time.Now().After(deadline) {
 			return result
 		}
@@ -1904,7 +1439,7 @@ func TestRuntimeControlMCPLifecycleThroughOrdinaryHTTP(t *testing.T) {
 	service := process.control.Service()
 
 	stopped := process.mcpWaitObserved(drivermanager.ObservedStopped)
-	if stopped.DesiredState != string(runtimecontrol.DesiredStopped) || !stopped.Enabled || stopped.DriverID != primaryEBusDriverID {
+	if stopped.DesiredState != string(runtimecontrol.DesiredStopped) || !stopped.Enabled || stopped.DriverID != primaryHeatingDriverID {
 		t.Fatalf("durable STOPPED boot reads %+v", stopped)
 	}
 	list := process.mcpList()
@@ -1919,8 +1454,8 @@ func TestRuntimeControlMCPLifecycleThroughOrdinaryHTTP(t *testing.T) {
 	for _, d := range list.Drivers {
 		byID[runtimecontrol.DriverID(d.DriverID)] = d
 	}
-	if lent := byID[heatingStatusID]; !lent.Enabled {
-		t.Fatalf("lent runtime is missing or disabled: %+v", list)
+	if owned := byID[heatingStatusID]; !owned.Enabled {
+		t.Fatalf("instance status is missing or disabled: %+v", list)
 	}
 	for _, want := range cached.Drivers {
 		d := byID[want.DriverID]
@@ -1970,9 +1505,9 @@ func TestRuntimeControlMCPLifecycleThroughOrdinaryHTTP(t *testing.T) {
 
 	// A stale expected revision conflicts with the cached desired view,
 	// exactly as the service answers the same request.
-	stale := process.tool(mcp.RuntimeControlStopTool, rctlMutationArgs(primaryEBusDriverID, strconv.FormatUint(rev-1, 10)))
+	stale := process.tool(mcp.RuntimeControlStopTool, rctlMutationArgs(primaryHeatingDriverID, strconv.FormatUint(rev-1, 10)))
 	ctx, cancel := context.WithTimeout(context.Background(), rctlBound)
-	view, err := process.lifecycle.Control(ctx, runtimecontrol.MethodStop, []byte(rctlMutationArgs(primaryEBusDriverID, strconv.FormatUint(rev-1, 10))))
+	view, err := process.lifecycle.Control(ctx, runtimecontrol.MethodStop, []byte(rctlMutationArgs(primaryHeatingDriverID, strconv.FormatUint(rev-1, 10))))
 	cancel()
 	rctlSameOutcome(t, "stale STOP", stale, view, err)
 	if stale.code != string(runtimecontrol.RefusalRevisionConflict) {
@@ -2010,7 +1545,7 @@ func TestRuntimeControlMCPLifecycleThroughOrdinaryHTTP(t *testing.T) {
 	if lost.isError {
 		t.Fatalf("RESTART = %s", lost.code)
 	}
-	retry := process.tool(mcp.RuntimeControlRestartTool, rctlMutationArgs(primaryEBusDriverID, strconv.FormatUint(rev, 10)))
+	retry := process.tool(mcp.RuntimeControlRestartTool, rctlMutationArgs(primaryHeatingDriverID, strconv.FormatUint(rev, 10)))
 	wantView := fmt.Sprintf(`{"desired_state":"RUNNING","desired_revision":"%d"}`, rev+1)
 	if retry.code != string(runtimecontrol.RefusalRevisionConflict) || string(retry.data) != wantView {
 		t.Fatalf("old-revision RESTART retry = %s %s; want REVISION_CONFLICT with %s", retry.code, retry.data, wantView)
@@ -2065,7 +1600,7 @@ func TestRuntimeControlMCPToolsWhileEBusFailed(t *testing.T) {
 			if expected == "0" {
 				expected = "1"
 			}
-			args := rctlMutationArgs(primaryEBusDriverID, expected)
+			args := rctlMutationArgs(primaryHeatingDriverID, expected)
 			for _, method := range []runtimecontrol.Method{runtimecontrol.MethodStart, runtimecontrol.MethodRestart} {
 				name := mcp.RuntimeControlStartTool
 				if method == runtimecontrol.MethodRestart {
@@ -2113,7 +1648,7 @@ func TestRuntimeControlMCPDisabledDriverStaysVisible(t *testing.T) {
 	if list := process.mcpList(); len(list.Drivers) != 5 || list.Drivers[0].Enabled {
 		t.Fatalf("list = %+v; want the disabled driver visible", list)
 	}
-	args := rctlMutationArgs(primaryEBusDriverID, disabled.DesiredRevision)
+	args := rctlMutationArgs(primaryHeatingDriverID, disabled.DesiredRevision)
 	for method, name := range map[runtimecontrol.Method]string{
 		runtimecontrol.MethodStart:   mcp.RuntimeControlStartTool,
 		runtimecontrol.MethodStop:    mcp.RuntimeControlStopTool,
@@ -2229,11 +1764,11 @@ func TestRuntimeControlMCPDurableServiceEquivalence(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := store.BootstrapControl(ctx, []runtimestate.ControlDriverConfig{
-		{DriverID: primaryEBusDriverID, Enabled: true}, {DriverID: string(second), Enabled: true}, {DriverID: string(disabled), Enabled: false},
+		{DriverID: primaryHeatingDriverID, Enabled: true}, {DriverID: string(second), Enabled: true}, {DriverID: string(disabled), Enabled: false},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	executors := map[runtimecontrol.DriverID]*rctlCountingExecutor{primaryEBusDriverID: {}, second: {}, disabled: {}}
+	executors := map[runtimecontrol.DriverID]*rctlCountingExecutor{primaryHeatingDriverID: {}, second: {}, disabled: {}}
 	var drivers []runtimecontrol.DriverConfig
 	for id, executor := range executors {
 		drivers = append(drivers, runtimecontrol.DriverConfig{DriverID: id, Executor: executor})
@@ -2298,18 +1833,18 @@ func TestRuntimeControlMCPDurableServiceEquivalence(t *testing.T) {
 			time.Sleep(5 * time.Millisecond)
 		}
 	}
-	waitObserved(primaryEBusDriverID, drivermanager.ObservedRunning)
+	waitObserved(primaryHeatingDriverID, drivermanager.ObservedRunning)
 	waitObserved(second, drivermanager.ObservedRunning)
 	waitObserved(disabled, drivermanager.ObservedDisabled)
 
 	// Reads: one coherent cached view, no executor call.
-	starts := executors[primaryEBusDriverID].starts.Load() + executors[second].starts.Load()
+	starts := executors[primaryHeatingDriverID].starts.Load() + executors[second].starts.Load()
 	listed := call(ctx, mcp.RuntimeControlListTool, `{}`)
 	var list rctlWireList
 	if err := json.Unmarshal(listed.data, &list); err != nil || len(list.Drivers) != 3 {
 		t.Fatalf("list = %s (%v)", listed.data, err)
 	}
-	if list.Drivers[0].DriverID != primaryEBusDriverID || list.Drivers[1].DriverID != string(disabled) || list.Drivers[2].DriverID != string(second) {
+	if list.Drivers[0].DriverID != primaryHeatingDriverID || list.Drivers[1].DriverID != string(disabled) || list.Drivers[2].DriverID != string(second) {
 		t.Fatalf("list order = %+v; want bytewise driver_id order", list.Drivers)
 	}
 	if list.Drivers[1].Enabled || list.Drivers[1].ObservedState != string(drivermanager.ObservedDisabled) {
@@ -2318,25 +1853,25 @@ func TestRuntimeControlMCPDurableServiceEquivalence(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		call(ctx, mcp.RuntimeControlGetTool, `{"DriverID":"fixture.second"}`)
 	}
-	if got := executors[primaryEBusDriverID].starts.Load() + executors[second].starts.Load(); got != starts {
+	if got := executors[primaryHeatingDriverID].starts.Load() + executors[second].starts.Load(); got != starts {
 		t.Fatalf("reads started %d executors", got-starts)
 	}
 
 	// Success, then a same-desired no-op that writes nothing.
-	rev := revision(primaryEBusDriverID)
-	accepted := decideMCP(mcp.RuntimeControlStopTool, primaryEBusDriverID, rev)
+	rev := revision(primaryHeatingDriverID)
+	accepted := decideMCP(mcp.RuntimeControlStopTool, primaryHeatingDriverID, rev)
 	if accepted.isError {
 		t.Fatalf("STOP = %s %s", accepted.code, accepted.message)
 	}
-	committed, _ := store.ControlDriver(primaryEBusDriverID)
+	committed, _ := store.ControlDriver(primaryHeatingDriverID)
 	wantAccepted, _ := json.Marshal(runtimecontrol.DesiredView{DesiredState: runtimecontrol.DesiredStopped, DesiredRevision: runtimecontrol.DesiredRevision(committed.DesiredRevision)})
 	if string(accepted.data) != string(wantAccepted) || committed.DesiredState != runtimestate.DesiredStopped || strconv.FormatUint(committed.DesiredRevision, 10) == rev {
 		t.Fatalf("STOP answered %s; committed record %+v", accepted.data, committed)
 	}
-	waitObserved(primaryEBusDriverID, drivermanager.ObservedStopped)
+	waitObserved(primaryHeatingDriverID, drivermanager.ObservedStopped)
 	catalogBefore := service.List().Revision
-	noop := call(ctx, mcp.RuntimeControlStopTool, rctlMutationArgs(primaryEBusDriverID, revision(primaryEBusDriverID)))
-	view, err := direct(ctx, runtimecontrol.MethodStop, rctlMutationArgs(primaryEBusDriverID, revision(primaryEBusDriverID)))
+	noop := call(ctx, mcp.RuntimeControlStopTool, rctlMutationArgs(primaryHeatingDriverID, revision(primaryHeatingDriverID)))
+	view, err := direct(ctx, runtimecontrol.MethodStop, rctlMutationArgs(primaryHeatingDriverID, revision(primaryHeatingDriverID)))
 	rctlSameOutcome(t, "same-desired STOP", noop, view, err)
 	if service.List().Revision != catalogBefore {
 		t.Fatal("a same-desired no-op advanced the catalog revision")
@@ -2354,8 +1889,8 @@ func TestRuntimeControlMCPDurableServiceEquivalence(t *testing.T) {
 		{"unknown_member", mcp.RuntimeControlStartTool, runtimecontrol.MethodStart, `{"DriverID":"ebus.primary","ExpectedRevision":"1","receipt":"r"}`, runtimecontrol.RefusalInvalidArgument},
 		{"unregistered", mcp.RuntimeControlStartTool, runtimecontrol.MethodStart, rctlMutationArgs("fixture.unknown", "1"), runtimecontrol.RefusalNotFound},
 		{"disabled", mcp.RuntimeControlStartTool, runtimecontrol.MethodStart, rctlMutationArgs(disabled, revision(disabled)), runtimecontrol.RefusalFailedPrecondition},
-		{"stale", mcp.RuntimeControlStartTool, runtimecontrol.MethodStart, rctlMutationArgs(primaryEBusDriverID, rev), runtimecontrol.RefusalRevisionConflict},
-		{"restart_while_stopped", mcp.RuntimeControlRestartTool, runtimecontrol.MethodRestart, rctlMutationArgs(primaryEBusDriverID, revision(primaryEBusDriverID)), runtimecontrol.RefusalFailedPrecondition},
+		{"stale", mcp.RuntimeControlStartTool, runtimecontrol.MethodStart, rctlMutationArgs(primaryHeatingDriverID, rev), runtimecontrol.RefusalRevisionConflict},
+		{"restart_while_stopped", mcp.RuntimeControlRestartTool, runtimecontrol.MethodRestart, rctlMutationArgs(primaryHeatingDriverID, revision(primaryHeatingDriverID)), runtimecontrol.RefusalFailedPrecondition},
 	} {
 		got := call(ctx, tc.tool, tc.args)
 		view, err := direct(ctx, tc.method, tc.args)
@@ -2368,8 +1903,8 @@ func TestRuntimeControlMCPDurableServiceEquivalence(t *testing.T) {
 	// Expired caller deadline: the adapter keeps the earlier deadline.
 	expired, cancelExpired := context.WithDeadline(ctx, time.Now().Add(-time.Second))
 	defer cancelExpired()
-	late := call(expired, mcp.RuntimeControlStartTool, rctlMutationArgs(primaryEBusDriverID, revision(primaryEBusDriverID)))
-	view, err = service.Control(expired, runtimecontrol.MethodStart, []byte(rctlMutationArgs(primaryEBusDriverID, revision(primaryEBusDriverID))))
+	late := call(expired, mcp.RuntimeControlStartTool, rctlMutationArgs(primaryHeatingDriverID, revision(primaryHeatingDriverID)))
+	view, err = service.Control(expired, runtimecontrol.MethodStart, []byte(rctlMutationArgs(primaryHeatingDriverID, revision(primaryHeatingDriverID))))
 	rctlSameOutcome(t, "expired deadline", late, view, err)
 	if late.code != string(runtimecontrol.RefusalDeadlineExceeded) || !late.retriable {
 		t.Fatalf("expired deadline = %s retriable=%v; want retriable DEADLINE_EXCEEDED", late.code, late.retriable)
@@ -2382,9 +1917,9 @@ func TestRuntimeControlMCPDurableServiceEquivalence(t *testing.T) {
 	entered, release := hooks.hold()
 	defer release()
 	held := make(chan rctlToolResult, 1)
-	startRev := revision(primaryEBusDriverID)
+	startRev := revision(primaryHeatingDriverID)
 	go func() {
-		held <- call(ctx, mcp.RuntimeControlStartTool, rctlMutationArgs(primaryEBusDriverID, startRev))
+		held <- call(ctx, mcp.RuntimeControlStartTool, rctlMutationArgs(primaryHeatingDriverID, startRev))
 	}()
 	select {
 	case <-entered:
@@ -2416,7 +1951,7 @@ func TestRuntimeControlMCPDurableServiceEquivalence(t *testing.T) {
 	if got := <-held; got.isError {
 		t.Fatalf("held START = %s %s", got.code, got.message)
 	}
-	waitObserved(primaryEBusDriverID, drivermanager.ObservedRunning)
+	waitObserved(primaryHeatingDriverID, drivermanager.ObservedRunning)
 
 	// Pre-commit persistence failure: refused UNAVAILABLE (retryable),
 	// nothing accepted, no path in the message; then the same request
@@ -2512,5 +2047,17 @@ func TestRuntimeControlMCPProductionWiring(t *testing.T) {
 	}
 	if passed != 1 {
 		t.Fatalf("the lifecycle composition hands the composed control to startHTTPServer %d times; want 1", passed)
+	}
+}
+
+// ctlWait polls one condition within the fixture bound.
+func ctlWait(t *testing.T, what string, condition func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(rctlBound)
+	for !condition() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }

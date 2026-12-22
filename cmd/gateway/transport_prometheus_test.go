@@ -129,9 +129,7 @@ func TestGatewayStopsHTTPAdmissionImmediatelyAfterRetirementPublication(t *testi
 		t.Fatalf("retirement must precede HTTP admission stop: retire=%d shutdown=%d", retire, shutdown)
 	}
 	for _, laterCleanup := range []string{
-		`s.close("broadcast listener close", surface.listener)`,
 		`s.close("deduplicator close", s.deduplicator)`,
-		`s.close("reconstructor close", surface.reconstructor)`,
 		`s.close("bus observability close", s.busObservability)`,
 		`s.close("mdns close", s.advertiser)`,
 	} {
@@ -431,7 +429,7 @@ func TestMetricsListenerPublishesRetirementBeforeSharedContextShutdown(t *testin
 	mux.Handle("/metrics", store.MetricsHandler())
 	cfg := ebusgateway.DefaultConfig()
 	cfg.HTTPAddr = "127.0.0.1:0"
-	server, _, err := startHTTPControlPlaneListener(controlCtx, cfg, mux, nil, nil, nil)
+	server, _, err := startHTTPControlPlaneListener(controlCtx, cfg, mux, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -478,7 +476,7 @@ func TestHTTPControlPlaneShutdownDrainsActiveRequest(t *testing.T) {
 	})
 	cfg := ebusgateway.DefaultConfig()
 	cfg.HTTPAddr = "127.0.0.1:0"
-	server, _, err := startHTTPControlPlaneListener(ctx, cfg, mux, nil, nil, nil)
+	server, _, err := startHTTPControlPlaneListener(ctx, cfg, mux, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -526,7 +524,7 @@ func TestHTTPControlPlaneShutdownFallsBackToCloseAfterCanceledDrain(t *testing.T
 	})
 	cfg := ebusgateway.DefaultConfig()
 	cfg.HTTPAddr = "127.0.0.1:0"
-	server, _, err := startHTTPControlPlaneListener(ctx, cfg, mux, nil, nil, nil)
+	server, _, err := startHTTPControlPlaneListener(ctx, cfg, mux, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

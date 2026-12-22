@@ -98,23 +98,6 @@ func lifecycleMethodDecl(t *testing.T, files []lifecycleCompositionFile, receive
 	return found
 }
 
-// lifecycleSelectorCallPositions returns the positions of the calls to
-// methods or functions selected by name inside node.
-func lifecycleSelectorCallPositions(node ast.Node) map[string][]token.Pos {
-	positions := map[string][]token.Pos{}
-	ast.Inspect(node, func(child ast.Node) bool {
-		call, ok := child.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		if selector, ok := call.Fun.(*ast.SelectorExpr); ok {
-			positions[selector.Sel.Name] = append(positions[selector.Sel.Name], call.Pos())
-		}
-		return true
-	})
-	return positions
-}
-
 // lifecycleExecutionCall is one call reached from runGatewayLifecycle. A
 // method value handed to onShutdownFunc is recorded as a registration of that
 // release.
@@ -123,8 +106,8 @@ type lifecycleExecutionCall struct {
 	registration bool
 }
 
-// lifecycleExecutionCalls returns the calls of runGatewayLifecycle in source
-// order, with every call of a gatewayAPIComposition method through its "api"
+// lifecycleExecutionCalls returns the calls of the shell step that composes the
+// startup source selection and then those of runGatewayLifecycle, in source order, with every call of a gatewayAPIComposition method through its "api"
 // receiver replaced in place by the calls of that method. For the straight-line
 // composition this is the order in which the calls run.
 func lifecycleExecutionCalls(t *testing.T, files []lifecycleCompositionFile) []lifecycleExecutionCall {
@@ -173,6 +156,8 @@ func lifecycleExecutionCalls(t *testing.T, files []lifecycleCompositionFile) []l
 			return true
 		})
 	}
+	// acquireResources runs this shell step first in runGatewayLifecycle.
+	walk(lifecycleMethodDecl(t, files, "gatewayProcessShell", "acquireSemRegHost").Body, 0)
 	walk(lifecycleFunctionDecl(t, files, "runGatewayLifecycle").Body, 0)
 	return calls
 }
@@ -188,7 +173,7 @@ func TestRunLifecycleCallsObservabilityStepsOnceInOrder(t *testing.T) {
 	files, _ := lifecycleCompositionSources(t, fset)
 
 	steps := []string{
-		"newStartupSourceSelection",
+		"composeStartupSourceSelection",
 		"startArtifactEmission",
 		"emitFinalArtifact",
 		"wireSemanticMetricsProvider",
@@ -293,9 +278,9 @@ func TestNewStartupSourceSelectionResolvesExplicitSourceOverride(t *testing.T) {
 			cfg := ebusgateway.DefaultConfig()
 			cfg.TransportConfig.Protocol = tc.protocol
 			cfg.StartupSource.Source = tc.source
-			selection, err := newStartupSourceSelection(cfg)
+			selection, err := composeStartupSourceSelection(cfg)
 			if err != nil {
-				t.Fatalf("newStartupSourceSelection() error = %v", err)
+				t.Fatalf("composeStartupSourceSelection() error = %v", err)
 			}
 			if selection.admissionPath != tc.admissionPath {
 				t.Fatalf("admission path = %v; want %v", selection.admissionPath, tc.admissionPath)

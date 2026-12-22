@@ -6,36 +6,6 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 )
 
-type graphqlWatchSummaryProviderAdapter struct {
-	shadow *ebusgateway.ShadowCache
-}
-
-type mcpWatchSummaryProviderAdapter struct {
-	shadow *ebusgateway.ShadowCache
-}
-
-func newGraphQLWatchSummaryProvider(shadow *ebusgateway.ShadowCache) graphql.WatchSummaryProvider {
-	return graphqlWatchSummaryProviderAdapter{shadow: shadow}
-}
-
-func newMCPWatchSummaryProvider(shadow *ebusgateway.ShadowCache) mcp.WatchSummaryProvider {
-	return mcpWatchSummaryProviderAdapter{shadow: shadow}
-}
-
-func (adapter graphqlWatchSummaryProviderAdapter) Snapshot() graphql.WatchSummary {
-	if adapter.shadow == nil {
-		return graphql.WatchSummary{}
-	}
-	return mapGraphQLWatchSummary(adapter.shadow.WatchSummary())
-}
-
-func (adapter mcpWatchSummaryProviderAdapter) Snapshot() mcp.WatchSummary {
-	if adapter.shadow == nil {
-		return mcp.WatchSummary{}
-	}
-	return mapMCPWatchSummary(adapter.shadow.WatchSummary())
-}
-
 func mapGraphQLWatchSummary(summary ebusgateway.WatchSummary) graphql.WatchSummary {
 	return graphql.WatchSummary{
 		LastUpdatedAt: cloneTimePtr(summary.LastUpdatedAt),

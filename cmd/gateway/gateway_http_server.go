@@ -25,7 +25,6 @@ import (
 func startHTTPServer(
 	ctx context.Context,
 	cfg ebusgateway.Config,
-	gateway *ebusgateway.Gateway,
 	builder *graphql.Builder,
 	hub *graphql.BroadcastHub,
 	semanticProvider graphql.SemanticProvider,
@@ -43,7 +42,6 @@ func startHTTPServer(
 	ebusSourceProvider func() (byte, bool),
 	buildInfo gatewayBuildInfo,
 	daemonUpdatesAvailable func() bool,
-	ebusDriver *ebusDriverController,
 	runtimeControl *gatewayRuntimeControl,
 ) (*http.Server, mdns.Advertiser, error) {
 	if cfg.HTTPAddr == "" {
@@ -51,9 +49,6 @@ func startHTTPServer(
 	}
 	if err := validatePortalCatalogRoute(cfg); err != nil {
 		return nil, nil, err
-	}
-	if gateway == nil && heatingFactory() == nil {
-		return nil, nil, fmt.Errorf("gateway missing for http server")
 	}
 	if builder == nil {
 		return nil, nil, fmt.Errorf("graphql builder missing for http server")
@@ -84,9 +79,9 @@ func startHTTPServer(
 	}
 
 	providers, err := newHTTPControlPlaneProviders(
-		cfg, gateway, builder, hub, semanticProvider, eebusProvider, eebusCommandRouter,
+		cfg, builder, hub, semanticProvider, eebusProvider, eebusCommandRouter,
 		modbusProvider, busObservability, watchSummaryProvider, ebusSourceProvider,
-		buildInfo, daemonUpdatesAvailable, ebusDriver, runtimeControl,
+		buildInfo, daemonUpdatesAvailable, runtimeControl,
 	)
 	if err != nil {
 		return nil, nil, err
@@ -96,8 +91,8 @@ func startHTTPServer(
 	mcpServer, semanticMetrics := providers.mcpServer, providers.semanticMetrics
 
 	if err := installGatewayHTTPMCPSurface(gatewayHTTPMCPSurface{
-		server: mcpServer, gateway: gateway, builder: builder, cfg: &cfg, sourceProvider: ebusSourceProvider,
-		ebusDriver: ebusDriver, scheduleWriter: scheduleWriter, configWriter: configWriter,
+		server: mcpServer, builder: builder, cfg: &cfg,
+		scheduleWriter: scheduleWriter, configWriter: configWriter,
 	}); err != nil {
 		return nil, nil, err
 	}
@@ -118,7 +113,7 @@ func startHTTPServer(
 			portalConfig = openGatewayPortalConfigRuntime(cfg)
 		}
 		portalOptions, err = newGatewayHTTPPortalOptions(gatewayHTTPPortalSurface{
-			cfg: cfg, gateway: gateway, builder: builder, mcpServer: mcpServer, semanticProvider: semanticProvider,
+			cfg: cfg, builder: builder, mcpServer: mcpServer, semanticProvider: semanticProvider,
 			eebusProvider: eebusProvider, eebusLifecycle: eebusLifecycle, ebusProxyReadiness: ebusProxyReadiness,
 			ebusSourceProvider: ebusSourceProvider, modbusProvider: modbusProvider, busObservability: busObservability,
 			buildInfo: buildInfo, runtimeControl: runtimeControl, portalConfig: portalConfig,
@@ -136,9 +131,9 @@ func startHTTPServer(
 	cfg.HTTPAddr, _ = gatewayPortalHTTPAddress(cfg.HTTPAddr)
 	if portalConfig != nil {
 		// The listener releases the writer on exit or startup failure.
-		return startHTTPControlPlaneListener(ctx, cfg, mux, gateway, mcpServer, eebusProvider, portalConfig)
+		return startHTTPControlPlaneListener(ctx, cfg, mux, mcpServer, eebusProvider, portalConfig)
 	}
-	return startHTTPControlPlaneListener(ctx, cfg, mux, gateway, mcpServer, eebusProvider)
+	return startHTTPControlPlaneListener(ctx, cfg, mux, mcpServer, eebusProvider)
 }
 
 func gatewayPortalReadiness(eebusProvider mcp.EEBusV1Provider, eebusLifecycle *eebusRuntimeLifecycle, ebusProxyReadiness func() string) func() portal.RuntimeReadiness {

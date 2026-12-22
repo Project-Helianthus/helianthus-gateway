@@ -19,7 +19,6 @@ SOURCES = [
     "cmd/gateway/semantic_metrics_runtime.go", "cmd/gateway/gateway_http_server.go",
     "cmd/gateway/gateway_http_control_plane.go", "cmd/gateway/gateway_http_providers.go",
     "semantic_prometheus_text.go", "semantic_prometheus_native.go",
-    "cmd/gateway/semantic_vaillant_adapter_info.go",
 ]
 HOST_DISPATCHER = ("bus_observability_host_metrics.go", "RenderPrometheus")
 LENT_RENDERER = ("bus_observability_store.go", "renderLentPrometheus")
@@ -327,8 +326,9 @@ def validate(inventory, page, analysis):
     section = page.split("## Complete composed route inventory", 1)[1].split("## Adapter telemetry is expvar-only", 1)[0]
     actual_rows = {line for line in section.splitlines() if line.startswith("| `")}
     assert actual_rows == {table_row(row) for row in rows}, "unlisted documentation family"
-    expvar = {k: v for k, v in analysis["Expvar"].items() if k.startswith("ebus_adapter_")}
-    assert inventory["expvar_only"] == expvar, "false expvar promotion"
+    # The driver module registers the adapter telemetry; the gateway declares none.
+    assert not [name for name in analysis["Expvar"] if name.startswith("ebus_adapter_")]
+    expvar = inventory["expvar_only"]
     assert not (set(expvar) & set(expected))
     assert inventory["renderer_calls"] == renderer_calls(analysis), "renderer composition changed; retrace output paths"
     assert inventory["store_renderer_guards"] == store_renderer_guards(analysis), "store renderer call guards changed"

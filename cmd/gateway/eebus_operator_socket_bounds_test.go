@@ -340,7 +340,7 @@ func TestM71ControlPlaneFailsForAnOverlongConfiguredOperatorDirectory(t *testing
 	cfg := ebusgateway.DefaultConfig()
 	cfg.HTTPAddr = "127.0.0.1:0"
 	cfg.EEBusConfig.OperatorSocketDir = "/" + strings.Repeat("d", 110)
-	server, _, err := startHTTPControlPlaneListener(context.Background(), cfg, http.NewServeMux(), nil, nil, &msp05bRuntime{})
+	server, _, err := startHTTPControlPlaneListener(context.Background(), cfg, http.NewServeMux(), nil, &msp05bRuntime{})
 	if server != nil || err == nil || !strings.Contains(err.Error(), "start eeBUS operator MCP endpoint") || !strings.Contains(err.Error(), "AF_UNIX limit") {
 		t.Fatalf("start = %v, %v; want the operator endpoint error", server, err)
 	}

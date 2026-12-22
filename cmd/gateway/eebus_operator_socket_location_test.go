@@ -37,7 +37,6 @@ import (
 
 	eebusruntime "github.com/Project-Helianthus/helianthus-eebusreg"
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
-	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/releasecheck"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
@@ -345,32 +344,16 @@ func m71StartWith(t *testing.T, stateRoot string, opts m71Options) (*m71Process,
 	p := &m71Process{t: t, done: make(chan error, 1)}
 	listener := newM57Listener()
 
-	release, polling, discovery, background, httpServer := startGatewayReleaseChecker, startVaillantSemanticPollingFn, startDiscoveryScanLoopFn, startBackgroundFullScanFn, startHTTPServerFn
+	release, httpServer := startGatewayReleaseChecker, startHTTPServerFn
 	options, started, listen, operator := gatewayRuntimeControlOptionsFor, gatewayRuntimeControlStarted, listenHTTPControlPlane, startEEBusOperatorEndpoint
 	resolver, operatorFactory, factory := resolveEEBusInterfaceAddressesFn, newEEBusOperatorRuntimeFn, newEEBusRuntimeFn
 	t.Cleanup(func() {
-		startGatewayReleaseChecker, startVaillantSemanticPollingFn, startDiscoveryScanLoopFn, startBackgroundFullScanFn, startHTTPServerFn = release, polling, discovery, background, httpServer
+		startGatewayReleaseChecker, startHTTPServerFn = release, httpServer
 		gatewayRuntimeControlOptionsFor, gatewayRuntimeControlStarted, listenHTTPControlPlane, startEEBusOperatorEndpoint = options, started, listen, operator
 		resolveEEBusInterfaceAddressesFn, newEEBusOperatorRuntimeFn, newEEBusRuntimeFn = resolver, operatorFactory, factory
 	})
 
 	startGatewayReleaseChecker = func(*releasecheck.Checker, context.Context) {}
-	startVaillantSemanticPollingFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.LiveSemanticProvider, *graphql.BroadcastHub, <-chan struct{}) *vaillantSemanticPoller {
-		return nil
-	}
-	startDiscoveryScanLoopFn = func(ctx context.Context, _ ebusgateway.Config, _ *ebusgateway.Gateway, _ *graphql.Builder, _ activeTxnClassifier) startupScanSignals {
-		passed, first, loopDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
-		close(passed)
-		close(first)
-		go func() {
-			<-ctx.Done()
-			close(loopDone)
-		}()
-		return startupScanSignals{firstPassDone: first, activeProbePassed: passed, done: loopDone}
-	}
-	startBackgroundFullScanFn = func(ctx context.Context, _ ebusgateway.Config, _ *ebusgateway.Gateway, _ *graphql.Builder, _ <-chan struct{}) {
-		<-ctx.Done()
-	}
 	// The production HTTP server and control plane run.
 	startHTTPServerFn = nil
 	gatewayRuntimeControlOptionsFor = func(o gatewayRuntimeControlOptions) gatewayRuntimeControlOptions {

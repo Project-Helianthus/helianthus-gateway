@@ -11,7 +11,6 @@ type driverInstanceView struct {
 	service      *runtimecontrol.Service
 	declarations *declaredInstanceSnapshots
 	ref          life.Ref
-	lent         func(string) bool
 }
 
 func (v *driverInstanceView) ID() runtimecontrol.DriverID {
@@ -28,7 +27,7 @@ func (v *driverInstanceView) Get(id runtimecontrol.DriverID) (runtimecontrol.Dri
 }
 
 func (v *driverInstanceView) hostStatus(revision runtimecontrol.CatalogRevision) (runtimecontrol.DriverStatus, bool) {
-	if v.declarations == nil || v.lent(string(v.ref.Instance)) {
+	if v.declarations == nil {
 		return runtimecontrol.DriverStatus{}, false
 	}
 	return v.declarations.status(v.ID(), v.ref, revision), true

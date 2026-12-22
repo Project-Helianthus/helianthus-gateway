@@ -82,7 +82,7 @@ func TestRunKeepsEEBusFailureNonfatalAndClosesModbusSidecarOnce(t *testing.T) {
 		return nil, eebusErr
 	}
 	laterErr := errors.New("later gateway startup failed")
-	startHTTPServerFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore, *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
+	startHTTPServerFn = func(context.Context, ebusgateway.Config, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
 		return nil, nil, laterErr
 	}
 
@@ -126,7 +126,7 @@ func TestRunKeepsModbusStartupFailureProtocolLocal(t *testing.T) {
 		return nil, eebusErr
 	}
 	laterErr := errors.New("later gateway startup failed")
-	startHTTPServerFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore, *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
+	startHTTPServerFn = func(context.Context, ebusgateway.Config, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
 		return nil, nil, laterErr
 	}
 	var logs processLogs
@@ -157,14 +157,10 @@ func TestRunKeepsModbusStartupFailureProtocolLocal(t *testing.T) {
 func TestRunKeepsAdapterDirectConfigFailureDriverLocal(t *testing.T) {
 	originalDial := dialModbusEndpointFn
 	originalFactory := newModbusEndpointFn
-	originalDiscovery := startDiscoveryScanLoopFn
-	originalSemantic := startVaillantSemanticPollingFn
 	originalHTTP := startHTTPServerFn
 	t.Cleanup(func() {
 		dialModbusEndpointFn = originalDial
 		newModbusEndpointFn = originalFactory
-		startDiscoveryScanLoopFn = originalDiscovery
-		startVaillantSemanticPollingFn = originalSemantic
 		startHTTPServerFn = originalHTTP
 	})
 
@@ -191,15 +187,9 @@ func TestRunKeepsAdapterDirectConfigFailureDriverLocal(t *testing.T) {
 	cfg.ScanOnStart = false
 	cfg.RuntimeStatePath = filepath.Join(t.TempDir(), "runtime-state.json")
 
-	startDiscoveryScanLoopFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, activeTxnClassifier) startupScanSignals {
-		return startupScanSignals{}
-	}
-	startVaillantSemanticPollingFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.LiveSemanticProvider, *graphql.BroadcastHub, <-chan struct{}) *vaillantSemanticPoller {
-		return nil
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	httpStarted := false
-	startHTTPServerFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore, *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
+	startHTTPServerFn = func(context.Context, ebusgateway.Config, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
 		httpStarted = true
 		cancel()
 		return nil, nil, nil

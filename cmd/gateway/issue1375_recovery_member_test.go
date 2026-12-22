@@ -72,7 +72,7 @@ func issue1375Drivers(t *testing.T, process *rctlProcess) (listed, got map[strin
 			t.Fatalf("%s diverged between the native and retained rows: %v versus %v", field, owner[field], listed[field])
 		}
 	}
-	get := process.tool(mcp.RuntimeControlGetTool, `{"DriverID":"`+primaryEBusDriverID+`"}`)
+	get := process.tool(mcp.RuntimeControlGetTool, `{"DriverID":"`+primaryHeatingDriverID+`"}`)
 	if get.isError {
 		t.Fatalf("get = %s %s", get.code, get.message)
 	}
@@ -93,8 +93,8 @@ func issue1375Drivers(t *testing.T, process *rctlProcess) (listed, got map[strin
 // builds it from the service's readback.
 func issue1375ProcessPortalRow(t *testing.T, process *rctlProcess) portal.ConfigDriverState {
 	t.Helper()
-	runtime := &gatewayPortalConfigRuntime{applied: map[runtimecontrol.DriverID]portalConfigApplication{primaryEBusDriverID: {host: true, enabled: true}}}
-	record := &portalconfig.Record{Format: portalconfig.Format, Revision: "1", Drivers: []portalconfig.Driver{{ID: string(primaryEBusDriverID), Enabled: true}}}
+	runtime := &gatewayPortalConfigRuntime{applied: map[runtimecontrol.DriverID]portalConfigApplication{primaryHeatingDriverID: {host: true, enabled: true}}}
+	record := &portalconfig.Record{Format: portalconfig.Format, Revision: "1", Drivers: []portalconfig.Driver{{ID: primaryHeatingDriverID, Enabled: true}}}
 	states := runtime.driverStates(record, func(id runtimecontrol.DriverID) (runtimecontrol.DriverStatus, bool) {
 		status, err := process.lifecycle.Get(id)
 		return status, err == nil

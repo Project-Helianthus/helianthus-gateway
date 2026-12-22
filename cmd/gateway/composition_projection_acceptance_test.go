@@ -46,7 +46,6 @@ import (
 	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
-	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/releasecheck"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
@@ -73,7 +72,7 @@ const (
 	m57TempField    semreg.DefinitionID = "pv.temperature.inverter"
 )
 
-var m57Drivers = []runtimecontrol.DriverID{managedEEBusID, primaryEBusDriverID, managedGrowattID, managedSunSpecID}
+var m57Drivers = []runtimecontrol.DriverID{managedEEBusID, primaryHeatingDriverID, managedGrowattID, managedSunSpecID}
 
 // --- in-memory transports -------------------------------------------------
 
@@ -757,11 +756,11 @@ type m57Process struct {
 // m57SaveSeams returns the restore function of every package seam m57Start
 // replaces.
 func m57SaveSeams() func() {
-	release, polling, discovery, background, httpServer := startGatewayReleaseChecker, startVaillantSemanticPollingFn, startDiscoveryScanLoopFn, startBackgroundFullScanFn, startHTTPServerFn
+	release, httpServer := startGatewayReleaseChecker, startHTTPServerFn
 	options, started, descriptors, growatt := gatewayRuntimeControlOptionsFor, gatewayRuntimeControlStarted, gatewayManagedSidecarDescriptorsFor, openGrowattBMSRTUEndpoint
 	listen, operator, route := listenHTTPControlPlane, startEEBusOperatorEndpoint, gatewaySemanticOperationConfigFor
 	return func() {
-		startGatewayReleaseChecker, startVaillantSemanticPollingFn, startDiscoveryScanLoopFn, startBackgroundFullScanFn, startHTTPServerFn = release, polling, discovery, background, httpServer
+		startGatewayReleaseChecker, startHTTPServerFn = release, httpServer
 		gatewayRuntimeControlOptionsFor, gatewayRuntimeControlStarted, gatewayManagedSidecarDescriptorsFor, openGrowattBMSRTUEndpoint = options, started, descriptors, growatt
 		listenHTTPControlPlane, startEEBusOperatorEndpoint, gatewaySemanticOperationConfigFor = listen, operator, route
 	}
@@ -780,30 +779,6 @@ func m57Start(t *testing.T, opts m57Options) *m57Process {
 	t.Cleanup(m57SaveSeams())
 
 	startGatewayReleaseChecker = func(*releasecheck.Checker, context.Context) {}
-	// No eBUS poller, scan or probe traffic: the only eBUS endpoint activity is
-	// the managed connection over the in-process pipe.
-	startVaillantSemanticPollingFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.LiveSemanticProvider, *graphql.BroadcastHub, <-chan struct{}) *vaillantSemanticPoller {
-		env.event("semantic_poller")
-		return nil
-	}
-	startDiscoveryScanLoopFn = func(ctx context.Context, _ ebusgateway.Config, _ *ebusgateway.Gateway, _ *graphql.Builder, _ activeTxnClassifier) startupScanSignals {
-		n := env.discovery.Add(1)
-		env.event("discovery %d", n)
-		passed, first, loopDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
-		close(passed)
-		close(first)
-		go func() {
-			<-ctx.Done()
-			env.event("discovery_exit %d", n)
-			close(loopDone)
-		}()
-		return startupScanSignals{firstPassDone: first, activeProbePassed: passed, done: loopDone}
-	}
-	startBackgroundFullScanFn = func(ctx context.Context, _ ebusgateway.Config, _ *ebusgateway.Gateway, _ *graphql.Builder, _ <-chan struct{}) {
-		env.background.Add(1)
-		<-ctx.Done()
-		env.background.Add(-1)
-	}
 	startHTTPServerFn = nil
 	gatewayRuntimeControlOptionsFor = func(o gatewayRuntimeControlOptions) gatewayRuntimeControlOptions {
 		p.sunspec.hub.Store(o.Hub)
@@ -989,8 +964,8 @@ func (p *m57Process) waitObserved(want map[runtimecontrol.DriverID]drivermanager
 		drivers := p.drivers()
 		// Pin the complete fixture driver set even for subset waits.
 		ready := len(drivers) == len(m57Drivers)+1
-		lent, present := drivers[heatingStatusID]
-		ready = ready && present && lent.Enabled && lent.ObservedState == string(drivermanager.ObservedRunning)
+		heating, present := drivers[heatingStatusID]
+		ready = ready && present && heating.Enabled && heating.ObservedState == string(drivermanager.ObservedRunning)
 		for _, id := range m57Drivers {
 			_, present := drivers[id]
 			ready = ready && present
@@ -1310,19 +1285,6 @@ func (p *m57Process) stopAndRequireJoined() {
 			p.t.Errorf("Growatt endpoint %d closed %d times", i+1, endpoint.closes())
 		}
 	}
-	if p.env.background.Load() != 0 {
-		p.t.Errorf("eBUS background tasks still running: %d", p.env.background.Load())
-	}
-	discoveries := int(p.env.discovery.Load())
-	exits := 0
-	for _, event := range p.env.events() {
-		if strings.HasPrefix(event, "discovery_exit ") {
-			exits++
-		}
-	}
-	if exits != discoveries {
-		p.t.Errorf("eBUS discovery tasks: %d started, %d joined", discoveries, exits)
-	}
 	// Every request was served by the production server on this listener. The
 	// server closes the operator endpoint from its own goroutines on shutdown.
 	m06Wait(p.t, func() bool { return p.operator.closes.Load() > 0 })
@@ -1333,7 +1295,7 @@ func (p *m57Process) stopAndRequireJoined() {
 	// the eBUS epoch for the next incarnation, so its gate is the bridge: no
 	// publication handle is issued once the generation is closed.
 	for _, source := range hub.Sources() {
-		if source.Live && source.Driver != string(primaryEBusDriverID) {
+		if source.Live && source.Driver != string(primaryHeatingDriverID) {
 			p.t.Errorf("source %s (%s) still admitted after shutdown", source.Source, source.Driver)
 		}
 	}
@@ -1386,7 +1348,7 @@ func TestM57ComposedDriversShareOneNorthboundPath(t *testing.T) {
 	// ordinary MCP read, PV (with one explicitly withheld value) through the
 	// SunSpec managed start.
 	ebus := p.ebusHandle()
-	if err := p.thermal.declare(p.control.hub, ebus, primaryEBusDriverID); err != nil {
+	if err := p.thermal.declare(p.control.hub, ebus, primaryHeatingDriverID); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.thermal.publish(p.control.hub, ebus, m57Mode("off")); err != nil {
@@ -1399,7 +1361,7 @@ func TestM57ComposedDriversShareOneNorthboundPath(t *testing.T) {
 	view := p.read(m57ThermalAsset, storageAsset, m57PVAsset)
 
 	thermalView := m57Asset(t, view, m57ThermalAsset)
-	p.requireAdmitted(thermalView, primaryEBusDriverID)
+	p.requireAdmitted(thermalView, primaryHeatingDriverID)
 	if d := m57Disposition(t, thermalView, m57ModeField); d.Outcome != projection.ProjectionExact || !reflect.DeepEqual(m57Value(t, thermalView, m57ModeField), m57Symbol(m57ModeField, "off")) {
 		t.Fatalf("Thermal mode %+v", d)
 	}
@@ -1568,7 +1530,7 @@ func m57RestartRejectsLateOperationCompletion(t *testing.T, opts m57Options) {
 	hub := p.control.hub
 	shared := p.routeConfig().Snapshots
 	retired := p.ebusHandle()
-	if err := p.thermal.declare(hub, retired, primaryEBusDriverID); err != nil {
+	if err := p.thermal.declare(hub, retired, primaryHeatingDriverID); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.thermal.publish(hub, retired, m57Mode("off")); err != nil {
@@ -1615,7 +1577,7 @@ func m57RestartRejectsLateOperationCompletion(t *testing.T, opts m57Options) {
 	case <-time.After(rctlBound):
 		t.Fatal("operation was not dispatched")
 	}
-	p.decide(mcp.RuntimeControlRestartTool, primaryEBusDriverID)
+	p.decide(mcp.RuntimeControlRestartTool, primaryHeatingDriverID)
 	m06Wait(t, func() bool {
 		handle, err := p.currentHeatingHandle()
 		return err == nil && handle.Epoch() != retired.Epoch()
@@ -1641,7 +1603,7 @@ func m57RestartRejectsLateOperationCompletion(t *testing.T, opts m57Options) {
 	}
 
 	successor := m57Asset(t, p.read(m57ThermalAsset), m57ThermalAsset)
-	p.requireAdmitted(successor, primaryEBusDriverID)
+	p.requireAdmitted(successor, primaryHeatingDriverID)
 	if current, _ := m57CurrentSource(*successor.Snapshot); current.SourceEpochID == retired.Epoch() || !reflect.DeepEqual(m57Value(t, successor, m57ModeField), m57Symbol(m57ModeField, "heat")) {
 		t.Fatalf("successor Thermal publication %+v", successor.Snapshot.Sources)
 	}
@@ -1674,7 +1636,7 @@ type m65Shape struct {
 
 var m65Shapes = []m65Shape{
 	{
-		name: "successor source epoch", driver: primaryEBusDriverID, stale: semreg.StaleSourceEpoch,
+		name: "successor source epoch", driver: primaryHeatingDriverID, stale: semreg.StaleSourceEpoch,
 		handle: func(p *m57Process) (*semhub.Handle, error) {
 			return p.currentHeatingHandle()
 		},
@@ -1884,7 +1846,7 @@ func TestM65RestartedDriverAdmitsOperationsOnItsSuccessor(t *testing.T) {
 func TestM57FailedAndWithheldSidecarsArePresentedTruthfully(t *testing.T) {
 	p := m57Start(t, m57Options{sunspecLeaseErr: errors.New("synthetic SunSpec lease refused"), eebusConstructErr: errors.New("synthetic eeBUS construction refused")})
 	drivers := p.waitObserved(map[runtimecontrol.DriverID]drivermanager.ObservedState{
-		primaryEBusDriverID: drivermanager.ObservedRunning, managedGrowattID: drivermanager.ObservedRunning,
+		primaryHeatingDriverID: drivermanager.ObservedRunning, managedGrowattID: drivermanager.ObservedRunning,
 		managedSunSpecID: drivermanager.ObservedFailed, managedEEBusID: drivermanager.ObservedFailed,
 	})
 	for _, id := range []runtimecontrol.DriverID{managedSunSpecID, managedEEBusID} {
@@ -1910,13 +1872,13 @@ func TestM57FailedAndWithheldSidecarsArePresentedTruthfully(t *testing.T) {
 	}
 
 	// Siblings keep publishing and the shell keeps reading.
-	p.requirePortalRow(primaryEBusDriverID, "effective", "running", true)
+	p.requirePortalRow(primaryHeatingDriverID, "effective", "running", true)
 	p.requirePortalRow(managedGrowattID, "effective", "running", true)
 	if result := p.tool(mcp.SemanticV1GrowattStorageCurrentGetTool, `{}`); result.isError {
 		t.Fatalf("Growatt storage read: %s %s", result.code, result.message)
 	}
 	ebus := p.ebusHandle()
-	if err := p.thermal.declare(p.control.hub, ebus, primaryEBusDriverID); err != nil {
+	if err := p.thermal.declare(p.control.hub, ebus, primaryHeatingDriverID); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.thermal.publish(p.control.hub, ebus, m57Mode("off")); err != nil {
@@ -1924,7 +1886,7 @@ func TestM57FailedAndWithheldSidecarsArePresentedTruthfully(t *testing.T) {
 	}
 	storageAsset := semreg.AssetID(p.cfg.ModbusTCPConfig.GrowattBMSRS485.AssetID)
 	view := p.read(m57ThermalAsset, storageAsset)
-	p.requireAdmitted(m57Asset(t, view, m57ThermalAsset), primaryEBusDriverID)
+	p.requireAdmitted(m57Asset(t, view, m57ThermalAsset), primaryHeatingDriverID)
 	p.requireAdmitted(m57Asset(t, view, storageAsset), managedGrowattID)
 
 	p.stopAndRequireJoined()

@@ -11,7 +11,7 @@ import (
 
 type baudPresenceTransport struct{ transport.RawTransport }
 
-func TestBaudPresenceSurvivesDriverPreparation(t *testing.T) {
+func TestBaudPresenceSurvivesRunPreparation(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		cfg     ebusgateway.Config
@@ -30,12 +30,6 @@ func TestBaudPresenceSurvivesDriverPreparation(t *testing.T) {
 			cfg := tc.cfg
 			if _, err := prepareGatewayRunConfig(&cfg); err != nil {
 				t.Fatal(err)
-			}
-			if _, err := prepareGatewayEBusDriver(&cfg); err != nil {
-				t.Fatal(err)
-			}
-			if cfg.Transport == nil {
-				t.Fatal("driver preparation did not inject the stable transport")
 			}
 			store := newOwnedHeatingObservability(cfg, newOwningHeatingFactory())
 			defer func() { _ = store.Close() }()

@@ -1,53 +1,10 @@
 package main
 
 import (
-	"context"
 	"strings"
-	"time"
 
-	"github.com/Project-Helianthus/helianthus-ebusgo/protocol"
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 )
-
-func recordBusAdmissionTransitionWithStabilityRefresh(ctx context.Context, store *ebusgateway.BusObservabilityStore, state string, source, companionTarget byte, reason string) {
-	if store == nil {
-		return
-	}
-	if store.RecordBusAdmissionTransition(state, source, companionTarget, reason) {
-		return
-	}
-	if state != "active" && state != "degraded" {
-		return
-	}
-	go func() {
-		timer := time.NewTimer(admissionStabilityRefreshDelay)
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-			store.RecordBusAdmissionTransition(state, source, companionTarget, reason)
-		}
-	}()
-}
-
-func passiveObserveFirstConfigured(cfg ebusgateway.Config) bool {
-	return cfg.BroadcastListen && ebusgateway.PassiveTransportSupported(cfg)
-}
-
-func shouldStartPassiveObserveFirst(cfg ebusgateway.Config) bool {
-	return passiveObserveFirstConfigured(cfg) && ownedHeatingBusSource() == nil
-}
-
-func waitForStartupScanFirstPass(ctx context.Context, cfg ebusgateway.Config, firstPassDone <-chan struct{}) {
-	if !cfg.ScanOnStart || !shouldStartPassiveObserveFirst(cfg) || firstPassDone == nil {
-		return
-	}
-	select {
-	case <-ctx.Done():
-	case <-firstPassDone:
-	}
-}
 
 func applyTransportSourcePolicy(cfg *ebusgateway.Config) {
 	if cfg == nil {
@@ -69,46 +26,5 @@ func applyTransportSourcePolicy(cfg *ebusgateway.Config) {
 		if cfg.ScanSourceAuto {
 			cfg.ScanSource = 0x00
 		}
-	}
-}
-
-func admittedMutationSourceForGateway(cfg ebusgateway.Config, admissionPath ebusgateway.TransportAdmissionPath, overrideSet bool) (byte, bool) {
-	if cfg.ScanSource != 0 && !cfg.ScanSourceAuto &&
-		(admissionPath != ebusgateway.TransportAdmissionSourceSelectionCapable || overrideSet) {
-		return cfg.ScanSource, true
-	}
-	if admissionPath == ebusgateway.TransportAdmissionStaticFallback && isEbusdTransportProtocol(cfg.TransportConfig.Protocol) && cfg.ScanSourceAuto && cfg.ScanSource == 0 {
-		defaultSource := ebusgateway.DefaultConfig().ScanSource
-		return defaultSource, defaultSource != 0
-	}
-	return 0, false
-}
-
-func configuredStartupSourceAdmissionCandidate(cfg ebusgateway.Config, admissionPath ebusgateway.TransportAdmissionPath, overrideSet bool) (protocol.SourceAddressSelection, bool) {
-	if admissionPath != ebusgateway.TransportAdmissionSourceSelectionCapable || overrideSet || shouldStartPassiveObserveFirst(cfg) {
-		return protocol.SourceAddressSelection{}, false
-	}
-	if cfg.ScanSourceAuto || cfg.ScanSource == 0x00 {
-		return protocol.SourceAddressSelection{}, false
-	}
-	companion := cfg.StartupCompanionTarget
-	if companion == 0x00 {
-		companion = protocol.CompanionAddressForSource(cfg.ScanSource)
-	}
-	return protocol.SourceAddressSelection{
-		Source:    cfg.ScanSource,
-		Companion: companion,
-		Metrics: protocol.SourceAddressSelectionMetrics{
-			ObservedProbableTargets: append([]byte(nil), cfg.StartupProbeTargets...),
-		},
-	}, true
-}
-
-func isEbusdTransportProtocol(protocol ebusgateway.TransportProtocol) bool {
-	switch strings.TrimSpace(strings.ToLower(string(protocol))) {
-	case "ebusd", string(ebusgateway.TransportEbusdTCP):
-		return true
-	default:
-		return false
 	}
 }

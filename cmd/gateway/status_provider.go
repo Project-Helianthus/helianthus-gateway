@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"sync"
 
 	"github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
@@ -175,23 +174,6 @@ const (
 	// start-critical post-start tasks failed; MCP names it in condition.
 	adapterStatusDegraded = "degraded"
 )
-
-// The control composition registers each controller's startup condition.
-var ebusAdapterConditions sync.Map
-
-func (status *adapterInstanceStatus) bindLegacyDriver(controller *ebusDriverController) {
-	if controller == nil || controller.manager == nil {
-		return
-	}
-	status.legacyState = func() string { return string(controller.Snapshot().ObservedState) }
-	status.legacyProxy = controller.ProxyReadiness
-	status.legacyCondition = func() string {
-		if reader, ok := ebusAdapterConditions.Load(controller); ok {
-			return reader.(func() string)()
-		}
-		return ""
-	}
-}
 
 // newRuntimeStatusProviderForControl is newRuntimeStatusProviderForBuild
 // with adapter status gated on current native admission: retained firmware

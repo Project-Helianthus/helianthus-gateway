@@ -115,8 +115,8 @@ func TestOwnedInvalidIdentityFailsWithRetainedStop(t *testing.T) {
 		status.DesiredState != before.DesiredState || status.DesiredRevision != before.DesiredRevision {
 		t.Fatalf("invalid identity status = %+v; want FAILED with retained intent %+v", status, before)
 	}
-	if !errors.Is(process.control.withheld, errPrimarySourceIdentityUnavailable) || process.control.publication != nil {
-		t.Fatalf("invalid identity binding: error=%v publication=%v", process.control.withheld, process.control.publication != nil)
+	if process.control.publication != nil {
+		t.Fatal("an invalid identity still bound a publication")
 	}
 	process.stop()
 	after, _ := env.hostIntent()

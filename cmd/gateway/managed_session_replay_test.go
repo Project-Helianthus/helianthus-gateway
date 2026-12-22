@@ -1287,8 +1287,8 @@ func newManagedReplaySurface(t *testing.T, opened *gatewayHost) managedReplaySur
 	t.Helper()
 	bindGatewayComposedSurfaces(opened, nil)
 	t.Cleanup(resetGatewayComposedSurfaces)
-	gateway, builder, hub := composedSurfaceHTTPParts()
-	query, snapshot, subscription, server, err := newHTTPControlPlaneSemanticHandlers(gateway, builder, hub, nil)
+	_, builder, hub := composedSurfaceHTTPParts()
+	query, snapshot, subscription, server, err := newHTTPControlPlaneSemanticHandlers(builder, hub, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

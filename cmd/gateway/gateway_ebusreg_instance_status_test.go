@@ -107,48 +107,8 @@ func TestHostInstanceAdmissionRequiresRunningAndMatchingReads(t *testing.T) {
 	}
 }
 
-func TestHostInstanceLentViewUsesCurrentGatewayAuthority(t *testing.T) {
-	factory := &instanceStatusFixture{key: "synthetic", lent: true, condition: "registry condition"}
-	var source byte = 49
-	status := &adapterInstanceStatus{
-		key: factory.key, factory: factory, proxyConfigured: true,
-		hostState:       func() string { return "STARTING" },
-		legacyState:     func() string { return "RUNNING" },
-		legacyCondition: func() string { return "gateway condition" },
-		legacyProxy:     func() string { return "READY" },
-		legacySource:    func() (byte, bool) { return source, source != 0 },
-	}
-	if got, ok := status.admittedSource(); got != source || !ok {
-		t.Fatalf("lent source = (%d, %t), want (%d, true)", got, ok, source)
-	}
-	if got := status.lifecycle(); got != adapterStatusDegraded {
-		t.Fatalf("lent lifecycle = %q, want degraded", got)
-	}
-	if got := status.condition(); got != "gateway condition" {
-		t.Fatalf("lent condition = %q, want gateway condition", got)
-	}
-	if got := status.proxyReadiness(); got != "READY" {
-		t.Fatalf("lent proxy readiness = %q, want READY", got)
-	}
-
-	source = 0
-	if got, ok := status.admittedSource(); got != 0 || ok {
-		t.Fatalf("withdrawn lent source = (%d, %t), want (0, false)", got, ok)
-	}
-
-	// Once the factory reports no lent substrate, the host instance answers.
-	source = 49
-	factory.lent = false
-	if got, ok := status.admittedSource(); got != 0 || ok {
-		t.Fatalf("owned source without an admission = (%d, %t), want (0, false)", got, ok)
-	}
-	if got := status.condition(); got != factory.condition {
-		t.Fatalf("owned condition = %q, want %q", got, factory.condition)
-	}
-}
-
 func TestOwnedInstanceBoundListenerAndAdmittedSource(t *testing.T) {
-	address := newIssue851AdapterServer(t)
+	address := newScriptedEndpoint(t, false).bound()
 	env := newRCtlEnv(t)
 	env.seed(false, nil)
 	process := env.start(rctlProcessOptions{config: func(cfg *gatewaycore.Config) {
@@ -207,7 +167,7 @@ func TestHostInstanceBindsAdmissionBeforeStartingFactory(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if err := shell.acquireSemRegHost(); err != nil {
+	if err := shell.acquireSemRegHost(nil); err != nil {
 		t.Fatal(err)
 	}
 	waitForGatewayHostState(t, ctx, shell.semregHost, heatingRef, "RUNNING")

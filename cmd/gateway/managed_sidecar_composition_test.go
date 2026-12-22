@@ -157,9 +157,6 @@ func TestM06ProductionRegistrationFailureIsolationAndShutdown(t *testing.T) {
 	env := newRCtlEnv(t)
 	process := env.start(rctlProcessOptions{})
 	process.waitObserved(drivermanager.ObservedRunning)
-	if process.control.driver != nil {
-		t.Fatal("primary instance still has a legacy runtime")
-	}
 	if _, err := heatingFactory().Registry(heatingInstanceKey); err != nil {
 		t.Fatalf("primary owns no registry: %v", err)
 	}
@@ -171,7 +168,7 @@ func TestM06ProductionRegistrationFailureIsolationAndShutdown(t *testing.T) {
 		}
 		return true
 	})
-	nativeIDs := []runtimecontrol.DriverID{primaryEBusDriverID, heatingStatusID, managedSunSpecID, managedGrowattID, managedEEBusID}
+	nativeIDs := []runtimecontrol.DriverID{primaryHeatingDriverID, heatingStatusID, managedSunSpecID, managedGrowattID, managedEEBusID}
 	counts := map[runtimecontrol.DriverID]int{}
 	for _, entry := range process.lifecycle.List().Drivers {
 		counts[entry.DriverID]++
@@ -251,7 +248,7 @@ func TestM06DesiredStateSelection(t *testing.T) {
 	if err := store.EagerPersistInstanceGUID(ctx, env.guid, runtimestate.IdentitySourceRuntimeState); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.BootstrapControl(ctx, []runtimestate.ControlDriverConfig{{DriverID: primaryEBusDriverID, Enabled: true}, {DriverID: string(managedSunSpecID), Enabled: true}, {DriverID: string(managedGrowattID), Enabled: true}, {DriverID: string(managedEEBusID), Enabled: true}}); err != nil {
+	if _, err := store.BootstrapControl(ctx, []runtimestate.ControlDriverConfig{{DriverID: primaryHeatingDriverID, Enabled: true}, {DriverID: string(managedSunSpecID), Enabled: true}, {DriverID: string(managedGrowattID), Enabled: true}, {DriverID: string(managedEEBusID), Enabled: true}}); err != nil {
 		t.Fatal(err)
 	}
 	record, err := store.ControlDriver(string(managedGrowattID))
@@ -492,7 +489,7 @@ func TestM06RegistrationRefusalKeepsSiblingsRunning(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer func() { _ = manager.Shutdown(context.Background()) }()
-				sidecars.bind(manager, nil)
+				sidecars.bind(manager)
 				for _, id := range []runtimecontrol.DriverID{managedSunSpecID, managedEEBusID} {
 					if _, err := sidecars.registry.Binding(id); err != nil {
 						t.Fatalf("healthy %s registration refused: %v", id, err)
@@ -565,7 +562,7 @@ func TestM06RealSunSpecFailedStartThenShutdownKeepsSiblingsRunning(t *testing.T)
 		t.Fatal(err)
 	}
 	defer func() { _ = manager.Shutdown(ctx) }()
-	sidecars.bind(manager, nil)
+	sidecars.bind(manager)
 	bindings := &managedSidecarBindings{sidecars: sidecars}
 	sunSpec := bindings.entry(managedSunSpecID)
 	if sunSpec == nil || sunSpec.runtime == nil {

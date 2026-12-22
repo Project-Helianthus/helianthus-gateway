@@ -37,13 +37,10 @@ substitute another controller family's profile.
 The application composition passes the driver's resolved `ConfigBound` in
 `SystemStatus.Config.DhwBivalenceBound` through the semantic provider:
 
-1. `vaillantSemanticPoller.publishSystem` resolves from
-   `controllerB524Identity()` into the native system view, and
-   `vaillantSemanticPublication.publishSystemView` assembles the system
-   snapshot from that view. This driver
-   path retains the discovered controller address `p.controller` and selects
-   its registry snapshot through `SnapshotContainsAddress`; it must not switch
-   to regulator-priority selection.
+1. The eBUS driver module resolves the bound from the identity of the discovered
+   controller and publishes it in its system view. It retains the discovered
+   controller address and selects its registry snapshot through that address;
+   it must not switch to regulator-priority selection.
 2. `LiveSemanticProvider.SetSystem` (or `SetSystemFromCache`) receives that
    snapshot. Its config retains `MinC`, `MaxC`, `Source`, `Reason`, `Profile`
    and `NarrowedOnly`, plus the internal `ControllerAddress` and

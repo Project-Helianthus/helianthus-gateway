@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	gatewaycore "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 )
 
@@ -23,13 +22,6 @@ func TestEbusregReadersFollowRebuiltInstance(t *testing.T) {
 	cfg.SemanticCachePath = ""
 	cfg.BroadcastListen = false
 	cfg.ScanOnStart = false
-	processCfg := connectedPublicationConfig()
-	process, err := gatewaycore.New(ctx, processCfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = process.Close() })
-	applyStaticSeedTable(process.Registry)
 
 	const requestAddress = 0x61a3
 	firstValue := byte(107)
@@ -68,11 +60,11 @@ func TestEbusregReadersFollowRebuiltInstance(t *testing.T) {
 		key: heatingInstanceKey, factory: heatingStatusFactory{factory}, hostState: host.heatingObservedState, readAdmission: admission.current.Load,
 	}}
 	current := waitForGatewayHostState(t, ctx, host, heatingRef, life.ObservedRunning)
-	api := &gatewayAPIComposition{ctx: ctx, cfg: &cfg, shell: shell, gateway: process}
+	api := &gatewayAPIComposition{ctx: ctx, cfg: &cfg, shell: shell}
 	api.composeGraphQLBuilder()
 	bindGatewayComposedSurfaces(shell.semregHost, nil, &shell.adapterStatus)
 	t.Cleanup(resetGatewayComposedSurfaces)
-	query, _, _, server, err := newHTTPControlPlaneSemanticHandlers(process, api.builder, api.hub, nil)
+	query, _, _, server, err := newHTTPControlPlaneSemanticHandlers(api.builder, api.hub, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,15 +187,15 @@ func TestEbusregReadersFollowRebuiltInstance(t *testing.T) {
 			t.Fatalf("invoke did not return simulated value %d: GraphQL %s, MCP %s", marker, result.Invoke.Result, native)
 		}
 	}
-	admit := func(seed bool) int {
+	admit := func(extra bool) int {
 		t.Helper()
 		devices, err := factory.Registry(heatingInstanceKey)
 		if err != nil {
 			t.Fatal(err)
 		}
 		registerConnectedDevices(t, devices)
-		if seed {
-			applyStaticSeedTable(devices)
+		if extra {
+			devices.Register(controllerlessIdentity(0x75, "EXTRA", ""))
 		}
 		if err := factory.Admit(heatingInstanceKey, 49, 0); err != nil {
 			t.Fatal(err)
@@ -240,21 +232,4 @@ func readerFixtureCount[S any](iterate func(func(S) bool)) int {
 	n := 0
 	iterate(func(S) bool { n++; return true })
 	return n
-}
-
-func TestEbusregReadersPreserveLentRegistryAndRouter(t *testing.T) {
-	cfg := connectedPublicationConfig()
-	gateway, err := gatewaycore.New(context.Background(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = gateway.Close() }()
-	status := &adapterInstanceStatus{
-		key: heatingInstanceKey, factory: &instanceStatusFixture{key: heatingInstanceKey, lent: true},
-	}
-	read := gatewayReaders(gateway.Registry, gateway.Router, status, heatingFactory())
-	registry, router := read()
-	if registry != gateway.Registry || router != gateway.Router {
-		t.Fatal("a lent instance lost the gateway registry or router")
-	}
 }

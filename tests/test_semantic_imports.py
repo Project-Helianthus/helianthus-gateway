@@ -548,6 +548,47 @@ def ledger_text(rows):
     return "".join("\t".join(row) + "\n" for row in rows)
 
 
+# A Go file with each register form that the native drivers use.
+REGISTERS = "internal/vaillant/systemconfig/fixture_registers.go"
+REGISTERS_TEXT = """package main
+
+const (
+	opcodeRead       = byte(0x06)
+	flow_temperature = uint16(0x004B)
+)
+
+var programNames = map[byte]string{
+	0x03: "heating",
+}
+
+var heatSourceRegisters = map[uint16][]byte{
+	b509_flame_active: {0xF0},
+	0x1800:            {0x01, 0x02},
+}
+
+var reads = []read{
+	{opcode: root.opcode, group: root.group, instance: rootInstance, addr: 0x0001},
+	{opcode: opcodeLocal, group: rooms.group, instance: 0x01, addr: room_current},
+	{
+		field:    fieldFlow,
+		decoder:  decoderFloat,
+		opcode:   root.opcode,
+		group:    root.group,
+		instance: rootInstance,
+		addr:     flow_temperature,
+	},
+}
+
+func site() {
+	for addr, value := range map[uint16][]byte{
+		room_current: f32(20),
+	} {
+		store(addr, value)
+	}
+}
+"""
+
+
 class BoundaryCheckTest(unittest.TestCase):
     def setUp(self):
         scratch = ROOT / ".tmp"
@@ -574,6 +615,13 @@ class BoundaryCheckTest(unittest.TestCase):
 
     def rows_for(self, paths):
         return [row for row in REAL_LEDGER if row[0] in paths]
+
+    def registers_tree(self):
+        """A tree that holds only the register file, with a ledger that matches it."""
+        root = self.tree({REGISTERS: REGISTERS_TEXT})
+        self.install(root, boundary.build_ledger(root))
+        self.assertEqual(0, self.cli(root).returncode)
+        return root
 
     def cli(self, root, event=None):
         env = {key: value for key, value in os.environ.items() if key != "GITHUB_EVENT_PATH"}
@@ -753,12 +801,10 @@ class BoundaryCheckTest(unittest.TestCase):
         self.assertEqual(["0x0001:identity", "0x000d:{0,0}"], found)
 
     def test_numeric_row_added_to_existing_b509_table_fails_the_cli(self):
-        path = "cmd/gateway/controllerless_site_acceptance_test.go"
-        text = (ROOT / path).read_text(encoding="utf-8")
-        anchor = "var controllerlessHeatSourceRegisters = map[uint16][]byte{\n"
+        path, text = REGISTERS, REGISTERS_TEXT
+        anchor = "var heatSourceRegisters = map[uint16][]byte{\n"
         self.assertIn(anchor, text)
-        root = self.install(self.tree({path: text}), self.rows_for({path}))
-        self.assertEqual(0, self.cli(root).returncode)
+        root = self.registers_tree()
         (root / path).write_text(text.replace(anchor, anchor + "\t0x0F99: {0x01},\n", 1), encoding="utf-8")
         result = self.cli(root)
         self.assertEqual(1, result.returncode)
@@ -782,18 +828,16 @@ class BoundaryCheckTest(unittest.TestCase):
                           '"flow_temperature":0x004B', "Frame{Primary:0xB5,Secondary:0x24}"], found)
 
     def test_edited_byte_address_or_added_byte_keyed_row_fails_the_cli(self):
-        path = "cmd/gateway/semantic_vaillant_registers.go"
-        text = (ROOT / path).read_text(encoding="utf-8")
-        opcode = "vail" + "lantB524OpcodeRead"
+        path, text = REGISTERS, REGISTERS_TEXT
+        opcode = "opcodeRead"
         read = f"{opcode}       = byte(0x06)\n"
         cases = (
             (read, f"{opcode}       = byte(0x16)\n", f"{opcode}=byte(0x16)"),
             (read, read + "\tresetOpcode = byte(0x0F)\n", "resetOpcode=byte(0x0F)"),
-            ("var b555HCNames = map[byte]string{\n", "var b555HCNames = map[byte]string{\n\t0x05: \"pump\",\n",
+            ("var programNames = map[byte]string{\n", "var programNames = map[byte]string{\n\t0x05: \"pump\",\n",
              '0x05:"pump"'),
         )
-        root = self.install(self.tree({path: text}), self.rows_for({path}))
-        self.assertEqual(0, self.cli(root).returncode)
+        root = self.registers_tree()
         for old, new, item in cases:
             with self.subTest(item=item):
                 self.assertEqual(1, text.count(old))
@@ -839,12 +883,10 @@ class BoundaryCheckTest(unittest.TestCase):
         self.assertEqual(["0x0001:identity"], found)
 
     def test_added_constant_or_changed_address_in_register_block_fails_the_cli(self):
-        path = "cmd/gateway/semantic_vaillant_registers.go"
-        text = (ROOT / path).read_text(encoding="utf-8")
+        path, text = REGISTERS, REGISTERS_TEXT
         anchor = "= uint16(0x004B)\n"
         self.assertEqual(1, text.count(anchor))
-        root = self.install(self.tree({path: text}), self.rows_for({path}))
-        self.assertEqual(0, self.cli(root).returncode)
+        root = self.registers_tree()
         (root / path).write_text(text.replace(anchor, anchor + "\tsystem_new_register = uint16(0x0099)\n", 1),
                                  encoding="utf-8")
         result = self.cli(root)
@@ -854,7 +896,7 @@ class BoundaryCheckTest(unittest.TestCase):
         (root / path).write_text(text.replace(anchor, "= uint16(0x004C)\n", 1), encoding="utf-8")
         result = self.cli(root)
         self.assertEqual(1, result.returncode)
-        self.assertIn("system_flow_temperature=uint16(0x004C)", result.stderr)
+        self.assertIn("flow_temperature=uint16(0x004C)", result.stderr)
 
     def register_items(self, rel, text):
         return [item["item"] for item in self.at(rel, text) if item["kind"] == "register_table"]
@@ -867,7 +909,8 @@ class BoundaryCheckTest(unittest.TestCase):
         self.assertNotEqual(sorted(before), sorted(after))
         self.assertIn(item, after)
         self.assertNotIn(item, before)
-        root = self.install(self.tree({path: text}), self.rows_for({path}))
+        root = self.tree({path: text})
+        self.install(root, boundary.build_ledger(root))
         self.assertEqual(0, self.cli(root).returncode, path)
         (root / path).write_text(mutated, encoding="utf-8")
         result = self.cli(root)
@@ -878,35 +921,23 @@ class BoundaryCheckTest(unittest.TestCase):
         self.assertEqual(0, self.cli(root).returncode, result.stderr)
 
     def test_identifier_address_selectors_change_the_register_multiset(self):
-        discovery = "cmd/gateway/semantic_vaillant_discovery.go"
-        discovered = self.register_items(discovery, (ROOT / discovery).read_text(encoding="utf-8"))
-        numeric = "{opcode:localRegulator.opcode,group:localRegulator.group,instance:regulatorInstance,addr:0x0001}"
-        named = "{opcode:localDHW.opcode,group:localDHW.group,instance:dhwInstance,addr:dhw_operation_mode}"
-        self.assertIn(numeric, discovered)
-        self.assertIn(named, discovered)
-        boiler = "cmd/gateway/semantic_vaillant_boiler.go"
-        boiled = self.register_items(boiler, (ROOT / boiler).read_text(encoding="utf-8"))
-        flow = ("{field:boilerStatusFieldFlowTemperature,decoder:boilerStatusRegisterDecoderFloat32,"
-                "opcode:localRegulator.opcode,group:localRegulator.group,instance:regulatorInstance,"
-                "addr:system_flow_temperature,}")
-        self.assertIn(flow, boiled)
-        golden = "cmd/gateway/vaillant_publication_golden_test.go"
-        text = (ROOT / golden).read_text(encoding="utf-8")
-        selector = ("{opcode: vaillantB524OpcodeLocal, group: localZones.group, instance: 0x01, "
-                    "addr: zone_current_temp}")
+        found = self.register_items(REGISTERS, REGISTERS_TEXT)
+        self.assertIn("{opcode:root.opcode,group:root.group,instance:rootInstance,addr:0x0001}", found)
+        self.assertIn("{field:fieldFlow,decoder:decoderFloat,opcode:root.opcode,group:root.group,"
+                      "instance:rootInstance,addr:flow_temperature,}", found)
+        selector = "{opcode: opcodeLocal, group: rooms.group, instance: 0x01, addr: room_current}"
         variants = {
-            "opcode": selector.replace("vaillantB524OpcodeLocal", "vaillantB524OpcodeRead"),
-            "group": selector.replace("localZones.group", "localDHW.group"),
+            "opcode": selector.replace("opcodeLocal", "opcodeRead"),
+            "group": selector.replace("rooms.group", "tank.group"),
             "instance": selector.replace("instance: 0x01", "instance: 0x02"),
-            "addr": selector.replace("zone_current_temp", "zone_target_temp"),
+            "addr": selector.replace("room_current", "room_target"),
         }
         for field, variant in variants.items():
             with self.subTest(field=field):
                 self.replace_fails_until_ledger_matches(
-                    golden, text, selector, variant, "".join(variant.split()))
+                    REGISTERS, REGISTERS_TEXT, selector, variant, "".join(variant.split()))
         self.replace_fails_until_ledger_matches(
-            golden, text, "boiler_b509_flow_temperature", "boiler_b509_fixture_flow",
-            "boiler_b509_fixture_flow")
+            REGISTERS, REGISTERS_TEXT, "b509_flame_active", "b509_fixture_flow", "b509_fixture_flow:{0xF0}")
 
     def test_standalone_native_constants_change_the_register_multiset(self):
         probe = ("package fixture\n\nconst (\n\tsystem_flow_temperature = uint16(0x004B)\n)\n"
@@ -970,24 +1001,21 @@ class BoundaryCheckTest(unittest.TestCase):
         self.assertIn("exceeds the base revision", rejected.stderr)
 
     def test_added_map_row_with_call_or_typed_value_fails_the_cli(self):
-        cases = {
-            "cmd/gateway/vaillant_publication_site_test.go":
-                ("for addr, value := range map[uint16][]byte{\n",
-                 "\t\tsystem_fixture_point: vpF32(1),\n", "system_fixture_point:vpF32(1)"),
-            "cmd/gateway/controllerless_site_acceptance_test.go":
-                ("var controllerlessHeatSourceRegisters = map[uint16][]byte{\n",
-                 "\t0x0F99: []byte{0x01},\n", "0x0F99:[]byte{0x01}"),
-        }
-        for path, (anchor, row, item) in cases.items():
-            text = (ROOT / path).read_text(encoding="utf-8")
-            self.assertEqual(1, text.count(anchor), path)
-            root = self.install(self.tree({path: text}), self.rows_for({path}))
-            self.assertEqual(0, self.cli(root).returncode, path)
-            (root / path).write_text(text.replace(anchor, anchor + row, 1), encoding="utf-8")
-            result = self.cli(root)
-            self.assertEqual(1, result.returncode, path)
-            self.assertIn(path, result.stderr)
-            self.assertIn(item, result.stderr)
+        cases = (
+            ("for addr, value := range map[uint16][]byte{\n",
+             "\t\tfixture_point: f32(1),\n", "fixture_point:f32(1)"),
+            ("var heatSourceRegisters = map[uint16][]byte{\n",
+             "\t0x0F99: []byte{0x01},\n", "0x0F99:[]byte{0x01}"),
+        )
+        for anchor, row, item in cases:
+            with self.subTest(item=item):
+                self.assertEqual(1, REGISTERS_TEXT.count(anchor))
+                root = self.registers_tree()
+                (root / REGISTERS).write_text(REGISTERS_TEXT.replace(anchor, anchor + row, 1), encoding="utf-8")
+                result = self.cli(root)
+                self.assertEqual(1, result.returncode)
+                self.assertIn(REGISTERS, result.stderr)
+                self.assertIn(item, result.stderr)
 
     def test_growattcan_package_import_takes_the_gg07_owner(self):
         imported = "github.com/Project-Helianthus/helianthus-gateway/internal/growattcanclassify"
@@ -1085,17 +1113,19 @@ class BoundaryCheckTest(unittest.TestCase):
                 ("Cluster: 0x0090, Kind: ElementAttribute", "Cluster: 0x0091, Kind: ElementAttribute", 1),
                 ("ElementID: 0x0005}", "ElementID: 0x0006}", 1),
             ],
-            "cmd/gateway/controllerless_site_acceptance_test.go": [
-                ("var controllerlessHeatSourceRegisters = map[uint16][]byte{\n",
-                 "var controllerlessHeatSourceRegisters = map[uint16][]byte{\n"
-                 "\tboiler_b509_fixture: {0x01},\n", 1),
-                ("boiler_b509_flame_active:       {0xF0},", "boiler_b509_flame_active:       {0xF1},", 1),
+            REGISTERS: [
+                ("var heatSourceRegisters = map[uint16][]byte{\n",
+                 "var heatSourceRegisters = map[uint16][]byte{\n\tb509_fixture: {0x01},\n", 1),
+                ("b509_flame_active: {0xF0},", "b509_flame_active: {0xF1},", 1),
             ],
         }
         for path, edits in cases.items():
-            text = (ROOT / path).read_text(encoding="utf-8")
-            root = self.install(self.tree({path: text}), self.rows_for({path}))
-            self.assertEqual(0, self.cli(root).returncode, path)
+            if path == REGISTERS:
+                text, root = REGISTERS_TEXT, self.registers_tree()
+            else:
+                text = (ROOT / path).read_text(encoding="utf-8")
+                root = self.install(self.tree({path: text}), self.rows_for({path}))
+                self.assertEqual(0, self.cli(root).returncode, path)
             for old, new, count in edits:
                 with self.subTest(path=path, edit=new):
                     self.assertEqual(1, text.count(old))

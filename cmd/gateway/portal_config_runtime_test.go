@@ -216,10 +216,10 @@ func TestM28SyntheticRestartAppliesRetainedSelectionsOnce(t *testing.T) {
 		t.Fatalf("initial GET %d %+v", code, view)
 	}
 	m28RequireRows(t, view, map[runtimecontrol.DriverID]m28Row{
-		primaryEBusDriverID: {m28Bool(true), true, "effective", "running"},
-		managedEEBusID:      {m28Bool(false), true, "withheld", "record_not_adopted"},
-		managedGrowattID:    {m28Bool(false), true, "withheld", "record_not_adopted"},
-		managedSunSpecID:    {m28Bool(false), true, "withheld", "record_not_adopted"},
+		primaryHeatingDriverID: {m28Bool(true), true, "effective", "running"},
+		managedEEBusID:         {m28Bool(false), true, "withheld", "record_not_adopted"},
+		managedGrowattID:       {m28Bool(false), true, "withheld", "record_not_adopted"},
+		managedSunSpecID:       {m28Bool(false), true, "withheld", "record_not_adopted"},
 	})
 
 	// Adopt locally: select Growatt; keep eeBUS and SunSpec deselected.
@@ -230,10 +230,10 @@ func TestM28SyntheticRestartAppliesRetainedSelectionsOnce(t *testing.T) {
 		t.Fatalf("adopting PUT %d %+v", code, view)
 	}
 	m28RequireRows(t, view, map[runtimecontrol.DriverID]m28Row{
-		primaryEBusDriverID: {m28Bool(true), true, "effective", "running"},
-		managedEEBusID:      {m28Bool(false), true, "restart_required", "restart_required"},
-		managedGrowattID:    {m28Bool(true), true, "effective", "running"},
-		managedSunSpecID:    {m28Bool(false), true, "restart_required", "restart_required"},
+		primaryHeatingDriverID: {m28Bool(true), true, "effective", "running"},
+		managedEEBusID:         {m28Bool(false), true, "restart_required", "restart_required"},
+		managedGrowattID:       {m28Bool(true), true, "effective", "running"},
+		managedSunSpecID:       {m28Bool(false), true, "restart_required", "restart_required"},
 	})
 	time.Sleep(50 * time.Millisecond)
 	for _, id := range m28SidecarIDs {
@@ -275,10 +275,10 @@ func TestM28SyntheticRestartAppliesRetainedSelectionsOnce(t *testing.T) {
 		t.Fatalf("restart GET %d %+v", code, view)
 	}
 	m28RequireRows(t, view, map[runtimecontrol.DriverID]m28Row{
-		primaryEBusDriverID: {m28Bool(true), true, "effective", "running"},
-		managedEEBusID:      {m28Bool(false), false, "disabled", "not_selected"},
-		managedGrowattID:    {m28Bool(true), true, "effective", "running"},
-		managedSunSpecID:    {m28Bool(false), false, "disabled", "not_selected"},
+		primaryHeatingDriverID: {m28Bool(true), true, "effective", "running"},
+		managedEEBusID:         {m28Bool(false), false, "disabled", "not_selected"},
+		managedGrowattID:       {m28Bool(true), true, "effective", "running"},
+		managedSunSpecID:       {m28Bool(false), false, "disabled", "not_selected"},
 	})
 
 	// Reselect SunSpec: pending the next start, nothing is constructed now.
@@ -289,10 +289,10 @@ func TestM28SyntheticRestartAppliesRetainedSelectionsOnce(t *testing.T) {
 		t.Fatalf("reselecting PUT %d %+v", code, view)
 	}
 	m28RequireRows(t, view, map[runtimecontrol.DriverID]m28Row{
-		primaryEBusDriverID: {m28Bool(true), true, "effective", "running"},
-		managedEEBusID:      {m28Bool(false), false, "disabled", "not_selected"},
-		managedGrowattID:    {m28Bool(true), true, "effective", "running"},
-		managedSunSpecID:    {m28Bool(true), false, "restart_required", "restart_required"},
+		primaryHeatingDriverID: {m28Bool(true), true, "effective", "running"},
+		managedEEBusID:         {m28Bool(false), false, "disabled", "not_selected"},
+		managedGrowattID:       {m28Bool(true), true, "effective", "running"},
+		managedSunSpecID:       {m28Bool(true), false, "restart_required", "restart_required"},
 	})
 	if got := natives.counts(); got[managedSunSpecID] != after[managedSunSpecID] {
 		t.Fatalf("reselection constructed or started SunSpec before restart: %v -> %v", after[managedSunSpecID], got[managedSunSpecID])
@@ -330,7 +330,7 @@ func TestM28RetainedPrimaryDeselectionDisablesWithoutRewritingIntent(t *testing.
 	first.stop()
 
 	record := m28AdoptedRecord(true)
-	m28Select(t, &record, primaryEBusDriverID, false)
+	m28Select(t, &record, primaryHeatingDriverID, false)
 	if err := os.WriteFile(filepath.Join(root, portalConfigRecordFile), m28Marshal(t, record), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -360,10 +360,10 @@ func TestM28RetainedPrimaryDeselectionDisablesWithoutRewritingIntent(t *testing.
 		t.Fatalf("GET %d %+v", code, view)
 	}
 	m28RequireRows(t, view, map[runtimecontrol.DriverID]m28Row{
-		primaryEBusDriverID: {m28Bool(false), false, "disabled", "not_selected"},
-		managedEEBusID:      {m28Bool(true), true, "effective", "running"},
-		managedGrowattID:    {m28Bool(true), true, "effective", "running"},
-		managedSunSpecID:    {m28Bool(true), true, "effective", "running"},
+		primaryHeatingDriverID: {m28Bool(false), false, "disabled", "not_selected"},
+		managedEEBusID:         {m28Bool(true), true, "effective", "running"},
+		managedGrowattID:       {m28Bool(true), true, "effective", "running"},
+		managedSunSpecID:       {m28Bool(true), true, "effective", "running"},
 	})
 	second.stop()
 	cfg := env.config()
@@ -736,8 +736,8 @@ func TestM28PortalDriverSetMatchesManagedComposition(t *testing.T) {
 		}
 		cfg.EEBusConfig.Enabled = enabled
 		sidecars := prepareManagedSidecars(context.Background(), cfg, nil, rctlGUID, nil, nil)
-		composed := []runtimecontrol.DriverID{primaryEBusDriverID}
-		if !portalConfigHostEnabled(cfg, primaryEBusDriverID) {
+		composed := []runtimecontrol.DriverID{primaryHeatingDriverID}
+		if !portalConfigHostEnabled(cfg, primaryHeatingDriverID) {
 			t.Fatal("ebus.primary seed must follow its always-enabled descriptor")
 		}
 		for _, entry := range sidecars.entries {
@@ -877,7 +877,7 @@ func TestM28RetainedStoppedIntentStillPresentsWithheldSidecarsFailed(t *testing.
 	if err := manager.EagerPersistInstanceGUID(ctx, env.guid, runtimestate.IdentitySourceRuntimeState); err != nil {
 		t.Fatal(err)
 	}
-	configs := []runtimestate.ControlDriverConfig{{DriverID: primaryEBusDriverID, Enabled: true}}
+	configs := []runtimestate.ControlDriverConfig{{DriverID: primaryHeatingDriverID, Enabled: true}}
 	for _, id := range m28SidecarIDs {
 		configs = append(configs, runtimestate.ControlDriverConfig{DriverID: string(id), Enabled: true})
 	}

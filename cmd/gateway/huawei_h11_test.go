@@ -513,7 +513,7 @@ func TestH11ComposedHuaweiPathOffline(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = manager.Shutdown(context.Background()) })
-	sidecars.bind(manager, nil)
+	sidecars.bind(manager)
 	bindings := &managedSidecarBindings{sidecars: sidecars}
 	ids := map[string]runtimecontrol.DriverID{"alpha": "modbus.huawei.smartlogger.alpha", "beta": "modbus.huawei.sdongle.beta", "gamma": "modbus.huawei.emma.gamma", "delta": "modbus.huawei.smartlogger.delta", "epsilon": "modbus.huawei.sdongle.epsilon"}
 	families := map[string]string{"alpha": "huawei.smartlogger", "beta": "huawei.sdongle", "gamma": "huawei.emma", "delta": "huawei.smartlogger", "epsilon": "huawei.sdongle"}

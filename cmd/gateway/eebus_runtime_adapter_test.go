@@ -296,7 +296,7 @@ func TestMSP05BRunJoinsLaterErrorWithSidecarShutdown(t *testing.T) {
 	newEEBusRuntimeFn = func(eebusruntime.Config) (eebusruntime.Runtime, error) {
 		return runtime, nil
 	}
-	startHTTPServerFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore, *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
+	startHTTPServerFn = func(context.Context, ebusgateway.Config, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
 		return nil, nil, laterErr
 	}
 
@@ -313,21 +313,17 @@ func TestMSP05BRunJoinsLaterErrorWithSidecarShutdown(t *testing.T) {
 func TestMSP05BRunJoinsHTTPStartupErrorWithSidecarShutdown(t *testing.T) {
 	originalResolver := resolveEEBusInterfaceAddressesFn
 	originalFactory := newEEBusRuntimeFn
-	originalDiscovery := startDiscoveryScanLoopFn
-	originalSemantic := startVaillantSemanticPollingFn
 	originalHTTP := startHTTPServerFn
 	t.Cleanup(func() {
 		resolveEEBusInterfaceAddressesFn = originalResolver
 		newEEBusRuntimeFn = originalFactory
-		startDiscoveryScanLoopFn = originalDiscovery
-		startVaillantSemanticPollingFn = originalSemantic
 		startHTTPServerFn = originalHTTP
 	})
 
 	runtime := &msp05bRuntime{shutdownErr: errors.New("sidecar shutdown failed")}
 	httpErr := errors.New("HTTP startup failed")
 	installMSP05BRunDependencies(runtime)
-	startHTTPServerFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore, *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
+	startHTTPServerFn = func(context.Context, ebusgateway.Config, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
 		return nil, nil, httpErr
 	}
 
@@ -343,21 +339,17 @@ func TestMSP05BRunJoinsHTTPStartupErrorWithSidecarShutdown(t *testing.T) {
 func TestMSP05BRunCleanCancellationReturnsSidecarShutdownError(t *testing.T) {
 	originalResolver := resolveEEBusInterfaceAddressesFn
 	originalFactory := newEEBusRuntimeFn
-	originalDiscovery := startDiscoveryScanLoopFn
-	originalSemantic := startVaillantSemanticPollingFn
 	originalHTTP := startHTTPServerFn
 	t.Cleanup(func() {
 		resolveEEBusInterfaceAddressesFn = originalResolver
 		newEEBusRuntimeFn = originalFactory
-		startDiscoveryScanLoopFn = originalDiscovery
-		startVaillantSemanticPollingFn = originalSemantic
 		startHTTPServerFn = originalHTTP
 	})
 
 	runtime := &msp05bRuntime{shutdownErr: errors.New("sidecar shutdown failed")}
 	installMSP05BRunDependencies(runtime)
 	ctx, cancel := context.WithCancel(context.Background())
-	startHTTPServerFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore, *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
+	startHTTPServerFn = func(context.Context, ebusgateway.Config, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
 		cancel()
 		return nil, nil, nil
 	}
@@ -375,15 +367,11 @@ func TestIssue846RunKeepsGatewayAvailableWhenEEBusStartupFails(t *testing.T) {
 	originalResolver := resolveEEBusInterfaceAddressesFn
 	originalOperatorFactory := newEEBusOperatorRuntimeFn
 	originalRuntimeFactory := newEEBusRuntimeFn
-	originalDiscovery := startDiscoveryScanLoopFn
-	originalSemantic := startVaillantSemanticPollingFn
 	originalHTTP := startHTTPServerFn
 	t.Cleanup(func() {
 		resolveEEBusInterfaceAddressesFn = originalResolver
 		newEEBusOperatorRuntimeFn = originalOperatorFactory
 		newEEBusRuntimeFn = originalRuntimeFactory
-		startDiscoveryScanLoopFn = originalDiscovery
-		startVaillantSemanticPollingFn = originalSemantic
 		startHTTPServerFn = originalHTTP
 	})
 
@@ -397,7 +385,7 @@ func TestIssue846RunKeepsGatewayAvailableWhenEEBusStartupFails(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	httpStarted := false
-	startHTTPServerFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore, *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
+	startHTTPServerFn = func(context.Context, ebusgateway.Config, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
 		httpStarted = true
 		cancel()
 		return nil, nil, nil
@@ -519,12 +507,6 @@ func installMSP05BRunDependencies(runtime eebusruntime.Runtime) {
 	newEEBusRuntimeFn = func(eebusruntime.Config) (eebusruntime.Runtime, error) {
 		return runtime, nil
 	}
-	startDiscoveryScanLoopFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, activeTxnClassifier) startupScanSignals {
-		return startupScanSignals{}
-	}
-	startVaillantSemanticPollingFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.LiveSemanticProvider, *graphql.BroadcastHub, <-chan struct{}) *vaillantSemanticPoller {
-		return nil
-	}
 }
 
 func msp05bGatewayRunConfig(t *testing.T) ebusgateway.Config {
@@ -568,7 +550,7 @@ func withManagedSidecarRunState(t *testing.T, cfg *ebusgateway.Config) {
 		original(control)
 		m06Wait(t, func() bool {
 			for _, s := range control.service.List().Drivers {
-				if s.DriverID == primaryEBusDriverID || !s.Enabled {
+				if s.DriverID == primaryHeatingDriverID || !s.Enabled {
 					continue
 				}
 				if s.ObservedState != drivermanager.ObservedRunning && s.ObservedState != drivermanager.ObservedFailed {

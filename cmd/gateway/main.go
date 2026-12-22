@@ -12,12 +12,8 @@ import (
 )
 
 func main() {
-	// The local worker branch is selected from argv alone, before any gateway
-	// configuration, flag, listener or job exists.
-	if code, selected := dispatchEBusLocalWorker(os.Args, newEBusLocalWorkerChildPorts); selected {
-		os.Exit(code)
-	}
-	// The NO_SEND Tesla observation run is likewise selected from argv alone.
+	// The NO_SEND Tesla observation run is selected from argv alone, before any
+	// gateway configuration, flag, listener or job exists.
 	if code, selected := dispatchTeslaObserve(os.Args, newTeslaObservePorts); selected {
 		os.Exit(code)
 	}

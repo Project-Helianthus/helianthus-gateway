@@ -442,7 +442,7 @@ func m38AssertTransport(t *testing.T, body string) {
 func TestM38ScrapeRouteServesTransportAndSemanticInventory(t *testing.T) {
 	f := m38Setup(t)
 	gateway := &ebusgateway.Gateway{Registry: registry.NewDeviceRegistry(nil)}
-	query, snapshot, subscription, server, err := newHTTPControlPlaneSemanticHandlers(gateway, graphql.NewBuilder(gateway.Registry, nil), graphql.NewBroadcastHub(nil), f.provider)
+	query, snapshot, subscription, server, err := newHTTPControlPlaneSemanticHandlers(graphql.NewBuilder(gateway.Registry, nil), graphql.NewBroadcastHub(nil), f.provider)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -911,7 +911,7 @@ func TestM38NilStoreComposesWithoutMetricsRoute(t *testing.T) {
 		t.Fatalf("metrics path = %q without bus observability; want none", plan.metricsPath)
 	}
 	gateway := &ebusgateway.Gateway{Registry: registry.NewDeviceRegistry(nil)}
-	query, snapshot, subscription, server, err := newHTTPControlPlaneSemanticHandlers(gateway, graphql.NewBuilder(gateway.Registry, nil), graphql.NewBroadcastHub(nil), f.provider)
+	query, snapshot, subscription, server, err := newHTTPControlPlaneSemanticHandlers(graphql.NewBuilder(gateway.Registry, nil), graphql.NewBroadcastHub(nil), f.provider)
 	if err != nil {
 		t.Fatal(err)
 	}

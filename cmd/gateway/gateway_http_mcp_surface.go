@@ -13,15 +13,11 @@ import (
 
 // gatewayHTTPMCPSurface holds the collaborators of the MCP surface that the
 // HTTP server installs after provider composition and before any route is
-// mounted. server, gateway, builder and cfg are required; the source
-// provider, the eBUS driver controller and both writers are optional.
+// mounted. server, builder and cfg are required; both writers are optional.
 type gatewayHTTPMCPSurface struct {
 	server         *mcp.Server
-	gateway        *ebusgateway.Gateway
 	builder        *graphql.Builder
 	cfg            *ebusgateway.Config
-	sourceProvider func() (byte, bool)
-	ebusDriver     *ebusDriverController
 	scheduleWriter mcp.ScheduleWriter
 	configWriter   mcp.ConfigWriter
 }
@@ -30,8 +26,6 @@ func (surface gatewayHTTPMCPSurface) validate() error {
 	switch {
 	case surface.server == nil:
 		return fmt.Errorf("mcp server missing for http mcp surface")
-	case surface.gateway == nil && heatingFactory() == nil:
-		return fmt.Errorf("gateway missing for http mcp surface")
 	case surface.builder == nil:
 		return fmt.Errorf("graphql builder missing for http mcp surface")
 	case surface.cfg == nil:
@@ -54,7 +48,7 @@ func installGatewayHTTPMCPSurface(surface gatewayHTTPMCPSurface) error {
 		factory = heatingResponderFactory{heating}
 		installStandardCatalog(surface.server, heating)
 	}
-	installGatewayResponderCapability(*surface.cfg, surface.gateway, factory, false)
+	installGatewayResponderCapability(*surface.cfg, factory)
 	if surface.scheduleWriter != nil {
 		surface.server.SetScheduleWriter(surface.scheduleWriter)
 	}
@@ -89,12 +83,11 @@ func attachGatewaySemanticGraph(server *mcp.Server) error {
 }
 
 type responderCapabilityFactory interface {
-	Lent(string) (bool, error)
 	responderCapability(string) ([]byte, bool, error)
 }
 
-func installGatewayResponderCapability(cfg ebusgateway.Config, gateway *ebusgateway.Gateway, factory responderCapabilityFactory, lending bool) {
-	provider, err := gatewayResponderProvider(cfg, gateway, factory, lending)
+func installGatewayResponderCapability(cfg ebusgateway.Config, factory responderCapabilityFactory) {
+	provider, err := gatewayResponderProvider(factory)
 	ebusstandard.SetResponderCapabilityProvider(provider)
 	if err != nil {
 		log.Printf("warning: meta.capabilities.responder omitted: %v", err)
@@ -103,22 +96,10 @@ func installGatewayResponderCapability(cfg ebusgateway.Config, gateway *ebusgate
 	}
 }
 
-func gatewayResponderProvider(cfg ebusgateway.Config, gateway *ebusgateway.Gateway, factory responderCapabilityFactory, lending bool) (ebusstandard.ResponderCapabilityProvider, error) {
-	// The lending connection owns the live transport before and between ready generations.
-	if lending {
-		return buildResponderCapabilityProvider(cfg, gateway.Transport), nil
-	}
+func gatewayResponderProvider(factory responderCapabilityFactory) (ebusstandard.ResponderCapabilityProvider, error) {
 	if factory == nil {
 		return nil, fmt.Errorf("responder capability factory unavailable")
 	}
-	lent, err := factory.Lent(heatingInstanceKey)
-	if err != nil {
-		return nil, fmt.Errorf("check primary transport ownership: %w", err)
-	}
-	if lent && gateway != nil {
-		return buildResponderCapabilityProvider(cfg, gateway.Transport), nil
-	}
-
 	document, present, err := factory.responderCapability(heatingInstanceKey)
 	if err != nil {
 		return nil, fmt.Errorf("read primary responder capability: %w", err)

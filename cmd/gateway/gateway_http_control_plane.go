@@ -260,7 +260,6 @@ func startHTTPControlPlaneListener(
 	ctx context.Context,
 	cfg ebusgateway.Config,
 	mux *http.ServeMux,
-	gateway *ebusgateway.Gateway,
 	mcpServer *mcp.Server,
 	eebusProvider mcp.EEBusV1Provider,
 	resources ...io.Closer,
