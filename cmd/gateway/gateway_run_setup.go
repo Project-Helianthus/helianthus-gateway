@@ -36,9 +36,6 @@ func prepareGatewayRunConfig(cfg *ebusgateway.Config) (gatewayBuildInfo, error) 
 	if err := cfg.ValidatePortalStorage(); err != nil {
 		return gatewayBuildInfo{}, fmt.Errorf("validate Portal storage configuration: %w", err)
 	}
-	if err := ebusgateway.ValidateSynchronizedEvidenceConfig(*cfg); err != nil {
-		return gatewayBuildInfo{}, fmt.Errorf("validate synchronized evidence config: %w", err)
-	}
 	if len(cfg.Providers) == 0 {
 		cfg.Providers = vaillantproviders.Default()
 	}

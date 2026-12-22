@@ -4,8 +4,6 @@ import (
 	"errors"
 	"runtime/debug"
 	"strings"
-
-	"github.com/Project-Helianthus/helianthus-gateway/internal/syncevidence"
 )
 
 type gatewayBuildInfo struct {
@@ -39,25 +37,6 @@ func resolveGatewayBuildInfo(releaseVersion, buildIdentity string) (gatewayBuild
 		return newGatewayBuildInfo(releaseVersion, revision)
 	}
 	return newGatewayBuildInfo(releaseVersion, "unknown")
-}
-
-func (info gatewayBuildInfo) EvidenceVersion() string {
-	if isFullGitRevision(info.BuildID) {
-		return info.ReleaseVersion + "+git." + info.BuildID
-	}
-	return info.ReleaseVersion + "+build." + info.BuildID
-}
-
-func (info gatewayBuildInfo) OneShotEvidenceIdentity() syncevidence.OneShotBuildIdentity {
-	operationVersion := "build:" + info.BuildID
-	if isFullGitRevision(info.BuildID) {
-		operationVersion = "git:" + info.BuildID
-	}
-	return syncevidence.OneShotBuildIdentity{
-		RecorderVersion:  info.EvidenceVersion(),
-		ReplayVersion:    info.EvidenceVersion(),
-		OperationVersion: operationVersion,
-	}
 }
 
 func gatewayBuildString(info gatewayBuildInfo) string {

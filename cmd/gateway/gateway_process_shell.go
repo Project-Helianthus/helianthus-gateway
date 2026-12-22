@@ -86,15 +86,14 @@ func runGatewayShutdownSteps(steps []gatewayShutdownStep, result *error) {
 //     missing collaborator before any side effect.
 //   - Startup: acquireResources acquires, in this order, the run
 //     configuration, the semantic hub preflight, the release checker, the
-//     synchronized evidence sidecar, the Portal contribution registry, the
+//     Portal contribution registry, the
 //     runtime state, the Portal configuration, the stale eeBUS operator socket
 //     clean-up, the managed sidecars, the semreg host, the eBUS driver, the
 //     runtime control and the retained EVSE owner. acquireEEBusSurfaces then
-//     creates the eeBUS adapter and admin handler and configures the
-//     synchronized evidence sidecar. The first failure stops the acquisition
+//     creates the eeBUS adapter and admin handler. The first failure stops the acquisition
 //     and is returned with
 //     the same text as before; the releases registered until then still run.
-//   - Defaults: an absent synchronized evidence sidecar or retained EVSE owner
+//   - Defaults: an absent retained EVSE owner
 //     registers no release; an eBUS control service that is unavailable or a
 //     driver that is not running is logged and is not a process failure.
 //   - Shutdown: every release joins one named sequence in acquisition order
@@ -112,7 +111,6 @@ type gatewayProcessShell struct {
 	buildInfo           gatewayBuildInfo
 	semanticHub         *semhub.Hub
 	releaseChecker      *releasecheck.Checker
-	evidenceRuntime     *synchronizedEvidenceRuntime
 	portalContributions *gatewayPortalCatalogContributions
 	runtimeStateMgr     *runtimestate.Manager
 	runtimeState        *runtimestate.State
@@ -221,20 +219,6 @@ func (shell *gatewayProcessShell) acquireRunConfiguration() error {
 }
 
 func (shell *gatewayProcessShell) acquireEvidenceAndState() error {
-	shell.acquire("synchronized evidence sidecar")
-	evidenceRuntime, err := openSynchronizedEvidenceRuntime(shell.cfg.EvidenceRecorderConfig)
-	if err != nil {
-		return fmt.Errorf("synchronized evidence sidecar: %w", err)
-	}
-	shell.evidenceRuntime = evidenceRuntime
-	if evidenceRuntime != nil {
-		shell.onShutdown("synchronized evidence sidecar", func(result error) error {
-			if err := evidenceRuntime.Close(); err != nil {
-				result = errors.Join(result, fmt.Errorf("shutdown synchronized evidence sidecar: %w", err))
-			}
-			return result
-		})
-	}
 	shell.acquire("portal contribution registry")
 	portalContributions, err := newGatewayPortalCatalogContributions()
 	if err != nil {
@@ -620,18 +604,12 @@ func (shell *gatewayProcessShell) acquireRetainedEVSEOwner() error {
 }
 
 // acquireEEBusSurfaces creates the eeBUS adapter and admin handler over the
-// managed bindings and configures the synchronized evidence sidecar. It runs
+// managed bindings. It runs
 // after the caller has composed the Portal catalog source and the M2M runtime.
 func (shell *gatewayProcessShell) acquireEEBusSurfaces() error {
 	shell.acquire("eeBUS adapter")
 	shell.eebusAdapter = &eebusRuntimeAdapter{managed: shell.bindings}
 	shell.acquire("eeBUS admin handler")
 	shell.eebusAdminHandler = http.HandlerFunc(shell.bindings.serveEEBusAdmin)
-	shell.acquire("evidence configuration")
-	if shell.evidenceRuntime != nil {
-		if err := shell.evidenceRuntime.Configure(shell.bindings.eebusEvidenceCapture(), shell.buildInfo.EvidenceVersion(), newSynchronizedEvidenceClock(), synchronizedEvidenceEntropy); err != nil {
-			return fmt.Errorf("configure synchronized evidence sidecar: %w", err)
-		}
-	}
 	return nil
 }

@@ -53,14 +53,9 @@ func TestRegisterEbusStandardTools_AddsFourSurfaces(t *testing.T) {
 			if profile.setup != nil {
 				profile.setup(t, server)
 			}
-			want := expected
-			if profile.sourceScope {
-				// Explicit source scope limits discovery to its documented allowlist.
-				want = nil
-			}
 			actual := selectCatalog(inventoryTools(t, server, profile))
-			if !reflect.DeepEqual(actual, want) {
-				t.Fatalf("catalog descriptors = %#v, want %#v", actual, want)
+			if !reflect.DeepEqual(actual, expected) {
+				t.Fatalf("catalog descriptors = %#v, want %#v", actual, expected)
 			}
 		})
 	}

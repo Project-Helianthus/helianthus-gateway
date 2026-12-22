@@ -3,12 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -16,7 +14,6 @@ import (
 	eebusruntime "github.com/Project-Helianthus/helianthus-eebusreg"
 	"github.com/Project-Helianthus/helianthus-eebusreg/eebusraw"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/promotioncapture"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 )
 
 const leafPromotionReadTimeout = 3 * time.Second
@@ -27,237 +24,8 @@ type leafPromotionEEBusRuntime interface {
 	FeaturesDataGet(context.Context, eebusraw.ReadAuthorizationV1, eebusraw.FeatureDataGetRequestV1) (eebusraw.FeatureDataGetDataV1, *eebusraw.ErrorV1)
 }
 
-type leafPromotionB524Reader interface {
-	ReadB524(context.Context, promotioncapture.EBusSelector) ([]byte, time.Time, bool)
-}
-
-type leafPromotionB555Reader interface {
-	ReadB555(context.Context, promotioncapture.B555Selector) ([]byte, time.Time, bool)
-}
-
-type leafPromotionSemanticB524Reader struct {
-	poller *vaillantSemanticPoller
-	now    func() time.Time
-}
-
-func (reader leafPromotionSemanticB524Reader) ReadB524(ctx context.Context, selector promotioncapture.EBusSelector) ([]byte, time.Time, bool) {
-	if reader.poller == nil {
-		return nil, time.Time{}, false
-	}
-	reader.poller.mu.Lock()
-	controller := reader.poller.controller
-	reader.poller.mu.Unlock()
-	if controller == 0 || int(controller) != selector.TargetAddress {
-		return nil, time.Time{}, false
-	}
-	readCtx, cancel := context.WithTimeout(ctx, leafPromotionReadTimeout)
-	defer cancel()
-	payload, ok := reader.poller.readB524ValueLive(
-		readCtx, byte(selector.Opcode), byte(selector.GG), byte(selector.II), uint16(selector.RR),
-	)
-	now := reader.now
-	if now == nil {
-		now = time.Now
-	}
-	return bytes.Clone(payload), now().UTC(), ok
-}
-
-func (reader leafPromotionSemanticB524Reader) ReadB555(ctx context.Context, selector promotioncapture.B555Selector) ([]byte, time.Time, bool) {
-	if reader.poller == nil || selector.Family != "B555" || selector.Operation != "TIMER_READ" ||
-		selector.ScheduleProgram != "DHW" || selector.SlotIndex != 0 || selector.DayOfWeek != "MONDAY" {
-		return nil, time.Time{}, false
-	}
-	reader.poller.mu.Lock()
-	controller := reader.poller.controller
-	reader.poller.mu.Unlock()
-	if controller != 0x15 {
-		return nil, time.Time{}, false
-	}
-	readCtx, cancel := context.WithTimeout(ctx, leafPromotionReadTimeout)
-	defer cancel()
-	slot := reader.poller.readB555Timer(readCtx, b555ZoneDHW, b555HCDHW, 0, byte(selector.SlotIndex))
-	if slot == nil || slot.TemperatureRaw == nil || *slot.TemperatureRaw < 0 || *slot.TemperatureRaw > math.MaxUint16 {
-		return nil, time.Time{}, false
-	}
-	payload := make([]byte, 2)
-	binary.LittleEndian.PutUint16(payload, uint16(*slot.TemperatureRaw))
-	now := reader.now
-	if now == nil {
-		now = time.Now
-	}
-	return payload, now().UTC(), true
-}
-
 type leafPromotionLiveSource struct {
-	ebus           leafPromotionB524Reader
-	ebusFallback   leafPromotionB555Reader
-	eebus          leafPromotionEEBusRuntime
-	admittedSource func() (byte, bool)
-	windowLock     func(context.Context) (func(), error)
-}
-
-type leafPromotionPreparedSource struct {
-	localSKI          string
-	localIdentityHash string
-	trustStateID      string
-	peerBindingID     string
-	admittedSource    byte
-	binding           eebusraw.RuntimeBindingV1
-	candidates        map[string]leafPromotionPreparedCandidate
-}
-
-type leafPromotionPreparedCandidate struct {
-	definition           promotioncapture.CandidateDefinition
-	ebusIdentity         *promotioncapture.EBusIdentity
-	ebusFallbackIdentity *promotioncapture.EBusIdentity
-	eebusIdentity        *promotioncapture.EEBusIdentity
-	locator              eebusraw.FeatureLocatorV1
-}
-
-type leafPromotionCandidateSamples struct {
-	ebus         *promotioncapture.Sample
-	eebus        *promotioncapture.Sample
-	conflicts    []promotioncapture.Sample
-	eebusRaw     []byte
-	eebusResult  *eebusraw.ReadObservationV1
-	ebusIdentity *promotioncapture.EBusIdentity
-}
-
-func newLeafPromotionLiveSource(
-	poller *vaillantSemanticPoller,
-	provider synchronizedEvidenceSnapshotProvider,
-	router mcp.EEBusV1CommandRouter,
-	admittedSource func() (byte, bool),
-) *leafPromotionLiveSource {
-	if poller == nil || synchronizedEvidenceNilInterface(provider) || synchronizedEvidenceNilInterface(router) || admittedSource == nil {
-		return nil
-	}
-	return &leafPromotionLiveSource{
-		ebus:           leafPromotionSemanticB524Reader{poller: poller},
-		ebusFallback:   leafPromotionSemanticB524Reader{poller: poller},
-		eebus:          &synchronizedEvidenceM625Runtime{provider: provider, router: router},
-		admittedSource: admittedSource,
-		windowLock: func(ctx context.Context) (func(), error) {
-			// The capture window waits while the poller is suspended
-			// between generations, so it never reads on a withdrawn source;
-			// a capture whose request ends gives up instead.
-			unlock, ok := poller.lockPollResumed(ctx)
-			if !ok {
-				if err := ctx.Err(); err != nil {
-					return nil, err
-				}
-				return nil, errors.New("leaf promotion capture window unavailable")
-			}
-			return unlock, nil
-		},
-	}
-}
-
-func (source *leafPromotionLiveSource) lockCaptureWindow(ctx context.Context) (func(), error) {
-	if source == nil || source.windowLock == nil {
-		return func() {}, nil
-	}
-	return source.windowLock(ctx)
-}
-
-func (source *leafPromotionLiveSource) prepare(
-	ctx context.Context,
-	registry *promotioncapture.Registry,
-) (leafPromotionPreparedSource, error) {
-	if source == nil || source.ebus == nil || source.eebus == nil || source.admittedSource == nil || registry == nil {
-		return leafPromotionPreparedSource{}, errors.New("leaf promotion live source unavailable")
-	}
-	admitted, ok := source.admittedSource()
-	if !ok || admitted == 0 {
-		return leafPromotionPreparedSource{}, errors.New("leaf promotion admitted eBUS source unavailable")
-	}
-	snapshot, err := source.eebus.Snapshot()
-	if err != nil || snapshot.Validate() != nil || snapshot.Meta.MaskTier != eebusraw.MaskTierRaw ||
-		snapshot.Status.State != eebusruntime.ObservedRuntimeStateV1Ready || snapshot.Meta.LocalSKI == "" {
-		return leafPromotionPreparedSource{}, errors.New("leaf promotion eeBUS snapshot unavailable")
-	}
-	slots, err := leafPromotionResolveSlots(snapshot)
-	if err != nil {
-		return leafPromotionPreparedSource{}, err
-	}
-	prepared := leafPromotionPreparedSource{
-		localSKI: snapshot.Meta.LocalSKI, admittedSource: admitted,
-		candidates: make(map[string]leafPromotionPreparedCandidate, len(registry.Candidates())),
-	}
-	prepared.localIdentityHash, err = promotioncapture.CanonicalDigest(
-		"HELIANTHUS:LEAF-PROMOTION:LOCAL-IDENTITY:V1\x00",
-		map[string]any{"local_ski": snapshot.Meta.LocalSKI},
-	)
-	if err != nil {
-		return leafPromotionPreparedSource{}, err
-	}
-	prepared.trustStateID, err = promotioncapture.CanonicalDigest(
-		"HELIANTHUS:LEAF-PROMOTION:TRUST-STATE:V1\x00",
-		leafPromotionTrustBinding(snapshot),
-	)
-	if err != nil {
-		return leafPromotionPreparedSource{}, err
-	}
-	prepared.peerBindingID, err = promotioncapture.CanonicalDigest(
-		"HELIANTHUS:LEAF-PROMOTION:PEER-BINDING:V1\x00",
-		leafPromotionPeerBinding(snapshot),
-	)
-	if err != nil {
-		return leafPromotionPreparedSource{}, err
-	}
-	functionCache := make(map[string]eebusraw.ReadObservationV1)
-	featureCache := make(map[string]eebusraw.FeaturesGetDataV1)
-	for _, candidate := range registry.Candidates() {
-		item := leafPromotionPreparedCandidate{definition: candidate}
-		if candidate.EBusSelector != nil {
-			identity, identityErr := promotioncapture.NewB524Identity(*candidate.EBusSelector, int(admitted))
-			if identityErr != nil {
-				return leafPromotionPreparedSource{}, identityErr
-			}
-			item.ebusIdentity = &identity
-		}
-		if candidate.EBusFallback != nil {
-			identity, identityErr := promotioncapture.NewB555Identity(
-				*candidate.EBusFallback, candidate.EBusSelector.TargetAddress, int(admitted),
-			)
-			if identityErr != nil {
-				return leafPromotionPreparedSource{}, identityErr
-			}
-			item.ebusFallbackIdentity = &identity
-		}
-		if candidate.EEBusSource != nil {
-			locator, locatorErr := leafPromotionLocatorForSource(snapshot, slots, *candidate.EEBusSource)
-			if locatorErr != nil {
-				return leafPromotionPreparedSource{}, fmt.Errorf("%s: %w", candidate.CandidateID, locatorErr)
-			}
-			featureData, featureErr := source.readFeatureInventory(ctx, locator, featureCache)
-			if featureErr != nil {
-				return leafPromotionPreparedSource{}, fmt.Errorf("%s: %w", candidate.CandidateID, featureErr)
-			}
-			if prepared.binding == (eebusraw.RuntimeBindingV1{}) {
-				prepared.binding = featureData.Runtime
-			} else if featureData.Runtime != prepared.binding {
-				return leafPromotionPreparedSource{}, errors.New("leaf promotion eeBUS generation changed during identity preflight")
-			}
-			if err := source.verifySourceProfile(ctx, candidate, locator, featureData, functionCache); err != nil {
-				return leafPromotionPreparedSource{}, fmt.Errorf("%s: %w", candidate.CandidateID, err)
-			}
-			identity, identityErr := promotioncapture.NewEEBusIdentity(
-				*candidate.EEBusSource, locator.RemoteSKI, locator.DeviceAddress,
-				locator.EntityAddress, locator.FeatureAddress,
-			)
-			if identityErr != nil {
-				return leafPromotionPreparedSource{}, identityErr
-			}
-			item.eebusIdentity = &identity
-			item.locator = locator
-		}
-		prepared.candidates[candidate.CandidateID] = item
-	}
-	if prepared.binding.RuntimeEpoch == 0 || prepared.binding.ConnectionGeneration == 0 {
-		return leafPromotionPreparedSource{}, errors.New("leaf promotion eeBUS runtime binding unavailable")
-	}
-	return prepared, nil
+	eebus leafPromotionEEBusRuntime
 }
 
 func (source *leafPromotionLiveSource) readFeatureInventory(
@@ -387,167 +155,6 @@ func (source *leafPromotionLiveSource) readEEBusFunction(
 	return observation, nil
 }
 
-func (source *leafPromotionLiveSource) captureCandidate(
-	ctx context.Context,
-	prepared leafPromotionPreparedCandidate,
-	captureGeneration, pollGeneration, pollID string,
-) (leafPromotionCandidateSamples, error) {
-	candidate := prepared.definition
-	if candidate.ProtocolEligibility != promotioncapture.ProtocolCrossProtocol &&
-		candidate.ProtocolEligibility != promotioncapture.ProtocolEEBusNative {
-		return leafPromotionCandidateSamples{}, errors.New("candidate is not a real leaf")
-	}
-	if candidate.EEBusSource == nil || prepared.eebusIdentity == nil {
-		return leafPromotionCandidateSamples{}, errors.New("candidate eeBUS identity is unavailable")
-	}
-	result := leafPromotionCandidateSamples{}
-	if candidate.ProtocolEligibility == promotioncapture.ProtocolCrossProtocol {
-		var err error
-		result.ebus, result.ebusIdentity, result.eebusRaw, err = source.captureEBusCandidate(
-			ctx, prepared, captureGeneration, pollGeneration, pollID,
-		)
-		if err != nil {
-			return leafPromotionCandidateSamples{}, err
-		}
-	}
-
-	cache := make(map[string]eebusraw.ReadObservationV1)
-	var selected *eebusraw.ReadObservationV1
-	for _, function := range candidate.EEBusSource.ValueFunctions {
-		observation, err := source.readEEBusFunction(ctx, prepared.locator, function, cache)
-		if err != nil {
-			continue
-		}
-		if function == candidate.EEBusSource.ValueFunctions[0] {
-			clone := observation.Clone()
-			selected = &clone
-		}
-	}
-	if selected != nil {
-		sample, err := leafPromotionEEBusSample(candidate, *selected, captureGeneration)
-		if err == nil {
-			result.eebus = &sample
-			result.eebusResult = selected
-		}
-	}
-	return result, nil
-}
-
-func (source *leafPromotionLiveSource) captureEBusCandidate(
-	ctx context.Context,
-	prepared leafPromotionPreparedCandidate,
-	captureGeneration, pollGeneration, pollID string,
-) (*promotioncapture.Sample, *promotioncapture.EBusIdentity, []byte, error) {
-	candidate := prepared.definition
-	if source == nil || source.ebus == nil || candidate.EBusSelector == nil || prepared.ebusIdentity == nil {
-		return nil, nil, nil, errors.New("candidate eBUS identity is unavailable")
-	}
-	identity := prepared.ebusIdentity
-	payload, observedAt, ok := source.ebus.ReadB524(ctx, *candidate.EBusSelector)
-	if !ok && candidate.EBusFallback != nil && prepared.ebusFallbackIdentity != nil && source.ebusFallback != nil {
-		payload, observedAt, ok = source.ebusFallback.ReadB555(ctx, *candidate.EBusFallback)
-		if ok {
-			identity = prepared.ebusFallbackIdentity
-		}
-	}
-	if !ok {
-		return nil, identity, bytes.Clone(payload), nil
-	}
-	sample, err := leafPromotionEBusSample(candidate, *identity, payload, observedAt, captureGeneration, pollGeneration, pollID)
-	if err != nil {
-		return nil, identity, bytes.Clone(payload), nil
-	}
-	return &sample, identity, bytes.Clone(payload), nil
-}
-
-func leafPromotionEBusSample(
-	candidate promotioncapture.CandidateDefinition,
-	identity promotioncapture.EBusIdentity,
-	payload []byte,
-	observedAt time.Time,
-	captureGeneration, pollGeneration, pollID string,
-) (promotioncapture.Sample, error) {
-	raw, value, unit, err := leafPromotionDecodeEBus(candidate, identity, payload)
-	if err != nil {
-		return promotioncapture.Sample{}, err
-	}
-	sample := promotioncapture.Sample{
-		Source: promotioncapture.SourceEBus, ObservedAt: leafPromotionTimestamp(observedAt), Valid: true,
-		CaptureGeneration: captureGeneration, PollID: &pollID, PollGeneration: &pollGeneration,
-		RawValue: raw, Value: value, Unit: unit,
-	}
-	if err := sample.BindRawHash(); err != nil {
-		return promotioncapture.Sample{}, err
-	}
-	return sample, nil
-}
-
-func leafPromotionEEBusSample(
-	candidate promotioncapture.CandidateDefinition,
-	observation eebusraw.ReadObservationV1,
-	captureGeneration string,
-) (promotioncapture.Sample, error) {
-	raw, value, unit, err := leafPromotionDecodeEEBus(candidate, observation.Value.Value())
-	if err != nil {
-		return promotioncapture.Sample{}, err
-	}
-	runtimeEpoch := int64(observation.Runtime.RuntimeEpoch)
-	connectionGeneration := int64(observation.Runtime.ConnectionGeneration)
-	sample := promotioncapture.Sample{
-		Source: promotioncapture.SourceEEBus, ObservedAt: leafPromotionTimestamp(observation.DataTimestamp), Valid: true,
-		CaptureGeneration: captureGeneration, RuntimeEpoch: &runtimeEpoch, ConnectionGeneration: &connectionGeneration,
-		RawValue: raw, Value: value, Unit: unit,
-	}
-	if err := sample.BindRawHash(); err != nil {
-		return promotioncapture.Sample{}, err
-	}
-	return sample, nil
-}
-
-func leafPromotionDecodeEBus(candidate promotioncapture.CandidateDefinition, identity promotioncapture.EBusIdentity, payload []byte) (promotioncapture.TypedValue, promotioncapture.TypedValue, *string, error) {
-	if len(payload) == 0 || candidate.EEBusSource == nil {
-		return promotioncapture.TypedValue{}, promotioncapture.TypedValue{}, nil, errors.New("empty eBUS value")
-	}
-	if candidate.ComparatorClass == promotioncapture.ComparatorNumeric {
-		var value float64
-		switch identity.Family {
-		case "B524":
-			if len(payload) != 4 {
-				return promotioncapture.TypedValue{}, promotioncapture.TypedValue{}, nil, errors.New("numeric B524 value is not float32")
-			}
-			value = float64(math.Float32frombits(binary.LittleEndian.Uint32(payload)))
-		case "B555":
-			if candidate.EBusFallback == nil || len(payload) != 2 {
-				return promotioncapture.TypedValue{}, promotioncapture.TypedValue{}, nil, errors.New("numeric B555 timer value is not uint16")
-			}
-			raw := binary.LittleEndian.Uint16(payload)
-			if raw == math.MaxUint16 {
-				return promotioncapture.TypedValue{}, promotioncapture.TypedValue{}, nil, errors.New("numeric B555 timer value is unset")
-			}
-			value = float64(raw) / 10
-		default:
-			return promotioncapture.TypedValue{}, promotioncapture.TypedValue{}, nil, errors.New("unknown eBUS identity family")
-		}
-		decimal, err := leafPromotionDecimalString(strconv.FormatFloat(value, 'f', -1, 32))
-		if err != nil {
-			return promotioncapture.TypedValue{}, promotioncapture.TypedValue{}, nil, err
-		}
-		if candidate.Conversion == nil {
-			return promotioncapture.TypedValue{}, promotioncapture.TypedValue{}, nil, errors.New("numeric conversion is unavailable")
-		}
-		unit := candidate.Conversion.SourceUnit
-		typed := promotioncapture.NumericValue(decimal)
-		return typed, typed, &unit, nil
-	}
-	rawNumber, err := leafPromotionUnsignedLittleEndian(payload)
-	if err != nil {
-		return promotioncapture.TypedValue{}, promotioncapture.TypedValue{}, nil, err
-	}
-	raw := promotioncapture.NumericValue(promotioncapture.Decimal{Number: int64(rawNumber)})
-	normalized, err := leafPromotionMappedValue(candidate, raw, true)
-	return raw, normalized, nil, err
-}
-
 func leafPromotionDecodeEEBus(candidate promotioncapture.CandidateDefinition, value any) (promotioncapture.TypedValue, promotioncapture.TypedValue, *string, error) {
 	profile := candidate.EEBusSource
 	if profile == nil {
@@ -584,38 +191,24 @@ func leafPromotionDecodeEEBus(candidate promotioncapture.CandidateDefinition, va
 		}
 		raw = promotioncapture.NumericValue(promotioncapture.Decimal{Number: integer})
 	}
-	normalized, err := leafPromotionMappedValue(candidate, raw, false)
+	normalized, err := leafPromotionMappedValue(candidate, raw)
 	return raw, normalized, nil, err
 }
 
-func leafPromotionMappedValue(candidate promotioncapture.CandidateDefinition, raw promotioncapture.TypedValue, ebus bool) (promotioncapture.TypedValue, error) {
+func leafPromotionMappedValue(candidate promotioncapture.CandidateDefinition, raw promotioncapture.TypedValue) (promotioncapture.TypedValue, error) {
 	profile := candidate.EEBusSource
 	if profile == nil {
 		return promotioncapture.TypedValue{}, errors.New("mapping profile unavailable")
 	}
 	var normalized json.RawMessage
-	if ebus {
-		if candidate.MappingProfile == nil {
-			return promotioncapture.TypedValue{}, errors.New("eBUS mapping profile unavailable")
-		}
-		for _, pair := range candidate.MappingProfile.Pairs {
-			if raw.Decimal != nil {
-				if comparison, _ := raw.Decimal.Compare(pair.EBusRaw); comparison == 0 {
-					normalized = pair.Normalized
-					break
-				}
-			}
-		}
-	} else {
-		rawJSON, err := leafPromotionRawProtocolJSON(raw)
-		if err != nil {
-			return promotioncapture.TypedValue{}, err
-		}
-		for _, pair := range profile.ExactMapping.Pairs {
-			if leafPromotionJSONEqual(pair.Raw, rawJSON) {
-				normalized = pair.Normalized
-				break
-			}
+	rawJSON, err := leafPromotionRawProtocolJSON(raw)
+	if err != nil {
+		return promotioncapture.TypedValue{}, err
+	}
+	for _, pair := range profile.ExactMapping.Pairs {
+		if leafPromotionJSONEqual(pair.Raw, rawJSON) {
+			normalized = pair.Normalized
+			break
 		}
 	}
 	if len(normalized) == 0 {
@@ -643,50 +236,6 @@ func leafPromotionRawProtocolJSON(value promotioncapture.TypedValue) ([]byte, er
 		return json.Marshal(*value.Boolean)
 	}
 	return nil, errors.New("mapped protocol value is not scalar")
-}
-
-func leafPromotionDecimalString(value string) (promotioncapture.Decimal, error) {
-	negative := strings.HasPrefix(value, "-")
-	if negative {
-		value = value[1:]
-	}
-	parts := strings.Split(value, ".")
-	if len(parts) > 2 || len(parts) == 0 {
-		return promotioncapture.Decimal{}, errors.New("invalid decimal")
-	}
-	digits := parts[0]
-	scale := 0
-	if len(parts) == 2 {
-		digits += parts[1]
-		scale = -len(parts[1])
-	}
-	number, err := strconv.ParseInt(digits, 10, 64)
-	if err != nil {
-		return promotioncapture.Decimal{}, err
-	}
-	if negative {
-		number = -number
-	}
-	decimal := promotioncapture.Decimal{Number: number, Scale: scale}
-	return decimal, decimal.Validate()
-}
-
-func leafPromotionUnsignedLittleEndian(payload []byte) (uint64, error) {
-	if len(payload) == 0 || len(payload) > 8 {
-		return 0, errors.New("invalid little-endian integer width")
-	}
-	var result uint64
-	for index, value := range payload {
-		result |= uint64(value) << (8 * index)
-	}
-	if result > 9_007_199_254_740_991 {
-		return 0, errors.New("integer exceeds safe range")
-	}
-	return result, nil
-}
-
-func leafPromotionTimestamp(value time.Time) string {
-	return value.UTC().Format(time.RFC3339Nano)
 }
 
 func cloneLeafPromotionString(value *string) *string {
@@ -723,76 +272,8 @@ func leafPromotionLocatorEqual(left, right eebusraw.FeatureLocatorV1) bool {
 	return true
 }
 
-func leafPromotionTrustBinding(snapshot eebusruntime.SnapshotV1) any {
-	type pairingRecord struct {
-		RemoteSKI string `json:"remote_ski"`
-		State     string `json:"state"`
-	}
-	records := make([]pairingRecord, 0, len(snapshot.Pairing))
-	for _, pairing := range snapshot.Pairing {
-		records = append(records, pairingRecord{RemoteSKI: pairing.RemoteSKI, State: string(pairing.State)})
-	}
-	sort.Slice(records, func(left, right int) bool {
-		if records[left].RemoteSKI != records[right].RemoteSKI {
-			return records[left].RemoteSKI < records[right].RemoteSKI
-		}
-		return records[left].State < records[right].State
-	})
-	return map[string]any{"pairing": records}
-}
-
-func leafPromotionPeerBinding(snapshot eebusruntime.SnapshotV1) any {
-	type peerRecord struct {
-		RemoteSKI     string `json:"remote_ski"`
-		SHIPID        string `json:"ship_id"`
-		DeviceAddress string `json:"device_address"`
-	}
-	records := make([]peerRecord, 0, len(snapshot.Devices))
-	for _, device := range snapshot.Devices {
-		shipID := ""
-		if device.SHIPID != nil {
-			shipID = *device.SHIPID
-		}
-		records = append(records, peerRecord{
-			RemoteSKI: device.SKI, SHIPID: shipID, DeviceAddress: device.Address,
-		})
-	}
-	sort.Slice(records, func(left, right int) bool {
-		if records[left].RemoteSKI != records[right].RemoteSKI {
-			return records[left].RemoteSKI < records[right].RemoteSKI
-		}
-		if records[left].SHIPID != records[right].SHIPID {
-			return records[left].SHIPID < records[right].SHIPID
-		}
-		return records[left].DeviceAddress < records[right].DeviceAddress
-	})
-	return map[string]any{"devices": records}
-}
-
 type leafPromotionSlots struct {
 	byName map[string]eebusruntime.EntityV1
-}
-
-func leafPromotionResolveSlots(snapshot eebusruntime.SnapshotV1) (leafPromotionSlots, error) {
-	byType := make(map[string][]eebusruntime.EntityV1)
-	for _, entity := range snapshot.Entities {
-		byType[entity.Type] = append(byType[entity.Type], entity)
-	}
-	for key := range byType {
-		sort.Slice(byType[key], func(left, right int) bool {
-			return byType[key][left].EntityAddress < byType[key][right].EntityAddress
-		})
-	}
-	if len(byType["DeviceInformation"]) != 1 || len(byType["DHWCircuit"]) != 1 ||
-		len(byType["HeatingZone"]) != 2 || len(byType["HVACRoom"]) != 2 || len(byType["TemperatureSensor"]) != 1 {
-		return leafPromotionSlots{}, errors.New("VR940 candidate entity slots are ambiguous")
-	}
-	return leafPromotionSlots{byName: map[string]eebusruntime.EntityV1{
-		"device_information": byType["DeviceInformation"][0], "dhw_circuit": byType["DHWCircuit"][0],
-		"zone_1": byType["HeatingZone"][0], "zone_2": byType["HeatingZone"][1],
-		"zone_1_room": byType["HVACRoom"][0],
-		"zone_2_room": byType["HVACRoom"][1], "outside_sensor": byType["TemperatureSensor"][0],
-	}}, nil
 }
 
 func leafPromotionLocatorForSource(snapshot eebusruntime.SnapshotV1, slots leafPromotionSlots, source promotioncapture.EEBusSource) (eebusraw.FeatureLocatorV1, error) {
@@ -1089,7 +570,3 @@ func leafPromotionSnakeCase(value string) string {
 	}
 	return result.String()
 }
-
-var _ leafPromotionB524Reader = leafPromotionSemanticB524Reader{}
-var _ leafPromotionB555Reader = leafPromotionSemanticB524Reader{}
-var _ leafPromotionEEBusRuntime = (*synchronizedEvidenceM625Runtime)(nil)
