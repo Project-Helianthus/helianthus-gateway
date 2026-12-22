@@ -180,9 +180,7 @@ func boilerThermalKey() semreg.FactKey {
 // native evidence. Native units carry the native prefix: they are evidence
 // vocabulary, never registry units.
 const (
-	thermalKelvin        semreg.DefinitionID = "unit.kelvin"
-	thermalRatio         semreg.DefinitionID = "unit.ratio"
-	thermalNativeCelsius semreg.DefinitionID = "native.celsius"
+	thermalKelvin semreg.DefinitionID = "unit.kelvin"
 )
 
 // thermalPlacement returns the pinned thermal pack's metadata of a field: its

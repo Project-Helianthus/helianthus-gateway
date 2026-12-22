@@ -3140,12 +3140,10 @@ gateway has no alternate spelling, fallback projection, or compatibility-only
 semantic namespace for this state. It does not change native verification
 state, discovery provenance, lifecycle transitions, or the separate runtime
 confidence model.
-- eBUS named semantic mutation surfaces:
-  `ebus_v1_semantic_schedules_set_zone_time_program`,
-  `ebus_v1_semantic_schedules_set_dhw_time_program`,
-  `ebus_v1_semantic_system_set_config`, and
-  `ebus_v1_semantic_boiler_status_set_config`. Their presence is not proof that
+- eBUS named semantic mutation surface:
+  `ebus_v1_semantic_boiler_status_set_config`. Its presence is not proof that
   every configured device supplies the corresponding writer or native method.
+  The schedule and system writes are methods of the eBUS driver namespace.
 - eBUS standard catalog reads: `ebus_v1_ebus_standard_services_list`,
   `ebus_v1_ebus_standard_commands_list`,
   `ebus_v1_ebus_standard_command_get`, and
