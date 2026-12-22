@@ -38,10 +38,14 @@ reads the sample through the registered tool that serves the operation, here
 
 ## Semantic reads
 
-Semantic reads are still split between the family-keyed `ebus_v1_semantic_*`
-reads and the protocol-neutral `semantic_v1_*` tools. The family-keyed reads
-move with the retrieval work of #1540; until then they keep their names. The
-`ebus_v1_semantic_*` writes stay in the eBUS namespace.
+The eBUS driver namespace serves the vendor-family semantic reads as `query.*`
+members, read with `driver_member_get`, and the schedule and system writes as
+methods of the controller node, called with `driver_method_call`. Two
+family-keyed reads remain, `ebus_v1_semantic_system_get` and
+`ebus_v1_semantic_snapshot_get`; they move with the retrieval work of #1540 and
+keep their names until then. The `ebus_v1_semantic_boiler_status_set_config`
+write stays in the eBUS namespace. The protocol-neutral reads are the
+`semantic_v1_*` tools.
 
 When a shared SemReg runtime tree is attached, the MCP graph reads serve
 resource listings, traversal, lens results and the element catalog. They use
@@ -106,24 +110,9 @@ The target name equals the current name unless the row says otherwise.
 | `ebus_v1_registry_planes_list` | `ebus_v1_` | `ebus_v1_registry_planes_list` |
 | `ebus_v1_rpc_invoke` | `ebus_v1_` | `ebus_v1_rpc_invoke` |
 | `ebus_v1_runtime_status_get` | `ebus_v1_` | `ebus_v1_runtime_status_get` |
-| `ebus_v1_semantic_adapter_info_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
-| `ebus_v1_semantic_boiler_status_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
 | `ebus_v1_semantic_boiler_status_set_config` | `ebus_v1_` | `ebus_v1_semantic_boiler_status_set_config` |
-| `ebus_v1_semantic_circuits_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
-| `ebus_v1_semantic_cylinders_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
-| `ebus_v1_semantic_dhw_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
-| `ebus_v1_semantic_energy_totals_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
-| `ebus_v1_semantic_fm5_interpretation_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
-| `ebus_v1_semantic_fm5_mode_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
-| `ebus_v1_semantic_radio_devices_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
-| `ebus_v1_semantic_schedules_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
-| `ebus_v1_semantic_schedules_set_dhw_time_program` | `ebus_v1_` | `ebus_v1_semantic_schedules_set_dhw_time_program` |
-| `ebus_v1_semantic_schedules_set_zone_time_program` | `ebus_v1_` | `ebus_v1_semantic_schedules_set_zone_time_program` |
 | `ebus_v1_semantic_snapshot_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
-| `ebus_v1_semantic_solar_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
 | `ebus_v1_semantic_system_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
-| `ebus_v1_semantic_system_set_config` | `ebus_v1_` | `ebus_v1_semantic_system_set_config` |
-| `ebus_v1_semantic_zones_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
 | `ebus_v1_snapshot_capture` | `ebus_v1_` | `ebus_v1_snapshot_capture` |
 | `ebus_v1_snapshot_drop` | `ebus_v1_` | `ebus_v1_snapshot_drop` |
 | `ebus_v1_vaillant_errors_get` | `ebus_v1_` | `ebus_v1_vaillant_errors_get` |

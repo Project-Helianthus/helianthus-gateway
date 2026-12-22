@@ -31,9 +31,7 @@ type EbusStandardSubServer interface {
 //   - ebus_v1_ebus_standard_command_get
 //   - ebus_v1_ebus_standard_decode
 //
-// The catalog is consumed read-only. All safety-class gating for catalog
-// invocations is performed by internal/executionpolicy at the provider
-// boundary (helianthus-ebusreg). These MCP surfaces are themselves
+// The catalog is consumed read-only. These MCP surfaces are themselves
 // read_only_safe — they describe the catalog and decode observed bytes.
 func RegisterEbusStandardTools(s *Server) {
 	if s == nil {

@@ -10,8 +10,8 @@ import (
 	"github.com/Project-Helianthus/helianthus-ebusreg/registry"
 )
 
-// TestSemanticPopulatedPlanesGoldenEnvelope pins the circuits tool and the
-// aggregate snapshot tool with every published zone, circuit and hot-water
+// TestSemanticPopulatedPlanesGoldenEnvelope pins the aggregate snapshot
+// tool with every published zone, circuit and hot-water
 // field populated, so each renamed key and the resulting data_hash is reviewed.
 // Regenerate with UPDATE=1 go test ./mcp -run TestSemanticPopulatedPlanesGoldenEnvelope.
 func TestSemanticPopulatedPlanesGoldenEnvelope(t *testing.T) {
@@ -58,7 +58,6 @@ func TestSemanticPopulatedPlanesGoldenEnvelope(t *testing.T) {
 
 	out := map[string]any{}
 	for _, tc := range []struct{ name, tool, args string }{
-		{"circuits", "ebus_v1_semantic_circuits_get", `{}`},
 		{"snapshot", "ebus_v1_semantic_snapshot_get", `{"planes":["zones","dhw","circuits"]}`},
 	} {
 		server, err := NewServer(registry.NewDeviceRegistry(nil), &testInvoker{})
