@@ -42,6 +42,43 @@ The caller retains the route plan and listener lifecycle and delegates the
 family-specific wiring, responder capability and schedule/config writers to the
 MCP surface above.
 
+## Driver namespaces in GraphQL
+
+`gatewaySemanticGraphQueryHandler` gives the host's SemReg tree to the query
+handler and to the subscription handler. Each request then gets its own schema:
+the fields of the gateway schema and the namespace of every hosted driver. No
+driver is named in this code. The names come from the namespace plan of SemReg.
+
+| Field | Root | Serves |
+| --- | --- | --- |
+| `tree_list(node, page_size, page_token)` | query | the nodes, attributes, methods and streams of one node; without `node` those of the installation root, without `page_size` every entry |
+| `<namespace>_describe(key, facet)` | query | the descriptor of an attribute, a method or a stream |
+| `<namespace>_read(key)` | query | the retained value of an attribute |
+| `<namespace>_view_<root>(instance)` | query | a view that the driver declares |
+| `<namespace>_call(key, input)` | mutation | a native method |
+| `tree_call(method, request)` | mutation | a semantic operation, over HTTP only from one JSON POST body, as `semantic_operation` |
+| `<namespace>_subscribe(key, input)` | subscription, over WebSocket and SSE | the native events of a stream |
+
+`key` is the member key that `tree_list` returns. Native input, results and
+events are base64 text of the driver's own bytes. A page token belongs to the
+request that returned it, because each request reads its own cut.
+
+A query holds its cut until it is answered. A subscription uses a cut only to
+find the streams and closes it before the operation starts. It is bound to the
+key, so it continues with the next generation of the driver. It ends with an
+error when the next generation declares another schema for the stream.
+
+The gateway fields do not depend on the namespaces. Without a tree the schema is
+the gateway schema. When a namespace cannot be composed, a request that the
+remaining schema serves is answered, and any other request returns first the
+error `driver namespaces are not served:` with the cause. A namespace whose name
+is not valid in GraphQL is left out in this way and the other drivers stay
+served; `tree_list` still lists its members.
+
+The service pane of the Portal uses these fields. It finds a method by its local
+name from `tree_list` and takes the namespace from the key, so the page contains
+no name of a driver namespace.
+
 In-memory characterization tests cover tool names and schemas, route availability,
 optional registration combinations, unavailable providers, early failure,
 duplicate registration and shared-provider identity. Source guards inspect each

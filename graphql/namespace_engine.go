@@ -1,11 +1,15 @@
 package graphql
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"math"
+	"net/http"
 	"reflect"
 	"strings"
 
@@ -13,13 +17,151 @@ import (
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 	gql "github.com/graphql-go/graphql"
+	"github.com/graphql-go/graphql/gqlerrors"
+	"github.com/graphql-go/graphql/language/parser"
+	"github.com/graphql-go/graphql/language/source"
+	"github.com/graphql-go/handler"
 )
+
+// schemaNamespaces adds driver namespace fields to the root objects of a schema.
+// operation is the schema's own semantic_operation field, or nil.
+type schemaNamespaces func(roots *gql.SchemaConfig, operation *gql.Field) error
+
+// namespaceQuerySchema builds the request's schema with the namespaces of every
+// hosted driver. The fields read one captured cut; the caller releases it after
+// the request. The error is unservedNamespaces when the schema serves the other
+// namespaces.
+func namespaceQuerySchema(ctx context.Context, runtime *tree.Tree, builder *Builder, registry InvokeRegistry, invoker Invoker) (gql.Schema, func(), error) {
+	cut, err := runtime.Capture(ctx, tree.CutOptions{})
+	if err != nil {
+		return gql.Schema{}, nil, err
+	}
+	release := func() { _ = cut.Close() }
+	var unserved error
+	schema, err := buildSchema(builder, registry, invoker, nil, true, func(roots *gql.SchemaConfig, operation *gql.Field) error {
+		held := []*gql.Object{roots.Query}
+		if roots.Mutation != nil {
+			held = append(held, roots.Mutation)
+		}
+		query, mutation, err := NamespaceFields(ctx, runtime, cut, cut.InstallationRoot(), operation, held...)
+		if unserved = err; err != nil && !partlyServed(err) {
+			return err
+		}
+		if err := addNamespaceFields(&roots.Query, "query", query); err != nil {
+			return err
+		}
+		return addNamespaceFields(&roots.Mutation, "mutation", mutation)
+	})
+	if err != nil {
+		release()
+		return gql.Schema{}, nil, err
+	}
+	return schema, release, unserved
+}
+
+// unservedNamespaces names the namespaces that GraphQL cannot serve, because the
+// namespace plan gives them no name. The other namespaces are served.
+type unservedNamespaces struct{ error }
+
+func partlyServed(err error) bool {
+	var unserved unservedNamespaces
+	return errors.As(err, &unserved)
+}
+
+// namespaceNamed keeps the entries whose namespace has a name in GraphQL. The
+// error is unservedNamespaces when it leaves some out.
+func namespaceNamed(entries []tree.Descriptor) ([]tree.Descriptor, error) {
+	var named []tree.Descriptor
+	var refused []error
+	seen := map[driver.NamespaceID]bool{}
+	for _, d := range entries {
+		if d.Domain == tree.KeywordNative || d.Kind == tree.EntryView {
+			if _, err := tree.DriverNames(d.Namespace, tree.VerbDescribe, string(d.Ref)); errors.Is(err, tree.ErrNoName) {
+				if !seen[d.Namespace] {
+					seen[d.Namespace] = true
+					refused = append(refused, err)
+				}
+				continue
+			} else if err != nil {
+				return nil, err
+			}
+		}
+		named = append(named, d)
+	}
+	if len(refused) != 0 {
+		return named, unservedNamespaces{errors.Join(refused...)}
+	}
+	return named, nil
+}
+
+func addNamespaceFields(root **gql.Object, name string, fields gql.Fields) error {
+	if *root == nil {
+		if len(fields) != 0 {
+			*root = gql.NewObject(gql.ObjectConfig{Name: name, Fields: fields})
+		}
+		return nil
+	}
+	held := (*root).Fields()
+	for field := range fields {
+		if held[field] != nil {
+			return fmt.Errorf("the schema already has a %s field %s", name, field)
+		}
+	}
+	for field, config := range fields {
+		(*root).AddFieldConfig(field, config)
+	}
+	return nil
+}
+
+// namespaceCompositionErrors returns the errors of a request that the schema does
+// not serve, with the cause that a namespace is missing first. It returns nil for
+// a request that the schema serves.
+func namespaceCompositionErrors(schema *gql.Schema, query string, cause error) []gqlerrors.FormattedError {
+	document, err := parser.Parse(parser.ParseParams{Source: source.NewSource(&source.Source{Body: []byte(query), Name: "GraphQL request"})})
+	if err != nil {
+		return nil // The schema reports the syntax error itself.
+	}
+	checked := gql.ValidateDocument(schema, document, nil)
+	if checked.IsValid {
+		return nil
+	}
+	failure := namespaceError{err: fmt.Errorf("driver namespaces are not served: %w", cause), code: "unavailable"}
+	var semantic *semreg.Error
+	if errors.As(cause, &semantic) {
+		failure.code = string(semantic.ID)
+	}
+	return append([]gqlerrors.FormattedError{namespaceFormatted(failure)}, checked.Errors...)
+}
+
+// serveWithoutNamespaces answers a request after a namespace could not be
+// composed. next serves every field that the schema holds.
+func serveWithoutNamespaces(w http.ResponseWriter, r *http.Request, next http.Handler, schema *gql.Schema, cause error) {
+	var body []byte
+	if r.Body != nil {
+		var err error
+		if body, err = io.ReadAll(r.Body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	failed := namespaceCompositionErrors(schema, handler.NewRequestOptions(r).Query, cause)
+	if failed == nil {
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		next.ServeHTTP(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(&gql.Result{Errors: failed})
+}
 
 // NamespaceFields builds the generic fields for one served installation cut.
 // The caller owns the cut and serves the fields to the principal that captured
 // it. Pass the schema's semantic_operation field, if present, to share its
-// named GraphQL types. Neither root schema nor host composition is changed here.
-func NamespaceFields(ctx context.Context, runtime *tree.Tree, cut *tree.TreeCut, root tree.NodeRef, semanticOperation *gql.Field) (query, mutation gql.Fields, err error) {
+// named GraphQL types, and the fields the schema already holds, whose type names
+// a view may not take. Neither root schema nor host composition is changed here.
+// With an unservedNamespaces error the fields of the other namespaces are valid.
+func NamespaceFields(ctx context.Context, runtime *tree.Tree, cut *tree.TreeCut, root tree.NodeRef, semanticOperation *gql.Field, held ...*gql.Object) (query, mutation gql.Fields, err error) {
 	if runtime == nil || cut == nil {
 		return nil, nil, errors.New("namespace fields require a runtime and its cut")
 	}
@@ -37,53 +179,89 @@ func NamespaceFields(ctx context.Context, runtime *tree.Tree, cut *tree.TreeCut,
 		return nil, nil, err
 	}
 
-	// Namespace plan §§2–3: tree_list walks the registry's nodes, while
-	// the native verbs take the names of the published namespace members.
-	queue := []tree.NodeRef{root}
+	entries, unserved := namespaceEntries(ctx, cut, root)
+	if unserved != nil && !partlyServed(unserved) {
+		return nil, nil, unserved
+	}
 	var views []tree.Descriptor
-	for len(queue) != 0 {
-		node := queue[0]
-		queue = queue[1:]
-		page, err := cut.List(ctx, node, tree.Page{Size: math.MaxInt})
+	for _, d := range entries {
+		if d.Kind == tree.EntryView {
+			views = append(views, d)
+			continue
+		}
+		if d.Domain != tree.KeywordNative {
+			continue
+		}
+		describe, err := tree.DriverNames(d.Namespace, tree.VerbDescribe, string(d.Ref))
 		if err != nil {
 			return nil, nil, err
+		}
+		if query[describe.GraphQL] == nil {
+			query[describe.GraphQL] = namespaceDescribeField(cut, d.Namespace, types)
+		}
+		switch d.Kind {
+		case tree.EntryAttribute:
+			read, err := tree.DriverNames(d.Namespace, tree.VerbRead, string(d.Ref))
+			if err != nil {
+				return nil, nil, err
+			}
+			if query[read.GraphQL] == nil {
+				query[read.GraphQL] = namespaceReadField(cut, d.Namespace, types)
+			}
+		case tree.EntryMethod:
+			if err := calls.addNative(d); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	if err := namespaceViewFields(query, namespaceHeldFields(calls.fields, held), cut, views); err != nil {
+		return nil, nil, err
+	}
+	return query, calls.fields, unserved
+}
+
+// namespaceHeldFields adds the fields of the schema's root objects to the given
+// ones, so that both sets reserve their type names. A view record named like
+// tree_method or tree_attribute without the prefix stays refused in every schema:
+// the local schema has its own method type.
+func namespaceHeldFields(fields gql.Fields, held []*gql.Object) gql.Fields {
+	all := gql.Fields{}
+	for _, name := range []string{"method", "attribute"} {
+		all["."+name] = &gql.Field{Type: namespaceObject(name, map[string]gql.Output{"descriptor": gql.String})}
+	}
+	for name, field := range fields {
+		all[name] = field
+	}
+	for _, root := range held {
+		for name, field := range root.Fields() {
+			args := gql.FieldConfigArgument{}
+			for _, arg := range field.Args {
+				args[arg.Name()] = &gql.ArgumentConfig{Type: arg.Type}
+			}
+			all[root.Name()+"."+name] = &gql.Field{Type: field.Type, Args: args}
+		}
+	}
+	return all
+}
+
+// namespaceEntries walks the registry's nodes from the root and returns every
+// other entry they hold (namespace plan §§2–3) and namespaceNamed keeps.
+func namespaceEntries(ctx context.Context, cut *tree.TreeCut, root tree.NodeRef) ([]tree.Descriptor, error) {
+	var entries []tree.Descriptor
+	for queue := []tree.NodeRef{root}; len(queue) != 0; queue = queue[1:] {
+		page, err := cut.List(ctx, queue[0], tree.Page{Size: math.MaxInt})
+		if err != nil {
+			return nil, err
 		}
 		for _, d := range page.Entries {
 			if d.Kind == tree.EntryNode {
 				queue = append(queue, namespaceNodeRef(root, string(d.Ref)))
-				continue
-			}
-			if d.Kind == tree.EntryView {
-				views = append(views, d)
-				continue
-			}
-			if d.Domain != tree.KeywordNative {
-				continue
-			}
-			describe, err := tree.DriverNames(d.Namespace, tree.VerbDescribe, string(d.Ref))
-			if err != nil {
-				return nil, nil, err
-			}
-			if query[describe.GraphQL] == nil {
-				query[describe.GraphQL] = namespaceDescribeField(cut, d.Namespace, types)
-			}
-			if d.Kind == tree.EntryAttribute {
-				read, err := tree.DriverNames(d.Namespace, tree.VerbRead, string(d.Ref))
-				if err != nil {
-					return nil, nil, err
-				}
-				if query[read.GraphQL] == nil {
-					query[read.GraphQL] = namespaceReadField(cut, d.Namespace, types)
-				}
-			} else if err := calls.addNative(d); err != nil {
-				return nil, nil, err
+			} else {
+				entries = append(entries, d)
 			}
 		}
 	}
-	if err := namespaceViewFields(query, calls.fields, cut, views); err != nil {
-		return nil, nil, err
-	}
-	return query, calls.fields, nil
+	return namespaceNamed(entries)
 }
 
 type namespaceTypes struct {
@@ -100,20 +278,28 @@ func namespaceObject(name string, members map[string]gql.Output) *gql.Object {
 	return gql.NewObject(gql.ObjectConfig{Name: name, Fields: fields})
 }
 
+var namespaceKeyMembers = []string{"namespace", "instance", "node", "local"}
+
+func newNamespaceKeyInput() *gql.InputObject {
+	fields := gql.InputObjectConfigFieldMap{}
+	for _, name := range namespaceKeyMembers {
+		fields[name] = &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String)}
+	}
+	return gql.NewInputObject(gql.InputObjectConfig{Name: "member_key_input", Fields: fields})
+}
+
 func newNamespaceTypes() namespaceTypes {
 	text := gql.String
 	requiredText := gql.NewNonNull(text)
 	requiredBool := gql.NewNonNull(gql.Boolean)
 	keys := map[string]gql.Output{}
-	input := gql.InputObjectConfigFieldMap{}
-	for _, name := range []string{"namespace", "instance", "node", "local"} {
+	for _, name := range namespaceKeyMembers {
 		keys[name] = requiredText
-		input[name] = &gql.InputObjectFieldConfig{Type: requiredText}
 	}
 	key := namespaceObject("member_key", keys)
-	keyInput := gql.NewInputObject(gql.InputObjectConfig{Name: "member_key_input", Fields: input})
 	facets := gql.NewEnum(gql.EnumConfig{Name: "tree_member_facet", Values: gql.EnumValueConfigMap{
 		"attributes": &gql.EnumValueConfig{Value: tree.KeywordAttributes}, "methods": &gql.EnumValueConfig{Value: tree.KeywordMethods},
+		"streams": &gql.EnumValueConfig{Value: tree.KeywordStreams},
 	}})
 	records := map[reflect.Type]*gql.Object{}
 	state := namespaceRecordType(reflect.TypeOf(tree.InstanceState{}), records)
@@ -132,14 +318,15 @@ func newNamespaceTypes() namespaceTypes {
 		"freshness": text, "age": text, "revision": text, "derived": requiredBool, "name": text, "instance": state,
 	})
 	node := namespaceObject("tree_node", map[string]gql.Output{"descriptor": gql.NewNonNull(descriptor)})
-	attribute := namespaceObject("attribute", map[string]gql.Output{"descriptor": gql.NewNonNull(descriptor), "value": value})
-	method := namespaceObject("method", map[string]gql.Output{"descriptor": gql.NewNonNull(descriptor)})
-	entry := namespaceObject("tree_entry", map[string]gql.Output{"node": node, "attribute": attribute, "method": method})
+	attribute := namespaceObject("tree_attribute", map[string]gql.Output{"descriptor": gql.NewNonNull(descriptor), "value": value})
+	method := namespaceObject("tree_method", map[string]gql.Output{"descriptor": gql.NewNonNull(descriptor)})
+	stream := namespaceObject("tree_stream", map[string]gql.Output{"descriptor": gql.NewNonNull(descriptor)})
+	entry := namespaceObject("tree_entry", map[string]gql.Output{"node": node, "attribute": attribute, "method": method, "stream": stream})
 	page := namespaceObject("tree_page", map[string]gql.Output{
 		"cut": requiredText, "node": gql.NewNonNull(node), "next": text,
 		"entries": gql.NewNonNull(gql.NewList(gql.NewNonNull(entry))),
 	})
-	return namespaceTypes{keyInput: keyInput, facets: facets, attribute: attribute, descriptor: descriptor, page: page}
+	return namespaceTypes{keyInput: newNamespaceKeyInput(), facets: facets, attribute: attribute, descriptor: descriptor, page: page}
 }
 
 // Keep the JSON names and types of the records nested in the tree envelopes.
@@ -247,6 +434,17 @@ func namespaceErrorFrom(err error) error {
 	return namespaceError{err: errors.New("tree request unavailable"), code: "unavailable"}
 }
 
+// namespaceFormatted keeps the code of an error that no field resolver returns:
+// the library drops the extensions of such an error.
+func namespaceFormatted(err error) gqlerrors.FormattedError {
+	formatted := gqlerrors.FormatError(err)
+	var extended gqlerrors.ExtendedError
+	if errors.As(err, &extended) {
+		formatted.Extensions = extended.Extensions()
+	}
+	return formatted
+}
+
 func namespaceInvalid(detail string) error {
 	return namespaceErrorFrom(&semreg.Error{ID: semreg.InvalidValue, Detail: detail})
 }
@@ -280,21 +478,30 @@ func namespaceNodeRef(root tree.NodeRef, ref string) tree.NodeRef {
 	return tree.NodeRef{Bridge: root.Bridge, ID: semreg.ResourceID(strings.TrimPrefix(ref, "/"))}
 }
 
+// namespaceListField lists the entries of one node. Without a node it lists the
+// installation root, and without a page size every entry of the node.
 func namespaceListField(cut *tree.TreeCut, root tree.NodeRef, types namespaceTypes) *gql.Field {
 	return &gql.Field{
 		Type: types.page,
 		Args: gql.FieldConfigArgument{
-			"node":       &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
-			"page_size":  &gql.ArgumentConfig{Type: gql.NewNonNull(gql.Int)},
+			"node":       &gql.ArgumentConfig{Type: gql.String},
+			"page_size":  &gql.ArgumentConfig{Type: gql.Int},
 			"page_token": &gql.ArgumentConfig{Type: gql.String},
 		},
 		Resolve: func(p gql.ResolveParams) (any, error) {
-			ref := p.Args["node"].(string)
+			ref, present := p.Args["node"].(string)
+			if !present {
+				ref = "/" + string(root.ID)
+			}
 			if _, err := tree.ParseNodePath(ref); err != nil {
 				return nil, namespaceErrorFrom(err)
 			}
 			token, _ := p.Args["page_token"].(string)
-			page, err := cut.List(p.Context, namespaceNodeRef(root, ref), tree.Page{Size: p.Args["page_size"].(int), Token: token})
+			size, present := p.Args["page_size"].(int)
+			if !present {
+				size = math.MaxInt
+			}
+			page, err := cut.List(p.Context, namespaceNodeRef(root, ref), tree.Page{Size: size, Token: token})
 			if err != nil {
 				return nil, namespaceErrorFrom(err)
 			}
