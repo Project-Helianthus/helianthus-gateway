@@ -52,7 +52,8 @@ func (route vehiclePeerRoute) key(field string) semreg.FactKey {
 }
 
 func TestManagedVehiclePeerObservationGrants(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	// The bound only guards against a hang: the whole course takes over a minute on a loaded machine.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
 	first := vehiclePeerRoute{
