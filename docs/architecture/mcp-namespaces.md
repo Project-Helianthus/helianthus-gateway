@@ -85,6 +85,10 @@ operation, supply the canonical tree `method` key and its SemReg operation
 `request` instead. The operation result is returned unchanged, including
 `compound_execution` when present.
 
+GraphQL serves the same members under names derived from each namespace; see
+[the control-plane composition](http-control-plane-composition.md#driver-namespaces-in-graphql).
+Event streams are served there only.
+
 ## Registered tools
 
 The target name equals the current name unless the row says otherwise.
