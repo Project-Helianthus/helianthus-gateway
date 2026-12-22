@@ -9,12 +9,13 @@ import (
 	"syscall"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/host"
 )
 
 func main() {
-	// The NO_SEND Tesla observation run is selected from argv alone, before any
+	// A command of a selected driver is dispatched from argv alone, before any
 	// gateway configuration, flag, listener or job exists.
-	if code, selected := dispatchTeslaObserve(os.Args, newTeslaObservePorts); selected {
+	if code, selected := dispatchEarly(os.Args); selected {
 		os.Exit(code)
 	}
 
@@ -44,4 +45,21 @@ func run(ctx context.Context, cfg ebusgateway.Config) error {
 	activeHeatingFactory = newOwningHeatingFactory()
 	defer func() { activeHeatingFactory = previous }()
 	return runGatewayLifecycle(ctx, cfg)
+}
+
+// dispatchEarly offers argv to the drivers of ordinary startup. It reports the
+// exit status and whether a driver took the command or failed on it.
+func dispatchEarly(argv []string) (int, bool) {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	selected := append(gatewayDriverFactories(), newOwningHeatingFactory())
+	handled, code, err := host.DispatchEarly(ctx, argv, selected...)
+	if err != nil {
+		log.Printf("gateway: %v", err)
+		if code == 0 {
+			code = 1
+		}
+		return code, true
+	}
+	return code, handled
 }

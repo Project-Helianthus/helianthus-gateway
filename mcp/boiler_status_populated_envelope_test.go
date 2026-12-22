@@ -1,6 +1,9 @@
 package mcp
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"testing"
 
@@ -8,8 +11,8 @@ import (
 )
 
 // TestSemanticBoilerStatusPopulatedEnvelopePinsRegisterNames pins the exact
-// ebus_v1_semantic_boiler_status_get output (keys and data_hash) for a fully
-// populated state, config and diagnostics payload, so the published register
+// boiler_status plane of ebus_v1_semantic_snapshot_get (keys and data_hash) for a
+// fully populated state, config and diagnostics payload, so the published register
 // names are reviewed byte for byte.
 func TestSemanticBoilerStatusPopulatedEnvelopePinsRegisterNames(t *testing.T) {
 	f, i, b := 1.5, 2, true
@@ -42,12 +45,13 @@ func TestSemanticBoilerStatusPopulatedEnvelopePinsRegisterNames(t *testing.T) {
 			},
 		},
 	})
-	env := envelopeFromResult(t, doRPC(t, server.Handler(), rpcRequest{
+	res := doRPC(t, server.Handler(), rpcRequest{
 		JSONRPC: "2.0",
 		ID:      1,
 		Method:  "tools/call",
-		Params:  json.RawMessage(`{"name":"ebus_v1_semantic_boiler_status_get","arguments":{}}`),
-	}))
+		Params:  json.RawMessage(`{"name":"ebus_v1_semantic_snapshot_get","arguments":{"planes":["boiler_status"]}}`),
+	})
+	env := planeEnvelopeFromResult(t, "boiler_status", res)
 	data, err := json.Marshal(env["data"])
 	if err != nil {
 		t.Fatalf("marshal data: %v", err)
@@ -57,7 +61,20 @@ func TestSemanticBoilerStatusPopulatedEnvelopePinsRegisterNames(t *testing.T) {
 		t.Fatalf("populated boiler data mismatch\nwant: %s\ngot:  %s", wantData, data)
 	}
 	hash, _ := env["meta"].(map[string]any)["data_hash"].(string)
-	const wantHash = "3f184f5355ce91377b805812bb3f975a2da765586b20f37769cc8fc07bf35010"
+	// data_hash is the digest of the compact data member as published.
+	text := res.Result.(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	var raw struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(text), &raw); err != nil {
+		t.Fatalf("decode envelope: %v", err)
+	}
+	var published bytes.Buffer
+	if err := json.Compact(&published, raw.Data); err != nil {
+		t.Fatalf("compact data: %v", err)
+	}
+	sum := sha256.Sum256(published.Bytes())
+	wantHash := hex.EncodeToString(sum[:])
 	if hash != wantHash {
 		t.Fatalf("populated boiler data_hash = %q; want %q", hash, wantHash)
 	}

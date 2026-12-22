@@ -21,6 +21,8 @@ import (
 	"github.com/Project-Helianthus/helianthus-ebusreg/router"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/rpcsource"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
+	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
 type Registry interface {
@@ -339,39 +341,6 @@ type Fm5Interpretation struct {
 	EvidenceRevision string                     `json:"evidence_revision"`
 }
 
-func (value Fm5Interpretation) validate() error {
-	if strings.TrimSpace(value.EvidenceRevision) == "" {
-		return errors.New("fm5 evidence revision is required")
-	}
-	if value.Mode == Fm5SemanticModeGPIOOnly {
-		if value.DegradedReason == nil || *value.DegradedReason != "CONFIGURATION_NOT_INTERPRETABLE" {
-			return errors.New("fm5 GPIO_ONLY requires CONFIGURATION_NOT_INTERPRETABLE")
-		}
-		return nil
-	}
-	if value.Mode != Fm5SemanticModeInterpreted && value.Mode != Fm5SemanticModeAbsent {
-		return errors.New("invalid fm5 semantic mode")
-	}
-	if value.DegradedReason == nil {
-		return nil
-	}
-	switch *value.DegradedReason {
-	case "CONTROLLER_UNREACHABLE",
-		"CONFIGURATION_UNAVAILABLE",
-		"SOLAR_ACQUISITION_FAILED",
-		"CYLINDER_ACQUISITION_FAILED",
-		"EVIDENCE_STALE",
-		"INCOHERENT_ACQUISITION":
-		return nil
-	default:
-		return errors.New("fm5 retained structural mode requires a transient degraded reason")
-	}
-}
-
-type FM5InterpretationProvider interface {
-	FM5Interpretation() Fm5Interpretation
-}
-
 type SolarStatus struct {
 	CollectorTemperatureC *float64 `json:"collector_temperature_c,omitempty"`
 	ReturnTemperatureC    *float64 `json:"return_temperature_c,omitempty"`
@@ -507,37 +476,26 @@ type Server struct {
 }
 
 const (
-	toolRuntimeStatusGetName             = "ebus_v1_runtime_status_get"
-	toolBusSummaryGetName                = "ebus_v1_bus_summary_get"
-	toolBusMessagesListName              = "ebus_v1_bus_messages_list"
-	toolBusPeriodicityListName           = "ebus_v1_bus_periodicity_list"
-	toolBusProtocolSpecimensListName     = "ebus_v1_bus_protocol_specimens_list"
-	toolWatchSummaryGetName              = "ebus_v1_watch_summary_get"
-	toolSemanticZonesGetName             = "ebus_v1_semantic_zones_get"
-	toolSemanticCircuitsGetName          = "ebus_v1_semantic_circuits_get"
-	toolSemanticRadioGetName             = "ebus_v1_semantic_radio_devices_get"
-	toolSemanticFM5ModeGetName           = "ebus_v1_semantic_fm5_mode_get"
-	toolSemanticFM5InterpretationGetName = "ebus_v1_semantic_fm5_interpretation_get"
-	toolSemanticSolarGetName             = "ebus_v1_semantic_solar_get"
-	toolSemanticCylindersGetName         = "ebus_v1_semantic_cylinders_get"
-	toolSemanticDHWGetName               = "ebus_v1_semantic_dhw_get"
-	toolSemanticEnergyGetName            = "ebus_v1_semantic_energy_totals_get"
-	toolSemanticBoilerGetName            = "ebus_v1_semantic_boiler_status_get"
-	toolSemanticSystemGetName            = "ebus_v1_semantic_system_get"
-	toolSemanticSchedulesGetName         = "ebus_v1_semantic_schedules_get"
-	toolSemanticSchedulesSetZoneName     = "ebus_v1_semantic_schedules_set_zone_time_program"
-	toolSemanticSchedulesSetDhwName      = "ebus_v1_semantic_schedules_set_dhw_time_program"
-	toolSemanticSystemSetConfigName      = "ebus_v1_semantic_system_set_config"
-	toolSemanticBoilerSetConfigName      = "ebus_v1_semantic_boiler_status_set_config"
-	toolSemanticAdapterInfoGetName       = "ebus_v1_semantic_adapter_info_get"
-	toolSemanticSnapshotName             = "ebus_v1_semantic_snapshot_get"
-	toolSnapshotCaptureName              = "ebus_v1_snapshot_capture"
-	toolSnapshotDropName                 = "ebus_v1_snapshot_drop"
-	toolDevicesV1Name                    = "ebus_v1_registry_devices_list"
-	toolDeviceGetV1Name                  = "ebus_v1_registry_devices_get"
-	toolPlanesListV1Name                 = "ebus_v1_registry_planes_list"
-	toolMethodsListV1Name                = "ebus_v1_registry_methods_list"
-	toolInvokeV1Name                     = "ebus_v1_rpc_invoke"
+	toolRuntimeStatusGetName         = "ebus_v1_runtime_status_get"
+	toolBusSummaryGetName            = "ebus_v1_bus_summary_get"
+	toolBusMessagesListName          = "ebus_v1_bus_messages_list"
+	toolBusPeriodicityListName       = "ebus_v1_bus_periodicity_list"
+	toolBusProtocolSpecimensListName = "ebus_v1_bus_protocol_specimens_list"
+	toolWatchSummaryGetName          = "ebus_v1_watch_summary_get"
+	toolSemanticSystemGetName        = "ebus_v1_semantic_system_get"
+	toolSemanticBoilerSetConfigName  = "ebus_v1_semantic_boiler_status_set_config"
+	toolSemanticSnapshotName         = "ebus_v1_semantic_snapshot_get"
+	toolSnapshotCaptureName          = "ebus_v1_snapshot_capture"
+	toolSnapshotDropName             = "ebus_v1_snapshot_drop"
+	toolDevicesV1Name                = "ebus_v1_registry_devices_list"
+	toolDeviceGetV1Name              = "ebus_v1_registry_devices_get"
+	toolPlanesListV1Name             = "ebus_v1_registry_planes_list"
+	toolMethodsListV1Name            = "ebus_v1_registry_methods_list"
+	toolInvokeV1Name                 = "ebus_v1_rpc_invoke"
+
+	// Driver methods that write time programs, called through driver_method_call.
+	driverMethodSetZoneTimeProgram = "ebus_v1_semantic_schedules_set_zone_time_program"
+	driverMethodSetDhwTimeProgram  = "ebus_v1_semantic_schedules_set_dhw_time_program"
 
 	methodMutabilityUnknown  = "unknown"
 	methodMutabilityReadOnly = "read_only"
@@ -660,7 +618,6 @@ type snapshotState struct {
 	circuits       []CircuitStatus
 	radio          []RadioDevice
 	fm5Mode        Fm5SemanticMode
-	fm5Verdict     Fm5Interpretation
 	solar          *SolarStatus
 	cylinders      []CylinderStatus
 	dhw            *DhwStatus
@@ -1123,6 +1080,9 @@ func (s *Server) handleToolsCall(ctx context.Context, params json.RawMessage) (a
 	case driverMemberGetTool:
 		return treeToolResult(s.readDriverMember(ctx, rawCall, hasDuplicateKeys)), nil
 	case driverMethodCallTool:
+		if err := requireTimeProgramSlotTimes(rawCall.Arguments); err != nil {
+			return treeToolResult(nil, err), nil
+		}
 		return treeToolResult(s.callDriverMethod(ctx, rawCall, hasDuplicateKeys)), nil
 	}
 	if isRuntimeControlTool(rawCall.Name) {
@@ -1226,106 +1186,12 @@ func (s *Server) handleToolsCall(ctx context.Context, params json.RawMessage) (a
 			return callToolResultText(mustJSON(newToolEnvelope(nil, err)), true), nil
 		}
 		return callToolResultText(mustJSON(newToolEnvelopeWithConsistency(s.snapshotWatchSummary(snapshot), nil, consistency)), false), nil
-	case toolSemanticZonesGetName:
-		consistency, snapshot, err := s.resolveConsistency(call.Arguments)
-		if err != nil {
-			return callToolResultText(mustJSON(newToolEnvelope(nil, err)), true), nil
-		}
-		zones := s.snapshotZones(snapshot)
-		return callToolResultText(mustJSON(newToolEnvelopeWithConsistency(zones, nil, consistency)), false), nil
-	case toolSemanticCircuitsGetName:
-		consistency, snapshot, err := s.resolveConsistency(call.Arguments)
-		if err != nil {
-			return callToolResultText(mustJSON(newToolEnvelope(nil, err)), true), nil
-		}
-		circuits := s.snapshotCircuits(snapshot)
-		return callToolResultText(mustJSON(newToolEnvelopeWithConsistency(circuits, nil, consistency)), false), nil
-	case toolSemanticRadioGetName:
-		consistency, snapshot, err := s.resolveConsistency(call.Arguments)
-		if err != nil {
-			return callToolResultText(mustJSON(newToolEnvelope(nil, err)), true), nil
-		}
-		radio := s.snapshotRadioDevices(snapshot)
-		return callToolResultText(mustJSON(newToolEnvelopeWithConsistency(radio, nil, consistency)), false), nil
-	case toolSemanticFM5ModeGetName:
-		consistency, snapshot, err := s.resolveConsistency(call.Arguments)
-		if err != nil {
-			return callToolResultText(mustJSON(newToolEnvelope(nil, err)), true), nil
-		}
-		mode := s.snapshotFM5Mode(snapshot)
-		return callToolResultText(mustJSON(newToolEnvelopeWithConsistency(mode, nil, consistency)), false), nil
-	case toolSemanticFM5InterpretationGetName:
-		consistency, snapshot, err := s.resolveConsistency(call.Arguments)
-		if err != nil {
-			return callToolResultText(mustJSON(newToolEnvelope(nil, err)), true), nil
-		}
-		verdict := s.snapshotFM5Interpretation(snapshot)
-		if verdict == (Fm5Interpretation{}) {
-			return callToolResultText(mustJSON(newToolEnvelopeWithConsistency(nil, nil, consistency)), false), nil
-		}
-		if err := verdict.validate(); err != nil {
-			return callToolResultText(mustJSON(newToolEnvelope(nil, err)), true), nil
-		}
-		return callToolResultText(mustJSON(newToolEnvelopeWithConsistency(verdict, nil, consistency)), false), nil
-	case toolSemanticSolarGetName:
-		consistency, snapshot, err := s.resolveConsistency(call.Arguments)
-		if err != nil {
-			return callToolResultText(mustJSON(newToolEnvelope(nil, err)), true), nil
-		}
-		return callToolResultText(mustJSON(newToolEnvelopeWithConsistency(s.snapshotSolar(snapshot), nil, consistency)), false), nil
-	case toolSemanticCylindersGetName:
-		consistency, snapshot, err := s.resolveConsistency(call.Arguments)
-		if err != nil {
-			return callToolResultText(mustJSON(newToolEnvelope(nil, err)), true), nil
-		}
-		return callToolResultText(mustJSON(newToolEnvelopeWithConsistency(s.snapshotCylinders(snapshot), nil, consistency)), false), nil
-	case toolSemanticDHWGetName:
-		consistency, snapshot, err := s.resolveConsistency(call.Arguments)
-		if err != nil {
-			return callToolResultText(mustJSON(newToolEnvelope(nil, err)), true), nil
-		}
-		return callToolResultText(mustJSON(newToolEnvelopeWithConsistency(s.snapshotDHW(snapshot), nil, consistency)), false), nil
-	case toolSemanticEnergyGetName:
-		consistency, snapshot, err := s.resolveConsistency(call.Arguments)
-		if err != nil {
-			return callToolResultText(mustJSON(newToolEnvelope(nil, err)), true), nil
-		}
-		return callToolResultText(mustJSON(newToolEnvelopeWithConsistency(s.snapshotEnergyTotals(snapshot), nil, consistency)), false), nil
-	case toolSemanticBoilerGetName:
-		consistency, snapshot, err := s.resolveConsistency(call.Arguments)
-		if err != nil {
-			return callToolResultText(mustJSON(newToolEnvelope(nil, err)), true), nil
-		}
-		return callToolResultText(mustJSON(newToolEnvelopeWithConsistency(s.snapshotBoilerStatus(snapshot), nil, consistency)), false), nil
 	case toolSemanticSystemGetName:
 		consistency, snapshot, err := s.resolveConsistency(call.Arguments)
 		if err != nil {
 			return callToolResultText(mustJSON(newToolEnvelope(nil, err)), true), nil
 		}
 		return callToolResultText(mustJSON(newToolEnvelopeWithConsistency(s.snapshotSystem(snapshot), nil, consistency)), false), nil
-	case toolSemanticAdapterInfoGetName:
-		consistency, snapshot, err := s.resolveConsistency(call.Arguments)
-		if err != nil {
-			return callToolResultText(mustJSON(newToolEnvelope(nil, err)), true), nil
-		}
-		return callToolResultText(mustJSON(newToolEnvelopeWithConsistency(s.snapshotAdapterInfo(snapshot), nil, consistency)), false), nil
-	case toolSemanticSchedulesGetName:
-		consistency, snapshot, err := s.resolveConsistency(call.Arguments)
-		if err != nil {
-			return callToolResultText(mustJSON(newToolEnvelope(nil, err)), true), nil
-		}
-		return callToolResultText(mustJSON(newToolEnvelopeWithConsistency(s.snapshotSchedules(snapshot), nil, consistency)), false), nil
-	case toolSemanticSystemSetConfigName:
-		if s.configWriter == nil {
-			return callToolResultText(mustJSON(newToolEnvelope(nil, fmt.Errorf("system config writer not available"))), true), nil
-		}
-		field, _ := call.Arguments["field"].(string)
-		value, _ := call.Arguments["value"].(string)
-		if field == "" {
-			return callToolResultText(mustJSON(newToolEnvelope(nil, fmt.Errorf("field is required"))), true), nil
-		}
-		result := s.configWriter.SetSystemConfig(ctx, field, value)
-		return callToolResultText(mustJSON(newToolEnvelope(result, nil)), !result.Success), nil
 	case toolSemanticBoilerSetConfigName:
 		if s.configWriter == nil {
 			return callToolResultText(mustJSON(newToolEnvelope(nil, fmt.Errorf("boiler config writer not available"))), true), nil
@@ -1336,24 +1202,6 @@ func (s *Server) handleToolsCall(ctx context.Context, params json.RawMessage) (a
 			return callToolResultText(mustJSON(newToolEnvelope(nil, fmt.Errorf("field is required"))), true), nil
 		}
 		result := s.configWriter.SetBoilerConfig(ctx, field, value)
-		return callToolResultText(mustJSON(newToolEnvelope(result, nil)), !result.Success), nil
-	case toolSemanticSchedulesSetZoneName:
-		if s.scheduleWriter == nil {
-			return callToolResultText(mustJSON(newToolEnvelope(nil, fmt.Errorf("schedule writer not available"))), true), nil
-		}
-		result, err := s.handleSetZoneTimeProgram(ctx, call.Arguments)
-		if err != nil {
-			return callToolResultText(mustJSON(newToolEnvelope(nil, err)), true), nil
-		}
-		return callToolResultText(mustJSON(newToolEnvelope(result, nil)), !result.Success), nil
-	case toolSemanticSchedulesSetDhwName:
-		if s.scheduleWriter == nil {
-			return callToolResultText(mustJSON(newToolEnvelope(nil, fmt.Errorf("schedule writer not available"))), true), nil
-		}
-		result, err := s.handleSetDhwTimeProgram(ctx, call.Arguments)
-		if err != nil {
-			return callToolResultText(mustJSON(newToolEnvelope(nil, err)), true), nil
-		}
 		return callToolResultText(mustJSON(newToolEnvelope(result, nil)), !result.Success), nil
 	case toolSemanticSnapshotName:
 		consistency, snapshot, err := s.resolveConsistency(call.Arguments)
@@ -1471,95 +1319,49 @@ func (s *Server) handleToolsCall(ctx context.Context, params json.RawMessage) (a
 	}
 }
 
-func (s *Server) handleSetZoneTimeProgram(ctx context.Context, args map[string]any) (*TimeProgramWriteResult, error) {
-	zoneRaw, ok := args["zone"]
-	if !ok {
-		return nil, fmt.Errorf("missing required parameter: zone")
+// requireTimeProgramSlotTimes refuses a driver call that writes a time program
+// with a slot whose start or end time is omitted or null. The driver method
+// decodes such a field as zero and would write it as a real time.
+func requireTimeProgramSlotTimes(arguments json.RawMessage) error {
+	var call struct {
+		Key   driver.MemberKey `json:"key"`
+		Input []byte           `json:"input"`
 	}
-	zoneFloat, ok := zoneRaw.(float64)
-	if !ok {
-		return nil, fmt.Errorf("zone must be an integer")
+	if err := json.Unmarshal(arguments, &call); err != nil {
+		return nil // callDriverMethod decodes the same members and reports the error.
 	}
-	zone, exact := intFromFloat(zoneFloat)
-	if !exact {
-		return nil, fmt.Errorf("zone must be an integer, got %v", zoneFloat)
+	switch call.Key.Local {
+	case driverMethodSetZoneTimeProgram, driverMethodSetDhwTimeProgram:
+	default:
+		return nil
 	}
-
-	weekdayRaw, ok := args["weekday"]
-	if !ok {
-		return nil, fmt.Errorf("missing required parameter: weekday")
+	var program struct {
+		Slots []struct {
+			StartHour   *int `json:"start_hour"`
+			StartMinute *int `json:"start_minute"`
+			EndHour     *int `json:"end_hour"`
+			EndMinute   *int `json:"end_minute"`
+		} `json:"slots"`
 	}
-	weekdayFloat, ok := weekdayRaw.(float64)
-	if !ok {
-		return nil, fmt.Errorf("weekday must be an integer")
+	if err := json.Unmarshal(call.Input, &program); err != nil {
+		return &semreg.Error{ID: semreg.InvalidValue, Detail: "invalid time program input"}
 	}
-	weekday, exact := intFromFloat(weekdayFloat)
-	if !exact {
-		return nil, fmt.Errorf("weekday must be an integer, got %v", weekdayFloat)
-	}
-
-	slotsRaw, ok := args["slots"]
-	if !ok {
-		return nil, fmt.Errorf("missing required parameter: slots")
-	}
-	slotsArr, ok := slotsRaw.([]any)
-	if !ok {
-		return nil, fmt.Errorf("slots must be an array")
-	}
-
-	slots := make([]TimeProgramSlot, 0, len(slotsArr))
-	for i, raw := range slotsArr {
-		slotMap, ok := raw.(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("slot %d must be an object", i)
+	for i, slot := range program.Slots {
+		for _, field := range []struct {
+			name  string
+			value *int
+		}{
+			{"start_hour", slot.StartHour},
+			{"start_minute", slot.StartMinute},
+			{"end_hour", slot.EndHour},
+			{"end_minute", slot.EndMinute},
+		} {
+			if field.value == nil {
+				return &semreg.Error{ID: semreg.MissingMember, Detail: fmt.Sprintf("slot %d: %s", i, field.name)}
+			}
 		}
-		slot, err := parseTimeProgramSlot(slotMap, true)
-		if err != nil {
-			return nil, fmt.Errorf("slot %d: %w", i, err)
-		}
-		slots = append(slots, slot)
 	}
-
-	return s.scheduleWriter.SetZoneTimeProgram(ctx, zone, weekday, slots)
-}
-
-func (s *Server) handleSetDhwTimeProgram(ctx context.Context, args map[string]any) (*TimeProgramWriteResult, error) {
-	weekdayRaw, ok := args["weekday"]
-	if !ok {
-		return nil, fmt.Errorf("missing required parameter: weekday")
-	}
-	weekdayFloat, ok := weekdayRaw.(float64)
-	if !ok {
-		return nil, fmt.Errorf("weekday must be an integer")
-	}
-	weekday, exact := intFromFloat(weekdayFloat)
-	if !exact {
-		return nil, fmt.Errorf("weekday must be an integer, got %v", weekdayFloat)
-	}
-
-	slotsRaw, ok := args["slots"]
-	if !ok {
-		return nil, fmt.Errorf("missing required parameter: slots")
-	}
-	slotsArr, ok := slotsRaw.([]any)
-	if !ok {
-		return nil, fmt.Errorf("slots must be an array")
-	}
-
-	slots := make([]TimeProgramSlot, 0, len(slotsArr))
-	for i, raw := range slotsArr {
-		slotMap, ok := raw.(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("slot %d must be an object", i)
-		}
-		slot, err := parseTimeProgramSlot(slotMap, false)
-		if err != nil {
-			return nil, fmt.Errorf("slot %d: %w", i, err)
-		}
-		slots = append(slots, slot)
-	}
-
-	return s.scheduleWriter.SetDhwTimeProgram(ctx, weekday, slots)
+	return nil
 }
 
 // intFromFloat converts a float64 to int, returning false if the value has a
@@ -1612,62 +1414,6 @@ func parseOptionalFamily(args map[string]any) (string, error) {
 		return "", fmt.Errorf("invalid family: %w", ebuserrors.ErrInvalidPayload)
 	}
 	return s, nil
-}
-
-func parseTimeProgramSlot(m map[string]any, tempRequired bool) (TimeProgramSlot, error) {
-	var slot TimeProgramSlot
-
-	startHourF, ok := m["start_hour"].(float64)
-	if !ok {
-		return slot, fmt.Errorf("start_hour is required")
-	}
-	sh, exact := intFromFloat(startHourF)
-	if !exact {
-		return slot, fmt.Errorf("start_hour must be an integer, got %v", startHourF)
-	}
-	slot.StartHour = sh
-
-	startMinuteF, ok := m["start_minute"].(float64)
-	if !ok {
-		return slot, fmt.Errorf("start_minute is required")
-	}
-	sm, exact := intFromFloat(startMinuteF)
-	if !exact {
-		return slot, fmt.Errorf("start_minute must be an integer, got %v", startMinuteF)
-	}
-	slot.StartMinute = sm
-
-	endHourF, ok := m["end_hour"].(float64)
-	if !ok {
-		return slot, fmt.Errorf("end_hour is required")
-	}
-	eh, exact := intFromFloat(endHourF)
-	if !exact {
-		return slot, fmt.Errorf("end_hour must be an integer, got %v", endHourF)
-	}
-	slot.EndHour = eh
-
-	endMinuteF, ok := m["end_minute"].(float64)
-	if !ok {
-		return slot, fmt.Errorf("end_minute is required")
-	}
-	em, exact := intFromFloat(endMinuteF)
-	if !exact {
-		return slot, fmt.Errorf("end_minute must be an integer, got %v", endMinuteF)
-	}
-	slot.EndMinute = em
-
-	if tempVal, ok := m["temperature_c"]; ok && tempVal != nil {
-		tempFloat, ok := tempVal.(float64)
-		if !ok {
-			return slot, fmt.Errorf("temperature_c must be a number")
-		}
-		slot.TemperatureC = &tempFloat
-	} else if tempRequired {
-		return slot, fmt.Errorf("temperature_c is required")
-	}
-
-	return slot, nil
 }
 
 func (s *Server) resolveConsistency(args map[string]any) (envelopeConsistency, *snapshotState, error) {
@@ -1731,7 +1477,6 @@ func (s *Server) captureSnapshot() (snapshotID string, createdAt time.Time, err 
 		circuits:       s.snapshotCircuits(nil),
 		radio:          s.snapshotRadioDevices(nil),
 		fm5Mode:        s.snapshotFM5Mode(nil),
-		fm5Verdict:     s.snapshotFM5Interpretation(nil),
 		solar:          s.snapshotSolar(nil),
 		cylinders:      s.snapshotCylinders(nil),
 		dhw:            s.snapshotDHW(nil),
@@ -1842,7 +1587,6 @@ func cloneSnapshotState(snapshot snapshotState) snapshotState {
 		circuits:       cloneCircuits(snapshot.circuits),
 		radio:          cloneRadioDevices(snapshot.radio),
 		fm5Mode:        snapshot.fm5Mode,
-		fm5Verdict:     snapshot.fm5Verdict,
 		solar:          solarCopy,
 		cylinders:      cylindersCopy,
 		dhw:            dhwCopy,
@@ -2728,18 +2472,6 @@ func (s *Server) snapshotFM5Mode(snapshot *snapshotState) Fm5SemanticMode {
 		return Fm5SemanticModeAbsent
 	}
 	return mode
-}
-
-func (s *Server) snapshotFM5Interpretation(snapshot *snapshotState) Fm5Interpretation {
-	if snapshot != nil {
-		return snapshot.fm5Verdict
-	}
-	if s != nil && s.semantic != nil {
-		if provider, ok := s.semantic.(FM5InterpretationProvider); ok {
-			return provider.FM5Interpretation()
-		}
-	}
-	return Fm5Interpretation{}
 }
 
 func (s *Server) snapshotSolar(snapshot *snapshotState) *SolarStatus {

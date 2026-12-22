@@ -11,7 +11,7 @@ import (
 )
 
 // TestSemanticBoilerStatusUnknownGoldenEnvelope pins the
-// ebus_v1_semantic_boiler_status_get output (including data_hash) for the
+// boiler_status plane of ebus_v1_semantic_snapshot_get (including data_hash) for the
 // unknown-status case: the direct boiler read is unavailable, so the boiler
 // central-heating pump and the heating-status diagnostic have no source and
 // both keys are omitted. Circuit 0 is not a boiler source, so its pump status
@@ -34,11 +34,11 @@ func TestSemanticBoilerStatusUnknownGoldenEnvelope(t *testing.T) {
 	})
 
 	call := func() map[string]any {
-		return envelopeFromResult(t, doRPC(t, server.Handler(), rpcRequest{
+		return planeEnvelopeFromResult(t, "boiler_status", doRPC(t, server.Handler(), rpcRequest{
 			JSONRPC: "2.0",
 			ID:      1,
 			Method:  "tools/call",
-			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_boiler_status_get","arguments":{}}`),
+			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_snapshot_get","arguments":{"planes":["boiler_status"]}}`),
 		}))
 	}
 	first, second := call(), call()

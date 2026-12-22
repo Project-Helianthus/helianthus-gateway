@@ -45,6 +45,15 @@ func p91Server(t *testing.T) (*Server, *p91StatusProvider, *p91SemanticProvider)
 	return server, status, semantic
 }
 
+// p91Params builds the call parameters of one tool; the snapshot tool reads the
+// zones plane only, so one call reads the zones provider once.
+func p91Params(tool string) string {
+	if tool == toolSemanticSnapshotName {
+		return fmt.Sprintf(`{"name":%q,"arguments":{"planes":["zones"]}}`, tool)
+	}
+	return fmt.Sprintf(`{"name":%q,"arguments":{}}`, tool)
+}
+
 func p91Request(t *testing.T, server *Server, body string) rpcResponse {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -61,12 +70,12 @@ func p91Request(t *testing.T, server *Server, body string) rpcResponse {
 }
 
 func TestP91DuplicateEnvelopeMembersRejectBeforeTools(t *testing.T) {
-	for _, tool := range []string{toolRuntimeStatusGetName, toolSemanticZonesGetName} {
+	for _, tool := range []string{toolRuntimeStatusGetName, toolSemanticSnapshotName} {
 		t.Run(tool, func(t *testing.T) {
-			params := fmt.Sprintf(`{"name":%q,"arguments":{}}`, tool)
+			params := p91Params(tool)
 			otherTool := toolRuntimeStatusGetName
 			if tool == otherTool {
-				otherTool = toolSemanticZonesGetName
+				otherTool = toolSemanticSnapshotName
 			}
 			members := []struct {
 				name  string
@@ -77,7 +86,7 @@ func TestP91DuplicateEnvelopeMembersRejectBeforeTools(t *testing.T) {
 				{"id", `"id":"request-a"`},
 				{"jsonrpc", `"jsonrpc":"2.0"`},
 				{"method_different", `"method":"tools/list"`},
-				{"params_different", fmt.Sprintf(`"params":{"name":%q,"arguments":{}}`, otherTool)},
+				{"params_different", fmt.Sprintf(`"params":%s`, p91Params(otherTool))},
 				{"id_different", `"id":"request-b"`},
 				{"jsonrpc_equivalent_encoding", `"jsonrpc":"2\u002e0"`},
 				{"escaped_method", `"meth\u006fd":"tools/call"`},
@@ -104,11 +113,11 @@ func TestP91DuplicateEnvelopeMembersRejectBeforeTools(t *testing.T) {
 }
 
 func TestP91ValidEnvelopePreservesToolResponses(t *testing.T) {
-	for _, tool := range []string{toolRuntimeStatusGetName, toolSemanticZonesGetName} {
+	for _, tool := range []string{toolRuntimeStatusGetName, toolSemanticSnapshotName} {
 		for _, reordered := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/reordered=%t", tool, reordered), func(t *testing.T) {
 				server, status, semantic := p91Server(t)
-				params := fmt.Sprintf(`{"name":%q,"arguments":{}}`, tool)
+				params := p91Params(tool)
 				// The pre-existing dispatch path is the response compatibility oracle.
 				result, rpcErr := server.dispatch(context.Background(), "tools/call", json.RawMessage(params))
 				if rpcErr != nil {
@@ -192,7 +201,7 @@ func TestP91EnvelopeValidationDoesNotRecurseIntoParams(t *testing.T) {
 	if response.Error != nil || response.Result == nil {
 		t.Fatalf("nested members affected envelope validation: %+v", response)
 	}
-	response = p91Request(t, server, `{"jsonrpc":"2.0","id":"request-a","method":"tools/call","params":{"name":"ebus_v1_semantic_zones_get","arguments":{"value":1,"value":2}}}`)
+	response = p91Request(t, server, `{"jsonrpc":"2.0","id":"request-a","method":"tools/call","params":{"name":"ebus_v1_semantic_snapshot_get","arguments":{"value":1,"value":2}}}`)
 	if response.Error == nil || response.Error.Code != -32602 {
 		t.Fatalf("params duplicate behavior changed: %+v", response)
 	}

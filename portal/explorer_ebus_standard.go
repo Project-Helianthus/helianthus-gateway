@@ -63,8 +63,7 @@ func parsePBSBByte(raw string) (uint8, error) {
 // unexported names cross-package.
 //
 // The M5_PORTAL consumer UI is strictly read-only: these four methods expose
-// the L7 catalog and decode observed frames. No invocation is performed here;
-// the producer-side executionpolicy still gates all writes at the mcp layer.
+// the L7 catalog and decode observed frames. No invocation is performed here.
 type PortalEbusStandardServer interface {
 	ServicesList() map[string]any
 	CommandsList(pb *uint8) (map[string]any, error)
