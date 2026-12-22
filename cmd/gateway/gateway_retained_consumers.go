@@ -78,7 +78,8 @@ func (c *retainedEBusConsumers) bindOwnerWriters() {
 	c.lateGraphQLWatchProvider.Bind(heatingGraphQLWatchSummary{})
 }
 
-// The command routing state reports the registered MCP tool of each owner write.
+// Each owner write names its MCP tool. The late-bound writers report only the
+// routes whose tool the MCP server registers.
 func ebusregConfigRoutes() (m8sourcestate.CommandRoutingFragment, error) {
 	return m8sourcestate.CommandRoutingFragment{Routes: []m8sourcestate.CommandRoute{
 		{SemanticPath: "/mcp/ebus_v1_semantic_boiler_status_set_config", Source: "ebus", Available: true},

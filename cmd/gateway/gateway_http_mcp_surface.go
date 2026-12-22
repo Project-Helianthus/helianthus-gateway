@@ -55,6 +55,11 @@ func installGatewayHTTPMCPSurface(surface gatewayHTTPMCPSurface) error {
 	if surface.configWriter != nil {
 		surface.server.SetConfigWriter(surface.configWriter)
 	}
+	for _, writer := range []any{surface.scheduleWriter, surface.configWriter} {
+		if routes, ok := writer.(interface{ BindToolLookup(func(string) bool) }); ok {
+			routes.BindToolLookup(surface.server.ToolRegistered)
+		}
+	}
 	return attachGatewaySemanticGraph(surface.server)
 }
 

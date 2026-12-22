@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
@@ -10,12 +12,36 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 )
 
+// commandRouteTools limits the command routes of a late-bound writer to the
+// tools that the MCP server registers. Without a server no route is reported.
+type commandRouteTools struct {
+	toolsMu    sync.RWMutex
+	registered func(name string) bool
+}
+
+func (tools *commandRouteTools) BindToolLookup(registered func(name string) bool) {
+	tools.toolsMu.Lock()
+	tools.registered = registered
+	tools.toolsMu.Unlock()
+}
+
+func (tools *commandRouteTools) registeredRoutes(fragment m8sourcestate.CommandRoutingFragment, err error) (m8sourcestate.CommandRoutingFragment, error) {
+	tools.toolsMu.RLock()
+	registered := tools.registered
+	tools.toolsMu.RUnlock()
+	fragment.Routes = slices.DeleteFunc(fragment.Routes, func(route m8sourcestate.CommandRoute) bool {
+		return registered == nil || !registered(strings.TrimPrefix(route.SemanticPath, "/mcp/"))
+	})
+	return fragment, err
+}
+
 // These bindings keep the HTTP/MCP surface stable while eBUS startup and
 // source selection continue behind it. Before binding, mutations fail closed;
 // after binding, calls delegate to the same admitted writers used previously.
 type lateEBusScheduleWriter struct {
 	mu       sync.RWMutex
 	delegate mcp.ScheduleWriter
+	commandRouteTools
 }
 
 func (writer *lateEBusScheduleWriter) Bind(delegate mcp.ScheduleWriter) {
@@ -53,12 +79,13 @@ func (writer *lateEBusScheduleWriter) M8CommandRoutingState() (m8sourcestate.Com
 	if !ok {
 		return m8sourcestate.CommandRoutingFragment{}, fmt.Errorf("schedule writer unavailable")
 	}
-	return owner.M8CommandRoutingState()
+	return writer.registeredRoutes(owner.M8CommandRoutingState())
 }
 
 type lateEBusConfigWriter struct {
 	mu       sync.RWMutex
 	delegate mcp.ConfigWriter
+	commandRouteTools
 }
 
 func (writer *lateEBusConfigWriter) Bind(delegate mcp.ConfigWriter) {
@@ -96,7 +123,7 @@ func (writer *lateEBusConfigWriter) M8CommandRoutingState() (m8sourcestate.Comma
 	if !ok {
 		return m8sourcestate.CommandRoutingFragment{}, fmt.Errorf("config writer unavailable")
 	}
-	return owner.M8CommandRoutingState()
+	return writer.registeredRoutes(owner.M8CommandRoutingState())
 }
 
 type lateEBusWatchSummaryProvider struct {

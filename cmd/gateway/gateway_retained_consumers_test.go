@@ -100,6 +100,8 @@ func TestCommandRoutingNamesRegisteredTools(t *testing.T) {
 	if _, err := newRetainedEBusConsumers(opts); err != nil {
 		t.Fatal(err)
 	}
+	checkRoutesFollowRegisteredTools(t, opts.ConfigWriter)
+	checkRoutesFollowRegisteredTools(t, opts.ScheduleWriter)
 	surface := httpSurfaceMCPFixture(t)
 	surface.scheduleWriter, surface.configWriter = opts.ScheduleWriter, opts.ConfigWriter
 	t.Cleanup(clearResponderCapability)
@@ -129,6 +131,33 @@ func TestCommandRoutingNamesRegisteredTools(t *testing.T) {
 	}
 	if len(reported) != 0 {
 		t.Errorf("routes without a registered tool: %v", reported)
+	}
+}
+
+// checkRoutesFollowRegisteredTools requires that a writer reports no route
+// before a server is bound, and afterwards only the one whose tool is registered.
+func checkRoutesFollowRegisteredTools(t *testing.T, writer interface {
+	m8CommandRoutingSnapshotter
+	BindToolLookup(func(string) bool)
+}) {
+	t.Helper()
+	fragment, err := writer.M8CommandRoutingState()
+	if err != nil || len(fragment.Routes) != 0 {
+		t.Fatalf("routes without a server = %+v, %v", fragment.Routes, err)
+	}
+	candidates := []string{}
+	writer.BindToolLookup(func(tool string) bool {
+		candidates = append(candidates, tool)
+		return true
+	})
+	if _, err := writer.M8CommandRoutingState(); err != nil || len(candidates) < 2 {
+		t.Fatalf("candidate tools = %v, %v", candidates, err)
+	}
+	only := candidates[0]
+	writer.BindToolLookup(func(tool string) bool { return tool == only })
+	fragment, err = writer.M8CommandRoutingState()
+	if err != nil || len(fragment.Routes) != 1 || fragment.Routes[0].SemanticPath != "/mcp/"+only {
+		t.Fatalf("routes with only %s registered = %+v, %v", only, fragment.Routes, err)
 	}
 }
 
