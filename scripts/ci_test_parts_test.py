@@ -5,6 +5,7 @@ The listed name is the identity these tests cover. Each case changes that name,
 the part index, or the part count, and states the production behavior it catches.
 """
 
+import json
 import pathlib
 import re
 import subprocess
@@ -13,6 +14,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "ci_test_parts.py"
+WEIGHTS = ROOT / "scripts" / "ci_test_weights.json"
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 
 sys.path.insert(0, str(SCRIPT.parent))
@@ -74,15 +76,36 @@ class AssignmentTests(unittest.TestCase):
             else:
                 self.assertNotIn("bench ", lines)
 
-    def test_successive_sorted_groups_rotate_the_starting_part(self):
-        names = [f"TestCase{index:02d}" for index in range(18)]
-        assigned = parts.assign(list(reversed(names)), 4)
-        self.assertEqual(assigned, [
-            [names[index] for index in (0, 7, 10, 13, 16)],
-            [names[index] for index in (1, 4, 11, 14, 17)],
-            [names[index] for index in (2, 5, 8, 15)],
-            [names[index] for index in (3, 6, 9, 12)],
+    def test_heaviest_name_goes_first_to_the_least_loaded_part(self):
+        # Catches name-order dealing, shortest-first order, or a part choice that ignores load.
+        weights = {"TestE": 50, "TestD": 40, "TestC": 30, "TestB": 20}
+        names = ["TestA", "TestB", "TestC", "TestD", "TestE", "TestF"]
+        self.assertEqual(parts.assign(names, 3, weights), [
+            ["TestE"],
+            ["TestA", "TestD", "TestF"],
+            ["TestB", "TestC"],
         ])
+
+    def test_changed_weight_moves_the_name(self):
+        # Catches an assignment that reads a name's weight by anything but the whole name.
+        names = ["TestA", "TestB", "TestC"]
+        self.assertEqual(parts.assign(names, 2, {"TestC": 9}), [["TestC"], ["TestA", "TestB"]])
+        self.assertEqual(parts.assign(names, 2, {"TestB": 9}), [["TestB"], ["TestA", "TestC"]])
+        self.assertEqual(parts.assign(names, 2, {"TestCc": 9}), [["TestA", "TestC"], ["TestB"]])
+
+    def test_name_without_a_weight_runs_in_exactly_one_part(self):
+        # Catches a renamed or new test being dropped, repeated, or weighted as zero.
+        weights = {"TestLong": 2, "TestGone": 600}
+        names = ["TestLong", "TestNewA", "TestNewB", "TestNewC"]
+        assigned = parts.assign(names, 2, weights)
+        self.assertEqual(assigned, [["TestLong", "TestNewC"], ["TestNewA", "TestNewB"]])
+        self.assertEqual(sorted(name for part in assigned for name in part), names)
+
+    def test_reserved_load_is_carried_by_part_zero_only(self):
+        # Catches a reservation that is ignored or applied to another part.
+        names = ["TestA", "TestB", "TestC", "TestD"]
+        self.assertEqual(parts.assign(names, 2), [["TestA", "TestC"], ["TestB", "TestD"]])
+        self.assertEqual(parts.assign(names, 2, reserved=2), [["TestC"], ["TestA", "TestB", "TestD"]])
 
     def test_part_count_and_index_change_which_names_a_leg_runs(self):
         # Catches a leg that ignores its part index or always uses one part.
@@ -127,15 +150,42 @@ class AssignmentTests(unittest.TestCase):
 
 class CommandTests(unittest.TestCase):
     def test_command_is_stable_and_fails_on_an_empty_part(self):
-        first = self._run(listed(NAMES), ["--parts", "4", "--part", "1"])
-        second = self._run(listed(list(reversed(NAMES))), ["--parts", "4", "--part", "1"])
+        args = ["--parts", "4", "--part", "1", "--config", "race"]
+        first = self._run(listed(NAMES), args)
+        second = self._run(listed(list(reversed(NAMES))), args)
         self.assertEqual(first.returncode, 0)
         self.assertEqual(first.stdout, second.stdout)
         self.assertTrue(first.stdout.startswith("run ^(?:"))
-        empty = self._run("TestOnly\nok \texample.com/pkg\t0.1s\n", ["--parts", "4", "--part", "3"])
+        empty = self._run(
+            "TestOnly\nok \texample.com/pkg\t0.1s\n",
+            ["--parts", "4", "--part", "3", "--config", "nomatter"],
+        )
         self.assertNotEqual(empty.returncode, 0)
         self.assertEqual(empty.stdout, "")
         self.assertIn("empty", empty.stderr)
+
+    def test_command_reads_the_weights_and_reserves_part_zero_for_race(self):
+        # Catches a command that ignores the data file or the configuration.
+        weights = json.loads(WEIGHTS.read_text(encoding="utf-8"))
+        heavy = max(weights, key=weights.get)
+        self.assertGreater(weights[heavy], 130)
+        names = [heavy] + [f"TestShort{index:03d}" for index in range(140)]
+        for config, reserved in (("race", 130), ("nomatter", 0)):
+            for index in range(2):
+                with self.subTest(config=config, part=index):
+                    result = self._run(
+                        listed(names), ["--parts", "2", "--part", str(index), "--config", config]
+                    )
+                    self.assertEqual(result.returncode, 0)
+                    expected = parts.part_lines(names, 2, index, weights, reserved)
+                    self.assertEqual(result.stdout.splitlines(), expected)
+        self.assertNotEqual(
+            parts.assign(names, 2, weights, 130), parts.assign(names, 2, weights, 0)
+        )
+        for bad in ([], ["--config", "other"]):
+            result = self._run(listed(names), ["--parts", "2", "--part", "0", *bad])
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
 
     def _run(self, text, args):
         return subprocess.run(
@@ -163,6 +213,24 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIsNotNone(go_timeout)
                 self.assertGreater(int(job_timeout.group(1)), int(go_timeout.group(1)))
 
+    def test_each_race_leg_restores_the_cache_of_its_own_configuration(self):
+        # Catches a race leg that shares a key, or keeps the go.sum-only setup-go cache.
+        text = WORKFLOW.read_text(encoding="utf-8")
+        for job, ident in (
+            ("test-packages", "race-packages"),
+            ("test-gateway", "gateway-${{ matrix.config }}"),
+        ):
+            with self.subTest(job=job):
+                block = _job(text, job)
+                prefix = (
+                    f"go-{ident}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-"
+                    "${{ steps.go.outputs.go-version }}-"
+                )
+                self.assertIn("cache: false", block)
+                self.assertIn("uses: actions/cache@v4", block)
+                self.assertIn(f"key: {prefix}${{{{ hashFiles('go.sum') }}}}\n", block)
+                self.assertIn(f"restore-keys: |\n            {prefix}\n", block)
+
     def test_workflow_splits_cmd_gateway_and_keeps_the_test_check(self):
         text = WORKFLOW.read_text(encoding="utf-8")
         packages = _job(text, "test-packages")
@@ -178,6 +246,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertGreaterEqual(len(part_numbers), 4)
         self.assertEqual(part_numbers, list(range(len(part_numbers))))
         self.assertEqual(int(re.search(r"--parts\s+(\d+)", gateway).group(1)), len(part_numbers))
+        self.assertIn('--config "${{ matrix.config }}"', gateway)
         self.assertIn("config: [race, nomatter]", gateway)
         self.assertIn("flags=(-race -count=1 -timeout 75m)", gateway)
         self.assertIn("flags=(-race -short -count=1 -timeout 40m -tags nomatter)", gateway)

@@ -54,6 +54,68 @@ async function loadShellSource() {
   return { source, sourcePath };
 }
 
+// nativeWire answers the driver namespace protocol for one synthetic driver.
+// Its namespace and paths are not those of a real driver, so the page has to take
+// both from the tree. A call becomes the request that fetchImpl and
+// fetchRequests see: the operation is named after the native method and its
+// caller, and the variables are the decoded input. Any other GraphQL request
+// fails the test.
+const nativeInstance = "/installations/a/instances/b/c";
+
+function nativeWire(prototype) {
+  const wire = { requests: [], locals: ["capabilities", "errors", "errors_history", "service_current", "live_monitor", "live_monitor_session"].map((name) => `vaillant_${name}`) };
+  let caller = "";
+  let label = "";
+  for (const [name, pattern] of [["Disable", /^_disable\w+Pair$/], ["Projection", /^render\w+ProjectionCard$/]]) {
+    const method = Object.getOwnPropertyNames(prototype).find((candidate) => pattern.test(candidate));
+    const original = prototype[method];
+    prototype[method] = function (...args) {
+      caller = name;
+      try { return original.apply(this, args); } finally { caller = ""; }
+    };
+  }
+  const { _callNativeMethod: call, _gqlRequest: request } = prototype;
+  prototype._callNativeMethod = function (local, args, options) {
+    return call.call(this, local, args, { ...options, caller });
+  };
+  prototype._gqlRequest = function (query, variables, options) {
+    label = options?.caller || "";
+    return request.call(this, query, variables, options);
+  };
+  const ok = (payload) => ({ ok: true, status: 200, json: async () => payload });
+  wire.answerTree = ({ query, variables }) => {
+    if (!query.includes("tree_list")) return undefined;
+    if (query === "query NativeInstances { tree_list { entries { node { descriptor { ref } } } } }") {
+      return ok({ data: { tree_list: { entries: [{ node: null }, { node: { descriptor: { ref: nativeInstance } } }] } } });
+    }
+    assert.deepEqual(variables, { n0: nativeInstance });
+    const entries = wire.locals.map((local) => ({ method: { descriptor: { withdrawn: false, key: { namespace: "fixture", instance: "c", node: nativeInstance.slice(1), local } } } }));
+    return ok({ data: { n0: { entries: [{ method: null }, ...entries] } } });
+  };
+  wire.translate = ({ query, variables }) => {
+    assert.equal(query, "mutation NativeCall($key: member_key_input!, $input: String) { fixture_call(key: $key, input: $input) { native error } }",
+      "the pane may send tree_list and the call field of the listed namespace only");
+    const { local, ...node } = variables.key;
+    assert.deepEqual(node, { namespace: "fixture", instance: "c", node: nativeInstance.slice(1) });
+    assert.ok(wire.locals.includes(local));
+    let operation = local.replace(/(?:^|_)(\w)/g, (_, letter) => letter.toUpperCase());
+    if (operation.endsWith("Capabilities")) operation = operation.replace("Capabilities", label ? `B503${label}` : "B503Cap");
+    if (operation.endsWith("LiveMonitor")) operation = operation.replace("Monitor", label);
+    const input = JSON.parse(Buffer.from(variables.input, "base64").toString("utf8"));
+    return { local, body: JSON.stringify({ query: `query ${operation}(...) { ${local}(...) }`, variables: input }) };
+  };
+  wire.reply = (local, response) => ({
+    ...response,
+    json: async () => {
+      const env = await response.json();
+      const message = env?.errors?.[0]?.message;
+      const native = message ? { error: { code: "UNKNOWN", message } } : env?.data?.[local] ?? null;
+      return { data: { fixture_call: { native: Buffer.from(JSON.stringify(native)).toString("base64"), error: null } } };
+    },
+  });
+  return wire;
+}
+
 function buildSandbox({ source, sourcePath, elements, fetchImpl }) {
   class FakeHTMLElement {
     constructor() {
@@ -64,6 +126,7 @@ function buildSandbox({ source, sourcePath, elements, fetchImpl }) {
     }
   }
   const fetchRequests = [];
+  let wire;
   const createdElements = [];
 	const intervalCalls = [];
 	const clearedIntervals = [];
@@ -109,9 +172,22 @@ function buildSandbox({ source, sourcePath, elements, fetchImpl }) {
     AbortController,
     URLSearchParams,
     TextDecoder,
+    TextEncoder,
+    atob,
+    btoa,
     fetch: (url, init) => {
-      fetchRequests.push({ url, init });
-      return Promise.resolve(fetchImpl(url, init));
+      if (!String(url).endsWith("graphql")) {
+        fetchRequests.push({ url, init });
+        return Promise.resolve(fetchImpl(url, init));
+      }
+      const request = parseGqlInit(init);
+      wire.requests.push(request);
+      const tree = wire.answerTree(request);
+      if (tree) return Promise.resolve(tree);
+      const { local, body } = wire.translate(request);
+      const native = { ...init, body };
+      fetchRequests.push({ url, init: native });
+      return Promise.resolve(fetchImpl(url, native)).then((response) => wire.reply(local, response));
     },
   };
   sandbox.globalThis = sandbox;
@@ -122,6 +198,7 @@ function buildSandbox({ source, sourcePath, elements, fetchImpl }) {
     { filename: pathToFileURL(sourcePath).href },
   );
   const PortalShell = sandbox.__PortalShell;
+  wire = nativeWire(PortalShell.prototype);
   const shell = new PortalShell();
   shell._isConnected = true;
   // A bootstrapped shell: GraphQL comes only from the bootstrap endpoint.
@@ -130,7 +207,7 @@ function buildSandbox({ source, sourcePath, elements, fetchImpl }) {
   shell.bindEvents = () => {};
   shell.querySelector = (selector) => elements.get(selector) || null;
   shell.querySelectorAll = () => [];
-	return { shell, fetchRequests, createdElements, intervalCalls, clearedIntervals, timeoutCalls, clearedTimeouts, documentState, documentListeners };
+	return { shell, wire, fetchRequests, createdElements, intervalCalls, clearedIntervals, timeoutCalls, clearedTimeouts, documentState, documentListeners };
 }
 
 // Parse a GraphQL fetch call and return {query, variables} from the init body.
@@ -1243,6 +1320,7 @@ test("VaillantB503Pane_discoveryKeepsActiveResultNodeAttached", async () => {
   shell._activeSectionTarget = "section-vaillant-b503";
   shell._vaillantB503CapabilityReason = "AVAILABLE";
   const pending = proto.refreshVaillantErrors.call(shell);
+  await flush();
   await proto.loadProjectionPreview.call(shell, makeAuditedElement(), 1, null);
   resolveErrors({ ok: true, json: async () => ({ data: { vaillant_errors: { first_active_error: 281, slots: [281] } } }) });
   await pending;
@@ -2595,25 +2673,111 @@ test("VaillantB503Pane_historyRetentionIsByTargetNotQualificationEpoch", async (
 
 test("VaillantB503Pane_uses_graphql_history_session_and_AD02_contract", async () => {
   const { source } = await loadShellSource();
-  assert.match(source, /vaillant_errors_history\(target_address: \$target_address, limit: \$limit\) \{ records/);
+  assert.match(source, /_callNativeMethod\("vaillant_errors_history", \{ target_address: context\.target, limit: 5 \}\)/);
   assert.match(source, /b503-history-partial/);
-  assert.match(source, /vaillant_live_monitor_session\(target_address: \$target_address\)/);
+  assert.match(source, /_callNativeMethod\(\s*"vaillant_live_monitor_session",\s*\{ target_address: request\.target \}/);
   assert.match(source, /b503-install-writes-banner/);
   assert.match(source, /b503-ad02-tooltip-anchor/);
   assert.doesNotMatch(source, /api\/v1\/vaillant/);
 });
 
-test("VaillantB503Pane_query_roots_are_registered_in_graphql", async () => {
+test("VaillantB503Pane_names_native_methods_and_no_graphql_field", async () => {
   const { source } = await loadShellSource();
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  const schema = await readFile(path.resolve(here, "../../../graphql/vaillant_b503.go"), "utf8");
-  const registered = new Set([...schema.matchAll(/fields\["([^"]+)"\]/g)].map((match) => match[1]));
-  const roots = [...source.matchAll(/query Vaillant\w*\([^"\n]*?\) \{ (\w+)\(/g)].map((match) => match[1]);
-  assert.deepEqual([...new Set(roots)].sort(), [
-    "vaillant_capabilities", "vaillant_errors", "vaillant_errors_history",
-    "vaillant_live_monitor", "vaillant_live_monitor_session", "vaillant_service_current",
-  ]);
-  for (const root of roots) {
-    assert.ok(registered.has(root), `Portal B503 root ${root} must exist in GraphQL`);
+  const { wire } = buildSandbox({ ...(await loadShellSource()), elements: new Map(), fetchImpl: () => {} });
+  const called = [...source.matchAll(/_callNativeMethod\(\s*"([^"]+)"/g)].map((match) => match[1]);
+  assert.deepEqual([...new Set(called)].sort(), [...wire.locals].sort());
+  // A method name appears only as the argument of the call, never in a query.
+  for (const local of wire.locals) {
+    const uses = [...source.matchAll(new RegExp(`(.)\\b${local}\\b(.)`, "g"))].filter(([, before, after]) => before !== " " || after === "(");
+    assert.equal(uses.length, called.filter((name) => name === local).length, local);
+    assert.ok(uses.every(([, before, after]) => before === '"' && after === '"'), local);
   }
+});
+
+// ---- Native methods through the driver namespace ----
+
+async function nativeShell(fetchImpl) {
+  return buildSandbox({ ...(await loadShellSource()), elements: new Map(), fetchImpl });
+}
+
+function graphqlReply(payload) {
+  return { ok: true, status: 200, json: async () => payload };
+}
+
+test("NativeMethod_finds_its_key_from_the_installation_root_and_keeps_it", async () => {
+  const seen = [];
+  const { shell, wire } = await nativeShell((_url, init) => {
+    seen.push(parseGqlInit(init).variables);
+    return graphqlReply({ data: { [wire.locals[1]]: { text: "Größe 21 °C" } } });
+  });
+  const args = { target_address: null, note: "Übertemperatur ≥ 5" };
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(JSON.parse(JSON.stringify(await shell._callNativeMethod(wire.locals[1], args))), { data: { text: "Größe 21 °C" } });
+  }
+  assert.deepEqual(seen, [args, args], "text outside ASCII and null arguments reach the method unchanged");
+  assert.deepEqual(wire.requests.map(({ query }) => query.split(/[ ({]/, 2).join(" ")), ["query NativeInstances", "query NativeMethods", "mutation NativeCall", "mutation NativeCall"]);
+  assert.deepEqual(wire.requests[2].variables.key, { namespace: "fixture", instance: "c", node: nativeInstance.slice(1), local: wire.locals[1] });
+});
+
+test("NativeMethod_reports_the_failure_of_the_method_and_of_the_request", async () => {
+  const { shell, wire } = await nativeShell(() => graphqlReply({ errors: [{ message: "b503mcp: SESSION_BUSY" }] }));
+  const local = wire.locals[4];
+  const failed = await shell._callNativeMethod(local, {});
+  assert.equal(failed.errors[0].message, "b503mcp: SESSION_BUSY");
+  assert.equal(failed.data, undefined);
+
+  // The refusal of the method keeps the key; a refused request reads it again.
+  const answers = [
+    [{ data: { fixture_call: { native: null, error: "unknown argument" } } }, "unknown argument", 1],
+    [{ data: { fixture_call: null }, errors: [{ message: "no such member" }] }, "no such member", 1],
+    [{ data: { fixture_call: null } }, "native method returned no result", 3],
+  ];
+  const sent = [];
+  const request = Object.getPrototypeOf(shell)._gqlRequest;
+  for (const [answer, message, requests] of answers) {
+    sent.length = 0;
+    shell._gqlRequest = function (query, ...rest) {
+      sent.push(query);
+      return query.includes("tree_list") ? request.call(this, query, ...rest) : Promise.resolve(answer);
+    };
+    assert.equal((await shell._callNativeMethod(local, {})).errors[0].message, message);
+    assert.equal(sent.length, requests, `${message}: ${sent}`);
+  }
+});
+
+test("NativeMethod_uses_only_a_served_method_of_a_valid_namespace", async () => {
+  const answer = (methods) => (query) => Promise.resolve(query.startsWith("query NativeInstances")
+    ? { data: { tree_list: { entries: [{ node: { descriptor: { ref: "/a" } } }, { node: { descriptor: { ref: "/b" } } }] } } }
+    : query.startsWith("query NativeMethods")
+      ? { data: Object.fromEntries(methods.map((entries, i) => [`n${i}`, { entries: entries.map(([namespace, node, withdrawn]) => ({ method: { descriptor: { withdrawn, key: { namespace, instance: "x", node, local: "ping" } } } })) }])) }
+      : { data: { [/ \{ (\w+)\(/.exec(query)[1]]: { native: btoa(JSON.stringify(query)), error: null } } });
+  const { shell } = await nativeShell(() => assert.fail("no request leaves the shell"));
+
+  shell._gqlRequest = answer([[["gone", "a", true]], [["second", "b", false]]]);
+  assert.match((await shell._callNativeMethod("ping", {})).data, /second_call\(key/);
+
+  for (const [methods, message] of [
+    [[[["gone", "a", true]], []], /no hosted driver serves this request/],
+    [[[["two-part", "a", false]], []], /namespace has no GraphQL name/],
+  ]) {
+    shell._nativeMethodKeys = undefined;
+    shell._gqlRequest = answer(methods);
+    await assert.rejects(shell._callNativeMethod("ping", {}), message);
+  }
+  shell._nativeMethodKeys = undefined;
+  shell._gqlRequest = () => Promise.resolve({ errors: [{ message: "driver namespaces are not served: synthetic cause" }] });
+  await assert.rejects(shell._callNativeMethod("ping", {}), /synthetic cause/);
+});
+
+test("NativeMethod_passes_the_abort_signal_to_every_request", async () => {
+  const { shell, wire } = await nativeShell(() => graphqlReply({ data: {} }));
+  const { signal } = new AbortController();
+  const signals = [];
+  const request = Object.getPrototypeOf(shell)._gqlRequest;
+  shell._gqlRequest = function (query, variables, options) {
+    signals.push(options?.signal);
+    return request.call(this, query, variables, options);
+  };
+  await shell._callNativeMethod(wire.locals[0], {}, { signal });
+  assert.deepEqual(signals.map((sent) => sent === signal), [true, true, true]);
 });

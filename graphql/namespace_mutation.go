@@ -86,17 +86,31 @@ func (c namespaceCalls) callNative(p gql.ResolveParams, namespace driver.Namespa
 	if err != nil {
 		return nil, err
 	}
-	var input tree.Input
-	if encoded, present := p.Args["input"].(string); present {
-		input.Encoded, err = base64.StdEncoding.DecodeString(encoded)
-		if err != nil {
-			return nil, namespaceInvalid("native input is not base64")
-		}
+	input, err := namespaceInput(p.Args["input"])
+	if err != nil {
+		return nil, err
 	}
 	return c.call(p.Context, ref, input)
 }
 
+// namespaceInput decodes the optional base64 input of a method or a stream.
+func namespaceInput(raw any) (tree.Input, error) {
+	encoded, present := raw.(string)
+	if !present {
+		return tree.Input{}, nil
+	}
+	input, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return tree.Input{}, namespaceInvalid("native input is not base64")
+	}
+	return tree.Input{Encoded: input}, nil
+}
+
 func (c namespaceCalls) callSemantic(p gql.ResolveParams) (any, error) {
+	// Over HTTP a semantic operation keeps the transport rule of semantic_operation.
+	if transport, ok := semanticOperationRootTransport(p.Info.RootValue); ok && transport.err != nil {
+		return nil, transport.err
+	}
 	ref := tree.MethodRef(p.Args["method"].(string))
 	key, err := tree.ParseKey(string(ref))
 	if err != nil {
