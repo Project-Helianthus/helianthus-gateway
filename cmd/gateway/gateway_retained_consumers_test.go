@@ -19,7 +19,6 @@ import (
 
 	"github.com/Project-Helianthus/helianthus-ebusgo/protocol"
 	"github.com/Project-Helianthus/helianthus-ebusgo/transport"
-	eebusruntime "github.com/Project-Helianthus/helianthus-eebusreg"
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
@@ -51,7 +50,6 @@ func retainedTestOptions(t *testing.T) retainedEBusConsumerOptions {
 		Hub:                  hub,
 		Control:              &gatewayRuntimeControl{},
 		AddressTableInserter: ebusgateway.NewAddressTableInserter(ebusgateway.NewAddressTable(gateway.Registry), ebusgateway.DefaultConfig()),
-		EEBusAdapter:         &eebusRuntimeAdapter{},
 		AdmittedSource:       builder.AdmittedMutationSource,
 		ScheduleWriter:       &lateEBusScheduleWriter{},
 		ConfigWriter:         &lateEBusConfigWriter{},
@@ -126,7 +124,6 @@ func TestRetainedEBusConsumersRejectsMissingWiring(t *testing.T) {
 		{name: "broadcast hub", remove: func(o *retainedEBusConsumerOptions) { o.Hub = nil }},
 		{name: "runtime control", remove: func(o *retainedEBusConsumerOptions) { o.Control = nil }},
 		{name: "address-table inserter", remove: func(o *retainedEBusConsumerOptions) { o.AddressTableInserter = nil }},
-		{name: "eeBUS runtime adapter", remove: func(o *retainedEBusConsumerOptions) { o.EEBusAdapter = nil }},
 		{name: "admitted source", remove: func(o *retainedEBusConsumerOptions) { o.AdmittedSource = nil }},
 		{name: "schedule writer", remove: func(o *retainedEBusConsumerOptions) { o.ScheduleWriter = nil }},
 		{name: "config writer", remove: func(o *retainedEBusConsumerOptions) { o.ConfigWriter = nil }},
@@ -1293,101 +1290,80 @@ func TestRetainedPollerWaitsForSuccessorSourceScheduleGate(t *testing.T) {
 	}
 }
 
-// The leaf-promotion capture window takes the poll lock through the
-// suspension gate: while the poller is suspended between generations it
-// waits, and it proceeds once acquisition resumes.
-func TestRetainedPollerWaitsForSuccessorSourceCaptureWindowLock(t *testing.T) {
-	source, poller := newRetainedPollerGateCaptureSource(t)
+// The poll lock is taken through the suspension gate: while the poller is
+// suspended between generations the caller waits, and it proceeds once
+// acquisition resumes.
+func TestRetainedPollerWaitsForSuccessorSourcePollLock(t *testing.T) {
+	poller := &vaillantSemanticPoller{}
 	poller.suspendAcquisition()
 	t.Cleanup(poller.resumeAcquisition)
 	type lockResult struct {
 		unlock func()
-		err    error
+		ok     bool
 	}
 	locked := make(chan lockResult, 1)
 	go func() {
-		unlock, err := source.lockCaptureWindow(context.Background())
-		locked <- lockResult{unlock: unlock, err: err}
+		unlock, ok := poller.lockPollResumed(context.Background())
+		locked <- lockResult{unlock: unlock, ok: ok}
 	}()
 	select {
 	case <-locked:
-		t.Fatal("capture window locked the poller while it was suspended")
+		t.Fatal("poll lock locked the poller while it was suspended")
 	case <-time.After(50 * time.Millisecond):
 	}
 	poller.setSourceAndCompanion(0x31, 0x36)
 	poller.resumeAcquisition()
 	select {
 	case result := <-locked:
-		if result.err != nil {
-			t.Fatalf("capture window lock after resume: %v", result.err)
+		if !result.ok {
+			t.Fatal("poll lock refused after resume")
 		}
 		if poller.pollMu.TryLock() {
 			poller.pollMu.Unlock()
-			t.Fatal("capture window returned without holding the poll lock")
+			t.Fatal("poll lock returned without holding the poll lock")
 		}
 		initiator, companion := poller.sourceAndCompanion()
 		result.unlock()
 		if initiator != 0x31 || companion != 0x36 {
-			t.Fatalf("capture window source = %#02x/%#02x; want %#02x/%#02x", initiator, companion, 0x31, 0x36)
+			t.Fatalf("poll lock source = %#02x/%#02x; want %#02x/%#02x", initiator, companion, 0x31, 0x36)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("capture window did not proceed after resume")
+		t.Fatal("poll lock did not proceed after resume")
 	}
 }
 
-// A capture whose request ends while the poller stays suspended gives up
+// A caller whose request ends while the poller stays suspended gives up
 // instead of waiting for a resume that may never come.
-func TestRetainedPollerWaitsForSuccessorSourceCaptureWindowGivesUpWithRequest(t *testing.T) {
-	source, poller := newRetainedPollerGateCaptureSource(t)
+func TestRetainedPollerWaitsForSuccessorSourcePollLockGivesUpWithRequest(t *testing.T) {
+	poller := &vaillantSemanticPoller{}
 	poller.suspendAcquisition()
 	t.Cleanup(poller.resumeAcquisition)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done := make(chan error, 1)
+	done := make(chan bool, 1)
 	go func() {
-		unlock, err := source.lockCaptureWindow(ctx)
-		if err == nil {
+		unlock, ok := poller.lockPollResumed(ctx)
+		if ok {
 			unlock()
 		}
-		done <- err
+		done <- ok
 	}()
 	select {
-	case err := <-done:
-		t.Fatalf("capture window returned while the poller was suspended: %v", err)
+	case ok := <-done:
+		t.Fatalf("poll lock returned while the poller was suspended: %v", ok)
 	case <-time.After(50 * time.Millisecond):
 	}
 	cancel()
 	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("capture window error = %v; want %v", err, context.Canceled)
+	case ok := <-done:
+		if ok {
+			t.Fatal("poll lock granted after its request ended")
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("capture window kept waiting after its request ended")
+		t.Fatal("poll lock kept waiting after its request ended")
 	}
 	if !poller.pollMu.TryLock() {
-		t.Fatal("a capture that gave up left the poll lock held")
+		t.Fatal("a caller that gave up left the poll lock held")
 	}
 	poller.pollMu.Unlock()
-}
-
-type retainedPollerGateSnapshotProvider struct{}
-
-func (retainedPollerGateSnapshotProvider) Snapshot() (eebusruntime.SnapshotV1, error) {
-	return eebusruntime.SnapshotV1{}, errors.New("snapshot unused by the capture window lock")
-}
-
-type retainedPollerGateCommandRouter struct{ mcp.EEBusV1CommandRouter }
-
-func newRetainedPollerGateCaptureSource(t *testing.T) (*leafPromotionLiveSource, *vaillantSemanticPoller) {
-	t.Helper()
-	poller := &vaillantSemanticPoller{}
-	source := newLeafPromotionLiveSource(
-		poller, retainedPollerGateSnapshotProvider{}, retainedPollerGateCommandRouter{},
-		func() (byte, bool) { return 0x31, true },
-	)
-	if source == nil {
-		t.Fatal("leaf promotion live source was not constructed")
-	}
-	return source, poller
 }

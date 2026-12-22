@@ -100,27 +100,6 @@ func newHTTPControlPlaneProviders(
 		}
 	}
 	mcp.RegisterModbusV1Tools(mcpServer, modbusProvider)
-	if source, ok := eebusProvider.(mcp.LeafPromotionCaptureSource); ok {
-		if capture := source.LeafPromotionCapture(); capture != nil {
-			if err := mcpServer.RegisterLeafPromotionCapture(capture); err != nil {
-				return nil, fmt.Errorf("register leaf promotion capture: %w", err)
-			}
-		}
-	}
-	oneShotRuntime, err := newSynchronizedEvidenceOneShotRuntime(
-		cfg.EvidenceOneShotEnabled,
-		eebusProvider,
-		eebusCommandRouter,
-		buildInfo,
-	)
-	if err != nil {
-		return nil, err
-	}
-	if oneShotRuntime != nil {
-		if err := mcpServer.RegisterSynchronizedEvidenceCapture(oneShotRuntime); err != nil {
-			return nil, fmt.Errorf("register synchronized evidence capture: %w", err)
-		}
-	}
 	mcpServer.SetAdmittedRPCSourceProvider(ebusSourceProvider)
 	status := &adapterInstanceStatus{}
 	if surface := gatewayComposedSurfaceState.Load(); surface != nil && surface.adapterStatus != nil {

@@ -28,7 +28,6 @@ func TestBaudPresenceSurvivesDriverPreparation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := tc.cfg
-			cfg.EvidenceRecorderConfig = ebusgateway.DefaultConfig().EvidenceRecorderConfig
 			if _, err := prepareGatewayRunConfig(&cfg); err != nil {
 				t.Fatal(err)
 			}

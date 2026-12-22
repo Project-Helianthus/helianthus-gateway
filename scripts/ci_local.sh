@@ -77,8 +77,6 @@ python3 scripts/passive_canary_verifier_test.py
 python3 scripts/source_selection_m4_gate_test.py
 python3 scripts/transport_gate_test.py
 python3 scripts/passive_smoke_gate_test.py
-python3 scripts/m8_source_clock_test.py
-python3 scripts/capture_m8_source_window_test.py
 python3 scripts/tesla_evse_semreg_boundary_test.py
 python3 scripts/semreg_mapping_gate_test.py
 python3 scripts/huawei_pv_semreg_gate_test.py

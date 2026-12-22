@@ -329,8 +329,6 @@ type Config struct {
 	PortalStorage            PortalStorageConfig
 	PortalConfigRoot         string // Host-owned, existing directory for the separate Portal desired record.
 	ModbusTCPConfig          ModbusTCPConfig
-	EvidenceRecorderConfig   EvidenceRecorderConfig
-	EvidenceOneShotEnabled   bool
 	BusConfig                protocol.BusConfig
 	QueueCapacity            int
 	Providers                []registry.PlaneProvider
@@ -476,11 +474,10 @@ func DefaultConfig() Config {
 			WriteTimeout: 5 * time.Second,
 			DialTimeout:  5 * time.Second,
 		},
-		EEBusConfig:            DefaultEEBusConfig(),
-		EvidenceRecorderConfig: DefaultEvidenceRecorderConfig(),
-		BusConfig:              protocol.DefaultBusConfig(),
-		Providers:              vaillantproviders.Default(),
-		ScanOnStart:            true,
+		EEBusConfig: DefaultEEBusConfig(),
+		BusConfig:   protocol.DefaultBusConfig(),
+		Providers:   vaillantproviders.Default(),
+		ScanOnStart: true,
 		// Use a non-ebusd default to allow running alongside ebusd without address conflicts.
 		ScanSource:  0xF0,
 		ScanTimeout: 3 * time.Minute,
@@ -566,9 +563,6 @@ func (cfg Config) passiveCompanionCorroborationInterval() time.Duration {
 }
 
 func applyDefaults(cfg Config) Config {
-	if cfg.EvidenceRecorderConfig == (EvidenceRecorderConfig{}) {
-		cfg.EvidenceRecorderConfig = DefaultEvidenceRecorderConfig()
-	}
 	if cfg.BusConfig == (protocol.BusConfig{}) {
 		cfg.BusConfig = protocol.DefaultBusConfig()
 	}

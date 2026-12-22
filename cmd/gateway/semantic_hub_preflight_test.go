@@ -6,7 +6,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -81,8 +80,7 @@ func TestRunGatewayLifecycleFailsOnPreflightBeforeReleaseCheckerAndEvidence(t *t
 	t.Cleanup(func() { startGatewayReleaseChecker = original })
 	tesla := teslaRetainedConfig()
 	tesla.AssetID = growattProductionConfig().AssetID
-	evidence := enabledSynchronizedEvidenceConfig(t)
-	cfg := ebusgateway.Config{HTTPAddr: "127.0.0.1:0", EvidenceRecorderConfig: evidence, ModbusTCPConfig: ebusgateway.ModbusTCPConfig{GrowattBMSRS485: growattProductionConfig(), TeslaGen3HSC: tesla}}
+	cfg := ebusgateway.Config{HTTPAddr: "127.0.0.1:0", ModbusTCPConfig: ebusgateway.ModbusTCPConfig{GrowattBMSRS485: growattProductionConfig(), TeslaGen3HSC: tesla}}
 	err := run(context.Background(), cfg)
 	var collision *semhub.CollisionError
 	if !errors.As(err, &collision) {
@@ -90,9 +88,6 @@ func TestRunGatewayLifecycleFailsOnPreflightBeforeReleaseCheckerAndEvidence(t *t
 	}
 	if started != 0 {
 		t.Fatal("release checker started before the semantic preflight")
-	}
-	if _, statErr := os.Stat(evidence.StateRoot); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("synchronized evidence runtime opened before the semantic preflight: %v", statErr)
 	}
 }
 
@@ -205,8 +200,7 @@ func TestRunGatewayLifecycleFailsOnADerivedIdentifierCollisionBeforeRuntimes(t *
 	t.Cleanup(func() { startGatewayReleaseChecker = original })
 	tesla := teslaRetainedConfig()
 	tesla.AssetID = goldenGrowattBinding
-	evidence := enabledSynchronizedEvidenceConfig(t)
-	cfg := ebusgateway.Config{HTTPAddr: "127.0.0.1:0", EvidenceRecorderConfig: evidence, ModbusTCPConfig: ebusgateway.ModbusTCPConfig{GrowattBMSRS485: growattProductionConfig(), TeslaGen3HSC: tesla}}
+	cfg := ebusgateway.Config{HTTPAddr: "127.0.0.1:0", ModbusTCPConfig: ebusgateway.ModbusTCPConfig{GrowattBMSRS485: growattProductionConfig(), TeslaGen3HSC: tesla}}
 	err := run(context.Background(), cfg)
 	var collision *semhub.CollisionError
 	if !errors.As(err, &collision) {
@@ -214,9 +208,6 @@ func TestRunGatewayLifecycleFailsOnADerivedIdentifierCollisionBeforeRuntimes(t *
 	}
 	if started != 0 {
 		t.Fatal("release checker started before the semantic preflight")
-	}
-	if _, statErr := os.Stat(evidence.StateRoot); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("synchronized evidence runtime opened before the semantic preflight: %v", statErr)
 	}
 }
 

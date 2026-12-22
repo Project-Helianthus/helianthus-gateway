@@ -28,8 +28,6 @@ type retainedEBusConsumerOptions struct {
 	// SourceSelectionAdmit reports that admission waits for source
 	// selection; with startup scanning it creates the semantic barrier.
 	SourceSelectionAdmit bool
-	// LeafCaptureStateRoot is the state root of the leaf-promotion capture.
-	LeafCaptureStateRoot string
 
 	Gateway              *ebusgateway.Gateway
 	Builder              *graphql.Builder
@@ -38,7 +36,6 @@ type retainedEBusConsumerOptions struct {
 	Hub                  *graphql.BroadcastHub
 	Control              *gatewayRuntimeControl
 	AddressTableInserter *ebusgateway.AddressTableInserter
-	EEBusAdapter         *eebusRuntimeAdapter
 	// AdmittedSource is the live managed admitted-source authority.
 	AdmittedSource func() (byte, bool)
 
@@ -78,10 +75,9 @@ type retainedEBusConsumerOptions struct {
 // gatewayConsumerShutdown, which reads the listener and reconstructor through
 // surface once the generation tasks have joined.
 type retainedEBusConsumers struct {
-	ctx                  context.Context
-	cfg                  ebusgateway.Config
-	leafCaptureStateRoot string
-	observeFirstFlags    ebusgateway.ObserveFirstFeatureFlags
+	ctx               context.Context
+	cfg               ebusgateway.Config
+	observeFirstFlags ebusgateway.ObserveFirstFeatureFlags
 
 	gateway              *ebusgateway.Gateway
 	builder              *graphql.Builder
@@ -90,7 +86,6 @@ type retainedEBusConsumers struct {
 	hub                  *graphql.BroadcastHub
 	control              *gatewayRuntimeControl
 	addressTableInserter *ebusgateway.AddressTableInserter
-	eebusAdapter         *eebusRuntimeAdapter
 	liveAdmittedSource   func() (byte, bool)
 
 	lateScheduleWriter       *lateEBusScheduleWriter
@@ -141,7 +136,6 @@ func newRetainedEBusConsumers(ctx context.Context, opts retainedEBusConsumerOpti
 		{"broadcast hub", opts.Hub == nil},
 		{"runtime control", opts.Control == nil},
 		{"address-table inserter", opts.AddressTableInserter == nil && !opts.Owned},
-		{"eeBUS runtime adapter", opts.EEBusAdapter == nil},
 		{"admitted source", opts.AdmittedSource == nil},
 		{"schedule writer", opts.ScheduleWriter == nil},
 		{"config writer", opts.ConfigWriter == nil},
@@ -158,7 +152,6 @@ func newRetainedEBusConsumers(ctx context.Context, opts retainedEBusConsumerOpti
 	c := &retainedEBusConsumers{
 		ctx:                      ctx,
 		cfg:                      cfg,
-		leafCaptureStateRoot:     opts.LeafCaptureStateRoot,
 		observeFirstFlags:        ebusgateway.NormalizeObserveFirstFeatureFlags(cfg.ObserveFirstEnabled, cfg.PassiveStateDirectApply, cfg.PassiveConfigDirectApply, cfg.ExternalWritePolicy),
 		gateway:                  opts.Gateway,
 		builder:                  opts.Builder,
@@ -167,7 +160,6 @@ func newRetainedEBusConsumers(ctx context.Context, opts retainedEBusConsumerOpti
 		hub:                      opts.Hub,
 		control:                  opts.Control,
 		addressTableInserter:     opts.AddressTableInserter,
-		eebusAdapter:             opts.EEBusAdapter,
 		liveAdmittedSource:       opts.AdmittedSource,
 		lateScheduleWriter:       opts.ScheduleWriter,
 		lateConfigWriter:         opts.ConfigWriter,
@@ -399,10 +391,6 @@ func (c *retainedEBusConsumers) ensureProcessSurface() error {
 	}
 	c.recordReadiness()
 	return nil
-}
-
-func (c *retainedEBusConsumers) installCapture() {
-	c.eebusAdapter.SetLeafPromotionCapture(captureInputHold{})
 }
 
 // createPromoter creates the passive promotion pipeline.

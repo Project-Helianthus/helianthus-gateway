@@ -28,7 +28,7 @@ The private `httpControlPlaneProviders` owner in
 provider, installs the semantic operation route before constructing handlers,
 and creates the semantic metric renderer. It registers the MCP server identity,
 unconditional runtime-control tools, optional eeBUS provider and command router,
-Modbus tools, optional leaf and synchronized evidence captures, and the status,
+Modbus tools, and the status,
 bus-observability, watch and semantic adapters in their existing order. It does
 not mount routes, start services, open listeners or introduce configuration.
 

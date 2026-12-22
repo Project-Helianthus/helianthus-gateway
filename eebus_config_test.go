@@ -100,12 +100,8 @@ func TestMSP06EEBusRuntimeCouplingIsConfinedToApprovedSeams(t *testing.T) {
 		"internal/eebuscommand/router.go": false,
 		"mcp/eebus_v1_dto.go":             false,
 		"mcp/eebus_v1_commands.go":        false,
-		// Issue #764 adds one bounded read-only M6.25 evidence consumer and its
-		// private gateway owner wiring. Neither seam is a consumer projection.
-		"internal/syncevidence/m625_acquisition.go":    false,
-		"cmd/gateway/synchronized_evidence_runtime.go": false,
-		// Issue #784 adds the owner-only raw SHIP/SPINE acquisition seam for
-		// private leaf-promotion evidence. It does not project into consumers.
+		// Issue #784 adds the owner-only raw SHIP/SPINE read helpers that the
+		// inbound value read below uses. They do not project into consumers.
 		"cmd/gateway/leaf_promotion_live_source.go": false,
 		// Issue #1692 adds the owner-side read of the inbound eeBUS heating
 		// values. It is not a consumer projection.

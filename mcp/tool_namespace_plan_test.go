@@ -50,9 +50,6 @@ func toolNamespacePlanRegistered(t *testing.T) map[string]bool {
 // caller's tool name against before dispatch.
 func toolNamespacePlanDispatched() []string {
 	names := []string{
-		synchronizedEvidenceCaptureToolName,
-		leafPromotionCaptureToolName,
-		m8SourceStateToolName,
 		SemanticSnapshotTool,
 		SemanticResourcesListTool,
 		SemanticTraverseTool,
@@ -124,7 +121,7 @@ func toolNamespacePlanDispatched() []string {
 	for _, spec := range eebusV1CommandSpecs {
 		names = append(names, strings.ReplaceAll(string(spec.tool), ".", "_"))
 	}
-	return append(names, m8SourceToolNamesV1...)
+	return names
 }
 
 func toolNamespacePlanReadDoc(t *testing.T) []toolNamespacePlanRow {
@@ -223,11 +220,6 @@ func TestToolNamespacePlanCoversEveryRegisteredTool(t *testing.T) {
 		t.Fatal("namespace plan check enumerated nothing")
 	}
 	inventoryMust(t, toolNamespacePlanCheck(registered, dispatched, rows))
-	for _, name := range []string{leafPromotionCaptureToolName, m8SourceStateToolName} {
-		if !strings.HasPrefix(name, "helianthus_v1_") {
-			t.Fatalf("host tool %q is outside the host namespace", name)
-		}
-	}
 	t.Logf("checked %d registered tools, %d dispatched names, %d plan rows", len(registered), len(dispatched), len(rows))
 }
 
@@ -273,7 +265,7 @@ func TestToolNamespacePlanRejectsDeviations(t *testing.T) {
 		},
 		"dispatched_constant_unregistered": func() (map[string]bool, []string, []toolNamespacePlanRow) {
 			r := cloneRegistered()
-			delete(r, m8SourceStateToolName)
+			delete(r, RuntimeControlGetTool)
 			return r, dispatched, rows
 		},
 		"dispatched_helper_constant_unregistered": func() (map[string]bool, []string, []toolNamespacePlanRow) {
@@ -283,7 +275,7 @@ func TestToolNamespacePlanRejectsDeviations(t *testing.T) {
 		},
 		"row_missing": func() (map[string]bool, []string, []toolNamespacePlanRow) {
 			out := cloneRows()
-			i := rowIndex(leafPromotionCaptureToolName)
+			i := rowIndex(RuntimeControlListTool)
 			return registered, dispatched, append(out[:i], out[i+1:]...)
 		},
 		"row_duplicate": func() (map[string]bool, []string, []toolNamespacePlanRow) {
@@ -291,7 +283,7 @@ func TestToolNamespacePlanRejectsDeviations(t *testing.T) {
 		},
 		"row_name_unregistered": func() (map[string]bool, []string, []toolNamespacePlanRow) {
 			out := cloneRows()
-			out[rowIndex(m8SourceStateToolName)].name = "helianthus_v1_unregistered_get"
+			out[rowIndex(RuntimeControlGetTool)].name = "helianthus_v1_unregistered_get"
 			return registered, dispatched, out
 		},
 		"row_prefix": func() (map[string]bool, []string, []toolNamespacePlanRow) {
