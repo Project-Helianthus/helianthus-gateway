@@ -69,15 +69,16 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 		t.Fatalf("factory ownership: lent=%t error=%v", lent, err)
 	}
 
-	previousEvidence := currentIdentificationEvidenceStore()
-	identificationEvidenceSharedStore(t)
-	lentEvidence := currentIdentificationEvidenceStore()
-	t.Cleanup(func() { publishIdentificationEvidenceStore(previousEvidence) })
+	lentEvidence := identificationEvidenceFixture(t)
+	lentStore := gatewaycore.NewBusObservabilityStore(cfg)
+	t.Cleanup(func() { _ = lentStore.Close() })
+	lentStore.SetLentIdentificationEvidence(lentEvidence)
+	retainedLentEvidence := lentStore.IdentificationEvidence()
 	observer := cfg.BusConfig.Observer
 	store, dedup, err := wireObserveFirstObservers(&cfg)
 	if err != nil || !store.HasOwnedBusSource() || dedup != nil || store.EvidenceBuffer() != nil ||
 		cfg.BusConfig.Observer != observer || cfg.WatchEfficiencyObserver != nil ||
-		currentIdentificationEvidenceStore() != lentEvidence || shouldStartPassiveObserveFirst(cfg) {
+		!reflect.DeepEqual(lentStore.IdentificationEvidence(), retainedLentEvidence) || shouldStartPassiveObserveFirst(cfg) {
 		t.Fatalf("owned composition installed a gateway observer: deduplicator=%v error=%v", dedup, err)
 	}
 

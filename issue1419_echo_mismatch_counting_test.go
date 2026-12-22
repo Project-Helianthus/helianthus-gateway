@@ -195,24 +195,25 @@ func TestEchoMismatchMixedSequenceAfterEscapePairCountsOnce(t *testing.T) {
 // suffix, and address- or serial-bearing labels.
 func TestAdaptermuxDiagnosticsExported(t *testing.T) {
 	t.Parallel()
-	store, _ := echoMismatchTestStore()
-	store.SetAdaptermuxDiagProvider(func() AdaptermuxDiagSnapshot {
-		return AdaptermuxDiagSnapshot{
-			InactiveReasonCounts:      map[string]uint64{"transaction_done": 11, "max_ownership": 12},
-			StaleActiveBytesDiscarded: 13,
-			InterWriteDrainTotal:      14,
-			ForeignInitiatorReleases:  15,
-			EscapePairLeadFailures:    16,
-			EscapePairSuffixFailures:  17,
-		}
+	testBusObservabilityRoutes(t, func(t *testing.T, store *BusObservabilityStore) {
+		store.SetAdaptermuxDiagProvider(func() AdaptermuxDiagSnapshot {
+			return AdaptermuxDiagSnapshot{
+				InactiveReasonCounts:      map[string]uint64{"transaction_done": 11, "max_ownership": 12},
+				StaleActiveBytesDiscarded: 13,
+				InterWriteDrainTotal:      14,
+				ForeignInitiatorReleases:  15,
+				EscapePairLeadFailures:    16,
+				EscapePairSuffixFailures:  17,
+			}
+		})
+		metricLine(t, store, `ebus_adaptermux_transaction_endings_total{reason="transaction_done"}`, "11")
+		metricLine(t, store, `ebus_adaptermux_transaction_endings_total{reason="max_ownership"}`, "12")
+		metricLine(t, store, `ebus_adaptermux_stale_active_bytes_discarded_total`, "13")
+		metricLine(t, store, `ebus_adaptermux_inter_write_drained_bytes_total`, "14")
+		metricLine(t, store, `ebus_adaptermux_foreign_initiator_releases_total`, "15")
+		metricLine(t, store, `ebus_adaptermux_escape_pair_verify_failures_total{step="lead"}`, "16")
+		metricLine(t, store, `ebus_adaptermux_escape_pair_verify_failures_total{step="suffix"}`, "17")
 	})
-	metricLine(t, store, `ebus_adaptermux_transaction_endings_total{reason="transaction_done"}`, "11")
-	metricLine(t, store, `ebus_adaptermux_transaction_endings_total{reason="max_ownership"}`, "12")
-	metricLine(t, store, `ebus_adaptermux_stale_active_bytes_discarded_total`, "13")
-	metricLine(t, store, `ebus_adaptermux_inter_write_drained_bytes_total`, "14")
-	metricLine(t, store, `ebus_adaptermux_foreign_initiator_releases_total`, "15")
-	metricLine(t, store, `ebus_adaptermux_escape_pair_verify_failures_total{step="lead"}`, "16")
-	metricLine(t, store, `ebus_adaptermux_escape_pair_verify_failures_total{step="suffix"}`, "17")
 }
 
 // Kills: a suppressed byte-less re-emit still booking the attempt in the

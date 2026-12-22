@@ -153,7 +153,7 @@ func buildWireTimingReferenceArtifactFromProxyLog(proxyLogPath string) (wireTimi
 			busySecondsTotal += duration
 		}
 
-		family := classifyFamily(request)
+		family := fmt.Sprintf("%02X%02X", request.Primary, request.Secondary)
 		if family == "" {
 			continue
 		}

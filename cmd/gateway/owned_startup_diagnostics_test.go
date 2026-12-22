@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"maps"
 	"testing"
 	"time"
 
@@ -14,9 +15,11 @@ func TestOwnedStartupDiagnosticsRecordObservedSelection(t *testing.T) {
 	cfg := rccOwnedConfig()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	store := newOwnedHeatingObservability(cfg, &recordedBusDocuments{})
+	t.Cleanup(func() { _ = store.Close() })
 	diagnostics := newOwnedStartupDiagnostics(
 		startupSourceSelection{metrics: metrics, artifactBuilder: artifact},
-		gatewaycore.NewBusObservabilityStore(cfg), ctx, 1,
+		store, ctx, 1,
 	)
 	at := time.Unix(1, 2000000)
 	diagnostics.WarmupStarted(1, at)
@@ -54,7 +57,8 @@ func TestOwnedStartupDiagnosticsRecordObservedSelection(t *testing.T) {
 
 func TestOwnedStartupDiagnosticsKeepsExplicitSourceOutsideProbeOverlay(t *testing.T) {
 	cfg := rccOwnedConfig()
-	store := gatewaycore.NewBusObservabilityStore(cfg)
+	store := newOwnedHeatingObservability(cfg, &recordedBusDocuments{})
+	t.Cleanup(func() { _ = store.Close() })
 	metrics := gatewaycore.NewStartupSourceSelectionMetrics()
 	artifact := gatewaycore.NewSourceSelectionArtifactBuilder("enh")
 	artifact.SetExplicitSource(0x31)
@@ -87,5 +91,36 @@ func TestOwnedStartupDiagnosticsKeepsExplicitSourceOutsideProbeOverlay(t *testin
 	}
 	if view.Admission.Source != 0x31 || view.Admission.State != "degraded" || metrics.DegradedSinceMs.Value() != at.UnixMilli() {
 		t.Fatalf("advisory failure diagnostics changed: admission=%+v degraded_since_ms=%d", view.Admission, metrics.DegradedSinceMs.Value())
+	}
+}
+
+func TestOwnedStartupArtifactCountsObservedBaselineAddresses(t *testing.T) {
+	source := &recordedBusDocuments{}
+	store := newOwnedHeatingObservability(rccOwnedConfig(), source)
+	t.Cleanup(func() { _ = store.Close() })
+	artifact := gatewaycore.NewSourceSelectionArtifactBuilder("enh")
+	wireSourceSelectionBaselineEvidence(artifact, store)
+
+	before, _, err := artifact.Emit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty := map[string]int{"04": 0, "08": 0, "15": 0, "26": 0, "EC": 0, "F6": 0}
+	if got := before.Discovery.PerBaselineAddressEvidenceCounts; !maps.Equal(got, empty) {
+		t.Fatalf("baseline counts before traffic = %v; want %v", got, empty)
+	}
+
+	source.capture.Messages = []gatewaycore.BusMessageRecord{
+		{Source: 0x08, Target: 0x15},
+		{Source: 0x26, Target: 0x08},
+		{Source: 0x20, Target: 0x21},
+	}
+	after, _, err := artifact.Emit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{"04": 0, "08": 2, "15": 1, "26": 1, "EC": 0, "F6": 0}
+	if got := after.Discovery.PerBaselineAddressEvidenceCounts; !maps.Equal(got, want) {
+		t.Fatalf("baseline counts after traffic = %v; want %v", got, want)
 	}
 }
