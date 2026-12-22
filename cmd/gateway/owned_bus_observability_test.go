@@ -474,6 +474,30 @@ func checkMixedRequests(t *testing.T, ctx context.Context, host *gatewayHost, ow
 				}
 			})
 		}
+		t.Run(order.name+" while events never pause", func(t *testing.T) {
+			previous := live.Snapshot().Summary.Messages.Count
+			delivered := 0
+			source.before = map[int]func(){}
+			// The request may read the bus three times; an unbounded one would
+			// meet an event before each of the further reads too.
+			for read := 1; read <= 8; read++ {
+				source.before[read] = func() {
+					write()
+					delivered++
+					waitOwnedBusRead(t, "passive event during the mixed request", func() bool {
+						return live.Snapshot().Summary.Messages.Count == previous+delivered
+					})
+				}
+			}
+			got := count(request(order.query))
+			if source.reads != 3 || delivered != 3 || got != previous+3 {
+				t.Fatalf("request served %d messages after %d bus reads and %d events; started at %d", got, source.reads, delivered, previous)
+			}
+			source.before = nil
+			if got := count(request(order.query)); got != previous+3 {
+				t.Fatalf("next request served %d messages, want %d", got, previous+3)
+			}
+		})
 	}
 }
 

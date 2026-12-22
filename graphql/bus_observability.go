@@ -2,7 +2,6 @@ package graphql
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"reflect"
 	"slices"
@@ -288,21 +287,23 @@ func (cache *busObservabilitySnapshotCache) Snapshot() *BusObservabilitySnapshot
 
 // captureWith retains the typed observation of the request together with the
 // values that read takes from another view of the same source. An observation
-// that arrives between the two provider reads would split them, so read runs
-// again beside the newer one until both provider reads agree. No resolver has
-// answered from the cache before that.
-func (cache *busObservabilitySnapshotCache) captureWith(ctx context.Context, read func()) {
+// that arrives between the two provider reads would split them, so read then
+// runs once more beside the newer one. It reports whether two provider reads
+// agreed around the last read. If not, the source changes faster than it can
+// be read and only the typed observation is of one moment.
+func (cache *busObservabilitySnapshotCache) captureWith(read func()) (agreed bool) {
 	cache.once.Do(func() {
 		cache.busObservation = observeBus(cache.builder)
-		for {
+		for range 2 {
 			read()
 			next := observeBus(cache.builder)
-			if ctx.Err() != nil || cache.sameObservation(next) {
+			if agreed = cache.sameObservation(next); agreed {
 				return
 			}
 			cache.busObservation = next
 		}
 	})
+	return agreed
 }
 
 // sameObservation ignores the two values that advance with the clock alone:

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"sync"
 
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
@@ -29,6 +30,8 @@ type namespaceViewSource struct {
 	// retained holds the member values this request captured, if any. Only the
 	// root record of a view carries it.
 	retained map[string]namespaceViewValue
+	// sole reports that no other instance declares this view root.
+	sole bool
 }
 
 type namespaceViewValue struct {
@@ -163,7 +166,7 @@ func namespaceViewFields(query, mutation gql.Fields, cut *tree.TreeCut, views []
 				}
 				for _, record := range d.View.Records {
 					if record.Name == d.View.Root {
-						return namespaceViewSource{cut: cut, ref: d.Ref, record: record}, nil
+						return namespaceViewSource{cut: cut, ref: d.Ref, record: record, sole: len(views) == 1}, nil
 					}
 				}
 				return nil, namespaceInvalid("view root is not declared")
@@ -395,37 +398,73 @@ func (s namespaceViewSource) read(ctx context.Context, f tree.ViewField, args []
 // view both answer from the same bus observations.
 var busViewRoots = [...]string{"bus_summary", "bus_messages", "bus_periodicity", "bus_identification_evidence"}
 
+// busViewRead is one bus member that an operation selects in the view.
+type busViewRead struct {
+	bound namespaceViewSource
+	field tree.ViewField
+	// supplied holds the inputs as a resolver receives them, args as the tree
+	// takes them.
+	supplied map[string]any
+	args     []tree.ViewArgument
+}
+
 // captureBusViewRequest makes one operation answer the typed bus roots and the
 // same members of the named view from one observation. The tree reads an
 // unpinned member again on every access, so the first of these fields to
 // resolve reads every selected view member beside the typed snapshot and the
-// others use what it retained. The query type belongs to one request.
+// others use what it retained. When the bus keeps changing during those reads,
+// the members are answered from the typed snapshot. The query type belongs to
+// one request.
 func captureBusViewRequest(query *gql.Object, view string) {
 	fields := query.Fields()
 	source := fields[view].Resolve
+	typed := map[string]gql.FieldResolveFn{}
+	for _, name := range busViewRoots {
+		if field := fields[name]; field != nil {
+			typed[name] = field.Resolve
+		}
+	}
 	retained := map[string]namespaceViewValue{}
+	var once sync.Once
 	capture := func(p gql.ResolveParams) {
-		cache := busObservabilitySnapshotCacheFromRoot(p.Info.RootValue)
-		if cache == nil {
-			return
-		}
-		reads := selectedBusViewReads(p, view, source)
-		if len(reads) == 0 {
-			return
-		}
-		cache.captureWith(p.Context, func() {
+		once.Do(func() {
+			cache := busObservabilitySnapshotCacheFromRoot(p.Info.RootValue)
+			if cache == nil {
+				return
+			}
+			reads := selectedBusViewReads(p, view, source)
+			if len(reads) == 0 {
+				return
+			}
+			agreed := cache.captureWith(func() {
+				for key, read := range reads {
+					retained[key], _ = read.bound.read(p.Context, read.field, read.args)
+				}
+			})
+			if agreed {
+				return
+			}
 			for key, read := range reads {
-				retained[key], _ = read()
+				held := retained[key]
+				if held.err != nil || !namespaceViewServed(held.value.Status) {
+					continue // no observation to replace
+				}
+				name := read.field.Name
+				if resolve := typed[name]; resolve != nil && read.bound.sole {
+					// The typed roots describe the only instance of the view.
+					p.Args = read.supplied
+					held.value.Encoded, held.err = typedBusViewMember(p, fields[name].Type, resolve)
+				} else {
+					held.err = errors.New("bus observations changed during every read")
+				}
+				retained[key] = held
 			}
 		})
 	}
-	for _, name := range busViewRoots {
-		if field := fields[name]; field != nil {
-			resolve := field.Resolve
-			field.Resolve = func(p gql.ResolveParams) (any, error) {
-				capture(p)
-				return resolve(p)
-			}
+	for name, resolve := range typed {
+		fields[name].Resolve = func(p gql.ResolveParams) (any, error) {
+			capture(p)
+			return resolve(p)
 		}
 	}
 	fields[view].Resolve = func(p gql.ResolveParams) (any, error) {
@@ -439,16 +478,77 @@ func captureBusViewRequest(query *gql.Object, view string) {
 	}
 }
 
+// typedBusViewMember encodes the answer of a typed bus root as a view member.
+// The typed roots and the view name and type their fields alike; decoding the
+// member still checks the value against the declared view.
+func typedBusViewMember(p gql.ResolveParams, typ gql.Type, resolve gql.FieldResolveFn) ([]byte, error) {
+	value, err := resolve(p)
+	if err != nil {
+		return nil, err
+	}
+	record, err := typedBusViewValue(p, typ, value)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(record)
+}
+
+// typedBusViewValue completes a resolved value with every field of its type.
+func typedBusViewValue(p gql.ResolveParams, typ gql.Type, value any) (any, error) {
+	if required, ok := typ.(*gql.NonNull); ok {
+		typ = required.OfType
+	}
+	held := reflect.ValueOf(value)
+	if !held.IsValid() || held.Kind() == reflect.Pointer && held.IsNil() {
+		return nil, nil
+	}
+	switch typ := typ.(type) {
+	case *gql.List:
+		items := make([]any, held.Len())
+		for i := range items {
+			item, err := typedBusViewValue(p, typ.OfType, held.Index(i).Interface())
+			if err != nil {
+				return nil, err
+			}
+			items[i] = item
+		}
+		return items, nil
+	case *gql.Object:
+		record := map[string]any{}
+		for name, field := range typ.Fields() {
+			resolve := field.Resolve
+			if resolve == nil {
+				resolve = gql.DefaultResolveFn
+			}
+			p.Source, p.Args, p.Info.FieldName = value, nil, name
+			member, err := resolve(p)
+			if err != nil {
+				return nil, err
+			}
+			if record[name], err = typedBusViewValue(p, field.Type, member); err != nil {
+				return nil, err
+			}
+		}
+		return record, nil
+	case gql.Leaf:
+		return typ.Serialize(value), nil
+	}
+	return nil, namespaceInvalid("typed bus field has no view form: " + typ.String())
+}
+
 // selectedBusViewReads collects the bus members that the operation selects in
 // the view, by the key under which their resolvers look them up. A selection
 // that a directive later skips is read and not used.
-func selectedBusViewReads(p gql.ResolveParams, view string, source gql.FieldResolveFn) map[string]func() (namespaceViewValue, bool) {
-	reads := map[string]func() (namespaceViewValue, bool){}
+func selectedBusViewReads(p gql.ResolveParams, view string, source gql.FieldResolveFn) map[string]busViewRead {
+	reads := map[string]busViewRead{}
 	operation, ok := p.Info.Operation.(*ast.OperationDefinition)
 	if !ok {
 		return reads
 	}
-	namespaceSelectedFields(operation.SelectionSet, p.Info.Fragments, func(root *ast.Field) {
+	// Selections of one instance share their reads, so a fragment that several
+	// of them spread is walked once for all.
+	walked := map[tree.Ref]map[string]bool{}
+	namespaceSelectedFields(operation.SelectionSet, p.Info.Fragments, map[string]bool{}, func(root *ast.Field) {
 		if root.Name.Value != view {
 			return
 		}
@@ -462,7 +562,10 @@ func selectedBusViewReads(p gql.ResolveParams, view string, source gql.FieldReso
 		if !ok {
 			return
 		}
-		namespaceSelectedFields(root.SelectionSet, p.Info.Fragments, func(selected *ast.Field) {
+		if walked[bound.ref] == nil {
+			walked[bound.ref] = map[string]bool{}
+		}
+		namespaceSelectedFields(root.SelectionSet, p.Info.Fragments, walked[bound.ref], func(selected *ast.Field) {
 			if !slices.Contains(busViewRoots[:], selected.Name.Value) {
 				return
 			}
@@ -478,9 +581,7 @@ func selectedBusViewReads(p gql.ResolveParams, view string, source gql.FieldReso
 				if err != nil {
 					continue
 				}
-				reads[namespaceViewReadKey(bound.ref, f.Name, args)] = func() (namespaceViewValue, bool) {
-					return bound.read(p.Context, f, args)
-				}
+				reads[namespaceViewReadKey(bound.ref, f.Name, args)] = busViewRead{bound, f, supplied, args}
 			}
 		})
 	})
@@ -488,8 +589,9 @@ func selectedBusViewReads(p gql.ResolveParams, view string, source gql.FieldReso
 }
 
 // namespaceSelectedFields visits the fields of a selection set, including
-// those that its fragments contribute.
-func namespaceSelectedFields(set *ast.SelectionSet, fragments map[string]ast.Definition, visit func(*ast.Field)) {
+// those that its fragments contribute. A named fragment contributes the same
+// fields wherever it is spread, so one already in walked is not entered again.
+func namespaceSelectedFields(set *ast.SelectionSet, fragments map[string]ast.Definition, walked map[string]bool, visit func(*ast.Field)) {
 	if set == nil {
 		return
 	}
@@ -498,10 +600,12 @@ func namespaceSelectedFields(set *ast.SelectionSet, fragments map[string]ast.Def
 		case *ast.Field:
 			visit(selected)
 		case *ast.InlineFragment:
-			namespaceSelectedFields(selected.SelectionSet, fragments, visit)
+			namespaceSelectedFields(selected.SelectionSet, fragments, walked, visit)
 		case *ast.FragmentSpread:
-			if fragment, ok := fragments[selected.Name.Value].(*ast.FragmentDefinition); ok {
-				namespaceSelectedFields(fragment.SelectionSet, fragments, visit)
+			name := selected.Name.Value
+			if fragment, ok := fragments[name].(*ast.FragmentDefinition); ok && !walked[name] {
+				walked[name] = true
+				namespaceSelectedFields(fragment.SelectionSet, fragments, walked, visit)
 			}
 		}
 	}
@@ -529,8 +633,7 @@ func namespaceArgument(field *ast.Field, name string, scalar *gql.Scalar, variab
 // null propagation applies as for any other required value. A status the engine
 // does not know is treated as unavailable.
 func (s namespaceViewSource) member(f tree.ViewField, value tree.Value) (any, error) {
-	switch value.Status {
-	case tree.StatusCurrent, tree.StatusLiveOnly, tree.StatusChanged:
+	if namespaceViewServed(value.Status) {
 		return s.decode(f, value.Encoded)
 	}
 	if f.Type.Nullable {
@@ -541,6 +644,10 @@ func (s namespaceViewSource) member(f tree.ViewField, value tree.Value) (any, er
 		detail += ", instance " + value.Instance.Name
 	}
 	return nil, namespaceError{err: errors.New(detail), code: "unavailable"}
+}
+
+func namespaceViewServed(status tree.Status) bool {
+	return status == tree.StatusCurrent || status == tree.StatusLiveOnly || status == tree.StatusChanged
 }
 
 func (s namespaceViewSource) decode(f tree.ViewField, encoded []byte) (any, error) {
