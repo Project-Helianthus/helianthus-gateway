@@ -21,6 +21,8 @@ import (
 	"github.com/Project-Helianthus/helianthus-ebusreg/router"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/rpcsource"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
+	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
 type Registry interface {
@@ -490,6 +492,10 @@ const (
 	toolPlanesListV1Name             = "ebus_v1_registry_planes_list"
 	toolMethodsListV1Name            = "ebus_v1_registry_methods_list"
 	toolInvokeV1Name                 = "ebus_v1_rpc_invoke"
+
+	// Driver methods that write time programs, called through driver_method_call.
+	driverMethodSetZoneTimeProgram = "ebus_v1_semantic_schedules_set_zone_time_program"
+	driverMethodSetDhwTimeProgram  = "ebus_v1_semantic_schedules_set_dhw_time_program"
 
 	methodMutabilityUnknown  = "unknown"
 	methodMutabilityReadOnly = "read_only"
@@ -1074,6 +1080,9 @@ func (s *Server) handleToolsCall(ctx context.Context, params json.RawMessage) (a
 	case driverMemberGetTool:
 		return treeToolResult(s.readDriverMember(ctx, rawCall, hasDuplicateKeys)), nil
 	case driverMethodCallTool:
+		if err := requireTimeProgramSlotTimes(rawCall.Arguments); err != nil {
+			return treeToolResult(nil, err), nil
+		}
 		return treeToolResult(s.callDriverMethod(ctx, rawCall, hasDuplicateKeys)), nil
 	}
 	if isRuntimeControlTool(rawCall.Name) {
@@ -1308,6 +1317,51 @@ func (s *Server) handleToolsCall(ctx context.Context, params json.RawMessage) (a
 	default:
 		return nil, rpcErrorInvalidParams(fmt.Sprintf("unknown tool %q", call.Name))
 	}
+}
+
+// requireTimeProgramSlotTimes refuses a driver call that writes a time program
+// with a slot whose start or end time is omitted or null. The driver method
+// decodes such a field as zero and would write it as a real time.
+func requireTimeProgramSlotTimes(arguments json.RawMessage) error {
+	var call struct {
+		Key   driver.MemberKey `json:"key"`
+		Input []byte           `json:"input"`
+	}
+	if err := json.Unmarshal(arguments, &call); err != nil {
+		return nil // callDriverMethod decodes the same members and reports the error.
+	}
+	switch call.Key.Local {
+	case driverMethodSetZoneTimeProgram, driverMethodSetDhwTimeProgram:
+	default:
+		return nil
+	}
+	var program struct {
+		Slots []struct {
+			StartHour   *int `json:"start_hour"`
+			StartMinute *int `json:"start_minute"`
+			EndHour     *int `json:"end_hour"`
+			EndMinute   *int `json:"end_minute"`
+		} `json:"slots"`
+	}
+	if err := json.Unmarshal(call.Input, &program); err != nil {
+		return &semreg.Error{ID: semreg.InvalidValue, Detail: "invalid time program input"}
+	}
+	for i, slot := range program.Slots {
+		for _, field := range []struct {
+			name  string
+			value *int
+		}{
+			{"start_hour", slot.StartHour},
+			{"start_minute", slot.StartMinute},
+			{"end_hour", slot.EndHour},
+			{"end_minute", slot.EndMinute},
+		} {
+			if field.value == nil {
+				return &semreg.Error{ID: semreg.MissingMember, Detail: fmt.Sprintf("slot %d: %s", i, field.name)}
+			}
+		}
+	}
+	return nil
 }
 
 // intFromFloat converts a float64 to int, returning false if the value has a
