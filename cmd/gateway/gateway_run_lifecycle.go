@@ -67,9 +67,7 @@ func runGatewayLifecycle(ctx context.Context, cfg ebusgateway.Config) (result er
 	}
 	// The consumers that live across eBUS generations have one owner; the
 	// generation tasks below reach them only through its methods.
-	retainedOptions := api.retainedConsumerOptions()
-	retainedOptions.LeafCaptureStateRoot = cfg.EEBusConfig.StateRoot
-	retained, err := newRetainedEBusConsumers(ctx, retainedOptions)
+	retained, err := newRetainedEBusConsumers(ctx, api.retainedConsumerOptions())
 	if err != nil {
 		return err
 	}

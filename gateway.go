@@ -41,9 +41,6 @@ func New(ctx context.Context, cfg Config) (*Gateway, error) {
 	if err := ValidateStartupAdmissionStability(cfg.StateMinStabilitySeconds); err != nil {
 		return nil, fmt.Errorf("validate gateway config: %w", err)
 	}
-	if err := ValidateSynchronizedEvidenceConfig(cfg); err != nil {
-		return nil, fmt.Errorf("validate gateway config: %w", err)
-	}
 
 	transportLayer, closeFn, err := resolveTransport(ctx, cfg)
 	if err != nil {

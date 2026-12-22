@@ -211,12 +211,6 @@ func bindFlags(fs *flag.FlagSet, cfg *ebusgateway.Config) *gatewayFlagInputs {
 	})
 	bindEEBusFlags(fs, cfg)
 	bindM2MGraphQLFlags(fs, cfg)
-	fs.BoolVar(
-		&cfg.EvidenceOneShotEnabled,
-		"synchronized-evidence-one-shot-enabled",
-		cfg.EvidenceOneShotEnabled,
-		"enable the fixed owner-only synchronized evidence one-shot control",
-	)
 	fs.IntVar(&cfg.QueueCapacity, "queue-capacity", cfg.QueueCapacity, "bus queue capacity (0 uses protocol default)")
 	fs.BoolVar(&cfg.ScanOnStart, "scan", cfg.ScanOnStart, "scan bus on startup")
 	fs.DurationVar(&cfg.ScanTimeout, "scan-timeout", cfg.ScanTimeout, "startup scan timeout")

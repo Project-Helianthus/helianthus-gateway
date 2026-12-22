@@ -40,11 +40,8 @@ read handle must not be replaced by a new empty history on each generation.
 | Shell read handle | Process composition retains a read-only handle to eBUS-owned snapshots | Return detached copies with zero acquisition I/O while absent, stopped, failed or closing. No dial, probe, reconnect, scan, device read/write, subscription creation or generation activation on read. |
 | Derived freshness/availability | Existing projection owner | Evaluate age/status separately from capture. Preserve current periodicity expiry semantics; a changed derived view must not rewrite stored capture facts. |
 | Mixed-protocol metrics and semantic metric callbacks | Gateway | Keep Modbus/eeBUS diagnostics and detached semantic metrics available independently of eBUS. Split native storage from this facade before relocating constructors; do not move the entire observability object wholesale. |
-| Synchronized evidence `FileStore` | Gateway recorder | Keep mixed-source storage, quota, retention and recovery gateway-owned. A later native acquisition adapter does not transfer FileStore ownership or create a live bridge. |
 | Semantic values, native registry admission and shadow state | Their existing owners | Retained raw evidence does not requalify devices, select a source, restore admission or make stale values current. Preserve partial last-known-good fields under their existing identity/age rules. |
 
-The FileStore boundary follows the inventory and
-[synchronized evidence runtime](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/synchronized_evidence_runtime.go).
 No new lifecycle manager, descriptor evidence hook, receipt, idempotency ledger,
 principal boundary or recovery subsystem is introduced. G5 D1–D5/O8 and their
 implementation remain J01–J17-owned. There are no new authorization gates before
@@ -96,7 +93,7 @@ retry alone does not establish a new observer session or authorize a writer.
 | Late/queued callback or cancellation race | Recheck original attachment at mutation; reject stale work even if transport is already closed. | Rejection changes no native record, count, last-seen, session or sequence. Do not replay through successor. | Dequeue code substitutes current correlation for the queued one. |
 | Close timeout/error / uncertain quiescence | Remain fenced; no successor writer until the lifecycle owner supplies its required proof. Report uncertainty, not success. | Detached reads keep historical provenance; closed transport is not inferred from a timeout. | A timeout is treated as close proof and G2 starts writing. |
 | Capacity / TTL eviction | Apply existing store-specific bounds, independently of STOP. | Removed entries are evicted; remaining records keep identity/order/time. Empty output alone cannot prove why history is absent. | A read reports evicted history as never observed or renumbers survivors. |
-| Process exit / new process | Memory history has no durability promise; native writers terminate with process ownership. | Do not claim continuity/restoration or infer new epoch admission from durable mixed-source bundles. | A FileStore bundle reopens live capture after process start. |
+| Process exit / new process | Memory history has no durability promise; native writers terminate with process ownership. | Do not claim continuity/restoration or infer new epoch admission from retained history. | A retained record reopens live capture after process start. |
 
 “Paused” describes capture eligibility while retained history may exist.
 “Closed” describes an attachment/worker's completed shutdown, not deletion or

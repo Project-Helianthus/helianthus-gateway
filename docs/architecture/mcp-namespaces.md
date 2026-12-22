@@ -18,7 +18,7 @@ forwarding name or deprecation window: a previous name is an unknown tool.
 | `eebus_v1_` | protocol-native: eeBUS | eeBUS runtime, pairing, sessions, services, topology, features and operator commands |
 | `modbus_v1_` | protocol-native: Modbus | Modbus raw reads, profile observations and device-family status reads |
 | `semantic_v1_` | protocol-neutral semantic | semantic reads that do not depend on the transport that produced the data |
-| `helianthus_v1_` | host | gateway-owned operator tools: evidence capture, leaf promotion capture and source-state reads |
+| `helianthus_v1_` | host | gateway-owned operator tools; none is registered |
 | `helianthus_runtime_` | host: runtime control | driver lifecycle reads and requests |
 
 No other prefix is admitted, and no tool name contains `experimental`.
@@ -153,9 +153,6 @@ The target name equals the current name unless the row says otherwise.
 | `helianthus_runtime_restart` | `helianthus_runtime_` | `helianthus_runtime_restart` |
 | `helianthus_runtime_start` | `helianthus_runtime_` | `helianthus_runtime_start` |
 | `helianthus_runtime_stop` | `helianthus_runtime_` | `helianthus_runtime_stop` |
-| `helianthus_v1_leaf_promotion_capture` | `helianthus_v1_` | `helianthus_v1_leaf_promotion_capture` |
-| `helianthus_v1_source_state_get` | `helianthus_v1_` | `helianthus_v1_source_state_get` |
-| `helianthus_v1_synchronized_evidence_capture` | `helianthus_v1_` | `helianthus_v1_synchronized_evidence_capture` |
 | `modbus_v1_fronius_sunspec_status_get` | `modbus_v1_` | `modbus_v1_fronius_sunspec_status_get` |
 | `modbus_v1_growatt_bms_rs485_status_get` | `modbus_v1_` | `modbus_v1_growatt_bms_rs485_status_get` |
 | `modbus_v1_growatt_protocol_ii_identity_get` | `modbus_v1_` | `modbus_v1_growatt_protocol_ii_identity_get` |

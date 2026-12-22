@@ -58,13 +58,12 @@ Owner: `gatewayProcessShell` in
   configuration before any side effect and registers the endpoint redaction as
   the first release.
 - Startup: `acquireResources` acquires, in order, the run configuration, the
-  semantic hub preflight, the release checker, the synchronized evidence
-  sidecar, the Portal contribution registry, the runtime state, the Portal
+  semantic hub preflight, the release checker, the Portal contribution
+  registry, the runtime state, the Portal
   configuration, the stale eeBUS operator socket clean-up, the managed
   sidecars, the eBUS driver, the runtime control and the retained EVSE owner.
-  `acquireEEBusSurfaces` then creates the eeBUS adapter and admin handler and
-  configures the synchronized evidence sidecar.
-- Defaults: an absent synchronized evidence sidecar or retained EVSE owner
+  `acquireEEBusSurfaces` then creates the eeBUS adapter and admin handler.
+- Defaults: an absent retained EVSE owner
   registers no release; an unavailable eBUS control service or a driver that is
   not running is logged and is not a process failure.
 - Failure isolation: the first failed acquisition stops the startup with its
@@ -171,20 +170,19 @@ order. Optional releases are registered only when their resource exists.
 
 | Registration | Release | Registered by | Effect |
 | --- | --- | --- | --- |
-| 1 | 14 | process shell | endpoint redaction of the process result |
-| 2 | 13 | process shell | close the synchronized evidence sidecar (optional) |
-| 3 | 12 | process shell | stop the runtime state |
-| 4 | 11 | process shell | close the Portal configuration |
-| 5 | 10 | process shell | shut down the eBUS driver, joining the stop errors of the managed sidecars |
-| 6 | 9 | process shell | close the runtime-control admission and native resources |
-| 7 | 8 | process shell | close the retained EVSE owner (optional) |
-| 8 | 7 | `runGatewayLifecycle` | close the M2M sidecar (optional) |
-| 9 | 6 | API composition | write the final source-selection artifact |
-| 10 | 5 | API composition | stop the transport watch (with bus observability) |
-| 11 | 4 | API composition | close the gateway |
-| 12 | 3 | API composition | cancel the control-plane context |
-| 13 | 2 | API composition | consumer shutdown: transport watch, retirement, HTTP drain, listener, deduplicator, reconstructor, bus observability, mDNS |
-| 14 | 1 | `runGatewayLifecycle` | close the runtime-control admission and join the generation tasks |
+| 1 | 13 | process shell | endpoint redaction of the process result |
+| 2 | 12 | process shell | stop the runtime state |
+| 3 | 11 | process shell | close the Portal configuration |
+| 4 | 10 | process shell | shut down the eBUS driver, joining the stop errors of the managed sidecars |
+| 5 | 9 | process shell | close the runtime-control admission and native resources |
+| 6 | 8 | process shell | close the retained EVSE owner (optional) |
+| 7 | 7 | `runGatewayLifecycle` | close the M2M sidecar (optional) |
+| 8 | 6 | API composition | write the final source-selection artifact |
+| 9 | 5 | API composition | stop the transport watch (with bus observability) |
+| 10 | 4 | API composition | close the gateway |
+| 11 | 3 | API composition | cancel the control-plane context |
+| 12 | 2 | API composition | consumer shutdown: transport watch, retirement, HTTP drain, listener, deduplicator, reconstructor, bus observability, mDNS |
+| 13 | 1 | `runGatewayLifecycle` | close the runtime-control admission and join the generation tasks |
 
 The consumer shutdown steps are detailed in
 [gateway consumer shutdown](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/architecture/gateway-consumer-shutdown.md).

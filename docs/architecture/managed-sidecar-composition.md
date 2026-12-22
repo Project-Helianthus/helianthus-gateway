@@ -33,14 +33,6 @@ the runtime control service, and its shutdown remains in reverse acquisition
 order. Native sidecar work and consumer leases belong to their managed
 generations rather than duplicate eager shutdown calls.
 
-Synchronized evidence and leaf-promotion capture retain shell-facing bindings,
-not native generation pointers. Each capture resolves the currently admitted
-eeBUS generation and fails closed while none is admitted. Synchronized evidence
-configuration remains one-shot; later START and RESTART need no reconfiguration.
-Leaf-promotion checkpoint-store construction remains lazy. Proven: construction
-errors and nil constructor results fail closed with `ACQUISITION_FAILED` and
-log a diagnostic identifying the construction failure.
-
 The offline Modbus RTU gate includes the `TestM06` composition fixtures alongside
 `TestM04` and the existing gateway fixtures, followed by the native
 `TestRTUProduction` conformance tests. Gate selection is independent of results.

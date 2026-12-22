@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"testing/iotest"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
@@ -58,19 +57,6 @@ func observeProcessShellSteps(t *testing.T) *processShellTrace {
 	return trace
 }
 
-// useFullBuildIdentity gives the process a release version and a full build
-// revision, which the synchronized evidence recorder requires.
-func useFullBuildIdentity(t *testing.T) {
-	t.Helper()
-	originalVersion, originalID := buildVersion, buildID
-	release, revision, ok := strings.Cut(synchronizedEvidenceTestVersion, "+git.")
-	if !ok {
-		t.Fatalf("evidence test version has no build revision: %q", synchronizedEvidenceTestVersion)
-	}
-	buildVersion, buildID = release, revision
-	t.Cleanup(func() { buildVersion, buildID = originalVersion, originalID })
-}
-
 func requireProcessShellSteps(t *testing.T, label string, got, want []string) {
 	t.Helper()
 	if !reflect.DeepEqual(got, want) {
@@ -84,7 +70,6 @@ var processShellAcquisitionOrder = []string{
 	"run configuration",
 	"semantic hub preflight",
 	"release checker",
-	"synchronized evidence sidecar",
 	"portal contribution registry",
 	"runtime state",
 	"portal configuration",
@@ -95,7 +80,6 @@ var processShellAcquisitionOrder = []string{
 	"retained EVSE owner",
 	"eeBUS adapter",
 	"eeBUS admin handler",
-	"evidence configuration",
 }
 
 // apiCompositionAcquisitionOrder is the process-owned API startup order.
@@ -112,20 +96,18 @@ func processAcquisitionOrder(composition ...string) []string {
 }
 
 // The complete process, with every optional resource the in-process harness
-// can provide (synchronized evidence sidecar, retained EVSE owner, bus
+// can provide (retained EVSE owner, bus
 // observability, static seed), acquires the shell resources and builds the API
 // composition in order, registers each release right after its acquisition and
 // releases them last in, first out. The HTTP control plane starts before the
 // generation tasks are registered and bound, and its context is canceled only
 // after the generation tasks have joined and the consumers have closed.
 func TestGatewayProcessShellShutdownSequenceThroughLifecycle(t *testing.T) {
-	useFullBuildIdentity(t)
 	trace := observeProcessShellSteps(t)
 	result := runRCCLifecycle(t, rccLifecycleOptions{
 		dial: rccDialHealthyAfterRelease, scanOnStart: true, cancelAt: "background", releaseDialAtHTTP: true,
 		observability: true,
 		configure: func(cfg *ebusgateway.Config) {
-			cfg.EvidenceRecorderConfig = enabledSynchronizedEvidenceConfig(t)
 			cfg.ModbusTCPConfig.TeslaGen3HSC = teslaRetainedConfig()
 			cfg.EnableStaticSeedTable = true
 		},
@@ -138,8 +120,6 @@ func TestGatewayProcessShellShutdownSequenceThroughLifecycle(t *testing.T) {
 		"acquire:run configuration",
 		"acquire:semantic hub preflight",
 		"acquire:release checker",
-		"acquire:synchronized evidence sidecar",
-		"register:synchronized evidence sidecar",
 		"acquire:portal contribution registry",
 		"acquire:runtime state",
 		"register:runtime state",
@@ -157,7 +137,6 @@ func TestGatewayProcessShellShutdownSequenceThroughLifecycle(t *testing.T) {
 		"register:retained EVSE owner",
 		"acquire:eeBUS adapter",
 		"acquire:eeBUS admin handler",
-		"acquire:evidence configuration",
 		"register:transport watch",
 		"acquire:graphql builder",
 		"acquire:semantic runtime",
@@ -180,7 +159,6 @@ func TestGatewayProcessShellShutdownSequenceThroughLifecycle(t *testing.T) {
 		"release:final source-selection artifact",
 		"release:portal configuration",
 		"release:runtime state",
-		"release:synchronized evidence sidecar",
 		"release:endpoint redaction",
 	})
 	// The RCC harness records the HTTP shell start before any generation task.
@@ -220,40 +198,13 @@ func TestGatewayProcessShellReleasesOnlyAcquiredResourcesOnFailure(t *testing.T)
 	t.Run("run configuration", func(t *testing.T) {
 		trace := observeProcessShellSteps(t)
 		result := runRCCLifecycle(t, rccLifecycleOptions{configure: func(cfg *ebusgateway.Config) {
-			cfg.EvidenceRecorderConfig.Enabled = true
-			cfg.EvidenceRecorderConfig.StateRoot = ""
+			cfg.PortalPV.SemanticEnabled = true
 		}})
-		if result.runErr == nil || !strings.HasPrefix(result.runErr.Error(), "validate synchronized evidence config: ") {
+		if result.runErr == nil || !strings.HasPrefix(result.runErr.Error(), "validate Portal PV configuration: ") {
 			t.Fatalf("run result = %v; want the run configuration error", result.runErr)
 		}
 		requireProcessShellSteps(t, "acquisitions", trace.phase("acquire"), []string{"run configuration"})
 		requireProcessShellSteps(t, "releases", trace.phase("release"), []string{"endpoint redaction"})
-	})
-	t.Run("evidence configuration", func(t *testing.T) {
-		useFullBuildIdentity(t)
-		original := synchronizedEvidenceEntropy
-		synchronizedEvidenceEntropy = iotest.ErrReader(errors.New("entropy unavailable"))
-		t.Cleanup(func() { synchronizedEvidenceEntropy = original })
-		trace := observeProcessShellSteps(t)
-		result := runRCCLifecycle(t, rccLifecycleOptions{configure: func(cfg *ebusgateway.Config) {
-			cfg.EvidenceRecorderConfig = enabledSynchronizedEvidenceConfig(t)
-			cfg.ModbusTCPConfig.TeslaGen3HSC = teslaRetainedConfig()
-		}})
-		if result.runErr == nil || result.runErr.Error() != "configure synchronized evidence sidecar: initialize synchronized evidence pseudonym key" {
-			t.Fatalf("run result = %v; want the evidence configuration error", result.runErr)
-		}
-		requireProcessShellSteps(t, "acquisitions", trace.phase("acquire"), processShellAcquisitionOrder)
-		requireProcessShellSteps(t, "releases", trace.phase("release"), []string{
-			"retained EVSE owner",
-			"runtime control",
-			"sidecar manager",
-			"semreg host",
-			"final source-selection artifact",
-			"portal configuration",
-			"runtime state",
-			"synchronized evidence sidecar",
-			"endpoint redaction",
-		})
 	})
 }
 
