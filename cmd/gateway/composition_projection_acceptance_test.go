@@ -35,6 +35,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -55,10 +56,10 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticview"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
-	modbus "github.com/Project-Helianthus/helianthus-modbus"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/operation"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/pv"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/storage"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/thermal"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/projection"
 )
@@ -66,11 +67,13 @@ import (
 const (
 	m57PVAsset      semreg.AssetID      = "asset:m57-pv-inverter"
 	m57ThermalAsset semreg.AssetID      = "asset:m57-thermal-system"
+	m57StorageAsset semreg.AssetID      = "asset:m57-storage-pack"
 	m57BaseURL                          = "http://gateway.m57.invalid"
 	m57ModeField    semreg.DefinitionID = "thermal.mode.system"
 	m57SetMode      semreg.DefinitionID = "thermal.operation.set_mode"
 	m57PowerField   semreg.DefinitionID = "pv.ac.aggregate_active_power"
 	m57TempField    semreg.DefinitionID = "pv.temperature.inverter"
+	m57ChargeField  semreg.DefinitionID = "storage.state.soc"
 )
 
 var m57Drivers = []runtimecontrol.DriverID{managedEEBusID, primaryEBusDriverID, managedGrowattID, managedSunSpecID}
@@ -137,29 +140,6 @@ func (m57Addr) String() string  { return "m57-control-plane" }
 type m57Closer struct{ starts, closes atomic.Int32 }
 
 func (c *m57Closer) Close() error { c.closes.Add(1); return nil }
-
-// m57GrowattEndpoint is the existing register fake with receipt instants on
-// the process clock, so the production provider (which evaluates at the wall
-// clock) sees current, monotonic native evidence across generations.
-type m57GrowattEndpoint struct {
-	*growattEndpointFake
-	start time.Time
-}
-
-func (e *m57GrowattEndpoint) Read(ctx context.Context, unit byte, request modbus.ReadRegistersRequest) (modbus.ReadRegistersResponse, modbus.RTUReadEvidence, error) {
-	response, evidence, err := e.growattEndpointFake.Read(ctx, unit, request)
-	if err == nil {
-		at := time.Now()
-		evidence.ReceiptWall, evidence.ReceivedAt = at.UTC(), at.Sub(e.start)
-	}
-	return response, evidence, err
-}
-
-func (e *m57GrowattEndpoint) closes() int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.closed
-}
 
 // --- synthetic publications -------------------------------------------------
 
@@ -374,6 +354,25 @@ func m57PVFacts(generation uint64, late bool) []m57Fact {
 	return []m57Fact{{field: m57PowerField, value: power}, {field: m57TempField, value: semreg.Value{Kind: semreg.ValueQuantity, Quantity: &semreg.Quantity{Number: semreg.Decimal{Coefficient: "31415", Exponent10: -2}, Unit: "unit.kelvin"}}, withheld: true}}
 }
 
+func m57StoragePublication() *m57Publication {
+	return &m57Publication{metadata: storage.Metadata(), validator: storage.New(), asset: m57StorageAsset, protocol: "modbus_rtu", clockEpoch: "clock:m57-storage", start: time.Now(),
+		services:     []semreg.DefinitionID{"storage.service.pack"},
+		capabilities: []m57Capability{{definition: "storage.capability.read.pack", service: "storage.service.pack"}}}
+}
+
+func m57Charge(percent uint64) semreg.Value {
+	return semreg.Value{Kind: semreg.ValueQuantity, Quantity: &semreg.Quantity{Number: semreg.Decimal{Coefficient: strconv.FormatUint(percent, 10), Exponent10: -2}, Unit: "unit.ratio"}}
+}
+
+// m57StorageFacts is one charge value per generation; a late publication
+// carries a sentinel that must never appear.
+func m57StorageFacts(generation uint64, late bool) []m57Fact {
+	if late {
+		return []m57Fact{{field: m57ChargeField, value: m57Charge(99)}}
+	}
+	return []m57Fact{{field: m57ChargeField, value: m57Charge(50 + generation)}}
+}
+
 func m57ThermalPublication() *m57Publication {
 	return &m57Publication{metadata: thermal.Metadata(), validator: thermal.New(), asset: m57ThermalAsset, protocol: "ebus.native", clockEpoch: "clock:m57-thermal", start: time.Now(),
 		services:     []semreg.DefinitionID{"thermal.service.system"},
@@ -394,6 +393,7 @@ func m57Mode(token string) []m57Fact {
 type m57Sidecar struct {
 	id           runtimecontrol.DriverID
 	publication  *m57Publication
+	facts        func(generation uint64, late bool) []m57Fact
 	constructErr error
 	// leaseErr refuses the shell lease after a successful native start, so the
 	// composition itself must stop the generation it started.
@@ -465,7 +465,7 @@ func (s *m57Sidecar) Start(context.Context) (uint64, error) {
 			handle, err = hub.Activate(s.handle, s.handle.Generation()+1)
 		}
 		if err == nil {
-			err = s.publication.publish(hub, handle, m57PVFacts(generation, false))
+			err = s.publication.publish(hub, handle, s.facts(generation, false))
 		}
 		if err != nil {
 			return 0, err
@@ -492,7 +492,7 @@ func (s *m57Sidecar) work(ctx context.Context, handle *semhub.Handle, generation
 	}
 	// A refresh racing withdrawal: it runs only after Stop fenced this
 	// generation, so the hub must refuse it.
-	err := s.publication.publish(s.hub.Load(), handle, m57PVFacts(generation, true))
+	err := s.publication.publish(s.hub.Load(), handle, s.facts(generation, true))
 	s.lateMu.Lock()
 	s.late = append(s.late, err)
 	s.lateMu.Unlock()
@@ -741,6 +741,7 @@ type m57Process struct {
 	client           *http.Client
 	operator         *m57Closer
 	sunspec          *m57Sidecar
+	storage          *m57Sidecar
 	eebus            *m57Sidecar
 	owner            *m57Owner
 	lookup           *m57Lookup
@@ -750,7 +751,6 @@ type m57Process struct {
 
 	mu      sync.Mutex
 	listens []string
-	growatt []*m57GrowattEndpoint
 	route   []semanticoperations.Config
 }
 
@@ -758,11 +758,11 @@ type m57Process struct {
 // replaces.
 func m57SaveSeams() func() {
 	release, polling, discovery, background, httpServer := startGatewayReleaseChecker, startVaillantSemanticPollingFn, startDiscoveryScanLoopFn, startBackgroundFullScanFn, startHTTPServerFn
-	options, started, descriptors, growatt := gatewayRuntimeControlOptionsFor, gatewayRuntimeControlStarted, gatewayManagedSidecarDescriptorsFor, openGrowattBMSRTUEndpoint
+	options, started, descriptors := gatewayRuntimeControlOptionsFor, gatewayRuntimeControlStarted, gatewayManagedSidecarDescriptorsFor
 	listen, operator, route := listenHTTPControlPlane, startEEBusOperatorEndpoint, gatewaySemanticOperationConfigFor
 	return func() {
 		startGatewayReleaseChecker, startVaillantSemanticPollingFn, startDiscoveryScanLoopFn, startBackgroundFullScanFn, startHTTPServerFn = release, polling, discovery, background, httpServer
-		gatewayRuntimeControlOptionsFor, gatewayRuntimeControlStarted, gatewayManagedSidecarDescriptorsFor, openGrowattBMSRTUEndpoint = options, started, descriptors, growatt
+		gatewayRuntimeControlOptionsFor, gatewayRuntimeControlStarted, gatewayManagedSidecarDescriptorsFor = options, started, descriptors
 		listenHTTPControlPlane, startEEBusOperatorEndpoint, gatewaySemanticOperationConfigFor = listen, operator, route
 	}
 }
@@ -773,7 +773,8 @@ func m57Start(t *testing.T, opts m57Options) *m57Process {
 	t.Helper()
 	env := newRCtlEnv(t)
 	p := &m57Process{t: t, env: env, done: make(chan error, 1), listener: newM57Listener(), operator: &m57Closer{}, owner: &m57Owner{}, lookup: &m57Lookup{}, thermal: m57ThermalPublication(),
-		sunspec: &m57Sidecar{id: managedSunSpecID, publication: m57PVPublication(), leaseErr: opts.sunspecLeaseErr},
+		sunspec: &m57Sidecar{id: managedSunSpecID, publication: m57PVPublication(), facts: m57PVFacts, leaseErr: opts.sunspecLeaseErr},
+		storage: &m57Sidecar{id: managedGrowattID, publication: m57StoragePublication(), facts: m57StorageFacts},
 		eebus:   &m57Sidecar{id: managedEEBusID, constructErr: opts.eebusConstructErr}}
 	p.client = &http.Client{Timeout: rctlBound, Transport: &http.Transport{DialContext: p.listener.dial, DisableKeepAlives: true}}
 
@@ -807,31 +808,28 @@ func m57Start(t *testing.T, opts m57Options) *m57Process {
 	startHTTPServerFn = nil
 	gatewayRuntimeControlOptionsFor = func(o gatewayRuntimeControlOptions) gatewayRuntimeControlOptions {
 		p.sunspec.hub.Store(o.Hub)
+		p.storage.hub.Store(o.Hub)
 		p.eebus.hub.Store(o.Hub)
 		return o
 	}
 	controlReady := make(chan *gatewayRuntimeControl, 1)
 	gatewayRuntimeControlStarted = func(control *gatewayRuntimeControl) { controlReady <- control }
-	// Replace only the inert SunSpec and eeBUS adapters; Growatt keeps its
-	// production factory. Dispositions stay those of the configuration.
+	// The three listed sidecars get synthetic publishers. The configuration
+	// enables no Modbus record, so the host holds none of these drivers.
 	gatewayManagedSidecarDescriptorsFor = func(descriptors []runtimecontrol.Descriptor) []runtimecontrol.Descriptor {
 		for i := range descriptors {
 			switch descriptors[i].DriverID {
 			case managedSunSpecID:
+				descriptors[i].Disposition = runtimecontrol.DispositionEnabled
 				descriptors[i].Adapter = p.sunspec.adapter()
+			case managedGrowattID:
+				descriptors[i].Disposition = runtimecontrol.DispositionEnabled
+				descriptors[i].Adapter = p.storage.adapter()
 			case managedEEBusID:
 				descriptors[i].Adapter = p.eebus.adapter()
 			}
 		}
 		return descriptors
-	}
-	growattClock := time.Now()
-	openGrowattBMSRTUEndpoint = func(modbus.RTUProductionConfig) (growattBMSRTUEndpoint, error) {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		endpoint := &m57GrowattEndpoint{growattEndpointFake: &growattEndpointFake{words: growattBMSProductionWords(), failAt: -1, mismatch: -1, generation: uint64(len(p.growatt) + 1)}, start: growattClock}
-		p.growatt = append(p.growatt, endpoint)
-		return endpoint, nil
 	}
 	listened := make(chan struct{}, 1)
 	listenHTTPControlPlane = func(network, address string) (net.Listener, error) {
@@ -880,8 +878,11 @@ func m57Start(t *testing.T, opts m57Options) *m57Process {
 	cfg.SemanticCachePath = filepath.Join(t.TempDir(), "cache.json")
 	cfg.HTTPAddr = "127.0.0.1:0"
 	cfg.MDNSAdvertise = false
+	// The adopted record selects every compiled driver.
 	cfg.PortalConfigRoot = t.TempDir()
-	cfg.ModbusTCPConfig = ebusgateway.ModbusTCPConfig{Enabled: true, Endpoint: "tcp://fixture.invalid:502", DialTimeout: time.Second, GrowattBMSRS485: growattProductionConfig()}
+	if err := os.WriteFile(filepath.Join(cfg.PortalConfigRoot, portalConfigRecordFile), m28Marshal(t, m28AdoptedRecord(true)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg.EEBusConfig.Enabled = true
 	cfg.EEBusConfig.StateRoot = t.TempDir()
 	if !cfg.M2MGraphQL.Disabled() || cfg.ProxyListenAddr != "" {
@@ -1289,7 +1290,7 @@ func (p *m57Process) stopAndRequireJoined() {
 	p.t.Helper()
 	hub := p.control.hub
 	p.stop()
-	for _, s := range []*m57Sidecar{p.sunspec, p.eebus} {
+	for _, s := range []*m57Sidecar{p.sunspec, p.storage, p.eebus} {
 		if s.running.Load() || s.workers.Load() != 0 {
 			p.t.Errorf("%s after shutdown: running=%t workers=%d", s.id, s.running.Load(), s.workers.Load())
 		}
@@ -1300,14 +1301,6 @@ func (p *m57Process) stopAndRequireJoined() {
 		// composition stops it directly; every exposed one is withdrawn first.
 		if s.leaseErr == nil && s.unwithdrawn.Load() != 0 {
 			p.t.Errorf("%s: %d native stops without a preceding composition withdrawal", s.id, s.unwithdrawn.Load())
-		}
-	}
-	p.mu.Lock()
-	endpoints := append([]*m57GrowattEndpoint(nil), p.growatt...)
-	p.mu.Unlock()
-	for i, endpoint := range endpoints {
-		if endpoint.closes() != 1 {
-			p.t.Errorf("Growatt endpoint %d closed %d times", i+1, endpoint.closes())
 		}
 	}
 	if p.env.background.Load() != 0 {
@@ -1382,9 +1375,8 @@ func TestM57ComposedDriversShareOneNorthboundPath(t *testing.T) {
 	}
 
 	// One already-defined value per available pack: Thermal through the
-	// admitted eBUS generation, Storage through the real Growatt driver on an
-	// ordinary MCP read, PV (with one explicitly withheld value) through the
-	// SunSpec managed start.
+	// admitted eBUS generation, Storage and PV (with one explicitly withheld
+	// value) through their managed starts.
 	ebus := p.ebusHandle()
 	if err := p.thermal.declare(p.control.hub, ebus, primaryEBusDriverID); err != nil {
 		t.Fatal(err)
@@ -1392,27 +1384,17 @@ func TestM57ComposedDriversShareOneNorthboundPath(t *testing.T) {
 	if err := p.thermal.publish(p.control.hub, ebus, m57Mode("off")); err != nil {
 		t.Fatal(err)
 	}
-	if result := p.tool(mcp.SemanticV1GrowattStorageCurrentGetTool, `{}`); result.isError {
-		t.Fatalf("Growatt storage read: %s %s", result.code, result.message)
-	}
-	storageAsset := semreg.AssetID(p.cfg.ModbusTCPConfig.GrowattBMSRS485.AssetID)
-	view := p.read(m57ThermalAsset, storageAsset, m57PVAsset)
+	view := p.read(m57ThermalAsset, m57StorageAsset, m57PVAsset)
 
 	thermalView := m57Asset(t, view, m57ThermalAsset)
 	p.requireAdmitted(thermalView, primaryEBusDriverID)
 	if d := m57Disposition(t, thermalView, m57ModeField); d.Outcome != projection.ProjectionExact || !reflect.DeepEqual(m57Value(t, thermalView, m57ModeField), m57Symbol(m57ModeField, "off")) {
 		t.Fatalf("Thermal mode %+v", d)
 	}
-	storageView := m57Asset(t, view, storageAsset)
+	storageView := m57Asset(t, view, m57StorageAsset)
 	p.requireAdmitted(storageView, managedGrowattID)
-	exact := 0
-	for _, d := range storageView.Projection.Dispositions {
-		if d.Kind == projection.ItemFact && d.Outcome == projection.ProjectionExact {
-			exact++
-		}
-	}
-	if exact == 0 {
-		t.Fatalf("Storage published no exact value: %+v", storageView.Projection.Dispositions)
+	if d := m57Disposition(t, storageView, m57ChargeField); d.Outcome != projection.ProjectionExact || !reflect.DeepEqual(m57Value(t, storageView, m57ChargeField), m57Charge(51)) {
+		t.Fatalf("Storage charge %+v", d)
 	}
 	pvView := m57Asset(t, view, m57PVAsset)
 	p.requireAdmitted(pvView, managedSunSpecID)
@@ -1507,37 +1489,26 @@ func TestM57LifecycleToolsReplaceGenerationsAndRefuseLatePublication(t *testing.
 		t.Fatalf("lifecycle correlations %+v; want a new epoch for START after STOP", keys)
 	}
 
-	// The real Growatt driver fences its generation and activates the next on
-	// RESTART; until the successor publishes, both surfaces withhold the
-	// predecessor's publication.
-	storageAsset := semreg.AssetID(p.cfg.ModbusTCPConfig.GrowattBMSRS485.AssetID)
-	if result := p.tool(mcp.SemanticV1GrowattStorageCurrentGetTool, `{}`); result.isError {
-		t.Fatalf("Growatt storage read: %s %s", result.code, result.message)
-	}
-	p.requireAdmitted(m57Asset(t, p.read(storageAsset), storageAsset), managedGrowattID)
-	source := semreg.SourceID(p.cfg.ModbusTCPConfig.GrowattBMSRS485.SourceID)
+	// The storage driver fences its generation and activates the next one on
+	// RESTART in the same epoch; only the successor's value is read.
+	p.requireAdmitted(m57Asset(t, p.read(m57StorageAsset), m57StorageAsset), managedGrowattID)
+	predecessor := p.storage.currentHandle()
 	p.decide(mcp.RuntimeControlRestartTool, managedGrowattID)
 	m06Wait(t, func() bool {
-		info, ok := hub.Source(source)
-		p.mu.Lock()
-		opened := len(p.growatt)
-		p.mu.Unlock()
-		return ok && info.Live && info.Generation == 2 && opened == 2
+		info, ok := hub.Source(predecessor.Source())
+		return ok && info.Live && info.Generation == 2 && p.storage.starts.Load() == 2
 	})
 	p.waitObserved(map[runtimecontrol.DriverID]drivermanager.ObservedState{managedGrowattID: drivermanager.ObservedRunning})
-	if withheld := m57Asset(t, p.read(storageAsset), storageAsset); withheld.UnavailableReason != "semantic.read.reason.publication_withheld" || withheld.Snapshot != nil {
-		t.Fatalf("predecessor Storage publication exposed after restart: %+v", withheld)
+	replaced := m57Asset(t, p.read(m57StorageAsset), m57StorageAsset)
+	p.requireAdmitted(replaced, managedGrowattID)
+	if !reflect.DeepEqual(m57Value(t, replaced, m57ChargeField), m57Charge(52)) {
+		t.Fatalf("Storage value after restart %+v", m57Value(t, replaced, m57ChargeField))
 	}
-	// The successor's native read path is admitted. Its Storage publication is
-	// asserted by the TestM61 fixtures, not here.
-	if result := p.tool(mcp.GrowattBMSRS485V202StatusGetTool, `{}`); result.isError {
-		t.Fatalf("Growatt native read after restart: %s %s", result.code, result.message)
+	if err := p.storage.publication.publish(hub, predecessor, m57StorageFacts(1, true)); semreg.ErrorIdentifier(err) != semreg.StaleDriverGeneration {
+		t.Fatalf("retired Storage generation after its successor started: %v", err)
 	}
-	p.mu.Lock()
-	endpoints := append([]*m57GrowattEndpoint(nil), p.growatt...)
-	p.mu.Unlock()
-	if len(endpoints) != 2 || endpoints[0].closes() != 1 {
-		t.Fatalf("Growatt endpoints opened=%d; want two with the retired one closed once", len(endpoints))
+	if p.storage.stops.Load() != 1 {
+		t.Fatalf("Storage native stops=%d; want the retired generation closed once", p.storage.stops.Load())
 	}
 
 	p.stopAndRequireJoined()
@@ -1912,9 +1883,6 @@ func TestM57FailedAndWithheldSidecarsArePresentedTruthfully(t *testing.T) {
 	// Siblings keep publishing and the shell keeps reading.
 	p.requirePortalRow(primaryEBusDriverID, "effective", "running", true)
 	p.requirePortalRow(managedGrowattID, "effective", "running", true)
-	if result := p.tool(mcp.SemanticV1GrowattStorageCurrentGetTool, `{}`); result.isError {
-		t.Fatalf("Growatt storage read: %s %s", result.code, result.message)
-	}
 	ebus := p.ebusHandle()
 	if err := p.thermal.declare(p.control.hub, ebus, primaryEBusDriverID); err != nil {
 		t.Fatal(err)
@@ -1922,10 +1890,9 @@ func TestM57FailedAndWithheldSidecarsArePresentedTruthfully(t *testing.T) {
 	if err := p.thermal.publish(p.control.hub, ebus, m57Mode("off")); err != nil {
 		t.Fatal(err)
 	}
-	storageAsset := semreg.AssetID(p.cfg.ModbusTCPConfig.GrowattBMSRS485.AssetID)
-	view := p.read(m57ThermalAsset, storageAsset)
+	view := p.read(m57ThermalAsset, m57StorageAsset)
 	p.requireAdmitted(m57Asset(t, view, m57ThermalAsset), primaryEBusDriverID)
-	p.requireAdmitted(m57Asset(t, view, storageAsset), managedGrowattID)
+	p.requireAdmitted(m57Asset(t, view, m57StorageAsset), managedGrowattID)
 
 	p.stopAndRequireJoined()
 }

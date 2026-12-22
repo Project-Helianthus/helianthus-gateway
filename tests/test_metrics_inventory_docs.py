@@ -12,10 +12,13 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = "docs/observability/semantic-prometheus-coverage.md"
 PUBLIC_MAIN = "https://github.com/Project-Helianthus/helianthus-gateway/blob/main/"
+# The driver renders one family; the gateway appends its text unchanged.
+DRIVER_SOURCE = "helianthus-modbusreg/driver"
+DRIVER_LINK = "https://github.com/Project-Helianthus/helianthus-modbusreg/tree/main/driver"
 SOURCES = [
     "bus_observability_store.go", "bus_observability_host_metrics.go", "runtime_transport_metrics.go",
     "baud_observation_metrics.go", "semantic_prometheus.go", "prometheus_writer.go",
-    "internal/semanticmetrics/metrics.go", "cmd/gateway/huawei_transport_metrics.go",
+    "internal/semanticmetrics/metrics.go",
     "cmd/gateway/semantic_metrics_runtime.go", "cmd/gateway/gateway_http_server.go",
     "cmd/gateway/gateway_http_control_plane.go", "cmd/gateway/gateway_http_providers.go",
     "semantic_prometheus_text.go", "semantic_prometheus_native.go",
@@ -172,7 +175,7 @@ def expected_families(analysis):
     families["helianthus_semantic_field_available"] = dict(
         type="gauge", source="internal/semanticmetrics/metrics.go", labels=["domain", "field", "slot"])
     families["helianthus_huawei_transport_events_total"] = dict(
-        type="counter", source="cmd/gateway/huawei_transport_metrics.go", labels=["family", "function", "outcome"])
+        type="counter", source=DRIVER_SOURCE, labels=["family", "function", "outcome"])
     return families
 
 
@@ -339,7 +342,10 @@ def validate(inventory, page, analysis):
 
 def table_row(row):
     labels = ", ".join(f"`{x}`" for x in row["labels"]) or "none"
-    return f"| `{row['name']}` | {row['type']} | {labels} | {row['enablement']} | {row['omission']} | {row['production']} | [{Path(row['source']).name}]({PUBLIC_MAIN}{row['source']}) |"
+    link = PUBLIC_MAIN + row["source"]
+    if row["source"] == DRIVER_SOURCE:
+        link = DRIVER_LINK
+    return f"| `{row['name']}` | {row['type']} | {labels} | {row['enablement']} | {row['omission']} | {row['production']} | [{Path(row['source']).name}]({link}) |"
 
 
 def test_inventory_and_documentation(analysis):
@@ -435,7 +441,7 @@ OUTPUT_ROOTS |= SHARED_WRITER_SOURCES.keys() | {LENT_RENDERER[1], OWNED_RENDERER
 COMPOSITION_CALLS = {
     "newHTTPControlPlaneProviders", "newGatewayMetricsHandler", "newGatewaySemanticMetrics", "gatewaySemanticMetricRegistry",
     "store.MetricsHandler", "store.RenderPrometheus", "transport.ServeHTTP",
-    "semantic.text", "semantic.sections", "huaweiWireCounters.text", "semanticmetrics.Render",
+    "semantic.text", "semantic.sections", "surface.declarations.transportMetrics", "semanticmetrics.Render",
     "newPrometheusWriter", "writeSemanticMetrics", "renderSemanticFact",
     "writeTransportRuntimeMetrics", "writeBaudObservationMetrics", "emit",
     "store.owned.source.BusMetrics",
@@ -454,8 +460,6 @@ def is_metrics_call(call):
         return args[0] == "w"
     if method == "fmt.Fprintf":
         return args[0] in {"writer.buffer", "&availability", "&samples", "&values"}
-    if method == "fmt.Sprintf":
-        return call["Source"] == "cmd/gateway/huawei_transport_metrics.go" and call["Function"] == "text"
     receiver, _, name = method.rpartition(".")
     return receiver in OUTPUT_RECEIVERS and name in OUTPUT_METHODS
 
@@ -479,9 +483,6 @@ def test_finite_format_renderers_and_route_composition(analysis):
         ["&values", json.dumps("# HELP %s %s\n# TYPE %s gauge\n%s"), "m.name", "m.help", "m.name", "samples.String()"],
     ]
     assert formats == [("internal/semanticmetrics/metrics.go", "Render", args) for args in expected]
-    huawei = [c for c in calls if c["Method"] == "fmt.Sprintf" and c["Function"] == "text"]
-    assert len(huawei) == 1
-    assert huawei[0]["Args"] == [json.dumps('helianthus_huawei_transport_events_total{family=%q,function=%q,outcome=%q} %d\n'), "key.family", "function", "key.outcome", "total"]
     # Follow the entry point and both appended renderers. No expvar forwarding
     # is composed here; the distinct debug route uses expvar.Handler.
     evidence = {
@@ -496,7 +497,7 @@ def test_finite_format_renderers_and_route_composition(analysis):
             "sharedSemanticProvider: sharedSemanticProvider,",
             "semanticMetrics:        semanticMetrics,",
         ],
-        "cmd/gateway/semantic_metrics_runtime.go": ["transport := store.MetricsHandler()", "transport.ServeHTTP(w, r)", "semanticmetrics.Render(view, registry)", "semantic.sections(r.Context())", "huaweiWireCounters.text()", "return semanticmetrics.Registry{}"],
+        "cmd/gateway/semantic_metrics_runtime.go": ["transport := store.MetricsHandler()", "transport.ServeHTTP(w, r)", "semanticmetrics.Render(view, registry)", "semantic.sections(r.Context())", "extra = surface.declarations.transportMetrics()", "extra = slots + cut + native + extra", "return semanticmetrics.Registry{}"],
         "cmd/gateway/gateway_http_control_plane.go": ['mux.Handle("/debug/vars", expvar.Handler())', "mux.Handle(plan.metricsPath, metricsHandler)", "if hasBusObservability {"],
         "bus_observability_store.go": [
             "if adaptermuxDiagProvider != nil {\n\t\tadaptermuxDiag = adaptermuxDiagProvider()\n\t\thaveAdaptermuxDiag = true",
@@ -513,7 +514,7 @@ def test_finite_format_renderers_and_route_composition(analysis):
         "runtime_transport_metrics.go": ["writeBaudObservationMetrics(writer, ebusConfigured)"],
         "baud_observation_metrics.go": ["if !ebusConfigured {\n\t\treturn"],
         "internal/semanticmetrics/metrics.go": ['const availabilityName = "helianthus_semantic_field_available"', "for _, m := range metrics {", "if samples.Len() > 0 {"],
-        "cmd/gateway/huawei_transport_metrics.go": ["if len(s.totals) == 0 {", "# TYPE helianthus_huawei_transport_events_total counter"],
+        "cmd/gateway/gateway_host_assembly.go": ["interface{ TransportMetrics() string }", "text.WriteString(source.TransportMetrics())"],
         "semantic_prometheus_text.go": ["writeSemanticMetrics(newPrometheusWriter(&buffer), domains, now)"],
     }
     for path, snippets in evidence.items():

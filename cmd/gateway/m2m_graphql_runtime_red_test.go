@@ -28,12 +28,11 @@ import (
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/m2mgraphql"
-	"github.com/Project-Helianthus/helianthus-gateway/portal"
 )
 
 func TestM2MGraphQLRuntime_IsDisabledByDefaultAndSeparateFromGenericHTTP(t *testing.T) {
 	cfg := ebusgateway.DefaultConfig()
-	runtime, err := newM2MGraphQLRuntime(cfg, nil)
+	runtime, err := newM2MGraphQLRuntimeWithRoutes(cfg, nil, nil)
 	if err != nil {
 		t.Fatalf("newM2MGraphQLRuntime: %v", err)
 	}
@@ -81,7 +80,7 @@ func TestM2MGraphQLRuntime_ServerTLSAndClosesListener(t *testing.T) {
 		ServerCertFile: certs.serverCertFile, ServerKeyFile: certs.serverKeyFile,
 		AllowedAssets: []string{"pv-asset-fixture"},
 	}}
-	runtime, err := newM2MGraphQLRuntime(cfg, nil)
+	runtime, err := newM2MGraphQLRuntimeWithRoutes(cfg, nil, nil)
 	if err != nil {
 		t.Fatalf("newM2MGraphQLRuntime: %v", err)
 	}
@@ -117,7 +116,7 @@ func TestM2MGraphQLRuntime_ServesTLSToClientsWithAndWithoutCertificates(t *testi
 		ServerCertFile: certs.serverCertFile, ServerKeyFile: certs.serverKeyFile,
 		AllowedAssets: []string{"pv-asset-known"},
 	}}
-	runtime, err := newM2MGraphQLRuntime(cfg, nil)
+	runtime, err := newM2MGraphQLRuntimeWithRoutes(cfg, nil, nil)
 	if err != nil {
 		t.Fatalf("server-TLS listener rejected: %v", err)
 	}
@@ -142,7 +141,7 @@ func TestM2MGraphQLRuntime_NoCertificateClientReachesGraphQLAndAllowListStillFil
 		ServerCertFile: certs.serverCertFile, ServerKeyFile: certs.serverKeyFile,
 		AllowedAssets: []string{"pv-asset-known"},
 	}}
-	runtime, err := newM2MGraphQLRuntime(cfg, nil)
+	runtime, err := newM2MGraphQLRuntimeWithRoutes(cfg, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +165,7 @@ func TestM2MGraphQLRuntime_RateLimitIsKeyedByRemoteAddressNotCertificate(t *test
 		ServerCertFile: certs.serverCertFile, ServerKeyFile: certs.serverKeyFile,
 		AllowedAssets: []string{"pv-asset-known"},
 	}}
-	runtime, err := newM2MGraphQLRuntime(cfg, nil)
+	runtime, err := newM2MGraphQLRuntimeWithRoutes(cfg, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,68 +234,9 @@ func assertM2MTLS12Rejected(t *testing.T, addr string, roots *x509.CertPool) {
 }
 
 func TestM2MGraphQLRuntime_IncompleteEnabledConfigFailsClosed(t *testing.T) {
-	_, err := newM2MGraphQLRuntime(ebusgateway.Config{M2MGraphQL: ebusgateway.M2MGraphQLConfig{ListenAddr: "127.0.0.1:0", AllowedAssets: []string{"pv-asset-fixture"}}}, nil)
+	_, err := newM2MGraphQLRuntimeWithRoutes(ebusgateway.Config{M2MGraphQL: ebusgateway.M2MGraphQLConfig{ListenAddr: "127.0.0.1:0", AllowedAssets: []string{"pv-asset-fixture"}}}, nil, nil)
 	if err == nil {
 		t.Fatal("incomplete enabled M2M configuration started a listener")
-	}
-}
-
-func TestM2MGraphQLRuntime_RejectsGrowattStorageWithoutWriteDeadlineHeadroom(t *testing.T) {
-	certs := newM2MTLSCertificates(t)
-	growatt := growattProductionConfig()
-	growatt.ResponseTimeout = 9500 * time.Millisecond / 4
-	cfg := ebusgateway.Config{
-		M2MGraphQL: ebusgateway.M2MGraphQLConfig{
-			ListenAddr: "127.0.0.1:0", ServerName: "m2m.gateway.test",
-			ServerCertFile: certs.serverCertFile, ServerKeyFile: certs.serverKeyFile,
-			AllowedAssets: []string{"asset:growatt-bms-a"},
-		},
-		ModbusTCPConfig: ebusgateway.ModbusTCPConfig{GrowattBMSRS485: growatt},
-	}
-	if _, err := newM2MGraphQLRuntime(cfg, nil); err == nil {
-		t.Fatal("Growatt Storage M2M runtime accepted four reads without server write-deadline headroom")
-	}
-}
-
-func TestM2MGraphQLRuntime_BoundsStorageProviderContextBelowWriteDeadline(t *testing.T) {
-	certs := newM2MTLSCertificates(t)
-	fake := &growattEndpointFake{words: growattBMSProductionWords(), failAt: -1, mismatch: -1, generation: 1, readDeadline: make(chan time.Time, 1), releaseRead: make(chan struct{})}
-	growatt := startGrowattRuntimeWithFake(t, growattProductionConfig(), fake)
-	cfg := ebusgateway.Config{M2MGraphQL: ebusgateway.M2MGraphQLConfig{
-		ListenAddr: "127.0.0.1:0", ServerName: "m2m.gateway.test",
-		ServerCertFile: certs.serverCertFile, ServerKeyFile: certs.serverKeyFile, AllowedAssets: []string{"asset:growatt-bms-a"},
-	}}
-	runtime, err := newM2MGraphQLRuntime(cfg, nil, growatt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = runtime.Close() })
-	body := []byte(`{"operationName":"SemanticStorageCurrent","query":"query SemanticStorageCurrent($request: m2m_current_snapshot_request!) { semantic_storage_current(request: $request) { snapshot evaluation selections projection } }","variables":{"request":{"contract_id":"PUBLIC_GRAPHQL_SEMANTIC_STORAGE_V1","asset_ref":"asset:growatt-bms-a"}}}`)
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: certs.pool, ServerName: "m2m.gateway.test", MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{certs.goodClient}}}}
-	result := make(chan error, 1)
-	go func() {
-		response, err := client.Post("https://"+runtime.Addr()+"/graphql/m2m/v1", "application/json", bytes.NewReader(body))
-		if err == nil {
-			_ = response.Body.Close()
-		}
-		result <- err
-	}()
-	select {
-	case deadline := <-fake.readDeadline:
-		if deadline.IsZero() || time.Until(deadline) >= m2mHTTPBodyTimeout {
-			t.Fatalf("storage provider deadline=%s; want bounded below write timeout", deadline)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("storage provider did not start")
-	}
-	close(fake.releaseRead)
-	select {
-	case err := <-result:
-		if err != nil {
-			t.Fatalf("bounded storage request failed: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("bounded storage request did not complete")
 	}
 }
 
@@ -411,7 +351,7 @@ func TestM2MGraphQLRuntime_StalledHandshakeDoesNotBlockOtherPrincipals(t *testin
 		ServerCertFile: certs.serverCertFile, ServerKeyFile: certs.serverKeyFile,
 		AllowedAssets: []string{"pv-asset-fixture"},
 	}}
-	runtime, err := newM2MGraphQLRuntime(cfg, nil)
+	runtime, err := newM2MGraphQLRuntimeWithRoutes(cfg, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,11 +367,11 @@ func TestM2MGraphQLRuntime_StalledHandshakeDoesNotBlockOtherPrincipals(t *testin
 
 func TestM2MGraphQLRuntime_RejectsServerCertificateForDifferentConfiguredIdentity(t *testing.T) {
 	certs := newM2MTLSCertificates(t)
-	_, err := newM2MGraphQLRuntime(ebusgateway.Config{M2MGraphQL: ebusgateway.M2MGraphQLConfig{
+	_, err := newM2MGraphQLRuntimeWithRoutes(ebusgateway.Config{M2MGraphQL: ebusgateway.M2MGraphQLConfig{
 		ListenAddr: "127.0.0.1:0", ServerName: "other.gateway.test",
 		ServerCertFile: certs.serverCertFile, ServerKeyFile: certs.serverKeyFile,
 		AllowedAssets: []string{"pv-asset-fixture"},
-	}}, nil)
+	}}, nil, nil)
 	if err == nil {
 		t.Fatal("server certificate identity mismatch was accepted")
 	}
@@ -466,7 +406,7 @@ func TestM2MGraphQLRuntime_AllowedAssetWithoutPublicationReturnsSourceUnavailabl
 		ServerCertFile: certs.serverCertFile, ServerKeyFile: certs.serverKeyFile,
 		AllowedAssets: []string{"pv-asset-known"},
 	}}
-	runtime, err := newM2MGraphQLRuntime(cfg, nil)
+	runtime, err := newM2MGraphQLRuntimeWithRoutes(cfg, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -505,163 +445,6 @@ func TestM2MGraphQLRuntime_AllowedAssetWithoutPublicationReturnsSourceUnavailabl
 	}
 }
 
-func TestGrowattStorageGraphQLAndPortalPublishWithoutMCPPriming(t *testing.T) {
-	certs := newM2MTLSCertificates(t)
-	fake := &growattEndpointFake{words: growattBMSProductionWords(), failAt: -1, mismatch: -1, generation: 4}
-	growatt := startGrowattRuntimeWithFake(t, growattProductionConfig(), fake)
-	cfg := ebusgateway.Config{M2MGraphQL: ebusgateway.M2MGraphQLConfig{
-		ListenAddr: "127.0.0.1:0", ServerName: "m2m.gateway.test",
-		ServerCertFile: certs.serverCertFile, ServerKeyFile: certs.serverKeyFile, AllowedAssets: []string{"asset:growatt-bms-a"},
-	}}
-	runtime, err := newM2MGraphQLRuntime(cfg, nil, growatt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = runtime.Close() })
-	dir := t.TempDir()
-	clientCert := writeM2MPEM(t, dir, "portal-client.pem", "CERTIFICATE", certs.goodClient.Certificate[0])
-	clientKey := writeM2MPEM(t, dir, "portal-client-key.pem", "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(certs.goodClient.PrivateKey.(*rsa.PrivateKey)))
-	portalConfig := ebusgateway.PortalStorageConfig{SemanticEnabled: true, M2MURL: (&url.URL{Scheme: "https", Host: runtime.Addr(), Path: "/graphql/m2m/v1"}).String(), M2MServerName: "m2m.gateway.test", M2MCAFile: certs.caFile, M2MClientCert: clientCert, M2MClientKey: clientKey, AssetRef: "asset:growatt-bms-a"}
-	forward, err := newPortalStorageClient(portalConfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := portal.NewHandler(portal.Options{SemanticStorageEnabled: true, SemanticStorage: forward})
-	assertGrowattPublicReadCalls(t, fake, 0)
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/semantic/storage/current", nil))
-	if response.Code != http.StatusOK {
-		t.Fatalf("first Portal->GraphQL storage response=%d body=%s", response.Code, response.Body.String())
-	}
-	assertGrowattPublicReadCalls(t, fake, 4)
-	var public map[string]any
-	if err := json.Unmarshal(response.Body.Bytes(), &public); err != nil {
-		t.Fatal(err)
-	}
-	data, ok := public["data"].(map[string]any)
-	if !ok {
-		t.Fatalf("Portal storage GraphQL response lacks data=%s", response.Body.String())
-	}
-	if _, ok := data["semantic_storage_current"]; !ok {
-		t.Fatalf("Portal storage GraphQL parity response=%s", response.Body.String())
-	}
-	before, ok := growatt.storage.Current("asset:growatt-bms-a")
-	if !ok {
-		t.Fatal("first public GraphQL read did not commit current SemReg projection")
-	}
-	before = append(json.RawMessage(nil), before...)
-	fake.mu.Lock()
-	fake.failAt = len(fake.calls)
-	fake.mu.Unlock()
-	if _, ok := newGrowattStorageGraphQLProvider(growatt)(context.Background(), "asset:growatt-bms-a"); ok {
-		t.Fatal("failed native refresh became a public storage result")
-	}
-	after, ok := growatt.storage.Current("asset:growatt-bms-a")
-	if !ok || !bytes.Equal(before, after) {
-		t.Fatal("rejected native refresh replaced the last known good storage projection")
-	}
-}
-
-// The completed synchronous public request is the readiness boundary: recorded
-// calls, rather than incidental endpoint delay, establish native acquisition.
-func assertGrowattPublicReadCalls(t *testing.T, fake *growattEndpointFake, want int) {
-	t.Helper()
-	fake.mu.Lock()
-	defer fake.mu.Unlock()
-	if len(fake.calls) != want {
-		t.Fatalf("public storage read native calls=%d; want %d", len(fake.calls), want)
-	}
-}
-
-func TestGrowattStoragePublicReadInMemory(t *testing.T) {
-	const asset = "asset:growatt-bms-a"
-	fake := &growattEndpointFake{words: growattBMSProductionWords(), failAt: -1, mismatch: -1, generation: 4}
-	growatt := startGrowattRuntimeWithFake(t, growattProductionConfig(), fake)
-	m2m, err := m2mgraphql.NewHandler(m2mgraphql.Config{
-		AllowedAssets:          map[string]struct{}{asset: {}},
-		SemanticStorageCurrent: newGrowattStorageGraphQLProvider(growatt),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	forward := func(ctx context.Context) (portal.ForwardedResponse, error) {
-		request := httptest.NewRequest(http.MethodPost, "/graphql/m2m/v1", strings.NewReader(`{"operationName":"SemanticStorageCurrent","query":"query SemanticStorageCurrent($request: m2m_current_snapshot_request!) { semantic_storage_current(request: $request) { snapshot evaluation selections projection } }","variables":{"request":{"contract_id":"PUBLIC_GRAPHQL_SEMANTIC_STORAGE_V1","asset_ref":"asset:growatt-bms-a"}}}`))
-		request.Header.Set("Content-Type", "application/json")
-		request = request.WithContext(m2mgraphql.WithMTLSPrincipal(ctx, "synthetic-principal"))
-		response := httptest.NewRecorder()
-		m2m.ServeHTTP(response, request)
-		return portal.ForwardedResponse{Status: response.Code, ContentType: response.Header().Get("Content-Type"), Body: append([]byte(nil), response.Body.Bytes()...)}, nil
-	}
-	handler := portal.NewHandler(portal.Options{SemanticStorageEnabled: true, SemanticStorage: forward})
-	readPublic := func() *httptest.ResponseRecorder {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/semantic/storage/current", nil))
-		return response
-	}
-	assertGrowattPublicReadCalls(t, fake, 0)
-	response := readPublic()
-	// Check acquisition independently of the public response shape.
-	assertGrowattPublicReadCalls(t, fake, 4)
-	if response.Code != http.StatusOK {
-		t.Fatalf("first public storage response=%d body=%s", response.Code, response.Body.String())
-	}
-	var public struct {
-		Data struct {
-			Storage map[string]json.RawMessage `json:"semantic_storage_current"`
-		} `json:"data"`
-		Errors []json.RawMessage `json:"errors"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &public); err != nil {
-		t.Fatal(err)
-	}
-	if len(public.Errors) != 0 || len(public.Data.Storage) != 4 {
-		t.Fatalf("public semantic_storage_current content missing: %s", response.Body.String())
-	}
-	for _, field := range []string{"snapshot", "evaluation", "selections", "projection"} {
-		value := bytes.TrimSpace(public.Data.Storage[field])
-		if len(value) == 0 || bytes.Equal(value, []byte("null")) {
-			t.Fatalf("public semantic_storage_current lacks %s: %s", field, response.Body.String())
-		}
-	}
-	before, ok := growatt.storage.Current(asset)
-	if !ok {
-		t.Fatal("first public storage read did not commit a projection")
-	}
-	before = append(json.RawMessage(nil), before...)
-	var retained map[string]json.RawMessage
-	if err := json.Unmarshal(before, &retained); err != nil {
-		t.Fatal(err)
-	}
-	for _, field := range []string{"snapshot", "evaluation", "selections", "projection"} {
-		if !bytes.Equal(public.Data.Storage[field], retained[field]) {
-			t.Fatalf("public %s differs from the acquired storage publication", field)
-		}
-	}
-	fake.mu.Lock()
-	fake.failAt = len(fake.calls)
-	fake.mu.Unlock()
-	failed := readPublic()
-	assertGrowattPublicReadCalls(t, fake, 5)
-	var rejected struct {
-		Data   map[string]json.RawMessage `json:"data"`
-		Errors []struct {
-			Extensions struct {
-				Code string `json:"code"`
-			} `json:"extensions"`
-		} `json:"errors"`
-	}
-	if err := json.Unmarshal(failed.Body.Bytes(), &rejected); err != nil {
-		t.Fatal(err)
-	}
-	if failed.Code != http.StatusOK || len(rejected.Errors) != 1 || rejected.Errors[0].Extensions.Code != "SOURCE_UNAVAILABLE" || rejected.Data != nil {
-		t.Fatalf("failed public refresh did not fail closed: status=%d body=%s", failed.Code, failed.Body.String())
-	}
-	after, ok := growatt.storage.Current(asset)
-	if !ok || !bytes.Equal(before, after) {
-		t.Fatal("failed public refresh replaced the independently copied last-known-good projection")
-	}
-}
-
 func TestM2MGraphQLRuntime_BoundsPreMTLSConnectionsAndReleasesSlots(t *testing.T) {
 	certs := newM2MTLSCertificates(t)
 	cfg := ebusgateway.Config{M2MGraphQL: ebusgateway.M2MGraphQLConfig{
@@ -669,7 +452,7 @@ func TestM2MGraphQLRuntime_BoundsPreMTLSConnectionsAndReleasesSlots(t *testing.T
 		ServerCertFile: certs.serverCertFile, ServerKeyFile: certs.serverKeyFile,
 		AllowedAssets: []string{"pv-asset-fixture"},
 	}}
-	runtime, err := newM2MGraphQLRuntime(cfg, nil)
+	runtime, err := newM2MGraphQLRuntimeWithRoutes(cfg, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -812,48 +595,39 @@ func assertM2MTLSDial(t *testing.T, addr string, roots *x509.CertPool, name stri
 	}
 }
 
-// TestCharacterizationM2MGraphQLOfAllThreeFamilies pins the exact M2M GraphQL
-// response bytes of the three PublicationKernel owners (issue #1024).
-func TestCharacterizationM2MGraphQLOfAllThreeFamilies(t *testing.T) {
-	families := startCharacterizationFamilies(t)
-	families.clock.set(characterizationAnchor.Add(10*time.Second), 9*time.Second)
+// The machine GraphQL route serves the host publication of an allowed asset. An
+// asset that publishes no storage service has no storage read.
+func TestM2MGraphQLServesTheHostPublication(t *testing.T) {
+	bindings, _, _, asset := h08OpenPV(t)
 	certs := newM2MTLSCertificates(t)
-	storageAsset := string(families.growatt.storage.assetID)
 	cfg := ebusgateway.Config{M2MGraphQL: ebusgateway.M2MGraphQLConfig{
 		ListenAddr: "127.0.0.1:0", ServerName: "m2m.gateway.test",
 		ServerCertFile: certs.serverCertFile, ServerKeyFile: certs.serverKeyFile,
-		AllowedAssets: []string{families.pvAsset, storageAsset, families.tesla.cfg.AssetID},
+		AllowedAssets: []string{asset},
 	}}
-	runtime, err := newM2MGraphQLRuntimeWithTesla(cfg, families.pv, families.growatt, families.tesla)
+	runtime, err := newM2MGraphQLRuntimeWithRoutes(cfg, bindings, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = runtime.Close() })
 	dir := t.TempDir()
-	clientCert := writeM2MPEM(t, dir, "client.pem", "CERTIFICATE", certs.goodClient.Certificate[0])
-	clientKey := writeM2MPEM(t, dir, "client-key.pem", "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(certs.goodClient.PrivateKey.(*rsa.PrivateKey)))
-	client := func(asset string) *m2mgraphql.Client {
-		t.Helper()
-		value, err := m2mgraphql.NewClient(m2mgraphql.ClientConfig{
-			URL: (&url.URL{Scheme: "https", Host: runtime.Addr(), Path: "/graphql/m2m/v1"}).String(), ServerName: "m2m.gateway.test",
-			CAFile: certs.caFile, ClientCertFile: clientCert, ClientKeyFile: clientKey, AssetRef: asset,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return value
+	client, err := m2mgraphql.NewClient(m2mgraphql.ClientConfig{
+		URL: (&url.URL{Scheme: "https", Host: runtime.Addr(), Path: "/graphql/m2m/v1"}).String(), ServerName: "m2m.gateway.test",
+		CAFile:         certs.caFile,
+		ClientCertFile: writeM2MPEM(t, dir, "client.pem", "CERTIFICATE", certs.goodClient.Certificate[0]),
+		ClientKeyFile:  writeM2MPEM(t, dir, "client-key.pem", "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(certs.goodClient.PrivateKey.(*rsa.PrivateKey))),
+		AssetRef:       asset,
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	body := func(response m2mgraphql.Response, err error) []byte {
-		t.Helper()
-		if err != nil || bytes.Contains(response.Body, []byte(`"errors"`)) {
-			t.Fatalf("M2M response=%s err=%v", response.Body, err)
-		}
-		return response.Body
+	response, err := client.Current(context.Background())
+	if err != nil || bytes.Contains(response.Body, []byte(`"errors"`)) || !bytes.Contains(response.Body, []byte("pv.ac.power")) || !bytes.Contains(response.Body, []byte(asset)) {
+		t.Fatalf("photovoltaic response=%s err=%v", response.Body, err)
 	}
-	characterizationGolden(t, "m2m", "pv.json", body(client(families.pvAsset).Current(context.Background())))
-	characterizationGolden(t, "m2m", "storage.json", body(client(storageAsset).StorageCurrent(context.Background())))
-	// The third family read fits the same host's three-token burst.
-	characterizationGolden(t, "m2m", "evse.json", body(client(families.tesla.cfg.AssetID).EVSECurrent(context.Background())))
+	if response, err := client.StorageCurrent(context.Background()); err == nil && !bytes.Contains(response.Body, []byte("SOURCE_UNAVAILABLE")) {
+		t.Fatalf("storage response=%s; want SOURCE_UNAVAILABLE", response.Body)
+	}
 }
 
 func TestM2MGraphQLFlags_ClientAuthFlagsAreNotDefined(t *testing.T) {

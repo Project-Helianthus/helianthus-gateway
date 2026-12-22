@@ -7,20 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/modbusadapter"
-	sunspectest "github.com/Project-Helianthus/helianthus-gateway/internal/modbusadapter/testfixture"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticview"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
@@ -28,10 +25,6 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/portal/catalogv1"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
 	"github.com/Project-Helianthus/helianthus-gateway/portalgraphql"
-	modbus "github.com/Project-Helianthus/helianthus-modbus"
-	modbusreg "github.com/Project-Helianthus/helianthus-modbusreg"
-	"github.com/Project-Helianthus/helianthus-modbusreg/fronius"
-	"github.com/Project-Helianthus/helianthus-modbusreg/sunspec"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
@@ -142,7 +135,7 @@ func TestPortalCatalogAttributesProductionRuntimeDriversToTheirDescriptors(t *te
 	for _, family := range []struct {
 		descriptor contributionv1.Manifest
 		runtime    string
-	}{{gatewayPortalPVDescriptor(), "pv_sunspec"}, {gatewayPortalStorageDescriptor(), growattStorageDriver}, {gatewayPortalEVSEDescriptor(), teslaEVSEDriver}} {
+	}{{gatewayPortalPVDescriptor(), "pv_sunspec"}, {gatewayPortalStorageDescriptor(), "growatt_storage"}, {gatewayPortalEVSEDescriptor(), "tesla_evse"}} {
 		t.Run(family.descriptor.ManifestID, func(t *testing.T) {
 			if family.runtime == family.descriptor.Contributor.DriverID {
 				t.Fatalf("runtime driver %q equals the contribution driver", family.runtime)
@@ -250,7 +243,7 @@ func TestPortalCatalogRuntimeHandlerInstallsProductionDescriptors(t *testing.T) 
 			lease.Stop()
 		}
 	}()
-	source := newGatewayPortalCatalogSource(nil, nil, nil, contributions)
+	source := newGatewayPortalCatalogSource(contributions)
 	bindGatewayComposedSurfaces(opened, source)
 	publishSurfaceManifests(t, contributions)
 	mux := http.NewServeMux()
@@ -436,7 +429,7 @@ func TestGatewayNativeActionDispatchFollowsTheSelectedResource(t *testing.T) {
 			lease.Stop()
 		}
 	}()
-	source := newGatewayPortalCatalogSource(nil, nil, nil, contributions)
+	source := newGatewayPortalCatalogSource(contributions)
 	bindGatewayComposedSurfaces(opened, source)
 	publishSurfaceManifests(t, contributions)
 	mux := http.NewServeMux()
@@ -610,7 +603,7 @@ func TestPortalCatalogSourceLifecycleWithdrawsOwnedGenerations(t *testing.T) {
 		t.Fatal(err)
 	}
 	leases := startPortalTestBaseline(t, contributions)
-	source := newGatewayPortalCatalogSource(nil, nil, nil, contributions)
+	source := newGatewayPortalCatalogSource(contributions)
 	h := newPortalCatalogV1Handler(source)
 	request := func() []byte {
 		t.Helper()
@@ -645,7 +638,7 @@ func TestPortalCatalogHandlerAdmitsAndWithdrawsDriverGeneration(t *testing.T) {
 			lease.Stop()
 		}
 	}()
-	source := newGatewayPortalCatalogSource(nil, nil, nil, contributions)
+	source := newGatewayPortalCatalogSource(contributions)
 	h := newPortalCatalogV1Handler(source)
 	request := func() []byte {
 		t.Helper()
@@ -691,7 +684,7 @@ func TestPortalCatalogHandlerSnapshotsCompleteGenerationDuringReplaceAndWithdraw
 			lease.Stop()
 		}
 	}()
-	source := newGatewayPortalCatalogSource(nil, nil, nil, contributions)
+	source := newGatewayPortalCatalogSource(contributions)
 	h := newPortalCatalogV1Handler(source)
 	first := portalFixtureManifest(gatewayPortalPVDescriptor())
 	first.Contributor.DriverID, first.ManifestID = "fixture.driver", "portal.fixture.pv"
@@ -801,105 +794,6 @@ func TestPortalCatalogHandlerRejectsRegistryChangeDuringCapture(t *testing.T) {
 	}
 }
 
-// Characterization goldens for issue #1024. They were captured from the
-// pre-hub publication paths of the three PublicationKernel owners and must stay
-// byte-identical when those kernels move behind the semantic publication hub.
-// Regenerate them only on a deliberate, reviewed change with
-// HELIANTHUS_UPDATE_CHARACTERIZATION=1.
-
-// characterizationAnchor is the one wall origin shared by every fixture so a
-// single consumer instant evaluates all three families coherently.
-var characterizationAnchor = time.Unix(1_800_000_000, 0).UTC()
-
-func characterizationGolden(t *testing.T, dir, name string, got []byte) {
-	t.Helper()
-	path := filepath.Join("testdata", "characterization", dir, name)
-	if os.Getenv("HELIANTHUS_UPDATE_CHARACTERIZATION") == "1" {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, got, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return
-	}
-	want, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read characterization golden %s: %v", path, err)
-	}
-	if !bytes.Equal(got, want) {
-		t.Fatalf("characterization golden %s changed:\n got: %s\nwant: %s", path, got, want)
-	}
-}
-
-func characterizationJSON(t *testing.T, value any) []byte {
-	t.Helper()
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return encoded
-}
-
-// characterizationCanonical returns the canonical SemReg bytes of the snapshot
-// carried by one public {snapshot, evaluation, selections, projection} value.
-func characterizationCanonical(t *testing.T, public []byte) ([]byte, semreg.Snapshot) {
-	t.Helper()
-	var value struct {
-		Snapshot semreg.Snapshot `json:"snapshot"`
-	}
-	if err := json.Unmarshal(public, &value); err != nil {
-		t.Fatal(err)
-	}
-	canonical, err := semreg.CanonicalJSON(value.Snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return canonical, value.Snapshot
-}
-
-// characterizationIdentity summarizes every identifier family the hub
-// minters must reproduce: asset, source, epoch, generation, binding, service,
-// capability, candidate and cursor key.
-func characterizationIdentity(t *testing.T, snapshot semreg.Snapshot) []byte {
-	t.Helper()
-	summary := map[string][]string{"asset": {string(snapshot.AssetID)}}
-	add := func(kind string, fields ...string) {
-		summary[kind] = append(summary[kind], strings.Join(fields, " "))
-	}
-	for _, source := range snapshot.Sources {
-		add("sources", string(source.SourceID), string(source.SourceEpochID), string(source.State))
-	}
-	for _, binding := range snapshot.Bindings {
-		add("bindings", string(binding.BindingID), string(binding.SourceID), string(binding.SourceEpochID), string(binding.DriverGeneration), string(binding.State))
-	}
-	for _, link := range snapshot.IdentityLinks {
-		add("identity_links", string(link.BindingID), string(link.State))
-	}
-	for _, service := range snapshot.Services {
-		add("services", string(service.InstanceID), string(service.Definition.ID), string(service.BindingID))
-	}
-	for _, capability := range snapshot.Capabilities {
-		add("capabilities", string(capability.InstanceID), string(capability.Definition.ID), string(capability.ServiceInstance), string(capability.BindingID))
-	}
-	for _, envelope := range snapshot.Facts {
-		for _, candidate := range envelope.Candidates {
-			add("candidates", string(candidate.CandidateID), string(envelope.Key.FactID), string(candidate.Origin.OriginID))
-		}
-	}
-	for _, cursor := range snapshot.Cursors {
-		add("cursors", string(cursor.SourceID), string(cursor.SourceEpochID), string(cursor.DriverGeneration), string(cursor.LastSequence))
-	}
-	for _, values := range summary {
-		sort.Strings(values)
-	}
-	encoded, err := json.MarshalIndent(summary, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return append(encoded, '\n')
-}
-
 // characterizationMCPCall returns the exact JSON-RPC response body.
 func characterizationMCPCall(t *testing.T, handler http.Handler, tool string, arguments string) []byte {
 	t.Helper()
@@ -912,296 +806,94 @@ func characterizationMCPCall(t *testing.T, handler http.Handler, tool string, ar
 	return response.Body.Bytes()
 }
 
-// characterizationClock is one injected wall and read-clock pair.
-type characterizationClock struct {
-	mu   sync.Mutex
-	wall time.Time
-	read uint64
-}
-
-func (clock *characterizationClock) set(wall time.Time, read time.Duration) {
-	clock.mu.Lock()
-	defer clock.mu.Unlock()
-	clock.wall, clock.read = wall, uint64(read)
-}
-
-func (clock *characterizationClock) now() time.Time {
-	clock.mu.Lock()
-	defer clock.mu.Unlock()
-	return clock.wall
-}
-
-func (clock *characterizationClock) readClock() (uint64, error) {
-	clock.mu.Lock()
-	defer clock.mu.Unlock()
-	return clock.read, nil
-}
-
-func injectTeslaCharacterizationClock(t *testing.T, owner *teslaHSCRetainedOwner, clock *characterizationClock) {
-	t.Helper()
-	owner.publication.SetClock(clock.now, clock.readClock)
-}
-
-// startTeslaCharacterizationOwner ingests one persistent and one provisional
-// outcome on the first incarnation with an injected publication clock.
-func startTeslaCharacterizationOwner(t *testing.T) (*teslaHSCRetainedOwner, *characterizationClock) {
-	t.Helper()
-	return startTeslaCharacterizationOwnerOn(t, newTestSemanticHub(t))
-}
-
-func startTeslaCharacterizationOwnerOn(t *testing.T, hub *semhub.Hub) (*teslaHSCRetainedOwner, *characterizationClock) {
-	t.Helper()
-	owner, err := startTeslaHSCRetainedOwner(teslaRetainedConfig(), hub)
-	if err != nil {
-		t.Fatal(err)
+// The photovoltaic publication of the host reaches the MCP tool, the Portal
+// source and the metrics scrape under the asset the host stamped.
+func TestHostPhotovoltaicReachesEveryConsumer(t *testing.T) {
+	bindings, contributions, cfg, asset := h08OpenPV(t)
+	if want := string(gatewayInstanceAsset(driver.DriverKind(managedHostKind()), driver.InstanceKey(managedSunSpecID))); asset != want {
+		t.Fatalf("asset = %s; want the host asset %s", asset, want)
 	}
-	clock := &characterizationClock{}
-	injectTeslaCharacterizationClock(t, owner, clock)
-	clock.set(characterizationAnchor.Add(1500*time.Millisecond), 0)
-	persistent := teslaPersistentOutcome(t, 1, 16)
-	persistent.Exchange.ReceiptWall = characterizationAnchor.Add(time.Second)
-	if err := owner.IngestPersistent(context.Background(), persistent); err != nil {
-		t.Fatal(err)
-	}
-	clock.set(characterizationAnchor.Add(4*time.Second), 2500*time.Millisecond)
-	provisional := teslaProvisionalOutcome(t, 2, 12, 600, false, 32)
-	provisional.Set.ReceiptWall = characterizationAnchor.Add(2 * time.Second)
-	provisional.Readback.ReceiptWall = characterizationAnchor.Add(3 * time.Second)
-	if err := owner.IngestProvisional(context.Background(), provisional); err != nil {
-		t.Fatal(err)
-	}
-	return owner, clock
-}
-
-// characterizationPVEndpoint is an inert endpoint: SunSpec observations are
-// recorded directly, so no socket identity enters the PV source hash. Its
-// open, like the factory and the dial, advances the injected clock.
-type characterizationPVEndpoint struct{ advance func() }
-
-func (endpoint characterizationPVEndpoint) OpenConnection(net.Conn) (modbus.TCPConnectionHandle, error) {
-	endpoint.advance()
-	return modbus.TCPConnectionHandle{}, nil
-}
-func (characterizationPVEndpoint) EnqueueRead(modbus.TCPReadPlan) (modbus.TCPRequestHandle, error) {
-	return modbus.TCPRequestHandle{}, errors.New("characterization endpoint performs no reads")
-}
-func (characterizationPVEndpoint) Dispatch() (modbus.TCPDispatch, bool) {
-	return modbus.TCPDispatch{}, false
-}
-func (characterizationPVEndpoint) Write(context.Context, modbus.TCPDispatch) (modbus.OwnerTransition, error) {
-	return modbus.OwnerTransition{}, errors.New("characterization endpoint performs no writes")
-}
-func (characterizationPVEndpoint) Read(context.Context, modbus.TCPConnectionHandle) (modbus.TCPReadBatch, error) {
-	return modbus.TCPReadBatch{}, errors.New("characterization endpoint performs no reads")
-}
-func (characterizationPVEndpoint) Cancel(modbus.TCPRequestHandle) error { return nil }
-func (characterizationPVEndpoint) Snapshot() modbus.TCPEndpointSnapshot {
-	return modbus.TCPEndpointSnapshot{}
-}
-func (characterizationPVEndpoint) Close() error { return nil }
-
-// characterizationSunSpecObservation replays the accepted SunSpec chain words
-// into one immutable qualification observation.
-func characterizationSunSpecObservation(t *testing.T, words []uint16, pollGeneration, deadlineIdentity uint64) fronius.SunSpecQualificationObservation {
-	t.Helper()
-	registry, err := sunspec.NewStandardSunSpecDecoderRegistry(sunspec.ModelsRevisionV1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan, err := sunspec.NewChainPlan(sunspec.ChainPlanSpec{
-		SchemaRevision: sunspec.ModelsRevisionV1, BaseCandidates: []uint16{40000},
-		Limits: sunspec.ChainLimits{MaxTotalWords: 1024, MaxOccurrences: 32}, DecoderKeys: registry.DecoderKeys(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	chain, offset := sunspec.NewChain(plan), 0
-	var completed sunspec.ChainSnapshot
-	for id := uint64(1); ; id++ {
-		requests := chain.NextRequests()
-		if len(requests) != 1 {
-			t.Fatalf("fixture replay requests=%d", len(requests))
-		}
-		request := requests[0]
-		count := int(request.WordCount())
-		if offset+count > len(words) {
-			t.Fatal("fixture replay exceeded immutable words")
-		}
-		view, err := modbusreg.NewLogicalViewSnapshot(modbusreg.LogicalViewRecord{
-			LogicalViewID: id, WireResponseID: id + 100, PhysicalRequestID: id + 200,
-			Endpoint: "fixture", ConnectionID: 4, Transport: modbusreg.TransportTCP, TransportGeneration: 5,
-			UnitID: 1, RequestedFunction: modbusreg.FunctionReadHoldingRegisters, ReceivedFunction: modbusreg.FunctionReadHoldingRegisters,
-			Table: modbusreg.HoldingRegisters, PhysicalOffset: request.Address(), PhysicalWordCount: request.WordCount(),
-			AuthorizationScope: "fixture:characterization", PollGeneration: pollGeneration, DeadlineIdentity: deadlineIdentity,
-			LogicalOffset: request.Address(), LogicalWordCount: request.WordCount(), SliceOffset: 0, SliceWordCount: request.WordCount(),
-			Words: append([]uint16(nil), words[offset:offset+count]...), WireResponseBytes: []byte{byte(id)},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		offset += count
-		completed, err = chain.AdmitReplay(request, view)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(completed.RawWords()) != 0 {
-			break
-		}
-	}
-	observation, err := fronius.NewSunSpecQualificationObservation(registry, completed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return observation
-}
-
-type characterizationFamilies struct {
-	pv        *modbusadapter.Adapter
-	pvProfile string
-	pvSample  string
-	pvAsset   string
-	growatt   *growattBMSRS485ProductionProvider
-	tesla     *teslaHSCRetainedOwner
-	clock     *characterizationClock
-}
-
-// startCharacterizationFamilies composes the production PV, Growatt and Tesla
-// paths with deterministic native fixtures and injected clocks.
-func startCharacterizationFamilies(t *testing.T) characterizationFamilies {
-	t.Helper()
-	return startCharacterizationFamiliesOn(t, nil)
-}
-
-// startCharacterizationFamiliesOn composes the three families on one
-// publication hub, as the gateway does; a nil hub gives each family its own.
-func startCharacterizationFamiliesOn(t *testing.T, hub *semhub.Hub) characterizationFamilies {
-	t.Helper()
-	familyHub := func() *semhub.Hub {
-		if hub != nil {
-			return hub
-		}
-		return newTestSemanticHub(t)
-	}
-	config, err := mapModbusRuntimeConfig(ebusgateway.ModbusTCPConfig{Enabled: true, Endpoint: "tcp://127.0.0.1:1502", DialTimeout: time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var pvMu sync.Mutex
-	pvNow := characterizationAnchor.Add(-30 * time.Second)
-	advance := func() {
-		pvMu.Lock()
-		pvNow = pvNow.Add(time.Second)
-		pvMu.Unlock()
-	}
-	setPV := func(at time.Time) {
-		pvMu.Lock()
-		pvNow = at
-		pvMu.Unlock()
-	}
-	config.Clock = func() time.Time {
-		pvMu.Lock()
-		defer pvMu.Unlock()
-		return pvNow
-	}
-	client, peer := net.Pipe()
-	t.Cleanup(func() { _ = peer.Close() })
-	pvClass, err := modbusadapter.NewSemanticPVClass(familyHub(), false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config.SemanticPV = pvClass
-	adapter, err := modbusadapter.Start(context.Background(), config,
-		func(context.Context, string, string) (net.Conn, error) { advance(); return client, nil },
-		func(modbus.TCPEndpointConfig) (modbusadapter.Endpoint, error) {
-			advance()
-			return characterizationPVEndpoint{advance: advance}, nil
-		})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = adapter.Close() })
-	words := sunspectest.ObservedFroniusFloatControlsWords()
-	sunspectest.SetFloat(words, 20, 1_234.5)
-	sunspectest.SetFloat(words, 22, 50)
-	setPV(characterizationAnchor.Add(-20 * time.Second))
-	qualified := characterizationSunSpecObservation(t, words, 701, 801)
-	if err := adapter.RecordSunSpecQualificationObservation(qualified); err != nil {
-		t.Fatal(err)
-	}
-	setPV(characterizationAnchor.Add(5 * time.Second))
-	refreshed := append([]uint16(nil), words...)
-	sunspectest.SetFloat(refreshed, 20, 4_321.5)
-	if err := adapter.RecordSunSpecCurrentObservation(characterizationSunSpecObservation(t, refreshed, 702, 802)); err != nil {
-		t.Fatal(err)
-	}
-	setPV(characterizationAnchor.Add(10 * time.Second))
-	current, ok := adapter.SemanticPVCurrentSingle()
-	if !ok {
-		t.Fatal("PV publication unavailable")
-	}
-	growatt := startGrowattRuntimeWithFakeOn(t, growattProductionConfig(), &growattEndpointFake{words: growattBMSProductionWords(), failAt: -1, mismatch: -1, generation: 4}, familyHub())
-	if _, err := growatt.GrowattStorageSemanticCurrent(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	tesla, clock := startTeslaCharacterizationOwnerOn(t, familyHub())
-	return characterizationFamilies{pv: adapter, pvProfile: qualified.Capability().ProfileID(), pvSample: qualified.SampleID(), pvAsset: string(current.Snapshot.AssetID), growatt: growatt, tesla: tesla, clock: clock}
-}
-
-func TestCharacterizationConsumersOfAllThreeFamilies(t *testing.T) {
-	families := startCharacterizationFamilies(t)
-	at := characterizationAnchor.Add(10 * time.Second)
-	families.clock.set(at, 9*time.Second)
-	const dir = "consumers"
-
 	server, err := mcp.NewServer(emptyMCPRegistry{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	mcp.RegisterModbusV1Tools(server, newGatewayModbusMCPProviderWithRuntimes(families.pv, families.growatt, families.tesla))
-	characterizationGolden(t, dir, "mcp_pv.json", characterizationMCPCall(t, server.Handler(), mcp.SemanticV1PVCurrentGetTool, `{"profile_id":"`+families.pvProfile+`","sample_id":"`+families.pvSample+`"}`))
-	characterizationGolden(t, dir, "mcp_storage.json", characterizationMCPCall(t, server.Handler(), mcp.SemanticV1GrowattStorageCurrentGetTool, `{}`))
-	characterizationGolden(t, dir, "mcp_evse.json", characterizationMCPCall(t, server.Handler(), mcp.SemanticV1EVSECurrentGetTool, `{}`))
+	mcp.RegisterModbusV1Tools(server, newHostModbusMCPProvider(bindings, cfg.ModbusTCPConfig))
+	var held struct {
+		ProfileID string `json:"profile_id"`
+		SampleID  string `json:"sample_id"`
+	}
+	if err := bindings.nativeRead(context.Background(), managedSunSpecID, "read-profile-observation", struct{}{}, &held); err != nil {
+		t.Fatal(err)
+	}
+	arguments, err := json.Marshal(held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := characterizationMCPCall(t, server.Handler(), mcp.SemanticV1PVCurrentGetTool, string(arguments)); !bytes.Contains(body, []byte(asset)) || !bytes.Contains(body, []byte("pv.ac.power")) {
+		t.Fatalf("MCP photovoltaic read = %s", body)
+	}
 
+	source := newGatewayPortalCatalogSource(contributions).(*gatewayPortalCatalogSource)
+	at := time.Now()
+	resources, _, diagnostics, err := source.CaptureDiagnostics(at)
+	if err != nil || len(resources) != 1 || len(diagnostics) != 0 || resources[0].Source.AssetID != asset || resources[0].ContributionDriverID != "pv.primary" {
+		t.Fatalf("resources=%d diagnostics=%+v err=%v", len(resources), diagnostics, err)
+	}
+
+	rendered := ebusgateway.RenderSemanticPrometheus(hostSemanticDomains(context.Background(), bindings.hostTree(), []contributionv1.PackRef{hostPVPack, hostStoragePack}, at), at)
+	if !strings.Contains(rendered, `domain="pv"`) || !strings.Contains(rendered, "pv.ac.power") || strings.Contains(rendered, "storage.dc") {
+		t.Fatalf("metrics scrape = %s", rendered)
+	}
+
+	// A stopped instance publishes nothing, so no consumer serves its last value.
+	ref := bindings.declarations().refs[managedSunSpecID]
+	status := bindings.declarations().status(managedSunSpecID, ref, 0)
+	if _, err := bindings.declarations().setDesired(context.Background(), ref, life.MethodStop, life.DesiredRevision(status.DesiredRevision)); err != nil {
+		t.Fatal(err)
+	}
+	m06Wait(t, func() bool {
+		return bindings.declarations().status(managedSunSpecID, ref, 0).ObservedState == drivermanager.ObservedStopped
+	})
+	if currents, err := hostSemanticCurrents(context.Background(), bindings.hostTree(), hostPVPack, time.Now()); err != nil || len(currents) != 0 {
+		t.Fatalf("a stopped instance keeps %d current assets: %v", len(currents), err)
+	}
+}
+
+// portalSurfaceSource opens the given instances, which publish the charging
+// service and its read capability, behind the admitted charging descriptor.
+func portalSurfaceSource(t *testing.T, ids ...runtimecontrol.DriverID) *gatewayPortalCatalogSource {
+	t.Helper()
+	bindings := scriptedBindings(t, &scriptedDrivers{}, ids...)
 	contributions, err := newGatewayPortalCatalogContributions()
 	if err != nil {
 		t.Fatal(err)
 	}
-	pvLease, err := startGatewayPortalPVContribution(families.pv, contributions)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pvLease.Stop)
-	if err := attachGatewayPortalStorageContribution(families.growatt, contributions); err != nil {
-		t.Fatal(err)
-	}
-	if err := attachGatewayPortalEVSEContribution(families.tesla, contributions); err != nil {
-		t.Fatal(err)
-	}
-	source := newGatewayPortalCatalogSource(families.pv, gatewayPortalStoragePublication(families.growatt), families.tesla, contributions)
-	captured, err := source.Capture(at)
-	if err != nil {
-		t.Fatal(err)
-	}
-	characterizationGolden(t, dir, "portal_source_capture.json", characterizationJSON(t, map[string]any{"resources": captured.Resources, "fields": captured.Fields}))
-	composer, err := contributions.composer(source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	composer.SetClock(func() time.Time { return at })
-	catalog, err := composer.Catalog()
-	if err != nil {
-		t.Fatal(err)
-	}
-	characterizationGolden(t, dir, "portal_catalog.json", characterizationJSON(t, catalog))
+	contributions.bindHostTree(bindings.hostTree())
+	publishHostPortalDescriptors(contributions, modbusHostComposition{instances: []gatewayHostInstance{{Enabled: true, statusID: managedChargerID}}})
+	return newGatewayPortalCatalogSource(contributions).(*gatewayPortalCatalogSource)
+}
 
-	rendered := ebusgateway.RenderSemanticPrometheus(semanticPrometheusDomains(families.pv, families.growatt, families.tesla, true, true, true, string(families.growatt.storage.assetID), at), at)
-	var metrics []string
-	for _, line := range strings.Split(rendered, "\n") {
-		if strings.Contains(line, "helianthus_semantic_") {
-			metrics = append(metrics, line)
+// The row of a panel comes from the instance of that panel. Another instance
+// that publishes the same service neither replaces the row nor removes it.
+func TestHostPortalRowComesFromItsOwnInstance(t *testing.T) {
+	const other = managedChargerID + ".second"
+	for name, tc := range map[string]struct {
+		ids  []runtimecontrol.DriverID
+		want int
+	}{
+		"alone": {[]runtimecontrol.DriverID{managedChargerID}, 1}, "beside another": {[]runtimecontrol.DriverID{managedChargerID, other}, 1}, "another alone": {[]runtimecontrol.DriverID{other}, 0},
+	} {
+		resources, _, diagnostics, err := portalSurfaceSource(t, tc.ids...).CaptureDiagnostics(time.Now())
+		if err != nil || len(resources) != tc.want || len(diagnostics) != 0 {
+			t.Fatalf("%s: resources=%d diagnostics=%+v err=%v", name, len(resources), diagnostics, err)
+		}
+		if tc.want == 0 {
+			continue
+		}
+		if got := resources[0]; got.Source.AssetID != string(managedInstanceAsset(managedChargerID)) || got.ContributionDriverID != "evse.primary" || got.Source.BindingID == "" || got.Source.DriverGeneration == 0 {
+			t.Fatalf("%s: resource = %+v driver=%s", name, got.Source, got.ContributionDriverID)
 		}
 	}
-	characterizationGolden(t, dir, "prometheus_semantic.txt", []byte(strings.Join(metrics, "\n")+"\n"))
 }
 
 // portalTestDrivers resolves a source to its driver the way the publication
@@ -1354,7 +1046,7 @@ func TestPortalCatalogKeepsResourceWithSeveralContributors(t *testing.T) {
 	// The hub names the owner's source by the runtime driver of the EVSE
 	// publication, not by the descriptor's contribution driver; the owner is
 	// the publication's declared source.
-	attribution := portalAttribution{drivers: portalTestDrivers{"source:owner": teslaEVSEDriver, "source:contributor": "evse.contributor", "source:contributor-b": "evse.contributor-b"}, accepted: contributions.snapshot().Accepted}.ownedBy("source:owner")
+	attribution := portalAttribution{drivers: portalTestDrivers{"source:owner": "tesla_evse", "source:contributor": "evse.contributor", "source:contributor-b": "evse.contributor-b"}, accepted: contributions.snapshot().Accepted}.ownedBy("source:owner")
 	service := semanticRef(owner.Fields[0].ServiceRef)
 	capability := semanticRef(owner.Fields[0].CapabilityRef)
 	twoSources := []string{"owner", "contributor"}
@@ -1439,7 +1131,7 @@ func TestPortalCatalogKeepsResourceWithSeveralContributors(t *testing.T) {
 	})
 	t.Run("a source the hub does not know", func(t *testing.T) {
 		unknown := attribution
-		unknown.drivers = portalTestDrivers{"source:owner": teslaEVSEDriver}
+		unknown.drivers = portalTestDrivers{"source:owner": "tesla_evse"}
 		dropped(t, portalContributorSnapshot(service, capability, twoSources, "contributor"), unknown, portalDropDriverUnresolved)
 	})
 	t.Run("two contributors and no owner carry the capability", func(t *testing.T) {
@@ -1482,7 +1174,7 @@ func TestPortalCatalogKeepsResourceWithSeveralContributors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		source := newGatewayPortalCatalogSource(nil, nil, nil, fresh).(*gatewayPortalCatalogSource)
+		source := newGatewayPortalCatalogSource(fresh).(*gatewayPortalCatalogSource)
 		if source.attribution().drivers != nil {
 			t.Fatal("a composed source must keep the single-source rule")
 		}
@@ -1508,80 +1200,6 @@ func TestPortalCatalogKeepsResourceWithSeveralContributors(t *testing.T) {
 	t.Run("one source keeps the manifest's driver without resolution", func(t *testing.T) {
 		kept(t, portalContributorSnapshot(service, capability, []string{"owner"}, "owner"), portalAttribution{}, "owner", "evse.primary", owner)
 	})
-}
-
-// startSharedHubPortalSource composes the three families on one publication
-// hub, as the gateway does, and returns the hub and their Portal catalog source.
-func startSharedHubPortalSource(t *testing.T) (*semhub.Hub, characterizationFamilies, *gatewayPortalCatalogSource, time.Time) {
-	t.Helper()
-	hub := newTestSemanticHub(t)
-	families := startCharacterizationFamiliesOn(t, hub)
-	at := characterizationAnchor.Add(10 * time.Second)
-	families.clock.set(at, 9*time.Second)
-	contributions, err := newGatewayPortalCatalogContributions()
-	if err != nil {
-		t.Fatal(err)
-	}
-	pvLease, err := startGatewayPortalPVContribution(families.pv, contributions)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pvLease.Stop)
-	if err := attachGatewayPortalStorageContribution(families.growatt, contributions); err != nil {
-		t.Fatal(err)
-	}
-	if err := attachGatewayPortalEVSEContribution(families.tesla, contributions); err != nil {
-		t.Fatal(err)
-	}
-	source := newGatewayPortalCatalogSource(families.pv, gatewayPortalStoragePublication(families.growatt), families.tesla, contributions).(*gatewayPortalCatalogSource)
-	return hub, families, source, at
-}
-
-// The hub names each family's source by its runtime driver, which differs from
-// the contribution driver of the descriptor the family publishes; installing
-// the hub as the resolver keeps every single-source resource and its
-// attribution.
-func TestPortalCatalogKeepsSingleSourceFamiliesWithTheHubResolver(t *testing.T) {
-	hub, _, source, at := startSharedHubPortalSource(t)
-	before, beforeFields, beforeDiagnostics, err := source.CaptureDiagnostics(at)
-	// The storage fixture publishes no capability instance, so only the PV and
-	// EVSE resources are kept, as in the characterization capture.
-	if err != nil || len(before) != 2 {
-		t.Fatalf("without the resolver resources=%d diagnostics=%+v err=%v", len(before), beforeDiagnostics, err)
-	}
-	source.drivers = hub
-	if source.attribution().drivers == nil {
-		t.Fatal("the hub is not installed as the driver resolver")
-	}
-	after, afterFields, afterDiagnostics, err := source.CaptureDiagnostics(at)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := characterizationJSON(t, map[string]any{"resources": after, "fields": afterFields, "diagnostics": afterDiagnostics}), characterizationJSON(t, map[string]any{"resources": before, "fields": beforeFields, "diagnostics": beforeDiagnostics}); !bytes.Equal(got, want) {
-		t.Fatalf("the hub resolver changed single-source output:\n%s\nwant\n%s", got, want)
-	}
-	runtime := map[string]string{"pv.primary": "pv_sunspec", "evse.primary": teslaEVSEDriver}
-	for _, resource := range after {
-		var snapshot semreg.Snapshot
-		if err := json.Unmarshal(resource.Source.Snapshot, &snapshot); err != nil {
-			t.Fatal(err)
-		}
-		var sourceID semreg.SourceID
-		for _, binding := range snapshot.Bindings {
-			if string(binding.BindingID) == resource.Source.BindingID {
-				sourceID = binding.SourceID
-			}
-		}
-		info, ok := hub.Source(sourceID)
-		want, known := runtime[resource.ContributionDriverID]
-		if !ok || !known || info.Driver != want || info.Driver == resource.ContributionDriverID {
-			t.Fatalf("resource %s attributed to %s: hub driver %q known=%t; want runtime driver %q", resource.ID, resource.ContributionDriverID, info.Driver, ok, want)
-		}
-		delete(runtime, resource.ContributionDriverID)
-	}
-	if len(runtime) != 0 {
-		t.Fatalf("resources missing for %v", runtime)
-	}
 }
 
 func TestPortalCatalogLogsDroppedResourceOnceWhileItsReasonIsUnchanged(t *testing.T) {
@@ -1612,7 +1230,7 @@ func TestPortalClaimRetryDoesNotRepeatTheNativeCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := newGatewayPortalCatalogSource(nil, nil, nil, contributions)
+	source := newGatewayPortalCatalogSource(contributions)
 	bindGatewayComposedSurfaces(opened, source)
 	publishSurfaceManifests(t, contributions)
 	mux := http.NewServeMux()
@@ -1649,7 +1267,7 @@ func TestPortalClaimDoesNotCallAReplacedDriverGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := newGatewayPortalCatalogSource(nil, nil, nil, contributions)
+	source := newGatewayPortalCatalogSource(contributions)
 	bindGatewayComposedSurfaces(opened, source)
 	publishSurfaceManifests(t, contributions)
 	mux := http.NewServeMux()
@@ -1863,7 +1481,7 @@ func portalServedFixtureSource(t *testing.T, factory *surfaceDriverFactory) (*ht
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := newGatewayPortalCatalogSource(nil, nil, nil, contributions).(*gatewayPortalCatalogSource)
+	source := newGatewayPortalCatalogSource(contributions).(*gatewayPortalCatalogSource)
 	bindGatewayComposedSurfaces(opened, source)
 	mux := http.NewServeMux()
 	registerHTTPPortalRoutes(mux, "/portal", portal.Options{SharedSemanticView: func(context.Context) (semanticview.View, error) {
@@ -1911,7 +1529,7 @@ func TestPortalCatalogKeepsAResourcePastTheFirstPage(t *testing.T) {
 	manifest := surfacePortalManifest("portal.page", "resource:page:target")
 	manifest.Contributor.DriverID = string(pageDriverKind)
 	manifest.Contributor.NativeContract.Owner = string(pageDriverKind)
-	source := newGatewayPortalCatalogSource(nil, nil, nil, contributions)
+	source := newGatewayPortalCatalogSource(contributions)
 	bindGatewayComposedSurfaces(opened, source)
 	if err := contributions.PublishGeneration(contributionv1.DriverGeneration{DriverID: string(pageDriverKind), Generation: 1}, []contributionv1.Manifest{manifest}); err != nil {
 		t.Fatal(err)

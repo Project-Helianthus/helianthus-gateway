@@ -33,7 +33,7 @@ func TestGatewayMatterBindingFeedProviderEmptyCatalogIsExactAndFailClosed(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := newGatewayPortalCatalogSource(nil, nil, nil, contributions)
+	source := newGatewayPortalCatalogSource(contributions)
 	provider, err := newGatewayMatterBindingFeedProvider(source, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -265,7 +265,7 @@ func TestM2MRuntimeMountsMatterFeedBehindServerTLSWithOptionalClientCertificate(
 		AllowedAssets: []string{"asset:test"},
 	}}
 	provider := matterFeedRuntimeFixture{snapshot: matterFeedRuntimeEmptySnapshot()}
-	runtime, err := newM2MGraphQLRuntimeWithMatter(cfg, nil, nil, nil, provider)
+	runtime, err := newM2MGraphQLRuntimeWithMatter(cfg, nil, provider)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,7 +369,7 @@ func TestM2MRuntimeMatterRoutesShareThePerHostRequestBudget(t *testing.T) {
 		matterFeedRuntimeFixture: matterFeedRuntimeFixture{snapshot: matterFeedRuntimeEmptySnapshot()},
 		once:                     &sync.Once{}, entered: make(chan struct{}), release: make(chan struct{}),
 	}
-	runtime, err := newM2MGraphQLRuntimeWithMatter(cfg, nil, nil, nil, provider)
+	runtime, err := newM2MGraphQLRuntimeWithMatter(cfg, nil, provider)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,87 +442,30 @@ func TestM2MRuntimeMatterRoutesShareThePerHostRequestBudget(t *testing.T) {
 	}
 }
 
-func TestMatterProfileCharacterizationFeed(t *testing.T) {
-	families := startCharacterizationFamilies(t)
-	at := characterizationAnchor.Add(10 * time.Second)
-	families.clock.set(at, 9*time.Second)
-	const dir = "consumers"
-	contributions, err := newGatewayPortalCatalogContributions()
-	if err != nil {
-		t.Fatal(err)
-	}
-	lease, err := startGatewayPortalPVContribution(families.pv, contributions)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(lease.Stop)
-	if err := attachGatewayPortalStorageContribution(families.growatt, contributions); err != nil {
-		t.Fatal(err)
-	}
-	if err := attachGatewayPortalEVSEContribution(families.tesla, contributions); err != nil {
-		t.Fatal(err)
-	}
-	source := newGatewayPortalCatalogSource(families.pv, gatewayPortalStoragePublication(families.growatt), families.tesla, contributions)
-	feed, err := newGatewayMatterBindingFeedProvider(characterizationFixedSource{source: source, at: at}, []string{families.pvAsset, string(families.growatt.storage.assetID), families.tesla.cfg.AssetID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	snapshot, err := feed.Capture(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw := characterizationJSON(t, snapshot)
-	for _, field := range []string{"storage.status.interlock", "evse.status.interlock", "infrastructure.status.interlock"} {
-		if bytes.Contains(raw, []byte(`"`+field+`"`)) {
-			t.Errorf("feed still contains retired field %s", field)
+// The feed keeps the charging resource of the host publication for an
+// allowed asset and drops it for a list that does not name the asset.
+func TestMatterBindingFeedServesTheHostPublication(t *testing.T) {
+	source := portalSurfaceSource(t, managedChargerID)
+	asset := string(managedInstanceAsset(managedChargerID))
+	for _, allowed := range []string{asset, "asset:other"} {
+		feed, err := newGatewayMatterBindingFeedProvider(source, []string{allowed})
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapshot, err := feed.Capture(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if allowed != asset {
+			if len(snapshot.Resources) != 0 {
+				t.Fatalf("resources of an asset outside the list: %+v", snapshot.Resources)
+			}
+			continue
+		}
+		if len(snapshot.Resources) != 1 || snapshot.Resources[0].AssetID != asset || snapshot.Resources[0].BindingID == "" || snapshot.Resources[0].DriverGeneration == 0 {
+			t.Fatalf("feed resources = %+v", snapshot.Resources)
 		}
 	}
-	characterizationGolden(t, dir, "matter_feed.json", raw)
-}
-
-// With the publication hub installed as the driver resolver, the families'
-// runtime drivers still attribute each single-source resource to its
-// descriptor, so the feed keeps every projection, the EVSE one included.
-func TestMatterBindingFeedKeepsSingleSourceFamiliesWithTheHubResolver(t *testing.T) {
-	hub, families, source, at := startSharedHubPortalSource(t)
-	feed, err := newGatewayMatterBindingFeedProvider(characterizationFixedSource{source: source, at: at}, []string{families.pvAsset, string(families.growatt.storage.assetID), families.tesla.cfg.AssetID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	before, err := feed.Capture(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	source.drivers = hub
-	after, err := feed.Capture(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := characterizationJSON(t, after), characterizationJSON(t, before); !bytes.Equal(got, want) {
-		t.Fatalf("the hub resolver changed the feed:\n%s\nwant\n%s", got, want)
-	}
-	evse := false
-	for _, resource := range after.Resources {
-		evse = evse || resource.AssetID == families.tesla.cfg.AssetID
-	}
-	if !evse {
-		t.Fatalf("feed resources=%+v; want the EVSE projection", after.Resources)
-	}
-}
-
-// characterizationFixedSource evaluates every capture at one fixed instant,
-// because the Matter feed captures at the process wall clock.
-type characterizationFixedSource struct {
-	source catalogv1.SourceCapture
-	at     time.Time
-}
-
-func (s characterizationFixedSource) Capture(time.Time) (catalogv1.Capture, error) {
-	return s.source.Capture(s.at)
-}
-
-func (s characterizationFixedSource) PortalCatalogContributions() *gatewayPortalCatalogContributions {
-	return s.source.(gatewayPortalCatalogContributionOwner).PortalCatalogContributions()
 }
 
 func TestMatterProfileRoutesUseSharedBudgetOffline(t *testing.T) {
@@ -711,7 +654,7 @@ func TestMatterBindingFeedKeepsSharedAssetResource(t *testing.T) {
 	if len(snapshot.Services) != 2 || stale != 1 {
 		t.Fatalf("fixture services=%d stale=%d; want two carriers and one stale unmapped fact", len(snapshot.Services), stale)
 	}
-	source := &matterSharedAssetSource{contributions: contributions, snapshot: snapshot, evaluation: evaluation, attribution: portalAttribution{drivers: portalTestDrivers{"source:owner": teslaEVSEDriver, "source:contributor": "evse.contributor"}, accepted: contributions.snapshot().Accepted}.ownedBy("source:owner")}
+	source := &matterSharedAssetSource{contributions: contributions, snapshot: snapshot, evaluation: evaluation, attribution: portalAttribution{drivers: portalTestDrivers{"source:owner": "tesla_evse", "source:contributor": "evse.contributor"}, accepted: contributions.snapshot().Accepted}.ownedBy("source:owner")}
 	provider, err := newGatewayMatterBindingFeedProvider(source, []string{"asset:shared"})
 	if err != nil {
 		t.Fatal(err)

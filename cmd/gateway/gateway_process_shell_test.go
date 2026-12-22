@@ -77,7 +77,6 @@ var processShellAcquisitionOrder = []string{
 	"managed sidecars",
 	"semreg host",
 	"runtime control",
-	"retained EVSE owner",
 	"eeBUS adapter",
 	"eeBUS admin handler",
 }
@@ -96,8 +95,7 @@ func processAcquisitionOrder(composition ...string) []string {
 }
 
 // The complete process, with every optional resource the in-process harness
-// can provide (retained EVSE owner, bus
-// observability, static seed), acquires the shell resources and builds the API
+// can provide (bus observability, static seed), acquires the shell resources and builds the API
 // composition in order, registers each release right after its acquisition and
 // releases them last in, first out. The HTTP control plane starts before the
 // generation tasks are registered and bound, and its context is canceled only
@@ -108,7 +106,6 @@ func TestGatewayProcessShellShutdownSequenceThroughLifecycle(t *testing.T) {
 		dial: rccDialHealthyAfterRelease, scanOnStart: true, cancelAt: "background", releaseDialAtHTTP: true,
 		observability: true,
 		configure: func(cfg *ebusgateway.Config) {
-			cfg.ModbusTCPConfig.TeslaGen3HSC = teslaRetainedConfig()
 			cfg.EnableStaticSeedTable = true
 		},
 	})
@@ -133,8 +130,6 @@ func TestGatewayProcessShellShutdownSequenceThroughLifecycle(t *testing.T) {
 		"register:sidecar manager",
 		"acquire:runtime control",
 		"register:runtime control",
-		"acquire:retained EVSE owner",
-		"register:retained EVSE owner",
 		"acquire:eeBUS adapter",
 		"acquire:eeBUS admin handler",
 		"register:transport watch",
@@ -152,7 +147,6 @@ func TestGatewayProcessShellShutdownSequenceThroughLifecycle(t *testing.T) {
 		"release:composed surfaces",
 		"release:control-plane context",
 		"release:transport watch",
-		"release:retained EVSE owner",
 		"release:runtime control",
 		"release:sidecar manager",
 		"release:semreg host",
@@ -280,7 +274,7 @@ func completeAPICompositionInputs(t *testing.T) apiCompositionInputs {
 	shell.control = &gatewayRuntimeControl{}
 	shell.eebusAdapter = &eebusRuntimeAdapter{}
 	shell.eebusAdminHandler = http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
-	return apiCompositionInputs{ctx: ctx, shell: shell, cfg: &cfg, source: newGatewayPortalCatalogSource(nil, nil, nil, contributions)}
+	return apiCompositionInputs{ctx: ctx, shell: shell, cfg: &cfg, source: newGatewayPortalCatalogSource(contributions)}
 }
 
 // Each required collaborator of the API composition is rejected with its own

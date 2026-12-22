@@ -331,33 +331,11 @@
     "native_observation.slices[2].offset": "Slices[2].Offset",
     "native_observation.slices[2].words": "Slices[2].Words",
     "native_observation.slices[3].offset": "Slices[3].Offset",
-    "native_observation.slices[3].words": "Slices[3].Words"
+    "native_observation.slices[3].words": "Slices[3].Words",
+    "profile": "Profile",
+    "qualified": "Qualified",
+    "native_observation.unit_id": "UnitID"
   },
-  "declared_absent": [
-    {
-      "expected": "profile",
-      "probes": [
-        "Profile",
-        "Status.Profile"
-      ]
-    },
-    {
-      "expected": "qualified",
-      "probes": [
-        "Qualified",
-        "Status.Qualified"
-      ]
-    },
-    {
-      "expected": "native_observation.unit_id",
-      "probes": [
-        "UnitID",
-        "Unit",
-        "Status.UnitID",
-        "NativeObservation.UnitID"
-      ]
-    }
-  ],
   "approved_addition_prefixes": [
     "Status.StatusWords.Conditions",
     "Status.StatusWords.Flags",
@@ -389,8 +367,11 @@
     "Status.StatusWords.ExtensionWords"
   ],
   "comparator_sample": {
-    "note": "The native status the driver reader marshals for the same replies and the three optional diagnostic windows, captured once with the driver package outside the gateway. It only feeds the comparison self-checks; it is never an actual or expected side of the replay.",
+    "note": "The native status the driver reader marshals for the same replies and the three optional diagnostic windows, captured with the driver package outside the gateway. The UnitID, Profile and Qualified members were recorded from the managed gateway replay. It only feeds the comparison self-checks; it is never an actual or expected side of the replay.",
     "value": {
+      "UnitID": 7,
+      "Profile": "growatt.bms.rs485.1xsxxp.v2_02.readonly.v1",
+      "Qualified": true,
       "Status": {
         "Revision": {
           "Family": "1xSxxP ESS",

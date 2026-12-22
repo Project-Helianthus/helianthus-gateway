@@ -59,8 +59,8 @@ func TestResolveModbusEndpointFileLoadsProtectedBoundedValue(t *testing.T) {
 			if cfg.Endpoint != "tcp://192.0.2.40:502" {
 				t.Fatalf("endpoint = %q", cfg.Endpoint)
 			}
-			if _, err := mapModbusRuntimeConfig(cfg); err != nil {
-				t.Fatalf("map resolved config: %v", err)
+			if records, err := modbusTCPHostInstances(cfg); err != nil || len(records) != 1 {
+				t.Fatalf("host records of the resolved config: %d, %v", len(records), err)
 			}
 		})
 	}

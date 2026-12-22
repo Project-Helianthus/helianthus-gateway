@@ -12,7 +12,6 @@ import (
 	"net/http"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/modbusadapter"
 	"github.com/Project-Helianthus/helianthus-gateway/m2mgraphql"
 	"github.com/Project-Helianthus/helianthus-gateway/matter/feedv1"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/catalogv1"
@@ -31,22 +30,22 @@ func bindMatterProfile(fs *flag.FlagSet) func(func(context.Context, ebusgateway.
 	}
 }
 
-func newProfileM2MRuntime(cfg ebusgateway.Config, tesla *teslaHSCRetainedOwner, source catalogv1.SourceCapture, bindings *managedSidecarBindings) (*m2mGraphQLRuntime, error) {
+func newProfileM2MRuntime(cfg ebusgateway.Config, source catalogv1.SourceCapture, bindings *managedSidecarBindings) (*m2mGraphQLRuntime, error) {
 	provider, err := newGatewayMatterBindingFeedProvider(source, cfg.M2MGraphQL.AllowedAssets)
 	if err != nil {
 		return nil, fmt.Errorf("matter binding feed provider: %w", err)
 	}
-	return newM2MGraphQLRuntimeWithMatter(cfg, nil, nil, tesla, provider, bindings)
+	return newM2MGraphQLRuntimeWithMatter(cfg, bindings, provider)
 }
 
-func newM2MGraphQLRuntimeWithMatter(config ebusgateway.Config, adapter *modbusadapter.Adapter, growatt *growattBMSRS485ProductionProvider, tesla *teslaHSCRetainedOwner, provider feedv1.Provider, managed ...*managedSidecarBindings) (*m2mGraphQLRuntime, error) {
+func newM2MGraphQLRuntimeWithMatter(config ebusgateway.Config, bindings *managedSidecarBindings, provider feedv1.Provider) (*m2mGraphQLRuntime, error) {
 	var routes func(http.Handler) (http.Handler, error)
 	if provider != nil {
 		routes = func(graphqlHandler http.Handler) (http.Handler, error) {
 			return matterProfileRoutes(graphqlHandler, provider)
 		}
 	}
-	return newM2MGraphQLRuntimeWithRoutes(config, adapter, growatt, tesla, routes, managed...)
+	return newM2MGraphQLRuntimeWithRoutes(config, bindings, routes)
 }
 
 func matterProfileRoutes(graphqlHandler http.Handler, matterProvider feedv1.Provider) (http.Handler, error) {

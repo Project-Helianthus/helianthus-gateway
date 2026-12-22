@@ -744,7 +744,7 @@
       "type": "counter"
     },
     {
-      "enablement": "At least one accepted Huawei transport event has been recorded.",
+      "enablement": "At least one accepted Huawei transport event has been counted by a running instance.",
       "labels": [
         "family",
         "function",
@@ -753,8 +753,8 @@
       "name": "helianthus_huawei_transport_events_total",
       "omission": "Entire family omitted for empty event map; only retained family/function/outcome tuples emit counters.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "HTTP handler appends counter text; native transport sink accepts only supported families, read functions and closed event outcomes.",
-      "source": "cmd/gateway/huawei_transport_metrics.go",
+      "production": "HTTP handler appends the text of the Modbus driver unchanged; the driver counts only supported families, read functions and closed event outcomes.",
+      "source": "helianthus-modbusreg/driver",
       "type": "counter"
     },
     {
@@ -1805,14 +1805,11 @@
       "newGatewayMetricsHandler",
       "newHTTPControlPlaneProviders"
     ],
-    "cmd/gateway/huawei_transport_metrics.go:text": [
-      "fmt.Sprintf"
-    ],
     "cmd/gateway/semantic_metrics_runtime.go:newGatewayMetricsHandler": [
-      "huaweiWireCounters.text",
       "io.WriteString",
       "semantic.sections",
       "store.MetricsHandler",
+      "surface.declarations.transportMetrics",
       "transport.ServeHTTP"
     ],
     "cmd/gateway/semantic_metrics_runtime.go:sections": [

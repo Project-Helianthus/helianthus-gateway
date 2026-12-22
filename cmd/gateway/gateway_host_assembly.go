@@ -47,6 +47,10 @@ type gatewayHost struct {
 	declarations *declaredInstanceSnapshots
 }
 
+// transportMetricsSource is a driver factory that renders the transport event
+// counts of its running instances in the metrics text format.
+type transportMetricsSource interface{ TransportMetrics() string }
+
 type declaredInstanceSnapshots struct {
 	refs       map[runtimecontrol.DriverID]life.Ref
 	withheld   map[life.Ref]bool
@@ -55,12 +59,27 @@ type declaredInstanceSnapshots struct {
 	setDesired func(context.Context, life.Ref, life.Method, life.DesiredRevision) (life.DesiredView, error)
 	unmatched  []string
 	primary    *driverInstanceView
+	// transports are the factories that count native transport events.
+	transports []transportMetricsSource
+}
+
+// transportMetrics is the driver's own text, unchanged.
+func (d *declaredInstanceSnapshots) transportMetrics() string {
+	if d == nil {
+		return ""
+	}
+	var text strings.Builder
+	for _, source := range d.transports {
+		text.WriteString(source.TransportMetrics())
+	}
+	return text.String()
 }
 
 func (opened *gatewayHost) bindPrimaryInstanceView(id, hostID runtimecontrol.DriverID, service *runtimecontrol.Service, lent func(string) bool) *driverInstanceView {
 	view := &driverInstanceView{id: id, service: service, lent: lent}
 	if opened != nil && opened.declarations != nil {
 		declarations := opened.declarations
+		view.instances = declarations
 		if ref, ok := declarations.refs[hostID]; ok {
 			view.declarations, view.ref = declarations, ref
 			declarations.primary = view
@@ -264,6 +283,11 @@ func openGatewayHostWithRestore(ctx context.Context, statePath string, instances
 		opened.declarations = &declaredInstanceSnapshots{
 			refs: refs, withheld: withheld, snapshot: site.Snapshot, watch: site.WatchLifecycleCatalog,
 			setDesired: site.SetDesired, unmatched: site.Unmatched(),
+		}
+		for _, factory := range factories {
+			if source, ok := factory.(transportMetricsSource); ok {
+				opened.declarations.transports = append(opened.declarations.transports, source)
+			}
 		}
 	}
 	return opened, nil

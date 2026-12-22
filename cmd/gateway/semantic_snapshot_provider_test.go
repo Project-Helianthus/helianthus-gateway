@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -594,48 +595,49 @@ func TestM11WithheldEBusKeepsProcessHubReadable(t *testing.T) {
 	}
 }
 
-// Use the native Storage publication boundary, then read only through the
-// production shared provider with an injected clock.
+// Publish one storage value, then read only through the production shared
+// provider with an injected clock.
 func TestM11StorageProviderAging(t *testing.T) {
-	fake := &growattEndpointFake{words: growattBMSProductionWords(), failAt: -1, mismatch: -1, generation: 4}
-	runtime := startGrowattRuntimeWithFake(t, growattProductionConfig(), fake)
-	native, err := runtime.GrowattBMSRS485V202(context.Background())
+	hub := newTestSemanticHub(t)
+	publication := m57StoragePublication()
+	handle, err := hub.AdmitSource(semhub.Admission{Source: "source:aging-storage", Driver: string(managedGrowattID)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	evidence, ok := runtime.LastObservationEvidence()
-	if !ok {
-		t.Fatal("missing native evidence")
-	}
-	received := time.Unix(1800000000, 0)
-	evidence.ReceiptWall = received
-	evidence.ReceiptMonotonic = 7 * time.Second
-	if _, err := runtime.storage.Publish(native.Status, evidence); err != nil {
+	if err := publication.declare(hub, handle, managedGrowattID); err != nil {
 		t.Fatal(err)
 	}
-	provider := newGatewaySemanticSnapshotProvider(&gatewayRuntimeControl{hub: runtime.storage.hub})
-	before, err := runtime.storage.hub.Inspect(runtime.storage.assetID)
+	if err := publication.publish(hub, handle, m57StorageFacts(1, false)); err != nil {
+		t.Fatal(err)
+	}
+	provider := newGatewaySemanticSnapshotProvider(&gatewayRuntimeControl{hub: hub})
+	before, err := hub.Inspect(publication.asset)
 	if err != nil {
 		t.Fatal(err)
 	}
+	receivedNS, err := strconv.ParseInt(string(before.Snapshot.Facts[0].Candidates[0].Times.ReceivedAt.UnixNanoseconds), 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	received := time.Unix(0, receivedNS)
 	for _, tc := range []struct {
 		name         string
 		elapsed      time.Duration
 		freshness    semreg.Freshness
 		availability semreg.Availability
 	}{
-		{"fresh", 59 * time.Second, semreg.FreshnessFresh, semreg.AvailabilityAvailable},
-		{"fresh-boundary", 60 * time.Second, semreg.FreshnessStale, semreg.AvailabilityDegraded},
-		{"degraded", 299 * time.Second, semreg.FreshnessStale, semreg.AvailabilityDegraded},
-		{"retention-boundary", 300 * time.Second, semreg.FreshnessExpired, semreg.AvailabilityUnavailable},
-		{"expired", 301 * time.Second, semreg.FreshnessExpired, semreg.AvailabilityUnavailable},
+		{"fresh", time.Hour - time.Second, semreg.FreshnessFresh, semreg.AvailabilityAvailable},
+		{"fresh-boundary", time.Hour, semreg.FreshnessStale, semreg.AvailabilityDegraded},
+		{"degraded", 2*time.Hour - time.Second, semreg.FreshnessStale, semreg.AvailabilityDegraded},
+		{"retention-boundary", 2 * time.Hour, semreg.FreshnessExpired, semreg.AvailabilityUnavailable},
+		{"expired", 2*time.Hour + time.Second, semreg.FreshnessExpired, semreg.AvailabilityUnavailable},
 		// With serialized wall points, a forward wall step advances age too.
-		{"forward-wall-step", time.Hour, semreg.FreshnessExpired, semreg.AvailabilityUnavailable},
+		{"forward-wall-step", 24 * time.Hour, semreg.FreshnessExpired, semreg.AvailabilityUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
 			provider.now = func() time.Time { calls++; return received.Add(tc.elapsed) }
-			metadata, inputs, err := provider.Capture(context.Background(), []semreg.AssetID{runtime.storage.assetID})
+			metadata, inputs, err := provider.Capture(context.Background(), []semreg.AssetID{publication.asset})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -651,10 +653,10 @@ func TestM11StorageProviderAging(t *testing.T) {
 					t.Fatalf("fact=%+v want %s/%s", fact, tc.freshness, tc.availability)
 				}
 			}
-			if view.Assets[0].Evaluation.Context.EvaluateMonotonic.ClockEpochID != semreg.ClockEpochID(evidence.ClockEpoch) {
+			if view.Assets[0].Evaluation.Context.EvaluateMonotonic.ClockEpochID != publication.clockEpoch {
 				t.Fatal("lost publisher aging epoch")
 			}
-			againMetadata, againInputs, err := provider.Capture(context.Background(), []semreg.AssetID{runtime.storage.assetID})
+			againMetadata, againInputs, err := provider.Capture(context.Background(), []semreg.AssetID{publication.asset})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -665,10 +667,10 @@ func TestM11StorageProviderAging(t *testing.T) {
 		})
 	}
 	provider.now = func() time.Time { return received.Add(-time.Nanosecond) }
-	if _, _, err := provider.Capture(context.Background(), []semreg.AssetID{runtime.storage.assetID}); semreg.ErrorIdentifier(err) != semreg.InvalidTime {
+	if _, _, err := provider.Capture(context.Background(), []semreg.AssetID{publication.asset}); semreg.ErrorIdentifier(err) != semreg.InvalidTime {
 		t.Fatalf("backward wall step must fail closed: %v", err)
 	}
-	after, err := runtime.storage.hub.Inspect(runtime.storage.assetID)
+	after, err := hub.Inspect(publication.asset)
 	if err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatalf("read changed publication: %v", err)
 	}

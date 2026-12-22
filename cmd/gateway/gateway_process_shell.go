@@ -88,13 +88,12 @@ func runGatewayShutdownSteps(steps []gatewayShutdownStep, result *error) {
 //     configuration, the semantic hub preflight, the release checker, the
 //     Portal contribution registry, the
 //     runtime state, the Portal configuration, the stale eeBUS operator socket
-//     clean-up, the managed sidecars, the semreg host, the eBUS driver, the
-//     runtime control and the retained EVSE owner. acquireEEBusSurfaces then
+//     clean-up, the managed sidecars, the semreg host, the eBUS driver and the
+//     runtime control. acquireEEBusSurfaces then
 //     creates the eeBUS adapter and admin handler. The first failure stops the acquisition
 //     and is returned with
 //     the same text as before; the releases registered until then still run.
-//   - Defaults: an absent retained EVSE owner
-//     registers no release; an eBUS control service that is unavailable or a
+//   - Defaults: an eBUS control service that is unavailable or a
 //     driver that is not running is logged and is not a process failure.
 //   - Shutdown: every release joins one named sequence in acquisition order
 //     and runs last in, first out when the caller runs the sequence. A release
@@ -121,7 +120,6 @@ type gatewayProcessShell struct {
 	ebusDriver          *ebusDriverController
 	adapterClassifier   activeTxnClassifier
 	control             *gatewayRuntimeControl
-	teslaHSCRetained    *teslaHSCRetainedOwner
 	eebusAdapter        *eebusRuntimeAdapter
 	eebusAdminHandler   http.HandlerFunc
 	semregHost          *gatewayHost
@@ -178,7 +176,7 @@ func (shell *gatewayProcessShell) acquire(name string) {
 	observeGatewayProcessShellStep("acquire", name)
 }
 
-// acquireResources acquires the shell resources up to the retained EVSE owner.
+// acquireResources acquires the shell resources up to the runtime control.
 func (shell *gatewayProcessShell) acquireResources() error {
 	if err := shell.acquireRunConfiguration(); err != nil {
 		return err
@@ -186,10 +184,7 @@ func (shell *gatewayProcessShell) acquireResources() error {
 	if err := shell.acquireEvidenceAndState(); err != nil {
 		return err
 	}
-	if err := shell.acquireDriverAndControl(); err != nil {
-		return err
-	}
-	return shell.acquireRetainedEVSEOwner()
+	return shell.acquireDriverAndControl()
 }
 
 func (shell *gatewayProcessShell) acquireRunConfiguration() error {
@@ -322,6 +317,7 @@ func (shell *gatewayProcessShell) acquireDriverAndControl() error {
 	// instance it still owns eBUS reconciliation and prepares the inert eBUS
 	// source after restoring D5 material.
 	shell.acquire("runtime control")
+	options.Declarations = shell.bindings.declarations()
 	control := startGatewayRuntimeControl(shell.ctx, options)
 	if shell.ownsHeating() {
 		control.withheld = shell.heatingIdentityError
@@ -473,6 +469,9 @@ func (shell *gatewayProcessShell) acquireSemRegHostWithRestore(startupRecovery *
 		return fmt.Errorf("semreg host: %w", err)
 	}
 	shell.semregHost = assembly
+	if shell.bindings != nil {
+		shell.bindings.host = assembly
+	}
 	connection := activeHeatingConnection
 	watchCtx, stopWatch := context.WithCancel(shell.ctx)
 	var followed chan struct{}
@@ -578,29 +577,6 @@ func (shell *gatewayProcessShell) bindHeatingHostBeforeStart(assembly *gatewayHo
 		startCtx = recovery.context(startCtx)
 	}
 	return startCtx, nil
-}
-
-func (shell *gatewayProcessShell) acquireRetainedEVSEOwner() error {
-	shell.acquire("retained EVSE owner")
-	teslaHSCRetained, err := startTeslaHSCRetainedOwner(shell.cfg.ModbusTCPConfig.TeslaGen3HSC, shell.semanticHub)
-	if err != nil {
-		return fmt.Errorf("tesla HSC retained owner: %w", err)
-	}
-	if teslaHSCRetained == nil {
-		return nil
-	}
-	if err := attachGatewayPortalEVSEContribution(teslaHSCRetained, shell.portalContributions); err != nil {
-		_ = teslaHSCRetained.Close()
-		return fmt.Errorf("publish EVSE portal contribution: %w", err)
-	}
-	shell.teslaHSCRetained = teslaHSCRetained
-	shell.onShutdown("retained EVSE owner", func(result error) error {
-		if err := teslaHSCRetained.Close(); err != nil {
-			result = errors.Join(result, fmt.Errorf("shutdown Tesla HSC retained owner: %w", err))
-		}
-		return result
-	})
-	return nil
 }
 
 // acquireEEBusSurfaces creates the eeBUS adapter and admin handler over the

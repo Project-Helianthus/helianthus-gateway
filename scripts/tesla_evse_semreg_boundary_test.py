@@ -11,10 +11,10 @@ PRODUCTION_PATHS = (
     Path("cmd/gateway/gateway_retained_consumers.go"),
     Path("cmd/gateway/gateway_ebus_generation_owners.go"),
     Path("cmd/gateway/gateway_run_setup.go"),
-    Path("cmd/gateway/modbus_mcp_provider.go"),
+    Path("cmd/gateway/managed_sidecar_composition.go"),
     Path("cmd/gateway/m2m_graphql_runtime.go"),
 )
-OWNER = Path("cmd/gateway/tesla_hsc_retained_owner.go")
+OWNER = Path("cmd/gateway/managed_sidecar_composition.go")
 FORBIDDEN_PRODUCTION = (
     "NewTeslaGen3EVSESemanticPublication(",
     "TeslaGen3EVSESemanticEvidence{",

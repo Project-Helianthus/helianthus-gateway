@@ -96,7 +96,7 @@ func TestPortalUnderIngressPrefixBuildsEveryRequestUnderPrefix(t *testing.T) {
 		GraphQLPath: "/graphql", SnapshotPath: "/snapshot", SubscriptionPath: "/graphql/subscriptions",
 		MCPPath: "/mcp", EEBusAdminPath: "/admin/eebus/v1",
 		ListRegistry: func() []portal.RegistryDevice { return nil },
-	}, newGatewayPortalCatalogSource(nil, nil, nil, contributions))
+	}, newGatewayPortalCatalogSource(contributions))
 
 	var escaped []string
 	ingress := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

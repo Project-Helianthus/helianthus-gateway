@@ -113,7 +113,9 @@ var errEBusGenerationTasksDraining = errors.New("ebus control: predecessor gener
 // gatewayRuntimeControlOptions is the composition input. Recovery, Disabled,
 // Now and the timeouts are test seams; production supplies none of them.
 type gatewayRuntimeControlOptions struct {
-	Sidecars           *managedSidecars
+	Sidecars *managedSidecars
+	// Declarations reads and decides the instances the host owns.
+	Declarations       *declaredInstanceSnapshots
 	Driver             *ebusDriverController
 	Hub                *semhub.Hub
 	Store              *runtimestate.Manager
@@ -155,7 +157,7 @@ type gatewayRuntimeControl struct {
 	watchCancel context.CancelFunc
 	watchDone   chan struct{}
 	closeOnce   sync.Once
-	// modbusRetry re-issues failed managed Modbus starts; nil without any.
+	// modbusRetry re-issues failed Modbus host starts; nil without any.
 	modbusRetry *modbusStartRetry
 }
 
@@ -178,9 +180,6 @@ func (view controlHubOwnership) SourceOwner(source runtimecontrol.SourceID) (run
 	info, ok := view.hub.Source(semreg.SourceID(source))
 	if !ok {
 		return "", false
-	}
-	if info.Driver == growattStorageDriver {
-		return managedGrowattID, true
 	}
 	return runtimecontrol.DriverID(info.Driver), true
 }
@@ -279,7 +278,7 @@ func startGatewayRuntimeControl(ctx context.Context, opts gatewayRuntimeControlO
 	}
 	control.awaitInitialDispatch(startCtx)
 	control.startWatch()
-	control.modbusRetry = startModbusStartRetry(service, opts.Sidecars.modbusStartRetryIDs(), gatewayModbusStartRetryPolicy)
+	control.modbusRetry = startModbusStartRetry(opts.Declarations, opts.Sidecars.lateStarts(), gatewayModbusStartRetryPolicy)
 	return control
 }
 

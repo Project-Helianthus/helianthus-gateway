@@ -20,6 +20,6 @@ func bindMatterProfile(*flag.FlagSet) func(func(context.Context, ebusgateway.Con
 	}
 }
 
-func newProfileM2MRuntime(cfg ebusgateway.Config, tesla *teslaHSCRetainedOwner, _ catalogv1.SourceCapture, bindings *managedSidecarBindings) (*m2mGraphQLRuntime, error) {
-	return newM2MGraphQLRuntimeWithRoutes(cfg, nil, nil, tesla, nil, bindings)
+func newProfileM2MRuntime(cfg ebusgateway.Config, _ catalogv1.SourceCapture, bindings *managedSidecarBindings) (*m2mGraphQLRuntime, error) {
+	return newM2MGraphQLRuntimeWithRoutes(cfg, bindings, nil)
 }

@@ -14,11 +14,11 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Project-Helianthus/helianthus-ebusreg/registry"
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/modbusadapter"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 )
 
@@ -110,66 +110,35 @@ func gatewayInventoryEqual(got, want []string) error {
 
 func TestMCPInventoryRegistrationCoverage(t *testing.T) {
 	profiles := gatewayInventoryProfiles(t)
-	// Exercise every optional availability branch with all owner combinations.
-	expected := map[modbusProviderProfileID]modbusProviderState{
-		modbusProviderSunSpec: modbusProviderPresent, modbusProviderGrowattBMS: modbusProviderPresent, modbusProviderTeslaRetained: modbusProviderPresent,
-		modbusProviderSmartLogger: modbusProviderWithheld, modbusProviderEMMA: modbusProviderWithheld, modbusProviderSDongle: modbusProviderWithheld, modbusProviderGrowattProtocolII: modbusProviderWithheld, modbusProviderOutBack: modbusProviderWithheld,
-	}
-	entries := modbusProviderEntries()
-	if len(entries) != len(expected) {
-		t.Fatal("provider branch escaped matrix")
-	}
-	baseNames := map[string]bool{}
-	for _, name := range profiles["constructor"] {
-		baseNames[name] = true
-	}
-	optionalNames := map[modbusProviderProfileID][]string{}
-	for id, profile := range map[modbusProviderProfileID]string{modbusProviderGrowattBMS: "modbus_production_2", modbusProviderTeslaRetained: "modbus_production_4"} {
-		for _, name := range profiles[profile] {
-			if !baseNames[name] {
-				optionalNames[id] = append(optionalNames[id], name)
-			}
-		}
-	}
-	seen := map[modbusProviderProfileID]bool{}
-	for _, entry := range entries {
-		state, ok := expected[entry.id]
-		if !ok || seen[entry.id] || entry.state != state {
-			t.Fatal("unreviewed provider branch", entry.id)
-		}
-		seen[entry.id] = true
-		tools := append([]string{}, entry.tools...)
-		sort.Strings(tools)
-		wantTools := append([]string{}, optionalNames[entry.id]...)
-		sort.Strings(wantTools)
-		if !reflect.DeepEqual(tools, wantTools) {
-			t.Fatal("optional tool branch escaped inventory", entry.id)
-		}
+	// Exercise every optional availability branch with all option combinations.
+	optional := map[int][]string{
+		2: {mcp.GrowattBMSRS485V202StatusGetTool, mcp.SemanticV1GrowattStorageCurrentGetTool},
+		4: {mcp.TeslaGen3EVSECurrentLimitV1GetTool, mcp.SemanticV1EVSECurrentGetTool},
 	}
 	for mask := 0; mask < 8; mask++ {
 		t.Run(fmt.Sprintf("owners_%d", mask), func(t *testing.T) {
-			owners := modbusProviderOwners{}
+			var cfg ebusgateway.ModbusTCPConfig
 			if mask&1 != 0 {
-				owners.tcp = &modbusadapter.Adapter{}
+				cfg.Enabled, cfg.Endpoint, cfg.DialTimeout = true, h08EndpointA, time.Second
 			}
 			if mask&2 != 0 {
-				owners.growatt = &growattBMSRS485ProductionProvider{}
+				cfg.GrowattBMSRS485 = growattProductionConfig()
 			}
 			if mask&4 != 0 {
-				owners.tesla = &teslaHSCRetainedOwner{}
+				cfg.TeslaGen3HSC = teslaRetainedConfig()
 			}
-			for _, entry := range entries {
-				for _, name := range entry.tools {
-					want := entry.id == modbusProviderGrowattBMS && mask&2 != 0 || entry.id == modbusProviderTeslaRetained && mask&4 != 0
-					if modbusProviderOptionalToolAvailable(name, owners) != want {
-						t.Fatal("availability branch differs", entry.id, name)
+			provider := newHostModbusMCPProvider(nil, cfg)
+			optionalTools := provider.(interface{ ModbusV1OptionalToolAvailable(string) bool })
+			for bit, names := range optional {
+				for _, name := range names {
+					if optionalTools.ModbusV1OptionalToolAvailable(name) != (mask&bit != 0) {
+						t.Fatal("availability branch differs", name)
 					}
 				}
 			}
-			if modbusProviderOptionalToolAvailable("unknown", owners) {
+			if optionalTools.ModbusV1OptionalToolAvailable("unknown") {
 				t.Fatal("unknown optional tool admitted")
 			}
-			provider := newGatewayModbusMCPProviderWithRuntimes(owners.tcp, owners.growatt, owners.tesla)
 			server, err := mcp.NewServer(registry.NewDeviceRegistry(nil), nil)
 			if err != nil {
 				t.Fatal(err)

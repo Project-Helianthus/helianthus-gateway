@@ -37,9 +37,9 @@ func runGatewayLifecycle(ctx context.Context, cfg ebusgateway.Config) (result er
 	if err := shell.acquireResources(); err != nil {
 		return err
 	}
-	portalContributions, bindings, teslaHSCRetained := shell.portalContributions, shell.bindings, shell.teslaHSCRetained
-	portalCatalogSource := newGatewayPortalCatalogSource(nil, nil, teslaHSCRetained, portalContributions, bindings)
-	m2mRuntime, err := newProfileM2MRuntime(cfg, teslaHSCRetained, portalCatalogSource, bindings)
+	portalContributions, bindings := shell.portalContributions, shell.bindings
+	portalCatalogSource := newGatewayPortalCatalogSource(portalContributions)
+	m2mRuntime, err := newProfileM2MRuntime(cfg, portalCatalogSource, bindings)
 	if err != nil {
 		return fmt.Errorf("M2M GraphQL sidecar: %w", err)
 	}

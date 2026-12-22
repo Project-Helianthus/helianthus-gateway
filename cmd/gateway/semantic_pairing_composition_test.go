@@ -46,11 +46,9 @@ func TestSemanticPairingCompositionReadsNoPairingFromAnyConfiguration(t *testing
 	}
 }
 
-// The shared bounds are the pinned kernel's per-asset bounds. The Huawei
-// publication's bounds are the same kernel bounds, and its replay tests fill
-// an asset to each of them.
+// The shared bounds are the pinned kernel's per-asset bounds.
 func TestSemanticPairingCompositionBoundsAreTheKernelBounds(t *testing.T) {
-	want := semanticCapacityBudget{SourceDescriptors: huaweiMaxAssetSources, Bindings: huaweiMaxAssetBindings, IdentityLinks: huaweiMaxAssetIdentityLinks}
+	want := semanticCapacityBudget{SourceDescriptors: 32, Bindings: 128, IdentityLinks: 128}
 	if semanticAssetBounds != want {
 		t.Fatalf("pairing bounds=%+v, kernel bounds=%+v", semanticAssetBounds, want)
 	}

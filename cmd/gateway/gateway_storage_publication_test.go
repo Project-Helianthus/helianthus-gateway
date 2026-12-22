@@ -673,7 +673,7 @@ func TestSemanticGraphComposedHostParity(t *testing.T) {
 	for _, lease := range startPortalTestBaseline(t, contributions) {
 		defer lease.Stop()
 	}
-	source := newGatewayPortalCatalogSource(nil, nil, nil, contributions)
+	source := newGatewayPortalCatalogSource(contributions)
 	bindGatewayComposedSurfaces(opened, source)
 	publishSurfaceManifests(t, contributions)
 	first := surfaceCaptureStable(t, opened, dir)
@@ -1157,7 +1157,7 @@ func surfaceRemoteHandler(t *testing.T, graphTree *tree.Tree, source catalogv1.S
 		ServerCertFile: certs.serverCertFile, ServerKeyFile: certs.serverKeyFile,
 		AllowedAssets: allowed,
 	}
-	runtime, err := newProfileM2MRuntime(cfg, nil, source, nil)
+	runtime, err := newProfileM2MRuntime(cfg, source, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

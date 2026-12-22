@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Project-Helianthus/helianthus-gateway/internal/modbusadapter"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/catalogv1"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
@@ -230,16 +230,11 @@ func newGatewayPortalDescriptor(driver, id, group, field, service, capability, u
 }
 
 type gatewayPortalCatalogSource struct {
-	managed       *managedSidecarBindings
-	pv            *modbusadapter.Adapter
-	storage       *growattStoragePublication
-	evse          *teslaHSCRetainedOwner
 	contributions *gatewayPortalCatalogContributions
 	// drivers resolves the driver of a binding's source. Without it a
 	// resource is kept only while its asset holds one current source.
 	drivers gatewayPortalSourceDrivers
 	// served reads catalog rows from the host cut, keyed by resource id.
-	// An unbound reader leaves the concrete owners unchanged.
 	servedMu sync.Mutex
 	served   func(context.Context) (catalogv1.Capture, error)
 	// dropped is the last logged set of dropped-resource diagnostics, so an
@@ -248,12 +243,8 @@ type gatewayPortalCatalogSource struct {
 	dropped   string
 }
 
-func newGatewayPortalCatalogSource(pv *modbusadapter.Adapter, storage *growattStoragePublication, evse *teslaHSCRetainedOwner, contributions *gatewayPortalCatalogContributions, managed ...*managedSidecarBindings) catalogv1.SourceCapture {
-	source := &gatewayPortalCatalogSource{pv: pv, storage: storage, evse: evse, contributions: contributions}
-	if len(managed) == 1 {
-		source.managed = managed[0]
-	}
-	return source
+func newGatewayPortalCatalogSource(contributions *gatewayPortalCatalogContributions) catalogv1.SourceCapture {
+	return &gatewayPortalCatalogSource{contributions: contributions}
 }
 func (s *gatewayPortalCatalogSource) PortalCatalogContributions() *gatewayPortalCatalogContributions {
 	if s == nil {
@@ -262,7 +253,7 @@ func (s *gatewayPortalCatalogSource) PortalCatalogContributions() *gatewayPortal
 	return s.contributions
 }
 
-// bindServedCut installs the host cut reader. Nil restores the concrete owners.
+// bindServedCut installs the host cut reader. Nil removes it.
 func (s *gatewayPortalCatalogSource) bindServedCut(read func(context.Context) (catalogv1.Capture, error)) {
 	if s == nil {
 		return
@@ -692,12 +683,6 @@ func gatewayInstanceAsset(kind driver.DriverKind, instance driver.InstanceKey) s
 	return semreg.AssetID("asset:instance:" + hex.EncodeToString(sum[:8]))
 }
 
-func gatewayPortalStoragePublication(provider *growattBMSRS485ProductionProvider) *growattStoragePublication {
-	if provider == nil {
-		return nil
-	}
-	return provider.storage
-}
 func (s *gatewayPortalCatalogSource) Capture(at time.Time) (catalogv1.Capture, error) {
 	resources, fields, diagnostics, err := s.CaptureDiagnostics(at)
 	s.logDropped(diagnostics)
@@ -740,36 +725,39 @@ func (s *gatewayPortalCatalogSource) CaptureDiagnostics(at time.Time) ([]catalog
 	if s == nil {
 		return out.resources, out.fields, out.diagnostics, nil
 	}
-	if s.managed != nil {
-		_ = s.managed.modbus(context.Background(), func(adapter *modbusadapter.Adapter) error {
-			source := &gatewayPortalCatalogSource{pv: adapter, contributions: s.contributions, drivers: s.drivers}
-			r, f, d, err := source.CaptureDiagnostics(at)
-			out.merge(r, f, d)
-			return err
-		})
-		_ = s.managed.growatt(context.Background(), func(provider *growattBMSRS485ProductionProvider) error {
-			source := &gatewayPortalCatalogSource{storage: provider.storage, contributions: s.contributions, drivers: s.drivers}
-			r, f, d, err := source.CaptureDiagnostics(at)
-			out.merge(r, f, d)
-			return err
-		})
+	if s.contributions == nil || s.contributions.index == nil {
+		return out.resources, out.fields, out.diagnostics, nil
+	}
+	graphTree := s.contributions.index.hostTree()
+	if graphTree == nil {
+		return out.resources, out.fields, out.diagnostics, nil
 	}
 	attribution := s.attribution()
-	if s.pv != nil && s.contributions != nil && s.contributions.accepts("pv.primary", "portal.pv") {
-		if v, ok := s.pv.SemanticPVCurrentSingleAt(at); ok {
-			// The PV publication does not name its owner's source, so its
-			// assets keep the single-source rule.
-			out.add(attribution, gatewayPortalPVDescriptor(), v.Snapshot, v.Evaluation, v.Selections, v.Projection)
+	// A registry read validates every manifest, so one read serves all panels
+	// and a capture without a published panel takes none.
+	accepted := sync.OnceValue(func() []contributionv1.AcceptedDescriptor { return s.contributions.snapshot().Accepted })
+	// Each panel belongs to one instance, so its row comes from the asset of
+	// that instance and from no other publisher of the pack.
+	for _, panel := range []struct {
+		descriptor contributionv1.Manifest
+		instance   runtimecontrol.DriverID
+	}{
+		{gatewayPortalPVDescriptor(), managedSunSpecID},
+		{gatewayPortalStorageDescriptor(), managedGrowattID},
+		{gatewayPortalEVSEDescriptor(), managedChargerID},
+	} {
+		descriptor := panel.descriptor
+		currents, err := hostSemanticCurrents(context.Background(), graphTree, descriptor.Requires.Packs[0], at, managedInstanceAsset(panel.instance))
+		if err == nil && len(currents) == 0 || !slices.ContainsFunc(accepted(), func(admitted contributionv1.AcceptedDescriptor) bool {
+			return admitted.Key.DriverID == descriptor.Contributor.DriverID && admitted.Key.ManifestID == descriptor.ManifestID
+		}) {
+			continue
 		}
-	}
-	if s.storage != nil && s.contributions != nil && s.contributions.accepts("storage.primary", "portal.storage") {
-		if v, ok := s.storage.CurrentAt(string(s.storage.assetID), at); ok {
-			out.add(attribution.ownedBy(s.storage.sourceID), gatewayPortalStorageDescriptor(), v.Snapshot, v.Evaluation, []semreg.Selection{}, v.Projection)
+		if err != nil {
+			return out.resources, out.fields, out.diagnostics, err
 		}
-	}
-	if s.evse != nil && s.contributions != nil && s.contributions.accepts("evse.primary", "portal.evse") {
-		if v, ok := s.evse.SemanticEVSECurrentAt(at); ok {
-			out.add(attribution.ownedBy(semreg.SourceID(s.evse.cfg.SourceID)), gatewayPortalEVSEDescriptor(), v.Snapshot, v.Evaluation, v.Selections, v.Projection)
+		for _, current := range currents {
+			out.add(attribution, descriptor, current.Snapshot, current.Evaluation, current.Selections, current.Projection)
 		}
 	}
 	return out.resources, out.fields, out.diagnostics, nil
@@ -847,12 +835,6 @@ type portalCapture struct {
 	resources   []catalogv1.Resource
 	fields      []catalogv1.Field
 	diagnostics []gatewayPortalCatalogDiagnostic
-}
-
-func (c *portalCapture) merge(resources []catalogv1.Resource, fields []catalogv1.Field, diagnostics []gatewayPortalCatalogDiagnostic) {
-	c.resources = append(c.resources, resources...)
-	c.fields = append(c.fields, fields...)
-	c.diagnostics = append(c.diagnostics, diagnostics...)
 }
 
 func (c *portalCapture) add(attribution portalAttribution, descriptor contributionv1.Manifest, snapshot semreg.Snapshot, evaluation any, selections any, projection any) {

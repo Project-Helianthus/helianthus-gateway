@@ -59,6 +59,10 @@ func gatewayDriverFactories() []driver.Factory {
 	return factories
 }
 
+// managedHostKind is the driver kind of the records formed from the managed
+// driver options.
+func managedHostKind() string { return string(new(managed.Factory).Descriptor().Kinds[0]) }
+
 func hostInstanceRef(instance gatewayHostInstance) life.Ref {
 	return life.Ref{Driver: driver.DriverKind(instance.Kind), Instance: driver.InstanceKey(instance.Instance)}
 }
@@ -67,42 +71,61 @@ func declaredHostStatusID(ref life.Ref) runtimecontrol.DriverID {
 	return runtimecontrol.DriverID(fmt.Sprintf("host.instance.%x", sha256.Sum256([]byte(ref.ID()))))
 }
 
-func configuredHostInstances(declared, existing []gatewayHostInstance) ([]gatewayHostInstance, []runtimecontrol.DriverID) {
+// refusedHostInstance is one configured instance the host does not receive,
+// with the reason its driver gave.
+type refusedHostInstance struct {
+	id     runtimecontrol.DriverID
+	reason string
+}
+
+func configuredHostInstances(declared, existing []gatewayHostInstance) ([]gatewayHostInstance, []refusedHostInstance) {
 	factories := gatewayDriverFactories()
 	plannedClaims := make([][]driver.TransportClaim, len(declared))
-	invalid := make([]bool, len(declared))
+	invalid := make([]string, len(declared))
 	for i, instance := range declared {
 		ref := hostInstanceRef(instance)
 		for _, factory := range factories {
 			if !slices.Contains(factory.Descriptor().Kinds, ref.Driver) {
 				continue
 			}
-			if slices.ContainsFunc(existing, func(other gatewayHostInstance) bool { return hostInstanceRef(other) == ref }) {
-				invalid[i] = true
+			if slices.ContainsFunc(existing, func(other gatewayHostInstance) bool { return hostInstanceRef(other) == ref }) ||
+				slices.ContainsFunc(declared[:i], func(other gatewayHostInstance) bool { return hostInstanceRef(other) == ref }) {
+				invalid[i] = "the kind and instance pair is already configured"
 				break
 			}
 			plans, err := factory.Plan(driver.Config{
 				Instance: instance.Instance, Enabled: instance.Enabled,
 				Transport: bytes.Clone(instance.Transport), Options: bytes.Clone(instance.Options),
 			})
-			if err != nil || len(plans) != 1 || plans[0].Driver != ref.Driver || plans[0].Instance != ref.Instance || plans[0].Validate() != nil {
-				invalid[i] = true
-			} else {
-				plannedClaims[i] = plans[0].Transports
+			switch {
+			case err != nil:
+				invalid[i] = err.Error()
+			case len(plans) != 1 || plans[0].Driver != ref.Driver || plans[0].Instance != ref.Instance:
+				invalid[i] = "the driver did not plan the configured instance"
+			default:
+				if err := plans[0].Validate(); err != nil {
+					invalid[i] = err.Error()
+				} else {
+					plannedClaims[i] = plans[0].Transports
+				}
 			}
 			break
 		}
 	}
 	conflicts := conflictingHostClaims(plannedClaims)
 	var instances []gatewayHostInstance
-	var refused []runtimecontrol.DriverID
+	var refused []refusedHostInstance
 	for i, instance := range declared {
-		id := declaredHostStatusID(hostInstanceRef(instance))
-		if invalid[i] || conflicts[i] {
-			refused = append(refused, id)
+		if instance.statusID == "" {
+			instance.statusID = declaredHostStatusID(hostInstanceRef(instance))
+		}
+		if invalid[i] == "" && conflicts[i] {
+			invalid[i] = "another configured instance holds the same transport"
+		}
+		if invalid[i] != "" {
+			refused = append(refused, refusedHostInstance{id: instance.statusID, reason: invalid[i]})
 			continue
 		}
-		instance.statusID = id
 		instances = append(instances, instance)
 	}
 	return instances, refused

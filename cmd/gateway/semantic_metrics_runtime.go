@@ -206,7 +206,8 @@ func (m *gatewaySemanticMetrics) note(failure error) {
 // headers of store.MetricsHandler unchanged, then appends the semantic
 // families. The store renders and releases its lock before the semantic
 // capture starts, so neither section waits on the other; a semantic failure
-// affects only semantic samples.
+// affects only semantic samples. The transport event text of the drivers comes
+// last.
 func newGatewayMetricsHandler(store *ebusgateway.BusObservabilityStore, semantic *gatewaySemanticMetrics) http.Handler {
 	if store == nil {
 		return nil
@@ -218,7 +219,10 @@ func newGatewayMetricsHandler(store *ebusgateway.BusObservabilityStore, semantic
 		transport.ServeHTTP(w, r)
 		w = out
 		body := capture.body.String()
-		extra := huaweiWireCounters.text()
+		extra := ""
+		if surface := gatewayComposedSurfaceState.Load(); surface != nil {
+			extra = surface.declarations.transportMetrics()
+		}
 		if semantic != nil {
 			slots, cut, native := semantic.sections(r.Context())
 			body, cut = mergeServedCut(body, cut)
