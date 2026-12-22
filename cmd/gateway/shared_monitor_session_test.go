@@ -26,7 +26,7 @@ func TestB503RegisteredFactorySettledMonitor(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
-			factory, frames := newLentHeatingFactory(nil).NewB503SyntheticFixture(t, heatingInstanceKey)
+			factory, frames := newOwningHeatingFactory().NewB503SyntheticFixture(t, heatingInstanceKey)
 			previousFactory := activeHeatingFactory
 			activeHeatingFactory = factory
 			t.Cleanup(func() { activeHeatingFactory = previousFactory })

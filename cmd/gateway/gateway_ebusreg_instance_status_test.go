@@ -131,16 +131,19 @@ func TestHostInstanceLentViewUsesCurrentGatewayAuthority(t *testing.T) {
 		t.Fatalf("lent proxy readiness = %q, want READY", got)
 	}
 
-	// The lending composition still owns withdrawal once the factory stops
-	// reporting a live substrate.
-	status.lending = true
-	factory.lent = false
-	if got, ok := status.admittedSource(); got != source || !ok {
-		t.Fatalf("configured lender source = (%d, %t), want (%d, true)", got, ok, source)
-	}
 	source = 0
 	if got, ok := status.admittedSource(); got != 0 || ok {
 		t.Fatalf("withdrawn lent source = (%d, %t), want (0, false)", got, ok)
+	}
+
+	// Once the factory reports no lent substrate, the host instance answers.
+	source = 49
+	factory.lent = false
+	if got, ok := status.admittedSource(); got != 0 || ok {
+		t.Fatalf("owned source without an admission = (%d, %t), want (0, false)", got, ok)
+	}
+	if got := status.condition(); got != factory.condition {
+		t.Fatalf("owned condition = %q, want %q", got, factory.condition)
 	}
 }
 
@@ -181,19 +184,14 @@ func TestHostInstanceBindsAdmissionBeforeStartingFactory(t *testing.T) {
 	cfg := gatewaycore.DefaultConfig()
 	cfg.RuntimeStatePath = filepath.Join(t.TempDir(), "runtime.json")
 	cfg.BroadcastListen = false
-	wire := newConnectedPublicationWire()
-	cfg.Transport = &wire
-	gateway, err := gatewaycore.New(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gateway.Start(ctx)
-	t.Cleanup(func() { _ = gateway.Close() })
+	cfg.ScanOnStart = false
+	cfg.ScanSource = 49
+	cfg.StartupSource.Source = &cfg.ScanSource
+	cfg.TransportConfig = rccOwnedConfig().TransportConfig
+	cfg.TransportConfig.Address = newScriptedEndpoint(t, false).bound()
 
 	previous := activeHeatingFactory
-	activeHeatingFactory = newLentHeatingFactory(func(context.Context) (any, any, any, any, func() int, func() string, error) {
-		return gateway.Registry, gateway.Bus, gateway.Transport, gateway.Router, gateway.RefreshRouterPlanes, nil, nil
-	})
+	activeHeatingFactory = newOwningHeatingFactory()
 	t.Cleanup(func() { activeHeatingFactory = previous })
 	noticed := make(chan byte, 1)
 	if err := heatingFactory().AttachAdmittedSourceNotifier(heatingInstanceKey, func(source, _ byte, _ string) {
@@ -203,8 +201,6 @@ func TestHostInstanceBindsAdmissionBeforeStartingFactory(t *testing.T) {
 	}
 
 	instance := heatingHostInstance(cfg, true)
-	instance.Transport = []byte(`{"protocol":"tcp-plain","scan_source":49}`)
-	instance.Options = []byte(`{"scan":false,"startup_source_override":49}`)
 	shell := &gatewayProcessShell{ctx: ctx, cfg: &cfg, sidecars: &managedSidecars{hostInstances: []gatewayHostInstance{instance}}}
 	t.Cleanup(func() {
 		if err := shell.runShutdown(nil); err != nil {

@@ -384,12 +384,12 @@ func (o *ebusGenerationOwners) installGenerationSource(scope *ebusGenerationScop
 	return nil
 }
 
-// runSemanticSurface creates the process-scoped consumers from the first
-// admitted generation's validated configuration (start-critical).
+// runSemanticSurface creates the process-scoped consumers for the first
+// admitted generation (start-critical).
 func (o *ebusGenerationOwners) runSemanticSurface(_ context.Context, scope *ebusGenerationScope) error {
 	state := o.startupStateFor(scope)
 	o.startupStateMu.Lock()
-	genCfg, ready := state.cfg, state.admitted
+	ready := state.admitted
 	o.startupStateMu.Unlock()
 	if !ready {
 		return nil
@@ -397,7 +397,7 @@ func (o *ebusGenerationOwners) runSemanticSurface(_ context.Context, scope *ebus
 	// The install runs through the generation fence: a generation that was
 	// withdrawn before this point creates no process-scoped consumer, and
 	// only a live generation resumes the retained poller.
-	return installProcessSurface(scope, func() error { return o.retained.ensureProcessSurface(scope.Context(), genCfg) })
+	return installProcessSurface(scope, o.retained.ensureProcessSurface)
 }
 
 // startupScanConfig resolves the source of the startup scan and its

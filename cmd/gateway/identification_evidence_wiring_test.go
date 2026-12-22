@@ -9,18 +9,14 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 )
 
-func TestWireObserveFirstObserversChainsIdentificationEvidence(t *testing.T) {
+func TestReferenceCollectorChainsIdentificationEvidence(t *testing.T) {
 	cfg := ebusgateway.DefaultConfig()
 	cfg.TransportConfig.Protocol = ebusgateway.TransportEbusdTCP
-	store, _, err := wireObserveFirstObservers(&cfg)
-	if err != nil {
-		t.Fatalf("wireObserveFirstObservers error = %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	store, _ := newReferenceCollector(t, &cfg)
 	if snapshot := store.IdentificationEvidence(); snapshot.SessionID != "" || len(snapshot.Exchanges) != 0 {
 		t.Fatal("a newly wired observer already has session identity or exchanges")
 	}
-	err = cfg.BusConfig.Observer.OnBusEvent(protocol.BusEvent{
+	err := cfg.BusConfig.Observer.OnBusEvent(protocol.BusEvent{
 		Kind: protocol.BusEventAttemptComplete, Outcome: protocol.BusOutcomeSuccess, HasRequest: true, HasResponse: true,
 		Request:  protocol.Frame{Source: 0x71, Target: 0x08, Primary: 0x07, Secondary: 0x04},
 		Response: protocol.Frame{Data: []byte{0xB5, 'B', 'A', 'I', '0', '0', 1, 2, 3, 4}},

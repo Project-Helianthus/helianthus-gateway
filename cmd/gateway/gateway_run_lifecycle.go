@@ -110,7 +110,7 @@ func runGatewayLifecycle(ctx context.Context, cfg ebusgateway.Config) (result er
 		}
 	}
 	// Revoke operator mutation admission before closing the process consumers.
-	// For a lending fixture the same close also joins its generation tasks.
+	// Without a factory the same close also joins the generation tasks.
 	shell.onShutdown("generation tasks", func(result error) error {
 		closeCtx, cancel := context.WithTimeout(context.Background(), defaultEBusGenerationJoinTimeout+time.Second)
 		defer cancel()

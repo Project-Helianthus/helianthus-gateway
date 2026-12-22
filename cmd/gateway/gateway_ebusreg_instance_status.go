@@ -31,7 +31,6 @@ type adapterInstanceStatus struct {
 	hostState     func() string
 	readAdmission func() *instanceAdmission
 
-	lending         bool
 	proxyConfigured bool
 	legacyState     func() string
 	legacyCondition func() string
@@ -40,8 +39,7 @@ type adapterInstanceStatus struct {
 }
 
 func (status *adapterInstanceStatus) hostOwnsInstance() bool {
-	// A configured lender owns the readback between active substrates as well.
-	if status.factory == nil || status.lending {
+	if status.factory == nil {
 		return false
 	}
 	lent, _ := status.factory.Lent(status.key)

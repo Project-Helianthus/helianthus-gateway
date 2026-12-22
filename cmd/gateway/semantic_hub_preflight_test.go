@@ -83,7 +83,7 @@ func TestRunGatewayLifecycleFailsOnPreflightBeforeReleaseCheckerAndEvidence(t *t
 	tesla.AssetID = growattProductionConfig().AssetID
 	evidence := enabledSynchronizedEvidenceConfig(t)
 	cfg := ebusgateway.Config{HTTPAddr: "127.0.0.1:0", EvidenceRecorderConfig: evidence, ModbusTCPConfig: ebusgateway.ModbusTCPConfig{GrowattBMSRS485: growattProductionConfig(), TeslaGen3HSC: tesla}}
-	err := runGatewayLifecycle(context.Background(), cfg)
+	err := run(context.Background(), cfg)
 	var collision *semhub.CollisionError
 	if !errors.As(err, &collision) {
 		t.Fatalf("lifecycle error=%v", err)
@@ -207,7 +207,7 @@ func TestRunGatewayLifecycleFailsOnADerivedIdentifierCollisionBeforeRuntimes(t *
 	tesla.AssetID = goldenGrowattBinding
 	evidence := enabledSynchronizedEvidenceConfig(t)
 	cfg := ebusgateway.Config{HTTPAddr: "127.0.0.1:0", EvidenceRecorderConfig: evidence, ModbusTCPConfig: ebusgateway.ModbusTCPConfig{GrowattBMSRS485: growattProductionConfig(), TeslaGen3HSC: tesla}}
-	err := runGatewayLifecycle(context.Background(), cfg)
+	err := run(context.Background(), cfg)
 	var collision *semhub.CollisionError
 	if !errors.As(err, &collision) {
 		t.Fatalf("lifecycle error=%v", err)

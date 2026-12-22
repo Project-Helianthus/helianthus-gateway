@@ -157,14 +157,12 @@ func TestRunKeepsModbusStartupFailureProtocolLocal(t *testing.T) {
 func TestRunKeepsAdapterDirectConfigFailureDriverLocal(t *testing.T) {
 	originalDial := dialModbusEndpointFn
 	originalFactory := newModbusEndpointFn
-	originalWire := wireObserveFirstObserversFn
 	originalDiscovery := startDiscoveryScanLoopFn
 	originalSemantic := startVaillantSemanticPollingFn
 	originalHTTP := startHTTPServerFn
 	t.Cleanup(func() {
 		dialModbusEndpointFn = originalDial
 		newModbusEndpointFn = originalFactory
-		wireObserveFirstObserversFn = originalWire
 		startDiscoveryScanLoopFn = originalDiscovery
 		startVaillantSemanticPollingFn = originalSemantic
 		startHTTPServerFn = originalHTTP
@@ -193,9 +191,6 @@ func TestRunKeepsAdapterDirectConfigFailureDriverLocal(t *testing.T) {
 	cfg.ScanOnStart = false
 	cfg.RuntimeStatePath = filepath.Join(t.TempDir(), "runtime-state.json")
 
-	wireObserveFirstObserversFn = func(*ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
-		return nil, nil, nil
-	}
 	startDiscoveryScanLoopFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, activeTxnClassifier) startupScanSignals {
 		return startupScanSignals{}
 	}

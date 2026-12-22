@@ -16,7 +16,6 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/vaillant/b503session"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	graphqlgo "github.com/graphql-go/graphql"
 )
 
@@ -304,23 +303,23 @@ func TestB503RegisteredFactoryMCPGraphQLParity(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	t.Cleanup(cancel)
 	surface := httpSurfaceMCPFixture(t)
-	cfg := connectedPublicationConfig()
+	cfg := rccOwnedConfig()
 	cfg.SemanticCachePath = filepath.Join(t.TempDir(), "cache.json")
 	cfg.ScanSource = connectedSiteAddresses.initiator
 	cfg.ScanSourceAuto = false
+	cfg.ScanOnStart = false
+	cfg.BroadcastListen = false
 	wire := &b503ParityWire{connectedCountingWire: newConnectedPublicationWire()}
-	cfg.Transport = wire
-	driverBus, err := gatewaycore.New(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = driverBus.Close() })
-	driverBus.Start(ctx)
-	registerConnectedSite(t, driverBus)
+	endpoint := newScriptedEndpoint(t, false)
+	endpoint.mu.Lock()
+	endpoint.busReply = wire.serve
+	endpoint.mu.Unlock()
+	cfg.TransportConfig.Address = endpoint.bound()
 
 	decoy := &pf02Wire{connectedBarrierWire: connectedBarrierWire{connectedCountingWire: newConnectedPublicationWire()}}
 	gatewayCfg := cfg
 	gatewayCfg.Transport = decoy
+	var err error
 	surface.gateway, err = gatewaycore.New(ctx, gatewayCfg)
 	if err != nil {
 		t.Fatal(err)
@@ -329,32 +328,8 @@ func TestB503RegisteredFactoryMCPGraphQLParity(t *testing.T) {
 	surface.gateway.Start(ctx)
 	surface.sourceProvider = func() (byte, bool) { return gatewaySource, true }
 
-	previousFactory := activeHeatingFactory
-	activeHeatingFactory = newLentHeatingFactory(func(context.Context) (any, any, any, any, func() int, func() string, error) {
-		if err := heatingFactory().AwaitAdmission(heatingInstanceKey); err != nil {
-			return nil, nil, nil, nil, nil, nil, err
-		}
-		return driverBus.Registry, driverBus.Bus, driverBus.Transport, driverBus.Router, driverBus.RefreshRouterPlanes, nil, nil
-	})
-	t.Cleanup(func() { activeHeatingFactory = previousFactory })
-	factory := heatingFactory()
-	stepped := connectedSteppedFactory{Factory: factory, ready: make(chan connectedRefresh, 1), now: time.Now}
-	host, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "runtime.json"), []gatewayHostInstance{heatingHostInstance(cfg, true)}, stepped)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := host.Close(context.Background()); err != nil {
-			t.Error(err)
-		}
-	})
-	if err := host.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	waitForGatewayHostState(t, ctx, host, heatingRef, life.ObservedRunning)
-	if err := factory.Admit(heatingInstanceKey, cfg.ScanSource, resolveStartupScanSourceConfig(cfg).StartupCompanionTarget); err != nil {
-		t.Fatal(err)
-	}
+	host, _ := startConnectedOwner(t, ctx, cfg, nil, time.Now)
+	admitConnectedSite(t, cfg.ScanSource, resolveStartupScanSourceConfig(cfg).StartupCompanionTarget)
 	bindGatewayComposedSurfaces(host, nil)
 	t.Cleanup(resetGatewayComposedSurfaces)
 	if err := installGatewayHTTPMCPSurface(surface); err != nil {
@@ -466,6 +441,43 @@ type b503ParityWire struct {
 	connectedCountingWire
 	requests []string
 	replied  bool
+}
+
+// serve connects the wire to the active connection of an adapter endpoint. The
+// adapter sends the source itself once it wins arbitration.
+func (wire *b503ParityWire) serve(session *scriptedSession) func(byte, byte) error {
+	send := func(symbols ...byte) []byte {
+		_, _ = wire.Write(symbols)
+		wire.mu.Lock()
+		defer wire.mu.Unlock()
+		var reply []byte
+		for _, symbol := range wire.pending {
+			frame := scriptEncode(scriptReplyReceived, symbol)
+			reply = append(reply, frame[:]...)
+		}
+		wire.pending = wire.pending[:0]
+		return reply
+	}
+	return func(command, value byte) error {
+		if command == scriptRequestStart {
+			if err := wire.StartArbitration(value); err != nil {
+				return err
+			}
+			send(value)
+			return session.write(scriptEncode(scriptReplyStarted, value))
+		}
+		wire.mu.Lock()
+		answered := wire.answered
+		wire.mu.Unlock()
+		switch {
+		case value == 0xa9:
+			return session.writeRaw(send(0xa9, 0))
+		case value == scriptIdleSymbol && !answered:
+			return session.writeRaw(send(0xa9, 1))
+		default:
+			return session.writeRaw(send(value))
+		}
+	}
 }
 
 func (wire *b503ParityWire) StartArbitration(source byte) error {

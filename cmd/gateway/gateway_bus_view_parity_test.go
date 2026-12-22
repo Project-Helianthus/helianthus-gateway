@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"reflect"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,13 +15,11 @@ import (
 	gatewaycore "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 )
 
-const lentBusView = "ebusreg_view_ebusreg_query"
+const busViewField = "ebusreg_view_ebusreg_query"
 
-const lentBusStatus = `status {
+const busStatusSelection = `status {
 	last_updated_at transport_class publisher_cadence_sec publisher_cadence_source
 	capability { active_supported broadcast_supported endpoint_state passive_available passive_reason
 		passive_state passive_supported tap_connected }
@@ -38,24 +34,22 @@ const lentBusStatus = `status {
 		external_write_policy last_updated_at normalizations }
 }`
 
-const lentBusSelections = `
-	bus_summary { last_updated_at messages { count capacity } periodicity { count capacity } ` + lentBusStatus + `
+const busSelections = `
+	bus_summary { last_updated_at messages { count capacity } periodicity { count capacity } ` + busStatusSelection + `
 		counters { periodicity_budget_overflow_total series_budget_overflow_total }
 		reconstructor_invalid_src_class_skipped_total reconstructor_prefix_resync_skipped_total }
-	bus_messages%s { count capacity ` + lentBusStatus + `
+	bus_messages%s { count capacity ` + busStatusSelection + `
 		items { scope family frame_type outcome observed_at source_address target_address request_len response_len } }
-	bus_periodicity%s { count capacity ` + lentBusStatus + `
+	bus_periodicity%s { count capacity ` + busStatusSelection + `
 		items { source_bucket target_bucket primary secondary family state last_seen sample_count
 			last_interval mean_interval min_interval max_interval } }
 	bus_identification_evidence%s { evidence_class decoded qualification notice session_id count
 		items { address sequence session_id captured_at request_hex response_hex } }
 `
 
-type lentBusParityProvider struct {
+type referenceBusProvider struct {
 	graphqlBusObservabilityProviderAdapter
 	busReads, identificationReads atomic.Int32
-	lastBus                       atomic.Pointer[graphql.BusObservabilitySnapshot]
-	lastIdentification            atomic.Pointer[graphql.IdentificationEvidenceSnapshot]
 	omitCadence                   bool
 	afterCapture                  func()
 }
@@ -158,32 +152,81 @@ func TestCapturedBusAndEnergyProjections(t *testing.T) {
 	}
 }
 
-func (provider *lentBusParityProvider) Snapshot() graphql.BusObservabilitySnapshot {
+func (provider *referenceBusProvider) Snapshot() graphql.BusObservabilitySnapshot {
 	provider.busReads.Add(1)
 	snapshot := provider.graphqlBusObservabilityProviderAdapter.Snapshot()
 	if provider.omitCadence {
 		snapshot.Summary.Status.PublisherCadenceSec = 0
 		snapshot.Summary.Status.PublisherCadenceSource = ""
 	}
-	provider.lastBus.Store(&snapshot)
 	return snapshot
 }
 
-func (provider *lentBusParityProvider) IdentificationEvidence() graphql.IdentificationEvidenceSnapshot {
+func (provider *referenceBusProvider) IdentificationEvidence() graphql.IdentificationEvidenceSnapshot {
 	provider.identificationReads.Add(1)
 	snapshot := provider.graphqlBusObservabilityProviderAdapter.IdentificationEvidence()
-	provider.lastIdentification.Store(&snapshot)
 	if provider.afterCapture != nil {
 		provider.afterCapture()
 	}
 	return snapshot
 }
 
-func TestGatewayLentBusViewParity(t *testing.T) {
+// newReferenceCollector chains the gateway's former collector on cfg. It is the
+// independent reference for the observations of an owning instance; no
+// production composition installs it.
+func newReferenceCollector(t *testing.T, cfg *gatewaycore.Config) (*gatewaycore.BusObservabilityStore, *gatewaycore.ActivePassiveDeduplicator) {
+	t.Helper()
+	observer := &referenceWatchObserver{primary: cfg.WatchObserver}
+	observerCfg := *cfg
+	observerCfg.WatchObserver = observer
+	var deduplicator *gatewaycore.ActivePassiveDeduplicator
+	if cfg.BroadcastListen {
+		created, err := gatewaycore.NewActivePassiveDeduplicator(*cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = created.Close() })
+		deduplicator, observer.fallback, observerCfg.LocalAddressSnapshotter = created, created, created
+	}
+	store := gatewaycore.NewBusObservabilityStore(observerCfg)
+	t.Cleanup(func() { _ = store.Close() })
+	evidence := gatewaycore.NewIdentificationEvidenceStore(nil)
+	store.SetLentIdentificationEvidence(evidence)
+	cfg.BusConfig.Observer = gatewaycore.ChainBusObservers(gatewaycore.ChainBusObservers(cfg.BusConfig.Observer, store), evidence)
+	if deduplicator != nil {
+		cfg.BusConfig.Observer = gatewaycore.ChainBusObservers(cfg.BusConfig.Observer, deduplicator)
+	}
+	cfg.WatchObserver, cfg.WatchEfficiencyObserver = observer, store
+	return store, deduplicator
+}
+
+type referenceWatchObserver struct {
+	primary, fallback gatewaycore.WatchObserver
+}
+
+func (observer *referenceWatchObserver) Observe(key gatewaycore.WatchKey) gatewaycore.WatchObservation {
+	miss := gatewaycore.WatchObservation{State: gatewaycore.WatchObservationStateCatalogMiss}
+	if key == nil {
+		return miss
+	}
+	for _, candidate := range []gatewaycore.WatchObserver{observer.primary, observer.fallback} {
+		if candidate == nil {
+			continue
+		}
+		if observation := candidate.Observe(key); observation.State != miss.State {
+			return observation
+		}
+	}
+	return miss
+}
+
+// The reference collector keeps the public request contract that the owning
+// instance is compared with: one capture per request, projections, absent and
+// partial status, host status and raw evidence.
+func TestReferenceBusRequests(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	t.Cleanup(cancel)
 	cfg := gatewaycore.DefaultConfig()
-	cfg.Transport = newIssue851BlockingRawTransport()
 	cfg.TransportConfig.Protocol = gatewaycore.TransportENS
 	cfg.BroadcastListen = true
 	cfg.ScanOnStart = false
@@ -191,50 +234,20 @@ func TestGatewayLentBusViewParity(t *testing.T) {
 	cfg.SemanticStateInterval = 7 * time.Minute
 	cfg.ObserveFirstRecentMessageCapacity = 8
 	cfg.ObserveFirstPeriodicityCapacity = 4
-	cfg.RuntimeStatePath = filepath.Join(t.TempDir(), "runtime.json")
-	gateway, err := gatewaycore.New(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = gateway.Close() })
-	gateway.Start(ctx)
 
 	store := gatewaycore.NewBusObservabilityStore(cfg)
 	t.Cleanup(func() { _ = store.Close() })
 	emptyEvidence := gatewaycore.NewIdentificationEvidenceStore(nil)
 	store.SetLentIdentificationEvidence(emptyEvidence)
-	builder := graphql.NewBuilder(gateway.Registry, nil)
-	provider := &lentBusParityProvider{
+	builder := graphql.NewBuilder(emptyMCPRegistry{}, nil)
+	provider := &referenceBusProvider{
 		graphqlBusObservabilityProviderAdapter: graphqlBusObservabilityProviderAdapter{store: store},
 		omitCadence:                            true,
 	}
 	builder.SetBusObservabilityProvider(provider)
 
-	hub := graphql.NewBroadcastHub(nil)
-	semantic := graphql.WireSemantic(builder, nil, hub)
-	connection := newHeatingConnection()
-	previousConnection, previousFactory := activeHeatingConnection, activeHeatingFactory
-	activeHeatingConnection, activeHeatingFactory = connection, newLentHeatingFactory(connection.lend)
-	t.Cleanup(func() { activeHeatingConnection, activeHeatingFactory = previousConnection, previousFactory })
-	shell, err := newGatewayProcessShell(ctx, &cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	shell.sidecars = &managedSidecars{hostInstances: []gatewayHostInstance{heatingHostInstance(cfg, true)}}
-	t.Cleanup(func() { _ = shell.runShutdown(nil) })
-	if err := shell.acquireSemRegHost(); err != nil {
-		t.Fatal(err)
-	}
-	if err := connection.publish(&gatewayAPIComposition{
-		cfg: &cfg, gateway: gateway, semanticRuntime: semantic, hub: hub, builder: builder, busObservability: store,
-	}, nil); err != nil {
-		t.Fatal(err)
-	}
-	waitForGatewayHostState(t, ctx, shell.semregHost, heatingRef, life.ObservedRunning)
-	bindGatewayComposedSurfaces(shell.semregHost, nil)
-	t.Cleanup(resetGatewayComposedSurfaces)
-	handler, _, _, err := newHTTPControlPlaneGraphQLHandlers(builder, hub, func() (mcp.Registry, mcp.Invoker) {
-		return gateway.Registry, gateway.Router
+	handler, _, _, err := newHTTPControlPlaneGraphQLHandlers(builder, graphql.NewBroadcastHub(nil), func() (mcp.Registry, mcp.Invoker) {
+		return emptyMCPRegistry{}, nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -246,21 +259,11 @@ func TestGatewayLentBusViewParity(t *testing.T) {
 		if limit != 0 {
 			argument = fmt.Sprintf("(limit: %d)", limit)
 		}
-		selections := fmt.Sprintf(lentBusSelections, argument, argument, argument)
-		query := "{ " + selections + " lent: " + lentBusView + `(instance: "primary") { ` + selections + " } }"
+		selections := fmt.Sprintf(busSelections, argument, argument, argument)
 		busReads, evidenceReads := provider.busReads.Load(), provider.identificationReads.Load()
-		data, errors := executeLentBusQuery(t, ctx, handler, query)
+		data, errors := runBusQuery(t, ctx, handler, "{ "+selections+" }")
 		if len(errors) != 0 {
-			t.Fatalf("mixed query errors: %s", errors)
-		}
-		lent, ok := data["lent"].(map[string]any)
-		if !ok {
-			t.Fatalf("primary lent view missing: %v", data)
-		}
-		for _, root := range []string{"bus_summary", "bus_messages", "bus_periodicity", "bus_identification_evidence"} {
-			if !reflect.DeepEqual(lent[root], data[root]) {
-				t.Fatalf("%s parity mismatch\n  typed: %v\n  lent:  %v", root, data[root], lent[root])
-			}
+			t.Fatalf("query errors: %s", errors)
 		}
 		if buses, identities := provider.busReads.Load()-busReads, provider.identificationReads.Load()-evidenceReads; buses != 1 || identities != 1 {
 			t.Fatalf("provider calls per request = (%d, %d), want (1, 1)", buses, identities)
@@ -274,9 +277,7 @@ func TestGatewayLentBusViewParity(t *testing.T) {
 		status["bus_admission"] != nil || status["startup"] != nil {
 		t.Fatalf("missing status fields were synthesized: %v", status)
 	}
-	checkLentBusListCounts(t, empty, 0, 0, 0, 0)
-	graphTree := shell.semregHost.site.Tree()
-	checkLentBusCapture(t, ctx, graphTree, provider, 0, 0, 0)
+	checkBusListCounts(t, empty, 0, 0, 0, 0)
 
 	at := *store.Snapshot().Summary.LastUpdatedAt
 	for i, secondary := range []byte{4, 5} {
@@ -297,10 +298,9 @@ func TestGatewayLentBusViewParity(t *testing.T) {
 		return &gatewaycore.BusObservabilityStartup{Phase: "LIVE_READY", CacheEpoch: 17, LiveEpoch: 29, LastUpdatedAt: &at}
 	})
 	provider.omitCadence = false
-	checkLentBusCapture(t, ctx, graphTree, provider, 4, 2, 4)
 
 	// Change the host after it provides the first root's records. All other
-	// roots in this operation must use that capture, even across surfaces.
+	// roots in this operation must use that capture.
 	var changed atomic.Bool
 	provider.afterCapture = func() {
 		if changed.CompareAndSwap(false, true) {
@@ -310,7 +310,7 @@ func TestGatewayLentBusViewParity(t *testing.T) {
 		}
 	}
 	data := read(1)
-	checkLentBusListCounts(t, data, 1, 4, 2, 4)
+	checkBusListCounts(t, data, 1, 4, 2, 4)
 	status = data["bus_summary"].(map[string]any)["status"].(map[string]any)
 	startup := status["startup"].(map[string]any)
 	admission := status["bus_admission"].(map[string]any)["source_selection"].(map[string]any)
@@ -328,9 +328,9 @@ func TestGatewayLentBusViewParity(t *testing.T) {
 
 	before := store.Snapshot()
 	next := read(0)
-	checkLentBusListCounts(t, next, 0, 5, 3, 0)
+	checkBusListCounts(t, next, 0, 5, 3, 0)
 	store.SetLentIdentificationEvidence(evidence)
-	checkLentBusListCounts(t, read(10), 10, 5, 3, 4)
+	checkBusListCounts(t, read(10), 10, 5, 3, 4)
 	if got := next["bus_summary"].(map[string]any)["status"].(map[string]any)["bus_admission"]; !reflect.DeepEqual(got, status["bus_admission"]) {
 		t.Fatalf("unstable admission replaced the host's stabilized observation: %v", got)
 	}
@@ -342,95 +342,14 @@ func TestGatewayLentBusViewParity(t *testing.T) {
 	for _, root := range []string{"bus_messages", "bus_periodicity", "bus_identification_evidence"} {
 		for _, limit := range []int{0, -1} {
 			selection := fmt.Sprintf("%s(limit: %d) { count }", root, limit)
-			for _, query := range []string{
-				"{ " + selection + " }",
-				`{ ` + lentBusView + `(instance: "primary") { ` + selection + " } }",
-			} {
-				if _, errors := executeLentBusQuery(t, ctx, handler, query); len(errors) == 0 {
-					t.Fatalf("invalid limit accepted: %s", query)
-				}
+			if _, errors := runBusQuery(t, ctx, handler, "{ "+selection+" }"); len(errors) == 0 {
+				t.Fatalf("invalid limit accepted: %s", selection)
 			}
 		}
-	}
-	wrongInstance := `{ lent: ` + lentBusView + `(instance: "other") { bus_summary { last_updated_at } } }`
-	if wrong, errors := executeLentBusQuery(t, ctx, handler, wrongInstance); len(errors) == 0 && wrong["lent"] != nil {
-		t.Fatalf("another instance returned the primary view: %v", wrong)
-	}
-
-	running := waitForGatewayHostState(t, ctx, shell.semregHost, heatingRef, life.ObservedRunning)
-	if _, err := shell.semregHost.site.SetDesired(ctx, heatingRef, life.MethodStop, running.DesiredRevision); err != nil {
-		t.Fatal(err)
-	}
-	waitForGatewayHostState(t, ctx, shell.semregHost, heatingRef, life.ObservedStopped)
-	for _, root := range []string{"bus_summary", "bus_messages", "bus_periodicity", "bus_identification_evidence"} {
-		query := `{ lent: ` + lentBusView + `(instance: "primary") { ` + root + ` { __typename } } }`
-		withdrawn, withdrawalErrors := executeLentBusQuery(t, ctx, handler, query)
-		lent, _ := withdrawn["lent"].(map[string]any)
-		if lent[root] != nil {
-			t.Fatalf("withdrawn instance still served %s: %v", root, lent[root])
-		}
-		viewMissing := false
-		for _, issue := range withdrawalErrors {
-			message := string(issue)
-			if strings.Contains(message, "not JSON") || strings.Contains(message, "invalid_value") {
-				t.Fatalf("withdrawal of %s reported a decoding failure for a missing observation: %s", root, issue)
-			}
-			if strings.Contains(message, "Cannot query field") && strings.Contains(message, lentBusView) {
-				viewMissing = true
-			}
-		}
-		switch {
-		case viewMissing:
-			if len(withdrawalErrors) != 1 {
-				t.Fatalf("withdrawn view reported more than the missing field for %s: %s", root, withdrawalErrors)
-			}
-		case root == "bus_identification_evidence":
-			// The attached identification root is non-null: the unavailable member
-			// nulls the view and reports why.
-			if len(withdrawalErrors) != 1 || !strings.Contains(string(withdrawalErrors[0]), "view member is unavailable for "+root) ||
-				!strings.Contains(string(withdrawalErrors[0]), `"unavailable"`) || withdrawn["lent"] != nil {
-				t.Fatalf("required %s of a withdrawn view = %v, %s", root, withdrawn, withdrawalErrors)
-			}
-		default:
-			// The other three roots are nullable: null, and no error.
-			if len(withdrawalErrors) != 0 || lent == nil {
-				t.Fatalf("nullable %s of a withdrawn view = %v, %s", root, withdrawn, withdrawalErrors)
-			}
-		}
-	}
-	if err := shell.runShutdown(nil); err != nil {
-		t.Fatal(err)
-	}
-	if connection.busView.Load() != nil {
-		t.Fatal("host shutdown kept the lending provider bound")
-	}
-	legacySelections := fmt.Sprintf(lentBusSelections, "", "", "")
-	legacy, errors := executeLentBusQuery(t, ctx, handler, "{"+legacySelections+"}")
-	if len(errors) != 0 {
-		t.Fatalf("legacy query after withdrawal: %s", errors)
-	}
-	checkLentBusListCounts(t, legacy, 0, 5, 3, 4)
-}
-
-func checkLentBusCapture(t *testing.T, ctx context.Context, graphTree *tree.Tree, provider *lentBusParityProvider, messages, periodicity, identification int) {
-	t.Helper()
-	busReads, evidenceReads := provider.busReads.Load(), provider.identificationReads.Load()
-	cut, err := graphTree.Capture(ctx, tree.CutOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = cut.Close() }()
-	if buses, identities := provider.busReads.Load()-busReads, provider.identificationReads.Load()-evidenceReads; buses != 1 || identities != 1 {
-		t.Fatalf("provider calls during native capture = (%d, %d), want (1, 1)", buses, identities)
-	}
-	bus, evidence := provider.lastBus.Load(), provider.lastIdentification.Load()
-	if gotMessages, gotPeriodicity, gotIdentification := len(bus.Messages), len(bus.Periodicity), len(evidence.Exchanges); gotMessages != messages || gotPeriodicity != periodicity || gotIdentification != identification {
-		t.Fatalf("native capture read (%d messages, %d periodicity entries, %d identification exchanges), want (%d, %d, %d)",
-			gotMessages, gotPeriodicity, gotIdentification, messages, periodicity, identification)
 	}
 }
 
-func executeLentBusQuery(t *testing.T, ctx context.Context, handler http.Handler, query string) (map[string]any, []json.RawMessage) {
+func runBusQuery(t *testing.T, ctx context.Context, handler http.Handler, query string) (map[string]any, []json.RawMessage) {
 	t.Helper()
 	body, err := json.Marshal(map[string]string{"query": query})
 	if err != nil {
@@ -450,7 +369,7 @@ func executeLentBusQuery(t *testing.T, ctx context.Context, handler http.Handler
 	return result.Data, result.Errors
 }
 
-func checkLentBusListCounts(t *testing.T, data map[string]any, limit, messages, periodicity, identification int) {
+func checkBusListCounts(t *testing.T, data map[string]any, limit, messages, periodicity, identification int) {
 	t.Helper()
 	for _, list := range []struct {
 		name  string

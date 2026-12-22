@@ -61,11 +61,13 @@ func TestDriversConnectedNewAndExistingHostStores(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
-			opts := retainedTestOptions(t)
-			opts.Config.SemanticCachePath = ""
-			connection := newHeatingConnection()
-			activeHeatingFactory = newLentHeatingFactory(connection.lend)
-			t.Cleanup(func() { activeHeatingFactory = nil })
+			endpoint := newScriptedEndpoint(t, false)
+			cfg := rccOwnedConfig()
+			cfg.TransportConfig.Address = endpoint.bound()
+			cfg.ScanOnStart = false
+			cfg.BroadcastListen = false
+			cfg.SemanticCachePath = ""
+			factory := newOwningHeatingFactory()
 			state := filepath.Join(t.TempDir(), "runtime.json")
 			if existing {
 				seed, err := openGatewayHost(ctx, state, nil)
@@ -79,16 +81,11 @@ func TestDriversConnectedNewAndExistingHostStores(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			host, err := openGatewayHost(ctx, state, []gatewayHostInstance{heatingHostInstance(opts.Config, true)}, heatingFactory())
+			host, err := openGatewayHost(ctx, state, []gatewayHostInstance{heatingHostInstance(cfg, true)}, factory)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = host.Close(context.Background()) })
-			if err := connection.publish(&gatewayAPIComposition{
-				cfg: &opts.Config, gateway: opts.Gateway, semanticRuntime: opts.SemanticRuntime, hub: opts.Hub,
-			}, nil); err != nil {
-				t.Fatal(err)
-			}
 			if err := host.Start(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -99,6 +96,12 @@ func TestDriversConnectedNewAndExistingHostStores(t *testing.T) {
 				}
 			}
 			waitForGatewayHostState(t, ctx, host, heatingRef, life.ObservedRunning)
+			if lent, err := factory.Lent(heatingInstanceKey); err != nil || lent {
+				t.Fatalf("factory ownership: lent=%t error=%v", lent, err)
+			}
+			if _, err := factory.BusSnapshot(heatingInstanceKey); err != nil {
+				t.Fatalf("running instance has no engine snapshot: %v", err)
+			}
 		})
 	}
 }

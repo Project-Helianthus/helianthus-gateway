@@ -2,16 +2,20 @@ package graphql
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 	gql "github.com/graphql-go/graphql"
+	"github.com/graphql-go/graphql/language/ast"
 )
 
 var namespaceViewName = regexp.MustCompile(`^[_A-Za-z][_0-9A-Za-z]*$`)
@@ -22,6 +26,14 @@ type namespaceViewSource struct {
 	ref      tree.Ref
 	record   tree.ViewRecord
 	embedded map[string]any
+	// retained holds the member values this request captured, if any. Only the
+	// root record of a view carries it.
+	retained map[string]namespaceViewValue
+}
+
+type namespaceViewValue struct {
+	value tree.Value
+	err   error
 }
 
 type namespaceViewTypes struct {
@@ -317,40 +329,197 @@ func namespaceViewResolve(f tree.ViewField) gql.FieldResolveFn {
 		if !ok {
 			return nil, nil
 		}
-		if len(f.Inputs) != 0 {
-			var args []tree.ViewArgument
-			for _, input := range f.Inputs {
-				raw := p.Args[input.Name]
-				if raw == nil {
-					continue
-				}
-				encoded, err := json.Marshal(raw)
-				if err != nil {
-					return nil, namespaceInvalid("view input is not JSON: " + input.Name)
-				}
-				args = append(args, tree.ViewArgument{Name: input.Name, Value: encoded})
-			}
-			value, err := source.cut.ReadView(p.Context, source.ref, source.record.Name, f.Name, args)
-			if err != nil {
-				return nil, namespaceErrorFrom(err)
-			}
-			return source.member(f, value)
-		}
-		if source.embedded != nil {
+		if len(f.Inputs) == 0 && source.embedded != nil {
 			return source.coerce(f.Name, f.Type, source.embedded[f.Name])
 		}
-		for _, bound := range source.record.Fields {
-			if bound.Name != f.Name {
-				continue
-			}
-			value, err := source.cut.Read(p.Context, bound.Member, tree.ReadOptions{})
-			if err != nil {
-				return nil, namespaceErrorFrom(err)
-			}
-			return source.member(f, value)
+		args, err := namespaceViewArguments(f, p.Args)
+		if err != nil {
+			return nil, err
 		}
-		return nil, nil
+		held, ok := source.retained[namespaceViewReadKey(source.ref, f.Name, args)]
+		if !ok {
+			if held, ok = source.read(p.Context, f, args); !ok {
+				return nil, nil
+			}
+		}
+		if held.err != nil {
+			return nil, namespaceErrorFrom(held.err)
+		}
+		return source.member(f, held.value)
 	}
+}
+
+func namespaceViewArguments(f tree.ViewField, supplied map[string]any) ([]tree.ViewArgument, error) {
+	var args []tree.ViewArgument
+	for _, input := range f.Inputs {
+		raw := supplied[input.Name]
+		if raw == nil {
+			continue
+		}
+		encoded, err := json.Marshal(raw)
+		if err != nil {
+			return nil, namespaceInvalid("view input is not JSON: " + input.Name)
+		}
+		args = append(args, tree.ViewArgument{Name: input.Name, Value: encoded})
+	}
+	return args, nil
+}
+
+// namespaceViewReadKey names one read of a view root. Nested records retain
+// nothing, so the key has no record.
+func namespaceViewReadKey(ref tree.Ref, field string, args []tree.ViewArgument) string {
+	key := fmt.Sprintf("%q %q", ref, field)
+	for _, arg := range args {
+		key += fmt.Sprintf(" %q=%s", arg.Name, arg.Value)
+	}
+	return key
+}
+
+// read takes one member from the tree. It reports false for a field that the
+// record of this source does not bind.
+func (s namespaceViewSource) read(ctx context.Context, f tree.ViewField, args []tree.ViewArgument) (namespaceViewValue, bool) {
+	if len(f.Inputs) != 0 {
+		value, err := s.cut.ReadView(ctx, s.ref, s.record.Name, f.Name, args)
+		return namespaceViewValue{value, err}, true
+	}
+	for _, bound := range s.record.Fields {
+		if bound.Name == f.Name {
+			value, err := s.cut.Read(ctx, bound.Member, tree.ReadOptions{})
+			return namespaceViewValue{value, err}, true
+		}
+	}
+	return namespaceViewValue{}, false
+}
+
+// busViewRoots are the query fields that the typed schema and the instance
+// view both answer from the same bus observations.
+var busViewRoots = [...]string{"bus_summary", "bus_messages", "bus_periodicity", "bus_identification_evidence"}
+
+// captureBusViewRequest makes one operation answer the typed bus roots and the
+// same members of the named view from one observation. The tree reads an
+// unpinned member again on every access, so the first of these fields to
+// resolve reads every selected view member beside the typed snapshot and the
+// others use what it retained. The query type belongs to one request.
+func captureBusViewRequest(query *gql.Object, view string) {
+	fields := query.Fields()
+	source := fields[view].Resolve
+	retained := map[string]namespaceViewValue{}
+	capture := func(p gql.ResolveParams) {
+		cache := busObservabilitySnapshotCacheFromRoot(p.Info.RootValue)
+		if cache == nil {
+			return
+		}
+		reads := selectedBusViewReads(p, view, source)
+		if len(reads) == 0 {
+			return
+		}
+		cache.captureWith(p.Context, func() {
+			for key, read := range reads {
+				retained[key], _ = read()
+			}
+		})
+	}
+	for _, name := range busViewRoots {
+		if field := fields[name]; field != nil {
+			resolve := field.Resolve
+			field.Resolve = func(p gql.ResolveParams) (any, error) {
+				capture(p)
+				return resolve(p)
+			}
+		}
+	}
+	fields[view].Resolve = func(p gql.ResolveParams) (any, error) {
+		capture(p)
+		value, err := source(p)
+		if held, ok := value.(namespaceViewSource); ok {
+			held.retained = retained
+			value = held
+		}
+		return value, err
+	}
+}
+
+// selectedBusViewReads collects the bus members that the operation selects in
+// the view, by the key under which their resolvers look them up. A selection
+// that a directive later skips is read and not used.
+func selectedBusViewReads(p gql.ResolveParams, view string, source gql.FieldResolveFn) map[string]func() (namespaceViewValue, bool) {
+	reads := map[string]func() (namespaceViewValue, bool){}
+	operation, ok := p.Info.Operation.(*ast.OperationDefinition)
+	if !ok {
+		return reads
+	}
+	namespaceSelectedFields(operation.SelectionSet, p.Info.Fragments, func(root *ast.Field) {
+		if root.Name.Value != view {
+			return
+		}
+		params := p
+		params.Args = map[string]any{"instance": namespaceArgument(root, "instance", gql.String, p.Info.VariableValues)}
+		if _, ok := params.Args["instance"].(string); !ok {
+			return
+		}
+		value, _ := source(params)
+		bound, ok := value.(namespaceViewSource)
+		if !ok {
+			return
+		}
+		namespaceSelectedFields(root.SelectionSet, p.Info.Fragments, func(selected *ast.Field) {
+			if !slices.Contains(busViewRoots[:], selected.Name.Value) {
+				return
+			}
+			for _, f := range bound.record.Fields {
+				if f.Name != selected.Name.Value {
+					continue
+				}
+				supplied := map[string]any{}
+				for _, input := range f.Inputs {
+					supplied[input.Name] = namespaceArgument(selected, input.Name, gql.Int, p.Info.VariableValues)
+				}
+				args, err := namespaceViewArguments(f, supplied)
+				if err != nil {
+					continue
+				}
+				reads[namespaceViewReadKey(bound.ref, f.Name, args)] = func() (namespaceViewValue, bool) {
+					return bound.read(p.Context, f, args)
+				}
+			}
+		})
+	})
+	return reads
+}
+
+// namespaceSelectedFields visits the fields of a selection set, including
+// those that its fragments contribute.
+func namespaceSelectedFields(set *ast.SelectionSet, fragments map[string]ast.Definition, visit func(*ast.Field)) {
+	if set == nil {
+		return
+	}
+	for _, selection := range set.Selections {
+		switch selected := selection.(type) {
+		case *ast.Field:
+			visit(selected)
+		case *ast.InlineFragment:
+			namespaceSelectedFields(selected.SelectionSet, fragments, visit)
+		case *ast.FragmentSpread:
+			if fragment, ok := fragments[selected.Name.Value].(*ast.FragmentDefinition); ok {
+				namespaceSelectedFields(fragment.SelectionSet, fragments, visit)
+			}
+		}
+	}
+}
+
+// namespaceArgument returns the coerced value of a scalar argument, or nil
+// when it is absent.
+func namespaceArgument(field *ast.Field, name string, scalar *gql.Scalar, variables map[string]any) any {
+	for _, argument := range field.Arguments {
+		if argument.Name.Value != name {
+			continue
+		}
+		if variable, ok := argument.Value.(*ast.Variable); ok {
+			return variables[variable.Name.Value]
+		}
+		return scalar.ParseLiteral(argument.Value)
+	}
+	return nil
 }
 
 // member answers one view member from the tree's read envelope. Only a value

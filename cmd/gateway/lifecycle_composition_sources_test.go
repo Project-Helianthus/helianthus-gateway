@@ -191,7 +191,6 @@ func TestRunLifecycleCallsObservabilityStepsOnceInOrder(t *testing.T) {
 		"newStartupSourceSelection",
 		"startArtifactEmission",
 		"emitFinalArtifact",
-		"wireObserveFirstObserversFn",
 		"wireSemanticMetricsProvider",
 		"wireAdaptermuxDiagnosticProviders",
 		"wireV8RolloutObservability",

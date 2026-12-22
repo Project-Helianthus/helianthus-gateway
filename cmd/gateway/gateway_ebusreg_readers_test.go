@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -19,83 +18,61 @@ import (
 func TestEbusregReadersFollowRebuiltInstance(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	t.Cleanup(cancel)
-	cfg := connectedPublicationConfig()
+	cfg := rccOwnedConfig()
 	cfg.RuntimeStatePath = filepath.Join(t.TempDir(), "runtime.json")
+	cfg.SemanticCachePath = ""
 	cfg.BroadcastListen = false
-
-	newGateway := func(cfg gatewaycore.Config) *gatewaycore.Gateway {
-		t.Helper()
-		gateway, err := gatewaycore.New(ctx, cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		gateway.Start(ctx)
-		t.Cleanup(func() { _ = gateway.Close() })
-		return gateway
+	cfg.ScanOnStart = false
+	processCfg := connectedPublicationConfig()
+	process, err := gatewaycore.New(ctx, processCfg)
+	if err != nil {
+		t.Fatal(err)
 	}
-	lender := newGateway(cfg)
-	applyStaticSeedTable(lender.Registry)
+	t.Cleanup(func() { _ = process.Close() })
+	applyStaticSeedTable(process.Registry)
+
 	const requestAddress = 0x61a3
 	firstValue := byte(107)
 	secondValue := byte(129)
-	states := make([]*gatewaycore.Gateway, 0, 2)
-	for _, marker := range []byte{firstValue, secondValue} {
-		wire := newConnectedPublicationWire()
-		wire.site.local(0, 0, requestAddress, []byte{marker})
-		wireCfg := cfg
-		wireCfg.Transport = wire
-		states = append(states, newGateway(wireCfg))
+	// Each run of the instance dials the endpoint once and meets its own site.
+	endpoint := newScriptedEndpoint(t, false)
+	endpoint.mu.Lock()
+	endpoint.busReply = func(session *scriptedSession) func(byte, byte) error {
+		wire := &pf02Wire{connectedBarrierWire: connectedBarrierWire{connectedCountingWire: newConnectedPublicationWire()}}
+		wire.site.local(0, 0, requestAddress, []byte{map[int]byte{1: firstValue, 2: secondValue}[session.index]})
+		return connectedAdapterReplies(wire, session, nil)
 	}
-	applyStaticSeedTable(states[0].Registry)
-	for _, state := range states {
-		registerConnectedSite(t, state)
-		state.RefreshRouterPlanes()
-	}
-
-	firstCount := readerFixtureCount(states[0].Registry.IterateSnapshots)
-	secondCount := readerFixtureCount(states[1].Registry.IterateSnapshots)
-	if firstCount == secondCount {
-		t.Fatal("the two fixture registries must have different inventories")
-	}
+	endpoint.mu.Unlock()
+	cfg.TransportConfig.Address = endpoint.bound()
 
 	previous := activeHeatingFactory
-	var builds int
-	activeHeatingFactory = newLentHeatingFactory(func(context.Context) (any, any, any, any, func() int, func() string, error) {
-		if builds >= len(states) {
-			return nil, nil, nil, nil, nil, nil, fmt.Errorf("unexpected instance build %d", builds+1)
-		}
-		state := states[builds]
-		builds++
-		if err := heatingFactory().AwaitAdmission(heatingInstanceKey); err != nil {
-			return nil, nil, nil, nil, nil, nil, err
-		}
-		return state.Registry, state.Bus, state.Transport, state.Router, state.RefreshRouterPlanes, nil, nil
-	})
+	activeHeatingFactory = newOwningHeatingFactory()
 	t.Cleanup(func() { activeHeatingFactory = previous })
 	factory := heatingFactory()
-	instance := heatingHostInstance(cfg, true)
-	instance.Transport = []byte(`{"protocol":"tcp-plain","scan_source":49}`)
-	instance.Options = []byte(`{"scan":false,"startup_source_override":49}`)
-	shell := &gatewayProcessShell{ctx: ctx, cfg: &cfg, sidecars: &managedSidecars{hostInstances: []gatewayHostInstance{instance}}}
+	host, err := openGatewayHost(ctx, cfg.RuntimeStatePath, []gatewayHostInstance{heatingHostInstance(cfg, true)}, connectedSteppedFactory{
+		Factory: factory, ready: make(chan connectedRefresh, 2), now: time.Now, awaitAdmission: factory.AwaitAdmission,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
-		if err := shell.runShutdown(nil); err != nil {
+		if err := host.Close(context.Background()); err != nil {
 			t.Error(err)
 		}
 	})
-	if err := shell.acquireSemRegHost(); err != nil {
+	if err := host.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// The simulated transports are supplied in memory. Select the same
-	// reader branch as a driver that owns its transport in production.
-	shell.adapterStatus.factory = &instanceStatusFixture{}
 	var admission instanceAdmissionState
-	shell.adapterStatus.readAdmission = admission.current.Load
-	current := waitForGatewayHostState(t, ctx, shell.semregHost, heatingRef, life.ObservedRunning)
-	api := &gatewayAPIComposition{ctx: ctx, cfg: &cfg, shell: shell, gateway: lender}
+	shell := &gatewayProcessShell{ctx: ctx, cfg: &cfg, semregHost: host, adapterStatus: adapterInstanceStatus{
+		key: heatingInstanceKey, factory: heatingStatusFactory{factory}, hostState: host.heatingObservedState, readAdmission: admission.current.Load,
+	}}
+	current := waitForGatewayHostState(t, ctx, host, heatingRef, life.ObservedRunning)
+	api := &gatewayAPIComposition{ctx: ctx, cfg: &cfg, shell: shell, gateway: process}
 	api.composeGraphQLBuilder()
 	bindGatewayComposedSurfaces(shell.semregHost, nil, &shell.adapterStatus)
 	t.Cleanup(resetGatewayComposedSurfaces)
-	query, _, _, server, err := newHTTPControlPlaneSemanticHandlers(lender, api.builder, api.hub, nil)
+	query, _, _, server, err := newHTTPControlPlaneSemanticHandlers(process, api.builder, api.hub, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,15 +195,24 @@ func TestEbusregReadersFollowRebuiltInstance(t *testing.T) {
 			t.Fatalf("invoke did not return simulated value %d: GraphQL %s, MCP %s", marker, result.Invoke.Result, native)
 		}
 	}
-	admit := func() {
+	admit := func(seed bool) int {
 		t.Helper()
+		devices, err := factory.Registry(heatingInstanceKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		registerConnectedDevices(t, devices)
+		if seed {
+			applyStaticSeedTable(devices)
+		}
 		if err := factory.Admit(heatingInstanceKey, 49, 0); err != nil {
 			t.Fatal(err)
 		}
 		admission.transition("active", 49, 0, "")
+		return readerFixtureCount(devices.IterateSnapshots)
 	}
 	check(0, 0)
-	admit()
+	firstCount := admit(true)
 	check(firstCount, firstValue)
 	if err := factory.Withdraw(heatingInstanceKey); err != nil {
 		t.Fatal(err)
@@ -243,7 +229,10 @@ func TestEbusregReadersFollowRebuiltInstance(t *testing.T) {
 	}
 	waitForGatewayHostState(t, ctx, shell.semregHost, heatingRef, life.ObservedRunning)
 	check(0, 0)
-	admit()
+	secondCount := admit(false)
+	if firstCount == secondCount {
+		t.Fatal("the two runs must have different inventories")
+	}
 	check(secondCount, secondValue)
 }
 
@@ -261,12 +250,11 @@ func TestEbusregReadersPreserveLentRegistryAndRouter(t *testing.T) {
 	}
 	defer func() { _ = gateway.Close() }()
 	status := &adapterInstanceStatus{
-		factory: &instanceStatusFixture{},
-		lending: true,
+		key: heatingInstanceKey, factory: &instanceStatusFixture{key: heatingInstanceKey, lent: true},
 	}
 	read := gatewayReaders(gateway.Registry, gateway.Router, status, heatingFactory())
 	registry, router := read()
 	if registry != gateway.Registry || router != gateway.Router {
-		t.Fatal("configured lending lost the gateway registry or router between admissions")
+		t.Fatal("a lent instance lost the gateway registry or router")
 	}
 }

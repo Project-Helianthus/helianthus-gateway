@@ -30,8 +30,8 @@ import (
 //     newGatewayAPIComposition rejects a missing collaborator before any side
 //     effect.
 //   - Startup: compose builds, in this order, the startup source selection
-//     with its delayed artifact emission, the observe-first observers with the
-//     transport watch and the semantic metrics and adapter multiplexer
+//     with its delayed artifact emission, the instance's bus observability with
+//     the transport watch and the semantic metrics and adapter multiplexer
 //     providers, the gateway (created, then started) with its v8 rollout
 //     observability, the static seed, the GraphQL builder with the live
 //     admitted source, the address-table inserter, the hub and router plane,
@@ -125,7 +125,8 @@ func (api *gatewayAPIComposition) compose() error {
 }
 
 // composeStartupObservability prepares the startup source selection and the
-// observe-first observers and installs the providers that read them.
+// bus observability of the owning instance and installs the providers that read
+// them. Without a factory there is no bus observability.
 func (api *gatewayAPIComposition) composeStartupObservability() error {
 	ctx, cfg, shell := api.ctx, api.cfg, api.shell
 	evse := shell.teslaHSCRetained
@@ -147,13 +148,6 @@ func (api *gatewayAPIComposition) composeStartupObservability() error {
 		api.startupSelection = startupSelection
 		startupSelection.startArtifactEmission(ctx)
 		shell.onShutdownFunc("final source-selection artifact", startupSelection.emitFinalArtifact)
-
-		shell.acquire("observe-first observers")
-		busObservability, deduplicator, err := wireObserveFirstObserversFn(cfg)
-		if err != nil {
-			return err
-		}
-		api.busObservability, api.deduplicator = busObservability, deduplicator
 	}
 	busObservability := api.busObservability
 	api.stopTransportWatch = func() {}
@@ -163,7 +157,7 @@ func (api *gatewayAPIComposition) composeStartupObservability() error {
 	}
 	wireSemanticMetricsProvider(busObservability, *cfg, shell.bindings, evse)
 
-	wireAdaptermuxDiagnosticProviders(busObservability, shell.adapterClassifier, shell.adapterStatus.key, shell.adapterStatus.lending, adapterDirect)
+	wireAdaptermuxDiagnosticProviders(busObservability, shell.adapterClassifier, shell.adapterStatus.key, false, adapterDirect)
 	return nil
 }
 
@@ -202,7 +196,7 @@ func (api *gatewayAPIComposition) composeGateway() error {
 
 func (api *gatewayAPIComposition) composeRolloutObservability() {
 	shell := api.shell
-	wireV8RolloutObservability(api.busObservability, rolloutBus(api.gateway), shell.adapterClassifier, shell.adapterStatus.key, shell.adapterStatus.lending)
+	wireV8RolloutObservability(api.busObservability, rolloutBus(api.gateway), shell.adapterClassifier, shell.adapterStatus.key, false)
 }
 
 // composeGraphQLBuilder creates the GraphQL builder with the live admitted
@@ -343,27 +337,9 @@ func (api *gatewayAPIComposition) serve(retained *retainedEBusConsumers) error {
 		return errors.New("gateway API composition: retained eBUS consumers are required")
 	}
 	retained.installCapture()
-	if activeHeatingConnection != nil && api.shell.semregHost.hasHeatingDeclaration() {
-		retained.heatingHost = api.shell.semregHost
-		if err := activeHeatingConnection.publish(api, retained.semanticBarrier); err != nil {
-			return err
-		}
-	}
 	server, advertiser, err := api.startControlPlane()
 	if err != nil {
 		return err
-	}
-	if retained.heatingHost != nil {
-		watchCtx, cancel := context.WithCancel(api.ctx)
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			retained.watchHeatingHost(watchCtx)
-		}()
-		api.shell.onShutdownFunc("heating instance watcher", func() {
-			cancel()
-			<-done
-		})
 	}
 	cfg, busObservability, deduplicator := api.cfg, api.busObservability, api.deduplicator
 	stopTransportWatch := api.stopTransportWatch
