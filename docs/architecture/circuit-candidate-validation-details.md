@@ -16,9 +16,8 @@ interpretation. The
 bounds the service mapping, sparse loss and conflicting-source transitions.
 [SemReg validation](https://github.com/Project-Helianthus/helianthus-semreg/blob/main/semreg/v1/validation.go)
 owns typed monotonic points, unsigned durations and evidence reference syntax.
-The [mapper](../../cmd/gateway/thermal_circuit_capability_mapping.go) and its
-[synthetic tests](../../cmd/gateway/thermal_circuit_capability_mapping_test.go)
-provide source behavior evidence only.
+The gateway no longer carries the candidate mapper and its synthetic tests: no
+product file used them. This page records the behavior they had.
 
 **Proven:** the mapper validates supplied typed freshness provenance before
 comparison and retains native records during withholding. **Hypothesis:** these

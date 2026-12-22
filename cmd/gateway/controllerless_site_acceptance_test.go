@@ -941,8 +941,8 @@ func controllerlessMCPCapability(t *testing.T, provider *graphql.LiveSemanticPro
 	return mcpCallToolEnvelope(t, server.Handler(), "ebus_v1_runtime_status_get", `{}`)["data"].(map[string]any)["vaillant_regulator_capability"]
 }
 
-// controllerlessMCPEnergy returns the data member of the MCP energy totals
-// envelope, served through the gateway's semantic adapter.
+// controllerlessMCPEnergy returns the energy totals plane of the MCP semantic
+// snapshot, served through the gateway's semantic adapter.
 func controllerlessMCPEnergy(t *testing.T, provider *graphql.LiveSemanticProvider) (any, bool) {
 	t.Helper()
 	server, err := mcp.NewServer(emptyMCPRegistry{}, nil)
@@ -950,8 +950,9 @@ func controllerlessMCPEnergy(t *testing.T, provider *graphql.LiveSemanticProvide
 		t.Fatalf("mcp.NewServer() error = %v", err)
 	}
 	server.SetSemanticProvider(newMCPSemanticProvider(provider))
-	data, present := mcpCallToolEnvelope(t, server.Handler(), "ebus_v1_semantic_energy_totals_get", `{}`)["data"]
-	return data, present
+	data := mcpCallToolEnvelope(t, server.Handler(), "ebus_v1_semantic_snapshot_get", `{"planes":["energy_totals"]}`)["data"].(map[string]any)
+	energy, present := data["planes"].(map[string]any)["energy_totals"]
+	return energy, present
 }
 
 // controllerlessStartupBlocks returns the bus observability startup block as

@@ -295,15 +295,6 @@ func (c controlledSnapshotDeadline) Err() error {
 	return nil
 }
 
-type testFM5InterpretationProvider struct {
-	testSemanticProvider
-	verdict Fm5Interpretation
-}
-
-func (p testFM5InterpretationProvider) FM5Interpretation() Fm5Interpretation {
-	return p.verdict
-}
-
 func (p testSemanticProvider) Zones() []Zone {
 	if p.zonesEntered != nil {
 		p.zonesEntered()
@@ -449,21 +440,11 @@ func TestServer_InitializeAndTools(t *testing.T) {
 		t.Fatalf("tools/list result type = %T; want map", res.Result)
 	}
 	tools, ok := resultMap["tools"].([]any)
-	if !ok || len(tools) < 24 {
-		t.Fatalf("tools = %#v; want at least 24 tools", resultMap["tools"])
+	if !ok || len(tools) < 15 {
+		t.Fatalf("tools = %#v; want at least 15 tools", resultMap["tools"])
 	}
 	for _, name := range []string{
 		toolRuntimeStatusGetName,
-		toolSemanticZonesGetName,
-		toolSemanticCircuitsGetName,
-		toolSemanticRadioGetName,
-		toolSemanticFM5ModeGetName,
-		toolSemanticFM5InterpretationGetName,
-		toolSemanticSolarGetName,
-		toolSemanticCylindersGetName,
-		toolSemanticDHWGetName,
-		toolSemanticEnergyGetName,
-		toolSemanticBoilerGetName,
 		toolSemanticSystemGetName,
 		toolSemanticSnapshotName,
 		toolSnapshotCaptureName,
@@ -1501,9 +1482,9 @@ func TestServer_ToolsCallSemanticSnapshots(t *testing.T) {
 			JSONRPC: "2.0",
 			ID:      1,
 			Method:  "tools/call",
-			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_zones_get","arguments":{}}`),
+			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_snapshot_get","arguments":{"planes":["zones"]}}`),
 		})
-		envelope := envelopeFromResult(t, res)
+		envelope := planeEnvelopeFromResult(t, "zones", res)
 		data, ok := envelope["data"].([]any)
 		if !ok || len(data) != 2 {
 			t.Fatalf("zones data = %#v; want 2 entries", envelope["data"])
@@ -1533,9 +1514,9 @@ func TestServer_ToolsCallSemanticSnapshots(t *testing.T) {
 			JSONRPC: "2.0",
 			ID:      41,
 			Method:  "tools/call",
-			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_zones_get","arguments":{}}`),
+			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_snapshot_get","arguments":{"planes":["zones"]}}`),
 		})
-		liveEnvelope := envelopeFromResult(t, live)
+		liveEnvelope := planeEnvelopeFromResult(t, "zones", live)
 		liveData, ok := liveEnvelope["data"].([]any)
 		if !ok || len(liveData) != 0 {
 			t.Fatalf("live empty zones data = %#v; want empty array", liveEnvelope["data"])
@@ -1561,9 +1542,9 @@ func TestServer_ToolsCallSemanticSnapshots(t *testing.T) {
 			JSONRPC: "2.0",
 			ID:      43,
 			Method:  "tools/call",
-			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_zones_get","arguments":{"consistency":{"mode":"SNAPSHOT","snapshot_id":"` + snapshotID + `"}}}`),
+			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_snapshot_get","arguments":{"planes":["zones"],"consistency":{"mode":"SNAPSHOT","snapshot_id":"` + snapshotID + `"}}}`),
 		})
-		snapshotEnvelope := envelopeFromResult(t, snapshot)
+		snapshotEnvelope := planeEnvelopeFromResult(t, "zones", snapshot)
 		snapshotData, ok := snapshotEnvelope["data"].([]any)
 		if !ok || len(snapshotData) != 0 {
 			t.Fatalf("snapshot empty zones data = %#v; want empty array", snapshotEnvelope["data"])
@@ -1575,9 +1556,9 @@ func TestServer_ToolsCallSemanticSnapshots(t *testing.T) {
 			JSONRPC: "2.0",
 			ID:      20,
 			Method:  "tools/call",
-			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_circuits_get","arguments":{}}`),
+			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_snapshot_get","arguments":{"planes":["circuits"]}}`),
 		})
-		envelope := envelopeFromResult(t, res)
+		envelope := planeEnvelopeFromResult(t, "circuits", res)
 		data, ok := envelope["data"].([]any)
 		if !ok || len(data) != 2 {
 			t.Fatalf("circuits data = %#v; want 2 entries", envelope["data"])
@@ -1623,9 +1604,9 @@ func TestServer_ToolsCallSemanticSnapshots(t *testing.T) {
 			JSONRPC: "2.0",
 			ID:      44,
 			Method:  "tools/call",
-			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_circuits_get","arguments":{}}`),
+			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_snapshot_get","arguments":{"planes":["circuits"]}}`),
 		})
-		liveEnvelope := envelopeFromResult(t, live)
+		liveEnvelope := planeEnvelopeFromResult(t, "circuits", live)
 		liveData, ok := liveEnvelope["data"].([]any)
 		if !ok || len(liveData) != 0 {
 			t.Fatalf("live empty circuits data = %#v; want empty array", liveEnvelope["data"])
@@ -1651,9 +1632,9 @@ func TestServer_ToolsCallSemanticSnapshots(t *testing.T) {
 			JSONRPC: "2.0",
 			ID:      46,
 			Method:  "tools/call",
-			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_circuits_get","arguments":{"consistency":{"mode":"SNAPSHOT","snapshot_id":"` + snapshotID + `"}}}`),
+			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_snapshot_get","arguments":{"planes":["circuits"],"consistency":{"mode":"SNAPSHOT","snapshot_id":"` + snapshotID + `"}}}`),
 		})
-		snapshotEnvelope := envelopeFromResult(t, snapshot)
+		snapshotEnvelope := planeEnvelopeFromResult(t, "circuits", snapshot)
 		snapshotData, ok := snapshotEnvelope["data"].([]any)
 		if !ok || len(snapshotData) != 0 {
 			t.Fatalf("snapshot empty circuits data = %#v; want empty array", snapshotEnvelope["data"])
@@ -1665,9 +1646,9 @@ func TestServer_ToolsCallSemanticSnapshots(t *testing.T) {
 			JSONRPC: "2.0",
 			ID:      21,
 			Method:  "tools/call",
-			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_radio_devices_get","arguments":{}}`),
+			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_snapshot_get","arguments":{"planes":["radio_devices"]}}`),
 		})
-		envelope := envelopeFromResult(t, res)
+		envelope := planeEnvelopeFromResult(t, "radio_devices", res)
 		data, ok := envelope["data"].([]any)
 		if !ok || len(data) != 2 {
 			t.Fatalf("radio data = %#v; want 2 entries", envelope["data"])
@@ -1695,9 +1676,9 @@ func TestServer_ToolsCallSemanticSnapshots(t *testing.T) {
 			JSONRPC: "2.0",
 			ID:      18,
 			Method:  "tools/call",
-			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_radio_devices_get","arguments":{}}`),
+			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_snapshot_get","arguments":{"planes":["radio_devices"]}}`),
 		})
-		envelope := envelopeFromResult(t, res)
+		envelope := planeEnvelopeFromResult(t, "radio_devices", res)
 		data, ok := envelope["data"].([]any)
 		if !ok || len(data) != 0 {
 			t.Fatalf("empty radio data = %#v; want empty array", envelope["data"])
@@ -1709,9 +1690,9 @@ func TestServer_ToolsCallSemanticSnapshots(t *testing.T) {
 			JSONRPC: "2.0",
 			ID:      22,
 			Method:  "tools/call",
-			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_fm5_mode_get","arguments":{}}`),
+			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_snapshot_get","arguments":{"planes":["fm5_mode"]}}`),
 		})
-		envelope := envelopeFromResult(t, res)
+		envelope := planeEnvelopeFromResult(t, "fm5_mode", res)
 		mode, ok := envelope["data"].(string)
 		if !ok {
 			t.Fatalf("fm5 mode type = %T; want string", envelope["data"])
@@ -1721,145 +1702,14 @@ func TestServer_ToolsCallSemanticSnapshots(t *testing.T) {
 		}
 	})
 
-	t.Run("fm5 interpretation payload is atomic", func(t *testing.T) {
-		tests := []struct {
-			mode   Fm5SemanticMode
-			reason Fm5SemanticDegradedReason
-		}{
-			{Fm5SemanticModeInterpreted, "EVIDENCE_STALE"},
-			{Fm5SemanticModeAbsent, "INCOHERENT_ACQUISITION"},
-			{Fm5SemanticModeGPIOOnly, "CONFIGURATION_NOT_INTERPRETABLE"},
-		}
-		for index, test := range tests {
-			t.Run(string(test.mode)+"/"+string(test.reason), func(t *testing.T) {
-				verdictServer, err := NewServer(reg, &testInvoker{})
-				if err != nil {
-					t.Fatalf("NewServer error = %v", err)
-				}
-				verdictServer.semanticSnapshotTimeout = withoutTimer
-				verdictServer.SetSemanticProvider(testFM5InterpretationProvider{
-					testSemanticProvider: testSemanticProvider{fm5Mode: test.mode},
-					verdict: Fm5Interpretation{
-						Mode:             test.mode,
-						DegradedReason:   &test.reason,
-						EvidenceRevision: "fm5-g7-a17",
-					},
-				})
-
-				res := doRPC(t, verdictServer.Handler(), rpcRequest{
-					JSONRPC: "2.0",
-					ID:      23 + index,
-					Method:  "tools/call",
-					Params:  json.RawMessage(`{"name":"ebus_v1_semantic_fm5_interpretation_get","arguments":{}}`),
-				})
-				envelope := envelopeFromResult(t, res)
-				data, ok := envelope["data"].(map[string]any)
-				if !ok {
-					t.Fatalf("fm5 interpretation data type = %T; want map", envelope["data"])
-				}
-				if got := data["mode"]; got != string(test.mode) {
-					t.Fatalf("fm5 interpretation mode = %v; want %s", got, test.mode)
-				}
-				if got := data["degraded_reason"]; got != string(test.reason) {
-					t.Fatalf("fm5 interpretation degraded_reason = %v; want %s", got, test.reason)
-				}
-				if got := data["evidence_revision"]; got != "fm5-g7-a17" {
-					t.Fatalf("fm5 interpretation evidence_revision = %v; want fm5-g7-a17", got)
-				}
-			})
-		}
-	})
-
-	t.Run("fm5 interpretation is null before first coherent classification", func(t *testing.T) {
-		unavailableServer, err := NewServer(reg, &testInvoker{})
-		if err != nil {
-			t.Fatalf("NewServer error = %v", err)
-		}
-		unavailableServer.semanticSnapshotTimeout = withoutTimer
-		unavailableServer.SetSemanticProvider(testFM5InterpretationProvider{
-			testSemanticProvider: testSemanticProvider{fm5Mode: Fm5SemanticModeAbsent},
-		})
-
-		res := doRPC(t, unavailableServer.Handler(), rpcRequest{
-			JSONRPC: "2.0",
-			ID:      24,
-			Method:  "tools/call",
-			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_fm5_interpretation_get","arguments":{}}`),
-		})
-		envelope := envelopeFromResult(t, res)
-		if envelope["data"] != nil || envelope["error"] != nil {
-			t.Fatalf("unavailable FM5 envelope = %#v; want data=null error=null", envelope)
-		}
-	})
-
-	t.Run("fm5 interpretation is null for legacy scalar only provider", func(t *testing.T) {
-		legacyServer, err := NewServer(reg, &testInvoker{})
-		if err != nil {
-			t.Fatalf("NewServer error = %v", err)
-		}
-		legacyServer.semanticSnapshotTimeout = withoutTimer
-		legacyServer.SetSemanticProvider(testSemanticProvider{fm5Mode: Fm5SemanticModeGPIOOnly})
-
-		modeEnvelope := envelopeFromResult(t, doRPC(t, legacyServer.Handler(), rpcRequest{
-			JSONRPC: "2.0",
-			ID:      25,
-			Method:  "tools/call",
-			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_fm5_mode_get","arguments":{}}`),
-		}))
-		if got := modeEnvelope["data"]; got != string(Fm5SemanticModeGPIOOnly) {
-			t.Fatalf("legacy fm5 mode = %#v; want stable GPIO_ONLY", got)
-		}
-
-		interpretationEnvelope := envelopeFromResult(t, doRPC(t, legacyServer.Handler(), rpcRequest{
-			JSONRPC: "2.0",
-			ID:      26,
-			Method:  "tools/call",
-			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_fm5_interpretation_get","arguments":{}}`),
-		}))
-		if interpretationEnvelope["data"] != nil || interpretationEnvelope["error"] != nil {
-			t.Fatalf("legacy-only FM5 envelope = %#v; want data=null error=null", interpretationEnvelope)
-		}
-	})
-
-	t.Run("fm5 interpretation rejects transient GPIO only", func(t *testing.T) {
-		invalidServer, err := NewServer(reg, &testInvoker{})
-		if err != nil {
-			t.Fatalf("NewServer error = %v", err)
-		}
-		reason := Fm5SemanticDegradedReason("EVIDENCE_STALE")
-		invalidServer.semanticSnapshotTimeout = withoutTimer
-		invalidServer.SetSemanticProvider(testFM5InterpretationProvider{
-			testSemanticProvider: testSemanticProvider{fm5Mode: Fm5SemanticModeGPIOOnly},
-			verdict: Fm5Interpretation{
-				Mode:             Fm5SemanticModeGPIOOnly,
-				DegradedReason:   &reason,
-				EvidenceRevision: "fm5-acq-invalid",
-			},
-		})
-
-		res := doRPC(t, invalidServer.Handler(), rpcRequest{
-			JSONRPC: "2.0",
-			ID:      27,
-			Method:  "tools/call",
-			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_fm5_interpretation_get","arguments":{}}`),
-		})
-		if res.Error != nil {
-			t.Fatalf("tools/call RPC error = %+v", res.Error)
-		}
-		result, ok := res.Result.(map[string]any)
-		if !ok || result["isError"] != true {
-			t.Fatalf("invalid verdict result = %#v; want tool error", res.Result)
-		}
-	})
-
 	t.Run("solar payload", func(t *testing.T) {
 		res := doRPC(t, server.Handler(), rpcRequest{
 			JSONRPC: "2.0",
 			ID:      23,
 			Method:  "tools/call",
-			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_solar_get","arguments":{}}`),
+			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_snapshot_get","arguments":{"planes":["solar"]}}`),
 		})
-		envelope := envelopeFromResult(t, res)
+		envelope := planeEnvelopeFromResult(t, "solar", res)
 		data, ok := envelope["data"].(map[string]any)
 		if !ok {
 			t.Fatalf("solar data type = %T; want map", envelope["data"])
@@ -1874,9 +1724,9 @@ func TestServer_ToolsCallSemanticSnapshots(t *testing.T) {
 			JSONRPC: "2.0",
 			ID:      24,
 			Method:  "tools/call",
-			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_cylinders_get","arguments":{}}`),
+			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_snapshot_get","arguments":{"planes":["cylinders"]}}`),
 		})
-		envelope := envelopeFromResult(t, res)
+		envelope := planeEnvelopeFromResult(t, "cylinders", res)
 		data, ok := envelope["data"].([]any)
 		if !ok || len(data) != 2 {
 			t.Fatalf("cylinders data = %#v; want 2 entries", envelope["data"])
@@ -1900,9 +1750,9 @@ func TestServer_ToolsCallSemanticSnapshots(t *testing.T) {
 			JSONRPC: "2.0",
 			ID:      25,
 			Method:  "tools/call",
-			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_cylinders_get","arguments":{}}`),
+			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_snapshot_get","arguments":{"planes":["cylinders"]}}`),
 		})
-		envelope := envelopeFromResult(t, res)
+		envelope := planeEnvelopeFromResult(t, "cylinders", res)
 		data, ok := envelope["data"].([]any)
 		if !ok || len(data) != 0 {
 			t.Fatalf("empty cylinders data = %#v; want empty array", envelope["data"])
@@ -1914,9 +1764,9 @@ func TestServer_ToolsCallSemanticSnapshots(t *testing.T) {
 			JSONRPC: "2.0",
 			ID:      2,
 			Method:  "tools/call",
-			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_dhw_get","arguments":{}}`),
+			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_snapshot_get","arguments":{"planes":["dhw"]}}`),
 		})
-		envelope := envelopeFromResult(t, res)
+		envelope := planeEnvelopeFromResult(t, "dhw", res)
 		data, ok := envelope["data"].(map[string]any)
 		if !ok {
 			t.Fatalf("dhw data type = %T; want map", envelope["data"])
@@ -1932,9 +1782,9 @@ func TestServer_ToolsCallSemanticSnapshots(t *testing.T) {
 			JSONRPC: "2.0",
 			ID:      3,
 			Method:  "tools/call",
-			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_energy_totals_get","arguments":{}}`),
+			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_snapshot_get","arguments":{"planes":["energy_totals"]}}`),
 		})
-		envelope := envelopeFromResult(t, res)
+		envelope := planeEnvelopeFromResult(t, "energy_totals", res)
 		data, ok := envelope["data"].(map[string]any)
 		if !ok {
 			t.Fatalf("energy data type = %T; want map", envelope["data"])
@@ -2368,9 +2218,9 @@ func TestServer_ToolsCallBoilerStatus_ReducedShape(t *testing.T) {
 		JSONRPC: "2.0",
 		ID:      1,
 		Method:  "tools/call",
-		Params:  json.RawMessage(`{"name":"ebus_v1_semantic_boiler_status_get","arguments":{}}`),
+		Params:  json.RawMessage(`{"name":"ebus_v1_semantic_snapshot_get","arguments":{"planes":["boiler_status"]}}`),
 	})
-	envelope := envelopeFromResult(t, res)
+	envelope := planeEnvelopeFromResult(t, "boiler_status", res)
 	data, ok := envelope["data"].(map[string]any)
 	if !ok {
 		t.Fatalf("boiler data type = %T; want map", envelope["data"])
@@ -2610,11 +2460,11 @@ func TestServer_SnapshotConsistencyAdapterInfo(t *testing.T) {
 
 	server.SetSemanticProvider(testSemanticProvider{adapterInfo: changed})
 
-	live := envelopeFromResult(t, doRPC(t, server.Handler(), rpcRequest{
+	live := planeEnvelopeFromResult(t, "adapter_info", doRPC(t, server.Handler(), rpcRequest{
 		JSONRPC: "2.0",
 		ID:      2,
 		Method:  "tools/call",
-		Params:  json.RawMessage(`{"name":"ebus_v1_semantic_adapter_info_get","arguments":{}}`),
+		Params:  json.RawMessage(`{"name":"ebus_v1_semantic_snapshot_get","arguments":{"planes":["adapter_info"]}}`),
 	}))
 	liveData, ok := live["data"].(map[string]any)
 	if !ok {
@@ -2627,11 +2477,11 @@ func TestServer_SnapshotConsistencyAdapterInfo(t *testing.T) {
 		t.Fatalf("live adapter_info info_supported = %v; want false", got)
 	}
 
-	snapshot := envelopeFromResult(t, doRPC(t, server.Handler(), rpcRequest{
+	snapshot := planeEnvelopeFromResult(t, "adapter_info", doRPC(t, server.Handler(), rpcRequest{
 		JSONRPC: "2.0",
 		ID:      3,
 		Method:  "tools/call",
-		Params:  json.RawMessage(`{"name":"ebus_v1_semantic_adapter_info_get","arguments":{"consistency":{"mode":"SNAPSHOT","snapshot_id":"` + snapshotID + `"}}}`),
+		Params:  json.RawMessage(`{"name":"ebus_v1_semantic_snapshot_get","arguments":{"planes":["adapter_info"],"consistency":{"mode":"SNAPSHOT","snapshot_id":"` + snapshotID + `"}}}`),
 	}))
 	snapshotData, ok := snapshot["data"].(map[string]any)
 	if !ok {
@@ -3603,6 +3453,27 @@ func assertToolErrorCode(t *testing.T, res rpcResponse, wantCode string) {
 	}
 }
 
+// planeEnvelopeFromResult decodes an ebus_v1_semantic_snapshot_get result and
+// returns its envelope with data narrowed to one plane.
+func planeEnvelopeFromResult(t *testing.T, plane string, res rpcResponse) map[string]any {
+	t.Helper()
+	envelope := envelopeFromResult(t, res)
+	data, ok := envelope["data"].(map[string]any)
+	if !ok {
+		t.Fatalf("semantic snapshot data type = %T; want map", envelope["data"])
+	}
+	planes, ok := data["planes"].(map[string]any)
+	if !ok {
+		t.Fatalf("semantic snapshot planes type = %T; want map", data["planes"])
+	}
+	value, present := planes[plane]
+	if !present || len(planes) != 1 {
+		t.Fatalf("semantic snapshot planes = %#v; want only %q", planes, plane)
+	}
+	envelope["data"] = value
+	return envelope
+}
+
 func doRPC(t *testing.T, handler http.Handler, req rpcRequest) rpcResponse {
 	t.Helper()
 
@@ -3644,378 +3515,6 @@ func (w *testScheduleWriter) SetDhwTimeProgram(ctx context.Context, weekday int,
 	return w.dhwResult, w.dhwErr
 }
 
-func TestScheduleWriteNoWriter(t *testing.T) {
-	reg := &testRegistry{entries: make(map[byte]registry.DeviceEntry)}
-	server, err := NewServer(reg, &testInvoker{})
-	if err != nil {
-		t.Fatalf("NewServer error = %v", err)
-	}
-
-	res := doRPC(t, server.Handler(), rpcRequest{
-		JSONRPC: "2.0", ID: 1, Method: "tools/call",
-		Params: json.RawMessage(`{"name":"` + toolSemanticSchedulesSetZoneName + `","arguments":{"zone":0,"weekday":0,"slots":[]}}`),
-	})
-	if res.Error != nil {
-		t.Fatalf("unexpected rpc error = %+v", res.Error)
-	}
-	resultMap, ok := res.Result.(map[string]any)
-	if !ok {
-		t.Fatalf("result type = %T; want map", res.Result)
-	}
-	if isError, _ := resultMap["isError"].(bool); !isError {
-		t.Fatalf("expected isError=true when writer is nil")
-	}
-}
-
-func TestScheduleWriteZoneSuccess(t *testing.T) {
-	reg := &testRegistry{entries: make(map[byte]registry.DeviceEntry)}
-	server, err := NewServer(reg, &testInvoker{})
-	if err != nil {
-		t.Fatalf("NewServer error = %v", err)
-	}
-
-	writer := &testScheduleWriter{
-		zoneResult: &TimeProgramWriteResult{
-			Success: true,
-			SlotResults: []TimeProgramSlotResult{
-				{SlotIndex: 0, Accepted: true, ErrorCode: 0, ErrorDesc: "accepted"},
-			},
-		},
-	}
-	server.SetScheduleWriter(writer)
-
-	res := doRPC(t, server.Handler(), rpcRequest{
-		JSONRPC: "2.0", ID: 1, Method: "tools/call",
-		Params: json.RawMessage(`{"name":"` + toolSemanticSchedulesSetZoneName + `","arguments":{"zone":1,"weekday":3,"slots":[{"start_hour":6,"start_minute":0,"end_hour":22,"end_minute":0,"temperature_c":21.5}]}}`),
-	})
-
-	envelope := envelopeFromResult(t, res)
-	data, ok := envelope["data"].(map[string]any)
-	if !ok {
-		t.Fatalf("data type = %T; want map", envelope["data"])
-	}
-	if success, _ := data["success"].(bool); !success {
-		t.Fatalf("expected success=true, got %v", data)
-	}
-	if writer.lastZone != 1 {
-		t.Fatalf("zone = %d; want 1", writer.lastZone)
-	}
-	if writer.lastDay != 3 {
-		t.Fatalf("weekday = %d; want 3", writer.lastDay)
-	}
-	if len(writer.lastSlots) != 1 {
-		t.Fatalf("slots len = %d; want 1", len(writer.lastSlots))
-	}
-	slot := writer.lastSlots[0]
-	if slot.StartHour != 6 || slot.StartMinute != 0 || slot.EndHour != 22 || slot.EndMinute != 0 {
-		t.Fatalf("slot times = %d:%d-%d:%d; want 6:00-22:00", slot.StartHour, slot.StartMinute, slot.EndHour, slot.EndMinute)
-	}
-	if slot.TemperatureC == nil || *slot.TemperatureC != 21.5 {
-		t.Fatalf("slot temp = %v; want 21.5", slot.TemperatureC)
-	}
-}
-
-func TestScheduleWriteDhwSuccess(t *testing.T) {
-	reg := &testRegistry{entries: make(map[byte]registry.DeviceEntry)}
-	server, err := NewServer(reg, &testInvoker{})
-	if err != nil {
-		t.Fatalf("NewServer error = %v", err)
-	}
-
-	writer := &testScheduleWriter{
-		dhwResult: &TimeProgramWriteResult{
-			Success: true,
-			SlotResults: []TimeProgramSlotResult{
-				{SlotIndex: 0, Accepted: true, ErrorCode: 0, ErrorDesc: "accepted"},
-			},
-		},
-	}
-	server.SetScheduleWriter(writer)
-
-	res := doRPC(t, server.Handler(), rpcRequest{
-		JSONRPC: "2.0", ID: 1, Method: "tools/call",
-		Params: json.RawMessage(`{"name":"` + toolSemanticSchedulesSetDhwName + `","arguments":{"weekday":5,"slots":[{"start_hour":5,"start_minute":30,"end_hour":23,"end_minute":0}]}}`),
-	})
-
-	envelope := envelopeFromResult(t, res)
-	data, ok := envelope["data"].(map[string]any)
-	if !ok {
-		t.Fatalf("data type = %T; want map", envelope["data"])
-	}
-	if success, _ := data["success"].(bool); !success {
-		t.Fatalf("expected success=true, got %v", data)
-	}
-	if writer.lastDay != 5 {
-		t.Fatalf("weekday = %d; want 5", writer.lastDay)
-	}
-	if len(writer.lastSlots) != 1 {
-		t.Fatalf("slots len = %d; want 1", len(writer.lastSlots))
-	}
-	if writer.lastSlots[0].TemperatureC != nil {
-		t.Fatalf("dhw slot temp should be nil (sentinel), got %v", *writer.lastSlots[0].TemperatureC)
-	}
-}
-
-func TestScheduleWriteDhwWithTemp(t *testing.T) {
-	reg := &testRegistry{entries: make(map[byte]registry.DeviceEntry)}
-	server, err := NewServer(reg, &testInvoker{})
-	if err != nil {
-		t.Fatalf("NewServer error = %v", err)
-	}
-
-	writer := &testScheduleWriter{
-		dhwResult: &TimeProgramWriteResult{
-			Success: true,
-			SlotResults: []TimeProgramSlotResult{
-				{SlotIndex: 0, Accepted: true, ErrorCode: 0, ErrorDesc: "accepted"},
-			},
-		},
-	}
-	server.SetScheduleWriter(writer)
-
-	res := doRPC(t, server.Handler(), rpcRequest{
-		JSONRPC: "2.0", ID: 1, Method: "tools/call",
-		Params: json.RawMessage(`{"name":"` + toolSemanticSchedulesSetDhwName + `","arguments":{"weekday":0,"slots":[{"start_hour":6,"start_minute":0,"end_hour":22,"end_minute":0,"temperature_c":55.0}]}}`),
-	})
-
-	envelope := envelopeFromResult(t, res)
-	data, ok := envelope["data"].(map[string]any)
-	if !ok {
-		t.Fatalf("data type = %T; want map", envelope["data"])
-	}
-	if success, _ := data["success"].(bool); !success {
-		t.Fatalf("expected success=true, got %v", data)
-	}
-	if writer.lastSlots[0].TemperatureC == nil {
-		t.Fatal("expected temperature to be set")
-	}
-	if *writer.lastSlots[0].TemperatureC != 55.0 {
-		t.Fatalf("temp = %f; want 55.0", *writer.lastSlots[0].TemperatureC)
-	}
-}
-
-func TestScheduleWriteZoneMissingTemp(t *testing.T) {
-	reg := &testRegistry{entries: make(map[byte]registry.DeviceEntry)}
-	server, err := NewServer(reg, &testInvoker{})
-	if err != nil {
-		t.Fatalf("NewServer error = %v", err)
-	}
-
-	writer := &testScheduleWriter{}
-	server.SetScheduleWriter(writer)
-
-	res := doRPC(t, server.Handler(), rpcRequest{
-		JSONRPC: "2.0", ID: 1, Method: "tools/call",
-		Params: json.RawMessage(`{"name":"` + toolSemanticSchedulesSetZoneName + `","arguments":{"zone":0,"weekday":0,"slots":[{"start_hour":6,"start_minute":0,"end_hour":22,"end_minute":0}]}}`),
-	})
-	if res.Error != nil {
-		t.Fatalf("unexpected rpc error = %+v", res.Error)
-	}
-	resultMap, ok := res.Result.(map[string]any)
-	if !ok {
-		t.Fatalf("result type = %T; want map", res.Result)
-	}
-	if isError, _ := resultMap["isError"].(bool); !isError {
-		t.Fatalf("expected isError=true when temp missing for zone")
-	}
-}
-
-func TestScheduleWriteZoneRejectsFloatWeekday(t *testing.T) {
-	reg := &testRegistry{entries: make(map[byte]registry.DeviceEntry)}
-	server, err := NewServer(reg, &testInvoker{})
-	if err != nil {
-		t.Fatalf("NewServer error = %v", err)
-	}
-
-	writer := &testScheduleWriter{
-		zoneResult: &TimeProgramWriteResult{Success: true},
-	}
-	server.SetScheduleWriter(writer)
-
-	res := doRPC(t, server.Handler(), rpcRequest{
-		JSONRPC: "2.0", ID: 1, Method: "tools/call",
-		Params: json.RawMessage(`{"name":"` + toolSemanticSchedulesSetZoneName + `","arguments":{"zone":0,"weekday":1.5,"slots":[{"start_hour":6,"start_minute":0,"end_hour":22,"end_minute":0,"temperature_c":21.5}]}}`),
-	})
-	if res.Error != nil {
-		t.Fatalf("unexpected rpc error = %+v", res.Error)
-	}
-	resultMap, ok := res.Result.(map[string]any)
-	if !ok {
-		t.Fatalf("result type = %T; want map", res.Result)
-	}
-	if isError, _ := resultMap["isError"].(bool); !isError {
-		t.Fatalf("expected isError=true for fractional weekday")
-	}
-}
-
-func TestScheduleWriteZoneRejectsFloatZone(t *testing.T) {
-	reg := &testRegistry{entries: make(map[byte]registry.DeviceEntry)}
-	server, err := NewServer(reg, &testInvoker{})
-	if err != nil {
-		t.Fatalf("NewServer error = %v", err)
-	}
-
-	writer := &testScheduleWriter{
-		zoneResult: &TimeProgramWriteResult{Success: true},
-	}
-	server.SetScheduleWriter(writer)
-
-	res := doRPC(t, server.Handler(), rpcRequest{
-		JSONRPC: "2.0", ID: 1, Method: "tools/call",
-		Params: json.RawMessage(`{"name":"` + toolSemanticSchedulesSetZoneName + `","arguments":{"zone":1.9,"weekday":0,"slots":[{"start_hour":6,"start_minute":0,"end_hour":22,"end_minute":0,"temperature_c":21.5}]}}`),
-	})
-	if res.Error != nil {
-		t.Fatalf("unexpected rpc error = %+v", res.Error)
-	}
-	resultMap, ok := res.Result.(map[string]any)
-	if !ok {
-		t.Fatalf("result type = %T; want map", res.Result)
-	}
-	if isError, _ := resultMap["isError"].(bool); !isError {
-		t.Fatalf("expected isError=true for fractional zone")
-	}
-}
-
-func TestScheduleWriteZoneRejectsFloatHour(t *testing.T) {
-	reg := &testRegistry{entries: make(map[byte]registry.DeviceEntry)}
-	server, err := NewServer(reg, &testInvoker{})
-	if err != nil {
-		t.Fatalf("NewServer error = %v", err)
-	}
-
-	writer := &testScheduleWriter{
-		zoneResult: &TimeProgramWriteResult{Success: true},
-	}
-	server.SetScheduleWriter(writer)
-
-	res := doRPC(t, server.Handler(), rpcRequest{
-		JSONRPC: "2.0", ID: 1, Method: "tools/call",
-		Params: json.RawMessage(`{"name":"` + toolSemanticSchedulesSetZoneName + `","arguments":{"zone":0,"weekday":0,"slots":[{"start_hour":6.5,"start_minute":0,"end_hour":22,"end_minute":0,"temperature_c":21.5}]}}`),
-	})
-	if res.Error != nil {
-		t.Fatalf("unexpected rpc error = %+v", res.Error)
-	}
-	resultMap, ok := res.Result.(map[string]any)
-	if !ok {
-		t.Fatalf("result type = %T; want map", res.Result)
-	}
-	if isError, _ := resultMap["isError"].(bool); !isError {
-		t.Fatalf("expected isError=true for fractional start_hour")
-	}
-}
-
-func TestScheduleWriteDhwRejectsFloatWeekday(t *testing.T) {
-	reg := &testRegistry{entries: make(map[byte]registry.DeviceEntry)}
-	server, err := NewServer(reg, &testInvoker{})
-	if err != nil {
-		t.Fatalf("NewServer error = %v", err)
-	}
-
-	writer := &testScheduleWriter{
-		dhwResult: &TimeProgramWriteResult{Success: true},
-	}
-	server.SetScheduleWriter(writer)
-
-	res := doRPC(t, server.Handler(), rpcRequest{
-		JSONRPC: "2.0", ID: 1, Method: "tools/call",
-		Params: json.RawMessage(`{"name":"` + toolSemanticSchedulesSetDhwName + `","arguments":{"weekday":2.7,"slots":[{"start_hour":6,"start_minute":0,"end_hour":22,"end_minute":0}]}}`),
-	})
-	if res.Error != nil {
-		t.Fatalf("unexpected rpc error = %+v", res.Error)
-	}
-	resultMap, ok := res.Result.(map[string]any)
-	if !ok {
-		t.Fatalf("result type = %T; want map", res.Result)
-	}
-	if isError, _ := resultMap["isError"].(bool); !isError {
-		t.Fatalf("expected isError=true for fractional weekday in DHW")
-	}
-}
-
-func TestScheduleWriteZoneEmptySlots(t *testing.T) {
-	reg := &testRegistry{entries: make(map[byte]registry.DeviceEntry)}
-	server, err := NewServer(reg, &testInvoker{})
-	if err != nil {
-		t.Fatalf("NewServer error = %v", err)
-	}
-
-	writer := &testScheduleWriter{
-		zoneResult: &TimeProgramWriteResult{Success: false, Error: "slots array must not be empty"},
-	}
-	server.SetScheduleWriter(writer)
-
-	res := doRPC(t, server.Handler(), rpcRequest{
-		JSONRPC: "2.0", ID: 1, Method: "tools/call",
-		Params: json.RawMessage(`{"name":"` + toolSemanticSchedulesSetZoneName + `","arguments":{"zone":0,"weekday":0,"slots":[]}}`),
-	})
-	if res.Error != nil {
-		t.Fatalf("unexpected rpc error = %+v", res.Error)
-	}
-	resultMap, ok := res.Result.(map[string]any)
-	if !ok {
-		t.Fatalf("result type = %T; want map", res.Result)
-	}
-	if isError, _ := resultMap["isError"].(bool); !isError {
-		t.Fatalf("expected isError=true for empty slots")
-	}
-}
-
-func TestScheduleWriteDhwEmptySlots(t *testing.T) {
-	reg := &testRegistry{entries: make(map[byte]registry.DeviceEntry)}
-	server, err := NewServer(reg, &testInvoker{})
-	if err != nil {
-		t.Fatalf("NewServer error = %v", err)
-	}
-
-	writer := &testScheduleWriter{
-		dhwResult: &TimeProgramWriteResult{Success: false, Error: "slots array must not be empty"},
-	}
-	server.SetScheduleWriter(writer)
-
-	res := doRPC(t, server.Handler(), rpcRequest{
-		JSONRPC: "2.0", ID: 1, Method: "tools/call",
-		Params: json.RawMessage(`{"name":"` + toolSemanticSchedulesSetDhwName + `","arguments":{"weekday":0,"slots":[]}}`),
-	})
-	if res.Error != nil {
-		t.Fatalf("unexpected rpc error = %+v", res.Error)
-	}
-	resultMap, ok := res.Result.(map[string]any)
-	if !ok {
-		t.Fatalf("result type = %T; want map", res.Result)
-	}
-	if isError, _ := resultMap["isError"].(bool); !isError {
-		t.Fatalf("expected isError=true for empty slots in DHW")
-	}
-}
-
-func TestParseTimeProgramSlotRejectsFloatMinute(t *testing.T) {
-	m := map[string]any{
-		"start_hour":    float64(6),
-		"start_minute":  float64(30.5),
-		"end_hour":      float64(22),
-		"end_minute":    float64(0),
-		"temperature_c": float64(21.5),
-	}
-	_, err := parseTimeProgramSlot(m, true)
-	if err == nil {
-		t.Fatal("expected error for fractional start_minute")
-	}
-}
-
-func TestParseTimeProgramSlotRejectsFloatEndMinute(t *testing.T) {
-	m := map[string]any{
-		"start_hour":    float64(6),
-		"start_minute":  float64(0),
-		"end_hour":      float64(22),
-		"end_minute":    float64(15.3),
-		"temperature_c": float64(21.5),
-	}
-	_, err := parseTimeProgramSlot(m, true)
-	if err == nil {
-		t.Fatal("expected error for fractional end_minute")
-	}
-}
-
 func TestIntFromFloat(t *testing.T) {
 	tests := []struct {
 		in      float64
@@ -4038,54 +3537,5 @@ func TestIntFromFloat(t *testing.T) {
 		if ok && i != tt.wantInt {
 			t.Errorf("intFromFloat(%v): i=%d; want %d", tt.in, i, tt.wantInt)
 		}
-	}
-}
-
-func TestParseTimeProgramSlotTempRequired(t *testing.T) {
-	m := map[string]any{
-		"start_hour":   float64(6),
-		"start_minute": float64(0),
-		"end_hour":     float64(22),
-		"end_minute":   float64(0),
-	}
-	_, err := parseTimeProgramSlot(m, true)
-	if err == nil {
-		t.Fatal("expected error for missing temperature_c with tempRequired=true")
-	}
-}
-
-func TestParseTimeProgramSlotTempOptional(t *testing.T) {
-	m := map[string]any{
-		"start_hour":   float64(6),
-		"start_minute": float64(0),
-		"end_hour":     float64(22),
-		"end_minute":   float64(0),
-	}
-	slot, err := parseTimeProgramSlot(m, false)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if slot.TemperatureC != nil {
-		t.Fatalf("expected nil temp, got %v", *slot.TemperatureC)
-	}
-}
-
-func TestParseTimeProgramSlotWithTemp(t *testing.T) {
-	m := map[string]any{
-		"start_hour":    float64(7),
-		"start_minute":  float64(30),
-		"end_hour":      float64(20),
-		"end_minute":    float64(15),
-		"temperature_c": float64(22.5),
-	}
-	slot, err := parseTimeProgramSlot(m, true)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if slot.StartHour != 7 || slot.StartMinute != 30 || slot.EndHour != 20 || slot.EndMinute != 15 {
-		t.Fatalf("unexpected times: %d:%d-%d:%d", slot.StartHour, slot.StartMinute, slot.EndHour, slot.EndMinute)
-	}
-	if slot.TemperatureC == nil || *slot.TemperatureC != 22.5 {
-		t.Fatalf("temp = %v; want 22.5", slot.TemperatureC)
 	}
 }

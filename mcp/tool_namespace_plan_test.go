@@ -74,23 +74,8 @@ func toolNamespacePlanDispatched() []string {
 		toolBusPeriodicityListName,
 		toolBusProtocolSpecimensListName,
 		toolWatchSummaryGetName,
-		toolSemanticZonesGetName,
-		toolSemanticCircuitsGetName,
-		toolSemanticRadioGetName,
-		toolSemanticFM5ModeGetName,
-		toolSemanticFM5InterpretationGetName,
-		toolSemanticSolarGetName,
-		toolSemanticCylindersGetName,
-		toolSemanticDHWGetName,
-		toolSemanticEnergyGetName,
-		toolSemanticBoilerGetName,
 		toolSemanticSystemGetName,
-		toolSemanticAdapterInfoGetName,
-		toolSemanticSchedulesGetName,
-		toolSemanticSystemSetConfigName,
 		toolSemanticBoilerSetConfigName,
-		toolSemanticSchedulesSetZoneName,
-		toolSemanticSchedulesSetDhwName,
 		toolSemanticSnapshotName,
 		toolSnapshotCaptureName,
 		toolSnapshotDropName,
@@ -306,12 +291,12 @@ func TestToolNamespacePlanRejectsDeviations(t *testing.T) {
 		},
 		"row_target_deferred_dropped": func() (map[string]bool, []string, []toolNamespacePlanRow) {
 			out := cloneRows()
-			out[rowIndex(toolSemanticZonesGetName)].target = "`" + toolSemanticZonesGetName + "`"
+			out[rowIndex(toolSemanticSystemGetName)].target = "`" + toolSemanticSystemGetName + "`"
 			return registered, dispatched, out
 		},
 		"row_write_marked_deferred": func() (map[string]bool, []string, []toolNamespacePlanRow) {
 			out := cloneRows()
-			out[rowIndex(toolSemanticSystemSetConfigName)].target = toolNamespacePlanDeferredTarget
+			out[rowIndex(toolSemanticBoilerSetConfigName)].target = toolNamespacePlanDeferredTarget
 			return registered, dispatched, out
 		},
 	}
