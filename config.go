@@ -42,6 +42,10 @@ const (
 	// companion without an identity witness.
 	DefaultPassiveCompanionCorroborationInterval = 5 * time.Second
 
+	DefaultSemanticReadFailureBudget      = 2
+	DefaultSemanticReadOpenCooldown       = 15 * time.Second
+	DefaultSemanticReadHalfOpenProbeLimit = 1
+
 	DefaultMetricsPath                             = "/metrics"
 	DefaultObserveFirstRecentMessageCapacity       = 1024
 	DefaultObserveFirstPeriodicityCapacity         = 256
@@ -381,7 +385,6 @@ type Config struct {
 	LocalAddressSnapshotter                LocalBusAddressSnapshotter
 	AdmittedSource                         func() byte
 	WatchObserver                          WatchObserver
-	WatchEfficiencyObserver                WatchEfficiencyObserver
 	HTTPAddr                               string
 	MetricsPath                            string
 	GraphQLPath                            string

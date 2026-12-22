@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Project-Helianthus/helianthus-ebusgo/protocol"
 	"github.com/Project-Helianthus/helianthus-ebusreg/registry"
 	"github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
@@ -56,10 +55,8 @@ func TestMCPBusObservabilityProviderAdapterWiresRealStore(t *testing.T) {
 	cfg.TransportConfig.Protocol = ebusgateway.TransportEbusdTCP
 	cfg.SemanticStateInterval = 7 * time.Minute
 
-	store := ebusgateway.NewBusObservabilityStore(cfg)
-	if store == nil {
-		t.Fatal("NewBusObservabilityStore() = nil")
-	}
+	store, bus := newSyntheticBusStore(cfg)
+	bus.withdraw("unsupported_or_misconfigured")
 	startupAt := time.Date(2026, time.March, 12, 17, 45, 0, 0, time.UTC)
 	store.SetStartupSurfaceProvider(func() *ebusgateway.BusObservabilityStartup {
 		return &ebusgateway.BusObservabilityStartup{
@@ -70,19 +67,7 @@ func TestMCPBusObservabilityProviderAdapterWiresRealStore(t *testing.T) {
 		}
 	})
 	store.RecordBusAdmissionTransition("active", 0x7F, 0x08, "active_probe_passed")
-	if err := store.OnBusEvent(protocol.BusEvent{
-		Kind: protocol.BusEventAttemptComplete,
-		Request: protocol.Frame{
-			Source:    0x08,
-			Target:    0x15,
-			Primary:   0xB5,
-			Secondary: 0x09,
-			Data:      []byte{0x03},
-		},
-		HasRequest: true,
-	}); err != nil {
-		t.Fatalf("OnBusEvent error = %v", err)
-	}
+	bus.attempt(testPassiveTransactionEvent(time.Now().UTC(), 0x08, 0x15, 0xB5, 0x09))
 	direct := (mcpBusObservabilityProviderAdapter{store: store}).M8DebugSourceState()
 	if direct.Status.TransportClass != string(cfg.TransportConfig.Protocol) {
 		t.Fatalf("M8 transport class = %q; want %q", direct.Status.TransportClass, cfg.TransportConfig.Protocol)
@@ -244,23 +229,17 @@ func TestM8DebugSourceStateIgnoresProcessLocalTelemetryAcrossRestart(t *testing.
 	cfg := ebusgateway.DefaultConfig()
 	cfg.TransportConfig.Protocol = ebusgateway.TransportEbusdTCP
 	startupAt := time.Date(2026, time.August, 12, 6, 0, 0, 0, time.UTC)
-	newStore := func() *ebusgateway.BusObservabilityStore {
-		store := ebusgateway.NewBusObservabilityStore(cfg)
+	newStore := func() (*ebusgateway.BusObservabilityStore, *syntheticBus) {
+		store, bus := newSyntheticBusStore(cfg)
 		store.SetStartupSurfaceProvider(func() *ebusgateway.BusObservabilityStartup {
 			return &ebusgateway.BusObservabilityStartup{LastUpdatedAt: &startupAt, Phase: "LIVE_READY", CacheEpoch: 1, LiveEpoch: 2}
 		})
 		store.RecordBusAdmissionTransition("active", 0x7F, 0x08, "active_probe_passed")
-		return store
+		return store, bus
 	}
-	pre := newStore()
-	if err := pre.OnBusEvent(protocol.BusEvent{
-		Kind:       protocol.BusEventAttemptComplete,
-		Request:    protocol.Frame{Source: 0x08, Target: 0x15, Primary: 0xB5, Secondary: 0x09},
-		HasRequest: true,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	post := newStore()
+	pre, preBus := newStore()
+	preBus.attempt(testPassiveTransactionEvent(time.Now().UTC(), 0x08, 0x15, 0xB5, 0x09))
+	post, _ := newStore()
 	preState := (mcpBusObservabilityProviderAdapter{store: pre}).M8DebugSourceState()
 	postState := (mcpBusObservabilityProviderAdapter{store: post}).M8DebugSourceState()
 	if !reflect.DeepEqual(preState, postState) {

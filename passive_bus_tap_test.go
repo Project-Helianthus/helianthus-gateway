@@ -712,54 +712,6 @@ func TestProxyENSObserverReplayHarness_FirstRXBeforeSecondSendStillCompletesWarm
 	if len(transactions) < 2 {
 		t.Fatalf("transaction event count = %d; want >= 2 for fragmented proxy observer replay", len(transactions))
 	}
-
-	cfg := DefaultConfig()
-	cfg.BroadcastListen = true
-	cfg.TransportConfig = TransportConfig{
-		Protocol: TransportENS,
-		Network:  "tcp",
-		Address:  "127.0.0.1:19183",
-	}
-	cfg.ObserveFirstWarmupConnectedWindow = time.Millisecond
-	cfg.ObserveFirstWarmupCompletedTransactions = 2
-
-	store := NewBusObservabilityStore(cfg)
-	defer func() {
-		if err := store.Close(); err != nil {
-			t.Fatalf("store.Close error = %v", err)
-		}
-	}()
-
-	store.mu.Lock()
-	store.passive.processStartedAt = transactions[0].ObservedAt
-	store.passiveStartWarmupLocked(transactions[0].ObservedAt, false)
-	store.mu.Unlock()
-
-	store.OnPassiveClassifiedEvent(transactions[0])
-
-	store.mu.RLock()
-	afterFirstCount := store.passive.completedTransactions
-	afterFirstState := store.passive.state
-	store.mu.RUnlock()
-	if afterFirstCount == 0 {
-		t.Fatal("completedTransactions after first normalized transaction = 0; want > 0")
-	}
-	if afterFirstState != "warming_up" {
-		t.Fatalf("passive state after first normalized transaction = %q; want warming_up", afterFirstState)
-	}
-
-	store.OnPassiveClassifiedEvent(transactions[1])
-
-	store.mu.RLock()
-	finalState := store.passive.state
-	confirmed := store.passive.probeOutcomes["confirmed"]
-	store.mu.RUnlock()
-	if finalState != "available" {
-		t.Fatalf("passive state after second normalized transaction = %q; want available", finalState)
-	}
-	if confirmed == 0 {
-		t.Fatal("confirmed probe outcomes = 0; want > 0 after second normalized transaction")
-	}
 }
 
 func TestProxyENSObserverReplayHarness_CombinedArtifactFixtureRoutesBlameToStreamShape(t *testing.T) {
@@ -777,9 +729,6 @@ func TestProxyENSObserverReplayHarness_CombinedArtifactFixtureRoutesBlameToStrea
 
 	if got := result.countEvents(PassiveClassifiedEventTransaction); got != 0 {
 		t.Fatalf("transaction event count = %d; want 0 for current proxy-modeled observer stream", got)
-	}
-	if got := result.completedTransactions; got != 0 {
-		t.Fatalf("completedTransactions = %d; want 0 for current proxy-modeled observer stream", got)
 	}
 	if got := result.snapshot.TapStatus.ObservedSymbolCount; got == 0 {
 		t.Fatal("ObservedSymbolCount = 0; want harness to prove the stream was ingested before routing blame")
@@ -1156,12 +1105,9 @@ type proxyObserverWrite struct {
 }
 
 type proxyObserverHarnessResult struct {
-	snapshot                         PassiveReconstructorSnapshot
-	classified                       []PassiveClassifiedEvent
-	observedBytes                    int
-	completedTransactions            int
-	maxCompletedTransactionsObserved int
-	passiveState                     string
+	snapshot      PassiveReconstructorSnapshot
+	classified    []PassiveClassifiedEvent
+	observedBytes int
 }
 
 func (result proxyObserverHarnessResult) requireEvent(t *testing.T, kind PassiveClassifiedEventKind) PassiveClassifiedEvent {
@@ -1236,25 +1182,6 @@ func runProxyENSObserverHarness(t *testing.T, writes []proxyObserverWrite, waitC
 		}
 	}()
 
-	store := NewBusObservabilityStore(cfg)
-	defer func() {
-		if err := store.Close(); err != nil {
-			t.Fatalf("store.Close error = %v", err)
-		}
-	}()
-	if err := store.AttachReconstructor(ctx, reconstructor); err != nil {
-		t.Fatalf("AttachReconstructor error = %v", err)
-	}
-	waitForCondition(t, 2*time.Second, func() bool {
-		reconstructor.subscribersMu.Lock()
-		subscriberCount := len(reconstructor.subscribers)
-		reconstructor.subscribersMu.Unlock()
-		store.mu.RLock()
-		passiveState := store.passive.state
-		store.mu.RUnlock()
-		return subscriberCount >= 1 && passiveState == "warming_up"
-	})
-
 	subscription, err := reconstructor.Subscribe("harness", PassiveSubscriberCritical, 16)
 	if err != nil {
 		t.Fatalf("Subscribe error = %v", err)
@@ -1289,33 +1216,11 @@ func runProxyENSObserverHarness(t *testing.T, writes []proxyObserverWrite, waitC
 	})
 
 	classified := collectPassiveClassifiedEvents(subscription, 200*time.Millisecond)
-	maxCompletedTransactionsObserved := 0
-	if waitCompleted {
-		waitForCondition(t, 2*time.Second, func() bool {
-			store.mu.RLock()
-			defer store.mu.RUnlock()
-			if store.passive.completedTransactions > maxCompletedTransactionsObserved {
-				maxCompletedTransactionsObserved = store.passive.completedTransactions
-			}
-			return store.passive.state == "available"
-		})
-	}
-
-	store.mu.RLock()
-	completedTransactions := store.passive.completedTransactions
-	passiveState := store.passive.state
-	if store.passive.completedTransactions > maxCompletedTransactionsObserved {
-		maxCompletedTransactionsObserved = store.passive.completedTransactions
-	}
-	store.mu.RUnlock()
 
 	return proxyObserverHarnessResult{
-		snapshot:                         reconstructor.Snapshot(),
-		classified:                       classified,
-		observedBytes:                    totalSymbols,
-		completedTransactions:            completedTransactions,
-		maxCompletedTransactionsObserved: maxCompletedTransactionsObserved,
-		passiveState:                     passiveState,
+		snapshot:      reconstructor.Snapshot(),
+		classified:    classified,
+		observedBytes: totalSymbols,
 	}
 }
 

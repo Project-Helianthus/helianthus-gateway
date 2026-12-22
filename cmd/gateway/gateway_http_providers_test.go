@@ -160,7 +160,7 @@ func TestHTTPProviderCompositionAvailability(t *testing.T) {
 			}
 			var bus *ebusgateway.BusObservabilityStore
 			if mask&4 != 0 {
-				bus = ebusgateway.NewBusObservabilityStore(cfg)
+				bus = newSyntheticHostStore(cfg)
 			}
 			var watch mcp.WatchSummaryProvider
 			if mask&8 != 0 {

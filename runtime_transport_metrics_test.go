@@ -7,7 +7,7 @@ import (
 )
 
 func TestTransportRuntimeMetricsRenderDetachedFiniteSnapshot(t *testing.T) {
-	store := NewBusObservabilityStore(DefaultConfig())
+	store := newHostAssertionStore(DefaultConfig())
 	store.SetTransportRuntimeStatus(TransportRuntimeStatus{
 		Protocol: TransportRuntimeProtocolModbusTCP,
 		State:    TransportRuntimeStateReady,
@@ -36,7 +36,7 @@ func TestTransportRuntimeMetricsRenderDetachedFiniteSnapshot(t *testing.T) {
 }
 
 func TestTransportRuntimeMetricsRejectUnboundedLabels(t *testing.T) {
-	store := NewBusObservabilityStore(DefaultConfig())
+	store := newHostAssertionStore(DefaultConfig())
 	store.SetTransportRuntimeStatus(TransportRuntimeStatus{
 		Protocol: TransportRuntimeProtocolModbusTCP,
 		State:    TransportRuntimeState("peer-192.0.2.1"),
@@ -55,7 +55,7 @@ func TestTransportRuntimeMetricsRejectUnboundedLabels(t *testing.T) {
 }
 
 func TestTransportRuntimeMetricsScrapeIsStableDuringLifecycleReplacement(t *testing.T) {
-	store := NewBusObservabilityStore(DefaultConfig())
+	store := newHostAssertionStore(DefaultConfig())
 	statuses := []TransportRuntimeStatus{
 		{Protocol: TransportRuntimeProtocolEEBus, State: TransportRuntimeStateStarting, Reason: TransportRuntimeReasonNone, Outcome: TransportRuntimeOutcomePending},
 		{Protocol: TransportRuntimeProtocolEEBus, State: TransportRuntimeStateReady, Reason: TransportRuntimeReasonNone, Outcome: TransportRuntimeOutcomeAvailable},
@@ -79,7 +79,7 @@ func TestTransportRuntimeMetricsScrapeIsStableDuringLifecycleReplacement(t *test
 }
 
 func TestTransportRuntimeMetricsRejectsStaleEEBusLifecycleRevision(t *testing.T) {
-	store := NewBusObservabilityStore(DefaultConfig())
+	store := newHostAssertionStore(DefaultConfig())
 	store.SetTransportRuntimeStatus(TransportRuntimeStatus{Protocol: TransportRuntimeProtocolEEBus, State: TransportRuntimeStateReady, Reason: TransportRuntimeReasonNone, Outcome: TransportRuntimeOutcomeAvailable, Revision: 2})
 	store.SetTransportRuntimeStatus(TransportRuntimeStatus{Protocol: TransportRuntimeProtocolEEBus, State: TransportRuntimeStateDegraded, Reason: TransportRuntimeReasonStartupFailed, Outcome: TransportRuntimeOutcomeUnavailable, Revision: 1})
 	metrics := store.RenderPrometheus()
@@ -89,7 +89,7 @@ func TestTransportRuntimeMetricsRejectsStaleEEBusLifecycleRevision(t *testing.T)
 }
 
 func TestTransportRuntimeMetricsAcceptsNewerInvalidEEBusRevisionAsUnknown(t *testing.T) {
-	store := NewBusObservabilityStore(DefaultConfig())
+	store := newHostAssertionStore(DefaultConfig())
 	store.SetTransportRuntimeStatus(TransportRuntimeStatus{Protocol: TransportRuntimeProtocolEEBus, State: TransportRuntimeStateReady, Reason: TransportRuntimeReasonNone, Outcome: TransportRuntimeOutcomeAvailable, Revision: 1})
 	store.SetTransportRuntimeStatus(TransportRuntimeStatus{Protocol: TransportRuntimeProtocolEEBus, State: TransportRuntimeState("invalid"), Reason: "invalid", Outcome: TransportRuntimeOutcomeAvailable, Revision: 2})
 	metrics := store.RenderPrometheus()

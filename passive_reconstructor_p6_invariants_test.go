@@ -313,7 +313,7 @@ func TestPassiveTransactionReconstructor_NackRetryPreservesSync(t *testing.T) {
 		Data:      []byte{0x01},
 	}
 	// Real eBUS M2T wire shape for AM2 NACK retry (Spec_Prot_7 §3 +
-	// internal/adaptermux/wire_phase.go:185-198):
+	// adaptermux/wire_phase.go:185-198):
 	//
 	//   [SYN]                           (Layer 1 idle marker)
 	//   SRC DST PB SB LEN data CRC      (request, no trailing SYN)

@@ -44,12 +44,12 @@ func m37AssertUnavailable(t *testing.T, store *BusObservabilityStore) string {
 
 func TestM37BaudObservationUnavailableWithoutTimingOwner(t *testing.T) {
 	t.Run("absent counters", func(t *testing.T) {
-		m37AssertUnavailable(t, NewBusObservabilityStore(DefaultConfig()))
+		m37AssertUnavailable(t, newHostAssertionStore(DefaultConfig()))
 	})
 	t.Run("unsupported counters", func(t *testing.T) {
 		cfg := DefaultConfig()
 		cfg.Transport = &struct{ transport.RawTransport }{}
-		m37AssertUnavailable(t, NewBusObservabilityStore(cfg))
+		m37AssertUnavailable(t, newHostAssertionStore(cfg))
 	})
 	t.Run("absent collector", func(t *testing.T) {
 		var store *BusObservabilityStore
@@ -82,7 +82,7 @@ func TestM37TransportCounterFieldsCannotEstablishMeasuredBaud(t *testing.T) {
 			source := &m37CounterTransport{snapshot: tc.snapshot}
 			cfg := DefaultConfig()
 			cfg.Transport = source
-			store := NewBusObservabilityStore(cfg)
+			store := newHostAssertionStore(cfg)
 			for range 2 {
 				m37AssertUnavailable(t, store)
 			}
@@ -103,12 +103,8 @@ func TestM37BaudObservationReconnectResetAndTraffic(t *testing.T) {
 	}}
 	cfg := DefaultConfig()
 	cfg.Transport = source
-	store := NewBusObservabilityStore(cfg)
-	now := time.Unix(0, 0).UTC()
-	store.now = func() time.Time { return now }
-	reconstructor := newPassiveTransactionReconstructorCore(cfg)
-	reconstructor.tap = &PassiveBusTap{transport: source}
-	store.reconstructor = reconstructor
+	reads := &busReadFixture{snapshot: []byte(`{"summary":{"status":{}}}`)}
+	store := NewOwnedBusObservabilityStore(cfg, reads, "fixture")
 	initial := source.BaudObservabilitySnapshot()
 
 	stages := []struct {
@@ -123,14 +119,19 @@ func TestM37BaudObservationReconnectResetAndTraffic(t *testing.T) {
 	}
 	for _, stage := range stages {
 		t.Run(stage.name, func(t *testing.T) {
-			reconstructor.tap.status = stage.status
+			samples := map[string]uint64{
+				"ebus_passive_tap_reconnect_attempts_total":  stage.status.ConnectAttemptCount,
+				"ebus_passive_tap_reconnect_successes_total": stage.status.ConnectCount,
+				"ebus_passive_tap_reconnect_failures_total":  stage.status.ConnectFailureCount,
+			}
+			var exposition strings.Builder
+			for name, value := range samples {
+				fmt.Fprintf(&exposition, "%s %d\n", name, value)
+			}
+			reads.metrics = exposition.String()
 			for range 2 {
 				metrics := m37AssertUnavailable(t, store)
-				for name, value := range map[string]uint64{
-					"ebus_passive_tap_reconnect_attempts_total":  stage.status.ConnectAttemptCount,
-					"ebus_passive_tap_reconnect_successes_total": stage.status.ConnectCount,
-					"ebus_passive_tap_reconnect_failures_total":  stage.status.ConnectFailureCount,
-				} {
+				for name, value := range samples {
 					want := fmt.Sprintf("\n%s %d\n", name, value)
 					if !strings.Contains(metrics, want) {
 						t.Fatalf("missing exact lifecycle sample %q", want)
@@ -144,8 +145,8 @@ func TestM37BaudObservationReconnectResetAndTraffic(t *testing.T) {
 	}
 
 	// Application frames and retained busy timing cannot qualify physical baud.
-	store.OnPassiveClassifiedEvent(observabilityPassiveTransactionEvent(now, 0x10, 0x08, 0xB5, 0x24))
-	now = now.Add(time.Second)
+	reads.snapshot = []byte(`{"summary":{"status":{},"messages":{"count":1},"busy":{"ratio":0.5}}}`)
+	reads.metrics += "synthetic_messages_total 1\n"
 	source.snapshot.ReceivedSymbolsTotal += 29
 	source.snapshot.ENHParserResetsTotal++
 	source.snapshot.AdapterResetResponsesTotal++
@@ -160,7 +161,7 @@ func TestM37BaudObservationReconnectResetAndTraffic(t *testing.T) {
 	}
 	// A fresh transport/store starts a new counter epoch, not a baud estimate.
 	cfg.Transport = &m37CounterTransport{}
-	m37AssertUnavailable(t, NewBusObservabilityStore(cfg))
+	m37AssertUnavailable(t, newHostAssertionStore(cfg))
 }
 
 func TestBaudConfiguredPresenceBeforeDefaults(t *testing.T) {
@@ -179,7 +180,7 @@ func TestBaudConfiguredPresenceBeforeDefaults(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			store := NewBusObservabilityStore(tc.cfg)
+			store := newHostAssertionStore(tc.cfg)
 			// Other runtime readiness cannot establish eBUS configuration.
 			for _, protocol := range []TransportRuntimeProtocol{TransportRuntimeProtocolModbusTCP, TransportRuntimeProtocolEEBus} {
 				store.SetTransportRuntimeStatus(TransportRuntimeStatus{Protocol: protocol, State: TransportRuntimeStateReady, Reason: TransportRuntimeReasonNone, Outcome: TransportRuntimeOutcomeAvailable})
@@ -212,11 +213,8 @@ func TestBaudConfiguredStoppedAndScrapeDoesNoIO(t *testing.T) {
 			panic("scrape dialed transport")
 		}},
 	}
-	store := NewBusObservabilityStore(cfg)
+	store := newHostAssertionStore(cfg)
 	m37AssertUnavailable(t, store)
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
 	// Retirement never removes configuration or supplies a timing window.
 	for _, protocol := range []TransportRuntimeProtocol{TransportRuntimeProtocolModbusTCP, TransportRuntimeProtocolEEBus} {
 		store.SetTransportRuntimeStatus(TransportRuntimeStatus{Protocol: protocol, State: TransportRuntimeStateRetired, Reason: TransportRuntimeReasonShutdown, Outcome: TransportRuntimeOutcomeUnavailable})

@@ -11,22 +11,7 @@ import (
 	"regexp"
 	"testing"
 	"time"
-
-	"github.com/Project-Helianthus/helianthus-ebusgo/protocol"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/ebus/evidence/discovery"
 )
-
-func synthesizedTransactionEvent(src, dst byte, hasResponse bool) PassiveClassifiedEvent {
-	event := PassiveClassifiedEvent{
-		Kind:    PassiveClassifiedEventTransaction,
-		Request: protocol.Frame{Source: src, Target: dst, Primary: 0x07, Secondary: 0x04, Data: []byte{0x01}},
-	}
-	if hasResponse {
-		event.HasResponse = true
-		event.Response = protocol.Frame{Source: dst, Target: src, Data: []byte{0x11, 0x55}}
-	}
-	return event
-}
 
 func validateSourceSelectionArtifactAgainstSchema(t *testing.T, artifactJSON []byte) {
 	t.Helper()
@@ -36,14 +21,6 @@ func validateSourceSelectionArtifactAgainstSchema(t *testing.T, artifactJSON []b
 }
 
 func TestM2aHarness_SourceSelectionSuccessPath(t *testing.T) {
-	var forwarded []protocol.Frame
-	forwardSourceSelectionBusEvent(synthesizedTransactionEvent(0x71, 0x08, true), func(frame protocol.Frame) {
-		forwarded = append(forwarded, frame)
-	})
-	if len(forwarded) == 0 {
-		t.Fatal("expected synthesized passive traffic to forward at least one frame")
-	}
-
 	builder := NewSourceSelectionArtifactBuilder("ens")
 	builder.startedAt = time.Now().Add(-60 * time.Second)
 	if err := builder.SetSourceSelectionMode("source_selection"); err != nil {
@@ -78,9 +55,6 @@ func TestM2aHarness_ExplicitValidateFalsePath(t *testing.T) {
 	m := NewStartupSourceSelectionMetrics()
 	m.SetExplicitSourceActive(true)
 	m.RecordExplicitValidateOnly()
-	if got := FormatStartupSourceSelectionExplicitLog(0xF0); got != "startup source selection explicit_validate_only source=0xF0 confidence=low" {
-		t.Fatalf("unexpected explicit-source log line %q", got)
-	}
 	if m.ExplicitSourceActive.Value() != 1 {
 		t.Fatalf("expected explicit_source_active=1, got %d", m.ExplicitSourceActive.Value())
 	}
@@ -89,48 +63,6 @@ func TestM2aHarness_ExplicitValidateFalsePath(t *testing.T) {
 	}
 	if m.ExplicitSourceConflictDetected.Value() != 0 {
 		t.Fatalf("expected no advisory source-address selector conflict when validate=false, got %d", m.ExplicitSourceConflictDetected.Value())
-	}
-}
-
-func TestM2aHarness_ExplicitValidateTruePath(t *testing.T) {
-	t.Run("advisory source-address selector agrees", func(t *testing.T) {
-		m := NewStartupSourceSelectionMetrics()
-		if CheckExplicitSourceCompanionConflict(0xF0, &protocol.SourceAddressSelection{Source: 0xF0}, m) {
-			t.Fatal("expected no conflict when advisory selector agrees")
-		}
-		if m.ExplicitSourceConflictDetected.Value() != 0 {
-			t.Fatalf("expected explicit_source_conflict_detected=0, got %d", m.ExplicitSourceConflictDetected.Value())
-		}
-	})
-	t.Run("advisory source-address selector disagrees", func(t *testing.T) {
-		m := NewStartupSourceSelectionMetrics()
-		if !CheckExplicitSourceCompanionConflict(0xF0, &protocol.SourceAddressSelection{Source: 0xF1}, m) {
-			t.Fatal("expected conflict when advisory selector disagrees")
-		}
-		if m.ExplicitSourceConflictDetected.Value() != 1 {
-			t.Fatalf("expected explicit_source_conflict_detected=1, got %d", m.ExplicitSourceConflictDetected.Value())
-		}
-	})
-}
-
-func TestM2aHarness_EvidenceBufferFloodBaselineProtection(t *testing.T) {
-	b, err := NewEvidenceBuffer(128, VaillantBaselineTopologySeed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	for _, addr := range VaillantBaselineTopologySeed {
-		b.Record(EvidenceRecord{Address: addr, Strength: EvidenceWeak, Observed: now})
-	}
-	for i := 0; i < 1000; i++ {
-		addr := byte(0x20 + (i % 0xD0))
-		b.Record(EvidenceRecord{Address: addr, Strength: EvidenceWeak, Observed: now.Add(time.Duration(i) * time.Millisecond)})
-	}
-	for _, addr := range VaillantBaselineTopologySeed {
-		ok := discovery.Contains(b, addr)
-		if !ok {
-			t.Fatalf("baseline address 0x%02X was evicted", addr)
-		}
 	}
 }
 

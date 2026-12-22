@@ -23,22 +23,6 @@ func TargetAddressForRouting(entry registry.DeviceEntry) byte {
 	return entry.PrimaryDisplayAddress()
 }
 
-// SnapshotTargetAddressForRouting is the value-typed counterpart of
-// TargetAddressForRouting for callers iterating value-typed
-// DeviceEntrySnapshot via IterateSnapshots / LookupEntrySnapshot.
-//
-// P9.3 — closes the lock-free read race surface for B524 root
-// candidate enumeration in the semantic Vaillant poller. Reads from
-// the snapshot's Faces slice (already a value-typed copy taken under
-// the registry's RLock) and falls back to the snapshot's
-// PrimaryDisplayAddress.
-func SnapshotTargetAddressForRouting(snap registry.DeviceEntrySnapshot) byte {
-	if addr, ok := snap.AddressByRole(registry.SlotRoleSlave); ok {
-		return addr
-	}
-	return snap.PrimaryDisplayAddress()
-}
-
 // EntryContainsAddress reports whether the entry's full address set
 // (including aliases) contains addr. Use this for membership/lookup
 // checks where any face on the entry should match — e.g. register
@@ -52,24 +36,6 @@ func EntryContainsAddress(entry registry.DeviceEntry, addr byte) bool {
 		return false
 	}
 	for _, a := range entry.Addresses() {
-		if a == addr {
-			return true
-		}
-	}
-	return false
-}
-
-// SnapshotContainsAddress is the value-typed counterpart of
-// EntryContainsAddress for callers that have already taken a
-// DeviceEntrySnapshot via LookupEntrySnapshot / IterateSnapshots.
-//
-// P9.2 — race-free address-membership check. Pre-P9.2 callers had to
-// take an EntryContainsAddress(entry, addr) on a live *deviceEntry
-// pointer (entry.Addresses() reads through to mutable storage); this
-// helper reads the snapshot's Addresses slice (already a value-typed
-// copy taken under the registry's RLock).
-func SnapshotContainsAddress(snap registry.DeviceEntrySnapshot, addr byte) bool {
-	for _, a := range snap.Addresses {
 		if a == addr {
 			return true
 		}

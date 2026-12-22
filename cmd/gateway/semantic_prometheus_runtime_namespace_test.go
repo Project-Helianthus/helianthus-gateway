@@ -268,7 +268,7 @@ func TestNativePointNamespaceComposedScrape(t *testing.T) {
 	if checked != 4 {
 		t.Fatalf("checked %d namespace members; want 4", checked)
 	}
-	handler := newGatewayMetricsHandler(ebusgateway.NewBusObservabilityStore(ebusgateway.Config{}), metrics)
+	handler := newGatewayMetricsHandler(newSyntheticHostStore(ebusgateway.Config{}), metrics)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `helianthus_native_rotational_speed{device="battery",driver_instance="inst.c",point="fan_speed",protocol="`+fixtureNativeProtocol+`",unit="hertz"} 50`) {
@@ -294,7 +294,7 @@ func TestNativePointNamespaceReadStates(t *testing.T) {
 	}
 	metrics.now = func() time.Time { return time.Unix(101, 0).UTC() }
 	metrics.tree = namespaceFixture(t, published)
-	handler := newGatewayMetricsHandler(ebusgateway.NewBusObservabilityStore(ebusgateway.Config{}), metrics)
+	handler := newGatewayMetricsHandler(newSyntheticHostStore(ebusgateway.Config{}), metrics)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if response.Code != http.StatusOK {

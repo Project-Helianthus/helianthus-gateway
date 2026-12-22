@@ -690,7 +690,7 @@ func TestSemanticGraphComposedHostParity(t *testing.T) {
 	cfg.MCPPath = "/mcp"
 	cfg.MetricsPath = "/metrics"
 	server, advertiser, err := startHTTPServer(context.Background(), cfg, builder, hub,
-		nil, nil, nil, nil, source, nil, nil, ebusgateway.NewBusObservabilityStore(cfg), nil, http.NotFoundHandler(), nil, nil, nil, gatewayBuildInfo{ReleaseVersion: "0.0.0-fixture"}, nil, nil)
+		nil, nil, nil, nil, source, nil, nil, newSyntheticHostStore(cfg), nil, http.NotFoundHandler(), nil, nil, nil, gatewayBuildInfo{ReleaseVersion: "0.0.0-fixture"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

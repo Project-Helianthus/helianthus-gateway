@@ -101,8 +101,8 @@ not prevent finishing this handoff; they remain visible for operator readiness.
 
 This session adds no executable device commands. The [add-on smoke runbook][smoke]
 is context, not installation authority. The [transport gate](../../scripts/transport_gate.sh)
-and [passive gate](../../scripts/passive_smoke_gate.sh) remain authoritative for
-classification; this document changes neither gate nor expected-failure inventory.
+of this repository covers only Modbus RTU; the passive gate and the matrix runner
+left the gateway. This document does not change the expected-failure inventory.
 The session assesses P01, P02 and P06 and records one report form, `adaptermux-v2`,
 for the `adaptermux-v2` cells named by the
 [hardware session run sheet](hardware-session-run-sheet.md).
@@ -186,12 +186,12 @@ stays Not run.
 | AD10 | Published history of the retired form; this row is not run | Not run | Unknown | Unassessed | Unassessed |
 | AD11 | Published history of the retired form; this row is not run | Not run | Unknown | Unassessed | Unassessed |
 | AD12 | Published history of the retired form; this row is not run | Not run | Unknown | Unassessed | Unassessed |
-| P01 | [Passive gate](../../scripts/passive_smoke_gate.sh): unsupported_or_misconfigured rejection, not passive receipt proof | Not run | Unknown | Unassessed | Unassessed |
-| P02 | [Passive gate](../../scripts/passive_smoke_gate.sh): unsupported_or_misconfigured rejection, not passive receipt proof | Not run | Unknown | Unassessed | Unassessed |
+| P01 | Passive gate: unsupported_or_misconfigured rejection, not passive receipt proof | Not run | Unknown | Unassessed | Unassessed |
+| P02 | Passive gate: unsupported_or_misconfigured rejection, not passive receipt proof | Not run | Unknown | Unassessed | Unassessed |
 | P03 | Carried in part by `ENS-AD02` and `ENS-AD03`; the required discovery check is not carried by a cell | Not run | Unknown | Unassessed | Unassessed |
 | P04 | Carried in part by `ENS-CX01`; the passive path and the required discovery check are not carried by a cell | Not run | Unknown | Unassessed | Unassessed |
 | P05 | Carried in part by `ENH-CX01`; the passive path and the required discovery check are not carried by a cell | Not run | Unknown | Unassessed | Unassessed |
-| P06 | [Passive gate](../../scripts/passive_smoke_gate.sh): unsupported_or_misconfigured rejection, not passive receipt proof | Not run | Unknown | Unassessed | Unassessed |
+| P06 | Passive gate: unsupported_or_misconfigured rejection, not passive receipt proof | Not run | Unknown | Unassessed | Unassessed |
 | ESERA / FOLLOWUP-01 | [K05][k05]: boundary, four independent decisions and negative controls; capture remains pending | Not run | Unknown | Unassessed | Unassessed |
 
 P03, P04 and P05 stay in this template and are not a session procedure. The

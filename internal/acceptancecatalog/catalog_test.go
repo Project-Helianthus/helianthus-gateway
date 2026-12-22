@@ -1,7 +1,6 @@
 package acceptancecatalog
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,8 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/Project-Helianthus/helianthus-gateway/internal/matrix"
 )
 
 func repoFile(t *testing.T, name string) []byte {
@@ -627,20 +624,23 @@ func TestHandoffMutationControls(t *testing.T) {
 
 func TestFull88ExpectedFailures(t *testing.T) {
 	c := loadCatalog(t)
-	// Dry-run expectations come from the current runner without hardware access.
-	runner, err := matrix.NewRunner(matrix.RunnerOptions{OutputDir: t.TempDir(), Suite: "full88"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	verdicts, err := runner.Run(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The cell map records the topology and the default expectation of each case.
 	want := map[string]string{}
-	for _, verdict := range verdicts {
-		if verdict.Expected == "fail" {
-			want[verdict.CaseID] = verdict.Expectation
+	for _, line := range strings.Split(string(repoFile(t, "matrix/M7-adaptermux-conformance-cell-map.md")), "\n") {
+		p := strings.Split(line, "|")
+		if len(p) != 9 || strings.TrimSpace(p[3]) != "xfail" {
+			continue
 		}
+		category := "FULL88-XF-04"
+		switch topology := p[2]; {
+		case !strings.Contains(topology, "proxy dual-client"):
+			category = "FULL88-XF-01"
+		case strings.Contains(topology, "proxy → adapter UDP-plain"):
+			category = "FULL88-XF-02"
+		case strings.Contains(topology, "proxy → adapter TCP-plain"):
+			category = "FULL88-XF-03"
+		}
+		want[strings.TrimSpace(p[1])] = category
 	}
 	got := map[string]string{}
 	for _, cat := range c.Full88ExpectedFailures {
@@ -651,7 +651,7 @@ func TestFull88ExpectedFailures(t *testing.T) {
 			if _, exists := got[id]; exists {
 				t.Fatal("duplicate full88 expected failure")
 			}
-			got[id] = cat.Reason
+			got[id] = cat.ID
 		}
 	}
 	equal(t, got, want)

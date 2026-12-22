@@ -243,7 +243,8 @@ func m38Setup(t *testing.T) *m38Fixture {
 			f.registry.Bindings = append(f.registry.Bindings, *bindings[dimension])
 		}
 	}
-	f.store = ebusgateway.NewBusObservabilityStore(ebusgateway.DefaultConfig())
+	store, bus := newSyntheticBusStore(ebusgateway.DefaultConfig())
+	f.store, bus.exposition = store, m38BusFamilies
 	f.store.SetTransportRuntimeStatus(modbusRuntimeTransportStatus(ebusgateway.ModbusTCPConfig{Enabled: true}, true))
 	return f
 }
@@ -424,14 +425,17 @@ func m38AssertWithheld(t *testing.T, body string, entries []m38Series) {
 	}
 }
 
+// m38BusFamilies stands for the metric families of the bus owner.
+const m38BusFamilies = "# TYPE ebus_observability_transport_info gauge\n" +
+	"# TYPE feature_flag_enabled gauge\n"
+
 func m38AssertTransport(t *testing.T, body string) {
 	t.Helper()
 	for _, want := range []string{
 		"# TYPE helianthus_transport_runtime_status gauge\n",
 		`helianthus_transport_runtime_status{`,
 		`protocol="modbus_tcp"`,
-		"# TYPE ebus_observability_transport_info gauge\n",
-		"# TYPE feature_flag_enabled gauge\n",
+		m38BusFamilies,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("scrape lost transport series %q:\n%s", want, body)

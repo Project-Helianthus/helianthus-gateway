@@ -128,7 +128,7 @@ func newHTTPSurfaceFixture(t *testing.T) httpSurfaceFixture {
 		semanticProvider:   httpSurfaceSemanticFixture{},
 		ebusProxyReadiness: func() string { return "READY" },
 		ebusSourceProvider: func() (byte, bool) { return 0x31, true },
-		busObservability:   ebusgateway.NewBusObservabilityStore(ebusgateway.DefaultConfig()),
+		busObservability:   newSyntheticHostStore(ebusgateway.DefaultConfig()),
 		buildInfo:          gatewayBuildInfo{ReleaseVersion: "0.0.0-fixture", BuildID: "fixture-build"},
 		portalConfig:       portalConfig,
 		semanticPV:         forwarded,

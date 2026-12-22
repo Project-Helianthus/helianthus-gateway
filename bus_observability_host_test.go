@@ -77,8 +77,8 @@ func TestOwnedBusHostComposesAndReadsIndependentEvidence(t *testing.T) {
 		!store.RecordBusAdmissionTransition("active", 0x71, 0x08, "active_probe_passed") {
 		t.Fatal("admission stability window did not require a second observation")
 	}
-	evidence, owned := store.OwnedIdentificationEvidence()
-	if !owned || evidence.SessionID != "fixture" || len(evidence.Exchanges) != 1 ||
+	evidence := store.IdentificationEvidence()
+	if evidence.SessionID != "fixture" || len(evidence.Exchanges) != 1 ||
 		len(source.reads) != 1 || source.reads[0] != "identification first" {
 		t.Fatalf("independent identification = %+v from %v", evidence, source.reads)
 	}
@@ -155,8 +155,8 @@ func TestOwnedBusHostUnavailableReads(t *testing.T) {
 	}
 	source.evidence, _ = json.Marshal(IdentificationEvidenceSnapshot{SessionID: "discard"})
 	source.err = errors.New("instance is stopped")
-	if got, owned := store.OwnedIdentificationEvidence(); !owned || got.SessionID != "" || got.Exchanges != nil {
-		t.Fatalf("unavailable identification = %+v, owned = %t", got, owned)
+	if got := store.IdentificationEvidence(); got.SessionID != "" || got.Exchanges != nil {
+		t.Fatalf("unavailable identification = %+v", got)
 	}
 	if got := store.Snapshot().Summary.Status.Capability.PassiveState; got != "unavailable" {
 		t.Errorf("passive state with stopped driver = %q", got)
@@ -372,6 +372,18 @@ func TestBusObservabilityStoreRenderPrometheusOmitsEnergyBroadcastMetricsWithout
 	}
 	if strings.Contains(metrics, `energy_broadcast_freshness_transitions_total`) {
 		t.Fatalf("RenderPrometheus emits energy_broadcast_freshness_transitions_total without data:\n%s", metrics)
+	}
+}
+
+// seedHostEnergyBroadcast supplies the native broadcast fixture to the host scrape test.
+func seedHostEnergyBroadcast(t *testing.T, semantic *graphql.LiveSemanticProvider) {
+	t.Helper()
+	semantic.ApplyBroadcastDocument("energy", map[string]any{
+		"wh": float64(1000), "source": "gas", "usage": "heating", "period": "day",
+		"year": uint16(2026), "month": uint8(2), "day": uint8(26),
+	}, time.Time{})
+	if semantic.EnergyTotals() == nil {
+		t.Fatal("ApplyBroadcastDocument() did not update the energy totals")
 	}
 }
 

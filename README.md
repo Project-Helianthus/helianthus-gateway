@@ -275,7 +275,6 @@ not exist yet. Serial devices are supported on Linux and macOS.
 | smoke tests (unit/integration) | `go test ./... -run Smoke -count=1` |
 | gateway flags smoke-check | `go run ./cmd/gateway -h` |
 | smoke entrypoint smoke-check | `EBUS_SMOKE=0 go run ./cmd/smoke` |
-| ebusd helper smoke-check | `go run ./cmd/ebusdscan -h` |
 | Python lint baseline (CI parity) | `python3 scripts/check_python_lint.py` |
 
 ### Python lint baseline

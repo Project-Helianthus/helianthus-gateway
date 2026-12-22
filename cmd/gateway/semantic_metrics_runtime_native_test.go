@@ -68,7 +68,7 @@ func TestNativePointScrapeUsesOneTreeCapture(t *testing.T) {
 		t.Fatal(err)
 	}
 	metrics.tree = runtimeTree
-	handler := newGatewayMetricsHandler(ebusgateway.NewBusObservabilityStore(ebusgateway.Config{}), metrics)
+	handler := newGatewayMetricsHandler(newSyntheticHostStore(ebusgateway.Config{}), metrics)
 	for _, value := range []string{"23", "47"} {
 		retained = value
 		before := captures.count
@@ -136,7 +136,7 @@ func TestNativePointScrapeKeepsFirstIdentity(t *testing.T) {
 				t.Fatal(err)
 			}
 			metrics.tree = runtimeTree
-			store := ebusgateway.NewBusObservabilityStore(ebusgateway.DefaultConfig())
+			store := newSyntheticHostStore(ebusgateway.DefaultConfig())
 			target := newGatewayMetricsHandler(store, metrics)
 			check := func(body, point, value, age string) {
 				t.Helper()
@@ -247,7 +247,7 @@ func TestNativePointScrapeRequiresDeclaredFreshQuantity(t *testing.T) {
 		t.Fatal(err)
 	}
 	metrics.tree = namespaceFixture(t, published)
-	body := m38Scrape(t, newGatewayMetricsHandler(ebusgateway.NewBusObservabilityStore(ebusgateway.DefaultConfig()), metrics))
+	body := m38Scrape(t, newGatewayMetricsHandler(newSyntheticHostStore(ebusgateway.DefaultConfig()), metrics))
 	for _, want := range []string{
 		`helianthus_native_temperature{device="controller",driver_instance="inst.one",point="absolute",protocol="` + fixtureNativeProtocol + `",unit="kelvin"} 295`,
 		`helianthus_native_temperature_difference{device="controller",driver_instance="inst.one",point="interval",protocol="` + fixtureNativeProtocol + `",unit="kelvin"} 5`,

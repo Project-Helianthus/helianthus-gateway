@@ -16,7 +16,6 @@ import (
 
 	"github.com/Project-Helianthus/helianthus-ebusgo/transport"
 	gatewaycore "github.com/Project-Helianthus/helianthus-gateway"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/adaptermux/v8classifier"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
@@ -271,7 +270,7 @@ func TestAdapterDiagnosticsWiringReadsPlannedInstance(t *testing.T) {
 	if err != nil || len(plans) != 1 {
 		t.Fatalf("plan = %v, %v", plans, err)
 	}
-	store := gatewaycore.NewBusObservabilityStore(gatewaycore.DefaultConfig())
+	store := newSyntheticHostStore(gatewaycore.DefaultConfig())
 	wireAdaptermuxDiagnosticProviders(store, heatingInstanceKey)
 	wireV8RolloutObservability(store, heatingInstanceKey)
 	if got := expvar.Get("helianthus_v8_shadow_would_have_dropped_total").String(); got != "0" {
@@ -305,7 +304,7 @@ func fetchDiagnosticsAdminEvents(t *testing.T, query, cache string) v8AdminEvent
 
 func TestOwnedAdapterDiagnosticsThroughHostReplacement(t *testing.T) {
 	isolateV8AdminReader(t)
-	t.Setenv(v8classifier.EnvVarName, "shadow")
+	t.Setenv("HELIANTHUS_V8_CLASSIFIER_MODE", "shadow")
 	endpoint, sessions := newDiagnosticsScriptedEndpoint(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
@@ -339,7 +338,7 @@ func TestOwnedAdapterDiagnosticsThroughHostReplacement(t *testing.T) {
 	key := heatingInstanceKey
 
 	store := newOwnedHeatingObservability(cfg, factory)
-	if store == nil || !store.HasOwnedBusSource() {
+	if store == nil {
 		t.Fatal("process did not compose the instance collector")
 	}
 	wireAdaptermuxDiagnosticProviders(store, key)

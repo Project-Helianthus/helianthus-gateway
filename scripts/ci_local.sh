@@ -73,16 +73,12 @@ echo "==> python script tests"
 python3 -m venv .tmp/metrics-inventory-venv
 .tmp/metrics-inventory-venv/bin/python -m pip install pytest
 .tmp/metrics-inventory-venv/bin/python -m pytest tests/test_metrics_inventory_docs.py tests/test_naming_contract.py tests/test_dispatch_documentation.py tests/test_rename_underscore_packages.py -q -p no:cacheprovider
-python3 scripts/passive_canary_verifier_test.py
 python3 scripts/source_selection_m4_gate_test.py
 python3 scripts/transport_gate_test.py
-python3 scripts/passive_smoke_gate_test.py
 python3 scripts/tesla_evse_semreg_boundary_test.py
 python3 scripts/semreg_mapping_gate_test.py
 python3 scripts/huawei_pv_semreg_gate_test.py
 python3 scripts/test_reset_runtime_control.py
-python3 scripts/adaptermux_v2_smoke_test.py
-python3 scripts/adaptermux_v2_addon_commands_test.py
 python3 scripts/offline_acceptance_matrix_test.py
 python3 scripts/move_go_declarations_test.py
 python3 scripts/adopt_modbusreg_packages_test.py
@@ -112,6 +108,3 @@ echo "==> Tesla EVSE SemReg mapping gate"
 
 echo "==> Huawei PV SemReg mapping gate"
 ./scripts/huawei_pv_semreg_gate.sh
-
-echo "==> passive smoke gate"
-./scripts/passive_smoke_gate.sh

@@ -40,7 +40,7 @@ func TestModbusRuntimeTransportStatusDoesNotClaimDisabledOrFailedRuntimeReady(t 
 }
 
 func TestEEBusTransportObserverFencesDelayedInitialDelivery(t *testing.T) {
-	store := ebusgateway.NewBusObservabilityStore(ebusgateway.DefaultConfig())
+	store := newSyntheticHostStore(ebusgateway.DefaultConfig())
 	lifecycle := &eebusRuntimeLifecycle{state: eebusLifecycleDegraded, revision: 1}
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -87,8 +87,8 @@ func TestEEBusPublicRuntimeFallbackIsTransportReady(t *testing.T) {
 	}
 }
 
-func TestGatewayPublishesRetirementBeforeObservabilityClose(t *testing.T) {
-	store := ebusgateway.NewBusObservabilityStore(ebusgateway.DefaultConfig())
+func TestGatewayPublishesRetirementAfterWatchJoin(t *testing.T) {
+	store := newSyntheticHostStore(ebusgateway.DefaultConfig())
 	cfg := ebusgateway.DefaultConfig()
 	cfg.ModbusTCPConfig.Enabled = true
 	cfg.EEBusConfig.Enabled = true
@@ -100,7 +100,7 @@ func TestGatewayPublishesRetirementBeforeObservabilityClose(t *testing.T) {
 		`protocol="eebus",reason="shutdown",state="retired"`,
 	} {
 		if !strings.Contains(metrics, want) {
-			t.Fatalf("retirement was not observable before close: %q\n%s", want, metrics)
+			t.Fatalf("retirement was not observable: %q\n%s", want, metrics)
 		}
 	}
 
@@ -111,9 +111,8 @@ func TestGatewayPublishesRetirementBeforeObservabilityClose(t *testing.T) {
 	text := string(source)
 	watchJoin := strings.Index(text, "s.stopTransportWatch()")
 	retire := strings.Index(text, "s.publishRetirement()")
-	close := strings.Index(text, `s.close("bus observability close", s.busObservability)`)
-	if watchJoin < 0 || retire < watchJoin || close < retire {
-		t.Fatalf("watch join, retirement and observability close must stay ordered: join=%d retire=%d close=%d", watchJoin, retire, close)
+	if watchJoin < 0 || retire < watchJoin {
+		t.Fatalf("watch join and retirement must stay ordered: join=%d retire=%d", watchJoin, retire)
 	}
 }
 
@@ -129,8 +128,6 @@ func TestGatewayStopsHTTPAdmissionImmediatelyAfterRetirementPublication(t *testi
 		t.Fatalf("retirement must precede HTTP admission stop: retire=%d shutdown=%d", retire, shutdown)
 	}
 	for _, laterCleanup := range []string{
-		`s.close("deduplicator close", s.deduplicator)`,
-		`s.close("bus observability close", s.busObservability)`,
 		`s.close("mdns close", s.advertiser)`,
 	} {
 		cleanup := strings.Index(text, laterCleanup)
@@ -143,7 +140,7 @@ func TestGatewayStopsHTTPAdmissionImmediatelyAfterRetirementPublication(t *testi
 func TestEEBusTransportRetirementFencesDelayedRecoveryDelivery(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	store := ebusgateway.NewBusObservabilityStore(ebusgateway.DefaultConfig())
+	store := newSyntheticHostStore(ebusgateway.DefaultConfig())
 	runtime := &msp05bRuntime{}
 	waitEntered := make(chan struct{})
 	releaseWait := make(chan struct{})
@@ -239,7 +236,7 @@ func TestEEBusTransportRetirementFencesDelayedRecoveryDelivery(t *testing.T) {
 func TestEEBusTransportRetirementRejectsSuccessfulInFlightRecovery(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	store := ebusgateway.NewBusObservabilityStore(ebusgateway.DefaultConfig())
+	store := newSyntheticHostStore(ebusgateway.DefaultConfig())
 	initialRuntime := &msp05bRuntime{}
 	recoveredRuntime := &msp05bRuntime{}
 	releaseWait := make(chan struct{})
@@ -317,7 +314,7 @@ func TestEEBusTransportRetirementRejectsSuccessfulInFlightRecovery(t *testing.T)
 func TestEEBusTransportRetirementDoesNotWaitForRecoveryRuntimeReaderDrain(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	store := ebusgateway.NewBusObservabilityStore(ebusgateway.DefaultConfig())
+	store := newSyntheticHostStore(ebusgateway.DefaultConfig())
 	runtime := &issue846BlockingRuntime{
 		snapshotEntered: make(chan struct{}),
 		snapshotRelease: make(chan struct{}),
@@ -421,7 +418,7 @@ func TestMetricsListenerPublishesRetirementBeforeSharedContextShutdown(t *testin
 	defer cancelShared()
 	controlCtx, cancelControl := newGatewayControlPlaneContext(sharedCtx)
 	defer cancelControl()
-	store := ebusgateway.NewBusObservabilityStore(ebusgateway.DefaultConfig())
+	store := newSyntheticHostStore(ebusgateway.DefaultConfig())
 	store.SetTransportRuntimeStatus(modbusRuntimeTransportStatus(ebusgateway.ModbusTCPConfig{Enabled: true}, true))
 	eebus := &eebusRuntimeLifecycle{state: eebusLifecycleRunning, revision: 1, runtimeAvailable: true, adapter: &eebusRuntimeAdapter{}}
 	eebus.SetTransportRuntimeStatusObserver(store.SetTransportRuntimeStatus)

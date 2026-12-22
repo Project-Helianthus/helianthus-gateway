@@ -107,7 +107,7 @@ func TestSemanticMetricScrapeReadsWholeServedCut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := ebusgateway.NewBusObservabilityStore(ebusgateway.DefaultConfig())
+	store := newSyntheticHostStore(ebusgateway.DefaultConfig())
 	body := m38Scrape(t, newGatewayMetricsHandler(store, metrics))
 	const family = "helianthus_semantic_fact_value{"
 	if got := strings.Count(body, "\n"+family); got != len(bindings) || *reads != 1 {
@@ -200,7 +200,7 @@ func TestSemanticMetricServedReadFailureIsNotASmallerCut(t *testing.T) {
 		t.Fatal(err)
 	}
 	stored := gatewayMetricStoreBytes(t, directory)
-	handler := newGatewayMetricsHandler(ebusgateway.NewBusObservabilityStore(ebusgateway.DefaultConfig()), metrics)
+	handler := newGatewayMetricsHandler(newSyntheticHostStore(ebusgateway.DefaultConfig()), metrics)
 	const canonical = "\nhelianthus_semantic_fact_value{"
 	const slot = "\nhelianthus_thermal_air_temperature{"
 	if body := m38Scrape(t, handler); strings.Count(body, canonical) != 2 || strings.Count(body, slot) != 2 {
