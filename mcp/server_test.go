@@ -3492,29 +3492,6 @@ func doRPC(t *testing.T, handler http.Handler, req rpcRequest) rpcResponse {
 	return res
 }
 
-type testScheduleWriter struct {
-	zoneResult *TimeProgramWriteResult
-	zoneErr    error
-	dhwResult  *TimeProgramWriteResult
-	dhwErr     error
-	lastZone   int
-	lastDay    int
-	lastSlots  []TimeProgramSlot
-}
-
-func (w *testScheduleWriter) SetZoneTimeProgram(ctx context.Context, zone int, weekday int, slots []TimeProgramSlot) (*TimeProgramWriteResult, error) {
-	w.lastZone = zone
-	w.lastDay = weekday
-	w.lastSlots = slots
-	return w.zoneResult, w.zoneErr
-}
-
-func (w *testScheduleWriter) SetDhwTimeProgram(ctx context.Context, weekday int, slots []TimeProgramSlot) (*TimeProgramWriteResult, error) {
-	w.lastDay = weekday
-	w.lastSlots = slots
-	return w.dhwResult, w.dhwErr
-}
-
 func TestIntFromFloat(t *testing.T) {
 	tests := []struct {
 		in      float64
