@@ -37,7 +37,7 @@ jobs:
           clean: true
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version: '1.27.4'
           # The persistent runner keeps its module directory; restoring the
           # setup-go cache over it only adds tar conflicts and minutes.
           # Hosted runners start empty and keep the cache.
@@ -66,7 +66,7 @@ jobs:
           clean: true
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version: '1.27.4'
           # The persistent runner keeps its module directory; restoring the
           # setup-go cache over it only adds tar conflicts and minutes.
           # Hosted runners start empty and keep the cache.
@@ -126,7 +126,7 @@ jobs:
           clean: true
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version: '1.27.4'
           # The persistent runner keeps its module directory; restoring the
           # setup-go cache over it only adds tar conflicts and minutes.
           # Hosted runners start empty and keep the cache.
@@ -239,7 +239,7 @@ jobs:
         run: python3 scripts/changelog_fragments.py check --require-new --base "$PR_BASE" --head "$PR_HEAD"
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version: '1.27.4'
           # The persistent runner keeps its module directory; restoring the
           # setup-go cache over it only adds tar conflicts and minutes.
           # Hosted runners start empty and keep the cache.
@@ -259,7 +259,7 @@ jobs:
         id: lint
         with:
           # Keep in sync with GOLANGCI_LINT_EXPECTED_VERSION in scripts/ci_local.sh.
-          version: v2.11.4
+          version: v2.15.0
           install-mode: binary
           # Shared restored caches can lose staticcheck's noreturn facts on
           # persistent runners. Hosted runners retain the action cache.

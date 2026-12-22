@@ -221,7 +221,7 @@ func TestThermalCircuitPumpMappingEveryIdentityAxis(t *testing.T) {
 			sibling.Identity.Selector.Instance = 2
 			other := thermalCircuitPumpTestObservation(0x0024, 99, "19")
 			mutation.change(&other.Identity)
-			// Both paths matter: a mismatched incoming sample must not be selected,
+			// Both paths are checked: a mismatched incoming sample must not be selected,
 			// and a mismatched prior must not survive replacement at the same index.
 			for _, priorPath := range []bool{false, true} {
 				input := thermalCircuitPumpInput{Identity: base.Identity, Attempts: []thermalCircuitPumpObservation{other}}
