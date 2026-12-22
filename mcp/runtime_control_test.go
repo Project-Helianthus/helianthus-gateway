@@ -950,17 +950,6 @@ func TestRuntimeControlRegistrationIsOrdinary(t *testing.T) {
 	if got := rcHTTP(t, nilBacked, rcParams(RuntimeControlListTool, `{}`)); rcErrorCode(got) != "UNAVAILABLE" {
 		t.Fatalf("typed-nil service = %v; want UNAVAILABLE", got.err)
 	}
-
-	scoped := context.WithValue(context.Background(), m8SourceScopeContextKey{}, true)
-	listed, _ := server.dispatch(scoped, "tools/list", nil)
-	for _, tool := range listed.(map[string]any)["tools"].([]Tool) {
-		if isRuntimeControlTool(tool.Name) {
-			t.Fatalf("%s exposed in the read-only evidence scope", tool.Name)
-		}
-	}
-	if _, rpcErr := server.dispatch(scoped, "tools/call", json.RawMessage(rcParams(RuntimeControlListTool, `{}`))); rpcErr == nil {
-		t.Fatal("lifecycle tool callable in the read-only evidence scope")
-	}
 }
 
 // TestRuntimeControlNoForbiddenMembers: neither the schemas nor any pinned

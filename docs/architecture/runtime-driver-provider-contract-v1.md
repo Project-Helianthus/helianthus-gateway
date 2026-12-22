@@ -2542,8 +2542,7 @@ inserter subscription and the promoter. Their I/O through the stable
 transport reports unavailability while no generation is admitted. A task
 failure is logged with its native generation and never starts, restarts or
 replaces a generation. A failed start-critical task (for example the passive
-reconstructor start, the passive shadow attach or the leaf-promotion capture
-runtime) keeps the shell and the native generation up, skips its dependent
+reconstructor start or the passive shadow attach) keeps the shell and the native generation up, skips its dependent
 tasks and is presented on the adapter status as `degraded`; MCP names the
 task in the adapter status `condition`. Best-effort work (revalidation,
 background scanning, passive promotion) runs as joined helpers that log and

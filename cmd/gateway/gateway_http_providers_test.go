@@ -108,23 +108,6 @@ func httpProviderCompositionOwner(t *testing.T) *ast.FuncDecl {
 
 func TestHTTPProviderCompositionDelegation(t *testing.T) { httpProviderCompositionOwner(t) }
 
-type httpProviderLeaf struct {
-	*eebusRuntimeAdapter
-	leaf    mcp.LeafPromotionCapture
-	lookups int
-}
-
-func (p *httpProviderLeaf) LeafPromotionCapture() mcp.LeafPromotionCapture {
-	p.lookups++
-	return p.leaf
-}
-
-type httpProviderCapture struct{}
-
-func (*httpProviderCapture) CaptureLeafPromotion(context.Context, mcp.LeafPromotionCaptureRequest) mcp.LeafPromotionCaptureReceipt {
-	return mcp.LeafPromotionCaptureReceipt{}
-}
-
 type httpProviderWatch struct{}
 
 func (*httpProviderWatch) Snapshot() mcp.WatchSummary { return mcp.WatchSummary{} }
@@ -157,39 +140,34 @@ func composedSurfaceHTTPParts() (*ebusgateway.Gateway, *graphql.Builder, *graphq
 func TestHTTPProviderCompositionAvailability(t *testing.T) {
 	profiles := gatewayInventoryProfiles(t)
 	// Independent switches cover absent, enabled and partially supplied owners.
-	for mask := 0; mask < 256; mask++ {
+	for mask := 0; mask < 64; mask++ {
 		t.Run(stringMask(mask), func(t *testing.T) {
 			cfg := ebusgateway.DefaultConfig()
-			cfg.EvidenceOneShotEnabled = mask&4 != 0
-			if mask&128 != 0 {
+			if mask&32 != 0 {
 				cfg.PortalPath = ""
 			}
 			gw := &ebusgateway.Gateway{Registry: registry.NewDeviceRegistry(nil)}
 			builder := graphql.NewBuilder(gw.Registry, nil)
 			runtime := &msp06GatewayRuntime{}
 			adapter := &eebusRuntimeAdapter{runtime: runtime}
-			leaf := &httpProviderLeaf{eebusRuntimeAdapter: adapter}
-			if mask&8 != 0 {
-				leaf.leaf = &httpProviderCapture{}
-			}
 			var provider mcp.EEBusV1Provider
 			if mask&1 != 0 {
-				provider = leaf
+				provider = adapter
 			}
 			var router mcp.EEBusV1CommandRouter
 			if mask&2 != 0 {
 				router = eebusMCPCommandRouter(adapter)
 			}
 			var bus *ebusgateway.BusObservabilityStore
-			if mask&16 != 0 {
+			if mask&4 != 0 {
 				bus = ebusgateway.NewBusObservabilityStore(cfg)
 			}
 			var watch mcp.WatchSummaryProvider
-			if mask&32 != 0 {
+			if mask&8 != 0 {
 				watch = &httpProviderWatch{}
 			}
 			var modbus mcp.ModbusV1Provider
-			if mask&64 != 0 {
+			if mask&16 != 0 {
 				modbus = newGatewayModbusMCPProviderWithRuntimes(nil, &growattBMSRS485ProductionProvider{}, nil)
 			}
 			composed, err := newHTTPControlPlaneProviders(cfg, gw, builder, graphql.NewBroadcastHub(nil), nil, provider, router, modbus, bus, watch, nil, gatewayBuildInfo{ReleaseVersion: "0.7.0"}, nil, nil, nil)
@@ -229,9 +207,6 @@ func TestHTTPProviderCompositionAvailability(t *testing.T) {
 			}
 			if runtime.snapshotCalls != 0 || runtime.featuresCalls != 0 {
 				t.Fatal("composition acquired native evidence")
-			}
-			if leaf.lookups != boolCount(provider != nil) {
-				t.Fatalf("leaf lookups = %d", leaf.lookups)
 			}
 			mux := http.NewServeMux()
 			plan := newHTTPControlPlaneRoutePlan(cfg, bus != nil)
@@ -276,8 +251,6 @@ func TestHTTPProviderCompositionAvailability(t *testing.T) {
 			}{
 				{"provider", provider != nil, composed.mcpServer.RegisterEEBusV1Provider(adapter)},
 				{"router", router != nil, composed.mcpServer.RegisterEEBusV1CommandRouter(eebusMCPCommandRouter(adapter))},
-				{"leaf", provider != nil && leaf.leaf != nil, composed.mcpServer.RegisterLeafPromotionCapture(&httpProviderCapture{})},
-				{"evidence", cfg.EvidenceOneShotEnabled && provider != nil && router != nil, composed.mcpServer.RegisterSynchronizedEvidenceCapture(&synchronizedEvidenceOneShotRuntime{})},
 			}
 			for _, check := range checks {
 				if check.registered {
@@ -292,12 +265,6 @@ func TestHTTPProviderCompositionAvailability(t *testing.T) {
 	}
 }
 
-func boolCount(v bool) int {
-	if v {
-		return 1
-	}
-	return 0
-}
 func stringMask(mask int) string { return fmt.Sprintf("%03d", mask) }
 
 func TestHTTPProviderCompositionEarlyFailure(t *testing.T) {
@@ -316,13 +283,10 @@ func TestHTTPProviderCompositionEarlyFailure(t *testing.T) {
 			if tc.builder {
 				builder = graphql.NewBuilder(gw.Registry, nil)
 			}
-			provider := &httpProviderLeaf{eebusRuntimeAdapter: &eebusRuntimeAdapter{runtime: &msp06GatewayRuntime{}}}
+			provider := &eebusRuntimeAdapter{runtime: &msp06GatewayRuntime{}}
 			got, err := newHTTPControlPlaneProviders(ebusgateway.DefaultConfig(), gw, builder, graphql.NewBroadcastHub(nil), nil, provider, nil, nil, nil, nil, nil, gatewayBuildInfo{ReleaseVersion: tc.version}, nil, nil, nil)
 			if got != nil || err == nil || err.Error() != tc.want {
 				t.Fatalf("composition = %v, %v; want nil, %s", got, err, tc.want)
-			}
-			if provider.lookups != 0 {
-				t.Fatal("registration continued after early failure")
 			}
 		})
 	}

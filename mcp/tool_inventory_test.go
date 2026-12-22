@@ -79,7 +79,6 @@ type inventoryProfile struct {
 	name, condition, source string
 	setup                   func(*testing.T, *Server)
 	operator                bool
-	sourceScope             bool
 }
 
 func inventoryProfiles() []inventoryProfile {
@@ -87,13 +86,7 @@ func inventoryProfiles() []inventoryProfile {
 		{name: "operator_commands_only", condition: "command router present; eeBUS provider absent", operator: true, setup: func(t *testing.T, s *Server) {
 			inventoryMust(t, s.RegisterEEBusV1CommandRouter(&issue749CommandRuntime{}))
 		}},
-		{name: "operator_promotion_only", condition: "leaf promotion capture provider present; eeBUS provider absent", operator: true, setup: func(t *testing.T, s *Server) {
-			inventoryMust(t, s.RegisterLeafPromotionCapture(&issue784CaptureProvider{}))
-		}},
-		{name: "operator_capture_only", condition: "synchronized capture provider present; eeBUS provider absent", operator: true, setup: func(t *testing.T, s *Server) {
-			inventoryMust(t, s.RegisterSynchronizedEvidenceCapture(&issue764CaptureProvider{}))
-		}},
-		{name: "operator_eebus_only", condition: "eeBUS provider present; command and capture providers absent", operator: true, setup: func(t *testing.T, s *Server) { inventoryMust(t, s.RegisterEEBusV1Provider(&msp06Provider{})) }},
+		{name: "operator_eebus_only", condition: "eeBUS provider present; command router absent", operator: true, setup: func(t *testing.T, s *Server) { inventoryMust(t, s.RegisterEEBusV1Provider(&msp06Provider{})) }},
 		{name: "ordinary_composed", condition: "all composed ordinary optional providers present", setup: inventoryComposedGraph},
 		{name: "operator_composed", condition: "all composed ordinary and operator providers present", operator: true, setup: inventoryComposedGraph},
 		{name: "semantic_enabled", condition: "shared semantic provider present", source: "mcp/semantic_snapshot.go", setup: func(t *testing.T, s *Server) { inventoryMust(t, RegisterSemanticSnapshotTool(s, &inventorySemantic{})) }},
@@ -112,9 +105,7 @@ func inventoryProfiles() []inventoryProfile {
 		{name: "watch_enabled", condition: "watch summary provider present", source: "mcp/server.go", setup: func(_ *testing.T, s *Server) { s.SetWatchSummaryProvider(&testWatchSummaryProvider{}) }},
 		{name: "eebus_enabled", condition: "eeBUS provider present", source: "mcp/eebus_v1.go", setup: func(t *testing.T, s *Server) { inventoryMust(t, s.RegisterEEBusV1Provider(&msp06Provider{})) }},
 		{name: "operator_disabled", condition: "operator handler; optional providers absent", operator: true},
-		{name: "operator_enabled", condition: "eeBUS provider, command router and capture providers present", operator: true, setup: inventoryOperator},
-		{name: "operator_source_disabled", condition: "operator source scope; eeBUS absent", operator: true, sourceScope: true},
-		{name: "operator_source_enabled", condition: "operator source scope; eeBUS provider present", operator: true, sourceScope: true, setup: inventoryOperator},
+		{name: "operator_enabled", condition: "eeBUS provider and command router present", operator: true, setup: inventoryOperator},
 	}
 	core := &modbusV1FixtureProvider{}
 	targets := []struct {
@@ -177,8 +168,6 @@ func inventoryComposedGraph(t *testing.T, s *Server) {
 func inventoryOperator(t *testing.T, s *Server) {
 	inventoryMust(t, s.RegisterEEBusV1Provider(&msp06Provider{}))
 	inventoryMust(t, s.RegisterEEBusV1CommandRouter(&issue749CommandRuntime{}))
-	inventoryMust(t, s.RegisterLeafPromotionCapture(&issue784CaptureProvider{}))
-	inventoryMust(t, s.RegisterSynchronizedEvidenceCapture(&issue764CaptureProvider{}))
 }
 
 func inventoryTools(t *testing.T, s *Server, p inventoryProfile) []Tool {
@@ -189,9 +178,6 @@ func inventoryTools(t *testing.T, s *Server, p inventoryProfile) []Tool {
 	}
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 	req.Header.Set("Content-Type", "application/json")
-	if p.sourceScope {
-		req.Header.Set(m8SourceScopeHeader, m8SourceScopeV1)
-	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	var result struct {
@@ -259,12 +245,6 @@ func inventorySource(name string, p inventoryProfile, base map[string]string) st
 		return "mcp/tesla_gen3_evse_current_limit_v1.go"
 	case SemanticV1EVSECurrentGetTool:
 		return "mcp/tesla_gen3_evse_semantic.go"
-	case leafPromotionCaptureToolName:
-		return "mcp/leaf_promotion_capture.go"
-	case synchronizedEvidenceCaptureToolName:
-		return "mcp/synchronized_evidence.go"
-	case m8SourceStateToolName:
-		return "mcp/m8_source_state.go"
 	}
 	if strings.HasPrefix(name, "eebus_v1_") {
 		for _, tool := range eebusV1Tools() {
@@ -376,9 +356,6 @@ func TestMCPToolInventory(t *testing.T) {
 			surface := "ordinary"
 			if p.operator {
 				surface = "operator"
-			}
-			if p.sourceScope {
-				surface = "operator_source"
 			}
 			for _, tool := range inventoryTools(t, s, p) {
 				condition := p.condition

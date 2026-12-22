@@ -115,7 +115,7 @@ and return the router's `Result` status unchanged (`accepted`,
 | --- | --- |
 | Serving any eeBUS feature, use case or entity | Not in the gateway; the eeBUS registry serves it. |
 | Mapping rows, target identity or target document | Not in the gateway. |
-| Operation relay | Peer writes reach the semantic operation route through `internal/eebusoutput`; without an admitted route the relay is unwired. |
+| Operation relay | Not in the gateway; the unused relay package is removed. |
 | New MCP tool, GraphQL field or namespace | None. Existing `eebus.v1.*` and `ebus.v1.*` surfaces are unchanged. |
 | Authorization, trust or pairing change | None. |
 
@@ -124,7 +124,4 @@ certification, live-peer interoperability or hardware acceptance.
 
 ## Acceptance for the gateway side
 
-- `internal/eebusoutput` exports no error or reason that refuses a mapping and
-  no placeholder target identity or document.
-- Offline synthetic tests cover the relay's unchanged results and errors, the
-  unwired refusal and concurrent use.
+- The gateway holds no mapping refusal, target identity or target document.

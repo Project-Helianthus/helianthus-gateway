@@ -309,8 +309,7 @@ func (api *gatewayAPIComposition) composeLateBoundWriters() error {
 }
 
 // retainedConsumerOptions returns the collaborators of the retained eBUS
-// consumers that the composition holds. The caller supplies the leaf capture
-// state root.
+// consumers that the composition holds.
 func (api *gatewayAPIComposition) retainedConsumerOptions() retainedEBusConsumerOptions {
 	selection := api.startupSelection
 	return retainedEBusConsumerOptions{
@@ -324,7 +323,6 @@ func (api *gatewayAPIComposition) retainedConsumerOptions() retainedEBusConsumer
 		Hub:                  api.hub,
 		Control:              api.shell.control,
 		AddressTableInserter: api.addressTableInserter,
-		EEBusAdapter:         api.shell.eebusAdapter,
 		AdmittedSource:       api.liveAdmittedEBusSource,
 		ScheduleWriter:       api.lateScheduleWriter,
 		ConfigWriter:         api.lateConfigWriter,
@@ -342,7 +340,6 @@ func (api *gatewayAPIComposition) serve(retained *retainedEBusConsumers) error {
 	if retained == nil {
 		return errors.New("gateway API composition: retained eBUS consumers are required")
 	}
-	retained.installCapture()
 	if activeHeatingConnection != nil && api.shell.semregHost.hasHeatingDeclaration() {
 		retained.heatingHost = api.shell.semregHost
 		if err := activeHeatingConnection.publish(api, retained.semanticBarrier); err != nil {
