@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -1184,4 +1185,86 @@ func testConnectedEnergyMCP(t *testing.T, handler http.Handler, provider *graphq
 		}
 	}
 	t.Logf("MCP typed and driver energy records agree at one read instant for %s", key.Local)
+}
+
+const (
+	dispatchEarlyChildArgv     = "HELIANTHUS_TEST_DISPATCH_EARLY_ARGV"
+	dispatchEarlyFlagsExitCode = 3
+)
+
+// TestDriversDispatchEarlyFromMain runs the gateway's main() in a child process
+// on the argv vectors the selected driver publishes. The child has no flag set,
+// so a command line that no driver takes stops at the ordinary flag binding.
+func TestDriversDispatchEarlyFromMain(t *testing.T) {
+	if raw := os.Getenv(dispatchEarlyChildArgv); raw != "" {
+		var argv []string
+		if err := json.Unmarshal([]byte(raw), &argv); err != nil {
+			t.Fatal(err)
+		}
+		os.Args = argv
+		flag.CommandLine = nil
+		defer func() {
+			if recover() != nil {
+				os.Exit(dispatchEarlyFlagsExitCode)
+			}
+		}()
+		main()
+		t.Fatal("main returned")
+	}
+	pattern := reflect.TypeOf(gatewayDriverFactories()[1]).Elem().PkgPath() + "/..."
+	listed, err := exec.Command("go", "list", "-f", "{{.Dir}}", pattern).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files []string
+	for _, dir := range strings.Fields(string(listed)) {
+		found, err := filepath.Glob(filepath.Join(dir, "testdata", "early-dispatch.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, found...)
+	}
+	if len(files) != 1 {
+		t.Fatalf("early-dispatch vectors: %v", files)
+	}
+	data, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vectors []struct {
+		Argv    []string
+		Handled bool
+		Status  int
+	}
+	if err := json.Unmarshal(data, &vectors); err != nil {
+		t.Fatal(err)
+	}
+	handled := 0
+	for _, vector := range vectors {
+		t.Run(strings.Join(vector.Argv, " "), func(t *testing.T) {
+			status := dispatchEarlyFlagsExitCode
+			if vector.Handled {
+				handled++
+				status = vector.Status
+			}
+			raw, err := json.Marshal(vector.Argv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			child := exec.Command(os.Args[0], "-test.run=^TestDriversDispatchEarlyFromMain$")
+			child.Env = append(os.Environ(), dispatchEarlyChildArgv+"="+string(raw))
+			child.Dir = t.TempDir()
+			output, err := child.CombinedOutput()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != status {
+				t.Fatalf("exit = %v, want status %d: %s", err, status, output)
+			}
+			if entries, err := os.ReadDir(child.Dir); err != nil || len(entries) != 0 {
+				t.Fatalf("files written: %v, %v", entries, err)
+			}
+		})
+	}
+	if handled == 0 || handled == len(vectors) {
+		t.Fatalf("handled vectors = %d of %d", handled, len(vectors))
+	}
 }
