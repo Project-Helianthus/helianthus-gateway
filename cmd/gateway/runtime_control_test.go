@@ -382,6 +382,7 @@ func (env *rctlEnv) start(opts rctlProcessOptions) *rctlProcess {
 		}
 	}
 	process.cancel = cancel
+	warmEmbeddedSemanticCatalog(t)
 	began := time.Now()
 	runProcess := run
 	if opts.run != nil {
@@ -440,9 +441,17 @@ func (process *rctlProcess) status() runtimecontrol.DriverStatus {
 }
 
 func (process *rctlProcess) waitObserved(want drivermanager.ObservedState) runtimecontrol.DriverStatus {
+	process.env.t.Helper()
+	return process.waitObservedWithin(want, rctlBound)
+}
+
+// waitObservedWithin is for a state that only a scheduled retry reaches: the
+// wait covers the retry's delay (up to 9.6 seconds before attempt 4) and the
+// start that follows it.
+func (process *rctlProcess) waitObservedWithin(want drivermanager.ObservedState, bound time.Duration) runtimecontrol.DriverStatus {
 	t := process.env.t
 	t.Helper()
-	deadline := time.Now().Add(rctlBound)
+	deadline := time.Now().Add(bound)
 	for {
 		status := process.status()
 		if status.ObservedState == want {

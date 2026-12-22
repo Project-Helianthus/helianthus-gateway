@@ -317,7 +317,7 @@ func TestIssue1375LossRecoveryPublishesTheMemberAtEachRetry(t *testing.T) {
 				issue1375RequireRecovery(t, process, logs, attempt, "DIAL_FAILED", "connect: connection refused", nil)
 			}
 			endpoint.open()
-			process.waitObserved(drivermanager.ObservedRunning)
+			process.waitObservedWithin(drivermanager.ObservedRunning, processBound)
 			issue1375RequireNoRecovery(t, process, "RUNNING")
 			requireRecoveryMemberLines(t, logs, endpoint, 4)
 		})
@@ -342,7 +342,7 @@ func TestIssue1375BootRecoveryPublishesTheMemberAtEachRetry(t *testing.T) {
 			}
 			endpoint.open()
 			permit()
-			process.waitObserved(drivermanager.ObservedRunning)
+			process.waitObservedWithin(drivermanager.ObservedRunning, processBound)
 			issue1375RequireNoRecovery(t, process, "RUNNING")
 			requireRecoveryMemberLines(t, logs, endpoint, 3)
 		})
@@ -390,7 +390,7 @@ func TestIssue1375HandshakeFailuresPublishTheirClass(t *testing.T) {
 			endpoint.initReply.Store(nil)
 			endpoint.closeOnAccept.Store(false)
 			permit()
-			process.waitObserved(drivermanager.ObservedRunning)
+			process.waitObservedWithin(drivermanager.ObservedRunning, processBound)
 			issue1375RequireNoRecovery(t, process, "RUNNING")
 			requireRecoveryMemberLines(t, logs, endpoint, 2)
 		})
