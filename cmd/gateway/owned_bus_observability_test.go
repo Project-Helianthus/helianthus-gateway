@@ -399,12 +399,20 @@ func checkMixedRequests(t *testing.T, ctx context.Context, host *gatewayHost, ow
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The host state differs from what the instance reports about itself.
+	at := time.Unix(1, 0).UTC()
+	store.SetStartupSurfaceProvider(func() *gatewaycore.BusObservabilityStartup {
+		return &gatewaycore.BusObservabilityStartup{Phase: "LIVE_READY", LiveEpoch: 5, CacheEpoch: 3, LastUpdatedAt: &at}
+	})
+	store.RecordBusAdmissionTransition("degraded", 0x31, 0x36, "active_probe_failed")
+	const hostStatus = `status { startup { live_epoch cache_epoch last_updated_at }
+		bus_admission { source_selection { state reason failed_source rejected_candidates { source } } } }`
 	const selections = `
-		bus_summary { last_updated_at messages { count } periodicity { count } }
-		all: bus_messages { count items { family observed_at } }
+		bus_summary { last_updated_at messages { count } periodicity { count } ` + busStatusSelection + ` }
+		all: bus_messages { count ` + hostStatus + ` items { family observed_at } }
 		one: bus_messages(limit: 1) { count items { family observed_at } }
 		some: bus_messages(limit: $limit) { count items { family observed_at } }
-		bus_periodicity(limit: 2) { count items { family sample_count last_seen } }
+		bus_periodicity(limit: 2) { count ` + hostStatus + ` items { family sample_count last_seen } }
 		bus_identification_evidence { session_id count items { address sequence } }
 	`
 	const view = `owned: ` + busViewField + `(instance: $instance) { ... {` + selections + `} }`
@@ -424,6 +432,9 @@ func checkMixedRequests(t *testing.T, ctx context.Context, host *gatewayHost, ow
 				t.Fatalf("%s differs inside one request:\n typed %v\n owned %v", name, data[name], value)
 			}
 		}
+		for _, name := range []string{"bus_summary", "all", "bus_periodicity"} {
+			expectHostStatus(t, name, owned[name])
+		}
 		summary := data["bus_summary"].(map[string]any)["messages"].(map[string]any)["count"]
 		for name, length := range map[string]int{"all": int(summary.(float64)), "one": 1, "some": 3} {
 			list := data[name].(map[string]any)
@@ -432,6 +443,16 @@ func checkMixedRequests(t *testing.T, ctx context.Context, host *gatewayHost, ow
 			}
 		}
 		return data
+	}
+	// A request that selects the view alone answers the same status source.
+	viewStatus := func() {
+		t.Helper()
+		source.reads = 0
+		data, issues := runBusQuery(t, ctx, handler, `{ owned: `+busViewField+`(instance: "primary") { bus_summary { `+hostStatus+` } } }`)
+		if len(issues) != 0 {
+			t.Fatalf("view request: %s", issues)
+		}
+		expectHostStatus(t, "view", data["owned"].(map[string]any)["bus_summary"])
 	}
 	count := func(data map[string]any) int {
 		return int(data["all"].(map[string]any)["count"].(float64))
@@ -493,11 +514,32 @@ func checkMixedRequests(t *testing.T, ctx context.Context, host *gatewayHost, ow
 			if source.reads != 3 || delivered != 3 || got != previous+3 {
 				t.Fatalf("request served %d messages after %d bus reads and %d events; started at %d", got, source.reads, delivered, previous)
 			}
+			if order.name == "view first" {
+				viewStatus()
+				if source.reads != 3 || delivered != 6 {
+					t.Fatalf("view request made %d bus reads and met %d events", source.reads, delivered-3)
+				}
+			}
 			source.before = nil
-			if got := count(request(order.query)); got != previous+3 {
-				t.Fatalf("next request served %d messages, want %d", got, previous+3)
+			if got := count(request(order.query)); got != previous+delivered {
+				t.Fatalf("next request served %d messages, want %d", got, previous+delivered)
 			}
 		})
+	}
+}
+
+// expectHostStatus checks the parts of a status block that only the host of
+// checkMixedRequests reports.
+func expectHostStatus(t *testing.T, name string, value any) {
+	t.Helper()
+	status, _ := value.(map[string]any)["status"].(map[string]any)
+	startup, _ := status["startup"].(map[string]any)
+	admission, _ := status["bus_admission"].(map[string]any)
+	selection, _ := admission["source_selection"].(map[string]any)
+	if startup["last_updated_at"] != "1970-01-01T00:00:01Z" || startup["live_epoch"] != "5" || startup["cache_epoch"] != "3" ||
+		selection["state"] != "degraded" || selection["reason"] != "active_probe_failed" || selection["failed_source"] != float64(0x31) ||
+		!reflect.DeepEqual(selection["rejected_candidates"], []any{}) {
+		t.Fatalf("%s does not answer the host status: %v", name, status)
 	}
 }
 
@@ -512,9 +554,9 @@ func checkOwnedNamespaceAndWithdrawal(t *testing.T, ctx context.Context, host *g
 		t.Fatal(err)
 	}
 	const selections = `
-		bus_summary { messages { count capacity } periodicity { count capacity } }
-		bus_messages(limit: 1) { count capacity items { scope family outcome } }
-		bus_periodicity(limit: 1) { count capacity items { family sample_count } }
+		bus_summary { messages { count capacity } periodicity { count capacity } ` + busStatusSelection + ` }
+		bus_messages(limit: 1) { count capacity ` + busStatusSelection + ` items { scope family outcome } }
+		bus_periodicity(limit: 1) { count capacity ` + busStatusSelection + ` items { family sample_count } }
 		bus_identification_evidence(limit: 1) { session_id count items { address sequence request_hex response_hex } }
 	`
 	const view = busViewField + `(instance: "primary")`
