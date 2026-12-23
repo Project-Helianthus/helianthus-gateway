@@ -767,7 +767,7 @@
       "name": "helianthus_infrastructure_ac_active_power",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge",
       "constant_unit": "watts"
@@ -782,7 +782,7 @@
       "name": "helianthus_infrastructure_ac_apparent_power",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge",
       "constant_unit": "volt_amperes"
@@ -797,7 +797,7 @@
       "name": "helianthus_infrastructure_ac_current",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge",
       "constant_unit": "amperes"
@@ -812,7 +812,7 @@
       "name": "helianthus_infrastructure_ac_frequency",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge",
       "constant_unit": "hertz"
@@ -826,7 +826,7 @@
       "name": "helianthus_infrastructure_ac_power_factor_ratio",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge"
     },
@@ -840,7 +840,7 @@
       "name": "helianthus_infrastructure_ac_reactive_power",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge",
       "constant_unit": "vars"
@@ -855,7 +855,7 @@
       "name": "helianthus_infrastructure_ac_voltage",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge",
       "constant_unit": "volts"
@@ -870,7 +870,7 @@
       "name": "helianthus_infrastructure_apparent_power",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge",
       "constant_unit": "volt_amperes"
@@ -884,7 +884,7 @@
       "name": "helianthus_infrastructure_breaker_open",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge"
     },
@@ -897,7 +897,7 @@
       "name": "helianthus_infrastructure_connection_connected",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge"
     },
@@ -911,7 +911,7 @@
       "name": "helianthus_infrastructure_energy_export",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge",
       "constant_unit": "joules"
@@ -926,7 +926,7 @@
       "name": "helianthus_infrastructure_energy_import",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge",
       "constant_unit": "joules"
@@ -941,7 +941,7 @@
       "name": "helianthus_infrastructure_export_active_power",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge",
       "constant_unit": "watts"
@@ -956,7 +956,7 @@
       "name": "helianthus_infrastructure_export_reactive_power",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge",
       "constant_unit": "vars"
@@ -970,7 +970,7 @@
       "name": "helianthus_infrastructure_fault_present",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge"
     },
@@ -984,7 +984,7 @@
       "name": "helianthus_infrastructure_import_active_power",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge",
       "constant_unit": "watts"
@@ -999,7 +999,7 @@
       "name": "helianthus_infrastructure_import_reactive_power",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge",
       "constant_unit": "vars"
@@ -1013,7 +1013,7 @@
       "name": "helianthus_infrastructure_ready",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge"
     },
@@ -1422,9 +1422,9 @@
         "slot"
       ],
       "name": "helianthus_semantic_field_available",
-      "omission": "Metadata even with empty registry; samples only for configured fields. Rejected/retired/unvalidated/stale fields emit 0; admitted current fields emit 1.",
+      "omission": "Metadata even with no assigned slot; samples only for assigned fields. Rejected/retired/unvalidated/stale fields emit 0; admitted current fields emit 1.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Empty production registry: metadata only, no samples or capture.",
+      "production": "Assigned with the value families; metadata only until a slot is assigned.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge"
     },
@@ -1516,7 +1516,7 @@
       "name": "helianthus_thermal_action_state",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge"
     },
@@ -1530,7 +1530,7 @@
       "name": "helianthus_thermal_air_temperature",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge",
       "constant_unit": "kelvin"
@@ -1545,7 +1545,7 @@
       "name": "helianthus_thermal_circuit_flow_temperature",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge",
       "constant_unit": "kelvin"
@@ -1559,7 +1559,7 @@
       "name": "helianthus_thermal_demand_ratio",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge"
     },
@@ -1573,7 +1573,7 @@
       "name": "helianthus_thermal_dhw_setpoint",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge",
       "constant_unit": "kelvin"
@@ -1588,7 +1588,7 @@
       "name": "helianthus_thermal_dhw_temperature",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge",
       "constant_unit": "kelvin"
@@ -1602,7 +1602,7 @@
       "name": "helianthus_thermal_fault_present",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge"
     },
@@ -1616,7 +1616,7 @@
       "name": "helianthus_thermal_flow",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge",
       "constant_unit": "cubic_meters_per_second"
@@ -1631,7 +1631,7 @@
       "name": "helianthus_thermal_heat_generator_flow_temperature",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge",
       "constant_unit": "kelvin"
@@ -1645,7 +1645,7 @@
       "name": "helianthus_thermal_operation_active",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge"
     },
@@ -1659,7 +1659,7 @@
       "name": "helianthus_thermal_power",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge",
       "constant_unit": "watts"
@@ -1673,7 +1673,7 @@
       "name": "helianthus_thermal_relative_humidity_ratio",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge"
     },
@@ -1687,7 +1687,7 @@
       "name": "helianthus_thermal_temperature_setpoint",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge",
       "constant_unit": "kelvin"
@@ -1701,7 +1701,7 @@
       "name": "helianthus_thermal_system_mode",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge"
     },
@@ -1714,7 +1714,7 @@
       "name": "helianthus_thermal_zone_mode",
       "omission": "HELP, TYPE and value samples omitted unless at least one slot admits a value; zero is a legitimate admitted measurement.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Declared support only: empty production registry emits none of these value families.",
+      "production": "Slots are assigned while the gateway runs, from the served cut, and kept in the slot store.",
       "source": "internal/semanticmetrics/metrics.go",
       "type": "gauge"
     },

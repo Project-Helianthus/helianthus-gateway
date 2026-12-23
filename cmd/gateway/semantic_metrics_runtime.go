@@ -27,16 +27,17 @@ import (
 // path and does not add a flag.
 const gatewaySemanticMetricTarget = "gateway-semantic-metrics"
 
-// gatewaySemanticMetricRegistry is the production binding registry of the
-// scrape route. With no store location it declares the availability family
-// and does not capture. With a location it creates the store when absent and
-// reopens it when present, with the persisted assignments validated again. A
-// scrape only reads the registry this returns.
+// gatewaySemanticMetricRegistry is the binding registry the scrape route
+// starts with. With no store location, as the running gateway calls it, it
+// holds no binding: the gateway then adopts the stored assignments from the
+// store it holds. With a location it creates the store when absent and reopens
+// it when present, with the persisted assignments validated again. A scrape
+// only reads the registry.
 func gatewaySemanticMetricRegistry(storePath ...string) semanticmetrics.Registry {
 	if len(storePath) == 0 || storePath[0] == "" {
 		return semanticmetrics.Registry{}
 	}
-	registry, err := composeGatewaySemanticStore(storePath[0], nil, false)
+	registry, err := composeGatewaySemanticStore(storePath[0])
 	if err != nil {
 		log.Printf("semantic metric store: %s", err.Error())
 		return semanticmetrics.Registry{StoreError: err.Error(), StoreDirectory: storePath[0]}
@@ -57,6 +58,9 @@ type gatewaySemanticMetrics struct {
 	logf    func(string, ...any)
 	// tree holds the retained namespace members of the drivers.
 	tree *tree.Tree
+	// slots is the store that the running gateway holds under its lock. It is
+	// nil without a held store, and then no slot is assigned.
+	slots *semanticmetrics.O21SlotStore
 
 	// Native label ownership lasts for this metrics target.
 	nativeRenderer ebusgateway.NativePrometheusRenderer
