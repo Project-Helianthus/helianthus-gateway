@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -78,6 +81,14 @@ func h08V2(entries ...ebusgateway.ModbusTCPEndpointConfig) ebusgateway.ModbusTCP
 		}
 	}
 	return ebusgateway.ModbusTCPConfig{Enabled: true, Endpoints: entries}
+}
+
+// h08Pair configures two endpoints of one family: the v1 slot and roof.
+func h08Pair(slot, roof string) ebusgateway.ModbusTCPConfig {
+	return h08V2(
+		ebusgateway.ModbusTCPEndpointConfig{Label: "default", Family: "sunspec", Endpoint: slot, Pacing: h08Pacing()},
+		ebusgateway.ModbusTCPEndpointConfig{Label: "roof", Family: "sunspec", Endpoint: roof, Pacing: h08Pacing()},
+	)
 }
 
 // h08Pacing is the shortest rhythm the contract admits, so that a loopback
@@ -193,9 +204,17 @@ retried []
 func h08Selected(_ runtimecontrol.DriverID, enabled bool) (bool, error) { return enabled, nil }
 
 // TestH08PortalSelectionNarrowsTheRecords: a deselected driver never starts
-// and is listed as disabled, and a record that did not load withholds it.
+// and is listed as disabled, and a record that did not load withholds it. The
+// record is asked once about each enabled instance of the driver, by its name.
 func TestH08PortalSelectionNarrowsTheRecords(t *testing.T) {
-	cfg := h08V2(ebusgateway.ModbusTCPEndpointConfig{Label: "default", Family: "sunspec", Endpoint: h08EndpointA}, ebusgateway.ModbusTCPEndpointConfig{Label: "roof", Family: "sunspec", Endpoint: h08EndpointB})
+	cfg := withSerialBlocks(h08Pair(h08EndpointA, h08EndpointB))
+	serial, _ := serialRecords()
+	declared := []gatewayHostInstance{
+		{Kind: managedHostKind(), Instance: "other", Enabled: true},
+		{Kind: managedHostKind(), Instance: "off"},
+		{Kind: "foreign", Instance: "foreign", Enabled: true},
+	}
+	want := []runtimecontrol.DriverID{issue1432ID, issue1432Roof, serial[0].statusID, serial[1].statusID, "other"}
 	for name, tc := range map[string]struct {
 		selected          bool
 		err               error
@@ -205,7 +224,9 @@ func TestH08PortalSelectionNarrowsTheRecords(t *testing.T) {
 		"deselected": {false, nil, false, false},
 		"withheld":   {true, errPortalConfigWithheld, false, true},
 	} {
-		composed := composeModbusHost(cfg, nil, func(id runtimecontrol.DriverID, enabled bool) (bool, error) {
+		var asked []runtimecontrol.DriverID
+		composed := composeModbusHost(cfg, declared, func(id runtimecontrol.DriverID, enabled bool) (bool, error) {
+			asked = append(asked, id)
 			if id != managedSunSpecID {
 				return enabled, nil
 			}
@@ -215,6 +236,123 @@ func TestH08PortalSelectionNarrowsTheRecords(t *testing.T) {
 		if first.Enabled != tc.enabled || first.withheld != tc.withheld || !second.Enabled || second.withheld {
 			t.Fatalf("%s: records = %+v", name, composed.instances)
 		}
+		if !slices.Equal(asked, want) {
+			t.Fatalf("%s: the record was asked about %v; want %v", name, asked, want)
+		}
+	}
+}
+
+// TestH08UnloadedPortalRecordWithholdsEveryInstance configures two endpoints
+// labelled apart from the v1 slot, the slot, the battery, the charger and a
+// declared instance. A record that does not load fails each of them without a
+// connection or a retry; an absent record changes nothing.
+func TestH08UnloadedPortalRecordWithholdsEveryInstance(t *testing.T) {
+	page, err := os.ReadFile("../../docs/architecture/managed-sidecar-composition.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, _ := strings.Cut(string(page), "\ngateway -host-instances='")
+	raw, _, found := strings.Cut(rest, "'\n```\n")
+	if !found {
+		t.Fatal("operator page is missing the host declaration")
+	}
+	entry := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(raw), "["), "]")
+	// The charger block names its own station and connector.
+	charger := strings.NewReplacer(`"instance": "evse-east"`, `"instance": "`+string(managedChargerID)+`"`, "evse-east", "evse-a", "connector-east", "connector-a").Replace(entry)
+	other := strings.Replace(entry, "/dev/synthetic-serial", "/dev/synthetic-other", 1)
+	if charger == entry || other == entry {
+		t.Fatal("the documented declaration changed")
+	}
+	_, flags := parseGatewayFlagSet(t, "-host-instances=["+charger+","+other+"]")
+	previous := flag.CommandLine
+	flag.CommandLine = flags
+	t.Cleanup(func() { flag.CommandLine = previous })
+
+	yard := runtimecontrol.DriverID(strings.Replace(string(h08Roof(dongleFamily)), "roof", "yard", 1))
+	serial, _ := serialRecords()
+	battery := serial[0].statusID
+	configured := []string{issue1432Name, string(issue1432Roof), string(yard), string(battery), string(managedChargerID), "evse-east"}
+	for name, tc := range map[string]struct {
+		record   string
+		withheld bool
+	}{
+		"unloaded": {`{"private_marker":true}`, true},
+		"absent":   {"", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var peers []*h08Peer
+			for range 3 {
+				peers = append(peers, h08ServePeer(t, "127.0.0.1:0"))
+			}
+			cfg := ebusgateway.DefaultConfig()
+			cfg.PortalConfigRoot = t.TempDir()
+			endpoints := h08Pair(peers[0].endpoint(), peers[1].endpoint())
+			third := endpoints.Endpoints[1]
+			third.Label, third.Family, third.Endpoint, third.Units = "yard", dongleFamily, peers[2].endpoint(), []byte{1}
+			endpoints.Endpoints = append(endpoints.Endpoints, third)
+			cfg.ModbusTCPConfig = withSerialBlocks(endpoints)
+			if tc.record != "" {
+				if err := os.WriteFile(filepath.Join(cfg.PortalConfigRoot, portalConfigRecordFile), []byte(tc.record), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			portalConfig := openGatewayPortalConfigRuntime(cfg)
+			defer func() { _ = portalConfig.Close() }()
+			sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), rctlGUID, nil, portalConfig)
+			records := h08HostRecords(sidecars)
+			var instances []string
+			for _, record := range records {
+				instances = append(instances, record.Instance)
+				if record.Enabled == tc.withheld || record.withheld != tc.withheld {
+					t.Fatalf("%s: enabled=%t withheld=%t", record.Instance, record.Enabled, record.withheld)
+				}
+			}
+			if !slices.Equal(instances, configured) {
+				t.Fatalf("host records = %v; want %v", instances, configured)
+			}
+			for _, instance := range declaredHostInstances(flags) {
+				if !instance.Enabled || instance.withheld {
+					t.Fatalf("the command line declaration changed: %+v", instance)
+				}
+			}
+			if !tc.withheld {
+				if ids := sidecars.lateStarts(); !slices.Equal(ids, []runtimecontrol.DriverID{issue1432ID, issue1432Roof, yard, battery}) {
+					t.Fatalf("retried %v", ids)
+				}
+				return
+			}
+			if ids := sidecars.lateStarts(); len(ids) != 0 {
+				t.Fatalf("withheld instances are retried: %v", ids)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), rctlBound)
+			defer cancel()
+			host, err := openGatewayHost(ctx, t.TempDir()+"/runtime_state.json", records, gatewayDriverFactories()...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := host.Close(context.Background()); err != nil {
+					t.Error(err)
+				}
+			}()
+			if err := host.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := host.site.WaitInitial(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for _, record := range records {
+				status := host.declarations.status(record.statusID, hostInstanceRef(record), 0)
+				if status.ObservedState != drivermanager.ObservedFailed || status.Reason != drivermanager.ReasonConfigInvalid {
+					t.Fatalf("%s: %s/%s", record.Instance, status.ObservedState, status.Reason)
+				}
+			}
+			for i, peer := range peers {
+				if peer.accepted.Load() != 0 {
+					t.Fatalf("endpoint %d was opened", i)
+				}
+			}
+		})
 	}
 }
 
@@ -345,10 +483,7 @@ func TestH08MigrationKeepsTheDurableStateOfTheV1Driver(t *testing.T) {
 func TestH08TransportStatusAggregatesEveryInstance(t *testing.T) {
 	first, second := h08ServePeer(t, "127.0.0.1:0"), h08OfflineAddress(t)
 	cfg := ebusgateway.DefaultConfig()
-	cfg.ModbusTCPConfig = h08V2(
-		ebusgateway.ModbusTCPEndpointConfig{Label: "default", Family: "sunspec", Endpoint: first.endpoint(), Pacing: h08Pacing()},
-		ebusgateway.ModbusTCPEndpointConfig{Label: "roof", Family: "sunspec", Endpoint: "tcp://" + second, Pacing: h08Pacing()},
-	)
+	cfg.ModbusTCPConfig = h08Pair(first.endpoint(), "tcp://"+second)
 	bindings, _ := h08OpenBindings(t, cfg, nil)
 	if bindings.modbusTCPStarted() {
 		t.Fatal("ready while the roof instance failed")

@@ -2749,21 +2749,25 @@ itself is an ordinary durable RESTART decision.
 
 | From | Condition | Transition |
 | --- | --- | --- |
-| `FAILED`, desired `RUNNING` | The START failed with `PROVIDER_UNAVAILABLE`, `DEPENDENCY_UNAVAILABLE`, `RUNTIME_NOT_READY` or `RETRY_EXHAUSTED`, and the driver is enabled, not quarantined and has no `CLEANUP_STALLED` diagnostic | The supervisor schedules one retry after the backoff. |
+| `FAILED`, desired `RUNNING` | The START failed with `PROVIDER_UNAVAILABLE`, `DEPENDENCY_UNAVAILABLE`, `RUNTIME_NOT_READY`, `RETRY_EXHAUSTED` or `INTERNAL_ERROR`, and the driver is enabled and not quarantined | The supervisor schedules one retry after the backoff. |
 | `FAILED`, desired `RUNNING` | The scheduled retry falls due, and the failure still stands at the same desired revision | The supervisor decides `RESTART` with that revision as the expected revision. |
-| `FAILED`, desired `RUNNING` | Any other failure: `CONFIG_INVALID`, `INTERNAL_ERROR`, `CLOSE_UNCONFIRMED`, or a quarantine | No retry. The driver stays `FAILED` until an operator decision, and START stays a no-op (CTL-06). A quarantine also refuses START and RESTART until process restart. |
+| `FAILED`, desired `RUNNING` | Any other failure: `CONFIG_INVALID`, `CLOSE_UNCONFIRMED`, or a quarantine | No retry. The driver stays `FAILED` until an operator decision, and START stays a no-op (CTL-06). A quarantine also refuses START and RESTART until process restart. |
 | `FAILED` | The RESTART is accepted | Desired state stays `RUNNING` and the desired revision advances. The observation becomes `STARTING` with `START_REQUESTED` under a new epoch, then `RUNNING` or `FAILED` again. |
 
+`INTERNAL_ERROR` is retried because the driver names no reason for an endpoint
+that does not answer, and the driver host reports such a start with that
+reason. A start that fails for another internal cause has the same reason and
+is retried too.
+
 **Supervisor.** The gateway starts one supervisor after the service and the
-manager watch run. It follows the service's committed events, so it sees an
-observation only after that observation is committed and visible. At start,
-and whenever the event window has moved past its cursor, it reads `List`
-instead and reconciles every supervised driver from the catalog. A START that
-failed before the supervisor started, and an event that the bounded log
-dropped, are therefore still found. The supervisor covers the composed managed
-Modbus drivers only: every Modbus TCP instance and the Growatt BMS RS-485
-driver. `ebus.primary` and eeBUS keep their own policies. A disabled, withheld
-or uncomposed driver is never supervised.
+manager watch run. It watches the lifecycle catalog of the driver host. At
+start and after each catalog change it reads the status of every supervised
+driver. A START that failed before the supervisor started is therefore still
+found. The supervisor covers every configured Modbus TCP instance, of each
+endpoint family, and the Growatt BMS RS-485 driver. The charger instance and
+the instances of `-host-instances` are not supervised. `ebus.primary` and eeBUS
+keep their own policies. A driver that is disabled, that its driver refused, or
+that a Portal record withholds is never supervised.
 
 **Backoff.** For each driver the supervisor counts the retries of the current
 failure series from one. The wait before retry `n` is 5 s, doubled for each
@@ -2786,11 +2790,11 @@ the same attempt count and delay. Only a failed START at a new desired revision
 advances the failure series and its backoff. A terminal refusal ends the
 scheduled retry.
 
-`CLEANUP_STALLED` also publishes `FAILED/RETRY_EXHAUSTED`, but describes
-unresolved semantic cleanup rather than exhausted start attempts. The
-supervisor checks the service diagnostics before scheduling and again when
-a retry falls due, and excludes that failure. These checks only guide retry
-scheduling; the service remains the authority for recovery admission.
+A stalled cleanup (`CLEANUP_STALLED`) also publishes `FAILED/RETRY_EXHAUSTED`,
+but describes unresolved semantic cleanup rather than exhausted start attempts.
+The supervisor does not read that diagnostic and schedules one retry. The host
+refuses its RESTART at row 7, which is a terminal refusal and ends the
+scheduled retry.
 
 **Observability.** The runtime-control view shows the driver as `FAILED` with
 its reason while the retry waits. An accepted retry appears as a
@@ -3653,7 +3657,7 @@ the existing retry/quarantine rules. The narrow session has no write method and
 supports one connected generation. Native provider pacing, inventory admission
 and retained typed observations remain native-owned. The configured instance
 source owns every admitted inverter PV asset. STOP and RESTART never fence
-another instance's source. EMMA acquisition remains `NO_ADMITTED_CHILD_PROFILE`
-under [the native prerequisite](https://github.com/Project-Helianthus/helianthus-modbusreg/issues/199).
+another instance's source. A configured EMMA endpoint also reaches the driver,
+which decides its admission; the gateway withholds no endpoint family.
 See [Huawei composition](managed-sidecar-composition.md) for the public native
 and semantic companions, deterministic asset derivation and offline gate.

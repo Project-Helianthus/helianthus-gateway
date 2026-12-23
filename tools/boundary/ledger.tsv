@@ -3699,8 +3699,6 @@ cmd/gateway/h08_modbus_instances_test.go	name	sunspec	GG09
 cmd/gateway/h08_modbus_instances_test.go	name	sunspec	GG09
 cmd/gateway/h08_modbus_instances_test.go	name	sunspec	GG09
 cmd/gateway/h08_modbus_instances_test.go	name	sunspec	GG09
-cmd/gateway/h08_modbus_instances_test.go	name	sunspec	GG09
-cmd/gateway/h08_modbus_instances_test.go	name	sunspec	GG09
 cmd/gateway/heat_source_path_reason_test.go	import	github.com/Project-Helianthus/helianthus-ebusgo/errors	GG08
 cmd/gateway/heat_source_path_reason_test.go	import	github.com/Project-Helianthus/helianthus-ebusgo/protocol	GG08
 cmd/gateway/heat_source_path_reason_test.go	import	github.com/Project-Helianthus/helianthus-ebusreg/registry	GG08
@@ -4201,7 +4199,6 @@ cmd/gateway/managed_sidecar_composition.go	name	ebus	GG08
 cmd/gateway/managed_sidecar_composition.go	name	ebus	GG08
 cmd/gateway/managed_sidecar_composition.go	name	ebus	GG08
 cmd/gateway/managed_sidecar_composition.go	name	ebus	GG08
-cmd/gateway/managed_sidecar_composition.go	name	growatt	GG09
 cmd/gateway/managed_sidecar_composition.go	name	growatt	GG09
 cmd/gateway/managed_sidecar_composition.go	name	growatt	GG09
 cmd/gateway/managed_sidecar_composition.go	name	growatt	GG09

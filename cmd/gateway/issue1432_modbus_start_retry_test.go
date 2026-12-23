@@ -266,8 +266,8 @@ func TestIssue1432SupervisesConfiguredEndpointsOnly(t *testing.T) {
 		selected *gatewayPortalConfigRuntime
 		want     []runtimecontrol.DriverID
 	}{
-		"disabled": {&gatewayPortalConfigRuntime{adopted: true, applied: map[runtimecontrol.DriverID]portalConfigApplication{}, selected: map[runtimecontrol.DriverID]bool{issue1432ID: false, issue1432Roof: false}}, []runtimecontrol.DriverID{issue1432Roof, managedGrowattID}},
-		"withheld": {&gatewayPortalConfigRuntime{failClosed: true, applied: map[runtimecontrol.DriverID]portalConfigApplication{}}, []runtimecontrol.DriverID{issue1432Roof}},
+		"disabled": {&gatewayPortalConfigRuntime{adopted: true, applied: map[runtimecontrol.DriverID]portalConfigApplication{}, selected: map[runtimecontrol.DriverID]bool{issue1432ID: false, issue1432Roof: false}}, []runtimecontrol.DriverID{managedGrowattID}},
+		"withheld": {&gatewayPortalConfigRuntime{failClosed: true, applied: map[runtimecontrol.DriverID]portalConfigApplication{}}, nil},
 	} {
 		sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), rctlGUID, nil, tc.selected)
 		if ids := sidecars.lateStarts(); !slices.Equal(ids, tc.want) {

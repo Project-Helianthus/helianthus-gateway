@@ -1055,7 +1055,8 @@ type modbusHostComposition struct {
 
 // composeModbusHost forms one record per configured endpoint. A refused TCP
 // set withholds only the TCP records; the battery and the charger do not
-// depend on it. select applies the Portal record to one driver.
+// depend on it. selected applies the Portal record, once and by instance name,
+// to every enabled instance of the managed driver.
 func composeModbusHost(cfg ebusgateway.ModbusTCPConfig, declared []gatewayHostInstance, selected func(runtimecontrol.DriverID, bool) (bool, error)) modbusHostComposition {
 	var out modbusHostComposition
 	add := func(record gatewayHostInstance, err error, id runtimecontrol.DriverID) {
@@ -1109,13 +1110,19 @@ func composeModbusHost(cfg ebusgateway.ModbusTCPConfig, declared []gatewayHostIn
 	} else if cfg.TeslaGen3HSC != (ebusgateway.TeslaGen3HSCRetainedConfig{}) {
 		out.refused = append(out.refused, refusedHostInstance{id: managedChargerID, reason: errChargerDisabledWithFields.Error()})
 	}
-	for i := range out.instances {
-		record := &out.instances[i]
-		if record.statusID != managedSunSpecID && record.statusID != managedGrowattID {
-			continue
+	narrow := func(records []gatewayHostInstance) {
+		for i := range records {
+			record := &records[i]
+			if !record.Enabled || record.Kind != managedHostKind() {
+				continue
+			}
+			enabled, withheld := selected(runtimecontrol.DriverID(record.Instance), true)
+			record.Enabled, record.withheld = enabled && withheld == nil, withheld != nil
 		}
-		enabled, withheld := selected(record.statusID, true)
-		record.Enabled, record.withheld = enabled && withheld == nil, withheld != nil
 	}
+	narrow(out.instances)
+	// The declared list belongs to the command line.
+	out.declared = slices.Clone(out.declared)
+	narrow(out.declared)
 	return out
 }
