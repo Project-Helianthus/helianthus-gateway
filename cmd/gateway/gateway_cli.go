@@ -139,7 +139,7 @@ func bindFlags(fs *flag.FlagSet, cfg *ebusgateway.Config) *gatewayFlagInputs {
 		return inputs
 	}
 	bindModbusTCPFlagInputs(&cfg.ModbusTCPConfig, inputs)
-	bindGrowattProjectFlags(fs, cfg)
+	bindFieldbusFlags(fs)
 	fs.Var(new(hostInstancesFlagValue), "host-instances", "JSON array of host instances with kind, instance, transport and options")
 
 	fs.StringVar((*string)(&cfg.TransportConfig.Protocol), "transport", string(cfg.TransportConfig.Protocol), "transport protocol: enh, ens, udp-plain, tcp-plain, or ebusd-tcp")
@@ -153,14 +153,8 @@ func bindFlags(fs *flag.FlagSet, cfg *ebusgateway.Config) *gatewayFlagInputs {
 	fs.StringVar(&inputs.modbusEndpointFile, "modbus-tcp-endpoint-file", "", "path to an owner-only file containing the Modbus TCP endpoint URI")
 	fs.StringVar(&inputs.modbusEndpointsFile, modbusEndpointsFlag, "", "path to the owner-only Modbus TCP endpoints document (configuration v2; excludes every other modbus-tcp flag)")
 	fs.DurationVar(&cfg.ModbusTCPConfig.DialTimeout, "modbus-tcp-dial-timeout", cfg.ModbusTCPConfig.DialTimeout, "Modbus TCP dial timeout")
-	fs.BoolVar(&cfg.GrowattBMSCANConfig.Enabled, "growatt-bms-can-enabled", cfg.GrowattBMSCANConfig.Enabled, "enable the receive-only Growatt BMS CAN observer")
-	fs.StringVar(&cfg.GrowattBMSCANConfig.Interface, "growatt-bms-can-interface", cfg.GrowattBMSCANConfig.Interface, "Growatt BMS SocketCAN interface name")
-	fs.DurationVar(&cfg.GrowattBMSCANConfig.StaleAfter, "growatt-bms-can-stale-after", cfg.GrowattBMSCANConfig.StaleAfter, "maximum Growatt BMS CAN source-frame age (positive duration required when enabled)")
 	fs.BoolVar(&cfg.ModbusTCPConfig.GrowattBMSRS485.Enabled, "growatt-bms-rs485-enabled", cfg.ModbusTCPConfig.GrowattBMSRS485.Enabled, "enable the exact read-only Growatt BMS RS-485 V2.02 observer")
 	fs.StringVar(&cfg.ModbusTCPConfig.GrowattBMSRS485.AssetID, "growatt-bms-rs485-asset-id", cfg.ModbusTCPConfig.GrowattBMSRS485.AssetID, "explicit non-secret stable Growatt BMS semantic asset identity")
-	fs.StringVar(&cfg.ModbusTCPConfig.GrowattBMSRS485.SourceID, "growatt-bms-rs485-source-id", cfg.ModbusTCPConfig.GrowattBMSRS485.SourceID, "explicit non-secret Growatt BMS source identity")
-	fs.StringVar(&cfg.ModbusTCPConfig.GrowattBMSRS485.SourceEpoch, "growatt-bms-rs485-source-epoch", cfg.ModbusTCPConfig.GrowattBMSRS485.SourceEpoch, "explicit Growatt BMS source epoch")
-	fs.Uint64Var(&cfg.ModbusTCPConfig.GrowattBMSRS485.DriverGeneration, "growatt-bms-rs485-driver-generation", cfg.ModbusTCPConfig.GrowattBMSRS485.DriverGeneration, "explicit Growatt BMS driver generation")
 	fs.Func("growatt-bms-rs485-unit-id", "Growatt BMS unicast Modbus unit ID", func(value string) error {
 		parsed, err := strconv.ParseUint(value, 10, 8)
 		if err != nil {
@@ -194,13 +188,9 @@ func bindFlags(fs *flag.FlagSet, cfg *ebusgateway.Config) *gatewayFlagInputs {
 	fs.BoolVar(&cfg.ModbusTCPConfig.TeslaGen3HSC.Enabled, "tesla-gen3-hsc-retained-enabled", cfg.ModbusTCPConfig.TeslaGen3HSC.Enabled, "enable the non-send Tesla Gen3 HSC completed-outcome owner")
 	fs.StringVar(&cfg.ModbusTCPConfig.TeslaGen3HSC.EndpointID, "tesla-gen3-hsc-endpoint-id", cfg.ModbusTCPConfig.TeslaGen3HSC.EndpointID, "public Tesla HSC endpoint identity")
 	fs.StringVar(&cfg.ModbusTCPConfig.TeslaGen3HSC.AssetID, "tesla-gen3-hsc-asset-id", cfg.ModbusTCPConfig.TeslaGen3HSC.AssetID, "stable Tesla WC3 semantic asset identity")
-	fs.StringVar(&cfg.ModbusTCPConfig.TeslaGen3HSC.SourceID, "tesla-gen3-hsc-source-id", cfg.ModbusTCPConfig.TeslaGen3HSC.SourceID, "stable Tesla WC3 native source identity")
-	fs.StringVar(&cfg.ModbusTCPConfig.TeslaGen3HSC.SourceEpoch, "tesla-gen3-hsc-source-epoch", cfg.ModbusTCPConfig.TeslaGen3HSC.SourceEpoch, "Tesla WC3 retained source epoch")
-	fs.StringVar(&cfg.ModbusTCPConfig.TeslaGen3HSC.ClockEpoch, "tesla-gen3-hsc-clock-epoch", cfg.ModbusTCPConfig.TeslaGen3HSC.ClockEpoch, "Tesla WC3 retained monotonic clock epoch")
 	fs.StringVar(&cfg.ModbusTCPConfig.TeslaGen3HSC.EVSEID, "tesla-gen3-hsc-evse-id", cfg.ModbusTCPConfig.TeslaGen3HSC.EVSEID, "Tesla WC3 EVSE semantic dimension identity")
 	fs.StringVar(&cfg.ModbusTCPConfig.TeslaGen3HSC.ConnectorID, "tesla-gen3-hsc-connector-id", cfg.ModbusTCPConfig.TeslaGen3HSC.ConnectorID, "Tesla WC3 connector semantic dimension identity")
 	fs.StringVar(&cfg.ModbusTCPConfig.TeslaGen3HSC.Profile, "tesla-gen3-hsc-profile", cfg.ModbusTCPConfig.TeslaGen3HSC.Profile, "exact Tesla WC3 retained operation profile")
-	fs.Uint64Var(&cfg.ModbusTCPConfig.TeslaGen3HSC.DriverGeneration, "tesla-gen3-hsc-driver-generation", cfg.ModbusTCPConfig.TeslaGen3HSC.DriverGeneration, "Tesla WC3 retained driver generation")
 	fs.Func("tesla-gen3-hsc-node", "Tesla WC3 unicast Modbus node", func(value string) error {
 		parsed, err := strconv.ParseUint(value, 0, 8)
 		if err != nil {

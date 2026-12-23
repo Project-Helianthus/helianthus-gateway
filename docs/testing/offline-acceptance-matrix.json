@@ -206,8 +206,8 @@
     "family_surface": {
       "ebus_vaillant": {
         "native_mcp": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestPF02HostedRetainedRegisterReceipt",
           "reason": null,
           "issue": null
         },
@@ -242,8 +242,8 @@
           "issue": null
         },
         "prometheus_native": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestNativePointScrapeManagedDriverClasses",
           "reason": null,
           "issue": null
         },
@@ -262,8 +262,8 @@
       },
       "ebus_heat_source_only": {
         "native_mcp": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestPF02HostedRetainedRegisterReceipt",
           "reason": null,
           "issue": null
         },
@@ -298,8 +298,8 @@
           "issue": null
         },
         "prometheus_native": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestNativePointScrapeManagedDriverClasses",
           "reason": null,
           "issue": null
         },
@@ -380,14 +380,14 @@
           "issue": null
         },
         "semantic_mcp": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestHostPhotovoltaicReachesEveryConsumer",
           "reason": null,
           "issue": null
         },
         "graphql": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestRecordedCurrentsAreTheDriverHostReplies",
           "reason": null,
           "issue": null
         },
@@ -660,14 +660,14 @@
           "issue": null
         },
         "semantic_mcp": {
-          "state": "pass",
-          "test": "cmd/gateway TestM57ComposedDriversShareOneNorthboundPath",
+          "state": "not_run",
+          "test": null,
           "reason": null,
           "issue": null
         },
         "graphql": {
           "state": "pass",
-          "test": "cmd/gateway TestM57ComposedDriversShareOneNorthboundPath",
+          "test": "cmd/gateway TestRecordedCurrentsAreTheDriverHostReplies",
           "reason": null,
           "issue": null
         },
@@ -890,8 +890,8 @@
           "issue": null
         },
         "graphql": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestRecordedCurrentsAreTheDriverHostReplies",
           "reason": null,
           "issue": null
         },
@@ -1530,8 +1530,8 @@
     "family_condition": {
       "ebus_vaillant": {
         "normal": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestPF02HostedRetainedRegisterReceipt",
           "reason": null,
           "issue": null
         },
@@ -1580,8 +1580,8 @@
       },
       "ebus_heat_source_only": {
         "normal": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestPF02HostedRetainedRegisterReceipt",
           "reason": null,
           "issue": null
         },
@@ -1680,8 +1680,8 @@
       },
       "sunspec_inverter": {
         "normal": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestHostPhotovoltaicReachesEveryConsumer",
           "reason": null,
           "issue": null
         },
@@ -1698,8 +1698,8 @@
           "issue": null
         },
         "partial_failure": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestH08DialFailureOnOneInstanceLeavesTheOtherRunning",
           "reason": null,
           "issue": null
         },
@@ -1931,7 +1931,7 @@
       "growatt_bms_rs485": {
         "normal": {
           "state": "pass",
-          "test": "cmd/gateway TestM57ComposedDriversShareOneNorthboundPath",
+          "test": "cmd/gateway TestRecordedCurrentsAreTheDriverHostReplies",
           "reason": null,
           "issue": null
         },
@@ -1972,16 +1972,16 @@
           "issue": null
         },
         "cleanup": {
-          "state": "pass",
-          "test": "cmd/gateway TestM57ComposedDriversShareOneNorthboundPath",
+          "state": "not_run",
+          "test": null,
           "reason": null,
           "issue": null
         }
       },
       "growatt_bms_can": {
         "normal": {
-          "state": "pass",
-          "test": "cmd/gateway TestGatewayHostFencesTerminalProviderFailure",
+          "state": "not_run",
+          "test": null,
           "reason": null,
           "issue": null
         },
@@ -2030,14 +2030,14 @@
       },
       "growatt_bms_pcs_can": {
         "normal": {
-          "state": "pass",
-          "test": "cmd/gateway TestGatewayHostFencesTerminalProviderFailure",
+          "state": "not_run",
+          "test": null,
           "reason": null,
           "issue": null
         },
         "degraded": {
-          "state": "pass",
-          "test": "cmd/gateway TestGatewayHostFencesTerminalProviderFailure",
+          "state": "not_run",
+          "test": null,
           "reason": null,
           "issue": null
         },
@@ -2080,14 +2080,14 @@
       },
       "growatt_bms_link_can": {
         "normal": {
-          "state": "pass",
-          "test": "cmd/gateway TestGatewayHostFencesTerminalProviderFailure",
+          "state": "not_run",
+          "test": null,
           "reason": null,
           "issue": null
         },
         "degraded": {
-          "state": "pass",
-          "test": "cmd/gateway TestGatewayHostFencesTerminalProviderFailure",
+          "state": "not_run",
+          "test": null,
           "reason": null,
           "issue": null
         },
@@ -2104,14 +2104,14 @@
           "issue": null
         },
         "stale_generation": {
-          "state": "pass",
-          "test": "cmd/gateway TestGatewayHostFencesTerminalProviderFailure",
+          "state": "not_run",
+          "test": null,
           "reason": null,
           "issue": null
         },
         "identity_conflict": {
-          "state": "pass",
-          "test": "cmd/gateway TestGatewayHostRefusesConflictingSourceContexts",
+          "state": "not_run",
+          "test": null,
           "reason": null,
           "issue": null
         },
@@ -2122,16 +2122,16 @@
           "issue": null
         },
         "cleanup": {
-          "state": "pass",
-          "test": "cmd/gateway TestGatewayHostFencesTerminalProviderFailure",
+          "state": "not_run",
+          "test": null,
           "reason": null,
           "issue": null
         }
       },
       "tesla_wall_connector": {
         "normal": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestRecordedCurrentsAreTheDriverHostReplies",
           "reason": null,
           "issue": null
         },

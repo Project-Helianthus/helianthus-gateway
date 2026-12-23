@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -386,35 +387,50 @@ func TestGatewayHostRegistrationSkipsAnUnusableStateDirectory(t *testing.T) {
 }
 
 func TestGatewayHostRefusesConflictingSourceContexts(t *testing.T) {
-	cfg := fieldbusConfigFrom(parseGatewayFlags(t, combinedFieldbusFlags(t, nil)...))
-	instances, refused := configuredFieldbusInstances(cfg)
+	instances, refused := flaggedFieldbusInstances(t, combinedFieldbusFlags(t, nil)...)
 	if len(instances) != 3 || len(refused) != 0 {
 		t.Fatalf("valid source contexts: host instances = %v, refusals = %v", instances, refused)
 	}
 	for _, tc := range []struct {
 		name string
-		edit func(*projectRouteContext)
+		edit func(map[string]any)
 	}{
-		{"source order", func(route *projectRouteContext) { route.Source = 1 }},
-		{"source endpoint", func(route *projectRouteContext) { route.Endpoint = "01" }},
-		{"conflicting destination", func(route *projectRouteContext) { route.Destination = 245 }},
-		{"unknown destination", func(route *projectRouteContext) { route.Destination = 0 }},
-		{"conflicting epoch", func(route *projectRouteContext) { route.Epoch++ }},
+		{"source order", func(route map[string]any) { route["source"] = 1 }},
+		{"source endpoint", func(route map[string]any) { route["endpoint"] = "01" }},
+		{"conflicting destination", func(route map[string]any) { route["destination"] = 245 }},
+		{"unknown destination", func(route map[string]any) { route["destination"] = 0 }},
+		{"conflicting epoch", func(route map[string]any) { route["epoch"] = route["epoch"].(float64) + 1 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			contexts, err := parseProjectContexts(cfg.link.Context)
-			if err != nil || len(contexts) != 2 {
-				t.Fatalf("source contexts = %v, %v", contexts, err)
+			var contexts []map[string]any
+			for _, doc := range fieldbusInstanceDocuments(t) {
+				if doc.Name != "link-two-sources" {
+					continue
+				}
+				for name, raw := range doc.GatewayOptions {
+					if !strings.HasSuffix(name, "-context") {
+						continue
+					}
+					var text string
+					if err := json.Unmarshal(raw, &text); err != nil {
+						text = string(raw)
+					}
+					if err := json.Unmarshal([]byte(text), &contexts); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
-			tc.edit(&contexts[1])
+			if len(contexts) != 2 {
+				t.Fatalf("source contexts = %v", contexts)
+			}
+			tc.edit(contexts[1])
 			raw, err := json.Marshal(contexts)
 			if err != nil {
 				t.Fatal(err)
 			}
-			input := cfg
-			input.link.Context = string(raw)
-			instances, refused := configuredFieldbusInstances(input)
-			if len(instances) != 2 || !slices.Equal(refused, []runtimecontrol.DriverID{fieldbusStatusIDs[fieldbusLINK]}) {
+			instances, refused := flaggedFieldbusInstances(t, combinedFieldbusFlags(t,
+				map[string]map[string]string{"link-two-sources": {"context": string(raw)}})...)
+			if len(instances) != 2 || !slices.Equal(refused, []runtimecontrol.DriverID{fieldbusStatusIDs()[fieldbusLINK]}) {
 				t.Fatalf("host instances = %v, refusals = %v", instances, refused)
 			}
 		})
@@ -440,9 +456,9 @@ func testGatewayHostTerminalFailure(t *testing.T, family fieldbusFamily) {
 	ctx, cancel := context.WithTimeout(context.Background(), rctlBound)
 	t.Cleanup(cancel)
 	env, hub := newRCtlEnv(t), newTestSemanticHub(t)
-	cfg := parseGatewayFlags(t, combinedFieldbusFlags(t, nil)...)
+	cfg := useGatewayFlags(t, combinedFieldbusFlags(t, nil)...)
 	sidecars := prepareManagedSidecars(ctx, cfg, hub, env.guid, nil, nil)
-	instances, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg))
+	instances, refused := configuredFieldbusInstances(declaredFieldbusInstances(flag.CommandLine))
 	if len(refused) != 0 || len(instances) != 3 {
 		t.Fatalf("host instances = %v, refusals = %v", instances, refused)
 	}
@@ -474,7 +490,7 @@ func testGatewayHostTerminalFailure(t *testing.T, family fieldbusFamily) {
 	}
 	control := startDeclaredInstanceTestControl(t, ctx, env, hub, sidecars, host)
 	call := serveDeclaredInstanceTools(t, control)
-	id := string(fieldbusStatusIDs[family])
+	id := string(fieldbusStatusIDs()[family])
 	type entry struct {
 		rctlWireDriver
 		Recovery json.RawMessage `json:"recovery"`

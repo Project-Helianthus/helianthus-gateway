@@ -84,19 +84,6 @@ type TransportConfig struct {
 	Dial         func(ctx context.Context, network, address string, timeout time.Duration) (net.Conn, error)
 }
 
-// GrowattProjectCANConfig carries explicit PCS or LINK admission inputs. It is
-// inert until the host composition validates the complete selection.
-// Context is strict JSON; no route or association is inferred from traffic.
-type GrowattProjectCANConfig projectDriverOptions
-
-// GrowattBMSCANConfig carries the disabled-by-default receive-only CAN options.
-// StaleAfter must be positive when enabled.
-type GrowattBMSCANConfig struct {
-	Enabled    bool
-	Interface  string
-	StaleAfter time.Duration
-}
-
 // M2MGraphQLConfig configures the dedicated public M2M API listener. The field
 // and CLI prefix retain their pre-v1 name. The listener serves GraphQL only.
 // An all-zero value is disabled. Any partially populated value is rejected by
@@ -111,11 +98,9 @@ type M2MGraphQLConfig struct {
 	AllowedAssets  []string
 }
 
-// PortalPVConfig independently enables the Portal PV BFF and raw Modbus
-// diagnostics. Both capabilities are disabled by default.
+// PortalPVConfig enables the Portal PV BFF. It is disabled by default.
 type PortalPVConfig struct {
 	SemanticEnabled bool
-	RawReadEnabled  bool
 	M2MURL          string
 	M2MServerName   string
 	M2MCAFile       string
@@ -192,9 +177,6 @@ func (cfg Config) ValidatePortalPV() error {
 }
 
 func (cfg Config) ValidatePortalStorage() error {
-	if cfg.PortalStorage.RawReadEnabled {
-		return errors.New("portal storage configuration does not permit raw reads")
-	}
 	copy := cfg
 	copy.PortalPV = cfg.PortalStorage
 	if err := copy.ValidatePortalPV(); err != nil {
@@ -288,9 +270,6 @@ type Config struct {
 	PassiveTransport         transport.RawTransport // pre-configured passive transport (adapter-direct mode)
 	ProxyListenAddr          string                 // TCP listen address for ENH proxy clients (empty disables)
 	TransportConfig          TransportConfig
-	GrowattBMSCANConfig      GrowattBMSCANConfig
-	GrowattPCSCANConfig      GrowattProjectCANConfig
-	GrowattLINKCANConfig     GrowattProjectCANConfig
 	M2MGraphQL               M2MGraphQLConfig
 	PortalPV                 PortalPVConfig
 	PortalStorage            PortalStorageConfig
