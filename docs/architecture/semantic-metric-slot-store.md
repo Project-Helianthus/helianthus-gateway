@@ -13,33 +13,33 @@ stability promise before Helianthus 1.0.
 `Commit(target, document)`. The target is an opaque local configuration identity,
 never a metric label or a network address. One adapter/store owns one target
 exclusively: the adapter must fence competing writers, including other processes
-and store instances. It must bound reads, return detached bytes, and neither
+and store instances. It must return detached bytes, and neither
 retain nor mutate committed bytes. A successful commit means the whole document
 has been atomically replaced and durably completed, including any required
 filesystem metadata durability. Partial writes, uncertain acknowledgements and
-lost writer fencing must return errors. `SlotFileStore` implements these adapter obligations on Linux and Darwin; no
-deployment path is selected.
+lost writer fencing must return errors. `SlotFileStore` implements these adapter
+obligations on Linux and Darwin.
 
 `O21Create` explicitly provisions a definitely absent target. Only
 `fs.ErrNotExist` permits creation; corruption and other read errors never reset
-reservations. Creation itself must complete durably. Missing state on restart
-must be investigated by composition, never automatically recreated.
+reservations. Creation itself must complete durably. A store that exists and
+cannot be read is never recreated.
 
 `O21Open` reads the document with version, exact target and complete `Binding`
-identities, including retired entries. It rejects documents above 256 KiB,
-unknown properties, trailing data, invalid version/target, unsupported domains,
-out-of-range or duplicate slots, duplicate tuples, invalid identity members,
-invalid dimensions and invalid, duplicate or cross-domain selected fields. It
-uses the existing renderer configuration validator and admits at most 16 slots
-in each of the thermal and infrastructure domains. The target is nonempty and
-at most 256 bytes. It never imports a saved validation flag.
+identities, including retired entries. It rejects unknown properties, trailing
+data, invalid version/target, unsupported domains, negative or duplicate slots,
+duplicate tuples, invalid identity members, invalid dimensions and invalid,
+duplicate or cross-domain selected fields. It uses the existing renderer
+configuration validator. The number of slots has no bound. The target is
+nonempty and at most 256 bytes. It never imports a saved validation flag.
 
 `Assign(target, binding)` reserves a caller-selected slot; it does not allocate
-on scrape. Assignments are immutable. A changed identity uses a new unused slot.
+on scrape. `Sync(target, members)` gives each new current member the lowest slot
+of its domain that was never used and retires the slots of the members that are
+omitted. Assignments are immutable. A changed identity uses a new unused slot.
 `Retire(target, binding)` requires the complete original non-retired binding and
 persists its tombstone. Neither an active nor a retired slot can be reused for
-that target. Tombstones have no expiry or deletion API. Each domain eventually
-exhausts after 16 reservations, independently of the other domain.
+that target. Tombstones have no expiry or deletion API.
 
 `Export()` returns a detached `Registry`. `Assign` and `Retire` also return
 detached registries only after durable completion, with `Validated=false`.
@@ -90,13 +90,13 @@ descriptors and fencing, is idempotent, and permanently rejects later reads and
 commits. The caller must close the adapter before reopening for recovery and
 must not use a previously exported registry after closing its persistence owner.
 
-Reads reject symlinks, nonregular objects and documents above 256 KiB. Reads are
-bounded even if a file grows and return detached bytes. Only an absent document
+Reads reject symlinks and nonregular objects and return detached bytes. Only an
+absent document
 returns `fs.ErrNotExist`; invalid objects and other errors never permit
 `O21Create` to repair state. JSON and binding validation remain owned by
 `O21Open`, rather than being duplicated in the filesystem layer.
 
-Commit checks the target and size, writes a private temporary regular file in
+Commit checks the target, writes a private temporary regular file in
 the held directory, syncs the file, closes it, rechecks fencing, atomically
 renames over the document, syncs the directory, then rechecks fencing before
 acknowledging success. It does not retain the input buffer. Temporary files are
@@ -105,23 +105,39 @@ files, which are never loaded as documents. No cleanup of unrelated files is
 performed. After persistence starts, every error latches uncertainty, including
 rename errors and errors after rename. Reopening discovers the document that
 actually survived; an error never implies that replacement did not happen.
-Target mismatch and an oversized input are rejected before persistence starts.
+A target mismatch is rejected before persistence starts.
 
-## Composition still required
+## Composition in the gateway
 
-`gatewaySemanticMetricRegistry` remains empty. Production binding selection,
-deployment state directory, explicit provisioning and missing-store policy,
-current-owner revalidation, and registry refresh/invalidation at the renderer
-boundary remain separate composition work. Composition must serialize transitions
-with consumption of exported registry snapshots. No configuration, metrics
-route, automatic repair, acquisition, dependency or public API is added.
-MCP compatibility, GraphQL parity, native evidence and per-field last-known-good
-state remain unchanged.
+The store is in the directory of the runtime state file, under the target
+`gateway-semantic-metrics`. A gateway that did not open its driver host composes
+no store. At startup the control plane creates an absent store or reopens the
+stored one, attests the stored assignments as they are, and holds the store and
+its lock until shutdown.
+
+One task of the control plane assigns slots. It reads the served cut of the
+process semantic hub, which is the cut the scrape reads, when it starts and
+again after every accepted event of that hub. It assigns through the held store,
+persists, and only then hands the new registry to the scrape. A reading that
+changes no assignment writes nothing, a scrape never writes, and the task ends
+before the store is released.
+
+- A cut that cannot be read whole changes nothing.
+- A withdrawn resource retires its slot, and the slot is not used again.
+- An asset that is only unavailable keeps its slots.
+- After a restart, assets publish again one at a time. A stored slot is retired
+  only when the running process has read its identity and it has since left the
+  cut, or when the cut lists its resource as not current. A resource that goes
+  away while the gateway is stopped therefore keeps its slot, with availability
+  `0`, unless a publication lists it as not current.
+
+A failed commit latches the held store. The exposition names the store error and
+exports no value of these families until a restart reopens the store.
 
 ## Evidence classification
 
 **Proven** by focused synthetic `TestO21` and `TestSlotFileStore` fixtures when
-run successfully: bounded detached reads, refusal of unsafe objects, explicit
+run successfully: detached reads, refusal of unsafe objects, explicit
 absence and provisioning, cross-target isolation, exclusive instance/process
 fencing, mid-commit directory replacement containment and cleanup, close/reopen
 behavior, ordered file-write/sync/close/rename/directory-sync acknowledgement,
@@ -134,8 +150,13 @@ power-loss durability on a selected deployment filesystem. Offline fault seams
 exercise acknowledged operation ordering and failure policy, rather than power
 interruption or storage-controller behavior.
 
-**Unknown**: production composition, actual filesystem power-loss qualification,
-live owner reattachment, device behavior and physical acceptance.
+**Proven** by `TestGatewayMetricSlotsAreAssignedByTheRunningProcessAndKeptOnRestart`
+with synthetic assets: assignment while the gateway runs, the same slots after a
+restart, retirement of a withdrawn resource and retention for an unavailable
+asset.
+
+**Unknown**: actual filesystem power-loss qualification, live owner
+reattachment, device behavior and physical acceptance.
 Proven/Hypothesis/Unknown are evidence grades, separate from qualification,
 freshness and physical acceptance. This structural runtime change can alter
 release binaries and requires renewal of affected release, security and hardware

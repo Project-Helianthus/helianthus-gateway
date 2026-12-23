@@ -20,28 +20,29 @@ probes a device or publishes.
 
 The renderer reads the same `hubSemanticSnapshotProvider` instance that HTTP
 composition gives GraphQL `semantic_snapshot`, MCP `semantic_v1_snapshot_get`
-and the Portal shared-view callback. A scrape captures once: one hub read lock
-over the distinct assets of the configured, non-retired bindings, in bytewise
-order. A registry admits at most 16 slots per domain, so the selection stays
-within the capture bound of 32 assets. Every value and availability sample of
-that scrape comes from this capture and its view. The transport store renders
-and releases its lock before the capture starts, so the sections do not wait on
-each other.
+and the Portal shared-view callback. A scrape captures once: the served cut of
+the process semantic hub, every declared asset in bytewise order under one read
+lock, with no selection bound. Every value and availability sample of that
+scrape comes from this capture and its view. Assets that a driver publishes only
+to the driver host are not part of this cut. The transport store renders and
+releases its lock before the capture starts, so the sections do not wait on each
+other.
 
 ## Binding registry
 
-Only configured bindings produce series. Labels are limited to `slot` (0..15),
-plus the constant `unit` of a quantity, on value series and `slot`, `domain` and `field` on
+Only assigned slots produce series. Labels are limited to `slot` (a
+non-negative decimal), plus the constant `unit` of a quantity, on value series,
+and `slot`, `domain` and `field` on
 `helianthus_semantic_field_available`; asset, source, binding, service and
-dimension identifiers never become labels. A malformed registry fails gateway
-startup instead of silently dropping series.
+dimension identifiers never become labels.
 
 The contract requires slot assignments to be durably persisted before
-publication, with retired slots reserved for the scrape target. No such store
-exists yet, so production composition configures no binding: the route
-declares the availability family without samples and performs no capture.
-Exported Thermal and Infrastructure values therefore remain pending a
-persisted registry and an exact candidate.
+publication, with retired slots reserved for the scrape target. The gateway
+assigns slots while it runs, from the served cut, and stores them in the
+[semantic metric slot store](architecture/semantic-metric-slot-store.md) before
+a scrape reads them. A scrape never assigns a slot and never writes the store. A
+store that cannot be read is logged and named in a comment line of the
+exposition, and no value of this section is exported.
 
 ## Unavailable values
 
@@ -61,9 +62,15 @@ control plane serves the unchanged transport exposition followed by the full
 32-field inventory; each scrape captures once, and a publication committed
 after the capture appears only in the next scrape; withheld, stale, retired,
 mixed-revision and missing-hub cases report availability `0` without values;
-many declared hub assets do not widen the selection or the labels; the
-production registry performs no capture. Production wiring of the shared
-provider is checked from the `startHTTPServer` source.
+many declared hub assets do not widen the labels. Production wiring of the
+shared provider is checked from the `startHTTPServer` source.
+
+**Proven** by
+[`cmd/gateway/gateway_metric_slots_start_test.go`](../cmd/gateway/gateway_metric_slots_start_test.go),
+which starts the gateway with a synthetic heating asset and a synthetic
+infrastructure asset on the process hub: `/metrics` has samples of both domains
+and of `helianthus_semantic_field_available`, and a second start on the same
+state directory keeps every slot.
 
 **Unknown**: behavior with live devices, qualified bindings or a deployment
 candidate. Those remain separate acceptance work.
