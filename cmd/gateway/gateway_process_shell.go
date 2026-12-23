@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net/http"
 	"slices"
 	"time"
 
@@ -92,12 +91,10 @@ func runGatewayShutdownSteps(steps []gatewayShutdownStep, result *error) {
 //   - Startup: acquireResources acquires, in this order, the run
 //     configuration, the semantic hub preflight, the release checker, the
 //     Portal contribution registry, the
-//     runtime state, the Portal configuration, the stale eeBUS operator socket
-//     clean-up, the managed sidecars, the semreg host, the runtime control and
-//     the retained EVSE owner. acquireEEBusSurfaces then creates the eeBUS
-//     adapter and admin handler. The first failure stops the acquisition and is
-//     returned with the same text as before; the releases registered until then
-//     still run.
+//     runtime state, the Portal configuration, the managed sidecars, the
+//     semreg host, the runtime control and the retained EVSE owner. The first
+//     failure stops the acquisition and is returned with the same text as
+//     before; the releases registered until then still run.
 //   - Defaults: an absent retained EVSE owner registers no release; a driver
 //     that is not running is logged and is not a process failure.
 //   - Shutdown: every release joins one named sequence in acquisition order
@@ -123,8 +120,6 @@ type gatewayProcessShell struct {
 	bindings            *managedSidecarBindings
 	control             *gatewayRuntimeControl
 	teslaHSCRetained    *teslaHSCRetainedOwner
-	eebusAdapter        *eebusRuntimeAdapter
-	eebusAdminHandler   http.HandlerFunc
 	semregHost          *gatewayHost
 	adapterStatus       adapterInstanceStatus
 	heatingPublication  *ownedHeatingPublication
@@ -260,11 +255,6 @@ func (shell *gatewayProcessShell) acquireEvidenceAndState() error {
 }
 
 func (shell *gatewayProcessShell) acquireDriverAndControl() error {
-	// Earlier builds created the eeBUS operator MCP socket inside the eeBUS
-	// state root, whose store rejects any entry it does not own. Clear that
-	// one stale socket before any eeBUS resource opens.
-	shell.acquire("stale eeBUS operator socket clean-up")
-	clearLegacyEEBusOperatorSocket(eebusEnabledStateRoot(*shell.cfg))
 	// Construct the managed sidecars before opening any driver resource.
 	// Driver-local construction failure is retained as categorical state and
 	// never promoted to process failure.
@@ -311,6 +301,7 @@ func (shell *gatewayProcessShell) acquireDriverAndControl() error {
 	})
 	instanceView := shell.semregHost.bindPrimaryInstanceView(shell.primaryInstance.ID(), heatingStatusID, control.Service())
 	shell.portalConfig.primaryInstance = instanceView
+	shell.portalConfig.peerInstance = shell.peerInstanceStatus
 	if view, err := instanceView.Get(instanceView.ID()); err == nil && view.ObservedState != "RUNNING" {
 		log.Printf("eBUS driver not running at startup; continuing desired=%s state=%s reason=%s", view.DesiredState, view.ObservedState, view.Reason)
 	}
@@ -530,16 +521,5 @@ func (shell *gatewayProcessShell) acquireRetainedEVSEOwner() error {
 		}
 		return result
 	})
-	return nil
-}
-
-// acquireEEBusSurfaces creates the eeBUS adapter and admin handler over the
-// managed bindings. It runs
-// after the caller has composed the Portal catalog source and the M2M runtime.
-func (shell *gatewayProcessShell) acquireEEBusSurfaces() error {
-	shell.acquire("eeBUS adapter")
-	shell.eebusAdapter = &eebusRuntimeAdapter{managed: shell.bindings}
-	shell.acquire("eeBUS admin handler")
-	shell.eebusAdminHandler = http.HandlerFunc(shell.bindings.serveEEBusAdmin)
 	return nil
 }

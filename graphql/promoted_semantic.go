@@ -1,6 +1,14 @@
 package graphql
 
-import "time"
+import (
+	"math/big"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+)
 
 // NewPromotedSemanticProvider composes a narrow, protocol-neutral overlay
 // over the established semantic provider. Existing non-null values always win.
@@ -16,40 +24,290 @@ type promotedSemanticProvider struct {
 	overlay func() PromotedSemanticOverlay
 }
 
-// ClonePromotedSemanticOverlay returns a detached snapshot suitable for
-// concurrent consumer reads. The overlay contains no protocol identities.
-func ClonePromotedSemanticOverlay(in PromotedSemanticOverlay) PromotedSemanticOverlay {
-	out := PromotedSemanticOverlay{DHW: clonePromotedDHW(in.DHW), System: clonePromotedSystem(in.System)}
-	if len(in.Zones) != 0 {
-		out.Zones = make(map[string]PromotedZoneOverlay, len(in.Zones))
-		for id, zone := range in.Zones {
-			out.Zones[id] = clonePromotedZone(zone)
-		}
+// PromotedSemanticFromGraph reads the heating overlay from the published
+// snapshots of one driver instance. texts holds the native texts the instance
+// publishes beside its facts, by resource slot and then by name.
+//
+// Hot-water, outdoor and gateway values are read only when exactly one resource
+// supplies them. A zone is identified by the number in its zone_name text. The
+// instance publishes that text only for a zone the user labelled, so any other
+// zone takes its number from its place in the entity address order, where that
+// order and the known zones prove it. A zone whose number stays open, or one of
+// two zones with the same number, is left out, because its values could
+// otherwise reach another zone.
+func PromotedSemanticFromGraph(snapshots []semreg.Snapshot, texts map[string]map[string]string, known []Zone) PromotedSemanticOverlay {
+	graph := promotedGraph{
+		slots: map[semreg.DefinitionID][]promotedResource{},
+		facts: map[semreg.ResourceID]map[semreg.DefinitionID]*semreg.Value{},
+		texts: texts,
 	}
-	return out
+	for _, snapshot := range snapshots {
+		graph.add(snapshot)
+	}
+	var overlay PromotedSemanticOverlay
+	systems := graph.slots["resource.thermal_system"]
+	overlay.System.OutdoorTemperature = promotedCelsius(graph.only(systems, "thermal.measurement.outdoor_air_temperature"))
+	overlay.System.GatewayBrand = graph.onlyText(systems, "gateway_brand")
+	overlay.System.GatewayVendor = graph.onlyText(systems, "gateway_vendor")
+	if tanks := graph.slots["resource.domestic_hot_water"]; len(tanks) == 1 {
+		overlay.DHW.CurrentTempC = promotedCelsius(graph.fact(tanks[0], "thermal.measurement.dhw_temperature"))
+		overlay.DHW.TargetTempC = promotedCelsius(graph.fact(tanks[0], "thermal.setpoint.dhw_temperature_setpoint"))
+		overlay.DHW.OperatingMode = promotedToken(graph.fact(tanks[0], "thermal.mode.dhw"))
+		overlay.DHW.OperationModeChangeable = graph.flag(tanks[0], "mode_changeable")
+		overlay.DHW.OverrunActive = promotedOverrun(graph.only(systems, "thermal.overrun.one_time_dhw"))
+	}
+	zones := graph.slots["resource.zone"]
+	numbers := graph.zoneNumbers(zones, highestZoneNumber(known))
+	uses := map[uint64]int{}
+	for _, number := range numbers {
+		uses[number]++
+	}
+	for _, zone := range zones {
+		number := numbers[zone.id]
+		if number == 0 || uses[number] != 1 {
+			continue
+		}
+		item := PromotedZoneOverlay{
+			CurrentTempC:            promotedCelsius(graph.fact(zone, "thermal.measurement.air_temperature")),
+			TargetTempC:             promotedCelsius(graph.fact(zone, "thermal.setpoint.temperature_setpoint")),
+			OperatingMode:           promotedToken(graph.fact(zone, "thermal.mode.zone")),
+			OperationModeChangeable: graph.flag(zone, "mode_changeable"),
+		}
+		if graph.zoneName(zone) != "" {
+			label := "Zone " + strconv.FormatUint(number, 10)
+			item.SourceLabel = &label
+		}
+		if item == (PromotedZoneOverlay{}) {
+			continue
+		}
+		if overlay.Zones == nil {
+			overlay.Zones = map[string]PromotedZoneOverlay{}
+		}
+		overlay.Zones["zone-"+strconv.FormatUint(number, 10)] = item
+	}
+	return overlay
 }
 
-func clonePromotedZone(in PromotedZoneOverlay) PromotedZoneOverlay {
-	in.CurrentTempC = copyFloat(in.CurrentTempC)
-	in.TargetTempC = copyFloat(in.TargetTempC)
-	in.OperatingMode = copyString(in.OperatingMode)
-	in.OperationModeChangeable = copyBool(in.OperationModeChangeable)
-	in.SourceLabel = copyString(in.SourceLabel)
-	return in
+type promotedResource struct {
+	id   semreg.ResourceID
+	slot string
 }
-func clonePromotedDHW(in PromotedDHWOverlay) PromotedDHWOverlay {
-	in.CurrentTempC = copyFloat(in.CurrentTempC)
-	in.TargetTempC = copyFloat(in.TargetTempC)
-	in.OperatingMode = copyString(in.OperatingMode)
-	in.OperationModeChangeable = copyBool(in.OperationModeChangeable)
-	in.OverrunActive = copyBool(in.OverrunActive)
-	return in
+
+type promotedGraph struct {
+	slots map[semreg.DefinitionID][]promotedResource
+	facts map[semreg.ResourceID]map[semreg.DefinitionID]*semreg.Value
+	texts map[string]map[string]string
 }
-func clonePromotedSystem(in PromotedSystemOverlay) PromotedSystemOverlay {
-	in.OutdoorTemperature = copyFloat(in.OutdoorTemperature)
-	in.GatewayBrand = copyString(in.GatewayBrand)
-	in.GatewayVendor = copyString(in.GatewayVendor)
-	return in
+
+func (graph promotedGraph) add(snapshot semreg.Snapshot) {
+	for _, resource := range snapshot.Resources {
+		if resource.State == semreg.ResourceCurrent && resource.Anchor.Slot != nil {
+			graph.slots[resource.Kind] = append(graph.slots[resource.Kind], promotedResource{id: resource.ResourceID, slot: *resource.Anchor.Slot})
+		}
+	}
+	for _, envelope := range snapshot.Facts {
+		if len(envelope.Key.Dimensions) != 1 || envelope.Key.Dimensions[0].Value.Text == nil {
+			continue
+		}
+		var current []*semreg.Value
+		for _, candidate := range envelope.Candidates {
+			quality := candidate.Quality
+			if candidate.Value != nil && quality.Validity == semreg.ValidityGood &&
+				quality.Availability == semreg.AvailabilityAvailable && quality.Freshness == semreg.FreshnessFresh {
+				current = append(current, candidate.Value)
+			}
+		}
+		if len(current) != 1 {
+			continue
+		}
+		subject := semreg.ResourceID(*envelope.Key.Dimensions[0].Value.Text)
+		if graph.facts[subject] == nil {
+			graph.facts[subject] = map[semreg.DefinitionID]*semreg.Value{}
+		}
+		graph.facts[subject][envelope.Key.FactID] = current[0]
+	}
+}
+
+func (graph promotedGraph) fact(resource promotedResource, id semreg.DefinitionID) *semreg.Value {
+	return graph.facts[resource.id][id]
+}
+
+// only returns the value of a fact that exactly one of the resources has.
+func (graph promotedGraph) only(resources []promotedResource, id semreg.DefinitionID) *semreg.Value {
+	var found *semreg.Value
+	for _, resource := range resources {
+		value := graph.fact(resource, id)
+		if value == nil {
+			continue
+		}
+		if found != nil {
+			return nil
+		}
+		found = value
+	}
+	return found
+}
+
+func (graph promotedGraph) onlyText(resources []promotedResource, name string) *string {
+	var found *string
+	for _, resource := range resources {
+		text := graph.texts[resource.slot][name]
+		if text == "" {
+			continue
+		}
+		if found != nil {
+			return nil
+		}
+		found = &text
+	}
+	return found
+}
+
+func (graph promotedGraph) flag(resource promotedResource, name string) *bool {
+	switch graph.texts[resource.slot][name] {
+	case "true":
+		value := true
+		return &value
+	case "false":
+		value := false
+		return &value
+	}
+	return nil
+}
+
+func (graph promotedGraph) zoneName(zone promotedResource) string {
+	return graph.texts[zone.slot]["zone_name"]
+}
+
+// zoneNumbers returns the number of every zone that has a proven one. The
+// zones of a device are numbered in the order of their entity addresses, and a
+// zone without any value is not published. So the zones between two named ones
+// have a number only if they fill the gap exactly, and those after the last
+// named one only if they reach the highest known zone.
+func (graph promotedGraph) zoneNumbers(zones []promotedResource, highest uint64) map[semreg.ResourceID]uint64 {
+	type placedZone struct {
+		id      semreg.ResourceID
+		address []uint64
+		name    string
+	}
+	numbers := map[semreg.ResourceID]uint64{}
+	devices := map[string][]placedZone{}
+	for _, zone := range zones {
+		name := graph.zoneName(zone)
+		if number, ok := positiveNumber(name, "Zone "); ok {
+			numbers[zone.id] = number
+		}
+		if device, address, ok := entityAddress(zone.slot); ok {
+			devices[device] = append(devices[device], placedZone{zone.id, address, name})
+		}
+	}
+	for _, placed := range devices {
+		slices.SortFunc(placed, func(left, right placedZone) int { return slices.Compare(left.address, right.address) })
+		last, open := uint64(0), []placedZone(nil)
+		settle := func() {
+			for index, zone := range open {
+				// A name that is no zone number keeps its place but gives none.
+				if zone.name == "" {
+					numbers[zone.id] = last + uint64(index) + 1
+				}
+			}
+		}
+		for _, zone := range placed {
+			number := numbers[zone.id]
+			if number == 0 {
+				open = append(open, zone)
+				continue
+			}
+			if last+uint64(len(open))+1 == number {
+				settle()
+			}
+			last, open = number, nil
+		}
+		if last+uint64(len(open)) >= highest {
+			settle()
+		}
+	}
+	return numbers
+}
+
+// entityAddress splits the slot "<device>/entity/<n>.<n>" of an entity.
+func entityAddress(slot string) (string, []uint64, bool) {
+	const separator = "/entity/"
+	at := strings.LastIndex(slot, separator)
+	if at < 0 {
+		return "", nil, false
+	}
+	var address []uint64
+	for _, part := range strings.Split(slot[at+len(separator):], ".") {
+		value, err := strconv.ParseUint(part, 10, 64)
+		if err != nil {
+			return "", nil, false
+		}
+		address = append(address, value)
+	}
+	return slot[:at], address, true
+}
+
+func highestZoneNumber(zones []Zone) uint64 {
+	var highest uint64
+	for _, zone := range zones {
+		if number, ok := positiveNumber(zone.ID, "zone-"); ok {
+			highest = max(highest, number)
+		}
+	}
+	return highest
+}
+
+// positiveNumber reads the canonical positive number after the prefix.
+func positiveNumber(text, prefix string) (uint64, bool) {
+	number, ok := strings.CutPrefix(text, prefix)
+	if !ok {
+		return 0, false
+	}
+	value, err := strconv.ParseUint(number, 10, 32)
+	if err != nil || value == 0 || strconv.FormatUint(value, 10) != number {
+		return 0, false
+	}
+	return value, true
+}
+
+// promotedCelsius converts a kelvin quantity exactly before it rounds to the
+// GraphQL float.
+func promotedCelsius(value *semreg.Value) *float64 {
+	if value == nil || value.Quantity == nil || value.Quantity.Unit != "unit.kelvin" {
+		return nil
+	}
+	number := value.Quantity.Number
+	kelvin, ok := new(big.Rat).SetString(number.Coefficient + "e" + strconv.Itoa(int(number.Exponent10)))
+	if !ok {
+		return nil
+	}
+	celsius, _ := kelvin.Sub(kelvin, big.NewRat(27315, 100)).Float64()
+	return &celsius
+}
+
+func promotedToken(value *semreg.Value) *string {
+	if value == nil || value.Symbol == nil || !value.Symbol.Known {
+		return nil
+	}
+	token := value.Symbol.Token
+	return &token
+}
+
+func promotedOverrun(value *semreg.Value) *bool {
+	token := promotedToken(value)
+	if token == nil {
+		return nil
+	}
+	var active bool
+	switch *token {
+	case "active", "running":
+		active = true
+	case "inactive", "finished":
+	default:
+		return nil
+	}
+	return &active
 }
 
 func (p promotedSemanticProvider) Zones() []Zone {

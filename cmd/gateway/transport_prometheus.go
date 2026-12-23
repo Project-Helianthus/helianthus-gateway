@@ -1,6 +1,12 @@
 package main
 
-import ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
+import (
+	"context"
+
+	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
+)
 
 func modbusRuntimeTransportStatus(config ebusgateway.ModbusTCPConfig, started bool) ebusgateway.TransportRuntimeStatus {
 	status := ebusgateway.TransportRuntimeStatus{Protocol: ebusgateway.TransportRuntimeProtocolModbusTCP}
@@ -31,17 +37,47 @@ func retiredModbusRuntimeTransportStatus() ebusgateway.TransportRuntimeStatus {
 	}
 }
 
-// publishGatewayTransportRetirement records the final bounded status before
-// the control plane is closed. Native sidecar shutdown remains with its
-// existing defer owners.
-func publishGatewayTransportRetirement(store *ebusgateway.BusObservabilityStore, hasModbus bool, eebus *eebusRuntimeLifecycle) {
-	if store == nil {
-		return
+// peerTransportStatus is the transport status of the peer instance. revision
+// orders the updates: the store ignores one that is older than the last.
+func peerTransportStatus(instance runtimecontrol.DriverStatus, revision uint64) ebusgateway.TransportRuntimeStatus {
+	status := ebusgateway.TransportRuntimeStatus{
+		Protocol: ebusgateway.TransportRuntimeProtocol(peerMetricLabel), Revision: revision,
+		State:  ebusgateway.TransportRuntimeStateDegraded,
+		Reason: ebusgateway.TransportRuntimeReasonStartupFailed, Outcome: ebusgateway.TransportRuntimeOutcomeUnavailable,
 	}
-	if hasModbus {
-		store.SetTransportRuntimeStatus(retiredModbusRuntimeTransportStatus())
+	switch {
+	case !instance.Enabled:
+		status.State, status.Reason = ebusgateway.TransportRuntimeStateDisabled, ebusgateway.TransportRuntimeReasonNotConfigured
+	case instance.ObservedState == drivermanager.ObservedStarting:
+		status.State, status.Reason, status.Outcome = ebusgateway.TransportRuntimeStateStarting, ebusgateway.TransportRuntimeReasonNone, ebusgateway.TransportRuntimeOutcomePending
+	case instance.ObservedState == drivermanager.ObservedRunning:
+		status.State, status.Reason, status.Outcome = ebusgateway.TransportRuntimeStateReady, ebusgateway.TransportRuntimeReasonNone, ebusgateway.TransportRuntimeOutcomeAvailable
+	case instance.ObservedState == drivermanager.ObservedStopped:
+		status.State, status.Reason = ebusgateway.TransportRuntimeStateRetired, ebusgateway.TransportRuntimeReasonShutdown
 	}
-	if eebus != nil && eebus.Configured() {
-		eebus.PublishTransportRetirement()
+	return status
+}
+
+// observePeerTransport publishes the peer transport status now and after every
+// host lifecycle change, until the returned function is called.
+func (shell *gatewayProcessShell) observePeerTransport(ctx context.Context, store *ebusgateway.BusObservabilityStore) func() {
+	if !shell.semregHost.hasPeerInstance() {
+		store.SetTransportRuntimeStatus(peerTransportStatus(shell.peerStatus(), 0))
+		return func() {}
 	}
+	watchCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			catalog, changed := shell.semregHost.declarations.watch()
+			store.SetTransportRuntimeStatus(peerTransportStatus(shell.peerStatus(), uint64(catalog.Revision)))
+			select {
+			case <-watchCtx.Done():
+				return
+			case <-changed:
+			}
+		}
+	}()
+	return func() { cancel(); <-done }
 }

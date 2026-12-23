@@ -19,8 +19,9 @@ import (
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/eebusadmin"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/releasecheck"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/mdns"
 	"github.com/Project-Helianthus/helianthus-gateway/portal"
@@ -402,44 +403,43 @@ func TestRuntimeControlCharacterizationStatusSurfaces(t *testing.T) {
 // TestRuntimeControlCharacterizationPortalReadiness pins the readiness
 // projection and how Portal health/bootstrap expose it.
 func TestRuntimeControlCharacterizationPortalReadiness(t *testing.T) {
-	m71EndpointStateReset(t)
 	ready := func() string { return "READY" }
 	degraded := func() string { return "DEGRADED" }
 	cases := []struct {
 		name      string
 		proxy     func() string
-		snapshot  eebusRuntimeLifecycleSnapshot
+		status    runtimecontrol.DriverStatus
 		want      string
 		changesBy string
 	}{
-		{name: "eebus_disabled_no_proxy", snapshot: eebusRuntimeLifecycleSnapshot{State: eebusLifecycleDisabled},
+		{name: "eebus_disabled_no_proxy", status: runtimecontrol.DriverStatus{ObservedState: drivermanager.ObservedDisabled},
 			want:      `readiness={"process_readiness":"READY","http_readiness":"READY","proxy_readiness":"DISABLED","eebus_readiness":"DISABLED"} eebus_admin_capability=false eebus_admin_endpoint=""`,
 			changesBy: "1b durable control derives process/HTTP readiness from service state instead of constant READY"},
-		{name: "eebus_starting_proxy_degraded", proxy: degraded, snapshot: eebusRuntimeLifecycleSnapshot{State: eebusLifecycleStarting},
+		{name: "eebus_starting_proxy_degraded", proxy: degraded, status: runtimecontrol.DriverStatus{Enabled: true, ObservedState: drivermanager.ObservedStarting},
 			want:      `readiness={"process_readiness":"READY","http_readiness":"READY","proxy_readiness":"DEGRADED","eebus_readiness":"STARTING"} eebus_admin_capability=false eebus_admin_endpoint=""`,
 			changesBy: "1b durable control exposes STARTING as not-ready process readiness"},
-		{name: "eebus_running_proxy_ready", proxy: ready, snapshot: eebusRuntimeLifecycleSnapshot{State: eebusLifecycleRunning},
+		{name: "eebus_running_proxy_ready", proxy: ready, status: runtimecontrol.DriverStatus{Enabled: true, ObservedState: drivermanager.ObservedRunning},
 			want:      `readiness={"process_readiness":"READY","http_readiness":"READY","proxy_readiness":"READY","eebus_readiness":"READY"} eebus_admin_capability=true eebus_admin_endpoint="/eebus-admin"`,
 			changesBy: "1c bridge changes how eeBUS admin availability is gated"},
-		{name: "eebus_backoff_without_reason", proxy: ready, snapshot: eebusRuntimeLifecycleSnapshot{State: eebusLifecycleBackoff},
+		{name: "eebus_backoff_without_reason", proxy: ready, status: runtimecontrol.DriverStatus{Enabled: true, ObservedState: drivermanager.ObservedBackoff},
 			want:      `readiness={"process_readiness":"READY","http_readiness":"READY","proxy_readiness":"READY","eebus_readiness":"DEGRADED","eebus_degraded_reason":"UNKNOWN_STARTUP_FAILURE"} eebus_admin_capability=false eebus_admin_endpoint=""`,
 			changesBy: "1b durable control distinguishes BACKOFF from DEGRADED in readiness"},
-		{name: "eebus_degraded_with_reason", snapshot: eebusRuntimeLifecycleSnapshot{State: eebusLifecycleDegraded, DegradedReason: eebusadmin.EEBusDegradedReasonListenerUnavailable},
-			want:      `readiness={"process_readiness":"READY","http_readiness":"READY","proxy_readiness":"DISABLED","eebus_readiness":"DEGRADED","eebus_degraded_reason":"LISTENER_UNAVAILABLE"} eebus_admin_capability=false eebus_admin_endpoint=""`,
+		{name: "eebus_degraded_with_reason", status: runtimecontrol.DriverStatus{Enabled: true, ObservedState: drivermanager.ObservedFailed, Reason: drivermanager.ReasonConfigInvalid},
+			want:      `readiness={"process_readiness":"READY","http_readiness":"READY","proxy_readiness":"DISABLED","eebus_readiness":"DEGRADED","eebus_degraded_reason":"CONFIGURATION_INVALID"} eebus_admin_capability=false eebus_admin_endpoint=""`,
 			changesBy: "eeBUS degraded reason vocabulary changes"},
-		{name: "eebus_stopped", snapshot: eebusRuntimeLifecycleSnapshot{State: eebusLifecycleStopped},
+		{name: "eebus_stopped", status: runtimecontrol.DriverStatus{Enabled: true, ObservedState: drivermanager.ObservedStopped},
 			want:      `readiness={"process_readiness":"READY","http_readiness":"READY","proxy_readiness":"DISABLED","eebus_readiness":"DEGRADED","eebus_degraded_reason":"UNKNOWN_STARTUP_FAILURE"} eebus_admin_capability=false eebus_admin_endpoint=""`,
 			changesBy: "1b durable control reports an operator-stopped sidecar as STOPPED instead of DEGRADED"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			snapshot := tc.snapshot
+			peer := tc.status
 			proxy := tc.proxy
 			handler := portal.NewHandler(portal.Options{
 				GatewayVersion: "0.0.0-char",
 				BuildID:        "char-build",
 				EEBusAdminPath: "/eebus-admin",
-				Readiness:      func() portal.RuntimeReadiness { return projectGatewayReadiness(proxy, snapshot) },
+				Readiness:      func() portal.RuntimeReadiness { return projectGatewayReadiness(proxy, peer) },
 			})
 			health := httptest.NewRecorder()
 			handler.ServeHTTP(health, httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))

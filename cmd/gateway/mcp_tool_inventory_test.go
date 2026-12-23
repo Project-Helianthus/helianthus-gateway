@@ -240,7 +240,7 @@ func inventoryRegistrationCallCoverage(t *testing.T) {
 			"registerRuntimeControlMCPTools": {"RegisterRuntimeControlTools"},
 		},
 		"gateway_http_mcp_surface.go":      {"installGatewayHTTPMCPSurface": {"RegisterVaillantB503Tools"}},
-		"gateway_http_providers.go":        {"newHTTPControlPlaneProviders": {"newHTTPControlPlaneSemanticHandlers", "registerRuntimeControlMCPTools", "RegisterEEBusV1Provider", "RegisterEEBusV1CommandRouter", "RegisterModbusV1Tools", "SetBusObservabilityProvider", "SetWatchSummaryProvider"}},
+		"gateway_http_providers.go":        {"newHTTPControlPlaneProviders": {"newHTTPControlPlaneSemanticHandlers", "registerRuntimeControlMCPTools", "RegisterModbusV1Tools", "SetBusObservabilityProvider", "SetWatchSummaryProvider"}},
 		"semantic_snapshot_provider.go":    {"newHTTPControlPlaneSemanticHandlers": {"NewServer", "RegisterSemanticSnapshotTool"}},
 		"../../mcp/server_construction.go": {"NewServer": {"defaultServerTools", "RegisterEbusStandardTools"}},
 		"../../mcp/modbus_v1.go":           {"RegisterModbusV1Tools": {"registerTeslaFC100SummaryV1Tool", "registerTeslaHSCV1Tool", "registerTeslaWCVitalsV1Tool", "registerGrowattProtocolIIV1Tool", "registerOutBackAXSV1Tool", "registerFroniusSunSpecV1Tool", "registerHuaweiEMMAV1Tool", "registerHuaweiSmartLoggerV1Tool", "registerHuaweiSDongleV1Tool", "registerTeslaGen3EVSECurrentLimitV1Tool", "registerGrowattBMSRS485V202Tool", "registerGrowattStorageSemanticTool", "registerTeslaGen3EVSESemanticTool"}},

@@ -93,32 +93,6 @@ type GrowattBMSCANConfig struct {
 	StaleAfter time.Duration
 }
 
-type EEBusPairingWindowMode string
-
-const EEBusPairingWindowClosed EEBusPairingWindowMode = "closed"
-
-// EEBusConfig is the disabled-by-default configuration boundary for the eeBUS
-// runtime sidecar.
-type EEBusConfig struct {
-	Enabled            bool
-	ListenPort         uint16
-	Interfaces         []string
-	Subnets            []string
-	StateRoot          string
-	DiscoveryEnabled   bool
-	CertificatePath    string
-	PrivateKeyPath     string
-	TrustStorePath     string
-	RemoteSKIAllowlist []string
-	PairingWindowMode  EEBusPairingWindowMode
-	// OperatorSocketDir is the directory of the owner-only eeBUS operator MCP
-	// socket. Empty selects the default, the sibling "<StateRoot>-operator" of
-	// the state root, with a bounded fallback when that cannot be used. It is
-	// independent of the eeBUS runtime sidecar: it applies with eeBUS disabled
-	// too, because the operator MCP endpoint does not depend on the sidecar.
-	OperatorSocketDir string
-}
-
 // M2MGraphQLConfig configures the dedicated public M2M API listener. The field
 // and CLI prefix retain their pre-v1 name. The listener serves GraphQL only.
 // An all-zero value is disabled. Any partially populated value is rejected by
@@ -282,15 +256,6 @@ func (config M2MGraphQLConfig) Validate() error {
 	return nil
 }
 
-func DefaultEEBusConfig() EEBusConfig {
-	return EEBusConfig{
-		Interfaces:         []string{},
-		Subnets:            []string{},
-		RemoteSKIAllowlist: []string{},
-		PairingWindowMode:  EEBusPairingWindowClosed,
-	}
-}
-
 type WatchObserver interface {
 	Observe(key WatchKey) WatchObservation
 }
@@ -322,7 +287,6 @@ type Config struct {
 	GrowattBMSCANConfig      GrowattBMSCANConfig
 	GrowattPCSCANConfig      GrowattProjectCANConfig
 	GrowattLINKCANConfig     GrowattProjectCANConfig
-	EEBusConfig              EEBusConfig
 	M2MGraphQL               M2MGraphQLConfig
 	PortalPV                 PortalPVConfig
 	PortalStorage            PortalStorageConfig
@@ -473,7 +437,6 @@ func DefaultConfig() Config {
 			WriteTimeout: 5 * time.Second,
 			DialTimeout:  5 * time.Second,
 		},
-		EEBusConfig: DefaultEEBusConfig(),
 		BusConfig:   protocol.DefaultBusConfig(),
 		Providers:   vaillantproviders.Default(),
 		ScanOnStart: true,

@@ -1099,9 +1099,8 @@ func (h *handler) handleAPI(w http.ResponseWriter, r *http.Request, path string)
 		}
 		base := urls.base
 		streamEnabled := h.opts.ListRegistry != nil || h.opts.ListSemantic != nil || h.opts.ListProjections != nil
-		eebusAdminAvailable := h.opts.Readiness().EEBusReadiness == "READY"
 		eebusAdminPath := ""
-		if eebusAdminAvailable {
+		if h.opts.Readiness().EEBusReadiness == "READY" {
 			eebusAdminPath = urls.endpoint(h.opts.EEBusAdminPath)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -1129,7 +1128,7 @@ func (h *handler) handleAPI(w http.ResponseWriter, r *http.Request, path string)
 				// of section-l7-catalog, otherwise the bootstrap fetch
 				// surfaces a broken section. Codex P2 on PR #507.
 				"ebus_standard":    h.opts.EbusStandardServer != nil,
-				"eebus_admin":      eebusAdminAvailable,
+				"eebus_admin":      eebusAdminPath != "",
 				"semantic_pv":      h.opts.SemanticPVEnabled && h.opts.SemanticPV != nil,
 				"semantic_storage": h.opts.SemanticStorageEnabled && h.opts.SemanticStorage != nil,
 				"modbus_raw_read":  h.opts.RawModbusEnabled && h.opts.ModbusProvider != nil,
