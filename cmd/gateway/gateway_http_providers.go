@@ -50,7 +50,7 @@ func newHTTPControlPlaneProviders(
 	runtimeControl *gatewayRuntimeControl,
 ) (*httpControlPlaneProviders, error) {
 	sharedSemanticProvider := newGatewaySemanticSnapshotProvider(runtimeControl)
-	if err := installGatewaySemanticOperationRoute(builder, sharedSemanticProvider); err != nil {
+	if err := installGatewaySemanticOperationRoute(builder); err != nil {
 		return nil, err
 	}
 	queryHandler, snapshotHandler, subscriptionHandler, mcpServer, err := newHTTPControlPlaneSemanticHandlers(gateway, builder, hub, sharedSemanticProvider)
