@@ -679,6 +679,16 @@ type managedSidecarBindings struct {
 	sidecars *managedSidecars
 	// host serves the instances formed from the host records.
 	host *gatewayHost
+	// clock replaces the process clock of the current reads.
+	clock func() time.Time
+}
+
+// now is the clock that a current read consults after its cut.
+func (b *managedSidecarBindings) now() time.Time {
+	if b != nil && b.clock != nil {
+		return b.clock()
+	}
+	return time.Now()
 }
 
 func (b *managedSidecarBindings) hostTree() *tree.Tree {
@@ -806,21 +816,20 @@ func (p hostModbusMCPProvider) SemanticPVCurrent(ctx context.Context, profileID,
 	if _, err := p.ProfileObservation(ctx, profileID, sampleID); err != nil {
 		return mcp.SemanticPVCurrentResult{}, err
 	}
-	at := time.Now()
-	current, err := p.current(ctx, hostPVPack, managedSunSpecID, at)
+	current, err := p.current(ctx, hostPVPack, managedSunSpecID)
 	if err != nil {
 		return mcp.SemanticPVCurrentResult{}, err
 	}
-	return mcp.SemanticPVCurrentResult{Data: current, Evaluated: at.UTC().Format(time.RFC3339Nano)}, nil
+	return mcp.SemanticPVCurrentResult{Data: current, Evaluated: current.at.UTC().Format(time.RFC3339Nano)}, nil
 }
 
 func (p hostModbusMCPProvider) TeslaGen3EVSESemanticCurrent(ctx context.Context) (any, error) {
-	return p.current(ctx, hostEVSEPack, managedChargerID, time.Now())
+	return p.current(ctx, hostEVSEPack, managedChargerID)
 }
 
 // current is the publication of one instance.
-func (p hostModbusMCPProvider) current(ctx context.Context, pack contributionv1.PackRef, id runtimecontrol.DriverID, at time.Time) (hostSemanticCurrent, error) {
-	currents, err := hostSemanticCurrents(ctx, p.bindings.hostTree(), pack, at, managedInstanceAsset(id))
+func (p hostModbusMCPProvider) current(ctx context.Context, pack contributionv1.PackRef, id runtimecontrol.DriverID) (hostSemanticCurrent, error) {
+	currents, err := hostSemanticCurrents(ctx, p.bindings.hostTree(), pack, p.bindings.now, managedInstanceAsset(id))
 	if err != nil {
 		return hostSemanticCurrent{}, err
 	}
@@ -899,7 +908,7 @@ func (b *managedSidecarBindings) modbusTCPStarted() bool {
 }
 
 // semanticMetrics reads only the published host cut; it starts no native work.
-func (b *managedSidecarBindings) semanticMetrics(cfg ebusgateway.Config, at time.Time) []ebusgateway.SemanticMetricsDomain {
+func (b *managedSidecarBindings) semanticMetrics(cfg ebusgateway.Config) []ebusgateway.SemanticMetricsDomain {
 	var packs []contributionv1.PackRef
 	if cfg.ModbusTCPConfig.Enabled {
 		packs = append(packs, hostPVPack)
@@ -910,7 +919,7 @@ func (b *managedSidecarBindings) semanticMetrics(cfg ebusgateway.Config, at time
 	if cfg.PrometheusEVSEEnabled {
 		packs = append(packs, hostEVSEPack)
 	}
-	return hostSemanticDomains(context.Background(), b.hostTree(), packs, at)
+	return hostSemanticDomains(context.Background(), b.hostTree(), packs, b.now)
 }
 
 // shutdownError is read after the shared manager has joined its stop calls.

@@ -186,7 +186,7 @@ func bindGatewayComposedSurfaces(opened *gatewayHost, source catalogv1.SourceCap
 
 // managedInstanceCapture is the process hub with the assets of the managed
 // driver instances beside it. Those instances publish to the host, so their
-// assets are read from the host cut. CaptureServed stays the hub's own: the
+// assets are read from the host cut. CaptureServed reads the hub alone: the
 // scrape reads the host publications through the transport store.
 type managedInstanceCapture struct {
 	*semhub.Hub
@@ -250,7 +250,7 @@ func (c *managedInstanceCapture) Capture(ctx context.Context, ids []semreg.Asset
 		}
 	}
 	if len(fromHost) == 0 {
-		return c.Hub.Capture(ctx, ids, now)
+		return captureHubAssets(ctx, c.Hub, ids, now)
 	}
 	if len(ids) > 32 {
 		return semhub.CoherentCapture{}, &semreg.Error{ID: semreg.BoundsExceeded}
@@ -264,10 +264,10 @@ func (c *managedInstanceCapture) Capture(ctx context.Context, ids []semreg.Asset
 	sample := func() time.Time { at = now(); return at }
 	var capture semhub.CoherentCapture
 	if len(fromHub) != 0 {
-		capture, err = c.Hub.Capture(ctx, fromHub, sample)
+		capture, err = captureHubAssets(ctx, c.Hub, fromHub, sample)
 	} else {
 		sample()
-		capture.EvaluatedAt = semreg.TimePoint{UnixNanoseconds: semreg.Int64(strconv.FormatInt(at.UnixNano(), 10)), ClockID: "clock.utc", UncertaintyNS: "0"}
+		capture.EvaluatedAt = hostWallPoint(at)
 		capture.Metadata, err = packs.NewMetadataRegistry()
 	}
 	if err != nil {
@@ -284,45 +284,92 @@ func (c *managedInstanceCapture) Capture(ctx context.Context, ids []semreg.Asset
 		}
 		seen[id] = true
 		snapshot, ok := published[id]
-		asset, err := managedInstanceAssetAt(id, snapshot, ok, at)
-		if err != nil {
-			return semhub.CoherentCapture{}, err
-		}
-		capture.Assets = append(capture.Assets, asset)
+		capture.Assets = append(capture.Assets, managedInstanceAssetAt(id, snapshot, ok, at))
 	}
 	return capture, ctx.Err()
 }
 
+// CaptureServed is the hub's own read, with captureHubAssets' rule for a
+// publication that cannot be evaluated.
+func (c *managedInstanceCapture) CaptureServed(ctx context.Context, now func() time.Time) (semhub.CoherentCapture, error) {
+	capture, err := c.Hub.CaptureServed(ctx, now)
+	if semreg.ErrorIdentifier(err) != semreg.InvalidTime {
+		return capture, err
+	}
+	return captureEachHubAsset(ctx, c.Hub, c.Hub.AssetIDs(), now)
+}
+
+// captureHubAssets reads a hub selection in one capture. The hub refuses the
+// whole selection when the instant precedes one publication, which happens
+// after a backward step of the wall clock. Each asset is then read alone.
+func captureHubAssets(ctx context.Context, hub semanticHubCapture, ids []semreg.AssetID, now func() time.Time) (semhub.CoherentCapture, error) {
+	capture, err := hub.Capture(ctx, ids, now)
+	if semreg.ErrorIdentifier(err) != semreg.InvalidTime {
+		return capture, err
+	}
+	return captureEachHubAsset(ctx, hub, ids, now)
+}
+
+// captureEachHubAsset reads every asset at one instant and withholds only those
+// whose publication is later than it.
+func captureEachHubAsset(ctx context.Context, hub semanticHubCapture, ids []semreg.AssetID, now func() time.Time) (semhub.CoherentCapture, error) {
+	at := now()
+	metadata, err := packs.NewMetadataRegistry()
+	if err != nil {
+		return semhub.CoherentCapture{}, err
+	}
+	out := semhub.CoherentCapture{Metadata: metadata, EvaluatedAt: hostWallPoint(at)}
+	for _, id := range ids {
+		one, err := hub.Capture(ctx, []semreg.AssetID{id}, func() time.Time { return at })
+		switch {
+		case semreg.ErrorIdentifier(err) == semreg.InvalidTime:
+			out.Assets = append(out.Assets, semhub.CapturedAsset{AssetID: id, UnavailableReason: "semantic.read.reason.publication_withheld"})
+		case err != nil:
+			return semhub.CoherentCapture{}, err
+		default:
+			out.Assets = append(out.Assets, one.Assets...)
+		}
+	}
+	return out, nil
+}
+
+func hostWallPoint(at time.Time) semreg.TimePoint {
+	return semreg.TimePoint{UnixNanoseconds: semreg.Int64(strconv.FormatInt(at.UnixNano(), 10)), ClockID: "clock.utc", UncertaintyNS: "0"}
+}
+
 // managedInstanceAssetAt applies the admission rules of the hub to one host
-// publication. A stopped instance has no current source and is withdrawn.
-func managedInstanceAssetAt(id semreg.AssetID, snapshot semreg.Snapshot, published bool, at time.Time) (semhub.CapturedAsset, error) {
+// publication. A stopped instance has no current source and is withdrawn. A
+// publication that cannot be evaluated at the instant is withheld alone.
+func managedInstanceAssetAt(id semreg.AssetID, snapshot semreg.Snapshot, published bool, at time.Time) semhub.CapturedAsset {
 	asset := semhub.CapturedAsset{AssetID: id}
 	if !published {
 		asset.UnavailableReason = "semantic.read.reason.snapshot_unavailable"
-		return asset, nil
+		return asset
 	}
 	asset.SourceAdmitted = slices.ContainsFunc(snapshot.Sources, func(source semreg.SourceDescriptor) bool {
 		return source.State == semreg.SourceCurrent
 	})
 	if !asset.SourceAdmitted {
 		asset.UnavailableReason = "semantic.read.reason.source_unavailable"
-		return asset, nil
+		return asset
 	}
 	asset.ReadAdmitted = true
 	if asset.PublicAdmitted = publicEvidenceOnly(reflect.ValueOf(snapshot)); !asset.PublicAdmitted {
 		asset.UnavailableReason = "semantic.read.reason.publication_withheld"
-		return asset, nil
+		return asset
 	}
 	evaluationContext, err := hostEvaluationContext(snapshot, at)
 	if err != nil {
-		return semhub.CapturedAsset{}, err
+		asset.UnavailableReason = "semantic.read.reason.publication_withheld"
+		return asset
 	}
 	evaluation, err := semreg.EvaluateSnapshot(snapshot, evaluationContext)
 	if err != nil {
-		return semhub.CapturedAsset{}, err
+		asset.UnavailableReason = "semantic.read.reason.publication_withheld"
+		return asset
 	}
 	asset.Snapshot, asset.Evaluation = &snapshot, &evaluation
-	return asset, nil
+	return asset
 }
 
 // publicEvidenceOnly reports that every evidence reference in the value is

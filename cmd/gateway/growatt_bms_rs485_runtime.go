@@ -56,7 +56,7 @@ func (p hostModbusMCPProvider) GrowattStorageSemanticCurrent(ctx context.Context
 	if _, err := p.bindings.observeBattery(ctx); err != nil {
 		return nil, err
 	}
-	return p.current(ctx, hostStoragePack, managedGrowattID, time.Now())
+	return p.current(ctx, hostStoragePack, managedGrowattID)
 }
 
 // batteryCurrentRead is the typed storage read of the machine interface. A
@@ -68,7 +68,7 @@ func (b *managedSidecarBindings) batteryCurrentRead(ctx context.Context, asset s
 			return nil, false
 		}
 	}
-	return hostSemanticCurrentRead(b.hostTree, hostStoragePack)(ctx, asset)
+	return hostSemanticCurrentRead(b.hostTree, hostStoragePack, b.now)(ctx, asset)
 }
 
 // storageCurrentRead is the typed storage read of one configuration. The host

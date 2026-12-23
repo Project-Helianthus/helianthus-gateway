@@ -117,5 +117,5 @@ func (b *managedSidecarBindings) chargerCurrentRead(ctx context.Context, asset s
 			}
 		}
 	}
-	return hostSemanticCurrentRead(b.hostTree, hostEVSEPack)(ctx, asset)
+	return hostSemanticCurrentRead(b.hostTree, hostEVSEPack, b.now)(ctx, asset)
 }

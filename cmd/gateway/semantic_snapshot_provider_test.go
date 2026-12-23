@@ -891,13 +891,13 @@ func TestSharedReadsNameEveryManagedInstance(t *testing.T) {
 	// Evidence that is neither public nor metadata alone withholds the asset.
 	snapshot := *assets[charger].Snapshot
 	at := time.Now()
-	if got, err := managedInstanceAssetAt(charger, snapshot, true, at); err != nil || got.Snapshot == nil {
-		t.Fatalf("public publication = %+v, %v", got, err)
+	if got := managedInstanceAssetAt(charger, snapshot, true, at); got.Snapshot == nil {
+		t.Fatalf("public publication = %+v", got)
 	}
 	snapshot.Sources = slices.Clone(snapshot.Sources)
 	snapshot.Sources[0].RegistryEvidence.Access = semreg.EvidenceAccessAuthorized
 	snapshot.Sources[0].RegistryEvidence.Redaction = semreg.RedactionNone
-	if got, err := managedInstanceAssetAt(charger, snapshot, true, at); err != nil || got.Snapshot != nil || got.UnavailableReason != "semantic.read.reason.publication_withheld" {
-		t.Fatalf("restricted publication = %+v, %v", got, err)
+	if got := managedInstanceAssetAt(charger, snapshot, true, at); got.Snapshot != nil || got.UnavailableReason != "semantic.read.reason.publication_withheld" {
+		t.Fatalf("restricted publication = %+v", got)
 	}
 }

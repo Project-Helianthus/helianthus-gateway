@@ -75,11 +75,9 @@ func (p *hostSemanticSnapshotProvider) Capture(ctx context.Context, ids []semreg
 		case !ok:
 			input = rest[id]
 		default:
+			// One publication that cannot be evaluated does not fail the others.
 			evaluation, err := semhub.EvaluatePublication(snapshot, at)
-			if err != nil {
-				return nil, nil, err
-			}
-			if evaluation == nil {
+			if err != nil || evaluation == nil {
 				input.UnavailableReason = "semantic.read.reason.publication_withheld"
 				break
 			}
@@ -104,15 +102,14 @@ func (p *hostSemanticSnapshotProvider) captureOthers(ctx context.Context, ids []
 		return metadata, rest, p.now(), err
 	}
 	var at time.Time
-	hub := hubSemanticSnapshotProvider{hub: p.hub, now: func() time.Time {
+	capture, err := captureHubAssets(ctx, p.hub, ids, func() time.Time {
 		at = p.now()
 		return at
-	}}
-	metadata, inputs, err := hub.Capture(ctx, ids)
-	for _, input := range inputs {
+	})
+	for _, input := range metricInputs(capture.Assets) {
 		rest[input.AssetID] = input
 	}
-	return metadata, rest, at, err
+	return capture.Metadata, rest, at, err
 }
 
 // hostOmissionReason is the read reason of an asset that the host owns and does

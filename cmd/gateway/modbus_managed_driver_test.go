@@ -146,7 +146,7 @@ func h08OpenPV(t *testing.T) (*managedSidecarBindings, *gatewayPortalCatalogCont
 	bindings, contributions := h08OpenBindings(t, cfg, nil)
 	var asset string
 	m06Wait(t, func() bool {
-		currents, err := hostSemanticCurrents(context.Background(), bindings.hostTree(), hostPVPack, time.Now())
+		currents, err := hostSemanticCurrents(context.Background(), bindings.hostTree(), hostPVPack, time.Now)
 		if err != nil || len(currents) != 1 || len(currents[0].Snapshot.Facts) == 0 {
 			return false
 		}
@@ -392,7 +392,7 @@ func h08Published(t *testing.T, snapshot semreg.Snapshot) map[string]string {
 // unit, quality and freshness policy. The driver may publish more.
 func TestHostKeepsThePublishedPhotovoltaicValues(t *testing.T) {
 	bindings, _, _, _ := h08OpenPV(t)
-	currents, err := hostSemanticCurrents(context.Background(), bindings.hostTree(), hostPVPack, time.Now())
+	currents, err := hostSemanticCurrents(context.Background(), bindings.hostTree(), hostPVPack, time.Now)
 	if err != nil || len(currents) != 1 {
 		t.Fatalf("%d host publications: %v", len(currents), err)
 	}
@@ -414,7 +414,7 @@ func TestHostKeepsThePublishedPhotovoltaicValues(t *testing.T) {
 // own policy says so.
 func TestHostPhotovoltaicFactsAgeByTheirPolicy(t *testing.T) {
 	bindings, _, _, asset := h08OpenPV(t)
-	currents, err := hostSemanticCurrents(context.Background(), bindings.hostTree(), hostPVPack, time.Now())
+	currents, err := hostSemanticCurrents(context.Background(), bindings.hostTree(), hostPVPack, time.Now)
 	if err != nil || len(currents) != 1 {
 		t.Fatalf("%d host publications: %v", len(currents), err)
 	}
@@ -508,8 +508,7 @@ func TestScrapeKeepsTheRecordedPhotovoltaicSeries(t *testing.T) {
 		t.Fatal(err)
 	}
 	bindings, _, _, _ := h08OpenPV(t)
-	at := time.Now()
-	rendered := ebusgateway.RenderSemanticPrometheus(hostSemanticDomains(context.Background(), bindings.hostTree(), []contributionv1.PackRef{hostPVPack}, at), at)
+	rendered := ebusgateway.RenderSemanticPrometheus(hostSemanticDomains(context.Background(), bindings.hostTree(), []contributionv1.PackRef{hostPVPack}, time.Now), time.Now())
 	compared := 0
 	for _, metric := range []string{"helianthus_semantic_projection_available", "helianthus_semantic_projection_item", "helianthus_semantic_projection_loss", "helianthus_semantic_fact_state"} {
 		served := h08Series(rendered, metric)

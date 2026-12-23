@@ -834,13 +834,12 @@ func TestHostPhotovoltaicReachesEveryConsumer(t *testing.T) {
 	}
 
 	source := newGatewayPortalCatalogSource(contributions).(*gatewayPortalCatalogSource)
-	at := time.Now()
-	resources, _, diagnostics, err := source.CaptureDiagnostics(at)
+	resources, _, diagnostics, err := source.CaptureDiagnostics(time.Now)
 	if err != nil || len(resources) != 1 || len(diagnostics) != 0 || resources[0].Source.AssetID != asset || resources[0].ContributionDriverID != "pv.primary" {
 		t.Fatalf("resources=%d diagnostics=%+v err=%v", len(resources), diagnostics, err)
 	}
 
-	rendered := ebusgateway.RenderSemanticPrometheus(hostSemanticDomains(context.Background(), bindings.hostTree(), []contributionv1.PackRef{hostPVPack, hostStoragePack}, at), at)
+	rendered := ebusgateway.RenderSemanticPrometheus(hostSemanticDomains(context.Background(), bindings.hostTree(), []contributionv1.PackRef{hostPVPack, hostStoragePack}, time.Now), time.Now())
 	if !strings.Contains(rendered, `domain="pv"`) || !strings.Contains(rendered, "pv.ac.power") || strings.Contains(rendered, "storage.dc") {
 		t.Fatalf("metrics scrape = %s", rendered)
 	}
@@ -854,7 +853,7 @@ func TestHostPhotovoltaicReachesEveryConsumer(t *testing.T) {
 	m06Wait(t, func() bool {
 		return bindings.declarations().status(managedSunSpecID, ref, 0).ObservedState == drivermanager.ObservedStopped
 	})
-	if currents, err := hostSemanticCurrents(context.Background(), bindings.hostTree(), hostPVPack, time.Now()); err != nil || len(currents) != 0 {
+	if currents, err := hostSemanticCurrents(context.Background(), bindings.hostTree(), hostPVPack, time.Now); err != nil || len(currents) != 0 {
 		t.Fatalf("a stopped instance keeps %d current assets: %v", len(currents), err)
 	}
 }
@@ -863,7 +862,13 @@ func TestHostPhotovoltaicReachesEveryConsumer(t *testing.T) {
 // service and its read capability, behind the admitted charging descriptor.
 func portalSurfaceSource(t *testing.T, ids ...runtimecontrol.DriverID) *gatewayPortalCatalogSource {
 	t.Helper()
-	bindings := scriptedBindings(t, &scriptedDrivers{}, ids...)
+	return portalChargingSource(t, scriptedBindings(t, &scriptedDrivers{}, ids...))
+}
+
+// portalChargingSource reads one opened host behind the admitted charging
+// descriptor.
+func portalChargingSource(t *testing.T, bindings *managedSidecarBindings) *gatewayPortalCatalogSource {
+	t.Helper()
 	contributions, err := newGatewayPortalCatalogContributions()
 	if err != nil {
 		t.Fatal(err)
@@ -883,7 +888,7 @@ func TestHostPortalRowComesFromItsOwnInstance(t *testing.T) {
 	}{
 		"alone": {[]runtimecontrol.DriverID{managedChargerID}, 1}, "beside another": {[]runtimecontrol.DriverID{managedChargerID, other}, 1}, "another alone": {[]runtimecontrol.DriverID{other}, 0},
 	} {
-		resources, _, diagnostics, err := portalSurfaceSource(t, tc.ids...).CaptureDiagnostics(time.Now())
+		resources, _, diagnostics, err := portalSurfaceSource(t, tc.ids...).CaptureDiagnostics(time.Now)
 		if err != nil || len(resources) != tc.want || len(diagnostics) != 0 {
 			t.Fatalf("%s: resources=%d diagnostics=%+v err=%v", name, len(resources), diagnostics, err)
 		}
@@ -1756,4 +1761,227 @@ func pagePublishChunk(ctx context.Context, session driver.Session, kind semreg.D
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// overlapHost opens instances that publish only when the test asks. Its clock
+// stands one nanosecond after the newest publication and moves with no time of
+// its own, so the test alone decides what a read finds before its instant.
+type overlapHost struct {
+	t        *testing.T
+	bindings *managedSidecarBindings
+	held     time.Time
+}
+
+func newOverlapHost(t *testing.T, ids ...runtimecontrol.DriverID) *overlapHost {
+	t.Helper()
+	drivers := &scriptedDrivers{silent: map[runtimecontrol.DriverID]bool{}, methods: map[runtimecontrol.DriverID]map[string]scriptedMethod{}}
+	for _, id := range ids {
+		published := 0
+		drivers.silent[id] = true
+		drivers.methods[id] = map[string]scriptedMethod{"publish": func(ctx context.Context, session driver.Session, _ []byte) ([]byte, error) {
+			published++
+			state := &surfaceInstanceState{key: driver.InstanceKey(id), resourceID: "resource:surface:" + string(id)}
+			if published == 1 {
+				return []byte(`{}`), drivers.publish(ctx, session, state)
+			}
+			tx, err := session.Publisher().Begin(ctx)
+			if err != nil {
+				return nil, err
+			}
+			defer func() { _ = tx.Abort(ctx) }()
+			var batch semreg.PublicationBatch
+			surfacePublishCapability(&batch, semreg.ResourceID(state.resourceID), "binding:surface", gatewayPortalEVSEDescriptor().Fields[0], surfaceEvidence(fmt.Sprintf("activation %d %s", published, id)))
+			batch.ServiceUpserts, batch.CapabilityUpserts[0].Revision = nil, semreg.Uint64(fmt.Sprint(published))
+			if err := tx.Stage(batch); err != nil {
+				return nil, err
+			}
+			return []byte(`{}`), tx.Commit(ctx)
+		}}
+	}
+	h := &overlapHost{t: t, bindings: scriptedBindings(t, drivers, ids...)}
+	h.bindings.clock = h.now
+	return h
+}
+
+func (h *overlapHost) now() time.Time { return h.held }
+
+// publish makes one instance publish and returns the instant of that publication.
+func (h *overlapHost) publish(id runtimecontrol.DriverID) time.Time {
+	h.t.Helper()
+	if err := h.bindings.nativeRead(context.Background(), id, "publish", struct{}{}, &struct{}{}); err != nil {
+		h.t.Fatal(err)
+	}
+	filter := driver.Filter{Assets: []semreg.AssetID{managedInstanceAsset(id)}}
+	cut, err := h.bindings.hostTree().SemanticInput(filter).Capture(context.Background(), filter)
+	if err != nil || len(cut.Snapshots) != 1 {
+		h.t.Fatalf("%d publications: %v", len(cut.Snapshots), err)
+	}
+	var nanoseconds int64
+	if _, err := fmt.Sscan(string(cut.Snapshots[0].EvaluatedAt.UnixNanoseconds), &nanoseconds); err != nil {
+		h.t.Fatal(err)
+	}
+	at := time.Unix(0, nanoseconds)
+	if !at.After(h.held) {
+		h.t.Fatalf("the publication at %s does not follow %s", at, h.held)
+	}
+	h.held = at.Add(time.Nanosecond)
+	return at
+}
+
+func (h *overlapHost) portal() *gatewayPortalCatalogSource {
+	h.t.Helper()
+	source := portalChargingSource(h.t, h.bindings)
+	source.now = h.now
+	return source
+}
+
+// scrape renders the production store. before runs after the store took the
+// instant of the scrape and before it reads the host.
+func (h *overlapHost) scrape(before func()) string {
+	h.t.Helper()
+	cfg := ebusgateway.DefaultConfig()
+	cfg.PrometheusEVSEEnabled = true
+	store := ebusgateway.NewBusObservabilityStore(cfg)
+	wireSemanticMetricsProvider(store, cfg, h.bindings)
+	store.SetAdaptermuxDiagProvider(func() ebusgateway.AdaptermuxDiagSnapshot {
+		before()
+		return ebusgateway.AdaptermuxDiagSnapshot{}
+	})
+	return store.RenderPrometheus()
+}
+
+func (h *overlapHost) catalog(source catalogv1.SourceCapture, contributions *gatewayPortalCatalogContributions) catalogv1.Catalog {
+	h.t.Helper()
+	composer, err := contributions.composer(source)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	catalog, err := composer.Catalog()
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return catalog
+}
+
+// overlapPortalSource publishes after the composer took the instant of the
+// catalog and before the source reads the host.
+type overlapPortalSource struct {
+	*gatewayPortalCatalogSource
+	before func(requested time.Time)
+}
+
+func (s overlapPortalSource) Capture(at time.Time) (catalogv1.Capture, error) {
+	s.before(at)
+	return s.gatewayPortalCatalogSource.Capture(at)
+}
+
+// A publication that arrives between a request and its cut is served, or the
+// publication before it is; the read never fails for it.
+func TestHostReadsServeAPublicationThatOverlapsTheRequest(t *testing.T) {
+	t.Run("typed read", func(t *testing.T) {
+		h := newOverlapHost(t, managedChargerID)
+		h.publish(managedChargerID)
+		asset, reads := string(managedInstanceAsset(managedChargerID)), 0
+		// The clock is the only step between the request and the cut that a
+		// read could take too early.
+		h.bindings.clock = func() time.Time {
+			at := h.held
+			reads++
+			h.publish(managedChargerID)
+			return at
+		}
+		if raw, ok := h.bindings.chargerCurrentRead(context.Background(), asset); !ok || !strings.Contains(string(raw), asset) {
+			t.Fatalf("machine read = %s, %t", raw, ok)
+		}
+		if reads != 1 {
+			t.Fatalf("the clock was read %d times; want one instant", reads)
+		}
+	})
+	t.Run("metrics scrape", func(t *testing.T) {
+		h := newOverlapHost(t, managedChargerID)
+		text := h.scrape(func() { h.publish(managedChargerID) })
+		if !strings.Contains(text, "helianthus_semantic_projection_available{domain=\"evse\"} 1\n") {
+			t.Fatalf("scrape = %s", text)
+		}
+	})
+	t.Run("portal catalog", func(t *testing.T) {
+		h := newOverlapHost(t, managedChargerID)
+		source := h.portal()
+		catalog := h.catalog(overlapPortalSource{source, func(requested time.Time) {
+			if at := h.publish(managedChargerID); !at.After(requested) {
+				t.Errorf("the publication at %s does not follow the request at %s", at, requested)
+			}
+		}}, source.contributions)
+		if len(catalog.Resources) != 1 || catalog.Resources[0].Source.AssetID != string(managedInstanceAsset(managedChargerID)) {
+			t.Fatalf("resources = %+v", catalog.Resources)
+		}
+	})
+}
+
+// An asset whose publication is later than the instant of the read is reported
+// alone. A caller that names an earlier instant gets that answer on purpose.
+func TestHostReadsReportOneFailedAssetAlone(t *testing.T) {
+	const second = managedChargerID + ".second"
+	h := newOverlapHost(t, managedChargerID, second)
+	first := h.publish(managedChargerID)
+	named := h.held
+	h.publish(second)
+	h.held = named
+	charger, other := managedInstanceAsset(managedChargerID), managedInstanceAsset(second)
+
+	currents, err := hostSemanticCurrents(context.Background(), h.bindings.hostTree(), hostEVSEPack, h.now)
+	var failed *hostAssetFailure
+	if len(currents) != 1 || currents[0].Snapshot.AssetID != charger || !errors.As(err, &failed) || failed.asset != other || semreg.ErrorIdentifier(failed.err) != semreg.InvalidTime {
+		t.Fatalf("%d assets, %v", len(currents), err)
+	}
+	for asset, want := range map[semreg.AssetID]bool{charger: true, other: false} {
+		if _, ok := h.bindings.chargerCurrentRead(context.Background(), string(asset)); ok != want {
+			t.Errorf("machine read of %s = %t", asset, ok)
+		}
+	}
+
+	// The scrape keeps the domain while one of its assets can be evaluated. The
+	// catalog of a failed row has no row, and no error.
+	source := h.portal()
+	for _, tc := range []struct {
+		at     time.Time
+		domain string
+		rows   int
+	}{{named, "1", 1}, {first.Add(-time.Nanosecond), "0", 0}} {
+		h.held = tc.at
+		if text := h.scrape(func() {}); !strings.Contains(text, `helianthus_semantic_projection_available{domain="evse"} `+tc.domain+"\n") {
+			t.Errorf("the scrape with %d rows lacks availability %s", tc.rows, tc.domain)
+		}
+		if catalog := h.catalog(source, source.contributions); len(catalog.Resources) != tc.rows || len(catalog.Domains) != len(catalogv1.FivePacks) {
+			t.Errorf("%d resources in %d domains; want %d", len(catalog.Resources), len(catalog.Domains), tc.rows)
+		}
+		_, _, diagnostics, err := source.CaptureDiagnostics(h.now)
+		if err != nil || len(diagnostics) != 1-tc.rows || tc.rows == 0 && (diagnostics[0].AssetID != string(charger) || diagnostics[0].Reason != portalDropEvaluationFailed) {
+			t.Errorf("diagnostics = %+v, %v", diagnostics, err)
+		}
+	}
+	h.held = named
+
+	// The process hub publishes later still, so its asset fails as well.
+	reads := newSharedInstanceReads(t, h.bindings)
+	provider := reads.providers.sharedSemanticProvider
+	provider.now = h.now
+	assets := reads.read(t, true)
+	if assets[charger].Snapshot == nil {
+		t.Errorf("the charger is %q beside failed assets", assets[charger].UnavailableReason)
+	}
+	for _, id := range []semreg.AssetID{other, reads.hubAsset} {
+		if got := assets[id]; got.Snapshot != nil || got.UnavailableReason != "semantic.read.reason.publication_withheld" {
+			t.Errorf("%s = %q", id, got.UnavailableReason)
+		}
+	}
+	// The same holds for the asset of any other hosted driver.
+	_, inputs, err := (&hostSemanticSnapshotProvider{hub: newTestSemanticHub(t), now: h.now}).Capture(context.Background(), []semreg.AssetID{charger, other})
+	if err != nil || len(inputs) != 2 || inputs[0].Snapshot == nil || inputs[1].Snapshot != nil || inputs[1].UnavailableReason != "semantic.read.reason.publication_withheld" {
+		t.Errorf("hosted read = %+v, %v", inputs, err)
+	}
+	served, supported, err := provider.captureServed(context.Background())
+	if err != nil || !supported || len(served.Assets) != 1 || served.Assets[0].UnavailableReason != "semantic.read.reason.publication_withheld" {
+		t.Errorf("hub scrape = %+v, %t, %v", served.Assets, supported, err)
+	}
 }

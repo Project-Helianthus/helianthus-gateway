@@ -55,6 +55,11 @@ built.
 - The host is captured first. The assets that it does not own are then read from
   the semantic hub in one capture. The complete request is evaluated at one
   instant, which is taken after the host capture.
+- An asset whose publication cannot be evaluated at that instant has the reason
+  `publication_withheld`. The other assets of the request keep their answer.
+- The typed current reads, the metrics scrape and the Portal rows take the host
+  capture first and then their instant, in `hostSemanticCurrents`. A publication
+  that arrives while a request starts is therefore never later than its instant.
 - An asset that neither of them owns keeps the reason `asset_unknown`. An asset
   that the host owns and that has no publication has the reason
   `source_unavailable`. A snapshot that names evidence which is not public has

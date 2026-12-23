@@ -75,9 +75,8 @@ func TestH08BatteryRecordCarriesEveryOption(t *testing.T) {
 }
 
 func TestSemanticPrometheusDomainsFollowEnabledConfiguration(t *testing.T) {
-	at := time.Unix(100, 0)
 	bindings := &managedSidecarBindings{}
-	if domains := bindings.semanticMetrics(ebusgateway.Config{}, at); len(domains) != 0 {
+	if domains := bindings.semanticMetrics(ebusgateway.Config{}); len(domains) != 0 {
 		t.Fatalf("disabled domains registered: %#v", domains)
 	}
 	// Each option selects its own domain.
@@ -86,7 +85,7 @@ func TestSemanticPrometheusDomainsFollowEnabledConfiguration(t *testing.T) {
 		"storage": {ModbusTCPConfig: ebusgateway.ModbusTCPConfig{GrowattBMSRS485: ebusgateway.GrowattBMSRS485Config{Enabled: true}}},
 		"evse":    {PrometheusEVSEEnabled: true},
 	} {
-		if domains := bindings.semanticMetrics(cfg, at); len(domains) != 1 || domains[0].Name != name || domains[0].Available {
+		if domains := bindings.semanticMetrics(cfg); len(domains) != 1 || domains[0].Name != name || domains[0].Available {
 			t.Fatalf("%s startup outage was not represented as unavailable: %#v", name, domains)
 		}
 	}

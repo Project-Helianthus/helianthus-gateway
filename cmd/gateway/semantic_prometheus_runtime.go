@@ -38,7 +38,18 @@ type hostSemanticCurrent struct {
 	Evaluation semreg.EvaluationView       `json:"evaluation"`
 	Selections []semreg.Selection          `json:"selections"`
 	Projection projection.ProjectionReport `json:"projection"`
+	at         time.Time
 }
+
+// hostAssetFailure is one asset of a cut that cannot be served at the instant
+// of the read. The other assets of the cut are not affected.
+type hostAssetFailure struct {
+	asset semreg.AssetID
+	err   error
+}
+
+func (f *hostAssetFailure) Error() string { return "asset " + string(f.asset) + ": " + f.err.Error() }
+func (f *hostAssetFailure) Unwrap() error { return f.err }
 
 func hostPackDomain(pack contributionv1.PackRef) string {
 	return pack.ID[strings.LastIndexByte(pack.ID, '.')+1:]
@@ -47,8 +58,14 @@ func hostPackDomain(pack contributionv1.PackRef) string {
 // hostSemanticCurrents reads the assets that publish a fact or a service of
 // the pack, in cut order; named assets limit the read to those. It reads one
 // cut and starts no native work.
-func hostSemanticCurrents(ctx context.Context, graphTree *tree.Tree, pack contributionv1.PackRef, at time.Time, assets ...semreg.AssetID) ([]hostSemanticCurrent, error) {
-	if graphTree == nil || at.IsZero() {
+//
+// The cut is taken first and now is called once after it, so a publication that
+// arrives while the read starts is never later than the instant. A caller that
+// names an instant passes a function that returns it. An asset that cannot be
+// evaluated is left out and joined to the error as a hostAssetFailure; the
+// other assets are returned beside that error.
+func hostSemanticCurrents(ctx context.Context, graphTree *tree.Tree, pack contributionv1.PackRef, now func() time.Time, assets ...semreg.AssetID) ([]hostSemanticCurrent, error) {
+	if graphTree == nil {
 		return nil, errHostSemanticUnavailable
 	}
 	filter := driver.Filter{Assets: assets}
@@ -56,7 +73,9 @@ func hostSemanticCurrents(ctx context.Context, graphTree *tree.Tree, pack contri
 	if err != nil {
 		return nil, err
 	}
+	at := now()
 	var out []hostSemanticCurrent
+	var failures []error
 	for _, snapshot := range cut.Snapshots {
 		if !slices.ContainsFunc(snapshot.Facts, func(envelope semreg.FactEnvelope) bool {
 			return string(envelope.Key.PackID) == pack.ID
@@ -65,21 +84,30 @@ func hostSemanticCurrents(ctx context.Context, graphTree *tree.Tree, pack contri
 		}) {
 			continue
 		}
-		evaluationContext, err := hostEvaluationContext(snapshot, at)
+		current, err := hostSemanticCurrentAt(snapshot, pack, at)
 		if err != nil {
-			return nil, err
+			failures = append(failures, &hostAssetFailure{asset: snapshot.AssetID, err: err})
+			continue
 		}
-		evaluation, err := semreg.EvaluateSnapshot(snapshot, evaluationContext)
-		if err != nil {
-			return nil, err
-		}
-		report, err := hostFactProjection(snapshot, pack)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, hostSemanticCurrent{Snapshot: snapshot, Evaluation: evaluation, Selections: []semreg.Selection{}, Projection: report})
+		out = append(out, current)
 	}
-	return out, nil
+	return out, errors.Join(failures...)
+}
+
+func hostSemanticCurrentAt(snapshot semreg.Snapshot, pack contributionv1.PackRef, at time.Time) (hostSemanticCurrent, error) {
+	evaluationContext, err := hostEvaluationContext(snapshot, at)
+	if err != nil {
+		return hostSemanticCurrent{}, err
+	}
+	evaluation, err := semreg.EvaluateSnapshot(snapshot, evaluationContext)
+	if err != nil {
+		return hostSemanticCurrent{}, err
+	}
+	report, err := hostFactProjection(snapshot, pack)
+	if err != nil {
+		return hostSemanticCurrent{}, err
+	}
+	return hostSemanticCurrent{Snapshot: snapshot, Evaluation: evaluation, Selections: []semreg.Selection{}, Projection: report, at: at}, nil
 }
 
 // hostEvaluationContext advances an aging coordinate by the wall time elapsed
@@ -278,9 +306,9 @@ func hostFactProjection(snapshot semreg.Snapshot, pack contributionv1.PackRef) (
 
 // hostSemanticCurrentRead is the typed current read of one pack: the asset the
 // caller names must publish that pack in the host cut.
-func hostSemanticCurrentRead(graphTree func() *tree.Tree, pack contributionv1.PackRef) func(context.Context, string) (json.RawMessage, bool) {
+func hostSemanticCurrentRead(graphTree func() *tree.Tree, pack contributionv1.PackRef, now func() time.Time) func(context.Context, string) (json.RawMessage, bool) {
 	return func(ctx context.Context, asset string) (json.RawMessage, bool) {
-		currents, err := hostSemanticCurrents(ctx, graphTree(), pack, time.Now(), semreg.AssetID(asset))
+		currents, err := hostSemanticCurrents(ctx, graphTree(), pack, now, semreg.AssetID(asset))
 		if err != nil || len(currents) != 1 {
 			return nil, false
 		}
@@ -292,13 +320,14 @@ func hostSemanticCurrentRead(graphTree func() *tree.Tree, pack contributionv1.Pa
 // hostSemanticDomains renders the configured packs for the scrape. A pack with
 // no published asset reports its projection as unavailable. Only the first
 // asset of a pack carries the projection record, so the per-domain
-// availability series stays single; the facts of every asset are rendered.
-func hostSemanticDomains(ctx context.Context, graphTree *tree.Tree, packs []contributionv1.PackRef, at time.Time) []ebusgateway.SemanticMetricsDomain {
+// availability series stays single; the facts of every asset are rendered. An
+// asset that cannot be evaluated has no series, and the others keep theirs.
+func hostSemanticDomains(ctx context.Context, graphTree *tree.Tree, packs []contributionv1.PackRef, now func() time.Time) []ebusgateway.SemanticMetricsDomain {
 	domains := make([]ebusgateway.SemanticMetricsDomain, 0, len(packs))
 	for _, pack := range packs {
 		name := hostPackDomain(pack)
-		currents, err := hostSemanticCurrents(ctx, graphTree, pack, at)
-		if err != nil || len(currents) == 0 {
+		currents, _ := hostSemanticCurrents(ctx, graphTree, pack, now)
+		if len(currents) == 0 {
 			domains = append(domains, ebusgateway.SemanticMetricsDomain{Name: name})
 			continue
 		}
