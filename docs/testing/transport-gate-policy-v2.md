@@ -7,7 +7,10 @@ eBUS part of the transport gate left the gateway with
 gateway's
 [scripts/transport_gate.sh](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/scripts/transport_gate.sh)
 keeps only the offline Modbus RTU part, reads no report and has no owner
-override, and the passive smoke gate is removed. The rest of this page records
+override, and the passive smoke gate is removed. The matrix runner is
+[`cmd/matrix-runner`](https://github.com/Project-Helianthus/helianthus-ebusgo/tree/main/cmd/matrix-runner)
+in `helianthus-ebusgo`, and its smoke command is
+[`scripts/adaptermux_v2_smoke.py`](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/scripts/adaptermux_v2_smoke.py). The rest of this page records
 the policy as it was applied. Its report form stays the `adaptermux-v2` form of
 the [hardware acceptance catalog](hardware-acceptance-catalog.md).
 
@@ -115,7 +118,8 @@ listed in `author-evidence/issue1378-matrix-v2/dependent-ticket-comments.md`.
 ## 4. Report format the gate checks
 
 `TRANSPORT_MATRIX_REPORT` points at the `index.json` written by
-`matrix-runner --suite adaptermux-v2`; when the session runs one hardware setup
+[`cmd/matrix-runner`](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/cmd/matrix-runner/README.md) of
+`helianthus-ebusgo`; when the session runs one hardware setup
 at a time, the filtered invocations share one output directory and session
 and the last one leaves the aggregated index (matrix page §7). Existing fields keep their meaning; the
 new fields are those proposed in §7 of the matrix page.

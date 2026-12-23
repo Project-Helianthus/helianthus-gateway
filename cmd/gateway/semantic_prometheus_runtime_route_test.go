@@ -117,8 +117,8 @@ func TestNativePointRouteComposedScrape(t *testing.T) {
 	}
 
 	families := composedInventoryFamilies(t)
-	if len(families) != 123 {
-		t.Fatalf("inventory families = %d; want 123", len(families))
+	if len(families) != 129 {
+		t.Fatalf("inventory families = %d; want 129", len(families))
 	}
 	for _, name := range composedExpositionFamilies(body) {
 		if _, ok := families[name]; !ok {

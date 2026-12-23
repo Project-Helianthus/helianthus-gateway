@@ -29,15 +29,22 @@ The [v2 matrix](../../matrix/M7-adaptermux-conformance-matrix.md),
 It has 173 cells: seven transports × 24 invariants, plus five compatibility
 cells. AD11, P03, P04 and P05 are retired in that form. The catalog includes every old
 T01–T88 transition mapping, its disposition, reason code, keeper cells and
-expected-failure disposition; AD10 additionally uses T13–T16 as proxy baselines
-and ENH-AD10 uses EBUSD-ES01. UART and PX cells have no T predecessor.
+expected-failure disposition; the mapping names T13–T16 as former proxy baselines
+of AD10, which no session runs, and ENH-AD10 uses EBUSD-ES01. UART and PX cells have no T predecessor.
 The `adaptermux-v2` form replaces the five range and twelve AD summary gates
 with 173 cells, retaining the other handoff gates except P03, P04 and P05
 (217 gates in total). That form is the active form. The `full88` form stays
 in the catalog as published history. The reader refuses a report of another form.
 
+The cells of the `adaptermux-v2` form are run by
+[`cmd/matrix-runner`](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/cmd/matrix-runner/README.md)
+of `helianthus-ebusgo` and judged by its smoke command
+[`scripts/adaptermux_v2_smoke.py`](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/scripts/adaptermux_v2_smoke.py).
+This catalog version still lists the PL-03 reservation; the runner's README
+states the inventory version it executes now.
+
 Full88 expected failures are classified separately in `full88_expected_failures`.
-Its four FULL88-XF categories enumerate the runner's 40 default cases and exact
+Its four FULL88-XF categories enumerate that form's 40 default cases and exact
 expectation reasons. An `xfail` record must supply the matching category and
 reason; custom runner overrides require a separately reviewed catalog update.
 These records are structurally valid but leave acceptance incomplete. Planned

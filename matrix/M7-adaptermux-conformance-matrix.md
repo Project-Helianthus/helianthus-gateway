@@ -4,12 +4,10 @@ Status: planning deliverable (b) and (c) of
 [#1378](https://github.com/Project-Helianthus/helianthus-gateway/issues/1378),
 following the operator steer of 2026-10-27 recorded on that issue. This page
 defines the schema of the matrix that replaces the 88-case transport matrix. It
-is not in force, claims no result and changes no code: until the new matrix has
-run once on hardware, the 88-case `TRANSPORT_MATRIX_REPORT` check, the
-AD01..AD12 block of [scripts/transport_gate.sh](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/scripts/transport_gate.sh)
-and the owner override citing
-[#1099](https://github.com/Project-Helianthus/helianthus-gateway/issues/1099)
-remain the gate. Companion pages:
+claims no result. The gateway no longer checks a matrix report, and no 88-case
+report is required
+([transport gate policy v2](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/testing/transport-gate-policy-v2.md)).
+Companion pages:
 
 - [M7-adaptermux-conformance-cell-map.md](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/matrix/M7-adaptermux-conformance-cell-map.md):
   where each of T01–T88 goes (deliverable a).
@@ -17,9 +15,13 @@ remain the gate. Companion pages:
   what the gate, the ship scripts and the override point at once this matrix has
   run (deliverable d).
 
-The AdapterMux lives in `helianthus-ebusgo`. The gateway no longer carries the
-matrix runner; the paths named below as plain text are those of the code this
-page was written from.
+The AdapterMux lives in `helianthus-ebusgo`, and so do the matrix runner
+[`cmd/matrix-runner`](https://github.com/Project-Helianthus/helianthus-ebusgo/tree/main/cmd/matrix-runner)
+and its smoke command
+[`scripts/adaptermux_v2_smoke.py`](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/scripts/adaptermux_v2_smoke.py).
+The runner's [README](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/cmd/matrix-runner/README.md)
+states its options, environment variables and current inventory. Other paths
+named below as plain text are those of the code this page was written from.
 
 ## 1. Shape of the product
 
@@ -166,10 +168,14 @@ The quoted assertion's "fairly" means this selection; a waiting external bid
 has no age limit and there is no fairness rotation.
 
 The smoke checks of these three cells also read AdapterMux series that the
-gateway does not publish yet
-(`cmd/matrix-runner/README.md`, smoke
-command). Until it does, each check ends with its own status and names the
-missing series, and the cell does not pass.
+gateway publishes on `/metrics`:
+`ebus_adaptermux_session_discontinuities_total`,
+`ebus_adaptermux_upstream_reconnects_total`,
+`ebus_adaptermux_contended_selections_total` and
+`ebus_adaptermux_retained_bids_total`
+([smoke command](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/cmd/matrix-runner/README.md#smoke-command)). When a
+candidate does not publish one of them, the check ends with its own status and
+names the missing series, and the cell does not pass.
 
 ## 4. Compatibility block
 
@@ -213,7 +219,7 @@ today's mux scope (no plain southbound, no local responder):
 | Cells | Count | Expected verdict |
 |---|---|---|
 | `ENS`, `ENH` × (AD01–AD03, AD06, AD10, PX01–PX04, PX12, CX01) | 22 | executed; `pass` expected |
-| `ENS`, `ENH` × (AD04, AD07, AD09) | 6 | executed; no `pass` until the gateway publishes the series their smoke checks read (§3, procedures) |
+| `ENS`, `ENH` × (AD04, AD07, AD09) | 6 | executed; `pass` expected; their smoke checks read series the gateway publishes (§3, procedures) |
 | `ENS`, `ENH` × PX05–PX08 | 8 | `planned` (PL-04) |
 | `ENS`, `ENH` × (AD05, AD08, AD12) | 6 | `planned` (PL-03) |
 | `ENS`, `ENH` × PX09–PX11 | 6 | `planned` (PL-02) |
@@ -229,10 +235,10 @@ happens after the proxy goes away: from the non-mux direct transports (the
 add-on's default transport is `enh` without the mux), from ebusd-tcp, and one
 last time from proxy deployments. The `AD10` cell of each southbound S pairs two
 compositions of the same bus in the same hardware setup: the configuration the
-mux replaces (`S-DS01`) and the mux (`S-AD01` workload). In the transition
-session the old-form proxy run with an ENH client leg on that southbound (T13,
-T14, T15, T16 for ENS, ENH, UDP-plain, TCP-plain) is attached as an additional
-replaced side. Each pair is compared with the record design of
+mux replaces (`S-DS01`) and the mux (`S-AD01` workload). No old-form proxy run
+is attached as a further replaced side, because no old-form case runs
+([policy page](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/testing/transport-gate-policy-v2.md#5-the-consolidated-session)).
+Each pair is compared with the record design of
 `development/ad10-migration-equivalence.md` in `helianthus-docs-ebus`: values,
 presence, types, units and lineage per semantic field, and MCP/GraphQL parity,
 as separate decisions; equal values with wrong provenance are not equivalence.
@@ -286,9 +292,14 @@ vocabulary and the conflict note of `development/ad01-ad12-evidence-index.md`;
 a status note at the top of `development/ad11-rollback-equivalence.md`; and a
 pairing note in `development/ad10-migration-equivalence.md`.
 
-## 7. matrix-runner case naming for 0.7 (proposal, not implemented)
+## 7. matrix-runner case naming for 0.7
 
-Current scheme, read from `internal/matrix` and
+This section is the proposal as it was written. `cmd/matrix-runner` of
+`helianthus-ebusgo` implements the suite, and its
+[README](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/cmd/matrix-runner/README.md) governs
+its flags, environment and inventory.
+
+Scheme at the time of the proposal, read from `internal/matrix` and
 `cmd/matrix-runner`: case IDs are an upper-case prefix
 and two digits (`T01`–`T88`, `P01`–`P06`); suites are `full88` (default) and
 `passive`; expected-failure keys are upper-cased (`normalizeExpectedFailures`);
@@ -380,8 +391,8 @@ any more.
 
 The consolidated session on the 0.7 candidate
 ([#1099](https://github.com/Project-Helianthus/helianthus-gateway/issues/1099))
-is the last run of `full88` and the first run of `adaptermux-v2`, on the same
-hardware session and the same per-transport setups.
+runs `adaptermux-v2` only, on one hardware setup per transport. No `full88`
+report is part of it.
 
 ## 9. Open points
 

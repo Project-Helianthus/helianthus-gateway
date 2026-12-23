@@ -1,0 +1,16 @@
+## `/metrics` carries the adapter multiplexer's bus counters
+
+The eBUS driver now writes every `ebus_adaptermux_*` family in its own metrics text, and `/metrics` serves that text. The gateway's own renderer of those families is removed. The names, help texts and labels of the families published before do not change.
+
+Six counter families are new:
+
+- `ebus_adaptermux_session_discontinuities_total{session}`
+- `ebus_adaptermux_upstream_reconnects_total`
+- `ebus_adaptermux_contended_selections_total{winner}`
+- `ebus_adaptermux_retained_bids_total{result}`
+- `ebus_adaptermux_start_handoffs_total{initiator}`
+- `ebus_adaptermux_responder_events_total{event}`
+
+A family without a sample still has its `HELP` and `TYPE` lines. The `helianthus-ebusreg`, `helianthus-ebusgo` and `helianthus-semreg` requirements move with them.
+
+The hardware run sheets, the candidate handoff, the matrix pages and the acceptance catalog name the matrix runner `cmd/matrix-runner` and its smoke command in `helianthus-ebusgo`. The run sheet no longer requires an 88-case report, and the `AD10` proxy-side baseline that only its cases could produce is removed with it.

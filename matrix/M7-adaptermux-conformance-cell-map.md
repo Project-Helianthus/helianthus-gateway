@@ -3,21 +3,20 @@
 Status: planning deliverable (a) of
 [#1378](https://github.com/Project-Helianthus/helianthus-gateway/issues/1378),
 written against the operator steer of 2026-10-27 recorded on that issue. It
-maps every case of the current 88-case transport matrix to the conformance
+maps every case of the former 88-case transport matrix to the conformance
 matrix v2 defined in
 [M7-adaptermux-conformance-matrix.md](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/matrix/M7-adaptermux-conformance-matrix.md).
-No case below has a result, and nothing here retires a case from the gate in
-force: until the new matrix has run once on hardware, the 88-case
-`TRANSPORT_MATRIX_REPORT` check in
-[scripts/transport_gate.sh](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/scripts/transport_gate.sh), its AD01..AD12 block
-and the owner override that cites
-[#1099](https://github.com/Project-Helianthus/helianthus-gateway/issues/1099)
-stay as they are. The policy that later re-points them is
-[transport-gate-policy-v2.md](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/testing/transport-gate-policy-v2.md).
+No case below has a result. No old-form case runs any more and no 88-case
+report is required; this map records where the question of each old case went
+([transport-gate-policy-v2.md](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/testing/transport-gate-policy-v2.md)).
 
 The gateway no longer carries the AdapterMux, the matrix runner, the passive
-smoke gate or the report check; the paths named below as plain text are those of
-the code this map was written from.
+smoke gate or the report check. The matrix runner is
+[`cmd/matrix-runner`](https://github.com/Project-Helianthus/helianthus-ebusgo/tree/main/cmd/matrix-runner)
+in `helianthus-ebusgo`, with its smoke command
+[`scripts/adaptermux_v2_smoke.py`](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/scripts/adaptermux_v2_smoke.py).
+The paths named below as plain text are those of the code this map was written
+from.
 
 ## Source of the old cases
 
@@ -227,7 +226,7 @@ it leaves PL-01 a no-signal result there fails the gate.
 | `ENS-DS01`, `ENH-DS01`, `UDP-DS01`, `TCP-DS01` | T01–T04 (kept), plus the G leg of every T09–T88 case with that G |
 | `EBUSD-ES01` | T06 (kept); T05, T07, T08 (retired) |
 | `S-AD01`, `S-AD02`, `S-AD03` | the four T09–T24 cases with southbound S (T09/T13/T17/T21 for ENS, T10/T14/T18/T22 for ENH, T11/T15/T19/T23 for UDP-plain, T12/T16/T20/T24 for TCP-plain) |
-| `S-AD10` | T13, T14, T15, T16 as the additional proxy-side baseline for ENS, ENH, UDP-plain, TCP-plain, in the transition session only; outside it the replaced side is `S-DS01` |
+| `S-AD10` | T13, T14, T15, T16, the former proxy-side baseline for ENS, ENH, UDP-plain, TCP-plain, which no session runs; the replaced side is `S-DS01` |
 | `S-CX01`, `S-AD05`, `S-AD06`, `S-AD07` | the sixteen T25–T88 cases with southbound S |
 
 The UART-direct rows and the PX01–PX12 columns have no predecessor among
