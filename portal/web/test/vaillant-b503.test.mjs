@@ -2684,7 +2684,9 @@ test("VaillantB503Pane_uses_graphql_history_session_and_AD02_contract", async ()
 test("VaillantB503Pane_names_native_methods_and_no_graphql_field", async () => {
   const { source } = await loadShellSource();
   const { wire } = buildSandbox({ ...(await loadShellSource()), elements: new Map(), fetchImpl: () => {} });
-  const called = [...source.matchAll(/_callNativeMethod\(\s*"([^"]+)"/g)].map((match) => match[1]);
+  // The Explorer and standard-service pages call their own methods.
+  const called = [...source.matchAll(/_callNativeMethod\(\s*"([^"]+)"/g)].map((match) => match[1])
+    .filter((name) => !/^(explorer|standard)_/.test(name));
   assert.deepEqual([...new Set(called)].sort(), [...wire.locals].sort());
   // A method name appears only as the argument of the call, never in a query.
   for (const local of wire.locals) {

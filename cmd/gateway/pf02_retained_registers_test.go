@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -44,7 +46,15 @@ func TestPF02HostedRetainedRegisterReceipt(t *testing.T) {
 			}
 			ctx, client, before := pf02StartGateway(t, wire, scope.withController)
 			inventoryStarted := time.Now()
-			busNode, keys := pf02WaitForMethods(t, ctx, client, len(scope.wantPoints))
+			// The driver also registers a device node for the function module of the
+			// controller fixture, with the method and, as the module reports no
+			// serial number, without retained replies.
+			modules := 0
+			if scope.withController {
+				modules = 1
+			}
+			busNode, keys := pf02WaitForMethods(t, ctx, client, len(scope.wantPoints)+modules)
+			keys = pf02WithoutModules(t, ctx, client, keys, modules)
 			t.Logf("paginated method inventory took %s", time.Since(inventoryStarted))
 			readsStarted := time.Now()
 
@@ -193,6 +203,31 @@ func pf02WithdrawDuringSweep(ctx context.Context, wire *pf02Wire) (pf02WireActiv
 		return pf02WireActivity{}, fmt.Errorf("expected trailing symbols from the same arbitration: %+v -> %+v", withdrawn, drained)
 	}
 	return drained, nil
+}
+
+// pf02WithoutModules returns the keys of the other devices and requires the
+// given number of function module keys, none of which yields a retained row.
+func pf02WithoutModules(t *testing.T, ctx context.Context, client *http.Client, keys []driver.MemberKey, modules int) []driver.MemberKey {
+	t.Helper()
+	var others []driver.MemberKey
+	for _, key := range keys {
+		node := string(key.Node)
+		name, err := base64.RawURLEncoding.DecodeString(node[strings.LastIndexByte(node, '/')+1:])
+		if err != nil {
+			t.Fatalf("device node %q: %v", node, err)
+		}
+		if !bytes.Contains(name, []byte("native.function_module_")) {
+			others = append(others, key)
+			continue
+		}
+		if rows, _ := pf02CallRegisters(ctx, client, key, nil); len(rows) != 0 {
+			t.Fatalf("function module without a serial number returned %d retained rows", len(rows))
+		}
+	}
+	if len(keys)-len(others) != modules {
+		t.Fatalf("function module keys = %d, want %d: %v", len(keys)-len(others), modules, keys)
+	}
+	return others
 }
 
 func pf02WaitForMethods(t *testing.T, ctx context.Context, client *http.Client, want int) (driver.NodeID, []driver.MemberKey) {

@@ -6,12 +6,12 @@ github.com/Project-Helianthus/helianthus-canbusreg v0.0.0-20261215152211-d5f9d4a
 github.com/Project-Helianthus/helianthus-canbusreg v0.0.0-20261215152211-d5f9d4a0f521/go.mod h1:HirFB7eOw7goLqqWaElfXOW0/ajw6FiRH01YdVInDh4=
 github.com/Project-Helianthus/helianthus-canbusreg v0.0.0-20261223041636-789f0962f466 h1:1FJrV5niWz7hHSMdcyvkT67dOX6OmxJGvGxY7xy1Ehk=
 github.com/Project-Helianthus/helianthus-canbusreg v0.0.0-20261223041636-789f0962f466/go.mod h1:X57cYugepjrirLw70niEpX80qdRmtfoLONt6l3S0gEY=
-github.com/Project-Helianthus/helianthus-ebusgo v0.5.1-0.20261214191310-1c5b6086d997 h1:nla7G0JN43tGFqvLXO2N8m9CmhTEJyo3T3EMravQvYk=
-github.com/Project-Helianthus/helianthus-ebusgo v0.5.1-0.20261214191310-1c5b6086d997/go.mod h1:Qz5elrQ4VCJ+A/S63iYtu03l4CQHKMb18ZdyV09nfiw=
+github.com/Project-Helianthus/helianthus-ebusgo v0.5.1-0.20261223045851-748934c9cba3 h1:DQLdUHX0JK6HhfSk8FtMvGRb07d/vkOqI0suaCjNQ8E=
+github.com/Project-Helianthus/helianthus-ebusgo v0.5.1-0.20261223045851-748934c9cba3/go.mod h1:Qz5elrQ4VCJ+A/S63iYtu03l4CQHKMb18ZdyV09nfiw=
 github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261216052224-805edda55370 h1:Uj/CVcefVg59DjvbjGR3N7hGs1RBi3TDwnlsC34uivk=
 github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261216052224-805edda55370/go.mod h1:Hdmgor2yco2d+7mzebeBPd2lxgGIcxYb3PNe7bhJXHo=
-github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261222184945-e90e006c1861 h1:THbyjtGifyWh88PEBvga3+4SK5Cyr7sZk8ypsYdRTWM=
-github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261222184945-e90e006c1861/go.mod h1:E9cj4KCPsrRRC2YBGu9zGdfRSmDohxnAKIU6ebILbjU=
+github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261223100416-087c3e21af94 h1:1JgRSURQkMxM3U/EqY7TjN9EWc2qfZ9cEV8EHuRK5yo=
+github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261223100416-087c3e21af94/go.mod h1:dLZDBWhXroPK/2LWYp9SKBQAZYM90YtYgiBc2VFIBOA=
 github.com/Project-Helianthus/helianthus-eebus-go v0.7.1-helianthus.21.0.20261203081530-53f7a0275cd4 h1:YCTantfPJaELqQ4DTVYwXirWKa3Bs6EMNgCDKQln244=
 github.com/Project-Helianthus/helianthus-eebus-go v0.7.1-helianthus.21.0.20261203081530-53f7a0275cd4/go.mod h1:hDLBC/zLo5rGmybs4rsNSw9LEbU+92mf1jB8pDwEmR4=
 github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261222235014-45bf2390971f h1:ILtQb3cPxtZMCne2/vNf2TykztFL0t2MQ688UqgqOIQ=

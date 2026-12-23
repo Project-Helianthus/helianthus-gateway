@@ -768,17 +768,32 @@ const L7_DECODE_FRAME_TYPES = new Set([
   "controller_broadcast",
 ]);
 
+// The pages that a driver describes. A page is in the navigation while the
+// admitted catalog lists its member.
+const DRIVER_PAGES = [
+  { name: "explorer", section: "section-explorer", member: "explorer_scan_start" },
+  { name: "l7-catalog", section: "section-l7-catalog", member: "standard_services" },
+];
+const DRIVER_PAGE_POLL_INTERVAL_MS = 5000;
+
+// The message of a failed native call: a refusal carries a code and a message,
+// a failed read carries its text alone.
+function nativeFailure(reply) {
+  const failure = reply.errors[0];
+  return typeof failure === "string" ? failure : failure?.message || failure?.code || "request failed";
+}
+
+function decodeNativeJSON(text) {
+  return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(text), (c) => c.charCodeAt(0))));
+}
+
 // parsePBFilterValue validates an operator-entered PB filter string and
 // returns the trimmed raw token on success, or null on malformed input.
 //
-// Backend contract (portal/explorer_ebus_standard.go: parsePBSBByte) uses
-// smart detection:
+// The standard methods take numbers. Smart detection:
 //   - "0x" / "0X" prefix  → parse remainder as hex byte (0x00..0xFF)
 //   - otherwise           → parse as decimal byte (0..255)
-// This matches the MCP tool schema `{"type":"integer","minimum":0,"maximum":255}`
-// contract. Frontend MUST forward the operator's original token verbatim
-// (no Number() round-trip, which would lose the "0x" prefix and rewrite
-// "08" as "8", etc.).
+// The returned token is read with Number(), which follows the same rule.
 //
 // Shape check:
 //   - With 0x/0X prefix: 1–2 hex digits.
@@ -1497,14 +1512,11 @@ class PortalShell extends HTMLElement {
       clearInterval(this.pvInterval);
       this.pvInterval = undefined;
     }
-    if (this._explorerPollTimer) {
-      clearInterval(this._explorerPollTimer);
-      this._explorerPollTimer = undefined;
+    if (this.driverPagesInterval) {
+      clearInterval(this.driverPagesInterval);
+      this.driverPagesInterval = undefined;
     }
-    if (this._explorerSSE) {
-      this._explorerSSE.close();
-      this._explorerSSE = undefined;
-    }
+    this.stopExplorerFollow();
   }
 
   beginBootstrapLifecycle() {
@@ -1859,14 +1871,12 @@ class PortalShell extends HTMLElement {
     // services list fetch so the panel isn't empty. Subsequent clicks
     // require an explicit "Refresh Services" press — this mirrors how
     // the explorer section loads its device list lazily.
+    if (targetID === "section-explorer" && this._driverPages?.has("explorer")) {
+      void this.initExplorer();
+    }
     if (targetID === "section-l7-catalog" && !this._l7CatalogLoaded) {
-      // Skip auto-fetch when the ebus_standard capability is false —
-      // the sub-server is nil, so /api/v1/ebus-standard/services would
-      // 404. Codex P2 on PR #507. The nav button is also disabled via
-      // applyCapabilityState, so this guard is defence-in-depth against
-      // bootstrap picking section-l7-catalog as firstEnabled and
-      // against programmatic activation.
-      if (this._capabilityEbusStandard === false) {
+      // Without a driver that describes the page there is nothing to read.
+      if (!this._driverPages?.has("l7-catalog")) {
         return;
       }
       this._l7CatalogLoaded = true;
@@ -2017,11 +2027,16 @@ class PortalShell extends HTMLElement {
       this._semanticGraphqlEndpoint = gqlEndpoint;
       this._portalRead = bootstrap.portal_read;
 	  this._portalCatalogEndpoint = bootstrapEndpoint(bootstrap?.endpoints?.portal_catalog);
+      this._subscriptionEndpoint = bootstrapEndpoint(bootstrap?.endpoints?.subscriptions);
 	  this.applyCapabilityState(capabilities);
 	  this.setNavState("pairing", Boolean(gqlEndpoint));
 	  this.setNavState("portal-catalog", Boolean(this._portalCatalogEndpoint));
 	  this.setPortalCatalogRefreshState(Boolean(this._portalCatalogEndpoint));
 	  void this.refreshPortalCatalog(this._portalCatalogEndpoint, lifecycleToken, lifecycleAbort);
+      if (this.driverPagesInterval) clearInterval(this.driverPagesInterval);
+      this.driverPagesInterval = this._portalCatalogEndpoint
+        ? setInterval(() => void this.refreshDriverPages(), DRIVER_PAGE_POLL_INTERVAL_MS)
+        : undefined;
 	  this.applyPVCapabilityState(capabilities);
       if (this._capabilitySemanticPV) {
         await this.refreshPV();
@@ -2164,11 +2179,6 @@ class PortalShell extends HTMLElement {
           ? "Issue builder ready. Fill fields and generate draft."
           : "Issue builder unavailable.";
       }
-      if (capabilities.explorer) {
-        if (!(await this.initExplorer(lifecycleToken, lifecycleAbort))) {
-          return;
-        }
-      }
       if (capabilities.semantic) {
         if (!isActive()) {
           return;
@@ -2199,18 +2209,10 @@ class PortalShell extends HTMLElement {
     this.setNavState("semantic", cap.semantic || cap.semantic_pv);
     this.setNavState("bus", cap.bus_observability);
     this.setNavState("projection", cap.projection);
-    this.setNavState("explorer", cap.explorer);
     this.setNavState("adapter", cap.semantic);
     this.setNavState("timeline", cap.timeline || cap.provenance);
     this.setNavState("snapshots", cap.snapshots || cap.snapshot_diff);
     this.setNavState("issue-builder", cap.issue_builder);
-    // L7 Standard Catalog nav button (M5_PORTAL). Gated by the
-    // backend `ebus_standard` capability flag so that when the
-    // sub-server is nil, the button is disabled and the section
-    // is not auto-activated (which would surface a 404 fetch).
-    // Codex P2 on PR #507.
-    this.setNavState("l7-catalog", cap.ebus_standard);
-    this._capabilityEbusStandard = Boolean(cap.ebus_standard);
     // Vaillant B503 nav — stays enabled whenever the pane exists so the
     // operator can navigate in and see an unavailable/placeholder state
     // surfaced from the GraphQL vaillant_capabilities query. If the whole
@@ -2456,6 +2458,7 @@ class PortalShell extends HTMLElement {
       const catalog = payload?.data?.portalCatalogV1;
       if (Array.isArray(payload?.errors) || !validatePortalCatalog(catalog)) throw new Error("invalid portal catalog");
       if (!isCurrent()) return false;
+      this.applyDriverPages(catalog);
       this._portalCatalogResourceIndex = undefined;
       this._portalCatalogEvidencePage = 0;
       if (!this._renderPortalCatalog(catalog, body)) {
@@ -2475,6 +2478,58 @@ class PortalShell extends HTMLElement {
         this._portalCatalogRequestAbort = undefined;
         body.setAttribute("aria-busy", "false");
       }
+    }
+  }
+
+  // Reads the catalog for the driver pages alone, so that a page follows its
+  // driver while the Catalog section keeps its place. A failed read leaves the
+  // navigation as it is.
+  async refreshDriverPages(lifecycleToken = this.bootstrapLifecycleToken, lifecycleAbort = this.bootstrapLifecycleAbort) {
+    const endpoint = this._portalCatalogEndpoint;
+    if (!endpoint) return;
+    const requestAbort = beginPortalCatalogRequestAbort(lifecycleAbort);
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ operationName: "PortalCatalogV1", variables: {} }),
+        signal: requestAbort.controller.signal,
+      });
+      const payload = await response.json();
+      const catalog = payload?.data?.portalCatalogV1;
+      if (!response.ok || Array.isArray(payload?.errors) || !validatePortalCatalog(catalog)) return;
+      if (this.isActiveBootstrapLifecycle(lifecycleToken, lifecycleAbort)) this.applyDriverPages(catalog);
+    } catch {
+      // The next read tries again.
+    } finally {
+      requestAbort.cleanup();
+    }
+  }
+
+  applyDriverPages(catalog) {
+    const members = new Set();
+    for (const descriptor of Array.isArray(catalog?.descriptors) ? catalog.descriptors : []) {
+      for (const diagnostic of Array.isArray(descriptor?.diagnostics) ? descriptor.diagnostics : []) {
+        members.add(diagnostic?.member_id);
+      }
+    }
+    const previous = this._driverPages || new Set();
+    const served = new Set(DRIVER_PAGES.filter((page) => members.has(page.member)).map((page) => page.name));
+    this._driverPages = served;
+    for (const page of DRIVER_PAGES) {
+      const button = this.querySelector(`[data-role="nav-${page.name}"]`);
+      if (button) button.hidden = !served.has(page.name);
+      this.setNavState(page.name, served.has(page.name));
+    }
+    const gone = DRIVER_PAGES.filter((page) => previous.has(page.name) && !served.has(page.name));
+    if (gone.length === 0) return;
+    // What a page showed belonged to the instance that has stopped.
+    this._nativeMethodKeys = undefined;
+    if (gone.some((page) => page.name === "explorer")) this.clearExplorer();
+    if (gone.some((page) => page.name === "l7-catalog")) this._l7CatalogLoaded = false;
+    if (gone.some((page) => page.section === this._activeSectionTarget)) {
+      const first = this.querySelector("[data-nav-target]:not([disabled])");
+      if (first) this.activateSection(first.getAttribute("data-nav-target"));
     }
   }
 
@@ -3627,34 +3682,26 @@ class PortalShell extends HTMLElement {
     }
   }
 
-  async initExplorer(lifecycleToken = this.bootstrapLifecycleToken, lifecycleAbort = this.bootstrapLifecycleAbort) {
-    const isActive = () => this.isActiveBootstrapLifecycle(lifecycleToken, lifecycleAbort);
+  async initExplorer() {
     const deviceSelect = this.querySelector('[data-role="explorer-device"]');
-    if (!deviceSelect) {
-      return true;
-    }
+    if (!deviceSelect) return;
+    const kindSelect = this.querySelector('[data-role="explorer-kind"]');
+    const quickDiv = this.querySelector('[data-role="explorer-quick"]');
+    if (quickDiv) quickDiv.style.display = kindSelect?.value === "b509" ? "none" : "";
     try {
-      const res = await fetch("api/v1/registry/devices");
-      const payload = await res.json();
-      if (!isActive()) {
-        return false;
-      }
-      const devices = Array.isArray(payload.items) ? payload.items : [];
+      const listed = await this._readNativeAttribute("query.devices");
+      const devices = Array.isArray(listed) ? listed : [];
+      const selected = deviceSelect.value;
       deviceSelect.innerHTML = '<option value="">Select device...</option>' +
         devices.map((d) => {
           const addr = formatAddress(d.address);
           const name = escapeHtml(d.display_name || d.device_id || "unknown");
           return `<option value="${escapeHtml(String(d.address))}">${addr} ${name}</option>`;
         }).join("");
+      if (selected) deviceSelect.value = selected;
     } catch (err) {
-      if (!isActive()) {
-        return false;
-      }
       console.error("explorer: failed to load devices", err);
     }
-    const quickDiv = this.querySelector('[data-role="explorer-quick"]');
-    if (quickDiv) quickDiv.style.display = "";
-    return true;
   }
 
   async startExplorerScan() {
@@ -3669,6 +3716,8 @@ class PortalShell extends HTMLElement {
       return;
     }
     // Clear stale state from previous scan.
+    this.stopExplorerFollow();
+    this._explorerScan = undefined;
     this._explorerResults = [];
     const groupsDiv = this.querySelector('[data-role="explorer-groups"]');
     const resultsDiv = this.querySelector('[data-role="explorer-results"]');
@@ -3711,53 +3760,119 @@ class PortalShell extends HTMLElement {
       if (scanButton) scanButton.disabled = true;
       if (cancelButton) cancelButton.disabled = false;
       if (statusEl) statusEl.textContent = "Starting scan...";
-      const res = await fetch("api/v1/explorer/scans", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (!res.ok) {
-        const text = await res.text();
-        if (statusEl) statusEl.textContent = `Error: ${text}`;
-        if (scanButton) scanButton.disabled = false;
-        if (cancelButton) cancelButton.disabled = true;
+      const reply = await this._callNativeMethod("explorer_scan_start", body);
+      if (reply.errors) {
+        this.failExplorerScan(`Error: ${nativeFailure(reply)}`);
         return;
       }
-      this.startExplorerPolling();
+      await this.followExplorerScan();
     } catch (err) {
-      if (statusEl) statusEl.textContent = `Error: ${err.message}`;
-      if (scanButton) scanButton.disabled = false;
-      if (cancelButton) cancelButton.disabled = true;
+      this.failExplorerScan(`Error: ${err.message}`);
     }
   }
 
   async cancelExplorerScan() {
     const statusEl = this.querySelector('[data-role="explorer-status"]');
     try {
-      await fetch("api/v1/explorer/scans/current", { method: "DELETE" });
-      if (statusEl) statusEl.textContent = "Cancelled";
+      const reply = await this._callNativeMethod("explorer_scan_cancel", {});
+      if (statusEl) statusEl.textContent = reply.errors ? `Cancel error: ${nativeFailure(reply)}` : "Cancelled";
     } catch (err) {
       if (statusEl) statusEl.textContent = `Cancel error: ${err.message}`;
     }
   }
 
-  startExplorerPolling() {
-    this.stopExplorerPolling();
-    this._explorerPollFails = 0;
-    this._explorerPollTimer = setInterval(() => {
-      this.pollExplorerState();
-    }, 500);
-    this.pollExplorerState();
+  // Follows the scan through the driver's progress stream: first the scan as the
+  // driver holds it, then one event for each change.
+  async followExplorerScan() {
+    this.stopExplorerFollow();
+    const follow = {};
+    this._explorerFollow = follow;
+    const key = await this._nativeMethodKey("explorer_scan_progress", undefined, "stream");
+    if (this._explorerFollow !== follow) return;
+    const endpoint = bootstrapEndpoint(this._subscriptionEndpoint);
+    if (!endpoint) throw new Error("subscription endpoint unavailable");
+    if (!/^[a-z][a-z0-9_]*$/.test(key.namespace)) throw new Error("namespace has no GraphQL name");
+    const field = `${key.namespace}_subscribe`;
+    const params = new URLSearchParams({
+      sse: "1",
+      query: `subscription NativeStream($key: member_key_input!) { ${field}(key: $key) { native } }`,
+      variables: JSON.stringify({ key }),
+    });
+    const source = new EventSource(`${endpoint}?${params.toString()}`);
+    follow.source = source;
+    const current = () => this._explorerFollow === follow;
+    source.addEventListener("next", (message) => {
+      if (!current()) return;
+      try {
+        const result = JSON.parse(message.data);
+        const native = result?.data?.[field]?.native;
+        if (typeof native !== "string") throw new Error(result?.errors?.[0]?.message || "stream returned no event");
+        this.applyExplorerEvent(decodeNativeJSON(native));
+      } catch (err) {
+        this.failExplorerScan(`Error: ${err.message}`);
+      }
+    });
+    source.addEventListener("complete", () => {
+      if (current()) this.failExplorerScan("Progress stream ended");
+    });
+    source.addEventListener("error", () => {
+      if (!current()) return;
+      // A closed source does not reconnect; an open one repeats the retained scan.
+      if (source.readyState === 2) {
+        this.failExplorerScan("Progress stream failed (gateway unreachable)");
+        return;
+      }
+      const statusEl = this.querySelector('[data-role="explorer-status"]');
+      if (statusEl) statusEl.textContent = "Progress stream interrupted, reconnecting...";
+    });
   }
 
-  stopExplorerPolling() {
-    if (this._explorerPollTimer) {
-      clearInterval(this._explorerPollTimer);
-      this._explorerPollTimer = undefined;
+  stopExplorerFollow() {
+    this._explorerFollow?.source?.close();
+    this._explorerFollow = undefined;
+  }
+
+  failExplorerScan(message) {
+    this.stopExplorerFollow();
+    const statusEl = this.querySelector('[data-role="explorer-status"]');
+    const scanButton = this.querySelector('[data-role="explorer-scan"]');
+    const cancelButton = this.querySelector('[data-role="explorer-cancel"]');
+    if (statusEl) statusEl.textContent = message;
+    if (scanButton) scanButton.disabled = false;
+    if (cancelButton) cancelButton.disabled = true;
+  }
+
+  clearExplorer() {
+    this.failExplorerScan("Ready");
+    this._explorerScan = undefined;
+    this._explorerResults = [];
+    for (const role of ["explorer-progress", "explorer-groups", "explorer-results"]) {
+      const element = this.querySelector(`[data-role="${role}"]`);
+      if (element) element.style.display = "none";
     }
+    for (const role of ["explorer-quick-result", "explorer-serial-result"]) {
+      const element = this.querySelector(`[data-role="${role}"]`);
+      if (element) element.textContent = "";
+    }
+    const deviceSelect = this.querySelector('[data-role="explorer-device"]');
+    if (deviceSelect) deviceSelect.innerHTML = '<option value="">Select device...</option>';
   }
 
-  async pollExplorerState() {
+  // A step carries no lists, only what it added; every other event carries the
+  // whole scan.
+  applyExplorerEvent(event) {
+    if (event.event === "step") {
+      const { groups = [], results = [] } = this._explorerScan || {};
+      if (event.group_result) groups.push(event.group_result);
+      if (event.register_result) results.push(event.register_result);
+      this._explorerScan = { ...event, groups, results };
+    } else {
+      this._explorerScan = event;
+    }
+    this.renderExplorerScan(this._explorerScan);
+  }
+
+  renderExplorerScan(state) {
     const progressDiv = this.querySelector('[data-role="explorer-progress"]');
     const progressFill = this.querySelector('[data-role="explorer-progress-fill"]');
     const progressText = this.querySelector('[data-role="explorer-progress-text"]');
@@ -3767,56 +3882,35 @@ class PortalShell extends HTMLElement {
     const groupsDiv = this.querySelector('[data-role="explorer-groups"]');
     const groupsBody = this.querySelector('[data-role="explorer-groups-body"]');
     const resultsDiv = this.querySelector('[data-role="explorer-results"]');
-    const resultsBody = this.querySelector('[data-role="explorer-results-body"]');
     const resultCount = this.querySelector('[data-role="explorer-result-count"]');
-    try {
-      const res = await fetch("api/v1/explorer/scans/current");
-      const state = await res.json();
-      this._explorerPollFails = 0;
-      const phase = state.phase || "idle";
-      const progress = state.progress || {};
-      const pct = progress.percent || 0;
-      if (progressDiv) progressDiv.style.display = phase === "idle" ? "none" : "";
-      if (progressFill) progressFill.style.width = `${pct}%`;
-      if (progressText) progressText.textContent = `${pct}% — ${escapeHtml(progress.description || phase)}`;
-      if (statusEl) statusEl.textContent = `${phase} (${state.completed_reads || 0}/${state.total_reads || 0})`;
-      // Groups
-      const groups = state.groups || [];
-      if (groups.length > 0 && groupsDiv && groupsBody) {
-        groupsDiv.style.display = "";
-        groupsBody.innerHTML = groups.map((g) => {
-          return `<tr><td>0x${escapeHtml(g.group_hex)}</td><td>${g.exists ? "yes" : "no"}</td><td>${g.instanced ? "yes" : "-"}</td><td>${formatFixed(g.value, 2)}</td></tr>`;
-        }).join("");
-      }
-      // Results
-      this._explorerResults = state.results || [];
-      if (this._explorerResults.length > 0 && resultsDiv) {
-        resultsDiv.style.display = "";
-        if (resultCount) resultCount.textContent = `(${this._explorerResults.length} registers)`;
-        this.renderExplorerResults();
-      }
-      // Terminal state
-      const terminal = phase === "done" || phase === "cancelled" || phase === "error";
-      if (terminal) {
-        this.stopExplorerPolling();
-        if (scanButton) scanButton.disabled = false;
-        if (cancelButton) cancelButton.disabled = true;
-        if (phase === "error") {
-          if (statusEl) statusEl.textContent = `Error: ${state.error || "unknown"}`;
-        }
-      }
-    } catch (err) {
-      this._explorerPollFails = (this._explorerPollFails || 0) + 1;
-      console.error("explorer poll error", err);
-      if (this._explorerPollFails >= 10) {
-        this.stopExplorerPolling();
-        const statusEl = this.querySelector('[data-role="explorer-status"]');
-        const scanButton = this.querySelector('[data-role="explorer-scan"]');
-        const cancelButton = this.querySelector('[data-role="explorer-cancel"]');
-        if (statusEl) statusEl.textContent = "Poll failed (gateway unreachable)";
-        if (scanButton) scanButton.disabled = false;
-        if (cancelButton) cancelButton.disabled = true;
-      }
+    const phase = state.phase || "idle";
+    const progress = state.progress || {};
+    const pct = progress.percent || 0;
+    if (progressDiv) progressDiv.style.display = phase === "idle" ? "none" : "";
+    if (progressFill) progressFill.style.width = `${pct}%`;
+    if (progressText) progressText.textContent = `${pct}% — ${progress.description || phase}`;
+    if (statusEl) statusEl.textContent = `${phase} (${state.completed_reads || 0}/${state.total_reads || 0})`;
+    // Groups
+    const groups = state.groups || [];
+    if (groups.length > 0 && groupsDiv && groupsBody) {
+      groupsDiv.style.display = "";
+      groupsBody.innerHTML = groups.map((g) => {
+        return `<tr><td>0x${escapeHtml(g.group_hex)}</td><td>${g.exists ? "yes" : "no"}</td><td>${g.instanced ? "yes" : "-"}</td><td>${formatFixed(g.value, 2)}</td></tr>`;
+      }).join("");
+    }
+    // Results
+    this._explorerResults = state.results || [];
+    if (this._explorerResults.length > 0 && resultsDiv) {
+      resultsDiv.style.display = "";
+      if (resultCount) resultCount.textContent = `(${this._explorerResults.length} registers)`;
+      this.renderExplorerResults();
+    }
+    // Terminal state
+    if (phase === "done" || phase === "cancelled" || phase === "error") {
+      this.stopExplorerFollow();
+      if (scanButton) scanButton.disabled = false;
+      if (cancelButton) cancelButton.disabled = true;
+      if (phase === "error" && statusEl) statusEl.textContent = `Error: ${state.error || "unknown"}`;
     }
   }
 
@@ -3847,7 +3941,8 @@ class PortalShell extends HTMLElement {
     }
     const kind = kindSelect ? kindSelect.value : "b524";
     const target = deviceSelect.value;
-    const opcode = opcodeSelect ? opcodeSelect.value : "02";
+    const b509OpcodeSelect = this.querySelector('[data-role="explorer-b509-opcode"]');
+    const opcode = kind === "b509" ? b509OpcodeSelect?.value || "0d" : opcodeSelect?.value || "02";
     const group = this.querySelector('[data-role="explorer-quick-group"]')?.value || "00";
     const instance = this.querySelector('[data-role="explorer-quick-instance"]')?.value || "00";
     const addr = this.querySelector('[data-role="explorer-quick-addr"]')?.value || "0000";
@@ -3858,13 +3953,16 @@ class PortalShell extends HTMLElement {
     if (!isValidHex(addr, 4)) { if (resultEl) resultEl.textContent = "Invalid hex in RR/Addr field"; return; }
     try {
       if (resultEl) resultEl.textContent = "Reading...";
-      const params = new URLSearchParams({ target, opcode, group, instance, addr });
-      const endpoint = kind === "b509" ? "api/v1/explorer/read/b509" : "api/v1/explorer/read/b524";
-      const res = await fetch(`${endpoint}?${params.toString()}`);
-      const data = await res.json();
-      if (data.error) {
-        if (resultEl) resultEl.textContent = `Error: ${data.error}`;
+      const args = { kind, target: Number(target), opcode: parseInt(opcode, 16), addr: parseInt(addr, 16) };
+      if (kind === "b524") {
+        args.group = parseInt(group, 16);
+        args.instance = parseInt(instance, 16);
+      }
+      const reply = await this._callNativeMethod("explorer_read", args);
+      if (reply.errors) {
+        if (resultEl) resultEl.textContent = `Error: ${nativeFailure(reply)}`;
       } else {
+        const { data } = reply;
         const typeSelect = this.querySelector('[data-role="explorer-type-select"]');
         const type = typeSelect ? typeSelect.value : "exp";
         const decoded = explorerDecode(data.raw_hex, data.raw_len, type);
@@ -3882,15 +3980,13 @@ class PortalShell extends HTMLElement {
       if (resultEl) resultEl.textContent = "Select a device first";
       return;
     }
-    const targetHex = parseInt(deviceSelect.value, 10).toString(16).padStart(2, "0");
     try {
       if (resultEl) resultEl.textContent = "Reading...";
-      const res = await fetch(`api/v1/explorer/read/scanid?target=${targetHex}`);
-      const data = await res.json();
-      if (data.error) {
-        if (resultEl) resultEl.textContent = `Error: ${data.error}`;
+      const reply = await this._callNativeMethod("explorer_identification", { target: parseInt(deviceSelect.value, 10) });
+      if (reply.errors) {
+        if (resultEl) resultEl.textContent = `Error: ${nativeFailure(reply)}`;
       } else {
-        if (resultEl) resultEl.textContent = data.serial || "(empty)";
+        if (resultEl) resultEl.textContent = reply.data.serial || "(empty)";
       }
     } catch (err) {
       if (resultEl) resultEl.textContent = `Error: ${err.message}`;
@@ -4563,13 +4659,13 @@ class PortalShell extends HTMLElement {
             <button data-role="nav-semantic" data-nav-target="section-semantic" disabled><span class="nav-bullet"></span> Semantic</button>
             <button data-role="nav-bus" data-nav-target="section-bus" disabled><span class="nav-bullet"></span> Bus</button>
             <button data-role="nav-projection" data-nav-target="section-projection" disabled><span class="nav-bullet"></span> Projection</button>
-            <button data-role="nav-explorer" data-nav-target="section-explorer" disabled><span class="nav-bullet"></span> Explorer</button>
+            <button data-role="nav-explorer" data-nav-target="section-explorer" disabled hidden><span class="nav-bullet"></span> Explorer</button>
             <button data-role="nav-adapter" data-nav-target="section-adapter" disabled><span class="nav-bullet"></span> Adapter</button>
             <button data-role="nav-timeline" data-nav-target="section-timeline" disabled><span class="nav-bullet"></span> Timeline</button>
             <button data-role="nav-snapshots" data-nav-target="section-snapshots" disabled><span class="nav-bullet"></span> Snapshots</button>
             <button data-role="nav-issue-builder" data-nav-target="section-issue-builder" disabled><span class="nav-bullet"></span> Issue Builder</button>
             <button data-role="nav-portal-catalog" data-nav-target="section-portal-catalog" disabled><span class="nav-bullet"></span> Catalog</button>
-            <button data-role="nav-l7-catalog" data-nav-target="section-l7-catalog" disabled><span class="nav-bullet"></span> L7 Catalog</button>
+            <button data-role="nav-l7-catalog" data-nav-target="section-l7-catalog" disabled hidden><span class="nav-bullet"></span> L7 Catalog</button>
             <button data-role="nav-vaillant-b503" data-nav-target="section-vaillant-b503" disabled><span class="nav-bullet"></span> Vaillant B503</button>
 			<button data-role="nav-pairing" data-nav-target="section-pairing" disabled><span class="nav-bullet"></span> Pairing</button>
             <button data-role="nav-configuration" data-nav-target="section-configuration"><span class="nav-bullet"></span> Configuration</button>
@@ -4965,13 +5061,12 @@ class PortalShell extends HTMLElement {
     const body = this.querySelector('[data-role="l7-services-body"]');
     if (!body) return;
     try {
-      const resp = await fetch("api/v1/ebus-standard/services");
-      const env = await resp.json();
-      if (env && env.error) {
-        body.innerHTML = `<div class="error">${escapeHtml(env.error.code || "ERROR")}: ${escapeHtml(env.error.message || "")}</div>`;
+      const reply = await this._callNativeMethod("standard_services", {});
+      if (reply.errors) {
+        body.innerHTML = this._l7Failure(reply);
         return;
       }
-      const services = (env && env.data && env.data.services) || [];
+      const services = reply.data?.services || [];
       if (services.length === 0) {
         body.innerHTML = '<div class="muted-inline">No services in catalog.</div>';
         return;
@@ -4992,20 +5087,15 @@ class PortalShell extends HTMLElement {
   async refreshL7Commands(pb) {
     const body = this.querySelector('[data-role="l7-commands-body"]');
     if (!body) return;
-    // pb is forwarded verbatim (raw hex token like "ff", "0x10", "08").
-    // Backend parsePBSBHex parses the query value as hex-only. Any
-    // parse→reformat round-trip (Number(pb) then String()) would produce
-    // a decimal string and break the hex contract for every value where
-    // decimal ≠ hex (ui=ff → "255" → overflow; ui=10 → "10" → 0x10=16).
-    const qs = (pb === undefined || pb === null || pb === "") ? "" : `?pb=${encodeURIComponent(String(pb))}`;
+    // pb is the operator's checked token: decimal, or hex with a 0x prefix.
+    const args = (pb === undefined || pb === null || pb === "") ? {} : { pb: Number(pb) };
     try {
-      const resp = await fetch(`api/v1/ebus-standard/commands${qs}`);
-      const env = await resp.json();
-      if (env && env.error) {
-        body.innerHTML = `<div class="error">${escapeHtml(env.error.code || "ERROR")}: ${escapeHtml(env.error.message || "")}</div>`;
+      const reply = await this._callNativeMethod("standard_commands", args);
+      if (reply.errors) {
+        body.innerHTML = this._l7Failure(reply);
         return;
       }
-      const commands = (env && env.data && env.data.commands) || [];
+      const commands = reply.data?.commands || [];
       if (commands.length === 0) {
         body.innerHTML = '<div class="muted-inline">No commands match.</div>';
         return;
@@ -5032,13 +5122,12 @@ class PortalShell extends HTMLElement {
       return;
     }
     try {
-      const resp = await fetch(`api/v1/ebus-standard/command?id=${encodeURIComponent(id)}`);
-      const env = await resp.json();
-      if (env && env.error) {
-        body.innerHTML = `<div class="error">${escapeHtml(env.error.code || "ERROR")}: ${escapeHtml(env.error.message || "")}</div>`;
+      const reply = await this._callNativeMethod("standard_command", { id });
+      if (reply.errors) {
+        body.innerHTML = this._l7Failure(reply);
         return;
       }
-      const cmd = (env && env.data && env.data.command) || null;
+      const cmd = reply.data?.command || null;
       if (!cmd) {
         body.innerHTML = '<div class="muted-inline">Command not found.</div>';
         return;
@@ -5076,29 +5165,30 @@ class PortalShell extends HTMLElement {
     const output = this.querySelector('[data-role="l7-decode-output"]');
     const status = this.querySelector('[data-role="l7-decode-status"]');
     if (status) status.textContent = "Decoding...";
-    const params = new URLSearchParams();
+    const args = {};
     if (input) {
-      if (input.pb !== undefined && input.pb !== null && input.pb !== "") params.set("pb", String(input.pb));
-      if (input.sb !== undefined && input.sb !== null && input.sb !== "") params.set("sb", String(input.sb));
-      if (input.direction !== undefined && input.direction !== null) params.set("direction", String(input.direction));
-      if (input.frame_type !== undefined && input.frame_type !== null) params.set("frame_type", String(input.frame_type));
-      if (input.payload_hex !== undefined && input.payload_hex !== null) params.set("payload_hex", String(input.payload_hex));
+      for (const name of ["pb", "sb"]) {
+        if (input[name] !== undefined && input[name] !== null && input[name] !== "") args[name] = Number(input[name]);
+      }
+      for (const name of ["direction", "frame_type", "payload_hex"]) {
+        if (input[name] !== undefined && input[name] !== null) args[name] = String(input[name]);
+      }
     }
     try {
-      const resp = await fetch(`api/v1/ebus-standard/decode?${params.toString()}`);
-      const env = await resp.json();
-      if (env && env.error) {
-        if (status) status.textContent = `${env.error.code || "ERROR"}: ${env.error.message || ""}`;
+      const reply = await this._callNativeMethod("standard_decode", args);
+      if (reply.errors) {
+        const failure = reply.errors[0];
+        if (status) status.textContent = `${failure.code || failure.extensions?.code || "ERROR"}: ${nativeFailure(reply)}`;
         if (output) {
           // CRITICAL: user-controlled error.message is rendered via
           // textContent — never innerHTML. This is load-bearing XSS
           // hardening for the decode sandbox and is enforced by the
           // l7-catalog.test.mjs audit-log assertions.
-          output.textContent = env.error.message || String(env.error.code || "ERROR");
+          output.textContent = nativeFailure(reply);
         }
         return;
       }
-      const data = (env && env.data) || {};
+      const data = reply.data || {};
       if (status) status.textContent = `OK — ${data.command_id || "unknown command"} (${data.validity || "?"})`;
       if (output) {
         // The decode response contains raw_bytes + optional decoded_repr,
@@ -5121,6 +5211,11 @@ class PortalShell extends HTMLElement {
       if (status) status.textContent = `Error: ${err}`;
       if (output) output.textContent = String(err);
     }
+  }
+
+  _l7Failure(reply) {
+    const failure = reply.errors[0];
+    return `<div class="error">${escapeHtml(failure.code || failure.extensions?.code || "ERROR")}: ${escapeHtml(nativeFailure(reply))}</div>`;
   }
 
   // _l7SafetyClassLabel maps a safety_class open-enum value to a labeled
@@ -5197,12 +5292,14 @@ class PortalShell extends HTMLElement {
     return resp.json();
   }
 
-  // Finds the key of a native method by its local name. The tree is read from
-  // the installation root and then once for all driver instances, so the page
-  // knows neither a driver nor a path. A key outlives the driver's generation;
-  // it is kept until a call through it fails.
-  async _nativeMethodKey(local, options) {
-    const known = this._nativeMethodKeys?.get(local);
+  // Finds the key of a native member by its local name and kind. The tree is
+  // read from the installation root and then once for all driver instances, so
+  // the page knows neither a driver nor a path. A key outlives the driver's
+  // generation; it is kept until a call through it fails.
+  async _nativeMethodKey(local, options, kind = "method") {
+    const held = () => (kind === "method" ? this._nativeMethodKeys?.get(local)
+      : this._nativeMethodKeys && this._nativeOtherKeys?.get(`${kind} ${local}`));
+    const known = held();
     if (known) return known;
     const read = async (query, variables) => {
       const env = await this._gqlRequest(query, variables, options);
@@ -5212,27 +5309,54 @@ class PortalShell extends HTMLElement {
     const root = await read("query NativeInstances { tree_list { entries { node { descriptor { ref } } } } }");
     const refs = (root.tree_list?.entries || []).map((entry) => entry.node?.descriptor?.ref).filter(Boolean);
     const keys = new Map();
+    const others = new Map();
     const list = [];
     if (refs.length) {
-      const fields = refs.map((_, i) => `n${i}: tree_list(node: $n${i}) { entries { method { descriptor { withdrawn key { namespace instance node local } } } } }`);
+      const member = "descriptor { withdrawn key { namespace instance node local } }";
+      const fields = refs.map((_, i) => `n${i}: tree_list(node: $n${i}) { entries { method { ${member} } attribute { ${member} } stream { ${member} } } }`);
       const pages = await read(
         `query NativeMethods(${refs.map((_, i) => `$n${i}: String`).join(", ")}) { ${fields.join(" ")} }`,
         Object.fromEntries(refs.map((ref, i) => [`n${i}`, ref])),
       );
       for (const [i] of refs.entries()) {
         for (const entry of pages[`n${i}`]?.entries || []) {
-          const method = entry.method?.descriptor;
-          if (!method?.key || method.withdrawn) continue;
-          list.push(method.key);
-          if (!keys.has(method.key.local)) keys.set(method.key.local, method.key);
+          for (const entryKind of ["method", "attribute", "stream"]) {
+            const found = entry[entryKind]?.descriptor;
+            if (!found?.key || found.withdrawn) continue;
+            if (entryKind === "method") {
+              list.push(found.key);
+              if (!keys.has(found.key.local)) keys.set(found.key.local, found.key);
+            } else if (!others.has(`${entryKind} ${found.key.local}`)) {
+              others.set(`${entryKind} ${found.key.local}`, found.key);
+            }
+          }
         }
       }
     }
     this._nativeMethodKeys = keys;
+    this._nativeOtherKeys = others;
     this._nativeMethodList = list;
-    const key = keys.get(local);
+    const key = held();
     if (!key) throw new Error("no hosted driver serves this request");
     return key;
+  }
+
+  // Reads a native attribute and returns its JSON value.
+  async _readNativeAttribute(local, options) {
+    const key = await this._nativeMethodKey(local, options, "attribute");
+    if (!/^[a-z][a-z0-9_]*$/.test(key.namespace)) throw new Error("namespace has no GraphQL name");
+    const field = `${key.namespace}_read`;
+    const env = await this._gqlRequest(
+      `query NativeRead($key: member_key_input!) { ${field}(key: $key) { value { status encoded } } }`,
+      { key },
+      options,
+    );
+    const value = env?.data?.[field]?.value;
+    if (env?.errors?.length || typeof value?.encoded !== "string") {
+      this._nativeMethodKeys = undefined;
+      throw new Error(env?.errors?.[0]?.message || value?.status || "native attribute returned no value");
+    }
+    return decodeNativeJSON(value.encoded);
   }
 
   // Calls a native method and returns its JSON result as `data`, or its failure
@@ -5261,8 +5385,7 @@ class PortalShell extends HTMLElement {
       return { errors: env?.errors?.length ? env.errors : [{ message: "native method returned no result" }] };
     }
     if (typeof result.native !== "string") return { errors: [{ message: result.error || "native method failed" }] };
-    const data = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(result.native), (c) => c.charCodeAt(0))));
-    return { data, error: result.error };
+    return { data: decodeNativeJSON(result.native), error: result.error };
   }
 
   bindVaillantB503Events() {

@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"slices"
 
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/host"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
@@ -93,12 +96,125 @@ func (s gatewayPortalSurface) Publish(owner contributionv1.DriverGeneration, man
 	return s.contributions.PublishGeneration(owner, manifests)
 }
 
+// Withdraw removes the manifests of one published generation.
+func (s gatewayPortalSurface) Withdraw(owner contributionv1.DriverGeneration) bool {
+	return s.contributions != nil && s.contributions.WithdrawGeneration(owner)
+}
+
 // Snapshot returns the accepted and quarantined manifests.
 func (s gatewayPortalSurface) Snapshot() contributionv1.RegistrySnapshot {
 	if s.contributions == nil {
 		return contributionv1.RegistrySnapshot{}
 	}
 	return s.contributions.snapshot()
+}
+
+// driverPageDescriber is a driver factory that describes the Portal page of one
+// of its instances.
+type driverPageDescriber interface {
+	PortalContribution(driver.InstanceKey) ([]byte, error)
+}
+
+// driverPage is the Portal page of one hosted instance. owner is nil while
+// nothing is published; epoch and generation name the instance generation that
+// was last handled.
+type driverPage struct {
+	describer  driverPageDescriber
+	key        driver.InstanceKey
+	owner      *contributionv1.DriverGeneration
+	epoch      life.SourceEpoch
+	generation life.DriverGeneration
+}
+
+// followDriverPages publishes the page description of every running instance
+// whose factory offers one, and withdraws it when the instance stops. factories
+// are the drivers' own factories, without the host's wrappers. The returned
+// channel closes after ctx ends and every published page is withdrawn.
+func (opened *gatewayHost) followDriverPages(ctx context.Context, contributions *gatewayPortalCatalogContributions, factories []driver.Factory) <-chan struct{} {
+	done := make(chan struct{})
+	pages := map[life.InstanceID]*driverPage{}
+	if contributions != nil {
+		for _, instance := range opened.site.Runtime().Plan().Instances {
+			for _, factory := range factories {
+				describer, ok := factory.(driverPageDescriber)
+				if ok && slices.Contains(factory.Descriptor().Kinds, instance.Ref.Driver) {
+					pages[instance.Ref.ID()] = &driverPage{describer: describer, key: instance.Ref.Instance}
+					break
+				}
+			}
+		}
+	}
+	if len(pages) == 0 {
+		close(done)
+		return done
+	}
+	contributions.bindHostTree(opened.site.Tree())
+	surface := gatewayPortalSurface{contributions: contributions}
+	// The registry accepts only a later generation of one contributor, and the
+	// host's generation starts again with every new source epoch.
+	published := map[string]uint64{}
+	withdraw := func(page *driverPage) {
+		if page.owner != nil {
+			surface.Withdraw(*page.owner)
+			page.owner = nil
+		}
+	}
+	go func() {
+		defer close(done)
+		defer func() {
+			for _, page := range pages {
+				withdraw(page)
+			}
+		}()
+		for {
+			catalog, changed := opened.site.WatchLifecycleCatalog()
+			for _, status := range catalog.Drivers {
+				page := pages[status.InstanceID]
+				if page == nil {
+					continue
+				}
+				if status.ObservedState != life.ObservedRunning && status.ObservedState != life.ObservedDegraded {
+					withdraw(page)
+					page.epoch, page.generation = "", 0
+					continue
+				}
+				if status.Epoch == page.epoch && status.Generation == page.generation {
+					continue
+				}
+				withdraw(page)
+				page.epoch, page.generation = status.Epoch, status.Generation
+				owner, err := publishDriverPage(surface, page, published)
+				if err != nil {
+					log.Printf("portal page not published driver=%s: %v", status.InstanceID, err)
+					continue
+				}
+				page.owner = &owner
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-changed:
+			}
+		}
+	}()
+	return done
+}
+
+// publishDriverPage publishes the description of one running instance with the
+// generation of that instance.
+func publishDriverPage(surface gatewayPortalSurface, page *driverPage, published map[string]uint64) (contributionv1.DriverGeneration, error) {
+	document, err := page.describer.PortalContribution(page.key)
+	if err != nil {
+		return contributionv1.DriverGeneration{}, err
+	}
+	manifest, err := contributionv1.Decode(document)
+	if err != nil {
+		return contributionv1.DriverGeneration{}, err
+	}
+	id := manifest.Contributor.DriverID
+	owner := contributionv1.DriverGeneration{DriverID: id, Generation: max(published[id]+1, uint64(page.generation))}
+	published[id] = owner.Generation
+	return owner, surface.Publish(owner, []contributionv1.Manifest{manifest})
 }
 
 // gatewaySetupSurface calls a native procedure on an instance or transport

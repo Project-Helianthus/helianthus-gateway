@@ -16,6 +16,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
 import test from "node:test";
 
+import { driverNamespace, nativeGlobals } from "./driver-namespace-fixture.mjs";
+
 // AuditedElement wraps an element with setter intercepts for innerHTML and
 // textContent. Every assignment is recorded on the element's _audit array.
 // The property values remain directly readable so the SUT-under-test can
@@ -51,23 +53,6 @@ function makeAuditedElement(extra = {}) {
   return el;
 }
 
-function createDeferredResponse(payload) {
-  let resolve;
-  const promise = new Promise((res) => {
-    resolve = res;
-  });
-  return {
-    promise,
-    resolve() {
-      resolve({
-        ok: true,
-        status: 200,
-        json: async () => payload,
-      });
-    },
-  };
-}
-
 function flush() {
   return new Promise((resolve) => setImmediate(resolve));
 }
@@ -101,7 +86,7 @@ function buildSandbox({ source, sourcePath, elements, fetchImpl }) {
     clearTimeout,
     AbortController,
     URLSearchParams,
-    TextDecoder,
+    ...nativeGlobals,
     fetch: (url, init) => {
       fetchRequests.push({ url, init });
       return fetchImpl(url, init);
@@ -121,6 +106,7 @@ function buildSandbox({ source, sourcePath, elements, fetchImpl }) {
   shell.bindEvents = () => {};
   shell.querySelector = (selector) => elements.get(selector) || null;
   shell.querySelectorAll = () => [];
+  shell._graphqlEndpoint = "/graphql";
   return { shell, fetchRequests };
 }
 
@@ -132,34 +118,17 @@ test("L7 catalog services list renders via escapeHtml (safe) for catalog strings
   const elements = new Map([
     ["[data-role=\"l7-services-body\"]", servicesBody],
   ]);
-  const servicesResponse = createDeferredResponse({
-    meta: {
-      contract: { name: "helianthus-ebus-mcp", major: 1, minor: 0 },
-      consistency: { mode: "LIVE" },
-      data_hash: "a".repeat(64),
-    },
-    data: {
-      namespace: "ebus_standard",
-      catalog_version: "v-test",
-      services: [
-        { pb: 5, name: "identification", description: "Identify", command_count: 2 },
-      ],
-    },
-    error: null,
-  });
-  const { shell } = buildSandbox({
-    source,
-    sourcePath,
-    elements,
-    fetchImpl: () => servicesResponse.promise,
-  });
+  const driver = driverNamespace({ methods: { standard_services: () => ({
+    namespace: "fixture_standard",
+    catalog_version: "v-test",
+    services: [{ pb: 5, name: "identification", description: "Identify", command_count: 2 }],
+  }) } });
+  const { shell } = buildSandbox({ source, sourcePath, elements, fetchImpl: driver.fetch });
 
   assert.equal(typeof shell.refreshL7Services, "function",
     "PortalShell must expose refreshL7Services for the L7 catalog section");
-
-  const p = shell.refreshL7Services();
-  servicesResponse.resolve();
-  await p;
+  await shell.refreshL7Services();
+  assert.deepEqual(driver.calls, [{ local: "standard_services", args: {} }]);
 
   // Catalog tables use innerHTML (after escapeHtml). At least one innerHTML
   // assignment must have occurred on the services body.
@@ -181,44 +150,23 @@ test("L7 decode sandbox output uses textContent, never innerHTML, for user-contr
   ]);
 
   const xssHex = "3c7363726970743e616c6572742831293c2f7363726970743e"; // "<script>alert(1)</script>"
-  const decodeResponse = createDeferredResponse({
-    meta: {
-      contract: { name: "helianthus-ebus-mcp", major: 1, minor: 0 },
-      consistency: { mode: "LIVE" },
-      data_hash: "b".repeat(64),
-    },
-    data: {
-      namespace: "ebus_standard",
-      catalog_version: "v-test",
-      command_id: "cmd.decoded",
-      // Server echoes raw bytes + decoded repr containing literal script tag —
-      // the frontend must render this as plain text.
-      raw_bytes: [0x3c, 0x73, 0x63, 0x72, 0x69, 0x70, 0x74, 0x3e],
-      decoded_repr: "<script>alert(1)</script>",
-      validity: "catalog_identified",
-    },
-    error: null,
-  });
-
-  const { shell } = buildSandbox({
-    source,
-    sourcePath,
-    elements,
-    fetchImpl: () => decodeResponse.promise,
-  });
+  const driver = driverNamespace({ methods: { standard_decode: () => ({
+    namespace: "fixture_standard",
+    catalog_version: "v-test",
+    command_id: "cmd.decoded",
+    // The driver echoes raw bytes and a representation with a literal script
+    // tag; the page must render it as plain text.
+    raw_bytes: [0x3c, 0x73, 0x63, 0x72, 0x69, 0x70, 0x74, 0x3e],
+    decoded_repr: "<script>alert(1)</script>",
+    validity: "catalog_identified",
+  }) } });
+  const { shell } = buildSandbox({ source, sourcePath, elements, fetchImpl: driver.fetch });
 
   assert.equal(typeof shell.submitL7Decode, "function",
     "PortalShell must expose submitL7Decode for the decode sandbox");
-
-  const p = shell.submitL7Decode({
-    pb: 5,
-    sb: 4,
-    direction: "request",
-    frame_type: "addressed",
-    payload_hex: xssHex,
-  });
-  decodeResponse.resolve();
-  await p;
+  await shell.submitL7Decode({ pb: 5, sb: 4, direction: "request", frame_type: "addressed", payload_hex: xssHex });
+  assert.deepEqual(driver.calls, [{ local: "standard_decode",
+    args: { pb: 5, sb: 4, direction: "request", frame_type: "addressed", payload_hex: xssHex } }]);
 
   // (a) decode-output element received content via textContent setter.
   const textWrites = decodeOutput._audit.filter((e) => e.prop === "textContent");
@@ -247,44 +195,24 @@ test("L7 command view renders unknown safety_class as 'unknown' fallback", async
     ["[data-role=\"l7-command-body\"]", cmdBody],
   ]);
 
-  const cmdResponse = createDeferredResponse({
-    meta: {
-      contract: { name: "helianthus-ebus-mcp", major: 1, minor: 0 },
-      consistency: { mode: "LIVE" },
-      data_hash: "c".repeat(64),
+  const driver = driverNamespace({ methods: { standard_command: () => ({
+    namespace: "fixture_standard",
+    catalog_version: "v-test",
+    command: {
+      id: "cmd.future",
+      name: "Future",
+      safety_class: "brand_new_class_xyz",
+      identity: { pb: 5, sb: 4, direction: "weird_new_direction", telegram_class: "weird_frame" },
+      request: [],
+      response: [],
     },
-    data: {
-      namespace: "ebus_standard",
-      catalog_version: "v-test",
-      command: {
-        id: "cmd.future",
-        name: "Future",
-        safety_class: "brand_new_class_xyz",
-        identity: {
-          pb: 5, sb: 4,
-          direction: "weird_new_direction",
-          telegram_class: "weird_frame",
-        },
-        request: [],
-        response: [],
-      },
-    },
-    error: null,
-  });
-
-  const { shell } = buildSandbox({
-    source,
-    sourcePath,
-    elements,
-    fetchImpl: () => cmdResponse.promise,
-  });
+  }) } });
+  const { shell } = buildSandbox({ source, sourcePath, elements, fetchImpl: driver.fetch });
 
   assert.equal(typeof shell.refreshL7Command, "function",
     "PortalShell must expose refreshL7Command for the command detail view");
-
-  const p = shell.refreshL7Command("cmd.future");
-  cmdResponse.resolve();
-  await p;
+  await shell.refreshL7Command("cmd.future");
+  assert.deepEqual(driver.calls, [{ local: "standard_command", args: { id: "cmd.future" } }]);
 
   const htmlWrites = cmdBody._audit.filter((e) => e.prop === "innerHTML");
   assert.ok(htmlWrites.length >= 1, "command body should render");
@@ -412,25 +340,13 @@ test("L7 decode click-through flow renders output via textContent (XSS hardening
     ['[data-role="l7-command-id"]', makeInput("")],
   ]);
 
-  const decodeResponse = createDeferredResponse({
-    meta: { contract: { name: "helianthus-ebus-mcp", major: 1, minor: 0 }, consistency: { mode: "LIVE" }, data_hash: "d".repeat(64) },
-    data: {
-      namespace: "ebus_standard",
-      catalog_version: "v-test",
-      command_id: "cmd.decoded",
-      raw_bytes: [0x3c, 0x73, 0x63, 0x72, 0x69, 0x70, 0x74, 0x3e],
-      decoded_repr: "<script>alert('xss')</script>",
-      validity: "catalog_identified",
-    },
-    error: null,
-  });
-
-  const { shell, fetchRequests } = buildSandbox({
-    source,
-    sourcePath,
-    elements,
-    fetchImpl: () => decodeResponse.promise,
-  });
+  const driver = driverNamespace({ methods: { standard_decode: () => ({
+    command_id: "cmd.decoded",
+    raw_bytes: [0x3c, 0x73, 0x63, 0x72, 0x69, 0x70, 0x74, 0x3e],
+    decoded_repr: "<script>alert('xss')</script>",
+    validity: "catalog_identified",
+  }) } });
+  const { shell } = buildSandbox({ source, sourcePath, elements, fetchImpl: driver.fetch });
 
   // Invoke the real bindL7CatalogEvents so the click listener registers.
   const proto = Object.getPrototypeOf(shell);
@@ -440,24 +356,12 @@ test("L7 decode click-through flow renders output via textContent (XSS hardening
   assert.equal(typeof submitClickHandler, "function",
     "decode submit button must have a click listener registered");
 
-  // Trigger the click. The handler kicks off submitL7Decode asynchronously.
   submitClickHandler();
-  decodeResponse.resolve();
-  await flush();
-  // flush twice — the handler awaits fetch, then awaits json().
-  await flush();
   await flush();
 
-  // (a) fetch was issued with all five query params.
-  assert.ok(fetchRequests.length >= 1, "fetch must be issued");
-  const url = String(fetchRequests[0].url);
-  assert.ok(url.includes("pb=5"), `fetch URL must include pb: ${url}`);
-  assert.ok(url.includes("sb=4"), `fetch URL must include sb: ${url}`);
-  assert.ok(url.includes("direction=request"),
-    `fetch URL must include direction: ${url}`);
-  assert.ok(url.includes("frame_type=addressed"), `fetch URL must include frame_type: ${url}`);
-  assert.ok(url.includes("payload_hex=3c7363726970743e"),
-    `fetch URL must include payload_hex: ${url}`);
+  // (a) the method received all five arguments.
+  assert.deepEqual(driver.calls, [{ local: "standard_decode",
+    args: { pb: 5, sb: 4, direction: "request", frame_type: "addressed", payload_hex: "3c7363726970743e" } }]);
 
   // (b) output element was populated via textContent ONLY. This is the
   //     load-bearing XSS hardening assertion that the new click-through
@@ -582,28 +486,21 @@ test("L7 decode click forwards canonical direction/frame_type to fetch", async (
     ['[data-role="l7-command-id"]', makeInput("")],
   ]);
 
-  const decodeResponse = createDeferredResponse({
-    meta: { contract: { name: "helianthus-ebus-mcp", major: 1, minor: 0 }, consistency: { mode: "LIVE" }, data_hash: "e".repeat(64) },
-    data: { namespace: "ebus_standard", catalog_version: "v-test", command_id: "cmd.ok", raw_bytes: [1, 2], validity: "catalog_identified" },
-    error: null,
-  });
-  const { shell, fetchRequests } = buildSandbox({
-    source, sourcePath, elements,
-    fetchImpl: () => decodeResponse.promise,
-  });
+  const driver = driverNamespace({ methods: { standard_decode: () => ({ command_id: "cmd.ok", raw_bytes: [1, 2], validity: "catalog_identified" }) } });
+  const { shell } = buildSandbox({ source, sourcePath, elements, fetchImpl: driver.fetch });
   const proto = Object.getPrototypeOf(shell);
   shell.bindL7CatalogEvents = proto.bindL7CatalogEvents;
   shell.bindL7CatalogEvents();
 
   assert.equal(typeof submitClickHandler, "function");
   submitClickHandler();
-  decodeResponse.resolve();
-  await flush(); await flush(); await flush();
+  await flush();
 
-  assert.ok(fetchRequests.length >= 1, "fetch must be issued for valid canonical inputs");
-  const url = String(fetchRequests[0].url);
-  assert.ok(url.includes("direction=request"), `expected direction=request in URL, got: ${url}`);
-  assert.ok(url.includes("frame_type=addressed"), `expected frame_type=addressed in URL, got: ${url}`);
+  assert.equal(driver.calls.length, 1, "the method must be called for valid canonical inputs");
+  assert.equal(driver.calls[0].args.direction, "request");
+  assert.equal(driver.calls[0].args.frame_type, "addressed");
+  assert.equal(decodeStatus.textContent, "OK — cmd.ok (catalog_identified)");
+  assert.equal(decodeOutput.textContent, "command_id: cmd.ok\nvalidity: catalog_identified\nraw_bytes: 01 02");
 });
 
 // ---- 8. Decode submit fails closed on unknown enum values ----
@@ -814,389 +711,119 @@ test("L7 PB filter parses well-formed hex/decimal and forwards to refreshL7Comma
   }
 });
 
-// ---- 11. Capability gating: nav button disabled when ebus_standard=false ----
-//
-// Regression for Codex P2 finding on PR #507 (round 5): the L7 nav
-// button used to render enabled by default; applyCapabilityState()
-// never toggled it, so when Options.EbusStandardServer was nil the
-// button remained clickable and bootstrap auto-activation fetched
-// /api/v1/ebus-standard/services → 404. Fix gates the button by the
-// new `ebus_standard` capability flag, matching nav-explorer idiom.
+// ---- 11. The page is read only while a driver describes it ----
 
-test("L7 nav button is disabled when capabilities.ebus_standard=false", async () => {
+test("activateSection(section-l7-catalog) reads nothing while no driver describes the page", async () => {
   const { source, sourcePath } = await loadShellSource();
-  const navBtn = {
-    disabled: false,
-    className: "",
-    classList: { toggle() {} },
-    querySelector: () => ({ classList: { toggle() {} } }),
-  };
-  const elements = new Map([
-    ['[data-role="nav-l7-catalog"]', navBtn],
-  ]);
-  const { shell } = buildSandbox({
-    source, sourcePath, elements,
-    fetchImpl: async () => ({ ok: true, json: async () => ({}) }),
-  });
-  const proto = Object.getPrototypeOf(shell);
-  shell.applyCapabilityState = proto.applyCapabilityState;
-  shell.setNavState = proto.setNavState;
-  shell.applyCapabilityState({ ebus_standard: false });
-  assert.equal(navBtn.disabled, true,
-    "nav-l7-catalog must be disabled when capability=false");
-  assert.equal(shell._capabilityEbusStandard, false,
-    "_capabilityEbusStandard must record false for activateSection guard");
-});
-
-test("L7 nav button is enabled when capabilities.ebus_standard=true", async () => {
-  const { source, sourcePath } = await loadShellSource();
-  const navBtn = {
-    disabled: true,
-    className: "",
-    classList: { toggle() {} },
-    querySelector: () => ({ classList: { toggle() {} } }),
-  };
-  const elements = new Map([
-    ['[data-role="nav-l7-catalog"]', navBtn],
-  ]);
-  const { shell } = buildSandbox({
-    source, sourcePath, elements,
-    fetchImpl: async () => ({ ok: true, json: async () => ({}) }),
-  });
-  const proto = Object.getPrototypeOf(shell);
-  shell.applyCapabilityState = proto.applyCapabilityState;
-  shell.setNavState = proto.setNavState;
-  shell.applyCapabilityState({ ebus_standard: true });
-  assert.equal(navBtn.disabled, false,
-    "nav-l7-catalog must be enabled when capability=true");
-  assert.equal(shell._capabilityEbusStandard, true,
-    "_capabilityEbusStandard must record true for activateSection guard");
-});
-
-test("activateSection(section-l7-catalog) no-ops when ebus_standard=false (no refreshL7Services call)", async () => {
-  const { source, sourcePath } = await loadShellSource();
-  // Build a shell with no matching DOM (querySelectorAll returns [])
-  // and capture whether refreshL7Services is invoked.
   const { shell } = buildSandbox({
     source, sourcePath,
     elements: new Map(),
-    fetchImpl: async () => { throw new Error("fetch must NOT be called when capability=false"); },
+    fetchImpl: async () => { throw new Error("fetch must NOT be called without the page"); },
   });
   const proto = Object.getPrototypeOf(shell);
   shell.activateSection = proto.activateSection;
   let refreshCalls = 0;
   shell.refreshL7Services = () => { refreshCalls++; };
-  shell._capabilityEbusStandard = false;
+  shell._driverPages = new Set();
 
   shell.activateSection("section-l7-catalog");
 
-  assert.equal(refreshCalls, 0,
-    "refreshL7Services must NOT be called when ebus_standard capability is false");
-  assert.ok(!shell._l7CatalogLoaded,
-    "_l7CatalogLoaded must remain unset so a later capability=true activation still loads");
+  assert.equal(refreshCalls, 0, "refreshL7Services must NOT be called without the page");
+  assert.ok(!shell._l7CatalogLoaded, "_l7CatalogLoaded must remain unset so a later activation still loads");
 });
 
-test("activateSection(section-l7-catalog) triggers refreshL7Services when ebus_standard=true", async () => {
+test("activateSection(section-l7-catalog) triggers refreshL7Services once the page is served", async () => {
   const { source, sourcePath } = await loadShellSource();
   const { shell } = buildSandbox({
     source, sourcePath,
     elements: new Map(),
-    fetchImpl: async () => ({ ok: true, json: async () => ({}) }),
+    fetchImpl: async () => { throw new Error("unexpected fetch"); },
   });
   const proto = Object.getPrototypeOf(shell);
   shell.activateSection = proto.activateSection;
   let refreshCalls = 0;
   shell.refreshL7Services = () => { refreshCalls++; };
-  shell._capabilityEbusStandard = true;
+  shell._driverPages = new Set(["l7-catalog"]);
 
   shell.activateSection("section-l7-catalog");
+  shell.activateSection("section-l7-catalog");
 
-  assert.equal(refreshCalls, 1,
-    "refreshL7Services must fire once on first activation when capability=true");
+  assert.equal(refreshCalls, 1, "refreshL7Services must fire once on first activation");
 });
 
-// ---- 12. Verbatim forwarding (reciprocal to backend parsePBSBByte) ----
+// ---- 12. The methods take the numbers that the operator's tokens name ----
 //
-// Regression for Codex P2 finding on PR #507 (review id #3109782014):
-// round 8 backend was hex-only, diverging from the MCP tool schema
-// (integer [0,255] decimal). Round 9 backend uses smart detection —
-// decimal default, 0x prefix for hex. Frontend still forwards the raw
-// operator token verbatim; the tests below exercise the new contract
-// with 0x-prefixed hex (operator types "0x10" → URL carries pb=0x10).
+// Decimal is the default and 0x marks hexadecimal, so 10 and 0x10 stay apart.
 
-test("L7 commands PB filter forwards 0x-prefixed hex verbatim (ui=0xff → pb=0xff, NOT pb=255)", async () => {
+test("L7 commands PB filter gives the method the number of the token", async () => {
   const { source, sourcePath } = await loadShellSource();
-  function makeInput(value) {
-    return { value, isConnected: true, setAttribute() {}, _audit: [] };
+  for (const [token, args] of [["0xff", { pb: 255 }], ["0x10", { pb: 16 }], ["10", { pb: 10 }], ["08", { pb: 8 }], ["0", { pb: 0 }], ["", {}]]) {
+    let commandsClickHandler = null;
+    const noopListener = { addEventListener() {} };
+    const body = makeAuditedElement();
+    const elements = new Map([
+      ['[data-role="l7-pb-filter"]', { value: token }],
+      ['[data-role="l7-commands-body"]', body],
+      ['[data-role="l7-refresh-commands"]', { addEventListener(name, fn) { if (name === "click") commandsClickHandler = fn; } }],
+      ['[data-role="l7-refresh-services"]', noopListener],
+      ['[data-role="l7-refresh-command"]', noopListener],
+      ['[data-role="l7-decode-submit"]', noopListener],
+    ]);
+    const driver = driverNamespace({ methods: { standard_commands: () => ({
+      commands: [{ id: "cmd.one", name: "<b>one</b>", pb: 3, sb: 4, safety_class: "read_only_safe" }],
+    }) } });
+    const { shell } = buildSandbox({ source, sourcePath, elements, fetchImpl: driver.fetch });
+    const proto = Object.getPrototypeOf(shell);
+    shell.bindL7CatalogEvents = proto.bindL7CatalogEvents;
+    shell.bindL7CatalogEvents();
+    commandsClickHandler();
+    await flush();
+
+    assert.deepEqual(driver.calls, [{ local: "standard_commands", args }], `token "${token}"`);
+    assert.ok(body.innerHTML.includes("cmd.one") && body.innerHTML.includes("&lt;b&gt;one"), body.innerHTML);
   }
-  const pbInput = makeInput("0xff");
-  const pbErr = makeAuditedElement({ style: { display: "none" } });
+});
+
+test("L7 decode submit gives the method the numbers of pb and sb", async () => {
+  const { source, sourcePath } = await loadShellSource();
+  const driver = driverNamespace({ methods: { standard_decode: () => ({ command_id: "cmd.ok", raw_bytes: [] }) } });
+  const { shell } = buildSandbox({ source, sourcePath, elements: new Map(), fetchImpl: driver.fetch });
+  await shell.submitL7Decode({ pb: "0xff", sb: "8", direction: "request", frame_type: "addressed", payload_hex: "0102" });
+  assert.deepEqual(driver.calls[0].args, { pb: 255, sb: 8, direction: "request", frame_type: "addressed", payload_hex: "0102" });
+});
+
+// ---- 13. A refusal of the driver is shown as text ----
+
+test("L7 page shows the driver's refusal, and the decode output keeps it as text", async () => {
+  const { source, sourcePath } = await loadShellSource();
+  const refusal = { error: { code: "INVALID_PAYLOAD", message: "<img src=x>" } };
+  const driver = driverNamespace({ methods: {
+    standard_decode: () => refusal, standard_services: () => refusal,
+    standard_commands: () => refusal, standard_command: () => refusal,
+  } });
+  const elements = new Map(["l7-decode-output", "l7-decode-status", "l7-services-body", "l7-commands-body", "l7-command-body"]
+    .map((role) => [`[data-role="${role}"]`, makeAuditedElement()]));
+  const element = (role) => elements.get(`[data-role="${role}"]`);
+  const { shell } = buildSandbox({ source, sourcePath, elements, fetchImpl: driver.fetch });
+
+  await shell.submitL7Decode({ pb: "1", sb: "2", payload_hex: "zz" });
+  assert.equal(element("l7-decode-status").textContent, "INVALID_PAYLOAD: <img src=x>");
+  assert.equal(element("l7-decode-output").textContent, "<img src=x>");
+  assert.equal(element("l7-decode-output")._audit.filter((e) => e.prop === "innerHTML").length, 0);
+
+  await shell.refreshL7Services();
+  await shell.refreshL7Commands();
+  await shell.refreshL7Command("cmd.one");
+  for (const role of ["l7-services-body", "l7-commands-body", "l7-command-body"]) {
+    assert.equal(element(role).innerHTML, '<div class="error">INVALID_PAYLOAD: &lt;img src=x&gt;</div>', role);
+  }
+});
+
+test("L7 page reports that no hosted driver serves it", async () => {
+  const { source, sourcePath } = await loadShellSource();
   const body = makeAuditedElement();
-  let commandsClickHandler = null;
-  const refreshCommandsBtn = {
-    isConnected: true,
-    addEventListener(name, fn) { if (name === "click") commandsClickHandler = fn; },
-  };
-  const noopListener = { addEventListener() {} };
-  const elements = new Map([
-    ['[data-role="l7-pb-filter"]', pbInput],
-    ['[data-role="l7-commands-pb-error"]', pbErr],
-    ['[data-role="l7-commands-body"]', body],
-    ['[data-role="l7-refresh-commands"]', refreshCommandsBtn],
-    ['[data-role="l7-refresh-services"]', noopListener],
-    ['[data-role="l7-refresh-command"]', noopListener],
-    ['[data-role="l7-decode-submit"]', noopListener],
-    ['[data-role="l7-command-id"]', makeInput("")],
-    ['[data-role="l7-decode-pb"]', makeInput("")],
-    ['[data-role="l7-decode-sb"]', makeInput("")],
-    ['[data-role="l7-decode-direction"]', makeInput("request")],
-    ['[data-role="l7-decode-frame-type"]', makeInput("addressed")],
-    ['[data-role="l7-decode-payload"]', makeInput("")],
-    ['[data-role="l7-decode-error"]', makeAuditedElement({ style: { display: "none" } })],
-  ]);
-  const commandsResponse = createDeferredResponse({
-    meta: { contract: { name: "helianthus-ebus-mcp", major: 1, minor: 0 }, consistency: { mode: "LIVE" }, data_hash: "f".repeat(64) },
-    data: { namespace: "ebus_standard", catalog_version: "v-test", commands: [] },
-    error: null,
-  });
-  const { shell, fetchRequests } = buildSandbox({
-    source, sourcePath, elements,
-    fetchImpl: () => commandsResponse.promise,
-  });
-  const proto = Object.getPrototypeOf(shell);
-  shell.bindL7CatalogEvents = proto.bindL7CatalogEvents;
-  shell.bindL7CatalogEvents();
-  commandsClickHandler();
-  commandsResponse.resolve();
-  await flush(); await flush(); await flush();
-
-  assert.ok(fetchRequests.length >= 1, "fetch must be issued for well-formed PB");
-  const url = String(fetchRequests[0].url);
-  assert.ok(url.includes("pb=0xff"),
-    `fetch URL must contain pb=0xff (verbatim hex with 0x), got: ${url}`);
-  assert.ok(!url.includes("pb=255"),
-    `fetch URL must NOT contain decimal pb=255, got: ${url}`);
-});
-
-test("L7 commands PB filter preserves 0x prefix verbatim (ui=0x10 → pb=0x10)", async () => {
-  const { source, sourcePath } = await loadShellSource();
-  function makeInput(value) {
-    return { value, isConnected: true, setAttribute() {}, _audit: [] };
-  }
-  const pbInput = makeInput("0x10");
-  const pbErr = makeAuditedElement({ style: { display: "none" } });
-  const body = makeAuditedElement();
-  let commandsClickHandler = null;
-  const refreshCommandsBtn = {
-    isConnected: true,
-    addEventListener(name, fn) { if (name === "click") commandsClickHandler = fn; },
-  };
-  const noopListener = { addEventListener() {} };
-  const elements = new Map([
-    ['[data-role="l7-pb-filter"]', pbInput],
-    ['[data-role="l7-commands-pb-error"]', pbErr],
-    ['[data-role="l7-commands-body"]', body],
-    ['[data-role="l7-refresh-commands"]', refreshCommandsBtn],
-    ['[data-role="l7-refresh-services"]', noopListener],
-    ['[data-role="l7-refresh-command"]', noopListener],
-    ['[data-role="l7-decode-submit"]', noopListener],
-    ['[data-role="l7-command-id"]', makeInput("")],
-    ['[data-role="l7-decode-pb"]', makeInput("")],
-    ['[data-role="l7-decode-sb"]', makeInput("")],
-    ['[data-role="l7-decode-direction"]', makeInput("request")],
-    ['[data-role="l7-decode-frame-type"]', makeInput("addressed")],
-    ['[data-role="l7-decode-payload"]', makeInput("")],
-    ['[data-role="l7-decode-error"]', makeAuditedElement({ style: { display: "none" } })],
-  ]);
-  const commandsResponse = createDeferredResponse({
-    meta: { contract: { name: "helianthus-ebus-mcp", major: 1, minor: 0 }, consistency: { mode: "LIVE" }, data_hash: "0".repeat(64) },
-    data: { namespace: "ebus_standard", catalog_version: "v-test", commands: [] },
-    error: null,
-  });
-  const { shell, fetchRequests } = buildSandbox({
-    source, sourcePath, elements,
-    fetchImpl: () => commandsResponse.promise,
-  });
-  const proto = Object.getPrototypeOf(shell);
-  shell.bindL7CatalogEvents = proto.bindL7CatalogEvents;
-  shell.bindL7CatalogEvents();
-  commandsClickHandler();
-  commandsResponse.resolve();
-  await flush(); await flush(); await flush();
-
-  assert.ok(fetchRequests.length >= 1, "fetch must be issued for well-formed PB");
-  const url = String(fetchRequests[0].url);
-  // URLSearchParams-style OR direct concatenation both preserve the literal
-  // 0x prefix — either pb=0x10 (unescaped) or pb=0x10 via encodeURIComponent
-  // (unchanged, since neither 'x' nor digits are percent-encoded).
-  assert.ok(url.includes("pb=0x10"),
-    `fetch URL must contain pb=0x10 verbatim (0x prefix preserved), got: ${url}`);
-  assert.ok(!url.includes("pb=16"),
-    `fetch URL must NOT contain decimal pb=16, got: ${url}`);
-});
-
-test("L7 commands PB filter rejects non-hex locally and does not fetch (ui=banana)", async () => {
-  const { source, sourcePath } = await loadShellSource();
-  function makeInput(value) {
-    return { value, isConnected: true, setAttribute() {}, _audit: [] };
-  }
-  const pbInput = makeInput("banana");
-  const pbErr = makeAuditedElement({ style: { display: "none" } });
-  let commandsClickHandler = null;
-  const refreshCommandsBtn = {
-    isConnected: true,
-    addEventListener(name, fn) { if (name === "click") commandsClickHandler = fn; },
-  };
-  const noopListener = { addEventListener() {} };
-  const elements = new Map([
-    ['[data-role="l7-pb-filter"]', pbInput],
-    ['[data-role="l7-commands-pb-error"]', pbErr],
-    ['[data-role="l7-refresh-commands"]', refreshCommandsBtn],
-    ['[data-role="l7-refresh-services"]', noopListener],
-    ['[data-role="l7-refresh-command"]', noopListener],
-    ['[data-role="l7-decode-submit"]', noopListener],
-    ['[data-role="l7-command-id"]', makeInput("")],
-    ['[data-role="l7-decode-pb"]', makeInput("")],
-    ['[data-role="l7-decode-sb"]', makeInput("")],
-    ['[data-role="l7-decode-direction"]', makeInput("request")],
-    ['[data-role="l7-decode-frame-type"]', makeInput("addressed")],
-    ['[data-role="l7-decode-payload"]', makeInput("")],
-    ['[data-role="l7-decode-error"]', makeAuditedElement({ style: { display: "none" } })],
-  ]);
-  const { shell, fetchRequests } = buildSandbox({
-    source, sourcePath, elements,
-    fetchImpl: async () => { throw new Error("fetch must not be called for non-hex PB"); },
-  });
-  const proto = Object.getPrototypeOf(shell);
-  shell.bindL7CatalogEvents = proto.bindL7CatalogEvents;
-  shell.bindL7CatalogEvents();
-  commandsClickHandler();
-  await flush();
-
-  assert.equal(fetchRequests.length, 0,
-    "fetch must NOT be issued for non-hex PB input");
-  const textWrites = pbErr._audit.filter((e) => e.prop === "textContent");
-  const lastNonEmpty = textWrites.filter((w) => w.value !== "").pop();
-  assert.ok(lastNonEmpty,
-    "inline error element must receive non-empty textContent on non-hex input");
-  assert.ok(/invalid pb/i.test(lastNonEmpty.value),
-    `error text should mention PB; got: ${lastNonEmpty.value}`);
-});
-
-test("L7 decode submit forwards pb/sb verbatim (ui=0xff,8 → pb=0xff,sb=8, NOT Number()-round-tripped)", async () => {
-  const { source, sourcePath } = await loadShellSource();
-  function makeInput(value) {
-    return { value, isConnected: true, setAttribute() {}, _audit: [] };
-  }
-  const pbInput = makeInput("0xff");
-  const sbInput = makeInput("8");
-  const dirInput = makeInput("request");
-  const frameInput = makeInput("addressed");
-  const payloadInput = makeInput("0102");
-  const decodeOutput = makeAuditedElement();
-  const decodeStatus = makeAuditedElement();
-  const decodeError = makeAuditedElement({ style: { display: "none" } });
-  let submitClickHandler = null;
-  const submitBtn = {
-    isConnected: true,
-    addEventListener(name, fn) { if (name === "click") submitClickHandler = fn; },
-  };
-  const noopListener = { addEventListener() {} };
-  const elements = new Map([
-    ['[data-role="l7-decode-output"]', decodeOutput],
-    ['[data-role="l7-decode-status"]', decodeStatus],
-    ['[data-role="l7-decode-error"]', decodeError],
-    ['[data-role="l7-decode-pb"]', pbInput],
-    ['[data-role="l7-decode-sb"]', sbInput],
-    ['[data-role="l7-decode-direction"]', dirInput],
-    ['[data-role="l7-decode-frame-type"]', frameInput],
-    ['[data-role="l7-decode-payload"]', payloadInput],
-    ['[data-role="l7-decode-submit"]', submitBtn],
-    ['[data-role="l7-refresh-services"]', noopListener],
-    ['[data-role="l7-refresh-commands"]', noopListener],
-    ['[data-role="l7-refresh-command"]', noopListener],
-    ['[data-role="l7-pb-filter"]', makeInput("")],
-    ['[data-role="l7-commands-pb-error"]', makeAuditedElement({ style: { display: "none" } })],
-    ['[data-role="l7-command-id"]', makeInput("")],
-  ]);
-  const decodeResponse = createDeferredResponse({
-    meta: { contract: { name: "helianthus-ebus-mcp", major: 1, minor: 0 }, consistency: { mode: "LIVE" }, data_hash: "1".repeat(64) },
-    data: { namespace: "ebus_standard", catalog_version: "v-test", command_id: "cmd.ok", raw_bytes: [1, 2], validity: "catalog_identified" },
-    error: null,
-  });
-  const { shell, fetchRequests } = buildSandbox({
-    source, sourcePath, elements,
-    fetchImpl: () => decodeResponse.promise,
-  });
-  const proto = Object.getPrototypeOf(shell);
-  shell.bindL7CatalogEvents = proto.bindL7CatalogEvents;
-  shell.bindL7CatalogEvents();
-  submitClickHandler();
-  decodeResponse.resolve();
-  await flush(); await flush(); await flush();
-
-  assert.ok(fetchRequests.length >= 1, "fetch must be issued for well-formed pb/sb");
-  const url = String(fetchRequests[0].url);
-  assert.ok(url.includes("pb=0xff"),
-    `decode URL must contain pb=0xff verbatim (0x prefix preserved), got: ${url}`);
-  assert.ok(url.includes("sb=8"),
-    `decode URL must contain sb=8 (decimal verbatim), got: ${url}`);
-  assert.ok(!url.includes("pb=255"),
-    `decode URL must NOT contain decimal pb=255, got: ${url}`);
-});
-
-// ---- 13. Decimal default matches MCP tool schema (round 9) ----
-
-test("L7 PB filter forwards decimal 10 verbatim (ui=10 → pb=10, NOT pb=0x10)", async () => {
-  const { source, sourcePath } = await loadShellSource();
-  function makeInput(value) {
-    return { value, isConnected: true, setAttribute() {}, _audit: [] };
-  }
-  const pbInput = makeInput("10");
-  const pbErr = makeAuditedElement({ style: { display: "none" } });
-  const body = makeAuditedElement();
-  let commandsClickHandler = null;
-  const refreshCommandsBtn = {
-    isConnected: true,
-    addEventListener(name, fn) { if (name === "click") commandsClickHandler = fn; },
-  };
-  const noopListener = { addEventListener() {} };
-  const elements = new Map([
-    ['[data-role="l7-pb-filter"]', pbInput],
-    ['[data-role="l7-commands-pb-error"]', pbErr],
-    ['[data-role="l7-commands-body"]', body],
-    ['[data-role="l7-refresh-commands"]', refreshCommandsBtn],
-    ['[data-role="l7-refresh-services"]', noopListener],
-    ['[data-role="l7-refresh-command"]', noopListener],
-    ['[data-role="l7-decode-submit"]', noopListener],
-    ['[data-role="l7-command-id"]', makeInput("")],
-    ['[data-role="l7-decode-pb"]', makeInput("")],
-    ['[data-role="l7-decode-sb"]', makeInput("")],
-    ['[data-role="l7-decode-direction"]', makeInput("request")],
-    ['[data-role="l7-decode-frame-type"]', makeInput("addressed")],
-    ['[data-role="l7-decode-payload"]', makeInput("")],
-    ['[data-role="l7-decode-error"]', makeAuditedElement({ style: { display: "none" } })],
-  ]);
-  const commandsResponse = createDeferredResponse({
-    meta: { contract: { name: "helianthus-ebus-mcp", major: 1, minor: 0 }, consistency: { mode: "LIVE" }, data_hash: "2".repeat(64) },
-    data: { namespace: "ebus_standard", catalog_version: "v-test", commands: [] },
-    error: null,
-  });
-  const { shell, fetchRequests } = buildSandbox({
-    source, sourcePath, elements,
-    fetchImpl: () => commandsResponse.promise,
-  });
-  const proto = Object.getPrototypeOf(shell);
-  shell.bindL7CatalogEvents = proto.bindL7CatalogEvents;
-  shell.bindL7CatalogEvents();
-  commandsClickHandler();
-  commandsResponse.resolve();
-  await flush(); await flush(); await flush();
-
-  assert.ok(fetchRequests.length >= 1, "fetch must be issued for decimal PB input");
-  const url = String(fetchRequests[0].url);
-  assert.ok(/[?&]pb=10(&|$)/.test(url),
-    `fetch URL must contain decimal pb=10 verbatim (no 0x rewrite), got: ${url}`);
-  assert.ok(!url.includes("pb=0x10"),
-    `fetch URL must NOT rewrite decimal 10 to hex 0x10, got: ${url}`);
+  const { shell } = buildSandbox({ source, sourcePath,
+    elements: new Map([['[data-role="l7-services-body"]', body]]), fetchImpl: driverNamespace().fetch });
+  await shell.refreshL7Services();
+  assert.ok(body.innerHTML.includes("no hosted driver serves this request"), body.innerHTML);
 });

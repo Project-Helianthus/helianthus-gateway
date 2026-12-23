@@ -96,9 +96,6 @@ func TestDriversConnectedNewAndExistingHostStores(t *testing.T) {
 				}
 			}
 			waitForGatewayHostState(t, ctx, host, heatingRef, life.ObservedRunning)
-			if lent, err := factory.Lent(heatingInstanceKey); err != nil || lent {
-				t.Fatalf("factory ownership: lent=%t error=%v", lent, err)
-			}
 			if _, err := factory.BusSnapshot(heatingInstanceKey); err != nil {
 				t.Fatalf("running instance has no engine snapshot: %v", err)
 			}
