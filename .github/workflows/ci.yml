@@ -88,6 +88,8 @@ jobs:
           python-version: '3.11'
       - run: python3 -m pip install pytest
       - run: python3 -m pip install -r requirements-lint.txt
+      # The offline metrics inventory test reads the pinned engine source.
+      - run: go mod download github.com/Project-Helianthus/helianthus-ebusgo
       - run: python3 -m pytest tests/test_metrics_inventory_docs.py tests/test_naming_contract.py tests/test_dispatch_documentation.py tests/test_rename_underscore_packages.py -q -p no:cacheprovider
       # Packages other than cmd/gateway. cmd/gateway is the long pole (about
       # forty minutes under -race on the hosted runner) and runs in test-gateway.
