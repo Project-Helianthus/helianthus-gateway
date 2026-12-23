@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -449,13 +450,12 @@ func TestM28CorruptStoreKeepsShellAndWithholdsRecordControlledDrivers(t *testing
 				defer func() { _ = holder.Close() }()
 			}
 			env := newRCtlEnv(t)
-			cfg := ebusgateway.DefaultConfig()
+			cfg := useGatewayFlags(t, familyFlagArgs(t, "v104")...)
 			cfg.PortalConfigRoot = root
-			cfg.GrowattBMSCANConfig = ebusgateway.GrowattBMSCANConfig{Enabled: true, Interface: "synthetic", StaleAfter: 2 * time.Second}
 			portalRuntime := openGatewayPortalConfigRuntime(cfg)
 			sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), env.guid, nil, portalRuntime)
 			_ = portalRuntime.Close()
-			instances, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg))
+			instances, refused := configuredFieldbusInstances(declaredFieldbusInstances(flag.CommandLine))
 			if len(instances) != 1 || len(refused) != 0 {
 				t.Fatalf("host instances = %v, refusals = %v", instances, refused)
 			}
@@ -741,12 +741,13 @@ func TestM28PortalDriverSetMatchesManagedComposition(t *testing.T) {
 		t.Fatalf("Portal driver set %v is not bytewise sorted", portalConfigDriverIDs)
 	}
 	for _, enabled := range []bool{false, true} {
-		cfg := ebusgateway.DefaultConfig()
+		var args []string
+		if enabled {
+			args = familyFlagArgs(t, "v104")
+		}
+		cfg := useGatewayFlags(t, args...)
 		cfg.ModbusTCPConfig.Enabled = enabled
 		cfg.ModbusTCPConfig.GrowattBMSRS485.Enabled = enabled
-		if enabled {
-			cfg.GrowattBMSCANConfig = ebusgateway.GrowattBMSCANConfig{Enabled: true, Interface: "synthetic", StaleAfter: 2 * time.Second}
-		}
 		if enabled {
 			usePeerFlags(t, peerOnLoopback(t, peerDir(t))...)
 		}
@@ -776,7 +777,7 @@ func TestM28PortalDriverSetMatchesManagedComposition(t *testing.T) {
 		if !reflect.DeepEqual(composed, want) {
 			t.Fatalf("composed drivers %v; want Portal driver set %v", composed, want)
 		}
-		instances, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg))
+		instances, refused := configuredFieldbusInstances(declaredFieldbusInstances(flag.CommandLine))
 		if len(refused) != 0 || (len(instances) == 1) != enabled {
 			t.Fatalf("host instances = %v, refusals = %v, enabled = %t", instances, refused, enabled)
 		}
@@ -959,7 +960,6 @@ func TestM28RegistrationRefusalKeepsPortalWithholdMarker(t *testing.T) {
 	}
 	cfg := ebusgateway.DefaultConfig()
 	cfg.PortalConfigRoot = root
-	cfg.ModbusTCPConfig.GrowattBMSRS485.SourceID = "invalid source"
 	portalConfig := openGatewayPortalConfigRuntime(cfg)
 	defer func() { _ = portalConfig.Close() }()
 	sidecars := prepareManagedSidecars(context.Background(), cfg, nil, rctlGUID, nil, portalConfig)
