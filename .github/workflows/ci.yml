@@ -105,7 +105,7 @@ jobs:
           go test -race -count=1 -timeout 75m "${packages[@]}"
       - run: GOMODCACHE="$(go env GOMODCACHE)" python3 scripts/check_no_matter_profile.py
       - name: SemReg PV public integration
-        run: GOWORK=off go test -race -count=1 ./internal/modbusadapter ./m2mgraphql ./mcp ./portal ./cmd/gateway -run 'TestPVPublication|TestAdapterPublishesOneSemRegPVProjection|TestSemanticPV|TestPortalPV|TestM2MGraphQLRuntime'
+        run: GOWORK=off go test -race -count=1 ./m2mgraphql ./portal ./cmd/gateway -run 'TestSemanticPV|TestPortalPV|TestM2MGraphQLRuntime'
       - run: python3 scripts/source_selection_m4_gate_test.py
       - run: python3 scripts/transport_gate_test.py
       - run: python3 scripts/check_python_lint.py

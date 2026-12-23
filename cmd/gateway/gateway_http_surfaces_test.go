@@ -1,10 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"log"
 	"reflect"
 	"strings"
 	"testing"
@@ -116,7 +114,7 @@ func newHTTPSurfaceFixture(t *testing.T) httpSurfaceFixture {
 	}
 	cfg := ebusgateway.DefaultConfig()
 	cfg.GraphQLPath, cfg.SnapshotPath, cfg.SubscriptionPath, cfg.MCPPath = "/fixture/graphql", "/fixture/snapshot", "/fixture/subscriptions", "/fixture/mcp"
-	cfg.PortalPV.SemanticEnabled, cfg.PortalPV.RawReadEnabled, cfg.PortalStorage.SemanticEnabled = true, true, true
+	cfg.PortalPV.SemanticEnabled, cfg.PortalStorage.SemanticEnabled = true, true
 	cfg.PortalConfigRoot = t.TempDir()
 	portalConfig := openGatewayPortalConfigRuntime(cfg)
 	t.Cleanup(func() { _ = portalConfig.Close() })
@@ -142,7 +140,6 @@ func newHTTPSurfaceFixture(t *testing.T) httpSurfaceFixture {
 // the reference the named composition must reproduce.
 func httpSurfaceInlinePortalOptions(s gatewayHTTPPortalSurface) portal.Options {
 	cfg, builder, semanticProvider := s.cfg, s.builder, s.semanticProvider
-	portalModbusProvider := portalTCPModbusProvider(s.modbusProvider)
 	var getPortalBusObservability func() any
 	if s.busObservability != nil {
 		getPortalBusObservability = func() any {
@@ -160,16 +157,8 @@ func httpSurfaceInlinePortalOptions(s gatewayHTTPPortalSurface) portal.Options {
 		BuildID:                s.buildInfo.BuildID,
 		SemanticPVEnabled:      cfg.PortalPV.SemanticEnabled,
 		SemanticStorageEnabled: cfg.PortalStorage.SemanticEnabled && s.storageAvailable,
-		RawModbusEnabled:       cfg.PortalPV.RawReadEnabled,
 		SemanticPV:             s.semanticPV,
 		SemanticStorage:        s.semanticStorage,
-		ModbusProvider:         portalModbusProvider,
-		RawModbusAudit: func(event portal.RawModbusAuditEvent) {
-			log.Printf("portal_modbus_raw_audit request_id=%s surface=%s tool=%s unit_id=%s function=%s offset=%s quantity=%s outcome=%s error_code=%s duration_ms=%d endpoint_ref=%s timestamp=%s",
-				event.RequestID, event.Surface, event.Tool, auditNumber(event.UnitID), auditNumber(event.Function),
-				auditNumber(event.Offset), auditNumber(event.Quantity), event.Outcome, event.ErrorCode,
-				event.DurationMS, event.EndpointRef, event.At.Format(time.RFC3339Nano))
-		},
 		ListRegistry: func() []portal.RegistryDevice {
 			schemaSnapshot := builder.FreshSchema()
 			schemaByAddr := make(map[byte]graphql.Device, len(schemaSnapshot.Devices))
@@ -281,7 +270,7 @@ func httpSurfaceInlinePortalOptions(s gatewayHTTPPortalSurface) portal.Options {
 // functions are invoked on fixed inputs, and functions that would forward a
 // request are compared by identity. A Portal option field this view does not
 // know fails the test, so a new field cannot escape the comparison.
-func httpSurfacePortalView(t *testing.T, opts portal.Options, audit *bytes.Buffer) map[string]any {
+func httpSurfacePortalView(t *testing.T, opts portal.Options) map[string]any {
 	t.Helper()
 	view := map[string]any{}
 	value := reflect.ValueOf(opts)
@@ -335,19 +324,6 @@ func httpSurfacePortalView(t *testing.T, opts portal.Options, audit *bytes.Buffe
 			view[name] = fmt.Sprint(field.Pointer(), source, ok)
 		case "SemanticPV", "SemanticStorage":
 			view[name] = field.Pointer()
-		case "RawModbusAudit":
-			audit.Reset()
-			unit, function, offset, quantity := uint64(3), uint64(4), uint64(100), uint64(2)
-			opts.RawModbusAudit(portal.RawModbusAuditEvent{
-				RequestID: "fixture-request", Surface: "portal", Tool: "raw_read", UnitID: &unit, Function: &function, Offset: &offset, Quantity: &quantity, ErrorCode: "fixture-code",
-				Outcome: "ok", DurationMS: 7, EndpointRef: "fixture-endpoint", At: time.Unix(1, 0).UTC(),
-			})
-			line := audit.String()
-			index := strings.Index(line, "portal_modbus_raw_audit request_id=fixture-request")
-			if index < 0 {
-				t.Fatalf("audit line missing: %q", line)
-			}
-			view[name] = strings.SplitN(line[index:], "\n", 2)[0]
 		default:
 			t.Fatalf("Portal option %s is not covered by the comparison", name)
 		}
@@ -355,20 +331,7 @@ func httpSurfacePortalView(t *testing.T, opts portal.Options, audit *bytes.Buffe
 	return view
 }
 
-func captureHTTPSurfaceAudit(t *testing.T) *bytes.Buffer {
-	t.Helper()
-	var buffer bytes.Buffer
-	writer, flags := log.Writer(), log.Flags()
-	log.SetOutput(&buffer)
-	t.Cleanup(func() {
-		log.SetOutput(writer)
-		log.SetFlags(flags)
-	})
-	return &buffer
-}
-
 func TestGatewayHTTPSurfacesPortalOptionsMatchInlineComposition(t *testing.T) {
-	audit := captureHTTPSurfaceAudit(t)
 	fixture := newHTTPSurfaceFixture(t)
 	installStandardCatalog(fixture.surface.mcpServer, newOwningHeatingFactory())
 	// The second configuration takes every absent-collaborator branch.
@@ -380,8 +343,8 @@ func TestGatewayHTTPSurfacesPortalOptionsMatchInlineComposition(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		gotView := httpSurfacePortalView(t, options, audit)
-		wantView := httpSurfacePortalView(t, httpSurfaceInlinePortalOptions(surface), audit)
+		gotView := httpSurfacePortalView(t, options)
+		wantView := httpSurfacePortalView(t, httpSurfaceInlinePortalOptions(surface))
 		if !reflect.DeepEqual(gotView, wantView) {
 			for key := range wantView {
 				if !reflect.DeepEqual(gotView[key], wantView[key]) {
@@ -395,7 +358,7 @@ func TestGatewayHTTPSurfacesPortalOptionsMatchInlineComposition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gotView := httpSurfacePortalView(t, got, audit)
+	gotView := httpSurfacePortalView(t, got)
 	// The fixture must reach every branch the comparison relies on.
 	devices := got.ListRegistry()
 	if len(devices) != 1 || len(devices[0].Planes) != 1 || len(devices[0].Planes[0].Methods) != 1 || devices[0].SerialNumber != "synthetic-serial" {
@@ -407,7 +370,7 @@ func TestGatewayHTTPSurfacesPortalOptionsMatchInlineComposition(t *testing.T) {
 	if semantic := got.ListSemantic(); semantic.FM5DegradedReason == nil || len(semantic.Zones) != 1 || semantic.AdapterInfo == nil {
 		t.Fatalf("semantic fixture not exercised: %+v", semantic)
 	}
-	if got.GetBusObservability == nil || got.Config == nil || got.EbusStandardServer == nil || got.ModbusProvider != nil {
+	if got.GetBusObservability == nil || got.Config == nil || got.EbusStandardServer == nil {
 		t.Fatal("fixture options lost a composed collaborator")
 	}
 
@@ -415,7 +378,7 @@ func TestGatewayHTTPSurfacesPortalOptionsMatchInlineComposition(t *testing.T) {
 	changed := fixture.surface
 	changed.storageAvailable = false
 	changed.cfg.MCPPath = "/fixture/other"
-	if reflect.DeepEqual(httpSurfacePortalView(t, httpSurfaceInlinePortalOptions(changed), audit), gotView) {
+	if reflect.DeepEqual(httpSurfacePortalView(t, httpSurfaceInlinePortalOptions(changed)), gotView) {
 		t.Fatal("comparison accepted a different composition")
 	}
 	withoutStore := fixture.surface

@@ -23,8 +23,6 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/m2mgraphql"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
-	"github.com/Project-Helianthus/helianthus-gateway/portal"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/catalogv1"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
@@ -38,12 +36,6 @@ func growattProductionConfig() ebusgateway.GrowattBMSRS485Config {
 		SerialPath: "/dev/fixture", Baud: 9600, Parity: "even", StopBits: 1,
 		ResponseTimeout: time.Second, MaxResponseDelay: 100 * time.Millisecond, MaxQuiescence: 200 * time.Millisecond,
 	}
-}
-
-// batteryMCPProvider is the Modbus tool provider of a configuration that
-// enables only the battery block.
-func batteryMCPProvider() mcp.ModbusV1Provider {
-	return newHostModbusMCPProvider(nil, ebusgateway.ModbusTCPConfig{GrowattBMSRS485: growattProductionConfig()})
 }
 
 // TestH08BatteryRecordCarriesEveryOption varies every connection field of the
@@ -96,44 +88,6 @@ func TestSemanticPrometheusDomainsFollowEnabledConfiguration(t *testing.T) {
 		if domains := bindings.semanticMetrics(cfg); len(domains) != 1 || domains[0].Name != name || domains[0].Available {
 			t.Fatalf("%s startup outage was not represented as unavailable: %#v", name, domains)
 		}
-	}
-}
-
-// The raw Portal route exists only beside the single-endpoint tools.
-func TestPortalRawModbusUsesOnlyTCPAvailableComposition(t *testing.T) {
-	endpoint := ebusgateway.ModbusTCPConfig{Enabled: true, Endpoint: h08EndpointA, DialTimeout: time.Second}
-	both := endpoint
-	both.GrowattBMSRS485 = growattProductionConfig()
-	for name, provider := range map[string]mcp.ModbusV1Provider{
-		"disabled": newHostModbusMCPProvider(nil, ebusgateway.ModbusTCPConfig{}),
-		"tcp-only": newHostModbusMCPProvider(nil, endpoint),
-		"bms-only": batteryMCPProvider(),
-		"tcp-bms":  newHostModbusMCPProvider(nil, both),
-	} {
-		t.Run(name, func(t *testing.T) {
-			portalProvider := portalTCPModbusProvider(provider)
-			wantTCP := name == "tcp-only" || name == "tcp-bms"
-			if (portalProvider != nil) != wantTCP {
-				t.Fatalf("portal provider=%T; want TCP=%t", portalProvider, wantTCP)
-			}
-			handler := portal.NewHandler(portal.Options{RawModbusEnabled: true, ModbusProvider: portalProvider})
-			bootstrap := httptest.NewRecorder()
-			handler.ServeHTTP(bootstrap, httptest.NewRequest(http.MethodGet, "/api/v1/bootstrap", nil))
-			var payload struct {
-				Capabilities map[string]any `json:"capabilities"`
-			}
-			if err := json.Unmarshal(bootstrap.Body.Bytes(), &payload); err != nil {
-				t.Fatal(err)
-			}
-			if got := payload.Capabilities["modbus_raw_read"]; got != wantTCP {
-				t.Fatalf("bootstrap capability=%#v", got)
-			}
-			raw := httptest.NewRecorder()
-			handler.ServeHTTP(raw, httptest.NewRequest(http.MethodPost, "/api/v1/explorer/modbus/raw-read", nil))
-			if wantTCP && raw.Code != http.StatusUnsupportedMediaType || !wantTCP && raw.Code != http.StatusNotFound {
-				t.Fatalf("raw route status=%d wantTCP=%t", raw.Code, wantTCP)
-			}
-		})
 	}
 }
 
@@ -268,8 +222,8 @@ func batteryObservation(qualified bool) string {
 }
 
 // TestBatteryReadsObserveTheBatteryFirst: the driver reads the battery only on
-// request, so the status tool, the storage tool and the machine read of the
-// battery asset each ask for one observation, and return nothing without one.
+// request, so the machine read of the battery asset asks for one observation,
+// and returns nothing without one.
 func TestBatteryReadsObserveTheBatteryFirst(t *testing.T) {
 	var mu sync.Mutex
 	observed, published, answer, failure := 0, false, batteryObservation(true), error(nil)
@@ -294,7 +248,6 @@ func TestBatteryReadsObserveTheBatteryFirst(t *testing.T) {
 		},
 	}}}
 	bindings := scriptedBindings(t, drivers, managedGrowattID)
-	provider := newHostModbusMCPProvider(bindings, ebusgateway.ModbusTCPConfig{GrowattBMSRS485: growattProductionConfig()}).(hostModbusMCPProvider)
 	expect := func(want int) {
 		t.Helper()
 		mu.Lock()
@@ -306,33 +259,14 @@ func TestBatteryReadsObserveTheBatteryFirst(t *testing.T) {
 	ctx := context.Background()
 	asset := string(managedInstanceAsset(managedGrowattID))
 
-	current, err := provider.GrowattStorageSemanticCurrent(ctx)
-	if err != nil || string(current.(hostSemanticCurrent).Snapshot.AssetID) != asset {
-		t.Fatalf("storage current = %+v, %v", current, err)
-	}
-	expect(1)
 	if raw, ok := bindings.batteryCurrentRead(ctx, asset); !ok || !strings.Contains(string(raw), asset) {
 		t.Fatalf("machine storage read = %s, %t", raw, ok)
 	}
-	expect(2)
+	expect(1)
 	if raw, ok := bindings.batteryCurrentRead(ctx, "asset:other"); ok {
 		t.Fatalf("another asset returned %s", raw)
 	}
-	expect(2)
-
-	server, err := mcp.NewServer(emptyMCPRegistry{}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mcp.RegisterModbusV1Tools(server, provider)
-	body := string(characterizationMCPCall(t, server.Handler(), mcp.GrowattBMSRS485V202StatusGetTool, `{}`))
-	for _, want := range []string{`\"unit_id\":9`, `\"mcu_software_version\":\"1.2\"`, `\"bms_company\":4`, `\"operating_state\":\"charging\"`, `\"soc_percent\":75`, `\"pack_voltage_volts\":52`,
-		`\"pack_current_amps\":-1`, `\"temperature_celsius\":25`, `\"cumulative_charge_amp_hours\":0.5`, `\"cumulative_discharge_amp_hours\":0.6`, `\"data_timestamp\":\"2027-01-15T08:00:00.000000123Z\"`} {
-		if !strings.Contains(body, want) {
-			t.Errorf("status lacks %s: %s", want, body)
-		}
-	}
-	expect(3)
+	expect(1)
 
 	for name, refuse := range map[string]func(){
 		"unqualified": func() { answer = batteryObservation(false) },
@@ -342,17 +276,11 @@ func TestBatteryReadsObserveTheBatteryFirst(t *testing.T) {
 		answer, failure = batteryObservation(true), nil
 		refuse()
 		mu.Unlock()
-		if _, err := provider.GrowattStorageSemanticCurrent(ctx); err == nil || failure != nil && err.Error() != failure.Error() {
-			t.Errorf("%s: storage current error = %v", name, err)
-		}
 		if _, ok := bindings.batteryCurrentRead(ctx, asset); ok {
 			t.Errorf("%s: the machine read served an older value", name)
 		}
-		if _, err := provider.GrowattBMSRS485V202(ctx); err == nil {
-			t.Errorf("%s: the status tool served a value", name)
-		}
 	}
-	expect(9)
+	expect(3)
 }
 
 // TestPortalStorageConfigurationReachesTheBattery takes a Portal storage
@@ -467,8 +395,8 @@ type recordedCurrent struct {
 	Projection projection.ProjectionReport
 }
 
-// decodeRecordedCurrent reads one typed current from the answer of the tool or
-// of the machine interface.
+// decodeRecordedCurrent reads one typed current from a recorded tool answer or
+// from an answer of the machine interface.
 func decodeRecordedCurrent(t *testing.T, body []byte) recordedCurrent {
 	t.Helper()
 	var answer struct {
@@ -751,30 +679,6 @@ func openRecordedHost(t *testing.T, battery, charger semreg.Snapshot) recordedHo
 	return served
 }
 
-// tool answers one typed tool call.
-func (h recordedHost) tool(t *testing.T, name string) recordedCurrent {
-	t.Helper()
-	server, err := mcp.NewServer(emptyMCPRegistry{}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mcp.RegisterModbusV1Tools(server, newHostModbusMCPProvider(h.bindings, h.cfg.ModbusTCPConfig))
-	arguments := []byte("{}")
-	if name == mcp.SemanticV1PVCurrentGetTool {
-		var held struct {
-			ProfileID string `json:"profile_id"`
-			SampleID  string `json:"sample_id"`
-		}
-		if err := h.bindings.nativeRead(context.Background(), managedSunSpecID, "read-profile-observation", struct{}{}, &held); err != nil {
-			t.Fatal(err)
-		}
-		if arguments, err = json.Marshal(held); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return decodeRecordedCurrent(t, characterizationMCPCall(t, server.Handler(), name, string(arguments)))
-}
-
 // machine answers one typed read of the machine interface. The caller makes the
 // certificates before it opens the host, because a slow key generation would
 // otherwise age the telemetry past its freshness.
@@ -803,25 +707,35 @@ func (h recordedHost) machine(t *testing.T, certs m2mTLSCertificates, asset stri
 	return decodeRecordedCurrent(t, response.Body)
 }
 
+// serialCurrents reads the battery and the charger over the machine interface.
+func (h recordedHost) serialCurrents(t *testing.T, certs m2mTLSCertificates) (storage, evse recordedCurrent) {
+	t.Helper()
+	serial := h.cfg.ModbusTCPConfig
+	return h.machine(t, certs, serial.GrowattBMSRS485.AssetID, (*m2mgraphql.Client).StorageCurrent),
+		h.machine(t, certs, serial.TeslaGen3HSC.AssetID, (*m2mgraphql.Client).EVSECurrent)
+}
+
 // TestHostKeepsTheRecordedCurrents compares every recorded typed current with
-// the answer of the same tool or machine read. The photovoltaic values come
-// from the registered driver over TCP; the battery and the charger publication
-// is the recorded one, published again.
+// the machine read of the same source. The recorded tool answers held the same
+// entries, so they are compared with that read too. The photovoltaic values
+// come from the registered driver over TCP; the battery and the charger
+// publication is the recorded one, published again.
 func TestHostKeepsTheRecordedCurrents(t *testing.T) {
 	battery, charger := decodeRecordedCurrent(t, recordedFile(t, "m2m/storage.json")), decodeRecordedCurrent(t, recordedFile(t, "m2m/evse.json"))
 	certs := newM2MTLSCertificates(t)
 	host := openRecordedHost(t, battery.Snapshot, charger.Snapshot)
-	serial := host.cfg.ModbusTCPConfig
+	pv := host.machine(t, certs, string(managedInstanceAsset(managedSunSpecID)), (*m2mgraphql.Client).Current)
+	storage, evse := host.serialCurrents(t, certs)
 	for name, tc := range map[string]struct {
 		served  recordedCurrent
 		entries int
 	}{
-		"m2m/pv.json":                {host.machine(t, certs, string(managedInstanceAsset(managedSunSpecID)), (*m2mgraphql.Client).Current), 54},
-		"consumers/mcp_pv.json":      {host.tool(t, mcp.SemanticV1PVCurrentGetTool), 54},
-		"m2m/storage.json":           {host.machine(t, certs, serial.GrowattBMSRS485.AssetID, (*m2mgraphql.Client).StorageCurrent), 23},
-		"consumers/mcp_storage.json": {host.tool(t, mcp.SemanticV1GrowattStorageCurrentGetTool), 23},
-		"m2m/evse.json":              {host.machine(t, certs, serial.TeslaGen3HSC.AssetID, (*m2mgraphql.Client).EVSECurrent), 11},
-		"consumers/mcp_evse.json":    {host.tool(t, mcp.SemanticV1EVSECurrentGetTool), 11},
+		"m2m/pv.json":                {pv, 54},
+		"consumers/mcp_pv.json":      {pv, 54},
+		"m2m/storage.json":           {storage, 23},
+		"consumers/mcp_storage.json": {storage, 23},
+		"m2m/evse.json":              {evse, 11},
+		"consumers/mcp_evse.json":    {evse, 11},
 	} {
 		recorded := decodeRecordedCurrent(t, recordedFile(t, name))
 		compareRecordedCurrent(t, name, recorded, tc.served, tc.entries, recorded.accepted())
@@ -842,9 +756,11 @@ func TestHostKeepsTheRecordedWithheldItems(t *testing.T) {
 	candidate.Value = &semreg.Value{Kind: semreg.ValueSymbol, Symbol: &semreg.Symbol{Namespace: direction.Key.FactID, Token: "starting", Known: true}}
 	direction.Candidates = []semreg.FactCandidate{candidate}
 	publication.Facts = append(publication.Facts, direction)
+	certs := newM2MTLSCertificates(t)
 	host := openRecordedHost(t, publication, charger.Snapshot)
-	compareRecordedCurrent(t, "soft starting", battery, host.tool(t, mcp.SemanticV1GrowattStorageCurrentGetTool), 21, nil)
-	compareRecordedCurrent(t, "no allocated limit", charger, host.tool(t, mcp.SemanticV1EVSECurrentGetTool), 9, map[string]string{"item evse.limit.allocated_current": ""})
+	storage, evse := host.serialCurrents(t, certs)
+	compareRecordedCurrent(t, "soft starting", battery, storage, 21, nil)
+	compareRecordedCurrent(t, "no allocated limit", charger, evse, 9, map[string]string{"item evse.limit.allocated_current": ""})
 }
 
 // TestScrapeKeepsTheRecordedSeries compares every recorded semantic series of

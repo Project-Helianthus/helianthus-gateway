@@ -66,6 +66,24 @@ func TestResolveModbusEndpointFileLoadsProtectedBoundedValue(t *testing.T) {
 	}
 }
 
+// TestValidateTCPEndpointGrammar varies every part of the endpoint that the
+// grammar reads.
+func TestValidateTCPEndpointGrammar(t *testing.T) {
+	for _, endpoint := range []string{"tcp://192.0.2.40:502", "tcp://[2001:db8::40]:502", "tcp://endpoint.example.invalid:502"} {
+		if err := ValidateTCPEndpoint(endpoint); err != nil {
+			t.Errorf("%s: %v", endpoint, err)
+		}
+	}
+	for part, endpoint := range map[string]string{
+		"syntax": "tcp://192.0.2.40:502\n", "scheme": "udp://192.0.2.40:502", "host": "tcp://", "port": "tcp://192.0.2.40", "user": "tcp://user@192.0.2.40:502",
+		"path": "tcp://192.0.2.40:502/", "query": "tcp://192.0.2.40:502?unit=1", "fragment": "tcp://192.0.2.40:502#unit",
+	} {
+		if err := ValidateTCPEndpoint(endpoint); err == nil || strings.Contains(err.Error(), "192.0.2.40") {
+			t.Errorf("%s: %q gave %v", part, endpoint, err)
+		}
+	}
+}
+
 func TestResolveModbusEndpointFileRejectsInlineConflictWithoutEchoingEndpoint(t *testing.T) {
 	secretEndpoint := "tcp://sensitive.internal:502"
 	path := writeProtectedEndpointFile(t, secretEndpoint, 0o600)
@@ -198,18 +216,19 @@ func TestRedactFileSourcedModbusErrorRemovesResolvedNetworkAddresses(t *testing.
 				Addr: address,
 				Err:  errors.New("connection refused"),
 			}
-			wrapped := withEndpointOwner(endpointOwnerModbus, fmt.Errorf(
-				"modbus startup: %w",
+			wrapped := fmt.Errorf(
+				"modbus startup at %s: %w", endpoint,
 				errors.Join(errors.New("sidecar failed"), dialError),
-			))
+			)
 
 			redacted := redactFileSourcedModbusError(wrapped, endpoint)
 			if strings.Contains(redacted.Error(), address.String()) ||
 				strings.Contains(redacted.Error(), "modbus.internal") {
 				t.Fatalf("redacted error leaks remote address: %v", redacted)
 			}
-			if !strings.Contains(redacted.Error(), "[REDACTED_MODBUS_ENDPOINT]") {
-				t.Fatalf("redacted error has no marker: %v", redacted)
+			if !strings.Contains(redacted.Error(), "[REDACTED_MODBUS_ENDPOINT]") ||
+				!strings.Contains(redacted.Error(), "[REDACTED_NETWORK_ENDPOINT]") {
+				t.Fatalf("redacted error lacks a marker: %v", redacted)
 			}
 		})
 	}
@@ -219,7 +238,7 @@ func TestRedactFileSourcedModbusErrorRemovesWrappedDNSName(t *testing.T) {
 	endpoint := "tcp://configured.invalid:502"
 	dnsError := &net.DNSError{Name: "canonical.internal", Err: "no such host"}
 	redacted := redactFileSourcedModbusError(
-		withEndpointOwner(endpointOwnerModbus, fmt.Errorf("resolve: %w", dnsError)),
+		fmt.Errorf("resolve %s: %w", endpoint, dnsError),
 		endpoint,
 	)
 	if strings.Contains(redacted.Error(), "configured.invalid") ||
@@ -228,17 +247,17 @@ func TestRedactFileSourcedModbusErrorRemovesWrappedDNSName(t *testing.T) {
 	}
 }
 
-func TestRedactFileSourcedModbusErrorPreservesEndpointOwnership(t *testing.T) {
+func TestRedactFileSourcedModbusErrorRemovesEveryJoinedNetworkAddress(t *testing.T) {
 	modbusEndpoint := "tcp://modbus.internal:502"
 	modbusAddress := &net.TCPAddr{IP: net.ParseIP("192.0.2.40"), Port: 502}
 	adapterAddress := &net.TCPAddr{IP: net.ParseIP("192.0.2.41"), Port: 9999}
 	err := errors.Join(
-		withEndpointOwner(endpointOwnerModbus, fmt.Errorf("modbus TCP sidecar: %w", &net.OpError{
+		fmt.Errorf("modbus TCP sidecar at %s: %w", modbusEndpoint, &net.OpError{
 			Op: "dial", Net: "tcp", Addr: modbusAddress, Err: errors.New("connection refused"),
-		})),
-		withEndpointOwner(endpointOwnerAdapterDirect, fmt.Errorf("adapter-direct: %w", &net.OpError{
+		}),
+		fmt.Errorf("adapter-direct: %w", &net.OpError{
 			Op: "dial", Net: "tcp", Addr: adapterAddress, Err: errors.New("no route to host"),
-		})),
+		}),
 	)
 
 	redacted := redactFileSourcedModbusError(err, modbusEndpoint)
@@ -258,8 +277,8 @@ func TestRedactFileSourcedModbusErrorPreservesEndpointOwnership(t *testing.T) {
 	if !strings.Contains(redacted.Error(), "[REDACTED_MODBUS_ENDPOINT]") {
 		t.Fatalf("redacted startup error has no Modbus marker: %v", redacted)
 	}
-	if !strings.Contains(redacted.Error(), "[REDACTED_ADAPTER_DIRECT_ENDPOINT]") {
-		t.Fatalf("redacted startup error has no adapter-direct marker: %v", redacted)
+	if count := strings.Count(redacted.Error(), "[REDACTED_NETWORK_ENDPOINT]"); count != 2 {
+		t.Fatalf("redacted startup error has %d neutral markers, want one per address: %v", count, redacted)
 	}
 }
 

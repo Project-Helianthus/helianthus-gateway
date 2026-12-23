@@ -30,7 +30,8 @@ GOWORK=off go test -race -short -count=1 -p 2 -json -timeout 40m ./... > short-r
 
 Both runs passed. The times were taken before the short-mode skips below were
 added. A test counts once, at its top level; subtests are included in that time.
-Packages without test files are not listed.
+Packages without test files are not listed. The rows of `internal/modbusadapter`
+left with that package; the totals above still include it.
 
 The short race run of the gateway command package alone
 (`GOWORK=off go test -race -short -count=1 -timeout 40m ./cmd/gateway`) took
@@ -47,7 +48,6 @@ without it (the Huawei binding-capacity tests); they still run in short mode.
 | Package | Without race (s) | With race (s) |
 |---|---:|---:|
 | `./cmd/gateway` | 277.43 | 618.29 |
-| `./internal/modbusadapter` | 20.24 | 193.89 |
 | `./internal/adaptermux` | 174.55 | 175.28 |
 | `./internal/runtimecontrol` | 42.70 | 120.29 |
 | `./internal/semhub` | 20.63 | 72.82 |
@@ -118,11 +118,7 @@ without it (the Huawei binding-capacity tests); they still run in short mode.
 | `./graphql` | `TestSemanticSnapshotProviderEdgesSerializedOverflow` | 5.57 | 47.38 | runs |
 | `./cmd/gateway` | `TestH10TCPProviderPVSnapshotParity` | 43.21 | 47.04 | skipped |
 | `./internal/runtimecontrol` | `TestIssue1375FailureCauseInvariantOverGeneratedText` | 1.43 | 32.61 | runs |
-| `./internal/modbusadapter` | `TestAdapterPVConcurrentRefreshAndReadKeepsPublicViewAvailable` | 3.56 | 31.64 | runs |
-| `./internal/modbusadapter` | `TestSunSpecProducerRetainsReferencedAccumulatorEvidenceAcrossPartialRefreshes` | 2.47 | 26.19 | runs |
 | `./m2mgraphql` | `TestM2MRateLimitInFlightEntrySurvivesRotatingHostChurn` | 2.06 | 25.31 | runs |
-| `./internal/modbusadapter` | `TestSunSpecProducerRefreshRetainsCurrentSemRegEvidenceWithBoundedEviction` | 2.39 | 25.25 | runs |
-| `./internal/modbusadapter` | `TestSunSpecProducerProspectiveRefreshEvidenceCapacity` | 2.37 | 24.90 | runs |
 | `./cmd/gateway` | `TestHTTPProviderCompositionAvailability` | 1.50 | 20.20 | runs |
 | `./cmd/gateway` | `TestH10PartialGroupFailurePreservesFactFreshness` | 19.09 | 20.02 | skipped |
 | `./internal/coexistence` | `TestMSP08EveryProtectedViewRejectsCandidateLeakAndConsumerDrift` | 1.59 | 19.16 | runs |
@@ -151,13 +147,11 @@ without it (the Huawei binding-capacity tests); they still run in short mode.
 | `./cmd/gateway` | `TestH10ThirdGenerationWithdrawsOldestRetainedForCapacity` | 0.49 | 5.89 | runs |
 | `./cmd/gateway` | `TestControllerlessSitePollingOverSimulatedTime` | 5.21 | 5.87 | runs |
 | `./internal/semhub` | `TestCommitLatencyIsBoundedWithAPermanentlyBlockedSubscriber` | 0.67 | 5.87 | runs |
-| `./internal/modbusadapter` | `TestPVCharacterizationGenerationAndEpochReplacement` | 0.56 | 5.72 | runs |
 | `./internal/candidatefacts` | `TestMSP07ClosedSchemaBoundsAndFirstErrorCategory` | 0.47 | 5.72 | runs |
 | `./cmd/gateway` | `TestH11StorageAndMeterStayWithheldUnknownNeverZero` | 4.84 | 5.72 | runs |
 | `./cmd/gateway` | `TestM38ConcurrentScrapesShareOneRuntime` | 0.61 | 5.59 | runs |
 | `./internal/semanticmetrics` | `TestM36Quantities` | 0.48 | 5.57 | runs |
 | `./cmd/gateway` | `TestControllerlessSiteReadinessAgainstBootDeadline` | 5.34 | 5.52 | runs |
-| `./internal/modbusadapter` | `TestManagedReplacementRetainsRefreshEvidenceAcrossIdentities` | 0.53 | 5.42 | runs |
 | `./internal/semanticoperations` | `TestM56RouterBoundsTheWait` | 5.09 | 5.37 | runs |
 | `./cmd/gateway` | `TestH10MappingValuesAndWithheldFacts` | 4.80 | 5.27 | runs |
 | `./cmd/gateway` | `TestControllerlessSiteControllerAppearsAfterAbsent` | 4.96 | 5.22 | runs |
@@ -178,18 +172,11 @@ without it (the Huawei binding-capacity tests); they still run in short mode.
 | `./internal/syncevidence` | `TestIssue764OneShotPublishesThenRepeatsAndRestartsWithoutAcquisition` | 0.32 | 4.46 | runs |
 | `./matter` | `TestAA03TargetAgreement` | 0.40 | 4.37 | runs |
 | `./cmd/gateway` | `TestM03PublicationScopeFencesOldEpoch` | 0.63 | 4.37 | runs |
-| `./internal/modbusadapter` | `TestManagedPartialActivationRecoversSameEpoch` | 0.41 | 4.31 | runs |
 | `.` | `TestK02RuntimeLabelDimensions` | 1.20 | 4.29 | runs |
-| `./internal/modbusadapter` | `TestPVEvidenceTimezoneDigests` | 0.43 | 4.26 | runs |
 | `./internal/runtimecontrol` | `TestO20AmbiguousReservationRetained` | 0.23 | 4.20 | runs |
-| `./internal/modbusadapter` | `TestManagedInheritedReplayCoverDoesNotRepublish` | 0.41 | 4.18 | runs |
 | `./cmd/gateway` | `TestM65RestartedDriverAdmitsOperationsOnItsSuccessor` | 1.08 | 4.12 | runs |
 | `./cmd/gateway` | `TestM38EachScrapeUsesOneCoherentCapture` | 0.39 | 4.03 | runs |
 | `./internal/coexistence` | `TestMSP08ReviewRejectsStableToolInventoryDrift` | 0.31 | 3.96 | runs |
-| `./internal/modbusadapter` | `TestPVRejectedNewEpochDraftKeepsTheOldEpochWorking` | 0.39 | 3.89 | runs |
-| `./internal/modbusadapter` | `TestPVPublicationCoreFencesGenerationAndRetiresEpoch` | 0.39 | 3.89 | runs |
-| `./internal/modbusadapter` | `TestManagedWithdrawalRecoversAfterPartialSourceFencing` | 0.39 | 3.88 | runs |
-| `./internal/modbusadapter` | `TestPVPendingRetirementIsRetriedBeforeRequalification` | 0.39 | 3.88 | runs |
 | `.` | `TestM54AbsoluteMetricSeriesMatrix` | 1.62 | 3.85 | runs |
 | `./internal/runtimecontrol` | `TestRecoveryAmbiguousRecorderCommitArmsReadback` | 0.71 | 3.84 | runs |
 | `./cmd/gateway` | `TestM03StartupWorkerFailureQuarantinesWhileSemanticWithdrawalBlocked` | 2.18 | 3.80 | runs |
@@ -198,7 +185,6 @@ without it (the Huawei binding-capacity tests); they still run in short mode.
 | `./cmd/gateway` | `TestCharacterizationConsumersOfAllThreeFamilies` | 0.36 | 3.77 | runs |
 | `./cmd/gateway` | `TestM38FailedCaptureNeverReusesAnEarlierScrape` | 0.37 | 3.75 | runs |
 | `./internal/adaptermux` | `TestEscapePair_TCPEnhVectorsComplete` | 3.70 | 3.74 | runs |
-| `./internal/modbusadapter` | `TestM03PartialActivationCleanupObligationsProgressIndependently` | 0.37 | 3.68 | runs |
 | `./internal/coexistence` | `TestMSP08HarnessNegativeMutationMatrix` | 3.14 | 3.57 | runs |
 | `./internal/syncevidence` | `TestIssue764RetainedLookupSurvivesRestartWithoutEntropyOrStaging` | 0.25 | 3.53 | runs |
 | `./matter` | `TestAA03CanonicalValueAndReportAgreement` | 0.31 | 3.52 | runs |
@@ -213,21 +199,16 @@ without it (the Huawei binding-capacity tests); they still run in short mode.
 | `./internal/runtimecontrol` | `TestP11ReprojectionFailureKeepsDriverRecoverySuccessful` | 0.62 | 3.17 | runs |
 | `./internal/coexistence` | `TestMSP08ReviewRejectsStructuredCandidateLeakKeyVariantsWithRecomputedEvidence` | 0.26 | 3.13 | runs |
 | `./cmd/gateway` | `TestCharacterizationM2MGraphQLOfAllThreeFamilies` | 0.49 | 3.10 | runs |
-| `./internal/modbusadapter` | `TestPVFailedGenerationReplacementKeepsThePreviousViewAndFencesNothing` | 0.30 | 3.05 | runs |
 | `./cmd/gateway` | `TestPUBLIC05SunSpecSemRegSurvivesGatewayProvidersAndPortal` | 0.61 | 3.04 | runs |
 | `./internal/adaptermux` | `TestSession_LegitimateENHClientNotClosedByDiagnostic` | 3.00 | 3.00 | runs |
 | `./internal/coexistence` | `TestMSP08ReviewRejectsUnversionedEEBusPublicIdentifiersWithRecomputedEvidence` | 0.23 | 2.95 | runs |
 | `./internal/adaptermux` | `TestArbitrationWinnerSynthesis_SkippedWhenExternalSessionWins` | 2.90 | 2.90 | runs |
 | `./internal/adaptermux` | `TestArbitrationWinnerSynthesis_MultiSessionDeliversToNonWinner` | 2.90 | 2.90 | runs |
-| `./internal/modbusadapter` | `TestPVCoverFailureAfterCommitRetainsTheStagedEvidence` | 0.30 | 2.86 | runs |
 | `./cmd/gateway` | `TestRefreshConfigDHWOnlySuccessKeepsZonesCacheSource` | 2.83 | 2.83 | runs |
 | `./internal/semhub` | `TestP06HistoricalControlAfterRestart` | 0.23 | 2.76 | runs |
-| `./internal/modbusadapter` | `TestAdapterPVReadClampsWallRollbackToDetachedSnapshotFloor` | 0.27 | 2.73 | runs |
 | `./internal/adaptermux` | `TestConnect_INITRetrySucceeds` | 2.70 | 2.70 | runs |
 | `./cmd/gateway` | `TestO18RefreshDoesNotAcquireRawTemperature` | 2.69 | 2.69 | runs |
-| `./internal/modbusadapter` | `TestAdapterPVCurrentSingleFollowsLatestIdentityRotation` | 0.27 | 2.67 | runs |
 | `./cmd/gateway` | `TestM11StorageProviderAging` | 0.27 | 2.67 | runs |
-| `./internal/modbusadapter` | `TestSunSpecProducerRetainsEvidenceForEveryCurrentIdentity` | 0.27 | 2.66 | runs |
 | `./internal/adaptermux` | `TestSessionFrame_EnqueuedAtPropagatesThroughWriteLoop` | 2.65 | 2.65 | runs |
 | `./cmd/gateway` | `TestM03StartupCleanupFencesPublicationWhileWorkCloseBlocks` | 0.25 | 2.63 | runs |
 | `./cmd/gateway` | `TestM03SemanticCleanupRetriesAfterJournalRecovery` | 0.27 | 2.62 | runs |
@@ -271,7 +252,6 @@ without it (the Huawei binding-capacity tests); they still run in short mode.
 | `./internal/adaptermux` | `TestMux_CloseIdempotent` | 2.50 | 2.50 | runs |
 | `./internal/runtimecontrol` | `TestServicePrunesOnlyAfterRecoveryMaterialSecured` | 2.47 | 2.48 | runs |
 | `./cmd/gateway` | `TestM03WithdrawalIndependentOfNativeShutdown` | 0.24 | 2.46 | runs |
-| `./internal/modbusadapter` | `TestPVCharacterizationFirstIncarnationLegacyIdentityAndCanonicalSnapshots` | 0.25 | 2.44 | runs |
 | `./matter/feedv1` | `TestConcurrentCaptureKeepsOneCursor` | 0.16 | 2.38 | runs |
 | `./cmd/gateway` | `TestH10FenceIsolationSuccessorAndLatePublication` | 0.21 | 2.35 | runs |
 | `./internal/candidatefacts` | `TestMSP07RawFirstBuildConsumesM625PathsAndCloudObservation` | 0.18 | 2.33 | runs |
@@ -287,7 +267,6 @@ without it (the Huawei binding-capacity tests); they still run in short mode.
 | `./internal/runtimecontrol` | `TestIssue1371MalformedRecoveringStartFailsClosed` | 2.22 | 2.16 | runs |
 | `./internal/coexistence` | `TestMSP08HarnessFailsClosedWithoutPartialReport` | 2.04 | 2.21 | runs |
 | `./internal/runtimecontrol` | `TestP11DurableRestoreHonorsScopedInstallRefusal` | 0.40 | 2.13 | runs |
-| `./internal/modbusadapter` | `TestAdapterPVCurrentSingleAtRetriesNewerSameAssetAtDetachedFloor` | 0.22 | 2.12 | runs |
 | `./internal/candidatefacts` | `TestMSP07BuildVerifyReplayAreDeterministicAndCanonical` | 0.20 | 2.10 | runs |
 | `./cmd/gateway` | `TestRefreshRadioDevices_CompleteNegativeFM5ScanSupersedesRetainedRegistryIdentity` | 2.09 | 2.10 | runs |
 | `./internal/semanticview` | `TestM08CandidateStateDisposition` | 0.20 | 2.09 | runs |
@@ -296,7 +275,6 @@ without it (the Huawei binding-capacity tests); they still run in short mode.
 | `./mcp` | `TestIssue755MutationToolsRejectPartialResultCategorically` | 0.14 | 2.07 | runs |
 | `./cmd/gateway` | `TestM38ScrapeRouteServesTransportAndSemanticInventory` | 0.20 | 2.07 | runs |
 | `./cmd/gateway` | `TestControllerlessSiteHeatPumpClassUnitAdoptedAsRoot` | 1.98 | 2.06 | runs |
-| `./internal/modbusadapter` | `TestAdapterPVReadCapturesContextAfterDetachingSnapshot` | 0.21 | 2.06 | runs |
 | `./matter` | `TestAA03SourceJoins` | 0.19 | 2.05 | runs |
 | `./internal/adaptermux` | `TestIssue993_CollisionRecoveryCancelAfterActiveReadTimeout` | 2.05 | 2.05 | runs |
 | `./internal/adaptermux` | `TestEscapePair_MissingEchoIsCountedAsTimeoutOfItsStep` | 2.01 | 2.01 | runs |
@@ -338,7 +316,6 @@ without it (the Huawei binding-capacity tests); they still run in short mode.
 | `./internal/runtimecontrol` | `TestServiceStartSuccessAfterBudgetExpiredDuringHoldIsWithdrawn` | 1.55 | 1.51 | runs |
 | `./cmd/gateway` | `TestM15UnqualifiedFlowOnlyCyclePublishesChangedDHW` | 1.54 | 1.55 | runs |
 | `./cmd/gateway` | `TestM57RestartRejectsLateOperationCompletion` | 0.42 | 1.55 | runs |
-| `./internal/modbusadapter` | `TestSunSpecProducerReportsRegistryFlavorEvaluationsInRegistryOrder` | 0.19 | 1.54 | runs |
 | `./internal/semanticmetrics` | `TestO21RetirementExhaustionAndDetached` | 0.10 | 1.50 | runs |
 | `./cmd/gateway` | `TestM57ComposedDriversShareOneNorthboundPath` | 0.28 | 1.48 | runs |
 | `./internal/matrix` | `TestAdapterMuxV2ExplorerScanIsGuarded` | 0.29 | 1.48 | runs |
@@ -350,7 +327,6 @@ without it (the Huawei binding-capacity tests); they still run in short mode.
 | `./cmd/gateway` | `TestM11MixedRevisionRejectedByBothHandlers` | 0.16 | 1.42 | runs |
 | `./graphql` | `TestM09EveryRevisionComponent` | 0.24 | 1.41 | runs |
 | `./internal/semhub` | `TestRecoveryNegativeCheckpointPreconditions` | 0.12 | 1.40 | runs |
-| `./internal/modbusadapter` | `TestPUBLIC05InvalidFrequencyIsUnavailableWhilePowerRefreshes` | 0.14 | 1.38 | runs |
 | `./internal/runtimecontrol` | `TestServiceStopOrRestartDuringStartingOrBackoffFencesAndKeepsCleanup` | 1.27 | 1.37 | runs |
 | `./internal/adaptermux` | `TestEscapePair_SerialEnsVectorsComplete` | 1.32 | 1.36 | runs |
 | `./internal/coexistence` | `TestMSP08M7InputsAreValidatedNotCallerAttributed` | 0.12 | 1.35 | runs |
@@ -360,13 +336,11 @@ without it (the Huawei binding-capacity tests); they still run in short mode.
 | `./cmd/gateway` | `TestScanRequestShape_AdapterDirect` | 1.29 | 1.29 | runs |
 | `./cmd/gateway` | `TestH10LostChildIdentityWithdrawsOnlyThatChild` | 0.11 | 1.29 | runs |
 | `./mcp` | `TestRuntimeControlOutputsObeyTheContractDriverRule` | 0.08 | 1.28 | runs |
-| `./internal/modbusadapter` | `TestPVPublicViewFollowsTheHubControlGate` | 0.12 | 1.26 | runs |
 | `./cmd/gateway` | `TestM03StopFencesPublicationWhileInstallationBlocked` | 0.12 | 1.26 | runs |
 | `./cmd/gateway` | `TestM57FailedAndWithheldSidecarsArePresentedTruthfully` | 0.32 | 1.26 | runs |
 | `.` | `TestEEBusregV0118RuntimeAndGatewayBoundary` | 0.16 | 1.25 | runs |
 | `./cmd/gateway` | `TestGrowattBMSRS485SemanticStorageSerializesConcurrentObservations` | 0.10 | 1.25 | runs |
 | `./internal/runtimecontrol` | `TestRecoveryCorruptAssetAndChangedValidatorFailClosed` | 0.28 | 1.23 | runs |
-| `./internal/modbusadapter` | `TestM03ManagedInjectedClockPublishesAndWithdraws` | 0.12 | 1.23 | runs |
 | `.` | `TestTransportRuntimeMetricsScrapeIsStableDuringLifecycleReplacement` | 0.47 | 1.22 | runs |
 | `./cmd/gateway` | `TestM03BoundSemanticGenerationSurvivesNativeRetry` | 0.12 | 1.22 | runs |
 | `./mcp` | `TestRuntimeControlMCPServiceEquivalence` | 0.07 | 1.22 | runs |
@@ -381,7 +355,6 @@ without it (the Huawei binding-capacity tests); they still run in short mode.
 | `./internal/semanticoperations` | `TestM56RouterRefusalsProduceNoSend` | 0.11 | 1.16 | runs |
 | `./cmd/gateway` | `TestM62BoilerPumpComesOnlyFromB509` | 1.14 | 1.16 | runs |
 | `./mcp` | `TestMCPToolInventory` | 0.08 | 1.16 | runs |
-| `./internal/modbusadapter` | `TestAdapterReevaluatesPVFreshnessAtEveryRead` | 0.12 | 1.15 | runs |
 | `./internal/runtimecontrol` | `TestRecoveryS39MidCleanupKeepsAttemptsAndNativeCloseIndependent` | 0.29 | 1.15 | runs |
 | `./internal/semanticview` | `TestM08OrderingAndUnavailable` | 0.11 | 1.15 | runs |
 | `./internal/semanticview` | `TestM08PerSourceKeyAvailability` | 0.11 | 1.14 | runs |
@@ -395,15 +368,12 @@ without it (the Huawei binding-capacity tests); they still run in short mode.
 | `./internal/semanticmetrics` | `TestO21LoadIdentity` | 0.07 | 1.07 | runs |
 | `./internal/runtimecontrol` | `TestServiceTwoDriversStayResponsiveWhileOneBlocks` | 0.99 | 1.06 | runs |
 | `./internal/adaptermux` | `TestIssue993_CollisionResyncSurvivesActiveReadTimeout` | 1.05 | 1.05 | runs |
-| `./internal/modbusadapter` | `TestAdapterQualificationEvidenceStagesBeforePublicationAndRollsBack` | 0.12 | 1.04 | runs |
 | `./internal/semhub` | `TestP06MissingFenceControl` | 0.09 | 1.04 | runs |
 | `./cmd/gateway` | `TestControllerlessSiteHeatPumpBusControllerAppearsClearsReason` | 1.00 | 1.04 | runs |
 | `.` | `TestNewGateway_InvalidAdmissionStabilityReturnsBeforeDial` | 0.01 | 1.04 | runs |
 | `./internal/adaptermux` | `TestIssue993_NonCollisionActiveReadTimeoutStillTerminates` | 1.03 | 1.03 | runs |
-| `./internal/modbusadapter` | `TestForeignSourceSunSpecPVBatchNamesOnlyOwnRecords` | 0.12 | 1.03 | runs |
 | `./cmd/gateway` | `TestIssue851FatalProxyAcceptRecoversOnceAndRejectsStaleGeneration` | 1.03 | 1.03 | runs |
 | `./internal/semanticmetrics` | `TestSlotFileStoreFencing` | 0.00 | 1.02 | runs |
-| `./internal/modbusadapter` | `TestAdapterPublishesOneSemRegPVProjection` | 0.10 | 1.02 | runs |
 | `./internal/adaptermux` | `TestAbsorbSkipLog_RateLimitedWithSuppressedSuffix` | 1.02 | 1.02 | runs |
 | `./internal/adaptermux` | `TestTryGrantAndStart_ShutdownRace_NoAddAfterWait` | 1.01 | 0.02 | runs |
 | `./internal/adaptermux` | `TestPopulateInfoCache_CachesResetInfoWhenBootloaderSupported` | 1.00 | 1.00 | runs |

@@ -240,7 +240,7 @@ func (api *gatewayAPIComposition) serve(retained *retainedEBusConsumers) error {
 func (api *gatewayAPIComposition) startControlPlane() (*http.Server, mdns.Advertiser, error) {
 	ctx, cfg, shell := api.ctx, api.cfg, api.shell
 	builder, hub, busObservability := api.builder, api.hub, api.busObservability
-	control, bindings := shell.control, shell.bindings
+	control := shell.control
 	resolvedBuildInfo, daemonReleaseChecker := shell.buildInfo, shell.releaseChecker
 	lateWatchProvider, liveAdmittedEBusSource := api.lateWatchProvider, api.liveAdmittedEBusSource
 	startHTTPServerOverride := startHTTPServerFn
@@ -284,7 +284,7 @@ func (api *gatewayAPIComposition) startControlPlane() (*http.Server, mdns.Advert
 		builder,
 		hub,
 		api.portalSemanticProvider,
-		newHostModbusMCPProvider(bindings, cfg.ModbusTCPConfig),
+		nil, // no Modbus tool provider is composed; the driver namespace serves the data
 		api.portalCatalogSource,
 		api.lateScheduleWriter,
 		api.lateConfigWriter,

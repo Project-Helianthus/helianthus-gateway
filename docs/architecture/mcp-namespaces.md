@@ -15,7 +15,7 @@ forwarding name or deprecation window: a previous name is an unknown tool.
 | --- | --- | --- |
 | `driver_` | shared runtime tree | generic driver member reads and method calls |
 | `ebus_v1_` | protocol-native: eBUS | eBUS bus observation, registry, invocation, standard catalog and vendor-family service reads |
-| `modbus_v1_` | protocol-native: Modbus | Modbus raw reads, profile observations and device-family status reads |
+| `modbus_v1_` | protocol-native: Modbus | device-family status reads that the gateway composes no provider for |
 | `semantic_v1_` | protocol-neutral semantic | semantic reads that do not depend on the transport that produced the data |
 | `helianthus_v1_` | host | gateway-owned operator tools; none is registered |
 | `helianthus_runtime_` | host: runtime control | driver lifecycle reads and requests |
@@ -131,25 +131,9 @@ The target name equals the current name unless the row says otherwise.
 | `helianthus_runtime_restart` | `helianthus_runtime_` | `helianthus_runtime_restart` |
 | `helianthus_runtime_start` | `helianthus_runtime_` | `helianthus_runtime_start` |
 | `helianthus_runtime_stop` | `helianthus_runtime_` | `helianthus_runtime_stop` |
-| `modbus_v1_fronius_sunspec_status_get` | `modbus_v1_` | `modbus_v1_fronius_sunspec_status_get` |
-| `modbus_v1_growatt_bms_rs485_status_get` | `modbus_v1_` | `modbus_v1_growatt_bms_rs485_status_get` |
-| `modbus_v1_growatt_protocol_ii_identity_get` | `modbus_v1_` | `modbus_v1_growatt_protocol_ii_identity_get` |
-| `modbus_v1_huawei_emma_identity_get` | `modbus_v1_` | `modbus_v1_huawei_emma_identity_get` |
-| `modbus_v1_huawei_emma_status_get` | `modbus_v1_` | `modbus_v1_huawei_emma_status_get` |
-| `modbus_v1_huawei_sdongle_status_get` | `modbus_v1_` | `modbus_v1_huawei_sdongle_status_get` |
-| `modbus_v1_huawei_smartlogger_status_get` | `modbus_v1_` | `modbus_v1_huawei_smartlogger_status_get` |
 | `modbus_v1_outback_axs_status_get` | `modbus_v1_` | `modbus_v1_outback_axs_status_get` |
-| `modbus_v1_profile_observation_get` | `modbus_v1_` | `modbus_v1_profile_observation_get` |
-| `modbus_v1_raw_read` | `modbus_v1_` | `modbus_v1_raw_read` |
-| `modbus_v1_tesla_fc100_summary_get` | `modbus_v1_` | `modbus_v1_tesla_fc100_summary_get` |
-| `modbus_v1_tesla_gen3_evse_current_limit_get` | `modbus_v1_` | `modbus_v1_tesla_gen3_evse_current_limit_get` |
-| `modbus_v1_tesla_hsc_status_get` | `modbus_v1_` | `modbus_v1_tesla_hsc_status_get` |
-| `modbus_v1_tesla_wcapi_get_vitals_replay_get` | `modbus_v1_` | `modbus_v1_tesla_wcapi_get_vitals_replay_get` |
 | `semantic_v1_catalog_get` | `semantic_v1_` | `semantic_v1_catalog_get` |
-| `semantic_v1_evse_current_get` | `semantic_v1_` | `semantic_v1_evse_current_get` |
 | `semantic_v1_lens_get` | `semantic_v1_` | `semantic_v1_lens_get` |
-| `semantic_v1_pv_current_get` | `semantic_v1_` | `semantic_v1_pv_current_get` |
 | `semantic_v1_resources_list` | `semantic_v1_` | `semantic_v1_resources_list` |
 | `semantic_v1_snapshot_get` | `semantic_v1_` | `semantic_v1_snapshot_get` |
-| `semantic_v1_storage_growatt_current_get` | `semantic_v1_` | `semantic_v1_storage_growatt_current_get` |
 | `semantic_v1_traverse` | `semantic_v1_` | `semantic_v1_traverse` |

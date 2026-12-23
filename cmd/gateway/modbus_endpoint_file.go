@@ -12,39 +12,14 @@ import (
 	"syscall"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/modbusadapter"
 )
 
 const maxModbusEndpointFileBytes = 512
 
 const (
-	redactedModbusEndpoint        = "[REDACTED_MODBUS_ENDPOINT]"
-	redactedAdapterDirectEndpoint = "[REDACTED_ADAPTER_DIRECT_ENDPOINT]"
-	redactedNetworkEndpoint       = "[REDACTED_NETWORK_ENDPOINT]"
+	redactedModbusEndpoint  = "[REDACTED_MODBUS_ENDPOINT]"
+	redactedNetworkEndpoint = "[REDACTED_NETWORK_ENDPOINT]"
 )
-
-type endpointOwner uint8
-
-const (
-	endpointOwnerUnknown endpointOwner = iota
-	endpointOwnerModbus
-	endpointOwnerAdapterDirect
-)
-
-type endpointOwnedError struct {
-	owner endpointOwner
-	err   error
-}
-
-func (err *endpointOwnedError) Error() string { return err.err.Error() }
-func (err *endpointOwnedError) Unwrap() error { return err.err }
-
-func withEndpointOwner(owner endpointOwner, err error) error {
-	if err == nil {
-		return nil
-	}
-	return &endpointOwnedError{owner: owner, err: err}
-}
 
 type gatewayFlagInputs struct {
 	modbusEndpointFile  string
@@ -85,11 +60,31 @@ func resolveModbusEndpointFile(config *ebusgateway.ModbusTCPConfig, path string)
 		return errors.New("invalid Modbus TCP endpoint file")
 	}
 	endpoint := string(content)
-	if err := modbusadapter.ValidateTCPEndpoint(endpoint); err != nil {
+	if err := ValidateTCPEndpoint(endpoint); err != nil {
 		return errors.New("invalid Modbus TCP endpoint file")
 	}
 	config.Endpoint = endpoint
 	return nil
+}
+
+// ValidateTCPEndpoint applies the endpoint grammar of a TCP connection without
+// opening one.
+func ValidateTCPEndpoint(endpoint string) error {
+	_, err := dialAddress(endpoint)
+	return err
+}
+
+func dialAddress(endpoint string) (string, error) {
+	parsed, err := url.Parse(endpoint)
+	if err != nil || parsed.Scheme != "tcp" || parsed.Host == "" ||
+		parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" ||
+		parsed.Fragment != "" {
+		return "", errors.New("invalid TCP endpoint")
+	}
+	if _, _, err := net.SplitHostPort(parsed.Host); err != nil {
+		return "", errors.New("invalid TCP endpoint")
+	}
+	return parsed.Host, nil
 }
 
 var errProtectedModbusFile = errors.New("unsafe or unreadable protected Modbus file")
@@ -150,7 +145,7 @@ func redactFileSourcedModbusEndpoints(err error, endpoints ...string) error {
 	if err == nil || len(values) == 0 {
 		return err
 	}
-	collectEndpointRedactions(err, endpointOwnerUnknown, values, 0)
+	collectEndpointRedactions(err, values, 0)
 	ordered := make([]string, 0, len(values))
 	for value := range values {
 		ordered = append(ordered, value)
@@ -174,37 +169,23 @@ func addEndpointRedaction(values map[string]string, value, marker string) {
 	values[value] = marker
 }
 
-func markerForEndpointOwner(owner endpointOwner) string {
-	switch owner {
-	case endpointOwnerModbus:
-		return redactedModbusEndpoint
-	case endpointOwnerAdapterDirect:
-		return redactedAdapterDirectEndpoint
-	default:
-		return redactedNetworkEndpoint
-	}
-}
-
-func collectEndpointRedactions(err error, owner endpointOwner, values map[string]string, depth int) {
+func collectEndpointRedactions(err error, values map[string]string, depth int) {
 	if err == nil || depth > 32 {
 		return
 	}
-	if owned, ok := err.(*endpointOwnedError); ok {
-		owner = owned.owner
-	}
 	if networkError, ok := err.(*net.OpError); ok && networkError.Addr != nil {
-		addEndpointRedaction(values, networkError.Addr.String(), markerForEndpointOwner(owner))
+		addEndpointRedaction(values, networkError.Addr.String(), redactedNetworkEndpoint)
 	}
 	if dnsError, ok := err.(*net.DNSError); ok && dnsError.Name != "" {
-		addEndpointRedaction(values, dnsError.Name, markerForEndpointOwner(owner))
+		addEndpointRedaction(values, dnsError.Name, redactedNetworkEndpoint)
 	}
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
 		for _, child := range joined.Unwrap() {
-			collectEndpointRedactions(child, owner, values, depth+1)
+			collectEndpointRedactions(child, values, depth+1)
 		}
 		return
 	}
 	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
-		collectEndpointRedactions(wrapped.Unwrap(), owner, values, depth+1)
+		collectEndpointRedactions(wrapped.Unwrap(), values, depth+1)
 	}
 }

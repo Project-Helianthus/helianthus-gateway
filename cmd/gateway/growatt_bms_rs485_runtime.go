@@ -4,12 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
-	modbus "github.com/Project-Helianthus/helianthus-modbus"
-	"github.com/Project-Helianthus/helianthus-modbusreg/growatt"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 )
 
@@ -20,50 +16,20 @@ const (
 	hostBatteryNative  = "native.growatt.bms.rs485.v202."
 )
 
-// batteryObservationAnswer is the part of the driver's observation from which
-// the typed status is decoded again.
-type batteryObservationAnswer struct {
-	Status struct{ Revision growatt.BMSRevisionTuple }
-	Slices []growatt.BMSReadOnlySlice
-	UnitID byte
-	// Qualified is false for an observation without a complete receipt.
-	Qualified bool
-	Receipt   struct{ Wall time.Time }
-}
+// batteryObservationAnswer is the part of the driver's observation that the
+// storage read needs: whether the observation has a complete receipt.
+type batteryObservationAnswer struct{ Qualified bool }
 
 // observeBattery makes the battery instance read the battery once and publish
 // the values. The driver does no periodic read, so a value is as old as the
 // last observation.
-func (b *managedSidecarBindings) observeBattery(ctx context.Context) (batteryObservationAnswer, error) {
+func (b *managedSidecarBindings) observeBattery(ctx context.Context) error {
 	var answer batteryObservationAnswer
 	err := b.nativeRead(ctx, managedGrowattID, "observe-growatt-storage", struct{}{}, &answer)
 	if err == nil && !answer.Qualified {
 		err = errors.New("the battery observation is not qualified")
 	}
-	return answer, err
-}
-
-func (p hostModbusMCPProvider) GrowattBMSRS485V202(ctx context.Context) (mcp.GrowattBMSRS485V202Observation, error) {
-	answer, err := p.bindings.observeBattery(ctx)
-	if err != nil {
-		return mcp.GrowattBMSRS485V202Observation{}, err
-	}
-	status, err := growatt.DecodeGrowattBMSTypedReadOnlyStatus(growatt.BMSReadOnlyInput{
-		UnitID: answer.UnitID, Function: modbus.FunctionReadHoldingRegisters, Revision: answer.Status.Revision, Slices: answer.Slices,
-	})
-	if err != nil {
-		return mcp.GrowattBMSRS485V202Observation{}, err
-	}
-	return mcp.GrowattBMSRS485V202Observation{Status: status, ReceiptWall: answer.Receipt.Wall}, nil
-}
-
-// GrowattStorageSemanticCurrent reads the battery and returns the publication
-// of that observation.
-func (p hostModbusMCPProvider) GrowattStorageSemanticCurrent(ctx context.Context) (any, error) {
-	if _, err := p.bindings.observeBattery(ctx); err != nil {
-		return nil, err
-	}
-	return p.current(ctx, hostStoragePack, managedGrowattID)
+	return err
 }
 
 // batteryCurrentRead is the typed storage read of the machine interface. A
@@ -71,7 +37,7 @@ func (p hostModbusMCPProvider) GrowattStorageSemanticCurrent(ctx context.Context
 // storage asset is read from the host cut alone.
 func (b *managedSidecarBindings) batteryCurrentRead(ctx context.Context, asset string) (json.RawMessage, bool) {
 	if semreg.AssetID(asset) == managedInstanceAsset(managedGrowattID) {
-		if _, err := b.observeBattery(ctx); err != nil {
+		if err := b.observeBattery(ctx); err != nil {
 			return nil, false
 		}
 	}

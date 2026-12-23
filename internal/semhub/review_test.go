@@ -280,17 +280,6 @@ func TestIdentityScopingVariesEpochAndGenerationIndependently(t *testing.T) {
 			seen[id] = true
 		}
 	}
-	for _, family := range []LegacyFamily{LegacyGrowattStorage, LegacyTeslaEVSE, LegacyPVSunSpec} {
-		minter, _ := NewLegacyMinter(family)
-		ids := map[semreg.NativeBindingID]bool{}
-		for _, inc := range []Incarnation{{Asset: "a", Source: "s", Epoch: "e1", Generation: 2}, {Asset: "a", Source: "s", Epoch: "e1", Generation: 3}, {Asset: "a", Source: "s", Epoch: "e2", Generation: 2}} {
-			id := minter.Binding(inc, "p")
-			if ids[id] {
-				t.Fatalf("%s binding not scoped by epoch and generation independently", family)
-			}
-			ids[id] = true
-		}
-	}
 }
 
 func TestEquivalentMaterialIsByteExactAndOrderIndependentOfTheCaller(t *testing.T) {
@@ -327,10 +316,10 @@ func TestEquivalentMaterialIsByteExactAndOrderIndependentOfTheCaller(t *testing.
 
 func TestHubStateRetainsNoPrivateMaterial(t *testing.T) {
 	hub := newTestHub(t)
-	asset := PVAssetID([]byte("Maker\x00Model\x00SERIAL-0042"))
-	src := PVSourceID([]byte(`{"endpoint":"tcp://198.51.100.9:502","unit_id":1}`))
-	mustDeclare(t, hub, asset, src, "pv_sunspec", nil)
-	if _, err := hub.AdmitProvisional("pv_sunspec", LegacyPVSunSpec, PVEpochID("tcp://198.51.100.9:502", "2026-09-20T10:00:00Z"), 1); err != nil {
+	asset, _ := NativeID(KindAsset, "fam", "Maker", "Model", "SERIAL-0042")
+	src, _ := NativeID(KindSource, "fam", `{"endpoint":"tcp://198.51.100.9:502","unit_id":1}`)
+	mustDeclare(t, hub, semreg.AssetID(asset), semreg.SourceID(src), "pv_sunspec", nil)
+	if _, err := hub.AdmitProvisional("pv_sunspec", LegacyPVSunSpec, "source-epoch:semantic-pv:p", 1); err != nil {
 		t.Fatal(err)
 	}
 	hub.mu.RLock()

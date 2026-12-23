@@ -53,10 +53,8 @@ RENAMES = {
     "TestO22ReportIdentityMutations": "TestReportIdentityMutations",
     # helianthus-modbusreg exports renamed upstream.
     "Catalogue": "Catalog",
-    "HuaweiSUN2000CatalogueSelected": "HuaweiSUN2000CatalogSelected",
 }
 FILES = [
-    "cmd/gateway/huawei_pv_semreg.go",
     "cmd/gateway/status_provider_test.go",
     "internal/acceptancecatalog/catalog.go",
     "internal/acceptancecatalog/catalog_test.go",

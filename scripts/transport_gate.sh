@@ -68,7 +68,6 @@ requires_modbus_rtu_transport_gate() {
 	m2mgraphql/handler.go|\
 	m2mgraphql/client.go|\
 	portal/handler.go|\
-	mcp/growatt_storage_semantic.go|\
     cmd/gateway/gateway_run_lifecycle.go|\
     cmd/gateway/gateway_process_shell.go|\
     cmd/gateway/gateway_api_composition.go|\
@@ -76,8 +75,6 @@ requires_modbus_rtu_transport_gate() {
     cmd/gateway/gateway_retained_consumers.go|\
     cmd/gateway/gateway_ebus_generation_owners.go|\
     cmd/gateway/modbus_endpoint_file.go|\
-    mcp/growatt_bms_rs485_v202.go|\
-    mcp/growatt_bms_rs485_v202_runtime.go|\
     mcp/modbus_v1.go)
       return 0
       ;;
@@ -105,7 +102,7 @@ run_modbus_rtu_transport_gate() {
   )
   echo "transport gate: Modbus RTU production conformance."
   if ! GOWORK=off go test ./cmd/gateway \
-    -run 'Test(M06|H08|BatteryReads|Charger|BindFlagsGrowattBMSRS485|PortalRawModbusUsesOnlyTCPAvailableComposition|TeslaHSCRetained)' -count=1; then
+    -run 'Test(M06|H08|BatteryReads|Charger|BindFlagsGrowattBMSRS485|TeslaHSCRetained)' -count=1; then
     echo "transport gate: FAIL — Modbus RTU gateway composition evidence failed."
     return 1
   fi

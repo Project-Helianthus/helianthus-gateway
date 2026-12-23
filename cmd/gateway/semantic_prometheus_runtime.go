@@ -39,7 +39,6 @@ type hostSemanticCurrent struct {
 	Evaluation semreg.EvaluationView       `json:"evaluation"`
 	Selections []semreg.Selection          `json:"selections"`
 	Projection projection.ProjectionReport `json:"projection"`
-	at         time.Time
 }
 
 // hostAssetFailure is one asset of a cut that cannot be served at the instant
@@ -108,7 +107,7 @@ func hostSemanticCurrentAt(snapshot semreg.Snapshot, pack contributionv1.PackRef
 	if err != nil {
 		return hostSemanticCurrent{}, err
 	}
-	return hostSemanticCurrent{Snapshot: snapshot, Evaluation: evaluation, Selections: []semreg.Selection{}, Projection: report, at: at}, nil
+	return hostSemanticCurrent{Snapshot: snapshot, Evaluation: evaluation, Selections: []semreg.Selection{}, Projection: report}, nil
 }
 
 // hostEvaluationContext advances an aging coordinate by the wall time elapsed

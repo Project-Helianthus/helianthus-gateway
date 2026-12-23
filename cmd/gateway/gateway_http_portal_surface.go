@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 
@@ -27,7 +26,6 @@ type gatewayHTTPPortalSurface struct {
 	peerStatus         func() runtimecontrol.DriverStatus
 	ebusProxyReadiness func() string
 	ebusSourceProvider func() (byte, bool)
-	modbusProvider     mcp.ModbusV1Provider
 	busObservability   *ebusgateway.BusObservabilityStore
 	buildInfo          gatewayBuildInfo
 	runtimeControl     *gatewayRuntimeControl
@@ -57,7 +55,6 @@ func newGatewayHTTPPortalOptions(surface gatewayHTTPPortalSurface) (portal.Optio
 		return portal.Options{}, err
 	}
 	cfg := surface.cfg
-	portalModbusProvider := portalTCPModbusProvider(surface.modbusProvider)
 	getPortalBusObservability := gatewayPortalBusObservability(surface.busObservability)
 	opts := portal.Options{
 		Config:                 surface.portalConfig.callbacks(cfg, surface.runtimeControl),
@@ -70,11 +67,8 @@ func newGatewayHTTPPortalOptions(surface gatewayHTTPPortalSurface) (portal.Optio
 		BuildID:                surface.buildInfo.BuildID,
 		SemanticPVEnabled:      cfg.PortalPV.SemanticEnabled,
 		SemanticStorageEnabled: cfg.PortalStorage.SemanticEnabled && surface.storageAvailable,
-		RawModbusEnabled:       cfg.PortalPV.RawReadEnabled,
 		SemanticPV:             surface.semanticPV,
 		SemanticStorage:        surface.semanticStorage,
-		ModbusProvider:         portalModbusProvider,
-		RawModbusAudit:         logGatewayPortalRawModbusAudit,
 		ListRegistry:           gatewayPortalRegistryDevices(surface.mcpServer.CurrentRegistry),
 		ListSemantic:           gatewayPortalSemanticSnapshot(surface.semanticProvider),
 		GetBusObservability:    getPortalBusObservability,
@@ -88,15 +82,6 @@ func newGatewayHTTPPortalOptions(surface gatewayHTTPPortalSurface) (portal.Optio
 	}
 	opts.ExplorerReads = ownedExplorerReads()
 	return opts, nil
-}
-
-// logGatewayPortalRawModbusAudit writes one sanitized audit line per Portal
-// raw Modbus read.
-func logGatewayPortalRawModbusAudit(event portal.RawModbusAuditEvent) {
-	log.Printf("portal_modbus_raw_audit request_id=%s surface=%s tool=%s unit_id=%s function=%s offset=%s quantity=%s outcome=%s error_code=%s duration_ms=%d endpoint_ref=%s timestamp=%s",
-		event.RequestID, event.Surface, event.Tool, auditNumber(event.UnitID), auditNumber(event.Function),
-		auditNumber(event.Offset), auditNumber(event.Quantity), event.Outcome, event.ErrorCode,
-		event.DurationMS, event.EndpointRef, event.At.Format(time.RFC3339Nano))
 }
 
 // gatewayPortalBusObservability reads the bus summary per call; no store

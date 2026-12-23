@@ -31,37 +31,6 @@ type inventoryDocument struct {
 	Rows          []inventoryRow `json:"tools"`
 }
 
-// These wrappers expose structural interfaces without calling their providers.
-// The production profile independently checks the same owner combinations.
-type inventoryModbus struct {
-	*teslaHSCV1FixtureProvider
-	mask int
-}
-
-func (p *inventoryModbus) ModbusV1CoreAvailable() bool { return p.mask&1 != 0 }
-func (p *inventoryModbus) ModbusV1OptionalToolAvailable(name string) bool {
-	switch name {
-	case GrowattBMSRS485V202StatusGetTool, SemanticV1GrowattStorageCurrentGetTool:
-		return p.mask&2 != 0
-	case TeslaGen3EVSECurrentLimitV1GetTool, SemanticV1EVSECurrentGetTool:
-		return p.mask&4 != 0
-	default:
-		return false
-	}
-}
-func (*inventoryModbus) GrowattBMSRS485V202(context.Context) (GrowattBMSRS485V202Observation, error) {
-	panic("inventory acquired native data")
-}
-func (*inventoryModbus) GrowattStorageSemanticCurrent(context.Context) (any, error) {
-	panic("inventory acquired semantic data")
-}
-func (*inventoryModbus) TeslaGen3EVSECurrentLimitV1(context.Context) (TeslaGen3EVSECurrentLimitV1Source, error) {
-	panic("inventory acquired native data")
-}
-func (*inventoryModbus) TeslaGen3EVSESemanticCurrent(context.Context) (any, error) {
-	panic("inventory acquired semantic data")
-}
-
 type inventoryBus struct {
 	*testBusObservabilityProvider
 	testIdentificationEvidenceProvider
@@ -98,38 +67,15 @@ func inventoryProfiles() []inventoryProfile {
 		}},
 		{name: "watch_enabled", condition: "watch summary provider present", source: "mcp/server.go", setup: func(_ *testing.T, s *Server) { s.SetWatchSummaryProvider(&testWatchSummaryProvider{}) }},
 	}
-	core := &modbusV1FixtureProvider{}
 	targets := []struct {
 		name, source string
 		p            ModbusV1Provider
 	}{
-		{"modbus_core", "mcp/modbus_v1.go", core},
-		{"tesla_summary", "mcp/tesla_fc100_summary_v1.go", &teslaFC100SummaryV1FixtureProvider{modbusV1FixtureProvider: core}},
-		{"tesla_hsc", "mcp/tesla_hsc_v1.go", &teslaHSCV1FixtureProvider{core}},
-		{"tesla_vitals", "mcp/tesla_wcapi_get_vitals_v1.go", &teslaWCVitalsV1FixtureProvider{modbusV1FixtureProvider: core}},
-		{"growatt_protocol", "mcp/growatt_protocol_ii_v1.go", &growattProtocolIIV1FixtureProvider{modbusV1FixtureProvider: core}},
-		{"outback", "mcp/outback_axs_v1.go", &outBackAXSV1FixtureProvider{core}},
-		{"fronius", "mcp/fronius_sunspec_v1.go", &froniusSunSpecFixture{core}},
-		{"huawei_emma", "mcp/huawei_emma_v1.go", &emmaFixture{core}},
-		{"huawei_logger", "mcp/huawei_smartlogger_v1.go", &smartLoggerFixture{core}},
-		{"huawei_dongle", "mcp/huawei_sdongle_v1.go", &sdongleFixture{core}},
-		{"huawei_instances", "mcp/huawei_smartlogger_v1.go", &h10InstanceFixture{modbusV1FixtureProvider: core}},
-		{"huawei_instances_coreless", "mcp/huawei_smartlogger_v1.go", &h10CorelessInstanceFixture{&h10InstanceFixture{modbusV1FixtureProvider: core}}},
+		{"outback", "mcp/outback_axs_v1.go", &outBackAXSV1FixtureProvider{}},
 	}
 	for _, target := range targets {
 		target := target
-		profiles = append(profiles, inventoryProfile{name: "target_" + target.name, condition: inventoryTargetCondition(target.name), source: target.source, setup: func(_ *testing.T, s *Server) { RegisterModbusV1Tools(s, target.p) }})
-	}
-	for mask := 0; mask < 8; mask++ {
-		mask := mask
-		profiles = append(profiles, inventoryProfile{name: fmt.Sprintf("modbus_production_%d", mask), condition: fmt.Sprintf("owner mask %d: SunSpec=1, Growatt storage=2, Tesla retained=4", mask), setup: func(_ *testing.T, s *Server) {
-			if mask == 0 {
-				RegisterModbusV1Tools(s, nil)
-			}
-			if mask != 0 {
-				RegisterModbusV1Tools(s, &inventoryModbus{teslaHSCV1FixtureProvider: &teslaHSCV1FixtureProvider{&modbusV1FixtureProvider{}}, mask: mask})
-			}
-		}})
+		profiles = append(profiles, inventoryProfile{name: "target_" + target.name, condition: "target/uncomposed structural provider; not a production enablement claim", source: target.source, setup: func(_ *testing.T, s *Server) { RegisterModbusV1Tools(s, target.p) }})
 	}
 	return profiles
 }
@@ -146,7 +92,6 @@ func inventoryComposed(t *testing.T, s *Server) {
 	RegisterVaillantB503Tools(s, VaillantB503Options{Operations: LegacyB503Operations(&stubB503Dispatcher{}, newDefaultMgr())})
 	s.SetBusObservabilityProvider(&inventoryBus{testBusObservabilityProvider: &testBusObservabilityProvider{}})
 	s.SetWatchSummaryProvider(&testWatchSummaryProvider{})
-	RegisterModbusV1Tools(s, &inventoryModbus{teslaHSCV1FixtureProvider: &teslaHSCV1FixtureProvider{&modbusV1FixtureProvider{}}, mask: 7})
 }
 
 func inventoryComposedGraph(t *testing.T, s *Server) {
@@ -172,13 +117,6 @@ func inventoryTools(t *testing.T, s *Server) []Tool {
 		t.Fatalf("tools/list failed: %d %s", rec.Code, rec.Body.String())
 	}
 	return result.Result.Tools
-}
-
-func inventoryTargetCondition(name string) string {
-	if name == "modbus_core" || name == "tesla_hsc" {
-		return "structural helper profile; production owner availability checked separately"
-	}
-	return "target/uncomposed structural provider; not a production enablement claim"
 }
 
 func inventorySource(name string, p inventoryProfile, base map[string]string) string {
@@ -214,22 +152,6 @@ func inventorySource(name string, p inventoryProfile, base map[string]string) st
 		return "mcp/driver_members.go"
 	case SemanticResourcesListTool, SemanticTraverseTool, SemanticLensGetTool, SemanticCatalogGetTool:
 		return "mcp/semantic_graph.go"
-	case ModbusV1RawReadTool, ModbusV1ProfileObservationGetTool, SemanticV1PVCurrentGetTool:
-		return "mcp/modbus_v1.go"
-	case TeslaHSCV1StatusGetTool:
-		return "mcp/tesla_hsc_v1.go"
-	case GrowattBMSRS485V202StatusGetTool:
-		return "mcp/growatt_bms_rs485_v202.go"
-	case SemanticV1GrowattStorageCurrentGetTool:
-		return "mcp/growatt_storage_semantic.go"
-	case TeslaGen3EVSECurrentLimitV1GetTool:
-		return "mcp/tesla_gen3_evse_current_limit_v1.go"
-	case SemanticV1EVSECurrentGetTool:
-		return "mcp/tesla_gen3_evse_semantic.go"
-	}
-	// Instance schemas are emitted by the shared instance helper.
-	if p.name == "target_huawei_instances" || p.name == "target_huawei_instances_coreless" {
-		return "mcp/huawei_smartlogger_v1.go"
 	}
 	if p.name == "identification_enabled" && name != toolBusIdentificationEvidenceListName {
 		return "mcp/server.go"
