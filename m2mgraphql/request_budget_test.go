@@ -71,11 +71,11 @@ func TestP08ThreeConsumerBurstAndBoundedRefill(t *testing.T) {
 	refused()
 }
 
-func TestP08GraphQLAndMatterShareSequentialTokens(t *testing.T) {
+func TestP08GraphQLAndMountedRouteShareSequentialTokens(t *testing.T) {
 	var now atomic.Int64
 	h := newRateLimitTableHandler(t, &now)
 	served := 0
-	matter, err := RequestBudget(h, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	mounted, err := RequestBudget(h, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		served++
 		w.WriteHeader(http.StatusNoContent)
 	}), nil)
@@ -85,19 +85,19 @@ func TestP08GraphQLAndMatterShareSequentialTokens(t *testing.T) {
 	if got := serveStorageFrom(t, h, "192.0.2.70:40001"); got != "ok" {
 		t.Fatalf("first GraphQL read=%s", got)
 	}
-	for _, path := range []string{"/matter-binding/v1/snapshot", "/matter-binding/v1/changes?cursor=synthetic:1"} {
-		if response := serveRaw(matter, http.MethodGet, path, "192.0.2.70:40002", nil); response.Code != http.StatusNoContent {
-			t.Fatalf("Matter read=%d %s", response.Code, response.Body.String())
+	for _, path := range []string{"/synthetic/v1/snapshot", "/synthetic/v1/changes?cursor=synthetic:1"} {
+		if response := serveRaw(mounted, http.MethodGet, path, "192.0.2.70:40002", nil); response.Code != http.StatusNoContent {
+			t.Fatalf("mounted read=%d %s", response.Code, response.Body.String())
 		}
 	}
 	assertLimitRefusal(t, serveRaw(h, http.MethodPost, route, "192.0.2.70:40003", unreadableBody{t}))
-	assertLimitRefusal(t, serveRaw(matter, http.MethodGet, "/matter-binding/v1/snapshot", "192.0.2.70:40004", nil))
+	assertLimitRefusal(t, serveRaw(mounted, http.MethodGet, "/synthetic/v1/snapshot", "192.0.2.70:40004", nil))
 	if served != 2 {
-		t.Fatalf("Matter calls=%d want 2", served)
+		t.Fatalf("mounted calls=%d want 2", served)
 	}
 	now.Store(1000)
-	if response := serveRaw(matter, http.MethodGet, "/matter-binding/v1/snapshot", "192.0.2.70:40005", nil); response.Code != http.StatusNoContent || served != 3 {
-		t.Fatalf("refilled Matter read=%d calls=%d", response.Code, served)
+	if response := serveRaw(mounted, http.MethodGet, "/synthetic/v1/snapshot", "192.0.2.70:40005", nil); response.Code != http.StatusNoContent || served != 3 {
+		t.Fatalf("refilled mounted read=%d calls=%d", response.Code, served)
 	}
 	assertLimitRefusal(t, serveRaw(h, http.MethodPost, route, "192.0.2.70:40006", unreadableBody{t}))
 }

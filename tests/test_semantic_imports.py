@@ -1109,7 +1109,7 @@ class BoundaryCheckTest(unittest.TestCase):
                  'var circuitConfigFieldSpecs = map[string]configFieldSpec{\n'
                  '\t"circuit_probe": {group: 0x02, addr: 0x0030, valueType: configValueBoolU8},\n', 1),
             ],
-            "matter/projection.go": [
+            "internal/fixture/element.go": [
                 ("Cluster: 0x0090, Kind: ElementAttribute", "Cluster: 0x0091, Kind: ElementAttribute", 1),
                 ("ElementID: 0x0005}", "ElementID: 0x0006}", 1),
             ],
@@ -1119,12 +1119,19 @@ class BoundaryCheckTest(unittest.TestCase):
                 ("b509_flame_active: {0xF0},", "b509_flame_active: {0xF1},", 1),
             ],
         }
+        # No gateway file holds a cluster and element mapping any more; the synthetic one keeps that shape covered.
+        element = ("package fixture\n\nvar current = TargetElement{Cluster: 0x0090, Kind: ElementAttribute, "
+                   "ElementID: 0x0005}\n")
+        synthetic = {"internal/fixture/element.go": element}
         for path, edits in cases.items():
             if path == REGISTERS:
                 text, root = REGISTERS_TEXT, self.registers_tree()
             else:
-                text = (ROOT / path).read_text(encoding="utf-8")
-                root = self.install(self.tree({path: text}), self.rows_for({path}))
+                text = synthetic.get(path) or (ROOT / path).read_text(encoding="utf-8")
+                rows = ([(path, item["kind"], item["item"], "GG11") for item in self.at(path, text)]
+                        if path in synthetic else self.rows_for({path}))
+                self.assertIn("register_table", {row[1] for row in rows}, path)
+                root = self.install(self.tree({path: text}), rows)
                 self.assertEqual(0, self.cli(root).returncode, path)
             for old, new, count in edits:
                 with self.subTest(path=path, edit=new):
@@ -1139,7 +1146,8 @@ class BoundaryCheckTest(unittest.TestCase):
     def test_matter_closure_required_set_is_a_guard_operand_not_debt(self):
         path = "scripts/check_no_matter_profile.py"
         real = (ROOT / path).read_text(encoding="utf-8")
-        line = 'required = {MODULE + suffix for suffix in ("/matter", "/matter/feedv1", "/matter/libraryhost")}'
+        line = 'required = {"github.com/Project-Helianthus/helianthus-matterreg/driver", "thingfabric.dev/go-fabric/node"}'
+        self.assertIn(line, real)
         self.assertEqual([], [item for item in self.at(path, real) if item["text"] == line])
         root = self.install(self.tree({path: real}), self.rows_for({path}))
         self.assertEqual(0, self.cli(root).returncode)

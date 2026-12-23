@@ -59,7 +59,7 @@ func TestProxyReadinessForHostInstance(t *testing.T) {
 			if test.otherInstance {
 				status.key = "other"
 			}
-			readiness := gatewayPortalReadiness(nil, nil, status.proxyReadiness)()
+			readiness := gatewayPortalReadiness(func() runtimecontrol.DriverStatus { return runtimecontrol.DriverStatus{} }, status.proxyReadiness)()
 			if got := readiness.ProxyReadiness; got != test.want {
 				t.Fatalf("proxy readiness = %q, want %q", got, test.want)
 			}

@@ -6,7 +6,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/netip"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,6 +13,7 @@ import (
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/modbusadapter"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/mdns"
@@ -56,15 +56,13 @@ func (endpoint *modbusRunLifecycleEndpoint) Close() error {
 	return endpoint.closeErr
 }
 
-func TestRunKeepsEEBusFailureNonfatalAndClosesModbusSidecarOnce(t *testing.T) {
+func TestRunKeepsPeerFailureNonfatalAndClosesModbusSidecarOnce(t *testing.T) {
 	originalDial := dialModbusEndpointFn
 	originalFactory := newModbusEndpointFn
-	originalResolver := resolveEEBusInterfaceAddressesFn
 	originalHTTP := startHTTPServerFn
 	t.Cleanup(func() {
 		dialModbusEndpointFn = originalDial
 		newModbusEndpointFn = originalFactory
-		resolveEEBusInterfaceAddressesFn = originalResolver
 		startHTTPServerFn = originalHTTP
 	})
 
@@ -77,16 +75,12 @@ func TestRunKeepsEEBusFailureNonfatalAndClosesModbusSidecarOnce(t *testing.T) {
 	newModbusEndpointFn = func(modbus.TCPEndpointConfig) (modbusadapter.Endpoint, error) {
 		return endpoint, nil
 	}
-	eebusErr := errors.New("eebus interface resolution failed")
-	resolveEEBusInterfaceAddressesFn = func(string) ([]netip.Addr, error) {
-		return nil, eebusErr
-	}
 	laterErr := errors.New("later gateway startup failed")
 	startHTTPServerFn = func(context.Context, ebusgateway.Config, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
 		return nil, nil, laterErr
 	}
 
-	cfg := msp05bGatewayRunConfig(t)
+	cfg := unresolvedPeerRunConfig(t)
 	cfg.ModbusTCPConfig = ebusgateway.ModbusTCPConfig{
 		Enabled:     true,
 		Endpoint:    "tcp://127.0.0.1:1502",
@@ -94,8 +88,8 @@ func TestRunKeepsEEBusFailureNonfatalAndClosesModbusSidecarOnce(t *testing.T) {
 	}
 
 	err := run(context.Background(), cfg)
-	if !errors.Is(err, laterErr) || !errors.Is(err, endpoint.closeErr) || errors.Is(err, eebusErr) {
-		t.Fatalf("run error = %v; want later gateway and Modbus shutdown causes without fatal eeBUS startup", err)
+	if !errors.Is(err, laterErr) || !errors.Is(err, endpoint.closeErr) {
+		t.Fatalf("run error = %v; want later gateway and Modbus shutdown causes without fatal peer startup", err)
 	}
 	if endpoint.closeCalls != 1 {
 		t.Fatalf("Modbus endpoint close calls = %d; want 1", endpoint.closeCalls)
@@ -104,13 +98,11 @@ func TestRunKeepsEEBusFailureNonfatalAndClosesModbusSidecarOnce(t *testing.T) {
 
 func TestRunKeepsModbusStartupFailureProtocolLocal(t *testing.T) {
 	originalDial := dialModbusEndpointFn
-	originalResolver := resolveEEBusInterfaceAddressesFn
 	originalHTTP := startHTTPServerFn
 	originalLogWriter := log.Writer()
 	originalLogFlags := log.Flags()
 	t.Cleanup(func() {
 		dialModbusEndpointFn = originalDial
-		resolveEEBusInterfaceAddressesFn = originalResolver
 		startHTTPServerFn = originalHTTP
 		log.SetOutput(originalLogWriter)
 		log.SetFlags(originalLogFlags)
@@ -121,10 +113,6 @@ func TestRunKeepsModbusStartupFailureProtocolLocal(t *testing.T) {
 	dialModbusEndpointFn = func(context.Context, string, string) (net.Conn, error) {
 		return nil, dialErr
 	}
-	eebusErr := errors.New("eebus interface resolution failed")
-	resolveEEBusInterfaceAddressesFn = func(string) ([]netip.Addr, error) {
-		return nil, eebusErr
-	}
 	laterErr := errors.New("later gateway startup failed")
 	startHTTPServerFn = func(context.Context, ebusgateway.Config, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
 		return nil, nil, laterErr
@@ -133,7 +121,7 @@ func TestRunKeepsModbusStartupFailureProtocolLocal(t *testing.T) {
 	log.SetOutput(&logs)
 	log.SetFlags(0)
 
-	cfg := msp05bGatewayRunConfig(t)
+	cfg := unresolvedPeerRunConfig(t)
 	cfg.ModbusTCPConfig = ebusgateway.ModbusTCPConfig{
 		Enabled:     true,
 		Endpoint:    endpoint,
@@ -144,7 +132,7 @@ func TestRunKeepsModbusStartupFailureProtocolLocal(t *testing.T) {
 	if !errors.Is(err, laterErr) {
 		t.Fatalf("run error = %v; want later gateway error after isolated protocol failures", err)
 	}
-	if errors.Is(err, dialErr) || errors.Is(err, eebusErr) {
+	if errors.Is(err, dialErr) {
 		t.Fatalf("run error retained protocol-local startup failure: %v", err)
 	}
 	if got := logs.text(); !strings.Contains(got, "Modbus TCP unavailable; continuing without Modbus") {
@@ -201,4 +189,41 @@ func TestRunKeepsAdapterDirectConfigFailureDriverLocal(t *testing.T) {
 	if !httpStarted {
 		t.Fatal("HTTP shell did not start after adapter-direct config failure")
 	}
+}
+
+// unresolvedPeerRunConfig is a run whose peer instance names an interface this
+// machine does not have, with the heating connection on a local endpoint that
+// closes at once.
+func unresolvedPeerRunConfig(t *testing.T) ebusgateway.Config {
+	t.Helper()
+	usePeerFlags(t, peerOnLoopback(t, peerDir(t), "interfaces=absent0")...)
+	cfg := ebusgateway.DefaultConfig()
+	cfg.HTTPAddr = ""
+	endpoint := newScriptedEndpoint(t, false)
+	endpoint.closeOnAccept.Store(true)
+	cfg.Transport = nil
+	cfg.TransportConfig.Network = "tcp"
+	cfg.TransportConfig.Address = endpoint.bound()
+	cfg.TransportConfig.Dial = nil
+	cfg.BroadcastListen = false
+	cfg.ScanOnStart = false
+	cfg.RuntimeStatePath = filepath.Join(t.TempDir(), "runtime-state.json")
+	withRuntimeControlTestState(t, &cfg)
+	original := gatewayRuntimeControlStarted
+	t.Cleanup(func() { gatewayRuntimeControlStarted = original })
+	// Sidecars start asynchronously; wait for the native outcome of each before
+	// the later failure of the test.
+	gatewayRuntimeControlStarted = func(control *gatewayRuntimeControl) {
+		original(control)
+		m06Wait(t, func() bool {
+			for _, s := range control.service.List().Drivers {
+				if s.DriverID == managedSunSpecID && s.Enabled &&
+					s.ObservedState != drivermanager.ObservedRunning && s.ObservedState != drivermanager.ObservedFailed {
+					return false
+				}
+			}
+			return true
+		})
+	}
+	return cfg
 }

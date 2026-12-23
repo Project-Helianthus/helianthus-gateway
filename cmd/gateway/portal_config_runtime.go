@@ -25,11 +25,11 @@ import (
 )
 
 // portalConfigDriverIDs is the editable driver set of the Portal record:
-// ebus.primary and the three managed sidecars, in bytewise order. It is the
+// ebus.primary, the peer instance and the two managed sidecars, in bytewise order. It is the
 // compiled set, independent of registration outcomes, so a refused
 // registration never invalidates an accepted record. The record requires
 // exactly this set, so changing it needs a documented, supported record migration.
-var portalConfigDriverIDs = []runtimecontrol.DriverID{primaryHeatingDriverID, managedEEBusID, managedGrowattID, managedSunSpecID}
+var portalConfigDriverIDs = []runtimecontrol.DriverID{primaryHeatingDriverID, peerStatusID, managedGrowattID, managedSunSpecID}
 
 // portalConfigRecordFile is the store's record inside the host-owned root.
 const portalConfigRecordFile = "portal-config.json"
@@ -52,6 +52,8 @@ type gatewayPortalConfigRuntime struct {
 	selected map[runtimecontrol.DriverID]bool
 
 	primaryInstance *driverInstanceView
+	// peerInstance reads the peer instance, which the host owns.
+	peerInstance func() (runtimecontrol.DriverStatus, bool)
 
 	mu      sync.Mutex
 	applied map[runtimecontrol.DriverID]portalConfigApplication
@@ -98,14 +100,13 @@ func openGatewayPortalConfigRuntime(cfg ebusgateway.Config) *gatewayPortalConfig
 }
 
 // portalConfigHostEnabled is the host-configured disposition that the managed
-// composition gives each compiled driver. The eeBUS disposition comes from the
-// private eeBUS descriptor seam itself, which constructs nothing.
+// composition gives each compiled driver.
 func portalConfigHostEnabled(cfg ebusgateway.Config, id runtimecontrol.DriverID) bool {
 	switch id {
 	case primaryHeatingDriverID:
 		return true
-	case managedEEBusID:
-		return managedEEBusDescriptor(cfg, runtimecontrol.SourceID(managedEEBusID)).Disposition == runtimecontrol.DispositionEnabled
+	case peerStatusID:
+		return activePeer.enabled()
 	case managedGrowattID:
 		return cfg.ModbusTCPConfig.GrowattBMSRS485.Enabled
 	case managedSunSpecID:
@@ -168,6 +169,9 @@ func (r *gatewayPortalConfigRuntime) callbacks(cfg ebusgateway.Config, control *
 	callbacks.OperatorRecords = r.operatorRecordCallbacks()
 	callbacks.Drivers = func(_ context.Context, record *portalconfig.Record) []portal.ConfigDriverState {
 		return r.driverStates(record, func(id runtimecontrol.DriverID) (runtimecontrol.DriverStatus, bool) {
+			if id == peerStatusID && r.peerInstance != nil {
+				return r.peerInstance()
+			}
 			service := control.Service()
 			if service == nil {
 				return runtimecontrol.DriverStatus{}, false

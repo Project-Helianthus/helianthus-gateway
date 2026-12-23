@@ -1419,6 +1419,18 @@ const vaillantB503DeferredCleanupStatusPollIntervalMs = 5000;
 const vaillantB503DeferredCleanupMaxStatusFailures = 3;
 const vaillantB503DeferredCleanupMaxStatusAttempts = 12;
 
+// The pairing operations that the page itself offers.
+const PAIRING_OPERATIONS = new Set([
+  "open_pairing_window", "close_pairing_window", "select", "connect", "connect_with_pin", "confirm", "cancel",
+  "retry_trusted", "untrust", "status", "partners",
+]);
+
+function pairingFailure(message) {
+  const error = new Error(message);
+  error.pairingTerminal = true;
+  return error;
+}
+
 class PortalShell extends HTMLElement {
   connectedCallback() {
     const lifecycleToken = this.beginBootstrapLifecycle();
@@ -1442,12 +1454,12 @@ class PortalShell extends HTMLElement {
 	this._invalidateVaillantB503CapabilityRequests();
 	this._stopVaillantB503LiveMonitorSessionPolling();
 	this._stopVaillantB503DeferredCleanupStatusPolling();
-	this.clearEEBusVisibilityAuthority();
-	this.clearEEBusSPINETree();
-	this.clearEEBusPendingMutation();
-	if (this._eebusVisibilityHandler && typeof document.removeEventListener === "function") {
-	  document.removeEventListener("visibilitychange", this._eebusVisibilityHandler);
-	  this._eebusVisibilityHandler = undefined;
+	this.clearPairingVisibilityAuthority();
+	this.clearPairingTopologyTree();
+	this.clearPairingPendingMutation();
+	if (this._pairingVisibilityHandler && typeof document.removeEventListener === "function") {
+	  document.removeEventListener("visibilitychange", this._pairingVisibilityHandler);
+	  this._pairingVisibilityHandler = undefined;
 	}
     if (this.streamSource) {
       this.streamSource.close();
@@ -1652,7 +1664,7 @@ class PortalShell extends HTMLElement {
     if (rawRead) rawRead.addEventListener("click", () => this.readRawModbus());
     this.bindL7CatalogEvents();
     this.bindVaillantB503Events();
-	this.bindEEBusAdminEvents();
+	this.bindPairingEvents();
   }
 
   async readRawModbus() {
@@ -1832,9 +1844,9 @@ class PortalShell extends HTMLElement {
         this.handleVaillantB503NavAway();
       }
     }
-	if (previousTarget === "section-eebus" && targetID !== "section-eebus") {
-	  this.clearEEBusVisibilityAuthority();
-	  this.clearEEBusSPINETree();
+	if (previousTarget === "section-pairing" && targetID !== "section-pairing") {
+	  this.clearPairingVisibilityAuthority();
+	  this.clearPairingTopologyTree();
 	}
     this._activeSectionTarget = targetID;
     if (targetID === "section-configuration" && !this._configView && !this._configBusy) {
@@ -1854,7 +1866,7 @@ class PortalShell extends HTMLElement {
       "section-portal-catalog": ["section-portal-catalog"],
       "section-l7-catalog": ["section-l7-catalog"],
       "section-vaillant-b503": ["section-vaillant-b503"],
-	  "section-eebus": ["section-eebus"],
+	  "section-pairing": ["section-pairing"],
     };
     const visible = new Set(sectionMap[targetID] || [targetID]);
     visible.add("section-search");
@@ -1897,8 +1909,8 @@ class PortalShell extends HTMLElement {
         this.refreshVaillantB503Capability();
       }
     }
-	if (targetID === "section-eebus" && this._capabilityEEBusAdmin) {
-	  void this.refreshEEBusStatus();
+	if (targetID === "section-pairing") {
+	  void this.refreshPairingStatus().catch((error) => this.showPairingError(error));
 	}
   }
 
@@ -2029,10 +2041,8 @@ class PortalShell extends HTMLElement {
       this._semanticGraphqlEndpoint = gqlEndpoint;
       this._portalRead = bootstrap.portal_read;
 	  this._portalCatalogEndpoint = bootstrapEndpoint(bootstrap?.endpoints?.portal_catalog);
-	  this._eebusAdminPath = capabilities.eebus_admin && typeof bootstrap.endpoints?.eebus_admin === "string"
-	    ? bootstrapEndpoint(bootstrap.endpoints.eebus_admin.replace(/\/$/, ""))
-	    : "";
 	  this.applyCapabilityState(capabilities);
+	  this.setNavState("pairing", Boolean(gqlEndpoint));
 	  this.setNavState("portal-catalog", Boolean(this._portalCatalogEndpoint));
 	  this.setPortalCatalogRefreshState(Boolean(this._portalCatalogEndpoint));
 	  void this.refreshPortalCatalog(this._portalCatalogEndpoint, lifecycleToken, lifecycleAbort);
@@ -2225,8 +2235,6 @@ class PortalShell extends HTMLElement {
     // Codex P2 on PR #507.
     this.setNavState("l7-catalog", cap.ebus_standard);
     this._capabilityEbusStandard = Boolean(cap.ebus_standard);
-	this.setNavState("eebus", cap.eebus_admin);
-	this._capabilityEEBusAdmin = Boolean(cap.eebus_admin);
     // Vaillant B503 nav — stays enabled whenever the pane exists so the
     // operator can navigate in and see an unavailable/placeholder state
     // surfaced from the GraphQL vaillant_capabilities query. If the whole
@@ -3561,13 +3569,10 @@ class PortalShell extends HTMLElement {
     if (!gridEl || !Number.isInteger(target_address)) return;
     const epoch = this._vaillantB503Epoch || 0;
     try {
-      const env = await this._gqlRequest(
-        "query VaillantB503Projection($target_address: Int) { vaillant_capabilities(target_address: $target_address) { vaillant_b503 { reason } } }",
-        { target_address },
-      );
+      const env = await this._callNativeMethod("vaillant_capabilities", { target_address });
       // Projection selection may have changed while this request was in flight.
       const selected = Number(this.querySelector('[data-role="projection-device-select"]')?.value);
-      if (loadGeneration !== (this._projectionLoadGeneration || 0) || epoch !== (this._vaillantB503Epoch || 0) || selected !== target_address || env?.data?.vaillant_capabilities?.vaillant_b503?.reason !== "AVAILABLE") return;
+      if (loadGeneration !== (this._projectionLoadGeneration || 0) || epoch !== (this._vaillantB503Epoch || 0) || selected !== target_address || env?.data?.vaillant_b503?.reason !== "AVAILABLE") return;
       const card = document.createElement ? document.createElement("button") : null;
       if (!card) return;
       card.type = "button";
@@ -3916,400 +3921,416 @@ class PortalShell extends HTMLElement {
     }
   }
 
-  bindEEBusAdminEvents() {
+  bindPairingEvents() {
     const onClick = (role, action) => {
       const element = this.querySelector(`[data-role="${role}"]`);
       if (element) element.addEventListener("click", action);
     };
-    onClick("eebus-refresh-status", () => void this.refreshEEBusStatus().catch((error) => this.showEEBusError(error)));
-	 onClick("eebus-retry-pending", () => void this.refreshAndRetryPendingEEBusMutation().catch((error) => this.showEEBusError(error)));
-    onClick("eebus-refresh-discovered", () => void this.refreshEEBusPartners("discovered").catch((error) => this.showEEBusError(error, "pairing")));
-    onClick("eebus-refresh-candidate", () => void this.refreshEEBusPartners("candidate").catch((error) => this.showEEBusError(error, "pairing")));
-    onClick("eebus-refresh-ship", () => {
-      const view = this.querySelector('[data-role="eebus-ship-view"]')?.value || "trusted";
-      void this.refreshEEBusPartners(view).catch((error) => this.showEEBusError(error, "ship"));
+    onClick("pairing-refresh-status", () => void this.refreshPairingStatus().catch((error) => this.showPairingError(error)));
+	 onClick("pairing-retry-pending", () => void this.refreshAndRetryPendingPairingMutation().catch((error) => this.showPairingError(error)));
+    onClick("pairing-refresh-discovered", () => void this.refreshPairingPartners("discovered").catch((error) => this.showPairingError(error, "pair")));
+    onClick("pairing-refresh-candidate", () => void this.refreshPairingPartners("candidate").catch((error) => this.showPairingError(error, "pair")));
+    onClick("pairing-refresh-links", () => {
+      const view = this.querySelector('[data-role="pairing-links-view"]')?.value || "trusted";
+      void this.refreshPairingPartners(view).catch((error) => this.showPairingError(error, "links"));
     });
-    onClick("eebus-refresh-spine-peers", () => void this.refreshEEBusSPINEPeers().catch((error) => this.showEEBusError(error, "spine")));
-    onClick("eebus-window-open", () => void this.openEEBusPairingWindow().catch((error) => this.showEEBusError(error)));
-    onClick("eebus-window-close", () => void this.closeEEBusPairingWindow().catch((error) => this.showEEBusError(error)));
-    onClick("eebus-candidate-cancel", () => void this.cancelEEBusCandidate().catch((error) => this.showEEBusError(error)));
-    onClick("eebus-candidate-confirm", () => {
-      const value = this.querySelector('[data-role="eebus-confirm-ski"]')?.value || "";
-      void this.confirmEEBusCandidate(value).catch((error) => this.showEEBusError(error));
+    onClick("pairing-refresh-topology-peers", () => void this.refreshPairingTopologyPeers().catch((error) => this.showPairingError(error, "topology")));
+    onClick("pairing-window-open", () => void this.openPairingWindow().catch((error) => this.showPairingError(error)));
+    onClick("pairing-window-close", () => void this.closePairingWindow().catch((error) => this.showPairingError(error)));
+    onClick("pairing-candidate-cancel", () => void this.cancelPairingCandidate().catch((error) => this.showPairingError(error)));
+    onClick("pairing-candidate-confirm", () => {
+      const value = this.querySelector('[data-role="pairing-confirm-ski"]')?.value || "";
+      void this.confirmPairingCandidate(value).catch((error) => this.showPairingError(error));
     });
-    this.querySelectorAll("[data-eebus-workspace-target]").forEach((button) => {
+    this.querySelectorAll("[data-pairing-workspace-target]").forEach((button) => {
       button.addEventListener("click", () => {
-        const workspace = button.getAttribute("data-eebus-workspace-target") || "";
-        this.switchEEBusWorkspace(workspace);
-        if (workspace === "ship") void this.refreshEEBusPartners("trusted").catch((error) => this.showEEBusError(error, "ship"));
-        if (workspace === "spine") void this.refreshEEBusSPINEPeers().catch((error) => this.showEEBusError(error, "spine"));
+        const workspace = button.getAttribute("data-pairing-workspace-target") || "";
+        this.switchPairingWorkspace(workspace);
+        if (workspace === "links") void this.refreshPairingPartners("trusted").catch((error) => this.showPairingError(error, "links"));
+        if (workspace === "topology") void this.refreshPairingTopologyPeers().catch((error) => this.showPairingError(error, "topology"));
       });
     });
-	for (const partners of this.querySelectorAll('[data-role="eebus-selection-controls"], [data-role="eebus-pairing-partners"], [data-role="eebus-ship-partners"], [data-role="eebus-spine-peers"]')) {
+	for (const partners of this.querySelectorAll('[data-role="pairing-selection-controls"], [data-role="pairing-pair-partners"], [data-role="pairing-links-partners"], [data-role="pairing-topology-peers"]')) {
       partners.addEventListener("click", (event) => {
-        const button = event.target?.closest?.("[data-eebus-action]");
+        const button = event.target?.closest?.("[data-pairing-action]");
         if (!button) return;
-        const action = button.getAttribute("data-eebus-action");
-        const id = button.getAttribute("data-eebus-id") || "";
+        const action = button.getAttribute("data-pairing-action");
+        const id = button.getAttribute("data-pairing-id") || "";
         const operations = {
-          select: () => this.selectEEBusObservation(id),
-          connect: () => this.connectEEBusSelection(),
-          retry: () => this.retryEEBusPartner(id),
-		  "arm-untrust": () => this.armEEBusUntrust(id),
-		  untrust: () => this.untrustEEBusPartner(id),
-          spine: async () => {
-            this.switchEEBusWorkspace("spine");
-            return this.loadEEBusSPINERoot(id);
+          select: () => this.selectPairingObservation(id),
+          connect: () => this.connectPairingSelection(),
+          retry: () => this.retryPairingPartner(id),
+		  "arm-untrust": () => this.armPairingUntrust(id),
+		  untrust: () => this.untrustPairingPartner(id),
+          topology: async () => {
+            this.switchPairingWorkspace("topology");
+            return this.loadPairingTopologyRoot(id);
           },
         };
-        if (operations[action]) void operations[action]().catch((error) => this.showEEBusError(error));
+        if (operations[action]) void operations[action]().catch((error) => this.showPairingError(error));
       });
     }
-    const tree = this.querySelector('[data-role="eebus-spine-tree"]');
+    const tree = this.querySelector('[data-role="pairing-topology-tree"]');
     if (tree) {
       tree.addEventListener("click", (event) => {
-        const button = event.target?.closest?.("[data-eebus-spine-action]");
+        const button = event.target?.closest?.("[data-pairing-topology-action]");
         if (!button) return;
-        const nodeID = button.getAttribute("data-eebus-node") || "";
-        const cursor = button.getAttribute("data-eebus-cursor") || "";
-        void this.loadEEBusSPINEChildren(nodeID, cursor).catch((error) => this.showEEBusError(error));
+        const nodeID = button.getAttribute("data-pairing-node") || "";
+        const cursor = button.getAttribute("data-pairing-cursor") || "";
+        void this.loadPairingTopologyChildren(nodeID, cursor).catch((error) => this.showPairingError(error));
       });
     }
-    this._eebusVisibilityHandler = () => {
+    this._pairingVisibilityHandler = () => {
       if (document.visibilityState !== "visible") {
-        this.clearEEBusVisibilityAuthority();
-        this.clearEEBusSPINETree();
+        this.clearPairingVisibilityAuthority();
+        this.clearPairingTopologyTree();
       }
     };
     if (typeof document.addEventListener === "function") {
-      document.addEventListener("visibilitychange", this._eebusVisibilityHandler);
+      document.addEventListener("visibilitychange", this._pairingVisibilityHandler);
     }
-    this.switchEEBusWorkspace("pairing");
+    this.switchPairingWorkspace("pair");
   }
 
-  switchEEBusWorkspace(workspace) {
-    if (!new Set(["pairing", "ship", "spine"]).has(workspace)) return;
-    const previous = this._eebusWorkspace || "pairing";
+  switchPairingWorkspace(workspace) {
+    if (!new Set(["pair", "links", "topology"]).has(workspace)) return;
+    const previous = this._pairingWorkspace || "pair";
     if (previous !== workspace) {
-      if (previous === "pairing") {
+      if (previous === "pair") {
         this.abortPairingFlow();
-      } else if (previous === "ship") {
-        this._eebusUntrustArmedID = undefined;
-      } else if (previous === "spine") {
-        this.clearEEBusSPINETree();
+      } else if (previous === "links") {
+        this._pairingUntrustArmedID = undefined;
+      } else if (previous === "topology") {
+        this.clearPairingTopologyTree();
       }
-      if (this._eebusPendingMutation?.workspace === previous) this.clearEEBusPendingMutation();
+      if (this._pairingPendingMutation?.workspace === previous) this.clearPairingPendingMutation();
     }
-    this._eebusWorkspace = workspace;
-    this.querySelectorAll("[data-eebus-workspace]").forEach((panel) => {
-      panel.hidden = panel.dataset?.eebusWorkspace !== workspace;
+    this._pairingWorkspace = workspace;
+    this.querySelectorAll("[data-pairing-workspace]").forEach((panel) => {
+      panel.hidden = panel.dataset?.pairingWorkspace !== workspace;
     });
-    this.querySelectorAll("[data-eebus-workspace-target]").forEach((button) => {
-      button.setAttribute("aria-current", button.dataset?.eebusWorkspaceTarget === workspace ? "page" : "false");
+    this.querySelectorAll("[data-pairing-workspace-target]").forEach((button) => {
+      button.setAttribute("aria-current", button.dataset?.pairingWorkspaceTarget === workspace ? "page" : "false");
     });
   }
 
-  async eebusAdminFetch(path, options = {}) {
-    if (!this._eebusAdminPath) {
-	  const error = new Error("eeBUS admin boundary unavailable");
-	  error.eebusTerminal = true;
-	  throw error;
-	}
-    const method = options.method || "GET";
-    const headers = { Accept: "application/json", ...(options.headers || {}) };
-    const init = { method, headers };
-    if (options.serializedBody !== undefined) {
-      headers["Content-Type"] = "application/json";
-      init.body = options.serializedBody;
-    } else if (options.body !== undefined) {
-      headers["Content-Type"] = "application/json";
-      init.body = JSON.stringify(options.body);
+  // Pairing runs through native methods that one driver declares on one node.
+  // The page finds that node by the method that opens the pairing window, so it
+  // knows neither the driver nor its instance.
+  async _pairingMethodKey(operation) {
+    const anchor = await this._nativeMethodKey("open_pairing_window");
+    if (operation !== "topology") return { ...anchor, local: operation };
+    // The driver names the read that browses the devices of a partner. It is the
+    // one method of the node that is neither an operation of this page nor a
+    // two-part read or command such as `sessions_list`.
+    const own = this._nativeMethodList.filter((key) => key.namespace === anchor.namespace && key.instance === anchor.instance
+      && key.node === anchor.node && !PAIRING_OPERATIONS.has(key.local) && !key.local.includes("_"));
+    if (own.length !== 1) throw pairingFailure("the driver declares no topology read");
+    return own[0];
+  }
+
+  // Runs one pairing operation and returns { state_revision, data }. A failure
+  // that the driver or the endpoint reported is terminal; a request without an
+  // answer is not, because its outcome is unknown.
+  async pairingCall(operation, args = {}, options = {}) {
+	const stale = () => Number.isSafeInteger(options.pairingGeneration) && !this.isCurrentPairingGeneration(options.pairingGeneration);
+    let key;
+    try {
+      key = await this._pairingMethodKey(operation);
+    } catch (error) {
+      if (this._nativeMethodKeys && !this._nativeMethodKeys.has("open_pairing_window")) throw pairingFailure("no hosted driver serves pairing");
+      throw error;
     }
-    if (method !== "GET" && method !== "HEAD") {
-      headers["Idempotency-Key"] = options.idempotencyKey || crypto.randomUUID();
-    }
-    const response = await fetch(`${this._eebusAdminPath}${path}`, init);
-    const payload = await response.json();
-	if (Number.isSafeInteger(options.pairingGeneration) && !this.isCurrentEEBusPairingGeneration(options.pairingGeneration)) {
-	  return { eebusPairingStale: true };
-	}
-    if (!response.ok || payload?.error) {
-	  const error = new Error(payload?.error?.code || `eeBUS admin HTTP ${response.status}`);
-	  error.eebusTerminal = true;
-	  throw error;
-    }
-    if (Number.isSafeInteger(payload?.state_revision) && payload.state_revision > 0) {
-      this._eebusStateRevision = payload.state_revision;
+	if (stale()) return { pairingStale: true };
+    const reply = await this._invokeNativeMethod(key, args);
+	if (stale()) return { pairingStale: true };
+    const native = reply.data || {};
+    const failure = reply.errors?.[0]?.message || reply.error || native.error?.code;
+    if (failure) throw pairingFailure(failure);
+    // A read answers with an envelope, a mutation with its result fields.
+    const { state_revision, ...result } = native;
+    const payload = { state_revision, data: Object.hasOwn(native, "contract") ? native.data : result };
+    if (Number.isSafeInteger(payload.state_revision) && payload.state_revision > 0) {
+      this._pairingStateRevision = payload.state_revision;
     }
     return payload;
   }
 
-  async refreshEEBusStatus() {
-	const expectedActionID = this._eebusActiveActionID;
-    const payload = await this.eebusAdminFetch("/status");
-	this.applyEEBusStatus(payload, expectedActionID);
+  // The state revision that a mutation is bound to. Without one the driver would
+  // act on its current state instead of the state this page shows.
+  pairingRevision() {
+	if (!(this._pairingStateRevision > 0)) throw new Error("refresh the pairing state first");
+	return this._pairingStateRevision;
+  }
+
+  async refreshPairingStatus() {
+	const expectedActionID = this._pairingActiveActionID;
+    const payload = await this.pairingCall("status");
+	this.applyPairingStatus(payload, expectedActionID);
     return payload;
   }
 
-  applyEEBusStatus(payload, expectedActionID = this._eebusActiveActionID) {
-    const status = this.querySelector('[data-role="eebus-status"]');
+  applyPairingStatus(payload, expectedActionID = this._pairingActiveActionID) {
+    const status = this.querySelector('[data-role="pairing-status"]');
     if (status) status.textContent = JSON.stringify(payload?.data || {}, null, 2);
-	this.renderEEBusActiveAction(payload?.data?.active_action, expectedActionID);
+	this.renderPairingActiveAction(payload?.data?.active_action, expectedActionID);
   }
 
-  async refreshEEBusPartners(view) {
+  async refreshPairingPartners(view) {
     const allowed = new Set(["trusted", "connected", "discovered", "candidate"]);
-    if (!allowed.has(view)) throw new Error("invalid eeBUS partner view");
-	const candidateGeneration = view === "candidate" ? this.advanceEEBusCandidateGeneration() : undefined;
-	if (!this._eebusPendingMutation) this._eebusUntrustArmedID = undefined;
-	const payload = await this.eebusAdminFetch(`/partners?view=${encodeURIComponent(view)}`);
+    if (!allowed.has(view)) throw new Error("invalid partner view");
+	const candidateGeneration = view === "candidate" ? this.advancePairingCandidateGeneration() : undefined;
+	if (!this._pairingPendingMutation) this._pairingUntrustArmedID = undefined;
+	const payload = await this.pairingCall("partners", { view });
 	const rows = Array.isArray(payload?.data?.partners) ? payload.data.partners : [];
-	if (view === "candidate" && !this.isCurrentEEBusCandidateGeneration(candidateGeneration)) return payload;
-	this._eebusPartnerView = view;
-	this._eebusPartnerRows = view === "candidate" ? undefined : rows.map((row) => ({ ...row }));
+	if (view === "candidate" && !this.isCurrentPairingCandidateGeneration(candidateGeneration)) return payload;
+	this._pairingPartnerView = view;
+	this._pairingPartnerRows = view === "candidate" ? undefined : rows.map((row) => ({ ...row }));
 	if (view === "candidate") {
-	  this.clearEEBusCandidateState();
+	  this.clearPairingCandidateState();
 	}
 	if (view === "candidate" && rows.length === 1) {
-	  this._eebusCandidate = { ...rows[0] };
-      const candidate = this.querySelector('[data-role="eebus-candidate"]');
-	  if (candidate) candidate.textContent = JSON.stringify(this._eebusCandidate, null, 2);
-	  const expiry = Date.parse(this._eebusCandidate.candidate_expires_at || "");
+	  this._pairingCandidate = { ...rows[0] };
+      const candidate = this.querySelector('[data-role="pairing-candidate"]');
+	  if (candidate) candidate.textContent = JSON.stringify(this._pairingCandidate, null, 2);
+	  const expiry = Date.parse(this._pairingCandidate.candidate_expires_at || "");
 	  if (Number.isFinite(expiry)) {
 		const delay = Math.max(0, Math.min(expiry - Date.now(), 24 * 60 * 60 * 1000));
-		this._eebusCandidateTimer = setTimeout(() => this.clearEEBusCandidate(), delay);
+		this._pairingCandidateTimer = setTimeout(() => this.clearPairingCandidate(), delay);
 	  }
     }
-	this.renderEEBusPartners(rows, view);
+	this.renderPairingPartners(rows, view);
 	return payload;
   }
 
-  async refreshEEBusSPINEPeers() {
-    this.clearEEBusSPINETree();
-    const payload = await this.eebusAdminFetch("/partners?view=connected");
+  async refreshPairingTopologyPeers() {
+    this.clearPairingTopologyTree();
+    const payload = await this.pairingCall("partners", { view: "connected" });
     const rows = Array.isArray(payload?.data?.partners) ? payload.data.partners : [];
-    this.renderEEBusSPINEPeers(rows);
+    this.renderPairingTopologyPeers(rows);
     return payload;
   }
 
-  eebusPartnerContainer(view) {
-    const role = view === "trusted" || view === "connected" ? "eebus-ship-partners" : "eebus-pairing-partners";
-    return this.querySelector(`[data-role="${role}"]`) || this.querySelector('[data-role="eebus-partners"]');
+  pairingPartnerContainer(view) {
+    const role = view === "trusted" || view === "connected" ? "pairing-links-partners" : "pairing-pair-partners";
+    return this.querySelector(`[data-role="${role}"]`);
   }
 
-  renderEEBusPartners(rows, view) {
-	this.renderEEBusSelectionControls();
-	const container = this.eebusPartnerContainer(view);
+  renderPairingPartners(rows, view) {
+	this.renderPairingSelectionControls();
+	const container = this.pairingPartnerContainer(view);
     if (!container) return;
     const rendered = rows.map((row) => {
       const safe = escapeHtml(JSON.stringify(row, null, 2));
       const id = escapeHtml(row.partner_id || row.observation_id || "");
       let actions = "";
-      if (view === "discovered" && row.observation_id) actions += `<button class="button" data-eebus-action="select" data-eebus-id="${id}">Select without dial</button>`;
+      if (view === "discovered" && row.observation_id) actions += `<button class="button" data-pairing-action="select" data-pairing-id="${id}">Select without dial</button>`;
 	  if (view === "trusted" && row.partner_id) {
-		actions += `<button class="button" data-eebus-action="retry" data-eebus-id="${id}">Retry</button>`;
-		actions += this._eebusUntrustArmedID === row.partner_id
-		  ? `<button class="button" data-eebus-action="untrust" data-eebus-id="${id}">Confirm untrust</button>`
-		  : `<button class="button" data-eebus-action="arm-untrust" data-eebus-id="${id}">Arm untrust</button>`;
+		actions += `<button class="button" data-pairing-action="retry" data-pairing-id="${id}">Retry</button>`;
+		actions += this._pairingUntrustArmedID === row.partner_id
+		  ? `<button class="button" data-pairing-action="untrust" data-pairing-id="${id}">Confirm untrust</button>`
+		  : `<button class="button" data-pairing-action="arm-untrust" data-pairing-id="${id}">Arm untrust</button>`;
 	  }
-      if (view === "connected" && row.partner_id) actions += `<button class="button" data-eebus-action="spine" data-eebus-id="${id}">Open in SPINE</button>`;
-      const state = view === "trusted" ? '<p class="eebus-partner-state">Disconnected — Reconnect required</p>' : "";
-      return `<article class="eebus-partner">${state}<pre>${safe}</pre><div class="snapshot-controls">${actions}</div></article>`;
+      if (view === "connected" && row.partner_id) actions += `<button class="button" data-pairing-action="topology" data-pairing-id="${id}">Open topology</button>`;
+      const state = view === "trusted" ? '<p class="pairing-partner-state">Disconnected — Reconnect required</p>' : "";
+      return `<article class="pairing-partner">${state}<pre>${safe}</pre><div class="snapshot-controls">${actions}</div></article>`;
     }).join("");
 	container.innerHTML = rendered || '<div class="muted-inline">No partners in this view.</div>';
   }
 
-  renderEEBusSelectionControls() {
-	const container = this.querySelector?.('[data-role="eebus-selection-controls"]');
+  renderPairingSelectionControls() {
+	const container = this.querySelector?.('[data-role="pairing-selection-controls"]');
 	if (!container) return;
-	container.innerHTML = this._eebusSelection
-	  ? '<button class="button" data-eebus-action="connect" type="button">Connect selected partner</button><input class="search timeline-filter" data-role="eebus-connect-pin" type="password" autocomplete="off" spellcheck="false" inputmode="text" minlength="8" maxlength="16" placeholder="Optional 8–16 ASCII hexadecimal PIN" aria-label="Optional eeBUS pairing PIN" />'
+	container.innerHTML = this._pairingSelection
+	  ? '<button class="button" data-pairing-action="connect" type="button">Connect selected partner</button><input class="search timeline-filter" data-role="pairing-connect-pin" type="password" autocomplete="off" spellcheck="false" inputmode="text" minlength="8" maxlength="16" placeholder="Optional 8–16 ASCII hexadecimal PIN" aria-label="Optional pairing PIN" />'
 	  : "";
   }
 
-  renderEEBusSPINEPeers(rows) {
-    const container = this.querySelector('[data-role="eebus-spine-peers"]');
+  renderPairingTopologyPeers(rows) {
+    const container = this.querySelector('[data-role="pairing-topology-peers"]');
     if (!container) return;
     const rendered = rows.map((row) => {
       const safe = escapeHtml(JSON.stringify(row, null, 2));
       const id = escapeHtml(row.partner_id || "");
-      return `<article class="eebus-partner"><p class="eebus-partner-state">Live SHIP session</p><pre>${safe}</pre><button class="button" data-eebus-action="spine" data-eebus-id="${id}">Load SPINE snapshot</button></article>`;
+      return `<article class="pairing-partner"><p class="pairing-partner-state">Live session</p><pre>${safe}</pre><button class="button" data-pairing-action="topology" data-pairing-id="${id}">Load topology snapshot</button></article>`;
     }).join("");
-    container.innerHTML = rendered || '<div class="muted-inline">No live SHIP session. Open SHIP to reconnect.</div>';
+    container.innerHTML = rendered || '<div class="muted-inline">No live session. Open Connections to reconnect.</div>';
   }
 
-  async eebusMutation(path, body, method = "POST", pairingGeneration) {
-	const serializedBody = JSON.stringify(body);
-	const binding = `${method}\u0000${path}\u0000${serializedBody}`;
-	let pending = this._eebusPendingMutation;
-	if (pending && `${pending.method}\u0000${pending.path}\u0000${pending.body}` !== binding) {
-	  throw new Error("previous eeBUS mutation outcome is unknown; retry the exact action");
+  async pairingMutation(operation, args, pairingGeneration) {
+	const serializedArgs = JSON.stringify({ ...args, expected_state_revision: this.pairingRevision() });
+	let pending = this._pairingPendingMutation;
+	if (pending && (pending.operation !== operation || pending.args !== serializedArgs)) {
+	  throw new Error("previous pairing action's outcome is unknown; retry the exact action");
 	}
 	if (!pending) {
 	  pending = {
-		method,
-		path,
-		body: serializedBody,
-		workspace: this._eebusWorkspace || "pairing",
+		operation,
+		args: serializedArgs,
+		workspace: this._pairingWorkspace || "pair",
 		idempotencyKey: crypto.randomUUID(),
 		expiresAt: Date.now() + 2 * 60 * 1000,
 		pairingGeneration,
 	  };
-	  this._eebusPendingMutation = pending;
-	  this._eebusPendingMutationTimer = setTimeout(() => {
-		if (this._eebusPendingMutation === pending) this.clearEEBusPendingMutation();
+	  this._pairingPendingMutation = pending;
+	  this._pairingPendingMutationTimer = setTimeout(() => {
+		if (this._pairingPendingMutation === pending) this.clearPairingPendingMutation();
 	  }, Math.max(0, pending.expiresAt - Date.now()));
-	  this.updateEEBusPendingRetryControl();
+	  this.updatePairingPendingRetryControl();
 	}
 	try {
-	  const payload = await this.eebusAdminFetch(pending.path, { method: pending.method, serializedBody: pending.body, idempotencyKey: pending.idempotencyKey, pairingGeneration });
-	  if (payload?.eebusPairingStale || (Number.isSafeInteger(pairingGeneration) && !this.isCurrentEEBusPairingGeneration(pairingGeneration)) || this._eebusPendingMutation !== pending) {
-		return { eebusPairingStale: true };
+	  const payload = await this.sendPairingMutation(pending, pairingGeneration);
+	  if (payload?.pairingStale || (Number.isSafeInteger(pairingGeneration) && !this.isCurrentPairingGeneration(pairingGeneration)) || this._pairingPendingMutation !== pending) {
+		return { pairingStale: true };
 	  }
-	  this.clearEEBusPendingMutation();
-	  this.retireEEBusCandidateForMutation(pending.path);
-	  this.applyEEBusStatus(payload);
+	  this.clearPairingPendingMutation();
+	  this.retirePairingCandidateForMutation(pending.operation);
+	  this.applyPairingStatus(payload);
 	  return payload;
 	} catch (error) {
-	  if (Number.isSafeInteger(pairingGeneration) && !this.isCurrentEEBusPairingGeneration(pairingGeneration)) {
-		return { eebusPairingStale: true };
+	  if (Number.isSafeInteger(pairingGeneration) && !this.isCurrentPairingGeneration(pairingGeneration)) {
+		return { pairingStale: true };
 	  }
-	  if (error?.eebusTerminal) this.clearEEBusPendingMutation();
+	  if (error?.pairingTerminal) this.clearPairingPendingMutation();
 	  throw error;
 	}
   }
 
-  async retryPendingEEBusMutation() {
-	const pending = this._eebusPendingMutation;
-	if (!pending) throw new Error("no pending eeBUS mutation to retry");
+  sendPairingMutation(pending, pairingGeneration) {
+	return this.pairingCall(pending.operation, { ...JSON.parse(pending.args), idempotency_key: pending.idempotencyKey }, { pairingGeneration });
+  }
+
+  async retryPendingPairingMutation() {
+	const pending = this._pairingPendingMutation;
+	if (!pending) throw new Error("no pending pairing action to retry");
 	if (!Number.isFinite(pending.expiresAt) || pending.expiresAt <= Date.now()) {
-	  this.clearEEBusPendingMutation();
-	  throw new Error("pending eeBUS mutation replay expired");
+	  this.clearPairingPendingMutation();
+	  throw new Error("pending pairing action replay expired");
 	}
 	try {
-	  const payload = await this.eebusAdminFetch(pending.path, { method: pending.method, serializedBody: pending.body, idempotencyKey: pending.idempotencyKey, pairingGeneration: pending.pairingGeneration });
-	  if (payload?.eebusPairingStale || (Number.isSafeInteger(pending.pairingGeneration) && !this.isCurrentEEBusPairingGeneration(pending.pairingGeneration)) || this._eebusPendingMutation !== pending) {
-		return { eebusPairingStale: true };
+	  const payload = await this.sendPairingMutation(pending, pending.pairingGeneration);
+	  if (payload?.pairingStale || (Number.isSafeInteger(pending.pairingGeneration) && !this.isCurrentPairingGeneration(pending.pairingGeneration)) || this._pairingPendingMutation !== pending) {
+		return { pairingStale: true };
 	  }
-	  this.clearEEBusPendingMutation();
-	  this.retireEEBusCandidateForMutation(pending.path);
-	  this.applyEEBusStatus(payload);
+	  this.clearPairingPendingMutation();
+	  this.retirePairingCandidateForMutation(pending.operation);
+	  this.applyPairingStatus(payload);
 	  return payload;
 	} catch (error) {
-	  if (Number.isSafeInteger(pending.pairingGeneration) && !this.isCurrentEEBusPairingGeneration(pending.pairingGeneration)) {
-		return { eebusPairingStale: true };
+	  if (Number.isSafeInteger(pending.pairingGeneration) && !this.isCurrentPairingGeneration(pending.pairingGeneration)) {
+		return { pairingStale: true };
 	  }
-	  if (error?.eebusTerminal) this.clearEEBusPendingMutation();
+	  if (error?.pairingTerminal) this.clearPairingPendingMutation();
 	  throw error;
 	}
   }
 
-  async refreshAndRetryPendingEEBusMutation() {
+  async refreshAndRetryPendingPairingMutation() {
 	try {
-	  await this.refreshEEBusStatus();
-	  return await this.retryPendingEEBusMutation();
+	  await this.refreshPairingStatus();
+	  return await this.retryPendingPairingMutation();
 	} catch (error) {
-	  if (error?.eebusTerminal) this.clearEEBusPendingMutation();
+	  if (error?.pairingTerminal) this.clearPairingPendingMutation();
 	  throw error;
 	}
   }
 
-  openEEBusPairingWindow() {
-    return this.eebusMutation("/pairing-window:open", { duration_seconds: 300, state_revision: this._eebusStateRevision });
+  async openPairingWindow() {
+    return this.pairingMutation("open_pairing_window", { duration_ns: 300 * 1e9 });
   }
 
-  async closeEEBusPairingWindow() {
+  async closePairingWindow() {
 	try {
-	  const result = await this.eebusMutation("/pairing-window:close", { state_revision: this._eebusStateRevision });
-	  this._eebusSelection = undefined;
+	  const result = await this.pairingMutation("close_pairing_window", {});
+	  this._pairingSelection = undefined;
 	  return result;
 	} catch (error) {
-	  if (error?.eebusTerminal) {
-		this.clearEEBusCandidate();
-		this._eebusSelection = undefined;
+	  if (error?.pairingTerminal) {
+		this.clearPairingCandidate();
+		this._pairingSelection = undefined;
 	  }
 	  throw error;
 	}
   }
 
-  async selectEEBusObservation(observationID) {
-    const input = this.querySelector('[data-role="eebus-select-ski"]');
+  async selectPairingObservation(observationID) {
+    const input = this.querySelector('[data-role="pairing-select-ski"]');
     const expectedSKI = input?.value || "";
     if (input) input.value = "";
     if (!/^[0-9a-f]{40}$/.test(expectedSKI)) throw new Error("enter the complete OOB SKI before selection");
 	const pairingGeneration = this.abortPairingFlow();
-	const payload = await this.eebusMutation(`/observations/${encodeURIComponent(observationID)}:select`, { state_revision: this._eebusStateRevision, expected_ski: expectedSKI }, "POST", pairingGeneration);
-	if (payload?.eebusPairingStale || !this.isCurrentEEBusPairingGeneration(pairingGeneration)) return payload;
+	const payload = await this.pairingMutation("select", { observation_id: observationID, ski: expectedSKI }, pairingGeneration);
+	if (payload?.pairingStale || !this.isCurrentPairingGeneration(pairingGeneration)) return payload;
     const selectionID = payload?.data?.selection_id;
     if (!selectionID) throw new Error("selection authority missing");
-	this._eebusSelection = { id: selectionID, pairingGeneration };
-    this.renderEEBusPartners([], "discovered");
+	this._pairingSelection = { id: selectionID, pairingGeneration };
+    this.renderPairingPartners([], "discovered");
     return payload;
   }
 
-  async connectEEBusSelection() {
-	const input = this.querySelector?.('[data-role="eebus-connect-pin"]');
-	const selection = this._eebusSelection;
+  async connectPairingSelection() {
+	const input = this.querySelector?.('[data-role="pairing-connect-pin"]');
+	const selection = this._pairingSelection;
 	const selectionID = selection?.id;
 	if (!selectionID) {
 	  if (input) input.value = "";
-	  this.renderEEBusSelectionControls();
-	  throw new Error("no active eeBUS selection");
+	  this.renderPairingSelectionControls();
+	  throw new Error("no active partner selection");
 	}
-	const pairingGeneration = Number.isSafeInteger(selection.pairingGeneration) ? selection.pairingGeneration : this.currentEEBusPairingGeneration();
-	if (!this.isCurrentEEBusPairingGeneration(pairingGeneration)) {
+	const pairingGeneration = Number.isSafeInteger(selection.pairingGeneration) ? selection.pairingGeneration : this.currentPairingGeneration();
+	if (!this.isCurrentPairingGeneration(pairingGeneration)) {
 	  if (input) input.value = "";
-	  this._eebusSelection = undefined;
-	  this.renderEEBusSelectionControls();
-	  throw new Error("eeBUS selection flow expired");
+	  this._pairingSelection = undefined;
+	  this.renderPairingSelectionControls();
+	  throw new Error("partner selection flow expired");
 	}
 	const pin = input?.value || "";
 	if (input) input.value = "";
 	if (pin && !/^[0-9A-Fa-f]{8,16}$/.test(pin)) throw new Error("enter an exact 8–16 ASCII hexadecimal PIN");
-	const body = { state_revision: this._eebusStateRevision };
-	if (pin) body.pin = pin;
-	this._eebusSelection = undefined;
-	this.renderEEBusSelectionControls();
+	const args = { selection_id: selectionID, expected_state_revision: this.pairingRevision(), idempotency_key: crypto.randomUUID() };
+	if (pin) args.pin = pin;
+	this._pairingSelection = undefined;
+	this.renderPairingSelectionControls();
 	try {
-	  const result = await this.eebusAdminFetch(`/selections/${encodeURIComponent(selectionID)}:connect`, { method: "POST", serializedBody: JSON.stringify(body), idempotencyKey: crypto.randomUUID(), pairingGeneration });
-	  if (result?.eebusPairingStale || !this.isCurrentEEBusPairingGeneration(pairingGeneration)) return result;
+	  const result = await this.pairingCall(pin ? "connect_with_pin" : "connect", args, { pairingGeneration });
+	  if (result?.pairingStale || !this.isCurrentPairingGeneration(pairingGeneration)) return result;
 	  const actionID = result?.data?.action_id;
-	  if (!actionID) throw new Error("eeBUS pairing action authority missing");
-	  this._eebusPINRequested = false;
-	  this.clearEEBusActiveAction();
-	  this._eebusActiveActionID = actionID;
-	  this.pollEEBusActiveAction(actionID);
+	  if (!actionID) throw new Error("pairing action authority missing");
+	  this._pairingPINRequested = false;
+	  this.clearPairingActiveAction();
+	  this._pairingActiveActionID = actionID;
+	  this.pollPairingActiveAction(actionID);
 	  return result;
 	} catch (error) {
-	  if (!this.isCurrentEEBusPairingGeneration(pairingGeneration)) return { eebusPairingStale: true };
+	  if (!this.isCurrentPairingGeneration(pairingGeneration)) return { pairingStale: true };
 	  // A failed delivery cannot be replayed because the PIN is deliberately not retained.
 	  this.abortPairingFlow();
 	  throw error;
 	}
   }
 
-  pollEEBusActiveAction(actionID) {
-	if (!actionID || this._eebusActiveActionID !== actionID) return;
-	if (this._eebusActiveActionTimer) clearTimeout(this._eebusActiveActionTimer);
-	this._eebusActiveActionTimer = setTimeout(() => {
-	  this.refreshEEBusStatus().then(() => {
-		const active = this._eebusLastActiveAction;
-		if (active?.action_id === actionID && active.state !== "terminal") this.pollEEBusActiveAction(actionID);
+  pollPairingActiveAction(actionID) {
+	if (!actionID || this._pairingActiveActionID !== actionID) return;
+	if (this._pairingActiveActionTimer) clearTimeout(this._pairingActiveActionTimer);
+	this._pairingActiveActionTimer = setTimeout(() => {
+	  this.refreshPairingStatus().then(() => {
+		const active = this._pairingLastActiveAction;
+		if (active?.action_id === actionID && active.state !== "terminal") this.pollPairingActiveAction(actionID);
 	  }).catch((error) => {
-		this._eebusActiveActionRetries = (this._eebusActiveActionRetries || 0) + 1;
-		if (this._eebusActiveActionRetries <= 1 && this._eebusActiveActionID === actionID) this.pollEEBusActiveAction(actionID);
-		else { this.clearEEBusActiveAction(); this.showEEBusError(error, "pairing"); }
+		this._pairingActiveActionRetries = (this._pairingActiveActionRetries || 0) + 1;
+		if (this._pairingActiveActionRetries <= 1 && this._pairingActiveActionID === actionID) this.pollPairingActiveAction(actionID);
+		else { this.clearPairingActiveAction(); this.showPairingError(error, "pair"); }
 	  });
 	}, 1000);
   }
 
-  renderEEBusActiveAction(action, expectedActionID = this._eebusActiveActionID) {
-	if (!expectedActionID || this._eebusActiveActionID !== expectedActionID) return;
+  renderPairingActiveAction(action, expectedActionID = this._pairingActiveActionID) {
+	if (!expectedActionID || this._pairingActiveActionID !== expectedActionID) return;
 	if (!action || typeof action !== "object" || action.action_id !== expectedActionID) {
 	  this.abortPairingFlow();
 	  return;
 	}
-	this._eebusLastActiveAction = { ...action };
+	this._pairingLastActiveAction = { ...action };
 	const expiry = Date.parse(action.expiry || "");
 	if (!Number.isFinite(expiry) || expiry <= Date.now()) { this.abortPairingFlow(); return; }
 	const messages = {
@@ -4321,217 +4342,219 @@ class PortalShell extends HTMLElement {
 	  pin_protocol_error: "The PIN exchange ended with a protocol error. Re-enter it after selecting the partner again.",
 	};
 	const outcome = action.outcome || "";
-	const status = this.querySelector?.('[data-role="eebus-pairing-status"]');
-	if (status) status.textContent = messages[outcome] || (action.state === "terminal" ? `eeBUS pairing: ${outcome || "unknown_state"}` : "eeBUS pairing action is in progress.");
+	const status = this.querySelector?.('[data-role="pairing-pair-status"]');
+	if (status) status.textContent = messages[outcome] || (action.state === "terminal" ? `Pairing: ${outcome || "unknown_state"}` : "Pairing action is in progress.");
 	if (action.state === "terminal") {
 	  this.abortPairingFlow();
 	}
   }
 
-  clearEEBusActiveAction() {
-	if (this._eebusActiveActionTimer) clearTimeout(this._eebusActiveActionTimer);
-	this._eebusActiveActionTimer = undefined;
-	this._eebusActiveActionID = undefined;
-	this._eebusLastActiveAction = undefined;
-	this._eebusActiveActionRetries = 0;
+  clearPairingActiveAction() {
+	if (this._pairingActiveActionTimer) clearTimeout(this._pairingActiveActionTimer);
+	this._pairingActiveActionTimer = undefined;
+	this._pairingActiveActionID = undefined;
+	this._pairingLastActiveAction = undefined;
+	this._pairingActiveActionRetries = 0;
   }
 
-  async confirmEEBusCandidate(expectedSKI) {
-    if (!this._eebusCandidate || expectedSKI !== this._eebusCandidate.remote_ski) throw new Error("candidate SKI comparison does not match");
+  async confirmPairingCandidate(expectedSKI) {
+    if (!this._pairingCandidate || expectedSKI !== this._pairingCandidate.remote_ski) throw new Error("candidate SKI comparison does not match");
     try {
-	  const result = await this.eebusMutation("/candidate:confirm", { state_revision: this._eebusStateRevision, expected_ski: expectedSKI });
+	  const result = await this.pairingMutation("confirm", { ski: expectedSKI });
 	  return result;
 	} catch (error) {
-	  if (error?.eebusTerminal) this.clearEEBusCandidate();
+	  if (error?.pairingTerminal) this.clearPairingCandidate();
 	  throw error;
     }
   }
 
-  async cancelEEBusCandidate() {
+  async cancelPairingCandidate() {
+    const candidateSKI = this._pairingCandidate?.remote_ski;
+    if (!candidateSKI) throw new Error("no candidate is loaded; refresh the candidate");
     try {
-	  const result = await this.eebusMutation("/candidate:cancel", { state_revision: this._eebusStateRevision });
+	  const result = await this.pairingMutation("cancel", { ski: candidateSKI });
 	  return result;
 	} catch (error) {
-	  if (error?.eebusTerminal) this.clearEEBusCandidate();
+	  if (error?.pairingTerminal) this.clearPairingCandidate();
 	  throw error;
     }
   }
 
-  retryEEBusPartner(partnerID) {
-	return this.eebusMutation(`/partners/${encodeURIComponent(partnerID)}:retry`, { state_revision: this._eebusStateRevision });
+  async retryPairingPartner(partnerID) {
+	return this.pairingMutation("retry_trusted", { partner_id: partnerID });
   }
 
-  armEEBusUntrust(partnerID) {
-	this._eebusUntrustArmedID = partnerID;
-	this.renderEEBusPartners(this._eebusPartnerRows || [], this._eebusPartnerView || "trusted");
+  armPairingUntrust(partnerID) {
+	this._pairingUntrustArmedID = partnerID;
+	this.renderPairingPartners(this._pairingPartnerRows || [], this._pairingPartnerView || "trusted");
   }
 
-  async untrustEEBusPartner(partnerID) {
-	if (!partnerID || this._eebusUntrustArmedID !== partnerID) throw new Error("untrust is not armed for this partner");
+  async untrustPairingPartner(partnerID) {
+	if (!partnerID || this._pairingUntrustArmedID !== partnerID) throw new Error("untrust is not armed for this partner");
 	try {
-	  const result = await this.eebusMutation(`/partners/${encodeURIComponent(partnerID)}/trust`, { state_revision: this._eebusStateRevision }, "DELETE");
-	  this._eebusUntrustArmedID = undefined;
+	  const result = await this.pairingMutation("untrust", { partner_id: partnerID });
+	  this._pairingUntrustArmedID = undefined;
 	  return result;
 	} catch (error) {
-	  if (error?.eebusTerminal) this._eebusUntrustArmedID = undefined;
+	  if (error?.pairingTerminal) this._pairingUntrustArmedID = undefined;
 	  throw error;
 	}
   }
 
-	currentEEBusCandidateGeneration() {
-	  return Number.isSafeInteger(this._eebusCandidateGeneration) ? this._eebusCandidateGeneration : 0;
+	currentPairingCandidateGeneration() {
+	  return Number.isSafeInteger(this._pairingCandidateGeneration) ? this._pairingCandidateGeneration : 0;
 	}
 
-	advanceEEBusCandidateGeneration() {
-	  this._eebusCandidateGeneration = this.currentEEBusCandidateGeneration() + 1;
-	  return this._eebusCandidateGeneration;
+	advancePairingCandidateGeneration() {
+	  this._pairingCandidateGeneration = this.currentPairingCandidateGeneration() + 1;
+	  return this._pairingCandidateGeneration;
 	}
 
-	isCurrentEEBusCandidateGeneration(generation) {
-	  return Number.isSafeInteger(generation) && generation === this.currentEEBusCandidateGeneration();
+	isCurrentPairingCandidateGeneration(generation) {
+	  return Number.isSafeInteger(generation) && generation === this.currentPairingCandidateGeneration();
 	}
 
-	retireEEBusCandidateForMutation(path) {
-	  if (path === "/pairing-window:close" || path === "/candidate:confirm" || path === "/candidate:cancel") {
-		this.clearEEBusCandidate();
+	retirePairingCandidateForMutation(operation) {
+	  if (operation === "close_pairing_window" || operation === "confirm" || operation === "cancel") {
+		this.clearPairingCandidate();
 	  }
 	}
 
-	clearEEBusCandidateState() {
-	  if (this._eebusCandidateTimer) {
-	  clearTimeout(this._eebusCandidateTimer);
-	  this._eebusCandidateTimer = undefined;
+	clearPairingCandidateState() {
+	  if (this._pairingCandidateTimer) {
+	  clearTimeout(this._pairingCandidateTimer);
+	  this._pairingCandidateTimer = undefined;
 	}
-	this._eebusCandidate = undefined;
-    const candidate = this.querySelector?.('[data-role="eebus-candidate"]');
+	this._pairingCandidate = undefined;
+    const candidate = this.querySelector?.('[data-role="pairing-candidate"]');
     if (candidate) candidate.textContent = "";
-	const input = this.querySelector?.('[data-role="eebus-confirm-ski"]');
+	const input = this.querySelector?.('[data-role="pairing-confirm-ski"]');
 	if (input) input.value = "";
-	if (this._eebusPartnerView === "candidate") {
-	  const partners = this.eebusPartnerContainer?.("candidate");
+	if (this._pairingPartnerView === "candidate") {
+	  const partners = this.pairingPartnerContainer?.("candidate");
 	  if (partners) partners.innerHTML = '<div class="muted-inline">Candidate view cleared.</div>';
 	}
   }
 
-	clearEEBusCandidate() {
-	  this.advanceEEBusCandidateGeneration();
-	  this.clearEEBusCandidateState();
+	clearPairingCandidate() {
+	  this.advancePairingCandidateGeneration();
+	  this.clearPairingCandidateState();
 	}
 
-  clearEEBusVisibilityAuthority() {
+  clearPairingVisibilityAuthority() {
 	this.abortPairingFlow();
-	this._eebusUntrustArmedID = undefined;
+	this._pairingUntrustArmedID = undefined;
   }
 
-  currentEEBusPairingGeneration() {
-	return Number.isSafeInteger(this._eebusPairingGeneration) ? this._eebusPairingGeneration : 0;
+  currentPairingGeneration() {
+	return Number.isSafeInteger(this._pairingGeneration) ? this._pairingGeneration : 0;
   }
 
-  isCurrentEEBusPairingGeneration(generation) {
-	return Number.isSafeInteger(generation) && generation === this.currentEEBusPairingGeneration();
+  isCurrentPairingGeneration(generation) {
+	return Number.isSafeInteger(generation) && generation === this.currentPairingGeneration();
   }
 
-  advanceEEBusPairingGeneration() {
-	this._eebusPairingGeneration = this.currentEEBusPairingGeneration() + 1;
-	return this._eebusPairingGeneration;
+  advancePairingGeneration() {
+	this._pairingGeneration = this.currentPairingGeneration() + 1;
+	return this._pairingGeneration;
   }
 
   abortPairingFlow() {
-	const pairingGeneration = this.advanceEEBusPairingGeneration();
-	this.clearEEBusCandidate();
-	this._eebusSelection = undefined;
-	this._eebusPINRequested = false;
-	this.clearEEBusPendingMutation();
-	this.clearEEBusActiveAction();
-	for (const role of ["eebus-connect-pin", "eebus-select-ski", "eebus-confirm-ski"]) {
+	const pairingGeneration = this.advancePairingGeneration();
+	this.clearPairingCandidate();
+	this._pairingSelection = undefined;
+	this._pairingPINRequested = false;
+	this.clearPairingPendingMutation();
+	this.clearPairingActiveAction();
+	for (const role of ["pairing-connect-pin", "pairing-select-ski", "pairing-confirm-ski"]) {
 	  const input = this.querySelector?.(`[data-role="${role}"]`);
 	  if (input) input.value = "";
 	}
-	this.renderEEBusSelectionControls();
+	this.renderPairingSelectionControls();
 	return pairingGeneration;
   }
 
-  clearEEBusPendingMutation() {
-	if (this._eebusPendingMutationTimer) {
-	  clearTimeout(this._eebusPendingMutationTimer);
-	  this._eebusPendingMutationTimer = undefined;
+  clearPairingPendingMutation() {
+	if (this._pairingPendingMutationTimer) {
+	  clearTimeout(this._pairingPendingMutationTimer);
+	  this._pairingPendingMutationTimer = undefined;
 	}
-	this._eebusPendingMutation = undefined;
-	this.updateEEBusPendingRetryControl();
+	this._pairingPendingMutation = undefined;
+	this.updatePairingPendingRetryControl();
   }
 
-  updateEEBusPendingRetryControl() {
-	const retry = this.querySelector?.('[data-role="eebus-retry-pending"]');
-	if (retry) retry.disabled = !this._eebusPendingMutation;
+  updatePairingPendingRetryControl() {
+	const retry = this.querySelector?.('[data-role="pairing-retry-pending"]');
+	if (retry) retry.disabled = !this._pairingPendingMutation;
   }
 
-  showEEBusError(error, workspace = this._eebusWorkspace || "pairing") {
+  showPairingError(error, workspace = this._pairingWorkspace || "pair") {
     const code = error?.message || "unknown error";
     const messages = {
-      disconnected: "No live SHIP session. Open SHIP and use Retry to reconnect.",
-      spine_topology_unavailable: "The live SHIP session has no SPINE topology yet. Reload the connected sessions.",
-      snapshot_expired: "The SPINE snapshot expired. Load a new snapshot.",
+      disconnected: "No live session. Open Connections and use Retry to reconnect.",
+      snapshot_expired: "The topology snapshot expired. Load a new snapshot.",
     };
-    const role = code === "admin_boundary_unavailable" ? "eebus-status" : `eebus-${workspace}-status`;
-    const status = this.querySelector(`[data-role="${role}"]`) || this.querySelector('[data-role="eebus-status"]');
-    if (status) status.textContent = messages[code] || `eeBUS: ${code}`;
+    const missingTopology = code.endsWith("_topology_unavailable") ? "The live session has no topology yet. Reload the connected sessions." : "";
+    const role = code === "admin_boundary_unavailable" ? "pairing-status" : `pairing-${workspace}-status`;
+    const status = this.querySelector(`[data-role="${role}"]`) || this.querySelector('[data-role="pairing-status"]');
+    if (status) status.textContent = messages[code] || missingTopology || `Pairing: ${code}`;
   }
 
-  async loadEEBusSPINERoot(partnerID) {
-    this.clearEEBusSPINETree();
-    const payload = await this.eebusAdminFetch(`/partners/${encodeURIComponent(partnerID)}/spine?request=root`);
-    this._eebusSpinePartnerID = partnerID;
-    this._eebusSpineSnapshotID = payload?.data?.snapshot_id;
-    if (!this._eebusSpineSnapshotID) throw new Error("SPINE snapshot authority missing");
-    this.renderEEBusSPINEPage(payload.data, false);
+  async loadPairingTopologyRoot(partnerID) {
+    this.clearPairingTopologyTree();
+    const payload = await this.pairingCall("topology", { partner_id: partnerID, request: "root" });
+    this._pairingTopologyPartnerID = partnerID;
+    this._pairingTopologySnapshotID = payload?.data?.snapshot_id;
+    if (!this._pairingTopologySnapshotID) throw new Error("topology snapshot authority missing");
+    this.renderPairingTopologyPage(payload.data, false);
     return payload;
   }
 
-  async loadEEBusSPINEChildren(nodeID, cursor = "") {
-    if (!this._eebusSpinePartnerID || !this._eebusSpineSnapshotID || (!nodeID && !cursor)) throw new Error("SPINE snapshot expired");
+  async loadPairingTopologyChildren(nodeID, cursor = "") {
+    if (!this._pairingTopologyPartnerID || !this._pairingTopologySnapshotID || (!nodeID && !cursor)) throw new Error("topology snapshot expired");
     const request = cursor ? "continue" : "children";
-    const query = new URLSearchParams({ request, snapshot_id: this._eebusSpineSnapshotID });
-    if (nodeID) query.set("parent_node_id", nodeID);
-    if (cursor) query.set("cursor", cursor);
-    const payload = await this.eebusAdminFetch(`/partners/${encodeURIComponent(this._eebusSpinePartnerID)}/spine?${query.toString()}`);
-    this.removeEEBusSPINEContinuation(nodeID, cursor);
-    this.renderEEBusSPINEPage(payload.data, true);
+    const query = { partner_id: this._pairingTopologyPartnerID, request, snapshot_id: this._pairingTopologySnapshotID };
+    if (nodeID) query.parent_node_id = nodeID;
+    if (cursor) query.cursor = cursor;
+    const payload = await this.pairingCall("topology", query);
+    this.removePairingTopologyContinuation(nodeID, cursor);
+    this.renderPairingTopologyPage(payload.data, true);
     return payload;
   }
 
-  removeEEBusSPINEContinuation(nodeID, cursor) {
+  removePairingTopologyContinuation(nodeID, cursor) {
     if (!cursor) return;
-    const tree = this.querySelector('[data-role="eebus-spine-tree"]');
+    const tree = this.querySelector('[data-role="pairing-topology-tree"]');
     if (!tree) return;
-    for (const control of tree.querySelectorAll?.('[data-eebus-spine-action="continue"]') || []) {
-      if ((control.getAttribute("data-eebus-node") || "") !== nodeID) continue;
-      if ((control.getAttribute("data-eebus-cursor") || "") !== cursor) continue;
+    for (const control of tree.querySelectorAll?.('[data-pairing-topology-action="continue"]') || []) {
+      if ((control.getAttribute("data-pairing-node") || "") !== nodeID) continue;
+      if ((control.getAttribute("data-pairing-cursor") || "") !== cursor) continue;
       control.remove();
       return;
     }
   }
 
-  renderEEBusSPINEPage(page, append) {
-    const tree = this.querySelector('[data-role="eebus-spine-tree"]');
+  renderPairingTopologyPage(page, append) {
+    const tree = this.querySelector('[data-role="pairing-topology-tree"]');
     if (!tree) return;
     const nodes = Array.isArray(page?.nodes) ? page.nodes : [];
     const html = nodes.map((node) => {
       const nodeID = escapeHtml(node.node_id || "");
       const kind = escapeHtml(node.kind || "opaque");
       const payload = escapeHtml(JSON.stringify(node.payload ?? null, null, 2));
-      return `<article class="eebus-spine-node" data-kind="${kind}"><strong>${kind}</strong><pre>${payload}</pre><button class="button" data-eebus-spine-action="children" data-eebus-node="${nodeID}">Expand</button></article>`;
+      return `<article class="pairing-topology-node" data-kind="${kind}"><strong>${kind}</strong><pre>${payload}</pre><button class="button" data-pairing-topology-action="children" data-pairing-node="${nodeID}">Expand</button></article>`;
     }).join("");
     const next = page?.next_cursor
-      ? `<button class="button" data-eebus-spine-action="continue" data-eebus-node="${escapeHtml(page.parent_node_id || "")}" data-eebus-cursor="${escapeHtml(page.next_cursor)}">More</button>`
+      ? `<button class="button" data-pairing-topology-action="continue" data-pairing-node="${escapeHtml(page.parent_node_id || "")}" data-pairing-cursor="${escapeHtml(page.next_cursor)}">More</button>`
       : "";
     if (append) tree.innerHTML += html + next;
     else tree.innerHTML = html + next;
   }
 
-  clearEEBusSPINETree() {
-    this._eebusSpinePartnerID = undefined;
-    this._eebusSpineSnapshotID = undefined;
-    const tree = this.querySelector?.('[data-role="eebus-spine-tree"]');
+  clearPairingTopologyTree() {
+    this._pairingTopologyPartnerID = undefined;
+    this._pairingTopologySnapshotID = undefined;
+    const tree = this.querySelector?.('[data-role="pairing-topology-tree"]');
     if (tree) tree.innerHTML = "";
   }
 
@@ -4572,7 +4595,7 @@ class PortalShell extends HTMLElement {
             <button data-role="nav-portal-catalog" data-nav-target="section-portal-catalog" disabled><span class="nav-bullet"></span> Catalog</button>
             <button data-role="nav-l7-catalog" data-nav-target="section-l7-catalog" disabled><span class="nav-bullet"></span> L7 Catalog</button>
             <button data-role="nav-vaillant-b503" data-nav-target="section-vaillant-b503" disabled><span class="nav-bullet"></span> Vaillant B503</button>
-			<button data-role="nav-eebus" data-nav-target="section-eebus" disabled><span class="nav-bullet"></span> eeBUS</button>
+			<button data-role="nav-pairing" data-nav-target="section-pairing" disabled><span class="nav-bullet"></span> Pairing</button>
             <button data-role="nav-configuration" data-nav-target="section-configuration"><span class="nav-bullet"></span> Configuration</button>
           </aside>
           <main class="main">
@@ -4869,75 +4892,75 @@ class PortalShell extends HTMLElement {
                 <div class="muted-inline">Loading Vaillant B503 capability...</div>
               </div>
             </section>
-			<section id="section-eebus" class="registry-preview eebus-workbench">
-			  <div class="eebus-heading-row">
+			<section id="section-pairing" class="registry-preview pairing-workbench">
+			  <div class="pairing-heading-row">
 			    <div>
-			      <h2>eeBUS</h2>
+			      <h2>Pairing</h2>
 			      <p class="muted-inline">Host operator workbench. Pairing authority and raw protocol data stay only in this active view.</p>
 			    </div>
-			    <button class="button" data-role="eebus-refresh-status" type="button">Refresh health</button>
+			    <button class="button" data-role="pairing-refresh-status" type="button">Refresh health</button>
 			  </div>
-			  <div class="bus-banner bus-state-unavailable eebus-health-strip" data-role="eebus-status" role="status" aria-live="polite" aria-atomic="true">Loading eeBUS operator health.</div>
-			  <nav class="eebus-workspace-nav" data-role="eebus-workspace-nav" aria-label="eeBUS workspaces">
-			    <button class="button" data-eebus-workspace-target="pairing" type="button" aria-current="page"><strong>Pairing</strong><span>Discover and establish trust</span></button>
-			    <button class="button" data-eebus-workspace-target="ship" type="button" aria-current="false"><strong>SHIP</strong><span>Trust and live sessions</span></button>
-			    <button class="button" data-eebus-workspace-target="spine" type="button" aria-current="false"><strong>SPINE</strong><span>Read-only topology</span></button>
+			  <div class="bus-banner bus-state-unavailable pairing-health-strip" data-role="pairing-status" role="status" aria-live="polite" aria-atomic="true">Loading pairing health.</div>
+			  <nav class="pairing-workspace-nav" data-role="pairing-workspace-nav" aria-label="Pairing workspaces">
+			    <button class="button" data-pairing-workspace-target="pair" type="button" aria-current="page"><strong>Pairing</strong><span>Discover and establish trust</span></button>
+			    <button class="button" data-pairing-workspace-target="links" type="button" aria-current="false"><strong>Connections</strong><span>Trust and live sessions</span></button>
+			    <button class="button" data-pairing-workspace-target="topology" type="button" aria-current="false"><strong>Topology</strong><span>Read-only topology</span></button>
 			  </nav>
 
-			  <section class="eebus-workspace" data-eebus-workspace="pairing" aria-labelledby="eebus-pairing-heading">
-			    <div class="eebus-workspace-heading">
-			      <div><h3 id="eebus-pairing-heading">Pair a device</h3><p class="muted-inline">Open discovery, verify the independent OOB SKI, connect, then confirm the TLS-bound candidate.</p></div>
+			  <section class="pairing-workspace" data-pairing-workspace="pair" aria-labelledby="pairing-pair-heading">
+			    <div class="pairing-workspace-heading">
+			      <div><h3 id="pairing-pair-heading">Pair a device</h3><p class="muted-inline">Open discovery, verify the independent OOB SKI, connect, then confirm the TLS-bound candidate.</p></div>
 			      <div class="snapshot-controls">
-			        <button class="button" data-role="eebus-window-open" type="button">Open pairing window</button>
-			        <button class="button" data-role="eebus-window-close" type="button">Close pairing window</button>
+			        <button class="button" data-role="pairing-window-open" type="button">Open pairing window</button>
+			        <button class="button" data-role="pairing-window-close" type="button">Close pairing window</button>
 			      </div>
 			    </div>
-			    <div class="eebus-workspace-status muted-inline" data-role="eebus-pairing-status" role="status" aria-live="polite" aria-atomic="true">Pairing controls are ready.</div>
+			    <div class="pairing-workspace-status muted-inline" data-role="pairing-pair-status" role="status" aria-live="polite" aria-atomic="true">Pairing controls are ready.</div>
 			    <div class="snapshot-controls">
-			      <button class="button" data-role="eebus-refresh-discovered" type="button">Refresh discovered services</button>
-			      <button class="button" data-role="eebus-refresh-candidate" type="button">Refresh candidate</button>
-			      <button class="button" data-role="eebus-retry-pending" type="button" disabled>Retry pending action</button>
+			      <button class="button" data-role="pairing-refresh-discovered" type="button">Refresh discovered services</button>
+			      <button class="button" data-role="pairing-refresh-candidate" type="button">Refresh candidate</button>
+			      <button class="button" data-role="pairing-retry-pending" type="button" disabled>Retry pending action</button>
 			    </div>
-			    <label class="eebus-field" for="eebus-select-ski">Independent OOB SKI <span>40 lowercase hexadecimal characters</span></label>
-				    <input id="eebus-select-ski" class="search timeline-filter eebus-ski-input" data-role="eebus-select-ski" autocomplete="off" inputmode="text" spellcheck="false" maxlength="40" placeholder="Enter the SKI before Select" />
-				    <div class="snapshot-controls" data-role="eebus-selection-controls"></div>
-				    <div data-role="eebus-pairing-partners"><div class="muted-inline">No discovered service loaded.</div></div>
-			    <div class="eebus-candidate-panel">
+			    <label class="pairing-field" for="pairing-select-ski">Independent OOB SKI <span>40 lowercase hexadecimal characters</span></label>
+				    <input id="pairing-select-ski" class="search timeline-filter pairing-ski-input" data-role="pairing-select-ski" autocomplete="off" inputmode="text" spellcheck="false" maxlength="40" placeholder="Enter the SKI before Select" />
+				    <div class="snapshot-controls" data-role="pairing-selection-controls"></div>
+				    <div data-role="pairing-pair-partners"><div class="muted-inline">No discovered service loaded.</div></div>
+			    <div class="pairing-candidate-panel">
 			      <h4>TLS-bound candidate</h4>
-			      <pre data-role="eebus-candidate"></pre>
-			      <label class="eebus-field" for="eebus-confirm-ski">Confirm complete candidate SKI <span>Must exactly match the independent value</span></label>
-			      <input id="eebus-confirm-ski" class="search timeline-filter eebus-ski-input" data-role="eebus-confirm-ski" autocomplete="off" inputmode="text" spellcheck="false" maxlength="40" placeholder="Retype the complete SKI" />
+			      <pre data-role="pairing-candidate"></pre>
+			      <label class="pairing-field" for="pairing-confirm-ski">Confirm complete candidate SKI <span>Must exactly match the independent value</span></label>
+			      <input id="pairing-confirm-ski" class="search timeline-filter pairing-ski-input" data-role="pairing-confirm-ski" autocomplete="off" inputmode="text" spellcheck="false" maxlength="40" placeholder="Retype the complete SKI" />
 			      <div class="snapshot-controls">
-			        <button class="button" data-role="eebus-candidate-confirm" type="button">Confirm exact SKI</button>
-			        <button class="button" data-role="eebus-candidate-cancel" type="button">Cancel candidate</button>
+			        <button class="button" data-role="pairing-candidate-confirm" type="button">Confirm exact SKI</button>
+			        <button class="button" data-role="pairing-candidate-cancel" type="button">Cancel candidate</button>
 			      </div>
 			    </div>
 			  </section>
 
-			  <section class="eebus-workspace" data-eebus-workspace="ship" aria-labelledby="eebus-ship-heading" hidden>
-			    <div class="eebus-workspace-heading">
-			      <div><h3 id="eebus-ship-heading">SHIP associations and sessions</h3><p class="muted-inline">Trusted associations persist independently from live sessions. Retry is always an explicit operator action.</p></div>
+			  <section class="pairing-workspace" data-pairing-workspace="links" aria-labelledby="pairing-links-heading" hidden>
+			    <div class="pairing-workspace-heading">
+			      <div><h3 id="pairing-links-heading">Associations and sessions</h3><p class="muted-inline">Trusted associations persist independently from live sessions. Retry is always an explicit operator action.</p></div>
 			      <div class="snapshot-controls">
-			        <select class="select" data-role="eebus-ship-view" aria-label="SHIP partner view">
+			        <select class="select" data-role="pairing-links-view" aria-label="Partner view">
 			          <option value="trusted">Trusted associations</option>
 			          <option value="connected">Live sessions</option>
 			        </select>
-			        <button class="button" data-role="eebus-refresh-ship" type="button">Refresh SHIP</button>
+			        <button class="button" data-role="pairing-refresh-links" type="button">Refresh connections</button>
 			      </div>
 			    </div>
-			    <div class="eebus-workspace-status muted-inline" data-role="eebus-ship-status" role="status" aria-live="polite" aria-atomic="true">Choose Trusted associations or Live sessions.</div>
-			    <div data-role="eebus-ship-partners"><div class="muted-inline">No SHIP view loaded.</div></div>
+			    <div class="pairing-workspace-status muted-inline" data-role="pairing-links-status" role="status" aria-live="polite" aria-atomic="true">Choose Trusted associations or Live sessions.</div>
+			    <div data-role="pairing-links-partners"><div class="muted-inline">No connection view loaded.</div></div>
 			  </section>
 
-			  <section class="eebus-workspace" data-eebus-workspace="spine" aria-labelledby="eebus-spine-heading" hidden>
-			    <div class="eebus-workspace-heading">
-			      <div><h3 id="eebus-spine-heading">SPINE topology browser</h3><p class="muted-inline">Read-only snapshots from a current connected SHIP session. Browsing never reconnects or mutates trust.</p></div>
-			      <button class="button" data-role="eebus-refresh-spine-peers" type="button">Refresh connected sessions</button>
+			  <section class="pairing-workspace" data-pairing-workspace="topology" aria-labelledby="pairing-topology-heading" hidden>
+			    <div class="pairing-workspace-heading">
+			      <div><h3 id="pairing-topology-heading">Topology browser</h3><p class="muted-inline">Read-only snapshots from a current connected session. Browsing never reconnects or mutates trust.</p></div>
+			      <button class="button" data-role="pairing-refresh-topology-peers" type="button">Refresh connected sessions</button>
 			    </div>
-			    <div class="eebus-workspace-status muted-inline" data-role="eebus-spine-status" role="status" aria-live="polite" aria-atomic="true">No live SHIP session selected.</div>
-			    <div data-role="eebus-spine-peers"><div class="muted-inline">No live SHIP session. Open SHIP to reconnect.</div></div>
+			    <div class="pairing-workspace-status muted-inline" data-role="pairing-topology-status" role="status" aria-live="polite" aria-atomic="true">No live session selected.</div>
+			    <div data-role="pairing-topology-peers"><div class="muted-inline">No live session. Open Connections to reconnect.</div></div>
 			    <h4>Lazy topology snapshot</h4>
-			    <div data-role="eebus-spine-tree" class="eebus-spine-tree"><div class="muted-inline">Select a connected peer to load a read-only SPINE snapshot.</div></div>
+			    <div data-role="pairing-topology-tree" class="pairing-topology-tree"><div class="muted-inline">Select a connected peer to load a read-only topology snapshot.</div></div>
 			  </section>
 			</section>
             <div class="meta" data-role="stream-status">Stream idle</div>
@@ -5173,7 +5196,8 @@ class PortalShell extends HTMLElement {
   // ---------------------------------------------------------------------
   // M3_PORTAL — Vaillant B503 pane (issue #521)
   //
-  // Read-only surface over the GraphQL Vaillant B503 queries:
+  // Read-only surface over these native methods of the driver that serves
+  // them, found by local name in the tree and called in its namespace:
   //   - vaillant_capabilities      (availability gate)
   //   - vaillant_errors            (Errors tab: first_active_error + 5 slots)
   //   - vaillant_service_current    (Service tab: same shape)
@@ -5206,6 +5230,74 @@ class PortalShell extends HTMLElement {
     if (options?.signal) request.signal = options.signal;
     const resp = await fetch(endpoint, request);
     return resp.json();
+  }
+
+  // Finds the key of a native method by its local name. The tree is read from
+  // the installation root and then once for all driver instances, so the page
+  // knows neither a driver nor a path. A key outlives the driver's generation;
+  // it is kept until a call through it fails.
+  async _nativeMethodKey(local, options) {
+    const known = this._nativeMethodKeys?.get(local);
+    if (known) return known;
+    const read = async (query, variables) => {
+      const env = await this._gqlRequest(query, variables, options);
+      if (env?.errors?.length) throw new Error(env.errors[0].message || "tree request failed");
+      return env?.data || {};
+    };
+    const root = await read("query NativeInstances { tree_list { entries { node { descriptor { ref } } } } }");
+    const refs = (root.tree_list?.entries || []).map((entry) => entry.node?.descriptor?.ref).filter(Boolean);
+    const keys = new Map();
+    const list = [];
+    if (refs.length) {
+      const fields = refs.map((_, i) => `n${i}: tree_list(node: $n${i}) { entries { method { descriptor { withdrawn key { namespace instance node local } } } } }`);
+      const pages = await read(
+        `query NativeMethods(${refs.map((_, i) => `$n${i}: String`).join(", ")}) { ${fields.join(" ")} }`,
+        Object.fromEntries(refs.map((ref, i) => [`n${i}`, ref])),
+      );
+      for (const [i] of refs.entries()) {
+        for (const entry of pages[`n${i}`]?.entries || []) {
+          const method = entry.method?.descriptor;
+          if (!method?.key || method.withdrawn) continue;
+          list.push(method.key);
+          if (!keys.has(method.key.local)) keys.set(method.key.local, method.key);
+        }
+      }
+    }
+    this._nativeMethodKeys = keys;
+    this._nativeMethodList = list;
+    const key = keys.get(local);
+    if (!key) throw new Error("no hosted driver serves this request");
+    return key;
+  }
+
+  // Calls a native method and returns its JSON result as `data`, or its failure
+  // as the first of `errors`.
+  async _callNativeMethod(local, args, options) {
+    const reply = await this._invokeNativeMethod(await this._nativeMethodKey(local, options), args, options);
+    if (reply.errors) return reply;
+    const { data } = reply;
+    return data?.error ? { errors: [data.error] } : { data };
+  }
+
+  // Sends one native call. `data` is the JSON result that the method returned and
+  // `error` the failure it reported beside that result.
+  async _invokeNativeMethod(key, args, options) {
+    if (!/^[a-z][a-z0-9_]*$/.test(key.namespace)) throw new Error("namespace has no GraphQL name");
+    const field = `${key.namespace}_call`;
+    const input = btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(args))));
+    const env = await this._gqlRequest(
+      `mutation NativeCall($key: member_key_input!, $input: String) { ${field}(key: $key, input: $input) { native error } }`,
+      { key, input },
+      options,
+    );
+    const result = env?.data?.[field];
+    if (env?.errors?.length || !result) {
+      this._nativeMethodKeys = undefined;
+      return { errors: env?.errors?.length ? env.errors : [{ message: "native method returned no result" }] };
+    }
+    if (typeof result.native !== "string") return { errors: [{ message: result.error || "native method failed" }] };
+    const data = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(result.native), (c) => c.charCodeAt(0))));
+    return { data, error: result.error };
   }
 
   bindVaillantB503Events() {
@@ -5377,8 +5469,8 @@ class PortalShell extends HTMLElement {
 	  },
 	};
 	this._vaillantB503CapabilityInFlight = inFlight;
-	Promise.resolve(this._gqlRequest(
-	  "query VaillantB503Cap($target_address: Int) { vaillant_capabilities(target_address: $target_address) { vaillant_b503 { available reason } } }",
+	Promise.resolve(this._callNativeMethod(
+	  "vaillant_capabilities",
 	  { target_address: context.target },
 	  controller ? { signal: controller.signal } : undefined,
 	)).then(
@@ -5390,8 +5482,7 @@ class PortalShell extends HTMLElement {
 	  const result = await inFlight.promise;
 	  if (result.cancelled) return;
 	  const env = result.env;
-      const cap = env && env.data && env.data.vaillant_capabilities
-        && env.data.vaillant_capabilities.vaillant_b503;
+      const cap = env && env.data && env.data.vaillant_b503;
       if (cap && typeof cap.reason === "string") {
         reason = cap.reason;
       }
@@ -5658,16 +5749,13 @@ class PortalShell extends HTMLElement {
     if (this._vaillantB503CapabilityReason === "PENDING") return;
     const context = this._vaillantB503RequestContext();
     try {
-      const env = await this._gqlRequest(
-        "query VaillantErrors($target_address: Int) { vaillant_errors(target_address: $target_address) { first_active_error slots } }",
-        { target_address: context.target },
-      );
+      const env = await this._callNativeMethod("vaillant_errors", { target_address: context.target });
       if (!this._isCurrentVaillantB503Context(context)) return;
       if (env && env.errors && env.errors.length) {
         if (body) body.innerHTML = `<div class="error">${escapeHtml(env.errors[0].message || "error")}</div>`;
         return;
       }
-      const payload = env && env.data && env.data.vaillant_errors;
+      const payload = env && env.data;
       this._renderB503SlotList(body, payload || { first_active_error: null, slots: [] });
     } catch (err) {
       if (this._isCurrentVaillantB503Context(context) && body) body.innerHTML = `<div class="error">${escapeHtml(String(err))}</div>`;
@@ -5679,16 +5767,13 @@ class PortalShell extends HTMLElement {
     if (this._vaillantB503CapabilityReason === "PENDING") return;
     const context = this._vaillantB503RequestContext();
     try {
-      const env = await this._gqlRequest(
-        "query VaillantServiceCurrent($target_address: Int) { vaillant_service_current(target_address: $target_address) { first_active_error slots } }",
-        { target_address: context.target },
-      );
+      const env = await this._callNativeMethod("vaillant_service_current", { target_address: context.target });
       if (!this._isCurrentVaillantB503Context(context)) return;
       if (env && env.errors && env.errors.length) {
         if (body) body.innerHTML = `<div class="error">${escapeHtml(env.errors[0].message || "error")}</div>`;
         return;
       }
-      const payload = env && env.data && env.data.vaillant_service_current;
+      const payload = env && env.data;
       this._renderB503SlotList(body, payload || { first_active_error: null, slots: [] });
     } catch (err) {
       if (this._isCurrentVaillantB503Context(context) && body) body.innerHTML = `<div class="error">${escapeHtml(String(err))}</div>`;
@@ -5703,21 +5788,18 @@ class PortalShell extends HTMLElement {
       return;
     }
     const context = this._vaillantB503RequestContext();
-    const variables = { action: String(action), target_address: context.target };
+    const args = { action: String(action), target_address: context.target };
     if (action === "disable" && this._vaillantB503LiveToken) {
-      variables.issuer_token = this._vaillantB503LiveToken;
+      args.issuer_token = this._vaillantB503LiveToken;
     }
     // Explicit disable, like nav-away cleanup, owns only the pair submitted
     // with this request. A same-target enable can replace that pair while the
     // disable response is pending.
-    const submittedToken = action === "disable" ? variables.issuer_token : null;
+    const submittedToken = action === "disable" ? args.issuer_token : null;
     const submittedTarget = action === "disable" ? context.target : null;
 	let lifecycleChanged = false;
     try {
-      const env = await this._gqlRequest(
-        "query VaillantLive($action: String!, $issuer_token: String, $target_address: Int) { vaillant_live_monitor(action: $action, issuer_token: $issuer_token, target_address: $target_address) { issuer_token raw_hex disabled } }",
-        variables,
-      );
+      const env = await this._callNativeMethod("vaillant_live_monitor", args);
       if (env && env.errors && env.errors.length) {
         if (status) status.textContent = env.errors[0].message || "error";
         // A rejected explicit disable must remain visible while retaining its
@@ -5728,7 +5810,7 @@ class PortalShell extends HTMLElement {
 		if (this._isVaillantB503LiveMonitorSessionVisible()) await this.refreshVaillantLiveMonitorSession();
         return;
       }
-      const payload = env && env.data && env.data.vaillant_live_monitor;
+      const payload = env && env.data;
       if (!payload) return;
       if (!this._isCurrentVaillantB503Context(context)) {
         if (action === "disable" && payload.disabled === true &&
@@ -5862,8 +5944,8 @@ class PortalShell extends HTMLElement {
 	  if (controller) controller.abort();
 	  finish({ error: new Error("B503 session-status request timed out") });
 	}, vaillantB503SessionStatusTimeoutMs);
-	Promise.resolve(this._gqlRequest(
-	  "query VaillantLiveMonitorSession($target_address: Int) { vaillant_live_monitor_session(target_address: $target_address) { state owned } }",
+	Promise.resolve(this._callNativeMethod(
+	  "vaillant_live_monitor_session",
 	  { target_address: request.target },
 	  controller ? { signal: controller.signal } : undefined,
 	)).then(
@@ -5919,7 +6001,7 @@ class PortalShell extends HTMLElement {
 
   _vaillantB503LiveMonitorSessionFromEnvelope(env) {
 	if (env?.errors?.length) return null;
-	const session = env?.data?.vaillant_live_monitor_session;
+	const session = env?.data;
 	if (!session || typeof session.state !== "string" || typeof session.owned !== "boolean") return null;
 	return session;
   }
@@ -6054,12 +6136,12 @@ class PortalShell extends HTMLElement {
 
   async _disableVaillantB503Pair(token, target, status) {
     try {
-      const env = await this._gqlRequest(
-        "query VaillantLiveDisable($action: String!, $issuer_token: String, $target_address: Int) { vaillant_live_monitor(action: $action, issuer_token: $issuer_token, target_address: $target_address) { disabled } }",
+      const env = await this._callNativeMethod(
+        "vaillant_live_monitor",
         { action: "disable", issuer_token: token, target_address: target },
       );
       const message = env?.errors?.[0]?.message;
-      const disabled = env?.data?.vaillant_live_monitor?.disabled === true;
+      const disabled = env?.data?.disabled === true;
       if (message || !disabled) {
         if (status) status.textContent = `Disable pending: ${message || "gateway did not confirm session closure."}`;
         return false;
@@ -6144,17 +6226,14 @@ class PortalShell extends HTMLElement {
     // target identity. Returning A after B must retain A's last-known rows.
     const cacheKey = context.target === null ? "default" : String(context.target);
     try {
-      const env = await this._gqlRequest(
-        "query VaillantErrorsHistory($target_address: Int, $limit: Int) { vaillant_errors_history(target_address: $target_address, limit: $limit) { records { index first_active_error slots } failure { index code message } } }",
-        { target_address: context.target, limit: 5 },
-      );
+      const env = await this._callNativeMethod("vaillant_errors_history", { target_address: context.target, limit: 5 });
       if (!this._isCurrentVaillantB503Context(context)) return;
       if (env?.errors?.length) {
         const prior = this._vaillantB503HistoryRows(cacheKey);
         this._renderVaillantErrorsHistory(body, prior, { code: "UPSTREAM_RPC_FAILED", message: env.errors[0].message || "History unavailable" });
         return;
       }
-      const result = env?.data?.vaillant_errors_history;
+      const result = env?.data;
       const rows = Array.isArray(result?.records) ? result.records : [];
       const failure = result?.failure && typeof result.failure === "object" ? result.failure : null;
       const prior = this._vaillantB503HistoryRows(cacheKey);

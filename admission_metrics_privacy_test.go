@@ -48,11 +48,12 @@ func TestK02RuntimeLabelDimensions(t *testing.T) {
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			// Fixed dimensions documented in docs/transport-prometheus-runtime-v1.md.
-			protocols := []string{"modbus_tcp", "eebus"}
+			protocols := admissionMetricRuntimeProtocols
 			states := []string{"disabled", "starting", "ready", "degraded", "retired", "unknown"}
 			reasons := []string{"not_configured", "none", "startup_failed", "shutdown", "unknown"}
 			outcomes := []string{"unavailable", "pending", "available", "unknown"}
 			store := route.open(DefaultConfig())
+			store.DeclareTransportRuntime(declaredRuntimeProtocol)
 			const metric = "helianthus_transport_runtime_status"
 			seen := make(map[string]bool)
 			for _, p := range protocols {
@@ -85,6 +86,7 @@ func TestK02RuntimeLabelDimensions(t *testing.T) {
 				for _, field := range []string{"state", "reason", "outcome", "protocol"} {
 					t.Run(p+"/"+field, func(t *testing.T) {
 						store := route.open(DefaultConfig())
+						store.DeclareTransportRuntime(declaredRuntimeProtocol)
 						store.SetTransportRuntimeStatus(TransportRuntimeStatus{
 							Protocol: TransportRuntimeProtocol(p), State: TransportRuntimeStateReady,
 							Reason: TransportRuntimeReasonNone, Outcome: TransportRuntimeOutcomeAvailable,
@@ -132,7 +134,7 @@ func TestK02RuntimeLabelDimensions(t *testing.T) {
 	}
 }
 
-var admissionMetricRuntimeProtocols = []string{"modbus_tcp", "eebus"}
+var admissionMetricRuntimeProtocols = []string{"modbus_tcp", string(declaredRuntimeProtocol)}
 
 // The driver owns the counters. Exercise the host scrape against samples from
 // the mixed matrix's first sweep, including the native metric metadata.
@@ -157,6 +159,7 @@ func TestOwnedBusAdmissionMetricIdentityAmplification(t *testing.T) {
 				snapshot: []byte(`{"summary":{"status":{}}}`),
 			}
 			store := NewOwnedBusObservabilityStore(DefaultConfig(), source, "fixture")
+			store.DeclareTransportRuntime(declaredRuntimeProtocol)
 
 			var baseline map[string]bool
 			for i := 0; i < 512; i++ {

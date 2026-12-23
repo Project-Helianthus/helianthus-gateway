@@ -413,8 +413,10 @@ type busViewRead struct {
 // unpinned member again on every access, so the first of these fields to
 // resolve reads every selected view member beside the typed snapshot and the
 // others use what it retained. When the bus keeps changing during those reads,
-// the members are answered from the typed snapshot. The query type belongs to
-// one request.
+// the members are answered from the typed snapshot. The host completes the
+// status block with its own admission, startup, cadence and arbitration state,
+// so the view of the only instance always answers that block from the typed
+// snapshot. The query type belongs to one request.
 func captureBusViewRequest(query *gql.Object, view string) {
 	fields := query.Fields()
 	source := fields[view].Resolve
@@ -441,20 +443,22 @@ func captureBusViewRequest(query *gql.Object, view string) {
 					retained[key], _ = read.bound.read(p.Context, read.field, read.args)
 				}
 			})
-			if agreed {
-				return
-			}
 			for key, read := range reads {
 				held := retained[key]
 				if held.err != nil || !namespaceViewServed(held.value.Status) {
 					continue // no observation to replace
 				}
 				name := read.field.Name
-				if resolve := typed[name]; resolve != nil && read.bound.sole {
-					// The typed roots describe the only instance of the view.
-					p.Args = read.supplied
+				resolve := typed[name]
+				// The typed roots describe the only instance of the view.
+				described := resolve != nil && read.bound.sole
+				p.Args = read.supplied
+				switch {
+				case described && agreed:
+					held.value.Encoded, held.err = withTypedBusStatus(p, fields[name].Type, resolve, held.value.Encoded)
+				case described:
 					held.value.Encoded, held.err = typedBusViewMember(p, fields[name].Type, resolve)
-				} else {
+				case !agreed:
 					held.err = errors.New("bus observations changed during every read")
 				}
 				retained[key] = held
@@ -491,6 +495,41 @@ func typedBusViewMember(p gql.ResolveParams, typ gql.Type, resolve gql.FieldReso
 		return nil, err
 	}
 	return json.Marshal(record)
+}
+
+// withTypedBusStatus replaces the status block of an encoded view member with
+// the one that the typed bus root answers. A member without that block, or a
+// typed root that has no status, leaves the member as it was read.
+func withTypedBusStatus(p gql.ResolveParams, typ gql.Type, resolve gql.FieldResolveFn, encoded []byte) ([]byte, error) {
+	const name = "status"
+	var member map[string]json.RawMessage
+	if json.Unmarshal(encoded, &member) != nil {
+		return encoded, nil // not a record; decoding judges it
+	}
+	if _, ok := member[name]; !ok {
+		return encoded, nil
+	}
+	root, ok := gql.GetNullable(typ).(*gql.Object)
+	if !ok || root.Fields()[name] == nil {
+		return encoded, nil
+	}
+	field := root.Fields()[name]
+	value, err := resolve(p)
+	if err != nil {
+		return nil, err
+	}
+	p.Source, p.Args, p.Info.FieldName = value, nil, name
+	if value, err = field.Resolve(p); err != nil {
+		return nil, err
+	}
+	status, err := typedBusViewValue(p, field.Type, value)
+	if err != nil || status == nil {
+		return encoded, err
+	}
+	if member[name], err = json.Marshal(status); err != nil {
+		return nil, err
+	}
+	return json.Marshal(member)
 }
 
 // typedBusViewValue completes a resolved value with every field of its type.

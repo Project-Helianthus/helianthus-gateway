@@ -172,7 +172,6 @@ func TestBaudConfiguredPresenceBeforeDefaults(t *testing.T) {
 	}{
 		{name: "no eBUS"},
 		{name: "Modbus only", cfg: Config{ModbusTCPConfig: ModbusTCPConfig{Enabled: true}}},
-		{name: "eeBUS only", cfg: Config{EEBusConfig: EEBusConfig{Enabled: true}}},
 		{name: "protocol without counters", cfg: Config{TransportConfig: TransportConfig{Protocol: TransportENH}}, present: true},
 		{name: "address without counters", cfg: Config{TransportConfig: TransportConfig{Address: "synthetic-endpoint"}}, present: true},
 		{name: "injected active transport", cfg: Config{Transport: &m37CounterTransport{}}, present: true},
@@ -181,8 +180,9 @@ func TestBaudConfiguredPresenceBeforeDefaults(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			store := newHostAssertionStore(tc.cfg)
+			store.DeclareTransportRuntime(declaredRuntimeProtocol)
 			// Other runtime readiness cannot establish eBUS configuration.
-			for _, protocol := range []TransportRuntimeProtocol{TransportRuntimeProtocolModbusTCP, TransportRuntimeProtocolEEBus} {
+			for _, protocol := range []TransportRuntimeProtocol{TransportRuntimeProtocolModbusTCP, declaredRuntimeProtocol} {
 				store.SetTransportRuntimeStatus(TransportRuntimeStatus{Protocol: protocol, State: TransportRuntimeStateReady, Reason: TransportRuntimeReasonNone, Outcome: TransportRuntimeOutcomeAvailable})
 			}
 			for range 2 {
@@ -215,8 +215,9 @@ func TestBaudConfiguredStoppedAndScrapeDoesNoIO(t *testing.T) {
 	}
 	store := newHostAssertionStore(cfg)
 	m37AssertUnavailable(t, store)
+	store.DeclareTransportRuntime(declaredRuntimeProtocol)
 	// Retirement never removes configuration or supplies a timing window.
-	for _, protocol := range []TransportRuntimeProtocol{TransportRuntimeProtocolModbusTCP, TransportRuntimeProtocolEEBus} {
+	for _, protocol := range []TransportRuntimeProtocol{TransportRuntimeProtocolModbusTCP, declaredRuntimeProtocol} {
 		store.SetTransportRuntimeStatus(TransportRuntimeStatus{Protocol: protocol, State: TransportRuntimeStateRetired, Reason: TransportRuntimeReasonShutdown, Outcome: TransportRuntimeOutcomeUnavailable})
 	}
 	for range 2 {

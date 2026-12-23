@@ -15,12 +15,11 @@ func TestInvalidPortalPathField(t *testing.T) {
 		{"SnapshotPath", "invalid portal path field: SnapshotPath", func(o *Options, v string) { o.SnapshotPath = v }},
 		{"SubscriptionPath", "invalid portal path field: SubscriptionPath", func(o *Options, v string) { o.SubscriptionPath = v }},
 		{"MCPPath", "invalid portal path field: MCPPath", func(o *Options, v string) { o.MCPPath = v }},
-		{"EEBusAdminPath", "invalid portal path field: EEBusAdminPath", func(o *Options, v string) { o.EEBusAdminPath = v }},
 	}
 	valid := Options{
 		ExternalPrefix: "/fixture", BasePath: "/cards/", GraphQLPath: "/query",
 		PortalCatalogPath: "/catalog", SnapshotPath: "/snapshot",
-		SubscriptionPath: "/events", MCPPath: "/tools", EEBusAdminPath: "/admin",
+		SubscriptionPath: "/events", MCPPath: "/tools",
 	}
 	if err := validatePortalPaths(valid); err != nil {
 		t.Fatalf("valid controls: %v", err)

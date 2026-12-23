@@ -27,13 +27,14 @@ The private `httpControlPlaneProviders` owner in
 `cmd/gateway/gateway_http_providers.go` creates the shared semantic snapshot
 provider, installs the semantic operation route before constructing handlers,
 and creates the semantic metric renderer. It registers the MCP server identity,
-unconditional runtime-control tools, optional eeBUS provider and command router,
-Modbus tools, and the status,
+unconditional runtime-control tools, Modbus tools, and the status,
 bus-observability, watch and semantic adapters in their existing order. It does
 not mount routes, start services, open listeners or introduce configuration.
 
 The returned handlers and MCP server use the same snapshot provider as the
-returned metric renderer. The caller passes that provider to Portal. An absent
+returned metric renderer. The caller passes that provider to Portal. The handlers
+and the MCP server also read the host tree through it. The metric renderer and
+Portal read only its semantic hub. While no driver host is open, an absent
 semantic hub continues to report unavailable. Optional native providers remain
 optional; evidence capture requires its existing enablement and collaborators.
 Registration performs no native acquisition and does not confer qualification.
@@ -41,6 +42,82 @@ Registration performs no native acquisition and does not confer qualification.
 The caller retains the route plan and listener lifecycle and delegates the
 family-specific wiring, responder capability and schedule/config writers to the
 MCP surface above.
+
+## Snapshots and operations of hosted drivers
+
+GraphQL `semantic_snapshot` and the MCP snapshot tool return the assets of every
+hosted driver with their full snapshot, revisions and evaluation. The code is in
+`cmd/gateway/gateway_host_semantic_snapshot.go` and names no driver. The host
+tree is resolved on each request, because it is bound after the providers are
+built.
+
+- The host is captured first. The assets that it does not own are then read from
+  the semantic hub in one capture. The complete request is evaluated at one
+  instant, which is taken after the host capture.
+- An asset that neither of them owns keeps the reason `asset_unknown`. An asset
+  that the host owns and that has no publication has the reason
+  `source_unavailable`. A snapshot that names evidence which is not public has
+  the reason `publication_withheld`.
+- The evaluation and the check for public evidence are those of the hub.
+- A request selects 1 through 32 assets.
+
+GraphQL `semantic_operation` goes through the host tree to the executor that the
+driver registered for the setting. The code is in
+`cmd/gateway/gateway_host_semantic_operation.go`. The complete operation
+definition of the request selects the method of the installation. The host
+compares the revisions, the source epoch and the driver generation of the
+request with its current publication and checks the limits of the setting.
+The gateway calls an operation at most once and does not repeat it.
+
+| Condition | Reply |
+| --- | --- |
+| no driver host is open, or the host cannot be read | error `UNAVAILABLE`; nothing is sent |
+| the request is malformed or exceeds a bound | error `INVALID_ARGUMENT` or `RESOURCE_EXHAUSTED`; nothing is sent |
+| the publication changed since the read | `failed`, `rejected`, `not_sent`, reason `semantic.operation.reason.admission:` with the SemReg error |
+| no pack defines the operation | `failed`, `rejected`, `not_sent`, reason `definition_owner_missing` |
+| the setting has no registered executor, or no hosted driver owns the asset | `failed`, `rejected`, `not_sent`, reason `semantic.operation.reason.executor_missing` |
+| the executor completed | its status, outcome, delivery, acknowledgement, readback relation and reason |
+
+An asset of the semantic hub has no executor on this route.
+`internal/semanticoperations` supplies the request, result, error and status
+types. Its dispatcher over the hub is not installed in the gateway.
+
+## Driver namespaces in GraphQL
+
+`gatewaySemanticGraphQueryHandler` gives the host's SemReg tree to the query
+handler and to the subscription handler. Each request then gets its own schema:
+the fields of the gateway schema and the namespace of every hosted driver. No
+driver is named in this code. The names come from the namespace plan of SemReg.
+
+| Field | Root | Serves |
+| --- | --- | --- |
+| `tree_list(node, page_size, page_token)` | query | the nodes, attributes, methods and streams of one node; without `node` those of the installation root, without `page_size` every entry |
+| `<namespace>_describe(key, facet)` | query | the descriptor of an attribute, a method or a stream |
+| `<namespace>_read(key)` | query | the retained value of an attribute |
+| `<namespace>_view_<root>(instance)` | query | a view that the driver declares |
+| `<namespace>_call(key, input)` | mutation | a native method |
+| `tree_call(method, request)` | mutation | a semantic operation, over HTTP only from one JSON POST body, as `semantic_operation` |
+| `<namespace>_subscribe(key, input)` | subscription, over WebSocket and SSE | the native events of a stream |
+
+`key` is the member key that `tree_list` returns. Native input, results and
+events are base64 text of the driver's own bytes. A page token belongs to the
+request that returned it, because each request reads its own cut.
+
+A query holds its cut until it is answered. A subscription uses a cut only to
+find the streams and closes it before the operation starts. It is bound to the
+key, so it continues with the next generation of the driver. It ends with an
+error when the next generation declares another schema for the stream.
+
+The gateway fields do not depend on the namespaces. Without a tree the schema is
+the gateway schema. When a namespace cannot be composed, a request that the
+remaining schema serves is answered, and any other request returns first the
+error `driver namespaces are not served:` with the cause. A namespace whose name
+is not valid in GraphQL is left out in this way and the other drivers stay
+served; `tree_list` still lists its members.
+
+The service pane of the Portal uses these fields. It finds a method by its local
+name from `tree_list` and takes the namespace from the key, so the page contains
+no name of a driver namespace.
 
 In-memory characterization tests cover tool names and schemas, route availability,
 optional registration combinations, unavailable providers, early failure,

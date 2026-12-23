@@ -12,7 +12,6 @@ import (
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticoperations"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticview"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
@@ -28,16 +27,14 @@ func startHTTPServer(
 	builder *graphql.Builder,
 	hub *graphql.BroadcastHub,
 	semanticProvider graphql.SemanticProvider,
-	eebusProvider mcp.EEBusV1Provider,
-	eebusCommandRouter mcp.EEBusV1CommandRouter,
 	modbusProvider mcp.ModbusV1Provider,
 	portalCatalogSource catalogv1.SourceCapture,
 	scheduleWriter mcp.ScheduleWriter,
 	configWriter mcp.ConfigWriter,
 	busObservability *ebusgateway.BusObservabilityStore,
 	watchSummaryProvider mcp.WatchSummaryProvider,
-	eebusAdminHandler http.Handler,
-	eebusLifecycle *eebusRuntimeLifecycle,
+	serveOperator operatorServer,
+	peerStatus func() runtimecontrol.DriverStatus,
 	ebusProxyReadiness func() string,
 	ebusSourceProvider func() (byte, bool),
 	buildInfo gatewayBuildInfo,
@@ -79,7 +76,7 @@ func startHTTPServer(
 	}
 
 	providers, err := newHTTPControlPlaneProviders(
-		cfg, builder, hub, semanticProvider, eebusProvider, eebusCommandRouter,
+		cfg, builder, hub, semanticProvider,
 		modbusProvider, busObservability, watchSummaryProvider, ebusSourceProvider,
 		buildInfo, daemonUpdatesAvailable, runtimeControl,
 	)
@@ -100,7 +97,7 @@ func startHTTPServer(
 	mux := http.NewServeMux()
 	routePlan := newHTTPControlPlaneRoutePlan(cfg, busObservability != nil)
 	registerHTTPControlPlaneCoreRoutes(
-		mux, routePlan, cfg.DumpOutputDir, newGatewayMetricsHandler(busObservability, semanticMetrics), queryHandler, snapshotHandler, subscriptionHandler, mcpServer, eebusAdminHandler,
+		mux, routePlan, cfg.DumpOutputDir, newGatewayMetricsHandler(busObservability, semanticMetrics), queryHandler, snapshotHandler, subscriptionHandler, mcpServer,
 	)
 	var portalOptions portal.Options
 	var portalConfig *gatewayPortalConfigRuntime
@@ -114,7 +111,7 @@ func startHTTPServer(
 		}
 		portalOptions, err = newGatewayHTTPPortalOptions(gatewayHTTPPortalSurface{
 			cfg: cfg, builder: builder, mcpServer: mcpServer, semanticProvider: semanticProvider,
-			eebusProvider: eebusProvider, eebusLifecycle: eebusLifecycle, ebusProxyReadiness: ebusProxyReadiness,
+			peerStatus: peerStatus, ebusProxyReadiness: ebusProxyReadiness,
 			ebusSourceProvider: ebusSourceProvider, modbusProvider: modbusProvider, busObservability: busObservability,
 			buildInfo: buildInfo, runtimeControl: runtimeControl, portalConfig: portalConfig,
 			semanticPV: portalPVClient, semanticStorage: portalStorageClient, storageAvailable: storageAvailable,
@@ -131,24 +128,24 @@ func startHTTPServer(
 	cfg.HTTPAddr, _ = gatewayPortalHTTPAddress(cfg.HTTPAddr)
 	if portalConfig != nil {
 		// The listener releases the writer on exit or startup failure.
-		return startHTTPControlPlaneListener(ctx, cfg, mux, mcpServer, eebusProvider, portalConfig)
+		return startHTTPControlPlaneListener(ctx, cfg, mux, mcpServer, serveOperator, portalConfig)
 	}
-	return startHTTPControlPlaneListener(ctx, cfg, mux, mcpServer, eebusProvider)
+	return startHTTPControlPlaneListener(ctx, cfg, mux, mcpServer, serveOperator)
 }
 
-func gatewayPortalReadiness(eebusProvider mcp.EEBusV1Provider, eebusLifecycle *eebusRuntimeLifecycle, ebusProxyReadiness func() string) func() portal.RuntimeReadiness {
+func gatewayPortalReadiness(peerStatus func() runtimecontrol.DriverStatus, ebusProxyReadiness func() string) func() portal.RuntimeReadiness {
 	return func() portal.RuntimeReadiness {
-		snapshot := eebusLifecycle.LifecycleSnapshot()
-		if adapter, ok := eebusProvider.(*eebusRuntimeAdapter); ok && adapter.managed != nil {
-			snapshot = adapter.managed.eebusLifecycleSnapshot()
+		var status runtimecontrol.DriverStatus
+		if peerStatus != nil {
+			status = peerStatus()
 		}
-		return projectGatewayReadiness(ebusProxyReadiness, snapshot)
+		return projectGatewayReadiness(ebusProxyReadiness, status)
 	}
 }
 
 // registerRuntimeControlMCPTools registers the helianthus.runtime tools on the
 // ordinary MCP server as thin delegates of the composed control service. They
-// stay registered for the shell's lifetime whatever eBUS or eeBUS do (G5 D4:
+// stay registered for the shell's lifetime whatever the hosted drivers do (G5 D4:
 // tool disappearance is not an unavailable-state signal); a control path
 // without a service still lists them and answers UNAVAILABLE.
 func registerRuntimeControlMCPTools(server *mcp.Server, control *gatewayRuntimeControl) error {
@@ -267,33 +264,16 @@ func portalTCPModbusProvider(provider mcp.ModbusV1Provider) mcp.ModbusV1Provider
 	return provider
 }
 
-// installGatewaySemanticOperationRoute composes the one GraphQL
-// semantic_operation route over the shared current-generation capture and the
-// SemReg operation kernel, and injects its executor lookup. The default lookup
-// holds no send-capable executor; a qualified driver composition supplies its
-// own. No runtime intent owner is composed yet, so the route answers
-// UNAVAILABLE without capture or send until that integration exists.
-func installGatewaySemanticOperationRoute(builder *graphql.Builder, snapshots semanticoperations.SnapshotCapture) error {
-	return composeGatewaySemanticOperationRoute(builder, snapshots, nil, semanticoperations.NoExecutors())
-}
-
-func composeGatewaySemanticOperationRoute(builder *graphql.Builder, snapshots semanticoperations.SnapshotCapture, intents semanticoperations.IntentOwner, executors semanticoperations.ExecutorLookup) error {
+// installGatewaySemanticOperationRoute installs the one GraphQL
+// semantic_operation route over the host tree. The tree is bound after this
+// composition, so the route reads it on each request.
+func installGatewaySemanticOperationRoute(builder *graphql.Builder) error {
 	if builder == nil {
 		return fmt.Errorf("graphql builder missing for semantic operation route")
 	}
-	kernel, err := semanticoperations.NewBuiltinKernel()
-	if err != nil {
-		return fmt.Errorf("compose semantic operation kernel: %w", err)
-	}
-	builder.SetSemanticOperationRouter(semanticoperations.NewRouter(gatewaySemanticOperationConfigFor(semanticoperations.Config{
-		Snapshots: snapshots, Kernel: kernel, Intents: intents, Executors: executors,
-	})))
+	builder.SetSemanticOperationRouter(&hostSemanticOperationRouter{tree: gatewayComposedTree})
 	return nil
 }
-
-// gatewaySemanticOperationConfigFor is a test seam around the production route
-// composition; production leaves the configuration unchanged.
-var gatewaySemanticOperationConfigFor = func(config semanticoperations.Config) semanticoperations.Config { return config }
 
 // configureGatewayPortalSemanticRead binds Portal to the HTTP shared provider.
 func configureGatewayPortalSemanticRead(opts *portal.Options, provider *hubSemanticSnapshotProvider) {

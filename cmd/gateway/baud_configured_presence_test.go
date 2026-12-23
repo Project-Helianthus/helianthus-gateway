@@ -19,7 +19,6 @@ func TestBaudPresenceSurvivesRunPreparation(t *testing.T) {
 	}{
 		{name: "empty"},
 		{name: "modbus only", cfg: ebusgateway.Config{ModbusTCPConfig: ebusgateway.ModbusTCPConfig{Enabled: true}}},
-		{name: "eebus only", cfg: ebusgateway.Config{EEBusConfig: ebusgateway.EEBusConfig{Enabled: true}}},
 		{name: "protocol", cfg: ebusgateway.Config{TransportConfig: ebusgateway.TransportConfig{Protocol: ebusgateway.TransportENH}}, present: true},
 		{name: "address", cfg: ebusgateway.Config{TransportConfig: ebusgateway.TransportConfig{Address: "synthetic"}}, present: true},
 		{name: "active", cfg: ebusgateway.Config{Transport: &baudPresenceTransport{}}, present: true},

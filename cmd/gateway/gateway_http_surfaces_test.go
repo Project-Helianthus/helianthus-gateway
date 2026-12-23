@@ -155,8 +155,7 @@ func httpSurfaceInlinePortalOptions(s gatewayHTTPPortalSurface) portal.Options {
 		SnapshotPath:           cfg.SnapshotPath,
 		SubscriptionPath:       cfg.SubscriptionPath,
 		MCPPath:                cfg.MCPPath,
-		EEBusAdminPath:         "/admin/eebus/v1",
-		Readiness:              gatewayPortalReadiness(s.eebusProvider, s.eebusLifecycle, s.ebusProxyReadiness),
+		Readiness:              gatewayPortalReadiness(s.peerStatus, s.ebusProxyReadiness),
 		GatewayVersion:         s.buildInfo.ReleaseVersion,
 		BuildID:                s.buildInfo.BuildID,
 		SemanticPVEnabled:      cfg.PortalPV.SemanticEnabled,
@@ -289,7 +288,7 @@ func httpSurfacePortalView(t *testing.T, opts portal.Options, audit *bytes.Buffe
 	for i := 0; i < value.NumField(); i++ {
 		name := value.Type().Field(i).Name
 		field := value.Field(i)
-		if field.Kind() != reflect.Func && field.Kind() != reflect.Ptr {
+		if field.Kind() != reflect.Func && field.Kind() != reflect.Pointer {
 			view[name] = field.Interface()
 			continue
 		}
@@ -532,7 +531,7 @@ func TestGatewayHTTPSurfacesServerRejectsMissingWiring(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			server, advertiser, err := startHTTPServer(context.Background(), cfg, inputs.builder, inputs.hub,
-				nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, gatewayBuildInfo{}, nil, nil)
+				nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, gatewayBuildInfo{}, nil, nil)
 			if server != nil || advertiser != nil || err == nil || err.Error() != inputs.want {
 				t.Fatalf("server=%v advertiser=%v err=%v; want %q", server, advertiser, err, inputs.want)
 			}

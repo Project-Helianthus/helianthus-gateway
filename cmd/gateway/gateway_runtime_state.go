@@ -9,6 +9,7 @@ import (
 	"sort"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
@@ -54,18 +55,66 @@ func loadGatewayRuntimeState(ctx context.Context, cfg ebusgateway.Config, buildI
 	return mgr, state, identityErr
 }
 
-func projectGatewayReadiness(ebusProxyReadiness func() string, snapshot eebusRuntimeLifecycleSnapshot) portal.RuntimeReadiness {
-	eebusReadiness := eebusReadinessWithOperatorEndpoint(eebusReadinessForLifecycle(snapshot))
+// hasPeerInstance reports whether the host owns the peer instance.
+func (opened *gatewayHost) hasPeerInstance() bool {
+	if opened == nil || opened.declarations == nil {
+		return false
+	}
+	_, owned := opened.declarations.refs[peerStatusID]
+	return owned
+}
+
+// peerInstanceStatus reads the peer instance from its owner: the host, or the
+// control service when the gateway refused the configuration of the instance.
+func (shell *gatewayProcessShell) peerInstanceStatus() (runtimecontrol.DriverStatus, bool) {
+	if shell.semregHost.hasPeerInstance() {
+		declarations := shell.semregHost.declarations
+		return declarations.status(peerStatusID, declarations.refs[peerStatusID], 0), true
+	}
+	if service := shell.control.Service(); service != nil {
+		status, err := service.Get(peerStatusID)
+		return status, err == nil
+	}
+	return runtimecontrol.DriverStatus{}, false
+}
+
+// peerStatus is peerInstanceStatus for the process surfaces. An instance that
+// nothing owns, because the host did not open, is not running.
+func (shell *gatewayProcessShell) peerStatus() runtimecontrol.DriverStatus {
+	if status, ok := shell.peerInstanceStatus(); ok {
+		return status
+	}
+	return runtimecontrol.DriverStatus{DriverID: peerStatusID, Enabled: activePeer.enabled(), ObservedState: drivermanager.ObservedFailed}
+}
+
+// peerReadiness maps the status of the peer instance to the readiness and the
+// degraded reason that the Portal shows.
+func peerReadiness(status runtimecontrol.DriverStatus) (string, string) {
+	switch {
+	case !status.Enabled:
+		return "DISABLED", ""
+	case status.ObservedState == drivermanager.ObservedStarting:
+		return "STARTING", ""
+	case status.ObservedState == drivermanager.ObservedRunning:
+		return "READY", ""
+	case status.Reason == drivermanager.ReasonConfigInvalid:
+		return "DEGRADED", "CONFIGURATION_INVALID"
+	default:
+		return "DEGRADED", "UNKNOWN_STARTUP_FAILURE"
+	}
+}
+
+func projectGatewayReadiness(ebusProxyReadiness func() string, peer runtimecontrol.DriverStatus) portal.RuntimeReadiness {
+	peerState, peerReason := peerReadiness(peer)
 	proxyReadiness := "DISABLED"
 	if ebusProxyReadiness != nil {
 		proxyReadiness = ebusProxyReadiness()
 	}
 	return portal.RuntimeReadiness{
-		ProcessReadiness:    string(eebusReadiness.ProcessReadiness),
-		HTTPReadiness:       "READY",
-		ProxyReadiness:      proxyReadiness,
-		EEBusReadiness:      string(eebusReadiness.EEBusReadiness),
-		EEBusDegradedReason: string(eebusReadiness.EEBusDegradedReason),
+		ProcessReadiness: "READY",
+		HTTPReadiness:    "READY",
+		ProxyReadiness:   proxyReadiness,
+		Driver:           portal.DriverReadiness{Key: peerReadinessKey, State: peerState, DegradedReason: peerReason},
 	}
 }
 

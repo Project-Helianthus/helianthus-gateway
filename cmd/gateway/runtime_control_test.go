@@ -216,7 +216,7 @@ type rctlProcessOptions struct {
 	mutate func(*gatewayRuntimeControlOptions)
 	config func(*ebusgateway.Config)
 	run    func(context.Context, ebusgateway.Config) error
-	// mcp runs the production startHTTPServer (with eeBUS absent) on a
+	// mcp runs the production startHTTPServer (with the peer absent) on a
 	// loopback listener instead of the stub shell, so the ordinary MCP
 	// surface of the composed process is reachable over HTTP.
 	mcp bool
@@ -257,8 +257,8 @@ func (env *rctlEnv) start(opts rctlProcessOptions) *rctlProcess {
 		}
 		cfg.HTTPAddr = "127.0.0.1:0"
 		cfg.MDNSAdvertise = false
-		server, advertiser, err := startHTTPServer(ctx, cfg, builder, hub, semanticProvider, nil, nil, nil, nil,
-			scheduleWriter, configWriter, busObservability, nil, http.NotFoundHandler(), nil, nil, nil,
+		server, advertiser, err := startHTTPServer(ctx, cfg, builder, hub, semanticProvider, nil, nil,
+			scheduleWriter, configWriter, busObservability, nil, nil, nil, nil, nil,
 			gatewayBuildInfo{ReleaseVersion: "0.0.0-rctl", BuildID: "rctl"}, func() bool { return false }, composed)
 		if err == nil {
 			process.mcpURL = "http://" + server.Addr + cfg.MCPPath
@@ -616,17 +616,17 @@ func TestRuntimeControlLifecycleDurableStoppedBootAndLaterControl(t *testing.T) 
 		}
 	}
 	if len(sidecars) != 3 {
-		t.Fatalf("service list = %+v; want the primary instance and three disabled sidecars", publicList.Drivers)
+		t.Fatalf("service list = %+v; want the primary instance, the disabled peer and two disabled sidecars", publicList.Drivers)
 	}
-	for i, id := range []runtimecontrol.DriverID{managedEEBusID, managedGrowattID, managedSunSpecID} {
+	for i, id := range []runtimecontrol.DriverID{peerStatusID, managedGrowattID, managedSunSpecID} {
 		d := sidecars[i]
 		if d.DriverID != string(id) || d.Enabled || d.ObservedState != string(drivermanager.ObservedDisabled) {
 			t.Fatalf("configured disabled sidecar = %+v; want %s DISABLED", d, id)
 		}
 	}
 	registered := process.control.Registry().List()
-	if len(registered.Drivers) != 4 || registered.Drivers[0].DriverID != primaryHeatingDriverID || len(registered.Drivers[0].Sources) != 1 || len(registered.Drivers[0].Hooks) != 0 {
-		t.Fatalf("registry = %+v; want four registered drivers and lifecycle-only ebus.primary with one source and no hooks", registered.Drivers)
+	if len(registered.Drivers) != 3 || registered.Drivers[0].DriverID != primaryHeatingDriverID || len(registered.Drivers[0].Sources) != 1 || len(registered.Drivers[0].Hooks) != 0 {
+		t.Fatalf("registry = %+v; want three registered drivers and lifecycle-only ebus.primary with one source and no hooks", registered.Drivers)
 	}
 	wantSource, _ := ebusPrimarySourceID(rctlGUID)
 	if registered.Drivers[0].Sources[0] != wantSource {
@@ -767,8 +767,8 @@ func TestRuntimeControlLifecycleShellStartsWhateverEBusDoes(t *testing.T) {
 			t.Fatal("a missing source identity still bound a publication")
 		}
 		registered := process.control.Registry().List().Drivers
-		if len(registered) != 3 {
-			t.Fatalf("registered %d drivers without eBUS source identity; want three disabled sidecars", len(registered))
+		if len(registered) != 2 {
+			t.Fatalf("registered %d drivers without eBUS source identity; want two disabled sidecars", len(registered))
 		}
 		for _, d := range registered {
 			if d.DriverID == primaryHeatingDriverID || d.Disposition != runtimecontrol.DispositionDisabled {
@@ -1045,7 +1045,7 @@ func TestRuntimeControlOwnerFollowsAdmittedGeneration(t *testing.T) {
 //
 // The tests below rerun the fake-endpoint runGatewayLifecycle integration
 // through the five helianthus.runtime tools of the production HTTP shell
-// (eeBUS absent, loopback listener), and compare the MCP outcomes with the
+// (peer absent, loopback listener), and compare the MCP outcomes with the
 // same requests made directly against the durable service.
 
 var rctlMCPToolNames = []string{
@@ -1424,7 +1424,7 @@ func (process *rctlProcess) requireNoLifecycleGraphQL() {
 
 // TestRuntimeControlMCPLifecycleThroughOrdinaryHTTP reruns the durable
 // STOPPED boot through the ordinary MCP tools of the production HTTP shell
-// with eeBUS absent: discovery and reads while eBUS is STOPPED with zero
+// with the peer absent: discovery and reads while eBUS is STOPPED with zero
 // endpoint opens; START, STOP and RESTART answer after durable acceptance
 // with desired state and revision only, and completion is observed through
 // get; same-desired START and STOP are no-ops without a key record; every
@@ -1447,7 +1447,7 @@ func TestRuntimeControlMCPLifecycleThroughOrdinaryHTTP(t *testing.T) {
 	if list.CatalogRevision != stopped.Revision || rctlRevision(t, list.CatalogRevision) <= uint64(cached.Revision) {
 		t.Fatalf("MCP list catalog revision %s, primary get revision %s, sidecar revision %d", list.CatalogRevision, stopped.Revision, cached.Revision)
 	}
-	if len(list.Drivers) != len(cached.Drivers)+2 {
+	if len(list.Drivers) != len(cached.Drivers)+3 { // The host owns the three others.
 		t.Fatalf("MCP list %+v differs from the service's cached view %+v", list, cached)
 	}
 	byID := make(map[runtimecontrol.DriverID]rctlWireDriver, len(list.Drivers))
@@ -1979,7 +1979,7 @@ func TestRuntimeControlMCPDurableServiceEquivalence(t *testing.T) {
 
 // TestRuntimeControlMCPProductionWiring pins the production composition the
 // harness cannot reach behaviourally: startHTTPServer registers the
-// lifecycle tools unconditionally (not behind an eeBUS or driver condition)
+// lifecycle tools unconditionally (not behind a peer or driver condition)
 // before the MCP handler is mounted, and the startHTTPServerFn closure of the
 // API composition hands the composed control path to startHTTPServer.
 func TestRuntimeControlMCPProductionWiring(t *testing.T) {

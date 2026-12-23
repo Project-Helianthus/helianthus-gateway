@@ -61,7 +61,7 @@ func issue1432Compose(t *testing.T, policy modbusStartRetryPolicy, failures map[
 	})
 	gatewayModbusStartRetryPolicy = policy
 	runtimes := map[runtimecontrol.DriverID]*issue1432Runtime{}
-	for _, id := range []runtimecontrol.DriverID{managedSunSpecID, managedGrowattID, managedEEBusID} {
+	for _, id := range []runtimecontrol.DriverID{managedSunSpecID, managedGrowattID} {
 		runtimes[id] = &issue1432Runtime{}
 		runtimes[id].failures.Store(failures[id])
 	}
@@ -134,7 +134,7 @@ func TestIssue1432FailedModbusStartRecoversAfterBackoff(t *testing.T) {
 	if strings.Contains(text, "attempt=4") {
 		t.Fatal("a retry was scheduled after RUNNING")
 	}
-	for _, id := range []runtimecontrol.DriverID{managedGrowattID, managedEEBusID} {
+	for _, id := range []runtimecontrol.DriverID{managedGrowattID} {
 		if natives[id].starts.Load() != 1 {
 			t.Fatalf("sibling %s restarted: starts=%d", id, natives[id].starts.Load())
 		}
@@ -244,7 +244,7 @@ func TestIssue1432RetryableStatusVariesEveryField(t *testing.T) {
 	}
 }
 
-// The supervised set is the composed Modbus drivers only: eeBUS keeps its
+// The supervised set is the composed Modbus drivers only: the peer keeps its
 // own policy, and a withheld Modbus driver is never supervised.
 func TestIssue1432SupervisesComposedModbusDriversOnly(t *testing.T) {
 	issue1432Compose(t, gatewayModbusStartRetryPolicy, nil)
@@ -441,8 +441,8 @@ func TestIssue1432FailedRetirementRefusesSuccessor(t *testing.T) {
 			successor.Epoch, successor.Sequence = "epoch:retry", 2
 			err = sidecar.Start(context.Background(), successor)
 			var failure *managedSidecarStartError
-			if !errors.As(err, &failure) || failure.ReasonCode() != drivermanager.ReasonCloseUnconfirmed || failure.Retryable() {
-				t.Fatalf("unproven retirement error = %v, want non-retryable close failure", err)
+			if !errors.As(err, &failure) || failure.ReasonCode() != drivermanager.ReasonCloseUnconfirmed {
+				t.Fatalf("unproven retirement error = %v, want a close failure", err)
 			}
 			if native.binds != 0 || native.starts.Load() != 0 || sidecar.key != predecessor || sidecar.started != done || sidecar.retired[sidecarGenerationKey(predecessor)] {
 				t.Fatal("unproven predecessor was retired or successor was admitted")

@@ -591,7 +591,7 @@ func TestRuntimeControlMCPServiceEquivalence(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 				view, err := twin.Control(ctx, method, args)
 				cancel()
-				if eebusV1JSONHasDuplicateKeys(args) {
+				if jsonHasDuplicateKeys(args) {
 					err = &runtimecontrol.Refusal{Code: runtimecontrol.RefusalInvalidArgument, Row: 1}
 				}
 				if err != nil {
@@ -900,7 +900,7 @@ func TestRuntimeControlHashAndEnvelopeDeterminism(t *testing.T) {
 }
 
 // TestRuntimeControlRegistrationIsOrdinary: the tools are listed by the
-// ordinary tools/list with eeBUS absent, stay listed with no service, are
+// ordinary tools/list, stay listed with no service, are
 // not exposed in the read-only evidence scope, register once, and leave the
 // default inventory untouched when not registered.
 func TestRuntimeControlRegistrationIsOrdinary(t *testing.T) {
@@ -918,16 +918,10 @@ func TestRuntimeControlRegistrationIsOrdinary(t *testing.T) {
 	}
 
 	server, _ := rcServer(t, nil)
-	server.eebusV1Mu.RLock()
-	eebusAbsent := server.eebusV1 == nil && eebusV1NilCommandRouter(server.eebusV1CommandRouter)
-	server.eebusV1Mu.RUnlock()
-	if !eebusAbsent {
-		t.Fatal("test server unexpectedly has an eeBUS provider or command router")
-	}
 	tools := rcToolsList(t, server.Handler())
 	for _, name := range runtimeControlToolNames {
 		if rcToolIndex(tools, name) < 0 {
-			t.Fatalf("%s missing from ordinary tools/list with eeBUS absent and no service", name)
+			t.Fatalf("%s missing from ordinary tools/list with no service", name)
 		}
 	}
 	for _, name := range []string{RuntimeControlListTool, RuntimeControlGetTool} {

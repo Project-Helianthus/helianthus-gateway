@@ -124,6 +124,7 @@ func TestOwnedBusHostComposesAndReadsIndependentEvidence(t *testing.T) {
 	store.SetSemanticMetricsProvider(func(time.Time) []SemanticMetricsDomain {
 		return []SemanticMetricsDomain{semanticMetricsFixture("pv", true, semreg.FreshnessFresh, semreg.AvailabilityAvailable, semreg.ValidityGood, 0)}
 	})
+	store.DeclareTransportRuntime(declaredRuntimeProtocol)
 	for protocol := range store.transportRuntimeStatus {
 		store.SetTransportRuntimeStatus(TransportRuntimeStatus{
 			Protocol: protocol, State: TransportRuntimeStateReady,

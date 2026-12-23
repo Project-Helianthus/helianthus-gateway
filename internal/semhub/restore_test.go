@@ -1777,11 +1777,11 @@ func TestP06MissingFenceControl(t *testing.T) {
 					case <-time.After(5 * time.Second):
 						close(release)
 						select {
-						case <-done:
+						case err := <-done:
+							t.Fatalf("fence did not reach pending export: %v", err)
 						case <-time.After(5 * time.Second):
 							t.Fatal("fence did not join after watchdog release")
 						}
-						t.Fatal("fence did not reach pending export")
 					}
 					record = hub.ExportRecovery()
 					close(release)

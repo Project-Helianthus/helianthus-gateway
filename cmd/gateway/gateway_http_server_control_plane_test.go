@@ -11,25 +11,35 @@ import (
 	"testing"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/portal"
 )
 
-func TestM06PortalReadinessWithNilLifecycleAndManagedAdapter(t *testing.T) {
-	entry := &managedSidecar{descriptor: runtimecontrol.Descriptor{DriverID: managedEEBusID, Disposition: runtimecontrol.DispositionEnabled}}
-	adapter := &eebusRuntimeAdapter{managed: &managedSidecarBindings{sidecars: &managedSidecars{entries: []*managedSidecar{entry}}}}
-	readiness := gatewayPortalReadiness(adapter, nil, func() string { return "READY" })
-	want := portal.RuntimeReadiness{
-		ProcessReadiness: "READY", HTTPReadiness: "READY", ProxyReadiness: "READY",
-		EEBusReadiness: "DEGRADED", EEBusDegradedReason: "RUNTIME_FACTORY_UNAVAILABLE",
-	}
-	if got := readiness(); got != want {
-		t.Fatalf("managed readiness = %+v; want %+v", got, want)
-	}
-	entry.descriptor.Disposition = runtimecontrol.DispositionDisabled
-	want.EEBusReadiness, want.EEBusDegradedReason = "DISABLED", ""
-	if got := readiness(); got != want {
-		t.Fatalf("updated managed readiness = %+v; want %+v", got, want)
+func TestM06PortalReadinessFollowsThePeerInstance(t *testing.T) {
+	var status runtimecontrol.DriverStatus
+	readiness := gatewayPortalReadiness(func() runtimecontrol.DriverStatus { return status }, func() string { return "READY" })
+	for _, test := range []struct {
+		enabled       bool
+		state         drivermanager.ObservedState
+		reason        drivermanager.ReasonCode
+		want, because string
+	}{
+		{state: drivermanager.ObservedDisabled, want: "DISABLED"},
+		{enabled: true, state: drivermanager.ObservedStarting, want: "STARTING"},
+		{enabled: true, state: drivermanager.ObservedRunning, want: "READY"},
+		{enabled: true, state: drivermanager.ObservedFailed, reason: drivermanager.ReasonConfigInvalid, want: "DEGRADED", because: "CONFIGURATION_INVALID"},
+		{enabled: true, state: drivermanager.ObservedFailed, want: "DEGRADED", because: "UNKNOWN_STARTUP_FAILURE"},
+		{enabled: true, state: drivermanager.ObservedStopped, want: "DEGRADED", because: "UNKNOWN_STARTUP_FAILURE"},
+	} {
+		status = runtimecontrol.DriverStatus{Enabled: test.enabled, ObservedState: test.state, Reason: test.reason}
+		want := portal.RuntimeReadiness{
+			ProcessReadiness: "READY", HTTPReadiness: "READY", ProxyReadiness: "READY",
+			Driver: portal.DriverReadiness{Key: peerReadinessKey, State: test.want, DegradedReason: test.because},
+		}
+		if got := readiness(); got != want {
+			t.Fatalf("readiness of %+v = %+v; want %+v", status, got, want)
+		}
 	}
 }
 
@@ -53,7 +63,6 @@ func TestHTTPControlPlaneRouteManifestIsDeterministic(t *testing.T) {
 		"/subscription",
 		"/mcp",
 		"/graphql/portal/v1",
-		"/admin/eebus/v1/",
 		"/dump",
 		"/ui/",
 		"/ui",
@@ -83,7 +92,6 @@ func TestHTTPControlPlaneRouteManifestOmitsDisabledOptionalRoutes(t *testing.T) 
 		"/subscription",
 		"/mcp",
 		"/graphql/portal/v1",
-		"/admin/eebus/v1/",
 	}
 	if got := httpControlPlaneRouteManifest(cfg, false); !reflect.DeepEqual(got, want) {
 		t.Fatalf("route manifest = %#v; want %#v", got, want)
@@ -158,8 +166,8 @@ func TestMainStartsControlPlaneBeforeWarmupAndRetiresItInLIFOOrder(t *testing.T)
 // The deferred shutdown stack is the process-shell shutdown sequence;
 // TestGatewayProcessShellShutdownSequenceThroughLifecycle asserts its complete
 // release order. The M2M release is registered by the lifecycle itself between
-// the retained EVSE owner and the eeBUS surfaces, before the API composition;
-// the same test asserts that the eeBUS surfaces precede the registration of
+// the retained EVSE owner and the peer surfaces, before the API composition;
+// the same test asserts that the peer surfaces precede the registration of
 // the final source-selection artifact by the API composition.
 func TestRunOrchestrationRegistersTheM2MReleaseInAcquisitionOrder(t *testing.T) {
 	source, err := os.ReadFile("gateway_run_lifecycle.go")
@@ -173,7 +181,6 @@ func TestRunOrchestrationRegistersTheM2MReleaseInAcquisitionOrder(t *testing.T) 
 		"m2mRuntime, err := newProfileM2MRuntime(",
 		`shell.onShutdown("M2M sidecar"`,
 		"m2mRuntime.Close()",
-		"shell.acquireEEBusSurfaces()",
 		"newGatewayAPIComposition(ctx, shell, &cfg, portalCatalogSource)",
 		"api.compose()",
 	} {

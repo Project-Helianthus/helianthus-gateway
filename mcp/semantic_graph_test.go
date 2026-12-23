@@ -429,7 +429,7 @@ func TestSemanticGraphDescriptionsCiteContract(t *testing.T) {
 		SemanticResourcesListTool: "ENT-2", SemanticTraverseTool: "TRV-1",
 		SemanticLensGetTool: "API-2", SemanticCatalogGetTool: "API-1",
 	}
-	for _, tool := range inventoryTools(t, server, inventoryProfile{}) {
+	for _, tool := range inventoryTools(t, server) {
 		if rule, ok := want[tool.Name]; ok {
 			if !strings.Contains(tool.Description, rule) {
 				t.Errorf("%s description does not cite %s", tool.Name, rule)
@@ -447,7 +447,7 @@ func TestSemanticGraphNamingAndToolInventoryDelta(t *testing.T) {
 	s, err := NewServer(&testRegistry{}, &testInvoker{})
 	inventoryMust(t, err)
 	inventoryComposed(t, s)
-	before := inventoryTools(t, s, inventoryProfile{})
+	before := inventoryTools(t, s)
 	semanticBefore := 0
 	for _, tool := range before {
 		if strings.HasPrefix(tool.Name, "semantic_v1_") {
@@ -458,7 +458,7 @@ func TestSemanticGraphNamingAndToolInventoryDelta(t *testing.T) {
 		t.Fatalf("fixture registered %d existing semantic tools, want 4", semanticBefore)
 	}
 	inventoryMust(t, RegisterSemanticGraphTools(s, runtime))
-	after := inventoryTools(t, s, inventoryProfile{})
+	after := inventoryTools(t, s)
 	if len(after) != len(before)+8 || !reflect.DeepEqual(before, after[:len(before)]) {
 		t.Fatal("existing tools/list prefix changed or the add count is wrong")
 	}

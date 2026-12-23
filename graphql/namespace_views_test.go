@@ -893,6 +893,8 @@ type steppedBusSource struct {
 	advance             *int
 	// always makes every access meet a new observation of both counters.
 	always bool
+	// transport marks the status block of the typed providers.
+	transport string
 }
 
 func (s *steppedBusSource) take(counter *int) int {
@@ -911,7 +913,7 @@ func (s *steppedBusSource) take(counter *int) int {
 func (s *steppedBusSource) Snapshot() BusObservabilitySnapshot {
 	count := s.take(&s.bus)
 	return BusObservabilitySnapshot{
-		Summary:  &BusSummary{Status: &BusObservabilityStatus{}, Messages: BusBoundedListSummary{Count: count}},
+		Summary:  &BusSummary{Status: &BusObservabilityStatus{TransportClass: s.transport}, Messages: BusBoundedListSummary{Count: count}},
 		Messages: make([]BusMessage, count),
 	}
 }
@@ -1223,6 +1225,59 @@ func TestBusViewRequestFinishesWhileTheBusNeverPauses(t *testing.T) {
 			t.Fatalf("unsettled request made %d reads: %s", source.accesses, body)
 		}
 	})
+}
+
+// The host completes the status block with state that the instance does not
+// have. The view must answer the host's block for every bus list, whether the
+// bus pauses or not and whether a typed root is selected or not.
+func TestBusViewRequestAnswersStatusFromOneSource(t *testing.T) {
+	for _, always := range []bool{false, true} {
+		source := &steppedBusSource{bus: 3, identification: 5, always: always, transport: "host"}
+		f := newViewFixture(t, viewFixtureOnlyNamespace("ebusreg", "one"), func(_ *viewFixture, bind map[string]viewBinding) {
+			b := bind["ebusreg/one"]
+			namespaceMust(t, b.reg.ReadMember(b.reg.Root(), driver.MemberSpec{Local: "list", Schema: "schema.view", Units: "unit.view", Mode: "retained", Scope: "diagnostics"}, func(context.Context) ([]byte, error) {
+				return json.Marshal(map[string]any{"count": source.take(&source.bus), "status": map[string]any{"transport_class": "instance"}})
+			}))
+			list := b.member("list")
+			roots := []driver.ViewField{}
+			for _, name := range []string{"bus_summary", "bus_messages", "bus_periodicity"} {
+				roots = append(roots, driver.ViewField{Name: name, Type: viewRecordOf("view_list", false, true), Member: list})
+			}
+			namespaceMust(t, b.reg.View(driver.ViewSpec{Root: "ebusreg_query", Records: []driver.ViewRecord{
+				{Name: "ebusreg_query", Fields: roots},
+				{Name: "view_list", Fields: []driver.ViewField{{Name: "status", Type: viewRecordOf("view_status", false, true), Member: list}}},
+				{Name: "view_status", Fields: []driver.ViewField{{Name: "transport_class", Type: viewScalar("String", false), Member: list}}},
+			}}))
+		})
+		serve := serveBusView(t, f, source)
+		const members = `bus_summary { status { transport_class } } bus_messages { status { transport_class } } bus_periodicity { status { transport_class } }`
+		const view = `view:ebusreg_view_ebusreg_query(instance:"one") { ` + members + ` }`
+		for name, query := range map[string]string{"view only": view, "typed first": members + " " + view, "view first": view + " " + members} {
+			t.Run(fmt.Sprintf("%s/never pauses=%t", name, always), func(t *testing.T) {
+				var result struct {
+					Data   map[string]any
+					Errors []any
+				}
+				body := serve("{ "+query+" }", nil)
+				if err := json.Unmarshal(body, &result); err != nil || len(result.Errors) != 0 {
+					t.Fatalf("GraphQL response %s: %v", body, err)
+				}
+				owned := result.Data["view"].(map[string]any)
+				if len(owned) != 3 {
+					t.Fatalf("view answered %v", owned)
+				}
+				want := map[string]any{"status": map[string]any{"transport_class": "host"}}
+				for field, value := range owned {
+					if !reflect.DeepEqual(value, want) {
+						t.Fatalf("view %s = %v, want the host status", field, value)
+					}
+					if typed, selected := result.Data[field]; selected && !reflect.DeepEqual(typed, value) {
+						t.Fatalf("%s differs inside one request: typed %v, view %v", field, typed, value)
+					}
+				}
+			})
+		}
+	}
 }
 
 // Each fragment spreads the next one twice, so following every spread takes

@@ -17,6 +17,7 @@ PROMETHEUS_LIFECYCLE_CLASSIFIER = REPO_ROOT / "scripts" / "semreg_prometheus_tra
 MATTER_FEED_CLASSIFIER = REPO_ROOT / "scripts" / "matter_feed_transport_classifier.py"
 MATTER_FEED_API_PATCH = SCRIPT_DIR / "testdata" / "matter_feed_api_composition.patch"
 FEED_FIXTURE_ROOT = SCRIPT_DIR / "fixtures" / "transport-gate" / "matter-feed-gateway-sources"
+BRIDGE_PACKAGES = ("github.com/Project-Helianthus/helianthus-matterreg/driver", "thingfabric.dev/go-fabric/node")
 
 
 class NoMatterProfileCacheTests(unittest.TestCase):
@@ -26,9 +27,7 @@ class NoMatterProfileCacheTests(unittest.TestCase):
         )
         checker = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(checker)
-        packages = "\n".join(checker.MODULE + suffix for suffix in (
-            "/cmd/gateway", "/matter", "/matter/feedv1", "/matter/libraryhost"
-        ))
+        packages = "\n".join((checker.MODULE + "/cmd/gateway", *BRIDGE_PACKAGES))
         for exported in (False, True):
             with self.subTest(exported=exported):
                 env = {"GOMODCACHE": "/configured/cache"} if exported else {}
@@ -41,7 +40,7 @@ class NoMatterProfileCacheTests(unittest.TestCase):
                     checker.subprocess, "run", side_effect=results
                 ) as run:
                     self.assertEqual(checker.check(REPO_ROOT), {
-                        "default_matter_packages": 3, "nomatter_matter_packages": 0
+                        "default_matter_packages": 2, "nomatter_matter_packages": 0
                     })
                 self.assertEqual(run.call_count, 3)
                 self.assertNotIn("-test", run.call_args_list[0].args[0])
@@ -62,9 +61,7 @@ class NoMatterProfileCacheTests(unittest.TestCase):
         )
         checker = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(checker)
-        required = [checker.MODULE + suffix for suffix in (
-            "/matter", "/matter/feedv1", "/matter/libraryhost"
-        )]
+        required = list(BRIDGE_PACKAGES)
         gateway = checker.MODULE + "/cmd/gateway"
         for missing in required:
             with self.subTest(missing=missing):
@@ -751,7 +748,6 @@ type Config struct {
             base_text="package main\n\nfunc main() {\n\tsemanticRuntime.Start(ctx)\n}\n",
             modified_text=(
                 "package main\n\nfunc main() {\n"
-                "\tportalSemanticProvider := wireEEBusPromotedSemanticGraphQL(ctx, builder, semanticRuntime.Provider(), eebusAdapter)\n"
                 "\tOperationModeChangeable:    cloneBoolPtr(zone.Config.OperationModeChangeable),\n"
                 "\tportalSemanticProvider,\n"
                 "\tsemanticRuntime.Start(ctx)\n}\n"
@@ -774,7 +770,7 @@ type Config struct {
             base_text="package main\n\nfunc main() {\n\tsemanticRuntime.Start(ctx)\n}\n",
             modified_text=(
                 "package main\n\nfunc main() {\n"
-                "\tportalSemanticProvider := wireEEBusPromotedSemanticGraphQL(ctx, builder, semanticRuntime.Provider(), transport)\n"
+                "\tportalSemanticProvider := wirePromotedSemanticGraphQL(ctx, builder, semanticRuntime.Provider(), transport)\n"
                 "\tsemanticRuntime.Start(ctx)\n}\n"
             ),
         )

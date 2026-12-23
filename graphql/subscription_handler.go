@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	ebuserrors "github.com/Project-Helianthus/helianthus-ebusgo/errors"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	"github.com/gorilla/websocket"
 	graphqlgo "github.com/graphql-go/graphql"
 )
@@ -55,8 +56,10 @@ type wsOutgoing struct {
 }
 
 type subscriptionHandler struct {
-	schema   graphqlgo.Schema
-	upgrader websocket.Upgrader
+	schema graphqlgo.Schema
+	// namespaces builds the schema of one operation with the driver namespaces.
+	namespaces func(context.Context, *tree.Tree) (graphqlgo.Schema, error)
+	upgrader   websocket.Upgrader
 }
 
 func NewSubscriptionHandler(builder *Builder, registry InvokeRegistry, invoker Invoker, hub *BroadcastHub) (http.Handler, error) {
@@ -67,6 +70,9 @@ func NewSubscriptionHandler(builder *Builder, registry InvokeRegistry, invoker I
 
 	return &subscriptionHandler{
 		schema: schema,
+		namespaces: func(ctx context.Context, runtime *tree.Tree) (graphqlgo.Schema, error) {
+			return namespaceSubscriptionSchema(ctx, runtime, builder, registry, invoker, hub)
+		},
 		upgrader: websocket.Upgrader{
 			Subprotocols: []string{wsProtocolTransport, wsProtocolLegacy},
 			CheckOrigin: func(r *http.Request) bool {
@@ -74,6 +80,40 @@ func NewSubscriptionHandler(builder *Builder, registry InvokeRegistry, invoker I
 			},
 		},
 	}, nil
+}
+
+// subscribe runs one subscribe operation. When the request carries the host's
+// tree, its driver namespaces are composed for this operation.
+func (handler *subscriptionHandler) subscribe(ctx context.Context, query string, variables map[string]any, operationName string) <-chan *graphqlgo.Result {
+	schema := handler.schema
+	if runtime, _ := ctx.Value(semanticGraphContextKey{}).(*tree.Tree); runtime != nil {
+		composed, err := handler.namespaces(ctx, runtime)
+		if err == nil || partlyServed(err) {
+			schema = composed
+		}
+		if err != nil {
+			if failed := namespaceCompositionErrors(&schema, query, err); failed != nil {
+				results := make(chan *graphqlgo.Result, 1)
+				results <- &graphqlgo.Result{Errors: failed}
+				close(results)
+				return results
+			}
+		}
+	}
+	results := graphqlgo.Subscribe(graphqlgo.Params{
+		Schema:         schema,
+		RequestString:  query,
+		VariableValues: variables,
+		OperationName:  operationName,
+		Context:        ctx,
+	})
+	// The library sends a result without watching ctx. Take what is left, so that
+	// its goroutine ends with a subscriber that has gone.
+	context.AfterFunc(ctx, func() {
+		for range results {
+		}
+	})
+	return results
 }
 
 func (handler *subscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -222,13 +262,7 @@ func (handler *subscriptionHandler) handleSubscribe(ctx context.Context, send ch
 	subCtx, cancelFn := context.WithCancel(ctx)
 	subscriptions[msg.ID] = cancelFn
 
-	resultCh := graphqlgo.Subscribe(graphqlgo.Params{
-		Schema:         handler.schema,
-		RequestString:  payload.Query,
-		VariableValues: payload.Variables,
-		OperationName:  payload.OperationName,
-		Context:        subCtx,
-	})
+	resultCh := handler.subscribe(subCtx, payload.Query, payload.Variables, payload.OperationName)
 
 	// Goroutine exits when subscription channel closes or ctx.Done() fires; forwards GraphQL results to the client.
 	go func(id string, results <-chan *graphqlgo.Result) {
@@ -273,13 +307,7 @@ func (handler *subscriptionHandler) serveSSE(w http.ResponseWriter, r *http.Requ
 	}
 
 	ctx := r.Context()
-	resultCh := graphqlgo.Subscribe(graphqlgo.Params{
-		Schema:         handler.schema,
-		RequestString:  request.Query,
-		VariableValues: request.Variables,
-		OperationName:  request.OperationName,
-		Context:        ctx,
-	})
+	resultCh := handler.subscribe(ctx, request.Query, request.Variables, request.OperationName)
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {

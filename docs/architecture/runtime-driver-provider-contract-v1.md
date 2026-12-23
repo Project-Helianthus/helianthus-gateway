@@ -2380,6 +2380,31 @@ discovery and observed traffic. The source hint and known bus members carry
 over, and adapter rollout totals accumulate across replacements for the same
 instance. The host fences publications from the retired generation.
 
+#### Driver of the build profile
+
+The default build adds one driver to the host: the Matter bridge of
+`helianthus-matterreg`, constructed by its public driver factory. The gateway
+binds the two options of that factory as flags, `-matter-library-enabled` and
+`-matter-endpoint-store`, and does not interpret them. The `nomatter` build
+defines neither flag.
+
+- **Off.** Without `-matter-library-enabled` the factory is not registered. The
+  host catalog has no instance of the driver.
+- **On.** The factory is registered after the other drivers, and its options
+  become one more declared host instance. The host plans, starts, recovers and
+  stops the bridge as it does every other instance. STOP, START and RESTART
+  use the host lifecycle controls, and the desired state is in the host
+  lifecycle store. A failed start leaves the instance `FAILED` under the
+  host's recovery policy. Other instances continue.
+- **Refused.** The factory refuses options without a store directory. The
+  gateway then reports a refused host instance with `CONFIG_INVALID`,
+  constructs no bridge and continues with its other drivers.
+
+The bridge reads SemReg through the session that the host gives it and sends
+operations through the scoped operations of that session. The gateway has no
+Matter projection, no feed and no route for it. The store directory belongs to
+the bridge, which keeps its fabrics there.
+
 ### Automatic start retry of managed Modbus drivers
 
 A failed START of a managed Modbus driver is retried without an operator. The
@@ -2774,7 +2799,7 @@ code that is not connected to that composition stays unavailable.
 | Growatt BMS RS-485 1xSxxP ESS V2.02 | When every `growatt-bms-rs485-*` configuration value is explicit and valid, `modbus_v1_growatt_bms_rs485_status_get` exposes the qualified native status and `semantic_v1_storage_growatt_current_get` publishes the accepted seven-fact Storage projection. The same detached SemReg report is available through mTLS GraphQL `SemanticStorageCurrent` and the Portal Storage endpoint when those surfaces are configured. | The endpoint owns serial opening, FC03 correlation, framing, immutable request/response ADU receipts, recovery, transport generation, and close. Gateway owns exact tuple/unit admission, stable asset/source/driver identity, serialized publication, and public routing; `helianthus-modbusreg` owns the four-slice observer and decoder. The semantic path is read-only, performs no Ah-to-kWh conversion, withholds `soft_starting`, and records explicit current, operating-state, and counter-continuity loss. No TCP dependency, scan, broadcast, retry loop, write, or control is introduced. |
 | Huawei EMMA acquisition, Growatt Protocol II, OutBack AXS, Fronius-specific status, and Tesla FC100/WC optional tools other than the retained current-limit read | Typed read/injected-provider contracts exist in the repository, but the production `gatewayModbusMCPProvider` does not implement their optional provider interfaces. | `unavailable` or `uncomposed` at this baseline. Later INT-07 composition must use exact qualified profile/version evidence. No write is inferred from a decoder, fixture, or provisional ACK/readback record. |
 | Gree CAN and Growatt CAN | No production provider is composed by this gateway baseline. | `unavailable` here. Receive-only registry readiness remains native evidence, not a gateway operation or transmit grant. |
-| Matter output | No production output binding is composed. | No read, write, or conformance claim. INT-13 owns the later versioned target mapping. |
+| Matter output | The default build registers the bridge of `helianthus-matterreg` with the SemReg host when `-matter-library-enabled` is set. The bridge serves the target mappings of that module and is off by default. The `nomatter` build has no such driver. | The host owns its lifecycle, see [Driver of the build profile](#driver-of-the-build-profile). The saved operator output binding is not applied. The bridge uses development attestation: no certification or conformance claim. |
 
 The exact currently registered profile-facing operation names relevant to this
 contract are:
@@ -2805,12 +2830,10 @@ gateway has no alternate spelling, fallback projection, or compatibility-only
 semantic namespace for this state. It does not change native verification
 state, discovery provenance, lifecycle transitions, or the separate runtime
 confidence model.
-- eBUS named semantic mutation surfaces:
-  `ebus_v1_semantic_schedules_set_zone_time_program`,
-  `ebus_v1_semantic_schedules_set_dhw_time_program`,
-  `ebus_v1_semantic_system_set_config`, and
-  `ebus_v1_semantic_boiler_status_set_config`. Their presence is not proof that
+- eBUS named semantic mutation surface:
+  `ebus_v1_semantic_boiler_status_set_config`. Its presence is not proof that
   every configured device supplies the corresponding writer or native method.
+  The schedule and system writes are methods of the eBUS driver namespace.
 - eBUS standard catalog reads: `ebus_v1_ebus_standard_services_list`,
   `ebus_v1_ebus_standard_commands_list`,
   `ebus_v1_ebus_standard_command_get`, and
@@ -2863,16 +2886,10 @@ confidence model.
   history retention is keyed by resolved target identity (including the
   configured-default identity), while qualification epoch only rejects stale
   responses; returning from B to A can therefore retain A's verified rows.
-- eeBUS public reads: `eebus_v1_runtime_status_get`,
-  `eebus_v1_services_list`, `eebus_v1_services_get`,
-  `eebus_v1_sessions_list`, `eebus_v1_sessions_get`,
-  `eebus_v1_topology_get`, `eebus_v1_snapshot_capture`,
-  `eebus_v1_snapshot_drop`, and `eebus_v1_pairing_status_get`.
-- eeBUS owner-only raw operations: `eebus.v1.features.get`,
-  `eebus.v1.features.data.get`, `eebus.v1.features.data.set`,
-  `eebus.v1.mutations.get`, and `eebus.v1.mutations.rollback`. Set and rollback
-  remain unavailable without the exact write authorization, mutation-lab
-  profile, and optional native mutation interface.
+- eeBUS reads, pairing and raw operations: methods of the driver namespace
+  `eebusreg`, called with `driver_method_call`. The gateway has no eeBUS tool of
+  its own. Feature writes and rollback remain unavailable without the write
+  authorization and the mutation-lab profile that the driver checks.
 - Modbus TCP production composition: `modbus_v1_raw_read`,
   `modbus_v1_profile_observation_get`, `semantic_v1_pv_current_get`, and
   `modbus_v1_tesla_hsc_status_get`. Only FC03/FC04 raw reads are admitted; the
@@ -2975,13 +2992,8 @@ Exact public source anchors for these statements:
   [`#L764-L845`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/internal/drivermanager/manager.go#L764-L845)
 - eeBUS slot replacement/retirement and provider adapter:
   [`cmd/gateway/eebus_runtime_adapter.go#L26-L156`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/eebus_runtime_adapter.go#L26-L156)
-- eeBUS public read inventory and owner-only raw command inventory:
-  [`mcp/eebus_v1.go#L19-L108`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/mcp/eebus_v1.go#L19-L108) and
-  [`mcp/eebus_v1_commands.go#L18-L69`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/mcp/eebus_v1_commands.go#L18-L69)
-- eeBUS native authorization and optional mutation runtime:
-  [`internal/eebuscommand/router.go#L50-L127`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/internal/eebuscommand/router.go#L50-L127)
-  and the closed mutation-lab profile loader
-  [`cmd/gateway/eebus_mutation_lab_profile.go#L12-L84`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/eebus_mutation_lab_profile.go#L12-L84)
+- eeBUS reads, commands, native authorization and mutation-lab profile: the
+  [driver of the eeBUS registry](https://github.com/Project-Helianthus/helianthus-eebusreg)
 - Modbus public tool/provider surface and composition:
   [`mcp/modbus_v1.go#L15-L152`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/mcp/modbus_v1.go#L15-L152),
   [`cmd/gateway/modbus_mcp_provider.go#L32-L159`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/modbus_mcp_provider.go#L32-L159), and

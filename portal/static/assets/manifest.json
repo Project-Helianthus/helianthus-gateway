@@ -2,12 +2,12 @@
   "generatedBy": "portal/web/scripts/build.mjs",
   "assets": {
     "app.js": {
-      "bytes": 331092,
-      "sha256": "1489c7fba951620d8c9ba1cfe4c55a3984aced673fffcb59062d7b12ba3683d5"
+      "bytes": 334805,
+      "sha256": "fe6a412b958cf3c4acb4be5c1b63c1a5fce3be627a4a64fc5dc7028b59fa573a"
     },
     "app.css": {
-      "bytes": 11966,
-      "sha256": "883422bfc5befa249608bed55213477e1388d0ebe61b91c7c7bdf3206106680d"
+      "bytes": 12035,
+      "sha256": "6ae801cb6c6c594bf84f536eb5ced733fe62e10fc792eb25ff88a7039cf29b40"
     }
   }
 }

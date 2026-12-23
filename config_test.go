@@ -1,9 +1,7 @@
 package ebusgateway
 
 import (
-	"os"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 )
@@ -381,23 +379,6 @@ func TestDefaultConfig_SetsPortalPath(t *testing.T) {
 	cfg := DefaultConfig()
 	if cfg.PortalPath != "/portal" {
 		t.Fatalf("expected PortalPath=/portal by default, got %q", cfg.PortalPath)
-	}
-}
-
-func TestIssue817ConfigHasNoEEBusSpecificAdminOrCredentialSurface(t *testing.T) {
-	content, err := os.ReadFile("config.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	source := string(content)
-	for _, forbidden := range []string{
-		"type EEBusAdminConfig struct",
-		"DefaultEEBusAdminConfig",
-		"EEBusAdminConfig",
-	} {
-		if strings.Contains(source, forbidden) {
-			t.Errorf("config.go retains eeBUS-specific auth/config symbol %q", forbidden)
-		}
 	}
 }
 

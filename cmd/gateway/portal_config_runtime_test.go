@@ -30,10 +30,14 @@ import (
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/pv"
 )
 
-var m28SidecarIDs = []runtimecontrol.DriverID{managedEEBusID, managedGrowattID, managedSunSpecID}
+var (
+	m28SidecarIDs = []runtimecontrol.DriverID{managedGrowattID, managedSunSpecID}
+	m28DriverIDs  = append([]runtimecontrol.DriverID{peerStatusID}, m28SidecarIDs...)
+)
 
-// m28Natives replaces the three sidecar adapters with inert counting runtimes.
-// Every sidecar is host-enabled, so only the Portal record can narrow it.
+// m28Natives replaces the two sidecar adapters with inert counting runtimes.
+// Every sidecar and the registered peer on the loopback interface are
+// host-enabled, so only the Portal record can narrow them.
 type m28Natives struct {
 	runtimes   map[runtimecontrol.DriverID]*m06Runtime
 	constructs map[runtimecontrol.DriverID]*atomic.Int32
@@ -41,6 +45,7 @@ type m28Natives struct {
 
 func m28Sidecars(t *testing.T) *m28Natives {
 	t.Helper()
+	usePeerFlags(t, peerOnLoopback(t, peerDir(t))...)
 	original := gatewayManagedSidecarDescriptorsFor
 	t.Cleanup(func() { gatewayManagedSidecarDescriptorsFor = original })
 	natives := &m28Natives{runtimes: map[runtimecontrol.DriverID]*m06Runtime{}, constructs: map[runtimecontrol.DriverID]*atomic.Int32{}}
@@ -87,7 +92,7 @@ func m28WaitObserved(t *testing.T, process *rctlProcess, id runtimecontrol.Drive
 	t.Helper()
 	deadline := time.Now().Add(rctlBound)
 	for {
-		status, err := process.control.Service().Get(id)
+		status, err := process.lifecycle.Get(id)
 		if err != nil {
 			t.Fatalf("Get(%s) = %v", id, err)
 		}
@@ -208,7 +213,7 @@ func TestM28SyntheticRestartAppliesRetainedSelectionsOnce(t *testing.T) {
 	first := env.start(m28Options(root))
 	first.waitObserved(drivermanager.ObservedRunning)
 	intent := map[runtimecontrol.DriverID]runtimecontrol.DesiredRevision{}
-	for _, id := range m28SidecarIDs {
+	for _, id := range m28DriverIDs {
 		intent[id] = m28WaitObserved(t, first, id, drivermanager.ObservedRunning).DesiredRevision
 	}
 	code, view := m28Config(t, first, http.MethodGet, nil)
@@ -217,13 +222,15 @@ func TestM28SyntheticRestartAppliesRetainedSelectionsOnce(t *testing.T) {
 	}
 	m28RequireRows(t, view, map[runtimecontrol.DriverID]m28Row{
 		primaryHeatingDriverID: {m28Bool(true), true, "effective", "running"},
-		managedEEBusID:         {m28Bool(false), true, "withheld", "record_not_adopted"},
+		peerStatusID:           {m28Bool(true), true, "effective", "running"},
 		managedGrowattID:       {m28Bool(false), true, "withheld", "record_not_adopted"},
 		managedSunSpecID:       {m28Bool(false), true, "withheld", "record_not_adopted"},
 	})
 
-	// Adopt locally: select Growatt; keep eeBUS and SunSpec deselected.
+	// Adopt locally: select Growatt, deselect the peer that the host flags
+	// enable, and keep SunSpec deselected.
 	record := *view.Desired
+	m28Select(t, &record, peerStatusID, false)
 	m28Select(t, &record, managedGrowattID, true)
 	code, view = m28Config(t, first, http.MethodPut, m28Marshal(t, record))
 	if code != http.StatusOK || view.Desired == nil || view.Desired.Revision != "1" {
@@ -231,7 +238,7 @@ func TestM28SyntheticRestartAppliesRetainedSelectionsOnce(t *testing.T) {
 	}
 	m28RequireRows(t, view, map[runtimecontrol.DriverID]m28Row{
 		primaryHeatingDriverID: {m28Bool(true), true, "effective", "running"},
-		managedEEBusID:         {m28Bool(false), true, "restart_required", "restart_required"},
+		peerStatusID:           {m28Bool(false), true, "restart_required", "restart_required"},
 		managedGrowattID:       {m28Bool(true), true, "effective", "running"},
 		managedSunSpecID:       {m28Bool(false), true, "restart_required", "restart_required"},
 	})
@@ -257,13 +264,19 @@ func TestM28SyntheticRestartAppliesRetainedSelectionsOnce(t *testing.T) {
 	if after[managedGrowattID][0]-before[managedGrowattID][0] != 1 || after[managedGrowattID][1]-before[managedGrowattID][1] != 1 {
 		t.Fatalf("selected Growatt constructed/started %v -> %v; want once each", before[managedGrowattID], after[managedGrowattID])
 	}
-	for _, id := range []runtimecontrol.DriverID{managedEEBusID, managedSunSpecID} {
-		if after[id] != before[id] {
+	for _, id := range []runtimecontrol.DriverID{peerStatusID, managedSunSpecID} {
+		if after[id] != before[id] { // The peer has no counts; its state follows.
 			t.Fatalf("deselected %s constructed/started %v -> %v; want neither", id, before[id], after[id])
 		}
 		status := m28WaitObserved(t, second, id, drivermanager.ObservedDisabled)
 		if status.Enabled || status.DesiredState != runtimecontrol.DesiredRunning || status.DesiredRevision != intent[id] {
 			t.Fatalf("deselected %s view %+v; want disabled with durable RUNNING intent at revision %d", id, status, intent[id])
+		}
+		if id == peerStatusID {
+			if _, owned := second.lifecycle.declarations.refs[id]; !owned {
+				t.Fatal("the host does not own the deselected peer instance")
+			}
+			continue
 		}
 		entry, err := second.control.Registry().Get(id)
 		if err != nil || entry.Driver.Disposition != runtimecontrol.DispositionDisabled {
@@ -276,7 +289,7 @@ func TestM28SyntheticRestartAppliesRetainedSelectionsOnce(t *testing.T) {
 	}
 	m28RequireRows(t, view, map[runtimecontrol.DriverID]m28Row{
 		primaryHeatingDriverID: {m28Bool(true), true, "effective", "running"},
-		managedEEBusID:         {m28Bool(false), false, "disabled", "not_selected"},
+		peerStatusID:           {m28Bool(false), false, "disabled", "not_selected"},
 		managedGrowattID:       {m28Bool(true), true, "effective", "running"},
 		managedSunSpecID:       {m28Bool(false), false, "disabled", "not_selected"},
 	})
@@ -290,7 +303,7 @@ func TestM28SyntheticRestartAppliesRetainedSelectionsOnce(t *testing.T) {
 	}
 	m28RequireRows(t, view, map[runtimecontrol.DriverID]m28Row{
 		primaryHeatingDriverID: {m28Bool(true), true, "effective", "running"},
-		managedEEBusID:         {m28Bool(false), false, "disabled", "not_selected"},
+		peerStatusID:           {m28Bool(false), false, "disabled", "not_selected"},
 		managedGrowattID:       {m28Bool(true), true, "effective", "running"},
 		managedSunSpecID:       {m28Bool(true), false, "restart_required", "restart_required"},
 	})
@@ -309,8 +322,8 @@ func TestM28SyntheticRestartAppliesRetainedSelectionsOnce(t *testing.T) {
 	if after[managedSunSpecID][0]-before[managedSunSpecID][0] != 1 || after[managedSunSpecID][1]-before[managedSunSpecID][1] != 1 || status.DesiredRevision != intent[managedSunSpecID] {
 		t.Fatalf("reselected SunSpec %v -> %v at revision %d; want one construction and start at revision %d", before[managedSunSpecID], after[managedSunSpecID], status.DesiredRevision, intent[managedSunSpecID])
 	}
-	if after[managedEEBusID] != before[managedEEBusID] {
-		t.Fatalf("deselected eeBUS constructed or started: %v -> %v", before[managedEEBusID], after[managedEEBusID])
+	if peer := m28WaitObserved(t, third, peerStatusID, drivermanager.ObservedDisabled); peer.Enabled || peer.DesiredRevision != intent[peerStatusID] {
+		t.Fatalf("deselected peer instance runs: %+v", peer)
 	}
 }
 
@@ -324,7 +337,7 @@ func TestM28RetainedPrimaryDeselectionDisablesWithoutRewritingIntent(t *testing.
 	env := newRCtlEnv(t)
 	first := env.start(m28Options(root))
 	intent := first.waitObserved(drivermanager.ObservedRunning).DesiredRevision
-	for _, id := range m28SidecarIDs {
+	for _, id := range m28DriverIDs {
 		m28WaitObserved(t, first, id, drivermanager.ObservedRunning)
 	}
 	first.stop()
@@ -337,7 +350,7 @@ func TestM28RetainedPrimaryDeselectionDisablesWithoutRewritingIntent(t *testing.
 	before, dials := natives.counts(), env.dials.Load()
 	second := env.start(m28Options(root))
 	status := second.waitObserved(drivermanager.ObservedDisabled)
-	for _, id := range m28SidecarIDs {
+	for _, id := range m28DriverIDs {
 		m28WaitObserved(t, second, id, drivermanager.ObservedRunning)
 	}
 	time.Sleep(100 * time.Millisecond)
@@ -361,7 +374,7 @@ func TestM28RetainedPrimaryDeselectionDisablesWithoutRewritingIntent(t *testing.
 	}
 	m28RequireRows(t, view, map[runtimecontrol.DriverID]m28Row{
 		primaryHeatingDriverID: {m28Bool(false), false, "disabled", "not_selected"},
-		managedEEBusID:         {m28Bool(true), true, "effective", "running"},
+		peerStatusID:           {m28Bool(true), true, "effective", "running"},
 		managedGrowattID:       {m28Bool(true), true, "effective", "running"},
 		managedSunSpecID:       {m28Bool(true), true, "effective", "running"},
 	})
@@ -513,7 +526,7 @@ func TestM28CorruptStoreKeepsShellAndWithholdsRecordControlledDrivers(t *testing
 			// Every Portal-governed driver is withheld: failed, never
 			// constructed, never started and never opened.
 			process.waitObserved(drivermanager.ObservedFailed)
-			for _, id := range m28SidecarIDs {
+			for _, id := range m28DriverIDs {
 				m28WaitObserved(t, process, id, drivermanager.ObservedFailed)
 			}
 			time.Sleep(50 * time.Millisecond)
@@ -545,7 +558,7 @@ func TestM28AbsentRecordLeavesHostConfiguration(t *testing.T) {
 	env := newRCtlEnv(t)
 	process := env.start(m28Options(root))
 	process.waitObserved(drivermanager.ObservedRunning)
-	for _, id := range m28SidecarIDs {
+	for _, id := range m28DriverIDs {
 		m28WaitObserved(t, process, id, drivermanager.ObservedRunning)
 	}
 	code, view := m28Config(t, process, http.MethodGet, nil)
@@ -734,7 +747,9 @@ func TestM28PortalDriverSetMatchesManagedComposition(t *testing.T) {
 		if enabled {
 			cfg.GrowattBMSCANConfig = ebusgateway.GrowattBMSCANConfig{Enabled: true, Interface: "synthetic", StaleAfter: 2 * time.Second}
 		}
-		cfg.EEBusConfig.Enabled = enabled
+		if enabled {
+			usePeerFlags(t, peerOnLoopback(t, peerDir(t))...)
+		}
 		sidecars := prepareManagedSidecars(context.Background(), cfg, nil, rctlGUID, nil, nil)
 		composed := []runtimecontrol.DriverID{primaryHeatingDriverID}
 		if !portalConfigHostEnabled(cfg, primaryHeatingDriverID) {
@@ -745,6 +760,15 @@ func TestM28PortalDriverSetMatchesManagedComposition(t *testing.T) {
 			composed = append(composed, id)
 			if got := portalConfigHostEnabled(cfg, id); got != (entry.descriptor.Disposition == runtimecontrol.DispositionEnabled) {
 				t.Fatalf("host seed for %s = %t; composed disposition %s", id, got, entry.descriptor.Disposition)
+			}
+		}
+		for _, instance := range sidecars.hostInstances {
+			if instance.statusID != peerStatusID {
+				continue
+			}
+			composed = append(composed, instance.statusID)
+			if got := portalConfigHostEnabled(cfg, peerStatusID); got != instance.Enabled || got != enabled {
+				t.Fatalf("host seed for the peer instance = %t; composed enabled %t", got, instance.Enabled)
 			}
 		}
 		sort.Slice(composed, func(i, j int) bool { return composed[i] < composed[j] })

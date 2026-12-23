@@ -42,7 +42,7 @@ func newHTTPControlPlaneGraphQLHandlers(
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return gatewaySemanticGraphQueryHandler(query), snapshot, subscription, nil
+	return gatewaySemanticGraphQueryHandler(query), snapshot, gatewaySemanticGraphQueryHandler(subscription), nil
 }
 
 func newReaderHandler(readers currentReaders, build func(mcp.Registry, mcp.Invoker) (http.Handler, error)) (http.Handler, error) {
@@ -112,7 +112,7 @@ func newHTTPControlPlaneRoutePlan(cfg ebusgateway.Config, hasBusObservability bo
 }
 
 func (plan httpControlPlaneRoutePlan) manifest() []string {
-	routes := make([]string, 0, 13)
+	routes := make([]string, 0, 12)
 	if plan.metricsPath != "" {
 		routes = append(routes, plan.metricsPath)
 	}
@@ -124,7 +124,6 @@ func (plan httpControlPlaneRoutePlan) manifest() []string {
 		plan.subscriptionPath,
 		plan.mcpPath,
 		"/graphql/portal/v1",
-		"/admin/eebus/v1/",
 	)
 	if plan.dumpUploadPath != "" {
 		routes = append(routes, plan.dumpUploadPath)
@@ -151,7 +150,6 @@ func registerHTTPControlPlaneCoreRoutes(
 	snapshotHandler http.Handler,
 	subscriptionHandler http.Handler,
 	mcpServer *mcp.Server,
-	eebusAdminHandler http.Handler,
 ) {
 	if plan.metricsPath != "" {
 		mux.Handle(plan.metricsPath, metricsHandler)
@@ -164,7 +162,6 @@ func registerHTTPControlPlaneCoreRoutes(
 	mux.Handle(plan.snapshotPath, snapshotHandler)
 	mux.Handle(plan.subscriptionPath, subscriptionHandler)
 	mux.Handle(plan.mcpPath, mcpServer.Handler())
-	mux.Handle("/admin/eebus/v1/", eebusAdminHandler)
 	if plan.dumpUploadPath != "" {
 		mux.Handle(plan.dumpUploadPath, ebusgateway.NewRegisterDumpUploadHandler(dumpOutputDir))
 	}
@@ -246,22 +243,22 @@ func (h *httpControlPlaneHandler) retire() {
 	}
 }
 
-// The control plane's operating-system endpoints are seams for offline
-// composition fixtures. Production binds the configured TCP address and the
-// owner-only eeBUS operator socket (see openEEBusOperatorEndpoint for its
-// location); a fixture substitutes in-memory transports so the composed mux,
-// server and shutdown path run without binding anything.
-var (
-	listenHTTPControlPlane     = net.Listen
-	startEEBusOperatorEndpoint = (*mcp.Server).StartEEBusV1OperatorEndpoint
-)
+// The control plane's operating-system endpoint is a seam for offline
+// composition fixtures. Production binds the configured TCP address; a fixture
+// substitutes an in-memory transport so the composed mux, server and shutdown
+// path run without binding anything.
+var listenHTTPControlPlane = net.Listen
+
+// operatorServer serves a handler on the owner-only operator socket of a
+// driver and returns the function that closes the socket.
+type operatorServer func(http.Handler) (func(context.Context) error, error)
 
 func startHTTPControlPlaneListener(
 	ctx context.Context,
 	cfg ebusgateway.Config,
 	mux *http.ServeMux,
 	mcpServer *mcp.Server,
-	eebusProvider mcp.EEBusV1Provider,
+	serveOperator operatorServer,
 	resources ...io.Closer,
 ) (*http.Server, mdns.Advertiser, error) {
 	// Startup failure, Serve termination, and the shutdown owner may race to clean up.
@@ -276,37 +273,33 @@ func startHTTPControlPlaneListener(
 			closeResources()
 		}
 	}()
-	var operatorEndpoint io.Closer
-	var err error
-	if eebusProvider != nil {
-		operatorEndpoint, err = openEEBusOperatorEndpoint(ctx, mcpServer, eebusConfiguredStateRoot(cfg), eebusOperatorSocketDirectory(cfg))
+	stopOperator := func() {}
+	if serveOperator != nil {
+		stop, err := serveOperator(mcpServer.Handler())
 		if err != nil {
-			return nil, nil, fmt.Errorf("start eeBUS operator MCP endpoint: %w", err)
+			return nil, nil, fmt.Errorf("start operator MCP endpoint: %w", err)
 		}
+		stopOperator = sync.OnceFunc(func() {
+			stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := stop(stopCtx); err != nil {
+				log.Printf("operator MCP endpoint close: %v", err)
+			}
+		})
 	}
 
 	listener, err := listenHTTPControlPlane("tcp", cfg.HTTPAddr)
 	if err != nil {
-		if operatorEndpoint != nil {
-			_ = operatorEndpoint.Close()
-		}
+		stopOperator()
 		return nil, nil, err
 	}
 
 	handler := &httpControlPlaneHandler{Handler: mux, closeResources: closeResources}
 	server := &http.Server{Addr: listener.Addr().String(), Handler: handler}
-	if operatorEndpoint != nil {
-		server.RegisterOnShutdown(func() {
-			_ = operatorEndpoint.Close()
-		})
-	}
+	server.RegisterOnShutdown(stopOperator)
 	go func() {
 		defer handler.retire()
-		defer func() {
-			if operatorEndpoint != nil {
-				_ = operatorEndpoint.Close()
-			}
-		}()
+		defer stopOperator()
 		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
 			log.Printf("http server error: %v", err)
 		}
@@ -323,9 +316,7 @@ func startHTTPControlPlaneListener(
 		})
 		if err != nil {
 			_ = server.Close()
-			if operatorEndpoint != nil {
-				_ = operatorEndpoint.Close()
-			}
+			stopOperator()
 			return nil, nil, err
 		}
 	}

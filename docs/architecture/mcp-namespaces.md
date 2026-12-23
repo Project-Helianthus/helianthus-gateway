@@ -15,7 +15,6 @@ forwarding name or deprecation window: a previous name is an unknown tool.
 | --- | --- | --- |
 | `driver_` | shared runtime tree | generic driver member reads and method calls |
 | `ebus_v1_` | protocol-native: eBUS | eBUS bus observation, registry, invocation, standard catalog and vendor-family service reads |
-| `eebus_v1_` | protocol-native: eeBUS | eeBUS runtime, pairing, sessions, services, topology, features and operator commands |
 | `modbus_v1_` | protocol-native: Modbus | Modbus raw reads, profile observations and device-family status reads |
 | `semantic_v1_` | protocol-neutral semantic | semantic reads that do not depend on the transport that produced the data |
 | `helianthus_v1_` | host | gateway-owned operator tools; none is registered |
@@ -33,15 +32,19 @@ on is a registered tool.
 An evidence contract may name the native operation that produced a sample, for
 example `eebus.v1.features.data.get`. That string is an operation identifier
 inside the contract, not a tool name, and keeps its dotted spelling. A caller
-reads the sample through the registered tool that serves the operation, here
-`eebus_v1_features_data_get`.
+reads the sample through the driver namespace that serves the operation, here
+the method `features_data_get` of `eebusreg`, called with `driver_method_call`.
 
 ## Semantic reads
 
-Semantic reads are still split between the family-keyed `ebus_v1_semantic_*`
-reads and the protocol-neutral `semantic_v1_*` tools. The family-keyed reads
-move with the retrieval work of #1540; until then they keep their names. The
-`ebus_v1_semantic_*` writes stay in the eBUS namespace.
+The eBUS driver namespace serves the vendor-family semantic reads as `query.*`
+members, read with `driver_member_get`, and the schedule and system writes as
+methods of the controller node, called with `driver_method_call`. Two
+family-keyed reads remain, `ebus_v1_semantic_system_get` and
+`ebus_v1_semantic_snapshot_get`; they move with the retrieval work of #1540 and
+keep their names until then. The `ebus_v1_semantic_boiler_status_set_config`
+write stays in the eBUS namespace. The protocol-neutral reads are the
+`semantic_v1_*` tools.
 
 When a shared SemReg runtime tree is attached, the MCP graph reads serve
 resource listings, traversal, lens results and the element catalog. They use
@@ -81,6 +84,10 @@ operation, supply the canonical tree `method` key and its SemReg operation
 `request` instead. The operation result is returned unchanged, including
 `compound_execution` when present.
 
+GraphQL serves the same members under names derived from each namespace; see
+[the control-plane composition](http-control-plane-composition.md#driver-namespaces-in-graphql).
+Event streams are served there only.
+
 ## Registered tools
 
 The target name equals the current name unless the row says otherwise.
@@ -106,24 +113,9 @@ The target name equals the current name unless the row says otherwise.
 | `ebus_v1_registry_planes_list` | `ebus_v1_` | `ebus_v1_registry_planes_list` |
 | `ebus_v1_rpc_invoke` | `ebus_v1_` | `ebus_v1_rpc_invoke` |
 | `ebus_v1_runtime_status_get` | `ebus_v1_` | `ebus_v1_runtime_status_get` |
-| `ebus_v1_semantic_adapter_info_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
-| `ebus_v1_semantic_boiler_status_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
 | `ebus_v1_semantic_boiler_status_set_config` | `ebus_v1_` | `ebus_v1_semantic_boiler_status_set_config` |
-| `ebus_v1_semantic_circuits_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
-| `ebus_v1_semantic_cylinders_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
-| `ebus_v1_semantic_dhw_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
-| `ebus_v1_semantic_energy_totals_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
-| `ebus_v1_semantic_fm5_interpretation_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
-| `ebus_v1_semantic_fm5_mode_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
-| `ebus_v1_semantic_radio_devices_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
-| `ebus_v1_semantic_schedules_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
-| `ebus_v1_semantic_schedules_set_dhw_time_program` | `ebus_v1_` | `ebus_v1_semantic_schedules_set_dhw_time_program` |
-| `ebus_v1_semantic_schedules_set_zone_time_program` | `ebus_v1_` | `ebus_v1_semantic_schedules_set_zone_time_program` |
 | `ebus_v1_semantic_snapshot_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
-| `ebus_v1_semantic_solar_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
 | `ebus_v1_semantic_system_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
-| `ebus_v1_semantic_system_set_config` | `ebus_v1_` | `ebus_v1_semantic_system_set_config` |
-| `ebus_v1_semantic_zones_get` | `ebus_v1_` | moves with the retrieval work of #1540 |
 | `ebus_v1_snapshot_capture` | `ebus_v1_` | `ebus_v1_snapshot_capture` |
 | `ebus_v1_snapshot_drop` | `ebus_v1_` | `ebus_v1_snapshot_drop` |
 | `ebus_v1_vaillant_errors_get` | `ebus_v1_` | `ebus_v1_vaillant_errors_get` |
@@ -134,20 +126,6 @@ The target name equals the current name unless the row says otherwise.
 | `ebus_v1_vaillant_service_current_get` | `ebus_v1_` | `ebus_v1_vaillant_service_current_get` |
 | `ebus_v1_vaillant_service_history_get` | `ebus_v1_` | `ebus_v1_vaillant_service_history_get` |
 | `ebus_v1_watch_summary_get` | `ebus_v1_` | `ebus_v1_watch_summary_get` |
-| `eebus_v1_features_data_get` | `eebus_v1_` | `eebus_v1_features_data_get` |
-| `eebus_v1_features_data_set` | `eebus_v1_` | `eebus_v1_features_data_set` |
-| `eebus_v1_features_get` | `eebus_v1_` | `eebus_v1_features_get` |
-| `eebus_v1_mutations_get` | `eebus_v1_` | `eebus_v1_mutations_get` |
-| `eebus_v1_mutations_rollback` | `eebus_v1_` | `eebus_v1_mutations_rollback` |
-| `eebus_v1_pairing_status_get` | `eebus_v1_` | `eebus_v1_pairing_status_get` |
-| `eebus_v1_runtime_status_get` | `eebus_v1_` | `eebus_v1_runtime_status_get` |
-| `eebus_v1_services_get` | `eebus_v1_` | `eebus_v1_services_get` |
-| `eebus_v1_services_list` | `eebus_v1_` | `eebus_v1_services_list` |
-| `eebus_v1_sessions_get` | `eebus_v1_` | `eebus_v1_sessions_get` |
-| `eebus_v1_sessions_list` | `eebus_v1_` | `eebus_v1_sessions_list` |
-| `eebus_v1_snapshot_capture` | `eebus_v1_` | `eebus_v1_snapshot_capture` |
-| `eebus_v1_snapshot_drop` | `eebus_v1_` | `eebus_v1_snapshot_drop` |
-| `eebus_v1_topology_get` | `eebus_v1_` | `eebus_v1_topology_get` |
 | `helianthus_runtime_get` | `helianthus_runtime_` | `helianthus_runtime_get` |
 | `helianthus_runtime_list` | `helianthus_runtime_` | `helianthus_runtime_list` |
 | `helianthus_runtime_restart` | `helianthus_runtime_` | `helianthus_runtime_restart` |

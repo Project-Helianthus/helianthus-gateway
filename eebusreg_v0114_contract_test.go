@@ -39,7 +39,7 @@ func TestIssue819ReleasedEEBusDependencyClosure(t *testing.T) {
 	}
 
 	want := map[string]string{
-		eebusregModule: "v0.1.37-0.20261215161842-28b120b397d5",
+		eebusregModule: "v0.1.37-0.20261222235014-45bf2390971f",
 		eebusgoModule:  "v0.7.1-helianthus.21.0.20261203081530-53f7a0275cd4",
 		shipgoModule:   "v0.6.1-helianthus.19.0.20261207170400-182d1b2644c1",
 		spinegoModule:  "v0.7.1-helianthus.9.0.20261207140335-0aa4fbdcfae2",
@@ -99,12 +99,8 @@ func TestEEBusregV0118RuntimeAndGatewayBoundary(t *testing.T) {
 		t.Fatalf("eebusruntime.Remote fields = %d/%v; want exactly SKI", remoteType.NumField(), remoteFieldNames(remoteType))
 	}
 
-	for _, path := range []string{"config.go", "cmd/gateway/eebus_config_flags.go", "cmd/gateway/eebus_runtime_config.go"} {
-		file := parseGoFile(t, path)
-		forbidden := forbiddenEEBusLegacySymbols(file)
-		if len(forbidden) != 0 {
-			t.Errorf("%s retains forbidden eeBUS legacy symbols: %s", path, strings.Join(forbidden, ", "))
-		}
+	if forbidden := forbiddenEEBusLegacySymbols(parseGoFile(t, "config.go")); len(forbidden) != 0 {
+		t.Errorf("config.go retains forbidden eeBUS legacy symbols: %s", strings.Join(forbidden, ", "))
 	}
 
 	for _, path := range productionGoFiles(t, ".") {

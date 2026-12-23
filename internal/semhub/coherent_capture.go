@@ -59,12 +59,33 @@ func (h *Hub) CaptureServed(ctx context.Context, now func() time.Time) (Coherent
 
 func recordedCaptureSample(now func() time.Time) func() (semreg.TimePoint, captureContext, error) {
 	return func() (semreg.TimePoint, captureContext, error) {
-		at := now()
-		wall := semreg.TimePoint{UnixNanoseconds: semreg.Int64(strconv.FormatInt(at.UnixNano(), 10)), ClockID: "clock.utc", UncertaintyNS: "0"}
+		wall := recordedWallPoint(now())
 		return wall, func(snapshot semreg.Snapshot) (semreg.EvaluationContext, error) {
 			return recordedEvaluationContext(snapshot, wall)
 		}, nil
 	}
+}
+
+func recordedWallPoint(at time.Time) semreg.TimePoint {
+	return semreg.TimePoint{UnixNanoseconds: semreg.Int64(strconv.FormatInt(at.UnixNano(), 10)), ClockID: "clock.utc", UncertaintyNS: "0"}
+}
+
+// EvaluatePublication applies the exposure and evaluation rules of Capture to a
+// snapshot that another publisher retains. It returns nil without an error when
+// the snapshot names evidence that is not public.
+func EvaluatePublication(snapshot semreg.Snapshot, at time.Time) (*semreg.EvaluationView, error) {
+	if !publicCaptureEvidence(reflect.ValueOf(snapshot)) {
+		return nil, nil
+	}
+	evaluationContext, err := recordedEvaluationContext(snapshot, recordedWallPoint(at))
+	if err != nil {
+		return nil, err
+	}
+	evaluation, err := semreg.EvaluateSnapshot(snapshot, evaluationContext)
+	if err != nil {
+		return nil, err
+	}
+	return &evaluation, nil
 }
 
 // captureContext returns the evaluation context of one admitted snapshot from

@@ -21,11 +21,11 @@ func TestSemanticCircuitsSpecialFunctionModePublished(t *testing.T) {
 			circuits:          []CircuitStatus{{Index: 0, CircuitType: "heating", Config: config}},
 			circuitsPublished: true,
 		})
-		return envelopeFromResult(t, doRPC(t, server.Handler(), rpcRequest{
+		return planeEnvelopeFromResult(t, "circuits", doRPC(t, server.Handler(), rpcRequest{
 			JSONRPC: "2.0",
 			ID:      1,
 			Method:  "tools/call",
-			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_circuits_get","arguments":{}}`),
+			Params:  json.RawMessage(`{"name":"ebus_v1_semantic_snapshot_get","arguments":{"planes":["circuits"]}}`),
 		}))
 	}
 
