@@ -8,7 +8,6 @@ import (
 	"github.com/Project-Helianthus/helianthus-ebusreg/router"
 	gatewaygraphql "github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
-	graphqlgo "github.com/graphql-go/graphql"
 )
 
 type recordingLateScheduleWriter struct{ calls int }
@@ -127,48 +126,5 @@ func TestIssue851EarlyHTTPBindingsFailClosedThenDelegate(t *testing.T) {
 	}
 	if got := graphQLWatch.Snapshot(); got.Inventory.TotalEntries != wantGraphQLWatch.Inventory.TotalEntries {
 		t.Fatalf("bound GraphQL watch snapshot = %#v", got)
-	}
-}
-
-func TestIssue851EarlyGraphQLMutationSurfaceRemainsStableAcrossBinding(t *testing.T) {
-	writer := &lateEBusGraphQLWriter{}
-	builder := gatewaygraphql.NewBuilder(nil, nil)
-	builder.SetBoilerConfigWriter(writer)
-	builder.SetSystemConfigWriter(writer)
-	builder.SetScheduleWriter(writer)
-	schema, err := gatewaygraphql.NewSchema(builder, emptyLateInvokeRegistry{}, emptyLateInvoker{}, nil)
-	if err != nil {
-		t.Fatalf("NewSchema() error = %v", err)
-	}
-
-	execute := func() map[string]any {
-		t.Helper()
-		result := graphqlgo.Do(graphqlgo.Params{
-			Schema:        schema,
-			RequestString: `mutation { set_system_config(field: "field", value: "value") { success error } }`,
-		})
-		if len(result.Errors) != 0 {
-			t.Fatalf("GraphQL mutation errors = %v", result.Errors)
-		}
-		root, ok := result.Data.(map[string]any)
-		if !ok {
-			t.Fatalf("GraphQL data = %#v", result.Data)
-		}
-		mutation, ok := root["set_system_config"].(map[string]any)
-		if !ok {
-			t.Fatalf("GraphQL mutation result = %#v", root["set_system_config"])
-		}
-		return mutation
-	}
-
-	unbound := execute()
-	if unbound["success"] != false || unbound["error"] != semanticWriterSourceNotAdmittedError {
-		t.Fatalf("unbound mutation = %#v", unbound)
-	}
-	recording := &recordingLateGraphQLWriter{}
-	writer.Bind(recording)
-	bound := execute()
-	if bound["success"] != true || bound["error"] != nil || recording.calls != 1 {
-		t.Fatalf("bound mutation = %#v calls=%d", bound, recording.calls)
 	}
 }

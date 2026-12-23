@@ -77,6 +77,9 @@ a difference is a finding, not a reason to adjust the expectation.
 
 ## Retained rows
 
+In these rows a GraphQL field is one of the driver's view:
+`{ ebusreg_view_ebusreg_query(instance: "primary") { … } }`.
+
 Rows CL-01 to CL-11 are the profile-specific observations. The handoff rows
 below them keep their governing references; where a row needs a workload
 target, use the heat source instead of a controller.

@@ -37,7 +37,6 @@ import (
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
-	graphqlgo "github.com/graphql-go/graphql"
 )
 
 const (
@@ -488,6 +487,7 @@ func registerConnectedDevices(t *testing.T, reg *registry.DeviceRegistry) {
 // controllerlessOwner runs the owning instance over site without a schedule of
 // its own. The caller registers the identities and runs the refresh steps.
 type controllerlessOwner struct {
+	host     *gatewayHost
 	provider *graphql.LiveSemanticProvider
 	devices  *registry.DeviceRegistry
 	refresh  connectedRefresh
@@ -518,7 +518,7 @@ func startControllerlessOwner(t *testing.T, ctx context.Context, site *connected
 	cfg.ScanRequestTimeout = 100 * time.Millisecond
 	cfg.SemanticRequestTimeout = 100 * time.Millisecond
 	sink := &heatingDocumentSink{provider: owner.provider, hub: graphql.NewBroadcastHub(nil)}
-	_, owner.refresh = startConnectedOwner(t, ctx, cfg, sink, time.Now)
+	owner.host, owner.refresh = startConnectedOwner(t, ctx, cfg, sink, time.Now)
 	devices, err := heatingFactory().Registry(heatingInstanceKey)
 	if err != nil {
 		t.Fatal(err)
@@ -618,7 +618,7 @@ func TestControllerlessSiteStartupWithoutController(t *testing.T) {
 			owner.admit(t)
 			owner.run(t, ctx, controllerlessSteps...)
 
-			view := controllerlessGraphQL(t, owner.provider)
+			view := controllerlessView(t, ctx, owner)
 			for _, plane := range []string{"zones", "circuits", "radio_devices", "schedules", "cylinders"} {
 				if rows, isList := view[plane].([]any); view[plane] != nil && (!isList || len(rows) != 0) {
 					t.Errorf("GraphQL %s = %#v; want no row", plane, view[plane])
@@ -644,7 +644,7 @@ func TestControllerlessSiteStartupWithoutController(t *testing.T) {
 			if got := controllerlessMCPCapability(t, owner.provider); got != string(tc.wantCapability) {
 				t.Errorf("MCP regulator capability = %v; want %s", got, tc.wantCapability)
 			}
-			graphQLStartup, mcpStartup := controllerlessStartupBlocks(t, owner.provider)
+			graphQLStartup, mcpStartup := controllerlessStartupBlocks(t, ctx, owner)
 			var wantGraphQLReason any
 			if tc.wantReason != "" {
 				wantGraphQLReason = tc.wantReason
@@ -714,7 +714,7 @@ func TestControllerlessSiteControllerAppearsAfterAbsent(t *testing.T) {
 			site.mu.Unlock()
 			owner.devices.Register(controllerlessIdentity(controllerlessRegulator, "CTLV2", regulatorPart))
 			owner.run(t, ctx, "regulator_capability", "discovery", "state", "system")
-			view := controllerlessGraphQL(t, owner.provider)
+			view := controllerlessView(t, ctx, owner)
 			if got := view["vaillant_regulator_capability"]; got != string(graphql.VaillantRegulatorCapabilityPresent) {
 				t.Errorf("capability with a controller = %v; want PRESENT", got)
 			}
@@ -724,7 +724,7 @@ func TestControllerlessSiteControllerAppearsAfterAbsent(t *testing.T) {
 			if view["system"] == nil {
 				t.Error("system stays null with a controller")
 			}
-			graphQLStartup, mcpStartup := controllerlessStartupBlocks(t, owner.provider)
+			graphQLStartup, mcpStartup := controllerlessStartupBlocks(t, ctx, owner)
 			if _, present := mcpStartup["reason"]; graphQLStartup["reason"] != nil || present {
 				t.Errorf("startup reason with a controller: GraphQL %#v, MCP %#v; want none", graphQLStartup["reason"], mcpStartup["reason"])
 			}
@@ -732,15 +732,11 @@ func TestControllerlessSiteControllerAppearsAfterAbsent(t *testing.T) {
 	}
 }
 
-func controllerlessGraphQL(t *testing.T, provider *graphql.LiveSemanticProvider) map[string]any {
+// controllerlessView reads the planes from the view of the running instance.
+func controllerlessView(t *testing.T, ctx context.Context, owner *controllerlessOwner) map[string]any {
 	t.Helper()
-	builder := graphql.NewBuilder(nil, nil)
-	builder.SetSemanticProvider(provider)
-	schema, err := graphql.NewQuerySchema(builder)
-	if err != nil {
-		t.Fatalf("NewQuerySchema() error = %v", err)
-	}
-	result := graphqlgo.Do(graphqlgo.Params{Schema: schema, RequestString: `{
+	handler := newBusViewHandler(t, owner.host, newGraphQLBusObservabilityProvider(nil))
+	return queryBusView(t, ctx, handler, `
 		vaillant_regulator_capability
 		zones { __typename }
 		dhw { __typename }
@@ -756,11 +752,7 @@ func controllerlessGraphQL(t *testing.T, provider *graphql.LiveSemanticProvider)
 			state { water_pressure flame_active flow_temperature dhw_temperature_c dhw_target_temperature_c dhw_temperature_setpoint }
 			config { maximum_heating_flow_temperature_setpoint dhw_operating_mode }
 		}
-	}`})
-	if len(result.Errors) != 0 {
-		t.Fatalf("GraphQL errors = %v", result.Errors)
-	}
-	return result.Data.(map[string]any)
+	`)
 }
 
 func controllerlessMCPCapability(t *testing.T, provider *graphql.LiveSemanticProvider) any {
@@ -788,9 +780,9 @@ func controllerlessMCPEnergy(t *testing.T, provider *graphql.LiveSemanticProvide
 }
 
 // controllerlessStartupBlocks returns the bus observability startup block as
-// GraphQL bus_summary and the MCP bus summary tool serve it, both fed by the
-// gateway's startup surface of provider.
-func controllerlessStartupBlocks(t *testing.T, provider *graphql.LiveSemanticProvider) (map[string]any, map[string]any) {
+// the bus view and the MCP bus summary tool serve it, both fed by the gateway's
+// startup surface of the owner's provider.
+func controllerlessStartupBlocks(t *testing.T, ctx context.Context, owner *controllerlessOwner) (map[string]any, map[string]any) {
 	t.Helper()
 	cfg := ebusgateway.DefaultConfig()
 	cfg.BroadcastListen = true
@@ -798,19 +790,11 @@ func controllerlessStartupBlocks(t *testing.T, provider *graphql.LiveSemanticPro
 	if store == nil {
 		t.Fatal("NewBusObservabilityStore() = nil")
 	}
-	store.SetStartupSurfaceProvider(func() *ebusgateway.BusObservabilityStartup { return semanticStartupSurface(provider) })
+	store.SetStartupSurfaceProvider(func() *ebusgateway.BusObservabilityStartup { return semanticStartupSurface(owner.provider) })
 
-	builder := graphql.NewBuilder(nil, nil)
-	builder.SetBusObservabilityProvider(newGraphQLBusObservabilityProvider(store))
-	schema, err := graphql.NewQuerySchema(builder)
-	if err != nil {
-		t.Fatalf("NewQuerySchema() error = %v", err)
-	}
-	result := graphqlgo.Do(graphqlgo.Params{Schema: schema, RequestString: `{ bus_summary { status { startup { phase cache_epoch live_epoch reason } } } }`})
-	if len(result.Errors) != 0 {
-		t.Fatalf("GraphQL errors = %v", result.Errors)
-	}
-	graphQLStartup, _ := controllerlessPath(result.Data.(map[string]any), "bus_summary", "status", "startup").(map[string]any)
+	handler := newBusViewHandler(t, owner.host, newGraphQLBusObservabilityProvider(store))
+	view := queryBusView(t, ctx, handler, `bus_summary { status { startup { phase cache_epoch live_epoch reason } } }`)
+	graphQLStartup, _ := controllerlessPath(view, "bus_summary", "status", "startup").(map[string]any)
 
 	server, err := mcp.NewServer(emptyMCPRegistry{}, nil)
 	if err != nil {

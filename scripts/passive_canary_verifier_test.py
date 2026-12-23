@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import base64
 import contextlib
 import datetime
 import io
@@ -676,13 +677,30 @@ class RetryClassificationTests(unittest.TestCase):
             def __exit__(self, exc_type, exc, tb):
                 return False
 
+            def __init__(self, data):
+                self.data = data
+
             def read(self):
-                return b'{"data":{"invoke":{"ok":true,"result":{"value":"BEEF"}}}}'
+                return json.dumps({"data": self.data}).encode("utf-8")
+
+        key = {"namespace": "ebusreg", "instance": "primary", "node": "fixture/node", "local": "invoke"}
+        members = [dict(key, instance="second"), dict(key, local="other"), key]
+        listed = {
+            None: [
+                {"node": {"descriptor": {"ref": "fixture/peer", "namespace": "peer"}}},
+                {"node": {"descriptor": {"ref": "fixture/node", "namespace": "ebusreg"}}},
+            ],
+            "fixture/node": [{"method": {"descriptor": {"key": member}}} for member in members],
+        }
 
         def fake_urlopen(request, timeout):
+            payload = json.loads(request.data.decode("utf-8"))
+            if "tree_list" in payload["query"]:
+                return FakeResponse({"tree_list": {"entries": listed[payload["variables"]["node"]]}})
             captured_request["timeout"] = timeout
-            captured_request["payload"] = json.loads(request.data.decode("utf-8"))
-            return FakeResponse()
+            captured_request["payload"] = payload
+            native = base64.b64encode(b'{"ok":true,"result":{"value":"BEEF"}}').decode("ascii")
+            return FakeResponse({"ebusreg_call": {"native": native, "error": None}})
 
         verifier.urllib.request.urlopen = fake_urlopen
         try:
@@ -696,7 +714,9 @@ class RetryClassificationTests(unittest.TestCase):
             verifier.urllib.request.urlopen = original_urlopen
 
         self.assertEqual(result, "BEEF")
-        params = captured_request["payload"]["variables"]["params"]
+        variables = captured_request["payload"]["variables"]
+        self.assertEqual(variables["key"], key)
+        params = json.loads(base64.b64decode(variables["input"]))["params"]
         self.assertEqual(params[verifier.CANARY_NONCE_PARAM], "nonce-1")
         self.assertNotIn(verifier.CANARY_NONCE_PARAM, canaries[0].params)
 

@@ -152,7 +152,7 @@ func TestRun_WiresBusObservabilityIntoGraphQLQueries(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		body := bytes.NewBufferString(`{"query":"{ bus_summary { last_updated_at messages { count capacity } status { last_updated_at transport_class publisher_cadence_sec publisher_cadence_source capability { active_supported } bus_admission { source_selection { state outcome selected_source companion_target reason active_probe { target status } retryable automatic_retry_scheduled next_action } } startup { last_updated_at phase cache_epoch live_epoch reason } feature_flags { last_updated_at } } } bus_messages(limit: 1) { count items { family source_address target_address } } }"}`)
+		body := bytes.NewBufferString(`{"query":"{ owned: ` + busViewField + `(instance: \"primary\") { bus_summary { last_updated_at messages { count capacity } status { last_updated_at transport_class publisher_cadence_sec publisher_cadence_source capability { active_supported } bus_admission { source_selection { state outcome selected_source companion_target reason active_probe { target status } retryable automatic_retry_scheduled next_action } } startup { last_updated_at phase cache_epoch live_epoch reason } feature_flags { last_updated_at } } } bus_messages(limit: 1) { count items { family source_address target_address } } } }"}`)
 		req := httptest.NewRequest(http.MethodPost, cfg.GraphQLPath, body)
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
@@ -164,56 +164,58 @@ func TestRun_WiresBusObservabilityIntoGraphQLQueries(t *testing.T) {
 
 		var response struct {
 			Data struct {
-				BusSummary struct {
-					LastUpdatedAt string `json:"last_updated_at"`
-					Messages      struct {
-						Count    int `json:"count"`
-						Capacity int `json:"capacity"`
-					} `json:"messages"`
-					Status struct {
-						LastUpdatedAt          string  `json:"last_updated_at"`
-						TransportClass         string  `json:"transport_class"`
-						PublisherCadenceSec    float64 `json:"publisher_cadence_sec"`
-						PublisherCadenceSource string  `json:"publisher_cadence_source"`
-						Capability             struct {
-							ActiveSupported bool `json:"active_supported"`
-						} `json:"capability"`
-						BusAdmission struct {
-							SourceSelection struct {
-								State           string `json:"state"`
-								Outcome         string `json:"outcome"`
-								SelectedSource  int    `json:"selected_source"`
-								CompanionTarget int    `json:"companion_target"`
-								Reason          string `json:"reason"`
-								ActiveProbe     struct {
-									Target int    `json:"target"`
-									Status string `json:"status"`
-								} `json:"active_probe"`
-								Retryable               bool   `json:"retryable"`
-								AutomaticRetryScheduled bool   `json:"automatic_retry_scheduled"`
-								NextAction              string `json:"next_action"`
-							} `json:"source_selection"`
-						} `json:"bus_admission"`
-						Startup struct {
-							LastUpdatedAt string  `json:"last_updated_at"`
-							Phase         string  `json:"phase"`
-							CacheEpoch    string  `json:"cache_epoch"`
-							LiveEpoch     string  `json:"live_epoch"`
-							Reason        *string `json:"reason"`
-						} `json:"startup"`
-						FeatureFlags struct {
-							LastUpdatedAt string `json:"last_updated_at"`
-						} `json:"feature_flags"`
-					} `json:"status"`
-				} `json:"bus_summary"`
-				BusMessages struct {
-					Count int `json:"count"`
-					Items []struct {
-						Family        string `json:"family"`
-						SourceAddress int    `json:"source_address"`
-						TargetAddress int    `json:"target_address"`
-					} `json:"items"`
-				} `json:"bus_messages"`
+				Owned struct {
+					BusSummary struct {
+						LastUpdatedAt string `json:"last_updated_at"`
+						Messages      struct {
+							Count    int `json:"count"`
+							Capacity int `json:"capacity"`
+						} `json:"messages"`
+						Status struct {
+							LastUpdatedAt          string  `json:"last_updated_at"`
+							TransportClass         string  `json:"transport_class"`
+							PublisherCadenceSec    float64 `json:"publisher_cadence_sec"`
+							PublisherCadenceSource string  `json:"publisher_cadence_source"`
+							Capability             struct {
+								ActiveSupported bool `json:"active_supported"`
+							} `json:"capability"`
+							BusAdmission struct {
+								SourceSelection struct {
+									State           string `json:"state"`
+									Outcome         string `json:"outcome"`
+									SelectedSource  int    `json:"selected_source"`
+									CompanionTarget int    `json:"companion_target"`
+									Reason          string `json:"reason"`
+									ActiveProbe     struct {
+										Target int    `json:"target"`
+										Status string `json:"status"`
+									} `json:"active_probe"`
+									Retryable               bool   `json:"retryable"`
+									AutomaticRetryScheduled bool   `json:"automatic_retry_scheduled"`
+									NextAction              string `json:"next_action"`
+								} `json:"source_selection"`
+							} `json:"bus_admission"`
+							Startup struct {
+								LastUpdatedAt string  `json:"last_updated_at"`
+								Phase         string  `json:"phase"`
+								CacheEpoch    string  `json:"cache_epoch"`
+								LiveEpoch     string  `json:"live_epoch"`
+								Reason        *string `json:"reason"`
+							} `json:"startup"`
+							FeatureFlags struct {
+								LastUpdatedAt string `json:"last_updated_at"`
+							} `json:"feature_flags"`
+						} `json:"status"`
+					} `json:"bus_summary"`
+					BusMessages struct {
+						Count int `json:"count"`
+						Items []struct {
+							Family        string `json:"family"`
+							SourceAddress int    `json:"source_address"`
+							TargetAddress int    `json:"target_address"`
+						} `json:"items"`
+					} `json:"bus_messages"`
+				} `json:"owned"`
 			} `json:"data"`
 			Errors []any `json:"errors"`
 		}
@@ -223,22 +225,22 @@ func TestRun_WiresBusObservabilityIntoGraphQLQueries(t *testing.T) {
 		if len(response.Errors) != 0 {
 			t.Fatalf("graphql errors = %#v; want none", response.Errors)
 		}
-		if response.Data.BusSummary.Messages.Count != 1 {
-			t.Fatalf("bus_summary.messages.count = %d; want 1", response.Data.BusSummary.Messages.Count)
+		if response.Data.Owned.BusSummary.Messages.Count != 1 {
+			t.Fatalf("bus_summary.messages.count = %d; want 1", response.Data.Owned.BusSummary.Messages.Count)
 		}
-		if response.Data.BusSummary.Status.TransportClass == "" {
+		if response.Data.Owned.BusSummary.Status.TransportClass == "" {
 			t.Fatal("bus_summary.status.transport_class empty; want wired store summary")
 		}
-		if response.Data.BusSummary.Status.PublisherCadenceSec != 420 {
-			t.Fatalf("bus_summary.status.publisher_cadence_sec = %v; want 420", response.Data.BusSummary.Status.PublisherCadenceSec)
+		if response.Data.Owned.BusSummary.Status.PublisherCadenceSec != 420 {
+			t.Fatalf("bus_summary.status.publisher_cadence_sec = %v; want 420", response.Data.Owned.BusSummary.Status.PublisherCadenceSec)
 		}
-		if response.Data.BusSummary.Status.PublisherCadenceSource != "config.semantic_state_interval" {
-			t.Fatalf("bus_summary.status.publisher_cadence_source = %q; want config.semantic_state_interval", response.Data.BusSummary.Status.PublisherCadenceSource)
+		if response.Data.Owned.BusSummary.Status.PublisherCadenceSource != "config.semantic_state_interval" {
+			t.Fatalf("bus_summary.status.publisher_cadence_source = %q; want config.semantic_state_interval", response.Data.Owned.BusSummary.Status.PublisherCadenceSource)
 		}
-		if !response.Data.BusSummary.Status.Capability.ActiveSupported {
+		if !response.Data.Owned.BusSummary.Status.Capability.ActiveSupported {
 			t.Fatal("bus_summary.status.capability.active_supported = false; want true")
 		}
-		sourceSelection := response.Data.BusSummary.Status.BusAdmission.SourceSelection
+		sourceSelection := response.Data.Owned.BusSummary.Status.BusAdmission.SourceSelection
 		if sourceSelection.State != "active" ||
 			sourceSelection.Outcome != "active_probe_passed" ||
 			sourceSelection.SelectedSource != 0x7F ||
@@ -251,50 +253,50 @@ func TestRun_WiresBusObservabilityIntoGraphQLQueries(t *testing.T) {
 			sourceSelection.NextAction != "" {
 			t.Fatalf("bus_summary.status.bus_admission.source_selection = %+v; want active admitted source-selection parity", sourceSelection)
 		}
-		if response.Data.BusSummary.Status.Startup.Phase != string(graphql.SemanticStartupPhaseBootInit) {
-			t.Fatalf("bus_summary.status.startup.phase = %q; want BOOT_INIT", response.Data.BusSummary.Status.Startup.Phase)
+		if response.Data.Owned.BusSummary.Status.Startup.Phase != string(graphql.SemanticStartupPhaseBootInit) {
+			t.Fatalf("bus_summary.status.startup.phase = %q; want BOOT_INIT", response.Data.Owned.BusSummary.Status.Startup.Phase)
 		}
-		if response.Data.BusSummary.Status.Startup.CacheEpoch != "0" || response.Data.BusSummary.Status.Startup.LiveEpoch != "0" {
-			t.Fatalf("bus_summary.status.startup epochs = (%s,%s); want (0,0)", response.Data.BusSummary.Status.Startup.CacheEpoch, response.Data.BusSummary.Status.Startup.LiveEpoch)
+		if response.Data.Owned.BusSummary.Status.Startup.CacheEpoch != "0" || response.Data.Owned.BusSummary.Status.Startup.LiveEpoch != "0" {
+			t.Fatalf("bus_summary.status.startup epochs = (%s,%s); want (0,0)", response.Data.Owned.BusSummary.Status.Startup.CacheEpoch, response.Data.Owned.BusSummary.Status.Startup.LiveEpoch)
 		}
-		if reason := response.Data.BusSummary.Status.Startup.Reason; reason != nil {
+		if reason := response.Data.Owned.BusSummary.Status.Startup.Reason; reason != nil {
 			t.Fatalf("bus_summary.status.startup.reason = %q; want null without a startup reason", *reason)
 		}
-		if response.Data.BusSummary.Status.Startup.LastUpdatedAt == "" {
+		if response.Data.Owned.BusSummary.Status.Startup.LastUpdatedAt == "" {
 			t.Fatal("bus_summary.status.startup.last_updated_at empty; want timestamp")
 		}
-		if _, err := time.Parse(time.RFC3339Nano, response.Data.BusSummary.Status.Startup.LastUpdatedAt); err != nil {
+		if _, err := time.Parse(time.RFC3339Nano, response.Data.Owned.BusSummary.Status.Startup.LastUpdatedAt); err != nil {
 			t.Fatalf("bus_summary.status.startup.last_updated_at parse: %v", err)
 		}
-		if response.Data.BusSummary.LastUpdatedAt == "" {
+		if response.Data.Owned.BusSummary.LastUpdatedAt == "" {
 			t.Fatal("bus_summary.last_updated_at empty; want timestamp")
 		}
-		if _, err := time.Parse(time.RFC3339Nano, response.Data.BusSummary.LastUpdatedAt); err != nil {
+		if _, err := time.Parse(time.RFC3339Nano, response.Data.Owned.BusSummary.LastUpdatedAt); err != nil {
 			t.Fatalf("bus_summary.last_updated_at parse: %v", err)
 		}
-		if response.Data.BusSummary.Status.LastUpdatedAt == "" {
+		if response.Data.Owned.BusSummary.Status.LastUpdatedAt == "" {
 			t.Fatal("bus_summary.status.last_updated_at empty; want timestamp")
 		}
-		if _, err := time.Parse(time.RFC3339Nano, response.Data.BusSummary.Status.LastUpdatedAt); err != nil {
+		if _, err := time.Parse(time.RFC3339Nano, response.Data.Owned.BusSummary.Status.LastUpdatedAt); err != nil {
 			t.Fatalf("bus_summary.status.last_updated_at parse: %v", err)
 		}
-		if response.Data.BusSummary.Status.FeatureFlags.LastUpdatedAt == "" {
+		if response.Data.Owned.BusSummary.Status.FeatureFlags.LastUpdatedAt == "" {
 			t.Fatal("bus_summary.status.feature_flags.last_updated_at empty; want timestamp")
 		}
-		if _, err := time.Parse(time.RFC3339Nano, response.Data.BusSummary.Status.FeatureFlags.LastUpdatedAt); err != nil {
+		if _, err := time.Parse(time.RFC3339Nano, response.Data.Owned.BusSummary.Status.FeatureFlags.LastUpdatedAt); err != nil {
 			t.Fatalf("bus_summary.status.feature_flags.last_updated_at parse: %v", err)
 		}
-		if response.Data.BusMessages.Count != 1 || len(response.Data.BusMessages.Items) != 1 {
-			t.Fatalf("bus_messages = %+v; want one wired item", response.Data.BusMessages)
+		if response.Data.Owned.BusMessages.Count != 1 || len(response.Data.Owned.BusMessages.Items) != 1 {
+			t.Fatalf("bus_messages = %+v; want one wired item", response.Data.Owned.BusMessages)
 		}
-		if response.Data.BusMessages.Items[0].Family != "B509" {
-			t.Fatalf("bus_messages.items[0].family = %q; want B509", response.Data.BusMessages.Items[0].Family)
+		if response.Data.Owned.BusMessages.Items[0].Family != "B509" {
+			t.Fatalf("bus_messages.items[0].family = %q; want B509", response.Data.Owned.BusMessages.Items[0].Family)
 		}
 
 		legacyAlias := "bus" + "Admission"
 		legacyCompanion := "companion" + "Target"
 		legacyBody := bytes.NewBufferString(
-			`{"query":"{ bus_summary { status { ` + legacyAlias + ` { state source ` + legacyCompanion + ` reason } } } }"}`,
+			`{"query":"{ ` + busViewField + `(instance: \"primary\") { bus_summary { status { ` + legacyAlias + ` { state source ` + legacyCompanion + ` reason } } } } }"}`,
 		)
 		legacyReq := httptest.NewRequest(http.MethodPost, cfg.GraphQLPath, legacyBody)
 		legacyReq.Header.Set("Content-Type", "application/json")

@@ -8,8 +8,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-
-	graphqlgo "github.com/graphql-go/graphql"
 )
 
 // registerNamesFixturePath is the record of the B524 and B509
@@ -148,23 +146,6 @@ func registerNamesPublished(row registerNamesRow, surface string) [][2]string {
 		}
 	}
 	return out
-}
-
-// registerNamesObjects returns every object of one surface the record names,
-// for its rows and for its unmapped fields.
-func registerNamesObjects(doc registerNamesDoc, surface string) map[string]bool {
-	objects := map[string]bool{}
-	for _, row := range doc.Rows {
-		for _, field := range registerNamesPublished(row, surface) {
-			objects[field[0]] = true
-		}
-	}
-	for _, field := range doc.Unmapped {
-		if object := field.Surfaces[surface]; object != "" {
-			objects[object] = true
-		}
-	}
-	return objects
 }
 
 func loadRegisterNamesDoc(t *testing.T) registerNamesDoc {
@@ -391,29 +372,6 @@ func registerNamesUnmappedErrors(doc registerNamesDoc, published map[string]bool
 	return errs
 }
 
-// registerNamesDescriptionErrors checks the GraphQL description of every
-// B509 field: it states the recorded unit and says provisional exactly when
-// the docs-ebus row carries an open question. descriptions maps object name
-// to field name to description.
-func registerNamesDescriptionErrors(doc registerNamesDoc, descriptions map[string]map[string]string) []string {
-	var errs []string
-	for _, row := range doc.Rows {
-		object := row.Surfaces["graphql"]
-		if row.Service != "B509" || object == "" {
-			continue
-		}
-		description := descriptions[object][row.PublishedName]
-		if row.Unit != "" && !strings.Contains(description, " in "+row.Unit+".") {
-			errs = append(errs, fmt.Sprintf("%s.%s: description %q does not state unit %s", object, row.PublishedName, description, row.Unit))
-		}
-		if strings.Contains(description, "Provisional") != row.Provisional {
-			errs = append(errs, fmt.Sprintf("%s.%s: description %q, provisional %v", object, row.PublishedName, description, row.Provisional))
-		}
-	}
-	sort.Strings(errs)
-	return errs
-}
-
 // registerNamesDocsNameErrors requires the published name to be the docs-ebus
 // name of the register or, for a joined field, the common stem of the
 // docs-ebus names of its two registers.
@@ -434,74 +392,6 @@ func registerNamesDocsNameErrors(id string, row registerNamesRow) []string {
 	return errs
 }
 
-// registerNamesSurfaceErrors checks one surface: every recorded row is
-// published under its recorded name in its recorded object, and no recorded
-// previous_name is published in any recorded object of that surface.
-// published maps object name to the field names that object publishes.
-func registerNamesSurfaceErrors(doc registerNamesDoc, surface string, published map[string]map[string]bool) []string {
-	var errs []string
-	objects := registerNamesObjects(doc, surface)
-	for object := range objects {
-		if published[object] == nil {
-			errs = append(errs, surface+": object "+object+" not found")
-		}
-	}
-	for _, row := range doc.Rows {
-		for _, field := range registerNamesPublished(row, surface) {
-			if !published[field[0]][field[1]] {
-				errs = append(errs, fmt.Sprintf("%s: %s does not publish %s (register %s)", surface, field[0], field[1], registerNamesIdentity(row)))
-			}
-		}
-		for _, retired := range registerNamesRetired(row) {
-			for candidate := range objects {
-				if published[candidate][retired] {
-					errs = append(errs, fmt.Sprintf("%s: %s publishes previous name %s (register %s)", surface, candidate, retired, registerNamesIdentity(row)))
-				}
-			}
-		}
-	}
-	for _, field := range doc.Unmapped {
-		if object := field.Surfaces[surface]; object != "" && !published[object][field.PublishedName] {
-			errs = append(errs, fmt.Sprintf("%s: %s does not publish unmapped field %s", surface, object, field.PublishedName))
-		}
-	}
-	sort.Strings(errs)
-	return errs
-}
-
-func graphqlPublishedFields(t *testing.T, schema graphqlgo.Schema, doc registerNamesDoc) map[string]map[string]bool {
-	t.Helper()
-	published := map[string]map[string]bool{}
-	for name := range registerNamesObjects(doc, "graphql") {
-		object, ok := schema.Type(name).(*graphqlgo.Object)
-		if !ok {
-			continue
-		}
-		fields := map[string]bool{}
-		for field := range object.Fields() {
-			fields[field] = true
-		}
-		published[name] = fields
-	}
-	return published
-}
-
-func graphqlFieldDescriptions(schema graphqlgo.Schema, doc registerNamesDoc) map[string]map[string]string {
-	descriptions := map[string]map[string]string{}
-	for name := range registerNamesObjects(doc, "graphql") {
-		object, ok := schema.Type(name).(*graphqlgo.Object)
-		if !ok {
-			continue
-		}
-		fields := map[string]string{}
-		for field, definition := range object.Fields() {
-			fields[field] = definition.Description
-		}
-		descriptions[name] = fields
-	}
-	return descriptions
-}
-
 func TestRegisterNamesFixtureIsConsistent(t *testing.T) {
 	t.Parallel()
 	doc := loadRegisterNamesDoc(t)
@@ -510,54 +400,8 @@ func TestRegisterNamesFixtureIsConsistent(t *testing.T) {
 	}
 }
 
-func TestGraphQLPublishesDocsEbusRegisterNames(t *testing.T) {
-	t.Parallel()
-	doc := loadRegisterNamesDoc(t)
-	for _, build := range []struct {
-		name   string
-		schema func() (graphqlgo.Schema, error)
-	}{
-		{"query", func() (graphqlgo.Schema, error) { return NewQuerySchema(NewBuilder(nil, nil)) }},
-		{"full", func() (graphqlgo.Schema, error) {
-			return NewSchema(NewBuilder(nil, nil), mutationTestRegistry{}, &mutationTestInvoker{}, nil)
-		}},
-	} {
-		schema, err := build.schema()
-		if err != nil {
-			t.Fatalf("%s schema: %v", build.name, err)
-		}
-		if errs := registerNamesSurfaceErrors(doc, "graphql", graphqlPublishedFields(t, schema, doc)); len(errs) > 0 {
-			t.Fatalf("%s schema:\n%s", build.name, strings.Join(errs, "\n"))
-		}
-		if errs := registerNamesDescriptionErrors(doc, graphqlFieldDescriptions(schema, doc)); len(errs) > 0 {
-			t.Fatalf("%s schema descriptions:\n%s", build.name, strings.Join(errs, "\n"))
-		}
-		for _, row := range doc.Rows {
-			path, ok := map[string]string{
-				"system_state":       "system { state",
-				"system_config":      "system { config",
-				"system_properties":  "system { properties",
-				"circuit_config":     "circuits { config",
-				"boiler_state":       "boiler_status { state",
-				"boiler_config":      "boiler_status { config",
-				"boiler_diagnostics": "boiler_status { diagnostics",
-			}[row.Surfaces["graphql"]]
-			if !ok {
-				t.Fatalf("no query path for GraphQL object %q", row.Surfaces["graphql"])
-			}
-			for _, retired := range registerNamesRetired(row) {
-				query := "{ " + path + " { " + retired + " } } }"
-				if result := graphqlgo.Do(graphqlgo.Params{Schema: schema, RequestString: query}); len(result.Errors) == 0 {
-					t.Errorf("%s schema accepts previous name: %s", build.name, query)
-				}
-			}
-		}
-	}
-}
-
 // TestRegisterNamesCheckersCatchEachMutation varies every field of the
-// recorded identity and of the published name set and requires the checkers
-// to report each change.
+// recorded identity and requires the checkers to report each change.
 func TestRegisterNamesCheckersCatchEachMutation(t *testing.T) {
 	t.Parallel()
 	base := loadRegisterNamesDoc(t)
@@ -599,7 +443,7 @@ func TestRegisterNamesCheckersCatchEachMutation(t *testing.T) {
 		return doc
 	}
 	renamed, exempt, gateway, joined, bounded := -1, -1, -1, -1, -1
-	b509, b509Other, fallback, provisional, plain := -1, -1, -1, -1, -1
+	b509, b509Other, fallback := -1, -1, -1
 	for i, row := range base.Rows {
 		if row.Service == "B509" {
 			switch {
@@ -609,12 +453,6 @@ func TestRegisterNamesCheckersCatchEachMutation(t *testing.T) {
 				b509 = i
 			case b509Other < 0 && row.Unit != "":
 				b509Other = i
-			}
-			if provisional < 0 && row.Provisional && row.Unit != "" {
-				provisional = i
-			}
-			if plain < 0 && !row.Provisional && row.Unit == "" {
-				plain = i
 			}
 			continue
 		}
@@ -636,8 +474,8 @@ func TestRegisterNamesCheckersCatchEachMutation(t *testing.T) {
 	if renamed < 0 || exempt < 0 || gateway < 0 || joined < 0 || bounded < 0 {
 		t.Fatal("fixture needs a renamed row, the exempt row, a row with a previous published name, a joined row and a row with a bound")
 	}
-	if b509 < 0 || b509Other < 0 || fallback < 0 || provisional < 0 || plain < 0 || len(base.Unmapped) < 2 {
-		t.Fatal("fixture needs two B509 rows with a unit, a B509 row with a fallback selector, a provisional B509 row, a B509 row without unit and two unmapped fields")
+	if b509 < 0 || b509Other < 0 || fallback < 0 || len(base.Unmapped) < 2 {
+		t.Fatal("fixture needs two B509 rows with a unit, a B509 row with a fallback selector and two unmapped fields")
 	}
 	otherObject := func(object string) string {
 		for _, row := range base.Rows {
@@ -744,169 +582,6 @@ func TestRegisterNamesCheckersCatchEachMutation(t *testing.T) {
 		mutate(&doc)
 		if len(registerNamesFixtureErrors(doc)) == 0 {
 			t.Errorf("fixture mutation %q not caught", name)
-		}
-	}
-
-	published := func() map[string]map[string]bool {
-		out := map[string]map[string]bool{}
-		for _, row := range base.Rows {
-			for _, field := range registerNamesPublished(row, "graphql") {
-				if out[field[0]] == nil {
-					out[field[0]] = map[string]bool{}
-				}
-				out[field[0]][field[1]] = true
-			}
-		}
-		for _, field := range base.Unmapped {
-			if out[field.Surfaces["graphql"]] == nil {
-				out[field.Surfaces["graphql"]] = map[string]bool{}
-			}
-			out[field.Surfaces["graphql"]][field.PublishedName] = true
-		}
-		return out
-	}
-	if errs := registerNamesSurfaceErrors(base, "graphql", published()); len(errs) != 0 {
-		t.Fatalf("clean published set reported: %v", errs)
-	}
-	row := base.Rows[renamed]
-	var sibling string
-	for _, other := range base.Rows {
-		if other.Surfaces["graphql"] != row.Surfaces["graphql"] {
-			sibling = other.Surfaces["graphql"]
-			break
-		}
-	}
-	surfaceMutations := map[string]func(map[string]map[string]bool){
-		"field back to previous name": func(p map[string]map[string]bool) {
-			delete(p[row.Surfaces["graphql"]], row.PublishedName)
-			p[row.Surfaces["graphql"]][row.PreviousName] = true
-		},
-		"previous name as alias":   func(p map[string]map[string]bool) { p[row.Surfaces["graphql"]][row.PreviousName] = true },
-		"previous name in sibling": func(p map[string]map[string]bool) { p[sibling][row.PreviousName] = true },
-		"field moved to sibling": func(p map[string]map[string]bool) {
-			delete(p[row.Surfaces["graphql"]], row.PublishedName)
-			p[sibling][row.PublishedName] = true
-		},
-		"field dropped": func(p map[string]map[string]bool) { delete(p[row.Surfaces["graphql"]], row.PublishedName) },
-		"exempt field renamed": func(p map[string]map[string]bool) {
-			delete(p[base.Rows[exempt].Surfaces["graphql"]], base.Rows[exempt].PublishedName)
-		},
-		"recorded object missing": func(p map[string]map[string]bool) { delete(p, sibling) },
-		"field back to previous published name": func(p map[string]map[string]bool) {
-			g := base.Rows[gateway]
-			delete(p[g.Surfaces["graphql"]], g.PublishedName)
-			p[g.Surfaces["graphql"]][g.PreviousPublishedName] = true
-		},
-		"previous published name as alias": func(p map[string]map[string]bool) {
-			g := base.Rows[gateway]
-			p[g.Surfaces["graphql"]][g.PreviousPublishedName] = true
-		},
-		"previous published name in sibling": func(p map[string]map[string]bool) {
-			p[sibling][base.Rows[gateway].PreviousPublishedName] = true
-		},
-		"joined register previous name published": func(p map[string]map[string]bool) {
-			j := base.Rows[joined]
-			p[j.Surfaces["graphql"]][j.Join.PreviousName] = true
-		},
-		"bound dropped": func(p map[string]map[string]bool) {
-			b := base.Rows[bounded]
-			delete(p[b.Bound.Surfaces["graphql"]], b.Bound.PublishedName)
-		},
-		"bound back to previous published name": func(p map[string]map[string]bool) {
-			b := base.Rows[bounded]
-			delete(p[b.Bound.Surfaces["graphql"]], b.Bound.PublishedName)
-			p[b.Bound.Surfaces["graphql"]][b.Bound.PreviousPublishedName] = true
-		},
-		"bound previous published name as alias": func(p map[string]map[string]bool) {
-			b := base.Rows[bounded]
-			p[b.Bound.Surfaces["graphql"]][b.Bound.PreviousPublishedName] = true
-		},
-	}
-	for name, mutate := range surfaceMutations {
-		p := published()
-		mutate(p)
-		if len(registerNamesSurfaceErrors(base, "graphql", p)) == 0 {
-			t.Errorf("surface mutation %q not caught", name)
-		}
-	}
-
-	// B509 rows and unmapped fields on a surface.
-	b := base.Rows[b509]
-	u := base.Unmapped[0]
-	b509Mutations := map[string]func(map[string]map[string]bool){
-		"B509 field back to previous published name": func(p map[string]map[string]bool) {
-			delete(p[b.Surfaces["graphql"]], b.PublishedName)
-			p[b.Surfaces["graphql"]][b.PreviousPublishedName] = true
-		},
-		"B509 previous published name as alias": func(p map[string]map[string]bool) { p[b.Surfaces["graphql"]][b.PreviousPublishedName] = true },
-		"B509 previous published name in sibling": func(p map[string]map[string]bool) {
-			p[base.Rows[renamed].Surfaces["graphql"]][b.PreviousPublishedName] = true
-		},
-		"B509 field dropped":     func(p map[string]map[string]bool) { delete(p[b.Surfaces["graphql"]], b.PublishedName) },
-		"unmapped field dropped": func(p map[string]map[string]bool) { delete(p[u.Surfaces["graphql"]], u.PublishedName) },
-		"unmapped field renamed": func(p map[string]map[string]bool) {
-			delete(p[u.Surfaces["graphql"]], u.PublishedName)
-			p[u.Surfaces["graphql"]][strings.TrimSuffix(u.PublishedName, "_c")] = true
-		},
-		"unmapped object missing": func(p map[string]map[string]bool) { delete(p, u.Surfaces["graphql"]) },
-	}
-	for name, mutate := range b509Mutations {
-		p := published()
-		mutate(p)
-		if len(registerNamesSurfaceErrors(base, "graphql", p)) == 0 {
-			t.Errorf("B509 surface mutation %q not caught", name)
-		}
-	}
-
-	// GraphQL descriptions: unit and provisional marker.
-	descriptions := func() map[string]map[string]string {
-		out := map[string]map[string]string{}
-		for _, row := range base.Rows {
-			object := row.Surfaces["graphql"]
-			if row.Service != "B509" || object == "" {
-				continue
-			}
-			if out[object] == nil {
-				out[object] = map[string]string{}
-			}
-			text := "Value"
-			if row.Unit != "" {
-				text += " in " + row.Unit + "."
-			}
-			if row.Provisional {
-				text += " Provisional name."
-			}
-			out[object][row.PublishedName] = text
-		}
-		return out
-	}
-	if errs := registerNamesDescriptionErrors(base, descriptions()); len(errs) != 0 {
-		t.Fatalf("clean descriptions reported: %v", errs)
-	}
-	pr, pl := base.Rows[provisional], base.Rows[plain]
-	descriptionMutations := map[string]func(*registerNamesDoc, map[string]map[string]string){
-		"unit dropped from description": func(_ *registerNamesDoc, d map[string]map[string]string) {
-			d[b.Surfaces["graphql"]][b.PublishedName] = "Value."
-		},
-		"recorded unit changed": func(doc *registerNamesDoc, _ map[string]map[string]string) { doc.Rows[b509].Unit = "m" + b.Unit },
-		"provisional marker dropped": func(_ *registerNamesDoc, d map[string]map[string]string) {
-			d[pr.Surfaces["graphql"]][pr.PublishedName] = "Value in " + pr.Unit + "."
-		},
-		"provisional marker on a settled name": func(_ *registerNamesDoc, d map[string]map[string]string) {
-			d[pl.Surfaces["graphql"]][pl.PublishedName] = "Value. Provisional name."
-		},
-		"provisional flag dropped": func(doc *registerNamesDoc, _ map[string]map[string]string) { doc.Rows[provisional].Provisional = false },
-		"provisional flag added":   func(doc *registerNamesDoc, _ map[string]map[string]string) { doc.Rows[plain].Provisional = true },
-		"description missing": func(_ *registerNamesDoc, d map[string]map[string]string) {
-			delete(d[pr.Surfaces["graphql"]], pr.PublishedName)
-		},
-	}
-	for name, mutate := range descriptionMutations {
-		doc := clone()
-		d := descriptions()
-		mutate(&doc, d)
-		if len(registerNamesDescriptionErrors(doc, d)) == 0 {
-			t.Errorf("description mutation %q not caught", name)
 		}
 	}
 }
@@ -1054,39 +729,6 @@ func registerNamesPendingErrors(pending []registerNamesPending, differences map[
 	return errs
 }
 
-// registerNamesFieldCoverageErrors requires field_registers to record exactly
-// the fields each recorded object publishes. published maps object name to
-// the field names that object publishes.
-func registerNamesFieldCoverageErrors(doc registerNamesDoc, published map[string]map[string]bool) []string {
-	var errs []string
-	recorded := map[string]map[string]bool{}
-	for _, field := range doc.Fields {
-		if recorded[field.Object] == nil {
-			recorded[field.Object] = map[string]bool{}
-		}
-		recorded[field.Object][field.PublishedName] = true
-	}
-	for object := range registerNamesFieldGroups {
-		fields, ok := published[object]
-		if !ok {
-			errs = append(errs, "object "+object+" not found")
-			continue
-		}
-		for name := range fields {
-			if !recorded[object][name] {
-				errs = append(errs, object+"."+name+" published but not recorded")
-			}
-		}
-		for name := range recorded[object] {
-			if !fields[name] {
-				errs = append(errs, object+"."+name+" recorded but not published")
-			}
-		}
-	}
-	sort.Strings(errs)
-	return errs
-}
-
 func TestRegisterNamesFieldRegistersAreConsistent(t *testing.T) {
 	t.Parallel()
 	doc := loadRegisterNamesDoc(t)
@@ -1095,45 +737,10 @@ func TestRegisterNamesFieldRegistersAreConsistent(t *testing.T) {
 	}
 }
 
-func TestGraphQLFieldRegistersRecordEveryPublishedField(t *testing.T) {
-	t.Parallel()
-	doc := loadRegisterNamesDoc(t)
-	for _, build := range []struct {
-		name   string
-		schema func() (graphqlgo.Schema, error)
-	}{
-		{"query", func() (graphqlgo.Schema, error) { return NewQuerySchema(NewBuilder(nil, nil)) }},
-		{"full", func() (graphqlgo.Schema, error) {
-			return NewSchema(NewBuilder(nil, nil), mutationTestRegistry{}, &mutationTestInvoker{}, nil)
-		}},
-	} {
-		schema, err := build.schema()
-		if err != nil {
-			t.Fatalf("%s schema: %v", build.name, err)
-		}
-		published := map[string]map[string]bool{}
-		for name := range registerNamesFieldGroups {
-			object, ok := schema.Type(name).(*graphqlgo.Object)
-			if !ok {
-				continue
-			}
-			fields := map[string]bool{}
-			for field := range object.Fields() {
-				fields[field] = true
-			}
-			published[name] = fields
-		}
-		if errs := registerNamesFieldCoverageErrors(doc, published); len(errs) > 0 {
-			t.Fatalf("%s schema:\n%s", build.name, strings.Join(errs, "\n"))
-		}
-	}
-}
-
 // TestRegisterNamesFieldCheckersCatchEachMutation varies every column of a
 // field_registers entry (object, published name, opcode, group, register,
 // docs-ebus name, derived registers and reason), every column of a pending
-// entry (object, published name, docs-ebus name) and the published field set,
-// and requires the checkers to report each change.
+// entry (object, published name, docs-ebus name), and requires the checkers to report each change.
 func TestRegisterNamesFieldCheckersCatchEachMutation(t *testing.T) {
 	t.Parallel()
 	base := registerNamesWithPendingField(t, loadRegisterNamesDoc(t))
@@ -1260,40 +867,6 @@ func TestRegisterNamesFieldCheckersCatchEachMutation(t *testing.T) {
 	renamed.Pending = kept
 	if errs := registerNamesFieldErrors(renamed); len(errs) != 0 {
 		t.Errorf("renamed field with its pending entry removed reported: %v", errs)
-	}
-
-	published := func() map[string]map[string]bool {
-		out := map[string]map[string]bool{}
-		for _, field := range base.Fields {
-			if out[field.Object] == nil {
-				out[field.Object] = map[string]bool{}
-			}
-			out[field.Object][field.PublishedName] = true
-		}
-		return out
-	}
-	if errs := registerNamesFieldCoverageErrors(base, published()); len(errs) != 0 {
-		t.Fatalf("clean published set reported: %v", errs)
-	}
-	coverageMutations := map[string]func(map[string]map[string]bool){
-		"field added":   func(m map[string]map[string]bool) { m[p.Object]["new_field"] = true },
-		"field dropped": func(m map[string]map[string]bool) { delete(m[p.Object], p.PublishedName) },
-		"field renamed": func(m map[string]map[string]bool) {
-			delete(m[p.Object], p.PublishedName)
-			m[p.Object][p.DocsEbusName] = true
-		},
-		"field moved": func(m map[string]map[string]bool) {
-			delete(m[p.Object], p.PublishedName)
-			m[other(p.Object)][p.PublishedName] = true
-		},
-		"object missing": func(m map[string]map[string]bool) { delete(m, s.Object) },
-	}
-	for name, mutate := range coverageMutations {
-		m := published()
-		mutate(m)
-		if len(registerNamesFieldCoverageErrors(base, m)) == 0 {
-			t.Errorf("coverage mutation %q not caught", name)
-		}
 	}
 }
 

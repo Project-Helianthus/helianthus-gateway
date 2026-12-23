@@ -5,24 +5,11 @@ import (
 
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
-	graphqlgo "github.com/graphql-go/graphql"
 )
 
-func TestIssue946VaillantRegulatorCapabilityMCPGraphQLParityAndSnapshot(t *testing.T) {
+func TestIssue946VaillantRegulatorCapabilityMCPSnapshot(t *testing.T) {
 	provider := graphql.NewLiveSemanticProvider()
 	provider.SetVaillantRegulatorCapability(graphql.VaillantRegulatorCapabilityPresent)
-
-	builder := graphql.NewBuilder(nil, nil)
-	builder.SetSemanticProvider(provider)
-	schema, err := graphql.NewQuerySchema(builder)
-	if err != nil {
-		t.Fatalf("NewQuerySchema() error: %v", err)
-	}
-	result := graphqlgo.Do(graphqlgo.Params{Schema: schema, RequestString: `{ vaillant_regulator_capability }`})
-	if len(result.Errors) != 0 {
-		t.Fatalf("GraphQL errors = %v", result.Errors)
-	}
-	graphQLCapability := result.Data.(map[string]any)["vaillant_regulator_capability"]
 
 	server, err := mcp.NewServer(emptyMCPRegistry{}, nil)
 	if err != nil {
@@ -31,8 +18,8 @@ func TestIssue946VaillantRegulatorCapabilityMCPGraphQLParityAndSnapshot(t *testi
 	server.SetStatusProvider(newMCPRuntimeStatusProvider(provider, nil))
 	live := mcpCallToolEnvelope(t, server.Handler(), "ebus_v1_runtime_status_get", `{}`)
 	liveData := live["data"].(map[string]any)
-	if got := liveData["vaillant_regulator_capability"]; got != graphQLCapability {
-		t.Fatalf("MCP capability = %#v; GraphQL = %#v", got, graphQLCapability)
+	if got := liveData["vaillant_regulator_capability"]; got != "PRESENT" {
+		t.Fatalf("MCP capability = %#v; want PRESENT", got)
 	}
 
 	captured := mcpCallToolEnvelope(t, server.Handler(), "ebus_v1_snapshot_capture", `{}`)
@@ -62,8 +49,8 @@ func TestIssue946VaillantRegulatorCapabilityInvalidProviderValueFailsClosed(t *t
 
 // issue946ExternalCapabilityProvider simulates an additive provider owned by a
 // consumer outside the live semantic publisher. Its value is deliberately not
-// pre-normalized, so the public GraphQL and MCP boundaries must each preserve
-// their documented fail-closed contract.
+// pre-normalized, so the public MCP boundary must preserve its documented
+// fail-closed contract.
 type issue946ExternalCapabilityProvider struct {
 	graphql.SemanticProvider
 	capability graphql.VaillantRegulatorCapability
@@ -73,7 +60,7 @@ func (provider issue946ExternalCapabilityProvider) VaillantRegulatorCapability()
 	return provider.capability
 }
 
-func TestIssue946VaillantRegulatorCapabilityMCPGraphQLParityForExternalProviderValues(t *testing.T) {
+func TestIssue946VaillantRegulatorCapabilityMCPForExternalProviderValues(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		capability graphql.VaillantRegulatorCapability
@@ -90,21 +77,6 @@ func TestIssue946VaillantRegulatorCapabilityMCPGraphQLParityForExternalProviderV
 				SemanticProvider: graphql.NewLiveSemanticProvider(),
 				capability:       tc.capability,
 			}
-			builder := graphql.NewBuilder(nil, nil)
-			builder.SetSemanticProvider(provider)
-			schema, err := graphql.NewQuerySchema(builder)
-			if err != nil {
-				t.Fatalf("NewQuerySchema() error: %v", err)
-			}
-			result := graphqlgo.Do(graphqlgo.Params{Schema: schema, RequestString: `{ vaillant_regulator_capability }`})
-			if len(result.Errors) != 0 {
-				t.Fatalf("GraphQL errors = %v", result.Errors)
-			}
-			graphQLCapability := result.Data.(map[string]any)["vaillant_regulator_capability"]
-			if graphQLCapability != tc.want {
-				t.Fatalf("GraphQL capability = %#v; want %q", graphQLCapability, tc.want)
-			}
-
 			server, err := mcp.NewServer(emptyMCPRegistry{}, nil)
 			if err != nil {
 				t.Fatalf("mcp.NewServer() error: %v", err)
@@ -113,9 +85,6 @@ func TestIssue946VaillantRegulatorCapabilityMCPGraphQLParityForExternalProviderV
 			mcpCapability := mcpCallToolEnvelope(t, server.Handler(), "ebus_v1_runtime_status_get", `{}`)["data"].(map[string]any)["vaillant_regulator_capability"]
 			if mcpCapability != tc.want {
 				t.Fatalf("MCP capability = %#v; want %q", mcpCapability, tc.want)
-			}
-			if mcpCapability != graphQLCapability {
-				t.Fatalf("MCP capability = %#v; GraphQL = %#v", mcpCapability, graphQLCapability)
 			}
 		})
 	}
@@ -127,19 +96,6 @@ type issue946LegacySemanticProvider struct {
 
 func TestIssue946VaillantRegulatorCapabilityOptionalProviderFailsClosed(t *testing.T) {
 	legacy := issue946LegacySemanticProvider{SemanticProvider: graphql.NewLiveSemanticProvider()}
-	builder := graphql.NewBuilder(nil, nil)
-	builder.SetSemanticProvider(legacy)
-	schema, err := graphql.NewQuerySchema(builder)
-	if err != nil {
-		t.Fatalf("NewQuerySchema() error: %v", err)
-	}
-	result := graphqlgo.Do(graphqlgo.Params{Schema: schema, RequestString: `{ vaillant_regulator_capability }`})
-	if len(result.Errors) != 0 {
-		t.Fatalf("GraphQL errors = %v", result.Errors)
-	}
-	if got := result.Data.(map[string]any)["vaillant_regulator_capability"]; got != "UNKNOWN" {
-		t.Fatalf("legacy GraphQL capability = %#v; want UNKNOWN", got)
-	}
 	server, err := mcp.NewServer(emptyMCPRegistry{}, nil)
 	if err != nil {
 		t.Fatalf("mcp.NewServer() error: %v", err)

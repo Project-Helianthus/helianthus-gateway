@@ -1,11 +1,6 @@
 package graphql
 
 import (
-	"context"
-	"encoding/json"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -44,7 +39,7 @@ func TestEncodeSystemConfigValueForControllerDHWBivalence(t *testing.T) {
 		{"unknown identity accepts 0", vaillantsystem.B524ControllerIdentity{}, "0", false, ""},
 	}
 	for _, tc := range cases {
-		payload, spec, bound, err := systemconfig.EncodeSystemConfigValueForController(SystemConfigFieldDHWBivalencePoint, tc.value, tc.id)
+		payload, spec, bound, err := systemconfig.EncodeSystemConfigValueForController(systemconfig.SystemConfigFieldDHWBivalencePoint, tc.value, tc.id)
 		if bound == nil {
 			t.Fatalf("%s: bound = nil; want the active bound for dhw_outdoor_bivalence_temperature_limit", tc.name)
 		}
@@ -103,172 +98,19 @@ func TestEncodeSystemConfigValueForControllerKeepsOtherSystemNumbers(t *testing.
 			}
 		}
 	}
-	if got := systemConfigFieldSpecs["heating_outdoor_bivalence_temperature_limit"]; got.min != -20 || got.max != 30 {
+	if got := systemconfig.SystemConfigFieldSpecs()["heating_outdoor_bivalence_temperature_limit"]; got.Min != -20 || got.Max != 30 {
 		t.Fatalf("heating_outdoor_bivalence_temperature_limit spec changed: %+v", got)
 	}
 }
 
 func TestSystemConfigFieldSpecDefaultIsConservative(t *testing.T) {
-	// EncodeSystemConfigValue has no identity; it must never be wider than the
+	// systemconfig.EncodeSystemConfigValue has no identity; it must never be wider than the
 	// unmatched policy.
-	if _, _, err := EncodeSystemConfigValue(SystemConfigFieldDHWBivalencePoint, "51"); err == nil {
+	if _, _, err := systemconfig.EncodeSystemConfigValue(systemconfig.SystemConfigFieldDHWBivalencePoint, "51"); err == nil {
 		t.Fatal("identity-free encode accepted 51; want the released -20..50 default")
 	}
-	if _, _, err := EncodeSystemConfigValue(SystemConfigFieldDHWBivalencePoint, "50"); err != nil {
+	if _, _, err := systemconfig.EncodeSystemConfigValue(systemconfig.SystemConfigFieldDHWBivalencePoint, "50"); err != nil {
 		t.Fatalf("identity-free encode rejected 50: %v", err)
-	}
-}
-
-func TestApplyConfigMutationDHWBivalenceRejectsOutOfBoundBeforeInvoke(t *testing.T) {
-	reg := mutationTestRegistry{
-		entries: map[byte]registry.DeviceEntry{
-			0x15: testControllerEntryWithMethods(mutationSetExtRegisterMethod, mutationGetExtRegisterMethod),
-		},
-		order: []byte{0x15},
-	}
-	for _, value := range []string{"51", "50.5", "-21"} {
-		invoker := &mutationTestInvoker{}
-		result := ApplyConfigMutation(context.Background(), reg, invoker, 0x7F, true, SystemConfigFieldDHWBivalencePoint, value, systemConfigFieldSpecs, &ConfigBound{ControllerAddress: 0x15, MinC: -20, MaxC: 50, Source: ConfigBoundSourceUnmatchedPolicy, Reason: ConfigBoundReasonUnknownProfile})
-		if result.Success {
-			t.Errorf("value %s: success = true; want rejection", value)
-		}
-		if !strings.Contains(result.Error, "unmatched") || !strings.Contains(result.Error, "[-20, 50]") {
-			t.Errorf("value %s: error = %q; want the unmatched policy bound named", value, result.Error)
-		}
-		if len(invoker.calls) != 0 {
-			t.Errorf("value %s: invoker calls = %d; want 0 before any bus write", value, len(invoker.calls))
-		}
-	}
-
-	invoker := &mutationTestInvoker{}
-	_ = ApplyConfigMutation(context.Background(), reg, invoker, 0x7F, true, SystemConfigFieldDHWBivalencePoint, "50", systemConfigFieldSpecs, &ConfigBound{ControllerRegistryIdentity: systemconfig.CaptureBoundRegistryIdentity(reg, 0x15), ControllerAddress: 0x15, MinC: -20, MaxC: 50, Source: ConfigBoundSourceUnmatchedPolicy})
-	if len(invoker.calls) == 0 {
-		t.Fatal("in-bound value 50 never reached the invoker")
-	}
-}
-
-func TestSystemQueryExposesDHWBivalenceBound(t *testing.T) {
-	for _, active := range []ConfigBound{
-		{MinC: -20, MaxC: 50, Source: ConfigBoundSourceUnmatchedPolicy, Reason: ConfigBoundReasonUnknownProfile},
-		systemconfig.ResolveDHWBivalenceBound(boundTestBASV0),
-	} {
-		t.Run(active.Source, func(t *testing.T) {
-			provider := NewLiveSemanticProvider()
-			value := 5.0
-			provider.SetSystem(&SystemStatus{Config: SystemConfig{
-				DhwBivalencePoint: &value,
-				DhwBivalenceBound: &active,
-			}})
-			builder := NewBuilder(registry.NewDeviceRegistry(nil), nil)
-			builder.SetSemanticProvider(provider)
-			handler, err := NewHandler(builder)
-			if err != nil {
-				t.Fatalf("NewHandler error = %v", err)
-			}
-			query := `{ system { config { dhw_outdoor_bivalence_temperature_limit dhw_outdoor_bivalence_temperature_limit_bound { min_c max_c source reason profile narrowed_only } alias_bound: dhw_outdoor_bivalence_temperature_limit_bound { min_c max_c source narrowed_only } } } }`
-			body, _ := json.Marshal(map[string]string{"query": query})
-			req := httptest.NewRequest(http.MethodPost, "/graphql", strings.NewReader(string(body)))
-			req.Header.Set("Content-Type", "application/json")
-			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, req)
-			if rec.Code != http.StatusOK {
-				t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
-			}
-			var response struct {
-				Data struct {
-					System struct {
-						Config struct {
-							DhwBivalencePoint      float64 `json:"dhw_outdoor_bivalence_temperature_limit"`
-							DhwBivalencePointBound struct {
-								NarrowedOnly *bool   `json:"narrowed_only"`
-								MinC         float64 `json:"min_c"`
-								MaxC         float64 `json:"max_c"`
-								Source       string  `json:"source"`
-								Reason       *string `json:"reason"`
-								Profile      *string `json:"profile"`
-							} `json:"dhw_outdoor_bivalence_temperature_limit_bound"`
-							Snake struct {
-								NarrowedOnly *bool   `json:"narrowed_only"`
-								MinC         float64 `json:"min_c"`
-								MaxC         float64 `json:"max_c"`
-								Source       string  `json:"source"`
-							} `json:"alias_bound"`
-						} `json:"config"`
-					} `json:"system"`
-				} `json:"data"`
-				Errors []any `json:"errors"`
-			}
-			if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || len(response.Errors) != 0 {
-				t.Fatalf("response err=%v errors=%v body=%s", err, response.Errors, rec.Body.String())
-			}
-			bound := response.Data.System.Config.DhwBivalencePointBound
-			if bound.MinC != active.MinC || bound.MaxC != active.MaxC || bound.Source != active.Source || bound.NarrowedOnly == nil || *bound.NarrowedOnly != active.NarrowedOnly {
-				t.Fatalf("dhw_outdoor_bivalence_temperature_limit_bound = %+v; want %+v", bound, active)
-			}
-			if (active.Reason == "" && bound.Reason != nil) || (active.Reason != "" && (bound.Reason == nil || *bound.Reason != active.Reason)) ||
-				(active.Profile == "" && bound.Profile != nil) || (active.Profile != "" && (bound.Profile == nil || *bound.Profile != active.Profile)) {
-				t.Fatalf("reason/profile = %v/%v; want %+v", bound.Reason, bound.Profile, active)
-			}
-			snake := response.Data.System.Config.Snake
-			if response.Data.System.Config.DhwBivalencePoint != 5 || snake.MinC != active.MinC || snake.MaxC != active.MaxC || snake.Source != active.Source || snake.NarrowedOnly == nil || *snake.NarrowedOnly != active.NarrowedOnly {
-				t.Fatalf("config = %+v; want value 5 and the snake_case alias to match", response.Data.System.Config)
-			}
-		})
-	}
-}
-
-func TestNumericConfigNonFiniteRejectedBeforeInvoke(t *testing.T) {
-	reg := mutationTestRegistry{
-		entries: map[byte]registry.DeviceEntry{
-			0x15: testControllerEntryWithMethods(mutationSetExtRegisterMethod, mutationGetExtRegisterMethod),
-		},
-		order: []byte{0x15},
-	}
-	for _, scope := range []struct {
-		name, mutation string
-		specs          map[string]configFieldSpec
-	}{
-		{"system", "set_system_config", systemConfigFieldSpecs},
-		{"circuit", "set_circuit_config", circuitConfigFieldSpecs},
-		{"zone", "set_zone_config", zoneConfigFieldSpecs},
-	} {
-		for field, spec := range scope.specs {
-			if spec.valueType != configValueFloat32 && spec.valueType != configValueUint16 {
-				continue
-			}
-			for _, value := range []string{"NaN", "Inf", "-Inf"} {
-				t.Run(scope.name+"/"+field+"/"+value, func(t *testing.T) {
-					// The registry/invoker system adapter used outside GraphQL.
-					invoker := &mutationTestInvoker{}
-					var result ConfigMutationResult
-					if scope.name == "system" {
-						result = ApplyConfigMutation(context.Background(), reg, invoker, 0x7F, true, field, value, scope.specs, &ConfigBound{ControllerAddress: 0x15, MinC: -20, MaxC: 50, Source: ConfigBoundSourceUnmatchedPolicy})
-					} else {
-						result = applyConfigMutation(context.Background(), reg, invoker, 0x7F, true, spec, 0x00, value)
-					}
-					if result.Success || !strings.Contains(result.Error, "must be finite") || len(invoker.calls) != 0 {
-						t.Fatalf("registry result=%+v invokes=%d; want non-finite rejection and zero invokes/writes", result, len(invoker.calls))
-					}
-
-					index := ""
-					if scope.name != "system" {
-						index = "index: 0, "
-					}
-					query := fmt.Sprintf(`mutation { %s(%sfield: %q, value: %q) { success error } }`, scope.mutation, index, field, value)
-					schema := buildMutationSchema(t, reg, invoker, nil, nil)
-					if scope.name == "system" {
-						schema = buildMutationSchemaForM13(t, reg, invoker, func() *ConfigBound {
-							return &ConfigBound{ControllerAddress: 0x15, MinC: -20, MaxC: 50, Source: ConfigBoundSourceUnmatchedPolicy}
-						})
-					}
-					data := executeMutation(t, schema, query)
-					payload, ok := data[scope.mutation].(map[string]any)
-					if !ok || payload["success"] != false || !strings.Contains(fmt.Sprint(payload["error"]), "must be finite") || len(invoker.calls) != 0 {
-						t.Fatalf("GraphQL result=%v invokes=%d; want non-finite rejection and zero invokes/writes", data, len(invoker.calls))
-					}
-				})
-			}
-		}
 	}
 }
 
@@ -300,14 +142,8 @@ func TestDHWBivalenceBoundRegistrySnapshotConcurrentRegister(t *testing.T) {
 			t.Fatalf("incoherent controller snapshot: %+v", identity)
 		}
 		bound := systemconfig.ResolveDHWBivalenceBound(identity)
-		if bound != (ConfigBound{MinC: -20, MaxC: 50, Source: ConfigBoundSourceUnmatchedPolicy, Reason: ConfigBoundReasonUnknownProfile}) {
+		if bound != (ConfigBound{MinC: -20, MaxC: 50, Source: systemconfig.ConfigBoundSourceUnmatchedPolicy, Reason: systemconfig.ConfigBoundReasonUnknownProfile}) {
 			t.Fatalf("bound = %+v; want conservative unmatched policy", bound)
-		}
-		bound.ControllerAddress = 0x15
-		invoker := &mutationTestInvoker{}
-		result := ApplyConfigMutation(context.Background(), reg, invoker, 0x7F, true, SystemConfigFieldDHWBivalencePoint, "51", systemConfigFieldSpecs, &bound)
-		if result.Success || !strings.Contains(result.Error, "conservative policy bound [-20, 50]") || len(invoker.calls) != 0 {
-			t.Fatalf("fallback bound validation: result=%+v calls=%d", result, len(invoker.calls))
 		}
 	}
 }

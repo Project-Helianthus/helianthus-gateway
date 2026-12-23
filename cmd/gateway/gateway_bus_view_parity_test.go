@@ -51,7 +51,6 @@ type referenceBusProvider struct {
 	graphqlBusObservabilityProviderAdapter
 	busReads, identificationReads atomic.Int32
 	omitCadence                   bool
-	afterCapture                  func()
 }
 
 type recordedBusDocuments struct {
@@ -164,11 +163,7 @@ func (provider *referenceBusProvider) Snapshot() graphql.BusObservabilitySnapsho
 
 func (provider *referenceBusProvider) IdentificationEvidence() graphql.IdentificationEvidenceSnapshot {
 	provider.identificationReads.Add(1)
-	snapshot := provider.graphqlBusObservabilityProviderAdapter.IdentificationEvidence()
-	if provider.afterCapture != nil {
-		provider.afterCapture()
-	}
-	return snapshot
+	return provider.graphqlBusObservabilityProviderAdapter.IdentificationEvidence()
 }
 
 // newReferenceCollector chains the gateway's former collector on cfg. It is the
@@ -220,75 +215,48 @@ func (observer *referenceWatchObserver) Observe(key gatewaycore.WatchKey) gatewa
 	return miss
 }
 
-// The reference collector keeps the public request contract that the owning
-// instance is compared with: one capture per request, projections, absent and
-// partial status, host status and raw evidence.
-func TestReferenceBusRequests(t *testing.T) {
+// The status block of the view is the host's own: absent parts stay absent, and
+// a stabilized admission is not replaced by one unstable observation.
+func TestBusViewAnswersTheHostStatus(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	t.Cleanup(cancel)
+	site := newOwnedBusSite(t, ctx)
 	cfg := gatewaycore.DefaultConfig()
 	cfg.TransportConfig.Protocol = gatewaycore.TransportENS
 	cfg.BroadcastListen = true
-	cfg.ScanOnStart = false
-	cfg.SemanticCachePath = ""
 	cfg.SemanticStateInterval = 7 * time.Minute
-	cfg.ObserveFirstRecentMessageCapacity = 8
-	cfg.ObserveFirstPeriodicityCapacity = 4
 
 	store := gatewaycore.NewBusObservabilityStore(cfg)
 	t.Cleanup(func() { _ = store.Close() })
-	emptyEvidence := gatewaycore.NewIdentificationEvidenceStore(nil)
-	store.SetLentIdentificationEvidence(emptyEvidence)
-	builder := graphql.NewBuilder(emptyMCPRegistry{}, nil)
 	provider := &referenceBusProvider{
 		graphqlBusObservabilityProviderAdapter: graphqlBusObservabilityProviderAdapter{store: store},
 		omitCadence:                            true,
 	}
-	builder.SetBusObservabilityProvider(provider)
-
-	handler, _, _, err := newHTTPControlPlaneGraphQLHandlers(builder, graphql.NewBroadcastHub(nil), func() (mcp.Registry, mcp.Invoker) {
-		return emptyMCPRegistry{}, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	read := func(limit int) map[string]any {
+	handler := newBusViewHandler(t, site.host, provider)
+	read := func() map[string]any {
 		t.Helper()
-		var argument string
-		if limit != 0 {
-			argument = fmt.Sprintf("(limit: %d)", limit)
-		}
-		selections := fmt.Sprintf(busSelections, argument, argument, argument)
 		busReads, evidenceReads := provider.busReads.Load(), provider.identificationReads.Load()
-		data, errors := runBusQuery(t, ctx, handler, "{ "+selections+" }")
-		if len(errors) != 0 {
-			t.Fatalf("query errors: %s", errors)
+		data := queryBusView(t, ctx, handler, fmt.Sprintf(busSelections, "", "", ""))
+		// One read of both providers opens the observation and one closes it.
+		if buses, identities := provider.busReads.Load()-busReads, provider.identificationReads.Load()-evidenceReads; buses != 2 || identities != 2 {
+			t.Fatalf("provider calls per request = (%d, %d), want (2, 2)", buses, identities)
 		}
-		if buses, identities := provider.busReads.Load()-busReads, provider.identificationReads.Load()-evidenceReads; buses != 1 || identities != 1 {
-			t.Fatalf("provider calls per request = (%d, %d), want (1, 1)", buses, identities)
+		status := data["bus_summary"].(map[string]any)["status"].(map[string]any)
+		for _, list := range []string{"bus_messages", "bus_periodicity"} {
+			if got := data[list].(map[string]any)["status"]; !reflect.DeepEqual(got, status) {
+				t.Fatalf("%s status %v differs from the summary status %v", list, got, status)
+			}
 		}
-		return data
+		return status
 	}
 
-	empty := read(0)
-	status := empty["bus_summary"].(map[string]any)["status"].(map[string]any)
+	status := read()
 	if status["publisher_cadence_sec"] != float64(0) || status["publisher_cadence_source"] != "" ||
 		status["bus_admission"] != nil || status["startup"] != nil {
 		t.Fatalf("missing status fields were synthesized: %v", status)
 	}
-	checkBusListCounts(t, empty, 0, 0, 0, 0)
 
 	at := *store.Snapshot().Summary.LastUpdatedAt
-	for i, secondary := range []byte{4, 5} {
-		for n := 0; n < 2; n++ {
-			observedAt := at.Add(time.Duration(i*2+n+1) * time.Second)
-			store.OnPassiveClassifiedEvent(testPassiveTransactionEvent(observedAt, 0x10, 0x08, 0x07, secondary))
-		}
-	}
-	evidence := identificationEvidenceFixture(t)
-	store.SetLentIdentificationEvidence(evidence)
-	retainedEvidence := evidence.Snapshot()
 	store.SetAdmissionStabilityWindow(gatewaycore.NewAdmissionStabilityWindow(0))
 	if store.RecordBusAdmissionTransition("active", 0x7f, 0x08, "active_probe_passed") ||
 		!store.RecordBusAdmissionTransition("active", 0x7f, 0x08, "active_probe_passed") {
@@ -298,20 +266,7 @@ func TestReferenceBusRequests(t *testing.T) {
 		return &gatewaycore.BusObservabilityStartup{Phase: "LIVE_READY", CacheEpoch: 17, LiveEpoch: 29, LastUpdatedAt: &at}
 	})
 	provider.omitCadence = false
-
-	// Change the host after it provides the first root's records. All other
-	// roots in this operation must use that capture.
-	var changed atomic.Bool
-	provider.afterCapture = func() {
-		if changed.CompareAndSwap(false, true) {
-			store.OnPassiveClassifiedEvent(testPassiveTransactionEvent(at.Add(5*time.Second), 0x10, 0x08, 0x07, 6))
-			store.SetLentIdentificationEvidence(emptyEvidence)
-			store.RecordBusAdmissionTransition("degraded", 0x7f, 0x08, "operator_action_required")
-		}
-	}
-	data := read(1)
-	checkBusListCounts(t, data, 1, 4, 2, 4)
-	status = data["bus_summary"].(map[string]any)["status"].(map[string]any)
+	status = read()
 	startup := status["startup"].(map[string]any)
 	admission := status["bus_admission"].(map[string]any)["source_selection"].(map[string]any)
 	if status["publisher_cadence_sec"] != float64(420) || status["publisher_cadence_source"] != "config.semantic_state_interval" ||
@@ -319,34 +274,39 @@ func TestReferenceBusRequests(t *testing.T) {
 		admission["state"] != "active" || admission["selected_source"] != float64(0x7f) || admission["companion_target"] != float64(0x08) {
 		t.Fatalf("host startup, cadence or admission missing: %v", status)
 	}
-	limitedEvidence := data["bus_identification_evidence"].(map[string]any)["items"].([]any)[0].(map[string]any)
-	if limitedEvidence["address"] != float64(8) || limitedEvidence["sequence"] != float64(4) ||
-		limitedEvidence["request_hex"] != "7108070400" || limitedEvidence["response_hex"] != "04b5080001" {
-		t.Fatalf("identification limit or raw shape drifted: %v", limitedEvidence)
-	}
-	provider.afterCapture = nil
 
-	before := store.Snapshot()
-	next := read(0)
-	checkBusListCounts(t, next, 0, 5, 3, 0)
-	store.SetLentIdentificationEvidence(evidence)
-	checkBusListCounts(t, read(10), 10, 5, 3, 4)
-	if got := next["bus_summary"].(map[string]any)["status"].(map[string]any)["bus_admission"]; !reflect.DeepEqual(got, status["bus_admission"]) {
+	store.RecordBusAdmissionTransition("degraded", 0x7f, 0x08, "operator_action_required")
+	if got := read()["bus_admission"]; !reflect.DeepEqual(got, status["bus_admission"]) {
 		t.Fatalf("unstable admission replaced the host's stabilized observation: %v", got)
 	}
-	after := store.Snapshot()
-	if !reflect.DeepEqual(before.Messages, after.Messages) || !reflect.DeepEqual(before.Periodicity, after.Periodicity) ||
-		!reflect.DeepEqual(retainedEvidence, evidence.Snapshot()) {
-		t.Fatal("reading GraphQL changed the host's retained records")
+}
+
+// newBusViewHandler serves GraphQL for the running host. provider is what the
+// host observes on the bus.
+func newBusViewHandler(t *testing.T, host *gatewayHost, provider graphql.BusObservabilityProvider) http.Handler {
+	t.Helper()
+	bindGatewayComposedSurfaces(host, nil)
+	t.Cleanup(resetGatewayComposedSurfaces)
+	builder := graphql.NewBuilder(emptyMCPRegistry{}, nil)
+	builder.SetBusObservabilityProvider(provider)
+	handler, _, _, err := newHTTPControlPlaneGraphQLHandlers(builder, graphql.NewBroadcastHub(nil), func() (mcp.Registry, mcp.Invoker) {
+		return emptyMCPRegistry{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, root := range []string{"bus_messages", "bus_periodicity", "bus_identification_evidence"} {
-		for _, limit := range []int{0, -1} {
-			selection := fmt.Sprintf("%s(limit: %d) { count }", root, limit)
-			if _, errors := runBusQuery(t, ctx, handler, "{ "+selection+" }"); len(errors) == 0 {
-				t.Fatalf("invalid limit accepted: %s", selection)
-			}
-		}
+	return handler
+}
+
+// queryBusView answers the selections from the view of the primary instance.
+func queryBusView(t *testing.T, ctx context.Context, handler http.Handler, selections string) map[string]any {
+	t.Helper()
+	data, issues := runBusQuery(t, ctx, handler, "{ owned: "+busViewField+`(instance: "primary") { `+selections+" } }")
+	owned, ok := data["owned"].(map[string]any)
+	if len(issues) != 0 || !ok {
+		t.Fatalf("view request = %v, errors %s", data, issues)
 	}
+	return owned
 }
 
 func runBusQuery(t *testing.T, ctx context.Context, handler http.Handler, query string) (map[string]any, []json.RawMessage) {

@@ -30,7 +30,7 @@
       "The external file lists and exact-token matches do not establish consumer completeness.",
       "The complete custom metric renderer, owned GraphQL type/enum tokens and full context-qualified value map remain to be reconciled.",
       "The six set_boiler_config keys (B509 registers 0x0704, 0x0804, 0x0E04 with its fallback 0xA500, 0x0F04, 0x4904 and 0x8104) have no bounded declaration. Their names, provisional flags and open questions are recorded in docs/testing/config-setter-keys.json, where central_heating_pump_mode (0x4904) is the only provisional key.",
-      "The ten set_system_config setter rows record their final documentation names as unchanged rather than ready: scripts/check_naming_contract.py binds a ready setter row to its declaration in graphql/mutations.go, and the system setter declarations are in internal/vaillant/systemconfig/write_specs.go."
+      "The ten set_system_config setter rows record their final documentation names as unchanged rather than ready: scripts/check_naming_contract.py binds a ready setter row to its declaration in the source file of the row, and no served setter reads the declarations in internal/vaillant/systemconfig/write_specs.go."
     ],
     "identity": "A native value requires opcode, group, register and all instance/selector context. Identical spellings in zone, DHW, circuit and system contexts are never global substitutions.",
     "inventory_is_runtime_input": false,
@@ -259,7 +259,7 @@
       },
       "source_file": "graphql/subscription_schema.go",
       "source_occurrence": 0,
-      "status": "ready",
+      "status": "removed",
       "target": "zone_update",
       "unit": "not_applicable",
       "value_class": "not_applicable"
@@ -289,7 +289,7 @@
       },
       "source_file": "graphql/schema_types.go",
       "source_occurrence": 0,
-      "status": "ready",
+      "status": "removed",
       "target": "zone_room_temperature",
       "unit": "celsius",
       "value_class": "measurement"
@@ -331,7 +331,7 @@
       },
       "source_file": "graphql/schema_types.go",
       "source_occurrence": 0,
-      "status": "ready",
+      "status": "removed",
       "target": "zone_room_temperature",
       "unit": "celsius",
       "value_class": "measurement"
@@ -361,7 +361,7 @@
       },
       "source_file": "graphql/schema_types.go",
       "source_occurrence": 0,
-      "status": "ready",
+      "status": "removed",
       "target": "zone_room_humidity",
       "unit": "percent",
       "value_class": "measurement"
@@ -393,7 +393,7 @@
       },
       "source_file": "graphql/schema_types.go",
       "source_occurrence": 0,
-      "status": "ready",
+      "status": "removed",
       "target": "zone_room_humidity",
       "unit": "percent",
       "value_class": "measurement"
@@ -421,7 +421,7 @@
       },
       "source_file": "graphql/mutations.go",
       "source_occurrence": 0,
-      "status": "ready",
+      "status": "removed",
       "target": "circuit_heating_curve_factor",
       "unit": "dimensionless",
       "value_class": "factor"
@@ -449,7 +449,7 @@
       },
       "source_file": "graphql/mutations.go",
       "source_occurrence": 0,
-      "status": "ready",
+      "status": "removed",
       "target": "heating_circuit_flow_temperature_setpoint_maximum",
       "unit": "celsius",
       "value_class": "setpoint"
@@ -477,7 +477,7 @@
       },
       "source_file": "graphql/mutations.go",
       "source_occurrence": 0,
-      "status": "ready",
+      "status": "removed",
       "target": "circuit_flow_temperature_setpoint_minimum",
       "unit": "celsius",
       "value_class": "setpoint"
@@ -505,7 +505,7 @@
       },
       "source_file": "graphql/mutations.go",
       "source_occurrence": 0,
-      "status": "ready",
+      "status": "removed",
       "target": "heating_circuit_outdoor_temperature_limit_maximum",
       "unit": "celsius",
       "value_class": "limit"
@@ -533,7 +533,7 @@
       },
       "source_file": "graphql/mutations.go",
       "source_occurrence": 0,
-      "status": "ready",
+      "status": "removed",
       "target": "circuit_room_temperature_influence_mode",
       "unit": "not_applicable",
       "value_class": "enum"
@@ -559,7 +559,7 @@
       },
       "source_file": "graphql/mutations.go",
       "source_occurrence": 0,
-      "status": "ready",
+      "status": "removed",
       "target": "circuit_cooling_enabled",
       "unit": "not_applicable",
       "value_class": "boolean"
@@ -584,7 +584,7 @@
       },
       "source_file": "graphql/mutations.go",
       "source_occurrence": 0,
-      "status": "provisional",
+      "status": "removed",
       "target": null,
       "unit": "not declared",
       "value_class": "not declared"
@@ -611,7 +611,7 @@
       },
       "source_file": "graphql/mutations.go",
       "source_occurrence": 0,
-      "status": "provisional",
+      "status": "removed",
       "target": null,
       "unit": "not declared",
       "value_class": "enum"
@@ -638,7 +638,7 @@
       },
       "source_file": "graphql/mutations.go",
       "source_occurrence": 0,
-      "status": "ready",
+      "status": "removed",
       "target": "zone_room_temperature_setpoint_at_quick_veto",
       "unit": "not declared",
       "value_class": "setpoint"
@@ -665,7 +665,7 @@
       },
       "source_file": "graphql/mutations.go",
       "source_occurrence": 0,
-      "status": "ready",
+      "status": "removed",
       "target": "zone_quick_veto_time",
       "unit": "not declared",
       "value_class": "time"
@@ -692,7 +692,7 @@
       },
       "source_file": "graphql/mutations.go",
       "source_occurrence": 0,
-      "status": "ready",
+      "status": "removed",
       "target": "heating_zone_room_manual_temperature_setpoint",
       "unit": "not declared",
       "value_class": "setpoint"
@@ -719,7 +719,7 @@
       },
       "source_file": "graphql/mutations.go",
       "source_occurrence": 0,
-      "status": "ready",
+      "status": "removed",
       "target": "zone_room_temperature_setpoint_at_holiday",
       "unit": "not declared",
       "value_class": "setpoint"
@@ -1034,7 +1034,7 @@
       },
       "source_file": "graphql/schema_types.go",
       "source_occurrence": 0,
-      "status": "provisional",
+      "status": "removed",
       "syntax_only_disposition": {
         "canonical_compliance": false,
         "keep": "target_temp_c",
@@ -1058,7 +1058,7 @@
       },
       "source_file": "graphql/schema_types.go",
       "source_occurrence": 0,
-      "status": "provisional",
+      "status": "removed",
       "syntax_only_disposition": {
         "canonical_compliance": true,
         "keep": "dhw_temperature_setpoint",

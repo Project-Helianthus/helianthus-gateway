@@ -223,8 +223,25 @@ if [[ "${gw15_proof_mode}" == "1" ]]; then
   fi
 fi
 
-graphql_bus_watch_query='{"query":"{ busSummary { lastUpdatedAt status { lastUpdatedAt transportClass startup { lastUpdatedAt phase cacheEpoch liveEpoch } featureFlags { lastUpdatedAt observeFirstEnabled passiveStateDirectApply passiveConfigDirectApply externalWritePolicy normalizations } capability { passiveSupported passiveAvailable passiveState passiveReason endpointState tapConnected } warmup { state blocker elapsedSeconds completedTransactions requiredTransactions completionMode } degraded { active reasons } } } watchSummary { lastUpdatedAt inventory { totalEntries pinnedEntries evictableEntries staticPinnedFootprint writeConfirmPinnedActive } activationCounts { catalogDescriptors activeKeys sourceClasses { class count } } directApplyEligibilityClasses { class count } degraded { active shadowingEnabled pinnedBudgetDegraded compactorDegraded reasons } } }"}'
-graphql_bus_watch_query='{"query":"{ busSummary { lastUpdatedAt status { lastUpdatedAt transportClass startup { lastUpdatedAt phase cacheEpoch liveEpoch } publisherCadenceSec publisherCadenceSource featureFlags { lastUpdatedAt observeFirstEnabled passiveStateDirectApply passiveConfigDirectApply externalWritePolicy normalizations } capability { passiveSupported passiveAvailable passiveState passiveReason endpointState tapConnected } warmup { state blocker elapsedSeconds completedTransactions requiredTransactions completionMode } degraded { active reasons } } } watchSummary { lastUpdatedAt inventory { totalEntries pinnedEntries evictableEntries staticPinnedFootprint writeConfirmPinnedActive } activationCounts { catalogDescriptors activeKeys sourceClasses { class count } } directApplyEligibilityClasses { class count } degraded { active shadowingEnabled pinnedBudgetDegraded compactorDegraded reasons } } }"}'
+# The driver's namespace serves the bus and device records; the gateway serves the watch summary.
+graphql_bus_watch_query='{"query":"{ owned: ebusreg_view_ebusreg_query(instance: \"primary\") { busSummary: bus_summary { lastUpdatedAt: last_updated_at status { lastUpdatedAt: last_updated_at transportClass: transport_class startup { lastUpdatedAt: last_updated_at phase cacheEpoch: cache_epoch liveEpoch: live_epoch } publisherCadenceSec: publisher_cadence_sec publisherCadenceSource: publisher_cadence_source featureFlags: feature_flags { lastUpdatedAt: last_updated_at observeFirstEnabled: observe_first_enabled passiveStateDirectApply: passive_state_direct_apply passiveConfigDirectApply: passive_config_direct_apply externalWritePolicy: external_write_policy normalizations } capability { passiveSupported: passive_supported passiveAvailable: passive_available passiveState: passive_state passiveReason: passive_reason endpointState: endpoint_state tapConnected: tap_connected } warmup { state blocker elapsedSeconds: elapsed_seconds completedTransactions: completed_transactions requiredTransactions: required_transactions completionMode: completion_mode } degraded { active reasons } } } } watchSummary: watch_summary { lastUpdatedAt: last_updated_at inventory { totalEntries: total_entries pinnedEntries: pinned_entries evictableEntries: evictable_entries staticPinnedFootprint: static_pinned_footprint writeConfirmPinnedActive: write_confirm_pinned_active } activationCounts: activation_counts { catalogDescriptors: catalog_descriptors activeKeys: active_keys sourceClasses: source_classes { class count } } directApplyEligibilityClasses: direct_apply_eligibility_classes { class count } degraded { active shadowingEnabled: shadowing_enabled pinnedBudgetDegraded: pinned_budget_degraded compactorDegraded: compactor_degraded reasons } } }"}'
+graphql_devices_query='{"query":"{ owned: ebusreg_view_ebusreg_query(instance: \"primary\") { devices { address deviceId: device_id } } }"}'
+
+# The proof files name each record at the top of data, without the view that holds it.
+query_graphql() {
+  local payload
+  payload="$(curl -fsS -m 8 -H 'Content-Type: application/json' -d "${1}" "${graphql_url}" 2>/dev/null)" || return 1
+  GRAPHQL_PAYLOAD="${payload}" python3 - 2>/dev/null <<'PY'
+import json
+import os
+
+payload = json.loads(os.environ["GRAPHQL_PAYLOAD"])
+data = payload.get("data")
+if isinstance(data, dict):
+    data.update(data.pop("owned", None) or {})
+print(json.dumps(payload, indent=2))
+PY
+}
 
 validate_snapshot() {
   METRICS_PAYLOAD="${1}" \
@@ -536,7 +553,7 @@ capture_proof_snapshot() {
     fi
   fi
 
-  if graphql_payload="$(curl -fsS -m 8 -H 'Content-Type: application/json' -d "${graphql_bus_watch_query}" "${graphql_url}" 2>/dev/null)"; then
+  if graphql_payload="$(query_graphql "${graphql_bus_watch_query}")"; then
     if graphql_bus_watch_payload_valid "${graphql_payload}"; then
       printf '%s\n' "${graphql_payload}" > "${graphql_file}"
       have_graphql=1
@@ -770,8 +787,7 @@ while [[ "$(date +%s)" -lt "${deadline}" ]]; do
   bus_payload=""
   startup_live_ready=0
   if metrics="$(curl -fsS -m 8 "${metrics_url}" 2>/dev/null)" && \
-     graphql="$(curl -fsS -m 8 -H 'Content-Type: application/json' \
-       -d '{"query":"{ devices { address deviceId } }"}' "${graphql_url}" 2>/dev/null)" && \
+     graphql="$(query_graphql "${graphql_devices_query}")" && \
      bus_payload="$(curl -fsS -m 8 "${bus_observability_url}" 2>/dev/null)"; then
     now_epoch="$(date +%s)"
     snapshot_healthy=0

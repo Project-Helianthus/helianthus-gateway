@@ -46,10 +46,10 @@ The application composition passes the driver's resolved `ConfigBound` in
    and `NarrowedOnly`, plus the internal `ControllerAddress` and
    `ControllerRegistryIdentity` for compatibility
    mutation routing; cloning preserves the optional bound by value.
-3. `Builder.SetSemanticProvider` installs the provider. The `system` query
-   consumes `SemanticProvider.System()`. Bound field resolvers only project
-   the supplied value; they do not call a native resolver or inspect registry
-   identity.
+3. The `system` field of the driver's `ebusreg` view projects the bound that
+   the driver published. The gateway has no GraphQL resolver for it.
+   `Builder.SetSemanticProvider` installs the provider for the shared graph
+   and its snapshot.
 
 The existing provider input is a complete `SystemStatus` snapshot with an
 optional bound, not a raw identity or an instruction to resolve one. This
@@ -61,30 +61,14 @@ resolution. Absence must not be replaced by a zero-valued bound or interpreted
 as unrestricted writes. A missing provider is distinct from a driver-resolved
 unmatched-controller policy bound.
 
-Mutation composition supplies the driver-owned `SystemConfigWriter` using
-`Builder.SetSystemConfigWriter`. Its inputs remain context, field name and raw
-value. The writer resolves against its current retained identity and validates
-before native I/O; a previously displayed bound is not write authorization.
-Any retained registry/invoker compatibility path must receive a driver-resolved
-bound for bound validation, rather than resolving native identity in GraphQL.
-If that input is unavailable, the path must fail before invocation. The
-compatibility path rejects non-finite, reversed or out-of-policy endpoints and
-unsupported source metadata. Profile bounds require a named profile and
-`NarrowedOnly`; unmatched policy bounds must equal the conservative window.
-The driver captures the controller address with its identity and retains it in
-the bound as internal metadata, without adding a public projection field. The
-compatibility path verifies this address against the same registry entry used
-to obtain the routed plane. The bound also carries the raw registry identity
-and observation generation from a coherent snapshot spanning driver resolution.
-Before native invocation, the
-compatibility path compares this provenance with a current atomic snapshot.
-Missing provenance, an identity change at the same address, or any registry
-re-observation withdraws the bound and refuses the write until republication.
-This deliberately also refuses after unrelated inventory observations. No
-identity or qualification refresh is performed on demand, and this metadata is
-excluded from public projections. A missing or mismatched address refuses the
-write; it never falls back to another regulator. This is a
-requirement for completing the seam, not a claim about today's fallback.
+A GraphQL write is a call of the driver's `set_system_config` method through
+`ebusreg_call`, with the field name and the raw value as arguments. The driver
+resolves the bound against its current retained identity and validates before
+native I/O; a previously displayed bound is not write authorization. The
+gateway's GraphQL package holds no write path of its own, so it neither
+resolves an identity nor validates a bound. The driver captures the controller
+address and the raw registry identity with the bound as internal metadata,
+without adding a public projection field.
 
 ## Sole regulator-address owner
 
@@ -105,34 +89,11 @@ entry yields an empty identity and the native unmatched policy. This identity
 fallback must not be confused with the missing resolved-bound input described
 above. Native routing and admission checks still apply independently.
 
-## Explicit ValueType conversion
+## Value types
 
-The application adapter must map each supported native `ValueType` explicitly.
-Matching integer ordinals are not a contract; neither conversion direction may
-use an unchecked cast.
-
-| Native `systemconfig.ValueType` | GraphQL internal representation |
-| --- | --- |
-| `ValueFloat32` | `configValueFloat32` |
-| `ValueUint16` | `configValueUint16` |
-| `ValueBoolU8` | `configValueBoolU8` |
-| `ValueEnumU16` | `configValueEnumU16` |
-| `ValueCString` | `configValueCString` |
-| `ValueDateHDA3` | `configValueDateHDA3` |
-
-Every other value returns an unsupported-type error before encoding, readback
-comparison or invocation. Do not coerce it to the zero enum member or silently
-drop the affected spec. Conversion preserves group, register address, min/max,
-maximum length and enum entries.
-
-The current table is built at package initialization by
-`var systemConfigFieldSpecs = SystemConfigFieldSpecs()` through error-less
-adapter functions. Completing the conversion contract must retain per-field
-conversion errors and reject the affected field at use, before encoding,
-readback comparison or invocation; it must not panic at package initialization
-or silently omit an invalid spec. Valid specs remain available, and runtime
-rejection preserves unrelated last-known-good fields. These enum
-representations are internal; this mapping does not add a GraphQL schema enum.
+GraphQL keeps no second representation of the native
+`systemconfig.ValueType` and no table of field specs. The specs and their
+encoding belong to `systemconfig` and the driver.
 
 ## Decision-D and compatibility invariants
 
@@ -175,27 +136,8 @@ is neither physical evidence nor an admission decision.
 
 ## Provisioned implementation boundary
 
-The inspected source contains the native resolver and the projection aliases.
-The query publication path already carries a resolved bound. The following
-remaining differences prevent claiming complete runtime conformance:
-
-- `graphql/mutations.go:applySystemFieldMutation` still obtains registry
-  identity and calls the native resolver through `graphql/system_bounds.go`.
-  `setSystemConfigResolve` uses that fallback when no writer is installed.
-- GraphQL and `systemconfig` still contain separate regulator-address lists.
-- `adaptSystemConfigSpec` and `nativeConfigSpec` still use ordinal casts.
-- `graphql/system_bounds.go` still re-exports `ResolveDHWBivalenceBound`,
-  `EncodeSystemConfigValueForController` and `ControllerIdentityFromSnapshot`,
-  and retains `controllerIdentityFromRegistry`. Remove or re-home these native
-  wrappers to their driver-owned boundary and migrate their callers; the
-  `cmd/gateway` poller still calls `graphql.ControllerIdentityFromSnapshot` and
-  must retain its discovered-controller selection when that call is migrated.
-
-Those implementation changes are outside this documentation slice. Their
-acceptance requires focused coverage for absent resolved-bound inputs, one
-registry-priority owner without changing discovered-controller selection, every
-supported conversion and per-field unknown enum rejection at use without an
-initialization panic or loss of valid specs,
-plus unchanged Decision-D and parity checks. Existing resolver/alias tests
-cannot prove those missing properties. Dependency merge identity and any newer
-companion snapshot must be reconciled by the orchestrator before acceptance.
+The query publication path carries a resolved bound, and the GraphQL package
+has no field specs, no regulator-address list and no native resolver call. It
+keeps `ConfigBound` as an alias of the native type for the system snapshot.
+`cmd/gateway` still composes GraphQL writers that no schema field reads; their
+removal is a separate change.

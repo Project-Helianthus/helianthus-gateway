@@ -105,13 +105,17 @@ class Phase:
         }
 
 
+def served_state(state):
+    return {SMOKE.SEMANTIC_MEMBERS[name]: value for name, value in state.items()}
+
+
 def graphql_body(state):
-    return json.dumps({"data": {"system": {"state": state}}})
+    return json.dumps({"data": {"ebusreg_view_ebusreg_query": {"system": {"state": served_state(state)}}}})
 
 
 def mcp_body(state, contract):
     # The gateway omits nil fields of the MCP state.
-    present = {key: value for key, value in state.items() if value is not None}
+    present = {key: value for key, value in served_state(state).items() if value is not None}
     envelope = {"meta": {"contract": contract}, "data": {"state": present}, "error": None}
     return json.dumps({"jsonrpc": "2.0", "id": 1,
                        "result": {"content": [{"type": "text", "text": json.dumps(envelope)}], "isError": False}})
@@ -1320,8 +1324,8 @@ class ReadOnlyTests(SmokeTestCase):
                 self.assertIn(call["params"]["name"], SMOKE.MCP_READ_TOOLS)
 
     def test_guards_refuse_writes(self):
-        for document in ("mutation { setSystemConfig(field: \"x\", value: \"1\") { ok } }",
-                         "subscription { busSummary { status } }",
+        for document in ("mutation($key: member_key_input!) { ebusreg_call(key: $key) { native } }",
+                         "subscription($key: member_key_input!) { ebusreg_subscribe(key: $key) { value } }",
                          "query { a } mutation { b }"):
             with self.subTest(document=document):
                 with self.assertRaises(ValueError):

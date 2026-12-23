@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -13,16 +14,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Project-Helianthus/helianthus-ebusgo/protocol"
 	"github.com/Project-Helianthus/helianthus-ebusreg/registry"
 	"github.com/Project-Helianthus/helianthus-ebusreg/router"
-	"github.com/Project-Helianthus/helianthus-gateway"
-	gql "github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 )
 
-// This #1020 slice maps the existing read schemas in query_root.go,
-// bus_observability.go and identification_evidence.go. It does not graduate tools.
+// This #1020 slice maps the bus members of the driver's view to the MCP bus
+// tools. It does not graduate tools.
 // The MCP envelope (contract, consistency, timestamp, hash, error), protocol
 // specimens (no GraphQL counterpart), and bus summary aggregates (counters,
 // errors, frames, busy, reconstructor, specimen counts) are outside this mapping.
@@ -33,7 +31,7 @@ import (
 const busParityStatusQuery = `last_updated_at: last_updated_at transport_class: transport_class
  capability { passive_available: passive_available passive_state: passive_state passive_reason: passive_reason }`
 
-const busParityQuery = `query($limit: Int) {
+const busParityQuery = `query($limit: Int) { owned: ` + busViewField + `(instance: "primary") {
  summary: bus_summary { last_updated_at: last_updated_at messages { count capacity } periodicity { count capacity }
  status { ` + busParityStatusQuery + ` } }
  messages: bus_messages(limit: $limit) { count capacity status { ` + busParityStatusQuery + ` }
@@ -44,7 +42,7 @@ const busParityQuery = `query($limit: Int) {
  sample_count: sample_count last_interval: last_interval mean_interval: mean_interval min_interval: min_interval max_interval: max_interval } }
  identification: bus_identification_evidence(limit: $limit) { evidence_class: evidence_class decoded qualification notice
  session_id: session_id count items { address sequence session_id: session_id captured_at: captured_at request_hex: request_hex response_hex: response_hex } }
-}`
+} }`
 
 func busParityJSON(t *testing.T, handler http.Handler, limit int) map[string]any {
 	t.Helper()
@@ -63,7 +61,7 @@ func busParityJSON(t *testing.T, handler http.Handler, limit int) map[string]any
 	if rec.Code != http.StatusOK || result["errors"] != nil {
 		t.Fatalf("GraphQL response: %s", rec.Body.String())
 	}
-	return result["data"].(map[string]any)
+	return result["data"].(map[string]any)["owned"].(map[string]any)
 }
 
 func busParityMCP(t *testing.T, server *mcp.Server, name string, limit int) map[string]any {
@@ -146,11 +144,17 @@ func busParityMapped(name string, value any) any {
 	items := []any{}
 	if list, ok := source["items"].([]any); ok {
 		for _, raw := range list {
-			if name == "periodicity" {
+			switch name {
+			case "periodicity":
 				item := busParitySelect(raw, "source_bucket", "target_bucket", "primary", "secondary", "family", "state", "last_seen", "sample_count",
 					"last_interval", "mean_interval", "min_interval", "max_interval")
+				item["last_seen"] = busParityTime(item["last_seen"])
 				items = append(items, item)
-			} else {
+			case "messages":
+				item := maps.Clone(raw.(map[string]any))
+				item["observed_at"] = busParityTime(item["observed_at"])
+				items = append(items, item)
+			default:
 				items = append(items, raw)
 			}
 		}
@@ -166,7 +170,7 @@ func busParityCompare(name string, mcpValue, graphqlValue any) error {
 	return nil
 }
 
-// The runtime store rejects response-less attempts. Use provider snapshots to
+// The runtime store rejects response-less attempts. Use a provider snapshot to
 // exercise retained rows with absent response bytes at the dispatch boundary.
 type busParityMCPIdentificationFixture struct {
 	mcp.IdentificationEvidenceSnapshot
@@ -176,53 +180,25 @@ func (f busParityMCPIdentificationFixture) IdentificationEvidence() mcp.Identifi
 	return f.IdentificationEvidenceSnapshot
 }
 
-type busParityGraphQLIdentificationFixture struct {
-	gql.IdentificationEvidenceSnapshot
-}
-
-func (f busParityGraphQLIdentificationFixture) IdentificationEvidence() gql.IdentificationEvidenceSnapshot {
-	return f.IdentificationEvidenceSnapshot
-}
-
-func TestBusGraphQLParityMissingIdentificationResponse(t *testing.T) {
-	reg := registry.NewDeviceRegistry(nil)
+func TestBusMCPServesAnAbsentIdentificationResponse(t *testing.T) {
 	invoker := &busParityInvoker{}
-	server, err := mcp.NewServer(reg, invoker)
+	server, err := mcp.NewServer(registry.NewDeviceRegistry(nil), invoker)
 	if err != nil {
 		t.Fatal(err)
 	}
-	capturedAt := time.Unix(100, 123).UTC()
-	request := []byte{0x71, 0x15, 0x07, 0x04, 0x00}
 	server.SetIdentificationEvidenceProvider(busParityMCPIdentificationFixture{mcp.IdentificationEvidenceSnapshot{
 		SessionID: "synthetic", Exchanges: []mcp.IdentificationEvidenceExchange{{
-			Address: 0x15, Sequence: 1, SessionID: "synthetic", CapturedAt: capturedAt, Request: request,
+			Address: 0x15, Sequence: 1, SessionID: "synthetic", CapturedAt: time.Unix(100, 123).UTC(), Request: []byte{0x71, 0x15, 0x07, 0x04, 0x00},
 		}},
 	}})
-	builder := gql.NewBuilder(reg, nil)
-	builder.SetIdentificationEvidenceProvider(busParityGraphQLIdentificationFixture{gql.IdentificationEvidenceSnapshot{
-		SessionID: "synthetic", Exchanges: []gql.IdentificationEvidenceExchange{{
-			Address: 0x15, Sequence: 1, SessionID: "synthetic", CapturedAt: capturedAt, Request: request,
-		}},
-	}})
-	handler, err := gql.NewHandler(builder)
-	if err != nil {
-		t.Fatal(err)
+	list := busParityMCP(t, server, "ebus_v1_bus_identification_evidence_list", 1)["data"].(map[string]any)
+	items := list["items"].([]any)
+	if list["count"] != float64(1) || len(items) != 1 {
+		t.Fatalf("missing retained row: %v", list)
 	}
-	graph := busParityJSON(t, handler, 1)["identification"]
-	data := busParityMCP(t, server, "ebus_v1_bus_identification_evidence_list", 1)["data"]
-	if err := busParityCompare("identification", data, graph); err != nil {
-		t.Fatal(err)
-	}
-	for name, value := range map[string]any{"MCP": data, "GraphQL": graph} {
-		list := value.(map[string]any)
-		items := list["items"].([]any)
-		if list["count"] != float64(1) || len(items) != 1 {
-			t.Fatalf("%s: missing retained row: %v", name, list)
-		}
-		item := items[0].(map[string]any)
-		if item["request_hex"] != "7115070400" || item["response_hex"] != "" {
-			t.Fatalf("%s: absent response must be an empty string: %v", name, item)
-		}
+	item := items[0].(map[string]any)
+	if item["request_hex"] != "7115070400" || item["response_hex"] != "" {
+		t.Fatalf("absent response must be an empty string: %v", item)
 	}
 	if invoker.calls != 0 {
 		t.Fatal("read invoked native method")
@@ -230,83 +206,49 @@ func TestBusGraphQLParityMissingIdentificationResponse(t *testing.T) {
 }
 
 func TestBusGraphQLParityRetainedEvidence(t *testing.T) {
-	cfg := ebusgateway.DefaultConfig()
-	cfg.BroadcastListen = true
-	cfg.TransportConfig.Protocol = ebusgateway.TransportENS
-	cfg.ObserveFirstRecentMessageCapacity = 8
-	cfg.ObserveFirstPeriodicityCapacity = 4
-	store := ebusgateway.NewBusObservabilityStore(cfg)
-	// Anchor synthetic events to construction so runtime TTL checks retain them.
-	at := *store.Snapshot().Summary.LastUpdatedAt
-	evidenceAt := time.Unix(100, 123).UTC()
-	evidence := ebusgateway.NewIdentificationEvidenceStore(func() time.Time { return evidenceAt })
-	store.SetLentIdentificationEvidence(evidence)
-	reg := registry.NewDeviceRegistry(nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	t.Cleanup(cancel)
+	site := newOwnedBusSite(t, ctx)
+	store := site.store
 	invoker := &busParityInvoker{}
-	server, err := mcp.NewServer(reg, invoker)
+	server, err := mcp.NewServer(registry.NewDeviceRegistry(nil), invoker)
 	if err != nil {
 		t.Fatal(err)
 	}
 	server.SetBusObservabilityProvider(newMCPBusObservabilityProvider(store))
-	builder := gql.NewBuilder(reg, nil)
-	builder.SetBusObservabilityProvider(newGraphQLBusObservabilityProvider(store))
-	handler, err := gql.NewHandler(builder)
-	if err != nil {
-		t.Fatal(err)
-	}
+	handler := newBusViewHandler(t, site.host, newGraphQLBusObservabilityProvider(store))
 
-	for _, state := range []string{"empty", "populated", "partial_unavailable"} {
+	for _, state := range []string{"empty", "populated", "refused_identification"} {
 		t.Run(state, func(t *testing.T) {
 			switch state {
 			case "populated":
-				// Two retained periodicity series with nonzero interval statistics.
+				// Identify out of address order; the instance owns ordering and provenance.
+				site.identify(t, ctx, ownedFixtureIdentity, 0x15, 0x08)
+				// Two retained periodicity series with repeated observations.
 				for _, secondary := range []byte{4, 5} {
-					for n := 0; n < 2; n++ {
-						store.OnPassiveClassifiedEvent(testPassiveTransactionEvent(at.Add(time.Duration(n+1)*time.Second), 0x10, 0x08, 0x07, secondary))
+					for range 2 {
+						site.writePassive(t, [2]byte{7, secondary})
 					}
 				}
-				// Insert out of address order; the runtime store owns ordering and provenance.
-				for _, target := range []byte{21, 8} {
-					evidenceAt = evidenceAt.Add(time.Second)
-					if err := evidence.OnBusEvent(protocol.BusEvent{
-						Kind: protocol.BusEventAttemptComplete, Outcome: protocol.BusOutcomeSuccess, HasRequest: true, HasResponse: true,
-						Request:  protocol.Frame{Source: 0x71, Target: target, Primary: 7, Secondary: 4},
-						Response: protocol.Frame{Data: []byte{1, 0}},
-					}); err != nil {
-						t.Fatal(err)
-					}
-				}
-			case "partial_unavailable":
-				// A disconnect preserves retained bus rows, and a failed identification
-				// attempt must not replace successful exchanges or their capture times.
-				store.OnPassiveClassifiedEvent(ebusgateway.PassiveClassifiedEvent{
-					Kind:                ebusgateway.PassiveClassifiedEventDiscontinuity,
-					DiscontinuityReason: ebusgateway.PassiveDiscontinuityDisconnected, ObservedAt: at.Add(2 * time.Second),
+				waitOwnedBusRead(t, "passive observations", func() bool {
+					return countOwnedPassiveMessages(store.Snapshot().Messages) == 4
 				})
-				retained := evidence.Snapshot()
-				if err := evidence.OnBusEvent(protocol.BusEvent{
-					Kind: protocol.BusEventAttemptComplete, HasRequest: true,
-					Request: protocol.Frame{Source: 0x71, Target: 31, Primary: 7, Secondary: 4},
-				}); err != nil {
-					t.Fatal(err)
-				}
-				if !reflect.DeepEqual(retained, evidence.Snapshot()) {
+			case "refused_identification":
+				// A failed attempt must not replace successful exchanges or their capture times.
+				retained, _ := store.OwnedIdentificationEvidence()
+				site.identify(t, ctx, func(byte) []byte { return nil }, 0x50)
+				if held, _ := store.OwnedIdentificationEvidence(); !reflect.DeepEqual(retained, held) {
 					t.Fatal("failed acquisition replaced retained evidence")
 				}
 			}
-			busBefore, evidenceBefore := store.Snapshot(), evidence.Snapshot()
-			if state == "partial_unavailable" {
-				capability := busBefore.Summary.Status.Capability
-				if capability.PassiveAvailable || capability.PassiveState != "unavailable" || capability.PassiveReason != "socket_loss" {
-					t.Fatalf("expected unavailable passive capability: %+v", capability)
-				}
-			}
+			busBefore := store.Snapshot()
+			evidenceBefore, _ := store.OwnedIdentificationEvidence()
 			wantMessages, wantSeries, wantEvidence := 0, 0, 0
 			if state != "empty" {
 				wantMessages, wantSeries, wantEvidence = 4, 2, 2
 			}
-			if len(busBefore.Messages) != wantMessages || len(busBefore.Periodicity) != wantSeries || len(evidenceBefore.Exchanges) != wantEvidence {
-				t.Fatal("runtime fixture did not retain expected rows")
+			if countOwnedPassiveMessages(busBefore.Messages) != wantMessages || len(busBefore.Periodicity) != wantSeries || len(evidenceBefore.Exchanges) != wantEvidence {
+				t.Fatalf("the instance did not retain the expected rows: %+v %+v", busBefore, evidenceBefore)
 			}
 			// Compare retained rows and age; warmup elapsed time and busy ratios
 			// are derived from the runtime clock and outside this parity slice.
@@ -323,8 +265,7 @@ func TestBusGraphQLParityRetainedEvidence(t *testing.T) {
 					if surface.name == "identification" {
 						data := env["data"].(map[string]any)
 						other := graph[surface.name].(map[string]any)
-						wantNotice := strings.NewReplacer("request_hex", "request_hex", "response_hex", "response_hex").Replace(busParityNotice)
-						if data["notice"] != busParityNotice || other["notice"] != wantNotice {
+						if data["notice"] != busParityNotice || other["notice"] != busParityNotice {
 							t.Fatal("evidence notice drift")
 						}
 						if data["evidence_class"] != "raw" || data["qualification"] != "none" || data["decoded"] != false {
@@ -333,12 +274,18 @@ func TestBusGraphQLParityRetainedEvidence(t *testing.T) {
 						if state != "empty" {
 							items := data["items"].([]any)
 							last := items[len(items)-1].(map[string]any)
-							wantSequence, wantTime := float64(1), time.Unix(101, 123).UTC()
+							wantSequence := float64(1)
 							if limit == 1 {
-								wantSequence, wantTime = 2, time.Unix(102, 123).UTC()
+								wantSequence = 2
 							}
-							if data["count"] != float64(2) || last["session_id"] != evidenceBefore.SessionID || last["sequence"] != wantSequence || last["captured_at"] != wantTime.Format(time.RFC3339Nano) {
-								t.Fatal("retained provenance/age changed")
+							held := evidenceBefore.Exchanges[len(evidenceBefore.Exchanges)-1]
+							for _, exchange := range evidenceBefore.Exchanges {
+								if float64(exchange.Sequence) == wantSequence {
+									held = exchange
+								}
+							}
+							if data["count"] != float64(2) || last["session_id"] != evidenceBefore.SessionID || last["sequence"] != wantSequence || last["captured_at"] != held.CapturedAt.UTC().Format(time.RFC3339Nano) {
+								t.Fatalf("retained provenance/age changed: %v, want %+v", last, held)
 							}
 						}
 					}
@@ -365,7 +312,8 @@ func TestBusGraphQLParityRetainedEvidence(t *testing.T) {
 				}
 			}
 			busAfter := store.Snapshot()
-			after, _ := json.Marshal([]any{busAfter.Messages, busAfter.Periodicity, busAfter.Summary.LastUpdatedAt, evidence.Snapshot()})
+			evidenceAfter, _ := store.OwnedIdentificationEvidence()
+			after, _ := json.Marshal([]any{busAfter.Messages, busAfter.Periodicity, busAfter.Summary.LastUpdatedAt, evidenceAfter})
 			if string(before) != string(after) {
 				t.Fatal("read changed retained native evidence")
 			}
@@ -374,6 +322,39 @@ func TestBusGraphQLParityRetainedEvidence(t *testing.T) {
 			}
 		})
 	}
+
+	// Losing the passive connection withdraws the view of the instance, while
+	// the MCP tools keep the retained rows.
+	rows := func() any {
+		return []any{
+			busParityMapped("messages", busParityMCP(t, server, "ebus_v1_bus_messages_list", 10)["data"]).(map[string]any)["items"],
+			busParityMapped("periodicity", busParityMCP(t, server, "ebus_v1_bus_periodicity_list", 10)["data"]).(map[string]any)["count"],
+			busParityMCP(t, server, "ebus_v1_bus_identification_evidence_list", 10)["data"].(map[string]any)["items"],
+		}
+	}
+	retained := rows()
+	_ = site.listener.Close()
+	_ = site.passive.Close()
+	waitOwnedBusRead(t, "retained rows of the lost passive connection", func() bool {
+		capability := store.Snapshot().Summary.Status.Capability
+		return !capability.PassiveAvailable && capability.PassiveState == "unavailable" &&
+			capability.PassiveReason == "socket_loss" && reflect.DeepEqual(rows(), retained)
+	})
+	waitOwnedBusRead(t, "withdrawn view", func() bool {
+		_, issues := runBusQuery(t, ctx, handler, "{ owned: "+busViewField+`(instance: "primary") { bus_identification_evidence { count } } }`)
+		return len(issues) == 1 && strings.Contains(string(issues[0]), `"unavailable"`)
+	})
+}
+
+// busParityTime spells a timestamp in UTC. The tools keep the zone of the
+// observation and the view does not.
+func busParityTime(value any) any {
+	text, _ := value.(string)
+	at, err := time.Parse(time.RFC3339Nano, text)
+	if err != nil {
+		return value
+	}
+	return at.UTC().Format(time.RFC3339Nano)
 }
 
 // Keep the native invoker observable independently of provider snapshot reads.
@@ -387,42 +368,3 @@ func (i *busParityInvoker) Invoke(context.Context, router.Plane, string, map[str
 const busParityNotice = "Raw bytes of the directed 07 04 identification exchange as seen by the gateway bus observer. " +
 	"request_hex is QQ ZZ PB SB NN [data]; response_hex is NN [data]; CRC and ACK bytes are not retained. " +
 	"Nothing is decoded, normalised or qualified."
-
-// This is a discrepancy handoff, not a claim of null parity. A contract owner
-// must decide whether the empty GraphQL wrapper or the MCP null should change.
-func TestBusGraphQLParityAbsentSummaryDiscrepancy(t *testing.T) {
-	reg := registry.NewDeviceRegistry(nil)
-	server, err := mcp.NewServer(reg, &busParityInvoker{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	server.SetBusObservabilityProvider(newMCPBusObservabilityProvider(nil))
-	builder := gql.NewBuilder(reg, nil)
-	builder.SetBusObservabilityProvider(newGraphQLBusObservabilityProvider(nil))
-	handler, err := gql.NewHandler(builder)
-	if err != nil {
-		t.Fatal(err)
-	}
-	graph := busParityJSON(t, handler, 1)
-	env := busParityMCP(t, server, "ebus_v1_bus_summary_get", 1)
-	if env["data"] != nil {
-		t.Fatal("absent MCP summary no longer null; revisit discrepancy")
-	}
-	expected := map[string]any{"last_updated_at": nil, "status": nil,
-		"messages":    map[string]any{"count": float64(0), "capacity": float64(0)},
-		"periodicity": map[string]any{"count": float64(0), "capacity": float64(0)}}
-	if !reflect.DeepEqual(graph["summary"], expected) {
-		t.Fatalf("absent GraphQL summary: %v", graph["summary"])
-	}
-	if busParityCompare("summary", env["data"], graph["summary"]) == nil {
-		t.Fatal("oracle concealed null/wrapper discrepancy")
-	}
-	for _, surface := range []struct{ name, tool string }{
-		{"messages", "ebus_v1_bus_messages_list"}, {"periodicity", "ebus_v1_bus_periodicity_list"},
-		{"identification", "ebus_v1_bus_identification_evidence_list"}} {
-		data := busParityMCP(t, server, surface.tool, 1)["data"]
-		if err := busParityCompare(surface.name, data, graph[surface.name]); err != nil {
-			t.Fatal(err)
-		}
-	}
-}

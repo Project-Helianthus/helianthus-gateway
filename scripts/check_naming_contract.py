@@ -6,6 +6,14 @@ import json
 import re
 
 
+def refuse_removed_setters(inventory, source):
+    for row in inventory['bounded_declarations']:
+        if row['kind'] == 'setter' and row['status'] == 'removed':
+            for name in {row['current_name'], row['target']} - {None}:
+                if re.search('"' + re.escape(name) + r'"\s*:', source):
+                    raise ValueError('removed setter declared: ' + name)
+
+
 def check(root):
     root = Path(root)
     inventory = json.loads((root / 'docs/architecture/naming-inventory.json').read_text())
@@ -16,9 +24,11 @@ def check(root):
     compact = lambda value: re.sub(r'\s+', '', value)
     for row in inventory['bounded_declarations']:
         if row['kind'] == 'setter' and row['status'] == 'ready':
+            declared = (root / row['source_file']).read_text()
             declaration = '"' + row['target'] + '":{' + row['preserve_constraints'] + '}'
-            if compact(declaration) not in compact(source):
+            if compact(declaration) not in compact(declared):
                 raise ValueError('setter binding or constraints changed: ' + row['target'])
+    refuse_removed_setters(inventory, source)
     if re.search(r'"(?:frostProtC|frost_prot_c)"\s*:', source):
         raise ValueError('withdrawn writer accepted')
     tools = (root / 'mcp/server_tools.go').read_text()

@@ -249,16 +249,6 @@ func (b *Builder) SetBoilerConfigWriter(writer BoilerConfigWriter) {
 	b.mu.Unlock()
 }
 
-func (b *Builder) boilerConfigWriter() BoilerConfigWriter {
-	if b == nil {
-		return nil
-	}
-	b.mu.RLock()
-	writer := b.boiler
-	b.mu.RUnlock()
-	return writer
-}
-
 func (b *Builder) SetSystemConfigWriter(writer SystemConfigWriter) {
 	if b == nil {
 		return
@@ -315,29 +305,6 @@ func (b *Builder) AdmittedMutationSource() (byte, bool) {
 	return b.admittedMutationSource()
 }
 
-func (b *Builder) mutationSourceForRequest() (byte, bool) {
-	if b == nil {
-		return 0, false
-	}
-	b.mu.RLock()
-	provider := b.mutationSourceProvider
-	b.mu.RUnlock()
-	if provider != nil {
-		return provider()
-	}
-	return b.admittedMutationSource()
-}
-
-func (b *Builder) systemConfigWriter() SystemConfigWriter {
-	if b == nil {
-		return nil
-	}
-	b.mu.RLock()
-	writer := b.system
-	b.mu.RUnlock()
-	return writer
-}
-
 func (b *Builder) SetScheduleWriter(writer ScheduleWriter) {
 	if b == nil {
 		return
@@ -345,16 +312,6 @@ func (b *Builder) SetScheduleWriter(writer ScheduleWriter) {
 	b.mu.Lock()
 	b.schedule = writer
 	b.mu.Unlock()
-}
-
-func (b *Builder) scheduleWriter() ScheduleWriter {
-	if b == nil {
-		return nil
-	}
-	b.mu.RLock()
-	writer := b.schedule
-	b.mu.RUnlock()
-	return writer
 }
 
 // SetSemanticSnapshotProvider supplies coherent, already public-safe SemReg captures.
@@ -384,15 +341,6 @@ func (b *Builder) semanticSnapshotProvider() SemanticSnapshotProvider {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	return b.semanticSnapshot
-}
-
-func (b *Builder) systemConfigBound() *ConfigBound {
-	system := b.semanticProvider().System()
-	if system == nil || system.Config.DhwBivalenceBound == nil {
-		return nil
-	}
-	bound := *system.Config.DhwBivalenceBound
-	return &bound
 }
 
 // SetSemanticOperationRouter installs the bounded dispatcher of the one

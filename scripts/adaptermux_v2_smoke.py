@@ -209,17 +209,21 @@ RESERVED_ROWS = {
 }
 
 # The semantic record: one GraphQL query and the MCP read tool of the same
-# plane. Units are those of the semantic contract for each field.
+# plane. Units are those of the semantic contract for each field. A member is
+# the name by which both surfaces serve the field, where the record's differs.
 SEMANTIC_PLANE = "system"
 SEMANTIC_FIELDS = {
     "system_off": {"unit": "", "tolerance": None},
     "maintenance_active": {"unit": "", "tolerance": None},
-    "system_water_pressure": {"unit": "bar", "tolerance": 0.2},
-    "system_flow_temperature": {"unit": "degC", "tolerance": 2.0},
+    "system_water_pressure": {"unit": "bar", "tolerance": 0.2, "member": "water_pressure"},
+    "system_flow_temperature": {"unit": "degC", "tolerance": 2.0, "member": "flow_temperature"},
     "outdoor_temperature": {"unit": "degC", "tolerance": 2.0},
     "outdoor_temperature_daily_average": {"unit": "degC", "tolerance": 1.0},
 }
-GRAPHQL_SEMANTIC_QUERY = "query { system { state { " + " ".join(SEMANTIC_FIELDS) + " } } }"
+SEMANTIC_MEMBERS = {name: spec.get("member", name) for name, spec in SEMANTIC_FIELDS.items()}
+GRAPHQL_VIEW = "ebusreg_view_ebusreg_query"
+GRAPHQL_SEMANTIC_QUERY = ("query { " + GRAPHQL_VIEW + '(instance: "primary") { system { state { '
+                          + " ".join(SEMANTIC_MEMBERS.values()) + " } } } }")
 MCP_READ_TOOLS = ("ebus_v1_semantic_system_get",)
 MCP_SEMANTIC_TOOL = "ebus_v1_semantic_system_get"
 
@@ -889,13 +893,19 @@ def observe_window(urls, settings, check, clock, announce=None, ready_file=""):
 # ---------------------------------------------------------------- semantic record
 
 
+def semantic_state(plane):
+    """Return the served fields of the plane's state by their names in the record."""
+    state = (plane or {}).get("state") or {}
+    return {name: state[member] for name, member in SEMANTIC_MEMBERS.items() if member in state}
+
+
 def graphql_semantic(urls, settings):
     payload = {"query": guard_graphql(GRAPHQL_SEMANTIC_QUERY)}
     answer = read_json(http_post_json(urls["graphql"], payload, settings["http_timeout"]), "GraphQL")
     if answer.get("errors"):
         raise SurfaceError("GraphQL answered errors")
-    state = (((answer.get("data") or {}).get(SEMANTIC_PLANE) or {}).get("state")) or {}
-    return state
+    view = (answer.get("data") or {}).get(GRAPHQL_VIEW) or {}
+    return semantic_state(view.get(SEMANTIC_PLANE))
 
 
 def mcp_semantic(urls, settings):
@@ -912,7 +922,7 @@ def mcp_semantic(urls, settings):
     contract = well_formed_contract((envelope.get("meta") or {}).get("contract"))
     if contract is None:
         raise SurfaceError("MCP read tool answered without a meta.contract")
-    return (data.get("state") or {}), contract
+    return semantic_state(data), contract
 
 
 def well_formed_contract(contract):
@@ -970,7 +980,7 @@ def semantic_record(urls, settings):
         value = graphql_state.get(name)
         fields[name] = {"present": value is not None, "type": json_type(value), "value": value,
                         "unit": spec["unit"],
-                        "lineage": {"plane": SEMANTIC_PLANE, "path": "state." + name, "mcp_contract": contract}}
+                        "lineage": {"plane": SEMANTIC_PLANE, "path": "state." + SEMANTIC_MEMBERS[name], "mcp_contract": contract}}
         # An omitted MCP key and a GraphQL null are the same absence.
         if mcp_state.get(name) != value:
             parity.append(name)

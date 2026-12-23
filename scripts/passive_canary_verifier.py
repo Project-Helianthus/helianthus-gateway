@@ -29,6 +29,7 @@ REPLAY_FALSIFICATION_VERDICT_SCHEMA = "observe_first_replay_falsification_verdic
 OVERALL_INTERVAL_CONCLUSIVE_MIN = 0.90
 PER_CANARY_INTERVAL_CONCLUSIVE_MIN = 0.75
 CANARY_NONCE_PARAM = "_canary_nonce"
+CANARY_NAMESPACE = "ebusreg"
 READ_AVOIDANCE_ACCOUNTING_SCHEMA = "p03_read_avoidance_accounting_v1"
 READ_AVOIDANCE_DIRECT_APPLY_METRIC = "direct_apply_total"
 READ_AVOIDANCE_ACTIVE_AVOIDED_METRIC = "active_reads_avoided_total"
@@ -1363,37 +1364,10 @@ def normalize_retries(raw: int) -> int:
     return raw
 
 
-def invoke_canary(
-    graphql_url: str,
-    canary: CanarySpec,
-    timeout_sec: float,
-    nonce: str | None = None,
-) -> str:
-    mutation = """
-mutation($address:Int!, $plane:String!, $method:String!, $params: JSON) {
-  invoke(address: $address, plane: $plane, method: $method, params: $params) {
-    ok
-    error { message code category }
-    result
-  }
-}
-""".strip()
-    params = dict(canary.params)
-    if nonce:
-        params[CANARY_NONCE_PARAM] = nonce
-    payload = {
-        "query": mutation,
-        "variables": {
-            "address": canary.address,
-            "plane": canary.plane,
-            "method": canary.method,
-            "params": params,
-        },
-    }
-    body = json.dumps(payload).encode("utf-8")
+def query_graphql(graphql_url: str, query: str, variables: Dict[str, Any], timeout_sec: float) -> Dict[str, Any]:
     request = urllib.request.Request(
         graphql_url,
-        data=body,
+        data=json.dumps({"query": query, "variables": variables}).encode("utf-8"),
         method="POST",
         headers={"Content-Type": "application/json"},
     )
@@ -1405,9 +1379,63 @@ mutation($address:Int!, $plane:String!, $method:String!, $params: JSON) {
     decoded = json.loads(raw)
     if isinstance(decoded.get("errors"), list) and decoded["errors"]:
         raise RuntimeError(f"graphql errors: {decoded['errors']!r}")
-    invoke_payload = (((decoded.get("data") or {}).get("invoke")) or {})
-    if not isinstance(invoke_payload, dict):
-        raise RuntimeError("graphql response missing data.invoke")
+    return decoded.get("data") or {}
+
+
+def find_invoke_key(graphql_url: str, timeout_sec: float) -> Dict[str, str]:
+    """Return the key of the driver's invoke method, which the tree lists under its instance."""
+    query = """
+query($node: String) {
+  tree_list(node: $node) {
+    entries {
+      node { descriptor { ref namespace } }
+      method { descriptor { key { namespace instance node local } } }
+    }
+  }
+}
+""".strip()
+
+    def entries(node: str | None, kind: str) -> List[Dict[str, Any]]:
+        listed = query_graphql(graphql_url, query, {"node": node}, timeout_sec).get("tree_list") or {}
+        return [entry[kind]["descriptor"] for entry in listed.get("entries") or [] if entry.get(kind)]
+
+    for node in entries(None, "node"):
+        if node["namespace"] != CANARY_NAMESPACE:
+            continue
+        for method in entries(node["ref"], "method"):
+            key = method.get("key") or {}
+            if key.get("instance") == "primary" and key.get("local") == "invoke":
+                return key
+    raise RuntimeError(f"no invoke method in the {CANARY_NAMESPACE} namespace")
+
+
+def invoke_canary(
+    graphql_url: str,
+    canary: CanarySpec,
+    timeout_sec: float,
+    nonce: str | None = None,
+) -> str:
+    call = CANARY_NAMESPACE + "_call"
+    mutation = f"mutation($key: member_key_input!, $input: String) {{ {call}(key: $key, input: $input) {{ native error }} }}"
+    params = dict(canary.params)
+    if nonce:
+        params[CANARY_NONCE_PARAM] = nonce
+    arguments = {
+        "address": canary.address,
+        "plane": canary.plane,
+        "method": canary.method,
+        "params": params,
+    }
+    variables = {
+        "key": find_invoke_key(graphql_url, timeout_sec),
+        "input": base64.b64encode(json.dumps(arguments).encode("utf-8")).decode("ascii"),
+    }
+    answer = query_graphql(graphql_url, mutation, variables, timeout_sec).get(call) or {}
+    if answer.get("error"):
+        raise RuntimeError(f"invoke refused: {answer['error']}")
+    if not answer.get("native"):
+        raise RuntimeError(f"graphql response missing the result of {call}")
+    invoke_payload = json.loads(base64.b64decode(answer["native"]))
     if not bool(invoke_payload.get("ok", False)):
         error = invoke_payload.get("error")
         if isinstance(error, dict):

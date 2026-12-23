@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	graphqlgo "github.com/graphql-go/graphql"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
 // Issue #1526: the startup reason no_supported_heat_source_path is additive.
@@ -110,20 +110,27 @@ func TestLiveSemanticProvider_BootTimeoutCarriesStartupReason(t *testing.T) {
 	}
 }
 
-// The GraphQL startup block serves the reason as a nullable snake_case field.
-func TestBusSummaryStartupReasonField(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		reason string
-		want   any
-	}{
-		{name: "no reason is null", reason: "", want: nil},
-		{name: "reason is served", reason: SemanticStartupReasonNoSupportedHeatSourcePath, want: SemanticStartupReasonNoSupportedHeatSourcePath},
+// The bus view serves the host's startup reason as a nullable field.
+func TestBusViewServesTheStartupReason(t *testing.T) {
+	for _, tc := range []struct{ name, reason, want string }{
+		{name: "no reason is null", reason: "", want: `null`},
+		{name: "reason is served", reason: SemanticStartupReasonNoSupportedHeatSourcePath, want: `"` + SemanticStartupReasonNoSupportedHeatSourcePath + `"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			at := time.Date(2001, time.January, 1, 0, 2, 0, 0, time.UTC)
-			builder := NewBuilder(nil, nil)
-			builder.SetBusObservabilityProvider(testBusObservabilityProvider{snapshot: BusObservabilitySnapshot{
+			f := newViewFixture(t, viewFixtureOnlyNamespace("ebusreg", "one"), func(f *viewFixture, bind map[string]viewBinding) {
+				b := bind["ebusreg/one"]
+				// The instance does not know the host's startup state.
+				summary := f.publish(t, b, "summary", `{"status":{"startup":null}}`)
+				text := viewScalar("String", true)
+				namespaceMust(t, b.reg.View(driver.ViewSpec{Root: "ebusreg_query", Records: []driver.ViewRecord{
+					{Name: "ebusreg_query", Fields: []driver.ViewField{{Name: "bus_summary", Type: viewRecordOf("view_summary", false, true), Member: summary}}},
+					{Name: "view_summary", Fields: []driver.ViewField{{Name: "status", Type: viewRecordOf("view_status", false, true), Member: summary}}},
+					{Name: "view_status", Fields: []driver.ViewField{{Name: "startup", Type: viewRecordOf("view_startup", false, true), Member: summary}}},
+					{Name: "view_startup", Fields: []driver.ViewField{{Name: "phase", Type: text, Member: summary}, {Name: "reason", Type: text, Member: summary}}},
+				}}))
+			})
+			serve := serveBusView(t, f, testBusObservabilityProvider{snapshot: BusObservabilitySnapshot{
 				Summary: &BusSummary{
 					LastUpdatedAt: &at,
 					Status: &BusObservabilityStatus{
@@ -136,21 +143,8 @@ func TestBusSummaryStartupReasonField(t *testing.T) {
 					},
 				},
 			}})
-			schema, err := NewQuerySchema(builder)
-			if err != nil {
-				t.Fatalf("NewQuerySchema() error = %v", err)
-			}
-			result := graphqlgo.Do(graphqlgo.Params{Schema: schema, RequestString: `{ bus_summary { status { startup { phase reason } } } }`})
-			if len(result.Errors) != 0 {
-				t.Fatalf("GraphQL errors = %v", result.Errors)
-			}
-			startup := result.Data.(map[string]any)["bus_summary"].(map[string]any)["status"].(map[string]any)["startup"].(map[string]any)
-			if got := startup["reason"]; got != tc.want {
-				t.Fatalf("bus_summary.status.startup.reason = %#v; want %#v", got, tc.want)
-			}
-			if got := startup["phase"]; got != string(SemanticStartupPhaseDegraded) {
-				t.Fatalf("bus_summary.status.startup.phase = %#v; want DEGRADED", got)
-			}
+			got := serve(`{ ebusreg_view_ebusreg_query(instance:"one") { bus_summary { status { startup { phase reason } } } } }`, nil)
+			namespaceWantHTTP(t, string(got), `{"data":{"ebusreg_view_ebusreg_query":{"bus_summary":{"status":{"startup":{"phase":"DEGRADED","reason":`+tc.want+`}}}}}}`)
 		})
 	}
 }
