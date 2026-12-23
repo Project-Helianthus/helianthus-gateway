@@ -30,7 +30,8 @@ var (
 )
 
 // hostSemanticCurrent is one published asset of the host cut, evaluated at the
-// instant of the read. The projection lists every published fact of the pack
+// instant of the read. The photovoltaic projection keeps the items of the
+// gateway target. Every other projection lists the published facts of the pack
 // as exact, because the driver states the semantic facts itself.
 type hostSemanticCurrent struct {
 	Snapshot   semreg.Snapshot             `json:"snapshot"`
@@ -81,11 +82,16 @@ func hostSemanticCurrents(ctx context.Context, graphTree *tree.Tree, pack contri
 	return out, nil
 }
 
-// hostEvaluationContext advances the publication's own aging coordinate by the
-// wall time elapsed since it was evaluated. A read before that instant fails.
+// hostEvaluationContext advances an aging coordinate by the wall time elapsed
+// since it was read. A read before that instant fails. The coordinate is the
+// publication's own, unless a receipt can be aged only in its driver's epoch.
 func hostEvaluationContext(snapshot semreg.Snapshot, at time.Time) (semreg.EvaluationContext, error) {
-	base, baseOK := new(big.Int).SetString(string(snapshot.EvaluateMonotonic.Nanoseconds), 10)
-	then, thenOK := new(big.Int).SetString(string(snapshot.EvaluatedAt.UnixNanoseconds), 10)
+	coordinate, wall := snapshot.EvaluateMonotonic, snapshot.EvaluatedAt
+	if receipt, ok := hostReceiptCoordinate(snapshot); ok {
+		coordinate, wall = receipt.ReceiptMonotonic, receipt.ReceivedAt
+	}
+	base, baseOK := new(big.Int).SetString(string(coordinate.Nanoseconds), 10)
+	then, thenOK := new(big.Int).SetString(string(wall.UnixNanoseconds), 10)
 	if !baseOK || !thenOK {
 		return semreg.EvaluationContext{}, &semreg.Error{ID: semreg.InvalidTime}
 	}
@@ -96,12 +102,142 @@ func hostEvaluationContext(snapshot semreg.Snapshot, at time.Time) (semreg.Evalu
 	}
 	return semreg.EvaluationContext{
 		EvaluatedAt:       semreg.TimePoint{UnixNanoseconds: semreg.Int64(strconv.FormatInt(at.UnixNano(), 10)), ClockID: "clock.utc", UncertaintyNS: "0"},
-		EvaluateMonotonic: semreg.MonotonicPoint{ClockEpochID: snapshot.EvaluateMonotonic.ClockEpochID, Nanoseconds: semreg.Uint64(ticks.String())},
+		EvaluateMonotonic: semreg.MonotonicPoint{ClockEpochID: coordinate.ClockEpochID, Nanoseconds: semreg.Uint64(ticks.String())},
 	}, nil
 }
 
-func hostFactProjection(snapshot semreg.Snapshot, pack contributionv1.PackRef) (projection.ProjectionReport, error) {
-	domain := hostPackDomain(pack)
+// hostReceiptCoordinate returns the times to age the facts from when the
+// driver stamped them on its own clock epoch and names the process wall clock
+// "wall.utc". SemReg compares neither with the host's coordinate, so such a
+// fact has a known age only in its own epoch. A context holds one epoch: the
+// newest receipt names it, and the latest point in it is the base, so that no
+// receipt of the epoch follows the evaluation. Receipts on "clock.utc" are
+// aged by wall time in any epoch.
+func hostReceiptCoordinate(snapshot semreg.Snapshot) (semreg.Times, bool) {
+	var receipts []semreg.Times
+	for _, envelope := range snapshot.Facts {
+		for _, candidate := range envelope.Candidates {
+			if times := candidate.Times; times.ReceivedAt.ClockID == "wall.utc" && times.ReceiptMonotonic.ClockEpochID != snapshot.EvaluateMonotonic.ClockEpochID {
+				receipts = append(receipts, times)
+			}
+		}
+	}
+	if len(receipts) == 0 {
+		return semreg.Times{}, false
+	}
+	newest := slices.MaxFunc(receipts, func(a, b semreg.Times) int {
+		return compareNanoseconds(string(a.ReceivedAt.UnixNanoseconds), string(b.ReceivedAt.UnixNanoseconds))
+	})
+	receipts = slices.DeleteFunc(receipts, func(times semreg.Times) bool {
+		return times.ReceiptMonotonic.ClockEpochID != newest.ReceiptMonotonic.ClockEpochID
+	})
+	return slices.MaxFunc(receipts, func(a, b semreg.Times) int {
+		return compareNanoseconds(string(a.ReceiptMonotonic.Nanoseconds), string(b.ReceiptMonotonic.Nanoseconds))
+	}), true
+}
+
+// compareNanoseconds orders two decimal counts of a validated snapshot.
+func compareNanoseconds(a, b string) int {
+	left, _ := new(big.Int).SetString(a, 10)
+	right, _ := new(big.Int).SetString(b, 10)
+	if left == nil || right == nil {
+		return strings.Compare(a, b)
+	}
+	return left.Cmp(right)
+}
+
+// hostPVItem is one item of the gateway's photovoltaic target. An item without
+// a fact has no semantic equivalent and stays withheld.
+type hostPVItem struct {
+	native   semreg.DefinitionID
+	fact     semreg.DefinitionID
+	phase    string
+	loss     projection.LossKind
+	lossText string
+	reason   semreg.DefinitionID
+}
+
+// hostPVItems is in the order of the item identifiers.
+var hostPVItems = []hostPVItem{
+	{native: "inverter.ac.current.phase_a", fact: "pv.ac.current", phase: "L1"},
+	{native: "inverter.ac.current.phase_b", fact: "pv.ac.current", phase: "L2"},
+	{native: "inverter.ac.current.phase_c", fact: "pv.ac.current", phase: "L3"},
+	{native: "inverter.ac.current.total", loss: projection.LossProvenance, lossText: "provenance: aggregate current has no accepted semantic equivalence", reason: "mapping.semantic_equivalence_unavailable"},
+	{native: "inverter.ac.energy_lifetime", fact: "pv.energy.generated", loss: projection.LossPolicy, lossText: "counter_continuity_unavailable; native baseline/reset/rollover/delta evidence remains native", reason: "counter_continuity_unavailable"},
+	{native: "inverter.ac.frequency", fact: "pv.ac.frequency"},
+	{native: "inverter.ac.power.active", fact: "pv.ac.aggregate_active_power"},
+	{native: "inverter.ac.voltage.phase_a", fact: "pv.ac.voltage", phase: "L1"},
+	{native: "inverter.ac.voltage.phase_b", fact: "pv.ac.voltage", phase: "L2"},
+	{native: "inverter.ac.voltage.phase_c", fact: "pv.ac.voltage", phase: "L3"},
+	{native: "inverter.events.1", loss: projection.LossProvenance, lossText: "provenance: event word has no accepted semantic mapping", reason: "mapping.semantic_equivalence_unavailable"},
+	{native: "inverter.events.2", loss: projection.LossProvenance, lossText: "provenance: event word has no accepted semantic mapping", reason: "mapping.semantic_equivalence_unavailable"},
+	{native: "inverter.operating_state", fact: "pv.status.operating", loss: projection.LossSymbol, lossText: "symbol: native operating state mapped to generating"},
+	{native: "inverter.temperature.cabinet", fact: "pv.temperature.inverter", loss: projection.LossProvenance, lossText: "provenance: cabinet sensor specificity reduced to inverter"},
+}
+
+// disposition accounts for the item in one snapshot. The target names the
+// generating state alone; another state is withheld here and stays in the
+// snapshot.
+func (item hostPVItem) disposition(snapshot semreg.Snapshot, phases map[string]string) projection.ProjectionDisposition {
+	out := projection.ProjectionDisposition{Kind: projection.ItemFact, ItemID: "projection.gateway.pv." + item.native, Outcome: projection.ProjectionExact, SourceKeys: []semreg.FactKey{}, Loss: []projection.LossDetail{}}
+	withhold := func(reason semreg.DefinitionID, kind projection.LossKind, text string) {
+		out.Outcome, out.Reason = projection.ProjectionWithheld, &reason
+		out.Loss = []projection.LossDetail{{Kind: kind, SourceItems: []semreg.DefinitionID{item.native}, Description: text}}
+	}
+	if item.fact == "" {
+		withhold(item.reason, item.loss, item.lossText)
+		return out
+	}
+	otherState := false
+	for _, envelope := range snapshot.Facts {
+		if envelope.Key.FactID != item.fact || item.phase != "" && !slices.ContainsFunc(envelope.Key.Dimensions, func(dimension semreg.Dimension) bool {
+			return dimension.Value.Text != nil && phases[*dimension.Value.Text] == item.phase
+		}) {
+			continue
+		}
+		if item.loss == projection.LossSymbol && !slices.ContainsFunc(envelope.Candidates, func(candidate semreg.FactCandidate) bool {
+			return candidate.Value != nil && candidate.Value.Symbol != nil && candidate.Value.Symbol.Token == "generating"
+		}) {
+			otherState = true
+			continue
+		}
+		out.SourceKeys = append(out.SourceKeys, envelope.Key)
+	}
+	switch {
+	case len(out.SourceKeys) == 0 && otherState:
+		withhold("mapping.symbol_unavailable", projection.LossSymbol, "policy: native field failed accepted PV validation")
+	case len(out.SourceKeys) == 0:
+		withhold("mapping.native_fact_missing", projection.LossProvenance, "provenance: native field absent")
+	case item.loss != "":
+		out.Outcome = projection.ProjectionTransformed
+		out.Loss = []projection.LossDetail{{Kind: item.loss, SourceItems: []semreg.DefinitionID{item.native}, Description: item.lossText}}
+		if item.reason != "" {
+			out.Reason = &item.reason
+		}
+	}
+	return out
+}
+
+// hostPhases names the phase of each phase resource.
+func hostPhases(snapshot semreg.Snapshot) map[string]string {
+	phases := map[string]string{}
+	for _, resource := range snapshot.Resources {
+		if resource.Kind == "resource.phase" && resource.Anchor.Slot != nil {
+			phases[string(resource.ResourceID)] = *resource.Anchor.Slot
+		}
+	}
+	return phases
+}
+
+func hostPVDispositions(snapshot semreg.Snapshot) []projection.ProjectionDisposition {
+	phases, out := hostPhases(snapshot), make([]projection.ProjectionDisposition, 0, len(hostPVItems))
+	for _, item := range hostPVItems {
+		out = append(out, item.disposition(snapshot, phases))
+	}
+	return out
+}
+
+func hostFactDispositions(snapshot semreg.Snapshot, domain string) []projection.ProjectionDisposition {
 	keys := map[semreg.DefinitionID][]semreg.FactKey{}
 	var items []semreg.DefinitionID
 	for _, envelope := range snapshot.Facts {
@@ -115,13 +251,24 @@ func hostFactProjection(snapshot semreg.Snapshot, pack contributionv1.PackRef) (
 		keys[id] = append(keys[id], envelope.Key)
 	}
 	slices.Sort(items)
-	requested := make([]projection.RequestedItem, 0, len(items))
 	dispositions := make([]projection.ProjectionDisposition, 0, len(items))
 	for _, id := range items {
-		requested = append(requested, projection.RequestedItem{Kind: projection.ItemFact, ItemID: id})
 		dispositions = append(dispositions, projection.ProjectionDisposition{
 			Kind: projection.ItemFact, ItemID: id, Outcome: projection.ProjectionExact, SourceKeys: keys[id], Loss: []projection.LossDetail{},
 		})
+	}
+	return dispositions
+}
+
+func hostFactProjection(snapshot semreg.Snapshot, pack contributionv1.PackRef) (projection.ProjectionReport, error) {
+	domain := hostPackDomain(pack)
+	dispositions := hostFactDispositions(snapshot, domain)
+	if pack == hostPVPack {
+		dispositions = hostPVDispositions(snapshot)
+	}
+	requested := make([]projection.RequestedItem, 0, len(dispositions))
+	for _, disposition := range dispositions {
+		requested = append(requested, projection.RequestedItem{Kind: disposition.Kind, ItemID: disposition.ItemID})
 	}
 	return projection.Project(snapshot, projection.ProjectionManifest{
 		TargetID: semreg.TargetID("target:gateway-semantic-" + domain), TargetVersion: "1.0.0", KernelVersion: semreg.ContractKernelV1,

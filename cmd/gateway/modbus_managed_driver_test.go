@@ -8,6 +8,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,11 +21,13 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/modbusadapter"
 	sunspectest "github.com/Project-Helianthus/helianthus-gateway/internal/modbusadapter/testfixture"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
+	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
 	modbus "github.com/Project-Helianthus/helianthus-modbus"
 	modbusreg "github.com/Project-Helianthus/helianthus-modbusreg"
 	"github.com/Project-Helianthus/helianthus-modbusreg/fronius"
 	"github.com/Project-Helianthus/helianthus-modbusreg/sunspec"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/projection"
 )
 
 // h08Peer is a loopback Modbus TCP endpoint that serves the synthetic
@@ -403,5 +406,206 @@ func TestHostKeepsThePublishedPhotovoltaicValues(t *testing.T) {
 	}
 	if len(earlier) != 11 || len(numbers) != len(earlier) {
 		t.Fatalf("%d earlier values, %d different", len(earlier), len(numbers))
+	}
+}
+
+// TestHostPhotovoltaicFactsAgeByTheirPolicy: a value the driver just acquired
+// is fresh and available on every read surface, and leaves that state when its
+// own policy says so.
+func TestHostPhotovoltaicFactsAgeByTheirPolicy(t *testing.T) {
+	bindings, _, _, asset := h08OpenPV(t)
+	currents, err := hostSemanticCurrents(context.Background(), bindings.hostTree(), hostPVPack, time.Now())
+	if err != nil || len(currents) != 1 {
+		t.Fatalf("%d host publications: %v", len(currents), err)
+	}
+	shared := newSharedInstanceReads(t, bindings).read(t, false)[semreg.AssetID(asset)]
+	if shared.Evaluation == nil {
+		t.Fatalf("shared read = %+v", shared)
+	}
+	for surface, facts := range map[string][]semreg.EvaluatedFact{"typed": currents[0].Evaluation.Facts, "shared": shared.Evaluation.Facts} {
+		if len(facts) < 11 {
+			t.Fatalf("the %s read evaluates %d facts", surface, len(facts))
+		}
+		for _, fact := range facts {
+			if fact.Freshness != semreg.FreshnessFresh || fact.EffectiveAvailability != semreg.AvailabilityAvailable {
+				t.Errorf("%s read: %s is %s and %s", surface, fact.CandidateID, fact.Freshness, fact.EffectiveAvailability)
+			}
+		}
+	}
+
+	snapshot := currents[0].Snapshot
+	candidates := map[semreg.DefinitionID]semreg.FactCandidate{}
+	for _, envelope := range snapshot.Facts {
+		candidates[envelope.Key.FactID] = envelope.Candidates[0]
+	}
+	nanoseconds := func(text string) time.Duration {
+		value, err := strconv.ParseInt(text, 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return time.Duration(value)
+	}
+	for _, id := range []semreg.DefinitionID{"pv.ac.aggregate_active_power", "pv.energy.generated", "pv.status.operating"} {
+		candidate, ok := candidates[id]
+		if !ok {
+			t.Fatalf("%s is not published", id)
+		}
+		received := time.Unix(0, int64(nanoseconds(string(candidate.Times.ReceivedAt.UnixNanoseconds))))
+		fresh, retain := nanoseconds(string(candidate.FreshnessPolicy.FreshForNS)), nanoseconds(string(candidate.FreshnessPolicy.RetainForNS))
+		for _, tc := range []struct {
+			age          time.Duration
+			freshness    semreg.Freshness
+			availability semreg.Availability
+		}{
+			{fresh - time.Nanosecond, semreg.FreshnessFresh, semreg.AvailabilityAvailable},
+			{fresh, semreg.FreshnessStale, semreg.AvailabilityDegraded},
+			{retain - time.Nanosecond, semreg.FreshnessStale, semreg.AvailabilityDegraded},
+			{retain, semreg.FreshnessExpired, semreg.AvailabilityUnavailable},
+		} {
+			evaluationContext, err := hostEvaluationContext(snapshot, received.Add(tc.age))
+			if err != nil {
+				t.Fatal(err)
+			}
+			evaluation, err := semreg.EvaluateSnapshot(snapshot, evaluationContext)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, fact := range evaluation.Facts {
+				if fact.CandidateID == candidate.CandidateID && (fact.Freshness != tc.freshness || fact.EffectiveAvailability != tc.availability) {
+					t.Errorf("%s at %s is %s and %s; want %s and %s", id, tc.age, fact.Freshness, fact.EffectiveAvailability, tc.freshness, tc.availability)
+				}
+			}
+		}
+	}
+	if _, err := hostEvaluationContext(snapshot, time.Unix(0, 0)); semreg.ErrorIdentifier(err) != semreg.InvalidTime {
+		t.Fatalf("a read before the receipt = %v", err)
+	}
+}
+
+// h08Series returns the samples of one metric by their labels without the
+// resource identifier, which the host allocates. Resources of one kind share
+// an entry.
+func h08Series(text, metric string) map[string][]string {
+	series := map[string][]string{}
+	for line := range strings.Lines(text) {
+		rest, _ := strings.CutPrefix(strings.TrimSpace(line), metric+"{")
+		labels, value, ok := strings.Cut(rest, "} ")
+		if !ok || !strings.HasPrefix(line, metric+"{") {
+			continue
+		}
+		key := strings.Join(slices.DeleteFunc(strings.Split(labels, ","), func(label string) bool { return strings.HasPrefix(label, "resource=") }), ",")
+		series[key] = append(series[key], value)
+	}
+	return series
+}
+
+// TestScrapeKeepsTheRecordedPhotovoltaicSeries: the scrape still has every
+// photovoltaic item, loss and fact state of the recorded scrape, with the value
+// of each register, and drops no input.
+func TestScrapeKeepsTheRecordedPhotovoltaicSeries(t *testing.T) {
+	recorded, err := os.ReadFile("testdata/characterization/consumers/prometheus_semantic.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindings, _, _, _ := h08OpenPV(t)
+	at := time.Now()
+	rendered := ebusgateway.RenderSemanticPrometheus(hostSemanticDomains(context.Background(), bindings.hostTree(), []contributionv1.PackRef{hostPVPack}, at), at)
+	compared := 0
+	for _, metric := range []string{"helianthus_semantic_projection_available", "helianthus_semantic_projection_item", "helianthus_semantic_projection_loss", "helianthus_semantic_fact_state"} {
+		served := h08Series(rendered, metric)
+		for labels, value := range h08Series(string(recorded), metric) {
+			if !strings.Contains(labels, `domain="pv"`) && !strings.Contains(labels, `pack="helianthus.pack.pv"`) {
+				continue
+			}
+			compared++
+			if !slices.Equal(served[labels], value) {
+				t.Errorf("%s{%s} = %q; recorded %q", metric, labels, served[labels], value)
+			}
+		}
+	}
+	if compared != 32 {
+		t.Fatalf("%d recorded photovoltaic samples", compared)
+	}
+	values := h08Series(rendered, "helianthus_semantic_fact_value")
+	for _, want := range []struct {
+		fact, dimension, kind, unit string
+		value                       float64
+	}{
+		{"pv.ac.current", "phase_l1", "phase", "ampere", 1.5}, {"pv.ac.current", "phase_l2", "phase", "ampere", 2.5}, {"pv.ac.current", "phase_l3", "phase", "ampere", 3.5},
+		{"pv.ac.voltage", "phase_l1", "phase", "volt", 230.5}, {"pv.ac.voltage", "phase_l2", "phase", "volt", 231.5}, {"pv.ac.voltage", "phase_l3", "phase", "volt", 232.5},
+		{"pv.ac.aggregate_active_power", "inverter", "inverter", "watt", 1_234.5}, {"pv.ac.frequency", "inverter", "inverter", "hertz", 50},
+		{"pv.energy.generated", "system", "pv_system", "joule", 98_765 * 3_600}, {"pv.temperature.inverter", "inverter", "inverter", "kelvin", 41.5 + 273.15},
+	} {
+		labels := `dimension="` + want.dimension + `",fact="` + want.fact + `",pack="helianthus.pack.pv",resource_kind="resource.` + want.kind + `",unit="unit.` + want.unit + `"`
+		got := values[labels]
+		if len(got) != 1 || got[0] != strconv.FormatFloat(want.value, 'f', -1, 64) {
+			t.Errorf("fact_value{%s} = %q; want %v", labels, got, want.value)
+		}
+	}
+	if strings.Contains(rendered, "\nhelianthus_semantic_render_overflow ") {
+		t.Fatalf("the scrape dropped input:\n%s", rendered)
+	}
+}
+
+// TestPhotovoltaicProjectionWithholdsWhatTheTargetCannotName: a state other
+// than generating and an absent fact are withheld with their reason, so the
+// scrape does not count them as invalid input.
+func TestPhotovoltaicProjectionWithholdsWhatTheTargetCannotName(t *testing.T) {
+	key := semreg.FactKey{PackID: "helianthus.pack.pv", PackVersion: "1.0.0", FactID: "pv.status.operating", Dimensions: []semreg.Dimension{}}
+	state := func(token string) semreg.FactEnvelope {
+		return semreg.FactEnvelope{Key: key, Candidates: []semreg.FactCandidate{{Value: &semreg.Value{
+			Kind: semreg.ValueSymbol, Symbol: &semreg.Symbol{Namespace: "pv.status.operating", Token: token, Known: true}}}}}
+	}
+	for _, tc := range []struct {
+		facts   []semreg.FactEnvelope
+		outcome projection.ProjectionOutcome
+		reason  semreg.DefinitionID
+	}{
+		{[]semreg.FactEnvelope{state("generating")}, projection.ProjectionTransformed, ""},
+		{[]semreg.FactEnvelope{state("idle")}, projection.ProjectionWithheld, "mapping.symbol_unavailable"},
+		{nil, projection.ProjectionWithheld, "mapping.native_fact_missing"},
+	} {
+		dispositions := hostPVDispositions(semreg.Snapshot{Facts: tc.facts})
+		index := slices.IndexFunc(dispositions, func(item projection.ProjectionDisposition) bool {
+			return item.ItemID == "projection.gateway.pv.inverter.operating_state"
+		})
+		if len(dispositions) != 14 || index < 0 {
+			t.Fatalf("dispositions = %+v", dispositions)
+		}
+		got, reason := dispositions[index], semreg.DefinitionID("")
+		if got.Reason != nil {
+			reason = *got.Reason
+		}
+		if got.Validate() != nil || got.Outcome != tc.outcome || reason != tc.reason || (len(got.SourceKeys) == 1) != (tc.outcome == projection.ProjectionTransformed) {
+			t.Errorf("operating state = %+v (%s), %v", got, reason, got.Validate())
+		}
+	}
+}
+
+// TestReceiptCoordinateIsTheNewestDriverEpoch: the newest receipt names the
+// epoch and the latest point of that epoch is the base. Receipts that wall time
+// can age leave the coordinate of the publication in place.
+func TestReceiptCoordinateIsTheNewestDriverEpoch(t *testing.T) {
+	fact := func(clock semreg.DefinitionID, wall semreg.Int64, epoch semreg.ClockEpochID, tick semreg.Uint64) semreg.FactEnvelope {
+		return semreg.FactEnvelope{Candidates: []semreg.FactCandidate{{Times: semreg.Times{
+			ReceivedAt:       semreg.TimePoint{UnixNanoseconds: wall, ClockID: clock, UncertaintyNS: "0"},
+			ReceiptMonotonic: semreg.MonotonicPoint{ClockEpochID: epoch, Nanoseconds: tick}}}}}
+	}
+	snapshot := semreg.Snapshot{EvaluatedAt: semreg.TimePoint{UnixNanoseconds: "1000", ClockID: "clock.utc"},
+		EvaluateMonotonic: semreg.MonotonicPoint{ClockEpochID: "epoch:host", Nanoseconds: "50"}}
+	comparable := []semreg.FactEnvelope{fact("clock.utc", "990", "epoch:other", "7"), fact("wall.utc", "990", "epoch:host", "40")}
+	for name, tc := range map[string]struct {
+		facts []semreg.FactEnvelope
+		want  semreg.MonotonicPoint
+	}{
+		"no driver epoch": {comparable, semreg.MonotonicPoint{ClockEpochID: "epoch:host", Nanoseconds: "150"}},
+		"driver epochs": {append(comparable, fact("wall.utc", "800", "epoch:old", "900"), fact("wall.utc", "900", "epoch:new", "99"), fact("wall.utc", "999", "epoch:new", "100")),
+			semreg.MonotonicPoint{ClockEpochID: "epoch:new", Nanoseconds: "201"}},
+	} {
+		snapshot.Facts = tc.facts
+		got, err := hostEvaluationContext(snapshot, time.Unix(0, 1100))
+		if err != nil || got.EvaluateMonotonic != tc.want || got.EvaluatedAt.UnixNanoseconds != "1100" {
+			t.Errorf("%s: context = %+v, %v; want %+v", name, got, err, tc.want)
+		}
 	}
 }
