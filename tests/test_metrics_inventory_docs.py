@@ -269,12 +269,30 @@ def inspect_go():
         yield inspect
 
 
+def pinned_engine_sources(**overrides):
+    """Locate the pinned engine sources; fetch the module when the cache lacks it."""
+    env = {**os.environ, "GOWORK": "off", "GOFLAGS": "-mod=readonly", **overrides}
+    found = subprocess.run(["go", "mod", "download", "-json", ENGINE_MODULE], cwd=ROOT, env=env, capture_output=True, text=True, timeout=300)
+    assert found.returncode == 0, f"the pinned engine module is not available: {found.stdout}{found.stderr}"
+    return {source: Path(json.loads(found.stdout)["Dir"]) / source for source in ENGINE_SOURCES}
+
+
 @pytest.fixture(scope="module")
 def engine():
-    env = dict(os.environ, GOWORK="off", GOPROXY="off", GOFLAGS="-mod=readonly")
-    found = subprocess.run(["go", "list", "-m", "-f", "{{.Dir}}", ENGINE_MODULE], cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
-    assert found.returncode == 0 and found.stdout.strip(), "the pinned engine module is not in the module cache"
-    return {source: Path(found.stdout.strip()) / source for source in ENGINE_SOURCES}
+    return pinned_engine_sources()
+
+
+def test_engine_sources_resolve_from_an_empty_module_cache(engine, tmp_path):
+    # The populated download cache serves as the proxy, so this needs no network.
+    found = subprocess.run(["go", "env", "GOMODCACHE"], cwd=ROOT, capture_output=True, text=True, timeout=60)
+    assert found.returncode == 0, found.stderr
+    proxy = (Path(found.stdout.strip()) / "cache" / "download").as_uri()
+    empty = tmp_path / "modcache"
+    fetched = pinned_engine_sources(GOMODCACHE=str(empty), GOPROXY=proxy, GOFLAGS="-mod=readonly -modcacherw")
+    assert fetched.keys() == engine.keys()
+    for source, path in fetched.items():
+        assert path.is_relative_to(empty)
+        assert path.read_bytes() == engine[source].read_bytes()
 
 
 @pytest.fixture(scope="module")
