@@ -120,7 +120,7 @@ type Config struct {
 
     def test_config_comment_only_change_does_not_require_passive_report(self) -> None:
         base = "// M2MGraphQLConfig configures the dedicated public SemReg PV listener.\ntype Config struct{}\n"
-        comments_only = "// M2MGraphQLConfig configures the dedicated public M2M API listener.\n// It also hosts the Matter binding feed.\ntype Config struct{}\n"
+        comments_only = "// M2MGraphQLConfig configures the dedicated public M2M API listener.\n// It also hosts other versioned contracts.\ntype Config struct{}\n"
         repo_path, _ = self._create_temp_repo("config.go", base, comments_only)
         allowed = subprocess.run(
             ["bash", "scripts/passive_smoke_gate.sh"], cwd=repo_path,

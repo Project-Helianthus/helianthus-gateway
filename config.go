@@ -120,8 +120,7 @@ type EEBusConfig struct {
 }
 
 // M2MGraphQLConfig configures the dedicated public M2M API listener. The field
-// and CLI prefix retain their pre-v1 name while the listener also hosts other
-// versioned M2M contracts such as the Matter binding feed.
+// and CLI prefix retain their pre-v1 name. The listener serves GraphQL only.
 // An all-zero value is disabled. Any partially populated value is rejected by
 // the command runtime rather than being silently enabled. An enabled listener
 // requires the listen address, server identity, server certificate and key and

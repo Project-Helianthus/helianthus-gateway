@@ -115,7 +115,7 @@ replace protocol owners, and the Gateway does not redefine their evidence.
 
 ## Quickstart (copy/paste)
 
-Prerequisites: Git, Go 1.22 or newer, Python 3.11 or newer with the Ruff
+Prerequisites: Git, Go 1.27.4 or newer, Python 3.11 or newer with the Ruff
 version pinned in `requirements-lint.txt` installed for that interpreter, and
 Node.js 20 or newer. The public module graph resolves over HTTPS without a
 GitHub token, `GOPRIVATE`, a `.netrc` file, or sibling checkouts.

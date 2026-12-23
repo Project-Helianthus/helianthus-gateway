@@ -261,7 +261,7 @@ func TestAdapterDiagnosticsWiringReadsPlannedInstance(t *testing.T) {
 	isolateV8AdminReader(t)
 	factory := newOwningHeatingFactory()
 	previousFactory := activeHeatingFactory
-	activeHeatingFactory = factory
+	activeHeatingFactory = nil
 	t.Cleanup(func() { activeHeatingFactory = previousFactory })
 	plans, err := factory.Plan(driver.Config{
 		Instance: heatingInstanceKey, Enabled: true,

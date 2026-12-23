@@ -37,7 +37,7 @@ jobs:
           clean: true
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version: '1.27.4'
           # The persistent runner keeps its module directory; restoring the
           # setup-go cache over it only adds tar conflicts and minutes.
           # Hosted runners start empty and keep the cache.
@@ -65,12 +65,24 @@ jobs:
           persist-credentials: false
           clean: true
       - uses: actions/setup-go@v5
+        id: go
         with:
-          go-version: '1.22'
-          # The persistent runner keeps its module directory; restoring the
-          # setup-go cache over it only adds tar conflicts and minutes.
-          # Hosted runners start empty and keep the cache.
-          cache: ${{ runner.environment == 'github-hosted' }}
+          go-version: '1.27.4'
+          # setup-go keys its cache on go.sum alone, shared with every job.
+          # This race leg keeps its own cache in the next step.
+          cache: false
+      # The persistent runner keeps its module directory; restoring a cache
+      # over it only adds tar conflicts and minutes.
+      # Hosted runners start empty and keep the cache.
+      - uses: actions/cache@v4
+        if: runner.environment == 'github-hosted'
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-race-packages-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-race-packages-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -125,12 +137,24 @@ jobs:
           persist-credentials: false
           clean: true
       - uses: actions/setup-go@v5
+        id: go
         with:
-          go-version: '1.22'
-          # The persistent runner keeps its module directory; restoring the
-          # setup-go cache over it only adds tar conflicts and minutes.
-          # Hosted runners start empty and keep the cache.
-          cache: ${{ runner.environment == 'github-hosted' }}
+          go-version: '1.27.4'
+          # setup-go keys its cache on go.sum alone, shared with every job.
+          # This race leg keeps its own cache in the next step.
+          cache: false
+      # The persistent runner keeps its module directory; restoring a cache
+      # over it only adds tar conflicts and minutes.
+      # Hosted runners start empty and keep the cache.
+      - uses: actions/cache@v4
+        if: runner.environment == 'github-hosted'
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-gateway-${{ matrix.config }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-gateway-${{ matrix.config }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
       # Each part runs the top-level tests go test -list prints for that build
       # configuration, and no others. Measured on 2026-11-27, cmd/gateway takes
       # about forty minutes under -race on the hosted runner. -timeout stays 75m
@@ -153,7 +177,7 @@ jobs:
               ;;
           esac
           go test -list '.*' "${flags[@]}" ./cmd/gateway > "$RUNNER_TEMP/cmd-gateway-tests.txt"
-          python3 scripts/ci_test_parts.py --parts 4 --part "${{ matrix.part }}" < "$RUNNER_TEMP/cmd-gateway-tests.txt" > "$RUNNER_TEMP/part-spec.txt"
+          python3 scripts/ci_test_parts.py --parts 4 --part "${{ matrix.part }}" --config "${{ matrix.config }}" < "$RUNNER_TEMP/cmd-gateway-tests.txt" > "$RUNNER_TEMP/part-spec.txt"
           run_expr=""
           bench_expr=""
           while IFS= read -r line || [ -n "$line" ]; do
@@ -239,7 +263,7 @@ jobs:
         run: python3 scripts/changelog_fragments.py check --require-new --base "$PR_BASE" --head "$PR_HEAD"
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version: '1.27.4'
           # The persistent runner keeps its module directory; restoring the
           # setup-go cache over it only adds tar conflicts and minutes.
           # Hosted runners start empty and keep the cache.
@@ -259,7 +283,7 @@ jobs:
         id: lint
         with:
           # Keep in sync with GOLANGCI_LINT_EXPECTED_VERSION in scripts/ci_local.sh.
-          version: v2.11.4
+          version: v2.15.0
           install-mode: binary
           # Shared restored caches can lose staticcheck's noreturn facts on
           # persistent runners. Hosted runners retain the action cache.

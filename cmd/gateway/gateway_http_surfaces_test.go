@@ -289,7 +289,7 @@ func httpSurfacePortalView(t *testing.T, opts portal.Options, audit *bytes.Buffe
 	for i := 0; i < value.NumField(); i++ {
 		name := value.Type().Field(i).Name
 		field := value.Field(i)
-		if field.Kind() != reflect.Func && field.Kind() != reflect.Ptr {
+		if field.Kind() != reflect.Func && field.Kind() != reflect.Pointer {
 			view[name] = field.Interface()
 			continue
 		}

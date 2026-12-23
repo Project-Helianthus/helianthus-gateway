@@ -514,9 +514,10 @@ func TestGuardedRelayEndsOnCancelWhenUpstreamIsSilent(t *testing.T) {
 	upstreamRelay, upstreamPeer := net.Pipe()
 	defer func() { _ = upstreamPeer.Close() }()
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
+	done := make(chan struct{})
 	go func() {
-		done <- ServeGuardedEbusdRelay(ctx, relaySide, func(context.Context) (net.Conn, error) {
+		defer close(done)
+		_ = ServeGuardedEbusdRelay(ctx, relaySide, func(context.Context) (net.Conn, error) {
 			return upstreamRelay, nil
 		}, &GuardedRelayStats{})
 	}()

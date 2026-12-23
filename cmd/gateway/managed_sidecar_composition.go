@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	modbus "github.com/Project-Helianthus/helianthus-modbus"
 	"github.com/Project-Helianthus/helianthus-modbusreg/fronius"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
 const (
@@ -79,6 +81,13 @@ func sidecarNativeContract(owner, contract string) runtimecontrol.NativeContract
 	return ref
 }
 
+// profileDriver is a driver that the build profile adds to the host, with the
+// instance its options describe.
+type profileDriver struct {
+	factory  driver.Factory
+	instance gatewayHostInstance
+}
+
 func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *semhub.Hub, guid string, contributions *gatewayPortalCatalogContributions, portalConfig *gatewayPortalConfigRuntime) *managedSidecars {
 	descriptor := func(id runtimecontrol.DriverID, enabled bool, source runtimecontrol.SourceID, native runtimecontrol.NativeContractRef, adapter runtimecontrol.LifecycleAdapter) runtimecontrol.Descriptor {
 		disposition := runtimecontrol.DispositionDisabled
@@ -127,7 +136,11 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 	}
 	instancesForHost, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg), declaredFieldbusInstances(flag.CommandLine)...)
 	hostInstances = append(hostInstances, instancesForHost...)
-	declared, hostRefused := configuredHostInstances(declaredHostInstances(flag.CommandLine), hostInstances)
+	declarations := declaredHostInstances(flag.CommandLine)
+	if profile := activeProfileDriver; profile != nil {
+		declarations = append(slices.Clone(declarations), profile.instance)
+	}
+	declared, hostRefused := configuredHostInstances(declarations, hostInstances)
 	hostInstances = append(hostInstances, declared...)
 	fieldbusRefusals := len(refused)
 	refused = append(refused, hostRefused...)

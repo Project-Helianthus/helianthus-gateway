@@ -1219,10 +1219,10 @@ func TestRawContinuity_LifecycleFenceDoesNotWaitForStalledCommit(t *testing.T) {
 		}
 		up.wire(symbol)
 	})
-	done := make(chan error, 1)
+	done := make(chan struct{})
 	go func() {
-		_, err := at.Write([]byte{protocol.SymbolEscape})
-		done <- err
+		defer close(done)
+		_, _ = at.Write([]byte{protocol.SymbolEscape})
 	}()
 	<-stalled
 	fenced := make(chan struct{})

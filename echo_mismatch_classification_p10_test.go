@@ -51,7 +51,7 @@ func TestClassify_PreEchoSyn_EscapedData(t *testing.T) {
 // TestClassify_OtherSubclassesUnchanged_WithWasEscaped verifies
 // the WasEscaped discriminator only affects the 0xAA case.
 // Non-SYN bytes return the same subclass regardless of the flag —
-// the discriminator semantics only matter for 0xAA because that is
+// the discriminator semantics only apply to 0xAA because that is
 // the only byte value that ENH transports legitimately escape.
 func TestClassify_OtherSubclassesUnchanged_WithWasEscaped(t *testing.T) {
 	t.Parallel()
