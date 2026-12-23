@@ -2914,6 +2914,462 @@
       "value_class": "gauge"
     },
     {
+      "consumer_files": [],
+      "current_name": "helianthus_infrastructure_ac_active_power",
+      "evidence_class": "Proven",
+      "full_identity": "metric/helianthus_infrastructure_ac_active_power",
+      "kind": "metric",
+      "numeric_conversion": "unchanged",
+      "open_question": "",
+      "role_decomposition": {
+        "classification": "metric",
+        "quantity": "helianthus_infrastructure_ac_active_power"
+      },
+      "source_file": "internal/semanticmetrics/metrics.go",
+      "source_occurrence": 0,
+      "status": "unchanged",
+      "target": "helianthus_infrastructure_ac_active_power",
+      "unit": "watts",
+      "unit_label": {
+        "constant": true,
+        "name": "unit",
+        "value": "watts"
+      },
+      "value_class": "gauge"
+    },
+    {
+      "consumer_files": [],
+      "current_name": "helianthus_infrastructure_ac_apparent_power",
+      "evidence_class": "Proven",
+      "full_identity": "metric/helianthus_infrastructure_ac_apparent_power",
+      "kind": "metric",
+      "numeric_conversion": "unchanged",
+      "open_question": "",
+      "role_decomposition": {
+        "classification": "metric",
+        "quantity": "helianthus_infrastructure_ac_apparent_power"
+      },
+      "source_file": "internal/semanticmetrics/metrics.go",
+      "source_occurrence": 0,
+      "status": "unchanged",
+      "target": "helianthus_infrastructure_ac_apparent_power",
+      "unit": "volt_amperes",
+      "unit_label": {
+        "constant": true,
+        "name": "unit",
+        "value": "volt_amperes"
+      },
+      "value_class": "gauge"
+    },
+    {
+      "consumer_files": [],
+      "current_name": "helianthus_infrastructure_ac_current",
+      "evidence_class": "Proven",
+      "full_identity": "metric/helianthus_infrastructure_ac_current",
+      "kind": "metric",
+      "numeric_conversion": "unchanged",
+      "open_question": "",
+      "role_decomposition": {
+        "classification": "metric",
+        "quantity": "helianthus_infrastructure_ac_current"
+      },
+      "source_file": "internal/semanticmetrics/metrics.go",
+      "source_occurrence": 0,
+      "status": "unchanged",
+      "target": "helianthus_infrastructure_ac_current",
+      "unit": "amperes",
+      "unit_label": {
+        "constant": true,
+        "name": "unit",
+        "value": "amperes"
+      },
+      "value_class": "gauge"
+    },
+    {
+      "consumer_files": [],
+      "current_name": "helianthus_infrastructure_ac_frequency",
+      "evidence_class": "Proven",
+      "full_identity": "metric/helianthus_infrastructure_ac_frequency",
+      "kind": "metric",
+      "numeric_conversion": "unchanged",
+      "open_question": "",
+      "role_decomposition": {
+        "classification": "metric",
+        "quantity": "helianthus_infrastructure_ac_frequency"
+      },
+      "source_file": "internal/semanticmetrics/metrics.go",
+      "source_occurrence": 0,
+      "status": "unchanged",
+      "target": "helianthus_infrastructure_ac_frequency",
+      "unit": "hertz",
+      "unit_label": {
+        "constant": true,
+        "name": "unit",
+        "value": "hertz"
+      },
+      "value_class": "gauge"
+    },
+    {
+      "consumer_files": [],
+      "current_name": "helianthus_infrastructure_ac_reactive_power",
+      "evidence_class": "Proven",
+      "full_identity": "metric/helianthus_infrastructure_ac_reactive_power",
+      "kind": "metric",
+      "numeric_conversion": "unchanged",
+      "open_question": "",
+      "role_decomposition": {
+        "classification": "metric",
+        "quantity": "helianthus_infrastructure_ac_reactive_power"
+      },
+      "source_file": "internal/semanticmetrics/metrics.go",
+      "source_occurrence": 0,
+      "status": "unchanged",
+      "target": "helianthus_infrastructure_ac_reactive_power",
+      "unit": "vars",
+      "unit_label": {
+        "constant": true,
+        "name": "unit",
+        "value": "vars"
+      },
+      "value_class": "gauge"
+    },
+    {
+      "consumer_files": [],
+      "current_name": "helianthus_infrastructure_ac_voltage",
+      "evidence_class": "Proven",
+      "full_identity": "metric/helianthus_infrastructure_ac_voltage",
+      "kind": "metric",
+      "numeric_conversion": "unchanged",
+      "open_question": "",
+      "role_decomposition": {
+        "classification": "metric",
+        "quantity": "helianthus_infrastructure_ac_voltage"
+      },
+      "source_file": "internal/semanticmetrics/metrics.go",
+      "source_occurrence": 0,
+      "status": "unchanged",
+      "target": "helianthus_infrastructure_ac_voltage",
+      "unit": "volts",
+      "unit_label": {
+        "constant": true,
+        "name": "unit",
+        "value": "volts"
+      },
+      "value_class": "gauge"
+    },
+    {
+      "consumer_files": [],
+      "current_name": "helianthus_infrastructure_apparent_power",
+      "evidence_class": "Proven",
+      "full_identity": "metric/helianthus_infrastructure_apparent_power",
+      "kind": "metric",
+      "numeric_conversion": "unchanged",
+      "open_question": "",
+      "role_decomposition": {
+        "classification": "metric",
+        "quantity": "helianthus_infrastructure_apparent_power"
+      },
+      "source_file": "internal/semanticmetrics/metrics.go",
+      "source_occurrence": 0,
+      "status": "unchanged",
+      "target": "helianthus_infrastructure_apparent_power",
+      "unit": "volt_amperes",
+      "unit_label": {
+        "constant": true,
+        "name": "unit",
+        "value": "volt_amperes"
+      },
+      "value_class": "gauge"
+    },
+    {
+      "consumer_files": [],
+      "current_name": "helianthus_infrastructure_energy_export",
+      "evidence_class": "Proven",
+      "full_identity": "metric/helianthus_infrastructure_energy_export",
+      "kind": "metric",
+      "numeric_conversion": "unchanged",
+      "open_question": "",
+      "role_decomposition": {
+        "classification": "metric",
+        "quantity": "helianthus_infrastructure_energy_export"
+      },
+      "source_file": "internal/semanticmetrics/metrics.go",
+      "source_occurrence": 0,
+      "status": "unchanged",
+      "target": "helianthus_infrastructure_energy_export",
+      "unit": "joules",
+      "unit_label": {
+        "constant": true,
+        "name": "unit",
+        "value": "joules"
+      },
+      "value_class": "gauge"
+    },
+    {
+      "consumer_files": [],
+      "current_name": "helianthus_infrastructure_energy_import",
+      "evidence_class": "Proven",
+      "full_identity": "metric/helianthus_infrastructure_energy_import",
+      "kind": "metric",
+      "numeric_conversion": "unchanged",
+      "open_question": "",
+      "role_decomposition": {
+        "classification": "metric",
+        "quantity": "helianthus_infrastructure_energy_import"
+      },
+      "source_file": "internal/semanticmetrics/metrics.go",
+      "source_occurrence": 0,
+      "status": "unchanged",
+      "target": "helianthus_infrastructure_energy_import",
+      "unit": "joules",
+      "unit_label": {
+        "constant": true,
+        "name": "unit",
+        "value": "joules"
+      },
+      "value_class": "gauge"
+    },
+    {
+      "consumer_files": [],
+      "current_name": "helianthus_infrastructure_export_active_power",
+      "evidence_class": "Proven",
+      "full_identity": "metric/helianthus_infrastructure_export_active_power",
+      "kind": "metric",
+      "numeric_conversion": "unchanged",
+      "open_question": "",
+      "role_decomposition": {
+        "classification": "metric",
+        "quantity": "helianthus_infrastructure_export_active_power"
+      },
+      "source_file": "internal/semanticmetrics/metrics.go",
+      "source_occurrence": 0,
+      "status": "unchanged",
+      "target": "helianthus_infrastructure_export_active_power",
+      "unit": "watts",
+      "unit_label": {
+        "constant": true,
+        "name": "unit",
+        "value": "watts"
+      },
+      "value_class": "gauge"
+    },
+    {
+      "consumer_files": [],
+      "current_name": "helianthus_infrastructure_export_reactive_power",
+      "evidence_class": "Proven",
+      "full_identity": "metric/helianthus_infrastructure_export_reactive_power",
+      "kind": "metric",
+      "numeric_conversion": "unchanged",
+      "open_question": "",
+      "role_decomposition": {
+        "classification": "metric",
+        "quantity": "helianthus_infrastructure_export_reactive_power"
+      },
+      "source_file": "internal/semanticmetrics/metrics.go",
+      "source_occurrence": 0,
+      "status": "unchanged",
+      "target": "helianthus_infrastructure_export_reactive_power",
+      "unit": "vars",
+      "unit_label": {
+        "constant": true,
+        "name": "unit",
+        "value": "vars"
+      },
+      "value_class": "gauge"
+    },
+    {
+      "consumer_files": [],
+      "current_name": "helianthus_infrastructure_import_active_power",
+      "evidence_class": "Proven",
+      "full_identity": "metric/helianthus_infrastructure_import_active_power",
+      "kind": "metric",
+      "numeric_conversion": "unchanged",
+      "open_question": "",
+      "role_decomposition": {
+        "classification": "metric",
+        "quantity": "helianthus_infrastructure_import_active_power"
+      },
+      "source_file": "internal/semanticmetrics/metrics.go",
+      "source_occurrence": 0,
+      "status": "unchanged",
+      "target": "helianthus_infrastructure_import_active_power",
+      "unit": "watts",
+      "unit_label": {
+        "constant": true,
+        "name": "unit",
+        "value": "watts"
+      },
+      "value_class": "gauge"
+    },
+    {
+      "consumer_files": [],
+      "current_name": "helianthus_infrastructure_import_reactive_power",
+      "evidence_class": "Proven",
+      "full_identity": "metric/helianthus_infrastructure_import_reactive_power",
+      "kind": "metric",
+      "numeric_conversion": "unchanged",
+      "open_question": "",
+      "role_decomposition": {
+        "classification": "metric",
+        "quantity": "helianthus_infrastructure_import_reactive_power"
+      },
+      "source_file": "internal/semanticmetrics/metrics.go",
+      "source_occurrence": 0,
+      "status": "unchanged",
+      "target": "helianthus_infrastructure_import_reactive_power",
+      "unit": "vars",
+      "unit_label": {
+        "constant": true,
+        "name": "unit",
+        "value": "vars"
+      },
+      "value_class": "gauge"
+    },
+    {
+      "consumer_files": [],
+      "current_name": "helianthus_thermal_circuit_flow_temperature",
+      "evidence_class": "Proven",
+      "full_identity": "metric/helianthus_thermal_circuit_flow_temperature",
+      "kind": "metric",
+      "numeric_conversion": "unchanged",
+      "open_question": "",
+      "role_decomposition": {
+        "classification": "metric",
+        "quantity": "helianthus_thermal_circuit_flow_temperature"
+      },
+      "source_file": "internal/semanticmetrics/metrics.go",
+      "source_occurrence": 0,
+      "status": "unchanged",
+      "target": "helianthus_thermal_circuit_flow_temperature",
+      "unit": "kelvin",
+      "unit_label": {
+        "constant": true,
+        "name": "unit",
+        "value": "kelvin"
+      },
+      "value_class": "gauge"
+    },
+    {
+      "consumer_files": [],
+      "current_name": "helianthus_thermal_dhw_temperature",
+      "evidence_class": "Proven",
+      "full_identity": "metric/helianthus_thermal_dhw_temperature",
+      "kind": "metric",
+      "numeric_conversion": "unchanged",
+      "open_question": "",
+      "role_decomposition": {
+        "classification": "metric",
+        "quantity": "helianthus_thermal_dhw_temperature"
+      },
+      "source_file": "internal/semanticmetrics/metrics.go",
+      "source_occurrence": 0,
+      "status": "unchanged",
+      "target": "helianthus_thermal_dhw_temperature",
+      "unit": "kelvin",
+      "unit_label": {
+        "constant": true,
+        "name": "unit",
+        "value": "kelvin"
+      },
+      "value_class": "gauge"
+    },
+    {
+      "consumer_files": [],
+      "current_name": "helianthus_thermal_dhw_setpoint",
+      "evidence_class": "Proven",
+      "full_identity": "metric/helianthus_thermal_dhw_setpoint",
+      "kind": "metric",
+      "numeric_conversion": "unchanged",
+      "open_question": "",
+      "role_decomposition": {
+        "classification": "metric",
+        "quantity": "helianthus_thermal_dhw_setpoint"
+      },
+      "source_file": "internal/semanticmetrics/metrics.go",
+      "source_occurrence": 0,
+      "status": "unchanged",
+      "target": "helianthus_thermal_dhw_setpoint",
+      "unit": "kelvin",
+      "unit_label": {
+        "constant": true,
+        "name": "unit",
+        "value": "kelvin"
+      },
+      "value_class": "gauge"
+    },
+    {
+      "consumer_files": [],
+      "current_name": "helianthus_thermal_flow",
+      "evidence_class": "Proven",
+      "full_identity": "metric/helianthus_thermal_flow",
+      "kind": "metric",
+      "numeric_conversion": "unchanged",
+      "open_question": "",
+      "role_decomposition": {
+        "classification": "metric",
+        "quantity": "helianthus_thermal_flow"
+      },
+      "source_file": "internal/semanticmetrics/metrics.go",
+      "source_occurrence": 0,
+      "status": "unchanged",
+      "target": "helianthus_thermal_flow",
+      "unit": "cubic_meters_per_second",
+      "unit_label": {
+        "constant": true,
+        "name": "unit",
+        "value": "cubic_meters_per_second"
+      },
+      "value_class": "gauge"
+    },
+    {
+      "consumer_files": [],
+      "current_name": "helianthus_thermal_heat_generator_flow_temperature",
+      "evidence_class": "Proven",
+      "full_identity": "metric/helianthus_thermal_heat_generator_flow_temperature",
+      "kind": "metric",
+      "numeric_conversion": "unchanged",
+      "open_question": "",
+      "role_decomposition": {
+        "classification": "metric",
+        "quantity": "helianthus_thermal_heat_generator_flow_temperature"
+      },
+      "source_file": "internal/semanticmetrics/metrics.go",
+      "source_occurrence": 0,
+      "status": "unchanged",
+      "target": "helianthus_thermal_heat_generator_flow_temperature",
+      "unit": "kelvin",
+      "unit_label": {
+        "constant": true,
+        "name": "unit",
+        "value": "kelvin"
+      },
+      "value_class": "gauge"
+    },
+    {
+      "consumer_files": [],
+      "current_name": "helianthus_thermal_power",
+      "evidence_class": "Proven",
+      "full_identity": "metric/helianthus_thermal_power",
+      "kind": "metric",
+      "numeric_conversion": "unchanged",
+      "open_question": "",
+      "role_decomposition": {
+        "classification": "metric",
+        "quantity": "helianthus_thermal_power"
+      },
+      "source_file": "internal/semanticmetrics/metrics.go",
+      "source_occurrence": 0,
+      "status": "unchanged",
+      "target": "helianthus_thermal_power",
+      "unit": "watts",
+      "unit_label": {
+        "constant": true,
+        "name": "unit",
+        "value": "watts"
+      },
+      "value_class": "gauge"
+    },
+    {
       "action": "rename",
       "consumer_files": [],
       "current_name": "semantic.v1.snapshot.get",
@@ -3086,7 +3542,7 @@
     ]
   },
   "coverage": {
-    "bounded_declarations": 123,
+    "bounded_declarations": 142,
     "discovery_rows": 2857,
     "follow_up_issues": [
       "https://github.com/Project-Helianthus/helianthus-gateway/issues/1470",
@@ -124368,7 +124824,7 @@
     "The inventory command must remain failing while coverage or atomic adoption is blocked. Structure-only success is not closure evidence."
   ],
   "validation_expectations": {
-    "bounded_declaration_count": 123,
+    "bounded_declaration_count": 142,
     "bounded_full_identities": [
       "OP02/GG00/RR0001",
       "OP02/GG00/RR000E",
@@ -124478,8 +124934,27 @@
       "mcp/modbus.v1.tesla.gen3.evse.current_limit.get",
       "mcp/modbus.v1.tesla.hsc.status.get",
       "mcp/modbus.v1.tesla.wcapi.get_vitals.replay.get",
+      "metric/helianthus_infrastructure_ac_active_power",
+      "metric/helianthus_infrastructure_ac_apparent_power",
+      "metric/helianthus_infrastructure_ac_current",
+      "metric/helianthus_infrastructure_ac_frequency",
+      "metric/helianthus_infrastructure_ac_reactive_power",
+      "metric/helianthus_infrastructure_ac_voltage",
+      "metric/helianthus_infrastructure_apparent_power",
+      "metric/helianthus_infrastructure_energy_export",
+      "metric/helianthus_infrastructure_energy_import",
+      "metric/helianthus_infrastructure_export_active_power",
+      "metric/helianthus_infrastructure_export_reactive_power",
+      "metric/helianthus_infrastructure_import_active_power",
+      "metric/helianthus_infrastructure_import_reactive_power",
       "metric/helianthus_semantic_evidence_age_seconds",
       "metric/helianthus_thermal_air_temperature_celsius",
+      "metric/helianthus_thermal_circuit_flow_temperature",
+      "metric/helianthus_thermal_dhw_setpoint",
+      "metric/helianthus_thermal_dhw_temperature",
+      "metric/helianthus_thermal_flow",
+      "metric/helianthus_thermal_heat_generator_flow_temperature",
+      "metric/helianthus_thermal_power",
       "metric/helianthus_thermal_setpoint_celsius",
       "structural/assetId",
       "structural/assetIds",
