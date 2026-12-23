@@ -1,0 +1,128 @@
+{
+  "arguments": [
+    "-growatt-bms-rs485-enabled=true",
+    "-growatt-bms-rs485-asset-id",
+    "asset:operator:battery",
+    "-growatt-bms-rs485-source-id",
+    "growatt-bms-a",
+    "-growatt-bms-rs485-source-epoch",
+    "source-epoch-1",
+    "-growatt-bms-rs485-driver-generation",
+    "1",
+    "-growatt-bms-rs485-unit-id",
+    "7",
+    "-growatt-bms-rs485-serial-path",
+    "/dev/synthetic-battery",
+    "-growatt-bms-rs485-baud",
+    "9600",
+    "-growatt-bms-rs485-parity",
+    "even",
+    "-growatt-bms-rs485-stop-bits",
+    "1",
+    "-growatt-bms-rs485-response-timeout",
+    "1s",
+    "-growatt-bms-rs485-max-response-delay",
+    "100ms",
+    "-growatt-bms-rs485-max-quiescence",
+    "200ms",
+    "-tesla-gen3-hsc-retained-enabled=true",
+    "-tesla-gen3-hsc-endpoint-id",
+    "charger-east",
+    "-tesla-gen3-hsc-asset-id",
+    "asset:operator:charger",
+    "-tesla-gen3-hsc-source-id",
+    "source:charger-a",
+    "-tesla-gen3-hsc-source-epoch",
+    "epoch:a",
+    "-tesla-gen3-hsc-clock-epoch",
+    "clock:a",
+    "-tesla-gen3-hsc-evse-id",
+    "evse-east",
+    "-tesla-gen3-hsc-connector-id",
+    "connector-east",
+    "-tesla-gen3-hsc-profile",
+    "wc3_24_44_3",
+    "-tesla-gen3-hsc-driver-generation",
+    "1",
+    "-tesla-gen3-hsc-node",
+    "16",
+    "-modbus-tcp-enabled=true",
+    "-modbus-tcp-endpoint",
+    "tcp://sunspec-a.example.invalid:502",
+    "-modbus-tcp-dial-timeout",
+    "5s"
+  ],
+  "declarations": [
+    {
+      "kind": "modbusreg",
+      "instance": "tesla.gen3.hsc",
+      "transport": {
+        "serial_path": "/dev/synthetic-serial"
+      },
+      "options": {
+        "tesla_gen3_hsc": {
+          "charger": {
+            "Endpoint": "charger-east",
+            "Node": 16,
+            "Version": "26.42.0",
+            "ResponseTimeout": 1000000000,
+            "MaxResponseDelay": 500000000,
+            "MaxQuiescence": 1000000000,
+            "PollInterval": 5000000000,
+            "AcquisitionDeadline": 10000000000,
+            "ActivationTimeout": 20000000000,
+            "MaxAttempts": 3,
+            "ReadinessProbe": true,
+            "Operations": [
+              "wc.get_vitals",
+              "wc.get_lifetime_stats"
+            ],
+            "Windows": {
+              "wc.get_vitals": {
+                "Freshness": 5000000000,
+                "Retention": 60000000000
+              },
+              "wc.get_lifetime_stats": {
+                "Freshness": 60000000000,
+                "Retention": 600000000000
+              }
+            }
+          },
+          "evse": "evse-east",
+          "connector": "connector-east",
+          "graph": {
+            "Station": "station-east",
+            "EVSE": "evse-east",
+            "Connectors": [
+              {
+                "Label": "connector-east",
+                "Slot": "1"
+              }
+            ]
+          },
+          "freshness": {
+            "policy_id": "test.evse",
+            "version": "1.0.0",
+            "fresh_for_ns": "60000000000",
+            "retain_for_ns": "120000000000",
+            "max_wall_uncertainty_ns": "0"
+          },
+          "activation": {
+            "max_echoes": 10,
+            "turnaround_budget": 20000000000,
+            "max_capture": 256
+          }
+        }
+      }
+    }
+  ],
+  "battery": {
+    "asset": "asset:operator:battery",
+    "typed_tool": "semantic_v1_storage_growatt_current_get",
+    "observe_method": "observe-growatt-storage"
+  },
+  "charger": {
+    "asset": "asset:operator:charger",
+    "typed_tool": "semantic_v1_evse_current_get"
+  }
+}
