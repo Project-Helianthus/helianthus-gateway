@@ -34,7 +34,7 @@ After any stop, the as-found state is restored first and reported afterwards.
 |---|---|---|
 | E1 | The candidate is frozen and its private candidate record names every component and pin; the add-on contents equal that record. | orchestrator |
 | E2 | Offline acceptance ([offline acceptance matrix](offline-acceptance-matrix.md), [gateway #1449](https://github.com/Project-Helianthus/helianthus-gateway/issues/1449)) is closed on that record, graph axis included. | orchestrator |
-| E3 | The matrix tooling is on main and in the candidate: the `adaptermux-v2` suite of the [matrix runner](../../cmd/matrix-runner/README.md), its smoke command, the AD10 comparison and the add-on target commands. No cell awaits re-specification. | orchestrator |
+| E3 | The matrix tooling, which this repository no longer carries, is available for the candidate: the `adaptermux-v2` suite of the matrix runner, its smoke command, the AD10 comparison and the add-on target commands. No cell awaits re-specification. | orchestrator |
 | E4 | The private site profiles are filled in, the restore steps are written and dry-run, and the as-found snapshot of each site is taken at the start of its part. | orchestrator |
 | E5 | The operator's word for the session at each site names every changing step: add-on installs and restarts, option changes, adapter host-link switches, the class W adapter actions (including `UDP-DS01` and `TCP-DS01`), the compatibility compositions (the proxy listener is gone while they run), the optional native point export switch, VB-L2 while adapter-direct mux is still the running composition at the end of step 4 on the `ENS` setup, the composition of the one `T13` or `T14` case run immediately after `AD10`, the return to adapter-direct mux after that case and before the explorer run, the compositions of the other `full88` cases of each setup, and separately each operator-only row of the last table. | operator |
 | E6 | A fix during the session invalidates the affected results as the handoff states; nothing from the earlier candidate is carried forward silently. | orchestrator |
@@ -82,7 +82,7 @@ the assembled index in the [last `full88` report](#last-full88-report).
 ## Per-setup order
 
 Each setup runs in this order. The runner flags, the smoke command and the
-add-on target commands are those of the [matrix runner](../../cmd/matrix-runner/README.md).
+add-on target commands are those of the matrix runner.
 Steps 3, 5, 6 and 10 run on the `ENS` and `ENH` setups, where those cells
 are executable. Step 9 runs on the `ENS`, `ENH`, plain UDP and plain TCP
 setups, each with only the cases that belong to that setup, and not on the

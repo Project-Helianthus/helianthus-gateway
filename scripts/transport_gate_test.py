@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 import importlib.util
-import json
 import os
 import pathlib
 import shutil
@@ -19,56 +18,6 @@ MATTER_FEED_CLASSIFIER = REPO_ROOT / "scripts" / "matter_feed_transport_classifi
 MATTER_FEED_API_PATCH = SCRIPT_DIR / "testdata" / "matter_feed_api_composition.patch"
 FEED_FIXTURE_ROOT = SCRIPT_DIR / "fixtures" / "transport-gate" / "matter-feed-gateway-sources"
 BRIDGE_PACKAGES = ("github.com/Project-Helianthus/helianthus-matterreg/driver", "thingfabric.dev/go-fabric/node")
-
-
-def declared_adaptermux_v2_cells() -> list[tuple[str, str, str, str, str]]:
-    """Read the inventory the gate declares (a Go test pins it to internal/matrix)."""
-    text = TRANSPORT_GATE_SCRIPT.read_text(encoding="utf-8")
-    block = text.split("# BEGIN adaptermux-v2 inventory declaration", 1)[1]
-    block = block.split("# END adaptermux-v2 inventory declaration", 1)[0]
-    table = block.split('CELLS = """', 1)[1].split('"""', 1)[0]
-    return [tuple(line.split()) for line in table.strip().splitlines()]
-
-
-ADAPTERMUX_V2_CATEGORY_RESULTS = {
-    "BI-02": ("blocked-infra", "uart_direct_hardware_absent"),
-    "PL-01": ("planned", "mux_southbound_plain_not_implemented"),
-    "PL-02": ("planned", "mux_local_responder_not_implemented"),
-    "PL-03": ("planned", "mux_raw_symbol_forwarding_not_implemented"),
-    "PL-04": ("planned", "fifo_order_superseded_by_address_priority"),
-}
-XF01_REASON = "southbound plain tcp under dual-client load reports no signal (carried from proxy dual-client)"
-
-
-def adaptermux_v2_index() -> dict:
-    """A synthetic aggregate index that satisfies section 4 of the policy page."""
-    cases = []
-    for case_id, row, southbound, invariant, category in declared_adaptermux_v2_cells():
-        case = {
-            "case_id": case_id, "suite": "adaptermux-v2", "southbound_transport": southbound,
-            "invariant": invariant, "session_id": "session-a", "candidate": "candidate-a",
-            "target": "ha-addon", "hardware_setup": "setup-" + row.lower(), "outcome": "pass",
-            "expected": "pass", "expectation": "", "infra_reason": "", "planned_reason": "",
-        }
-        if category != "-":
-            outcome, reason = ADAPTERMUX_V2_CATEGORY_RESULTS[category]
-            case["outcome"] = outcome
-            case["infra_reason" if outcome == "blocked-infra" else "planned_reason"] = reason
-            if category == "BI-02":
-                case["hardware_setup"] = ""
-        if case_id == "TCP-CX01":
-            case["expected"] = "fail"
-            case["expectation"] = XF01_REASON
-        cases.append(case)
-    return {
-        "generated_at": "synthetic", "target": "ha-addon", "suite": "adaptermux-v2",
-        "matrix_inventory_version": "2", "session_id": "session-a", "candidate": "candidate-a",
-        "cases": cases,
-    }
-
-
-def retired_full88_report() -> dict:
-    return {"cases": [{"case_id": f"T{i:02d}", "outcome": "pass"} for i in range(1, 89)]}
 
 
 class NoMatterProfileCacheTests(unittest.TestCase):
@@ -182,18 +131,11 @@ type Config struct {
 '''
     def _script_env(self, **extra: str) -> dict[str, str]:
         env = dict(os.environ)
-        for key in (
-            "TRANSPORT_GATE_OWNER_OVERRIDE",
-            "TRANSPORT_GATE_OWNER_REASON",
-            "TRANSPORT_MATRIX_REPORT",
-            "PASSIVE_SMOKE_REPORT",
-        ):
-            env.pop(key, None)
         env.update(extra)
         return env
 
     def test_storage_config_allowlist_is_exact(self) -> None:
-        repo_path, _ = self._create_temp_repo("config.go", base_text="type Config struct {\n}\n", modified_text=self.storage_config_only)
+        repo_path = self._create_temp_repo("config.go", base_text="type Config struct {\n}\n", modified_text=self.storage_config_only)
         allowed = subprocess.run(["bash", "scripts/transport_gate.sh"], cwd=repo_path, env=self._script_env(TRANSPORT_GATE_BASE_REF="HEAD"), text=True, capture_output=True, check=False)
         self.assertEqual(allowed.returncode, 0, msg=allowed.stdout + allowed.stderr)
         self.assertIn("not triggered", allowed.stdout)
@@ -201,7 +143,7 @@ type Config struct {
         (repo_path / "config.go").write_text(self.storage_config_only + "HTTPAddr string\n", encoding="utf-8")
         hostile = subprocess.run(["bash", "scripts/transport_gate.sh"], cwd=repo_path, env=self._script_env(TRANSPORT_GATE_BASE_REF="HEAD"), text=True, capture_output=True, check=False)
         self.assertNotEqual(hostile.returncode, 0)
-        self.assertIn("TRANSPORT_MATRIX_REPORT is required", hostile.stdout)
+        self.assertIn("Modbus RTU production conformance", hostile.stdout)
 
         for line in ("return err\n", "return nil\n", "}\n"):
             (repo_path / "config.go").write_text(self.storage_config_only + line, encoding="utf-8")
@@ -227,7 +169,7 @@ type Config struct {
                 text=True, capture_output=True, check=False,
             )
             self.assertNotEqual(hostile.returncode, 0)
-            self.assertIn("TRANSPORT_MATRIX_REPORT is required", hostile.stdout)
+            self.assertIn("Modbus RTU production conformance", hostile.stdout)
 
         base_other = "type Config struct {\n}\n\nfunc validateOther() error {\n\tif changed {\n\t\treturn err\n\t}\n\treturn nil\n}\n"
         hostile_others = (
@@ -236,7 +178,7 @@ type Config struct {
             "func validateOther() error {\n\tif changed {\n\t}\n\treturn nil\n}\n",
         )
         for modified_other in hostile_others:
-            wrong_hunk_repo, _ = self._create_temp_repo(
+            wrong_hunk_repo = self._create_temp_repo(
                 "config.go",
                 base_text=base_other,
                 modified_text=self.storage_config_only + "\n" + modified_other,
@@ -250,14 +192,14 @@ type Config struct {
                 check=False,
             )
             self.assertNotEqual(hostile.returncode, 0, modified_other)
-            self.assertIn("TRANSPORT_MATRIX_REPORT is required", hostile.stdout)
+            self.assertIn("Modbus RTU production conformance", hostile.stdout)
 
     def _create_temp_repo(
         self,
         changed_file: str,
         base_text: str = "// base\n",
         modified_text: str = "// modified\n",
-    ) -> tuple[pathlib.Path, pathlib.Path]:
+    ) -> pathlib.Path:
         temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(temp_dir.cleanup)
         repo_path = pathlib.Path(temp_dir.name)
@@ -293,12 +235,7 @@ type Config struct {
 
         tracked_file.write_text(modified_text, encoding="utf-8")
 
-        report_path = repo_path / "report.json"
-        report_path.write_text(
-            json.dumps(adaptermux_v2_index()),
-            encoding="utf-8",
-        )
-        return repo_path, report_path
+        return repo_path
 
     def _matter_feed_fixture_sources(self, fixture_root: pathlib.Path) -> dict[str, str]:
         # Match the patch's module path and undo the Matter profile extraction in memory.
@@ -430,9 +367,8 @@ type Config struct {
 
     def test_matter_feed_api_composition_does_not_exempt_added_native_source(self) -> None:
         repo_path = self._create_matter_feed_api_repo()
-        native = repo_path / "internal/adaptermux/native.go"
-        native.parent.mkdir(parents=True)
-        native.write_text("package adaptermux\nfunc openNativeTransport() {}\n", encoding="utf-8")
+        native = repo_path / "cmd/gateway/growatt_bms_rs485_runtime.go"
+        native.write_text("package main\nfunc openNativeTransport() {}\n", encoding="utf-8")
         subprocess.run(["git", "add", str(native.relative_to(repo_path))], cwd=repo_path, check=True, capture_output=True, text=True)
         hostile = subprocess.run(
             ["bash", "scripts/transport_gate.sh"], cwd=repo_path,
@@ -440,10 +376,10 @@ type Config struct {
             text=True, capture_output=True, check=False,
         )
         self.assertNotEqual(hostile.returncode, 0)
-        self.assertIn("TRANSPORT_MATRIX_REPORT is required", hostile.stdout)
+        self.assertIn("Modbus RTU production conformance", hostile.stdout)
 
     def test_config_comment_only_exemption_rejects_production_code(self) -> None:
-        repo_path, _ = self._create_temp_repo(
+        repo_path = self._create_temp_repo(
             "config.go",
             base_text="// previous configuration comment\n",
             modified_text="// revised configuration comment\n",
@@ -466,7 +402,7 @@ type Config struct {
             text=True, capture_output=True, check=False,
         )
         self.assertNotEqual(hostile.returncode, 0)
-        self.assertIn("TRANSPORT_MATRIX_REPORT is required", hostile.stdout)
+        self.assertIn("Modbus RTU production conformance", hostile.stdout)
 
     def _fake_go_env(self, repo_path: pathlib.Path, exit_code: int, missing_test: str = "") -> dict[str, str]:
         bin_dir = repo_path / "fake-bin"
@@ -503,13 +439,12 @@ type Config struct {
         )
 
     def test_transport_gate_triggers_for_cmd_gateway_main(self) -> None:
-        repo_path, report_path = self._create_temp_repo(
+        repo_path = self._create_temp_repo(
             "cmd/gateway/main.go",
             base_text="package main\n\nfunc main() {\n\ttransportProtocol := \"ens\"\n\t_ = transportProtocol\n}\n",
             modified_text="package main\n\nfunc main() {\n\ttransportProtocol := \"udp-plain\"\n\t_ = transportProtocol\n}\n",
         )
         env = self._fake_go_env(repo_path, 0)
-        env["TRANSPORT_MATRIX_REPORT"] = str(report_path)
         result = subprocess.run(
             ["bash", "scripts/transport_gate.sh"],
             cwd=repo_path,
@@ -523,13 +458,12 @@ type Config struct {
         self.assertIn("Modbus RTU production conformance", result.stdout)
 
     def test_transport_gate_main_fails_closed_for_rtu_conformance(self) -> None:
-        repo_path, report_path = self._create_temp_repo(
+        repo_path = self._create_temp_repo(
             "cmd/gateway/main.go",
             base_text="package main\n\nfunc main() {\n\ttransportProtocol := \"ens\"\n\t_ = transportProtocol\n}\n",
             modified_text="package main\n\nfunc main() {\n\ttransportProtocol := \"udp-plain\"\n\t_ = transportProtocol\n}\n",
         )
         env = self._fake_go_env(repo_path, 1)
-        env["TRANSPORT_MATRIX_REPORT"] = str(report_path)
         result = subprocess.run(
             ["bash", "scripts/transport_gate.sh"], cwd=repo_path, env=env,
             text=True, capture_output=True, check=False,
@@ -537,123 +471,29 @@ type Config struct {
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Modbus RTU gateway composition evidence failed", result.stdout)
 
-    def _override_env(self, repo_path: pathlib.Path, exit_code: int, reason: str) -> dict:
-        env = self._fake_go_env(repo_path, exit_code)
-        env["TRANSPORT_GATE_OWNER_OVERRIDE"] = "OVERRIDE_TRANSPORT_GATE_BY_OWNER"
-        env["TRANSPORT_GATE_OWNER_REASON"] = reason
-        return env
-
-    def test_modbus_rtu_only_owner_override_still_runs_rtu_gate(self) -> None:
-        repo_path, _ = self._create_temp_repo("cmd/gateway/managed_sidecar_composition.go")
-        result = subprocess.run(
-            ["bash", "scripts/transport_gate.sh"], cwd=repo_path,
-            env=self._override_env(repo_path, 0, "test RTU scope and residual risk"),
-            text=True, capture_output=True, check=False,
-        )
-        self.assertEqual(result.returncode, 0, msg=result.stderr)
-        self.assertIn("owner override active (test RTU scope and residual risk)", result.stdout)
-        self.assertIn("Modbus RTU production conformance", result.stdout)
-        self.assertIn("transport gate: PASS (Modbus RTU production composition", result.stdout)
-
-    def test_modbus_rtu_only_owner_override_fails_on_rtu_failure(self) -> None:
-        repo_path, _ = self._create_temp_repo("cmd/gateway/managed_sidecar_composition.go")
-        result = subprocess.run(
-            ["bash", "scripts/transport_gate.sh"], cwd=repo_path,
-            env=self._override_env(repo_path, 1, "test RTU scope and residual risk"),
-            text=True, capture_output=True, check=False,
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("owner override active", result.stdout)
-        self.assertIn("Modbus RTU gateway composition evidence failed", result.stdout)
-
-    def test_combined_main_owner_override_skips_physical_but_runs_rtu_gate(self) -> None:
-        repo_path, _ = self._create_temp_repo(
-            "cmd/gateway/main.go",
-            base_text="package main\n\nfunc main() {\n\ttransportProtocol := \"ens\"\n\t_ = transportProtocol\n}\n",
-            modified_text="package main\n\nfunc main() {\n\ttransportProtocol := \"udp-plain\"\n\t_ = transportProtocol\n}\n",
-        )
-        # No TRANSPORT_MATRIX_REPORT: the physical check is covered by the override.
-        result = subprocess.run(
-            ["bash", "scripts/transport_gate.sh"], cwd=repo_path,
-            env=self._override_env(repo_path, 0, "test combined scope and residual risk"),
-            text=True, capture_output=True, check=False,
-        )
-        self.assertEqual(result.returncode, 0, msg=result.stderr)
-        self.assertIn("owner override active (test combined scope and residual risk)", result.stdout)
-        self.assertNotIn("TRANSPORT_MATRIX_REPORT is required", result.stdout)
-        self.assertIn("Modbus RTU production conformance", result.stdout)
-
-    def test_combined_main_owner_override_fails_on_rtu_failure(self) -> None:
-        repo_path, _ = self._create_temp_repo(
-            "cmd/gateway/main.go",
-            base_text="package main\n\nfunc main() {\n\ttransportProtocol := \"ens\"\n\t_ = transportProtocol\n}\n",
-            modified_text="package main\n\nfunc main() {\n\ttransportProtocol := \"udp-plain\"\n\t_ = transportProtocol\n}\n",
-        )
-        result = subprocess.run(
-            ["bash", "scripts/transport_gate.sh"], cwd=repo_path,
-            env=self._override_env(repo_path, 1, "test combined scope and residual risk"),
-            text=True, capture_output=True, check=False,
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Modbus RTU gateway composition evidence failed", result.stdout)
-
-    def test_modbus_rtu_owner_override_requires_reason(self) -> None:
-        repo_path, _ = self._create_temp_repo("cmd/gateway/managed_sidecar_composition.go")
-        result = subprocess.run(
-            ["bash", "scripts/transport_gate.sh"],
-            cwd=repo_path,
-            env=self._script_env(
-                TRANSPORT_GATE_BASE_REF="HEAD",
-                TRANSPORT_GATE_OWNER_OVERRIDE="OVERRIDE_TRANSPORT_GATE_BY_OWNER",
-            ),
-            text=True, capture_output=True, check=False,
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("override requires TRANSPORT_GATE_OWNER_REASON", result.stdout)
-
-    def test_config_change_triggers_ebus_and_modbus_rtu_gates(self) -> None:
-        repo_path, report_path = self._create_temp_repo(
+    def test_config_change_triggers_modbus_rtu_gate(self) -> None:
+        repo_path = self._create_temp_repo(
             "config.go", "package gateway\n", "package gateway\nvar growattRTUEnabled = true\n"
         )
         env = self._fake_go_env(repo_path, 0)
-        env["TRANSPORT_MATRIX_REPORT"] = str(report_path)
         result = subprocess.run(
             ["bash", "scripts/transport_gate.sh"], cwd=repo_path, env=env,
             text=True, capture_output=True, check=False,
         )
         self.assertEqual(result.returncode, 0, msg=result.stderr)
-        self.assertIn("transport gate: PASS (suite=adaptermux-v2, matrix_inventory_version=2, total=173;", result.stdout)
         self.assertIn("Modbus RTU production conformance", result.stdout)
 
     def test_config_change_fails_closed_when_modbus_rtu_conformance_fails(self) -> None:
-        repo_path, report_path = self._create_temp_repo(
+        repo_path = self._create_temp_repo(
             "config.go", "package gateway\n", "package gateway\nvar growattRTUEnabled = true\n"
         )
         env = self._fake_go_env(repo_path, 1)
-        env["TRANSPORT_MATRIX_REPORT"] = str(report_path)
         result = subprocess.run(
             ["bash", "scripts/transport_gate.sh"], cwd=repo_path, env=env,
             text=True, capture_output=True, check=False,
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Modbus RTU gateway composition evidence failed", result.stdout)
-
-    def test_transport_gate_fails_for_cmd_gateway_main_without_report(self) -> None:
-        repo_path, _ = self._create_temp_repo(
-            "cmd/gateway/main.go",
-            base_text="package main\n\nfunc main() {\n\ttransportProtocol := \"ens\"\n\t_ = transportProtocol\n}\n",
-            modified_text="package main\n\nfunc main() {\n\ttransportProtocol := \"udp-plain\"\n\t_ = transportProtocol\n}\n",
-        )
-        result = subprocess.run(
-            ["bash", "scripts/transport_gate.sh"],
-            cwd=repo_path,
-            env=self._script_env(TRANSPORT_GATE_BASE_REF="HEAD"),
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("TRANSPORT_MATRIX_REPORT is required", result.stdout)
 
     def test_modbus_rtu_gate_triggers_for_composition_inputs(self) -> None:
         go_mod_base = (
@@ -697,7 +537,7 @@ type Config struct {
         )
         for changed_file, base_text, modified_text in cases:
             with self.subTest(changed_file=changed_file):
-                repo_path, _ = self._create_temp_repo(changed_file, base_text, modified_text)
+                repo_path = self._create_temp_repo(changed_file, base_text, modified_text)
                 result = subprocess.run(
                     ["bash", "scripts/transport_gate.sh"],
                     cwd=repo_path,
@@ -752,7 +592,7 @@ type Config struct {
         )
         for changed_file, base_text, modified_text in cases:
             with self.subTest(changed_file=changed_file):
-                repo_path, _ = self._create_temp_repo(changed_file, base_text, modified_text)
+                repo_path = self._create_temp_repo(changed_file, base_text, modified_text)
                 result = subprocess.run(
                     ["bash", "scripts/transport_gate.sh"],
                     cwd=repo_path,
@@ -767,7 +607,7 @@ type Config struct {
     def test_modbus_rtu_gate_skips_handler_test_only_change(self) -> None:
         for changed_file in ("m2mgraphql/handler_test.go", "m2mgraphql/client_test.go", "portal/handler_test.go", "cmd/gateway/portal_pv_client_test.go", "cmd/gateway/m2m_graphql_config_test.go", "cmd/gateway/gateway_run_setup_test.go"):
             with self.subTest(changed_file=changed_file):
-                repo_path, _ = self._create_temp_repo(
+                repo_path = self._create_temp_repo(
                     changed_file, "package test\n", "package test\n// changed\n"
                 )
                 result = subprocess.run(
@@ -779,7 +619,7 @@ type Config struct {
                 self.assertIn("transport gate: not triggered.", result.stdout)
 
     def test_modbus_rtu_gate_fails_closed_for_missing_pinned_endpoint_test(self) -> None:
-        repo_path, _ = self._create_temp_repo("cmd/gateway/managed_sidecar_composition.go")
+        repo_path = self._create_temp_repo("cmd/gateway/managed_sidecar_composition.go")
         result = subprocess.run(
             ["bash", "scripts/transport_gate.sh"],
             cwd=repo_path,
@@ -791,51 +631,9 @@ type Config struct {
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("pinned Modbus RTU endpoint inventory missing or duplicates", result.stdout)
 
-    def test_ebus_dependency_repin_requires_and_validates_matrix(self) -> None:
-        base_text = (
-            "module test\n\ngo 1.22\n\n"
-            "require github.com/Project-Helianthus/helianthus-ebusgo v0.1.0\n"
-        )
-        for state in ("unstaged", "staged", "committed"):
-            with self.subTest(state=state):
-                repo_path, report_path = self._create_temp_repo(
-                    "go.mod", base_text, base_text.replace("v0.1.0", "v0.1.1")
-                )
-                if state != "unstaged":
-                    subprocess.run(["git", "add", "go.mod"], cwd=repo_path, check=True, capture_output=True, text=True)
-                if state == "committed":
-                    subprocess.run(["git", "commit", "-m", "repin eBUS dependency"], cwd=repo_path, check=True, capture_output=True, text=True)
-
-                def run_gate(**extra: str) -> subprocess.CompletedProcess[str]:
-                    return subprocess.run(
-                        ["bash", "scripts/transport_gate.sh"], cwd=repo_path,
-                        env=self._script_env(
-                            TRANSPORT_GATE_BASE_REF="HEAD^" if state == "committed" else "HEAD",
-                            **extra,
-                        ),
-                        text=True, capture_output=True, check=False,
-                    )
-
-                missing = run_gate()
-                self.assertNotEqual(missing.returncode, 0)
-                self.assertIn("TRANSPORT_MATRIX_REPORT is required", missing.stdout)
-
-                report = json.loads(report_path.read_text(encoding="utf-8"))
-                for outcome in ("pass", "fail", "xpass"):
-                    with self.subTest(outcome=outcome):
-                        report["cases"][0]["outcome"] = outcome
-                        report_path.write_text(json.dumps(report), encoding="utf-8")
-                        result = run_gate(TRANSPORT_MATRIX_REPORT=str(report_path))
-                        self.assertEqual(result.returncode == 0, outcome == "pass", msg=result.stdout + result.stderr)
-                        self.assertNotIn("Modbus RTU production conformance", result.stdout)
-                        if outcome == "pass":
-                            self.assertIn("transport gate: PASS", result.stdout)
-                        else:
-                            self.assertIn("ENS-AD01", result.stdout)
-
     def test_modbus_rtu_gate_skips_unrelated_go_mod_change(self) -> None:
         base_text = "module test\n\ngo 1.22\n\nrequire example.com/other v1.0.0\n"
-        repo_path, _ = self._create_temp_repo("go.mod", base_text, base_text.replace("v1.0.0", "v1.0.1"))
+        repo_path = self._create_temp_repo("go.mod", base_text, base_text.replace("v1.0.0", "v1.0.1"))
         result = subprocess.run(
             ["bash", "scripts/transport_gate.sh"],
             cwd=repo_path,
@@ -847,34 +645,8 @@ type Config struct {
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         self.assertIn("transport gate: not triggered.", result.stdout)
 
-    def test_transport_gate_fails_when_matrix_contains_xpass(self) -> None:
-        repo_path, report_path = self._create_temp_repo(
-            "cmd/gateway/main.go",
-            base_text="package main\n\nfunc main() {\n\ttransportProtocol := \"ens\"\n\t_ = transportProtocol\n}\n",
-            modified_text="package main\n\nfunc main() {\n\ttransportProtocol := \"udp-plain\"\n\t_ = transportProtocol\n}\n",
-        )
-        report = json.loads(report_path.read_text(encoding="utf-8"))
-        report["cases"][0]["outcome"] = "xpass"
-        report_path.write_text(json.dumps(report), encoding="utf-8")
-
-        result = subprocess.run(
-            ["bash", "scripts/transport_gate.sh"],
-            cwd=repo_path,
-            env=self._script_env(
-                TRANSPORT_GATE_BASE_REF="HEAD",
-                TRANSPORT_MATRIX_REPORT=str(report_path),
-            ),
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("xpass", result.stdout)
-        self.assertIn("ENS-AD01", result.stdout)
-
     def test_transport_gate_fails_for_runtime_control_flow_main_diff(self) -> None:
-        repo_path, _ = self._create_temp_repo(
+        repo_path = self._create_temp_repo(
             "cmd/gateway/main.go",
             base_text=(
                 "package main\n\nfunc main() {\n"
@@ -892,38 +664,12 @@ type Config struct {
             check=False,
         )
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("TRANSPORT_MATRIX_REPORT is required", result.stdout)
+        self.assertIn("Modbus RTU production conformance", result.stdout)
 
-    def test_transport_gate_fails_closed_for_b503_native_operation_sources(self) -> None:
-        # B503's session, dispatcher, provider operation paths, and production
-        # installation wiring can construct, select, or emit native eBUS
-        # requests. Each must make a current matrix report mandatory; this
-        # deliberately does not provide the fixture report, so failure proves
-        # the classifier fired.
-        for changed_file in (
-            "cmd/gateway/vaillant_b503_dispatcher.go",
-            "cmd/gateway/vaillant_b503_graphql_provider.go",
-            "cmd/gateway/vaillant_b503_wiring.go",
-            "internal/vaillant/b503session/session.go",
-            "mcp/vaillant_b503.go",
-        ):
-            with self.subTest(changed_file=changed_file):
-                repo_path, _ = self._create_temp_repo(changed_file)
-                result = subprocess.run(
-                    ["bash", "scripts/transport_gate.sh"],
-                    cwd=repo_path,
-                    env=self._script_env(TRANSPORT_GATE_BASE_REF="HEAD"),
-                    text=True,
-                    capture_output=True,
-                    check=False,
-                )
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("TRANSPORT_MATRIX_REPORT is required", result.stdout)
-
-    def test_generation_owners_trigger_modbus_rtu_gate_only(self) -> None:
+    def test_generation_owners_trigger_modbus_rtu_gate(self) -> None:
         for rtu_status in (0, 1):
             with self.subTest(rtu_status=rtu_status):
-                repo_path, _ = self._create_temp_repo("cmd/gateway/gateway_ebus_generation_owners.go")
+                repo_path = self._create_temp_repo("cmd/gateway/gateway_ebus_generation_owners.go")
                 env = self._fake_go_env(repo_path, rtu_status)
                 result = subprocess.run(
                     ["bash", "scripts/transport_gate.sh"], cwd=repo_path, env=env,
@@ -931,33 +677,13 @@ type Config struct {
                 )
                 if rtu_status == 0:
                     self.assertEqual(result.returncode, 0, msg=result.stderr)
-                    self.assertNotIn("TRANSPORT_MATRIX_REPORT is required", result.stdout)
                     self.assertIn("Modbus RTU production conformance", result.stdout)
                 else:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("Modbus RTU gateway composition evidence failed", result.stdout)
 
-    def test_transport_gate_skips_b503_test_only_changes(self) -> None:
-        for changed_file in (
-            "cmd/gateway/vaillant_b503_dispatcher_test.go",
-            "internal/vaillant/b503session/operation_test.go",
-            "mcp/vaillant_b503_test.go",
-        ):
-            with self.subTest(changed_file=changed_file):
-                repo_path, _ = self._create_temp_repo(changed_file)
-                result = subprocess.run(
-                    ["bash", "scripts/transport_gate.sh"],
-                    cwd=repo_path,
-                    env=self._script_env(TRANSPORT_GATE_BASE_REF="HEAD"),
-                    text=True,
-                    capture_output=True,
-                    check=False,
-                )
-                self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
-                self.assertIn("transport gate: not triggered.", result.stdout)
-
     def test_transport_gate_fails_for_runtime_call_reorder_main_diff(self) -> None:
-        repo_path, _ = self._create_temp_repo(
+        repo_path = self._create_temp_repo(
             "cmd/gateway/main.go",
             base_text=(
                 "package main\n\nfunc main() {\n"
@@ -985,10 +711,10 @@ type Config struct {
             check=False,
         )
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("TRANSPORT_MATRIX_REPORT is required", result.stdout)
+        self.assertIn("Modbus RTU production conformance", result.stdout)
 
     def test_transport_gate_skips_sas05_public_api_main_diff(self) -> None:
-        repo_path, _ = self._create_temp_repo(
+        repo_path = self._create_temp_repo(
             "cmd/gateway/main.go",
             base_text=(
                 "package main\n\nfunc main() {\n"
@@ -1017,7 +743,7 @@ type Config struct {
         self.assertIn("transport gate: not triggered.", result.stdout)
 
     def test_transport_gate_skips_exact_m9_graphql_wiring_call(self) -> None:
-        repo_path, _ = self._create_temp_repo(
+        repo_path = self._create_temp_repo(
             "cmd/gateway/main.go",
             base_text="package main\n\nfunc main() {\n\tsemanticRuntime.Start(ctx)\n}\n",
             modified_text=(
@@ -1039,7 +765,7 @@ type Config struct {
         self.assertIn("transport gate: not triggered.", result.stdout)
 
     def test_transport_gate_rejects_nearby_m9_runtime_call(self) -> None:
-        repo_path, _ = self._create_temp_repo(
+        repo_path = self._create_temp_repo(
             "cmd/gateway/main.go",
             base_text="package main\n\nfunc main() {\n\tsemanticRuntime.Start(ctx)\n}\n",
             modified_text=(
@@ -1057,10 +783,10 @@ type Config struct {
             check=False,
         )
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("TRANSPORT_MATRIX_REPORT is required", result.stdout)
+        self.assertIn("Modbus RTU production conformance", result.stdout)
 
     def test_transport_gate_skips_non_transport_gateway_observability_file(self) -> None:
-        repo_path, _ = self._create_temp_repo("cmd/gateway/bus_observability_provider.go")
+        repo_path = self._create_temp_repo("cmd/gateway/bus_observability_provider.go")
         result = subprocess.run(
             ["bash", "scripts/transport_gate.sh"],
             cwd=repo_path,
@@ -1088,7 +814,7 @@ type Config struct {
             ("missing-unavailable", exact.replace(" || cfg.PrometheusEVSEEnabled", ""), False),
         ):
             with self.subTest(name=name):
-                repo_path, _ = self._create_temp_repo("cmd/gateway/gateway_run_lifecycle.go", base, modified)
+                repo_path = self._create_temp_repo("cmd/gateway/gateway_run_lifecycle.go", base, modified)
                 result = subprocess.run(
                     ["bash", "scripts/transport_gate.sh"], cwd=repo_path,
                     env=self._script_env(TRANSPORT_GATE_BASE_REF="HEAD"),
@@ -1105,7 +831,7 @@ type Config struct {
             ("extra-runtime", exact + "\topenSerial()\n", False),
         ):
             with self.subTest(name=name):
-                repo_path, _ = self._create_temp_repo("cmd/gateway/gateway_cli.go", base, modified)
+                repo_path = self._create_temp_repo("cmd/gateway/gateway_cli.go", base, modified)
                 result = subprocess.run(
                     ["bash", "scripts/transport_gate.sh"], cwd=repo_path,
                     env=self._script_env(TRANSPORT_GATE_BASE_REF="HEAD"),
@@ -1113,41 +839,8 @@ type Config struct {
                 )
                 self.assertEqual(result.returncode == 0, expected, msg=result.stdout + result.stderr)
 
-    def test_transport_gate_skips_test_only_adaptermux_change(self) -> None:
-        repo_path, _ = self._create_temp_repo("internal/adaptermux/e2e_test.go")
-        result = subprocess.run(
-            ["bash", "scripts/transport_gate.sh"],
-            cwd=repo_path,
-            env=self._script_env(TRANSPORT_GATE_BASE_REF="HEAD"),
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, msg=result.stderr)
-        self.assertIn("transport gate: not triggered.", result.stdout)
-
-    def test_modbus_rtu_gate_ignores_test_only_adaptermux_change(self) -> None:
-        repo_path, _ = self._create_temp_repo("cmd/gateway/managed_sidecar_composition.go")
-        adapter_test = repo_path / "internal" / "adaptermux" / "connection_health_test.go"
-        adapter_test.parent.mkdir(parents=True)
-        adapter_test.write_text("package adaptermux\n", encoding="utf-8")
-        subprocess.run(["git", "add", str(adapter_test.relative_to(repo_path))], cwd=repo_path, check=True, capture_output=True, text=True)
-        subprocess.run(["git", "commit", "-m", "adapter test base"], cwd=repo_path, check=True, capture_output=True, text=True)
-        adapter_test.write_text("package adaptermux\n// deterministic test only\n", encoding="utf-8")
-        result = subprocess.run(
-            ["bash", "scripts/transport_gate.sh"],
-            cwd=repo_path,
-            env=self._fake_go_env(repo_path, 0),
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, msg=result.stderr)
-        self.assertIn("Modbus RTU production conformance", result.stdout)
-        self.assertNotIn("AD01..AD12", result.stdout)
-
     def test_config_only_exemption_rejects_nonstructural_brace_line(self) -> None:
-        repo_path, _ = self._create_temp_repo(
+        repo_path = self._create_temp_repo(
             "config.go",
             base_text="package gateway\n",
             modified_text="package gateway\nfunc openM2MGraphQLTransport() { openSerial() }\n",
@@ -1161,207 +854,7 @@ type Config struct {
             check=False,
         )
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("TRANSPORT_MATRIX_REPORT is required", result.stdout)
-
-
-class AdapterMuxV2ReportFormTests(unittest.TestCase):
-    """The report check of section 4 of docs/testing/transport-gate-policy-v2.md."""
-
-    _script_env = TransportGateTests._script_env
-    _create_temp_repo = TransportGateTests._create_temp_repo
-
-    def _gate(self, report, changed_file: str = "internal/matrix/runner.go", **extra: str):
-        repo_path, report_path = self._create_temp_repo(changed_file)
-        if report is not None:
-            report_path.write_text(json.dumps(report), encoding="utf-8")
-            extra.setdefault("TRANSPORT_MATRIX_REPORT", str(report_path))
-        return subprocess.run(
-            ["bash", "scripts/transport_gate.sh"], cwd=repo_path,
-            env=self._script_env(TRANSPORT_GATE_BASE_REF="HEAD", **extra),
-            text=True, capture_output=True, check=False,
-        )
-
-    def _rejected(self, report, *fragments: str) -> None:
-        result = self._gate(report)
-        self.assertNotEqual(result.returncode, 0, msg=result.stdout + result.stderr)
-        self.assertNotIn("transport gate: PASS", result.stdout)
-        for fragment in fragments:
-            self.assertIn(fragment, result.stdout)
-
-    @staticmethod
-    def _case(report: dict, case_id: str) -> dict:
-        return next(case for case in report["cases"] if case["case_id"] == case_id)
-
-    def test_declared_inventory_has_the_matrix_shape(self) -> None:
-        cells = declared_adaptermux_v2_cells()
-        self.assertEqual(len(cells), 173)
-        self.assertEqual(len({cell[0] for cell in cells}), 173)
-        categories = [cell[4] for cell in cells]
-        self.assertEqual(categories.count("-"), 33)
-        self.assertEqual(categories.count("BI-02"), 72)
-        self.assertEqual(sum(categories.count(c) for c in ("PL-01", "PL-02", "PL-03", "PL-04")), 68)
-        self.assertNotIn("RS", categories)
-
-    def test_aggregate_index_satisfying_section_4_passes(self) -> None:
-        result = self._gate(adaptermux_v2_index())
-        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
-        self.assertIn(
-            "transport gate: PASS (suite=adaptermux-v2, matrix_inventory_version=2, total=173; "
-            "blocked-infra=72, pass=33, planned=68; by transport: ENS: pass=15, planned=10; ENH: pass=16, planned=10; ", result.stdout)
-        self.assertIn("UARTRAW: blocked-infra=24)", result.stdout)
-
-    def test_retired_88_case_report_is_rejected_naming_the_new_form(self) -> None:
-        for report in (retired_full88_report(), dict(retired_full88_report(), suite="full88")):
-            with self.subTest(suite=report.get("suite")):
-                self._rejected(report, "must be an adaptermux-v2 index", "the retired 88-case full88 form",
-                               "matrix-runner --suite adaptermux-v2")
-
-    def test_other_suite_is_rejected(self) -> None:
-        for suite in ("passive", "adaptermux-v1", "ADAPTERMUX-V2"):
-            with self.subTest(suite=suite):
-                self._rejected(dict(adaptermux_v2_index(), suite=suite), "must be an adaptermux-v2 index")
-
-    def test_wrong_inventory_version_is_rejected(self) -> None:
-        for version in ("1", "3", 2, None):
-            with self.subTest(version=version):
-                self._rejected(dict(adaptermux_v2_index(), matrix_inventory_version=version),
-                               "matrix_inventory_version", "the gate declares '2'")
-
-    def test_cell_in_a_category_the_gate_does_not_accept_is_rejected(self) -> None:
-        report = adaptermux_v2_index()
-        case = self._case(report, "ENS-AD04")
-        case.update(outcome="planned", planned_reason="cell_awaiting_respecification", hardware_setup="setup-ens")
-        self._rejected(report, "ENS-AD04: planned outside PL-01..PL-04 (reason cell_awaiting_respecification)")
-
-    def test_reserved_cell_with_another_outcome_or_reason_is_rejected(self) -> None:
-        for case_id, change in (
-            ("ENS-PX05", {"outcome": "pass", "planned_reason": ""}),
-            ("ENH-PX09", {"planned_reason": "mux_raw_symbol_forwarding_not_implemented"}),
-            ("UDP-AD01", {"outcome": "blocked-infra", "planned_reason": "", "infra_reason": "adapter_no_signal"}),
-            ("UARTENS-AD01", {"infra_reason": "adapter_no_signal"}),
-            ("UARTENH-PX01", {"outcome": "planned", "infra_reason": "",
-                              "planned_reason": "uart_direct_hardware_absent"}),
-        ):
-            with self.subTest(case=case_id):
-                report = adaptermux_v2_index()
-                self._case(report, case_id).update(change)
-                self._rejected(report, case_id + ": reserved cell of")
-
-    def test_missing_hardware_setup_is_rejected(self) -> None:
-        for case_id in ("ENS-AD01", "ENH-PX12", "EBUSD-ES01", "UDP-DS01"):
-            with self.subTest(case=case_id):
-                report = adaptermux_v2_index()
-                self._case(report, case_id)["hardware_setup"] = ""
-                self._rejected(report, case_id + ": executable cell without a hardware setup")
-
-    def test_two_hardware_setups_within_one_transport_are_rejected(self) -> None:
-        # EBUSD-ES01 runs on the ENH setup.
-        for case_id in ("ENH-AD02", "EBUSD-ES01", "TCP-PX01"):
-            with self.subTest(case=case_id):
-                report = adaptermux_v2_index()
-                self._case(report, case_id)["hardware_setup"] = "setup-other"
-                self._rejected(report, "second hardware setup for transport")
-
-    def test_unexpected_failure_and_xpass_are_rejected(self) -> None:
-        for outcome, fragment in (("fail", "ENS-AD01: unexpected failure"), ("xpass", "ENS-AD01: unexpected xpass")):
-            with self.subTest(outcome=outcome):
-                report = adaptermux_v2_index()
-                self._case(report, "ENS-AD01")["outcome"] = outcome
-                self._rejected(report, fragment)
-
-    def test_xfail_outside_xf01_is_rejected(self) -> None:
-        report = adaptermux_v2_index()
-        self._case(report, "ENH-CX01").update(outcome="xfail", expectation=XF01_REASON)
-        self._rejected(report, "ENH-CX01: xfail outside the expected-failure inventory")
-
-    def test_expected_status_must_follow_the_expected_failure_inventory(self) -> None:
-        for case_id, expected in (("TCP-CX01", "pass"), ("ENS-CX01", "fail")):
-            with self.subTest(case=case_id):
-                report = adaptermux_v2_index()
-                self._case(report, case_id)["expected"] = expected
-                self._rejected(report, case_id + ": expected")
-
-    def test_adapter_no_signal_is_accepted_only_on_an_executable_cell(self) -> None:
-        report = adaptermux_v2_index()
-        self._case(report, "ENH-AD06").update(outcome="blocked-infra", infra_reason="adapter_no_signal")
-        result = self._gate(report)
-        self.assertEqual(result.returncode, 0, msg=result.stdout)
-        self.assertIn("blocked-infra=73", result.stdout)
-        for reason in ("uart_direct_hardware_absent", "", "timeout"):
-            with self.subTest(reason=reason):
-                report = adaptermux_v2_index()
-                self._case(report, "ENH-AD06").update(outcome="blocked-infra", infra_reason=reason)
-                self._rejected(report, "ENH-AD06: blocked-infra with unaccepted reason")
-
-    def test_planned_executable_cell_is_rejected(self) -> None:
-        report = adaptermux_v2_index()
-        self._case(report, "ENS-DS01").update(outcome="planned", planned_reason="mux_southbound_plain_not_implemented")
-        self._rejected(report, "ENS-DS01: planned outside PL-01..PL-04")
-
-    def test_case_set_must_equal_the_inventory(self) -> None:
-        missing = adaptermux_v2_index()
-        missing["cases"] = [case for case in missing["cases"] if case["case_id"] != "ENH-AD10"]
-        duplicate = adaptermux_v2_index()
-        duplicate["cases"].append(dict(self._case(duplicate, "ENS-AD01")))
-        unknown = adaptermux_v2_index()
-        unknown["cases"].append(dict(self._case(unknown, "ENS-AD01"), case_id="ENS-AD11"))
-        for name, report, fragment in (
-            ("missing", missing, "missing 1 declared case(s): ENH-AD10"),
-            ("duplicate", duplicate, "duplicate case ENS-AD01"),
-            ("unknown", unknown, "unknown case 'ENS-AD11'"),
-        ):
-            with self.subTest(name=name):
-                self._rejected(report, "does not carry the declared inventory of 173 cells exactly", fragment)
-
-    def test_case_identity_must_equal_the_report_identity(self) -> None:
-        for key in ("session_id", "candidate", "target"):
-            with self.subTest(key=key):
-                report = adaptermux_v2_index()
-                self._case(report, "ENH-AD03")[key] = "other"
-                self._rejected(report, "ENH-AD03: " + key + " 'other' differs")
-            with self.subTest(report_level=key):
-                self._rejected(dict(adaptermux_v2_index(), **{key: ""}), "report has no " + key)
-
-    def test_transport_and_invariant_must_follow_the_case_id(self) -> None:
-        for change in ({"southbound_transport": "enh"}, {"invariant": "AD02"}):
-            with self.subTest(change=change):
-                report = adaptermux_v2_index()
-                self._case(report, "ENS-AD01").update(change)
-                self._rejected(report, "ENS-AD01: carries")
-
-    def test_adapter_direct_change_reports_its_ad_cells(self) -> None:
-        result = self._gate(adaptermux_v2_index(), changed_file="internal/adaptermux/mux.go")
-        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
-        self.assertIn("the 77 AD cells of the report are present and accepted", result.stdout)
-        self.assertNotIn("HELIANTHUS_AD_GATE_SKIP", result.stdout)
-        report = adaptermux_v2_index()
-        self._case(report, "ENH-AD09")["outcome"] = "fail"
-        repo_path, report_path = self._create_temp_repo("internal/adaptermux/mux.go")
-        report_path.write_text(json.dumps(report), encoding="utf-8")
-        failed = subprocess.run(
-            ["bash", "scripts/transport_gate.sh"], cwd=repo_path,
-            env=self._script_env(TRANSPORT_GATE_BASE_REF="HEAD", TRANSPORT_MATRIX_REPORT=str(report_path)),
-            text=True, capture_output=True, check=False,
-        )
-        self.assertNotEqual(failed.returncode, 0)
-        self.assertIn("ENH-AD09: unexpected failure", failed.stdout)
-
-    def test_owner_override_still_covers_the_report_check(self) -> None:
-        for changed_file in ("internal/matrix/runner.go", "internal/adaptermux/mux.go"):
-            for report in (None, retired_full88_report()):
-                with self.subTest(changed_file=changed_file, report=report is not None):
-                    result = self._gate(
-                        report, changed_file,
-                        TRANSPORT_GATE_OWNER_OVERRIDE="OVERRIDE_TRANSPORT_GATE_BY_OWNER",
-                        TRANSPORT_GATE_OWNER_REASON="test scope and residual risk",
-                    )
-                    self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
-                    self.assertIn("owner override active (test scope and residual risk)", result.stdout)
-                    self.assertNotIn("TRANSPORT_MATRIX_REPORT is required", result.stdout)
-                    self.assertNotIn("transport gate: PASS (suite=", result.stdout)
-        result = self._gate(None, TRANSPORT_GATE_OWNER_OVERRIDE="OVERRIDE_TRANSPORT_GATE_BY_OWNER")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("override requires TRANSPORT_GATE_OWNER_REASON", result.stdout)
+        self.assertIn("Modbus RTU production conformance", result.stdout)
 
 
 if __name__ == "__main__":

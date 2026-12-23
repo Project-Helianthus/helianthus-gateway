@@ -22,12 +22,10 @@ func testBusObservabilityRoutes(t *testing.T, run func(*testing.T, *BusObservabi
 			}
 			return NewOwnedBusObservabilityStore(cfg, source, "fixture")
 		}},
-		{"lending", func() *BusObservabilityStore { return NewBusObservabilityStore(cfg) }},
 	}
 	for _, route := range routes {
 		t.Run(route.name, func(t *testing.T) {
 			store := route.open()
-			t.Cleanup(func() { _ = store.Close() })
 			store.now = func() time.Time { return now }
 			run(t, store)
 		})

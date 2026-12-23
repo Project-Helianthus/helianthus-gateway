@@ -148,12 +148,6 @@ func wireAdaptermuxDiagnosticProviders(busObservability *gatewaycore.BusObservab
 			ActiveArbitrationHeld:              view.ActiveArbitrationHoldReason() != "",
 		}
 	})
-	busObservability.SetEscapePairFailureGenerationProvider(func() (uint64, uint64, uint64) {
-		if view, ok := diagnostics(); ok {
-			return view.LiveEscapePairFailures()
-		}
-		return 0, 0, 0
-	})
 }
 
 // A planned key keeps its diagnostics view while its instance is stopped.

@@ -18,7 +18,7 @@ type consumerShutdownCloser struct {
 func (c consumerShutdownCloser) Close() error { return c.close() }
 
 func TestGatewayConsumerShutdownOrderAndFailures(t *testing.T) {
-	for _, failure := range []string{"", "http", "deduplicator", "bus observability", "mdns"} {
+	for _, failure := range []string{"", "http", "mdns"} {
 		t.Run("failure="+failure, func(t *testing.T) {
 			var events, logs []string
 			closeResource := func(name string) func() error {
@@ -37,8 +37,6 @@ func TestGatewayConsumerShutdownOrderAndFailures(t *testing.T) {
 				stopTransportWatch: func() { events = append(events, "watch") },
 				publishRetirement:  func() { events = append(events, "retire") },
 				drainHTTP:          closeResource("http"),
-				deduplicator:       resource("deduplicator"),
-				busObservability:   resource("bus observability"),
 				advertiser:         resource("mdns"),
 				logf: func(format string, args ...any) {
 					logs = append(logs, fmt.Sprintf(format, args...))
@@ -55,7 +53,7 @@ func TestGatewayConsumerShutdownOrderAndFailures(t *testing.T) {
 				defer owner.shutdown()
 				defer func() { events = append(events, "earlier release") }()
 			}()
-			want := []string{"earlier release", "watch", "retire", "http", "deduplicator", "bus observability", "mdns", "cancel"}
+			want := []string{"earlier release", "watch", "retire", "http", "mdns", "cancel"}
 			if !reflect.DeepEqual(events, want) {
 				t.Fatalf("events = %v; want exactly %v", events, want)
 			}
@@ -64,7 +62,7 @@ func TestGatewayConsumerShutdownOrderAndFailures(t *testing.T) {
 			}
 			var wantLogs []string
 			if failure != "" {
-				label := map[string]string{"http": "http server shutdown", "deduplicator": "deduplicator close", "bus observability": "bus observability close", "mdns": "mdns close"}[failure]
+				label := map[string]string{"http": "http server shutdown", "mdns": "mdns close"}[failure]
 				wantLogs = []string{label + ": synthetic close failure"}
 			}
 			if !reflect.DeepEqual(logs, wantLogs) {
@@ -124,7 +122,6 @@ func TestGatewayConsumerShutdownLifecycleWiring(t *testing.T) {
 		"stopTransportWatch: stopTransportWatch,",
 		"publishManagedTransportRetirement(busObservability, *cfg)",
 		"return shutdownHTTPControlPlane(server)",
-		"consumerShutdown.deduplicator = deduplicator", "consumerShutdown.busObservability = busObservability",
 		"consumerShutdown.advertiser = advertiser",
 	} {
 		if strings.Count(compositionText, binding) != 1 {
@@ -143,8 +140,8 @@ func TestGatewayConsumerShutdownWaitsForHTTPDrain(t *testing.T) {
 			events = append(events, "drained")
 			return nil
 		},
-		busObservability: consumerShutdownCloser{func() error {
-			events = append(events, "bus observability")
+		advertiser: consumerShutdownCloser{func() error {
+			events = append(events, "mdns")
 			return nil
 		}},
 	}
@@ -157,7 +154,7 @@ func TestGatewayConsumerShutdownWaitsForHTTPDrain(t *testing.T) {
 	}
 	close(release)
 	<-done
-	if !reflect.DeepEqual(events, []string{"drained", "bus observability"}) {
+	if !reflect.DeepEqual(events, []string{"drained", "mdns"}) {
 		t.Fatalf("HTTP drain and release order = %v", events)
 	}
 }

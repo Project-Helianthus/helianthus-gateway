@@ -150,7 +150,7 @@ func TestHTTPProviderCompositionAvailability(t *testing.T) {
 			builder := graphql.NewBuilder(gw.Registry, nil)
 			var bus *ebusgateway.BusObservabilityStore
 			if mask&1 != 0 {
-				bus = ebusgateway.NewBusObservabilityStore(cfg)
+				bus = newSyntheticHostStore(cfg)
 			}
 			var watch mcp.WatchSummaryProvider
 			if mask&2 != 0 {

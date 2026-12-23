@@ -153,8 +153,6 @@ func TestMainStartsControlPlaneBeforeWarmupAndRetiresItInLIFOOrder(t *testing.T)
 	last := -1
 	for _, closeCall := range []string{
 		"s.stopTransportWatch()", "s.publishRetirement()", "s.drainHTTP()",
-		`s.close("deduplicator close", s.deduplicator)`,
-		`s.close("bus observability close", s.busObservability)`,
 		`s.close("mdns close", s.advertiser)`,
 	} {
 		next := strings.Index(text, closeCall)

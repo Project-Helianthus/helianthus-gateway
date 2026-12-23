@@ -1,10 +1,6 @@
 package ebusgateway
 
-import (
-	"encoding/hex"
-	"sort"
-	"time"
-)
+import "time"
 
 type BusObservabilityCapability struct {
 	ActiveSupported    bool   `json:"active_supported"`
@@ -200,248 +196,19 @@ type BusObservabilitySnapshot struct {
 
 func (store *BusObservabilityStore) Snapshot() BusObservabilitySnapshot {
 	snapshot, available := store.ReadSnapshot()
-	if !available && store.HasOwnedBusSource() {
+	if !available && store != nil {
 		snapshot.Summary.Status.Capability.PassiveState = "unavailable"
 	}
 	return snapshot
 }
 
-// ReadSnapshot reports whether the selected bus source supplied a summary.
+// ReadSnapshot reports whether the bus source supplied a summary.
 func (store *BusObservabilityStore) ReadSnapshot() (BusObservabilitySnapshot, bool) {
 	if store == nil {
 		return BusObservabilitySnapshot{}, false
 	}
 
-	if store.HasOwnedBusSource() {
-		return store.ownedSnapshot()
-	}
-
-	startup := store.startupSurface()
-	holdReason := store.activeArbitrationHoldReason()
-
-	store.mu.Lock()
-	defer store.mu.Unlock()
-
-	now := store.now()
-	reconstructor := store.reconstructorSnapshotLocked()
-	store.refreshPassiveStateLocked(now, reconstructor.TapStatus)
-	store.evictStalePeriodicityLocked(now)
-
-	return BusObservabilitySnapshot{
-		Summary:     store.summaryLocked(now, reconstructor.TapStatus, startup, reconstructor, holdReason),
-		Messages:    store.recentMessagesLocked(store.recentLen),
-		Periodicity: store.periodicitySnapshotLocked(),
-	}, true
-}
-
-func (store *BusObservabilityStore) recentMessagesLocked(limit int) []BusMessageRecord {
-	if store.recentLen == 0 {
-		return nil
-	}
-	if limit <= 0 || limit > store.recentLen {
-		limit = store.recentLen
-	}
-
-	items := make([]BusMessageRecord, 0, limit)
-	start := (store.recentStart + store.recentLen - limit + len(store.recent)) % len(store.recent)
-	for i := 0; i < limit; i++ {
-		idx := (start + i) % len(store.recent)
-		items = append(items, store.recent[idx])
-	}
-	return items
-}
-
-func (store *BusObservabilityStore) periodicitySnapshotLocked() []BusPeriodicityEntry {
-	items := make([]BusPeriodicityEntry, 0, len(store.periodicity))
-	for _, entry := range store.periodicity {
-		items = append(items, store.exportedPeriodicityEntryLocked(entry))
-	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].LastSeen.Equal(items[j].LastSeen) {
-			if items[i].SourceBucket == items[j].SourceBucket {
-				if items[i].TargetBucket == items[j].TargetBucket {
-					if items[i].Primary == items[j].Primary {
-						return items[i].Secondary < items[j].Secondary
-					}
-					return items[i].Primary < items[j].Primary
-				}
-				return items[i].TargetBucket < items[j].TargetBucket
-			}
-			return items[i].SourceBucket < items[j].SourceBucket
-		}
-		return items[i].LastSeen.Before(items[j].LastSeen)
-	})
-	return items
-}
-
-func (store *BusObservabilityStore) summaryLocked(now time.Time, tapStatus PassiveTapStatus, startup *BusObservabilityStartup, reconstructor PassiveReconstructorSnapshot, holdReason string) BusObservabilitySummary {
-	passiveSupported := store.cfg.BroadcastListen && PassiveTransportSupported(store.cfg)
-	reasons := make([]string, 0, 2)
-	if store.passive.state == "unavailable" && store.passive.unavailableReason != "" {
-		reasons = append(reasons, store.passive.unavailableReason)
-	}
-	if readDedupDegradedState() > 0 {
-		reasons = append(reasons, "dedup_degraded")
-	}
-	if holdReason != "" {
-		reasons = append(reasons, holdReason)
-	}
-
-	endpointState := string(tapStatus.EndpointState)
-	if endpointState == "" {
-		endpointState = string(PassiveEndpointStateUnknown)
-	}
-
-	return BusObservabilitySummary{
-		LastUpdatedAt: cloneTimePtr(store.lastUpdatedAtPtrLocked()),
-		Status: BusObservabilityStatus{
-			LastUpdatedAt:          store.lastUpdatedAtPtrLocked(),
-			TransportClass:         store.transportClass,
-			PublisherCadenceSec:    store.cfg.SemanticStateInterval.Seconds(),
-			PublisherCadenceSource: busObservabilityPublisherCadenceSource,
-			Capability: BusObservabilityCapability{
-				ActiveSupported:    true,
-				PassiveSupported:   passiveSupported,
-				BroadcastSupported: passiveSupported,
-				PassiveAvailable:   store.passive.state == "available",
-				PassiveState:       store.passive.state,
-				PassiveReason:      store.passive.unavailableReason,
-				EndpointState:      endpointState,
-				TapConnected:       tapStatus.Connected,
-			},
-			Warmup: BusObservabilityWarmup{
-				State:                 store.passive.state,
-				Blocker:               passiveBlockerReason(store.passive, now),
-				ElapsedSeconds:        passiveElapsedSeconds(store.passive, now),
-				CompletedTransactions: store.passive.completedTransactions,
-				RequiredTransactions:  store.passive.requiredTransactions,
-				CompletionMode:        store.passive.lastCompletionMode,
-			},
-			TimingQuality: BusObservabilityTimingQuality{
-				Active:      store.activeTimingQuality,
-				Passive:     store.passiveTimingQuality,
-				Busy:        store.passiveTimingQuality,
-				Periodicity: store.passiveTimingQuality,
-			},
-			Degraded: BusObservabilityDegraded{
-				Active:  len(reasons) > 0,
-				Reasons: reasons,
-			},
-			BusAdmission: cloneBusAdmission(store.busAdmission),
-			Startup:      cloneBusObservabilityStartup(startup),
-			FeatureFlags: store.cfg.ObserveFirstFlags.StateAt(store.featureFlagsUpdatedAt),
-		},
-		Messages: BusObservabilityBoundedList{
-			Count:    store.recentLen,
-			Capacity: len(store.recent),
-		},
-		Periodicity: BusObservabilityBoundedList{
-			Count:    len(store.periodicity),
-			Capacity: store.cfg.ObserveFirstPeriodicityCapacity,
-		},
-		Counters: BusObservabilityCounters{
-			SeriesBudgetOverflowTotal:      store.seriesBudgetOverflowTotal,
-			PeriodicityBudgetOverflowTotal: store.periodicityOverflowTotal,
-		},
-		Errors:           store.errorsSnapshotLocked(),
-		Frames:           store.framesSnapshotLocked(),
-		Busy:             store.busySnapshotLocked(now),
-		Reconstructor:    reconstructorAggregateFromSnapshot(reconstructor),
-		SpecimenFamilies: store.specimenFamilyCountLocked(),
-		SpecimenCount:    store.specimenTotalCountLocked(),
-	}
-}
-
-func (store *BusObservabilityStore) errorsSnapshotLocked() []BusErrorAggregate {
-	if len(store.errors) == 0 {
-		return nil
-	}
-	items := make([]BusErrorAggregate, 0, len(store.errors))
-	for key, count := range store.errors {
-		items = append(items, BusErrorAggregate{
-			Scope: key.Scope,
-			Class: key.Class,
-			Phase: key.Phase,
-			Count: count,
-		})
-	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].Scope != items[j].Scope {
-			return items[i].Scope < items[j].Scope
-		}
-		if items[i].Class != items[j].Class {
-			return items[i].Class < items[j].Class
-		}
-		return items[i].Phase < items[j].Phase
-	})
-	return items
-}
-
-func (store *BusObservabilityStore) framesSnapshotLocked() []BusFrameAggregate {
-	if len(store.frames) == 0 {
-		return nil
-	}
-	items := make([]BusFrameAggregate, 0, len(store.frames))
-	for key, count := range store.frames {
-		items = append(items, BusFrameAggregate{
-			Scope:     key.Scope,
-			Source:    key.Source,
-			Target:    key.Target,
-			Family:    key.Family,
-			FrameType: key.FrameType,
-			Count:     count,
-		})
-	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].Scope != items[j].Scope {
-			return items[i].Scope < items[j].Scope
-		}
-		if items[i].Source != items[j].Source {
-			return items[i].Source < items[j].Source
-		}
-		if items[i].Target != items[j].Target {
-			return items[i].Target < items[j].Target
-		}
-		if items[i].Family != items[j].Family {
-			return items[i].Family < items[j].Family
-		}
-		return items[i].FrameType < items[j].FrameType
-	})
-	return items
-}
-
-func (store *BusObservabilityStore) busySnapshotLocked(now time.Time) *BusBusyAggregate {
-	windows := make([]BusBusyWindow, 0, len(busyWindows))
-	for _, windowName := range busyWindows {
-		window := parseBusyWindow(windowName)
-		if window <= 0 {
-			continue
-		}
-		busy := windowBusyDuration(store.busySegments, now, window)
-		windows = append(windows, BusBusyWindow{
-			Window: windowName,
-			Ratio:  clippedRatio(busy, window),
-		})
-	}
-	return &BusBusyAggregate{
-		TotalSeconds: store.totalBusy.Seconds(),
-		Windows:      windows,
-	}
-}
-
-func reconstructorAggregateFromSnapshot(snapshot PassiveReconstructorSnapshot) *BusReconstructorAggregate {
-	recoveries := make([]BusReconstructorRecovery, 0, len(reconstructorRecoveryKeys))
-	for _, reason := range reconstructorRecoveryKeys {
-		recoveries = append(recoveries, BusReconstructorRecovery{
-			Reason: reason,
-			Count:  snapshot.RecoveryTotal[reason],
-		})
-	}
-	return &BusReconstructorAggregate{
-		Recoveries:                  recoveries,
-		PrefixResyncSkippedTotal:    snapshot.PrefixResyncSkippedTotal,
-		InvalidSrcClassSkippedTotal: snapshot.InvalidSrcClassSkippedTotal,
-	}
+	return store.ownedSnapshot()
 }
 
 func cloneBusObservabilityStartup(source *BusObservabilityStartup) *BusObservabilityStartup {
@@ -490,81 +257,12 @@ func cloneUint8Ptr(source *uint8) *uint8 {
 	return &value
 }
 
-func (store *BusObservabilityStore) specimenFamilyCountLocked() int {
-	families, _ := store.specimens.Counts()
-	return families
-}
-
-func (store *BusObservabilityStore) specimenTotalCountLocked() int {
-	_, total := store.specimens.Counts()
-	return total
-}
-
 func (store *BusObservabilityStore) ProtocolSpecimens(family string) []ProtocolSpecimenExport {
 	if store == nil {
 		return nil
 	}
 
-	if store.HasOwnedBusSource() {
-		return readBusDocument[[]ProtocolSpecimenExport](store.owned.source.BusProtocolSpecimens(store.owned.key, family))
-	}
-	store.mu.RLock()
-	defer store.mu.RUnlock()
-
-	var items []ProtocolSpecimenExport
-
-	for _, entry := range store.specimens.Snapshot(family) {
-		items = append(items, ProtocolSpecimenExport{
-			Family:      entry.Family,
-			Source:      entry.Source,
-			Target:      entry.Target,
-			FrameType:   entry.FrameType,
-			RequestHex:  hex.EncodeToString(entry.RequestData),
-			ResponseHex: hex.EncodeToString(entry.ResponseData),
-			RequestLen:  entry.RequestLen,
-			ResponseLen: entry.ResponseLen,
-			Outcome:     entry.Outcome,
-			FirstSeenAt: entry.FirstSeenAt,
-			LastSeenAt:  entry.LastSeenAt,
-			Count:       entry.Count,
-		})
-	}
-
-	// Sort by LastSeenAt descending, then deterministic tiebreakers.
-	sort.Slice(items, func(i, j int) bool {
-		if !items[i].LastSeenAt.Equal(items[j].LastSeenAt) {
-			return items[i].LastSeenAt.After(items[j].LastSeenAt)
-		}
-		if items[i].Family != items[j].Family {
-			return items[i].Family < items[j].Family
-		}
-		if items[i].Source != items[j].Source {
-			return items[i].Source < items[j].Source
-		}
-		if items[i].Target != items[j].Target {
-			return items[i].Target < items[j].Target
-		}
-		if items[i].FrameType != items[j].FrameType {
-			return items[i].FrameType < items[j].FrameType
-		}
-		if items[i].Outcome != items[j].Outcome {
-			return items[i].Outcome < items[j].Outcome
-		}
-		if items[i].RequestHex != items[j].RequestHex {
-			return items[i].RequestHex < items[j].RequestHex
-		}
-		return items[i].ResponseHex < items[j].ResponseHex
-	})
-
-	return items
-}
-
-func (store *BusObservabilityStore) lastUpdatedAtPtrLocked() *time.Time {
-	if store == nil || store.lastUpdatedAt.IsZero() {
-		return nil
-	}
-	updatedAt := store.lastUpdatedAt.UTC()
-	return &updatedAt
+	return readBusDocument[[]ProtocolSpecimenExport](store.owned.source.BusProtocolSpecimens(store.owned.key, family))
 }
 
 func cloneTimePtr(source *time.Time) *time.Time {
