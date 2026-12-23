@@ -287,7 +287,7 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 		t.Fatalf("MCP did not read composed state: %+v", got)
 	}
 
-	_, energyGateway := connectedEnergySite(t, ctx)
+	_, energyGateway := connectedEnergySite(t)
 	semantic := graphql.WireSemantic(nil, energyGateway.Router, nil)
 	wireSemanticStartupObservability(store, semantic)
 	semantic.Start(ctx)

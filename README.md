@@ -19,7 +19,6 @@ more than eBUS.
 - Native and semantic MCP JSON-RPC tool surfaces (`mcp/`).
 - Portal, Prometheus, optional UI mount, and mDNS advertisement (`portal/`,
   `semantic_prometheus.go`, `ui/`, `mdns/`).
-- Hardware-backed smoke entrypoint and unknown-device dump plumbing (`cmd/smoke`, `smoke*.go`, `register_dump*.go`).
 
 ### Gateway command map
 
@@ -74,7 +73,7 @@ The defensive non-send Tesla Gen3 HSC completed-outcome owner is documented in
   Thermal/HVAC ([issue #952](https://github.com/Project-Helianthus/helianthus-gateway/issues/952)),
   Infrastructure, complete EEBUS output, Matter output, packaging, and physical
   validation remain separate or in-progress 0.7 work.
-- Smoke mode is intentionally opt-in and environment-backed (`EBUS_SMOKE=1` + local config file). Repository and offline tests do not establish physical qualification.
+- Repository and offline tests do not establish physical qualification. [Checks on a bus](#checks-on-a-bus) run from `helianthus-ebusgo`.
 
 ### Accepted public evidence
 
@@ -167,41 +166,12 @@ curl -fsS http://127.0.0.1:8080/mcp \
 Portal API probes and operational notes live in docs:
 https://github.com/Project-Helianthus/helianthus-docs/blob/main/api/portal.md
 
-## Local Smoke-Test Configuration Example
+## Checks on a bus
 
-Smoke mode reads YAML blocks from repo-root `AGENT-local.md`. Minimal example:
-
-```yaml
-enh:
-  type: unix
-  path: /var/run/ebusd/ebusd.socket
-  timeout_sec: 10
-
-expected_devices:
-  - address: 0x08
-    description: "boiler"
-    manufacturer: "Vaillant"
-    device_id: "BAI00"
-    sw_version: ""
-    hw_version: ""
-
-smoke:
-  profile: enh
-  source_address: 0x10
-  scan_timeout_sec: 5
-  method_timeout_sec: 10
-  report_json_output: artifacts/smoke-report.json
-```
-
-Run smoke:
-
-```bash
-EBUS_SMOKE=1 go run ./cmd/smoke
-```
-
-Notes:
-- `cmd/smoke` fails fast when `AGENT-local.md` is missing or invalid.
-- Smoke checks are read-only and write a JSON report (`artifacts/smoke-report.json` by default).
+This repository has no command that opens the bus for a check. The checks of a
+hardware session run from
+[`matrix-runner`](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/cmd/matrix-runner/README.md)
+in `helianthus-ebusgo`, which drives a running gateway.
 
 ## Transport Endpoint Examples
 
@@ -262,7 +232,11 @@ not exist yet. Serial devices are supported on Linux and macOS.
 | `-portal-path` | `/portal` | set empty to disable dynamic portal surface; behind Home Assistant Ingress the Portal builds its URLs under the `X-Ingress-Path` prefix ([details](docs/architecture/portal-contributions.md#exact-external-url-construction)) |
 | `-instance-guid` | _empty_ | lowercase UUIDv4 published via GraphQL and Zeroconf |
 | `-mdns` | `true` | set `false` outside trusted LAN |
-| `-dump-upload-path` | _disabled_ | unknown-device dump upload endpoint path |
+
+A device that no profile knows is recorded for a report through the eBUS driver,
+not through a gateway option: the `record_device` method of
+[`helianthus-ebusreg`](https://github.com/Project-Helianthus/helianthus-ebusreg).
+The gateway stores and uploads no record.
 
 ## Validation Commands
 
@@ -272,9 +246,7 @@ not exist yet. Serial devices are supported on Linux and macOS.
 | compile | `go build ./...` |
 | vet | `go vet ./...` |
 | tests (CI parity) | `go test -race -count=1 ./...` |
-| smoke tests (unit/integration) | `go test ./... -run Smoke -count=1` |
 | gateway flags smoke-check | `go run ./cmd/gateway -h` |
-| smoke entrypoint smoke-check | `EBUS_SMOKE=0 go run ./cmd/smoke` |
 | Python lint baseline (CI parity) | `python3 scripts/check_python_lint.py` |
 
 ### Python lint baseline
@@ -303,7 +275,7 @@ tests with `python3 -m unittest discover -s tests -p test_python_lint.py`.
 - `helianthus-ebusreg`: https://github.com/Project-Helianthus/helianthus-ebusreg
 - eBUS docs hub: https://github.com/Project-Helianthus/helianthus-docs-ebus
 - Portal API and operations: https://github.com/Project-Helianthus/helianthus-docs/blob/main/api/portal.md
-- Smoke-test documentation: https://github.com/Project-Helianthus/helianthus-docs-ebus/blob/main/development/smoke-test.md
+- Bus check runner: https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/cmd/matrix-runner/README.md
 - Issue tracker: https://github.com/Project-Helianthus/helianthus-gateway/issues
 
 ### Issue workflow conventions

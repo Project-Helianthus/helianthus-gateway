@@ -97,7 +97,7 @@ func startHTTPServer(
 	mux := http.NewServeMux()
 	routePlan := newHTTPControlPlaneRoutePlan(cfg, busObservability != nil)
 	registerHTTPControlPlaneCoreRoutes(
-		mux, routePlan, cfg.DumpOutputDir, newGatewayMetricsHandler(busObservability, semanticMetrics), queryHandler, snapshotHandler, subscriptionHandler, mcpServer,
+		mux, routePlan, newGatewayMetricsHandler(busObservability, semanticMetrics), queryHandler, snapshotHandler, subscriptionHandler, mcpServer,
 	)
 	var portalOptions portal.Options
 	var portalConfig *gatewayPortalConfigRuntime
@@ -236,7 +236,7 @@ func attachGatewayPortalContributionOptions(opts *portal.Options, source catalog
 
 func validatePortalCatalogRoute(cfg ebusgateway.Config) error {
 	plan := newHTTPControlPlaneRoutePlan(cfg, true)
-	for _, path := range []string{plan.metricsPath, plan.graphqlPath, plan.snapshotPath, plan.subscriptionPath, plan.mcpPath, plan.dumpUploadPath, plan.uiPath, plan.portalPath} {
+	for _, path := range []string{plan.metricsPath, plan.graphqlPath, plan.snapshotPath, plan.subscriptionPath, plan.mcpPath, plan.uiPath, plan.portalPath} {
 		if strings.TrimRight(path, "/") == "/graphql/portal/v1" {
 			return fmt.Errorf("configured route %q collides with reserved Portal catalog route", path)
 		}
