@@ -208,6 +208,10 @@ func TestRuntimeControlHeldWriteReleasesLeaseButWithholdsCloseProof(t *testing.T
 	defer allowClose()
 	closed, expired := make(chan error, 1), make(chan error, 1)
 	var armed, first atomic.Bool
+	// Hold the first START of the generation. The endpoint answers none, so a
+	// START that is let through times out, and the reconnect that follows
+	// reports the connection lost while this test still needs it running.
+	armed.Store(true)
 	process := startOwnedTeardownProcess(t, endpoint, nil, func(conn net.Conn) net.Conn {
 		if !first.CompareAndSwap(false, true) {
 			return conn
@@ -222,7 +226,6 @@ func TestRuntimeControlHeldWriteReleasesLeaseButWithholdsCloseProof(t *testing.T
 	ctx, cancel := context.WithTimeout(context.Background(), rctlBound)
 	defer cancel()
 	readDone := make(chan error, 1)
-	armed.Store(true)
 	go func() {
 		_, err := reader.Identification(ctx, 0, 0x08, 0x24)
 		readDone <- err
@@ -232,7 +235,8 @@ func TestRuntimeControlHeldWriteReleasesLeaseButWithholdsCloseProof(t *testing.T
 	select {
 	case err := <-readDone:
 		t.Fatalf("admitted read returned before STOP while Write was held: %v", err)
-	default:
+	case <-time.After(100 * time.Millisecond):
+		// The read has had time to queue behind the held START.
 	}
 
 	process.decide(runtimecontrol.MethodStop)
