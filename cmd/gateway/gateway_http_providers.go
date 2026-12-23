@@ -70,7 +70,7 @@ func newHTTPControlPlaneProviders(
 	// empty otherwise so a server that did not open the host does not create
 	// a store.
 	stateDir := gatewayComposedStateDir()
-	semanticMetrics, err := newGatewaySemanticMetrics(sharedSemanticProvider, gatewaySemanticMetricRegistry(stateDir))
+	semanticMetrics, err := newGatewaySemanticMetrics(sharedSemanticProvider, gatewaySemanticMetricRegistry())
 	if err != nil {
 		return nil, err
 	}
@@ -81,12 +81,17 @@ func newHTTPControlPlaneProviders(
 		if gatewayMetricStoreBeforeHold != nil {
 			gatewayMetricStoreBeforeHold(stateDir)
 		}
-		registry, holdErr := holdGatewayMetricStore(stateDir)
+		slots, holdErr := holdGatewayMetricStore(stateDir)
 		if holdErr != nil {
-			log.Printf("semantic metric store lock: %s", holdErr.Error())
-			registry = semanticmetrics.Registry{StoreError: holdErr.Error(), StoreDirectory: stateDir}
+			log.Printf("semantic metric store: %s", holdErr.Error())
+			semanticMetrics.adopt(semanticmetrics.Registry{StoreError: holdErr.Error(), StoreDirectory: stateDir})
+		} else {
+			registry := slots.Export()
+			registry.StoreDirectory = stateDir
+			semanticMetrics.adopt(registry)
+			semanticMetrics.slots = slots
+			followGatewaySemanticSlots(semanticMetrics)
 		}
-		semanticMetrics.adopt(registry)
 	}
 	if err := mcpServer.SetServerVersion(buildInfo.ReleaseVersion); err != nil {
 		return nil, fmt.Errorf("configure MCP build identity: %w", err)
@@ -411,13 +416,12 @@ func resetGatewayComposedSurfaces() {
 	closeGatewayMetricStore()
 }
 
-// holdGatewayMetricStore returns the registry read under the lock that stays
-// held until shutdown. Another owner may have changed the slot since the
-// initial registry composition.
-func holdGatewayMetricStore(directory string) (semanticmetrics.Registry, error) {
+// holdGatewayMetricStore opens the store of the running gateway and returns it
+// read under the lock that stays held until shutdown.
+func holdGatewayMetricStore(directory string) (*semanticmetrics.O21SlotStore, error) {
 	persistence, err := semanticmetrics.NewSlotFileStore(directory, gatewaySemanticMetricTarget)
 	if err != nil {
-		return semanticmetrics.Registry{}, err
+		return nil, err
 	}
 	held := false
 	defer func() {
@@ -430,21 +434,23 @@ func holdGatewayMetricStore(directory string) (semanticmetrics.Registry, error) 
 		store, err = semanticmetrics.O21Create(persistence, gatewaySemanticMetricTarget)
 	}
 	if err != nil {
-		return semanticmetrics.Registry{}, err
+		return nil, err
 	}
 	if err := store.Revalidate(gatewaySemanticMetricTarget, store.Export().Bindings); err != nil {
-		return semanticmetrics.Registry{}, err
+		return nil, err
 	}
 	if !gatewayMetricStoreHold.CompareAndSwap(nil, persistence) {
-		return semanticmetrics.Registry{}, errors.New("semantic metric store already held")
+		return nil, errors.New("semantic metric store already held")
 	}
 	held = true
-	registry := store.Export()
-	registry.StoreDirectory = directory
-	return registry, nil
+	return store, nil
 }
 
+// closeGatewayMetricStore ends the slot task, then releases the store.
 func closeGatewayMetricStore() {
+	if task := gatewayMetricSlotFollower.Swap(nil); task != nil {
+		task.stop()
+	}
 	if store := gatewayMetricStoreHold.Swap(nil); store != nil {
 		_ = store.Close()
 	}

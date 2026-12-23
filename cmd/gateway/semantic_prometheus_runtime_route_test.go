@@ -46,7 +46,7 @@ func TestNativePointRouteComposedScrape(t *testing.T) {
 		t.Fatal(err)
 	}
 	metrics.now = func() time.Time { return time.Unix(0, m38Wall+int64(time.Second)).UTC() }
-	if err = metrics.Reconcile(context.Background()); err != nil {
+	if err = reconcileHeld(t, context.Background(), metrics); err != nil {
 		t.Fatal(err)
 	}
 

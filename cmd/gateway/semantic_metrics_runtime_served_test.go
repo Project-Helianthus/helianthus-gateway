@@ -136,7 +136,7 @@ func TestSemanticMetricReconcilePersistsWholeServedCut(t *testing.T) {
 	}
 	assertReconciled := func(want []semanticmetrics.Binding, calls int) {
 		t.Helper()
-		if err := metrics.Reconcile(context.Background()); err != nil {
+		if err := reconcileHeld(t, context.Background(), metrics); err != nil {
 			t.Fatal(err)
 		}
 		if *reads != calls {
@@ -196,7 +196,7 @@ func TestSemanticMetricServedReadFailureIsNotASmallerCut(t *testing.T) {
 	}
 	var logged []string
 	metrics.logf = func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }
-	if err := metrics.Reconcile(ctx); err != nil {
+	if err := reconcileHeld(t, ctx, metrics); err != nil {
 		t.Fatal(err)
 	}
 	stored := gatewayMetricStoreBytes(t, directory)
@@ -215,7 +215,7 @@ func TestSemanticMetricServedReadFailureIsNotASmallerCut(t *testing.T) {
 	if len(logged) != 1 || !strings.Contains(logged[0], "capture: "+source.fail.Error()) {
 		t.Fatalf("scrape did not report the capture error: %v", logged)
 	}
-	if err := metrics.Reconcile(ctx); !errors.Is(err, source.fail) {
+	if err := reconcileHeld(t, ctx, metrics); !errors.Is(err, source.fail) {
 		t.Fatalf("reconcile did not propagate the capture error: %v", err)
 	}
 	if after := gatewayMetricStoreBytes(t, directory); after != stored {

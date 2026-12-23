@@ -116,7 +116,7 @@ func TestSemanticMetricReconcileHoldsCurrentZoneWithoutProvenance(t *testing.T) 
 			handler := newGatewayMetricsHandler(f.store, metrics)
 			reconcile := func() semanticmetrics.Binding {
 				t.Helper()
-				if err := metrics.Reconcile(ctx); err != nil {
+				if err := reconcileHeld(t, ctx, metrics); err != nil {
 					t.Fatal(err)
 				}
 				registry, _ := metrics.configured()

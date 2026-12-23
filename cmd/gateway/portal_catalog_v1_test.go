@@ -2111,6 +2111,9 @@ func TestHostReadsReportOneFailedAssetAlone(t *testing.T) {
 	// The process hub publishes later still, so its asset fails as well.
 	reads := newSharedInstanceReads(t, h.bindings)
 	provider := reads.providers.sharedSemanticProvider
+	// The slot task reads the clock of this provider. It ends before the clock
+	// changes, and the reads below need no slot store.
+	closeGatewayMetricStore()
 	provider.now = h.now
 	assets := reads.read(t, true)
 	if assets[charger].Snapshot == nil {

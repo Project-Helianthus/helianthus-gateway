@@ -144,6 +144,20 @@ func gatewayMetricStoreBytes(t *testing.T, directory string) string {
 	return string(raw)
 }
 
+// reconcileHeld runs one Reconcile through a store held for that call, as the
+// running gateway holds it.
+func reconcileHeld(t *testing.T, ctx context.Context, metrics *gatewaySemanticMetrics) error {
+	t.Helper()
+	registry, _ := metrics.configured()
+	slots, err := holdGatewayMetricStore(registry.StoreDirectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeGatewayMetricStore()
+	metrics.slots = slots
+	return metrics.Reconcile(ctx)
+}
+
 // TestSemanticMetricStoreReconcilesTheServedCut: a supplied store location and
 // the accepted cut give persisted, validated assignments before any scrape
 // reads them; a restart keeps them validated; and a cut with no resource
@@ -160,7 +174,7 @@ func TestSemanticMetricStoreReconcilesTheServedCut(t *testing.T) {
 		t.Fatal(err)
 	}
 	metrics.logf = func(string, ...any) {}
-	if err = metrics.Reconcile(context.Background()); err != nil {
+	if err = reconcileHeld(t, context.Background(), metrics); err != nil {
 		t.Fatal(err)
 	}
 	registry, assets := metrics.configured()
@@ -204,7 +218,7 @@ func TestSemanticMetricStoreReconcilesTheServedCut(t *testing.T) {
 	}
 	restarted.provider = empty
 	restarted.logf = func(string, ...any) {}
-	if err = restarted.Reconcile(context.Background()); err != nil {
+	if err = reconcileHeld(t, context.Background(), restarted); err != nil {
 		t.Fatal(err)
 	}
 	retired, none := restarted.configured()
