@@ -48,7 +48,6 @@ func validatePortalPaths(opts Options) error {
 		{"SnapshotPath", opts.SnapshotPath},
 		{"SubscriptionPath", opts.SubscriptionPath},
 		{"MCPPath", opts.MCPPath},
-		{"EEBusAdminPath", opts.EEBusAdminPath},
 	} {
 		if endpoint.value != "" && (!validPortalPath(endpoint.value) || strings.HasSuffix(endpoint.value, "/")) {
 			return errors.New("invalid portal path field: " + endpoint.name)

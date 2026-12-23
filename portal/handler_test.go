@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -143,52 +144,39 @@ func TestHealthEndpoint(t *testing.T) {
 	}
 }
 
-func TestIssue846HealthReadinessAndBootstrapTrackCurrentEEBusAvailability(t *testing.T) {
-	readiness := RuntimeReadiness{
-		ProcessReadiness:    "READY",
-		HTTPReadiness:       "READY",
-		ProxyReadiness:      "DISABLED",
-		EEBusReadiness:      "DEGRADED",
-		EEBusDegradedReason: "ADMIN_BOUNDARY_UNAVAILABLE",
+// Mutations the cases catch: a changed field order, a driver state written
+// without a key, a reason written when empty, and a reason key that does not
+// follow the driver's key.
+func TestHealthReadinessWritesTheDriverUnderItsOwnKey(t *testing.T) {
+	const host = `{"process_readiness":"READY","http_readiness":"STARTING","proxy_readiness":"DISABLED"`
+	for _, test := range []struct {
+		name   string
+		driver DriverReadiness
+		want   string
+	}{
+		{"no driver", DriverReadiness{State: "READY", DegradedReason: "UNUSED"}, host + `}`},
+		{"ready", DriverReadiness{Key: "fixture_readiness", State: "READY"}, host + `,"fixture_readiness":"READY"}`},
+		{"degraded", DriverReadiness{Key: "other_readiness", State: "DEGRADED", DegradedReason: "CONFIGURATION_INVALID"},
+			host + `,"other_readiness":"DEGRADED","other_degraded_reason":"CONFIGURATION_INVALID"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			handler := NewHandler(Options{Readiness: func() RuntimeReadiness {
+				return RuntimeReadiness{ProcessReadiness: "READY", HTTPReadiness: "STARTING", ProxyReadiness: "DISABLED", Driver: test.driver}
+			}})
+			health := httptest.NewRecorder()
+			handler.ServeHTTP(health, httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))
+			var payload struct {
+				Status    string          `json:"status"`
+				Readiness json.RawMessage `json:"readiness"`
+			}
+			if health.Code != http.StatusOK || json.Unmarshal(health.Body.Bytes(), &payload) != nil {
+				t.Fatalf("health status=%d body=%s", health.Code, health.Body.String())
+			}
+			if payload.Status != "ok" || string(payload.Readiness) != test.want {
+				t.Fatalf("health status=%q readiness=%s; want ok %s", payload.Status, payload.Readiness, test.want)
+			}
+		})
 	}
-	handler := NewHandler(Options{
-		EEBusAdminPath: "/admin/eebus/v1",
-		Readiness:      func() RuntimeReadiness { return readiness },
-	})
-
-	health := httptest.NewRecorder()
-	handler.ServeHTTP(health, httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))
-	var healthPayload struct {
-		Status    string           `json:"status"`
-		Readiness RuntimeReadiness `json:"readiness"`
-	}
-	if health.Code != http.StatusOK || json.Unmarshal(health.Body.Bytes(), &healthPayload) != nil {
-		t.Fatalf("health status=%d body=%s", health.Code, health.Body.String())
-	}
-	if healthPayload.Status != "ok" || healthPayload.Readiness != readiness {
-		t.Fatalf("health readiness=%#v status=%q; want independent degraded eeBUS", healthPayload.Readiness, healthPayload.Status)
-	}
-
-	assertBootstrap := func(wantAvailable bool, wantPath string) {
-		t.Helper()
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/bootstrap", nil))
-		var payload struct {
-			Capabilities map[string]bool   `json:"capabilities"`
-			Endpoints    map[string]string `json:"endpoints"`
-		}
-		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &payload) != nil {
-			t.Fatalf("bootstrap status=%d body=%s", response.Code, response.Body.String())
-		}
-		if payload.Capabilities["eebus_admin"] != wantAvailable || payload.Endpoints["eebus_admin"] != wantPath {
-			t.Fatalf("bootstrap eeBUS capability/path=%v/%q; want %v/%q", payload.Capabilities["eebus_admin"], payload.Endpoints["eebus_admin"], wantAvailable, wantPath)
-		}
-	}
-
-	assertBootstrap(false, "")
-	readiness.EEBusReadiness = "READY"
-	readiness.EEBusDegradedReason = ""
-	assertBootstrap(true, "/admin/eebus/v1")
 }
 
 func TestBootstrapEndpoint(t *testing.T) {
@@ -338,33 +326,6 @@ func TestAPIMethodNotAllowed(t *testing.T) {
 	}
 	if got := rec.Header().Get("Allow"); got != http.MethodGet {
 		t.Fatalf("Allow=%q; want GET", got)
-	}
-}
-
-func TestIssue809BootstrapAdvertisesOnlyConfiguredEEBusAdminBoundary(t *testing.T) {
-	for _, test := range []struct {
-		name, path string
-		enabled    bool
-	}{
-		{name: "disabled"},
-		{name: "enabled", path: "/admin/eebus/v1", enabled: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			handler := NewHandler(Options{EEBusAdminPath: test.path})
-			request := httptest.NewRequest(http.MethodGet, "/api/v1/bootstrap", nil)
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			var payload struct {
-				Capabilities map[string]bool   `json:"capabilities"`
-				Endpoints    map[string]string `json:"endpoints"`
-			}
-			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &payload) != nil {
-				t.Fatalf("bootstrap status=%d body=%s", response.Code, response.Body.String())
-			}
-			if payload.Capabilities["eebus_admin"] != test.enabled || payload.Endpoints["eebus_admin"] != test.path {
-				t.Fatalf("bootstrap eeBUS capability/path=%v/%q", payload.Capabilities["eebus_admin"], payload.Endpoints["eebus_admin"])
-			}
-		})
 	}
 }
 
@@ -700,6 +661,18 @@ func TestSemanticSnapshotEndpoint(t *testing.T) {
 	}
 }
 
+// jsonKeyPaths lists the path of every key of a decoded JSON object, sorted.
+func jsonKeyPaths(prefix string, value any) []string {
+	object, _ := value.(map[string]any)
+	var paths []string
+	for key, member := range object {
+		paths = append(paths, prefix+key)
+		paths = append(paths, jsonKeyPaths(prefix+key+".", member)...)
+	}
+	slices.Sort(paths)
+	return paths
+}
+
 func TestSemanticSnapshotEndpoint_PromotedFieldsArePublicAndNilSafe(t *testing.T) {
 	zero := 0.0
 	falseValue := false
@@ -750,9 +723,19 @@ func TestSemanticSnapshotEndpoint_PromotedFieldsArePublicAndNilSafe(t *testing.T
 	if system["state"].(map[string]any)["outdoor_temperature"] != zero || system["gateway_brand"] != empty || system["gateway_vendor"] != empty {
 		t.Fatalf("system promoted fields=%#v", system)
 	}
-	for _, forbidden := range []string{"ship_id", "spine", "candidate_ref", "user_label", "remote_ski", "device_address"} {
-		if strings.Contains(rec.Body.String(), forbidden) {
-			t.Fatalf("semantic REST leaked %q: %s", forbidden, rec.Body.String())
+	// The complete key sets, so that no native identity or topology field of a
+	// driver can appear beside the promoted ones.
+	for _, part := range []struct {
+		name  string
+		value any
+		want  string
+	}{
+		{"zone", zones[0], "config config.operating_mode config.operation_mode_changeable config.source_label config.target_temp_c id name state state.current_temp_c"},
+		{"dhw", payload["dhw"], "config config.dhw_operating_mode config.dhw_temperature_setpoint config.operation_mode_changeable state state.dhw_temperature state.overrun_active"},
+		{"system", payload["system"], "config gateway_brand gateway_vendor properties state state.outdoor_temperature"},
+	} {
+		if got := strings.Join(jsonKeyPaths("", part.value), " "); got != part.want {
+			t.Fatalf("%s keys = %s; want %s", part.name, got, part.want)
 		}
 	}
 }

@@ -79,7 +79,6 @@ type Options struct {
 	SnapshotPath              string
 	SubscriptionPath          string
 	MCPPath                   string
-	EEBusAdminPath            string
 	GatewayVersion            string
 	BuildID                   string
 	ListRegistry              func() []RegistryDevice
@@ -107,11 +106,50 @@ type Options struct {
 }
 
 type RuntimeReadiness struct {
-	ProcessReadiness    string `json:"process_readiness"`
-	HTTPReadiness       string `json:"http_readiness"`
-	ProxyReadiness      string `json:"proxy_readiness"`
-	EEBusReadiness      string `json:"eebus_readiness"`
-	EEBusDegradedReason string `json:"eebus_degraded_reason,omitempty"`
+	ProcessReadiness string
+	HTTPReadiness    string
+	ProxyReadiness   string
+	Driver           DriverReadiness
+}
+
+// DriverReadiness is the readiness of one hosted driver. Key is the field name
+// that the driver declares for it; without a key nothing is written.
+type DriverReadiness struct {
+	Key            string
+	State          string
+	DegradedReason string
+}
+
+// MarshalJSON writes the driver's state under the driver's own key and its
+// degraded reason, when there is one, under the matching reason key.
+func (r RuntimeReadiness) MarshalJSON() ([]byte, error) {
+	fields := [][2]string{
+		{"process_readiness", r.ProcessReadiness},
+		{"http_readiness", r.HTTPReadiness},
+		{"proxy_readiness", r.ProxyReadiness},
+	}
+	if r.Driver.Key != "" {
+		fields = append(fields, [2]string{r.Driver.Key, r.Driver.State})
+		if r.Driver.DegradedReason != "" {
+			fields = append(fields, [2]string{strings.TrimSuffix(r.Driver.Key, "_readiness") + "_degraded_reason", r.Driver.DegradedReason})
+		}
+	}
+	out := []byte{'{'}
+	for i, field := range fields {
+		if i > 0 {
+			out = append(out, ',')
+		}
+		key, err := json.Marshal(field[0])
+		if err != nil {
+			return nil, err
+		}
+		value, err := json.Marshal(field[1])
+		if err != nil {
+			return nil, err
+		}
+		out = append(append(append(out, key...), ':'), value...)
+	}
+	return append(out, '}'), nil
 }
 
 type ForwardedResponse struct {
@@ -633,15 +671,8 @@ func NewHandler(opts Options) http.Handler {
 		opts.BuildID = "unknown"
 	}
 	if opts.Readiness == nil {
-		eebusReadiness := "DISABLED"
-		if opts.EEBusAdminPath != "" {
-			eebusReadiness = "READY"
-		}
 		opts.Readiness = func() RuntimeReadiness {
-			return RuntimeReadiness{
-				ProcessReadiness: "READY", HTTPReadiness: "READY", ProxyReadiness: "DISABLED",
-				EEBusReadiness: eebusReadiness,
-			}
+			return RuntimeReadiness{ProcessReadiness: "READY", HTTPReadiness: "READY", ProxyReadiness: "DISABLED"}
 		}
 	}
 	h := &handler{
@@ -1099,10 +1130,6 @@ func (h *handler) handleAPI(w http.ResponseWriter, r *http.Request, path string)
 		}
 		base := urls.base
 		streamEnabled := h.opts.ListRegistry != nil || h.opts.ListSemantic != nil || h.opts.ListProjections != nil
-		eebusAdminPath := ""
-		if h.opts.Readiness().EEBusReadiness == "READY" {
-			eebusAdminPath = urls.endpoint(h.opts.EEBusAdminPath)
-		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"portal_read": h.portalRead(base),
 			"capabilities": map[string]bool{
@@ -1128,7 +1155,6 @@ func (h *handler) handleAPI(w http.ResponseWriter, r *http.Request, path string)
 				// of section-l7-catalog, otherwise the bootstrap fetch
 				// surfaces a broken section. Codex P2 on PR #507.
 				"ebus_standard":    h.opts.EbusStandardServer != nil,
-				"eebus_admin":      eebusAdminPath != "",
 				"semantic_pv":      h.opts.SemanticPVEnabled && h.opts.SemanticPV != nil,
 				"semantic_storage": h.opts.SemanticStorageEnabled && h.opts.SemanticStorage != nil,
 				"modbus_raw_read":  h.opts.RawModbusEnabled && h.opts.ModbusProvider != nil,
@@ -1139,7 +1165,6 @@ func (h *handler) handleAPI(w http.ResponseWriter, r *http.Request, path string)
 				"snapshot":                 urls.endpoint(h.opts.SnapshotPath),
 				"subscriptions":            urls.endpoint(h.opts.SubscriptionPath),
 				"mcp":                      urls.endpoint(h.opts.MCPPath),
-				"eebus_admin":              eebusAdminPath,
 				"bus_observability":        base + "api/v1/bus/observability",
 				"search":                   base + "api/v1/search",
 				"stream":                   base + "api/v1/stream",

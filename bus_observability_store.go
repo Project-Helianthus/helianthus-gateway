@@ -101,9 +101,10 @@ type BusObservabilityStore struct {
 	// never take the store lock across a driver or publication lock.
 	semanticMetricsProvider func(time.Time) []SemanticMetricsDomain
 
-	// transportRuntimeStatus is a two-entry, Gateway-owned lifecycle snapshot.
-	// It is updated by composition/lifecycle transitions and is deliberately
-	// rendered without calling into Modbus or eeBUS native runtime APIs.
+	// transportRuntimeStatus is a Gateway-owned lifecycle snapshot with one entry
+	// for Modbus TCP and one per declared protocol. It is updated by
+	// composition/lifecycle transitions and is deliberately rendered without
+	// calling into a native runtime API.
 	transportRuntimeStatus map[TransportRuntimeProtocol]TransportRuntimeStatus
 
 	energyFreshnessMetricsRefresher func(now time.Time, passiveState string)
@@ -398,7 +399,6 @@ func newBusObservabilityHost(cfg Config) *BusObservabilityStore {
 		busConfigured: cfg.ebusConfigured(),
 		transportRuntimeStatus: map[TransportRuntimeProtocol]TransportRuntimeStatus{
 			TransportRuntimeProtocolModbusTCP: defaultTransportRuntimeStatus(TransportRuntimeProtocolModbusTCP),
-			TransportRuntimeProtocolEEBus:     defaultTransportRuntimeStatus(TransportRuntimeProtocolEEBus),
 		},
 	}
 }
@@ -1079,28 +1079,35 @@ type V8RolloutSnapshot struct {
 	V8ShadowWouldHaveDroppedTotal uint64
 }
 
-// SetTransportRuntimeStatus records one finite lifecycle result for the
-// Modbus TCP or eeBUS runtime. Callers invoke this at lifecycle transitions;
-// RenderPrometheus only copies the stored value and never reaches a runtime.
+// DeclareTransportRuntime adds a protocol to the runtime transport metric. Its
+// status is the disabled one until SetTransportRuntimeStatus records another.
+func (store *BusObservabilityStore) DeclareTransportRuntime(protocol TransportRuntimeProtocol) {
+	if store == nil || protocol == "" {
+		return
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if _, ok := store.transportRuntimeStatus[protocol]; !ok {
+		store.transportRuntimeStatus[protocol] = defaultTransportRuntimeStatus(protocol)
+	}
+}
+
+// SetTransportRuntimeStatus records one finite lifecycle result for Modbus TCP
+// or a declared protocol; any other protocol is ignored. Callers invoke this at
+// lifecycle transitions; RenderPrometheus only copies the stored value and
+// never reaches a runtime.
 func (store *BusObservabilityStore) SetTransportRuntimeStatus(status TransportRuntimeStatus) {
 	if store == nil {
 		return
 	}
 	status = normalizeTransportRuntimeStatus(status)
-	if status.Protocol == "" {
-		return
-	}
 	store.mu.Lock()
-	if store.transportRuntimeStatus == nil {
-		store.transportRuntimeStatus = map[TransportRuntimeProtocol]TransportRuntimeStatus{}
-	}
-	if current, ok := store.transportRuntimeStatus[status.Protocol]; ok &&
-		status.Protocol == TransportRuntimeProtocolEEBus && status.Revision < current.Revision {
-		store.mu.Unlock()
+	defer store.mu.Unlock()
+	current, ok := store.transportRuntimeStatus[status.Protocol]
+	if !ok || status.Revision < current.Revision {
 		return
 	}
 	store.transportRuntimeStatus[status.Protocol] = status
-	store.mu.Unlock()
 }
 
 func (store *BusObservabilityStore) renderLentPrometheus() string {

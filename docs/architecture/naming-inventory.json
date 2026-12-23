@@ -1191,7 +1191,7 @@
       },
       "source_file": "mcp/eebus_v1.go",
       "source_occurrence": 0,
-      "status": "native-identity",
+      "status": "removed",
       "target": "eebus.public.read",
       "unit": "not_applicable",
       "value_class": "not_applicable"
@@ -1212,7 +1212,7 @@
       },
       "source_file": "mcp/eebus_v1.go",
       "source_occurrence": 0,
-      "status": "native-identity",
+      "status": "removed",
       "target": "eebus.raw.read",
       "unit": "not_applicable",
       "value_class": "not_applicable"
@@ -1239,7 +1239,7 @@
       },
       "source_file": "mcp/eebus_v1.go",
       "source_occurrence": 0,
-      "status": "ready",
+      "status": "removed",
       "target": "eebus_v1_pairing_status_get",
       "unit": "not_applicable",
       "value_class": "not_applicable"
@@ -1266,7 +1266,7 @@
       },
       "source_file": "mcp/eebus_v1.go",
       "source_occurrence": 0,
-      "status": "ready",
+      "status": "removed",
       "target": "eebus_v1_runtime_status_get",
       "unit": "not_applicable",
       "value_class": "not_applicable"
@@ -1292,7 +1292,7 @@
       },
       "source_file": "mcp/eebus_v1.go",
       "source_occurrence": 0,
-      "status": "ready",
+      "status": "removed",
       "target": "eebus_v1_services_get",
       "unit": "not_applicable",
       "value_class": "not_applicable"
@@ -1318,7 +1318,7 @@
       },
       "source_file": "mcp/eebus_v1.go",
       "source_occurrence": 0,
-      "status": "ready",
+      "status": "removed",
       "target": "eebus_v1_services_list",
       "unit": "not_applicable",
       "value_class": "not_applicable"
@@ -1344,7 +1344,7 @@
       },
       "source_file": "mcp/eebus_v1.go",
       "source_occurrence": 0,
-      "status": "ready",
+      "status": "removed",
       "target": "eebus_v1_sessions_get",
       "unit": "not_applicable",
       "value_class": "not_applicable"
@@ -1370,7 +1370,7 @@
       },
       "source_file": "mcp/eebus_v1.go",
       "source_occurrence": 0,
-      "status": "ready",
+      "status": "removed",
       "target": "eebus_v1_sessions_list",
       "unit": "not_applicable",
       "value_class": "not_applicable"
@@ -1396,7 +1396,7 @@
       },
       "source_file": "mcp/eebus_v1.go",
       "source_occurrence": 0,
-      "status": "ready",
+      "status": "removed",
       "target": "eebus_v1_snapshot_capture",
       "unit": "not_applicable",
       "value_class": "not_applicable"
@@ -1422,7 +1422,7 @@
       },
       "source_file": "mcp/eebus_v1.go",
       "source_occurrence": 0,
-      "status": "ready",
+      "status": "removed",
       "target": "eebus_v1_snapshot_drop",
       "unit": "not_applicable",
       "value_class": "not_applicable"
@@ -1448,7 +1448,7 @@
       },
       "source_file": "mcp/eebus_v1.go",
       "source_occurrence": 0,
-      "status": "ready",
+      "status": "removed",
       "target": "eebus_v1_topology_get",
       "unit": "not_applicable",
       "value_class": "not_applicable"

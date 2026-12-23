@@ -181,7 +181,7 @@ func TestMCPInventoryRegistrationCoverage(t *testing.T) {
 			}
 		})
 	}
-	t.Run("ordinary_composition_without_eebus", func(t *testing.T) {
+	t.Run("ordinary_composition_without_peer", func(t *testing.T) {
 		gw := &ebusgateway.Gateway{Registry: registry.NewDeviceRegistry(nil)}
 		_, _, _, server, err := newHTTPControlPlaneSemanticHandlers(gw, graphql.NewBuilder(gw.Registry, nil), graphql.NewBroadcastHub(nil), newGatewaySemanticSnapshotProvider(nil))
 		if err != nil {

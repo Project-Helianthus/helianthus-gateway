@@ -56,7 +56,7 @@ func (endpoint *modbusRunLifecycleEndpoint) Close() error {
 	return endpoint.closeErr
 }
 
-func TestRunKeepsEEBusFailureNonfatalAndClosesModbusSidecarOnce(t *testing.T) {
+func TestRunKeepsPeerFailureNonfatalAndClosesModbusSidecarOnce(t *testing.T) {
 	originalDial := dialModbusEndpointFn
 	originalFactory := newModbusEndpointFn
 	originalHTTP := startHTTPServerFn
@@ -89,7 +89,7 @@ func TestRunKeepsEEBusFailureNonfatalAndClosesModbusSidecarOnce(t *testing.T) {
 
 	err := run(context.Background(), cfg)
 	if !errors.Is(err, laterErr) || !errors.Is(err, endpoint.closeErr) {
-		t.Fatalf("run error = %v; want later gateway and Modbus shutdown causes without fatal eeBUS startup", err)
+		t.Fatalf("run error = %v; want later gateway and Modbus shutdown causes without fatal peer startup", err)
 	}
 	if endpoint.closeCalls != 1 {
 		t.Fatalf("Modbus endpoint close calls = %d; want 1", endpoint.closeCalls)

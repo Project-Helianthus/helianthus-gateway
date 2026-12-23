@@ -25,13 +25,12 @@ function bootstrapFor(prefix, overrides = {}) {
     capabilities: {
       registry: true, semantic: true, bus_observability: true, projection: true, search: true,
       stream: true, timeline: true, provenance: true, snapshots: true, sessions: true,
-      eebus_admin: true, semantic_pv: true,
+      semantic_pv: true,
     },
     endpoints: {
       graphql: `${prefix}/graphql`,
       portal_catalog: `${prefix}/graphql/portal/v1`,
       subscriptions: `${prefix}/graphql/subscriptions`,
-      eebus_admin: `${prefix}/admin/eebus/v1`,
       stream: `${base}api/v1/stream`,
       ...overrides,
     },
@@ -104,15 +103,13 @@ async function createHarness({ documentURL, baseHref, bootstrap }) {
 }
 
 // Drives the page's request builders: bootstrap-time loads, the live stream,
-// the catalog, GraphQL, the eeBUS admin boundary and representative relative
-// API calls.
+// the catalog, GraphQL and representative relative API calls.
 async function exerciseRequests(shell) {
   const token = shell.beginBootstrapLifecycle();
   await shell.loadStatus(token, shell.bootstrapLifecycleAbort);
   await flush();
   await shell.refreshPortalCatalog();
   await shell._gqlRequest("query Fixture { __typename }", {});
-  await shell.eebusAdminFetch("/status");
   await shell.refreshTimeline(token, shell.bootstrapLifecycleAbort);
   await flush();
 }
@@ -136,7 +133,6 @@ test("Portal under an Ingress prefix builds every request under that prefix", as
     `eventsource ${INGRESS}/portal/api/v1/stream`,
     `fetch ${INGRESS}/graphql/portal/v1`,
     `fetch ${INGRESS}/graphql`,
-    `fetch ${INGRESS}/admin/eebus/v1/status`,
     `fetch ${INGRESS}/portal/api/v1/timeline/events`,
   ]) {
     assert.ok(seen.has(expected), `missing ${expected}; saw ${[...seen].join(", ")}`);
@@ -149,17 +145,17 @@ test("Portal on the direct port keeps its root endpoints unchanged", async () =>
   await exerciseRequests(shell);
 
   const seen = kindsExercised(requests);
-  for (const expected of ["fetch /portal/api/v1/bootstrap", "eventsource /portal/api/v1/stream", "fetch /graphql/portal/v1", "fetch /graphql", "fetch /admin/eebus/v1/status"]) {
+  for (const expected of ["fetch /portal/api/v1/bootstrap", "eventsource /portal/api/v1/stream", "fetch /graphql/portal/v1", "fetch /graphql"]) {
     assert.ok(seen.has(expected), `missing ${expected}; saw ${[...seen].join(", ")}`);
   }
   for (const request of requests) {
-    assert.ok(/^\/(portal\/|graphql(\/|$)|admin\/eebus\/v1\/)/.test(request.path), `${request.target} resolved to ${request.path}`);
+    assert.ok(/^\/(portal\/|graphql(\/|$))/.test(request.path), `${request.target} resolved to ${request.path}`);
   }
 });
 
 test("Portal never falls back to a root endpoint for a missing or unsafe bootstrap endpoint", async () => {
   for (const unsafe of [undefined, 42, "graphql", "//outside.invalid/graphql", "https://outside.invalid/graphql", `${INGRESS}/../graphql`, `${INGRESS}/graph ql`, `${INGRESS}//graphql`]) {
-    const bootstrap = bootstrapFor(INGRESS, { graphql: unsafe, portal_catalog: unsafe, eebus_admin: unsafe });
+    const bootstrap = bootstrapFor(INGRESS, { graphql: unsafe, portal_catalog: unsafe });
     const { shell, requests } = await createHarness({
       documentURL: `https://ha.example.invalid${INGRESS}/portal/`, baseHref: `${INGRESS}/portal/`, bootstrap,
     });
@@ -168,10 +164,9 @@ test("Portal never falls back to a root endpoint for a missing or unsafe bootstr
     await flush();
     assert.equal(shell._graphqlEndpoint, "", `graphql ${String(unsafe)} admitted`);
     assert.equal(shell._portalCatalogEndpoint, "", `catalog ${String(unsafe)} admitted`);
-    assert.equal(shell._eebusAdminPath, "", `eeBUS admin ${String(unsafe)} admitted`);
     const before = requests.length;
     await assert.rejects(shell._gqlRequest("query Fixture { __typename }", {}), /GraphQL endpoint unavailable/);
-    await assert.rejects(shell.eebusAdminFetch("/status"), /eeBUS admin boundary unavailable/);
+    await assert.rejects(shell.pairingCall("status"), /GraphQL endpoint unavailable/);
     assert.equal(await shell.refreshPortalCatalog(), false);
     assert.equal(requests.length, before, `a request was issued without a safe endpoint for ${String(unsafe)}`);
     for (const request of requests) {
