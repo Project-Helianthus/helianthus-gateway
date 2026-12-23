@@ -66,6 +66,19 @@ func (s *m11CaptureSource) Capture(ctx context.Context, ids []semreg.AssetID, no
 	return c, err
 }
 
+// identifyConnectedDevices gives each device of the synthetic installation a
+// serial number. The driver publishes settings only for identified devices.
+func identifyConnectedDevices(t *testing.T, devices *registry.DeviceRegistry) {
+	t.Helper()
+	for n, address := range []byte{connectedSiteAddresses.heatSource, connectedSiteAddresses.controller} {
+		entry, ok := devices.LookupEntrySnapshot(address)
+		if !ok {
+			t.Fatalf("synthetic device %d is not registered", n)
+		}
+		devices.Register(registry.DeviceInfo{Address: address, Manufacturer: entry.Manufacturer, DeviceID: entry.DeviceID, SerialNumber: fmt.Sprintf("SYNTHETIC-%d", n)})
+	}
+}
+
 func m11Handlers(t *testing.T, p *hubSemanticSnapshotProvider) (http.Handler, http.Handler) {
 	t.Helper()
 	gateway := &ebusgateway.Gateway{Registry: registry.NewDeviceRegistry(nil)}

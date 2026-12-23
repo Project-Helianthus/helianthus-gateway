@@ -33,7 +33,9 @@ bus-observability, watch and semantic adapters in their existing order. It does
 not mount routes, start services, open listeners or introduce configuration.
 
 The returned handlers and MCP server use the same snapshot provider as the
-returned metric renderer. The caller passes that provider to Portal. An absent
+returned metric renderer. The caller passes that provider to Portal. The handlers
+and the MCP server also read the host tree through it. The metric renderer and
+Portal read only its semantic hub. While no driver host is open, an absent
 semantic hub continues to report unavailable. Optional native providers remain
 optional; evidence capture requires its existing enablement and collaborators.
 Registration performs no native acquisition and does not confer qualification.
@@ -41,6 +43,45 @@ Registration performs no native acquisition and does not confer qualification.
 The caller retains the route plan and listener lifecycle and delegates the
 family-specific wiring, responder capability and schedule/config writers to the
 MCP surface above.
+
+## Snapshots and operations of hosted drivers
+
+GraphQL `semantic_snapshot` and the MCP snapshot tool return the assets of every
+hosted driver with their full snapshot, revisions and evaluation. The code is in
+`cmd/gateway/gateway_host_semantic_snapshot.go` and names no driver. The host
+tree is resolved on each request, because it is bound after the providers are
+built.
+
+- The host is captured first. The assets that it does not own are then read from
+  the semantic hub in one capture. The complete request is evaluated at one
+  instant, which is taken after the host capture.
+- An asset that neither of them owns keeps the reason `asset_unknown`. An asset
+  that the host owns and that has no publication has the reason
+  `source_unavailable`. A snapshot that names evidence which is not public has
+  the reason `publication_withheld`.
+- The evaluation and the check for public evidence are those of the hub.
+- A request selects 1 through 32 assets.
+
+GraphQL `semantic_operation` goes through the host tree to the executor that the
+driver registered for the setting. The code is in
+`cmd/gateway/gateway_host_semantic_operation.go`. The complete operation
+definition of the request selects the method of the installation. The host
+compares the revisions, the source epoch and the driver generation of the
+request with its current publication and checks the limits of the setting.
+The gateway calls an operation at most once and does not repeat it.
+
+| Condition | Reply |
+| --- | --- |
+| no driver host is open, or the host cannot be read | error `UNAVAILABLE`; nothing is sent |
+| the request is malformed or exceeds a bound | error `INVALID_ARGUMENT` or `RESOURCE_EXHAUSTED`; nothing is sent |
+| the publication changed since the read | `failed`, `rejected`, `not_sent`, reason `semantic.operation.reason.admission:` with the SemReg error |
+| no pack defines the operation | `failed`, `rejected`, `not_sent`, reason `definition_owner_missing` |
+| the setting has no registered executor, or no hosted driver owns the asset | `failed`, `rejected`, `not_sent`, reason `semantic.operation.reason.executor_missing` |
+| the executor completed | its status, outcome, delivery, acknowledgement, readback relation and reason |
+
+An asset of the semantic hub has no executor on this route.
+`internal/semanticoperations` supplies the request, result, error and status
+types. Its dispatcher over the hub is not installed in the gateway.
 
 ## Driver namespaces in GraphQL
 

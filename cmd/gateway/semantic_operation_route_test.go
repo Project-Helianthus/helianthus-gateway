@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"go/ast"
@@ -11,23 +10,12 @@ import (
 	"go/types"
 	"net/http"
 	"net/http/httptest"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticoperations"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticoperations/semoptest"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
-	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 )
-
-type m56CountingHub struct{ captures atomic.Int32 }
-
-func (h *m56CountingHub) Capture(context.Context, []semreg.AssetID, func() time.Time) (semhub.CoherentCapture, error) {
-	h.captures.Add(1)
-	return semhub.CoherentCapture{}, semhub.ErrCaptureUnavailable
-}
 
 func m56SemanticOperationBody(t *testing.T, request semanticoperations.Request) []byte {
 	t.Helper()
@@ -74,52 +62,26 @@ func m56GatewayPost(t *testing.T, builder *graphql.Builder, body []byte) m56Gate
 	return response
 }
 
-// The production composition installs the route with real SemReg admission and
-// the default executor lookup, but no runtime intent owner: it answers
-// UNAVAILABLE before any capture, admission or send.
-func TestM56GatewayCompositionInstallsUnwiredRoute(t *testing.T) {
-	hub := &m56CountingHub{}
+// The production composition installs the route over the host tree. While no
+// host is open it answers UNAVAILABLE with a null result.
+func TestM56GatewayCompositionInstallsHostRoute(t *testing.T) {
+	resetGatewayComposedSurfaces()
+	t.Cleanup(resetGatewayComposedSurfaces)
 	builder := graphql.NewBuilder(nil, nil)
-	if err := installGatewaySemanticOperationRoute(builder, &hubSemanticSnapshotProvider{hub: hub, now: time.Now}); err != nil {
+	if err := installGatewaySemanticOperationRoute(builder); err != nil {
 		t.Fatalf("installGatewaySemanticOperationRoute() = %v", err)
 	}
 	response := m56GatewayPost(t, builder, m56SemanticOperationBody(t, semoptest.New(t).Request()))
 	if len(response.Errors) != 1 || response.Errors[0].Extensions["code"] != string(semanticoperations.CodeUnavailable) || response.Data["semantic_operation"] != nil {
 		t.Fatalf("response = %+v; want UNAVAILABLE with a null result", response)
 	}
-	if hub.captures.Load() != 0 {
-		t.Fatal("unwired route captured a snapshot")
-	}
-	if err := installGatewaySemanticOperationRoute(nil, nil); err == nil {
+	if err := installGatewaySemanticOperationRoute(nil); err == nil {
 		t.Fatal("a missing builder must fail composition")
 	}
 }
 
-// With an intent owner injected through the same composition helper, admission
-// is the built-in SemReg kernel: an operation no built-in pack defines is
-// refused before executor lookup and never sent.
-func TestM56GatewayCompositionAdmitsThroughBuiltinKernel(t *testing.T) {
-	f := semoptest.New(t)
-	executor := f.Executor(semoptest.Outcome{})
-	lookup := &semoptest.Lookup{}
-	lookup.Register(f.Route(), semoptest.Operation, executor)
-	builder := graphql.NewBuilder(nil, nil)
-	if err := composeGatewaySemanticOperationRoute(builder, f, f.Owner(), lookup); err != nil {
-		t.Fatal(err)
-	}
-	response := m56GatewayPost(t, builder, m56SemanticOperationBody(t, f.Request()))
-	result, _ := response.Data["semantic_operation"].(map[string]any)
-	if len(response.Errors) != 0 || result["status"] != "failed" || result["kernel_outcome"] != "rejected" || result["delivery"] != "not_sent" ||
-		result["reason"] != string(semreg.DefinitionOwnerMissing) {
-		t.Fatalf("response = %+v", response)
-	}
-	if executor.Calls() != 0 || lookup.Calls() != 0 {
-		t.Fatalf("executor calls=%d lookups=%d; want none", executor.Calls(), lookup.Calls())
-	}
-}
-
-// startHTTPServer installs the route on the shared provider before the GraphQL
-// handlers exist, and the installed lookup is the default one.
+// startHTTPServer installs the route before the GraphQL handlers exist, and the
+// installed router reads the bound host tree on each request.
 func TestM56GatewayHTTPServerInstallsRouteBeforeHandlers(t *testing.T) {
 	file, err := parser.ParseFile(token.NewFileSet(), "gateway_http_server.go", nil, 0)
 	if err != nil {
@@ -148,7 +110,7 @@ func TestM56GatewayHTTPServerInstallsRouteBeforeHandlers(t *testing.T) {
 		name := render(call.Fun)
 		if name == "installGatewaySemanticOperationRoute" && install < 0 {
 			install = index
-			if len(call.Args) != 2 || render(call.Args[0]) != "builder" || render(call.Args[1]) != "sharedSemanticProvider" {
+			if len(call.Args) != 1 || render(call.Args[0]) != "builder" {
 				t.Fatalf("installGatewaySemanticOperationRoute arguments = %d", len(call.Args))
 			}
 		}
@@ -161,11 +123,21 @@ func TestM56GatewayHTTPServerInstallsRouteBeforeHandlers(t *testing.T) {
 	}
 	composed := false
 	for _, call := range callsIn("installGatewaySemanticOperationRoute") {
-		if render(call.Fun) == "composeGatewaySemanticOperationRoute" {
-			composed = len(call.Args) == 4 && render(call.Args[2]) == "nil" && render(call.Args[3]) == "semanticoperations.NoExecutors()"
+		if render(call.Fun) != "builder.SetSemanticOperationRouter" || len(call.Args) != 1 {
+			continue
 		}
+		address, _ := call.Args[0].(*ast.UnaryExpr)
+		if address == nil {
+			continue
+		}
+		router, _ := address.X.(*ast.CompositeLit)
+		if router == nil || render(router.Type) != "hostSemanticOperationRouter" || len(router.Elts) != 1 {
+			continue
+		}
+		field, _ := router.Elts[0].(*ast.KeyValueExpr)
+		composed = field != nil && render(field.Key) == "tree" && render(field.Value) == "gatewayComposedTree"
 	}
 	if !composed {
-		t.Fatal("production composition must pass no intent owner and the default executor lookup")
+		t.Fatal("production composition must install the host route over the composed tree")
 	}
 }

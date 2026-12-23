@@ -61,7 +61,7 @@ func newHTTPControlPlaneProviders(
 ) (*httpControlPlaneProviders, error) {
 	sharedSemanticProvider := newGatewaySemanticSnapshotProvider(runtimeControl)
 	serveManagedInstanceAssets(sharedSemanticProvider, gatewayComposedSurfaceState.Load())
-	if err := installGatewaySemanticOperationRoute(builder, sharedSemanticProvider); err != nil {
+	if err := installGatewaySemanticOperationRoute(builder); err != nil {
 		return nil, err
 	}
 	queryHandler, snapshotHandler, subscriptionHandler, mcpServer, err := newHTTPControlPlaneSemanticHandlers(gateway, builder, hub, sharedSemanticProvider)
@@ -224,6 +224,15 @@ func serveManagedInstanceAssets(provider *hubSemanticSnapshotProvider, surface *
 	if len(instances) != 0 {
 		provider.hub = &managedInstanceCapture{Hub: hub, tree: surface.tree, snapshot: surface.declarations.snapshot, instances: instances}
 	}
+}
+
+// serves reports that the asset belongs to a managed driver instance.
+func (c *managedInstanceCapture) serves(id semreg.AssetID) bool {
+	if c == nil {
+		return false
+	}
+	_, managed := c.instances[id]
+	return managed
 }
 
 // AssetIDs adds the asset of every enabled instance to the hub's selection.
