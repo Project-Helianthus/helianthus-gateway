@@ -148,11 +148,17 @@ func (i *scriptedInstance) Start(ctx context.Context, session driver.Session) er
 // scriptedBindings opens and starts one host instance for each id.
 func scriptedBindings(t *testing.T, drivers *scriptedDrivers, ids ...runtimecontrol.DriverID) *managedSidecarBindings {
 	t.Helper()
-	drivers.surfaceDriverFactory = newSurfaceDriverFactory(false)
 	var instances []gatewayHostInstance
 	for _, id := range ids {
 		instances = append(instances, gatewayHostInstance{Kind: managedHostKind(), Instance: string(id), Enabled: true, statusID: id})
 	}
+	return scriptedRecordBindings(t, drivers, instances)
+}
+
+// scriptedRecordBindings opens and starts the given host records.
+func scriptedRecordBindings(t *testing.T, drivers *scriptedDrivers, instances []gatewayHostInstance) *managedSidecarBindings {
+	t.Helper()
+	drivers.surfaceDriverFactory = newSurfaceDriverFactory(false)
 	host := openPlannedHostForTest(t, instances, drivers)
 	if err := host.Start(context.Background()); err != nil {
 		t.Fatal(err)
@@ -298,7 +304,11 @@ func TestPortalStorageConfigurationReachesTheBattery(t *testing.T) {
 			return []byte(batteryObservation(true)), nil
 		},
 	}}}
-	bindings := scriptedBindings(t, drivers, managedGrowattID)
+	record, err := batteryHostInstance(growattProductionConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindings := scriptedRecordBindings(t, drivers, []gatewayHostInstance{record})
 	reserved, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -336,18 +346,16 @@ func TestPortalStorageConfigurationReachesTheBattery(t *testing.T) {
 		t.Fatal(err)
 	}
 	response, err := read(context.Background())
-	if err != nil || strings.Contains(string(response.Body), `"errors"`) || !strings.Contains(string(response.Body), string(managedInstanceAsset(managedGrowattID))) {
+	if err != nil || strings.Contains(string(response.Body), `"errors"`) || !strings.Contains(string(response.Body), battery.AssetID) {
 		t.Fatalf("storage response = %s, %v", response.Body, err)
 	}
 	if got := observed.Load(); got != 1 {
 		t.Fatalf("%d battery observations; want 1", got)
 	}
-	if raw, ok := bindings.storageCurrentRead(cfg)(context.Background(), "asset:other"); ok {
-		t.Fatalf("another asset returned %s", raw)
-	}
-	cfg.ModbusTCPConfig.GrowattBMSRS485.Enabled = false
-	if raw, ok := bindings.storageCurrentRead(cfg)(context.Background(), battery.AssetID); ok {
-		t.Fatalf("the asset of a disabled block returned %s", raw)
+	for _, other := range []string{"asset:other", string(managedInstanceAsset(managedGrowattID))} {
+		if raw, ok := bindings.batteryCurrentRead(context.Background(), other); ok {
+			t.Fatalf("another asset returned %s", raw)
+		}
 	}
 }
 
@@ -664,6 +672,7 @@ func openRecordedHost(t *testing.T, battery, charger semreg.Snapshot) recordedHo
 	if err != nil {
 		t.Fatal(err)
 	}
+	contributions.bindInstanceAssets(host.declarations.assets)
 	contributions.bindHostTree(host.site.Tree())
 	publishHostPortalDescriptors(contributions, composed)
 	served := recordedHost{bindings: &managedSidecarBindings{host: host, sidecars: &managedSidecars{hostInstances: composed.instances}}, contributions: contributions, cfg: cfg}

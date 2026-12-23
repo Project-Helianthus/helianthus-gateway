@@ -20,6 +20,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
@@ -711,9 +712,52 @@ func (b *managedSidecarBindings) entry(id runtimecontrol.DriverID) *managedSidec
 	return nil
 }
 
-// managedInstanceAsset is the asset the host stamps on a Modbus instance.
+// managedInstanceAsset is the asset the host derives for a Modbus instance
+// without a configured one.
 func managedInstanceAsset(id runtimecontrol.DriverID) semreg.AssetID {
 	return gatewayInstanceAsset(driver.DriverKind(managedHostKind()), driver.InstanceKey(id))
+}
+
+// instanceAssets holds the configured assets of the host instances. The host
+// publishes an instance without one under the asset it derives from the
+// instance.
+type instanceAssets map[life.Ref]semreg.AssetID
+
+func configuredInstanceAssets(instances []gatewayHostInstance) instanceAssets {
+	assets := instanceAssets{}
+	for _, instance := range instances {
+		if instance.asset != "" {
+			assets[hostInstanceRef(instance)] = semreg.AssetID(instance.asset)
+		}
+	}
+	return assets
+}
+
+// of is the asset the host publishes one instance under.
+func (assets instanceAssets) of(ref life.Ref) semreg.AssetID {
+	if asset, ok := assets[ref]; ok {
+		return asset
+	}
+	return gatewayInstanceAsset(ref.Driver, ref.Instance)
+}
+
+// instanceAsset is the asset the host publishes a managed instance under.
+func (b *managedSidecarBindings) instanceAsset(id runtimecontrol.DriverID) semreg.AssetID {
+	var assets instanceAssets
+	if declarations := b.declarations(); declarations != nil {
+		assets = declarations.assets
+	}
+	return assets.of(life.Ref{Driver: driver.DriverKind(managedHostKind()), Instance: driver.InstanceKey(id)})
+}
+
+// instanceAssetRefusal applies the host's identifier rule to one record. The
+// host refuses the complete instance set for an identifier it does not accept,
+// so the record that names it is refused alone here.
+func instanceAssetRefusal(asset string) error {
+	if asset == "" {
+		return nil
+	}
+	return semreg.AssetID(asset).Validate()
 }
 
 // nativeRead calls one native read of a Modbus instance and decodes its
@@ -855,12 +899,17 @@ type batteryOptionOperand struct {
 }
 
 func batteryHostInstance(cfg ebusgateway.GrowattBMSRS485Config) (gatewayHostInstance, error) {
+	if err := instanceAssetRefusal(cfg.AssetID); err != nil {
+		return gatewayHostInstance{}, err
+	}
 	var options batteryOptionOperand
 	options.Battery.UnitID = cfg.UnitID
-	return modbusHostRecord(managedGrowattID, batteryTransportOperand{
+	instance, err := modbusHostRecord(managedGrowattID, batteryTransportOperand{
 		SerialPath: cfg.SerialPath, Baud: cfg.Baud, Parity: cfg.Parity, StopBits: cfg.StopBits,
 		ResponseTimeout: cfg.ResponseTimeout, MaxResponseDelay: cfg.MaxResponseDelay, MaxQuiescence: cfg.MaxQuiescence,
 	}, options)
+	instance.asset = cfg.AssetID
+	return instance, err
 }
 
 // chargerHostInstance forms the charger record. The block names the endpoint,
@@ -869,6 +918,9 @@ func batteryHostInstance(cfg ebusgateway.GrowattBMSRS485Config) (gatewayHostInst
 // instance with the same kind and the key tesla.gen3.hsc. A value neither
 // place holds stays absent, so the driver names it when it refuses the record.
 func chargerHostInstance(cfg ebusgateway.TeslaGen3HSCRetainedConfig, declared *gatewayHostInstance) (gatewayHostInstance, error) {
+	if err := instanceAssetRefusal(cfg.AssetID); err != nil {
+		return gatewayHostInstance{}, err
+	}
 	transport, options := json.RawMessage(`{}`), json.RawMessage(`{}`)
 	if declared != nil {
 		transport, options = declared.Transport, declared.Options

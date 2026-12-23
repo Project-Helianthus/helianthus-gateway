@@ -708,9 +708,6 @@ cmd/gateway/growatt_bms_rs485_runtime.go	name	growatt	GG09
 cmd/gateway/growatt_bms_rs485_runtime.go	name	growatt	GG09
 cmd/gateway/growatt_bms_rs485_runtime.go	name	growatt	GG09
 cmd/gateway/growatt_bms_rs485_runtime.go	name	growatt	GG09
-cmd/gateway/growatt_bms_rs485_runtime.go	name	growatt	GG09
-cmd/gateway/growatt_bms_rs485_runtime.go	name	growatt	GG09
-cmd/gateway/growatt_bms_rs485_runtime.go	name	modbus	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
@@ -751,8 +748,6 @@ cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
-cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
-cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09

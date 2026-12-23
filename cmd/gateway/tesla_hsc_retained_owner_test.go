@@ -173,16 +173,15 @@ func TestH08DisabledTCPKeepsTheSerialRecords(t *testing.T) {
 
 // TestMachineReadAcceptsTheConfiguredChargerAsset: a machine client and an
 // allow-list that name the configured charger asset get the publication of the
-// charger instance. The name reaches no other instance and needs the block.
+// charger instance, which the host publishes under that name alone.
 func TestMachineReadAcceptsTheConfiguredChargerAsset(t *testing.T) {
-	bindings := scriptedBindings(t, &scriptedDrivers{}, managedChargerID, managedSunSpecID)
 	records, _ := serialRecords()
-	bindings.sidecars = &managedSidecars{hostInstances: records}
 	position := slices.IndexFunc(records, func(record gatewayHostInstance) bool { return record.statusID == managedChargerID })
 	if position < 0 || records[position].asset == "" {
 		t.Fatalf("charger record missing from %+v", records)
 	}
 	configured, certs := records[position].asset, newM2MTLSCertificates(t)
+	bindings := scriptedRecordBindings(t, &scriptedDrivers{}, []gatewayHostInstance{records[position]})
 	cfg := ebusgateway.Config{
 		M2MGraphQL: ebusgateway.M2MGraphQLConfig{
 			ListenAddr: "127.0.0.1:0", ServerName: "m2m.gateway.test",
@@ -205,21 +204,15 @@ func TestMachineReadAcceptsTheConfiguredChargerAsset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	instance := string(managedInstanceAsset(managedChargerID))
 	response, err := client.EVSECurrent(context.Background())
-	if err != nil || bytes.Contains(response.Body, []byte(`"errors"`)) || !bytes.Contains(response.Body, []byte(instance)) {
+	if err != nil || bytes.Contains(response.Body, []byte(`"errors"`)) || !bytes.Contains(response.Body, []byte(configured)) {
 		t.Fatalf("charger response = %s, %v", response.Body, err)
 	}
 
 	ctx := context.Background()
-	if raw, ok := bindings.chargerCurrentRead(ctx, instance); !ok || !strings.Contains(string(raw), instance) {
-		t.Fatalf("host asset read = %s, %t", raw, ok)
-	}
-	if raw, ok := bindings.chargerCurrentRead(ctx, "asset:other"); ok {
-		t.Fatalf("another asset returned %s", raw)
-	}
-	bindings.sidecars.hostInstances = slices.Delete(records, position, position+1)
-	if raw, ok := bindings.chargerCurrentRead(ctx, configured); ok {
-		t.Fatalf("the asset of an absent block returned %s", raw)
+	for _, other := range []string{"asset:other", string(managedInstanceAsset(managedChargerID))} {
+		if raw, ok := bindings.chargerCurrentRead(ctx, other); ok {
+			t.Fatalf("another asset returned %s", raw)
+		}
 	}
 }
