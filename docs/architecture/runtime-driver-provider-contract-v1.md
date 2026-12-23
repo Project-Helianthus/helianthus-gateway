@@ -3103,11 +3103,11 @@ code that is not connected to that composition stays unavailable.
 |---|---|---|
 | eBUS `ebus.primary` | Discovery, raw evidence, read, semantic projection, and write are declared on the one managed runtime. Stable MCP provides runtime/registry/semantic reads, guarded schedules/config writes, and registry-routed `ebus_v1_rpc_invoke`. B503 exposes seven stable operations: `ebus_v1_vaillant_errors_get`, `ebus_v1_vaillant_errors_history_get`, `ebus_v1_vaillant_errors_history_list`, `ebus_v1_vaillant_service_current_get`, `ebus_v1_vaillant_service_history_get`, `ebus_v1_vaillant_live_monitor_get`, and `ebus_v1_vaillant_live_monitor_session_get`. The evidence/history/session reads are non-mutating; `live_monitor.get` is the bounded session action surface. | Reuse current `DriverManager`, generation admission, selected-source intersection, and registry method mutability. A declared `WRITE` is not universal semantic write authority; the exact current registry method and a nonzero source still decide. An explicit valid nonzero RPC source overrides the startup-admitted source. |
 | eeBUS SHIP/SPINE runtime | Public redacted runtime, service, session, topology, pairing, and snapshot reads. Owner-only raw feature and mutation-record reads exist. Raw feature set and rollback exist only through the owner boundary, exact write authorization, configured mutation-lab profile, and a runtime implementing the optional mutation interface. | Adapt the eeBUS runtime slot and command router. Missing mutation interface is `unsupported`, never success. No generic semantic eeBUS write is inferred. Exact normative use-case mappings remain a separate docs/registry dependency. |
-| Modbus TCP and qualified SunSpec/Fronius path | Bounded FC03/FC04 raw read, retained profile observation, and one qualified/promoted `helianthus.pack.pv@1.0.0` SemReg projection through the existing qualify/refresh worker. | Read-only. The projection preserves admitted native observation and counter continuity evidence; generated energy is exact Wh-to-kWh with `counter_continuity_unavailable` as a declared projection loss. Reuse adapter-owned scheduling, one owner-gated reconnect/retry, endpoint sanitization, and full wire/logical/physical/generation provenance. No FC06/FC16 or vendor-private write is permitted by the current gateway provider. |
-| Tesla HSC provider in production composition | One disabled-by-default status snapshot with compatibility `unknown` and registry-derived `outbound_allowed` (currently false). | No serial acquisition or transmission. FC100/101/102 records and current-limit evidence types do not authorize a live route. |
-| Tesla Gen3 WC3 24.44.3 current-limit SemReg projection | Explicit disabled-by-default `tesla-gen3-hsc-*` gateway configuration composes one retained-record owner. After exact completed outcomes are ingested, it exposes evidence-only `modbus_v1_tesla_gen3_evse_current_limit_get`, `semantic_v1_evse_current_get`, mTLS `SemanticEVSECurrent`, and the detached EVSE domain on the configured semantic Prometheus listener. `evse.limit.configured_current` is published only from valid persistent terminal evidence. `evse.limit.allocated_current` is published only from correlated provisional set/ACK/readback evidence with a finite 1..86399 second timeout and `InhibitCharging=false`. | Evidence digests serialize the version, decoded values, every native payload, and captured lifecycle coordinates. The first accepted sequence is `1`; later distinct input must advance by exactly one. An identical accepted `(generation, sequence, input digest)` retry is a no-op; a distinct input at the same sequence and every gap are rejected without mutation. Qualified available read capabilities carry the accepted immutable persistent record evidence and, only when valid, the bounded provisional record evidence; source identity alone never activates them. Freshness and allocation expiry use the injected independent monotonic clock; provisional lifetime starts at the set/ACK receipt while readback advances evaluation. Native receipt/evaluation admission remains independent of consumer reads; a buffered later-correlated outcome keeps its native axes while the aggregate public evaluation clamps to the read high-water. A newer accepted bundle that cannot promote allocation withdraws the prior allocated candidate from SemReg while retaining configured current; its stable candidate revision high-water is retained so later reactivation advances rather than reuses history. Missing, malformed, expired, inhibited, zero-timeout, or correlation-mismatched provisional evidence withholds only allocated current with an explicit projection loss; valid configured current remains. The owner creates no serial listener, acquisition, request, write, operation capability, Portal view, alias, fallback, shadow, or dual publication. |
-| Growatt BMS RS-485 1xSxxP ESS V2.02 | When every `growatt-bms-rs485-*` configuration value is explicit and valid, `modbus_v1_growatt_bms_rs485_status_get` exposes the qualified native status and `semantic_v1_storage_growatt_current_get` publishes the accepted seven-fact Storage projection. The same detached SemReg report is available through mTLS GraphQL `SemanticStorageCurrent` and the Portal Storage endpoint when those surfaces are configured. | The endpoint owns serial opening, FC03 correlation, framing, immutable request/response ADU receipts, recovery, transport generation, and close. Gateway owns exact tuple/unit admission, stable asset/source/driver identity, serialized publication, and public routing; `helianthus-modbusreg` owns the four-slice observer and decoder. The semantic path is read-only, performs no Ah-to-kWh conversion, withholds `soft_starting`, and records explicit current, operating-state, and counter-continuity loss. No TCP dependency, scan, broadcast, retry loop, write, or control is introduced. |
-| Huawei EMMA acquisition, Growatt Protocol II, OutBack AXS, Fronius-specific status, and Tesla FC100/WC optional tools other than the retained current-limit read | Typed read/injected-provider contracts exist in the repository, but the production `gatewayModbusMCPProvider` does not implement their optional provider interfaces. | `unavailable` or `uncomposed` at this baseline. Later INT-07 composition must use exact qualified profile/version evidence. No write is inferred from a decoder, fixture, or provisional ACK/readback record. |
+| Modbus TCP and qualified SunSpec/Fronius path | The registered `helianthus-modbusreg` driver owns the connection, acquisition and one `helianthus.pack.pv@1.0.0` SemReg publication. Its native namespace serves the bounded FC03/FC04 register read (`read-registers`) and the retained profile observation (`read-profile-observation`). | The gateway registers no Modbus read tool and opens no Modbus TCP connection. The namespace methods are called through `driver_method_call`. The driver owns scheduling, pacing, read quota, reconnect and provenance. |
+| Tesla HSC status | The namespace method `read-charger-status` of the charger instance returns the retained records. | The gateway registers no charger status tool. Without a configured charger there is no instance and no status. |
+| Tesla Gen3 WC3 24.44.3 current-limit SemReg projection | Explicit disabled-by-default `tesla-gen3-hsc-*` gateway configuration composes one retained-record owner. After exact completed outcomes are ingested, it exposes the evidence-only namespace method `read-current-limits`, the EVSE publication in `semantic_v1_snapshot_get`, mTLS `SemanticEVSECurrent`, and the detached EVSE domain on the configured semantic Prometheus listener. `evse.limit.configured_current` is published only from valid persistent terminal evidence. `evse.limit.allocated_current` is published only from correlated provisional set/ACK/readback evidence with a finite 1..86399 second timeout and `InhibitCharging=false`. | Evidence digests serialize the version, decoded values, every native payload, and captured lifecycle coordinates. The first accepted sequence is `1`; later distinct input must advance by exactly one. An identical accepted `(generation, sequence, input digest)` retry is a no-op; a distinct input at the same sequence and every gap are rejected without mutation. Qualified available read capabilities carry the accepted immutable persistent record evidence and, only when valid, the bounded provisional record evidence; source identity alone never activates them. Freshness and allocation expiry use the injected independent monotonic clock; provisional lifetime starts at the set/ACK receipt while readback advances evaluation. Native receipt/evaluation admission remains independent of consumer reads; a buffered later-correlated outcome keeps its native axes while the aggregate public evaluation clamps to the read high-water. A newer accepted bundle that cannot promote allocation withdraws the prior allocated candidate from SemReg while retaining configured current; its stable candidate revision high-water is retained so later reactivation advances rather than reuses history. Missing, malformed, expired, inhibited, zero-timeout, or correlation-mismatched provisional evidence withholds only allocated current with an explicit projection loss; valid configured current remains. The owner creates no serial listener, acquisition, request, write, operation capability, Portal view, alias, fallback, shadow, or dual publication. |
+| Growatt BMS RS-485 1xSxxP ESS V2.02 | When every `growatt-bms-rs485-*` configuration value is explicit and valid, the namespace method `observe-growatt-storage` reads the battery once and publishes the accepted Storage projection. The same detached SemReg report is available through mTLS GraphQL `SemanticStorageCurrent` and the Portal Storage endpoint when those surfaces are configured. | The endpoint owns serial opening, FC03 correlation, framing, immutable request/response ADU receipts, recovery, transport generation, and close. Gateway owns exact tuple/unit admission, stable asset/source/driver identity, serialized publication, and public routing; `helianthus-modbusreg` owns the four-slice observer and decoder. The semantic path is read-only, performs no Ah-to-kWh conversion, withholds `soft_starting`, and records explicit current, operating-state, and counter-continuity loss. No TCP dependency, scan, broadcast, retry loop, write, or control is introduced. |
+| OutBack AXS status tool | The typed read and its injected-provider contract exist in `mcp`. No production provider implements it. | `uncomposed`. The tool is not registered by the gateway. No write is inferred from a decoder or fixture. |
 | Gree CAN and Growatt CAN | No production provider is composed by this gateway baseline. | `unavailable` here. Receive-only registry readiness remains native evidence, not a gateway operation or transmit grant. |
 | Matter output | No production output binding is composed. | No read, write, or conformance claim. INT-13 owns the later versioned target mapping. |
 
@@ -3206,40 +3206,21 @@ confidence model.
   `eebus.v1.mutations.get`, and `eebus.v1.mutations.rollback`. Set and rollback
   remain unavailable without the exact write authorization, mutation-lab
   profile, and optional native mutation interface.
-- Modbus TCP production composition: `modbus_v1_raw_read`,
-  `modbus_v1_profile_observation_get`, `semantic_v1_pv_current_get`, and
-  `modbus_v1_tesla_hsc_status_get`. Only FC03/FC04 raw reads are admitted; the
-  Tesla status is an inert disabled-profile report with outbound disabled.
-- Independent Growatt BMS RTU composition:
-  `modbus_v1_growatt_bms_rs485_status_get` and
-  `semantic_v1_storage_growatt_current_get`, only when the explicit RTU,
-  stable asset/source identity, and lifecycle configuration have been admitted.
-  Enabling it without Modbus TCP does not advertise the TCP raw, profile, Tesla,
-  or SemReg PV tools. A configured M2M listener exposes the same Storage report
-  as `SemanticStorageCurrent`; Portal exposes
-  `/api/v1/semantic/storage/current` only after the matching producer starts.
-- Independent Tesla Gen3 HSC retained-owner composition:
-  `modbus_v1_tesla_gen3_evse_current_limit_get` and
-  `semantic_v1_evse_current_get`, only when every `tesla-gen3-hsc-*` identity
-  and lifecycle value is explicit and valid. It remains available without the
-  Modbus TCP core and does not advertise TCP raw/profile/PV, unrelated Tesla,
-  or absent Growatt tools. A configured mTLS listener exposes
-  `SemanticEVSECurrent`; the configured semantic Prometheus listener consumes
-  the same detached EVSE report. No read surface performs acquisition or I/O.
+- Modbus drivers: the gateway registers no `modbus_v1_` tool in a production
+  composition. Native reads are methods of the driver namespaces and are called
+  through `driver_method_call`: `read-registers`, `read-profile-observation`,
+  `read-instance-status`, `observe-growatt-storage`, `read-charger-status` and
+  `read-current-limits`. Each is present only while its instance is present.
+  Photovoltaic, storage and EVSE publications are read with
+  `semantic_v1_snapshot_get`.
+- A configured M2M listener exposes the storage publication as
+  `SemanticStorageCurrent` and the EVSE publication as `SemanticEVSECurrent`.
+  Portal exposes `/api/v1/semantic/storage/current` while the battery block is
+  enabled. The configured semantic Prometheus listener reads the same
+  publications.
 
-The gateway constructs the Growatt optional MCP provider only when the RTU
-runtime exists. Its wrapper explicitly delegates core availability from the
-concrete TCP provider, so the four states remain disjoint: disabled registers no
-Modbus tool; TCP-only registers only core tools; BMS-only registers the Growatt
-native and Storage semantic tools; TCP+BMS registers core plus both Growatt tools.
-The lifecycle factory receives the concrete runtime pointer and checks it before
-any optional-interface conversion, so a disabled typed-nil runtime cannot
-advertise the Growatt tool.
-
-Portal raw Modbus is a TCP-core diagnostic surface. Its bootstrap capability
-and raw-read route are absent for disabled and BMS-only composition even when
-the Portal raw-read setting is enabled; TCP-only and TCP+BMS composition retain
-the route.
+Portal has no raw Modbus route. The `-portal-modbus-raw-read-enabled` option is
+still accepted and has no effect.
 
 The gateway exposes no public driver lifecycle `list/get/start/stop/restart`
 operation at this baseline. The control service in section 4 is the contract
@@ -3266,12 +3247,6 @@ qualified the typed status. A partial read, malformed or mismatched response,
 stale/fenced endpoint, mixed transport generation, or changed clock epoch
 returns no status and commits no envelope. `outbound_allowed` remains false.
 
-A successful on-demand `modbus_v1_growatt_bms_rs485_status_get` call is `LIVE`.
-Its MCP `data_timestamp` is the completed envelope's final receipt wall time,
-formatted as RFC3339Nano; it is never synthesized at the handler. The provider
-must carry that receipt with the qualified status. Missing receipt metadata
-fails closed with the existing unavailable envelope semantics and no timestamp.
-
 A terminal upstream `write_fault` or `transport_fault` marks the endpoint for
 recovery but does not retry the failed sample. Before one later poll, the
 serialized provider calls only the upstream bounded `Recover`; recovery failure
@@ -3285,7 +3260,7 @@ evidence, recovery, and transport generation. The gateway does not reopen,
 decode, correlate, or retry around that endpoint; it supplies only exact
 admission for the four read slices. `helianthus-modbusreg` owns the fixed slice
 contract and typed decoding. Gateway binds each completed four-slice native
-envelope to one stateful SemReg Storage publication. MCP, GraphQL, and Portal
+envelope to one stateful SemReg Storage publication. GraphQL and Portal
 consume that same publication path; none primes or substitutes a separate cache.
 Rejected or cancelled samples preserve the last committed report and do not
 advance its semantic sequence. Home Assistant adoption remains a separate
@@ -3317,15 +3292,10 @@ Exact public source anchors for these statements:
   [`internal/eebuscommand/router.go#L50-L127`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/internal/eebuscommand/router.go#L50-L127)
   and the closed mutation-lab profile loader
   [`cmd/gateway/eebus_mutation_lab_profile.go#L12-L84`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/eebus_mutation_lab_profile.go#L12-L84)
-- Modbus public tool/provider surface and composition:
-  [`mcp/modbus_v1.go#L15-L152`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/mcp/modbus_v1.go#L15-L152),
-  [`cmd/gateway/modbus_mcp_provider.go#L32-L159`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/modbus_mcp_provider.go#L32-L159), and
-  the composition owners: `gatewayAPIComposition.startControlPlane` creates the
-  managed Modbus provider and `newHTTPControlPlaneProviders` registers the
-  Modbus tools over it
-- Modbus adapter ownership and reconnect boundary:
-  [`internal/modbusadapter/adapter.go#L19-L75`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/internal/modbusadapter/adapter.go#L19-L75) and
-  [`#L257-L299`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/internal/modbusadapter/adapter.go#L257-L299)
+- Modbus tool registration for the target compositions:
+  [`mcp/modbus_v1.go`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/mcp/modbus_v1.go)
+- Modbus host instances and native reads:
+  [`cmd/gateway/managed_sidecar_composition.go`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/managed_sidecar_composition.go)
 - independent driver startup and process availability behavior:
   `gatewayProcessShell.acquireDriverAndControl`, the process-shell owner (see
   [gateway composition owners](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/architecture/gateway-composition-owners.md))
@@ -3338,8 +3308,8 @@ Exact public source anchors for these statements:
 2. Add the runtime control service internally. Adapt only `ebus.primary` first,
    preserving current `DriverManager` behavior and stable public APIs.
 3. The migrated Modbus PV capability publishes one evaluated
-   `helianthus.pack.pv@1.0.0` SemReg projection to MCP, dedicated M2M GraphQL,
-   and Portal. Its fixture/replay evidence covers value, unit, dimensions,
+   `helianthus.pack.pv@1.0.0` SemReg projection to the shared MCP snapshot,
+   dedicated M2M GraphQL and Portal. Its fixture/replay evidence covers value, unit, dimensions,
    quality, freshness, provenance, identity, availability, and explicit loss;
    it has no shadow, comparator, fallback, or dual-publication path.
 4. Adapt eeBUS without weakening the runtime-slot drain/close boundary or pairing
@@ -3388,16 +3358,14 @@ once, for the release bill of materials. Until a family is switched on, cut
 assembly reports its assets `ungraphed`.
 
 [`cmd/gateway/semantic_family_graph.go`](../../cmd/gateway/semantic_family_graph.go)
-holds the one table that names, per composed device family (`evse`, `pv`,
-`storage`, `thermal`), whether its declarations ask for enforcement, and the
-accessor `semanticFamilyGraph` that a family's declarations read for their
-`Graph` value. Every family is off. Switching a family on changes what it may
-publish, so a family slice switches its own entry together with its
-publishers.
+holds the one table that names, per device family the gateway itself composes
+(`thermal`), whether its declarations ask for enforcement, and the accessor
+`semanticFamilyGraph` that a family's declarations read for their `Graph`
+value. The family is off. Switching a family on changes what it may publish,
+so a family slice switches its own entry together with its publishers.
 [`cmd/gateway/semantic_family_graph_test.go`](../../cmd/gateway/semantic_family_graph_test.go)
-declares an asset through every composed declaration path (the preflight's
-storage and EVSE declarations, both PV classes and the thermal publisher) and
-requires the hub to report each one as the table names it.
+declares an asset through the thermal publisher and requires the hub to report
+it as the table names it.
 
 The startup preflight calls two composition seams once each, after every
 static declaration and before any runtime starts: `composeSemanticPairings`

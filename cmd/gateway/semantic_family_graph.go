@@ -7,16 +7,6 @@ type semanticFamily string
 
 // The composed families.
 const (
-	// semanticFamilyEVSE is the EVSE asset of the configured charger.
-	semanticFamilyEVSE semanticFamily = "evse"
-	// semanticFamilyPV is the SunSpec PV class.
-	semanticFamilyPV semanticFamily = "pv"
-	// semanticFamilyLoggerPV is the PV class of inverters read behind a
-	// logger or a dongle: one asset per admitted inverter child.
-	semanticFamilyLoggerPV semanticFamily = "pv.logger"
-	// semanticFamilyStorage is the configured battery storage asset; its
-	// publisher publishes the battery pack as a resource.
-	semanticFamilyStorage semanticFamily = "storage"
 	// semanticFamilyThermal is the eBUS boiler asset.
 	semanticFamilyThermal semanticFamily = "thermal"
 )
@@ -36,10 +26,6 @@ type semanticFamilyGraphEntry struct {
 // A family is switched on when its publishers publish resources; every other
 // family stays off until its publishers migrate.
 var semanticFamilyGraphTable = [...]semanticFamilyGraphEntry{
-	{family: semanticFamilyEVSE, graph: false},
-	{family: semanticFamilyPV, graph: true},
-	{family: semanticFamilyLoggerPV, graph: true},
-	{family: semanticFamilyStorage, graph: true},
 	{family: semanticFamilyThermal, graph: false},
 }
 

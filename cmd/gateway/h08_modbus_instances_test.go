@@ -416,9 +416,9 @@ func h08OpenBindings(t *testing.T, cfg ebusgateway.Config, mutate func(*gatewayH
 	return bindings, contributions
 }
 
-// TestH08SingleEndpointSurfacesAddressTheV1SlotOnly: the single-endpoint tools
-// and the Portal PV panel stay bound to the v1 endpoint or the v2 sunspec
-// entry labelled default, and are unavailable otherwise.
+// TestH08SingleEndpointSurfacesAddressTheV1SlotOnly: the Portal PV panel stays
+// bound to the v1 endpoint or the v2 sunspec entry labelled default, and is
+// unavailable otherwise.
 func TestH08SingleEndpointSurfacesAddressTheV1SlotOnly(t *testing.T) {
 	for name, tc := range map[string]struct {
 		cfg  ebusgateway.ModbusTCPConfig
@@ -433,9 +433,8 @@ func TestH08SingleEndpointSurfacesAddressTheV1SlotOnly(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			full := ebusgateway.DefaultConfig()
 			full.ModbusTCPConfig = tc.cfg
-			provider := hostModbusMCPProvider{cfg: tc.cfg}
-			if provider.ModbusV1CoreAvailable() != tc.want || portalConfigHostEnabled(full, managedSunSpecID) != tc.want {
-				t.Fatalf("v1 slot availability = %t / %t, want %t", provider.ModbusV1CoreAvailable(), portalConfigHostEnabled(full, managedSunSpecID), tc.want)
+			if got := portalConfigHostEnabled(full, managedSunSpecID); got != tc.want {
+				t.Fatalf("v1 slot availability = %t, want %t", got, tc.want)
 			}
 		})
 	}
@@ -495,13 +494,4 @@ func h08RoofConfig(families ...string) ebusgateway.Config {
 // h08Roof is the driver ID of the entry labelled roof.
 func h08Roof(family string) runtimecontrol.DriverID {
 	return runtimecontrol.DriverID("modbus." + family + ".roof")
-}
-
-func h08Provider(bindings *managedSidecarBindings, cfg ebusgateway.Config) hostModbusMCPProvider {
-	return newHostModbusMCPProvider(bindings, cfg.ModbusTCPConfig).(hostModbusMCPProvider)
-}
-
-// h08ListsTool reports whether tool is listed for the configured families.
-func h08ListsTool(tool string, families ...string) bool {
-	return h08Provider(nil, h08RoofConfig(families...)).ModbusV1OptionalToolAvailable(tool)
 }

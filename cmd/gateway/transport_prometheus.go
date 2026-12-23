@@ -30,18 +30,3 @@ func retiredModbusRuntimeTransportStatus() ebusgateway.TransportRuntimeStatus {
 		Outcome:  ebusgateway.TransportRuntimeOutcomeUnavailable,
 	}
 }
-
-// publishGatewayTransportRetirement records the final bounded status before
-// the control plane is closed. Native sidecar shutdown remains with its
-// existing defer owners.
-func publishGatewayTransportRetirement(store *ebusgateway.BusObservabilityStore, hasModbus bool, eebus *eebusRuntimeLifecycle) {
-	if store == nil {
-		return
-	}
-	if hasModbus {
-		store.SetTransportRuntimeStatus(retiredModbusRuntimeTransportStatus())
-	}
-	if eebus != nil && eebus.Configured() {
-		eebus.PublishTransportRetirement()
-	}
-}

@@ -1,23 +1,18 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"flag"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-modbusreg/tesla"
 )
 
@@ -158,118 +153,5 @@ func TestH08DisabledTCPKeepsTheSerialRecords(t *testing.T) {
 	composed := composeModbusHost(withSerialBlocks(ebusgateway.ModbusTCPConfig{}), nil, h08Selected)
 	if len(composed.instances) != 2 || !slices.Equal(composed.disabled, []runtimecontrol.DriverID{managedSunSpecID}) {
 		t.Fatalf("composition = %+v", composed)
-	}
-}
-
-// TestChargerProfileToolReturnsTheRetainedRecords varies every field of the
-// status the driver retains. Without a charger the profile is disabled and no
-// instance is asked.
-func TestChargerProfileToolReturnsTheRetainedRecords(t *testing.T) {
-	const base = `{"disposition":"a","compatibility":"b","outbound_allowed":false,"native_records":[{"function":100,"payload":"AQI=","compatibility":"c","provenance":"d","request_name":"e","response_name":"f","field_names":["g"]}]}`
-	var answer atomic.Value
-	answer.Store(base)
-	bindings := scriptedBindings(t, &scriptedDrivers{methods: map[runtimecontrol.DriverID]map[string]scriptedMethod{managedChargerID: scriptedAnswer("read-charger-status", &answer)}}, managedChargerID)
-	reads := chargerProfileReads{bindings: bindings, configured: true}
-	for _, change := range [][2]string{{"", ""}, {`"a"`, `"other"`}, {`"b"`, `"other"`}, {`:false`, `:true`}, {`100`, `99`}, {`"AQI="`, `"AwQ="`}, {`"c"`, `"other"`}, {`"d"`, `"other"`}, {`"e"`, `"other"`}, {`"f"`, `"other"`}, {`"g"`, `"other"`}} {
-		changed := strings.Replace(base, change[0], change[1], 1)
-		answer.Store(changed)
-		var want mcp.TeslaHSCV1Result
-		if err := json.Unmarshal([]byte(changed), &want); err != nil {
-			t.Fatal(err)
-		}
-		if got, err := reads.TeslaHSCV1(context.Background()); err != nil || len(got.NativeRecords) != 1 || !reflect.DeepEqual(got, want) {
-			t.Errorf("%v: status = %+v, %v; want %+v", change, got, err, want)
-		}
-	}
-	got, err := chargerProfileReads{}.TeslaHSCV1(context.Background())
-	if err != nil || got.Compatibility != "unknown" || got.OutboundAllowed || len(got.NativeRecords) != 0 || got.Disposition == "" {
-		t.Fatalf("profile without a charger = %+v, %v", got, err)
-	}
-	if _, err := (chargerProfileReads{configured: true}).TeslaHSCV1(context.Background()); err == nil {
-		t.Fatal("a charger without a host instance returned a status")
-	}
-}
-
-// chargerTerminal frames one synthetic answer payload.
-func chargerTerminal(responseTag uint64, body []byte) []byte {
-	inner := append(binary.AppendUvarint(binary.AppendUvarint(nil, responseTag<<3|2), uint64(len(body))), body...)
-	message := append(binary.AppendUvarint(binary.AppendUvarint(nil, 6<<3|2), uint64(len(inner))), inner...)
-	return append([]byte{byte(len(message))}, message...)
-}
-
-// TestChargerLimitToolRebuildsTheRetainedLimits varies every operand of both
-// limits. The records are built again from the payloads, so an operand that
-// does not agree with its payload is refused.
-func TestChargerLimitToolRebuildsTheRetainedLimits(t *testing.T) {
-	request := func(operation tesla.FC100Operation, body []byte) []byte {
-		t.Helper()
-		built, err := tesla.BuildTeslaFC100OperationRequest(tesla.Gen3CurrentLimitOperationVersion24443, operation, body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return built.Payload()
-	}
-	fixture := func() map[string]any {
-		persistent, provisional := []byte{0x0a, 0x02, 0x08, 0x10}, []byte{0x0a, 0x07, 0x08, 0x10, 0x10, 0xd8, 0x04, 0x18, 0x00}
-		return map[string]any{
-			"operation_version": tesla.Gen3CurrentLimitOperationVersion24443,
-			"persistent": map[string]any{"present": true, "max_output_current_amps": 16,
-				"request_payload": request(tesla.FC100OperationWCConfigureSettings, persistent), "terminal_payload": chargerTerminal(8, persistent)},
-			"provisional": map[string]any{"present": true, "limit_current_max_amps": 16, "limit_timeout_s": 600, "inhibit_charging": false,
-				"set_request_payload": request(tesla.FC100OperationWCSetProvisional, provisional), "ack_payload": chargerTerminal(26, nil),
-				"readback_request_payload": request(tesla.FC100OperationWCGetProvisional, nil), "readback_terminal_payload": chargerTerminal(28, append(bytes.Clone(provisional), 0x10, 0x20))},
-		}
-	}
-	var answer atomic.Value
-	answer.Store("{}")
-	reads := chargerLimitReads{scriptedBindings(t, &scriptedDrivers{methods: map[runtimecontrol.DriverID]map[string]scriptedMethod{managedChargerID: scriptedAnswer("read-current-limits", &answer)}}, managedChargerID)}
-	read := func(change func(map[string]any)) (mcp.TeslaGen3EVSECurrentLimitV1Source, error) {
-		t.Helper()
-		limits := fixture()
-		change(limits)
-		encoded, err := json.Marshal(limits)
-		if err != nil {
-			t.Fatal(err)
-		}
-		answer.Store(string(encoded))
-		return reads.TeslaGen3EVSECurrentLimitV1(context.Background())
-	}
-	member := func(section, name string, value any) func(map[string]any) {
-		return func(limits map[string]any) { limits[section].(map[string]any)[name] = value }
-	}
-
-	got, err := read(func(map[string]any) {})
-	if err != nil || got.Persistent == nil || got.Provisional == nil {
-		t.Fatalf("limits = %+v, %v", got, err)
-	}
-	want := fixture()
-	held, temporary := want["persistent"].(map[string]any), want["provisional"].(map[string]any)
-	if got.Persistent.MaxOutputCurrentAmps() != 16 || !bytes.Equal(got.Persistent.RequestPayload(), held["request_payload"].([]byte)) || !bytes.Equal(got.Persistent.TerminalPayload(), held["terminal_payload"].([]byte)) {
-		t.Fatalf("persistent limit = %+v", got.Persistent)
-	}
-	if limit := got.Provisional; limit.LimitCurrentMaxAmps() != 16 || limit.LimitTimeoutSeconds() != 600 || limit.InhibitCharging() || limit.ConfiguredCurrentAmps() != 32 ||
-		!bytes.Equal(limit.SetRequestPayload(), temporary["set_request_payload"].([]byte)) || !bytes.Equal(limit.AckPayload(), temporary["ack_payload"].([]byte)) ||
-		!bytes.Equal(limit.ReadbackRequestPayload(), temporary["readback_request_payload"].([]byte)) || !bytes.Equal(limit.ReadbackTerminalPayload(), temporary["readback_terminal_payload"].([]byte)) {
-		t.Fatalf("provisional limit = %+v", limit)
-	}
-	for name, change := range map[string]func(map[string]any){
-		"operation version": func(limits map[string]any) { limits["operation_version"] = "other" },
-		"persistent amps":   member("persistent", "max_output_current_amps", 17), "persistent request": member("persistent", "request_payload", []byte{1}), "persistent answer": member("persistent", "terminal_payload", []byte{1}),
-		"provisional amps": member("provisional", "limit_current_max_amps", 17), "provisional timeout": member("provisional", "limit_timeout_s", 601), "provisional inhibit": member("provisional", "inhibit_charging", true),
-		"set request": member("provisional", "set_request_payload", []byte{1}), "acknowledgement": member("provisional", "ack_payload", []byte{1}),
-		"readback request": member("provisional", "readback_request_payload", []byte{1}), "readback answer": member("provisional", "readback_terminal_payload", []byte{1}),
-	} {
-		if got, err := read(change); err == nil || got.Persistent != nil || got.Provisional != nil {
-			t.Errorf("%s: limits = %+v, %v", name, got, err)
-		}
-	}
-	if got, err := read(member("persistent", "present", false)); err != nil || got.Persistent != nil || got.Provisional == nil {
-		t.Errorf("without a persistent limit = %+v, %v", got, err)
-	}
-	if got, err := read(member("provisional", "present", false)); err != nil || got.Persistent == nil || got.Provisional != nil {
-		t.Errorf("without a provisional limit = %+v, %v", got, err)
-	}
-	if _, err := read(func(limits map[string]any) { delete(limits, "persistent"); delete(limits, "provisional") }); !errors.Is(err, mcp.ErrTeslaGen3EVSECurrentLimitV1ProviderUnavailable) {
-		t.Errorf("without a limit the error is %v", err)
 	}
 }

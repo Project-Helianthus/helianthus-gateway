@@ -286,11 +286,11 @@ connect; a wait never extends a read or attempt bound. SmartLogger and
 S-Dongle instances compose their admitted native read-only providers. EMMA
 registers withheld (`NO_ADMITTED_CHILD_PROFILE`): it lists as FAILED with
 `PROVIDER_UNAVAILABLE`, logs one categorical line and constructs, dials and
-publishes nothing. Raw reads, retained observations, the PV projection and its
-Portal panel keep addressing the v1 slot only: the v1 endpoint, or the v2
-`sunspec` entry labelled `default`. Logs carry driver IDs, never endpoints.
-The `TestH08` fixtures in `cmd/gateway` and `internal/modbusadapter` cover
-this offline; they qualify no installation.
+publishes nothing. The PV projection and its Portal panel keep addressing the
+v1 slot only: the v1 endpoint, or the v2 `sunspec` entry labelled `default`.
+Register reads and retained observations are native methods of each instance.
+Logs carry driver IDs, never endpoints. The `TestH08` fixtures in
+`cmd/gateway` cover this offline; they qualify no installation.
 
 ### Modbus start retry and failed-start succession
 
@@ -466,8 +466,8 @@ composition. Keep the current family-specific decoders and evidence paths.
 
 | Family | Existing inputs and returned surface | Required managed attachment |
 | --- | --- | --- |
-| SunSpec TCP | [`startModbusRuntime`](../../cmd/gateway/modbus_runtime_adapter.go) takes context, `ModbusTCPConfig`, hub, `modbusadapter.Dialer`, `modbusadapter.Factory`; returns `*modbusadapter.Adapter` or error. `modbusadapter.Start` opens the native endpoint. `Adapter.Close` closes it and retires its PV publication. | Inject the existing factory and dialer into the wrapper. Move the opening call under managed start. Own the qualify/refresh worker and Portal PV lease per admitted generation; join the worker and revoke the lease before adapter close. Migrate the existing direct/legacy publication ownership to the managed writer and epoch barrier before claiming D5 recovery. |
-| Growatt BMS RS-485 | [`startGrowattBMSRS485Runtime`](../../cmd/gateway/growatt_bms_rs485_runtime.go) takes `GrowattBMSRS485Config`, hub; returns `*growattBMSRS485ProductionProvider`. `openGrowattBMSRTUEndpoint` is the existing injectable open seam. Provider methods include `GrowattBMSRS485V202`, `GrowattStorageSemanticCurrent`, `LastObservationEvidence`, `Close`. | Bind config/source and service correlation before opening. Preserve the existing admission-before-endpoint ordering, native read admission and observation serialization. Add cancellable, bounded join around in-flight reads; `Close()` has no context and cannot alone prove a bounded drain. Keep immutable native observation evidence and retained storage fields. Attach the Storage contribution to the actual admitted generation. |
+| SunSpec TCP | [Gateway driver registration](../../cmd/gateway/drivers.go) selects the registry's [Modbus driver](https://github.com/Project-Helianthus/helianthus-modbusreg/blob/main/driver) and passes configured host instances to SemReg. | The registered instance owns the connection, qualification, refresh and cleanup. The SemReg host owns admission, generation fencing and withdrawal. Reads use the driver's native namespace and SemReg publications. |
+| Growatt BMS RS-485 | [Gateway driver registration](../../cmd/gateway/drivers.go) selects the registry's [Modbus driver](https://github.com/Project-Helianthus/helianthus-modbusreg/blob/main/driver) and passes the configured battery instance to SemReg. | The registered instance owns the serial endpoint, the observation and cleanup. The SemReg host owns admission, generation fencing and withdrawal. Reads use the driver's native method `observe-growatt-storage` and SemReg publications. |
 | Growatt BMS CAN | [Gateway driver registration](../../cmd/gateway/drivers.go) selects the [CAN Registry factory](https://github.com/Project-Helianthus/helianthus-canbusreg/blob/main/driver/can_factory.go) and passes configured host instances to SemReg. | The registered instance owns receive and cleanup. The SemReg host owns admission, generation fencing and withdrawal. Reads use the driver's native namespace and SemReg publications. |
 | eeBUS | [`startEEBusRuntime`](../../cmd/gateway/eebus_runtime_adapter.go) takes context, `EEBusConfig`, interface resolver and `eebusRuntimeFactory`; returns `*eebusRuntimeAdapter`. The operator variant returns adapter plus `AdminV1`. Native lifecycle is `Start(ctx)` / `Shutdown()`; adapter provides `Snapshot()` and once-only `Shutdown()`. | Construct and start inside managed ownership. Preserve incomplete-pair cleanup in `startEEBusOperatorRuntime`. Use the existing `eebusRuntimeSlot` reader drain/replace shape and command router; fence readers before draining. Its `Shutdown()` has no context, so prove bounded close/join or report unconfirmed close. Do not turn an eeBUS trust or native write decision into a generic lifecycle decision. |
 
@@ -478,70 +478,6 @@ eeBUS-local primitives, not a second runtime control service. A detached old
 runtime must be shut down and its drain accounted for. A rejected replacement
 must also be closed. A slot becoming unavailable proves neither native close
 nor semantic cleanup.
-
-## Growatt BMS RS-485 lifecycle implementation status
-
-Proven: `newGrowattManagedDriverFactory` constructs an inert wrapper around the
-existing read-only BMS RS-485 family provider. It refuses unsupported profiles;
-construction opens no endpoint. Start validates configuration, admits the source
-before opening, and exposes the provider only after successful construction.
-Disabled or failed starts expose no provider. This wrapper alone does not install
-a descriptor, executor or driver in the shared service, migrate publication to
-the managed recorder, or establish durable recovery or consumer rebinding.
-
-Stop cancels the generation and removes the exposed provider immediately. Its
-tracked drain fences semantic admission before waiting for in-flight acquisition
-or native close. Retained Storage becomes unavailable when that fence completes,
-including when a refresh stalls after a successful publication. Fencing runs
-outside the lifecycle mutex, so a stalled journal or reprojection drain does not
-block the caller deadline or provider and status inspection. A deadline does not
-prove that semantic withdrawal completed.
-Native evidence remains retained; a separate evidence lock lets the fence read
-the last completed observation without waiting for transport acquisition.
-`FenceWithdrawal` only cancels acquisition and publication admission. It takes no
-publication lock and returns immediately while the manager holds its state lock.
-Native evidence and semantic publication each enter an atomic commit admission
-ordered against withdrawal. Withdrawal closes that admission without waiting;
-Stop joins an already-entered commit before sampling fence evidence. A refresh
-paused after observation cannot publish after withdrawal returns. Stop's tracked
-drain awaits an already-entered publication's completion signal outside both the
-driver mutex and manager lock, bounded by the generation's stop deadline. If
-publication is still running at that deadline, Stop reports a publication fence
-timeout and
-quarantines the generation: fencing is not complete. Status reads and Replace
-deadlines remain responsive. Background cleanup retains ownership of the stalled
-publication; its eventual completion cannot clear the recorded fence timeout.
-Cancelled or late refresh results cannot publish. Stop joins acquisition before
-closing the endpoint once. A caller deadline returns its context error while
-the drain continues; Start refuses a successor until that drain completes.
-Close or fence failure quarantines the wrapper and refuses restart. Replace
-requires successful Stop before Start; a successful restart advances the driver
-generation and rejects calls through the retired provider.
-The successor generation of the configured epoch, after Replace or Stop then
-Start, publishes Storage again under its own binding, identity link, service and
-facts. The epoch's source descriptor is upserted only by the epoch's first
-publication, so it keeps that start and revision. A retired generation's
-evidence stays refused through its own handle and through the successor's. The
-`TestM61` fixtures in
-[`growatt_managed_driver_test.go`](../../cmd/gateway/growatt_managed_driver_test.go)
-prove this over register fakes that share one advancing receipt clock, reading
-through the shared snapshot provider.
-
-A stop during construction cancels and joins the pending start. If endpoint open
-returns late, startup rechecks cancellation under the same lifecycle lock used
-by Stop before exposing the provider. A failed or cancelled start withdraws only
-an unused initial admission. An activated replacement is fenced and its handle
-and generation retained for the next retry, even if no generation has published.
-Cleanup precedes waiting for native close and settling.
-A stop deadline does not prove that open, acquisition or close
-finished.
-Unknown: physical-device behavior; the deterministic injected-endpoint tests
-exercise software cancellation, retained-state withdrawal, late results, timing,
-admission and close failure without qualifying an installation.
-
-The offline Modbus RTU transport gate classifies the managed wrapper and runs
-all `TestM04` fixtures alongside the existing composition and native endpoint
-conformance tests. These fixtures do not establish shared-service activation.
 
 ## Lifecycle rules reused unchanged
 
@@ -838,10 +774,9 @@ force for every cause in the table, and the instance status reports each
 child's link state and its asset's binding and source-descriptor counts so the
 growth toward a bound is visible before the refusal.
 
-The native status tools require `instance` and expose family, routing, evidence
-state, published asset IDs and categorical losses. The EMMA `status.get` reports
-its closed refusal; the existing supplied-evidence `identity.get` seam remains
-available to its original provider contract. Status reads perform no I/O.
+Each instance serves the native method `read-instance-status`. It exposes
+family, routing, evidence state, published resource IDs and categorical losses.
+Status reads perform no I/O.
 The existing metrics route also emits native wire invocation, response, timeout
 and cancellation counters through the endpoint event sink: `helianthus_huawei_transport_events_total`,
 aggregated across instances with only closed `family`, `function` and `outcome`
@@ -855,7 +790,7 @@ Run `bash scripts/huawei_pv_semreg_gate.sh` from a standalone clone. The gate
 fetches the pinned public docs-semantic commit carrying the merged identity
 companion, refuses the older identity form, executes the public mapping
 vectors, checks that the pinned SemReg runtime is selected and runs the
-focused gateway, adapter and MCP tests.
+focused read and status tests of the pinned driver.
 
 ### Huawei storage, meter and Portal contribution
 
@@ -878,9 +813,9 @@ Each running Huawei instance contributes one Portal descriptor,
 `portal.huawei.instance`, under its own managed DriverID through the existing
 contribution registry. The descriptor carries native diagnostics only. Its
 members are fields of the typed native contract
-`helianthus-ebusgateway/huawei-instance-status@1.0.0`, which is the instance
-status: gateway identity class, cycle disposition, child routing (routed unit and
-class), child freshness, child withheld reason and publication refusal, asset
+`helianthus-ebusgateway/huawei-instance-status@2.0.0`, which is the answer of the
+driver method `read-instance-status`: gateway identity class, cycle disposition, child routing (routed unit and
+class), child freshness, child withheld reason and publication refusal, resource
 IDs and categorical losses. The Portal index admits exactly these members, as
 `field` diagnostics of that contract, and refuses every other native member. The
 descriptor declares no semantic field and renders no product resource. The PV

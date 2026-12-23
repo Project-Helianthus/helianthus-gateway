@@ -394,7 +394,7 @@ func (api *gatewayAPIComposition) serve(retained *retainedEBusConsumers) error {
 func (api *gatewayAPIComposition) startControlPlane() (*http.Server, mdns.Advertiser, error) {
 	ctx, cfg, shell := api.ctx, api.cfg, api.shell
 	gateway, builder, hub, busObservability := api.gateway, api.builder, api.hub, api.busObservability
-	ebusDriver, control, bindings := shell.ebusDriver, shell.control, shell.bindings
+	ebusDriver, control := shell.ebusDriver, shell.control
 	eebusAdapter, eebusAdminHandler := shell.eebusAdapter, shell.eebusAdminHandler
 	resolvedBuildInfo, daemonReleaseChecker := shell.buildInfo, shell.releaseChecker
 	lateWatchProvider, liveAdmittedEBusSource := api.lateWatchProvider, api.liveAdmittedEBusSource
@@ -446,7 +446,7 @@ func (api *gatewayAPIComposition) startControlPlane() (*http.Server, mdns.Advert
 		api.portalSemanticProvider,
 		eebusMCPProvider(eebusAdapter),
 		eebusMCPCommandRouter(eebusAdapter),
-		newHostModbusMCPProvider(bindings, cfg.ModbusTCPConfig),
+		nil, // no Modbus tool provider is composed; the driver namespace serves the data
 		api.portalCatalogSource,
 		api.lateScheduleWriter,
 		api.lateConfigWriter,

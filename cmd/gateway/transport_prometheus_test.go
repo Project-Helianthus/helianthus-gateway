@@ -87,11 +87,17 @@ func TestEEBusPublicRuntimeFallbackIsTransportReady(t *testing.T) {
 	}
 }
 
-func TestGatewayPublishesRetirementBeforeObservabilityClose(t *testing.T) {
-	store := ebusgateway.NewBusObservabilityStore(ebusgateway.DefaultConfig())
+// managedTransportsConfig enables both transports whose retirement is published.
+func managedTransportsConfig() ebusgateway.Config {
 	cfg := ebusgateway.DefaultConfig()
 	cfg.ModbusTCPConfig.Enabled = true
 	cfg.EEBusConfig.Enabled = true
+	return cfg
+}
+
+func TestGatewayPublishesRetirementBeforeObservabilityClose(t *testing.T) {
+	store := ebusgateway.NewBusObservabilityStore(ebusgateway.DefaultConfig())
+	cfg := managedTransportsConfig()
 	store.SetTransportRuntimeStatus(eebusRuntimeTransportStatus(eebusRuntimeLifecycleSnapshot{State: eebusLifecycleRunning, RuntimeAvailable: true, Revision: 7}))
 	publishManagedTransportRetirement(store, cfg)
 	metrics := store.RenderPrometheus()
@@ -206,7 +212,7 @@ func TestEEBusTransportRetirementFencesDelayedRecoveryDelivery(t *testing.T) {
 	close(releaseWait)
 	<-recoveryNotification
 
-	publishGatewayTransportRetirement(store, false, lifecycle)
+	lifecycle.PublishTransportRetirement()
 	if runtime.stopCalls != 0 {
 		t.Fatalf("retirement stopped native runtime before its existing owner: stopCalls=%d", runtime.stopCalls)
 	}
@@ -429,7 +435,7 @@ func TestMetricsListenerPublishesRetirementBeforeSharedContextShutdown(t *testin
 	eebus.SetTransportRuntimeStatusObserver(store.SetTransportRuntimeStatus)
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", store.MetricsHandler())
-	cfg := ebusgateway.DefaultConfig()
+	cfg := managedTransportsConfig()
 	cfg.HTTPAddr = "127.0.0.1:0"
 	server, _, err := startHTTPControlPlaneListener(controlCtx, cfg, mux, nil, nil, nil)
 	if err != nil {
@@ -439,7 +445,7 @@ func TestMetricsListenerPublishesRetirementBeforeSharedContextShutdown(t *testin
 	server.RegisterOnShutdown(func() { close(closed) })
 	cancelShared()
 	<-sharedCtx.Done()
-	publishGatewayTransportRetirement(store, true, eebus)
+	publishManagedTransportRetirement(store, cfg)
 	response, err := http.Get("http://" + server.Addr + "/metrics")
 	if err != nil {
 		t.Fatalf("final metrics scrape: %v", err)

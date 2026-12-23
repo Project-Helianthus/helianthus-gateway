@@ -78,7 +78,7 @@ func startHTTPServer(
 	if err != nil {
 		return nil, nil, fmt.Errorf("portal storage configuration: %w", err)
 	}
-	storageAvailable := growattStoragePortalAvailable(modbusProvider)
+	storageAvailable := cfg.ModbusTCPConfig.GrowattBMSRS485.Enabled
 	if !storageAvailable {
 		portalStorageClient = nil
 	}
@@ -120,7 +120,7 @@ func startHTTPServer(
 		portalOptions, err = newGatewayHTTPPortalOptions(gatewayHTTPPortalSurface{
 			cfg: cfg, gateway: gateway, builder: builder, mcpServer: mcpServer, semanticProvider: semanticProvider,
 			eebusProvider: eebusProvider, eebusLifecycle: eebusLifecycle, ebusProxyReadiness: ebusProxyReadiness,
-			ebusSourceProvider: ebusSourceProvider, modbusProvider: modbusProvider, busObservability: busObservability,
+			ebusSourceProvider: ebusSourceProvider, busObservability: busObservability,
 			buildInfo: buildInfo, runtimeControl: runtimeControl, portalConfig: portalConfig,
 			semanticPV: portalPVClient, semanticStorage: portalStorageClient, storageAvailable: storageAvailable,
 		})
@@ -250,26 +250,6 @@ func validatePortalCatalogRoute(cfg ebusgateway.Config) error {
 		}
 	}
 	return nil
-}
-
-func growattStoragePortalAvailable(provider mcp.ModbusV1Provider) bool {
-	if availability, ok := provider.(interface{ GrowattStoragePortalAvailable() bool }); ok {
-		return availability.GrowattStoragePortalAvailable()
-	}
-	return false
-}
-
-// portalTCPModbusProvider prevents a composed native-only provider from
-// advertising Portal's TCP raw-read surface. Native Growatt MCP composition is
-// independent of this Portal diagnostic route.
-func portalTCPModbusProvider(provider mcp.ModbusV1Provider) mcp.ModbusV1Provider {
-	if provider == nil {
-		return nil
-	}
-	if availability, ok := provider.(interface{ ModbusV1CoreAvailable() bool }); ok && !availability.ModbusV1CoreAvailable() {
-		return nil
-	}
-	return provider
 }
 
 // installGatewaySemanticOperationRoute composes the one GraphQL

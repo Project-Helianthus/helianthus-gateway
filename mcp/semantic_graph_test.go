@@ -454,8 +454,8 @@ func TestSemanticGraphNamingAndToolInventoryDelta(t *testing.T) {
 			semanticBefore++
 		}
 	}
-	if semanticBefore != 4 {
-		t.Fatalf("fixture registered %d existing semantic tools, want 4", semanticBefore)
+	if semanticBefore != 1 {
+		t.Fatalf("fixture registered %d existing semantic tools, want 1", semanticBefore)
 	}
 	inventoryMust(t, RegisterSemanticGraphTools(s, runtime))
 	after := inventoryTools(t, s, inventoryProfile{})

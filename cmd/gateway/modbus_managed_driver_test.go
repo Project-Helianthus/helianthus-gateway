@@ -4,11 +4,10 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"io"
+	"math"
 	"math/big"
 	"net"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,13 +16,6 @@ import (
 	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/modbusadapter"
-	sunspectest "github.com/Project-Helianthus/helianthus-gateway/internal/modbusadapter/testfixture"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
-	modbus "github.com/Project-Helianthus/helianthus-modbus"
-	modbusreg "github.com/Project-Helianthus/helianthus-modbusreg"
-	"github.com/Project-Helianthus/helianthus-modbusreg/fronius"
-	"github.com/Project-Helianthus/helianthus-modbusreg/sunspec"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 )
 
@@ -67,11 +59,25 @@ func h08ServePeer(t *testing.T, address string) *h08Peer {
 // h08Image is the synthetic chain with a different value in every measurement
 // that the earlier publication mapped.
 func h08Image() []uint16 {
-	words := sunspectest.ObservedFroniusFloatControlsWords()
-	for offset, value := range map[int]float32{2: 1.5, 4: 2.5, 6: 3.5, 14: 230.5, 16: 231.5, 18: 232.5, 20: 1_234.5, 22: 50, 30: 98_765, 38: 41.5} {
-		sunspectest.SetFloat(words, offset, value)
+	common, inverter, mppt := make([]uint16, 65), make([]uint16, 60), make([]uint16, 88)
+	for offset, text := range map[int]string{0: "Fronius", 16: "Symo GEN24 10.0", 40: "1.41.11-1", 48: "synthetic"} {
+		for index := range len(text) {
+			common[offset+index/2] |= uint16(text[index]) << (8 * (1 - index%2))
+		}
 	}
-	return words
+	inverter[46], mppt[6] = 4, 4
+	for offset, value := range map[int]float32{2: 1.5, 4: 2.5, 6: 3.5, 14: 230.5, 16: 231.5, 18: 232.5, 20: 1_234.5, 22: 50, 30: 98_765, 38: 41.5} {
+		bits := math.Float32bits(value)
+		inverter[offset], inverter[offset+1] = uint16(bits>>16), uint16(bits)
+	}
+	words := []uint16{0x5375, 0x6e53}
+	for _, model := range []struct {
+		id      uint16
+		payload []uint16
+	}{{1, common}, {113, inverter}, {120, make([]uint16, 26)}, {121, make([]uint16, 30)}, {122, make([]uint16, 44)}, {123, make([]uint16, 24)}, {160, mppt}, {124, make([]uint16, 24)}} {
+		words = append(append(words, model.id, uint16(len(model.payload))), model.payload...)
+	}
+	return append(words, 0xffff, 0)
 }
 
 func (p *h08Peer) endpoint() string { return "tcp://" + p.address }
@@ -153,182 +159,6 @@ func h08OpenPV(t *testing.T) (*managedSidecarBindings, *gatewayPortalCatalogCont
 	return bindings, contributions, cfg, asset
 }
 
-// h08Reads opens the host over one peer and returns the served provider.
-func h08Reads(t *testing.T) (*h08Peer, hostModbusMCPProvider, string) {
-	t.Helper()
-	peer := h08ServePeer(t, "127.0.0.1:0")
-	cfg := ebusgateway.DefaultConfig()
-	cfg.ModbusTCPConfig = ebusgateway.ModbusTCPConfig{Enabled: true, Endpoint: peer.endpoint(), DialTimeout: time.Second}
-	bindings, _ := h08OpenBindings(t, cfg, nil)
-	provider := newHostModbusMCPProvider(bindings, cfg.ModbusTCPConfig).(hostModbusTCPMCPProvider)
-	return peer, provider.hostModbusMCPProvider, peer.endpoint()
-}
-
-// h08Quota outlasts the driver's one-second register read quota.
-const h08Quota = 1100 * time.Millisecond
-
-// TestRawReadReachesTheInstanceConnection varies every operand of a register
-// read. The peer records the request it received; the answer holds the words
-// of that range, names no address, and no write is sent.
-func TestRawReadReachesTheInstanceConnection(t *testing.T) {
-	peer, provider, endpoint := h08Reads(t)
-	base := mcp.ModbusRawReadRequest{UnitID: 1, Function: 3, Offset: 40000, Quantity: 2}
-	for _, change := range []func(*mcp.ModbusRawReadRequest){
-		func(*mcp.ModbusRawReadRequest) {},
-		func(r *mcp.ModbusRawReadRequest) { r.UnitID = 2 },
-		func(r *mcp.ModbusRawReadRequest) { r.Function = 4 },
-		func(r *mcp.ModbusRawReadRequest) { r.Offset = 40004 },
-		func(r *mcp.ModbusRawReadRequest) { r.Quantity = 5 },
-	} {
-		request := base
-		change(&request)
-		result, err := provider.RawRead(context.Background(), request)
-		if errors.Is(err, mcp.ErrModbusV1ResourceExhausted) {
-			time.Sleep(h08Quota)
-			result, err = provider.RawRead(context.Background(), request)
-		}
-		if err != nil {
-			t.Fatalf("%+v: %v", request, err)
-		}
-		var sent [6]byte
-		sent[0], sent[1] = request.UnitID, request.Function
-		binary.BigEndian.PutUint16(sent[2:], request.Offset)
-		binary.BigEndian.PutUint16(sent[4:], request.Quantity)
-		peer.mu.Lock()
-		last := peer.last
-		peer.mu.Unlock()
-		start := int(request.Offset) - 40000
-		if last != sent || !slices.Equal(result.Words, peer.image[start:start+int(request.Quantity)]) {
-			t.Fatalf("%+v: the peer received %v, the words are %v", request, last, result.Words)
-		}
-		encoded, err := json.Marshal(result)
-		if err != nil || strings.Contains(string(encoded), strings.TrimPrefix(endpoint, "tcp://")) {
-			t.Fatalf("result %s, %v", encoded, err)
-		}
-	}
-	if peer.writes.Load() != 0 {
-		t.Fatal("a register read sent a write")
-	}
-}
-
-// TestRawReadReportsTheDriverQuota: the driver's quota keeps the resource code
-// of the tool.
-func TestRawReadReportsTheDriverQuota(t *testing.T) {
-	_, provider, _ := h08Reads(t)
-	refusals := make(chan error, 12)
-	for range cap(refusals) {
-		go func() {
-			_, err := provider.RawRead(context.Background(), mcp.ModbusRawReadRequest{UnitID: 1, Function: 3, Offset: 40000, Quantity: 1})
-			refusals <- err
-		}()
-	}
-	exhausted := 0
-	for range cap(refusals) {
-		if err := <-refusals; errors.Is(err, mcp.ErrModbusV1ResourceExhausted) {
-			exhausted++
-		}
-	}
-	if exhausted == 0 || exhausted == cap(refusals) {
-		t.Fatalf("%d of %d concurrent reads met the quota", exhausted, cap(refusals))
-	}
-}
-
-// TestObservationReadsNameTheHeldSample: the observation tool and the
-// photovoltaic tool serve the sample the instance holds, and only for the
-// profile and the sample that name it.
-func TestObservationReadsNameTheHeldSample(t *testing.T) {
-	bindings, _, cfg, asset := h08OpenPV(t)
-	provider := newHostModbusMCPProvider(bindings, cfg.ModbusTCPConfig).(hostModbusTCPMCPProvider)
-	var held mcp.ModbusProfileObservationResult
-	if err := bindings.nativeRead(context.Background(), managedSunSpecID, "read-profile-observation", struct{}{}, &held); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name, profile, sample string
-		known                 bool
-	}{
-		{"held", held.ProfileID, held.SampleID, true}, {"other profile", held.ProfileID + ".other", held.SampleID, false}, {"other sample", held.ProfileID, held.SampleID + "0", false},
-	} {
-		observation, err := provider.ProfileObservation(context.Background(), tc.profile, tc.sample)
-		if (err == nil) != tc.known || tc.known && (observation.ProfileID != tc.profile || observation.SampleID != tc.sample || observation.ObservationJSONB64 == "") {
-			t.Errorf("%s: observation = %+v, %v", tc.name, observation, err)
-		}
-		current, err := provider.SemanticPVCurrent(context.Background(), tc.profile, tc.sample)
-		if (err == nil) != tc.known {
-			t.Errorf("%s: photovoltaic read = %v", tc.name, err)
-		} else if tc.known && (string(current.Data.(hostSemanticCurrent).Snapshot.AssetID) != asset || current.Evaluated == "") {
-			t.Errorf("%s: photovoltaic read = %+v", tc.name, current)
-		}
-	}
-}
-
-// h08IdleEndpoint accepts a connection and sends nothing.
-type h08IdleEndpoint struct{ modbusadapter.Endpoint }
-
-func (h08IdleEndpoint) OpenConnection(conn net.Conn) (modbus.TCPConnectionHandle, error) {
-	return modbus.TCPConnectionHandle{}, conn.Close()
-}
-func (h08IdleEndpoint) Close() error { return nil }
-
-// h08EarlierPublication publishes words the way the gateway did before the
-// driver owned the endpoint.
-func h08EarlierPublication(t *testing.T, words []uint16) semreg.Snapshot {
-	t.Helper()
-	const revision = sunspec.ModelsRevisionV1
-	registry, err := sunspec.NewStandardSunSpecDecoderRegistry(revision)
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan, err := sunspec.NewChainPlan(sunspec.ChainPlanSpec{SchemaRevision: revision, BaseCandidates: []uint16{40000}, Limits: sunspec.ChainLimits{MaxTotalWords: 4096, MaxOccurrences: 32}, DecoderKeys: registry.DecoderKeys()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	chain := sunspec.NewChain(plan)
-	var snapshot sunspec.ChainSnapshot
-	for id := uint64(1); len(snapshot.RawWords()) == 0; id++ {
-		requests := chain.NextRequests()
-		if len(requests) != 1 {
-			t.Fatal("the synthetic chain ended early")
-		}
-		request := requests[0]
-		start, count := int(request.Address())-40000, request.WordCount()
-		view, err := modbusreg.NewLogicalViewSnapshot(modbusreg.LogicalViewRecord{LogicalViewID: id, WireResponseID: id + 100, PhysicalRequestID: id + 200, Endpoint: "fixture", ConnectionID: 4, Transport: modbusreg.TransportTCP,
-			TransportGeneration: 5, UnitID: 1, RequestedFunction: modbusreg.FunctionReadHoldingRegisters, ReceivedFunction: modbusreg.FunctionReadHoldingRegisters, Table: modbusreg.HoldingRegisters, PhysicalOffset: request.Address(), PhysicalWordCount: count,
-			AuthorizationScope: "fixture:comparison", PollGeneration: 1, DeadlineIdentity: 2, LogicalOffset: request.Address(), LogicalWordCount: count, SliceWordCount: count, Words: slices.Clone(words[start : start+int(count)]), WireResponseBytes: []byte{byte(id)}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if snapshot, err = chain.AdmitReplay(request, view); err != nil {
-			t.Fatal(err)
-		}
-	}
-	observation, err := fronius.NewSunSpecQualificationObservation(registry, snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	class, err := modbusadapter.NewSemanticPVClass(newTestSemanticHub(t), true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	adapter, err := modbusadapter.Start(context.Background(), modbusadapter.Config{Enabled: true, Endpoint: modbus.TCPEndpointConfig{Endpoint: "tcp://fixture.example.invalid:502"}, DialTimeout: time.Second, SemanticPV: class},
-		func(context.Context, string, string) (net.Conn, error) {
-			conn, peer := net.Pipe()
-			return conn, peer.Close()
-		}, func(modbus.TCPEndpointConfig) (modbusadapter.Endpoint, error) { return h08IdleEndpoint{}, nil })
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = adapter.Close() })
-	if err := adapter.RecordSunSpecQualificationObservation(observation); err != nil {
-		t.Fatal(err)
-	}
-	current, ok := adapter.SemanticPVCurrentSingle()
-	if !ok {
-		t.Fatal("the earlier publication is unavailable")
-	}
-	return current.Snapshot
-}
-
 // h08Published lists the values of a snapshot by fact and part of the inverter. Each entry
 // holds everything a consumer of the value reads: number, unit or symbol,
 // quality and freshness policy.
@@ -385,23 +215,37 @@ func h08Published(t *testing.T, snapshot semreg.Snapshot) map[string]string {
 }
 
 // TestHostKeepsThePublishedPhotovoltaicValues: every value the gateway
-// published from the same words is published by the host with the same number,
-// unit, quality and freshness policy. The driver may publish more.
+// published from these words before the driver owned the endpoint is published
+// by the host with the same number, unit, quality and freshness policy. The
+// driver may publish more.
 func TestHostKeepsThePublishedPhotovoltaicValues(t *testing.T) {
+	const (
+		quality = `{"assertion":"observed","qualification":"qualified","promotion":"promoted","validity":"good","availability":"available","freshness":"fresh","reasons":[]}`
+		fast    = ` [` + quality + `,{"policy_id":"pv.telemetry.fast.v1","version":"1.0.0","fresh_for_ns":"30000000000","retain_for_ns":"300000000000","max_wall_uncertainty_ns":"0"}]`
+		status  = ` [` + quality + `,{"policy_id":"pv.status.v1","version":"1.0.0","fresh_for_ns":"60000000000","retain_for_ns":"600000000000","max_wall_uncertainty_ns":"0"}]`
+		energy  = ` [` + quality + `,{"policy_id":"pv.accumulator.v1","version":"1.0.0","fresh_for_ns":"900000000000","retain_for_ns":"86400000000000","max_wall_uncertainty_ns":"0"}]`
+	)
 	bindings, _, _, _ := h08OpenPV(t)
 	currents, err := hostSemanticCurrents(context.Background(), bindings.hostTree(), hostPVPack, time.Now())
 	if err != nil || len(currents) != 1 {
 		t.Fatalf("%d host publications: %v", len(currents), err)
 	}
-	earlier, served := h08Published(t, h08EarlierPublication(t, h08Image())), h08Published(t, currents[0].Snapshot)
-	numbers := map[string]bool{}
-	for key := range earlier {
-		if served[key] != earlier[key] {
-			t.Errorf("%s:\n  host    %s\n  earlier %s", key, served[key], earlier[key])
+	served := h08Published(t, currents[0].Snapshot)
+	for key, want := range map[string]string{
+		"pv.ac.current pv.dimension.phase=L1":                "3/2 unit.ampere" + fast,
+		"pv.ac.current pv.dimension.phase=L2":                "5/2 unit.ampere" + fast,
+		"pv.ac.current pv.dimension.phase=L3":                "7/2 unit.ampere" + fast,
+		"pv.ac.voltage pv.dimension.phase=L1":                "461/2 unit.volt" + fast,
+		"pv.ac.voltage pv.dimension.phase=L2":                "463/2 unit.volt" + fast,
+		"pv.ac.voltage pv.dimension.phase=L3":                "465/2 unit.volt" + fast,
+		"pv.ac.aggregate_active_power pv.dimension.inverter": "2469/2 unit.watt" + fast,
+		"pv.ac.frequency pv.dimension.inverter":              "50 unit.hertz" + fast,
+		"pv.energy.generated pv.dimension.system":            "355554000 unit.joule" + energy,
+		"pv.temperature.inverter pv.dimension.inverter":      "6293/20 unit.kelvin" + fast,
+		"pv.status.operating pv.dimension.inverter":          `{"kind":"symbol","symbol":{"namespace":"pv.status.operating","token":"generating","known":true}}` + status,
+	} {
+		if served[key] != want {
+			t.Errorf("%s:\n  host    %s\n  earlier %s", key, served[key], want)
 		}
-		numbers[earlier[key]] = true
-	}
-	if len(earlier) != 11 || len(numbers) != len(earlier) {
-		t.Fatalf("%d earlier values, %d different", len(earlier), len(numbers))
 	}
 }

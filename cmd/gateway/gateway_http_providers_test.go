@@ -140,10 +140,10 @@ func composedSurfaceHTTPParts() (*ebusgateway.Gateway, *graphql.Builder, *graphq
 func TestHTTPProviderCompositionAvailability(t *testing.T) {
 	profiles := gatewayInventoryProfiles(t)
 	// Independent switches cover absent, enabled and partially supplied owners.
-	for mask := 0; mask < 64; mask++ {
+	for mask := 0; mask < 32; mask++ {
 		t.Run(stringMask(mask), func(t *testing.T) {
 			cfg := ebusgateway.DefaultConfig()
-			if mask&32 != 0 {
+			if mask&16 != 0 {
 				cfg.PortalPath = ""
 			}
 			gw := &ebusgateway.Gateway{Registry: registry.NewDeviceRegistry(nil)}
@@ -166,19 +166,12 @@ func TestHTTPProviderCompositionAvailability(t *testing.T) {
 			if mask&8 != 0 {
 				watch = &httpProviderWatch{}
 			}
-			var modbus mcp.ModbusV1Provider
-			if mask&16 != 0 {
-				modbus = batteryMCPProvider()
-			}
-			composed, err := newHTTPControlPlaneProviders(cfg, gw, builder, graphql.NewBroadcastHub(nil), nil, provider, router, modbus, bus, watch, nil, gatewayBuildInfo{ReleaseVersion: "0.7.0"}, nil, nil, nil)
+			composed, err := newHTTPControlPlaneProviders(cfg, gw, builder, graphql.NewBroadcastHub(nil), nil, provider, router, nil, bus, watch, nil, gatewayBuildInfo{ReleaseVersion: "0.7.0"}, nil, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			wanted := map[string]bool{}
 			selected := []string{"semantic_disabled", "runtime_disabled"}
-			if modbus != nil {
-				selected = append(selected, "modbus_production_2")
-			}
 			if provider != nil {
 				selected = append(selected, "eebus_enabled")
 			}

@@ -21,7 +21,6 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
@@ -771,123 +770,7 @@ func (b *managedSidecarBindings) nativeRead(ctx context.Context, id runtimecontr
 	return json.Unmarshal(outcome.Native, out)
 }
 
-// hostModbusMCPProvider backs the Modbus tools of the MCP server with the host.
-// The semantic reads return the host publication; every other read calls the
-// native method of the instance that owns the connection.
-type hostModbusMCPProvider struct {
-	chargerLimitReads
-	bindings *managedSidecarBindings
-	cfg      ebusgateway.ModbusTCPConfig
-}
-
-// hostModbusTCPMCPProvider adds the retained profile tool, which is listed only
-// beside the single-endpoint tools.
-type hostModbusTCPMCPProvider struct {
-	hostModbusMCPProvider
-	chargerProfileReads
-}
-
-func newHostModbusMCPProvider(bindings *managedSidecarBindings, cfg ebusgateway.ModbusTCPConfig) mcp.ModbusV1Provider {
-	provider := hostModbusMCPProvider{chargerLimitReads: chargerLimitReads{bindings}, bindings: bindings, cfg: cfg}
-	if provider.ModbusV1CoreAvailable() {
-		return hostModbusTCPMCPProvider{provider, chargerProfileReads{bindings: bindings, configured: cfg.TeslaGen3HSC.Enabled}}
-	}
-	return provider
-}
-
-var (
-	errModbusHostReadUnavailable = errors.New("the Modbus host instance does not serve this read now")
-	errModbusObservationUnknown  = errors.New("profile observation not found")
-)
-
-// modbusReadQuotaText is the driver's refusal of a register read beyond its
-// quota.
-const modbusReadQuotaText = "the register read quota is exhausted"
-
-func (p hostModbusMCPProvider) RawRead(ctx context.Context, request mcp.ModbusRawReadRequest) (mcp.ModbusRawReadResult, error) {
-	input := struct {
-		UnitID   byte   `json:"unit_id"`
-		Function byte   `json:"function"`
-		Offset   uint16 `json:"offset"`
-		Quantity uint16 `json:"quantity"`
-	}(request)
-	var result mcp.ModbusRawReadResult
-	err := p.bindings.nativeRead(ctx, managedSunSpecID, "read-registers", input, &result)
-	if err != nil {
-		if err.Error() == modbusReadQuotaText {
-			err = mcp.ErrModbusV1ResourceExhausted
-		}
-		return mcp.ModbusRawReadResult{}, err
-	}
-	return result, nil
-}
-
-func (p hostModbusMCPProvider) ProfileObservation(ctx context.Context, profileID, sampleID string) (mcp.ModbusProfileObservationResult, error) {
-	input := struct {
-		SampleID string `json:"sample_id"`
-	}{sampleID}
-	var result mcp.ModbusProfileObservationResult
-	if err := p.bindings.nativeRead(ctx, managedSunSpecID, "read-profile-observation", input, &result); err != nil {
-		return mcp.ModbusProfileObservationResult{}, err
-	}
-	if result.ProfileID != profileID || result.SampleID != sampleID {
-		return mcp.ModbusProfileObservationResult{}, errModbusObservationUnknown
-	}
-	return result, nil
-}
-
-// SemanticPVCurrent returns the current publication of the instance that holds
-// the named observation.
-func (p hostModbusMCPProvider) SemanticPVCurrent(ctx context.Context, profileID, sampleID string) (mcp.SemanticPVCurrentResult, error) {
-	if _, err := p.ProfileObservation(ctx, profileID, sampleID); err != nil {
-		return mcp.SemanticPVCurrentResult{}, err
-	}
-	at := time.Now()
-	current, err := p.current(ctx, hostPVPack, managedSunSpecID, at)
-	if err != nil {
-		return mcp.SemanticPVCurrentResult{}, err
-	}
-	return mcp.SemanticPVCurrentResult{Data: current, Evaluated: at.UTC().Format(time.RFC3339Nano)}, nil
-}
-
-func (p hostModbusMCPProvider) TeslaGen3EVSESemanticCurrent(ctx context.Context) (any, error) {
-	return p.current(ctx, hostEVSEPack, managedChargerID, time.Now())
-}
-
-// current is the publication of one instance.
-func (p hostModbusMCPProvider) current(ctx context.Context, pack contributionv1.PackRef, id runtimecontrol.DriverID, at time.Time) (hostSemanticCurrent, error) {
-	currents, err := hostSemanticCurrents(ctx, p.bindings.hostTree(), pack, at, managedInstanceAsset(id))
-	if err != nil {
-		return hostSemanticCurrent{}, err
-	}
-	if len(currents) != 1 {
-		return hostSemanticCurrent{}, errHostSemanticUnavailable
-	}
-	return currents[0], nil
-}
-
-// ModbusV1CoreAvailable reports the v1 slot: the single-endpoint tools address
-// only that instance.
-func (p hostModbusMCPProvider) ModbusV1CoreAvailable() bool {
-	return modbusTCPV1SlotConfigured(p.cfg)
-}
-
-func (p hostModbusMCPProvider) GrowattStoragePortalAvailable() bool {
-	return p.cfg.GrowattBMSRS485.Enabled
-}
-
-func (p hostModbusMCPProvider) ModbusV1OptionalToolAvailable(tool string) bool {
-	if p.huaweiStatusTool(tool) {
-		return true
-	}
-	switch tool {
-	case mcp.GrowattBMSRS485V202StatusGetTool, mcp.SemanticV1GrowattStorageCurrentGetTool:
-		return p.cfg.GrowattBMSRS485.Enabled
-	case mcp.TeslaGen3EVSECurrentLimitV1GetTool, mcp.SemanticV1EVSECurrentGetTool:
-		return p.cfg.TeslaGen3HSC.Enabled
-	}
-	return false
-}
+var errModbusHostReadUnavailable = errors.New("the Modbus host instance does not serve this read now")
 
 func (b *managedSidecarBindings) observeTransports(ctx context.Context, cfg ebusgateway.Config, store *ebusgateway.BusObservabilityStore) func() {
 	watchCtx, cancel := context.WithCancel(ctx)

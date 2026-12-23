@@ -20,7 +20,6 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticview"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/portal"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/catalogv1"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
@@ -794,45 +793,13 @@ func TestPortalCatalogHandlerRejectsRegistryChangeDuringCapture(t *testing.T) {
 	}
 }
 
-// characterizationMCPCall returns the exact JSON-RPC response body.
-func characterizationMCPCall(t *testing.T, handler http.Handler, tool string, arguments string) []byte {
-	t.Helper()
-	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + tool + `","arguments":` + arguments + `}}`
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(body)))
-	if response.Code != http.StatusOK || bytes.Contains(response.Body.Bytes(), []byte(`"isError":true`)) {
-		t.Fatalf("MCP %s status=%d body=%s", tool, response.Code, response.Body.String())
-	}
-	return response.Body.Bytes()
-}
-
-// The photovoltaic publication of the host reaches the MCP tool, the Portal
+// The photovoltaic publication of the host reaches the Portal
 // source and the metrics scrape under the asset the host stamped.
 func TestHostPhotovoltaicReachesEveryConsumer(t *testing.T) {
-	bindings, contributions, cfg, asset := h08OpenPV(t)
+	bindings, contributions, _, asset := h08OpenPV(t)
 	if want := string(gatewayInstanceAsset(driver.DriverKind(managedHostKind()), driver.InstanceKey(managedSunSpecID))); asset != want {
 		t.Fatalf("asset = %s; want the host asset %s", asset, want)
 	}
-	server, err := mcp.NewServer(emptyMCPRegistry{}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mcp.RegisterModbusV1Tools(server, newHostModbusMCPProvider(bindings, cfg.ModbusTCPConfig))
-	var held struct {
-		ProfileID string `json:"profile_id"`
-		SampleID  string `json:"sample_id"`
-	}
-	if err := bindings.nativeRead(context.Background(), managedSunSpecID, "read-profile-observation", struct{}{}, &held); err != nil {
-		t.Fatal(err)
-	}
-	arguments, err := json.Marshal(held)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if body := characterizationMCPCall(t, server.Handler(), mcp.SemanticV1PVCurrentGetTool, string(arguments)); !bytes.Contains(body, []byte(asset)) || !bytes.Contains(body, []byte("pv.ac.power")) {
-		t.Fatalf("MCP photovoltaic read = %s", body)
-	}
-
 	source := newGatewayPortalCatalogSource(contributions).(*gatewayPortalCatalogSource)
 	at := time.Now()
 	resources, _, diagnostics, err := source.CaptureDiagnostics(at)

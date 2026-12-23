@@ -92,9 +92,7 @@ func toolNamespacePlanDispatched() []string {
 		toolVaillantB503ServiceHistoryGetName,
 		toolVaillantB503LiveMonitorName,
 		toolVaillantB503LiveSessionGetName,
-		ModbusV1RawReadTool,
-		ModbusV1ProfileObservationGetTool,
-		SemanticV1PVCurrentGetTool,
+		OutBackAXSV1StatusGetTool,
 		eebusV1RuntimeStatusTool,
 		eebusV1ServicesListTool,
 		eebusV1ServicesGetTool,
@@ -255,7 +253,7 @@ func TestToolNamespacePlanRejectsDeviations(t *testing.T) {
 		},
 		"dispatched_helper_constant_unregistered": func() (map[string]bool, []string, []toolNamespacePlanRow) {
 			r := cloneRegistered()
-			delete(r, ModbusV1RawReadTool)
+			delete(r, OutBackAXSV1StatusGetTool)
 			return r, dispatched, rows
 		},
 		"row_missing": func() (map[string]bool, []string, []toolNamespacePlanRow) {

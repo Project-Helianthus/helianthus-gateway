@@ -1648,30 +1648,9 @@ class PortalShell extends HTMLElement {
       });
     });
     this.bindExplorerEvents();
-    const rawRead = this.querySelector('[data-role="modbus-raw-read"]');
-    if (rawRead) rawRead.addEventListener("click", () => this.readRawModbus());
     this.bindL7CatalogEvents();
     this.bindVaillantB503Events();
 	this.bindEEBusAdminEvents();
-  }
-
-  async readRawModbus() {
-    const output = this.querySelector('[data-role="modbus-raw-output"]');
-    const unit = Number(this.querySelector('[data-role="modbus-unit"]')?.value);
-    const func = Number(this.querySelector('[data-role="modbus-function"]')?.value);
-    const offset = Number(this.querySelector('[data-role="modbus-offset"]')?.value);
-    const quantity = Number(this.querySelector('[data-role="modbus-quantity"]')?.value);
-    if (!output || !this._capabilityRawModbus || !Number.isInteger(unit) || unit < 1 || unit > 247 || ![3, 4].includes(func) || !Number.isInteger(offset) || offset < 0 || offset > 65535 || !Number.isInteger(quantity) || quantity < 1 || quantity > 125 || offset + quantity > 65536) {
-      if (output) output.textContent = "Invalid raw read bounds";
-      return;
-    }
-    try {
-      const response = await fetch("api/v1/explorer/modbus/raw-read", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ unit_id: unit, function: func, offset, quantity }) });
-      if (!response.ok) throw new Error("raw read failed");
-      output.textContent = JSON.stringify(await response.json(), null, 2);
-    } catch {
-      output.textContent = "Raw read unavailable";
-    }
   }
 
   async refreshPV() {
@@ -1685,14 +1664,11 @@ class PortalShell extends HTMLElement {
     }
   }
 
-  applyPVModbusCapabilityState(capabilities) {
+  applyPVCapabilityState(capabilities) {
     const cap = capabilities || {};
     this._capabilitySemanticPV = Boolean(cap.semantic_pv);
-    this._capabilityRawModbus = Boolean(cap.modbus_raw_read);
     const pvPanel = this.querySelector('[data-role="pv-panel"]');
-    const rawPanel = this.querySelector('[data-role="modbus-raw-panel"]');
     if (pvPanel) pvPanel.hidden = !this._capabilitySemanticPV;
-    if (rawPanel) rawPanel.hidden = !this._capabilityRawModbus;
     if (!this._capabilitySemanticPV && this.pvInterval) {
       clearInterval(this.pvInterval);
       this.pvInterval = undefined;
@@ -2036,7 +2012,7 @@ class PortalShell extends HTMLElement {
 	  this.setNavState("portal-catalog", Boolean(this._portalCatalogEndpoint));
 	  this.setPortalCatalogRefreshState(Boolean(this._portalCatalogEndpoint));
 	  void this.refreshPortalCatalog(this._portalCatalogEndpoint, lifecycleToken, lifecycleAbort);
-	  this.applyPVModbusCapabilityState(capabilities);
+	  this.applyPVCapabilityState(capabilities);
       if (this._capabilitySemanticPV) {
         await this.refreshPV();
         if (this.pvInterval) clearInterval(this.pvInterval);
@@ -2213,7 +2189,7 @@ class PortalShell extends HTMLElement {
     this.setNavState("semantic", cap.semantic || cap.semantic_pv);
     this.setNavState("bus", cap.bus_observability);
     this.setNavState("projection", cap.projection);
-    this.setNavState("explorer", cap.explorer || cap.modbus_raw_read);
+    this.setNavState("explorer", cap.explorer);
     this.setNavState("adapter", cap.semantic);
     this.setNavState("timeline", cap.timeline || cap.provenance);
     this.setNavState("snapshots", cap.snapshots || cap.snapshot_diff);
@@ -4705,17 +4681,6 @@ class PortalShell extends HTMLElement {
                   <button class="button" data-role="explorer-quick-read" type="button">Read</button>
                   <span class="muted-inline" data-role="explorer-quick-result"></span>
                 </div>
-              </div>
-              <div data-role="modbus-raw-panel" hidden>
-                <h3>Raw Modbus</h3>
-                <div class="explorer-row">
-                  <label class="explorer-label">Unit <input class="search explorer-input" data-role="modbus-unit" value="1" inputmode="numeric" /></label>
-                  <label class="explorer-label">Function <select class="select" data-role="modbus-function"><option value="3">FC03</option><option value="4">FC04</option></select></label>
-                  <label class="explorer-label">Offset <input class="search explorer-input" data-role="modbus-offset" value="0" inputmode="numeric" /></label>
-                  <label class="explorer-label">Quantity <input class="search explorer-input" data-role="modbus-quantity" value="1" inputmode="numeric" /></label>
-                  <button class="button" data-role="modbus-raw-read" type="button">Read</button>
-                </div>
-                <pre class="pv-output" data-role="modbus-raw-output">Raw diagnostics unavailable</pre>
               </div>
             </section>
             <section id="section-adapter" class="registry-preview">

@@ -14,7 +14,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Project-Helianthus/helianthus-ebusreg/registry"
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
@@ -110,46 +109,6 @@ func gatewayInventoryEqual(got, want []string) error {
 
 func TestMCPInventoryRegistrationCoverage(t *testing.T) {
 	profiles := gatewayInventoryProfiles(t)
-	// Exercise every optional availability branch with all option combinations.
-	optional := map[int][]string{
-		2: {mcp.GrowattBMSRS485V202StatusGetTool, mcp.SemanticV1GrowattStorageCurrentGetTool},
-		4: {mcp.TeslaGen3EVSECurrentLimitV1GetTool, mcp.SemanticV1EVSECurrentGetTool},
-	}
-	for mask := 0; mask < 8; mask++ {
-		t.Run(fmt.Sprintf("owners_%d", mask), func(t *testing.T) {
-			var cfg ebusgateway.ModbusTCPConfig
-			if mask&1 != 0 {
-				cfg.Enabled, cfg.Endpoint, cfg.DialTimeout = true, h08EndpointA, time.Second
-			}
-			if mask&2 != 0 {
-				cfg.GrowattBMSRS485 = growattProductionConfig()
-			}
-			if mask&4 != 0 {
-				cfg.TeslaGen3HSC = teslaRetainedConfig()
-			}
-			provider := newHostModbusMCPProvider(nil, cfg)
-			optionalTools := provider.(interface{ ModbusV1OptionalToolAvailable(string) bool })
-			for bit, names := range optional {
-				for _, name := range names {
-					if optionalTools.ModbusV1OptionalToolAvailable(name) != (mask&bit != 0) {
-						t.Fatal("availability branch differs", name)
-					}
-				}
-			}
-			if optionalTools.ModbusV1OptionalToolAvailable("unknown") {
-				t.Fatal("unknown optional tool admitted")
-			}
-			server, err := mcp.NewServer(registry.NewDeviceRegistry(nil), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			mcp.RegisterModbusV1Tools(server, provider)
-			want := profiles[fmt.Sprintf("modbus_production_%d", mask)]
-			if err := gatewayInventoryEqual(gatewayInventoryNames(t, server), want); err != nil {
-				t.Fatal(err)
-			}
-		})
-	}
 	t.Run("ordinary_composition_without_eebus", func(t *testing.T) {
 		gw := &ebusgateway.Gateway{Registry: registry.NewDeviceRegistry(nil)}
 		_, _, _, server, err := newHTTPControlPlaneSemanticHandlers(gw, graphql.NewBuilder(gw.Registry, nil), graphql.NewBroadcastHub(nil), newGatewaySemanticSnapshotProvider(nil))
@@ -213,7 +172,7 @@ func inventoryRegistrationCallCoverage(t *testing.T) {
 		"vaillant_b503_wiring.go":          {"installVaillantB503": {"RegisterVaillantB503Tools"}},
 		"semantic_snapshot_provider.go":    {"newHTTPControlPlaneSemanticHandlers": {"NewServer", "RegisterSemanticSnapshotTool"}},
 		"../../mcp/server_construction.go": {"NewServer": {"defaultServerTools", "RegisterEbusStandardTools"}},
-		"../../mcp/modbus_v1.go":           {"RegisterModbusV1Tools": {"registerTeslaFC100SummaryV1Tool", "registerTeslaHSCV1Tool", "registerTeslaWCVitalsV1Tool", "registerGrowattProtocolIIV1Tool", "registerOutBackAXSV1Tool", "registerFroniusSunSpecV1Tool", "registerHuaweiEMMAV1Tool", "registerHuaweiSmartLoggerV1Tool", "registerHuaweiSDongleV1Tool", "registerTeslaGen3EVSECurrentLimitV1Tool", "registerGrowattBMSRS485V202Tool", "registerGrowattStorageSemanticTool", "registerTeslaGen3EVSESemanticTool"}},
+		"../../mcp/modbus_v1.go":           {"RegisterModbusV1Tools": {"registerOutBackAXSV1Tool"}},
 	}
 	for file, functions := range matrix {
 		tree, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)

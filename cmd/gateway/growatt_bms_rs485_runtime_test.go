@@ -18,8 +18,6 @@ import (
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
-	"github.com/Project-Helianthus/helianthus-gateway/portal"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
@@ -30,12 +28,6 @@ func growattProductionConfig() ebusgateway.GrowattBMSRS485Config {
 		SerialPath: "/dev/fixture", Baud: 9600, Parity: "even", StopBits: 1,
 		ResponseTimeout: time.Second, MaxResponseDelay: 100 * time.Millisecond, MaxQuiescence: 200 * time.Millisecond,
 	}
-}
-
-// batteryMCPProvider is the Modbus tool provider of a configuration that
-// enables only the battery block.
-func batteryMCPProvider() mcp.ModbusV1Provider {
-	return newHostModbusMCPProvider(nil, ebusgateway.ModbusTCPConfig{GrowattBMSRS485: growattProductionConfig()})
 }
 
 // TestH08BatteryRecordCarriesEveryOption varies every connection field of the
@@ -89,44 +81,6 @@ func TestSemanticPrometheusDomainsFollowEnabledConfiguration(t *testing.T) {
 		if domains := bindings.semanticMetrics(cfg, at); len(domains) != 1 || domains[0].Name != name || domains[0].Available {
 			t.Fatalf("%s startup outage was not represented as unavailable: %#v", name, domains)
 		}
-	}
-}
-
-// The raw Portal route exists only beside the single-endpoint tools.
-func TestPortalRawModbusUsesOnlyTCPAvailableComposition(t *testing.T) {
-	endpoint := ebusgateway.ModbusTCPConfig{Enabled: true, Endpoint: h08EndpointA, DialTimeout: time.Second}
-	both := endpoint
-	both.GrowattBMSRS485 = growattProductionConfig()
-	for name, provider := range map[string]mcp.ModbusV1Provider{
-		"disabled": newHostModbusMCPProvider(nil, ebusgateway.ModbusTCPConfig{}),
-		"tcp-only": newHostModbusMCPProvider(nil, endpoint),
-		"bms-only": batteryMCPProvider(),
-		"tcp-bms":  newHostModbusMCPProvider(nil, both),
-	} {
-		t.Run(name, func(t *testing.T) {
-			portalProvider := portalTCPModbusProvider(provider)
-			wantTCP := name == "tcp-only" || name == "tcp-bms"
-			if (portalProvider != nil) != wantTCP {
-				t.Fatalf("portal provider=%T; want TCP=%t", portalProvider, wantTCP)
-			}
-			handler := portal.NewHandler(portal.Options{RawModbusEnabled: true, ModbusProvider: portalProvider})
-			bootstrap := httptest.NewRecorder()
-			handler.ServeHTTP(bootstrap, httptest.NewRequest(http.MethodGet, "/api/v1/bootstrap", nil))
-			var payload struct {
-				Capabilities map[string]any `json:"capabilities"`
-			}
-			if err := json.Unmarshal(bootstrap.Body.Bytes(), &payload); err != nil {
-				t.Fatal(err)
-			}
-			if got := payload.Capabilities["modbus_raw_read"]; got != wantTCP {
-				t.Fatalf("bootstrap capability=%#v", got)
-			}
-			raw := httptest.NewRecorder()
-			handler.ServeHTTP(raw, httptest.NewRequest(http.MethodPost, "/api/v1/explorer/modbus/raw-read", nil))
-			if wantTCP && raw.Code != http.StatusUnsupportedMediaType || !wantTCP && raw.Code != http.StatusNotFound {
-				t.Fatalf("raw route status=%d wantTCP=%t", raw.Code, wantTCP)
-			}
-		})
 	}
 }
 
@@ -202,13 +156,6 @@ func scriptedBindings(t *testing.T, drivers *scriptedDrivers, ids ...runtimecont
 	return bindings
 }
 
-// scriptedAnswer gives one method that returns the current value of answer.
-func scriptedAnswer(method string, answer *atomic.Value) map[string]scriptedMethod {
-	return map[string]scriptedMethod{method: func(context.Context, driver.Session, []byte) ([]byte, error) {
-		return []byte(answer.Load().(string)), nil
-	}}
-}
-
 // publishBatteryPack publishes one pack with its service and read capability.
 func publishBatteryPack(ctx context.Context, session driver.Session) error {
 	tx, err := session.Publisher().Begin(ctx)
@@ -255,8 +202,8 @@ func batteryObservation(qualified bool) string {
 }
 
 // TestBatteryReadsObserveTheBatteryFirst: the driver reads the battery only on
-// request, so the status tool, the storage tool and the machine read of the
-// battery asset each ask for one observation, and return nothing without one.
+// request, so the machine read of the battery asset asks for one observation,
+// and returns nothing without one.
 func TestBatteryReadsObserveTheBatteryFirst(t *testing.T) {
 	var mu sync.Mutex
 	observed, published, answer, failure := 0, false, batteryObservation(true), error(nil)
@@ -281,7 +228,6 @@ func TestBatteryReadsObserveTheBatteryFirst(t *testing.T) {
 		},
 	}}}
 	bindings := scriptedBindings(t, drivers, managedGrowattID)
-	provider := newHostModbusMCPProvider(bindings, ebusgateway.ModbusTCPConfig{GrowattBMSRS485: growattProductionConfig()}).(hostModbusMCPProvider)
 	expect := func(want int) {
 		t.Helper()
 		mu.Lock()
@@ -293,33 +239,14 @@ func TestBatteryReadsObserveTheBatteryFirst(t *testing.T) {
 	ctx := context.Background()
 	asset := string(managedInstanceAsset(managedGrowattID))
 
-	current, err := provider.GrowattStorageSemanticCurrent(ctx)
-	if err != nil || string(current.(hostSemanticCurrent).Snapshot.AssetID) != asset {
-		t.Fatalf("storage current = %+v, %v", current, err)
-	}
-	expect(1)
 	if raw, ok := bindings.batteryCurrentRead(ctx, asset); !ok || !strings.Contains(string(raw), asset) {
 		t.Fatalf("machine storage read = %s, %t", raw, ok)
 	}
-	expect(2)
+	expect(1)
 	if raw, ok := bindings.batteryCurrentRead(ctx, "asset:other"); ok {
 		t.Fatalf("another asset returned %s", raw)
 	}
-	expect(2)
-
-	server, err := mcp.NewServer(emptyMCPRegistry{}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mcp.RegisterModbusV1Tools(server, provider)
-	body := string(characterizationMCPCall(t, server.Handler(), mcp.GrowattBMSRS485V202StatusGetTool, `{}`))
-	for _, want := range []string{`\"unit_id\":9`, `\"mcu_software_version\":\"1.2\"`, `\"bms_company\":4`, `\"operating_state\":\"charging\"`, `\"soc_percent\":75`, `\"pack_voltage_volts\":52`,
-		`\"pack_current_amps\":-1`, `\"temperature_celsius\":25`, `\"cumulative_charge_amp_hours\":0.5`, `\"cumulative_discharge_amp_hours\":0.6`, `\"data_timestamp\":\"2027-01-15T08:00:00.000000123Z\"`} {
-		if !strings.Contains(body, want) {
-			t.Errorf("status lacks %s: %s", want, body)
-		}
-	}
-	expect(3)
+	expect(1)
 
 	for name, refuse := range map[string]func(){
 		"unqualified": func() { answer = batteryObservation(false) },
@@ -329,17 +256,11 @@ func TestBatteryReadsObserveTheBatteryFirst(t *testing.T) {
 		answer, failure = batteryObservation(true), nil
 		refuse()
 		mu.Unlock()
-		if _, err := provider.GrowattStorageSemanticCurrent(ctx); err == nil || failure != nil && err.Error() != failure.Error() {
-			t.Errorf("%s: storage current error = %v", name, err)
-		}
 		if _, ok := bindings.batteryCurrentRead(ctx, asset); ok {
 			t.Errorf("%s: the machine read served an older value", name)
 		}
-		if _, err := provider.GrowattBMSRS485V202(ctx); err == nil {
-			t.Errorf("%s: the status tool served a value", name)
-		}
 	}
-	expect(9)
+	expect(3)
 }
 
 // TestPortalStorageConfigurationReachesTheBattery takes a Portal storage

@@ -267,7 +267,7 @@ class WorkflowTests(unittest.TestCase):
             "python3 -m pip install -r requirements-lint.txt",
             "python3 -m pytest tests/test_metrics_inventory_docs.py tests/test_naming_contract.py tests/test_dispatch_documentation.py tests/test_rename_underscore_packages.py -q -p no:cacheprovider",
             'GOMODCACHE="$(go env GOMODCACHE)" python3 ' + profile_script,
-            "GOWORK=off go test -race -count=1 ./internal/modbusadapter ./m2mgraphql ./mcp ./portal ./cmd/gateway -run 'TestPVPublication|TestAdapterPublishesOneSemRegPVProjection|TestSemanticPV|TestPortalPV|TestM2MGraphQLRuntime'",
+            "GOWORK=off go test -race -count=1 ./m2mgraphql ./portal ./cmd/gateway -run 'TestSemanticPV|TestPortalPV|TestM2MGraphQLRuntime'",
             "python3 scripts/passive_canary_verifier_test.py",
             "python3 scripts/source_selection_m4_gate_test.py",
             "python3 scripts/transport_gate_test.py",

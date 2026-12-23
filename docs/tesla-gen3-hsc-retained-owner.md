@@ -57,18 +57,16 @@ restores one retry.
 
 Accepted records feed the existing read-only surfaces:
 
-- MCP `modbus_v1_tesla_gen3_evse_current_limit_get` for native records;
-- MCP `semantic_v1_evse_current_get` for the evaluated SemReg view;
+- the driver namespace methods `read-current-limits` and `read-charger-status`,
+  called through MCP `driver_method_call`, for native records;
+- MCP `semantic_v1_snapshot_get` for the published SemReg view;
 - authenticated mTLS GraphQL `SemanticEVSECurrent` for the same detached SemReg
   publication;
 - the EVSE domain on the configured semantic Prometheus listener, evaluated at
   the scrape instant from that same detached publication.
 
-The two Tesla MCP tools are registered from the retained-owner capability even
-when the unrelated Modbus TCP core is disabled. That composition does not
-register TCP raw/profile tools or Growatt tools; Growatt native, semantic, and
-Portal availability remain conditional on a successfully started Growatt
-runtime.
+The charger instance and its namespace methods are present while the block is
+configured, also when the Modbus TCP block is disabled.
 
 Reads access retained memory only. They cannot ingest a record, open an
 endpoint, activate a profile, construct a request, retry, recover, or write. A

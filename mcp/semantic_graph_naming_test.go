@@ -16,32 +16,7 @@ func forbiddenSemanticGraphName(name string) bool {
 	}
 }
 
-// API-4: only the three current family reads remain until the follow-up to
-// #1742 moves them. Take the exact storage name from its isolated, storage-only
-// production profile in the committed inventory, not the live registrations.
-func semanticGraphFamilyRemainder(t *testing.T) map[string]bool {
-	t.Helper()
-	var storage string
-	for _, row := range inventoryRead(t).Rows {
-		if row.Surface != "ordinary" || !strings.HasSuffix(row.Profile, "_production_2") || !strings.HasPrefix(row.Name, "semantic_v1_") {
-			continue
-		}
-		if storage != "" {
-			t.Fatalf("API-4: storage-only inventory has multiple semantic reads: %q and %q", storage, row.Name)
-		}
-		storage = row.Name
-	}
-	if !strings.HasPrefix(storage, "semantic_v1_storage_") || !strings.HasSuffix(storage, "_current_get") {
-		t.Fatalf("API-4: storage-only inventory is missing its current read: %q", storage)
-	}
-	return map[string]bool{
-		"semantic_v1_pv_current_get":   true,
-		storage:                        true,
-		"semantic_v1_evse_current_get": true,
-	}
-}
-
-func checkSemanticGraphToolName(name string, familyRemainder map[string]bool) error {
+func checkSemanticGraphToolName(name string) error {
 	local, semantic := strings.CutPrefix(name, "semantic_")
 	if !semantic {
 		return nil
@@ -50,9 +25,6 @@ func checkSemanticGraphToolName(name string, familyRemainder map[string]bool) er
 		if forbiddenSemanticGraphName(word) {
 			return fmt.Errorf("API-1: forbidden tool name %q", name)
 		}
-	}
-	if familyRemainder[name] {
-		return nil
 	}
 	switch name {
 	case "semantic_v1_resources_list", "semantic_v1_traverse", "semantic_v1_lens_get", "semantic_v1_catalog_get", "semantic_v1_snapshot_get":
@@ -158,7 +130,6 @@ func semanticGraphNamingResult(t *testing.T, s *Server, tool string, args json.R
 }
 
 func TestSemanticGraphNaming(t *testing.T) {
-	familyRemainder := semanticGraphFamilyRemainder(t)
 	t.Run("tools_list", func(t *testing.T) {
 		for _, profile := range inventoryProfiles() {
 			t.Run(profile.name, func(t *testing.T) {
@@ -171,7 +142,7 @@ func TestSemanticGraphNaming(t *testing.T) {
 					if !strings.HasPrefix(tool.Name, "semantic_") {
 						continue
 					}
-					if err := checkSemanticGraphToolName(tool.Name, familyRemainder); err != nil {
+					if err := checkSemanticGraphToolName(tool.Name); err != nil {
 						t.Error(err)
 					}
 					if err := checkSemanticGraphArgumentNames(tool.Name, "arguments", tool.InputSchema); err != nil {
@@ -195,7 +166,6 @@ func TestSemanticGraphNaming(t *testing.T) {
 
 func TestSemanticGraphNamingRejectsInjections(t *testing.T) {
 	server := semanticGraphNamingServer(t)
-	familyRemainder := semanticGraphFamilyRemainder(t)
 	// Register the synthetic names on this test server and inspect tools/list,
 	// exactly as for real registrations.
 	injected := map[string]string{
@@ -213,7 +183,7 @@ func TestSemanticGraphNamingRejectsInjections(t *testing.T) {
 	for _, tool := range inventoryTools(t, server, inventoryProfile{}) {
 		if rule, ok := injected[tool.Name]; ok {
 			t.Run(tool.Name, func(t *testing.T) {
-				err := checkSemanticGraphToolName(tool.Name, familyRemainder)
+				err := checkSemanticGraphToolName(tool.Name)
 				if err == nil || !strings.HasPrefix(err.Error(), rule+":") {
 					t.Fatalf("%s: got %v, want %s rejection", tool.Name, err, rule)
 				}

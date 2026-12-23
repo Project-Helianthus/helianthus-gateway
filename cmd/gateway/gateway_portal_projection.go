@@ -1,20 +1,12 @@
 package main
 
 import (
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/portal"
 )
-
-func auditNumber(value *uint64) string {
-	if value == nil {
-		return "-"
-	}
-	return strconv.FormatUint(*value, 10)
-}
 
 func portalFM5Interpretation(provider graphql.SemanticProvider) graphql.Fm5Interpretation {
 	if provider == nil {

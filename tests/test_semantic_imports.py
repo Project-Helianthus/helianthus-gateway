@@ -618,8 +618,10 @@ class BoundaryCheckTest(unittest.TestCase):
         self.assertEqual(0, self.cli(root).returncode)
 
     def test_python_rewrite_tables_fail_on_unledgered_family_keys(self):
-        text = (ROOT / ADOPT).read_text(encoding="utf-8")
-        root = self.install(self.tree({ADOPT: text}), self.rows_for({ADOPT}))
+        text = ('RENAMED: dict[str, tuple[tuple[str, str], ...]] = {\n    "fixturefamily": (("Old", "New"),),\n}\n'
+                'QUALIFIER_ONLY: dict[str, tuple[str, ...]] = {\n    "fixtureother": ("Name",),\n}\n')
+        root = self.tree({ADOPT: text})
+        self.install(root, boundary.build_ledger(root))
         self.assertEqual(0, self.cli(root).returncode)
         for header in ("RENAMED: dict[str, tuple[tuple[str, str], ...]] = {",
                        "QUALIFIER_ONLY: dict[str, tuple[str, ...]] = {"):
@@ -630,7 +632,7 @@ class BoundaryCheckTest(unittest.TestCase):
                 self.assertEqual(1, result.returncode)
                 self.assertIn(ADOPT, result.stderr)
                 self.assertIn("fixturebrand", result.stderr)
-        renamed = text.replace('"growatt": (', '"growattx": (', 1)
+        renamed = text.replace('"fixturefamily": (', '"fixturefamilyx": (', 1)
         (root / ADOPT).write_text(renamed, encoding="utf-8")
         self.assertEqual(1, self.cli(root).returncode)
         self.install(root, boundary.build_ledger(root))

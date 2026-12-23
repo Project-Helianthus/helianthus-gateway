@@ -64,7 +64,6 @@ func toolClassificationPolicy() map[string]toolClass {
 		toolVaillantB503ServiceHistoryGetName: toolClassCoreStable,
 		toolVaillantB503LiveMonitorName:       toolClassCoreStable,
 		toolVaillantB503LiveSessionGetName:    toolClassCoreStable,
-		GrowattProtocolIIV1IdentityGetTool:    toolClassCoreStable,
 		// G5 runtime lifecycle host tools (#1227, D4): ordinary MCP, no
 		// experimental namespace. Classification is per-tool maturity and
 		// implies no GraphQL face; D4 adds no lifecycle GraphQL surface.
@@ -112,7 +111,6 @@ func TestToolClassificationPolicy(t *testing.T) {
 	testInstallB503ForClassification(server)
 	server.SetBusObservabilityProvider(&testBusObservabilityProvider{snapshot: BusObservabilitySnapshot{}})
 	server.SetIdentificationEvidenceProvider(testIdentificationEvidenceProvider{})
-	registerGrowattProtocolIIV1Tool(server, &growattProtocolIIV1FixtureProvider{modbusV1FixtureProvider: &modbusV1FixtureProvider{}})
 	if err := server.RegisterEEBusV1CommandRouter(&issue749TypedRouter{}); err != nil {
 		t.Fatalf("RegisterEEBusV1CommandRouter error = %v", err)
 	}

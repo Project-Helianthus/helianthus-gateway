@@ -16,7 +16,6 @@ import (
 	"unicode/utf8"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/modbusadapter"
 )
 
 // Configuration v2 of the Modbus multi-endpoint runtime contract: one closed,
@@ -449,7 +448,7 @@ func normalizeModbusTCPEndpoint(endpoint string) (string, error) {
 			}
 		}
 	}
-	if err := modbusadapter.ValidateTCPEndpoint(endpoint); err != nil {
+	if err := ValidateTCPEndpoint(endpoint); err != nil {
 		return "", errInvalidModbusTCPEndpoint
 	}
 	return "tcp://" + host + ":" + strconv.Itoa(port), nil
