@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/Project-Helianthus/helianthus-canbusreg v0.0.0-20261215152211-d5f9d4a0f521
-	github.com/Project-Helianthus/helianthus-ebusgo v0.5.1-0.20261223082205-941d434a808e
+	github.com/Project-Helianthus/helianthus-ebusgo v0.5.1-0.20261223045851-748934c9cba3
 	github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261223152914-965b7cd3691d
 	github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261222235014-45bf2390971f
 	github.com/Project-Helianthus/helianthus-matterreg v0.0.0-20261203223924-f1f4fa0e0470

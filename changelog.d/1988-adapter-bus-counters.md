@@ -16,3 +16,5 @@ A family without a sample still has its `HELP` and `TYPE` lines. The `helianthus
 The hardware run sheets, the candidate handoff, the matrix pages and the acceptance catalog name the matrix runner `cmd/matrix-runner` and its smoke command in `helianthus-ebusgo`. The run sheet no longer requires an 88-case report, and the `AD10` proxy-side baseline that only its cases could produce is removed with it.
 
 The new driver pin also changes results in the driver's namespace: `vaillant_errors`, `vaillant_error_history`, `vaillant_service_history` and `vaillant_errors_history` now give the `category` of each entry and, where the record selects one, its `state`. The B503 MCP tools do not give these members.
+
+The driver now also reads an indexed history reply of eight bytes (the category form). The B503 MCP history tools and GraphQL history queries have no member for its code, so they report such a record as `DECODE_FAILED`, as before; a history list ends at the first such record. The driver's namespace serves the record with its code.

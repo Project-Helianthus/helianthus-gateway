@@ -8,6 +8,17 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 )
 
+// The driver reads an eight-byte history record into its Entry member only. The
+// MCP and GraphQL history types have no member for it, so they refuse the record.
+const b503CategoryRecordMessage = "b503mcp: history record has the category form, which has no slots"
+
+func b503SlotsError(slots []*int) error {
+	if slots == nil {
+		return publicB503Error("DECODE_FAILED", b503CategoryRecordMessage)
+	}
+	return nil
+}
+
 type b503GraphQLProvider struct {
 	operations mcp.B503Operations
 }
@@ -46,7 +57,7 @@ func newB503GraphQLProvider() *b503GraphQLProvider {
 			if err != nil {
 				return mcp.VaillantB503HistoryRecord{}, b503ReadError(err.Code, err.Message)
 			}
-			return mcp.VaillantB503HistoryRecord{Index: value.Index, FirstActiveError: value.FirstActiveError, Slots: value.Slots}, nil
+			return mcp.VaillantB503HistoryRecord{Index: value.Index, FirstActiveError: value.FirstActiveError, Slots: value.Slots}, b503SlotsError(value.Slots)
 		},
 		ServiceHistory: func(ctx context.Context, target byte, index *byte) (mcp.VaillantB503HistoryRecord, error) {
 			if factory == nil {
@@ -56,7 +67,7 @@ func newB503GraphQLProvider() *b503GraphQLProvider {
 			if err != nil {
 				return mcp.VaillantB503HistoryRecord{}, b503ReadError(err.Code, err.Message)
 			}
-			return mcp.VaillantB503HistoryRecord{Index: value.Index, FirstActiveError: value.FirstActiveError, Slots: value.Slots}, nil
+			return mcp.VaillantB503HistoryRecord{Index: value.Index, FirstActiveError: value.FirstActiveError, Slots: value.Slots}, b503SlotsError(value.Slots)
 		},
 		ErrorsHistory: func(ctx context.Context, target byte, limit int) (mcp.VaillantB503HistoryList, error) {
 			if factory == nil {
@@ -71,6 +82,13 @@ func newB503GraphQLProvider() *b503GraphQLProvider {
 			}
 			result := mcp.VaillantB503HistoryList{Records: make([]mcp.VaillantB503HistoryRecord, len(value.Records))}
 			for i, record := range value.Records {
+				if err := b503SlotsError(record.Slots); err != nil {
+					// The list ends at the first record these types cannot carry.
+					result.Records = result.Records[:i]
+					result.Failure = unavailableB503History(mcp.B503OperationError{Code: "DECODE_FAILED", Message: err.Error()}).Failure
+					result.Failure.Index = record.Index
+					return result, nil
+				}
 				result.Records[i] = mcp.VaillantB503HistoryRecord{Index: record.Index, FirstActiveError: record.FirstActiveError, Slots: record.Slots}
 			}
 			if value.Failure != nil {
