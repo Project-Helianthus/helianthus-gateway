@@ -468,9 +468,8 @@ func storedProfileRecord(t *testing.T, root string) portalconfig.Record {
 }
 
 // A saved true starts the driver although the flag is off. A changed choice
-// waits for the next start, and M2M GraphQL is not needed to save it. An
-// instance that was not declared while the driver was off has no lifecycle
-// record: the host registers it and keeps it STOPPED until a START.
+// waits for the next start, and M2M GraphQL is not needed to save it. A driver
+// turned on again runs at that start, and an operator's STOP then stays.
 func TestProfileDriverSavedChoiceUnderTheHost(t *testing.T) {
 	root := t.TempDir()
 	saved := m28AdoptedRecord(true)
@@ -506,15 +505,46 @@ func TestProfileDriverSavedChoiceUnderTheHost(t *testing.T) {
 	process.stop()
 
 	process = startProfileProcess(t, env, root, false)
+	running := process.running()
+	requireProfileOutput(t, process.get(), true, true, "effective", "running")
+	revision := strconv.FormatUint(uint64(running.DesiredRevision), 10)
+	if result := process.tool(mcp.RuntimeControlStopTool, rctlMutationArgs(process.id, revision)); result.isError {
+		t.Fatalf("STOP: %s %s", result.code, result.message)
+	}
+	m28WaitObserved(t, process.rctlProcess, process.id, drivermanager.ObservedStopped)
+	if event := <-process.factory.events; event != "stop" {
+		t.Fatalf("STOP event = %q", event)
+	}
+	process.stop()
+
+	process = startProfileProcess(t, env, root, false)
 	stopped := m28WaitObserved(t, process.rctlProcess, process.id, drivermanager.ObservedStopped)
 	requireProfileOutput(t, process.get(), true, false, "withheld", "lifecycle_stopped")
 	if len(process.factory.events) != 0 {
 		t.Fatal("the stopped instance was started")
 	}
-	revision := strconv.FormatUint(uint64(stopped.DesiredRevision), 10)
+	revision = strconv.FormatUint(uint64(stopped.DesiredRevision), 10)
 	if result := process.tool(mcp.RuntimeControlStartTool, rctlMutationArgs(process.id, revision)); result.isError {
 		t.Fatalf("START: %s %s", result.code, result.message)
 	}
+	process.running()
+	requireProfileOutput(t, process.get(), true, true, "effective", "running")
+}
+
+// An installation whose first start had the driver off, without the flag or a
+// saved choice, runs it at the start after the choice is turned on.
+func TestProfileDriverFirstTurnOnStartsIt(t *testing.T) {
+	root := t.TempDir()
+	env := newRCtlEnv(t)
+
+	process := startProfileProcess(t, env, root, false)
+	view := process.get()
+	requireProfileOutput(t, view, false, false, "disabled", "not_selected")
+	requireProfileOutput(t, process.choose(view, true), true, false, "restart_required", "restart_required")
+	process.absent()
+	process.stop()
+
+	process = startProfileProcess(t, env, root, false)
 	process.running()
 	requireProfileOutput(t, process.get(), true, true, "effective", "running")
 }

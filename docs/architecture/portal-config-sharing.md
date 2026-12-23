@@ -37,12 +37,13 @@ continues to own protocol-neutral evaluation and publication.
 | `sharing.graphql` | `Config.HTTPAddr`, `GraphQLPath` and handlers built by `newHTTPControlPlaneProviders` and mounted by `startHTTPServer` | Proposed local data-sharing selection within host-provisioned routes. M21 bootstrap reflects operation availability; selection cannot create a listener, change a path, expose native routes or remove shell status. |
 | `sharing.mcp` | `Config.MCPPath`, MCP server/tool registration by `newHTTPControlPlaneProviders` and `installGatewayHTTPMCPSurface` | Proposed local data-sharing selection; preserve M01 shell lifecycle/status tools even with failed drivers. M21 supplies no browser MCP fallback. |
 | `adapter_proxy` | `Config.ProxyListenAddr`, proxy readiness of the eBUS driver instance through [driver connection](../../cmd/gateway/gateway_ebusreg_driver_connection.go) | Independent native adapter exposure, never implied by GraphQL/MCP selection. M01 generation admission, withdrawal and close proof still apply. |
-| `output_bindings.matter` | Registration of the [Matter bridge driver](runtime-driver-provider-contract-v1.md#driver-of-the-build-profile) in [composition](../../cmd/gateway/managed_sidecar_composition.go), with the choice applied by [the Portal configuration runtime](../../cmd/gateway/portal_config_runtime.go) | Applied at the next start only. It selects whether the driver is registered; it is no START, STOP or RESTART. M01 current generation and evidence admission remain prerequisites; M21 catalog presence supplies neither native qualification nor effective output publication. |
+| `output_bindings.matter` | Registration of the [Matter bridge driver](runtime-driver-provider-contract-v1.md#driver-of-the-build-profile) in [composition](../../cmd/gateway/managed_sidecar_composition.go), with the choice applied by [the Portal configuration runtime](../../cmd/gateway/portal_config_runtime.go) | Applied at the next start only. It selects whether the driver is registered; the edit is no START, STOP or RESTART. The next start sends one START to a bridge that the previous start left off. M01 current generation and evidence admission remain prerequisites; M21 catalog presence supplies neither native qualification nor effective output publication. |
 
 These are application field names proposed here, not current CLI flags or new
 public GraphQL/MCP members. An enablement edit is configured eligibility, not
 START/STOP/RESTART; the existing service alone owns durable desired lifecycle
-state and revision. M01 D1/D2/D3/D5, expected desired revision, explicit repair,
+state and revision. The one exception is the START of a
+[turned-on bridge](#matter-output-choice) at startup. M01 D1/D2/D3/D5, expected desired revision, explicit repair,
 retry ownership and restore-before-open remain unchanged. If a configured
 enablement cannot be applied dynamically, report restart required and leave its
 effective state truthful; never invoke another manager or force RESTART.
@@ -174,10 +175,12 @@ also in a `restart_required` row. Without a shown record, `desired` is null,
 status and reason report the load error, and `effective` still reports the
 running instance.
 
-A choice switches registration, not the lifecycle. The host keeps a desired
-`RUNNING` or `STOPPED` state only for declared instances. A bridge that was not
-registered at the previous start of an installation that has run before has no
-such state, so it is registered with desired state `STOPPED` and shown
+The host keeps a desired `RUNNING` or `STOPPED` state only for declared
+instances. So a start that leaves the bridge off notes this in the runtime-state
+directory, and the next start that registers it sends one lifecycle START: a
+bridge turned on runs at that start, and a later STOP stays. A start whose
+record did not load leaves no note, and the host drops the bridge's lifecycle
+state at that start; after repair the bridge is shown
 `withheld`/`lifecycle_stopped` until a lifecycle START. See
 [Driver of the build profile](runtime-driver-provider-contract-v1.md#driver-of-the-build-profile).
 

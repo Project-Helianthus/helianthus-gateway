@@ -22,6 +22,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
 	"github.com/Project-Helianthus/helianthus-gateway/portal"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 )
 
@@ -193,6 +194,57 @@ func (r *gatewayPortalConfigRuntime) configureOutput(statusID runtimecontrol.Dri
 	r.profile = &portalConfigProfile{statusID: statusID, application: application}
 	r.mu.Unlock()
 	return application.enabled
+}
+
+// profileOffFile, in the runtime-state directory, notes that the last start
+// left the build profile's output off.
+const profileOffFile = "profile-output.off"
+
+// startTurnedOnOutput runs after the host has started. The host drops the
+// lifecycle record of an instance that is not declared, and gives an instance
+// without a record desired state STOPPED. So a start that leaves the output off
+// notes that, and the next start that declares it sends one START. An operator's
+// STOP of a declared instance is never followed by such a note. A record that
+// did not load leaves no note: it says nothing about the choice. The note is
+// removed before the START, so no later start repeats it.
+func (r *gatewayPortalConfigRuntime) startTurnedOnOutput(ctx context.Context, opened *gatewayHost, profile *profileDriver) {
+	if profile == nil {
+		return
+	}
+	note := filepath.Join(opened.stateDir, profileOffFile)
+	if !profile.registered {
+		if r.outputWithheld() {
+			return
+		}
+		if err := os.WriteFile(note, nil, 0o600); err != nil {
+			log.Printf("profile driver: off state not noted: %v", err)
+		}
+		return
+	}
+	ref := hostInstanceRef(profile.instance)
+	status, err := opened.site.Snapshot(ref)
+	if err != nil {
+		return // The host did not take the instance; the note stays.
+	}
+	if err := os.Remove(note); err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			log.Printf("profile driver: not started: %v", err)
+		}
+		return
+	}
+	if _, err := opened.site.SetDesired(ctx, ref, life.MethodStart, status.DesiredRevision); err != nil {
+		log.Printf("profile driver: START after it was turned on: %v", err)
+	}
+}
+
+// outputWithheld reports that the record did not load and kept the output off.
+func (r *gatewayPortalConfigRuntime) outputWithheld() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.profile != nil && r.profile.application.withheld
 }
 
 // portalConfigOutputs is the record's output section with its one selection.

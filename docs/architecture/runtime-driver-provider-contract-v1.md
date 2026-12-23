@@ -2404,9 +2404,11 @@ load keeps the bridge off. A change of the choice applies at the next start. See
   lifecycle store. A failed start leaves the instance `FAILED` under the
   host's recovery policy. Other instances continue. An instance without a
   lifecycle record on a host that has run before starts with desired state
-  `STOPPED`, as every record-less driver does, and runs after a START. This
-  covers a bridge turned on for the first time on such an installation, or
-  turned on again after a start with the bridge off.
+  `STOPPED`, as every record-less driver does. So a start with the bridge off
+  notes this in the runtime-state directory, and the next start with the bridge
+  on removes the note and sends one START. A start whose record did not load
+  leaves no note, so after repair the bridge runs after a START, as it does when
+  an installation without a note first registers it.
 - **Refused.** The factory refuses options without a store directory. The
   gateway then reports a refused host instance with `CONFIG_INVALID`,
   constructs no bridge and continues with its other drivers.
