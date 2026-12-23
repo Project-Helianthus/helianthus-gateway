@@ -99,7 +99,7 @@ revision identifiers. Whitespace in either input is immaterial.
 | 1 | dgQZfJpvcTWqfdroLGAAKl8T+/Th28VeKtZKOyPC/70= |
 | 2 | wRyjMhSFWd3AJtm3OPlrL1TgZavYzPatH+u9D1eBIcU= |
 | 3 | sZqH2XdQaX+rFACbTkYv6onReT1u32uPWzAE4qm33sw= |
-| 4 | S3ZahDqEAE4cwK0rgttPcn+tlpk2nn2ZkeCGQISl7vc= |
+| 4 | 7+GifEPuYJSeCj5yXKsJSW3AEXOZjQDjM/BIPcmYs+Y= |
 
 Version 3 renames the report key `catalogue_version` to the catalog spelling
 `catalog_version` and changes nothing else; the reader refuses the earlier key.
