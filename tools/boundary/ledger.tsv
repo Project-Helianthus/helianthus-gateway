@@ -1478,8 +1478,6 @@ cmd/gateway/matter_profile_test.go	name	matter	GG11
 cmd/gateway/matter_profile_test.go	name	matter	GG11
 cmd/gateway/matter_profile_test.go	name	matter	GG11
 cmd/gateway/matter_profile_test.go	name	matter	GG11
-cmd/gateway/matter_profile_test.go	name	matter	GG11
-cmd/gateway/matter_profile_test.go	name	matter	GG11
 cmd/gateway/mcp_bus_observability_integration_test.go	import	github.com/Project-Helianthus/helianthus-ebusreg/registry	GG08
 cmd/gateway/mcp_bus_observability_integration_test.go	name	ebus	GG08
 cmd/gateway/mcp_bus_observability_integration_test.go	name	ebus	GG08
@@ -2099,8 +2097,6 @@ cmd/gateway/portal_config_test.go	name	ebus	GG08
 cmd/gateway/portal_config_test.go	name	ebus	GG08
 cmd/gateway/portal_config_test.go	name	growatt	GG09
 cmd/gateway/portal_config_test.go	name	growatt	GG09
-cmd/gateway/portal_config_test.go	name	matter	GG11
-cmd/gateway/portal_config_test.go	name	matter	GG11
 cmd/gateway/portal_config_test.go	name	matter	GG11
 cmd/gateway/portal_config_test.go	name	matter	GG11
 cmd/gateway/portal_promoted_semantic_test.go	name	vaillant	GG08

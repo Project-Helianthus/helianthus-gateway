@@ -343,7 +343,8 @@ func TestPortalConfigHostConstraints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"driver", "graphql", "mcp", "proxy", "matter"} {
+	// A build that contains the bridge offers the output without M2M GraphQL.
+	for _, field := range []string{"driver", "graphql", "mcp", "proxy", "output"} {
 		record := initial
 		switch field {
 		case "driver":
@@ -354,10 +355,15 @@ func TestPortalConfigHostConstraints(t *testing.T) {
 			record.Sharing.MCP = true
 		case "proxy":
 			record.AdapterProxy = true
-		case "matter":
-			record.OutputBindings.Matter = true
+		case "output":
+			record.OutputBindings = portalConfigOutputs(true)
 		}
-		if _, err := store.Update(record); err == nil || err.Error() != "unsupported_selection" {
+		_, err := store.Update(record)
+		if field == "output" && matterProfileEnabled {
+			if err != nil {
+				t.Fatalf("%s refused: %v", field, err)
+			}
+		} else if err == nil || err.Error() != "unsupported_selection" {
 			t.Fatalf("%s accepted: %v", field, err)
 		}
 	}

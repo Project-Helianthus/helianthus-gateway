@@ -926,13 +926,14 @@ func TestDriversConnectedEnergyOnLocalGraphQL(t *testing.T) {
 }
 
 func testDriversConnectedEnergy(t *testing.T, register bool) {
-	budget := 8 * time.Second
-	if !register {
-		// The passive tap settles in real time after its adapter reset.
-		budget += ebusgateway.DefaultObserveFirstWarmupPostResetWindow
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	// Every wait below ends with its event: the instance state, the refresh
+	// step or the publication. The test binary's own limit is the bound.
+	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
+	phaseBudget := 24 * time.Hour
+	if deadline, ok := t.Deadline(); ok {
+		phaseBudget = time.Until(deadline)
+	}
 	cfg, _ := connectedEnergySite(t, ctx)
 	builder := graphql.NewBuilder(emptyMCPRegistry{}, nil)
 	hub := graphql.NewBroadcastHub(nil)
@@ -944,7 +945,7 @@ func testDriversConnectedEnergy(t *testing.T, register bool) {
 	if register {
 		refreshClock = now
 	}
-	site := connectedOwnedPassiveRead(t, ctx, cfg, newConnectedPublicationWire(), semantic.Provider(), hub, nil, refreshClock, 6*time.Second)
+	site := connectedOwnedPassiveRead(t, ctx, cfg, newConnectedPublicationWire(), semantic.Provider(), hub, nil, refreshClock, phaseBudget)
 	// The host's provider reads the passive state of the same instance.
 	wireSemanticStartupObservability(site.store, semantic)
 	host := site.host

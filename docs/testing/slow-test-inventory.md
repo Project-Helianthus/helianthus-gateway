@@ -60,12 +60,10 @@ without it (the Huawei binding-capacity tests); they still run in short mode.
 | `./m2mgraphql` | 2.33 | 26.99 |
 | `./internal/syncevidence` | 2.07 | 24.84 |
 | `./internal/candidatefacts` | 2.47 | 23.98 |
-| `./matter` | 1.86 | 18.98 |
 | `./internal/semanticoperations` | 5.89 | 12.75 |
 | `./internal/adversarialpackaging` | 8.45 | 5.86 |
 | `./internal/runtimestate` | 8.20 | 7.03 |
 | `./portal` | 4.22 | 5.84 |
-| `./matter/feedv1` | 0.56 | 5.56 |
 | `./internal/teslaobserve` | 3.39 | 4.73 |
 | `./internal/eebusoutput` | 0.52 | 4.34 |
 | `./internal/promotionlock` | 0.57 | 3.94 |
@@ -74,7 +72,6 @@ without it (the Huawei binding-capacity tests); they still run in short mode.
 | `./internal/adversarial` | 0.59 | 2.81 |
 | `./internal/drivermanager` | 1.52 | 2.58 |
 | `./internal/promotioncapture` | 0.31 | 2.49 |
-| `./matter/libraryhost` | 0.37 | 2.43 |
 | `./internal/adaptermux/v8classifier` | 1.12 | 2.10 |
 | `./internal/portalconfig` | 0.74 | 1.90 |
 | `./mcp/ebusstandard` | 0.24 | 1.66 |
@@ -170,7 +167,6 @@ without it (the Huawei binding-capacity tests); they still run in short mode.
 | `./cmd/gateway` | `TestControllerlessSiteStartupWithoutController` | 4.74 | 4.77 | runs |
 | `./graphql` | `TestM56GraphQLStructuralRefusalsNeverDispatch` | 0.73 | 4.67 | runs |
 | `./internal/syncevidence` | `TestIssue764OneShotPublishesThenRepeatsAndRestartsWithoutAcquisition` | 0.32 | 4.46 | runs |
-| `./matter` | `TestAA03TargetAgreement` | 0.40 | 4.37 | runs |
 | `./cmd/gateway` | `TestM03PublicationScopeFencesOldEpoch` | 0.63 | 4.37 | runs |
 | `.` | `TestK02RuntimeLabelDimensions` | 1.20 | 4.29 | runs |
 | `./internal/runtimecontrol` | `TestO20AmbiguousReservationRetained` | 0.23 | 4.20 | runs |
@@ -187,7 +183,6 @@ without it (the Huawei binding-capacity tests); they still run in short mode.
 | `./internal/adaptermux` | `TestEscapePair_TCPEnhVectorsComplete` | 3.70 | 3.74 | runs |
 | `./internal/coexistence` | `TestMSP08HarnessNegativeMutationMatrix` | 3.14 | 3.57 | runs |
 | `./internal/syncevidence` | `TestIssue764RetainedLookupSurvivesRestartWithoutEntropyOrStaging` | 0.25 | 3.53 | runs |
-| `./matter` | `TestAA03CanonicalValueAndReportAgreement` | 0.31 | 3.52 | runs |
 | `./cmd/gateway` | `TestRefreshSystemDoesNotAcquireAPIIdentity` | 3.49 | 3.49 | runs |
 | `./internal/runtimecontrol` | `TestServiceEventsFollowTheirView` | 3.44 | 1.88 | runs |
 | `./cmd/gateway` | `TestM62BoilerUnavailableLeavesBoilerFieldsUnknownAndPublishesCircuit` | 3.36 | 3.37 | runs |
@@ -219,7 +214,6 @@ without it (the Huawei binding-capacity tests); they still run in short mode.
 | `./internal/adaptermux` | `TestProxyListenerMultipleConnections` | 2.60 | 2.60 | runs |
 | `./internal/adaptermux` | `TestSession_StartCancelSYN` | 2.60 | 2.60 | runs |
 | `./internal/adaptermux` | `TestSession_ResetDeliveryIsLossless` | 2.60 | 2.60 | runs |
-| `./cmd/gateway` | `TestMatterProfileCharacterizationFeed` | 0.28 | 2.59 | runs |
 | `./cmd/gateway` | `TestM03StalledCompensatingFenceReportsFenceTimeout` | 0.24 | 2.58 | runs |
 | `./cmd/gateway` | `TestM57LifecycleToolsReplaceGenerationsAndRefuseLatePublication` | 0.68 | 2.57 | runs |
 | `./internal/syncevidence` | `TestIssue764RetainedLookupConflictsOnCloudContentMismatch` | 0.18 | 2.57 | runs |
@@ -252,7 +246,6 @@ without it (the Huawei binding-capacity tests); they still run in short mode.
 | `./internal/adaptermux` | `TestMux_CloseIdempotent` | 2.50 | 2.50 | runs |
 | `./internal/runtimecontrol` | `TestServicePrunesOnlyAfterRecoveryMaterialSecured` | 2.47 | 2.48 | runs |
 | `./cmd/gateway` | `TestM03WithdrawalIndependentOfNativeShutdown` | 0.24 | 2.46 | runs |
-| `./matter/feedv1` | `TestConcurrentCaptureKeepsOneCursor` | 0.16 | 2.38 | runs |
 | `./cmd/gateway` | `TestH10FenceIsolationSuccessorAndLatePublication` | 0.21 | 2.35 | runs |
 | `./internal/candidatefacts` | `TestMSP07RawFirstBuildConsumesM625PathsAndCloudObservation` | 0.18 | 2.33 | runs |
 | `./internal/runtimestate` | `TestControlConcurrentCacheAndControlWrites` | 2.33 | 1.34 | runs |
@@ -275,14 +268,12 @@ without it (the Huawei binding-capacity tests); they still run in short mode.
 | `./mcp` | `TestIssue755MutationToolsRejectPartialResultCategorically` | 0.14 | 2.07 | runs |
 | `./cmd/gateway` | `TestM38ScrapeRouteServesTransportAndSemanticInventory` | 0.20 | 2.07 | runs |
 | `./cmd/gateway` | `TestControllerlessSiteHeatPumpClassUnitAdoptedAsRoot` | 1.98 | 2.06 | runs |
-| `./matter` | `TestAA03SourceJoins` | 0.19 | 2.05 | runs |
 | `./internal/adaptermux` | `TestIssue993_CollisionRecoveryCancelAfterActiveReadTimeout` | 2.05 | 2.05 | runs |
 | `./internal/adaptermux` | `TestEscapePair_MissingEchoIsCountedAsTimeoutOfItsStep` | 2.01 | 2.01 | runs |
 | `./internal/syncevidence` | `TestIssue764OneShotRetainedCloudMismatchConflictsWithoutAcquisition` | 0.15 | 2.00 | runs |
 | `./internal/runtimecontrol` | `TestServicePublishedCursorEventsExist` | 2.00 | 1.52 | runs |
 | `./internal/coexistence` | `TestMSP08ProductionHarnessConformance` | 1.87 | 1.97 | runs |
 | `./internal/runtimecontrol` | `TestRecoveryS39WalGapResolvesPredecessorAndMissingIntentFailsSource` | 0.34 | 1.94 | runs |
-| `./matter` | `TestAA03EvaluationJoins` | 0.18 | 1.90 | runs |
 | `./internal/syncevidence` | `TestIssue764PublishedBundlesRemaskCloudSubjectPerBundle` | 0.15 | 1.89 | runs |
 | `./internal/candidatefacts` | `TestMSP07RequiresSeparatelyVerifiedMSP065BundleAndReplay` | 0.15 | 1.87 | runs |
 | `./cmd/gateway` | `TestIssue1375LossRecoveryPublishesTheMemberAtEachRetry` | 1.71 | 1.85 | runs |
@@ -303,7 +294,6 @@ without it (the Huawei binding-capacity tests); they still run in short mode.
 | `./cmd/gateway` | `TestM15FreshSystemFlowMirrorPublishesChangedDHWWithFailedB509` | 1.67 | 1.67 | runs |
 | `./internal/adaptermux` | `TestIssue1401_MaxOwnershipDefaultIsLastResortGuard` | 1.66 | 1.66 | runs |
 | `./cmd/gateway` | `TestIssue1369AdapterDirectStallHealsAfterFastAttemptsWithoutRestart` | 1.65 | 1.66 | runs |
-| `./matter` | `TestAA03QualificationAndPrecision` | 0.15 | 1.62 | runs |
 | `./cmd/gateway` | `TestM2MGraphQLRuntime_ServerTLSAndClosesListener` | 1.35 | 1.61 | runs |
 | `./internal/coexistence` | `TestMSP08ClosedJSONOrderingAndLimitsFailClosed` | 0.13 | 1.58 | runs |
 | `./mcp` | `TestRuntimeControlOutputsGolden` | 0.08 | 1.57 | runs |
@@ -349,7 +339,6 @@ without it (the Huawei binding-capacity tests); they still run in short mode.
 | `./internal/runtimecontrol` | `TestRecoveryS39LossBeforeHubReturnAndAfterAcceptance` | 0.24 | 1.21 | runs |
 | `./cmd/gateway` | `TestH10ConcurrentSemanticFencesShareOneRetirement` | 0.12 | 1.20 | runs |
 | `./internal/semanticview` | `TestM08IdentityRejection` | 0.11 | 1.20 | runs |
-| `./matter` | `TestAA03ReportAccountingAndCurrentMetadata` | 0.11 | 1.20 | runs |
 | `./graphql` | `TestM56GraphQLRefusalsProduceNoSend` | 0.19 | 1.19 | runs |
 | `./internal/semanticoperations` | `TestM56RouterValidatesRequestBounds` | 0.11 | 1.18 | runs |
 | `./internal/semanticoperations` | `TestM56RouterRefusalsProduceNoSend` | 0.11 | 1.16 | runs |

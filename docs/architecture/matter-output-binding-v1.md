@@ -1,57 +1,44 @@
-# Matter 1.7 output binding v1
+# Matter output binding v1
 
-Issue #995 introduces `helianthus.gateway.matter-projection/v1`, a pure
-SemReg-to-Matter data-model adapter. It receives a caller-supplied immutable
-SemReg `Snapshot` and matching `EvaluationView`, emits a sorted detached target
-document, and delegates accounting validation to SemReg `projection.Project`.
+The Matter output of the gateway is the Matter bridge of
+[`helianthus-matterreg`](https://github.com/Project-Helianthus/helianthus-matterreg),
+a driver that the default build hosts. The gateway contains no Matter
+projection, mapping table, feed or library host: the module owns the mapping
+from SemReg to the Matter data model, its endpoints, its store, commissioning
+and its operations. Its repository states what it maps.
 
-The target is `matter.data-model` version
-`1.7-draft-ballot-0.9+29b4768a513cf566011ab8cd60df1bc495204953`; the data-model
-commit is `29b4768a513cf566011ab8cd60df1bc495204953`, spec source is
-`214e40c9d51cfe89050eae68ca5b76238fcfa332`, and mapping revision is `1`.
-The manifest derives, mechanically, from SemReg `089ed6ae9004cfba8aff27f1e54d579aeccc0b4c`
-metadata for EVSE 1.0.0, infrastructure 1.0.0, PV 1.0.0, storage 1.1.0, and
-thermal 1.0.0.
+## Composition
 
-The accepted public mapping contract is pinned to
-`Project-Helianthus/helianthus-docs-semantic@30f5e5c79ac6da3a7c7c10c990599906d1dfd0cb`,
-path `api/v1/targets/matter-1.7-ballot-0.9-v1.json`, SHA-256
-`5ae81d5e0971d25ead08f982fdf31caf47ada4838d0ee6f2b3e719d11a6df39c`.
+- The default build links the module through its public driver factory,
+  `driver.NewFactory`, in
+  [`cmd/gateway/matter_profile_enabled.go`](../../cmd/gateway/matter_profile_enabled.go).
+  The `nomatter` build links none of it, see
+  [Gateway build profiles](no-matter-build.md).
+- The factory owns the flags `-matter-library-enabled` and
+  `-matter-endpoint-store`. The gateway binds them and does not interpret them.
+- The bridge reads SemReg through the session that the host gives it and sends
+  operations through the scoped operations of that session. It runs in the
+  gateway process.
+- The host plans, starts, recovers and stops the bridge like its other driver
+  instances, see
+  [Driver of the build profile](runtime-driver-provider-contract-v1.md#driver-of-the-build-profile).
 
-The adopted 1.6.1 roster, selected with `Project161`, is pinned to the
-`helianthus-docs-semantic` roster derived from the element catalog, path
-`api/v1/targets/matter-1.6.1-v1.json`, SHA-256
-`adb2892ab70a4427c6ee08bae823c077a4c3ce7c8ae2321d79457f5bed041bb9`. Its fact,
-capability and operation rows equal the shared ledger. Its service and relation
-rows are composed by the endpoint work of the Matter binding; this projection
-does not request them, and any other row kind is refused.
+## How the output choice is applied
 
-The sole positive mapping is observational `evse.ac.current`: qualified,
-promoted, fresh, available amperes convert to integer milliamperes at composed
-Electrical Sensor device type `0x0510`, Electrical Power Measurement cluster
-`0x0090`, `ActiveCurrent` attribute `0x0005`. The output records irreversible
-endpoint and phase identity loss. A value with sub-milliampere precision fails
-closed. All other fields, capabilities, and operations appear exactly once in
-the SemReg report with explicit `unknown` disposition. SemReg services have no
-projection-item kind, so the adapter does not invent service rows.
+The Portal configuration record holds the choice as `output_bindings.matter`.
+It is applied at startup: a saved choice wins over the flag, the flag decides
+while no choice is saved, and a record that exists but did not load keeps the
+bridge off. A change while the gateway runs is reported as `restart_required`
+and leaves the running instance as it is. The choice selects whether the driver
+is registered and is no START. See
+[Matter output choice](portal-config-sharing.md#matter-output-choice).
 
-Eligibility is decided on the keys the mapping reads, not on the whole
-snapshot. A conflict, or a candidate that is not fresh and available, on an
-`evse.ac.current` key of EVSE 1.0.0 refuses the projection; a conflict or a
-stale or unavailable candidate on any other key does not, so a second source of
-the same asset cannot withhold the mapped current through a fact the mapping
-never reads. Evaluation correspondence still covers every candidate of the
-snapshot. The binding feed projects the resource the Portal catalog keeps for an
-asset with several sources, with that resource's binding, source epoch and
-generation. An admitted operation's claim names the driver, binding, source
-epoch and generation of the action itself, and the feed refuses it when its
-resource names another path. The contract hash constants and the feed wire
-contract are unchanged.
+The sharing (`sharing.graphql`, `sharing.mcp`) and adapter proxy
+(`adapter_proxy`) choices of the same record are planned and not applied.
 
-The adapter has no Matter SDK dependency and creates no Matter node, endpoint
-allocation, commissioning, fabric, transport, subscription, I/O, native read,
-access control, route, retained state, authority, intent, command dispatch, or
-command result. It makes no certification, conformance, live-device, or physical
-claim. The semantic documentation contract from `helianthus-docs-semantic#31`
-is the accepted implementation input pinned above; this package does not redefine
-its ownership or turn it into runtime evidence.
+## Claims
+
+The bridge uses development attestation. It is not certified, and a controller
+can warn about it or refuse it during commissioning. A saved choice, a
+registered driver and a `RUNNING` instance make no certification, conformance,
+live-device or physical claim.

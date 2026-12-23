@@ -1216,3 +1216,47 @@ func TestOperatorRecordRuntimeDoesNotChurnOnAHomeThatDoesNotAdmitTheProvider(t *
 		t.Fatalf("the provider stayed admitted without a publication: %+v", info)
 	}
 }
+
+// TestPortalConfigProfileSurface varies every input of the output's view: the
+// withheld application and its load code, the shown selection, the applied
+// selection, the observation and the observed status.
+func TestPortalConfigProfileSurface(t *testing.T) {
+	running := runtimecontrol.DriverStatus{Enabled: true, DesiredState: runtimecontrol.DesiredRunning, ObservedState: drivermanager.ObservedRunning}
+	change := func(edit func(*runtimecontrol.DriverStatus)) runtimecontrol.DriverStatus {
+		status := running
+		edit(&status)
+		return status
+	}
+	on := portalConfigApplication{enabled: true}
+	for _, tc := range []struct {
+		name          string
+		application   portalConfigApplication
+		desired       bool
+		status        runtimecontrol.DriverStatus
+		observed      bool
+		effective     bool
+		state, reason string
+	}{
+		{name: "running", application: on, desired: true, status: running, observed: true, effective: true, state: "effective", reason: "running"},
+		{name: "turned off while running", application: on, status: running, observed: true, effective: true, state: "restart_required", reason: "restart_required"},
+		{name: "turned on while off", desired: true, state: "restart_required", reason: "restart_required"},
+		{name: "off", state: "disabled", reason: "not_selected"},
+		{name: "withheld", application: portalConfigApplication{withheld: true}, desired: true, state: "error", reason: "invalid_record"},
+		{name: "not observed", application: on, desired: true, status: running, state: "withheld", reason: "evidence_unavailable"},
+		{name: "not enabled", application: on, desired: true, status: change(func(s *runtimecontrol.DriverStatus) { s.Enabled = false }), observed: true, state: "withheld", reason: "evidence_unavailable"},
+		{name: "quarantined", application: on, desired: true, status: change(func(s *runtimecontrol.DriverStatus) { s.SafetyQuarantined = true }), observed: true, state: "error", reason: "safety_quarantined"},
+		{name: "refused", application: on, desired: true, status: change(func(s *runtimecontrol.DriverStatus) {
+			s.ObservedState, s.Reason = drivermanager.ObservedFailed, drivermanager.ReasonConfigInvalid
+		}), observed: true, state: "error", reason: "config_invalid"},
+		{name: "stopped", application: on, desired: true, status: change(func(s *runtimecontrol.DriverStatus) {
+			s.DesiredState, s.ObservedState = runtimecontrol.DesiredStopped, drivermanager.ObservedStopped
+		}), observed: true, state: "withheld", reason: "lifecycle_stopped"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := portalConfigProfile{application: tc.application}.surface(portalconfig.PlannedSurface{Desired: tc.desired}, tc.status, tc.observed, "invalid_record")
+			if got != (portalconfig.PlannedSurface{Desired: tc.desired, Effective: tc.effective, Status: tc.state, Reason: tc.reason}) {
+				t.Fatalf("surface = %+v", got)
+			}
+		})
+	}
+}

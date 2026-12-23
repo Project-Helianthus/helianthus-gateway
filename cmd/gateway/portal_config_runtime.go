@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
 	"github.com/Project-Helianthus/helianthus-gateway/portal"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 )
 
@@ -37,9 +39,10 @@ const portalConfigRecordFile = "portal-config.json"
 var errPortalConfigWithheld = errors.New("portal configuration did not load; record-controlled driver withheld until local repair")
 
 // gatewayPortalConfigRuntime loads the bounded Portal record once, before any
-// driver is registered, and applies only its driver selections, as configured
-// eligibility. The record has no passive observation or cache option, and its
-// sharing, proxy and output selections remain unapplied.
+// driver is registered, and applies its driver selections, as configured
+// eligibility, and the output selection of the build profile's driver. The
+// record has no passive observation or cache option, and its sharing and proxy
+// selections remain unapplied.
 type gatewayPortalConfigRuntime struct {
 	store *portalconfig.Store
 	// loadErr is the cold-load error; nil when a valid record loaded.
@@ -50,6 +53,8 @@ type gatewayPortalConfigRuntime struct {
 	// Revision 0 is the host-supplied initial record.
 	adopted  bool
 	selected map[runtimecontrol.DriverID]bool
+	// savedOutput is the output selection of the loaded record.
+	savedOutput bool
 
 	primaryInstance *driverInstanceView
 	// peerInstance reads the peer instance, which the host owns.
@@ -57,6 +62,9 @@ type gatewayPortalConfigRuntime struct {
 
 	mu      sync.Mutex
 	applied map[runtimecontrol.DriverID]portalConfigApplication
+	// profile is what startup installed for the build profile's output, and nil
+	// in a process without one.
+	profile *portalConfigProfile
 	// operators feeds the operator-record section to the configuration
 	// provider; nil until the runtime is bound to the publication hub.
 	operators *portalOperatorRecords
@@ -82,6 +90,7 @@ func openGatewayPortalConfigRuntime(cfg ebusgateway.Config) *gatewayPortalConfig
 		record, err := runtime.store.Read()
 		if err == nil {
 			runtime.adopted = record.Revision != "0"
+			runtime.savedOutput = record.OutputBindings != (portalconfig.Outputs{})
 			runtime.selected = make(map[runtimecontrol.DriverID]bool, len(record.Drivers))
 			for _, driver := range record.Drivers {
 				runtime.selected[runtimecontrol.DriverID(driver.ID)] = driver.Enabled
@@ -158,6 +167,155 @@ func (r *gatewayPortalConfigRuntime) configure(id runtimecontrol.DriverID, host 
 	return application.enabled, nil
 }
 
+// portalConfigProfile is what startup installed for the build profile's output.
+// In its application, host is the flag's value.
+type portalConfigProfile struct {
+	statusID    runtimecontrol.DriverID
+	application portalConfigApplication
+}
+
+// configureOutput decides at startup whether the build profile's output runs,
+// and records the decision for readback. The saved choice wins over the flag's
+// value; without a saved choice the flag's value decides. A record that did not
+// load keeps the output off. A nil runtime follows the flag.
+func (r *gatewayPortalConfigRuntime) configureOutput(statusID runtimecontrol.DriverID, flagValue bool) bool {
+	if r == nil {
+		return flagValue
+	}
+	application := portalConfigApplication{host: flagValue, enabled: flagValue}
+	switch {
+	case r.failClosed:
+		application.enabled, application.withheld = false, true
+		log.Printf("portal configuration: record did not load (%s); %s kept off until local repair", r.errorCode(), statusID)
+	case r.adopted:
+		application.enabled = r.savedOutput
+	}
+	r.mu.Lock()
+	r.profile = &portalConfigProfile{statusID: statusID, application: application}
+	r.mu.Unlock()
+	return application.enabled
+}
+
+// profileOffFile, in the runtime-state directory, notes that the last start
+// left the build profile's output off.
+const profileOffFile = "profile-output.off"
+
+// startTurnedOnOutput runs after the host has started. The host drops the
+// lifecycle record of an instance that is not declared, and gives an instance
+// without a record desired state STOPPED. So a start that leaves the output off
+// notes that, and the next start that declares it sends one START. An operator's
+// STOP of a declared instance is never followed by such a note. A record that
+// did not load leaves no note: it says nothing about the choice. The note is
+// removed before the START, so no later start repeats it.
+func (r *gatewayPortalConfigRuntime) startTurnedOnOutput(ctx context.Context, opened *gatewayHost, profile *profileDriver) {
+	if profile == nil {
+		return
+	}
+	note := filepath.Join(opened.stateDir, profileOffFile)
+	if !profile.registered {
+		if r.outputWithheld() {
+			return
+		}
+		if err := os.WriteFile(note, nil, 0o600); err != nil {
+			log.Printf("profile driver: off state not noted: %v", err)
+		}
+		return
+	}
+	ref := hostInstanceRef(profile.instance)
+	status, err := opened.site.Snapshot(ref)
+	if err != nil {
+		return // The host did not take the instance; the note stays.
+	}
+	if err := os.Remove(note); err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			log.Printf("profile driver: not started: %v", err)
+		}
+		return
+	}
+	if _, err := opened.site.SetDesired(ctx, ref, life.MethodStart, status.DesiredRevision); err != nil {
+		log.Printf("profile driver: START after it was turned on: %v", err)
+	}
+}
+
+// outputWithheld reports that the record did not load and kept the output off.
+func (r *gatewayPortalConfigRuntime) outputWithheld() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.profile != nil && r.profile.application.withheld
+}
+
+// portalConfigOutputs is the record's output section with its one selection.
+// The field is set by position: the gateway names no output here.
+func portalConfigOutputs(selected bool) (outputs portalconfig.Outputs) {
+	reflect.ValueOf(&outputs).Elem().Field(0).SetBool(selected)
+	return outputs
+}
+
+// shown is the record as the view presents it. While no choice is saved, the
+// output selection is the flag's value, so saving another setting keeps it.
+func (p portalConfigProfile) shown(record portalconfig.Record) portalconfig.Record {
+	if record.Format == portalconfig.Format && record.Revision == "0" {
+		record.OutputBindings = portalConfigOutputs(p.application.host)
+	}
+	return record
+}
+
+// surface reports the planned output surface from what startup installed and
+// the current readback of the running instance.
+func (p portalConfigProfile) surface(planned portalconfig.PlannedSurface, status runtimecontrol.DriverStatus, observed bool, loadCode string) portalconfig.PlannedSurface {
+	planned.Effective = portalConfigEffective(status, observed)
+	switch {
+	case p.application.withheld:
+		planned.Status, planned.Reason = "error", loadCode
+	case planned.Desired != p.application.enabled:
+		// The choice is applied only at startup.
+		planned.Status, planned.Reason = "restart_required", "restart_required"
+	case !p.application.enabled:
+		planned.Status, planned.Reason = "disabled", "not_selected"
+	case !observed:
+		planned.Status, planned.Reason = "withheld", "evidence_unavailable"
+	default:
+		planned.Status, planned.Reason = portalConfigReadbackStatus(status)
+	}
+	return planned
+}
+
+// bindProfileOutput adds the build profile's output to the callbacks.
+func (r *gatewayPortalConfigRuntime) bindProfileOutput(callbacks *portal.ConfigCallbacks, readback func(runtimecontrol.DriverID) (runtimecontrol.DriverStatus, bool)) {
+	r.mu.Lock()
+	profile := r.profile
+	r.mu.Unlock()
+	if profile == nil {
+		return
+	}
+	read, update := callbacks.Read, callbacks.Update
+	callbacks.Read = func(ctx context.Context) (portalconfig.Record, error) {
+		record, err := read(ctx)
+		return profile.shown(record), err
+	}
+	callbacks.Update = func(ctx context.Context, record portalconfig.Record) (portalconfig.Record, error) {
+		// The store takes an edit equal to its record as no change. An edit away
+		// from the shown selection that equals the stored one is kept by saving
+		// the shown record first.
+		if stored, err := read(ctx); err == nil && reflect.DeepEqual(record, stored) && !reflect.DeepEqual(record, profile.shown(stored)) {
+			saved, err := update(ctx, profile.shown(stored))
+			if err != nil {
+				return profile.shown(saved), err
+			}
+			record.Revision = saved.Revision
+		}
+		saved, err := update(ctx, record)
+		return profile.shown(saved), err
+	}
+	callbacks.Output = func(_ context.Context, planned portalconfig.PlannedSurface) portalconfig.PlannedSurface {
+		status, observed := readback(profile.statusID)
+		return profile.surface(planned, status, observed, r.errorCode())
+	}
+}
+
 // callbacks binds the Portal configuration API to this store and to the
 // runtime control service, which is the owner of driver readback, and binds
 // the operator-record section to the control's publication hub.
@@ -167,23 +325,26 @@ func (r *gatewayPortalConfigRuntime) callbacks(cfg ebusgateway.Config, control *
 		r.bindOperatorRecords(control.hub)
 	}
 	callbacks.OperatorRecords = r.operatorRecordCallbacks()
-	callbacks.Drivers = func(_ context.Context, record *portalconfig.Record) []portal.ConfigDriverState {
-		return r.driverStates(record, func(id runtimecontrol.DriverID) (runtimecontrol.DriverStatus, bool) {
-			if id == peerStatusID && r.peerInstance != nil {
-				return r.peerInstance()
-			}
-			service := control.Service()
-			if service == nil {
-				return runtimecontrol.DriverStatus{}, false
-			}
-			readback := service.Get
-			if r.primaryInstance != nil {
-				readback = r.primaryInstance.Get
-			}
-			status, err := readback(id)
-			return status, err == nil
-		})
+	readback := func(id runtimecontrol.DriverID) (runtimecontrol.DriverStatus, bool) {
+		if id == peerStatusID && r.peerInstance != nil {
+			return r.peerInstance()
+		}
+		service := control.Service()
+		if service == nil {
+			return runtimecontrol.DriverStatus{}, false
+		}
+		get := service.Get
+		if r.primaryInstance != nil {
+			// The instance view also reads the instances the host owns.
+			get = r.primaryInstance.Get
+		}
+		status, err := get(id)
+		return status, err == nil
 	}
+	callbacks.Drivers = func(_ context.Context, record *portalconfig.Record) []portal.ConfigDriverState {
+		return r.driverStates(record, readback)
+	}
+	r.bindProfileOutput(callbacks, readback)
 	return callbacks
 }
 
@@ -203,7 +364,7 @@ func (r *gatewayPortalConfigRuntime) driverStates(record *portalconfig.Record, r
 		status, observed := readback(id)
 		state := portal.ConfigDriverState{
 			DriverID:  string(id),
-			Effective: observed && status.Enabled && status.ObservedState == drivermanager.ObservedRunning && !status.SafetyQuarantined,
+			Effective: portalConfigEffective(status, observed),
 		}
 		if observed {
 			state.Recovery = portalConfigRecovery(status)
@@ -252,6 +413,11 @@ func (r *gatewayPortalConfigRuntime) selectionStatus(id runtimecontrol.DriverID,
 		return "withheld", "evidence_unavailable"
 	}
 	return portalConfigReadbackStatus(status)
+}
+
+// portalConfigEffective requires a current RUNNING readback.
+func portalConfigEffective(status runtimecontrol.DriverStatus, observed bool) bool {
+	return observed && status.Enabled && status.ObservedState == drivermanager.ObservedRunning && !status.SafetyQuarantined
 }
 
 // portalConfigRecovery is the recovery schedule of a driver the owner reports
