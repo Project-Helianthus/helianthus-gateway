@@ -46,7 +46,8 @@ func TestLensResourceIdentityAndAdditionalCatalogDomain(t *testing.T) {
 		{ResourceID: first.ID, AssetID: first.Source.AssetID},
 		{ResourceID: second.ID, AssetID: second.Source.AssetID},
 	}}
-	source := &sourceFake{domains: append(append([]contributionv1.PackRef{}, FivePacks...), pack), members: membership, resources: []Resource{first, second}}
+	registered := registryDomains(t)
+	source := &sourceFake{domains: append(append([]contributionv1.PackRef{}, registered...), pack), members: membership, resources: []Resource{first, second}}
 	composer := New(index, source, &invokeFake{})
 	if err := composer.Publish(manifest); err != nil {
 		t.Fatal(err)
@@ -55,7 +56,7 @@ func TestLensResourceIdentityAndAdditionalCatalogDomain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.Domains) != 6 || catalog.Domains[0] != (Domain{Pack: pack, SourceState: "PRESENT"}) ||
+	if len(catalog.Domains) != len(registered)+1 || catalog.Domains[0] != (Domain{Pack: pack, SourceState: "PRESENT"}) ||
 		len(catalog.Resources) != 2 || catalog.Resources[0].ID != first.ID || catalog.Resources[1].ID != second.ID ||
 		len(catalog.Actions) != 2 || catalog.Actions[0].ResourceID != first.ID || catalog.Actions[1].ResourceID != second.ID {
 		t.Fatalf("incorrect resource identity or source state: %+v", catalog)
@@ -105,7 +106,7 @@ func TestLensResourceIdentityAndAdditionalCatalogDomain(t *testing.T) {
 		}
 	})
 	t.Run("wrong pack version", func(t *testing.T) {
-		source.domains[5].Version = "2.4.2"
+		source.domains[len(registered)].Version = "2.4.2"
 		got, err := composer.Catalog()
 		if err != nil || len(got.Resources) != 0 || got.Domains[0].SourceState != "ABSENT" {
 			t.Fatalf("manifest matched a different pack version: %v, %+v", err, got)

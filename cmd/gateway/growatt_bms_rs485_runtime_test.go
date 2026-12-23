@@ -817,7 +817,17 @@ func TestPortalKeepsTheRecordedCatalog(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !reflect.DeepEqual(catalog.Domains, recorded.Domains) || !reflect.DeepEqual(catalog.Contributions, recorded.Contributions) || !reflect.DeepEqual(catalog.Descriptors, recorded.Descriptors) || len(recorded.Descriptors) != 3 {
+	// The recording holds its own domains. Each other group of the registry is
+	// listed beside them, with no source.
+	domains := []catalogv1.Domain{}
+	for _, domain := range catalog.Domains {
+		if slices.ContainsFunc(recorded.Domains, func(old catalogv1.Domain) bool { return old.Pack == domain.Pack }) {
+			domains = append(domains, domain)
+		} else if domain.SourceState != "ABSENT" || domain.Reason != "source_unavailable" {
+			t.Errorf("unrecorded domain = %+v", domain)
+		}
+	}
+	if len(catalog.Domains) != len(registryPacks()) || !reflect.DeepEqual(domains, recorded.Domains) || !reflect.DeepEqual(catalog.Contributions, recorded.Contributions) || !reflect.DeepEqual(catalog.Descriptors, recorded.Descriptors) || len(recorded.Descriptors) != 3 {
 		t.Errorf("catalog domains = %+v\ncontributions = %+v\ndescriptors = %+v", catalog.Domains, catalog.Contributions, catalog.Descriptors)
 	}
 	if len(fields) != len(capture.Fields) || len(catalog.Fields) != len(recorded.Fields) || len(catalog.Actions) != len(recorded.Actions) || len(catalog.Quarantines) != len(recorded.Quarantines) {

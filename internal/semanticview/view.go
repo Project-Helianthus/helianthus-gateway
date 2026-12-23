@@ -8,11 +8,6 @@ import (
 
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/graph"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/evse"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/infrastructure"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/pv"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/storage"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/thermal"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/projection"
 )
 
@@ -279,9 +274,8 @@ func factKeyEqual(a, b semreg.FactKey) bool {
 // none when the asset is ungraphed (ACT-5). The per-asset capture has no
 // lens result; a capability is then judged from its own instance on the
 // snapshot, which is the record a lens result carries for an element it
-// includes (LRS-1), and only for the five shipped packs the retired helper
-// admitted.
-func capabilityInstances(snapshot semreg.Snapshot, lens *graph.LensResult) []semreg.CapabilityInstance {
+// includes (LRS-1), and only for the packs of the registry.
+func capabilityInstances(metadata *semreg.PackMetadataRegistry, snapshot semreg.Snapshot, lens *graph.LensResult) []semreg.CapabilityInstance {
 	if lens != nil {
 		if assetUngraphed(lens, snapshot.AssetID) {
 			return []semreg.CapabilityInstance{}
@@ -294,7 +288,10 @@ func capabilityInstances(snapshot semreg.Snapshot, lens *graph.LensResult) []sem
 		}
 		return out
 	}
-	known := shippedPacks()
+	known := map[semreg.PackRef]bool{}
+	for _, pack := range metadata.Packs() {
+		known[pack] = true
+	}
 	out := []semreg.CapabilityInstance{}
 	for _, capability := range snapshot.Capabilities {
 		if known[capability.Definition.Pack] {
@@ -304,12 +301,12 @@ func capabilityInstances(snapshot semreg.Snapshot, lens *graph.LensResult) []sem
 	return out
 }
 
-func shippedPacks() map[semreg.PackRef]bool {
-	packs := map[semreg.PackRef]bool{}
-	for _, provider := range []semreg.PackMetadata{evse.Metadata(), infrastructure.Metadata(), pv.Metadata(), storage.Metadata(), thermal.Metadata()} {
-		packs[provider.Pack] = true
-	}
-	return packs
+// PackSources returns every value group that the shared registry accepts,
+// ordered by pack, each with its validator and metadata.
+func PackSources() []semreg.PackMetadataSource {
+	sources := graph.AcceptedPackMetadata()
+	sort.Slice(sources, func(i, j int) bool { return sources[i].Metadata.Pack.ID < sources[j].Metadata.Pack.ID })
+	return sources
 }
 
 func project(metadata *semreg.PackMetadataRegistry, s semreg.Snapshot, e semreg.EvaluationView, lens *graph.LensResult) (projection.ProjectionReport, error) {
@@ -327,8 +324,9 @@ func project(metadata *semreg.PackMetadataRegistry, s semreg.Snapshot, e semreg.
 		items[projection.RequestedItem{Kind: projection.ItemCapability, ItemID: v.Definition.ID}] = true
 	}
 	manifest := projection.ProjectionManifest{TargetID: "target:semantic-snapshot-read", TargetVersion: "1", KernelVersion: semreg.ContractKernelV1, MappingRevision: "1", PackVersions: []semreg.PackRef{}}
-	for _, provider := range []semreg.PackMetadata{evse.Metadata(), infrastructure.Metadata(), pv.Metadata(), storage.Metadata(), thermal.Metadata()} {
-		m := provider
+	sources := PackSources()
+	for _, source := range sources {
+		m := source.Metadata
 		if !applicable[m.Pack] {
 			continue
 		}
@@ -365,8 +363,8 @@ func project(metadata *semreg.PackMetadataRegistry, s semreg.Snapshot, e semreg.
 		id   semreg.DefinitionID
 	}
 	fields := map[fieldKey]semreg.DefinitionRef{}
-	for _, provider := range []semreg.PackMetadata{evse.Metadata(), infrastructure.Metadata(), pv.Metadata(), storage.Metadata(), thermal.Metadata()} {
-		for _, field := range provider.Fields {
+	for _, source := range sources {
+		for _, field := range source.Metadata.Fields {
 			fields[fieldKey{field.Ref.Pack, field.Ref.ID}] = field.Ref
 		}
 	}
@@ -444,7 +442,7 @@ func project(metadata *semreg.PackMetadataRegistry, s semreg.Snapshot, e semreg.
 			// Multiple native instances remain intact; a definition is admitted only
 			// when every instance is qualified and available for this read.
 			found, qualified, unsupported, unknown, available := false, true, true, false, true
-			for _, c := range capabilityInstances(s, lens) {
+			for _, c := range capabilityInstances(metadata, s, lens) {
 				if c.Definition.ID != item.ItemID {
 					continue
 				}

@@ -248,7 +248,7 @@ func (c *Checker) getJSON(ctx context.Context, target string, destination any) e
 		return err
 	}
 	request.Header.Set("Accept", "application/vnd.github+json")
-	request.Header.Set("User-Agent", "helianthus-ebusgateway-release-status")
+	request.Header.Set("User-Agent", "helianthus-gateway-release-status")
 	response, err := c.httpClient.Do(request)
 	if err != nil {
 		return err

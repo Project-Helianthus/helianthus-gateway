@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -628,5 +630,450 @@ func TestP10PublishToleratesUnregisteredDriver(t *testing.T) {
 		if got := s.List(); got.Revision != 3 || len(got.Drivers) != 1 || got.Drivers[0].DesiredRevision != 2 {
 			t.Fatalf("%s: unexpected view %+v", id, got)
 		}
+	}
+}
+
+// p10OutageStore fails the read of the driver record, the read of the catalog,
+// or both, while the matching switch is set.
+type p10OutageStore struct {
+	*p10Store
+	recordDown, catalogDown atomic.Bool
+}
+
+func (p *p10OutageStore) Driver(id DriverID) (ControlRecord, error) {
+	if p.recordDown.Load() {
+		return ControlRecord{}, errors.New("synthetic record read failure")
+	}
+	return p.p10Store.Driver(id)
+}
+
+func (p *p10OutageStore) Catalog() (ControlCatalog, error) {
+	if p.catalogDown.Load() {
+		return ControlCatalog{}, errors.New("synthetic catalog read failure")
+	}
+	return p.p10Store.Catalog()
+}
+
+// p10OutageService is p10Service behind an outage store. A deferred publication
+// is retried only when the test asks for it.
+func p10OutageService(t *testing.T, id DriverID, revision DesiredRevision) (*Service, *p10OutageStore) {
+	t.Helper()
+	svc, inner, _ := p10Service(t, id, revision)
+	store := &p10OutageStore{p10Store: inner}
+	svc.store = store
+	svc.retryDelay = func(int) time.Duration { return time.Hour }
+	return svc, store
+}
+
+func p10Released(t *testing.T, svc *Service, id DriverID) {
+	t.Helper()
+	d := svc.drivers[id]
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.deciding != 0 || d.ambiguous != nil || d.ambiguousHeld.Load() {
+		t.Fatalf("hold of %s not ended: deciding=%d ambiguous=%+v", id, d.deciding, d.ambiguous)
+	}
+}
+
+var p10Identities = []struct {
+	name     string
+	id       DriverID
+	revision DesiredRevision
+}{
+	{"base", "family.alpha", 11},
+	{"driver", "family.beta", 11},
+	{"revision", "family.alpha", 17},
+}
+
+// The record of the driver cannot be read while its decision is held. The hold
+// ends, and the last published view has the adopted state and revision.
+func TestP10UnreadDecisionPublishesAdoptedIntent(t *testing.T) {
+	cases := []struct {
+		name     string
+		id       DriverID
+		revision DesiredRevision
+		method   Method
+	}{
+		{"base", "family.alpha", 11, MethodStart},
+		{"driver", "family.beta", 11, MethodStart},
+		{"revision", "family.alpha", 17, MethodStart},
+		{"desired-state", "family.alpha", 11, MethodStop},
+	}
+	for _, tc := range cases {
+		for _, deferred := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/deferred-%t", tc.name, deferred), func(t *testing.T) {
+				svc, store := p10OutageService(t, tc.id, tc.revision)
+				before, want := DesiredStopped, DesiredRunning
+				if tc.method == MethodStop {
+					before, want = DesiredRunning, DesiredStopped
+					store.mu.Lock()
+					store.record.DesiredState = before
+					store.revision++
+					store.mu.Unlock()
+					if !svc.commitView(svc.ctx, nil, false) {
+						t.Fatal("running view not published")
+					}
+				}
+				initial, notify := svc.List(), svc.EventNotify()
+				store.mu.Lock()
+				store.fail, store.adopted = true, true
+				if deferred {
+					store.afterPlan = func() { store.catalogDown.Store(true) }
+				}
+				store.mu.Unlock()
+				store.recordDown.Store(true)
+				_, err := svc.Decide(context.Background(), tc.method, Request{DriverID: tc.id, ExpectedRevision: tc.revision})
+				if !errors.Is(err, errP10CommitFailure) {
+					t.Fatalf("commit result = %v", err)
+				}
+				p10Released(t, svc, tc.id)
+				if deferred {
+					if got := svc.List().Drivers[0]; got.DesiredRevision != tc.revision || got.DesiredState != before {
+						t.Fatalf("view changed without a publication: %+v", got)
+					}
+					store.catalogDown.Store(false)
+					if !svc.commitView(svc.ctx, nil, true) {
+						t.Fatal("deferred publication refused")
+					}
+				}
+				view := svc.List()
+				if got := view.Drivers[0]; got.DriverID != tc.id || got.DesiredState != want || got.DesiredRevision != tc.revision+1 {
+					t.Fatalf("last published view = %+v, want %s at %d", got, want, tc.revision+1)
+				}
+				// One resync marker tells event readers to reload that view.
+				page := svc.EventsSince(initial.EventCursor)
+				if !page.Resync || len(page.Events) != 0 || view.EventCursor != initial.EventCursor+1 || page.Next != view.EventCursor {
+					t.Fatalf("resync = %+v, view cursor %d after %d", page, view.EventCursor, initial.EventCursor)
+				}
+				select {
+				case <-notify:
+				default:
+					t.Fatal("event readers were not woken")
+				}
+			})
+		}
+	}
+}
+
+// Every unread hold of one settlement ends before its publication, beside a
+// readable decision that keeps its hold until its acceptance is published.
+func TestP10UnreadAndReadDecisionsShareOnePublication(t *testing.T) {
+	for _, unread := range [][]bool{{true, true}, {true, false}, {false, true}} {
+		t.Run(fmt.Sprint(unread), func(t *testing.T) {
+			const revision DesiredRevision = 11
+			a := &p10Store{record: ControlRecord{DriverID: "family.alpha", Enabled: true, HasRecord: true, DesiredState: DesiredStopped, DesiredRevision: revision}, revision: 1}
+			b := &p10Store{record: ControlRecord{DriverID: "family.beta", Enabled: true, HasRecord: true, DesiredState: DesiredStopped, DesiredRevision: revision}, revision: 1}
+			store := &p10TwoDriverStore{p10Store: a, other: b}
+			svc, err := New(Options{Store: store, Recovery: &fakeRecovery{}, Incarnation: "synthetic", Drivers: []DriverConfig{
+				{DriverID: a.record.DriverID, Executor: &fakeExec{}},
+				{DriverID: b.record.DriverID, Executor: &fakeExec{}},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc.ctx, svc.cancel = context.WithCancel(context.Background())
+			svc.started, svc.admitting = true, true
+			t.Cleanup(svc.Close)
+			if !svc.commitView(svc.ctx, nil, false) {
+				t.Fatal("initial publication failed")
+			}
+			readable := map[DriverID]bool{}
+			for i, p := range []*p10Store{a, b} {
+				id := p.record.DriverID
+				p.record.DesiredState = DesiredRunning
+				p.record.DesiredRevision++
+				d := svc.drivers[id]
+				d.deciding, d.ambiguous = 1, &ambiguousDecision{method: MethodStart, expected: revision}
+				d.ambiguousHeld.Store(true)
+				if unread[i] {
+					p.driverBarrier = func() {}
+				} else {
+					readable[id] = true
+				}
+			}
+			a.revision++
+			svc.store = &p10SelectiveStore{p10TwoDriverStore: store, unread: map[DriverID]bool{a.record.DriverID: unread[0], b.record.DriverID: unread[1]}}
+			svc.readbackResolved()
+			view := svc.List()
+			for _, entry := range view.Drivers {
+				if entry.DesiredState != DesiredRunning || entry.DesiredRevision != revision+1 {
+					t.Errorf("adopted intent not published: %+v", entry)
+				}
+				p10Released(t, svc, entry.DriverID)
+			}
+			page := svc.EventsSince(0)
+			if !page.Resync {
+				t.Fatalf("no resync marker: %+v", page)
+			}
+			accepted := svc.EventsSince(view.EventCursor - uint64(len(readable))).Events
+			if len(accepted) != len(readable) {
+				t.Fatalf("acceptances = %+v, want %v", accepted, readable)
+			}
+			for _, e := range accepted {
+				if e.Kind != EventDesiredAccepted || !readable[e.DriverID] || e.DesiredRevision != revision+1 {
+					t.Errorf("acceptance = %+v", e)
+				}
+			}
+		})
+	}
+}
+
+// p10SelectiveStore fails the record read of the listed drivers.
+type p10SelectiveStore struct {
+	*p10TwoDriverStore
+	unread map[DriverID]bool
+}
+
+func (p *p10SelectiveStore) Driver(id DriverID) (ControlRecord, error) {
+	if p.unread[id] {
+		return ControlRecord{}, errors.New("synthetic record read failure")
+	}
+	return p.p10TwoDriverStore.Driver(id)
+}
+
+// p10StartStore adds the empty recovery envelope that Start reads.
+type p10StartStore struct{ *p10Store }
+
+func (p10StartStore) Recovery() *RecoveryMaterial { return nil }
+
+// p10StartRecovery runs a hook at the restore step, which Start takes after its
+// first catalog read and before it builds the initial observations.
+type p10StartRecovery struct {
+	*fakeRecovery
+	restore func()
+}
+
+func (p p10StartRecovery) RestoreEmpty(context.Context) error {
+	p.restore()
+	return nil
+}
+
+// p10HeldBeforeStart returns an unstarted service with one adopted decision that
+// is still held.
+func p10HeldBeforeStart(t *testing.T, id DriverID, revision DesiredRevision, restore func()) (*Service, *p10Store) {
+	t.Helper()
+	store := &p10Store{record: ControlRecord{DriverID: id, Enabled: true, HasRecord: true, DesiredState: DesiredRunning, DesiredRevision: revision + 1}, revision: 1}
+	svc, err := New(Options{Store: p10StartStore{store}, Recovery: p10StartRecovery{&fakeRecovery{}, restore}, Incarnation: "synthetic",
+		Drivers: []DriverConfig{{DriverID: id, Executor: &fakeExec{}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := svc.drivers[id]
+	d.deciding, d.ambiguous = 1, &ambiguousDecision{method: MethodStart, expected: revision}
+	d.ambiguousHeld.Store(true)
+	return svc, store
+}
+
+func p10RequireAcceptedOnce(t *testing.T, svc *Service, id DriverID, revision DesiredRevision) {
+	t.Helper()
+	got, err := svc.Get(id)
+	if err != nil || got.DesiredState != DesiredRunning || got.DesiredRevision != revision+1 {
+		t.Fatalf("view = %+v, error = %v", got, err)
+	}
+	var accepted []Event
+	for _, e := range svc.EventsSince(0).Events {
+		if e.Kind == EventDesiredAccepted {
+			accepted = append(accepted, e)
+		}
+	}
+	if len(accepted) != 1 || accepted[0].DriverID != id || accepted[0].DesiredRevision != revision+1 || accepted[0].DesiredState != DesiredRunning {
+		t.Fatalf("acceptance = %+v", accepted)
+	}
+	p10Released(t, svc, id)
+}
+
+// Start runs while a held decision is being settled: either the settlement is
+// still reading the record, or Start is publishing its first view under the view
+// lock when the settlement asks for it.
+func TestP10StartConcurrentWithHeldSettlement(t *testing.T) {
+	for _, tc := range p10Identities {
+		for _, startPublishing := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/start-publishing-%t", tc.name, startPublishing), func(t *testing.T) {
+				reading, resume := make(chan struct{}), make(chan struct{})
+				settled := make(chan struct{})
+				var svc *Service
+				var store *p10Store
+				settle := func() {
+					go func() {
+						defer close(settled)
+						svc.resolveAmbiguous([]*driverState{svc.drivers[tc.id]})
+					}()
+					p10Wait(t, reading)
+				}
+				svc, store = p10HeldBeforeStart(t, tc.id, tc.revision, func() {
+					if !startPublishing {
+						return
+					}
+					store.mu.Lock()
+					defer store.mu.Unlock()
+					// The next catalog read is inside Start's publication.
+					store.catalogBarrier = func() {
+						settle()
+						close(resume)
+					}
+				})
+				store.driverBarrier = func() { close(reading); <-resume }
+				started := make(chan error, 1)
+				done := make(chan struct{})
+				if startPublishing {
+					go func() { started <- svc.Start(context.Background()); close(done) }()
+				} else {
+					// Start must finish while the settlement is still reading;
+					// its context has to exist for the settlement to publish.
+					svc.ctx = context.Background()
+					settle()
+					go func() { started <- svc.Start(context.Background()); close(done) }()
+				}
+				p10Wait(t, done)
+				if err := <-started; err != nil {
+					t.Fatal(err)
+				}
+				if !startPublishing {
+					close(resume)
+				}
+				p10Wait(t, settled)
+				p10RequireAcceptedOnce(t, svc, tc.id, tc.revision)
+				closed := make(chan struct{})
+				go func() { svc.Close(); close(closed) }()
+				p10Wait(t, closed)
+			})
+		}
+	}
+}
+
+// The lock order of Start is observable: a settlement holds the driver lock and
+// takes the view lock, so Start must not hold the view lock while it waits for
+// the driver lock.
+func TestP10StartWaitsForTheDriverLockWithoutTheViewLock(t *testing.T) {
+	for _, tc := range p10Identities {
+		t.Run(tc.name, func(t *testing.T) {
+			restoring, proceed := make(chan struct{}), make(chan struct{})
+			svc, _ := p10HeldBeforeStart(t, tc.id, tc.revision, func() { close(restoring); <-proceed })
+			started := make(chan error, 1)
+			go func() { started <- svc.Start(context.Background()) }()
+			p10Wait(t, restoring)
+			d := svc.drivers[tc.id]
+			d.mu.Lock()
+			close(proceed)
+			p10WaitStartBlockedOnLock(t)
+			free := svc.viewMu.TryLock()
+			if free {
+				svc.viewMu.Unlock()
+			}
+			d.mu.Unlock()
+			if !free {
+				t.Fatal("Start holds the view lock while it waits for the driver lock")
+			}
+			select {
+			case err := <-started:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("Start did not return")
+			}
+			svc.resolveAmbiguous([]*driverState{d})
+			p10RequireAcceptedOnce(t, svc, tc.id, tc.revision)
+			svc.Close()
+		})
+	}
+}
+
+func p10WaitStartBlockedOnLock(t *testing.T) {
+	t.Helper()
+	buffer := make([]byte, 1<<20)
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		for _, stack := range strings.Split(string(buffer[:runtime.Stack(buffer, true)]), "\n\n") {
+			if strings.Contains(stack, "(*Service).start(") && strings.Contains(stack, "sync.(*Mutex).Lock") {
+				return
+			}
+		}
+	}
+	t.Fatal("Start did not reach the driver lock")
+}
+
+// A changing STOP is refused only while the acceptance of the previous decision
+// is still to be published.
+func TestP10ChangingStopWaitsOnlyForAcceptancePublication(t *testing.T) {
+	for _, tc := range p10Identities {
+		for _, pending := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/pending-%t", tc.name, pending), func(t *testing.T) {
+				svc, store := p10OutageService(t, tc.id, tc.revision)
+				store.catalogDown.Store(pending)
+				if _, err := svc.Decide(context.Background(), MethodStart, Request{DriverID: tc.id, ExpectedRevision: tc.revision}); err != nil {
+					t.Fatal(err)
+				}
+				stop := Request{DriverID: tc.id, ExpectedRevision: tc.revision + 1}
+				if pending {
+					// A failed retry keeps the refusal.
+					for range 2 {
+						_, err := svc.Decide(context.Background(), MethodStop, stop)
+						p10Busy(t, err)
+						if svc.commitView(svc.ctx, nil, true) {
+							t.Fatal("published without a catalog")
+						}
+					}
+					if len(svc.EventsSince(0).Events) != 0 || svc.List().Drivers[0].DesiredRevision != tc.revision {
+						t.Fatal("acceptance visible before its publication")
+					}
+					store.catalogDown.Store(false)
+					if !svc.commitView(svc.ctx, nil, true) {
+						t.Fatal("publication refused")
+					}
+				}
+				p10RequireAcceptedOnce(t, svc, tc.id, tc.revision)
+				view, err := svc.Decide(context.Background(), MethodStop, stop)
+				if err != nil || view.DesiredState != DesiredStopped || view.DesiredRevision != tc.revision+2 {
+					t.Fatalf("STOP after publication = %+v, %v", view, err)
+				}
+			})
+		}
+	}
+}
+
+// Two resolvers meet on one rejected decision. The one that does not own it
+// publishes nothing, and the owner has nothing to publish; the next resolution
+// refreshes the exposed catalog revision.
+func TestP10RejectedDecisionWithTwoResolversRefreshesRevision(t *testing.T) {
+	for _, tc := range p10Identities {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, store, _ := p10Service(t, tc.id, tc.revision)
+			d := svc.drivers[tc.id]
+			d.deciding, d.ambiguous = 1, &ambiguousDecision{method: MethodStart, expected: tc.revision, fence: true}
+			d.ambiguousHeld.Store(true)
+			initial := svc.List()
+			entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			unblock := func() { once.Do(func() { close(release) }) }
+			t.Cleanup(func() { unblock(); p10Wait(t, done) })
+			store.mu.Lock()
+			store.revision++
+			refreshed := store.revision
+			store.driverBarrier = func() { close(entered); <-release }
+			store.mu.Unlock()
+			go func() {
+				defer close(done)
+				svc.resolveAmbiguous([]*driverState{d})
+			}()
+			p10Wait(t, entered)
+			svc.readbackResolved()
+			if got := svc.List(); got.Revision != initial.Revision {
+				t.Fatalf("second resolver published over the owner: %+v", got)
+			}
+			unblock()
+			p10Wait(t, done)
+			p10Released(t, svc, tc.id)
+			svc.readbackResolved()
+			view := svc.List()
+			if view.Revision != refreshed || view.Drivers[0].Revision != refreshed {
+				t.Fatalf("catalog revision = %+v, want %d", view, refreshed)
+			}
+			if got := view.Drivers[0]; got.DriverID != tc.id || got.DesiredState != DesiredStopped || got.DesiredRevision != tc.revision {
+				t.Fatalf("rejected decision changed intent: %+v", got)
+			}
+			if page := svc.EventsSince(0); page.Resync || len(page.Events) != 0 {
+				t.Fatalf("rejected decision emitted: %+v", page)
+			}
+		})
 	}
 }

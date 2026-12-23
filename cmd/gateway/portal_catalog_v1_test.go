@@ -1081,7 +1081,7 @@ func portalContributorSnapshot(service, capability semreg.DefinitionRef, sources
 // portalAllocationDescriptor declares the EVSE allocation action on the
 // connector resource for one driver.
 func portalAllocationDescriptor(driver, manifest, version string) contributionv1.Manifest {
-	pack := catalogv1.FivePacks[3]
+	pack := hostEVSEPack
 	ref := func(id string) contributionv1.DefinitionRef {
 		return contributionv1.DefinitionRef{Pack: pack, ID: id, Version: pack.Version}
 	}
@@ -2098,7 +2098,7 @@ func TestHostReadsReportOneFailedAssetAlone(t *testing.T) {
 		if text := h.scrape(func() {}); !strings.Contains(text, `helianthus_semantic_projection_available{domain="evse"} `+tc.domain+"\n") {
 			t.Errorf("the scrape with %d rows lacks availability %s", tc.rows, tc.domain)
 		}
-		if catalog := h.catalog(source, source.contributions); len(catalog.Resources) != tc.rows || len(catalog.Domains) != len(catalogv1.FivePacks) {
+		if catalog := h.catalog(source, source.contributions); len(catalog.Resources) != tc.rows || len(catalog.Domains) != len(registryPacks()) {
 			t.Errorf("%d resources in %d domains; want %d", len(catalog.Resources), len(catalog.Domains), tc.rows)
 		}
 		_, _, diagnostics, err := source.CaptureDiagnostics(h.now)
