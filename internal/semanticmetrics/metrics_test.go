@@ -195,35 +195,92 @@ func m36Available(text string, b Binding, field semreg.DefinitionID, available i
 	return strings.Contains(text, fmt.Sprintf("%s{domain=\"%s\",field=\"%s\",slot=\"%d\"} %d\n", availabilityName, b.Domain, field, b.Slot, available))
 }
 
+// m36UnitLabels is the expected unit label of each registry unit that has one.
+var m36UnitLabels = map[semreg.DefinitionID]string{
+	"unit.ampere": "amperes", "unit.cubic_metre_per_second": "cubic_meters_per_second", "unit.hertz": "hertz",
+	"unit.joule": "joules", "unit.kelvin": "kelvin", "unit.volt": "volts", "unit.volt_ampere": "volt_amperes",
+	"unit.volt_ampere_reactive": "vars", "unit.watt": "watts",
+}
+
+// TestM36TableNamesCarryNoUnit goes through the whole table: no name ends in a
+// unit, a quantity with a unit renders exactly one constant unit label, and a
+// state or a ratio renders none.
+func TestM36TableNamesCarryNoUnit(t *testing.T) {
+	suffixes := []string{"_celsius", "_seconds", "_bytes", "_pascals", "_percent"}
+	for unit, label := range m36UnitLabels {
+		suffixes = append(suffixes, "_"+label, "_"+strings.TrimPrefix(string(unit), "unit."))
+	}
+	for _, m := range metrics {
+		t.Run(string(m.field), func(t *testing.T) {
+			for _, suffix := range suffixes {
+				if strings.HasSuffix(m.name, suffix) {
+					t.Fatalf("%s ends in the unit %s", m.name, suffix)
+				}
+			}
+			var value semreg.Value
+			want := `slot="0"`
+			switch m.unit {
+			case "":
+				value = semreg.Value{Kind: semreg.ValueSymbol, Symbol: &semreg.Symbol{Namespace: m.field, Token: m.symbols[0], Known: true}}
+			case "unit.ratio":
+				value = m36Quantity("1", string(m.unit))
+			default:
+				label := m36UnitLabels[m.unit]
+				if label == "" {
+					t.Fatalf("%s: no unit label expected for %s", m.name, m.unit)
+				}
+				// The thermal pack bounds temperatures and flow rates.
+				number := map[semreg.DefinitionID]string{"unit.kelvin": "303.15", "unit.cubic_metre_per_second": "0.001"}[m.unit]
+				if number == "" {
+					number = "1"
+				}
+				value = m36Quantity(number, string(m.unit))
+				want += `,unit="` + label + `"`
+			}
+			s, r := m36Fixture(t, string(m.field), value)
+			text := m36Render(t, m36View(t, s), r)
+			var got []string
+			for _, line := range strings.Split(text, "\n") {
+				if labels, ok := strings.CutPrefix(line, m.name+"{"); ok {
+					got = append(got, labels[:strings.LastIndex(labels, "}")])
+				}
+			}
+			if len(got) != 1 || got[0] != want {
+				t.Fatalf("%s labels = %q; want exactly {%s}\n%s", m.name, got, want, text)
+			}
+		})
+	}
+}
+
 func TestM36Quantities(t *testing.T) {
 	tests := []struct{ field, name, unit, number, want string }{
 		// Thermal registry values are SI and are exported unchanged.
 		{"thermal.demand.level", "helianthus_thermal_demand_ratio", "unit.ratio", "0.25", "0.25"},
 		{"thermal.demand.level", "helianthus_thermal_demand_ratio", "unit.ratio", "0.57", "0.57"},
 		{"thermal.measurement.air_temperature", "helianthus_thermal_air_temperature", "unit.kelvin", "261.15", "261.15"},
-		{"thermal.measurement.circuit_flow_temperature", "helianthus_thermal_circuit_flow_temperature_kelvin", "unit.kelvin", "315.15", "315.15"},
-		{"thermal.measurement.dhw_temperature", "helianthus_thermal_dhw_temperature_kelvin", "unit.kelvin", "321.65", "321.65"},
-		{"thermal.measurement.flow_rate", "helianthus_thermal_flow_cubic_meters_per_second", "unit.cubic_metre_per_second", "0.001", "0.001"},
-		{"thermal.measurement.flow_rate", "helianthus_thermal_flow_cubic_meters_per_second", "unit.cubic_metre_per_second", "0.0001167", "0.0001167"},
-		{"thermal.measurement.heat_generator_flow_temperature", "helianthus_thermal_heat_generator_flow_temperature_kelvin", "unit.kelvin", "323.2125", "323.2125"},
+		{"thermal.measurement.circuit_flow_temperature", "helianthus_thermal_circuit_flow_temperature", "unit.kelvin", "315.15", "315.15"},
+		{"thermal.measurement.dhw_temperature", "helianthus_thermal_dhw_temperature", "unit.kelvin", "321.65", "321.65"},
+		{"thermal.measurement.flow_rate", "helianthus_thermal_flow", "unit.cubic_metre_per_second", "0.001", "0.001"},
+		{"thermal.measurement.flow_rate", "helianthus_thermal_flow", "unit.cubic_metre_per_second", "0.0001167", "0.0001167"},
+		{"thermal.measurement.heat_generator_flow_temperature", "helianthus_thermal_heat_generator_flow_temperature", "unit.kelvin", "323.2125", "323.2125"},
 		{"thermal.measurement.humidity", "helianthus_thermal_relative_humidity_ratio", "unit.ratio", "0.5", "0.5"},
-		{"thermal.measurement.thermal_power", "helianthus_thermal_power_watts", "unit.watt", "-12", "-12"},
-		{"thermal.setpoint.dhw_temperature_setpoint", "helianthus_thermal_dhw_setpoint_kelvin", "unit.kelvin", "328.15", "328.15"},
+		{"thermal.measurement.thermal_power", "helianthus_thermal_power", "unit.watt", "-12", "-12"},
+		{"thermal.setpoint.dhw_temperature_setpoint", "helianthus_thermal_dhw_setpoint", "unit.kelvin", "328.15", "328.15"},
 		{"thermal.setpoint.temperature_setpoint", "helianthus_thermal_temperature_setpoint", "unit.kelvin", "293.15", "293.15"},
-		{"infrastructure.ac.active_power", "helianthus_infrastructure_ac_active_power_watts", "unit.watt", "-12", "-12"},
-		{"infrastructure.ac.apparent_power", "helianthus_infrastructure_ac_apparent_power_volt_amperes", "unit.volt_ampere", "12", "12"},
-		{"infrastructure.ac.current", "helianthus_infrastructure_ac_current_amperes", "unit.ampere", "12", "12"},
-		{"infrastructure.ac.frequency", "helianthus_infrastructure_ac_frequency_hertz", "unit.hertz", "50", "50"},
+		{"infrastructure.ac.active_power", "helianthus_infrastructure_ac_active_power", "unit.watt", "-12", "-12"},
+		{"infrastructure.ac.apparent_power", "helianthus_infrastructure_ac_apparent_power", "unit.volt_ampere", "12", "12"},
+		{"infrastructure.ac.current", "helianthus_infrastructure_ac_current", "unit.ampere", "12", "12"},
+		{"infrastructure.ac.frequency", "helianthus_infrastructure_ac_frequency", "unit.hertz", "50", "50"},
 		{"infrastructure.ac.power_factor", "helianthus_infrastructure_ac_power_factor_ratio", "unit.ratio", "-1", "-1"},
-		{"infrastructure.ac.reactive_power", "helianthus_infrastructure_ac_reactive_power_vars", "unit.volt_ampere_reactive", "-12", "-12"},
-		{"infrastructure.ac.voltage", "helianthus_infrastructure_ac_voltage_volts", "unit.volt", "230", "230"},
-		{"infrastructure.energy.export", "helianthus_infrastructure_energy_export_joules", "unit.joule", "2", "2"},
-		{"infrastructure.energy.import", "helianthus_infrastructure_energy_import_joules", "unit.joule", "3", "3"},
-		{"infrastructure.power.apparent", "helianthus_infrastructure_apparent_power_volt_amperes", "unit.volt_ampere", "12", "12"},
-		{"infrastructure.power.export_active", "helianthus_infrastructure_export_active_power_watts", "unit.watt", "12", "12"},
-		{"infrastructure.power.export_reactive", "helianthus_infrastructure_export_reactive_power_vars", "unit.volt_ampere_reactive", "12", "12"},
-		{"infrastructure.power.import_active", "helianthus_infrastructure_import_active_power_watts", "unit.watt", "12", "12"},
-		{"infrastructure.power.import_reactive", "helianthus_infrastructure_import_reactive_power_vars", "unit.volt_ampere_reactive", "12", "12"},
+		{"infrastructure.ac.reactive_power", "helianthus_infrastructure_ac_reactive_power", "unit.volt_ampere_reactive", "-12", "-12"},
+		{"infrastructure.ac.voltage", "helianthus_infrastructure_ac_voltage", "unit.volt", "230", "230"},
+		{"infrastructure.energy.export", "helianthus_infrastructure_energy_export", "unit.joule", "2", "2"},
+		{"infrastructure.energy.import", "helianthus_infrastructure_energy_import", "unit.joule", "3", "3"},
+		{"infrastructure.power.apparent", "helianthus_infrastructure_apparent_power", "unit.volt_ampere", "12", "12"},
+		{"infrastructure.power.export_active", "helianthus_infrastructure_export_active_power", "unit.watt", "12", "12"},
+		{"infrastructure.power.export_reactive", "helianthus_infrastructure_export_reactive_power", "unit.volt_ampere_reactive", "12", "12"},
+		{"infrastructure.power.import_active", "helianthus_infrastructure_import_active_power", "unit.watt", "12", "12"},
+		{"infrastructure.power.import_reactive", "helianthus_infrastructure_import_reactive_power", "unit.volt_ampere_reactive", "12", "12"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.field, func(t *testing.T) {
@@ -232,8 +289,8 @@ func TestM36Quantities(t *testing.T) {
 			before := m36JSON(t, v)
 			text := m36Render(t, v, r)
 			labels := `slot="0"`
-			if tt.name == "helianthus_thermal_air_temperature" || tt.name == "helianthus_thermal_temperature_setpoint" {
-				labels += `,unit="kelvin"`
+			if unit := m36UnitLabels[semreg.DefinitionID(tt.unit)]; unit != "" {
+				labels += `,unit="` + unit + `"`
 			}
 			if !strings.Contains(text, fmt.Sprintf("%s{%s} %s\n", tt.name, labels, tt.want)) || !strings.Contains(text, "# TYPE "+tt.name+" gauge\n") || !strings.Contains(text, "# HELP "+tt.name+" "+tt.field+" (") || !m36Available(text, r.Bindings[0], semreg.DefinitionID(tt.field), 1) {
 				t.Fatal(text)
@@ -359,7 +416,7 @@ func TestM36Unavailable(t *testing.T) {
 				v = m36View(t, s)
 			}
 			text := m36Render(t, v, r)
-			if strings.Contains(text, "helianthus_infrastructure_import_active_power_watts{slot=") || !m36Available(text, r.Bindings[0], r.Bindings[0].Fields[0], 0) {
+			if strings.Contains(text, "helianthus_infrastructure_import_active_power{slot=") || !m36Available(text, r.Bindings[0], r.Bindings[0].Fields[0], 0) {
 				t.Fatal(text)
 			}
 		})
@@ -387,7 +444,7 @@ func TestM36BindingIdentity(t *testing.T) {
 			v := m36View(t, s)
 			change(&r.Bindings[0])
 			text := m36Render(t, v, r)
-			if !m36Available(text, r.Bindings[0], r.Bindings[0].Fields[0], 1) || !strings.Contains(text, "helianthus_infrastructure_ac_voltage_volts{slot=\"0\"} 230") {
+			if !m36Available(text, r.Bindings[0], r.Bindings[0].Fields[0], 1) || !strings.Contains(text, "helianthus_infrastructure_ac_voltage{slot=\"0\",unit=\"volts\"} 230") {
 				t.Fatal(text)
 			}
 		})
@@ -415,7 +472,7 @@ func TestM36BindingIdentity(t *testing.T) {
 	}
 	s, r := m36Fixture(t, "infrastructure.ac.voltage", m36Quantity("230", "unit.volt"))
 	r.Bindings[0].Slot = 15
-	if text := m36Render(t, m36View(t, s), r); !strings.Contains(text, "helianthus_infrastructure_ac_voltage_volts{slot=\"15\"} 230") {
+	if text := m36Render(t, m36View(t, s), r); !strings.Contains(text, "helianthus_infrastructure_ac_voltage{slot=\"15\",unit=\"volts\"} 230") {
 		t.Fatal(text)
 	}
 }
@@ -490,7 +547,7 @@ func TestM36Cardinality(t *testing.T) {
 		t.Fatal("negative slot accepted")
 	}
 	r.Bindings[0].Slot = 16
-	if text, err := Render(v, r); err != nil || !strings.Contains(text, "helianthus_infrastructure_ac_voltage_volts{slot=\"16\"} 230") {
+	if text, err := Render(v, r); err != nil || !strings.Contains(text, "helianthus_infrastructure_ac_voltage{slot=\"16\",unit=\"volts\"} 230") {
 		t.Fatalf("slot 16: %v\n%s", err, text)
 	}
 	r.Bindings[0].Slot = 0
@@ -570,7 +627,7 @@ func TestM36WithheldProjection(t *testing.T) {
 				t.Fatal("fixture must withhold the shared projection")
 			}
 			text := m36Render(t, v, r)
-			if strings.Contains(text, "helianthus_infrastructure_ac_voltage_volts{slot=") ||
+			if strings.Contains(text, "helianthus_infrastructure_ac_voltage{slot=") ||
 				!m36Available(text, r.Bindings[0], r.Bindings[0].Fields[0], 0) {
 				t.Fatal(text)
 			}
@@ -608,7 +665,7 @@ func TestM36BindingOrder(t *testing.T) {
 	v := m36View(t, s)
 	v.Assets = append(v.Assets, semanticview.Asset{AssetID: thermalBinding.AssetID, UnavailableReason: "semantic.read.reason.asset_unknown"})
 	want := m36Render(t, v, Registry{Validated: true, Bindings: bindings})
-	if !strings.Contains(want, "helianthus_infrastructure_ac_voltage_volts{slot=\"0\"} 230") {
+	if !strings.Contains(want, "helianthus_infrastructure_ac_voltage{slot=\"0\",unit=\"volts\"} 230") {
 		t.Fatal(want)
 	}
 	for _, order := range [][]int{{2, 1, 0}, {1, 0, 2}, {0, 2, 1}} {
@@ -772,7 +829,7 @@ func TestM36TwoSourceSelection(t *testing.T) {
 			if !m36Available(text, r.Bindings[0], r.Bindings[0].Fields[0], tc.available) {
 				t.Fatal(text)
 			}
-			if exported := strings.Contains(text, "helianthus_infrastructure_ac_voltage_volts{slot=\"0\"} 230\n"); exported != (tc.available == 1) {
+			if exported := strings.Contains(text, "helianthus_infrastructure_ac_voltage{slot=\"0\",unit=\"volts\"} 230\n"); exported != (tc.available == 1) {
 				t.Fatalf("value exported %v want %v:\n%s", exported, tc.available == 1, text)
 			}
 		})

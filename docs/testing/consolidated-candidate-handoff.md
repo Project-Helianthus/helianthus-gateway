@@ -22,9 +22,10 @@ INT-13 sit upstream of INT-16 and are therefore gated through INT-17:
 4. **INT-21**: publish only the BOM covered by the hardware session and that
    independent review.
 
-All four packages are pending in the release plan. They are release-plan
-IDs, not issue numbers. The plan defines no intervening package.
-The [milestone map][plan] and [canonical hard stops][canonical] govern this sequence.
+All four packages are pending. They are package IDs, not issue numbers,
+and no package is defined between them. The order above is the rule of this page.
+The open work is tracked in [#1099][issue-1099], [#1118][issue-1118] and the
+[release Project][project].
 
 The candidate is bound through the **M44 association**: bundle, association,
 component/output artifact IDs, complete architecture inventory and exact-BOM
@@ -60,11 +61,11 @@ and public-safe evidence references.
 
 | Pending prerequisite | Owner and reference | Result | Evidence grade |
 |---|---|---|---|
-| Frozen INT-16 candidate and complete M44 association | Add-on candidate owner; [M44][m44], [plan][plan] | Not run | Unknown |
-| INT-12 eeBUS output-binding acceptance; public contract page not found | Gateway integration owner with native eeBUS owners; [plan][plan], [participation owner][eebus-owner] must supply accepted criteria | Not run | Unknown |
+| Frozen INT-16 candidate and complete M44 association | Add-on candidate owner; [M44][m44], [release Project][project] | Not run | Unknown |
+| INT-12 eeBUS output-binding acceptance; public contract page not found | Gateway integration owner with native eeBUS owners; [release Project][project], [participation owner][eebus-owner] must supply accepted criteria | Not run | Unknown |
 | INT-13 Matter output-binding acceptance | Gateway binding owner; [projection contract](../architecture/matter-output-binding-v1.md), [native binding owner][matter-owner] | Not run | Unknown |
 | Explorer Pi operator procedure not found | Public procedure owner undefined; [Explorer repository][explorer-repo] / [offline card][explorer] require owner assignment | Not run | Unknown |
-| HA/Ingress physical checks and implementation procedure | Add-on and gateway Portal owners; [offline checklist][ha], [Portal scope][portal-plan] | Not run | Unknown |
+| HA/Ingress physical checks and implementation procedure | Add-on and gateway Portal owners; [offline checklist][ha]; Portal scope in [#1099][issue-1099] and the [release Project][project] | Not run | Unknown |
 | ESERA passive capture remains pending | FOLLOWUP-01 owners; [K05 worksheet][k05] and its parent links | Not run | Unknown |
 
 The K05, K06 and M44 preparation dependencies are merged. Their documents
@@ -86,7 +87,8 @@ not prevent finishing this handoff; they remain visible for operator readiness.
    do not assemble that retired form. Account for every cell and expected-failure
    reason; infrastructure-blocked, unexpected fail or xpass cannot become a
    passing acceptance.
-4. **Retained product behavior:** use [retained acceptance][legacy] for the exact
+4. **Retained product behavior:** use the
+   [retained acceptance assertions](#retained-acceptance-assertions) for the exact
    LEGACY P/N criteria and mux disposition; record each named row below. Reuse
    shared transport observations only with traceable scope, never by implication.
 5. **Consumers and outputs:** collect HA/Ingress, Explorer Pi and output-binding
@@ -199,35 +201,35 @@ cells named on those rows carry part of them. The former P03
 [bounded observe-first proof][p03] was specific to its proxy-backed ENS
 family; it does not supply ESERA proof or universal passive capability.
 
-Retain the following LEGACY IDs without reproducing installation-specific criteria.
-P/N namespaces are local to each retained family. LEGACY-MUX has no P/N IDs in
-the retained source: use its existing ID and complete the owning disposition,
+Each LEGACY ID below links its assertion on this page. P/N namespaces are local
+to each retained family. LEGACY-MUX has no P/N IDs:
+use its existing ID and complete the owning disposition,
 positive/negative, live-observable and transport obligations without inventing IDs.
 
 | Retained ID | Governing reference | Result | Evidence grade | Qualification | Admission |
 |---|---|---|---|---|---|
-| LEGACY-PERSIST P1 | [Retained acceptance][legacy-persist] | Not run | Unknown | Unassessed | Unassessed |
-| LEGACY-PERSIST P2 | [Retained acceptance][legacy-persist] | Not run | Unknown | Unassessed | Unassessed |
-| LEGACY-PERSIST P3 | [Retained acceptance][legacy-persist] | Not run | Unknown | Unassessed | Unassessed |
-| LEGACY-PERSIST P4 | [Retained acceptance][legacy-persist] | Not run | Unknown | Unassessed | Unassessed |
-| LEGACY-PERSIST P5 | [Retained acceptance][legacy-persist] | Not run | Unknown | Unassessed | Unassessed |
-| LEGACY-PERSIST P6 | [Retained acceptance][legacy-persist] | Not run | Unknown | Unassessed | Unassessed |
-| LEGACY-PERSIST N1 | [Retained acceptance][legacy-persist] | Not run | Unknown | Unassessed | Unassessed |
-| LEGACY-PERSIST N2 | [Retained acceptance][legacy-persist] | Not run | Unknown | Unassessed | Unassessed |
-| LEGACY-PERSIST N3 | [Retained acceptance][legacy-persist] | Not run | Unknown | Unassessed | Unassessed |
-| LEGACY-PERSIST N4 | [Retained acceptance][legacy-persist] | Not run | Unknown | Unassessed | Unassessed |
-| LEGACY-IDENTITY P1 | [Retained acceptance][legacy-identity] | Not run | Unknown | Unassessed | Unassessed |
-| LEGACY-IDENTITY P2 | [Retained acceptance][legacy-identity] | Not run | Unknown | Unassessed | Unassessed |
-| LEGACY-IDENTITY P3 | [Retained acceptance][legacy-identity] | Not run | Unknown | Unassessed | Unassessed |
-| LEGACY-IDENTITY P4 | [Retained acceptance][legacy-identity] | Not run | Unknown | Unassessed | Unassessed |
-| LEGACY-IDENTITY P5 | [Retained acceptance][legacy-identity] | Not run | Unknown | Unassessed | Unassessed |
-| LEGACY-IDENTITY P6 | [Retained acceptance][legacy-identity] | Not run | Unknown | Unassessed | Unassessed |
-| LEGACY-IDENTITY N1 | [Retained acceptance][legacy-identity] | Not run | Unknown | Unassessed | Unassessed |
-| LEGACY-IDENTITY N2 | [Retained acceptance][legacy-identity] | Not run | Unknown | Unassessed | Unassessed |
-| LEGACY-IDENTITY N3 | [Retained acceptance][legacy-identity] | Not run | Unknown | Unassessed | Unassessed |
-| LEGACY-IDENTITY N4 | [Retained acceptance][legacy-identity] | Not run | Unknown | Unassessed | Unassessed |
-| LEGACY-IDENTITY N5 | [Retained acceptance][legacy-identity] | Not run | Unknown | Unassessed | Unassessed |
-| LEGACY-MUX | [Retained acceptance][legacy-mux] | Not run | Unknown | Unassessed | Unassessed |
+| LEGACY-PERSIST P1 | [Assertion](#legacy-persist-p1) | Not run | Unknown | Unassessed | Unassessed |
+| LEGACY-PERSIST P2 | [Assertion](#legacy-persist-p2) | Not run | Unknown | Unassessed | Unassessed |
+| LEGACY-PERSIST P3 | [Assertion](#legacy-persist-p3) | Not run | Unknown | Unassessed | Unassessed |
+| LEGACY-PERSIST P4 | [Assertion](#legacy-persist-p4) | Not run | Unknown | Unassessed | Unassessed |
+| LEGACY-PERSIST P5 | [Assertion](#legacy-persist-p5) | Not run | Unknown | Unassessed | Unassessed |
+| LEGACY-PERSIST P6 | [Assertion](#legacy-persist-p6) | Not run | Unknown | Unassessed | Unassessed |
+| LEGACY-PERSIST N1 | [Assertion](#legacy-persist-n1) | Not run | Unknown | Unassessed | Unassessed |
+| LEGACY-PERSIST N2 | [Assertion](#legacy-persist-n2) | Not run | Unknown | Unassessed | Unassessed |
+| LEGACY-PERSIST N3 | [Assertion](#legacy-persist-n3) | Not run | Unknown | Unassessed | Unassessed |
+| LEGACY-PERSIST N4 | [Assertion](#legacy-persist-n4) | Not run | Unknown | Unassessed | Unassessed |
+| LEGACY-IDENTITY P1 | [Assertion](#legacy-identity-p1) | Not run | Unknown | Unassessed | Unassessed |
+| LEGACY-IDENTITY P2 | [Assertion](#legacy-identity-p2) | Not run | Unknown | Unassessed | Unassessed |
+| LEGACY-IDENTITY P3 | [Assertion](#legacy-identity-p3) | Not run | Unknown | Unassessed | Unassessed |
+| LEGACY-IDENTITY P4 | [Assertion](#legacy-identity-p4) | Not run | Unknown | Unassessed | Unassessed |
+| LEGACY-IDENTITY P5 | [Assertion](#legacy-identity-p5) | Not run | Unknown | Unassessed | Unassessed |
+| LEGACY-IDENTITY P6 | [Assertion](#legacy-identity-p6) | Not run | Unknown | Unassessed | Unassessed |
+| LEGACY-IDENTITY N1 | [Assertion](#legacy-identity-n1) | Not run | Unknown | Unassessed | Unassessed |
+| LEGACY-IDENTITY N2 | [Assertion](#legacy-identity-n2) | Not run | Unknown | Unassessed | Unassessed |
+| LEGACY-IDENTITY N3 | [Assertion](#legacy-identity-n3) | Not run | Unknown | Unassessed | Unassessed |
+| LEGACY-IDENTITY N4 | [Assertion](#legacy-identity-n4) | Not run | Unknown | Unassessed | Unassessed |
+| LEGACY-IDENTITY N5 | [Assertion](#legacy-identity-n5) | Not run | Unknown | Unassessed | Unassessed |
+| LEGACY-MUX | [Assertion](#legacy-mux) | Not run | Unknown | Unassessed | Unassessed |
 
 | Consumer / output / prior evidence | Governing reference and candidate scope | Result | Evidence grade | Qualification | Admission |
 |---|---|---|---|---|---|
@@ -235,7 +237,7 @@ positive/negative, live-observable and transport obligations without inventing I
 | HA/Ingress trust | [HA checklist][ha]: denied untrusted/direct access and spoofed headers; selective publication independently checked | Not run | Unknown | Unassessed | Unassessed |
 | HA/Ingress lifecycle and identity | [HA checklist][ha], [smoke runbook][smoke]: onboarding, restart/update, preserved configuration/instance identity, fresh defaults and consumer compatibility | Not run | Unknown | Unassessed | Unassessed |
 | Explorer Pi | [Offline card][explorer] is fixture/build evidence only; Pi procedure pending owner assignment | Not run | Unknown | Unassessed | Unassessed |
-| INT-12 eeBUS output binding | [Plan][plan] and [native participation owner][eebus-owner]; accepted contract/procedure pending | Not run | Unknown | Unassessed | Unassessed |
+| INT-12 eeBUS output binding | [Release Project][project] and [native participation owner][eebus-owner]; accepted contract/procedure pending | Not run | Unknown | Unassessed | Unassessed |
 | INT-13 Matter output binding | [Projection contract](../architecture/matter-output-binding-v1.md) plus [native binding owner][matter-owner]; projection alone supplies no runtime or fabric evidence | Not run | Unknown | Unassessed | Unassessed |
 | Prior RTU evidence applicability | [R01 upstream PR][rtu], [J19 gateway PR][rtu-pin]; historical evidence only, no repeated hardware session scheduled | Not run | Unknown | Unassessed | Unassessed |
 
@@ -285,13 +287,289 @@ Not run / Unknown for this candidate. Retain the historical result with its scop
 do not convert it into a new live acceptance claim or use it to bypass a triggered
 offline RTU gate.
 
-[plan]: https://github.com/Project-Helianthus/helianthus-execution-plans/blob/main/software-stabilization-07.implementing/91-milestone-map.md
-[canonical]: https://github.com/Project-Helianthus/helianthus-execution-plans/blob/main/software-stabilization-07.implementing/00-canonical.md
-[legacy]: https://github.com/Project-Helianthus/helianthus-execution-plans/blob/main/software-stabilization-07.implementing/92-retained-acceptance.md
-[legacy-persist]: https://github.com/Project-Helianthus/helianthus-execution-plans/blob/main/software-stabilization-07.implementing/92-retained-acceptance.md#legacy-persist--execution-plans-27
-[legacy-identity]: https://github.com/Project-Helianthus/helianthus-execution-plans/blob/main/software-stabilization-07.implementing/92-retained-acceptance.md#legacy-identity--execution-plans-23
-[legacy-mux]: https://github.com/Project-Helianthus/helianthus-execution-plans/blob/main/software-stabilization-07.implementing/92-retained-acceptance.md#legacy-mux--execution-plans-30
-[portal-plan]: https://github.com/Project-Helianthus/helianthus-execution-plans/blob/main/software-stabilization-07.implementing/94-portal-configuration-and-ha-ingress.md
+## Retained acceptance assertions
+
+These are the assertions of the 22 retained rows above, and this page is their
+rule. Each entry gives what the check **demands** and what holds **today** for
+the gateway and for the `ebusreg`
+([helianthus-ebusreg](https://github.com/Project-Helianthus/helianthus-ebusreg))
+and `ebusgo`
+([helianthus-ebusgo](https://github.com/Project-Helianthus/helianthus-ebusgo))
+versions it pins in `go.mod`. A code path without a repository name is in this
+repository. Addresses and timing values identify controlled scenarios; they are
+not defaults for every installation. Stating an assertion is not running it:
+every row stays **Not run** until its evidence record exists.
+
+### LEGACY-PERSIST
+
+The state file is `/data/runtime_state.json` unless `-runtime-state-path` names
+another one. The gateway writes it (`internal/runtimestate/`,
+`cmd/gateway/gateway_runtime_state.go`).
+
+#### LEGACY-PERSIST P1
+
+- **Demands:** after a gateway restart, `meta.instance_guid` in the state file
+  equals the Home Assistant integration's `config_entry.unique_id`; the GUID is
+  not regenerated.
+- **Today:** the gateway never generates a GUID. It keeps the one in the file
+  unless `-instance-guid` supplies a different value, which replaces the saved
+  one at startup. The mDNS TXT `instance_guid` carries the flag value, not the
+  file's (`gatewayMDNSText`, `cmd/gateway/gateway_cli.go`). How the add-on
+  supplies the flag and how the integration sets `unique_id` is not established
+  by this repository.
+
+#### LEGACY-PERSIST P2
+
+- **Demands:** cached members `0x08`, `0x15` and `0x26` become `verified` with
+  `last_source=directed_07_04` within 5 seconds after source selection warmup,
+  and the responder count rises by at least 3.
+- **Today:** `ebusreg` `driver/ebus_revalidate.go` probes cached members with a
+  directed `07 04`, first right after source admission and then every 15
+  minutes, at most 32 per cycle. No code bounds the cycle to 5 seconds, so the
+  session measures it. The count is the key `responder` of
+  `ebus_runtime_state_revalidate_total` on `/debug/vars`, not on `/metrics`. The
+  state file shows the new confidence only after its next write (periodic, every
+  15 minutes, or at shutdown), so the file cannot show the 5 seconds.
+
+#### LEGACY-PERSIST P3
+
+- **Demands:** a planted cached phantom `0x99` is removed after the first failed
+  `07 04`, is absent from the registry and from the persisted state, and raises
+  the no-reply count once.
+- **Today:** this holds for a probe that ends without a reply (timeout, NACK or
+  no such device): the member is evicted at once and the key `no_reply` of
+  `ebus_runtime_state_revalidate_total` rises (`ebusreg`
+  `driver/ebus_revalidate.go`). A collision, CRC or payload error counts as
+  `inconclusive` and keeps the member, and so does passive traffic from it that
+  is observed after the probe. The file drops the member at its next write.
+
+#### LEGACY-PERSIST P4
+
+- **Demands:** a truncated or corrupt state file is quarantined and startup
+  continues with an empty cache, an error log and no panic or abnormal gateway
+  exit. The add-on case of a corrupt state file beside a valid legacy state
+  still follows N4.
+- **Today:** the file is renamed to `<path>.corrupt-<YYYYMMDDTHHMMSSZ>` and the
+  gateway starts with an empty state. The log line is a warning, not an error
+  (`internal/runtimestate/runtimestate.go`). See N4 for the legacy case.
+
+#### LEGACY-PERSIST P5
+
+- **Demands:** the transport matrix run after the change has zero unexpected
+  fail and zero unexpected xpass against its baseline.
+- **Today:** the `T01` to `T88` matrix is retired. The `adaptermux-v2` cells
+  named by the [hardware session run sheet](hardware-session-run-sheet.md) take
+  its place, and a planned or infrastructure-blocked cell keeps its declared
+  reason.
+
+#### LEGACY-PERSIST P6
+
+- **Demands:** killing the gateway during a write leaves a wholly old or wholly
+  new file, never partial content, and the write-reason metric records the
+  fault.
+- **Today:** a write goes to `<path>.tmp`, is synced and is renamed over the
+  file (`atomicWrite`, `internal/runtimestate/runtimestate.go`); the directory
+  sync is best effort. The gateway connects no metrics hook to the store
+  (`loadGatewayRuntimeState` sets no `Metrics`), so no write-reason metric is
+  exported and that part cannot be observed. A write that fails while the
+  process lives logs `runtime_state: persist failed; keeping dirty for retry`.
+
+#### LEGACY-PERSIST N1
+
+- **Demands:** a cached `unidentified` member cannot become `verified` without a
+  `07 04` reply in the current session; passive corroboration stays a separate
+  state.
+- **Today:** only a directed reply sets `verified` (`ebusreg`
+  `driver/ebus_revalidate.go`). Passive traffic keeps the existing confidence
+  and adds an unknown member as `corroborated`
+  (`RefreshKnownBusMemberPresence`, `internal/runtimestate/runtimestate.go`).
+
+#### LEGACY-PERSIST N2
+
+- **Demands:** later writes never change `meta.instance_guid` after its first
+  persist, which happens within the first second.
+- **Today:** later writes of a running gateway keep it
+  (`EagerPersistInstanceGUID`, `internal/runtimestate/runtimestate.go`). A
+  restart with a different `-instance-guid` replaces it, as P1 states.
+
+#### LEGACY-PERSIST N3
+
+- **Demands:** `ebus.schema_version=99` is ignored for that namespace; gateway
+  startup and the other namespaces continue, with a warning.
+- **Today:** this holds for any `ebus` schema version other than 1. The next
+  write does not keep the ignored namespace, so copy the file before this check.
+
+#### LEGACY-PERSIST N4
+
+- **Demands:** a skipped manual migration yields the stable token
+  `HELIANTHUS_MIGRATION_REQUIRED`, a marker, exit 1, no gateway start and no
+  generated replacement GUID.
+- **Today:** no migration of older state is planned before the first release.
+  The gateway reads no legacy state and has neither the token nor the marker; it
+  generates no GUID. Whether the add-on performs such a check is not established
+  by this repository.
+
+### LEGACY-IDENTITY
+
+Static seeds are the `-enable-static-seed-table` option, off by default. Read
+`discovery_source` and `verification_state` of an address with
+`ebus_v1_registry_devices_get`. The passive address inserter (`ebusreg`
+`driver/ebus_address_table.go`) runs after source admission on a configuration
+with a passive lane.
+
+#### LEGACY-IDENTITY P1
+
+- **Demands:** with static seeds off, passive `0xF1` observations produce the
+  companion `0xF6` as `passive_observed` / `corroborated` only after the
+  required second corroboration.
+- **Today:** the inserter counts only a positively acknowledged request or a
+  broadcast. The second qualifying observation comes at least 5 seconds after
+  the first (`passiveCompanionCorroborationInterval`). Two exceptions insert the
+  companion at once: it is itself the target of a request, or its source has a
+  current direct identity witness (`ebusreg`
+  `registry/admit_passive_companion.go`).
+
+#### LEGACY-IDENTITY P2
+
+- **Demands:** with static seeds on, `0x04` appears as `static_seed` /
+  `candidate`.
+- **Today:** that is how the seed registers it (`ebusreg`
+  `driver/ebus_static_seed.go`, `vaillant/productids/static_seeds.go`); one seed
+  entry holds `0xF1`, `0xF6`, `0x04` and `0xFF`. Later observation can advance
+  `verification_state` while `discovery_source` stays `static_seed`.
+
+#### LEGACY-IDENTITY P3
+
+- **Demands:** with static seeds on, `0xEC` appears as `static_seed` /
+  `candidate`.
+- **Today:** that is how the seed registers it (same code as P2); its seed entry
+  also holds `0x15`. Later observation can advance `verification_state` while
+  `discovery_source` stays `static_seed`.
+
+#### LEGACY-IDENTITY P4
+
+- **Demands:** existing `0x08`, `0x15` and `0x26` devices stay
+  `identity_confirmed`; no regression.
+- **Today:** the state is set when an identification response confirms the
+  address (`confirmScanIdentity`, `ebusreg` `registry/registry_registration.go`).
+
+#### LEGACY-IDENTITY P5
+
+- **Demands:** bus admission stays active with selected source `0x7F`, companion
+  target `0x84` and a successful active probe.
+- **Today:** the source is selected, not fixed: the last admitted source is
+  tried first, then the policy order, which starts `0xFF`, `0x7F` (`ebusgo`
+  `protocol/source_address_selection.go`). `0x84` is the companion of `0x7F`.
+  Read `bus_admission` in `ebus_v1_bus_summary_get`. It reports
+  `active_probe_passed` for any active state, even without a probe reason
+  (`bus_observability_host.go`), and only the warmup method runs a probe
+  (`ebusreg` `driver/ebus_admission_flow.go`), so the status alone does not show
+  that a probe ran.
+
+#### LEGACY-IDENTITY P6
+
+- **Demands:** the transport matrix has zero unexpected fail or xpass deltas;
+  infrastructure-blocked cases keep their declared reason.
+- **Today:** the `T01` to `T88` matrix is retired; the `adaptermux-v2` cells of
+  the run sheet take its place, as for LEGACY-PERSIST P5.
+
+#### LEGACY-IDENTITY N1
+
+- **Demands:** NACK-only traffic for a nonexistent `0x99` does not insert a
+  device.
+- **Today:** this holds: the inserter acts on a request only with a positive
+  acknowledgement.
+
+#### LEGACY-IDENTITY N2
+
+- **Demands:** broadcast bytes `0xFE` / `0xFF` do not become device slots merely
+  from their destination class.
+- **Today:** this holds: a broadcast inserts at most its source and that
+  source's companion, never its destination, and `0xFE` is never inserted.
+
+#### LEGACY-IDENTITY N3
+
+- **Demands:** an acknowledgement-position byte `0xFF` does not insert unless it
+  is separately evidenced as a frame-start source or destination.
+- **Today:** the inserter takes addresses only from the request source, its
+  companion and the request target, never from the acknowledgement. `0xFF` is
+  also a real source address (companion `0x04`), so its own traffic, an
+  acknowledged request to it or a static seed can insert it.
+
+#### LEGACY-IDENTITY N4
+
+- **Demands:** the gateway's own source `0x7F` is not inserted as a device.
+- **Today:** the excluded addresses are the admitted source and its companion,
+  not a fixed `0x7F`. With another selected source, `0x7F` is an ordinary
+  address.
+
+#### LEGACY-IDENTITY N5
+
+- **Demands:** one corroboration cannot insert the companion `0xF6`; the second
+  qualifying observation after the window inserts it.
+- **Today:** the window is 5 seconds, with the two exceptions that P1 states.
+
+### LEGACY-MUX
+
+**Demands**, as the minimum acceptance of a corrective successor:
+
+1. Preserve or deliberately replace the narrow predicate: pending echo, zero
+   matched bytes, first write byte, unexpected initiator-class symbol. The byte
+   reaches the existing collision classifier; do not drop it or broaden the
+   bypass to later or noise bytes.
+2. Add deterministic positive and negative tests for first-byte arbitration
+   loss, and separate tests or a disposition for the later missing echo and
+   response-interleaving modes.
+3. Keep the historical floor of 500 contention events per hour when reproducing
+   that exact qualification claim; a quieter window cannot be relabelled as its
+   GO. First inspect the current implementation and published contract. If the
+   new acceptance uses a different controlled contention method, document how it
+   covers the old failure mode and distinguish the new result from the
+   historical qualification; do not infer a waiver.
+4. Keep the observable targets: all 12 B524-backed MCP planes non-null within 60
+   seconds of add-on startup; `discoverB524Root` resolves `0x15` within 60
+   seconds of request start; the `round9_absorb_entered_total` slope is 0 per
+   minute over 90 minutes; the post-grant ACK rate is at most 10 per hour; the
+   collision rate is at most 1.5 times the recorded baseline (historically about
+   825 per hour).
+5. Rerun the applicable race, unit and integration tests and the transport
+   matrix with no unexpected fail or xpass, and verify the exact gateway and
+   add-on package and BOM used for the live result.
+6. If the selected outcome is rollback, prove restoration against the same
+   deterministic and live criteria. If it is waiver, record the exact
+   unqualified mode, affected products, operational limit, expiry or revisit
+   condition and an explicit Board decision.
+
+**Today:**
+
+- The predicate of item 1 is implemented as stated, in the multiplexer in
+  `ebusgo` (`decideDataSymbol`, `adaptermux/received_symbol.go`), and the byte
+  reaches `classifyEchoValue` (`protocol/bus_echo.go`). The multiplexer also
+  releases gateway ownership at once on that loss and on a foreign initiator
+  after the transaction has ended, and a failed escape-pair echo ends as a
+  collision. Later and noise bytes are still dropped during a write.
+- The offline tests of item 2 are in `ebusgo`:
+  `adaptermux/f_new_29_arbitration_revalidate_test.go`,
+  `protocol/bus_first_byte_collision_test.go` and
+  `adaptermux/issue993_bus_integration_test.go`. The last one injects 500 offline
+  events and claims no live rate or duration, so it does not meet the floor of
+  item 3.
+- Item 4: which 12 planes are meant is unknown. `discoverB524Root` is in
+  `ebusreg` `driver/vaillant/owner/`. The absorb counter is served as
+  `helianthus_round9_absorb_entered_total` on `/metrics`; it counts
+  `absorbPayloadAaAutoSyn` (`ebusgo` `protocol/bus_echo.go`), which the code
+  describes as the intended filter in direct-adapter mode. Post-grant ACK is
+  `ebus_active_echo_mismatch_subclass_total{subclass="post_grant_ack"}` and
+  collisions are
+  `ebus_errors_total{class="collision",phase="request",scope="active"}`. The
+  multiplexer's releases are
+  `ebus_adaptermux_foreign_initiator_releases_total`.
+- Item 5: the transport matrix is the `adaptermux-v2` cells of the run sheet, as
+  for LEGACY-PERSIST P5.
+
+[issue-1099]: https://github.com/Project-Helianthus/helianthus-gateway/issues/1099
+[issue-1118]: https://github.com/Project-Helianthus/helianthus-gateway/issues/1118
+[project]: https://github.com/orgs/Project-Helianthus/projects/2
 [k05]: https://github.com/Project-Helianthus/helianthus-docs-ebus/blob/main/development/esera-passive-evidence-package.md
 [k06]: https://github.com/Project-Helianthus/helianthus-docs-ebus/blob/main/development/ad01-ad12-evidence-index.md#retained-rows
 [matrix]: https://github.com/Project-Helianthus/helianthus-docs-ebus/blob/main/development/smoke-matrix.md#matrix-coverage

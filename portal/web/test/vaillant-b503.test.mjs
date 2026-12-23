@@ -2677,7 +2677,7 @@ test("VaillantB503Pane_uses_graphql_history_session_and_AD02_contract", async ()
   assert.match(source, /b503-history-partial/);
   assert.match(source, /_callNativeMethod\(\s*"vaillant_live_monitor_session",\s*\{ target_address: request\.target \}/);
   assert.match(source, /b503-install-writes-banner/);
-  assert.match(source, /b503-ad02-tooltip-anchor/);
+  assert.match(source, /id="b503-ad02-tooltip-anchor" href="https:\/\/github\.com\/Project-Helianthus\/helianthus-gateway\/blob\/main\/docs\/architecture\/runtime-driver-provider-contract-v1\.md#installation-writes"/);
   assert.doesNotMatch(source, /api\/v1\/vaillant/);
 });
 

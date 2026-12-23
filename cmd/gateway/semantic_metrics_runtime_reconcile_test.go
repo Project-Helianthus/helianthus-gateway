@@ -147,7 +147,7 @@ helianthus_semantic_field_available{domain="thermal",field="%s",slot="%d"} `, fi
 				} else if strings.Contains(body, series) || !strings.Contains(body, availability+"0\n") {
 					t.Fatalf("slot %d did not withhold the zone value:\n%s", first.Slot, body)
 				}
-				if !strings.Contains(body, "\nhelianthus_infrastructure_ac_voltage_volts{") {
+				if !strings.Contains(body, "\nhelianthus_infrastructure_ac_voltage{") {
 					t.Fatal("the independent infrastructure value was withheld")
 				}
 			}
