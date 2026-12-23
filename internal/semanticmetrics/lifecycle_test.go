@@ -46,7 +46,7 @@ func TestSlotLifecyclesCompareExactly(t *testing.T) {
 	if leftSeries != rightSeries || leftSlots != rightSlots {
 		t.Fatalf("lifecycles diverged\nseries\n%s\n%s\nslots\n%s\n%s", leftSeries, rightSeries, leftSlots, rightSlots)
 	}
-	if !strings.Contains(leftSeries, "helianthus_infrastructure_ac_voltage_volts{slot=\"0\"} 230") {
+	if !strings.Contains(leftSeries, "helianthus_infrastructure_ac_voltage{slot=\"0\",unit=\"volts\"} 230") {
 		t.Fatal(leftSeries)
 	}
 	replacement := cutMember(base, "resource:zone.c", true)
@@ -165,7 +165,7 @@ func TestThirtyThirdAssignmentExports(t *testing.T) {
 	}
 	view := lifecycleView(t, snapshot, "resource:slot-32")
 	text := m36Render(t, view, registry)
-	if !strings.Contains(text, "helianthus_infrastructure_ac_voltage_volts{slot=\""+itoa(slot)+"\"} 230") {
+	if !strings.Contains(text, "helianthus_infrastructure_ac_voltage{slot=\""+itoa(slot)+"\",unit=\"volts\"} 230") {
 		t.Fatal(text)
 	}
 }

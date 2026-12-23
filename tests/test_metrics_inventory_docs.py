@@ -15,6 +15,13 @@ PUBLIC_MAIN = "https://github.com/Project-Helianthus/helianthus-gateway/blob/mai
 # The driver renders one family; the gateway appends its text unchanged.
 DRIVER_SOURCE = "helianthus-modbusreg/driver"
 DRIVER_LINK = "https://github.com/Project-Helianthus/helianthus-modbusreg/tree/main/driver"
+# The unit label of each registry unit in the semantic metric table. A state (no
+# unit) and a ratio have no label.
+UNIT_LABELS = {
+    "unit.ampere": "amperes", "unit.cubic_metre_per_second": "cubic_meters_per_second", "unit.hertz": "hertz",
+    "unit.joule": "joules", "unit.kelvin": "kelvin", "unit.volt": "volts", "unit.volt_ampere": "volt_amperes",
+    "unit.volt_ampere_reactive": "vars", "unit.watt": "watts",
+}
 SOURCES = [
     "bus_observability_store.go", "bus_observability_host_metrics.go", "runtime_transport_metrics.go",
     "baud_observation_metrics.go", "semantic_prometheus.go", "prometheus_writer.go",
@@ -40,16 +47,16 @@ ANALYZER = r'''
 package main
 import("bytes"; "encoding/json"; "go/ast"; "go/format"; "go/parser"; "go/token"; "os"; "strconv")
 type Call struct { Source, Function, Method string; Args []string; Guards []string }
-type Result struct { Calls []Call; Fields map[string]string; Expvar map[string]string }
+type Result struct { Calls []Call; Fields map[string]string; Units map[string]string; Expvar map[string]string }
 func main() {
- r:=Result{Fields:map[string]string{}, Expvar:map[string]string{}}
+ r:=Result{Fields:map[string]string{}, Units:map[string]string{}, Expvar:map[string]string{}}
  for _,path:=range os.Args[1:] {
   fs:=token.NewFileSet(); f,e:=parser.ParseFile(fs,path,nil,0); if e!=nil { panic(e) }
   text:=func(n ast.Node) string { var b bytes.Buffer; format.Node(&b,fs,n); return b.String() }
   ast.Inspect(f,func(n ast.Node) bool {
    v,ok:=n.(*ast.ValueSpec); if !ok {return true}
    for _,value:=range v.Values { cl,ok:=value.(*ast.CompositeLit); if !ok || len(v.Names)==0 || v.Names[0].Name!="metrics" {continue}
-    for _,elt:=range cl.Elts { row,ok:=elt.(*ast.CompositeLit); if !ok || len(row.Elts)<2 {panic("uncovered metric table shape")}; a,_:=strconv.Unquote(text(row.Elts[0])); b,_:=strconv.Unquote(text(row.Elts[1])); if a=="" || b=="" {panic("dynamic table entry")}; r.Fields[a]=b }
+    for _,elt:=range cl.Elts { row,ok:=elt.(*ast.CompositeLit); if !ok || len(row.Elts)<4 {panic("uncovered metric table shape")}; a,_:=strconv.Unquote(text(row.Elts[0])); b,_:=strconv.Unquote(text(row.Elts[1])); u,e:=strconv.Unquote(text(row.Elts[3])); if a=="" || b=="" || e!=nil {panic("dynamic table entry")}; r.Fields[a]=b; r.Units[a]=u }
    }; return true
   })
   for _,decl:=range f.Decls { fn,ok:=decl.(*ast.FuncDecl); if !ok {continue}
@@ -167,7 +174,10 @@ def expected_families(analysis):
         row["labels"] = labels
     for field, name in analysis["Fields"].items():
         assert name not in families
-        families[name] = dict(type="gauge", source="internal/semanticmetrics/metrics.go", labels=["slot", "unit"] if field in {"thermal.measurement.air_temperature", "thermal.setpoint.temperature_setpoint"} else ["slot"], field=field)
+        unit = analysis["Units"][field]
+        assert unit in {"", "unit.ratio"} or unit in UNIT_LABELS, f"{name}: unit without a label: {unit}"
+        label = UNIT_LABELS.get(unit)
+        families[name] = dict(type="gauge", source="internal/semanticmetrics/metrics.go", labels=["slot", "unit"] if label else ["slot"], field=field, constant_unit=label)
     families["helianthus_semantic_field_available"] = dict(
         type="gauge", source="internal/semanticmetrics/metrics.go", labels=["domain", "field", "slot"])
     families["helianthus_huawei_transport_events_total"] = dict(
@@ -344,7 +354,7 @@ def validate(inventory, page, analysis):
     assert {r["name"] for r in rows} == set(expected), "rendered family inventory mismatch"
     for row in rows:
         for key, value in expected[row["name"]].items():
-            assert row[key] == value, f"{row['name']}: wrong {key}"
+            assert (row.get(key) if key == "constant_unit" else row[key]) == value, f"{row['name']}: wrong {key}"
         for key in ("enablement", "omission", "production", "owner_page"):
             assert row.get(key), f"{row['name']}: missing {key}"
         assert row["owner_page"] == PAGE

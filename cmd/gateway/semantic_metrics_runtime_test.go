@@ -50,32 +50,32 @@ var m38Inventory = []m38Series{
 	{"thermal.action.state", "helianthus_thermal_action_state", m38Symbol("thermal.action.state", "heating"), "1"},
 	{"thermal.demand.level", "helianthus_thermal_demand_ratio", m38Quantity("25", -2, "unit.ratio"), "0.25"},
 	{"thermal.measurement.air_temperature", "helianthus_thermal_air_temperature", m38Quantity("29415", -2, "unit.kelvin"), "294.15"},
-	{"thermal.measurement.circuit_flow_temperature", "helianthus_thermal_circuit_flow_temperature_kelvin", m38Quantity("31815", -2, "unit.kelvin"), "318.15"},
-	{"thermal.measurement.dhw_temperature", "helianthus_thermal_dhw_temperature_kelvin", m38Quantity("32115", -2, "unit.kelvin"), "321.15"},
-	{"thermal.measurement.flow_rate", "helianthus_thermal_flow_cubic_meters_per_second", m38Quantity("2", -4, "unit.cubic_metre_per_second"), "0.0002"},
-	{"thermal.measurement.heat_generator_flow_temperature", "helianthus_thermal_heat_generator_flow_temperature_kelvin", m38Quantity("323125", -3, "unit.kelvin"), "323.125"},
+	{"thermal.measurement.circuit_flow_temperature", "helianthus_thermal_circuit_flow_temperature", m38Quantity("31815", -2, "unit.kelvin"), "318.15"},
+	{"thermal.measurement.dhw_temperature", "helianthus_thermal_dhw_temperature", m38Quantity("32115", -2, "unit.kelvin"), "321.15"},
+	{"thermal.measurement.flow_rate", "helianthus_thermal_flow", m38Quantity("2", -4, "unit.cubic_metre_per_second"), "0.0002"},
+	{"thermal.measurement.heat_generator_flow_temperature", "helianthus_thermal_heat_generator_flow_temperature", m38Quantity("323125", -3, "unit.kelvin"), "323.125"},
 	{"thermal.measurement.humidity", "helianthus_thermal_relative_humidity_ratio", m38Quantity("4", -1, "unit.ratio"), "0.4"},
-	{"thermal.measurement.thermal_power", "helianthus_thermal_power_watts", m38Quantity("-15", 2, "unit.watt"), "-1500"},
+	{"thermal.measurement.thermal_power", "helianthus_thermal_power", m38Quantity("-15", 2, "unit.watt"), "-1500"},
 	{"thermal.mode.system", "helianthus_thermal_system_mode", m38Symbol("thermal.mode.system", "heat"), "2"},
 	{"thermal.mode.zone", "helianthus_thermal_zone_mode", m38Symbol("thermal.mode.zone", "eco"), "3"},
-	{"thermal.setpoint.dhw_temperature_setpoint", "helianthus_thermal_dhw_setpoint_kelvin", m38Quantity("32315", -2, "unit.kelvin"), "323.15"},
+	{"thermal.setpoint.dhw_temperature_setpoint", "helianthus_thermal_dhw_setpoint", m38Quantity("32315", -2, "unit.kelvin"), "323.15"},
 	{"thermal.setpoint.temperature_setpoint", "helianthus_thermal_temperature_setpoint", m38Quantity("29465", -2, "unit.kelvin"), "294.65"},
 	{"thermal.status.fault", "helianthus_thermal_fault_present", m38Symbol("thermal.status.fault", "clear"), "0"},
 	{"thermal.status.operation", "helianthus_thermal_operation_active", m38Symbol("thermal.status.operation", "active"), "1"},
-	{"infrastructure.ac.active_power", "helianthus_infrastructure_ac_active_power_watts", m38Quantity("-12", 2, "unit.watt"), "-1200"},
-	{"infrastructure.ac.apparent_power", "helianthus_infrastructure_ac_apparent_power_volt_amperes", m38Quantity("13", 2, "unit.volt_ampere"), "1300"},
-	{"infrastructure.ac.current", "helianthus_infrastructure_ac_current_amperes", m38Quantity("52", -1, "unit.ampere"), "5.2"},
-	{"infrastructure.ac.frequency", "helianthus_infrastructure_ac_frequency_hertz", m38Quantity("5", 1, "unit.hertz"), "50"},
+	{"infrastructure.ac.active_power", "helianthus_infrastructure_ac_active_power", m38Quantity("-12", 2, "unit.watt"), "-1200"},
+	{"infrastructure.ac.apparent_power", "helianthus_infrastructure_ac_apparent_power", m38Quantity("13", 2, "unit.volt_ampere"), "1300"},
+	{"infrastructure.ac.current", "helianthus_infrastructure_ac_current", m38Quantity("52", -1, "unit.ampere"), "5.2"},
+	{"infrastructure.ac.frequency", "helianthus_infrastructure_ac_frequency", m38Quantity("5", 1, "unit.hertz"), "50"},
 	{"infrastructure.ac.power_factor", "helianthus_infrastructure_ac_power_factor_ratio", m38Quantity("-9", -1, "unit.ratio"), "-0.9"},
-	{"infrastructure.ac.reactive_power", "helianthus_infrastructure_ac_reactive_power_vars", m38Quantity("-3", 2, "unit.volt_ampere_reactive"), "-300"},
-	{"infrastructure.ac.voltage", "helianthus_infrastructure_ac_voltage_volts", m38Quantity("23", 1, "unit.volt"), "230"},
-	{"infrastructure.energy.export", "helianthus_infrastructure_energy_export_joules", m38Quantity("2", 0, "unit.joule"), "2"},
-	{"infrastructure.energy.import", "helianthus_infrastructure_energy_import_joules", m38Quantity("3", 0, "unit.joule"), "3"},
-	{"infrastructure.power.apparent", "helianthus_infrastructure_apparent_power_volt_amperes", m38Quantity("14", 2, "unit.volt_ampere"), "1400"},
-	{"infrastructure.power.export_active", "helianthus_infrastructure_export_active_power_watts", m38Quantity("6", 2, "unit.watt"), "600"},
-	{"infrastructure.power.export_reactive", "helianthus_infrastructure_export_reactive_power_vars", m38Quantity("1", 2, "unit.volt_ampere_reactive"), "100"},
-	{"infrastructure.power.import_active", "helianthus_infrastructure_import_active_power_watts", m38Quantity("18", 2, "unit.watt"), "1800"},
-	{"infrastructure.power.import_reactive", "helianthus_infrastructure_import_reactive_power_vars", m38Quantity("2", 2, "unit.volt_ampere_reactive"), "200"},
+	{"infrastructure.ac.reactive_power", "helianthus_infrastructure_ac_reactive_power", m38Quantity("-3", 2, "unit.volt_ampere_reactive"), "-300"},
+	{"infrastructure.ac.voltage", "helianthus_infrastructure_ac_voltage", m38Quantity("23", 1, "unit.volt"), "230"},
+	{"infrastructure.energy.export", "helianthus_infrastructure_energy_export", m38Quantity("2", 0, "unit.joule"), "2"},
+	{"infrastructure.energy.import", "helianthus_infrastructure_energy_import", m38Quantity("3", 0, "unit.joule"), "3"},
+	{"infrastructure.power.apparent", "helianthus_infrastructure_apparent_power", m38Quantity("14", 2, "unit.volt_ampere"), "1400"},
+	{"infrastructure.power.export_active", "helianthus_infrastructure_export_active_power", m38Quantity("6", 2, "unit.watt"), "600"},
+	{"infrastructure.power.export_reactive", "helianthus_infrastructure_export_reactive_power", m38Quantity("1", 2, "unit.volt_ampere_reactive"), "100"},
+	{"infrastructure.power.import_active", "helianthus_infrastructure_import_active_power", m38Quantity("18", 2, "unit.watt"), "1800"},
+	{"infrastructure.power.import_reactive", "helianthus_infrastructure_import_reactive_power", m38Quantity("2", 2, "unit.volt_ampere_reactive"), "200"},
 	{"infrastructure.status.breaker", "helianthus_infrastructure_breaker_open", m38Symbol("infrastructure.status.breaker", "closed"), "0"},
 	{"infrastructure.status.connection", "helianthus_infrastructure_connection_connected", m38Symbol("infrastructure.status.connection", "connected"), "1"},
 	{"infrastructure.status.fault", "helianthus_infrastructure_fault_present", m38Symbol("infrastructure.status.fault", "present"), "1"},
@@ -473,7 +473,7 @@ func TestM38ScrapeRouteServesTransportAndSemanticInventory(t *testing.T) {
 
 	var want []string
 	for _, entry := range m38Inventory {
-		want = append(want, "# TYPE "+entry.name+" gauge", fmt.Sprintf("%s{%s} %s", entry.name, m38ValueLabels(entry.name, m38Slot(t, entry)), entry.sample))
+		want = append(want, "# TYPE "+entry.name+" gauge", fmt.Sprintf("%s{%s} %s", entry.name, m38ValueLabels(entry, m38Slot(t, entry)), entry.sample))
 	}
 	want = append(want, "# TYPE "+m38AvailabilityName+" gauge")
 	for _, entry := range m38Inventory {
@@ -522,8 +522,8 @@ func TestM38EachScrapeUsesOneCoherentCapture(t *testing.T) {
 	handler := newGatewayMetricsHandler(f.store, f.metrics(t))
 	domains := m38Domains()
 	update := map[semreg.DefinitionID]m38Series{
-		"thermal.measurement.dhw_temperature": {"thermal.measurement.dhw_temperature", "helianthus_thermal_dhw_temperature_kelvin", m38Quantity("32015", -2, "unit.kelvin"), "320.15"},
-		"infrastructure.ac.voltage":           {"infrastructure.ac.voltage", "helianthus_infrastructure_ac_voltage_volts", m38Quantity("231", 0, "unit.volt"), "231"},
+		"thermal.measurement.dhw_temperature": {"thermal.measurement.dhw_temperature", "helianthus_thermal_dhw_temperature", m38Quantity("32015", -2, "unit.kelvin"), "320.15"},
+		"infrastructure.ac.voltage":           {"infrastructure.ac.voltage", "helianthus_infrastructure_ac_voltage", m38Quantity("231", 0, "unit.volt"), "231"},
 	}
 	published := false
 	// Both assets change right after the scrape captured, before it renders.
@@ -536,7 +536,7 @@ func TestM38EachScrapeUsesOneCoherentCapture(t *testing.T) {
 		f.publish(t, domains[1], []m38Series{update["infrastructure.ac.voltage"]}, int64(500*time.Millisecond))
 	}
 	sample := func(entry m38Series, value string) string {
-		return fmt.Sprintf("%s{%s} %s\n", entry.name, m38ValueLabels(entry.name, m38Slot(t, entry)), value)
+		return fmt.Sprintf("%s{%s} %s\n", entry.name, m38ValueLabels(entry, m38Slot(t, entry)), value)
 	}
 	first := m38Scrape(t, handler)
 	second := m38Scrape(t, handler)
@@ -708,7 +708,7 @@ func TestM38RetiredSlotsLeaveSiblingsExported(t *testing.T) {
 	body := m38Scrape(t, newGatewayMetricsHandler(f.store, f.metrics(t)))
 	for _, entry := range m38Inventory {
 		thermalField := strings.HasPrefix(string(entry.field), "thermal.")
-		exported := strings.Contains(body, fmt.Sprintf("%s{%s} %s\n", entry.name, m38ValueLabels(entry.name, m38Slot(t, entry)), entry.sample))
+		exported := strings.Contains(body, fmt.Sprintf("%s{%s} %s\n", entry.name, m38ValueLabels(entry, m38Slot(t, entry)), entry.sample))
 		available := 1
 		if thermalField {
 			available = 0
@@ -736,9 +736,9 @@ func TestM38LabelsStayBoundedWithManyHubAssets(t *testing.T) {
 	if strings.Contains(body, "m38") {
 		t.Fatalf("asset, source, binding, service or dimension text leaked into the scrape:\n%s", body)
 	}
-	fields, names := map[string]bool{}, map[string]bool{}
+	fields, names, units := map[string]bool{}, map[string]bool{}, map[string]string{}
 	for _, entry := range m38Inventory {
-		fields[string(entry.field)], names[entry.name] = true, true
+		fields[string(entry.field)], names[entry.name], units[entry.name] = true, true, m38UnitLabel(entry)
 	}
 	sampleRE := regexp.MustCompile(`^([a-z_]+)\{([^}]*)\} \S+$`)
 	labelRE := regexp.MustCompile(`([a-z_]+)="([^"]*)"`)
@@ -762,9 +762,9 @@ func TestM38LabelsStayBoundedWithManyHubAssets(t *testing.T) {
 		switch {
 		case names[match[1]]:
 			expected := 1
-			if match[1] == "helianthus_thermal_air_temperature" || match[1] == "helianthus_thermal_temperature_setpoint" {
+			if unit := units[match[1]]; unit != "" {
 				expected = 2
-				if labels["unit"] != "kelvin" {
+				if labels["unit"] != unit {
 					t.Fatalf("nonconstant unit: %q", line)
 				}
 			}
@@ -923,10 +923,25 @@ func TestM38NilStoreComposesWithoutMetricsRoute(t *testing.T) {
 	registerHTTPControlPlaneCoreRoutes(mux, plan, t.TempDir(), newGatewayMetricsHandler(nil, f.metrics(t)), query, snapshot, subscription, server)
 }
 
-func m38ValueLabels(name string, slot int) string {
+// m38UnitLabels is the expected unit label of each registry unit that has one.
+var m38UnitLabels = map[semreg.DefinitionID]string{
+	"unit.ampere": "amperes", "unit.cubic_metre_per_second": "cubic_meters_per_second", "unit.hertz": "hertz",
+	"unit.joule": "joules", "unit.kelvin": "kelvin", "unit.volt": "volts", "unit.volt_ampere": "volt_amperes",
+	"unit.volt_ampere_reactive": "vars", "unit.watt": "watts",
+}
+
+// m38UnitLabel is the unit label of a series; a state or a ratio has none.
+func m38UnitLabel(entry m38Series) string {
+	if entry.value.Quantity == nil {
+		return ""
+	}
+	return m38UnitLabels[entry.value.Quantity.Unit]
+}
+
+func m38ValueLabels(entry m38Series, slot int) string {
 	labels := fmt.Sprintf("slot=%q", strconv.Itoa(slot))
-	if name == "helianthus_thermal_air_temperature" || name == "helianthus_thermal_temperature_setpoint" {
-		labels += `,unit="kelvin"`
+	if unit := m38UnitLabel(entry); unit != "" {
+		labels += `,unit="` + unit + `"`
 	}
 	return labels
 }
