@@ -167,7 +167,7 @@ func TestSemanticGraphNaming(t *testing.T) {
 				if profile.setup != nil {
 					profile.setup(t, server)
 				}
-				for _, tool := range inventoryTools(t, server, profile) {
+				for _, tool := range inventoryTools(t, server) {
 					if !strings.HasPrefix(tool.Name, "semantic_") {
 						continue
 					}
@@ -210,7 +210,7 @@ func TestSemanticGraphNamingRejectsInjections(t *testing.T) {
 	for name := range injected {
 		server.tools = append(server.tools, Tool{Name: name})
 	}
-	for _, tool := range inventoryTools(t, server, inventoryProfile{}) {
+	for _, tool := range inventoryTools(t, server) {
 		if rule, ok := injected[tool.Name]; ok {
 			t.Run(tool.Name, func(t *testing.T) {
 				err := checkSemanticGraphToolName(tool.Name, familyRemainder)

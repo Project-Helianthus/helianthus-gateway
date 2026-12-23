@@ -216,7 +216,7 @@ type rctlProcessOptions struct {
 	mutate func(*gatewayRuntimeControlOptions)
 	config func(*ebusgateway.Config)
 	run    func(context.Context, ebusgateway.Config) error
-	// mcp runs the production startHTTPServer (with eeBUS absent) on a
+	// mcp runs the production startHTTPServer (with the peer absent) on a
 	// loopback listener instead of the stub shell, so the ordinary MCP
 	// surface of the composed process is reachable over HTTP.
 	mcp bool
@@ -1045,7 +1045,7 @@ func TestRuntimeControlOwnerFollowsAdmittedGeneration(t *testing.T) {
 //
 // The tests below rerun the fake-endpoint runGatewayLifecycle integration
 // through the five helianthus.runtime tools of the production HTTP shell
-// (eeBUS absent, loopback listener), and compare the MCP outcomes with the
+// (peer absent, loopback listener), and compare the MCP outcomes with the
 // same requests made directly against the durable service.
 
 var rctlMCPToolNames = []string{
@@ -1424,7 +1424,7 @@ func (process *rctlProcess) requireNoLifecycleGraphQL() {
 
 // TestRuntimeControlMCPLifecycleThroughOrdinaryHTTP reruns the durable
 // STOPPED boot through the ordinary MCP tools of the production HTTP shell
-// with eeBUS absent: discovery and reads while eBUS is STOPPED with zero
+// with the peer absent: discovery and reads while eBUS is STOPPED with zero
 // endpoint opens; START, STOP and RESTART answer after durable acceptance
 // with desired state and revision only, and completion is observed through
 // get; same-desired START and STOP are no-ops without a key record; every
@@ -1979,7 +1979,7 @@ func TestRuntimeControlMCPDurableServiceEquivalence(t *testing.T) {
 
 // TestRuntimeControlMCPProductionWiring pins the production composition the
 // harness cannot reach behaviourally: startHTTPServer registers the
-// lifecycle tools unconditionally (not behind an eeBUS or driver condition)
+// lifecycle tools unconditionally (not behind a peer or driver condition)
 // before the MCP handler is mounted, and the startHTTPServerFn closure of the
 // API composition hands the composed control path to startHTTPServer.
 func TestRuntimeControlMCPProductionWiring(t *testing.T) {

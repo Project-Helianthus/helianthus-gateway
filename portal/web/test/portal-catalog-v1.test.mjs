@@ -955,7 +955,7 @@ test("Portal catalog refresh control and catalog navigation fetch a newer snapsh
   shell.bindExplorerEvents = () => {};
   shell.bindL7CatalogEvents = () => {};
   shell.bindVaillantB503Events = () => {};
-  shell.bindEEBusAdminEvents = () => {};
+  shell.bindPairingEvents = () => {};
   shell.bindEvents();
   shell.setPortalCatalogRefreshState(true);
   assert.equal(refresh.disabled, false);

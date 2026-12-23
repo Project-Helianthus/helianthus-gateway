@@ -376,8 +376,8 @@ func TestRegisteredOutputCompositionMissingAddressPlan(t *testing.T) {
 	}
 }
 
-// The administration page stays hidden until the Portal gets its new path,
-// also while the peer is ready.
+// The Portal has no administration path of its own, also while the peer is
+// ready: the pairing page calls the driver namespace.
 func TestRegisteredOutputCompositionHidesAdministration(t *testing.T) {
 	handler := portal.NewHandler(portal.Options{Readiness: func() portal.RuntimeReadiness {
 		return projectGatewayReadiness(nil, runtimecontrol.DriverStatus{Enabled: true, ObservedState: drivermanager.ObservedRunning})
@@ -385,8 +385,8 @@ func TestRegisteredOutputCompositionHidesAdministration(t *testing.T) {
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/bootstrap", nil))
 	encoded := response.Body.String()
-	if response.Code != http.StatusOK || !strings.Contains(encoded, `"ee`+`bus_admin":false`) {
-		t.Fatalf("bootstrap = %d %s; want the administration page hidden", response.Code, encoded)
+	if response.Code != http.StatusOK || strings.Contains(encoded, "_admin") {
+		t.Fatalf("bootstrap = %d %s; want no administration capability or endpoint", response.Code, encoded)
 	}
 }
 

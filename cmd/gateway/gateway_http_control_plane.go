@@ -277,7 +277,7 @@ func startHTTPControlPlaneListener(
 	if serveOperator != nil {
 		stop, err := serveOperator(mcpServer.Handler())
 		if err != nil {
-			return nil, nil, fmt.Errorf("start eeBUS operator MCP endpoint: %w", err)
+			return nil, nil, fmt.Errorf("start operator MCP endpoint: %w", err)
 		}
 		stopOperator = sync.OnceFunc(func() {
 			stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

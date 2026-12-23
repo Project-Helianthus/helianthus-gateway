@@ -11,17 +11,11 @@ Proven: the gateway composes these sidecar families through the shared registry,
 native manager and durable service. Disabled entries remain visible without constructing native
 runtimes. Consumer bindings acquire only the current admitted generation.
 
-The managed eeBUS shell intentionally registers its read and command-router
-MCP bindings even when eeBUS is disabled, stopped or unavailable. This changes the
-previous eager-start behavior, which omitted these tools without a started
-runtime. Discovery does not grant native admission: live reads return
-`backend_unavailable` and the command router returns `disconnected` while no
-generation is admitted. Existing request authorization, trust and mutation
-safeguards still apply. The disabled-case M06 fixture pins the complete eeBUS
-public list of nine read/evidence tools, excludes the five operator-only raw
-command tools from that list, and checks unavailable reads, mutations and
-rollback without native construction. The managed GraphQL compatibility
-overlay is composed but empty without admitted observations. Portal readiness reads the managed
+The gateway registers no eeBUS tool of its own. The driver host lists the eeBUS
+instance also when it is disabled or stopped, and the driver namespace
+`eebusreg` serves its reads, pairing and commands. The managed GraphQL
+compatibility overlay is composed but empty without admitted observations.
+Portal readiness reads the managed
 lifecycle snapshot rather than a retained eager runtime.
 
 `prepareManagedSidecars` registers `ebus.primary` before assembling the shared

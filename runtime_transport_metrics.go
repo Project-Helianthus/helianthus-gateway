@@ -1,14 +1,17 @@
 package ebusgateway
 
+import (
+	"maps"
+	"slices"
+)
+
 // TransportRuntimeProtocol is the small, installation-independent vocabulary
 // owned by the Gateway's runtime transport metric. It is intentionally not a
-// native protocol identity or a source locator.
+// native protocol identity or a source locator. Besides Modbus TCP it holds
+// the labels that the host declares with DeclareTransportRuntime.
 type TransportRuntimeProtocol string
 
-const (
-	TransportRuntimeProtocolModbusTCP TransportRuntimeProtocol = "modbus_tcp"
-	TransportRuntimeProtocolEEBus     TransportRuntimeProtocol = "eebus"
-)
+const TransportRuntimeProtocolModbusTCP TransportRuntimeProtocol = "modbus_tcp"
 
 // TransportRuntimeState describes the Gateway lifecycle view captured at a
 // lifecycle transition. It does not claim peer/device connectivity.
@@ -63,9 +66,6 @@ func unknownTransportRuntimeStatus(protocol TransportRuntimeProtocol) TransportR
 }
 
 func normalizeTransportRuntimeStatus(status TransportRuntimeStatus) TransportRuntimeStatus {
-	if status.Protocol != TransportRuntimeProtocolModbusTCP && status.Protocol != TransportRuntimeProtocolEEBus {
-		return TransportRuntimeStatus{}
-	}
 	if !validTransportRuntimeState(status.State) || !validTransportRuntimeOutcome(status.Outcome) || !validTransportRuntimeReason(status.Reason) {
 		unknown := unknownTransportRuntimeStatus(status.Protocol)
 		unknown.Revision = status.Revision
@@ -104,14 +104,15 @@ func validTransportRuntimeReason(reason string) bool {
 func writeTransportRuntimeMetrics(writer *prometheusWriter, statuses map[TransportRuntimeProtocol]TransportRuntimeStatus, ebusConfigured bool) {
 	writer.writeHelp("helianthus_transport_runtime_status", "Gateway-owned, detached transport runtime lifecycle status.")
 	writer.writeType("helianthus_transport_runtime_status", "gauge")
-	for _, protocol := range []TransportRuntimeProtocol{TransportRuntimeProtocolModbusTCP, TransportRuntimeProtocolEEBus} {
+	// The built-in protocol comes first, then the declared ones by label.
+	const builtIn = TransportRuntimeProtocolModbusTCP
+	declared := slices.DeleteFunc(slices.Sorted(maps.Keys(statuses)), func(protocol TransportRuntimeProtocol) bool {
+		return protocol == builtIn
+	})
+	for _, protocol := range append([]TransportRuntimeProtocol{builtIn}, declared...) {
 		status, ok := statuses[protocol]
 		if !ok {
 			status = defaultTransportRuntimeStatus(protocol)
-		}
-		status = normalizeTransportRuntimeStatus(status)
-		if status.Protocol == "" {
-			status = unknownTransportRuntimeStatus(protocol)
 		}
 		writer.writeGaugeSample("helianthus_transport_runtime_status", 1, labelMap(
 			"outcome", string(status.Outcome),

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/ecdsa"
@@ -28,7 +29,6 @@ import (
 	"testing"
 	"time"
 
-	eebusruntime "github.com/Project-Helianthus/helianthus-eebusreg"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/host"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
@@ -44,94 +44,94 @@ import (
 // The synthetic node: the system itself, the hot-water circuit at entity 1 and
 // heating zones at 2, 3 and 12. Entity 12 sorts before 2 and 3 as text, so a
 // reader that numbered zones by slot order would swap them.
-const eebusInboundTestSystem = "device/synthetic-device"
+const peerInboundTestSystem = "device/synthetic-device"
 
-func eebusInboundTestSlot(entity int) string {
-	return eebusInboundTestSystem + "/entity/" + strconv.Itoa(entity)
+func peerInboundTestSlot(entity int) string {
+	return peerInboundTestSystem + "/entity/" + strconv.Itoa(entity)
 }
 
-// eebusInboundFact is one published reading: a temperature in hundredths of a
+// peerInboundFact is one published reading: a temperature in hundredths of a
 // kelvin, or a token of the fact's own symbol namespace.
-type eebusInboundFact struct {
+type peerInboundFact struct {
 	slot  string
 	id    semreg.DefinitionID
 	value semreg.Value
 }
 
-func (fact eebusInboundFact) candidate() semreg.CandidateID {
+func (fact peerInboundFact) candidate() semreg.CandidateID {
 	return semreg.CandidateID("candidate:" + fact.slot + ":" + string(fact.id))
 }
 
-func eebusInboundKelvin(slot string, id semreg.DefinitionID, hundredths int) eebusInboundFact {
-	return eebusInboundFact{slot, id, semreg.Value{Kind: semreg.ValueQuantity, Quantity: &semreg.Quantity{
+func peerInboundKelvin(slot string, id semreg.DefinitionID, hundredths int) peerInboundFact {
+	return peerInboundFact{slot, id, semreg.Value{Kind: semreg.ValueQuantity, Quantity: &semreg.Quantity{
 		Number: semreg.Decimal{Coefficient: strconv.Itoa(hundredths), Exponent10: -2}, Unit: "unit.kelvin",
 	}}}
 }
 
-func eebusInboundToken(slot string, id semreg.DefinitionID, token string) eebusInboundFact {
-	return eebusInboundFact{slot, id, semreg.Value{Kind: semreg.ValueSymbol, Symbol: &semreg.Symbol{
+func peerInboundToken(slot string, id semreg.DefinitionID, token string) peerInboundFact {
+	return peerInboundFact{slot, id, semreg.Value{Kind: semreg.ValueSymbol, Symbol: &semreg.Symbol{
 		Namespace: id, Token: token, Known: true,
 	}}}
 }
 
-// eebusInboundTestFacts are the readings of one node. Every zone has other
+// peerInboundTestFacts are the readings of one node. Every zone has other
 // numbers, so a value that reaches the wrong zone is seen.
-func eebusInboundTestFacts() []eebusInboundFact {
-	tank := eebusInboundTestSlot(1)
-	facts := []eebusInboundFact{
-		eebusInboundKelvin(eebusInboundTestSystem, "thermal.measurement.outdoor_air_temperature", 28065),
-		eebusInboundToken(eebusInboundTestSystem, "thermal.overrun.one_time_dhw", "active"),
-		eebusInboundKelvin(tank, "thermal.measurement.dhw_temperature", 32165),
-		eebusInboundKelvin(tank, "thermal.setpoint.dhw_temperature_setpoint", 32315),
-		eebusInboundToken(tank, "thermal.mode.dhw", "on"),
+func peerInboundTestFacts() []peerInboundFact {
+	tank := peerInboundTestSlot(1)
+	facts := []peerInboundFact{
+		peerInboundKelvin(peerInboundTestSystem, "thermal.measurement.outdoor_air_temperature", 28065),
+		peerInboundToken(peerInboundTestSystem, "thermal.overrun.one_time_dhw", "active"),
+		peerInboundKelvin(tank, "thermal.measurement.dhw_temperature", 32165),
+		peerInboundKelvin(tank, "thermal.setpoint.dhw_temperature_setpoint", 32315),
+		peerInboundToken(tank, "thermal.mode.dhw", "on"),
 	}
 	for index, entity := range []int{2, 3, 12} {
-		zone := eebusInboundTestSlot(entity)
+		zone := peerInboundTestSlot(entity)
 		facts = append(facts,
-			eebusInboundKelvin(zone, "thermal.measurement.air_temperature", 29325+10*index),
-			eebusInboundKelvin(zone, "thermal.setpoint.temperature_setpoint", 29425+10*index),
-			eebusInboundToken(zone, "thermal.mode.zone", []string{"auto", "on", "off"}[index]))
+			peerInboundKelvin(zone, "thermal.measurement.air_temperature", 29325+10*index),
+			peerInboundKelvin(zone, "thermal.setpoint.temperature_setpoint", 29425+10*index),
+			peerInboundToken(zone, "thermal.mode.zone", []string{"auto", "on", "off"}[index]))
 	}
 	return facts
 }
 
-func eebusInboundTestTexts() map[string]map[string]string {
+func peerInboundTestTexts() map[string]map[string]string {
 	return map[string]map[string]string{
-		eebusInboundTestSystem:   {"gateway_brand": "SyntheticBrand", "gateway_vendor": "SyntheticVendor"},
-		eebusInboundTestSlot(1):  {"mode_changeable": "true"},
-		eebusInboundTestSlot(2):  {"zone_name": "Zone 1", "mode_changeable": "true"},
-		eebusInboundTestSlot(3):  {"zone_name": "Zone 2", "mode_changeable": "false"},
-		eebusInboundTestSlot(12): {"zone_name": "Zone 3", "mode_changeable": "true"},
+		peerInboundTestSystem:   {"gateway_brand": "SyntheticBrand", "gateway_vendor": "SyntheticVendor"},
+		peerInboundTestSlot(1):  {"mode_changeable": "true"},
+		peerInboundTestSlot(2):  {"zone_name": "Zone 1", "mode_changeable": "true"},
+		peerInboundTestSlot(3):  {"zone_name": "Zone 2", "mode_changeable": "false"},
+		peerInboundTestSlot(12): {"zone_name": "Zone 3", "mode_changeable": "true"},
 	}
 }
 
-// eebusInboundPeer is a synthetic peer driver. It publishes into the session
+// peerInboundPeer is a synthetic peer driver. It publishes into the session
 // that the real host gives to the configured primary instance.
-type eebusInboundPeer struct {
+type peerInboundPeer struct {
 	gatewayHostTestFactory
 	sessions chan driver.Session
 }
 
-func (peer eebusInboundPeer) Construct(context.Context, driver.InstancePlan) (driver.Instance, error) {
-	return eebusInboundInstance{sessions: peer.sessions}, nil
+func (peer peerInboundPeer) Construct(context.Context, driver.InstancePlan) (driver.Instance, error) {
+	return peerInboundInstance{sessions: peer.sessions}, nil
 }
 
-type eebusInboundInstance struct {
+type peerInboundInstance struct {
 	gatewayHostTestInstance
 	sessions chan driver.Session
 }
 
-func (instance eebusInboundInstance) Start(_ context.Context, session driver.Session) error {
+func (instance peerInboundInstance) Start(_ context.Context, session driver.Session) error {
 	instance.sessions <- session
 	return nil
 }
 
-// eebusInboundTestNode is the publisher of one session.
-type eebusInboundTestNode struct {
+// peerInboundTestNode is the publisher of one session.
+type peerInboundTestNode struct {
 	t       *testing.T
 	ctx     context.Context
 	opened  *gatewayHost
-	peer    eebusInboundPeer
+	peer    peerInboundPeer
 	session driver.Session
 	texts   map[string]map[string]string
 	// revisions counts the publications of each fact and starts those of the
@@ -142,11 +142,11 @@ type eebusInboundTestNode struct {
 	started   semreg.TimePoint
 }
 
-func openEEBusInboundTestNode(t *testing.T) *eebusInboundTestNode {
+func openPeerInboundTestNode(t *testing.T) *peerInboundTestNode {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	peer := eebusInboundPeer{gatewayHostTestFactory{kind: peerRef.Driver}, make(chan driver.Session, 1)}
+	peer := peerInboundPeer{gatewayHostTestFactory{kind: peerRef.Driver}, make(chan driver.Session, 1)}
 	opened, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "state.json"), []gatewayHostInstance{{
 		Kind: string(peerRef.Driver), Instance: string(peerRef.Instance), Enabled: true,
 		Options: json.RawMessage(`{}`), statusID: peerStatusID,
@@ -158,13 +158,13 @@ func openEEBusInboundTestNode(t *testing.T) *eebusInboundTestNode {
 	if err := opened.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	node := &eebusInboundTestNode{t: t, ctx: ctx, opened: opened, peer: peer, revisions: map[semreg.CandidateID]int{}}
+	node := &peerInboundTestNode{t: t, ctx: ctx, opened: opened, peer: peer, revisions: map[semreg.CandidateID]int{}}
 	node.accept()
 	return node
 }
 
 // accept takes the session of the next start and publishes nothing.
-func (node *eebusInboundTestNode) accept() {
+func (node *peerInboundTestNode) accept() {
 	node.t.Helper()
 	select {
 	case node.session = <-node.peer.sessions:
@@ -178,7 +178,7 @@ func (node *eebusInboundTestNode) accept() {
 	node.texts, node.started = nil, surfaceTime(time.Now())
 }
 
-func (node *eebusInboundTestNode) commit(fill func(*semreg.PublicationBatch)) {
+func (node *peerInboundTestNode) commit(fill func(*semreg.PublicationBatch)) {
 	node.t.Helper()
 	tx, err := node.session.Publisher().Begin(node.ctx)
 	if err != nil {
@@ -197,7 +197,7 @@ func (node *eebusInboundTestNode) commit(fill func(*semreg.PublicationBatch)) {
 }
 
 // publish commits the resources and facts of the node and serves its texts.
-func (node *eebusInboundTestNode) publish(facts []eebusInboundFact, texts map[string]map[string]string) {
+func (node *peerInboundTestNode) publish(facts []peerInboundFact, texts map[string]map[string]string) {
 	node.t.Helper()
 	catalog, err := graph.Embedded()
 	if err != nil {
@@ -208,8 +208,8 @@ func (node *eebusInboundTestNode) publish(facts []eebusInboundFact, texts map[st
 	now := surfaceTime(time.Now())
 	resourceID := func(slot string) semreg.ResourceID { return semreg.ResourceID("resource:" + slot) }
 	kinds := map[string]semreg.DefinitionID{
-		eebusInboundTestSystem: "resource.thermal_system", eebusInboundTestSlot(1): "resource.domestic_hot_water",
-		eebusInboundTestSlot(2): "resource.zone", eebusInboundTestSlot(3): "resource.zone", eebusInboundTestSlot(12): "resource.zone",
+		peerInboundTestSystem: "resource.thermal_system", peerInboundTestSlot(1): "resource.domestic_hot_water",
+		peerInboundTestSlot(2): "resource.zone", peerInboundTestSlot(3): "resource.zone", peerInboundTestSlot(12): "resource.zone",
 	}
 	node.commit(func(batch *semreg.PublicationBatch) {
 		batch.SourceUpserts = []semreg.SourceDescriptor{{
@@ -224,8 +224,8 @@ func (node *eebusInboundTestNode) publish(facts []eebusInboundFact, texts map[st
 			id, binding := resourceID(slot), semreg.NativeBindingID("binding:"+slot)
 			source, epoch := batch.SourceID, batch.SourceEpochID
 			anchor := semreg.ResourceAnchor{Class: class, Basis: semreg.AnchorNativeSlot, Slot: &slot, Evidence: proof}
-			if slot != eebusInboundTestSystem {
-				system := resourceID(eebusInboundTestSystem)
+			if slot != peerInboundTestSystem {
+				system := resourceID(peerInboundTestSystem)
 				anchor.Parent = &system
 			}
 			batch.ResourceUpserts = append(batch.ResourceUpserts, semreg.Resource{
@@ -294,7 +294,7 @@ func (node *eebusInboundTestNode) publish(facts []eebusInboundFact, texts map[st
 
 // withdraw takes back facts, as the driver does for a value that is no longer
 // observed.
-func (node *eebusInboundTestNode) withdraw(facts ...eebusInboundFact) {
+func (node *peerInboundTestNode) withdraw(facts ...peerInboundFact) {
 	node.t.Helper()
 	node.commit(func(batch *semreg.PublicationBatch) {
 		for _, fact := range facts {
@@ -304,36 +304,36 @@ func (node *eebusInboundTestNode) withdraw(facts ...eebusInboundFact) {
 	})
 }
 
-func (node *eebusInboundTestNode) overlay() graphql.PromotedSemanticOverlay {
-	return peerSemanticOverlay(node.ctx, node.opened, eebusInboundTestBase().Zones())
+func (node *peerInboundTestNode) overlay() graphql.PromotedSemanticOverlay {
+	return peerSemanticOverlay(node.ctx, node.opened, peerInboundTestBase().Zones())
 }
 
 // desire asks the host to start or stop the peer instance and waits for it.
-func (node *eebusInboundTestNode) desire(method life.Method, want life.ObservedState) {
+func (node *peerInboundTestNode) desire(method life.Method, want life.ObservedState) {
 	node.t.Helper()
 	// The host refuses a transition while it still clears the one before.
-	eebusInboundWait(node.t, 10*time.Second, "the host accepts "+string(method), func() bool {
+	peerInboundWait(node.t, 10*time.Second, "the host accepts "+string(method), func() bool {
 		status, err := node.opened.site.Snapshot(peerRef)
 		if err == nil {
 			_, err = node.opened.site.SetDesired(node.ctx, peerRef, method, status.DesiredRevision)
 		}
 		return err == nil
 	})
-	eebusInboundWait(node.t, 10*time.Second, "the peer instance is "+string(want), func() bool {
+	peerInboundWait(node.t, 10*time.Second, "the peer instance is "+string(want), func() bool {
 		status, err := node.opened.site.Snapshot(peerRef)
 		return err == nil && status.ObservedState == want
 	})
 }
 
-// eebusInboundTestBase is an eBUS base provider with three zones and no
-// values of its own.
-func eebusInboundTestBase() *graphql.LiveSemanticProvider {
+// peerInboundTestBase is the provider of another driver with three zones
+// and no values of its own.
+func peerInboundTestBase() *graphql.LiveSemanticProvider {
 	base := graphql.NewLiveSemanticProvider()
 	base.SetZones([]graphql.Zone{{ID: "zone-1", Name: "One"}, {ID: "zone-2", Name: "Two"}, {ID: "zone-3", Name: "Three"}})
 	return base
 }
 
-func eebusInboundWait(t *testing.T, limit time.Duration, what string, condition func() bool) {
+func peerInboundWait(t *testing.T, limit time.Duration, what string, condition func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(limit)
 	for !condition() {
@@ -344,25 +344,25 @@ func eebusInboundWait(t *testing.T, limit time.Duration, what string, condition 
 	}
 }
 
-func eebusInboundFloat(value *float64, want float64) bool { return value != nil && *value == want }
-func eebusInboundBool(value *bool, want bool) bool        { return value != nil && *value == want }
+func peerInboundFloat(value *float64, want float64) bool { return value != nil && *value == want }
+func peerInboundBool(value *bool, want bool) bool        { return value != nil && *value == want }
 
 // hasPeerZoneValues reports whether the zone has the values published for the
 // zone with this number.
 func hasPeerZoneValues(zone graphql.Zone, number int) bool {
-	return eebusInboundFloat(zone.State.CurrentTempC, float64(200+number)/10) && eebusInboundFloat(zone.Config.TargetTempC, float64(210+number)/10) &&
-		zone.Config.OperatingMode == []string{"auto", "on", "off"}[number-1] && eebusInboundBool(zone.Config.OperationModeChangeable, number != 2)
+	return peerInboundFloat(zone.State.CurrentTempC, float64(200+number)/10) && peerInboundFloat(zone.Config.TargetTempC, float64(210+number)/10) &&
+		zone.Config.OperatingMode == []string{"auto", "on", "off"}[number-1] && peerInboundBool(zone.Config.OperationModeChangeable, number != 2)
 }
 
-func assertEEBusInboundGraphQL(t *testing.T, provider graphql.SemanticProvider) {
+func assertPeerInboundGraphQL(t *testing.T, provider graphql.SemanticProvider) {
 	t.Helper()
 	dhw := provider.DHW()
-	if dhw == nil || !eebusInboundFloat(dhw.State.CurrentTempC, 48.5) || !eebusInboundFloat(dhw.Config.TargetTempC, 50) ||
-		dhw.Config.OperatingMode != "on" || !eebusInboundBool(dhw.Config.OperationModeChangeable, true) || !eebusInboundBool(dhw.State.OverrunActive, true) {
+	if dhw == nil || !peerInboundFloat(dhw.State.CurrentTempC, 48.5) || !peerInboundFloat(dhw.Config.TargetTempC, 50) ||
+		dhw.Config.OperatingMode != "on" || !peerInboundBool(dhw.Config.OperationModeChangeable, true) || !peerInboundBool(dhw.State.OverrunActive, true) {
 		t.Fatalf("hot-water values = %#v", dhw)
 	}
 	system := provider.System()
-	if system == nil || !eebusInboundFloat(system.State.OutdoorTemperature, 7.5) ||
+	if system == nil || !peerInboundFloat(system.State.OutdoorTemperature, 7.5) ||
 		system.GatewayBrand == nil || *system.GatewayBrand != "SyntheticBrand" || system.GatewayVendor == nil || *system.GatewayVendor != "SyntheticVendor" {
 		t.Fatalf("system values = %#v", system)
 	}
@@ -379,7 +379,7 @@ func assertEEBusInboundGraphQL(t *testing.T, provider graphql.SemanticProvider) 
 	}
 }
 
-func assertEEBusInboundEmpty(t *testing.T, what string, overlay graphql.PromotedSemanticOverlay) {
+func assertPeerInboundEmpty(t *testing.T, what string, overlay graphql.PromotedSemanticOverlay) {
 	t.Helper()
 	if !reflect.DeepEqual(overlay, graphql.PromotedSemanticOverlay{}) {
 		t.Fatalf("%s left values: %#v", what, overlay)
@@ -388,30 +388,30 @@ func assertEEBusInboundEmpty(t *testing.T, what string, overlay graphql.Promoted
 
 // The published values reach every GraphQL heating field through the reader
 // that the composition installs.
-func TestEEBusInboundGraphQLReturnsHotWaterSystemAndThreeZones(t *testing.T) {
-	node := openEEBusInboundTestNode(t)
-	composed := graphql.NewPromotedSemanticProvider(eebusInboundTestBase(), node.overlay)
+func TestPeerInboundGraphQLReturnsHotWaterSystemAndThreeZones(t *testing.T) {
+	node := openPeerInboundTestNode(t)
+	composed := graphql.NewPromotedSemanticProvider(peerInboundTestBase(), node.overlay)
 	if zones := composed.Zones(); composed.DHW() != nil || composed.System() != nil || zones[0].State.CurrentTempC != nil || zones[0].Config.SourceLabel != nil {
 		t.Fatal("values before the first publication")
 	}
-	node.publish(eebusInboundTestFacts(), eebusInboundTestTexts())
-	assertEEBusInboundGraphQL(t, composed)
+	node.publish(peerInboundTestFacts(), peerInboundTestTexts())
+	assertPeerInboundGraphQL(t, composed)
 }
 
 // The driver publishes a zone name only for a zone that the user labelled. The
 // values of the other zones reach GraphQL all the same, each in its own zone.
-func TestEEBusInboundUnlabelledZonesKeepTheirValues(t *testing.T) {
+func TestPeerInboundUnlabelledZonesKeepTheirValues(t *testing.T) {
 	for _, labelled := range [][]int{{}, {3}, {2, 12}} {
 		t.Run(fmt.Sprint("labelled entities ", labelled), func(t *testing.T) {
-			node := openEEBusInboundTestNode(t)
-			texts := eebusInboundTestTexts()
+			node := openPeerInboundTestNode(t)
+			texts := peerInboundTestTexts()
 			for _, entity := range []int{2, 3, 12} {
 				if !slices.Contains(labelled, entity) {
-					delete(texts[eebusInboundTestSlot(entity)], "zone_name")
+					delete(texts[peerInboundTestSlot(entity)], "zone_name")
 				}
 			}
-			node.publish(eebusInboundTestFacts(), texts)
-			zones := graphql.NewPromotedSemanticProvider(eebusInboundTestBase(), node.overlay).Zones()
+			node.publish(peerInboundTestFacts(), texts)
+			zones := graphql.NewPromotedSemanticProvider(peerInboundTestBase(), node.overlay).Zones()
 			for index, zone := range zones {
 				number := index + 1
 				if !hasPeerZoneValues(zone, number) {
@@ -425,23 +425,23 @@ func TestEEBusInboundUnlabelledZonesKeepTheirValues(t *testing.T) {
 	}
 }
 
-func TestEEBusInboundNonNullEBusValueWins(t *testing.T) {
-	node := openEEBusInboundTestNode(t)
-	node.publish(eebusInboundTestFacts(), eebusInboundTestTexts())
-	base := eebusInboundTestBase()
-	ebusTemp, ebusMode, ebusTarget := 19.25, "heat", 55.0
-	base.SetZones([]graphql.Zone{{ID: "zone-1", State: graphql.ZoneState{CurrentTempC: &ebusTemp}, Config: graphql.ZoneConfig{OperatingMode: ebusMode}}, {ID: "zone-2"}, {ID: "zone-3"}})
-	base.SetDHW(&graphql.DhwStatus{Config: graphql.DhwConfig{TargetTempC: &ebusTarget}})
+func TestPeerInboundNonNullBaseValueWins(t *testing.T) {
+	node := openPeerInboundTestNode(t)
+	node.publish(peerInboundTestFacts(), peerInboundTestTexts())
+	base := peerInboundTestBase()
+	baseTemp, baseMode, baseTarget := 19.25, "heat", 55.0
+	base.SetZones([]graphql.Zone{{ID: "zone-1", State: graphql.ZoneState{CurrentTempC: &baseTemp}, Config: graphql.ZoneConfig{OperatingMode: baseMode}}, {ID: "zone-2"}, {ID: "zone-3"}})
+	base.SetDHW(&graphql.DhwStatus{Config: graphql.DhwConfig{TargetTempC: &baseTarget}})
 	composed := graphql.NewPromotedSemanticProvider(base, node.overlay)
 	zones := composed.Zones()
-	if !eebusInboundFloat(zones[0].State.CurrentTempC, ebusTemp) || zones[0].Config.OperatingMode != ebusMode {
-		t.Fatalf("eBUS zone value lost: %#v", zones[0])
+	if !peerInboundFloat(zones[0].State.CurrentTempC, baseTemp) || zones[0].Config.OperatingMode != baseMode {
+		t.Fatalf("zone value of the other driver lost: %#v", zones[0])
 	}
-	if !eebusInboundFloat(zones[0].Config.TargetTempC, 21.1) || !eebusInboundFloat(zones[2].State.CurrentTempC, 20.3) {
-		t.Fatalf("eeBUS value did not fill the missing fields: %#v", zones)
+	if !peerInboundFloat(zones[0].Config.TargetTempC, 21.1) || !peerInboundFloat(zones[2].State.CurrentTempC, 20.3) {
+		t.Fatalf("peer value did not fill the missing fields: %#v", zones)
 	}
 	dhw := composed.DHW()
-	if !eebusInboundFloat(dhw.Config.TargetTempC, ebusTarget) || !eebusInboundFloat(dhw.State.CurrentTempC, 48.5) {
+	if !peerInboundFloat(dhw.Config.TargetTempC, baseTarget) || !peerInboundFloat(dhw.State.CurrentTempC, 48.5) {
 		t.Fatalf("hot-water precedence = %#v", dhw)
 	}
 }
@@ -449,39 +449,39 @@ func TestEEBusInboundNonNullEBusValueWins(t *testing.T) {
 // The driver withdraws every value of a connection that ends or changes. The
 // host does it for an instance that stops. Neither may leave a value behind,
 // and the values of the next connection or start are read again.
-func TestEEBusInboundBindingChangeDuringCycleEmptiesOverlay(t *testing.T) {
+func TestPeerInboundBindingChangeDuringCycleEmptiesOverlay(t *testing.T) {
 	t.Run("connection change", func(t *testing.T) {
-		node := openEEBusInboundTestNode(t)
-		node.publish(eebusInboundTestFacts(), eebusInboundTestTexts())
-		composed := graphql.NewPromotedSemanticProvider(eebusInboundTestBase(), node.overlay)
-		assertEEBusInboundGraphQL(t, composed)
-		node.withdraw(eebusInboundTestFacts()...)
+		node := openPeerInboundTestNode(t)
+		node.publish(peerInboundTestFacts(), peerInboundTestTexts())
+		composed := graphql.NewPromotedSemanticProvider(peerInboundTestBase(), node.overlay)
+		assertPeerInboundGraphQL(t, composed)
+		node.withdraw(peerInboundTestFacts()...)
 		node.texts = map[string]map[string]string{}
-		assertEEBusInboundEmpty(t, "a withdrawn connection", node.overlay())
-		node.publish(eebusInboundTestFacts(), eebusInboundTestTexts())
-		assertEEBusInboundGraphQL(t, composed)
+		assertPeerInboundEmpty(t, "a withdrawn connection", node.overlay())
+		node.publish(peerInboundTestFacts(), peerInboundTestTexts())
+		assertPeerInboundGraphQL(t, composed)
 	})
 	t.Run("instance stop", func(t *testing.T) {
-		node := openEEBusInboundTestNode(t)
-		node.publish(eebusInboundTestFacts(), eebusInboundTestTexts())
-		composed := graphql.NewPromotedSemanticProvider(eebusInboundTestBase(), node.overlay)
-		assertEEBusInboundGraphQL(t, composed)
+		node := openPeerInboundTestNode(t)
+		node.publish(peerInboundTestFacts(), peerInboundTestTexts())
+		composed := graphql.NewPromotedSemanticProvider(peerInboundTestBase(), node.overlay)
+		assertPeerInboundGraphQL(t, composed)
 		node.desire(life.MethodStop, life.ObservedStopped)
-		assertEEBusInboundEmpty(t, "a stopped instance", node.overlay())
+		assertPeerInboundEmpty(t, "a stopped instance", node.overlay())
 		node.desire(life.MethodStart, life.ObservedRunning)
 		node.accept()
-		assertEEBusInboundEmpty(t, "a restart before its first publication", node.overlay())
-		node.publish(eebusInboundTestFacts(), eebusInboundTestTexts())
-		assertEEBusInboundGraphQL(t, composed)
+		assertPeerInboundEmpty(t, "a restart before its first publication", node.overlay())
+		node.publish(peerInboundTestFacts(), peerInboundTestTexts())
+		assertPeerInboundGraphQL(t, composed)
 	})
 }
 
 // A value whose profile drifted is withdrawn alone. Each published fact is
 // withdrawn in turn, and only the field it feeds may change.
-func TestEEBusInboundProfileDriftWithdrawsValue(t *testing.T) {
-	node := openEEBusInboundTestNode(t)
-	facts := eebusInboundTestFacts()
-	node.publish(facts, eebusInboundTestTexts())
+func TestPeerInboundProfileDriftWithdrawsValue(t *testing.T) {
+	node := openPeerInboundTestNode(t)
+	facts := peerInboundTestFacts()
+	node.publish(facts, peerInboundTestTexts())
 	complete := node.overlay()
 	fields := map[semreg.DefinitionID]func(*graphql.PromotedSemanticOverlay, string){
 		"thermal.measurement.outdoor_air_temperature": func(o *graphql.PromotedSemanticOverlay, _ string) { o.System.OutdoorTemperature = nil },
@@ -492,7 +492,7 @@ func TestEEBusInboundProfileDriftWithdrawsValue(t *testing.T) {
 	}
 	zone := func(clearField func(*graphql.PromotedZoneOverlay)) func(*graphql.PromotedSemanticOverlay, string) {
 		return func(o *graphql.PromotedSemanticOverlay, slot string) {
-			id := map[string]string{eebusInboundTestSlot(2): "zone-1", eebusInboundTestSlot(3): "zone-2", eebusInboundTestSlot(12): "zone-3"}[slot]
+			id := map[string]string{peerInboundTestSlot(2): "zone-1", peerInboundTestSlot(3): "zone-2", peerInboundTestSlot(12): "zone-3"}[slot]
 			item := o.Zones[id]
 			clearField(&item)
 			o.Zones[id] = item
@@ -510,7 +510,7 @@ func TestEEBusInboundProfileDriftWithdrawsValue(t *testing.T) {
 			t.Fatalf("after %s of %s was withdrawn: %#v, want %#v", fact.id, fact.slot, got, want)
 		}
 	}
-	node.publish(facts, eebusInboundTestTexts())
+	node.publish(facts, peerInboundTestTexts())
 	if got := node.overlay(); !reflect.DeepEqual(got, complete) {
 		t.Fatalf("after the values were observed again: %#v, want %#v", got, complete)
 	}
@@ -518,13 +518,13 @@ func TestEEBusInboundProfileDriftWithdrawsValue(t *testing.T) {
 
 // Two starts of the same inputs publish the same graph and give the same
 // overlay.
-func TestEEBusInboundTwoLifecyclesGiveEqualGraphs(t *testing.T) {
+func TestPeerInboundTwoLifecyclesGiveEqualGraphs(t *testing.T) {
 	type published struct {
 		Resources []string
 		Facts     []string
 		Overlay   graphql.PromotedSemanticOverlay
 	}
-	read := func(node *eebusInboundTestNode) published {
+	read := func(node *peerInboundTestNode) published {
 		scope := driver.Filter{Assets: []semreg.AssetID{gatewayInstanceAsset(peerRef.Driver, peerRef.Instance)}}
 		cut, err := node.opened.site.Tree().SemanticInput(scope).Capture(node.ctx, scope)
 		if err != nil {
@@ -549,23 +549,35 @@ func TestEEBusInboundTwoLifecyclesGiveEqualGraphs(t *testing.T) {
 		slices.Sort(result.Facts)
 		return result
 	}
-	node := openEEBusInboundTestNode(t)
-	node.publish(eebusInboundTestFacts(), eebusInboundTestTexts())
+	node := openPeerInboundTestNode(t)
+	node.publish(peerInboundTestFacts(), peerInboundTestTexts())
 	first := read(node)
-	if len(first.Resources) != 5 || len(first.Facts) != len(eebusInboundTestFacts()) {
+	if len(first.Resources) != 5 || len(first.Facts) != len(peerInboundTestFacts()) {
 		t.Fatalf("the first lifecycle published %d resources and %d facts", len(first.Resources), len(first.Facts))
 	}
 	node.desire(life.MethodStop, life.ObservedStopped)
 	node.desire(life.MethodStart, life.ObservedRunning)
 	node.accept()
-	node.publish(eebusInboundTestFacts(), eebusInboundTestTexts())
+	node.publish(peerInboundTestFacts(), peerInboundTestTexts())
 	if second := read(node); !reflect.DeepEqual(first, second) {
 		t.Fatalf("the second lifecycle differs:\n%+v\n%+v", first, second)
 	}
 }
 
-// callPeerTestMethod calls a native method of the primary instance.
-func callPeerTestMethod(t *testing.T, ctx context.Context, site *host.Site, name, input string, data any) {
+// invokePeerTestMethod calls a native method of the primary instance and
+// returns its native result.
+func invokePeerTestMethod(t *testing.T, ctx context.Context, site *host.Site, name, input string) []byte {
+	t.Helper()
+	encoded, failure := callPeerTestMethod(t, ctx, site, name, input)
+	if failure != "" {
+		t.Fatalf("%s: %s", name, failure)
+	}
+	return encoded
+}
+
+// callPeerTestMethod returns the error code the driver answers instead of
+// failing the test on it.
+func callPeerTestMethod(t *testing.T, ctx context.Context, site *host.Site, name, input string) ([]byte, string) {
 	t.Helper()
 	cut, err := site.Cut(ctx)
 	if err != nil {
@@ -591,14 +603,10 @@ func callPeerTestMethod(t *testing.T, ctx context.Context, site *host.Site, name
 		t.Fatal(err)
 	}
 	outcome, err := site.WaitOutcome(ctx, receipt.ID)
-	if err != nil || outcome.Error != "" {
-		t.Fatalf("%s: %v %s", name, err, outcome.Error)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
 	}
-	if err := json.Unmarshal(outcome.Native, &struct {
-		Data any `json:"data"`
-	}{data}); err != nil {
-		t.Fatal(err)
-	}
+	return outcome.Native, string(outcome.Error)
 }
 
 // peerTestNetwork is the interface and address on which a test runtime
@@ -632,104 +640,99 @@ func peerTestNetwork(t *testing.T) (net.Interface, netip.Addr) {
 	return net.Interface{}, netip.Addr{}
 }
 
-// peerTestInstallation is an eeBUS runtime that runs the way the gateway ran
-// it before the switch, with its own identity.
-type peerTestInstallation struct {
-	runtime eebusruntime.Runtime
-	admin   eebusruntime.AdminV1
-	ski     string
-	actions int
+// readPeerTestView decodes the data that a read of the primary instance answers
+// and returns the state revision of the answer.
+func readPeerTestView(t *testing.T, ctx context.Context, site *host.Site, name, input string, data any) uint64 {
+	t.Helper()
+	envelope := struct {
+		Revision uint64 `json:"state_revision"`
+		Data     any    `json:"data"`
+	}{Data: data}
+	if err := json.Unmarshal(invokePeerTestMethod(t, ctx, site, name, input), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	return envelope.Revision
 }
 
-func openPeerTestInstallation(t *testing.T, ctx context.Context, root string) *peerTestInstallation {
-	t.Helper()
-	iface, address := peerTestNetwork(t)
-	listener, err := net.Listen("tcp4", netip.AddrPortFrom(address, 0).String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	endpoint := listener.Addr().(*net.TCPAddr).AddrPort()
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
-	runtime, admin, err := eebusruntime.NewOperatorRuntimeV1(eebusruntime.Config{
-		Enabled: true, StateRoot: root, Interface: iface.Name, DiscoveryEnabled: true,
-		ListenAddress: netip.AddrPortFrom(address, endpoint.Port()), PairingPolicy: eebusruntime.PairingPolicyClosed,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = runtime.Shutdown() })
-	if err := runtime.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	installation := &peerTestInstallation{runtime: runtime, admin: admin}
-	installation.ski = installation.view(t, ctx, eebusruntime.AdminViewV1Trusted).LocalSKI
-	return installation
+type peerTestStatus struct {
+	Window       string `json:"pairing_window"`
+	TrustedCount int    `json:"trusted_count"`
 }
 
-func (installation *peerTestInstallation) view(t *testing.T, ctx context.Context, view eebusruntime.AdminViewV1) eebusruntime.AdminSnapshotV1 {
-	t.Helper()
-	snapshot, failure := installation.admin.Snapshot(ctx, eebusruntime.AdminSnapshotRequestV1{View: view})
-	if failure != nil {
-		t.Fatalf("%s view: %s", view, failure.Code)
-	}
-	return snapshot
+type peerTestPartners struct {
+	Partners []struct {
+		SKI         string `json:"remote_ski"`
+		Observation string `json:"observation_id"`
+	} `json:"partners"`
 }
 
-func (installation *peerTestInstallation) trusted(t *testing.T, ctx context.Context) []string {
+func trustedPeerTestPartners(t *testing.T, ctx context.Context, site *host.Site) []string {
 	t.Helper()
+	var view peerTestPartners
+	readPeerTestView(t, ctx, site, "partners", `{"view":"trusted"}`, &view)
 	var trusted []string
-	for _, partner := range installation.view(t, ctx, eebusruntime.AdminViewV1Trusted).Trusted {
-		trusted = append(trusted, partner.SKI)
+	for _, row := range view.Partners {
+		trusted = append(trusted, row.SKI)
 	}
 	return trusted
 }
 
-func (installation *peerTestInstallation) precondition(revision uint64) eebusruntime.MutationPreconditionV1 {
-	installation.actions++
-	return eebusruntime.MutationPreconditionV1{IdempotencyKey: fmt.Sprint("pairing-", installation.actions), ExpectedStateRevision: revision}
-}
-
-// pair takes the operator steps that make the partner a trusted one. A step
-// that is refused, because the state moved on, is taken again.
-func (installation *peerTestInstallation) pair(t *testing.T, ctx context.Context, ski string) {
+// pairPeerTestPartner takes the operator steps that make the partner a trusted
+// one. A step that is refused, because the state moved on, is taken again.
+func pairPeerTestPartner(t *testing.T, ctx context.Context, site *host.Site, ski string) {
 	t.Helper()
+	type outcome struct {
+		Revision  uint64 `json:"state_revision"`
+		Selection string `json:"selection_id"`
+	}
+	actions := 0
+	act := func(name string, revision uint64, input map[string]any) (result outcome, accepted bool) {
+		t.Helper()
+		actions++
+		input["idempotency_key"], input["expected_state_revision"] = fmt.Sprint("pairing-", actions), revision
+		encoded, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer, failure := callPeerTestMethod(t, ctx, site, name, string(encoded))
+		if failure != "" {
+			return outcome{}, false
+		}
+		if err := json.Unmarshal(answer, &result); err != nil {
+			t.Fatal(err)
+		}
+		return result, true
+	}
 	windowOpen := false
-	eebusInboundWait(t, 20*time.Second, "the installation connects to its partner", func() bool {
-		snapshot := installation.view(t, ctx, eebusruntime.AdminViewV1Discovered)
+	peerInboundWait(t, 20*time.Second, "the installation connects to its partner", func() bool {
+		var discovered peerTestPartners
+		revision := readPeerTestView(t, ctx, site, "partners", `{"view":"discovered"}`, &discovered)
 		if !windowOpen {
-			_, failure := installation.admin.OpenPairingWindow(ctx, eebusruntime.OpenPairingWindowRequestV1{
-				MutationPreconditionV1: installation.precondition(snapshot.StateRevision), Duration: 2 * time.Minute,
-			})
-			windowOpen = failure == nil
+			_, windowOpen = act("open_pairing_window", revision, map[string]any{"duration_ns": int64(2 * time.Minute)})
 			return false
 		}
-		index := slices.IndexFunc(snapshot.Discovered, func(row eebusruntime.DiscoveredPartnerV1) bool { return row.SKI == ski })
-		if index < 0 {
-			return false
+		for _, row := range discovered.Partners {
+			if row.SKI != ski {
+				continue
+			}
+			selected, accepted := act("select", revision, map[string]any{"ski": ski, "observation_id": row.Observation})
+			if !accepted {
+				return false
+			}
+			_, accepted = act("connect", selected.Revision, map[string]any{"ski": ski, "selection_id": selected.Selection})
+			return accepted
 		}
-		selected, failure := installation.admin.Select(ctx, eebusruntime.SelectRequestV1{
-			MutationPreconditionV1: installation.precondition(snapshot.StateRevision), Observation: snapshot.Discovered[index].Observation, ExpectedSKI: ski,
-		})
-		if failure != nil {
-			return false
-		}
-		_, failure = installation.admin.Connect(ctx, eebusruntime.ConnectRequestV1{
-			MutationPreconditionV1: installation.precondition(selected.StateRevision), Selection: selected.Selection,
-		})
-		return failure == nil
+		return false
 	})
-	eebusInboundWait(t, 20*time.Second, "the installation trusts its partner", func() bool {
-		if slices.Contains(installation.trusted(t, ctx), ski) {
+	peerInboundWait(t, 20*time.Second, "the installation trusts its partner", func() bool {
+		if slices.Contains(trustedPeerTestPartners(t, ctx, site), ski) {
 			return true
 		}
-		snapshot := installation.view(t, ctx, eebusruntime.AdminViewV1Candidate)
-		for _, candidate := range snapshot.Candidates {
-			if candidate.SKI == ski && candidate.AssociationComplete {
-				_, _ = installation.admin.Confirm(ctx, eebusruntime.ConfirmRequestV1{
-					MutationPreconditionV1: installation.precondition(snapshot.StateRevision), Candidate: candidate.Candidate, ExpectedSKI: ski,
-				})
+		var candidates peerTestPartners
+		revision := readPeerTestView(t, ctx, site, "partners", `{"view":"candidate"}`, &candidates)
+		for _, row := range candidates.Partners {
+			if row.SKI == ski {
+				_, _ = act("confirm", revision, map[string]any{"ski": ski})
 			}
 		}
 		return false
@@ -896,12 +899,14 @@ func openPeerTestPartner(t *testing.T, announcements <-chan peerTestAnnouncement
 	return ski
 }
 
-// openPeerTestRegistered opens the host with the primary instance of the
-// flags on the state root below dir.
-func openPeerTestRegistered(t *testing.T, ctx context.Context, dir string) *gatewayHost {
+// openPeerTestRegistered opens the host with the primary instance of the flags
+// on the state root below dir, and returns it with the certificate that its
+// listener presents to partners.
+func openPeerTestRegistered(t *testing.T, ctx context.Context, dir string) (*gatewayHost, []byte) {
 	t.Helper()
 	iface, address := peerTestNetwork(t)
-	usePeerFlags(t, peerOnLoopback(t, dir, "discovery-enabled=true", "interfaces="+iface.Name, "subnets="+netip.PrefixFrom(address, 32).String())...)
+	options := peerOnLoopback(t, dir, "discovery-enabled=true", "interfaces="+iface.Name, "subnets="+netip.PrefixFrom(address, 32).String())
+	usePeerFlags(t, options...)
 	opened, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "state.json"), []gatewayHostInstance{activePeer.hostInstance(true)}, activePeer.factory)
 	if err != nil {
 		t.Fatal(err)
@@ -913,77 +918,78 @@ func openPeerTestRegistered(t *testing.T, ctx context.Context, dir string) *gate
 	if err := opened.site.WaitInitial(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return opened
+	_, port, err := net.SplitHostPort(peerAddress(t, options))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var certificate []byte
+	connection, err := tls.Dial("tcp4", net.JoinHostPort(address.String(), port), &tls.Config{
+		InsecureSkipVerify: true, // The certificate is what the test reads.
+		VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
+			certificate = bytes.Clone(raw[0])
+			return nil
+		},
+	})
+	if err == nil {
+		_ = connection.Close()
+	}
+	if len(certificate) == 0 {
+		t.Fatalf("the listener presented no certificate: %v", err)
+	}
+	return opened, certificate
 }
 
-type peerTestStatus struct {
-	Window       string `json:"pairing_window"`
-	TrustedCount int    `json:"trusted_count"`
-}
-
-type peerTestPartners struct {
-	Partners []struct {
-		SKI string `json:"remote_ski"`
-	} `json:"partners"`
-}
-
-// The registered instance takes over the state root of an installation that ran
-// before the switch: it keeps the identity that partners trust and the partners
-// that the installation trusts, opens no pairing window and is the only runtime
-// on the root.
-func TestEEBusInboundRegisteredInstanceKeepsExistingStateRoot(t *testing.T) {
+// The registered instance runs on the state root that an earlier run left: it
+// keeps the identity that partners trust and the partners that the earlier run
+// trusted, opens no pairing window and is the only instance on the root.
+func TestPeerInboundRegisteredInstanceKeepsExistingStateRoot(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	dir := peerDir(t)
-	root := filepath.Join(dir, "peer-state")
 	announcements := listenPeerTestAnnouncements(t)
-	before := openPeerTestInstallation(t, ctx, root)
-	if before.ski == "" {
-		t.Fatal("the installation has no identity")
-	}
-	partner := openPeerTestPartner(t, announcements, before.ski)
-	before.pair(t, ctx, partner)
-	trusted := before.trusted(t, ctx)
-	if !slices.Equal(trusted, []string{partner}) {
-		t.Fatalf("trusted partners before the switch = %v, want %s", trusted, partner)
-	}
-	if err := before.runtime.Shutdown(); err != nil {
+	before, identity := openPeerTestRegistered(t, ctx, dir)
+	certificate, err := x509.ParseCertificate(identity)
+	if err != nil {
 		t.Fatal(err)
 	}
-	opened := openPeerTestRegistered(t, ctx, dir)
+	partner := openPeerTestPartner(t, announcements, hex.EncodeToString(certificate.SubjectKeyId))
+	pairPeerTestPartner(t, ctx, before.site, partner)
+	trusted := trustedPeerTestPartners(t, ctx, before.site)
+	if !slices.Equal(trusted, []string{partner}) {
+		t.Fatalf("trusted partners of the earlier run = %v, want %s", trusted, partner)
+	}
+	if err := before.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	opened, after := openPeerTestRegistered(t, ctx, dir)
+	if !bytes.Equal(after, identity) {
+		t.Fatal("the registered instance replaced the identity of the installation")
+	}
 	var status peerTestStatus
-	callPeerTestMethod(t, ctx, opened.site, "status", `{}`, &status)
+	readPeerTestView(t, ctx, opened.site, "status", `{}`, &status)
 	if status.Window != "closed" || status.TrustedCount != len(trusted) {
-		t.Fatalf("after the switch: pairing window %q, %d trusted partners; want closed, %d", status.Window, status.TrustedCount, len(trusted))
+		t.Fatalf("on the existing state root: pairing window %q, %d trusted partners; want closed, %d", status.Window, status.TrustedCount, len(trusted))
 	}
-	var kept peerTestPartners
-	callPeerTestMethod(t, ctx, opened.site, "partners", `{"view":"trusted"}`, &kept)
-	var after []string
-	for _, row := range kept.Partners {
-		after = append(after, row.SKI)
-	}
-	if !slices.Equal(after, trusted) {
-		t.Fatalf("trusted partners after the switch = %v, want %v", after, trusted)
+	if kept := trustedPeerTestPartners(t, ctx, opened.site); !slices.Equal(kept, trusted) {
+		t.Fatalf("trusted partners on the existing state root = %v, want %v", kept, trusted)
 	}
 	if planned := opened.planned(); !slices.Equal(planned, []string{peerRef.String()}) {
 		t.Fatalf("instances on the state root = %v", planned)
 	}
-	second, err := eebusruntime.New(eebusruntime.Config{
-		Enabled: true, StateRoot: root, Interface: peerLoopbackInterface(t),
-		ListenAddress: netip.MustParseAddrPort("127.0.0.1:47124"), PairingPolicy: eebusruntime.PairingPolicyClosed,
-	})
+	usePeerFlags(t, peerOnLoopback(t, dir)...)
+	second, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "state.json"), []gatewayHostInstance{activePeer.hostInstance(true)}, activePeer.factory)
 	if err != nil {
 		t.Fatal(err)
 	}
-	startErr := second.Start(ctx)
-	_ = second.Shutdown()
-	if startErr == nil {
-		t.Fatal("a second runtime started on the state root of the registered instance")
+	defer func() { _ = second.Close(context.Background()) }()
+	_ = second.Start(ctx)
+	_ = second.site.WaitInitial(ctx)
+	if state, err := second.site.Snapshot(peerRef); err != nil || state.ObservedState != life.ObservedFailed {
+		t.Fatalf("a second instance on the state root is %+v (%v); want failed", state, err)
 	}
-	if err := opened.Close(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if after := openPeerTestInstallation(t, ctx, root); after.ski != before.ski {
-		t.Fatal("the registered instance replaced the identity of the installation")
+
+	otherDir := peerDir(t)
+	if _, other := openPeerTestRegistered(t, ctx, otherDir); bytes.Equal(other, identity) {
+		t.Fatal("another state root has the same identity")
 	}
 }

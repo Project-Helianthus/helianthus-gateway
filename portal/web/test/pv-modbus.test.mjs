@@ -61,9 +61,9 @@ test("PV polling interval is cleared during teardown", async () => {
   const interval = {};
   shell.pvInterval = interval;
   shell.endBootstrapLifecycle = () => {};
-  shell.clearEEBusVisibilityAuthority = () => {};
-  shell.clearEEBusSPINETree = () => {};
-  shell.clearEEBusPendingMutation = () => {};
+  shell.clearPairingVisibilityAuthority = () => {};
+  shell.clearPairingTopologyTree = () => {};
+  shell.clearPairingPendingMutation = () => {};
   shell.disconnectedCallback();
   assert.ok(cleared.includes(interval));
   assert.equal(shell.pvInterval, undefined);

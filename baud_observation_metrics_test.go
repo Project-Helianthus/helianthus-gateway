@@ -179,8 +179,9 @@ func TestBaudConfiguredPresenceBeforeDefaults(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			store := NewBusObservabilityStore(tc.cfg)
+			store.DeclareTransportRuntime(declaredRuntimeProtocol)
 			// Other runtime readiness cannot establish eBUS configuration.
-			for _, protocol := range []TransportRuntimeProtocol{TransportRuntimeProtocolModbusTCP, TransportRuntimeProtocolEEBus} {
+			for _, protocol := range []TransportRuntimeProtocol{TransportRuntimeProtocolModbusTCP, declaredRuntimeProtocol} {
 				store.SetTransportRuntimeStatus(TransportRuntimeStatus{Protocol: protocol, State: TransportRuntimeStateReady, Reason: TransportRuntimeReasonNone, Outcome: TransportRuntimeOutcomeAvailable})
 			}
 			for range 2 {
@@ -216,8 +217,9 @@ func TestBaudConfiguredStoppedAndScrapeDoesNoIO(t *testing.T) {
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
+	store.DeclareTransportRuntime(declaredRuntimeProtocol)
 	// Retirement never removes configuration or supplies a timing window.
-	for _, protocol := range []TransportRuntimeProtocol{TransportRuntimeProtocolModbusTCP, TransportRuntimeProtocolEEBus} {
+	for _, protocol := range []TransportRuntimeProtocol{TransportRuntimeProtocolModbusTCP, declaredRuntimeProtocol} {
 		store.SetTransportRuntimeStatus(TransportRuntimeStatus{Protocol: protocol, State: TransportRuntimeStateRetired, Reason: TransportRuntimeReasonShutdown, Outcome: TransportRuntimeOutcomeUnavailable})
 	}
 	for range 2 {

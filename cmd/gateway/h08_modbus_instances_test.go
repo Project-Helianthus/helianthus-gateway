@@ -418,7 +418,7 @@ func TestH08DuplicateRefusesTheSetWithZeroFactoryCalls(t *testing.T) {
 
 // TestH08DialFailureOnOneInstanceLeavesTheOtherRunning composes the real
 // lifecycle: one sunspec instance refuses every dial, the other runs, and
-// eBUS, eeBUS, HTTP and MCP are unaffected. No endpoint reaches a log line or
+// eBUS, the peer, HTTP and MCP are unaffected. No endpoint reaches a log line or
 // a runtime surface. It fails before configuration v2: the second instance
 // does not exist.
 func TestH08DialFailureOnOneInstanceLeavesTheOtherRunning(t *testing.T) {
@@ -458,7 +458,7 @@ func TestH08DialFailureOnOneInstanceLeavesTheOtherRunning(t *testing.T) {
 		listed[d.DriverID] = d
 		order = append(order, d.DriverID)
 	}
-	if fmt.Sprint(order) != "[ebus.primary ebusreg.primary eebus.primary growatt.bms.rs485 modbus.sunspec modbus.sunspec.roof]" {
+	if fmt.Sprint(order) != fmt.Sprintf("[ebus.primary ebusreg.primary %s growatt.bms.rs485 modbus.sunspec modbus.sunspec.roof]", peerStatusID) {
 		t.Fatalf("MCP list order = %v", order)
 	}
 	if listed["modbus.sunspec"].ObservedState != "FAILED" || listed["modbus.sunspec.roof"].ObservedState != "RUNNING" {
