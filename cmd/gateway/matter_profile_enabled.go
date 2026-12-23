@@ -14,7 +14,7 @@ import (
 
 const matterProfileEnabled = true
 
-func matterProfileAvailable(cfg ebusgateway.Config) bool { return !cfg.M2MGraphQL.Disabled() }
+func matterProfileAvailable(ebusgateway.Config) bool { return true }
 
 func bindMatterProfile(fs *flag.FlagSet) func(func(context.Context, ebusgateway.Config) error) func(context.Context, ebusgateway.Config) error {
 	factory := bridge.NewFactory()
@@ -27,17 +27,15 @@ func bindMatterProfile(fs *flag.FlagSet) func(func(context.Context, ebusgateway.
 }
 
 // runWithProfileDriver runs the gateway lifecycle with the driver of the build
-// profile. An enabled driver takes the path of a declared host instance, so the
-// host plans, starts, recovers and stops it, and options it refuses are
-// reported as a refused instance. A disabled driver is not registered.
+// profile and hands over the flag's value. Startup decides from the saved choice
+// and that value whether the driver is registered. A registered driver takes the
+// path of a declared host instance, so the host plans, starts, recovers and
+// stops it, and options it refuses are reported as a refused instance.
 func runWithProfileDriver(ctx context.Context, cfg ebusgateway.Config, factory driver.Factory, configured func() (bool, driver.Config), next func(context.Context, ebusgateway.Config) error) error {
 	enabled, options := configured()
-	if !enabled {
-		return next(ctx, cfg)
-	}
 	previous := activeProfileDriver
 	activeProfileDriver = &profileDriver{factory: factory, instance: gatewayHostInstance{
-		Kind: string(factory.Descriptor().Kinds[0]), Instance: options.Instance, Enabled: true,
+		Kind: string(factory.Descriptor().Kinds[0]), Instance: options.Instance, Enabled: enabled,
 		Transport: options.Transport, Options: options.Options,
 	}}
 	defer func() { activeProfileDriver = previous }()

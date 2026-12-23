@@ -148,11 +148,17 @@ func (i *scriptedInstance) Start(ctx context.Context, session driver.Session) er
 // scriptedBindings opens and starts one host instance for each id.
 func scriptedBindings(t *testing.T, drivers *scriptedDrivers, ids ...runtimecontrol.DriverID) *managedSidecarBindings {
 	t.Helper()
-	drivers.surfaceDriverFactory = newSurfaceDriverFactory(false)
 	var instances []gatewayHostInstance
 	for _, id := range ids {
 		instances = append(instances, gatewayHostInstance{Kind: managedHostKind(), Instance: string(id), Enabled: true, statusID: id})
 	}
+	return scriptedRecordBindings(t, drivers, instances)
+}
+
+// scriptedRecordBindings opens and starts the given host records.
+func scriptedRecordBindings(t *testing.T, drivers *scriptedDrivers, instances []gatewayHostInstance) *managedSidecarBindings {
+	t.Helper()
+	drivers.surfaceDriverFactory = newSurfaceDriverFactory(false)
 	host := openPlannedHostForTest(t, instances, drivers)
 	if err := host.Start(context.Background()); err != nil {
 		t.Fatal(err)
@@ -298,7 +304,11 @@ func TestPortalStorageConfigurationReachesTheBattery(t *testing.T) {
 			return []byte(batteryObservation(true)), nil
 		},
 	}}}
-	bindings := scriptedBindings(t, drivers, managedGrowattID)
+	record, err := batteryHostInstance(growattProductionConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindings := scriptedRecordBindings(t, drivers, []gatewayHostInstance{record})
 	reserved, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -336,18 +346,16 @@ func TestPortalStorageConfigurationReachesTheBattery(t *testing.T) {
 		t.Fatal(err)
 	}
 	response, err := read(context.Background())
-	if err != nil || strings.Contains(string(response.Body), `"errors"`) || !strings.Contains(string(response.Body), string(managedInstanceAsset(managedGrowattID))) {
+	if err != nil || strings.Contains(string(response.Body), `"errors"`) || !strings.Contains(string(response.Body), battery.AssetID) {
 		t.Fatalf("storage response = %s, %v", response.Body, err)
 	}
 	if got := observed.Load(); got != 1 {
 		t.Fatalf("%d battery observations; want 1", got)
 	}
-	if raw, ok := bindings.storageCurrentRead(cfg)(context.Background(), "asset:other"); ok {
-		t.Fatalf("another asset returned %s", raw)
-	}
-	cfg.ModbusTCPConfig.GrowattBMSRS485.Enabled = false
-	if raw, ok := bindings.storageCurrentRead(cfg)(context.Background(), battery.AssetID); ok {
-		t.Fatalf("the asset of a disabled block returned %s", raw)
+	for _, other := range []string{"asset:other", string(managedInstanceAsset(managedGrowattID))} {
+		if raw, ok := bindings.batteryCurrentRead(context.Background(), other); ok {
+			t.Fatalf("another asset returned %s", raw)
+		}
 	}
 }
 
@@ -664,6 +672,7 @@ func openRecordedHost(t *testing.T, battery, charger semreg.Snapshot) recordedHo
 	if err != nil {
 		t.Fatal(err)
 	}
+	contributions.bindInstanceAssets(host.declarations.assets)
 	contributions.bindHostTree(host.site.Tree())
 	publishHostPortalDescriptors(contributions, composed)
 	served := recordedHost{bindings: &managedSidecarBindings{host: host, sidecars: &managedSidecars{hostInstances: composed.instances}}, contributions: contributions, cfg: cfg}
@@ -715,13 +724,12 @@ func (h recordedHost) serialCurrents(t *testing.T, certs m2mTLSCertificates) (st
 		h.machine(t, certs, serial.TeslaGen3HSC.AssetID, (*m2mgraphql.Client).EVSECurrent)
 }
 
-// TestHostKeepsTheRecordedCurrents compares every recorded typed current with
-// the machine read of the same source. The recorded tool answers held the same
-// entries, so they are compared with that read too. The photovoltaic values
-// come from the registered driver over TCP; the battery and the charger
+// TestHostKeepsTheRecordedCurrents compares the typed currents of the recorded
+// tool answers with the machine read of the same source. The photovoltaic
+// values come from the registered driver over TCP; the battery and the charger
 // publication is the recorded one, published again.
 func TestHostKeepsTheRecordedCurrents(t *testing.T) {
-	battery, charger := decodeRecordedCurrent(t, recordedFile(t, "m2m/storage.json")), decodeRecordedCurrent(t, recordedFile(t, "m2m/evse.json"))
+	battery, charger := decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_storage.json")), decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_evse.json"))
 	certs := newM2MTLSCertificates(t)
 	host := openRecordedHost(t, battery.Snapshot, charger.Snapshot)
 	pv := host.machine(t, certs, string(managedInstanceAsset(managedSunSpecID)), (*m2mgraphql.Client).Current)
@@ -730,11 +738,8 @@ func TestHostKeepsTheRecordedCurrents(t *testing.T) {
 		served  recordedCurrent
 		entries int
 	}{
-		"m2m/pv.json":                {pv, 54},
 		"consumers/mcp_pv.json":      {pv, 54},
-		"m2m/storage.json":           {storage, 23},
 		"consumers/mcp_storage.json": {storage, 23},
-		"m2m/evse.json":              {evse, 11},
 		"consumers/mcp_evse.json":    {evse, 11},
 	} {
 		recorded := decodeRecordedCurrent(t, recordedFile(t, name))
@@ -766,7 +771,7 @@ func TestHostKeepsTheRecordedWithheldItems(t *testing.T) {
 // TestScrapeKeepsTheRecordedSeries compares every recorded semantic series of
 // the three domains, except the evidence age, which is a time.
 func TestScrapeKeepsTheRecordedSeries(t *testing.T) {
-	battery, charger := decodeRecordedCurrent(t, recordedFile(t, "m2m/storage.json")), decodeRecordedCurrent(t, recordedFile(t, "m2m/evse.json"))
+	battery, charger := decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_storage.json")), decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_evse.json"))
 	host := openRecordedHost(t, battery.Snapshot, charger.Snapshot)
 	recorded := string(recordedFile(t, "consumers/prometheus_semantic.txt"))
 	rendered := ebusgateway.RenderSemanticPrometheus(hostSemanticDomains(context.Background(), host.bindings.hostTree(), []contributionv1.PackRef{hostPVPack, hostStoragePack, hostEVSEPack}, time.Now), time.Now())
@@ -791,7 +796,7 @@ func TestScrapeKeepsTheRecordedSeries(t *testing.T) {
 // TestPortalKeepsTheRecordedCatalog compares the recorded Portal capture and
 // catalog with those of the host.
 func TestPortalKeepsTheRecordedCatalog(t *testing.T) {
-	battery, charger := decodeRecordedCurrent(t, recordedFile(t, "m2m/storage.json")), decodeRecordedCurrent(t, recordedFile(t, "m2m/evse.json"))
+	battery, charger := decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_storage.json")), decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_evse.json"))
 	host := openRecordedHost(t, battery.Snapshot, charger.Snapshot)
 	source := newGatewayPortalCatalogSource(host.contributions).(*gatewayPortalCatalogSource)
 	resources, fields, diagnostics, err := source.CaptureDiagnostics(time.Now)
@@ -817,7 +822,17 @@ func TestPortalKeepsTheRecordedCatalog(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !reflect.DeepEqual(catalog.Domains, recorded.Domains) || !reflect.DeepEqual(catalog.Contributions, recorded.Contributions) || !reflect.DeepEqual(catalog.Descriptors, recorded.Descriptors) || len(recorded.Descriptors) != 3 {
+	// The recording holds its own domains. Each other group of the registry is
+	// listed beside them, with no source.
+	domains := []catalogv1.Domain{}
+	for _, domain := range catalog.Domains {
+		if slices.ContainsFunc(recorded.Domains, func(old catalogv1.Domain) bool { return old.Pack == domain.Pack }) {
+			domains = append(domains, domain)
+		} else if domain.SourceState != "ABSENT" || domain.Reason != "source_unavailable" {
+			t.Errorf("unrecorded domain = %+v", domain)
+		}
+	}
+	if len(catalog.Domains) != len(registryPacks()) || !reflect.DeepEqual(domains, recorded.Domains) || !reflect.DeepEqual(catalog.Contributions, recorded.Contributions) || !reflect.DeepEqual(catalog.Descriptors, recorded.Descriptors) || len(recorded.Descriptors) != 3 {
 		t.Errorf("catalog domains = %+v\ncontributions = %+v\ndescriptors = %+v", catalog.Domains, catalog.Contributions, catalog.Descriptors)
 	}
 	if len(fields) != len(capture.Fields) || len(catalog.Fields) != len(recorded.Fields) || len(catalog.Actions) != len(recorded.Actions) || len(catalog.Quarantines) != len(recorded.Quarantines) {
@@ -849,7 +864,7 @@ func TestPortalKeepsTheRecordedCatalog(t *testing.T) {
 // TestBatteryLossesStayWithTheirFamily: the same facts from a source of another
 // profile are exact, also in the starting direction.
 func TestBatteryLossesStayWithTheirFamily(t *testing.T) {
-	battery := decodeRecordedCurrent(t, recordedFile(t, "m2m/storage.json")).Snapshot
+	battery := decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_storage.json")).Snapshot
 	outcomes := func(snapshot semreg.Snapshot) map[projection.ProjectionOutcome]int {
 		counts := map[projection.ProjectionOutcome]int{}
 		for _, item := range hostBatteryDispositions(snapshot, hostFactDispositions(snapshot, "storage")) {

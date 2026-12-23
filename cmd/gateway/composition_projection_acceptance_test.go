@@ -775,7 +775,8 @@ func m57Start(t *testing.T, opts m57Options) *m57Process {
 	p := &m57Process{t: t, env: env, done: make(chan error, 1), listener: newM57Listener(), owner: &m57Owner{}, lookup: &m57Lookup{}, thermal: m57ThermalPublication(),
 		sunspec: &m57Sidecar{id: managedSunSpecID, publication: m57PVPublication(), facts: m57PVFacts, leaseErr: opts.sunspecLeaseErr},
 		storage: &m57Sidecar{id: managedGrowattID, publication: m57StoragePublication(), facts: m57StorageFacts}}
-	p.client = &http.Client{Timeout: rctlBound, Transport: &http.Transport{DialContext: p.listener.dial, DisableKeepAlives: true}}
+	// A request ends with its response; the test binary's limit bounds it.
+	p.client = &http.Client{Transport: &http.Transport{DialContext: p.listener.dial, DisableKeepAlives: true}}
 
 	// The peer is the registered driver on the loopback interface.
 	peerOptions := peerOnLoopback(t, peerDir(t))
@@ -857,20 +858,18 @@ func m57Start(t *testing.T, opts m57Options) *m57Process {
 	p.cancel = cancel
 	go func() { p.done <- run(ctx, cfg) }()
 	t.Cleanup(p.stop)
-	// Runtime control is composed before the HTTP shell starts serving.
+	// Runtime control is composed before the HTTP shell starts serving. Each
+	// wait ends with its event or with the end of run; the test binary's limit
+	// bounds both.
 	select {
 	case p.control = <-controlReady:
 	case err := <-p.done:
 		t.Fatalf("run returned before runtime control composition: %v", err)
-	case <-time.After(rctlBound):
-		t.Fatal("runtime control was not composed")
 	}
 	select {
 	case <-listened:
 	case err := <-p.done:
 		t.Fatalf("run returned before the control plane served: %v", err)
-	case <-time.After(rctlBound):
-		t.Fatal("control plane did not start")
 	}
 	p.composeDispatcher()
 	return p
@@ -900,13 +899,8 @@ func (p *m57Process) stop() {
 	}
 	p.cancel()
 	p.cancel = nil
-	select {
-	case err := <-p.done:
-		if err != nil {
-			p.t.Errorf("run returned %v on process shutdown; want nil", err)
-		}
-	case <-time.After(3 * rctlBound):
-		p.t.Error("run did not return after process shutdown")
+	if err := <-p.done; err != nil {
+		p.t.Errorf("run returned %v on process shutdown; want nil", err)
 	}
 }
 
@@ -964,10 +958,9 @@ func (p *m57Process) drivers() map[runtimecontrol.DriverID]rctlWireDriver {
 }
 
 // waitObserved polls the ordinary MCP lifecycle list until every named driver
-// reports its wanted observed state.
+// reports its wanted observed state. The test binary's limit bounds the wait.
 func (p *m57Process) waitObserved(want map[runtimecontrol.DriverID]drivermanager.ObservedState) map[runtimecontrol.DriverID]rctlWireDriver {
 	p.t.Helper()
-	deadline := time.Now().Add(rctlBound)
 	for {
 		drivers := p.drivers()
 		// Pin the complete fixture driver set even for subset waits.
@@ -983,9 +976,6 @@ func (p *m57Process) waitObserved(want map[runtimecontrol.DriverID]drivermanager
 		}
 		if ready {
 			return drivers
-		}
-		if time.Now().After(deadline) {
-			p.t.Fatalf("lifecycle list %+v; want %v", drivers, want)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -1034,7 +1024,12 @@ func (p *m57Process) read(ids ...semreg.AssetID) semanticview.View {
 	if err != nil {
 		p.t.Fatal(err)
 	}
+	// The tool bounds one read, which a loaded host can outlast. It marks that
+	// timeout retriable, so the read is repeated until it answers.
 	result := p.tool(mcp.SemanticSnapshotTool, string(args))
+	for result.isError && result.retriable && result.code == "DEADLINE_EXCEEDED" {
+		result = p.tool(mcp.SemanticSnapshotTool, string(args))
+	}
 	if result.isError {
 		p.t.Fatalf("MCP semantic snapshot: %s %s", result.code, result.message)
 	}

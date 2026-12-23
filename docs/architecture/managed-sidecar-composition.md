@@ -799,7 +799,7 @@ Each running Huawei instance contributes one Portal descriptor,
 `portal.huawei.instance`, under its own managed DriverID through the existing
 contribution registry. The descriptor carries native diagnostics only. Its
 members are fields of the typed native contract
-`helianthus-ebusgateway/huawei-instance-status@2.0.0`, which is the answer of the
+`helianthus-gateway/huawei-instance-status@2.0.0`, which is the answer of the
 driver method `read-instance-status`: gateway identity class, cycle disposition, child routing (routed unit and
 class), child freshness, child withheld reason and publication refusal, resource
 IDs and categorical losses. The Portal index admits exactly these members, as

@@ -173,8 +173,14 @@ func bindGatewayComposedSurfaces(opened *gatewayHost, source catalogv1.SourceCap
 	graphTree := opened.site.Tree()
 	if concrete, ok := source.(*gatewayPortalCatalogSource); ok && concrete != nil {
 		if contributions := concrete.PortalCatalogContributions(); contributions != nil {
+			var assets instanceAssets
+			if opened.declarations != nil {
+				assets = opened.declarations.assets
+			}
+			contributions.bindInstanceAssets(assets)
 			contributions.bindHostTree(graphTree)
 			admission := newGatewayHostActionAdmission(graphTree, opened.site.Snapshot)
+			admission.assets = assets
 			contributions.bindActionAdmission(admission, admission)
 		}
 		concrete.bindServedCut(func(ctx context.Context) (catalogv1.Capture, error) {
@@ -193,7 +199,7 @@ type managedInstanceCapture struct {
 	*semhub.Hub
 	tree      *tree.Tree
 	snapshot  func(life.Ref) (life.Status, error)
-	instances map[semreg.AssetID]life.Ref
+	instances map[semreg.AssetID][]life.Ref
 }
 
 // serveManagedInstanceAssets adds the assets of the configured managed driver
@@ -204,10 +210,12 @@ func serveManagedInstanceAssets(provider *hubSemanticSnapshotProvider, surface *
 	if !ok || surface == nil || surface.tree == nil || surface.declarations == nil {
 		return
 	}
-	instances := map[semreg.AssetID]life.Ref{}
+	// Instances that name one configured asset are separate sources of it.
+	instances := map[semreg.AssetID][]life.Ref{}
 	for _, ref := range surface.declarations.refs {
 		if string(ref.Driver) == managedHostKind() {
-			instances[gatewayInstanceAsset(ref.Driver, ref.Instance)] = ref
+			asset := surface.declarations.assets.of(ref)
+			instances[asset] = append(instances[asset], ref)
 		}
 	}
 	if len(instances) != 0 {
@@ -230,8 +238,11 @@ func (c *managedInstanceCapture) AssetIDs() []semreg.AssetID {
 		_, managed := c.instances[id]
 		return managed
 	})
-	for id, ref := range c.instances {
-		if status, err := c.snapshot(ref); err == nil && status.Enabled {
+	for id, refs := range c.instances {
+		if slices.ContainsFunc(refs, func(ref life.Ref) bool {
+			status, err := c.snapshot(ref)
+			return err == nil && status.Enabled
+		}) {
 			ids = append(ids, id)
 		}
 	}

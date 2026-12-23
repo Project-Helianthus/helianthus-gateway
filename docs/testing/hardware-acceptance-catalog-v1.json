@@ -1,7 +1,7 @@
 {
   "version": "4",
   "result_schema": "hardware-acceptance-result-v1.schema.json",
-  "result_schema_signature": "RxK5wI6HXt5Y1pyB+/jcj3VPQSagQYPfB1N7Vj++z/M=",
+  "result_schema_signature": "qbihHdEMoyjWWgxw3Y9zHLSoUekvO/PgQ0PFmH1sxSA=",
   "active_form": "adaptermux-v2",
   "handoff_rows": [
     {

@@ -8,8 +8,8 @@ Catalog reads use committed PV, Storage and EVSE snapshots only. Thermal/HVAC
 and Infrastructure remain source-absent until an accepted detached source is
 registered. They do not call a transport,
 native acquisition path, MCP, the existing GraphQL endpoint, M2M GraphQL,
-Prometheus, a publisher, or an operation path. The catalog always includes the
-five registered semantic packs. A source-absent domain is `ABSENT`, has no
+Prometheus, a publisher, or an operation path. The catalog always includes
+every semantic pack of the registry. A source-absent domain is `ABSENT`, has no
 invented resource, field, or enabled action, and does not turn missing values
 into zero.
 

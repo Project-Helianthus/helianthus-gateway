@@ -441,6 +441,7 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 			return fmt.Errorf("semreg host: %w", err)
 		}
 	}
+	shell.portalConfig.startTurnedOnOutput(shell.ctx, assembly, activeProfileDriver)
 	if publication := shell.heatingPublication; publication != nil {
 		publicationFollowed = make(chan struct{})
 		go func() {
