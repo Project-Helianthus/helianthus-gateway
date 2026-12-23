@@ -12,8 +12,6 @@ type gatewayConsumerShutdown struct {
 	stopTransportWatch func()
 	publishRetirement  func()
 	drainHTTP          func() error
-	deduplicator       io.Closer
-	busObservability   io.Closer
 	advertiser         io.Closer
 	logf               func(string, ...any)
 }
@@ -28,8 +26,6 @@ func (s gatewayConsumerShutdown) shutdown() {
 	if s.drainHTTP != nil {
 		s.logError("http server shutdown", s.drainHTTP())
 	}
-	s.close("deduplicator close", s.deduplicator)
-	s.close("bus observability close", s.busObservability)
 	s.close("mdns close", s.advertiser)
 }
 

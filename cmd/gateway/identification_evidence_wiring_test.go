@@ -2,44 +2,16 @@ package main
 
 import (
 	"testing"
+	"time"
 
-	"github.com/Project-Helianthus/helianthus-ebusgo/protocol"
 	"github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 )
 
-func TestReferenceCollectorChainsIdentificationEvidence(t *testing.T) {
-	cfg := ebusgateway.DefaultConfig()
-	cfg.TransportConfig.Protocol = ebusgateway.TransportEbusdTCP
-	store, _ := newReferenceCollector(t, &cfg)
-	if snapshot := store.IdentificationEvidence(); snapshot.SessionID != "" || len(snapshot.Exchanges) != 0 {
-		t.Fatal("a newly wired observer already has session identity or exchanges")
-	}
-	err := cfg.BusConfig.Observer.OnBusEvent(protocol.BusEvent{
-		Kind: protocol.BusEventAttemptComplete, Outcome: protocol.BusOutcomeSuccess, HasRequest: true, HasResponse: true,
-		Request:  protocol.Frame{Source: 0x71, Target: 0x08, Primary: 0x07, Secondary: 0x04},
-		Response: protocol.Frame{Data: []byte{0xB5, 'B', 'A', 'I', '0', '0', 1, 2, 3, 4}},
-	})
-	if err != nil {
-		t.Fatalf("OnBusEvent error = %v", err)
-	}
-	snapshot := store.IdentificationEvidence()
-	if len(snapshot.Exchanges) != 1 || snapshot.SessionID == "" || snapshot.Exchanges[0].SessionID != snapshot.SessionID {
-		t.Fatalf("evidence via chained observer = %+v, want one exchange with its session identity", snapshot)
-	}
-}
-
 func TestBusObservabilityAdaptersExposeIdentificationEvidence(t *testing.T) {
-	store := ebusgateway.NewBusObservabilityStore(ebusgateway.DefaultConfig())
-	t.Cleanup(func() { _ = store.Close() })
-	evidence := ebusgateway.NewIdentificationEvidenceStore(nil)
-	store.SetLentIdentificationEvidence(evidence)
-	_ = evidence.OnBusEvent(protocol.BusEvent{
-		Kind: protocol.BusEventAttemptComplete, Outcome: protocol.BusOutcomeSuccess, HasRequest: true, HasResponse: true,
-		Request:  protocol.Frame{Source: 0x71, Target: 0x15, Primary: 0x07, Secondary: 0x04},
-		Response: protocol.Frame{Data: []byte{0xB5}},
-	})
+	store, bus := newSyntheticBusStore(ebusgateway.DefaultConfig())
+	bus.identify(time.Unix(100, 0).UTC(), 0x71, 0x15, 0xB5)
 	mcpEvidence, ok := newMCPBusObservabilityProvider(store).(mcp.IdentificationEvidenceProvider)
 	if !ok {
 		t.Fatalf("mcp bus observability adapter does not expose identification evidence")
@@ -72,11 +44,10 @@ func TestBusObservabilityAdaptersExposeIdentificationEvidence(t *testing.T) {
 }
 
 func TestIdentificationEvidenceWithoutBusStoreDoesNotReadAnotherHost(t *testing.T) {
-	lentStore := ebusgateway.NewBusObservabilityStore(ebusgateway.DefaultConfig())
-	t.Cleanup(func() { _ = lentStore.Close() })
-	lentStore.SetLentIdentificationEvidence(identificationEvidenceFixture(t))
-	if len(lentStore.IdentificationEvidence().Exchanges) != 4 {
-		t.Fatal("the separate lending host did not retain the fixture exchanges")
+	separate, bus := newSyntheticBusStore(ebusgateway.DefaultConfig())
+	bus.setIdentification(identificationEvidenceFixture(t))
+	if len(separate.IdentificationEvidence().Exchanges) != 4 {
+		t.Fatal("the separate host did not serve the fixture exchanges")
 	}
 	mcpProvider := newMCPBusObservabilityProvider(nil).(mcp.IdentificationEvidenceProvider)
 	graphProvider := newGraphQLBusObservabilityProvider(nil).(graphql.IdentificationEvidenceProvider)

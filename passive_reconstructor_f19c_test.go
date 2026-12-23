@@ -456,7 +456,7 @@ func TestF19c_F19a_StillFires_OnValidLenBadCrc(t *testing.T) {
 // would lose its echo and this test would fail.
 //
 // The active mux path is fully covered by the existing F-18 tests at
-// `internal/adaptermux/echo_passthrough_test.go`. Here we just pin
+// `adaptermux/echo_passthrough_test.go`. Here we just pin
 // that the abandon-reason constants F-19c added do NOT collide with
 // the F-18 invariants tested elsewhere.
 func TestF19c_F18_RegressionGuard(t *testing.T) {

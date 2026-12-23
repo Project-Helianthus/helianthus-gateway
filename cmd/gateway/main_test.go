@@ -7,31 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Project-Helianthus/helianthus-ebusgo/protocol"
 	"github.com/Project-Helianthus/helianthus-gateway"
 )
-
-type fixedLocalSnapshotter struct {
-	snapshot ebusgateway.LocalAddressSnapshot
-}
-
-func (snapshotter fixedLocalSnapshotter) LocalAddressSnapshot() ebusgateway.LocalAddressSnapshot {
-	return snapshotter.snapshot
-}
-
-type staticRuntimeWatchObserver struct {
-	byCanonical map[string]ebusgateway.WatchObservation
-}
-
-func (observer staticRuntimeWatchObserver) Observe(key ebusgateway.WatchKey) ebusgateway.WatchObservation {
-	if key == nil || observer.byCanonical == nil {
-		return ebusgateway.WatchObservation{State: ebusgateway.WatchObservationStateCatalogMiss}
-	}
-	if observation, ok := observer.byCanonical[key.Canonical()]; ok {
-		return observation
-	}
-	return ebusgateway.WatchObservation{State: ebusgateway.WatchObservationStateCatalogMiss}
-}
 
 const fixtureSourceFlag = "-source-addr"
 
@@ -155,106 +132,6 @@ func TestApplyTransportSourcePolicy_EbusdTCPConfiguredSourceIsPreserved(t *testi
 
 	if cfg.ScanSource != 0xF0 {
 		t.Fatalf("ScanSource = 0x%02x; want 0xF0", cfg.ScanSource)
-	}
-}
-
-func TestReferenceCollectorReadsLocalAddressFromDeduplicator(t *testing.T) {
-	cfg := ebusgateway.DefaultConfig()
-	cfg.BroadcastListen = true
-	b524Key := ebusgateway.NewB524WatchKey(0x15, 0x06, 0x03, 0x01, 0x001C)
-	cfg.WatchObserver = staticRuntimeWatchObserver{
-		byCanonical: map[string]ebusgateway.WatchObservation{
-			b524Key.Canonical(): {
-				State: ebusgateway.WatchObservationStateActive,
-				Descriptor: ebusgateway.WatchDescriptor{
-					Key:               b524Key,
-					SemanticClass:     ebusgateway.WatchSemanticClassState,
-					CorrelationPolicy: ebusgateway.WatchCorrelationPolicyRequestResponse,
-					DirectApplyPolicy: ebusgateway.WatchDirectApplyPolicyStateDefault,
-				},
-				HasDescriptor: true,
-			},
-		},
-	}
-	cfg.LocalAddressSnapshotter = fixedLocalSnapshotter{
-		snapshot: ebusgateway.LocalAddressSnapshot{
-			Address: 0x31,
-			Known:   true,
-			Epoch:   1,
-		},
-	}
-
-	busObservability, deduplicator := newReferenceCollector(t, &cfg)
-
-	local := deduplicator.LocalAddressSnapshot()
-	if !local.Known || local.Address != 0x31 {
-		t.Fatalf("LocalAddressSnapshot = %+v; want known 0x31", local)
-	}
-
-	initialObservation := cfg.WatchObserver.Observe(b524Key)
-	if initialObservation.State != ebusgateway.WatchObservationStateActive {
-		t.Fatalf("initial WatchObserver state = %q; want active from runtime observer", initialObservation.State)
-	}
-
-	b524Request := protocol.Frame{
-		Source:    0x31,
-		Target:    0x15,
-		Primary:   0xB5,
-		Secondary: 0x24,
-		Data:      []byte{0x06, 0x00, 0x03, 0x01, 0x1C, 0x00},
-	}
-	b524Response := protocol.Frame{
-		Source:    b524Request.Target,
-		Target:    b524Request.Source,
-		Primary:   b524Request.Primary,
-		Secondary: b524Request.Secondary,
-		Data:      []byte{0x42, 0x01, 0x03, 0x1C, 0x00, 0x22},
-	}
-	if err := deduplicator.OnBusEvent(protocol.BusEvent{
-		Kind:        protocol.BusEventAttemptComplete,
-		FrameType:   protocol.FrameTypeInitiatorTarget,
-		Outcome:     protocol.BusOutcomeSuccess,
-		Request:     b524Request,
-		Response:    b524Response,
-		HasRequest:  true,
-		HasResponse: true,
-	}); err != nil {
-		t.Fatalf("deduplicator.OnBusEvent(B524 active) error = %v", err)
-	}
-
-	activeObservation := cfg.WatchObserver.Observe(b524Key)
-	if activeObservation.State != ebusgateway.WatchObservationStateActive {
-		t.Fatalf("WatchObserver state after active B524 = %q; want active", activeObservation.State)
-	}
-	if !activeObservation.HasDescriptor {
-		t.Fatal("WatchObserver descriptor missing after active B524 evidence")
-	}
-	if activeObservation.Descriptor.DirectApplyPolicy != ebusgateway.WatchDirectApplyPolicyStateDefault {
-		t.Fatalf("WatchObserver direct-apply = %q; want %q", activeObservation.Descriptor.DirectApplyPolicy, ebusgateway.WatchDirectApplyPolicyStateDefault)
-	}
-
-	request := protocol.Frame{
-		Source:    0x10,
-		Target:    0x31,
-		Primary:   0x01,
-		Secondary: 0x02,
-		Data:      []byte{0x03},
-	}
-	if got := request.Type(); got != protocol.FrameTypeInitiatorInitiator {
-		t.Fatalf("request.Type() = %v; want %v", got, protocol.FrameTypeInitiatorInitiator)
-	}
-
-	if err := busObservability.OnBusEvent(protocol.BusEvent{
-		Kind:       protocol.BusEventAttemptComplete,
-		Request:    request,
-		HasRequest: true,
-	}); err != nil {
-		t.Fatalf("OnBusEvent error = %v", err)
-	}
-
-	metrics := busObservability.RenderPrometheus()
-	if !strings.Contains(metrics, `frame_type="local_participant_inbound"`) {
-		t.Fatalf("RenderPrometheus missing local_participant_inbound classification:\n%s", metrics)
 	}
 }
 

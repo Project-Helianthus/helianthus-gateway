@@ -31,7 +31,6 @@ func TestBaudPresenceSurvivesRunPreparation(t *testing.T) {
 				t.Fatal(err)
 			}
 			store := newOwnedHeatingObservability(cfg, newOwningHeatingFactory())
-			defer func() { _ = store.Close() }()
 			response := httptest.NewRecorder()
 			store.MetricsHandler().ServeHTTP(response, httptest.NewRequest("GET", "/metrics", nil))
 			body := response.Body.String()

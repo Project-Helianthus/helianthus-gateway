@@ -38,7 +38,7 @@ is written for a waiting bid. The tests that pin this bound are
 `TestStaleExternalBidAbandonedGrantRecoversAtNextSYN`,
 `TestStaleExternalBidWithdrawnOnlyByItsClient` and
 `TestStaleExternalBidNotStartedDuringHold` in
-`internal/adaptermux/stale_external_bid_test.go`.
+`adaptermux/stale_external_bid_test.go` of `helianthus-ebusgo`.
 
 Selection does not confirm ownership or send results. Deferred gateway loser
 tracking, cancellation, replacement, ownership tokens, and exactly-once result

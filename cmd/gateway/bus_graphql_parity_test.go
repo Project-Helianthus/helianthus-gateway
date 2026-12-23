@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Project-Helianthus/helianthus-ebusgo/protocol"
 	"github.com/Project-Helianthus/helianthus-ebusreg/registry"
 	"github.com/Project-Helianthus/helianthus-ebusreg/router"
 	"github.com/Project-Helianthus/helianthus-gateway"
@@ -166,7 +165,7 @@ func busParityCompare(name string, mcpValue, graphqlValue any) error {
 	return nil
 }
 
-// The runtime store rejects response-less attempts. Use provider snapshots to
+// The bus owner rejects response-less attempts. Use provider snapshots to
 // exercise retained rows with absent response bytes at the dispatch boundary.
 type busParityMCPIdentificationFixture struct {
 	mcp.IdentificationEvidenceSnapshot
@@ -235,12 +234,10 @@ func TestBusGraphQLParityRetainedEvidence(t *testing.T) {
 	cfg.TransportConfig.Protocol = ebusgateway.TransportENS
 	cfg.ObserveFirstRecentMessageCapacity = 8
 	cfg.ObserveFirstPeriodicityCapacity = 4
-	store := ebusgateway.NewBusObservabilityStore(cfg)
+	store, bus := newSyntheticBusStore(cfg)
 	// Anchor synthetic events to construction so runtime TTL checks retain them.
 	at := *store.Snapshot().Summary.LastUpdatedAt
 	evidenceAt := time.Unix(100, 123).UTC()
-	evidence := ebusgateway.NewIdentificationEvidenceStore(func() time.Time { return evidenceAt })
-	store.SetLentIdentificationEvidence(evidence)
 	reg := registry.NewDeviceRegistry(nil)
 	invoker := &busParityInvoker{}
 	server, err := mcp.NewServer(reg, invoker)
@@ -262,39 +259,19 @@ func TestBusGraphQLParityRetainedEvidence(t *testing.T) {
 				// Two retained periodicity series with nonzero interval statistics.
 				for _, secondary := range []byte{4, 5} {
 					for n := 0; n < 2; n++ {
-						store.OnPassiveClassifiedEvent(testPassiveTransactionEvent(at.Add(time.Duration(n+1)*time.Second), 0x10, 0x08, 0x07, secondary))
+						bus.observe(testPassiveTransactionEvent(at.Add(time.Duration(n+1)*time.Second), 0x10, 0x08, 0x07, secondary))
 					}
 				}
-				// Insert out of address order; the runtime store owns ordering and provenance.
+				// Insert out of address order; the bus owner supplies ordering and provenance.
 				for _, target := range []byte{21, 8} {
 					evidenceAt = evidenceAt.Add(time.Second)
-					if err := evidence.OnBusEvent(protocol.BusEvent{
-						Kind: protocol.BusEventAttemptComplete, Outcome: protocol.BusOutcomeSuccess, HasRequest: true, HasResponse: true,
-						Request:  protocol.Frame{Source: 0x71, Target: target, Primary: 7, Secondary: 4},
-						Response: protocol.Frame{Data: []byte{1, 0}},
-					}); err != nil {
-						t.Fatal(err)
-					}
+					bus.identify(evidenceAt, 0x71, target, 1, 0)
 				}
 			case "partial_unavailable":
-				// A disconnect preserves retained bus rows, and a failed identification
-				// attempt must not replace successful exchanges or their capture times.
-				store.OnPassiveClassifiedEvent(ebusgateway.PassiveClassifiedEvent{
-					Kind:                ebusgateway.PassiveClassifiedEventDiscontinuity,
-					DiscontinuityReason: ebusgateway.PassiveDiscontinuityDisconnected, ObservedAt: at.Add(2 * time.Second),
-				})
-				retained := evidence.Snapshot()
-				if err := evidence.OnBusEvent(protocol.BusEvent{
-					Kind: protocol.BusEventAttemptComplete, HasRequest: true,
-					Request: protocol.Frame{Source: 0x71, Target: 31, Primary: 7, Secondary: 4},
-				}); err != nil {
-					t.Fatal(err)
-				}
-				if !reflect.DeepEqual(retained, evidence.Snapshot()) {
-					t.Fatal("failed acquisition replaced retained evidence")
-				}
+				// A disconnect preserves retained bus rows and identification exchanges.
+				bus.withdraw("socket_loss")
 			}
-			busBefore, evidenceBefore := store.Snapshot(), evidence.Snapshot()
+			busBefore, evidenceBefore := store.Snapshot(), store.IdentificationEvidence()
 			if state == "partial_unavailable" {
 				capability := busBefore.Summary.Status.Capability
 				if capability.PassiveAvailable || capability.PassiveState != "unavailable" || capability.PassiveReason != "socket_loss" {
@@ -365,7 +342,7 @@ func TestBusGraphQLParityRetainedEvidence(t *testing.T) {
 				}
 			}
 			busAfter := store.Snapshot()
-			after, _ := json.Marshal([]any{busAfter.Messages, busAfter.Periodicity, busAfter.Summary.LastUpdatedAt, evidence.Snapshot()})
+			after, _ := json.Marshal([]any{busAfter.Messages, busAfter.Periodicity, busAfter.Summary.LastUpdatedAt, store.IdentificationEvidence()})
 			if string(before) != string(after) {
 				t.Fatal("read changed retained native evidence")
 			}

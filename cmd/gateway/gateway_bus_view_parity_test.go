@@ -79,20 +79,18 @@ func TestCapturedBusAndEnergyProjections(t *testing.T) {
 	cfg := gatewaycore.DefaultConfig()
 	cfg.TransportConfig.Protocol = gatewaycore.TransportENS
 	cfg.BroadcastListen = true
-	legacy := gatewaycore.NewBusObservabilityStore(cfg)
-	t.Cleanup(func() { _ = legacy.Close() })
+	reference, bus := newSyntheticBusStore(cfg)
 	observed := time.Now().UTC().Truncate(time.Second).Add(-5 * time.Second)
 	for i, command := range []byte{0x09, 0x24, 0x09} {
 		at := observed.Add(time.Duration(i) * time.Second)
 		event := testPassiveTransactionEvent(at, 0x10, 0x08, 0xB5, command)
 		event.Timing.RequestStart = at.Add(-time.Duration(i+1) * 10 * time.Millisecond)
-		legacy.OnPassiveClassifiedEvent(event)
+		bus.observe(event)
 	}
-	recorded := legacy.Snapshot()
+	recorded := reference.Snapshot()
 	owned := gatewaycore.NewOwnedBusObservabilityStore(cfg, recordedBusDocuments{capture: recorded}, heatingInstanceKey)
-	t.Cleanup(func() { _ = owned.Close() })
 
-	for _, store := range []*gatewaycore.BusObservabilityStore{legacy, owned} {
+	for _, store := range []*gatewaycore.BusObservabilityStore{reference, owned} {
 		mcpSnapshot := newMCPBusObservabilityProvider(store).Snapshot()
 		graphSnapshot := graphQLSnapshotToMCPShape(t, newGraphQLBusObservabilityProvider(store).Snapshot())
 		if !reflect.DeepEqual(mcpSnapshot.Messages, graphSnapshot.Messages) ||
@@ -101,7 +99,7 @@ func TestCapturedBusAndEnergyProjections(t *testing.T) {
 			t.Fatalf("bus projections disagree: MCP %+v, GraphQL %+v", mcpSnapshot, graphSnapshot)
 		}
 	}
-	base := newMCPBusObservabilityProvider(legacy).Snapshot()
+	base := newMCPBusObservabilityProvider(reference).Snapshot()
 	candidate := newMCPBusObservabilityProvider(owned).Snapshot()
 	if !reflect.DeepEqual(base.Messages, candidate.Messages) ||
 		!reflect.DeepEqual(base.Periodicity, candidate.Periodicity) ||
@@ -171,56 +169,7 @@ func (provider *referenceBusProvider) IdentificationEvidence() graphql.Identific
 	return snapshot
 }
 
-// newReferenceCollector chains the gateway's former collector on cfg. It is the
-// independent reference for the observations of an owning instance; no
-// production composition installs it.
-func newReferenceCollector(t *testing.T, cfg *gatewaycore.Config) (*gatewaycore.BusObservabilityStore, *gatewaycore.ActivePassiveDeduplicator) {
-	t.Helper()
-	observer := &referenceWatchObserver{primary: cfg.WatchObserver}
-	observerCfg := *cfg
-	observerCfg.WatchObserver = observer
-	var deduplicator *gatewaycore.ActivePassiveDeduplicator
-	if cfg.BroadcastListen {
-		created, err := gatewaycore.NewActivePassiveDeduplicator(*cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = created.Close() })
-		deduplicator, observer.fallback, observerCfg.LocalAddressSnapshotter = created, created, created
-	}
-	store := gatewaycore.NewBusObservabilityStore(observerCfg)
-	t.Cleanup(func() { _ = store.Close() })
-	evidence := gatewaycore.NewIdentificationEvidenceStore(nil)
-	store.SetLentIdentificationEvidence(evidence)
-	cfg.BusConfig.Observer = gatewaycore.ChainBusObservers(gatewaycore.ChainBusObservers(cfg.BusConfig.Observer, store), evidence)
-	if deduplicator != nil {
-		cfg.BusConfig.Observer = gatewaycore.ChainBusObservers(cfg.BusConfig.Observer, deduplicator)
-	}
-	cfg.WatchObserver, cfg.WatchEfficiencyObserver = observer, store
-	return store, deduplicator
-}
-
-type referenceWatchObserver struct {
-	primary, fallback gatewaycore.WatchObserver
-}
-
-func (observer *referenceWatchObserver) Observe(key gatewaycore.WatchKey) gatewaycore.WatchObservation {
-	miss := gatewaycore.WatchObservation{State: gatewaycore.WatchObservationStateCatalogMiss}
-	if key == nil {
-		return miss
-	}
-	for _, candidate := range []gatewaycore.WatchObserver{observer.primary, observer.fallback} {
-		if candidate == nil {
-			continue
-		}
-		if observation := candidate.Observe(key); observation.State != miss.State {
-			return observation
-		}
-	}
-	return miss
-}
-
-// The reference collector keeps the public request contract that the owning
+// The synthetic reference keeps the public request contract that the owning
 // instance is compared with: one capture per request, projections, absent and
 // partial status, host status and raw evidence.
 func TestReferenceBusRequests(t *testing.T) {
@@ -235,10 +184,7 @@ func TestReferenceBusRequests(t *testing.T) {
 	cfg.ObserveFirstRecentMessageCapacity = 8
 	cfg.ObserveFirstPeriodicityCapacity = 4
 
-	store := gatewaycore.NewBusObservabilityStore(cfg)
-	t.Cleanup(func() { _ = store.Close() })
-	emptyEvidence := gatewaycore.NewIdentificationEvidenceStore(nil)
-	store.SetLentIdentificationEvidence(emptyEvidence)
+	store, bus := newSyntheticBusStore(cfg)
 	builder := graphql.NewBuilder(emptyMCPRegistry{}, nil)
 	provider := &referenceBusProvider{
 		graphqlBusObservabilityProviderAdapter: graphqlBusObservabilityProviderAdapter{store: store},
@@ -283,12 +229,11 @@ func TestReferenceBusRequests(t *testing.T) {
 	for i, secondary := range []byte{4, 5} {
 		for n := 0; n < 2; n++ {
 			observedAt := at.Add(time.Duration(i*2+n+1) * time.Second)
-			store.OnPassiveClassifiedEvent(testPassiveTransactionEvent(observedAt, 0x10, 0x08, 0x07, secondary))
+			bus.observe(testPassiveTransactionEvent(observedAt, 0x10, 0x08, 0x07, secondary))
 		}
 	}
 	evidence := identificationEvidenceFixture(t)
-	store.SetLentIdentificationEvidence(evidence)
-	retainedEvidence := evidence.Snapshot()
+	bus.setIdentification(evidence)
 	store.SetAdmissionStabilityWindow(gatewaycore.NewAdmissionStabilityWindow(0))
 	if store.RecordBusAdmissionTransition("active", 0x7f, 0x08, "active_probe_passed") ||
 		!store.RecordBusAdmissionTransition("active", 0x7f, 0x08, "active_probe_passed") {
@@ -304,8 +249,8 @@ func TestReferenceBusRequests(t *testing.T) {
 	var changed atomic.Bool
 	provider.afterCapture = func() {
 		if changed.CompareAndSwap(false, true) {
-			store.OnPassiveClassifiedEvent(testPassiveTransactionEvent(at.Add(5*time.Second), 0x10, 0x08, 0x07, 6))
-			store.SetLentIdentificationEvidence(emptyEvidence)
+			bus.observe(testPassiveTransactionEvent(at.Add(5*time.Second), 0x10, 0x08, 0x07, 6))
+			bus.setIdentification(gatewaycore.IdentificationEvidenceSnapshot{})
 			store.RecordBusAdmissionTransition("degraded", 0x7f, 0x08, "operator_action_required")
 		}
 	}
@@ -329,14 +274,14 @@ func TestReferenceBusRequests(t *testing.T) {
 	before := store.Snapshot()
 	next := read(0)
 	checkBusListCounts(t, next, 0, 5, 3, 0)
-	store.SetLentIdentificationEvidence(evidence)
+	bus.setIdentification(evidence)
 	checkBusListCounts(t, read(10), 10, 5, 3, 4)
 	if got := next["bus_summary"].(map[string]any)["status"].(map[string]any)["bus_admission"]; !reflect.DeepEqual(got, status["bus_admission"]) {
 		t.Fatalf("unstable admission replaced the host's stabilized observation: %v", got)
 	}
 	after := store.Snapshot()
 	if !reflect.DeepEqual(before.Messages, after.Messages) || !reflect.DeepEqual(before.Periodicity, after.Periodicity) ||
-		!reflect.DeepEqual(retainedEvidence, evidence.Snapshot()) {
+		!reflect.DeepEqual(evidence, store.IdentificationEvidence()) {
 		t.Fatal("reading GraphQL changed the host's retained records")
 	}
 	for _, root := range []string{"bus_messages", "bus_periodicity", "bus_identification_evidence"} {

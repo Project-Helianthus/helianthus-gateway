@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Project-Helianthus/helianthus-ebusgo/protocol"
 	"github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
@@ -23,20 +22,15 @@ type normalisedEvidence struct {
 	Items                                   []string
 }
 
-func identificationEvidenceFixture(t *testing.T) *ebusgateway.IdentificationEvidenceStore {
+func identificationEvidenceFixture(t *testing.T) ebusgateway.IdentificationEvidenceSnapshot {
 	t.Helper()
 	clock := time.Date(2026, 10, 14, 8, 0, 0, 0, time.UTC)
-	store := ebusgateway.NewIdentificationEvidenceStore(func() time.Time { clock = clock.Add(time.Second); return clock })
+	bus := &syntheticBus{}
 	for _, target := range []byte{0x15, 0x08, 0x26, 0x08} {
-		if err := store.OnBusEvent(protocol.BusEvent{
-			Kind: protocol.BusEventAttemptComplete, Outcome: protocol.BusOutcomeSuccess, HasRequest: true, HasResponse: true,
-			Request:  protocol.Frame{Source: 0x71, Target: target, Primary: 0x07, Secondary: 0x04},
-			Response: protocol.Frame{Data: []byte{0xB5, target, 0x00, 0x01}},
-		}); err != nil {
-			t.Fatalf("OnBusEvent: %v", err)
-		}
+		clock = clock.Add(time.Second)
+		bus.identify(clock, 0x71, target, 0xB5, target, 0x00, 0x01)
 	}
-	return store
+	return bus.evidence
 }
 
 func mcpIdentificationEvidence(t *testing.T, store *ebusgateway.BusObservabilityStore, limitArg string) (*normalisedEvidence, bool) {
@@ -135,9 +129,8 @@ func graphqlIdentificationEvidence(t *testing.T, store *ebusgateway.BusObservabi
 // normalised payloads (ordering, timestamps, session identity, count, limit)
 // and identical accept/reject behaviour for invalid limits.
 func TestIdentificationEvidenceMCPAndGraphQLAgreeOnSharedStore(t *testing.T) {
-	store := ebusgateway.NewBusObservabilityStore(ebusgateway.DefaultConfig())
-	t.Cleanup(func() { _ = store.Close() })
-	store.SetLentIdentificationEvidence(identificationEvidenceFixture(t))
+	store, bus := newSyntheticBusStore(ebusgateway.DefaultConfig())
+	bus.setIdentification(identificationEvidenceFixture(t))
 	cases := []struct {
 		name, mcpArgs, gqlLimit string
 		wantErr                 bool
@@ -188,15 +181,14 @@ func (source identificationReadFixture) BusIdentificationEvidence(string) ([]byt
 
 func TestOwnedIdentificationEvidenceSurfaceParityAcrossIndependentFailures(t *testing.T) {
 	cfg := ebusgateway.DefaultConfig()
-	lent := ebusgateway.NewBusObservabilityStore(cfg)
-	t.Cleanup(func() { _ = lent.Close() })
+	reference, bus := newSyntheticBusStore(cfg)
 	evidence := identificationEvidenceFixture(t)
-	lent.SetLentIdentificationEvidence(evidence)
-	want, failed := mcpIdentificationEvidence(t, lent, `{}`)
+	bus.setIdentification(evidence)
+	want, failed := mcpIdentificationEvidence(t, reference, `{}`)
 	if failed || want.Count != 4 || len(want.Items) != 4 || want.SessionID == "" {
-		t.Fatal("lending route did not serve the reference evidence")
+		t.Fatal("synthetic bus did not serve the reference evidence")
 	}
-	document, err := json.Marshal(evidence.Snapshot())
+	document, err := json.Marshal(evidence)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +217,7 @@ func TestOwnedIdentificationEvidenceSurfaceParityAcrossIndependentFailures(t *te
 			}
 			if tc.evidenceAvailable {
 				if !reflect.DeepEqual(m, want) {
-					t.Fatal("owned evidence disagrees with the lending reference")
+					t.Fatal("owned evidence disagrees with the synthetic reference")
 				}
 			} else if m.Count != 0 || len(m.Items) != 0 || m.SessionID != "" ||
 				m.Class != want.Class || m.Qualification != want.Qualification ||

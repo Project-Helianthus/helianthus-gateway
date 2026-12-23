@@ -211,7 +211,7 @@ func TestGatewayProcessShellReleasesOnlyComposedAPIOnFailure(t *testing.T) {
 		result := runRCCLifecycle(t, rccLifecycleOptions{configure: func(*ebusgateway.Config) {
 			start := startHTTPServerFn
 			startHTTPServerFn = func(ctx context.Context, cfg ebusgateway.Config, builder *graphql.Builder, hub *graphql.BroadcastHub, provider graphql.SemanticProvider, schedule mcp.ScheduleWriter, config mcp.ConfigWriter, store *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
-				owned = store.HasOwnedBusSource() && store.EvidenceBuffer() == nil
+				owned = store != nil
 				return start(ctx, cfg, builder, hub, provider, schedule, config, store)
 			}
 		}})

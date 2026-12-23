@@ -2,7 +2,7 @@
 
 The private `gatewayConsumerShutdown` in
 [the shutdown owner](../../cmd/gateway/gateway_consumer_shutdown.go) owns the
-adjacent HTTP and retained native-consumer teardown previously held by
+adjacent HTTP and mDNS teardown previously held by
 [the lifecycle shell](../../cmd/gateway/gateway_run_lifecycle.go). It is a bounded
 part of the lifecycle decomposition; startup, admission, source selection and
 driver registration remain with their existing owners.
@@ -17,15 +17,13 @@ first: it closes the runtime-control admission. The shutdown delegate then perfo
 2. Publish managed transport retirement.
 3. Stop HTTP admission and drain admitted requests using the existing HTTP
    shutdown helper and its unchanged timeout and close fallback.
-4. Close the deduplicator.
-5. Close bus observability.
-6. Close the mDNS advertiser.
+4. Close the mDNS advertiser.
 
 The control-plane context release, registered before the HTTP control plane
 started, cancels that context after the delegate returns. The control plane
 remains independent of parent cancellation until then. Other releases retain
 their acquisition positions.
-Optional absent resources are ignored. Each HTTP or consumer close error keeps
+Optional absent resources are ignored. Each HTTP or advertiser close error keeps
 its existing log label; failures do not prevent subsequent closes and do not
 join the lifecycle result. The shell calls the delegate once.
 
