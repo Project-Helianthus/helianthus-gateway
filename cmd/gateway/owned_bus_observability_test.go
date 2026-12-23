@@ -122,10 +122,13 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 	if err := factory.EnqueueAddressIdentityProbe(heatingInstanceKey, 0x15); err != nil {
 		t.Fatal(err)
 	}
-	drained := make(chan error, 1)
+	drained := make(chan struct{})
 	probeCtx, stopProbe := context.WithCancel(ctx)
 	defer stopProbe()
-	go func() { drained <- refresh.RunRefreshStep(probeCtx, "drain_tasks") }()
+	go func() {
+		defer close(drained)
+		_ = refresh.RunRefreshStep(probeCtx, "drain_tasks")
+	}()
 	reply := []byte{1, 'F', 'I', 'X', 'T', 'R', 1, 0, 1, 0}
 	replyOwnedIdentity(t, active, reply)
 	waitOwnedBusRead(t, "independent identification", func() bool {

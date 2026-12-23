@@ -1,39 +1,61 @@
 # Gateway build profiles
 
-The default gateway build retains the Matter library option, feed projection,
-feed routes and lifecycle composition. The `nomatter` build tag excludes those
-implementations and their dependency closure at compile time:
+The default gateway build links the Matter bridge of `helianthus-matterreg`
+through its public driver factory. The `nomatter` build tag excludes the bridge
+and its dependency closure at compile time:
 
 ```sh
 go build -mod=readonly -tags nomatter ./cmd/gateway
 python3 scripts/check_no_matter_profile.py
 ```
 
-The checker requires a provisioned Go module cache and runs offline dependency
-listing for the actual gateway command under both profiles. Go resolves its
-configured default cache when `GOMODCACHE` is not exported; an explicit override
-is also supported. It rejects a Matter dependency in the excluded profile and
-requires Matter in the default profile. Local CI and the GitHub CI test job run this guard after testing
-both profiles; both CI suites also build and test the gateway with `nomatter`. The guard
-requires Matter in the default production dependency closure, independently of
-test imports, and excludes Matter from the `nomatter` closure including tests.
-It also lists the default closure including tests. This covers package
-dependencies; symbol inspection is supplementary.
+## Default build
 
-The excluded profile registers no Matter flag, host, feed route or projection.
-The Portal reports Matter unavailable even when ordinary M2M GraphQL is enabled.
-The M2M GraphQL route, TLS configuration, request budgets, native providers and
-consumer shutdown order retain their ordinary behavior. The default profile
-still fails closed when Matter library qualification inputs are unavailable.
+The bridge is off unless it is enabled:
 
-Profile hooks accept only standard-library or gateway-owned types. Matter feed
-and library host types remain inside files selected by `!nomatter`. Consumer
-catalog coverage stays active in both profiles; only Matter-specific assertions
-are selected with the enabled implementation.
+| Flag | Meaning |
+|---|---|
+| `-matter-library-enabled` | Registers the bridge with the SemReg host. Default: off. |
+| `-matter-endpoint-store` | Directory of the bridge's durable endpoint and fabric store. Required when the bridge is enabled. |
 
-This is an artifact-affecting structural change. Release, security and hardware
-validation evidence must be renewed for the resulting artifacts. Offline
-fixtures and dependency checks establish neither physical qualification nor
-deployed acceptance. Full repository CI, independent review and applicable
-transport/conformance gates remain shipping requirements. Add-on packaging and
-release pins are separate work; this profile does not enable adoption or release.
+The host plans, starts, recovers and stops the bridge like its other driver
+instances. An enabled bridge without a store directory is refused with
+`CONFIG_INVALID`, and the gateway continues with its other drivers. See
+[Driver of the build profile](runtime-driver-provider-contract-v1.md#driver-of-the-build-profile).
+
+The flags are the only enablement. The Matter output choice that the Portal
+saves in the operator record is stored and is not applied to the bridge.
+
+The bridge uses development attestation. It is not certified, and a controller
+can warn about it or refuse it during commissioning.
+
+## Build without Matter
+
+The `nomatter` build defines neither flag, so a command line that passes one
+fails at start. Its dependency closure contains neither `helianthus-matterreg`
+nor the Matter stack that module uses. The Portal reports Matter unavailable
+even when ordinary M2M GraphQL is enabled.
+
+## Common to both builds
+
+The gateway contains no Matter feed, projection or library host. The routes
+`GET /matter-binding/v1/snapshot`, `GET /matter-binding/v1/changes` and
+`POST /matter-binding/v1/invoke` do not exist in either build. The bridge reads
+SemReg in the gateway process instead. The M2M GraphQL route, its TLS
+configuration, request budgets, native providers and shutdown order are the
+same in both builds.
+
+## Profile check
+
+The checker needs a provisioned Go module cache and lists the dependencies of
+the gateway command offline under both profiles. Go resolves its configured
+default cache when `GOMODCACHE` is not exported; an explicit override is also
+supported. The checker requires the driver factory and the Matter stack in the
+default production closure, independently of test imports. It rejects both in
+the `nomatter` closure, including tests. It also lists the default closure
+including tests. Local CI and the GitHub CI test job run this check, and both
+also build and test the gateway with `nomatter`.
+
+Offline fixtures and dependency checks establish neither physical qualification
+nor deployed acceptance. Release, security and hardware evidence must be renewed
+for the resulting artifacts.

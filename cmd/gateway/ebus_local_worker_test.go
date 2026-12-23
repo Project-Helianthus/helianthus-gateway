@@ -153,7 +153,7 @@ func TestAA27MainDispatchesTheChildBeforeAnyGatewayConstruction(t *testing.T) {
 	if !ok || !aa27Calls(first.Init, "dispatchEBusLocalWorker") || !aa27Calls(first.Body, "Exit") {
 		t.Fatal("the first statement of main() must dispatch the local worker and exit")
 	}
-	gatewayCalls := map[string]bool{"DefaultConfig": true, "bindFlags": true, "bindMatterLibraryFlags": true, "Parse": true, "NotifyContext": true, "run": true, "runGatewayLifecycle": true, "applyTransportSourcePolicy": true, "resolveModbusEndpointFile": true}
+	gatewayCalls := map[string]bool{"DefaultConfig": true, "bindFlags": true, "bindMatterProfile": true, "Parse": true, "NotifyContext": true, "run": true, "runGatewayLifecycle": true, "applyTransportSourcePolicy": true, "resolveModbusEndpointFile": true}
 	ast.Inspect(first, func(node ast.Node) bool {
 		if name := aa27CallName(node); gatewayCalls[name] {
 			t.Errorf("worker dispatch reaches gateway call %s", name)
@@ -207,17 +207,17 @@ func aa27Calls(node ast.Node, name string) bool {
 	return found
 }
 
-func TestAA27DispatchIsSelectedByArgvOneOnlyAndIndependentOfTheMatterOption(t *testing.T) {
+func TestAA27DispatchIsSelectedByArgvOneOnlyAndIndependentOfTheProfileOption(t *testing.T) {
 	cases := []struct {
 		name     string
 		argv     []string
 		selected bool
 	}{
 		{"default", []string{aa27Executable}, false},
-		{"matter option enabled", []string{aa27Executable, "-matter-library-enabled"}, false},
-		{"child flag after a gateway flag", []string{aa27Executable, "-matter-library-enabled", localworkerhost.ChildFlag}, false},
+		{"profile option enabled", []string{aa27Executable, "-synthetic-profile-option"}, false},
+		{"child flag after a gateway flag", []string{aa27Executable, "-synthetic-profile-option", localworkerhost.ChildFlag}, false},
 		{"child flag alone", []string{aa27Executable, localworkerhost.ChildFlag}, true},
-		{"child with matter option", append(aa27ValidChildArgv(), "-matter-library-enabled"), true},
+		{"child with profile option", append(aa27ValidChildArgv(), "-synthetic-profile-option"), true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -253,7 +253,7 @@ func TestAA27DispatchIsSelectedByArgvOneOnlyAndIndependentOfTheMatterOption(t *t
 		t.Fatal("the gateway flag set accepted the worker selector")
 	}
 	if matterProfileEnabled && fs.Lookup("matter-library-enabled").Value.String() != "true" {
-		t.Fatal("the Matter option was not parsed before the worker selector refusal")
+		t.Fatal("the profile option was not parsed before the worker selector refusal")
 	}
 }
 
@@ -413,7 +413,7 @@ func aa27Parent(launcher localworkerhost.Launcher, clock localworkerhost.Clock) 
 	return ebusLocalWorkerParent{
 		Self:        aa27Self,
 		Executable:  aa27Executable,
-		ProcessArgs: []string{aa27Executable, "-matter-library-enabled=true"},
+		ProcessArgs: []string{aa27Executable, "-synthetic-profile-option=true"},
 		Env:         []string{"PATH=/usr/bin", "GOGC=100", "GOMEMLIMIT=2GiB"},
 		Launcher:    launcher,
 		Clock:       clock,

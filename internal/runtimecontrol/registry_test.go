@@ -611,7 +611,7 @@ func TestSnapshotTypesCarryNoControlAuthority(t *testing.T) {
 }
 
 var forbiddenImportTokens = []string{
-	"vaillant", "growatt", "huawei", "fronius", "sunspec", "ebus", "modbus", "eebus", "matter", "tesla",
+	"vaillant", "growatt", "huawei", "fronius", "sunspec", "ebus", "modbus", "eebus", "matterreg", "fabric", "tesla",
 	"gree", "sma", "victron", "solaredge", "goodwe", "deye", "sofar", "kostal", "bosch", "viessmann",
 	"daikin", "mitsubishi", "panasonic", "knx", "canbus", "semhub", "semreg",
 }
