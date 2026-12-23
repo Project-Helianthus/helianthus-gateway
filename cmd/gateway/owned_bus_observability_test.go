@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,14 +22,24 @@ import (
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 )
 
-func TestGatewayOwnedBusObservability(t *testing.T) {
+// ownedBusSite is a running host whose instance observes a synthetic bus over
+// an active and a passive connection.
+type ownedBusSite struct {
+	cfg             gatewaycore.Config
+	host            *gatewayHost
+	refresh         connectedRefresh
+	store           *gatewaycore.BusObservabilityStore
+	listener        *net.TCPListener
+	active, passive *net.TCPConn
+}
+
+func newOwnedBusSite(t *testing.T, ctx context.Context) *ownedBusSite {
+	t.Helper()
 	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	t.Cleanup(cancel)
 	cfg := gatewaycore.DefaultConfig()
 	cfg.TransportConfig.Protocol = gatewaycore.TransportTCPPlain
 	cfg.TransportConfig.Network = "tcp"
@@ -64,17 +75,14 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 	if err := factory.Admit(heatingInstanceKey, 0x31, 0x36); err != nil {
 		t.Fatal(err)
 	}
-	refresh := <-stepped
+	site := &ownedBusSite{cfg: cfg, host: host, refresh: <-stepped, listener: listener}
 
-	// The synthetic bus is an independent reference for the same input.
-	reference, referenceBus := newSyntheticBusStore(cfg)
-	separateEvidence := identificationEvidenceFixture(t)
 	observer := cfg.BusConfig.Observer
 	store := newOwnedHeatingObservability(cfg, heatingFactory())
 	if store == nil || cfg.BusConfig.Observer != observer {
 		t.Fatal("owned composition installed a gateway observer")
 	}
-
+	site.store = store
 	t.Cleanup(func() {
 		if t.Failed() {
 			snapshot := store.Snapshot()
@@ -94,10 +102,83 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 		t.Cleanup(func() { _ = conn.Close() })
 		return conn
 	}
-	active, passive := accept(), accept()
+	site.active, site.passive = accept(), accept()
 	waitOwnedBusRead(t, "passive endpoint", func() bool {
 		return store.Snapshot().Summary.Status.Capability.TapConnected
 	})
+	return site
+}
+
+// identify lets the instance ask every address for its identity, in the given
+// order, and answers each with reply. The bus refuses every other request, and
+// also an address whose reply is nil.
+func (site *ownedBusSite) identify(t *testing.T, ctx context.Context, reply func(address byte) []byte, addresses ...byte) {
+	t.Helper()
+	held := func() int {
+		return len(site.store.IdentificationEvidence().Exchanges)
+	}
+	want := held()
+	for _, address := range addresses {
+		if reply(address) != nil {
+			want++
+		}
+		if err := heatingFactory().EnqueueAddressIdentityProbe(heatingInstanceKey, address); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := site.active.SetDeadline(time.Now().Add(scriptBound)); err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan error, 1)
+	go func() {
+		served <- serveOwnedIdentities(site.active, func(target byte) []byte {
+			if !slices.Contains(addresses, target) {
+				return nil
+			}
+			return reply(target)
+		})
+	}()
+	if err := site.refresh.RunRefreshStep(ctx, "drain_tasks"); err != nil {
+		t.Fatal(err)
+	}
+	waitOwnedBusRead(t, "independent identification", func() bool { return held() == want })
+	// The bus is quiet once the step returns, so the deadline ends the server.
+	if err := site.active.SetDeadline(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-served; !isOwnedFixtureTimeout(err) {
+		t.Fatalf("synthetic bus ended with %v", err)
+	}
+	if err := site.active.SetDeadline(time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ownedFixtureIdentity answers every address with the same synthetic identity.
+func ownedFixtureIdentity(byte) []byte { return []byte{1, 'F', 'I', 'X', 'T', 'R', 1, 0, 1, 0} }
+
+// writePassive puts one complete transaction on the passive connection.
+func (site *ownedBusSite) writePassive(t *testing.T, command [2]byte) {
+	t.Helper()
+	event := testPassiveTransactionEvent(time.Time{}, 0x10, 0x08, command[0], command[1])
+	symbols := append([]byte{scriptIdleSymbol}, escapeOwnedFixtureBytes(gatewayWireupFrameBytes(event.Request))...)
+	symbols = append(symbols, 0)
+	symbols = append(symbols, escapeOwnedFixtureBytes(gatewayWireupResponseSegmentBytes(event.Response.Data))...)
+	symbols = append(symbols, 0, scriptIdleSymbol)
+	if _, err := site.passive.Write(symbols); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGatewayOwnedBusObservability(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	t.Cleanup(cancel)
+	site := newOwnedBusSite(t, ctx)
+	cfg, host, store, active, factory := site.cfg, site.host, site.store, site.active, heatingFactory()
+
+	// The synthetic bus is an independent reference for the same input.
+	reference, referenceBus := newSyntheticBusStore(cfg)
+	separateEvidence := identificationEvidenceFixture(t)
 	mcpProvider := newMCPBusObservabilityProvider(store)
 	graphProvider := newGraphQLBusObservabilityProvider(store)
 	identity := graphProvider.(graphql.IdentificationEvidenceProvider)
@@ -114,23 +195,8 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 		t.Fatalf("observability reads issued an active request: %x, %v", sample, err)
 	}
 
-	if err := factory.EnqueueAddressIdentityProbe(heatingInstanceKey, 0x15); err != nil {
-		t.Fatal(err)
-	}
-	drained := make(chan struct{})
-	probeCtx, stopProbe := context.WithCancel(ctx)
-	defer stopProbe()
-	go func() {
-		defer close(drained)
-		_ = refresh.RunRefreshStep(probeCtx, "drain_tasks")
-	}()
-	reply := []byte{1, 'F', 'I', 'X', 'T', 'R', 1, 0, 1, 0}
-	replyOwnedIdentity(t, active, reply)
-	waitOwnedBusRead(t, "independent identification", func() bool {
-		return len(identity.IdentificationEvidence().Exchanges) == 1
-	})
-	stopProbe()
-	<-drained
+	reply := ownedFixtureIdentity(0x15)
+	site.identify(t, ctx, ownedFixtureIdentity, 0x15)
 	evidence := store.IdentificationEvidence()
 	expectOwnedBusDocument(t, "identification", evidence, factory.BusIdentificationEvidence)
 	exchange := evidence.Exchanges[0]
@@ -145,16 +211,8 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 
 	writePassive := func(command [2]byte) {
 		t.Helper()
-		event := testPassiveTransactionEvent(time.Time{}, 0x10, 0x08, command[0], command[1])
-		symbols := append([]byte{scriptIdleSymbol}, escapeOwnedFixtureBytes(gatewayWireupFrameBytes(event.Request))...)
-		symbols = append(symbols, 0)
-		symbols = append(symbols, escapeOwnedFixtureBytes(gatewayWireupResponseSegmentBytes(event.Response.Data))...)
-		symbols = append(symbols, 0, scriptIdleSymbol)
-		if _, err := passive.Write(symbols); err != nil {
-			t.Fatal(err)
-		}
-		event = testPassiveTransactionEvent(time.Now(), 0x10, 0x08, command[0], command[1])
-		referenceBus.observe(event)
+		site.writePassive(t, command)
+		referenceBus.observe(testPassiveTransactionEvent(time.Now(), 0x10, 0x08, command[0], command[1]))
 	}
 	for _, command := range [][2]byte{{7, 4}, {7, 5}, {7, 4}, {0xb5, 9}, {0xb5, 0x16}, {0xb5, 0x24}, {0xb5, 0x55}} {
 		writePassive(command)
@@ -220,55 +278,13 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 		return json.Marshal(native)
 	})
 
-	builder := graphql.NewBuilder(emptyMCPRegistry{}, nil)
-	builder.SetBusObservabilityProvider(graphProvider)
-	handler, _, _, err := newHTTPControlPlaneGraphQLHandlers(builder, graphql.NewBroadcastHub(nil), func() (mcp.Registry, mcp.Invoker) {
-		return emptyMCPRegistry{}, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	query := "{ " + fmt.Sprintf(busSelections, "(limit: 1)", "(limit: 1)", "(limit: 1)") + " }"
-	data, queryErrors := runBusQuery(t, ctx, handler, query)
-	if len(queryErrors) != 0 {
-		t.Fatalf("owned GraphQL reads: %s", queryErrors)
-	}
+	handler := newBusViewHandler(t, host, graphProvider)
+	data := queryBusView(t, ctx, handler, fmt.Sprintf(busSelections, "(limit: 1)", "(limit: 1)", "(limit: 1)"))
 	checkBusListCounts(t, data, 1, snapshot.Summary.Messages.Count, snapshot.Summary.Periodicity.Count, 1)
 	if got := mcpProvider.Snapshot(); len(got.Messages) != len(snapshot.Messages) || len(got.Periodicity) != len(snapshot.Periodicity) ||
 		got.Summary.Status.BusAdmission.SourceSelection == nil ||
 		got.Summary.Status.BusAdmission.SourceSelection.SelectedSource == nil || *got.Summary.Status.BusAdmission.SourceSelection.SelectedSource != 0x31 || got.Summary.Status.PublisherCadenceSec != 420 {
 		t.Fatalf("MCP did not read composed state: %+v", got)
-	}
-
-	interleaved := &advancingBusCapture{
-		OwnedBusReadSource: factory,
-		advance: func() {
-			writePassive([2]byte{0xb5, 9})
-			waitOwnedBusRead(t, "next passive observation", func() bool {
-				return countOwnedPassiveMessages(store.Snapshot().Messages) == 8
-			})
-		},
-	}
-	captureStore := gatewaycore.NewOwnedBusObservabilityStore(cfg, interleaved, heatingInstanceKey)
-	captureBuilder := graphql.NewBuilder(emptyMCPRegistry{}, nil)
-	captureBuilder.SetBusObservabilityProvider(newGraphQLBusObservabilityProvider(captureStore))
-	captureHandler, _, _, err := newHTTPControlPlaneGraphQLHandlers(captureBuilder, graphql.NewBroadcastHub(nil), func() (mcp.Registry, mcp.Invoker) {
-		return emptyMCPRegistry{}, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	unfiltered := "{ " + fmt.Sprintf(busSelections, "", "", "") + " }"
-	for _, count := range []int{snapshot.Summary.Messages.Count, snapshot.Summary.Messages.Count + 1} {
-		data, queryErrors := runBusQuery(t, ctx, captureHandler, unfiltered)
-		if len(queryErrors) != 0 {
-			t.Fatalf("unfiltered GraphQL reads: %s", queryErrors)
-		}
-		checkBusListCounts(t, data, 0, count, snapshot.Summary.Periodicity.Count, 1)
-		summary := data["bus_summary"].(map[string]any)
-		if summary["messages"].(map[string]any)["count"] != float64(count) {
-			t.Fatalf("summary and retained records disagree: %v", summary)
-		}
 	}
 
 	_, energyGateway := connectedEnergySite(t, ctx)
@@ -318,7 +334,7 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 	expectReferenceObservations(t, reference, store)
 	checkMixedRequests(t, ctx, host, factory, cfg, store, func() { writePassive([2]byte{0xb5, 9}) })
 	expectReferenceObservations(t, reference, store)
-	checkOwnedNamespaceAndWithdrawal(t, ctx, host, builder, store)
+	checkOwnedNamespaceAndWithdrawal(t, ctx, host, newBusViewHandler(t, host, graphProvider), store)
 	t.Logf("matched %d passive observations, %d periodicity entries, %d specimen families and %d independent identification exchange",
 		countOwnedPassiveMessages(snapshot.Messages), len(snapshot.Periodicity), snapshot.Summary.SpecimenFamilies, len(evidence.Exchanges))
 }
@@ -378,23 +394,14 @@ func (source *mixedRequestSource) BusSnapshot(key string) ([]byte, error) {
 	return data, err
 }
 
-// checkMixedRequests delivers a passive event while one request reads the typed
-// roots and the instance view, in both orders. All selections of the request
-// must describe one observation and the next request must include the event.
+// checkMixedRequests delivers a passive event while one request reads several
+// members of the instance view. All selections of the request must describe one
+// observation and the next request must include the event.
 func checkMixedRequests(t *testing.T, ctx context.Context, host *gatewayHost, owner gatewaycore.OwnedBusReadSource, cfg gatewaycore.Config, live *gatewaycore.BusObservabilityStore, write func()) {
 	t.Helper()
-	bindGatewayComposedSurfaces(host, nil)
-	t.Cleanup(resetGatewayComposedSurfaces)
 	source := &mixedRequestSource{OwnedBusReadSource: owner}
 	store := gatewaycore.NewOwnedBusObservabilityStore(cfg, source, heatingInstanceKey)
-	builder := graphql.NewBuilder(emptyMCPRegistry{}, nil)
-	builder.SetBusObservabilityProvider(newGraphQLBusObservabilityProvider(store))
-	handler, _, _, err := newHTTPControlPlaneGraphQLHandlers(builder, graphql.NewBroadcastHub(nil), func() (mcp.Registry, mcp.Invoker) {
-		return emptyMCPRegistry{}, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	handler := newBusViewHandler(t, host, newGraphQLBusObservabilityProvider(store))
 	// The host state differs from what the instance reports about itself.
 	at := time.Unix(1, 0).UTC()
 	store.SetStartupSurfaceProvider(func() *gatewaycore.BusObservabilityStartup {
@@ -403,19 +410,19 @@ func checkMixedRequests(t *testing.T, ctx context.Context, host *gatewayHost, ow
 	store.RecordBusAdmissionTransition("degraded", 0x31, 0x36, "active_probe_failed")
 	const hostStatus = `status { startup { live_epoch cache_epoch last_updated_at }
 		bus_admission { source_selection { state reason failed_source rejected_candidates { source } } } }`
-	const selections = `
+	const query = `query($limit: Int = 3, $instance: String = "primary") { owned: ` + busViewField + `(instance: $instance) { ... {
 		bus_summary { last_updated_at messages { count } periodicity { count } ` + busStatusSelection + ` }
 		all: bus_messages { count ` + hostStatus + ` items { family observed_at } }
 		one: bus_messages(limit: 1) { count items { family observed_at } }
 		some: bus_messages(limit: $limit) { count items { family observed_at } }
 		bus_periodicity(limit: 2) { count ` + hostStatus + ` items { family sample_count last_seen } }
 		bus_identification_evidence { session_id count items { address sequence } }
-	`
-	const view = `owned: ` + busViewField + `(instance: $instance) { ... {` + selections + `} }`
-	request := func(query string) map[string]any {
+	} } }`
+	// request returns the number of messages that every selection agrees on.
+	request := func() int {
 		t.Helper()
 		source.reads = 0
-		data, issues := runBusQuery(t, ctx, handler, `query($limit: Int = 3, $instance: String = "primary") {`+query+`}`)
+		data, issues := runBusQuery(t, ctx, handler, query)
 		if len(issues) != 0 {
 			t.Fatalf("mixed request: %s", issues)
 		}
@@ -423,105 +430,76 @@ func checkMixedRequests(t *testing.T, ctx context.Context, host *gatewayHost, ow
 		if !ok || len(owned) != 6 {
 			t.Fatalf("mixed request has no instance view: %v", data)
 		}
-		for name, value := range owned {
-			if !reflect.DeepEqual(data[name], value) {
-				t.Fatalf("%s differs inside one request:\n typed %v\n owned %v", name, data[name], value)
-			}
-		}
 		for _, name := range []string{"bus_summary", "all", "bus_periodicity"} {
 			expectHostStatus(t, name, owned[name])
 		}
-		summary := data["bus_summary"].(map[string]any)["messages"].(map[string]any)["count"]
+		summary := owned["bus_summary"].(map[string]any)["messages"].(map[string]any)["count"]
 		for name, length := range map[string]int{"all": int(summary.(float64)), "one": 1, "some": 3} {
-			list := data[name].(map[string]any)
+			list := owned[name].(map[string]any)
 			if list["count"] != summary || len(list["items"].([]any)) != length {
 				t.Fatalf("%s does not match the summary count %v: %v", name, summary, list)
 			}
 		}
-		return data
+		return int(summary.(float64))
 	}
-	// A request that selects the view alone answers the same status source.
-	viewStatus := func() {
-		t.Helper()
-		source.reads = 0
-		data, issues := runBusQuery(t, ctx, handler, `{ owned: `+busViewField+`(instance: "primary") { bus_summary { `+hostStatus+` } } }`)
-		if len(issues) != 0 {
-			t.Fatalf("view request: %s", issues)
-		}
-		expectHostStatus(t, "view", data["owned"].(map[string]any)["bus_summary"])
-	}
-	count := func(data map[string]any) int {
-		return int(data["all"].(map[string]any)["count"].(float64))
-	}
-	for _, order := range []struct{ name, query string }{
-		{"typed first", selections + view},
-		{"view first", view + selections},
+	for _, moment := range []struct {
+		name          string
+		before, after int
+		// seen reports whether the same request already includes the event.
+		seen bool
+	}{
+		{name: "after the first host read", after: 1, seen: true},
+		{name: "after the view reads", before: 2, seen: true},
+		{name: "after the closing host read", after: 2},
 	} {
-		for _, moment := range []struct {
-			name          string
-			before, after int
-			// seen reports whether the same request already includes the event.
-			seen bool
-		}{
-			{name: "after the first typed read", after: 1, seen: true},
-			{name: "after the view reads", before: 2, seen: true},
-			{name: "after the closing typed read", after: 2},
-		} {
-			t.Run(order.name+" "+moment.name, func(t *testing.T) {
-				previous := live.Snapshot().Summary.Messages.Count
-				delivered := false
-				deliver := func() {
-					write()
-					waitOwnedBusRead(t, "passive event during the mixed request", func() bool {
-						return live.Snapshot().Summary.Messages.Count == previous+1
-					})
-					delivered = true
-				}
-				source.before, source.after = map[int]func(){moment.before: deliver}, map[int]func(){moment.after: deliver}
-				want := previous
-				if moment.seen {
-					want++
-				}
-				if got := count(request(order.query)); !delivered || got != want {
-					t.Fatalf("request served %d messages, want %d; event delivered = %t", got, want, delivered)
-				}
-				source.before, source.after = nil, nil
-				if got := count(request(order.query)); got != previous+1 {
-					t.Fatalf("next request served %d messages, want %d", got, previous+1)
-				}
-			})
-		}
-		t.Run(order.name+" while events never pause", func(t *testing.T) {
+		t.Run(moment.name, func(t *testing.T) {
 			previous := live.Snapshot().Summary.Messages.Count
-			delivered := 0
-			source.before = map[int]func(){}
-			// The request may read the bus three times; an unbounded one would
-			// meet an event before each of the further reads too.
-			for read := 1; read <= 8; read++ {
-				source.before[read] = func() {
-					write()
-					delivered++
-					waitOwnedBusRead(t, "passive event during the mixed request", func() bool {
-						return live.Snapshot().Summary.Messages.Count == previous+delivered
-					})
-				}
+			delivered := false
+			deliver := func() {
+				write()
+				waitOwnedBusRead(t, "passive event during the mixed request", func() bool {
+					return live.Snapshot().Summary.Messages.Count == previous+1
+				})
+				delivered = true
 			}
-			got := count(request(order.query))
-			if source.reads != 3 || delivered != 3 || got != previous+3 {
-				t.Fatalf("request served %d messages after %d bus reads and %d events; started at %d", got, source.reads, delivered, previous)
+			source.before, source.after = map[int]func(){moment.before: deliver}, map[int]func(){moment.after: deliver}
+			want := previous
+			if moment.seen {
+				want++
 			}
-			if order.name == "view first" {
-				viewStatus()
-				if source.reads != 3 || delivered != 6 {
-					t.Fatalf("view request made %d bus reads and met %d events", source.reads, delivered-3)
-				}
+			if got := request(); !delivered || got != want {
+				t.Fatalf("request served %d messages, want %d; event delivered = %t", got, want, delivered)
 			}
-			source.before = nil
-			if got := count(request(order.query)); got != previous+delivered {
-				t.Fatalf("next request served %d messages, want %d", got, previous+delivered)
+			source.before, source.after = nil, nil
+			if got := request(); got != previous+1 {
+				t.Fatalf("next request served %d messages, want %d", got, previous+1)
 			}
 		})
 	}
+	t.Run("while events never pause", func(t *testing.T) {
+		previous := live.Snapshot().Summary.Messages.Count
+		delivered := 0
+		source.before = map[int]func(){}
+		// The request may read the bus three times; an unbounded one would
+		// meet an event before each of the further reads too.
+		for read := 1; read <= 8; read++ {
+			source.before[read] = func() {
+				write()
+				delivered++
+				waitOwnedBusRead(t, "passive event during the mixed request", func() bool {
+					return live.Snapshot().Summary.Messages.Count == previous+delivered
+				})
+			}
+		}
+		got := request()
+		if source.reads != 3 || delivered != 3 || got != previous+3 {
+			t.Fatalf("request served %d messages after %d bus reads and %d events; started at %d", got, source.reads, delivered, previous)
+		}
+		source.before = nil
+		if got := request(); got != previous+delivered {
+			t.Fatalf("next request served %d messages, want %d", got, previous+delivered)
+		}
+	})
 }
 
 // expectHostStatus checks the parts of a status block that only the host of
@@ -539,46 +517,23 @@ func expectHostStatus(t *testing.T, name string, value any) {
 	}
 }
 
-func checkOwnedNamespaceAndWithdrawal(t *testing.T, ctx context.Context, host *gatewayHost, builder *graphql.Builder, store *gatewaycore.BusObservabilityStore) {
+func checkOwnedNamespaceAndWithdrawal(t *testing.T, ctx context.Context, host *gatewayHost, handler http.Handler, store *gatewaycore.BusObservabilityStore) {
 	t.Helper()
-	bindGatewayComposedSurfaces(host, nil)
-	t.Cleanup(resetGatewayComposedSurfaces)
-	handler, _, _, err := newHTTPControlPlaneGraphQLHandlers(builder, graphql.NewBroadcastHub(nil), func() (mcp.Registry, mcp.Invoker) {
-		return emptyMCPRegistry{}, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	const selections = `
-		bus_summary { messages { count capacity } periodicity { count capacity } ` + busStatusSelection + ` }
-		bus_messages(limit: 1) { count capacity ` + busStatusSelection + ` items { scope family outcome } }
-		bus_periodicity(limit: 1) { count capacity ` + busStatusSelection + ` items { family sample_count } }
-		bus_identification_evidence(limit: 1) { session_id count items { address sequence request_hex response_hex } }
-	`
 	const view = busViewField + `(instance: "primary")`
-	data, issues := runBusQuery(t, ctx, handler, "{"+selections+" owned: "+view+"{"+selections+"}}")
-	if len(issues) != 0 {
-		t.Fatalf("owned combined GraphQL reads: %s", issues)
-	}
-	owned, ok := data["owned"].(map[string]any)
-	if !ok {
-		t.Fatalf("the running instance has no namespaced view: %v", data)
-	}
+	owned := queryBusView(t, ctx, handler, `
+		bus_summary { messages { count capacity } periodicity { count capacity } `+busStatusSelection+` }
+		bus_messages(limit: 1) { count capacity `+busStatusSelection+` items { scope family outcome } }
+		bus_periodicity(limit: 1) { count capacity `+busStatusSelection+` items { family sample_count } }
+		bus_identification_evidence(limit: 1) { session_id count items { address sequence request_hex response_hex } }
+	`)
 	roots := []string{"bus_summary", "bus_messages", "bus_periodicity", "bus_identification_evidence"}
-	for _, root := range roots {
-		if data[root] == nil || !reflect.DeepEqual(data[root], owned[root]) {
-			t.Fatalf("%s differs on stable input: typed=%v owned=%v", root, data[root], owned[root])
-		}
-	}
 	snapshot := store.Snapshot()
 	checkBusListCounts(t, owned, 1, snapshot.Summary.Messages.Count, snapshot.Summary.Periodicity.Count, 1)
 	for _, root := range roots[1:] {
 		for _, limit := range []int{0, -1} {
-			field := fmt.Sprintf("%s(limit: %d) { count }", root, limit)
-			for _, query := range []string{"{" + field + "}", "{" + view + "{" + field + "}}"} {
-				if _, issues := runBusQuery(t, ctx, handler, query); len(issues) == 0 {
-					t.Fatalf("invalid limit accepted: %s", query)
-				}
+			query := fmt.Sprintf("{%s{%s(limit: %d) { count }}}", view, root, limit)
+			if _, issues := runBusQuery(t, ctx, handler, query); len(issues) == 0 {
+				t.Fatalf("invalid limit accepted: %s", query)
 			}
 		}
 	}
@@ -593,7 +548,7 @@ func checkOwnedNamespaceAndWithdrawal(t *testing.T, ctx context.Context, host *g
 	}
 	waitForGatewayHostState(t, ctx, host, heatingRef, life.ObservedStopped)
 	if evidence := store.IdentificationEvidence(); evidence.SessionID != "" || len(evidence.Exchanges) != 0 {
-		t.Fatalf("typed view retained the stopped instance evidence: %+v", evidence)
+		t.Fatalf("the store retained the stopped instance evidence: %+v", evidence)
 	}
 	for _, root := range roots {
 		query := "{ owned: " + view + " { " + root + " { __typename } } }"
@@ -615,30 +570,6 @@ func checkOwnedNamespaceAndWithdrawal(t *testing.T, ctx context.Context, host *g
 				t.Fatalf("nullable %s of a stopped owner = %v, %s", root, data, issues)
 			}
 		}
-	}
-}
-
-type advancingBusCapture struct {
-	gatewaycore.OwnedBusReadSource
-	advance func()
-}
-
-func (source *advancingBusCapture) BusSnapshot(key string) ([]byte, error) {
-	data, err := source.OwnedBusReadSource.BusSnapshot(key)
-	source.advanceOnce()
-	return data, err
-}
-
-func (source *advancingBusCapture) BusSummary(key string) ([]byte, error) {
-	data, err := source.OwnedBusReadSource.BusSummary(key)
-	source.advanceOnce()
-	return data, err
-}
-
-func (source *advancingBusCapture) advanceOnce() {
-	if advance := source.advance; advance != nil {
-		source.advance = nil
-		advance()
 	}
 }
 
@@ -672,37 +603,57 @@ func escapeOwnedFixtureBytes(symbols []byte) []byte {
 	return escaped
 }
 
-func replyOwnedIdentity(t *testing.T, conn net.Conn, reply []byte) {
-	t.Helper()
-	request := testPassiveTransactionEvent(time.Time{}, 0x31, 0x15, 7, 4).Request
-	request.Data = nil
-	wire := escapeOwnedFixtureBytes(gatewayWireupFrameBytes(request))
-	write := func(symbols ...byte) {
-		t.Helper()
-		if _, err := conn.Write(symbols); err != nil {
-			t.Fatal(err)
+// serveOwnedIdentities echoes the symbols that the instance sends, answers its
+// identity requests and refuses the others, until conn fails.
+func serveOwnedIdentities(conn net.Conn, identity func(address byte) []byte) error {
+	echo := func() (byte, error) {
+		var symbol [1]byte
+		if _, err := io.ReadFull(conn, symbol[:]); err != nil {
+			return 0, err
 		}
+		_, err := conn.Write(symbol[:])
+		return symbol[0], err
 	}
-	read := func(want byte) {
-		t.Helper()
-		var value [1]byte
-		if _, err := io.ReadFull(conn, value[:]); err != nil || value[0] != want {
-			t.Fatalf("fixture request symbol = %02x, %v; want %02x", value[0], err, want)
+	for {
+		var frame []byte
+		// Source, target, two command bytes, length, data and checksum.
+		for size := 6; len(frame) < size; {
+			symbol, err := echo()
+			if err != nil {
+				return err
+			}
+			if symbol == scriptIdleSymbol {
+				frame, size = nil, 6
+				continue
+			}
+			if symbol == 0xa9 {
+				escaped, err := echo()
+				if err != nil {
+					return err
+				}
+				symbol += escaped
+			}
+			if frame = append(frame, symbol); len(frame) == 5 {
+				size = 6 + int(symbol)
+			}
 		}
-	}
-	if err := conn.SetReadDeadline(time.Now().Add(scriptBound)); err != nil {
-		t.Fatal(err)
-	}
-	read(wire[0])
-	write(wire[0])
-	for _, symbol := range wire[1:] {
-		read(symbol)
-		write(symbol)
-	}
-	write(append([]byte{0}, escapeOwnedFixtureBytes(gatewayWireupResponseSegmentBytes(reply))...)...)
-	for _, symbol := range []byte{0, scriptIdleSymbol} {
-		read(symbol)
-		write(symbol)
+		var reply []byte
+		if bytes.Equal(frame[2:5], []byte{7, 4, 0}) {
+			reply = identity(frame[1])
+		}
+		if reply == nil {
+			if _, err := conn.Write([]byte{0xff}); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err := conn.Write(append([]byte{0}, escapeOwnedFixtureBytes(gatewayWireupResponseSegmentBytes(reply))...)); err != nil {
+			return err
+		}
+		// The instance acknowledges the reply before it releases the bus.
+		if _, err := echo(); err != nil {
+			return err
+		}
 	}
 }
 

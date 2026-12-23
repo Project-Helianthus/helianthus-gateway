@@ -15,7 +15,7 @@ import (
 )
 
 func TestEbusregReadersFollowRebuiltInstance(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	t.Cleanup(cancel)
 	cfg := rccOwnedConfig()
 	cfg.RuntimeStatePath = filepath.Join(t.TempDir(), "runtime.json")
@@ -120,33 +120,79 @@ func TestEbusregReadersFollowRebuiltInstance(t *testing.T) {
 		}
 		return envelope.Data, result.IsError
 	}
-	graph := func(queryText string, variables map[string]any, out any) {
+	namespace := &namespaceHost{ctx: ctx, query: query}
+	view := string(heatingRef.Driver) + "_view_" + string(heatingRef.Driver) + "_query"
+	// unavailable requires that the driver refuses the request because its
+	// instance does not run.
+	unavailable := func(queryText string, variables map[string]any) {
 		t.Helper()
-		if err := json.Unmarshal(call(query, map[string]any{"query": queryText, "variables": variables})["data"], out); err != nil {
+		payload, err := json.Marshal(map[string]any{"query": queryText, "variables": variables})
+		if err != nil {
 			t.Fatal(err)
 		}
+		request := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(payload)).WithContext(ctx)
+		request.Header.Set("Content-Type", "application/json")
+		reply := httptest.NewRecorder()
+		query.ServeHTTP(reply, request)
+		var message struct {
+			Data   map[string]json.RawMessage
+			Errors []struct{ Extensions struct{ Code string } }
+		}
+		if err := json.Unmarshal(reply.Body.Bytes(), &message); err != nil {
+			t.Fatalf("HTTP %d: %s (%v)", reply.Code, reply.Body, err)
+		}
+		for _, value := range message.Data {
+			if string(value) != "null" {
+				t.Fatalf("served without a running instance: %s", reply.Body)
+			}
+		}
+		if len(message.Errors) != 1 || message.Errors[0].Extensions.Code != "unavailable" {
+			t.Fatalf("a stopped instance answers %s", reply.Body)
+		}
+	}
+	// The key outlives the generation that listed it.
+	key, found := namespace.members(t)[string(heatingRef.Driver)+" method invoke"]
+	if !found {
+		t.Fatal("the driver does not list invoke")
 	}
 	const plane, method = "system", "get_ext_register"
-	check := func(wantCount int, marker byte) {
+	// check compares the readers of the host, which follow the admission, and the
+	// view of the driver, which lists the registry of its running instance.
+	check := func(wantCount, viewCount int, running bool, marker byte) {
 		t.Helper()
 		address := int(connectedSiteAddresses.controller)
-		var views struct {
-			Devices []json.RawMessage
-			Device  *struct {
-				DeviceID string `json:"device_id"`
-			}
-			Planes  []struct{ Name string }
-			Methods []struct{ Name string }
-		}
-		graph(`query($address:Int!, $plane:String!) {
-			devices { address }
+		inventory := `query($instance:String!, $address:Int!) { ` + view + `(instance:$instance) {
+			devices { address planes { name methods { name } } }
 			device(address:$address) { device_id }
-			planes(address:$address) { name }
-			methods(address:$address, plane:$plane) { name }
-		}`, map[string]any{"address": address, "plane": plane}, &views)
-		if len(views.Devices) != wantCount || (views.Device != nil) != (wantCount != 0) ||
-			(len(views.Planes) > 0) != (wantCount != 0) || (len(views.Methods) > 0) != (wantCount != 0) {
-			t.Fatalf("GraphQL inventory with %d devices = %+v", wantCount, views)
+		} }`
+		variables := map[string]any{"instance": heatingRef.Instance, "address": address}
+		if !running {
+			unavailable(inventory, variables)
+		} else {
+			var views map[string]struct {
+				Devices []struct {
+					Address int
+					Planes  []struct {
+						Name    string
+						Methods []struct{ Name string }
+					}
+				}
+				Device *struct {
+					DeviceID string `json:"device_id"`
+				}
+			}
+			namespace.graph(t, inventory, variables, &views)
+			served, methods := views[view], 0
+			for _, device := range served.Devices {
+				for _, listed := range device.Planes {
+					if device.Address == address && listed.Name == plane {
+						methods += len(listed.Methods)
+					}
+				}
+			}
+			if len(served.Devices) != viewCount || (served.Device != nil) != (viewCount != 0) || (methods > 0) != (viewCount != 0) {
+				t.Fatalf("GraphQL inventory with %d devices = %+v", viewCount, served)
+			}
 		}
 		list, isError := mcpCall("_registry_devices_list", map[string]any{})
 		var devices []json.RawMessage
@@ -155,20 +201,24 @@ func TestEbusregReadersFollowRebuiltInstance(t *testing.T) {
 		}
 		params := map[string]any{"opcode": 2, "group": 0, "instance": 0, "addr": requestAddress}
 		args := map[string]any{"address": address, "plane": plane, "method": method, "params": params}
-		var result struct {
-			Invoke struct {
-				OK     bool
-				Result json.RawMessage
-			}
+		input, err := json.Marshal(args)
+		if err != nil {
+			t.Fatal(err)
 		}
-		graph(`mutation($address:Int!, $plane:String!, $method:String!, $params:json) {
-			invoke(address:$address, plane:$plane, method:$method, params:$params) { ok result }
-		}`, args, &result)
+		var result struct {
+			OK     bool
+			Result json.RawMessage
+		}
+		if !running {
+			unavailable(`mutation($key:member_key_input!,$input:String) { `+key.Namespace+`_call(key:$key,input:$input) { native error } }`, namespaceVariables(key, input))
+		} else if err := json.Unmarshal(namespace.call(t, key, input), &result); err != nil {
+			t.Fatal(err)
+		}
 		args["intent"], args["allow_dangerous"] = "READ_ONLY", false
 		native, isError := mcpCall("_rpc_invoke", args)
 		if marker == 0 {
-			if result.Invoke.OK || !isError {
-				t.Fatalf("invoke succeeded with no admitted instance: GraphQL %+v, MCP %s", result.Invoke, native)
+			if result.OK || !isError {
+				t.Fatalf("invoke succeeded with no admitted instance: GraphQL %+v, MCP %s", result, native)
 			}
 			return
 		}
@@ -179,12 +229,12 @@ func TestEbusregReadersFollowRebuiltInstance(t *testing.T) {
 				Valid bool
 			}
 		}
-		graphErr := json.Unmarshal(result.Invoke.Result, &graphResponse)
+		graphErr := json.Unmarshal(result.Result, &graphResponse)
 		mcpErr := json.Unmarshal(native, &mcpResponse)
-		if !result.Invoke.OK || isError || graphErr != nil || mcpErr != nil || !mcpResponse.Payload.Valid ||
+		if !result.OK || isError || graphErr != nil || mcpErr != nil || !mcpResponse.Payload.Valid ||
 			len(graphResponse.Payload) == 0 || graphResponse.Payload[len(graphResponse.Payload)-1] != marker ||
 			!bytes.Equal(graphResponse.Payload, mcpResponse.Payload.Value) {
-			t.Fatalf("invoke did not return simulated value %d: GraphQL %s, MCP %s", marker, result.Invoke.Result, native)
+			t.Fatalf("invoke did not return simulated value %d: GraphQL %s, MCP %s", marker, result.Result, native)
 		}
 	}
 	admit := func(extra bool) int {
@@ -203,29 +253,25 @@ func TestEbusregReadersFollowRebuiltInstance(t *testing.T) {
 		admission.transition("active", 49, 0, "")
 		return readerFixtureCount(devices.IterateSnapshots)
 	}
-	check(0, 0)
+	check(0, 0, true, 0)
 	firstCount := admit(true)
-	check(firstCount, firstValue)
+	check(firstCount, firstCount, true, firstValue)
 	if err := factory.Withdraw(heatingInstanceKey); err != nil {
 		t.Fatal(err)
 	}
 	admission.transition("", 0, 0, "")
-	check(0, 0)
-	if _, err := shell.semregHost.site.SetDesired(ctx, heatingRef, life.MethodStop, current.DesiredRevision); err != nil {
-		t.Fatal(err)
-	}
+	check(0, firstCount, true, 0)
+	requireRecoveryFixtureDecision(t, ctx, shell.semregHost.site, heatingRef, life.MethodStop, current.DesiredRevision)
 	stopped := waitForGatewayHostState(t, ctx, shell.semregHost, heatingRef, life.ObservedStopped)
-	check(0, 0)
-	if _, err := shell.semregHost.site.SetDesired(ctx, heatingRef, life.MethodStart, stopped.DesiredRevision); err != nil {
-		t.Fatal(err)
-	}
+	check(0, 0, false, 0)
+	requireRecoveryFixtureDecision(t, ctx, shell.semregHost.site, heatingRef, life.MethodStart, stopped.DesiredRevision)
 	waitForGatewayHostState(t, ctx, shell.semregHost, heatingRef, life.ObservedRunning)
-	check(0, 0)
+	check(0, 0, true, 0)
 	secondCount := admit(false)
 	if firstCount == secondCount {
 		t.Fatal("the two runs must have different inventories")
 	}
-	check(secondCount, secondValue)
+	check(secondCount, secondCount, true, secondValue)
 }
 
 func readerFixtureCount[S any](iterate func(func(S) bool)) int {

@@ -3,128 +3,87 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
-
-	"github.com/Project-Helianthus/helianthus-gateway/graphql"
-	graphqlgo "github.com/graphql-go/graphql"
 )
 
 func TestB503RegisteredFactorySettledMonitor(t *testing.T) {
 	const target = 21
 	const probeFrame = "10>15 b503:0001"
 	const monitorFrame = "10>15 b503:0003"
-	for _, reverse := range []bool{false, true} {
-		name := "MCP enable, GraphQL read and disable"
-		if reverse {
-			name = "GraphQL enable, MCP disable"
-		}
-		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			t.Cleanup(cancel)
-			factory, frames := newOwningHeatingFactory().NewB503SyntheticFixture(t, heatingInstanceKey)
-			previousFactory := activeHeatingFactory
-			activeHeatingFactory = factory
-			t.Cleanup(func() { activeHeatingFactory = previousFactory })
+	factory, frames := newOwningHeatingFactory().NewB503SyntheticFixture(t, heatingInstanceKey)
+	previousFactory := activeHeatingFactory
+	activeHeatingFactory = factory
+	t.Cleanup(func() { activeHeatingFactory = previousFactory })
 
-			surface := httpSurfaceMCPFixture(t)
-			if err := installGatewayHTTPMCPSurface(surface); err != nil {
-				t.Fatal(err)
-			}
-			schema, err := graphql.NewQuerySchema(surface.builder)
-			if err != nil {
-				t.Fatal(err)
-			}
-			handler := surface.server.Handler()
-
-			runGraph := func(query string) *graphqlgo.Result {
-				return graphqlgo.Do(graphqlgo.Params{Schema: schema, RequestString: query, Context: ctx})
-			}
-			graphData := func(query, field string) map[string]any {
-				t.Helper()
-				result := runGraph(query)
-				if len(result.Errors) != 0 {
-					t.Fatalf("GraphQL %s errors: %+v", field, result.Errors)
-				}
-				return result.Data.(map[string]any)[field].(map[string]any)
-			}
-			assertSession := func(state string, owned bool) {
-				t.Helper()
-				args := fmt.Sprintf(`{"target_address":%d}`, target)
-				envelope := mcpCallToolEnvelope(t, handler, b503SessionTool, args)
-				graph := graphData(b503SessionQuery, "session")
-				for _, data := range []map[string]any{envelope["data"].(map[string]any), graph} {
-					if data["state"] != state || data["owned"] != owned {
-						t.Fatalf("session = %+v, want %s owned=%t", data, state, owned)
-					}
-				}
-			}
-			assertFrames := func(want ...string) {
-				t.Helper()
-				if got := frames(); !slices.Equal(got, want) {
-					t.Fatalf("driver frames = %v, want %v", got, want)
-				}
-			}
-			assertGraphError := func(action, token string, address byte, field, code string) {
-				t.Helper()
-				result := runGraph(fmt.Sprintf(b503MonitorQuery, action, token, address, field))
-				if len(result.Errors) != 1 || result.Errors[0].Message != "b503mcp: "+code {
-					t.Fatalf("GraphQL %s at %d errors = %+v, want %s", action, address, result.Errors, code)
-				}
-			}
-
-			if reverse {
-				query := fmt.Sprintf(b503MonitorQuery, "enable", "", target, "issuer_token")
-				token, _ := graphData(query, "monitor")["issuer_token"].(string)
-				if token == "" {
-					t.Fatal("GraphQL enable did not issue an ownership token")
-				}
-				assertSession("Active", true)
-				assertFrames(monitorFrame)
-				if got := callSharedMonitor(t, handler, "disable", token, target)["disabled"]; got != true {
-					t.Fatalf("MCP disable = %v, want true", got)
-				}
-				assertSession("Idle", false)
-				assertFrames(monitorFrame)
-				return
-			}
-
-			assertSession("Idle", false)
-			assertFrames(probeFrame)
-			token, _ := callSharedMonitor(t, handler, "enable", "", target)["issuer_token"].(string)
-			if token == "" {
-				t.Fatal("MCP enable did not issue an ownership token")
-			}
-			assertSession("Active", true)
-			assertFrames(monitorFrame)
-			assertGraphError("enable", "", target, "issuer_token", "UNKNOWN")
-			assertGraphError("disable", token+"-other", target, "disabled", "SESSION_BUSY")
-			assertGraphError("disable", token, 8, "disabled", "SESSION_BUSY")
-			assertSession("Active", true)
-			assertFrames()
-			query := fmt.Sprintf(b503MonitorQuery, "read", token, target, "raw_hex")
-			if got := graphData(query, "monitor")["raw_hex"]; got != "ab01" {
-				t.Fatalf("GraphQL monitor data = %v, want ab01", got)
-			}
-			assertFrames(monitorFrame)
-			query = fmt.Sprintf(b503MonitorQuery, "disable", token, target, "disabled")
-			if got := graphData(query, "monitor")["disabled"]; got != true {
-				t.Fatalf("GraphQL disable = %v, want true", got)
-			}
-			assertSession("Idle", false)
-			assertGraphError("read", token, target, "raw_hex", "SESSION_BUSY")
-			assertFrames(monitorFrame)
-			assertGraphError("enable", "", target, "issuer_token", "UNKNOWN")
-			assertFrames()
-		})
+	surface := httpSurfaceMCPFixture(t)
+	if err := installGatewayHTTPMCPSurface(surface); err != nil {
+		t.Fatal(err)
 	}
+	handler := surface.server.Handler()
+
+	assertSession := func(state string, owned bool) {
+		t.Helper()
+		args := fmt.Sprintf(`{"target_address":%d}`, target)
+		data := mcpCallToolEnvelope(t, handler, b503SessionTool, args)["data"].(map[string]any)
+		if data["state"] != state || data["owned"] != owned {
+			t.Fatalf("session = %+v, want %s owned=%t", data, state, owned)
+		}
+	}
+	assertFrames := func(want ...string) {
+		t.Helper()
+		if got := frames(); !slices.Equal(got, want) {
+			t.Fatalf("driver frames = %v, want %v", got, want)
+		}
+	}
+	assertError := func(action, token string, address byte, code string) {
+		t.Helper()
+		response := mcpRPC(t, handler, fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":%s}}`,
+			b503MonitorTool, sharedMonitorArguments(action, token, address)))
+		if response.Error != nil || response.Result == nil {
+			t.Fatalf("%s at %d response = %+v", action, address, response)
+		}
+		content := response.Result["content"].([]any)[0].(map[string]any)["text"].(string)
+		if response.Result["isError"] != true || !strings.Contains(content, `"data":null`) || !strings.Contains(content, `"code":"`+code+`"`) {
+			t.Fatalf("%s at %d response = %s, want %s", action, address, content, code)
+		}
+	}
+
+	assertSession("Idle", false)
+	assertFrames(probeFrame)
+	token, _ := callSharedMonitor(t, handler, "enable", "", target)["issuer_token"].(string)
+	if token == "" {
+		t.Fatal("enable did not issue an ownership token")
+	}
+	assertSession("Active", true)
+	assertFrames(monitorFrame)
+	assertError("enable", "", target, "UNKNOWN")
+	assertError("disable", token+"-other", target, "SESSION_BUSY")
+	assertError("disable", token, 8, "SESSION_BUSY")
+	assertSession("Active", true)
+	assertFrames()
+	if got := callSharedMonitor(t, handler, "read", token, target)["raw_hex"]; got != "ab01" {
+		t.Fatalf("monitor data = %v, want ab01", got)
+	}
+	assertFrames(monitorFrame)
+	if got := callSharedMonitor(t, handler, "disable", token, target)["disabled"]; got != true {
+		t.Fatalf("disable = %v, want true", got)
+	}
+	assertSession("Idle", false)
+	assertError("read", token, target, "SESSION_BUSY")
+	assertFrames(monitorFrame)
+	assertError("enable", "", target, "UNKNOWN")
+	assertFrames()
+}
+
+func sharedMonitorArguments(action, token string, target byte) string {
+	return fmt.Sprintf(`{"action":%q,"issuer_token":%q,"target_address":%d}`, action, token, target)
 }
 
 func callSharedMonitor(t *testing.T, handler http.Handler, action, token string, target byte) map[string]any {
 	t.Helper()
-	args := fmt.Sprintf(`{"action":%q,"issuer_token":%q,"target_address":%d}`, action, token, target)
-	return mcpCallToolEnvelope(t, handler, b503MonitorTool, args)["data"].(map[string]any)
+	return mcpCallToolEnvelope(t, handler, b503MonitorTool, sharedMonitorArguments(action, token, target))["data"].(map[string]any)
 }
