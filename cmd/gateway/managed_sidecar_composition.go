@@ -1071,7 +1071,9 @@ func chargerHostInstance(cfg ebusgateway.TeslaGen3HSCRetainedConfig, declared *g
 	if record["tesla_gen3_hsc"], err = json.Marshal(block); err != nil {
 		return gatewayHostInstance{}, err
 	}
-	return modbusHostRecord(managedChargerID, json.RawMessage(bytes.Clone(transport)), record)
+	instance, err := modbusHostRecord(managedChargerID, json.RawMessage(bytes.Clone(transport)), record)
+	instance.asset = cfg.AssetID
+	return instance, err
 }
 
 // narrowed drops the refusals of records that the Portal record deselected:

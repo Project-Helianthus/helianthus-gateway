@@ -91,7 +91,7 @@ func newM2MGraphQLRuntimeWithRoutes(config ebusgateway.Config, bindings *managed
 	}
 	pvCurrent := hostSemanticCurrentRead(bindings.hostTree, hostPVPack)
 	storageCurrent := bindings.storageCurrentRead(config)
-	evseCurrent := hostSemanticCurrentRead(bindings.hostTree, hostEVSEPack)
+	evseCurrent := bindings.chargerCurrentRead
 	graphqlHandler, err := m2mgraphql.NewHandler(m2mgraphql.Config{
 		AllowedAssets:          allowed,
 		SemanticPVCurrent:      pvCurrent,

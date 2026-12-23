@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-modbusreg/tesla"
@@ -102,4 +103,19 @@ func (a chargerLimitsAnswer) source() (mcp.TeslaGen3EVSECurrentLimitV1Source, er
 		return out, mcp.ErrTeslaGen3EVSECurrentLimitV1ProviderUnavailable
 	}
 	return out, nil
+}
+
+// chargerCurrentRead is the typed charger read. The host assigns the asset of
+// the charger instance and the driver takes no asset operand, so the configured
+// charger asset names that instance here.
+func (b *managedSidecarBindings) chargerCurrentRead(ctx context.Context, asset string) (json.RawMessage, bool) {
+	if b != nil && b.sidecars != nil {
+		for _, record := range b.sidecars.hostInstances {
+			if record.statusID == managedChargerID && record.asset != "" && record.asset == asset {
+				asset = string(managedInstanceAsset(managedChargerID))
+				break
+			}
+		}
+	}
+	return hostSemanticCurrentRead(b.hostTree, hostEVSEPack)(ctx, asset)
 }

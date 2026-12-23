@@ -37,6 +37,9 @@ type gatewayHostInstance struct {
 	Options   json.RawMessage
 	statusID  runtimecontrol.DriverID
 	withheld  bool
+	// asset is the configured asset of an option block. The driver takes no
+	// asset operand; a typed read accepts this name for the instance.
+	asset string
 }
 
 // gatewayHost is the process's SemReg host.
