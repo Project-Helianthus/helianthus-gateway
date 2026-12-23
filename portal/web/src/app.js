@@ -5506,7 +5506,7 @@ class PortalShell extends HTMLElement {
 	  if (activeTab !== "live-monitor") this._stopVaillantB503LiveMonitorSessionPolling();
       body.innerHTML = `
         ${targetPicker}
-        <div class="bus-banner bus-state-unavailable" data-testid="b503-install-writes-banner">Installation writes require an admitted action and current authorization. <a id="b503-ad02-tooltip-anchor" href="https://github.com/Project-Helianthus/helianthus-execution-plans/blob/main/vaillant-b503-namespace-w17-26.implementing/13-amendment-1-dispatcher-portal-ux.md#f6--ad02-install-writes-banner" aria-label="Installation write safety details">?</a></div>
+        <div class="bus-banner bus-state-unavailable" data-testid="b503-install-writes-banner">Installation writes require an admitted action and current authorization. <a id="b503-ad02-tooltip-anchor" href="https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/architecture/runtime-driver-provider-contract-v1.md#installation-writes" aria-label="Installation write safety details">?</a></div>
         <div data-testid="b503-state-available">
         <div class="snapshot-controls" data-role="vaillant-b503-tabs">
           <button class="button" data-role="vaillant-b503-tab-errors" type="button">Errors</button>
