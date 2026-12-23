@@ -299,7 +299,9 @@ func (shell *gatewayProcessShell) acquireDriverAndControl() error {
 	instanceView := shell.semregHost.bindPrimaryInstanceView(shell.primaryInstance.ID(), heatingStatusID, control.Service())
 	shell.portalConfig.primaryInstance = instanceView
 	shell.portalConfig.peerInstance = shell.peerInstanceStatus
-	if view, err := instanceView.Get(instanceView.ID()); err == nil && view.ObservedState != "RUNNING" {
+	if shell.cfg.HeatingAdapterUnset {
+		log.Printf("no adapter address is set (-address is empty): %s is listed and not started", instanceView.ID())
+	} else if view, err := instanceView.Get(instanceView.ID()); err == nil && view.ObservedState != "RUNNING" {
 		log.Printf("eBUS driver not running at startup; continuing desired=%s state=%s reason=%s", view.DesiredState, view.ObservedState, view.Reason)
 	}
 	return nil
@@ -393,6 +395,8 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 			return refs, err
 		}
 	}
+	// Read before the host writes its records.
+	firstRecords := shell.cfg.HeatingAdapterUnset && lifecycleRecordsMissing(gatewayRuntimeStateDir(shell.cfg.RuntimeStatePath))
 	assembly, err = openGatewayHostWithRestore(shell.ctx, shell.cfg.RuntimeStatePath, instances, restore, factories...)
 	if err != nil {
 		if gatewayHostStateDirUnavailable(err, gatewayRuntimeStateDir(shell.cfg.RuntimeStatePath)) {
@@ -442,6 +446,7 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 		}
 	}
 	shell.portalConfig.startTurnedOnOutput(shell.ctx, assembly, activeProfileDriver)
+	startNeverStartedHeating(shell.ctx, assembly, shell.cfg.HeatingAdapterUnset, firstRecords)
 	if publication := shell.heatingPublication; publication != nil {
 		publicationFollowed = make(chan struct{})
 		go func() {

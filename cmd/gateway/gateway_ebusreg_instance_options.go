@@ -1,10 +1,81 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"flag"
+	"io/fs"
+	"log"
+	"os"
+	"path/filepath"
 
 	gatewaycore "github.com/Project-Helianthus/helianthus-gateway"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 )
+
+// The driver list and the Portal configuration rows report these for the
+// heating instance without an adapter address.
+const reasonAddressNotSet drivermanager.ReasonCode = "ADDRESS_NOT_SET"
+
+const portalReasonAddressNotSet = "address_not_set"
+
+// applyAdapterAddressPresence tells an -address flag that was given empty from
+// one that was not given. Only the first means that no adapter is set.
+func applyAdapterAddressPresence(flags *flag.FlagSet, cfg *gatewaycore.Config) {
+	flags.Visit(func(given *flag.Flag) {
+		if given.Name == "address" && given.Value.String() == "" {
+			cfg.HeatingAdapterUnset = true
+		}
+	})
+}
+
+// neverStartedNote, in the runtime-state directory, notes that the host wrote
+// its first lifecycle records while no adapter address was set. The record of
+// the heating instance then says STOPPED although nobody stopped it.
+const neverStartedNote = "heating-never-started"
+
+// lifecycleRecordsMissing reports that the host has no lifecycle records yet.
+// The host keeps them in the "lifecycle" directory below its state directory.
+func lifecycleRecordsMissing(stateDir string) bool {
+	store, err := life.OpenFileStore(filepath.Join(stateDir, "lifecycle"))
+	if err != nil {
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	defer store.Release()
+	defer store.Close()
+	load, _ := store.ControlLoad()
+	return load == life.ControlLoadMissing
+}
+
+// startNeverStartedHeating runs after the host has started. While no address is
+// set it writes the note. The first start that runs the instance removes the
+// note and sends one START, so a later STOP of an operator stays.
+func startNeverStartedHeating(ctx context.Context, opened *gatewayHost, addressUnset, firstRecords bool) {
+	note := filepath.Join(opened.stateDir, neverStartedNote)
+	if addressUnset {
+		if firstRecords {
+			if err := os.WriteFile(note, nil, 0o600); err != nil {
+				log.Printf("heating instance: unstarted state not noted: %v", err)
+			}
+		}
+		return
+	}
+	status, err := opened.site.Snapshot(heatingRef)
+	if err != nil || !status.Enabled {
+		return // The note stays until a start that runs the instance.
+	}
+	if err := os.Remove(note); err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			log.Printf("heating instance: not started: %v", err)
+		}
+		return
+	}
+	if _, err := opened.site.SetDesired(ctx, heatingRef, life.MethodStart, status.DesiredRevision); err != nil {
+		log.Printf("heating instance: START after an address was set: %v", err)
+	}
+}
 
 type heatingTransportOptions struct {
 	Protocol        string `json:"protocol"`
@@ -102,6 +173,6 @@ func heatingHostInstance(cfg gatewaycore.Config, enabled bool) gatewayHostInstan
 	}
 	return gatewayHostInstance{
 		Kind: heatingKind, Instance: heatingInstanceKey, Enabled: enabled, Options: options,
-		Transport: transport, statusID: heatingStatusID,
+		Transport: transport, statusID: heatingStatusID, addressUnset: cfg.HeatingAdapterUnset,
 	}
 }
