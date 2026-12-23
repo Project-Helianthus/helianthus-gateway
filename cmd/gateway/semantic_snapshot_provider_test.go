@@ -716,7 +716,7 @@ func newSharedInstanceReads(t *testing.T, bindings *managedSidecarBindings) shar
 	t.Cleanup(resetGatewayComposedSurfaces)
 	bindGatewayComposedSurfaces(bindings.host, nil)
 	gateway, builder, broadcast := composedSurfaceHTTPParts()
-	providers, err := newHTTPControlPlaneProviders(ebusgateway.DefaultConfig(), gateway, builder, broadcast, nil, nil, nil, nil, nil, nil, nil,
+	providers, err := newHTTPControlPlaneProviders(ebusgateway.DefaultConfig(), gateway, builder, broadcast, nil, nil, nil, nil, nil,
 		gatewayBuildInfo{ReleaseVersion: "0.0.0-fixture"}, nil, nil, &gatewayRuntimeControl{hub: hub})
 	if err != nil {
 		t.Fatal(err)
