@@ -13,6 +13,13 @@ import (
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 )
 
+// The battery driver names this profile on its source. The native items of its
+// losses carry this prefix.
+const (
+	hostBatteryProfile = "growatt.bms.rs485.1xsxxp.v2_02.readonly.v1"
+	hostBatteryNative  = "native.growatt.bms.rs485.v202."
+)
+
 // batteryObservationAnswer is the part of the driver's observation from which
 // the typed status is decoded again.
 type batteryObservationAnswer struct {

@@ -1073,6 +1073,8 @@ cmd/gateway/growatt_bms_rs485_runtime.go	name	growatt	GG09
 cmd/gateway/growatt_bms_rs485_runtime.go	name	growatt	GG09
 cmd/gateway/growatt_bms_rs485_runtime.go	name	growatt	GG09
 cmd/gateway/growatt_bms_rs485_runtime.go	name	growatt	GG09
+cmd/gateway/growatt_bms_rs485_runtime.go	name	growatt	GG09
+cmd/gateway/growatt_bms_rs485_runtime.go	name	growatt	GG09
 cmd/gateway/growatt_bms_rs485_runtime.go	name	modbus	GG09
 cmd/gateway/growatt_bms_rs485_runtime.go	name	modbus	GG09
 cmd/gateway/growatt_bms_rs485_runtime.go	name	modbus	GG09
@@ -1124,6 +1126,13 @@ cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
+cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
+cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
+cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
+cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
+cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
+cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
+cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
@@ -1151,6 +1160,16 @@ cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
+cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
+cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
+cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
+cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
+cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
+cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
+cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
+cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
+cmd/gateway/growatt_bms_rs485_runtime_test.go	name	tesla	GG09
+cmd/gateway/growatt_bms_rs485_runtime_test.go	name	tesla	GG09
 cmd/gateway/growatt_project_cli.go	name	can	GG07
 cmd/gateway/growatt_project_cli.go	name	can	GG07
 cmd/gateway/growatt_project_cli.go	name	growatt	GG09
@@ -13547,6 +13566,7 @@ scripts/semreg_public_config_classifier.py	name	growatt	GG09
 scripts/semreg_public_config_classifier.py	name	modbus	GG09
 scripts/tesla_evse_semreg_boundary_test.py	name	ebus	GG08
 scripts/tesla_evse_semreg_boundary_test.py	name	modbus	GG09
+scripts/tesla_evse_semreg_boundary_test.py	name	tesla	GG09
 scripts/tesla_evse_semreg_boundary_test.py	name	tesla	GG09
 scripts/tesla_evse_semreg_boundary_test.py	name	tesla	GG09
 scripts/tesla_evse_semreg_boundary_test.py	name	tesla	GG09

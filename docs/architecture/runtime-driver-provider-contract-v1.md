@@ -3000,7 +3000,8 @@ Exact public source anchors for these statements:
   [driver of the eeBUS registry](https://github.com/Project-Helianthus/helianthus-eebusreg)
 - Modbus public tool/provider surface and composition:
   [`mcp/modbus_v1.go#L15-L152`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/mcp/modbus_v1.go#L15-L152),
-  [`cmd/gateway/modbus_mcp_provider.go#L32-L159`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/modbus_mcp_provider.go#L32-L159), and
+  `newHostModbusMCPProvider` in
+  [`cmd/gateway/managed_sidecar_composition.go`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/managed_sidecar_composition.go), and
   the composition owners: `gatewayAPIComposition.startControlPlane` creates the
   managed Modbus provider and `newHTTPControlPlaneProviders` registers the
   Modbus tools over it

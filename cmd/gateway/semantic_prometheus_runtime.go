@@ -32,7 +32,8 @@ var (
 // hostSemanticCurrent is one published asset of the host cut, evaluated at the
 // instant of the read. The photovoltaic projection keeps the items of the
 // gateway target. Every other projection lists the published facts of the pack
-// as exact, because the driver states the semantic facts itself.
+// as exact, because the driver states the semantic facts itself; the facts of
+// the battery family keep the outcomes and losses of hostBatteryItems.
 type hostSemanticCurrent struct {
 	Snapshot   semreg.Snapshot             `json:"snapshot"`
 	Evaluation semreg.EvaluationView       `json:"evaluation"`
@@ -265,6 +266,72 @@ func hostPVDispositions(snapshot semreg.Snapshot) []projection.ProjectionDisposi
 	return out
 }
 
+// hostBatteryItem is one storage item of the battery family whose native value
+// loses something in the semantic fact. The cut carries the fact and not the
+// loss of its mapping, so the loss is stated here.
+type hostBatteryItem struct {
+	native   semreg.DefinitionID
+	loss     projection.LossKind
+	lossText string
+}
+
+const hostBatteryOperating semreg.DefinitionID = "storage.status.operating"
+
+var hostBatteryItems = map[semreg.DefinitionID]hostBatteryItem{
+	"storage.capacity.charge":    {hostBatteryNative + "cumulative_charge_amp_hours", projection.LossPolicy, "counter continuity/reset/wrap remains native evidence"},
+	"storage.capacity.discharge": {hostBatteryNative + "cumulative_discharge_amp_hours", projection.LossPolicy, "counter continuity/reset/wrap remains native evidence"},
+	"storage.pack.current":       {hostBatteryNative + "pack_current_amps", projection.LossProvenance, "native current sign reference is retained as provenance"},
+	hostBatteryOperating:         {hostBatteryNative + "operating_state", projection.LossSymbol, "charging and discharging collapse to active"},
+}
+
+func (item hostBatteryItem) detail(text string) []projection.LossDetail {
+	return []projection.LossDetail{{Kind: item.loss, SourceItems: []semreg.DefinitionID{item.native}, Description: text}}
+}
+
+// hostBatteryDispositions states the losses of the battery family on the facts
+// that its own sources publish. A fact with a candidate of another source keeps
+// its disposition. The soft starting state has no operating symbol: the driver
+// publishes the starting direction and no operating fact, and the item is
+// withheld.
+func hostBatteryDispositions(snapshot semreg.Snapshot, dispositions []projection.ProjectionDisposition) []projection.ProjectionDisposition {
+	battery := map[semreg.SourceEpochID]bool{}
+	for _, source := range snapshot.Sources {
+		if source.ProfileID == hostBatteryProfile {
+			battery[source.SourceEpochID] = true
+		}
+	}
+	published, starting := map[semreg.DefinitionID]bool{}, false
+	for _, envelope := range snapshot.Facts {
+		id := envelope.Key.FactID
+		own := len(envelope.Candidates) != 0 && !slices.ContainsFunc(envelope.Candidates, func(candidate semreg.FactCandidate) bool {
+			return candidate.SourceEpochID == nil || !battery[*candidate.SourceEpochID]
+		})
+		if before, seen := published[id]; seen {
+			own = own && before
+		}
+		published[id] = own
+		starting = starting || own && id == "storage.status.charge_direction" && slices.ContainsFunc(envelope.Candidates, func(candidate semreg.FactCandidate) bool {
+			return candidate.Value != nil && candidate.Value.Symbol != nil && candidate.Value.Symbol.Token == "starting"
+		})
+	}
+	for i := range dispositions {
+		if item, lossy := hostBatteryItems[dispositions[i].ItemID]; lossy && published[dispositions[i].ItemID] {
+			dispositions[i].Outcome, dispositions[i].Loss = projection.ProjectionTransformed, item.detail(item.lossText)
+		}
+	}
+	if _, operating := published[hostBatteryOperating]; starting && !operating {
+		reason := semreg.DefinitionID("unsupported_or_withheld")
+		at, _ := slices.BinarySearchFunc(dispositions, hostBatteryOperating, func(disposition projection.ProjectionDisposition, id semreg.DefinitionID) int {
+			return strings.Compare(string(disposition.ItemID), string(id))
+		})
+		dispositions = slices.Insert(dispositions, at, projection.ProjectionDisposition{
+			Kind: projection.ItemFact, ItemID: hostBatteryOperating, Outcome: projection.ProjectionWithheld, Reason: &reason,
+			SourceKeys: []semreg.FactKey{}, Loss: hostBatteryItems[hostBatteryOperating].detail("soft_starting is withheld"),
+		})
+	}
+	return dispositions
+}
+
 func hostFactDispositions(snapshot semreg.Snapshot, domain string) []projection.ProjectionDisposition {
 	keys := map[semreg.DefinitionID][]semreg.FactKey{}
 	var items []semreg.DefinitionID
@@ -291,8 +358,11 @@ func hostFactDispositions(snapshot semreg.Snapshot, domain string) []projection.
 func hostFactProjection(snapshot semreg.Snapshot, pack contributionv1.PackRef) (projection.ProjectionReport, error) {
 	domain := hostPackDomain(pack)
 	dispositions := hostFactDispositions(snapshot, domain)
-	if pack == hostPVPack {
+	switch pack {
+	case hostPVPack:
 		dispositions = hostPVDispositions(snapshot)
+	case hostStoragePack:
+		dispositions = hostBatteryDispositions(snapshot, dispositions)
 	}
 	requested := make([]projection.RequestedItem, 0, len(dispositions))
 	for _, disposition := range dispositions {

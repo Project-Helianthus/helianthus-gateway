@@ -145,7 +145,9 @@ func hostInstancesFromDescriptors(descriptors []runtimecontrol.Descriptor) []gat
 }
 
 func gatewayHostConfig(statePath string, instances []gatewayHostInstance) host.Config {
-	cfg := host.Config{StateDir: gatewayRuntimeStateDir(statePath)}
+	// 4096 is the largest retained reservation the semantic kernel contract
+	// admits for one asset, so the gateway adds no limit of its own.
+	cfg := host.Config{StateDir: gatewayRuntimeStateDir(statePath), RetainedObservationCapacity: 4096}
 	for _, instance := range instances {
 		key := instance.Instance
 		if key == "" {

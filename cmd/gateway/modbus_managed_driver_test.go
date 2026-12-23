@@ -70,8 +70,16 @@ func h08ServePeer(t *testing.T, address string) *h08Peer {
 // h08Image is the synthetic chain with a different value in every measurement
 // that the earlier publication mapped.
 func h08Image() []uint16 {
+	return h08Words(map[int]float32{2: 1.5, 4: 2.5, 6: 3.5, 14: 230.5, 16: 231.5, 18: 232.5, 20: 1_234.5, 22: 50, 30: 98_765, 38: 41.5})
+}
+
+// recordedPVImage holds the registers behind the recorded photovoltaic outputs.
+func recordedPVImage() []uint16 { return h08Words(map[int]float32{20: 4_321.5, 22: 50}) }
+
+// h08Words is the synthetic chain with the given measurements.
+func h08Words(values map[int]float32) []uint16 {
 	words := sunspectest.ObservedFroniusFloatControlsWords()
-	for offset, value := range map[int]float32{2: 1.5, 4: 2.5, 6: 3.5, 14: 230.5, 16: 231.5, 18: 232.5, 20: 1_234.5, 22: 50, 30: 98_765, 38: 41.5} {
+	for offset, value := range values {
 		sunspectest.SetFloat(words, offset, value)
 	}
 	return words
@@ -332,30 +340,43 @@ func h08EarlierPublication(t *testing.T, words []uint16) semreg.Snapshot {
 	return current.Snapshot
 }
 
+// h08Parts names the component resources of a snapshot by their slot. A charger
+// has one EVSE and one connector, whose names are identities.
+func h08Parts(snapshot semreg.Snapshot) map[string]string {
+	parts := map[string]string{}
+	for _, resource := range snapshot.Resources {
+		if resource.Anchor.Class == semreg.AnchorComponent && resource.Anchor.Slot != nil && resource.Kind != "resource.evse" && resource.Kind != "resource.connector" {
+			parts[string(resource.ResourceID)] = *resource.Anchor.Slot
+		}
+	}
+	return parts
+}
+
+// h08FactName names a fact by its definition and the part it belongs to. Every
+// other resource identifier is left out, because the host allocates it.
+func h08FactName(parts map[string]string, key semreg.FactKey) string {
+	name := string(key.FactID)
+	for _, dimension := range key.Dimensions {
+		name += " " + string(dimension.ID)
+		if text := dimension.Value.Text; text != nil {
+			if part, ok := parts[*text]; ok {
+				name += "=" + part
+			} else if phase, ok := strings.CutPrefix(*text, "phase:"); ok {
+				name += "=" + phase
+			}
+		}
+	}
+	return name
+}
+
 // h08Published lists the values of a snapshot by fact and part of the inverter. Each entry
 // holds everything a consumer of the value reads: number, unit or symbol,
 // quality and freshness policy.
 func h08Published(t *testing.T, snapshot semreg.Snapshot) map[string]string {
 	t.Helper()
-	parts := map[string]string{}
-	for _, resource := range snapshot.Resources {
-		if resource.Anchor.Class == semreg.AnchorComponent && resource.Anchor.Slot != nil {
-			parts[string(resource.ResourceID)] = *resource.Anchor.Slot
-		}
-	}
-	values := map[string]string{}
+	parts, values := h08Parts(snapshot), map[string]string{}
 	for _, envelope := range snapshot.Facts {
-		key := string(envelope.Key.FactID)
-		for _, dimension := range envelope.Key.Dimensions {
-			key += " " + string(dimension.ID)
-			if text := dimension.Value.Text; text != nil {
-				if part, ok := parts[*text]; ok {
-					key += "=" + part
-				} else if phase, ok := strings.CutPrefix(*text, "phase:"); ok {
-					key += "=" + phase
-				}
-			}
-		}
+		key := h08FactName(parts, envelope.Key)
 		if len(envelope.Candidates) != 1 || envelope.Candidates[0].Value == nil {
 			t.Fatalf("%s has %d candidates", key, len(envelope.Candidates))
 		}
@@ -483,7 +504,7 @@ func TestHostPhotovoltaicFactsAgeByTheirPolicy(t *testing.T) {
 }
 
 // h08Series returns the samples of one metric by their labels without the
-// resource identifier, which the host allocates. Resources of one kind share
+// resource and connector identifiers, which the host allocates. Resources of one kind share
 // an entry.
 func h08Series(text, metric string) map[string][]string {
 	series := map[string][]string{}
@@ -493,7 +514,9 @@ func h08Series(text, metric string) map[string][]string {
 		if !ok || !strings.HasPrefix(line, metric+"{") {
 			continue
 		}
-		key := strings.Join(slices.DeleteFunc(strings.Split(labels, ","), func(label string) bool { return strings.HasPrefix(label, "resource=") }), ",")
+		key := strings.Join(slices.DeleteFunc(strings.Split(labels, ","), func(label string) bool {
+			return strings.HasPrefix(label, "resource=") || strings.HasPrefix(label, "connector=")
+		}), ",")
 		series[key] = append(series[key], value)
 	}
 	return series
