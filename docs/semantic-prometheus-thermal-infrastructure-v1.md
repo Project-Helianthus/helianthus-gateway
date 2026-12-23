@@ -30,8 +30,8 @@ each other.
 
 ## Binding registry
 
-Only configured bindings produce series. Labels are limited to `slot` (0..15)
-on value series and `slot`, `domain` and `field` on
+Only configured bindings produce series. Labels are limited to `slot` (0..15),
+plus the constant `unit` of a quantity, on value series and `slot`, `domain` and `field` on
 `helianthus_semantic_field_available`; asset, source, binding, service and
 dimension identifiers never become labels. A malformed registry fails gateway
 startup instead of silently dropping series.

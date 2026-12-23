@@ -83,32 +83,32 @@ var metrics = []metric{
 	{"thermal.action.state", "helianthus_thermal_action_state", "thermal.action.state (enum: idle=0, heating=1, cooling=2, dhw=3, ventilating=4).", "", 1, []string{"idle", "heating", "cooling", "dhw", "ventilating"}},
 	{"thermal.demand.level", "helianthus_thermal_demand_ratio", "thermal.demand.level (ratio 0 to 1; registry value).", "unit.ratio", 1, []string{}},
 	{"thermal.measurement.air_temperature", "helianthus_thermal_air_temperature", "thermal.measurement.air_temperature (kelvin; registry value).", "unit.kelvin", 1, []string{}},
-	{"thermal.measurement.circuit_flow_temperature", "helianthus_thermal_circuit_flow_temperature_kelvin", "thermal.measurement.circuit_flow_temperature (kelvin; registry value).", "unit.kelvin", 1, []string{}},
-	{"thermal.measurement.dhw_temperature", "helianthus_thermal_dhw_temperature_kelvin", "thermal.measurement.dhw_temperature (kelvin; registry value).", "unit.kelvin", 1, []string{}},
-	{"thermal.measurement.flow_rate", "helianthus_thermal_flow_cubic_meters_per_second", "thermal.measurement.flow_rate (m^3/s; registry value).", "unit.cubic_metre_per_second", 1, []string{}},
-	{"thermal.measurement.heat_generator_flow_temperature", "helianthus_thermal_heat_generator_flow_temperature_kelvin", "thermal.measurement.heat_generator_flow_temperature (kelvin; registry value).", "unit.kelvin", 1, []string{}},
+	{"thermal.measurement.circuit_flow_temperature", "helianthus_thermal_circuit_flow_temperature", "thermal.measurement.circuit_flow_temperature (kelvin; registry value).", "unit.kelvin", 1, []string{}},
+	{"thermal.measurement.dhw_temperature", "helianthus_thermal_dhw_temperature", "thermal.measurement.dhw_temperature (kelvin; registry value).", "unit.kelvin", 1, []string{}},
+	{"thermal.measurement.flow_rate", "helianthus_thermal_flow", "thermal.measurement.flow_rate (m^3/s; registry value).", "unit.cubic_metre_per_second", 1, []string{}},
+	{"thermal.measurement.heat_generator_flow_temperature", "helianthus_thermal_heat_generator_flow_temperature", "thermal.measurement.heat_generator_flow_temperature (kelvin; registry value).", "unit.kelvin", 1, []string{}},
 	{"thermal.measurement.humidity", "helianthus_thermal_relative_humidity_ratio", "thermal.measurement.humidity (ratio 0 to 1; registry value).", "unit.ratio", 1, []string{}},
-	{"thermal.measurement.thermal_power", "helianthus_thermal_power_watts", "thermal.measurement.thermal_power (watts; registry value; preserve sign).", "unit.watt", 1, []string{}},
+	{"thermal.measurement.thermal_power", "helianthus_thermal_power", "thermal.measurement.thermal_power (watts; registry value; preserve sign).", "unit.watt", 1, []string{}},
 	{"thermal.mode.system", "helianthus_thermal_system_mode", "thermal.mode.system (enum: off=0, auto=1, heat=2, cool=3).", "", 1, []string{"off", "auto", "heat", "cool"}},
 	{"thermal.mode.zone", "helianthus_thermal_zone_mode", "thermal.mode.zone (enum: off=0, auto=1, comfort=2, eco=3).", "", 1, []string{"off", "auto", "comfort", "eco"}},
-	{"thermal.setpoint.dhw_temperature_setpoint", "helianthus_thermal_dhw_setpoint_kelvin", "thermal.setpoint.dhw_temperature_setpoint (kelvin; registry value; read-only observation).", "unit.kelvin", 1, []string{}},
+	{"thermal.setpoint.dhw_temperature_setpoint", "helianthus_thermal_dhw_setpoint", "thermal.setpoint.dhw_temperature_setpoint (kelvin; registry value; read-only observation).", "unit.kelvin", 1, []string{}},
 	{"thermal.setpoint.temperature_setpoint", "helianthus_thermal_temperature_setpoint", "thermal.setpoint.temperature_setpoint (kelvin; registry value; read-only observation).", "unit.kelvin", 1, []string{}},
 	{"thermal.status.fault", "helianthus_thermal_fault_present", "thermal.status.fault (boolean: clear=0, present=1).", "", 1, []string{"clear", "present"}},
 	{"thermal.status.operation", "helianthus_thermal_operation_active", "thermal.status.operation (boolean: idle=0, active=1).", "", 1, []string{"idle", "active"}},
-	{"infrastructure.ac.active_power", "helianthus_infrastructure_ac_active_power_watts", "infrastructure.ac.active_power (watts; preserve sign).", "unit.watt", 1, []string{}},
-	{"infrastructure.ac.apparent_power", "helianthus_infrastructure_ac_apparent_power_volt_amperes", "infrastructure.ac.apparent_power (VA; identity).", "unit.volt_ampere", 1, []string{}},
-	{"infrastructure.ac.current", "helianthus_infrastructure_ac_current_amperes", "infrastructure.ac.current (amperes; identity).", "unit.ampere", 1, []string{}},
-	{"infrastructure.ac.frequency", "helianthus_infrastructure_ac_frequency_hertz", "infrastructure.ac.frequency (hertz; identity).", "unit.hertz", 1, []string{}},
+	{"infrastructure.ac.active_power", "helianthus_infrastructure_ac_active_power", "infrastructure.ac.active_power (watts; preserve sign).", "unit.watt", 1, []string{}},
+	{"infrastructure.ac.apparent_power", "helianthus_infrastructure_ac_apparent_power", "infrastructure.ac.apparent_power (VA; identity).", "unit.volt_ampere", 1, []string{}},
+	{"infrastructure.ac.current", "helianthus_infrastructure_ac_current", "infrastructure.ac.current (amperes; identity).", "unit.ampere", 1, []string{}},
+	{"infrastructure.ac.frequency", "helianthus_infrastructure_ac_frequency", "infrastructure.ac.frequency (hertz; identity).", "unit.hertz", 1, []string{}},
 	{"infrastructure.ac.power_factor", "helianthus_infrastructure_ac_power_factor_ratio", "infrastructure.ac.power_factor (ratio; preserve sign).", "unit.ratio", 1, []string{}},
-	{"infrastructure.ac.reactive_power", "helianthus_infrastructure_ac_reactive_power_vars", "infrastructure.ac.reactive_power (var; preserve sign).", "unit.volt_ampere_reactive", 1, []string{}},
-	{"infrastructure.ac.voltage", "helianthus_infrastructure_ac_voltage_volts", "infrastructure.ac.voltage (volts; identity).", "unit.volt", 1, []string{}},
-	{"infrastructure.energy.export", "helianthus_infrastructure_energy_export_joules", "infrastructure.energy.export (joules; registry value; gauge).", "unit.joule", 1, []string{}},
-	{"infrastructure.energy.import", "helianthus_infrastructure_energy_import_joules", "infrastructure.energy.import (joules; registry value; gauge).", "unit.joule", 1, []string{}},
-	{"infrastructure.power.apparent", "helianthus_infrastructure_apparent_power_volt_amperes", "infrastructure.power.apparent (VA; identity).", "unit.volt_ampere", 1, []string{}},
-	{"infrastructure.power.export_active", "helianthus_infrastructure_export_active_power_watts", "infrastructure.power.export_active (watts; nonnegative directional value).", "unit.watt", 1, []string{}},
-	{"infrastructure.power.export_reactive", "helianthus_infrastructure_export_reactive_power_vars", "infrastructure.power.export_reactive (var; nonnegative directional value).", "unit.volt_ampere_reactive", 1, []string{}},
-	{"infrastructure.power.import_active", "helianthus_infrastructure_import_active_power_watts", "infrastructure.power.import_active (watts; nonnegative directional value).", "unit.watt", 1, []string{}},
-	{"infrastructure.power.import_reactive", "helianthus_infrastructure_import_reactive_power_vars", "infrastructure.power.import_reactive (var; nonnegative directional value).", "unit.volt_ampere_reactive", 1, []string{}},
+	{"infrastructure.ac.reactive_power", "helianthus_infrastructure_ac_reactive_power", "infrastructure.ac.reactive_power (var; preserve sign).", "unit.volt_ampere_reactive", 1, []string{}},
+	{"infrastructure.ac.voltage", "helianthus_infrastructure_ac_voltage", "infrastructure.ac.voltage (volts; identity).", "unit.volt", 1, []string{}},
+	{"infrastructure.energy.export", "helianthus_infrastructure_energy_export", "infrastructure.energy.export (joules; registry value; gauge).", "unit.joule", 1, []string{}},
+	{"infrastructure.energy.import", "helianthus_infrastructure_energy_import", "infrastructure.energy.import (joules; registry value; gauge).", "unit.joule", 1, []string{}},
+	{"infrastructure.power.apparent", "helianthus_infrastructure_apparent_power", "infrastructure.power.apparent (VA; identity).", "unit.volt_ampere", 1, []string{}},
+	{"infrastructure.power.export_active", "helianthus_infrastructure_export_active_power", "infrastructure.power.export_active (watts; nonnegative directional value).", "unit.watt", 1, []string{}},
+	{"infrastructure.power.export_reactive", "helianthus_infrastructure_export_reactive_power", "infrastructure.power.export_reactive (var; nonnegative directional value).", "unit.volt_ampere_reactive", 1, []string{}},
+	{"infrastructure.power.import_active", "helianthus_infrastructure_import_active_power", "infrastructure.power.import_active (watts; nonnegative directional value).", "unit.watt", 1, []string{}},
+	{"infrastructure.power.import_reactive", "helianthus_infrastructure_import_reactive_power", "infrastructure.power.import_reactive (var; nonnegative directional value).", "unit.volt_ampere_reactive", 1, []string{}},
 	{"infrastructure.status.breaker", "helianthus_infrastructure_breaker_open", "infrastructure.status.breaker (boolean: closed=0, open=1).", "", 1, []string{"closed", "open"}},
 	{"infrastructure.status.connection", "helianthus_infrastructure_connection_connected", "infrastructure.status.connection (boolean: disconnected=0, connected=1).", "", 1, []string{"disconnected", "connected"}},
 	{"infrastructure.status.fault", "helianthus_infrastructure_fault_present", "infrastructure.status.fault (boolean: clear=0, present=1).", "", 1, []string{"clear", "present"}},
@@ -116,6 +116,20 @@ var metrics = []metric{
 }
 
 const availabilityName = "helianthus_semantic_field_available"
+
+// unitLabels spells the constant unit label of a row's registry unit. A state
+// (no unit) and a ratio have no entry and no label.
+var unitLabels = map[semreg.DefinitionID]string{
+	"unit.ampere":                 "amperes",
+	"unit.cubic_metre_per_second": "cubic_meters_per_second",
+	"unit.hertz":                  "hertz",
+	"unit.joule":                  "joules",
+	"unit.kelvin":                 "kelvin",
+	"unit.volt":                   "volts",
+	"unit.volt_ampere":            "volt_amperes",
+	"unit.volt_ampere_reactive":   "vars",
+	"unit.watt":                   "watts",
+}
 
 // Render uses one detached M08 view for all samples. The caller must not mutate
 // its inputs during the call. No provider, device, process clock or global
@@ -189,8 +203,8 @@ func Render(view semanticview.View, registry Registry) (string, error) {
 			if ok {
 				available = 1
 				unitLabel := ""
-				if m.name == "helianthus_thermal_air_temperature" || m.name == "helianthus_thermal_temperature_setpoint" {
-					unitLabel = ",unit=\"kelvin\""
+				if label := unitLabels[m.unit]; label != "" {
+					unitLabel = ",unit=\"" + label + "\""
 				}
 				fmt.Fprintf(&samples, "%s{slot=\"%d\"%s} %s\n", m.name, b.Slot, unitLabel, strconv.FormatFloat(value, 'g', -1, 64))
 			}
