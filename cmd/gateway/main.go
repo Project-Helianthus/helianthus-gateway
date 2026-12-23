@@ -25,6 +25,7 @@ func main() {
 
 	cfg := ebusgateway.DefaultConfig()
 	inputs := bindFlags(flag.CommandLine, &cfg)
+	activePeer = bindPeerDriver(flag.CommandLine)
 	profile := bindMatterProfile(flag.CommandLine)
 	flag.Parse()
 	if err := resolveModbusEndpointFile(&cfg.ModbusTCPConfig, inputs.modbusEndpointFile); err != nil {

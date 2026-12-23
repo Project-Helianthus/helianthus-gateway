@@ -73,13 +73,10 @@ var processShellAcquisitionOrder = []string{
 	"portal contribution registry",
 	"runtime state",
 	"portal configuration",
-	"stale eeBUS operator socket clean-up",
 	"managed sidecars",
 	"semreg host",
 	"runtime control",
 	"retained EVSE owner",
-	"eeBUS adapter",
-	"eeBUS admin handler",
 }
 
 // apiCompositionAcquisitionOrder is the process-owned API startup order.
@@ -125,7 +122,6 @@ func TestGatewayProcessShellShutdownSequenceThroughLifecycle(t *testing.T) {
 		"register:runtime state",
 		"acquire:portal configuration",
 		"register:portal configuration",
-		"acquire:stale eeBUS operator socket clean-up",
 		"acquire:managed sidecars",
 		"acquire:semreg host",
 		"register:final source-selection artifact",
@@ -135,8 +131,6 @@ func TestGatewayProcessShellShutdownSequenceThroughLifecycle(t *testing.T) {
 		"register:runtime control",
 		"acquire:retained EVSE owner",
 		"register:retained EVSE owner",
-		"acquire:eeBUS adapter",
-		"acquire:eeBUS admin handler",
 		"register:transport watch",
 		"acquire:graphql builder",
 		"acquire:semantic runtime",
@@ -279,8 +273,6 @@ func completeAPICompositionInputs(t *testing.T) apiCompositionInputs {
 	shell.bindings = &managedSidecarBindings{}
 	shell.ebusDriver = &ebusDriverController{}
 	shell.control = &gatewayRuntimeControl{}
-	shell.eebusAdapter = &eebusRuntimeAdapter{}
-	shell.eebusAdminHandler = http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
 	return apiCompositionInputs{ctx: ctx, shell: shell, cfg: &cfg, source: newGatewayPortalCatalogSource(nil, nil, nil, contributions)}
 }
 
@@ -306,8 +298,6 @@ func TestGatewayAPICompositionRejectsMissingWiring(t *testing.T) {
 		{"managed sidecar bindings", func(in *apiCompositionInputs) { in.shell.bindings = nil }},
 		{"eBUS driver", func(in *apiCompositionInputs) { in.shell.ebusDriver = nil }},
 		{"runtime control", func(in *apiCompositionInputs) { in.shell.control = nil }},
-		{"eeBUS adapter", func(in *apiCompositionInputs) { in.shell.eebusAdapter = nil }},
-		{"eeBUS admin handler", func(in *apiCompositionInputs) { in.shell.eebusAdminHandler = nil }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

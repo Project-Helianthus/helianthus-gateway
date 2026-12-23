@@ -57,7 +57,7 @@ type retainedEBusConsumerOptions struct {
 //
 // Collaborators: the gateway, GraphQL builder, semantic runtime, semantic
 // publication hub, broadcast hub, runtime control, address-table inserter,
-// eeBUS runtime adapter, live admitted-source authority and the five late-bound
+// live admitted-source authority and the five late-bound
 // writers and watch providers are required; the constructor rejects a missing
 // one. Bus observability and the deduplicator are optional.
 //

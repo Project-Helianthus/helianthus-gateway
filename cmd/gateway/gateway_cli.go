@@ -209,7 +209,6 @@ func bindFlags(fs *flag.FlagSet, cfg *ebusgateway.Config) *gatewayFlagInputs {
 		cfg.ModbusTCPConfig.TeslaGen3HSC.Node = byte(parsed)
 		return nil
 	})
-	bindEEBusFlags(fs, cfg)
 	bindM2MGraphQLFlags(fs, cfg)
 	fs.IntVar(&cfg.QueueCapacity, "queue-capacity", cfg.QueueCapacity, "bus queue capacity (0 uses protocol default)")
 	fs.BoolVar(&cfg.ScanOnStart, "scan", cfg.ScanOnStart, "scan bus on startup")
@@ -429,3 +428,22 @@ func parseStartupProbeTargets(value string) ([]byte, error) {
 // The classifier is threaded explicitly into startDiscoveryScanLoopFn
 // at the call site in run() — never captured in a package-level closure —
 // so classifier state is strictly instance-local (Codex PR #502 P2).
+
+// flagList splits a comma-separated flag value into its distinct entries.
+func flagList(value string) []string {
+	parts := strings.Split(value, ",")
+	seen := make(map[string]struct{}, len(parts))
+	entries := make([]string, 0, len(parts))
+	for _, part := range parts {
+		entry := strings.TrimSpace(part)
+		if entry == "" {
+			continue
+		}
+		if _, ok := seen[entry]; ok {
+			continue
+		}
+		seen[entry] = struct{}{}
+		entries = append(entries, entry)
+	}
+	return entries
+}

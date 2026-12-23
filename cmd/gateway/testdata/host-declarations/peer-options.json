@@ -1,5 +1,5 @@
 {
-  "kind": "eebus-inbound",
+  "kind": "eebusreg",
   "operatorSocketFlag": "eebus-operator-socket-dir",
   "addonArgs": [
     "-eebus-enabled=true",

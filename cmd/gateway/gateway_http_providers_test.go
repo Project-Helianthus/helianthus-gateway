@@ -72,7 +72,7 @@ func httpProviderCompositionOwner(t *testing.T) *ast.FuncDecl {
 			}
 		}
 	}
-	want := []string{"cfg", "gateway", "builder", "hub", "semanticProvider", "eebusProvider", "eebusCommandRouter", "modbusProvider", "busObservability", "watchSummaryProvider", "ebusSourceProvider", "buildInfo", "daemonUpdatesAvailable", "ebusDriver", "runtimeControl"}
+	want := []string{"cfg", "gateway", "builder", "hub", "semanticProvider", "modbusProvider", "busObservability", "watchSummaryProvider", "ebusSourceProvider", "buildInfo", "daemonUpdatesAvailable", "ebusDriver", "runtimeControl"}
 	if len(delegated[0].Args) != len(want) {
 		t.Fatal("delegate argument count changed")
 	}
@@ -140,37 +140,27 @@ func composedSurfaceHTTPParts() (*ebusgateway.Gateway, *graphql.Builder, *graphq
 func TestHTTPProviderCompositionAvailability(t *testing.T) {
 	profiles := gatewayInventoryProfiles(t)
 	// Independent switches cover absent, enabled and partially supplied owners.
-	for mask := 0; mask < 64; mask++ {
+	for mask := 0; mask < 16; mask++ {
 		t.Run(stringMask(mask), func(t *testing.T) {
 			cfg := ebusgateway.DefaultConfig()
-			if mask&32 != 0 {
+			if mask&8 != 0 {
 				cfg.PortalPath = ""
 			}
 			gw := &ebusgateway.Gateway{Registry: registry.NewDeviceRegistry(nil)}
 			builder := graphql.NewBuilder(gw.Registry, nil)
-			runtime := &msp06GatewayRuntime{}
-			adapter := &eebusRuntimeAdapter{runtime: runtime}
-			var provider mcp.EEBusV1Provider
-			if mask&1 != 0 {
-				provider = adapter
-			}
-			var router mcp.EEBusV1CommandRouter
-			if mask&2 != 0 {
-				router = eebusMCPCommandRouter(adapter)
-			}
 			var bus *ebusgateway.BusObservabilityStore
-			if mask&4 != 0 {
+			if mask&1 != 0 {
 				bus = ebusgateway.NewBusObservabilityStore(cfg)
 			}
 			var watch mcp.WatchSummaryProvider
-			if mask&8 != 0 {
+			if mask&2 != 0 {
 				watch = &httpProviderWatch{}
 			}
 			var modbus mcp.ModbusV1Provider
-			if mask&16 != 0 {
+			if mask&4 != 0 {
 				modbus = newGatewayModbusMCPProviderWithRuntimes(nil, &growattBMSRS485ProductionProvider{}, nil)
 			}
-			composed, err := newHTTPControlPlaneProviders(cfg, gw, builder, graphql.NewBroadcastHub(nil), nil, provider, router, modbus, bus, watch, nil, gatewayBuildInfo{ReleaseVersion: "0.7.0"}, nil, nil, nil)
+			composed, err := newHTTPControlPlaneProviders(cfg, gw, builder, graphql.NewBroadcastHub(nil), nil, modbus, bus, watch, nil, gatewayBuildInfo{ReleaseVersion: "0.7.0"}, nil, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -178,9 +168,6 @@ func TestHTTPProviderCompositionAvailability(t *testing.T) {
 			selected := []string{"semantic_disabled", "runtime_disabled"}
 			if modbus != nil {
 				selected = append(selected, "modbus_production_2")
-			}
-			if provider != nil {
-				selected = append(selected, "eebus_enabled")
 			}
 			if bus != nil {
 				selected = append(selected, "identification_enabled")
@@ -205,16 +192,13 @@ func TestHTTPProviderCompositionAvailability(t *testing.T) {
 			if !bytes.Equal(raw, httpProviderTools(t, composed.mcpServer)) {
 				t.Fatal("tools/schema listing is nondeterministic")
 			}
-			if runtime.snapshotCalls != 0 || runtime.featuresCalls != 0 {
-				t.Fatal("composition acquired native evidence")
-			}
 			mux := http.NewServeMux()
 			plan := newHTTPControlPlaneRoutePlan(cfg, bus != nil)
-			registerHTTPControlPlaneCoreRoutes(mux, plan, "", newGatewayMetricsHandler(bus, composed.semanticMetrics), composed.queryHandler, composed.snapshotHandler, composed.subscriptionHandler, composed.mcpServer, http.NotFoundHandler())
+			registerHTTPControlPlaneCoreRoutes(mux, plan, "", newGatewayMetricsHandler(bus, composed.semanticMetrics), composed.queryHandler, composed.snapshotHandler, composed.subscriptionHandler, composed.mcpServer)
 			var opts portal.Options
 			configureGatewayPortalSemanticRead(&opts, composed.sharedSemanticProvider)
 			registerHTTPPortalRoutes(mux, plan.portalPath, opts, nil)
-			for _, path := range []string{cfg.GraphQLPath, cfg.SnapshotPath, cfg.SubscriptionPath, cfg.MCPPath, "/graphql/portal/v1", "/admin/eebus/v1/"} {
+			for _, path := range []string{cfg.GraphQLPath, cfg.SnapshotPath, cfg.SubscriptionPath, cfg.MCPPath, "/graphql/portal/v1"} {
 				_, pattern := mux.Handler(httptest.NewRequest(http.MethodGet, path, nil))
 				if pattern != path {
 					t.Fatalf("route %s matched %q", path, pattern)
@@ -243,24 +227,6 @@ func TestHTTPProviderCompositionAvailability(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			// A second registration fails iff composition already installed that owner.
-			checks := []struct {
-				name       string
-				registered bool
-				err        error
-			}{
-				{"provider", provider != nil, composed.mcpServer.RegisterEEBusV1Provider(adapter)},
-				{"router", router != nil, composed.mcpServer.RegisterEEBusV1CommandRouter(eebusMCPCommandRouter(adapter))},
-			}
-			for _, check := range checks {
-				if check.registered {
-					if check.err == nil || !strings.Contains(check.err.Error(), "already registered") {
-						t.Fatalf("%s duplicate = %v", check.name, check.err)
-					}
-				} else if check.err != nil {
-					t.Fatalf("%s unexpectedly registered: %v", check.name, check.err)
-				}
-			}
 		})
 	}
 }
@@ -283,8 +249,7 @@ func TestHTTPProviderCompositionEarlyFailure(t *testing.T) {
 			if tc.builder {
 				builder = graphql.NewBuilder(gw.Registry, nil)
 			}
-			provider := &eebusRuntimeAdapter{runtime: &msp06GatewayRuntime{}}
-			got, err := newHTTPControlPlaneProviders(ebusgateway.DefaultConfig(), gw, builder, graphql.NewBroadcastHub(nil), nil, provider, nil, nil, nil, nil, nil, gatewayBuildInfo{ReleaseVersion: tc.version}, nil, nil, nil)
+			got, err := newHTTPControlPlaneProviders(ebusgateway.DefaultConfig(), gw, builder, graphql.NewBroadcastHub(nil), nil, nil, nil, nil, nil, gatewayBuildInfo{ReleaseVersion: tc.version}, nil, nil, nil)
 			if got != nil || err == nil || err.Error() != tc.want {
 				t.Fatalf("composition = %v, %v; want nil, %s", got, err, tc.want)
 			}
@@ -310,7 +275,7 @@ func TestHTTPProviderCompositionSharedProvider(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := newHTTPControlPlaneProviders(ebusgateway.DefaultConfig(), gw, builder, graphql.NewBroadcastHub(nil), nil, nil, nil, nil, nil, nil, nil, gatewayBuildInfo{ReleaseVersion: "0.7.0"}, nil, nil, &gatewayRuntimeControl{hub: hubOwner})
+	got, err := newHTTPControlPlaneProviders(ebusgateway.DefaultConfig(), gw, builder, graphql.NewBroadcastHub(nil), nil, nil, nil, nil, nil, gatewayBuildInfo{ReleaseVersion: "0.7.0"}, nil, nil, &gatewayRuntimeControl{hub: hubOwner})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -377,7 +342,7 @@ func TestGatewayMetricRegistryIsServedOnlyWhileTheStoreLockIsHeld(t *testing.T) 
 		gatewayMetricStoreBeforeHold = nil
 		gatewayComposedSurfaceState.Store(&gatewayComposedSurface{stateDir: dir})
 		gw, builder, hub := composedSurfaceHTTPParts()
-		got, err := newHTTPControlPlaneProviders(ebusgateway.DefaultConfig(), gw, builder, hub, nil, nil, nil, nil, nil, nil, nil, gatewayBuildInfo{ReleaseVersion: "0.7.0"}, nil, nil, nil)
+		got, err := newHTTPControlPlaneProviders(ebusgateway.DefaultConfig(), gw, builder, hub, nil, nil, nil, nil, nil, gatewayBuildInfo{ReleaseVersion: "0.7.0"}, nil, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -411,7 +376,7 @@ func TestGatewayMetricRegistryIsServedOnlyWhileTheStoreLockIsHeld(t *testing.T) 
 		}
 		gatewayComposedSurfaceState.Store(&gatewayComposedSurface{stateDir: dir})
 		gw, builder, hub := composedSurfaceHTTPParts()
-		got, err := newHTTPControlPlaneProviders(ebusgateway.DefaultConfig(), gw, builder, hub, nil, nil, nil, nil, nil, nil, nil, gatewayBuildInfo{ReleaseVersion: "0.7.0"}, nil, nil, nil)
+		got, err := newHTTPControlPlaneProviders(ebusgateway.DefaultConfig(), gw, builder, hub, nil, nil, nil, nil, nil, gatewayBuildInfo{ReleaseVersion: "0.7.0"}, nil, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -477,7 +442,7 @@ func TestGatewayMetricRegistryLoadsTheAssignmentsUnderItsHeldLock(t *testing.T) 
 
 	gatewayComposedSurfaceState.Store(&gatewayComposedSurface{stateDir: dir})
 	gw, builder, hub := composedSurfaceHTTPParts()
-	got, err := newHTTPControlPlaneProviders(ebusgateway.DefaultConfig(), gw, builder, hub, nil, nil, nil, nil, nil, nil, nil, gatewayBuildInfo{ReleaseVersion: "0.7.0"}, nil, nil, nil)
+	got, err := newHTTPControlPlaneProviders(ebusgateway.DefaultConfig(), gw, builder, hub, nil, nil, nil, nil, nil, gatewayBuildInfo{ReleaseVersion: "0.7.0"}, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

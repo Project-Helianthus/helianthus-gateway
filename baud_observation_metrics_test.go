@@ -171,7 +171,6 @@ func TestBaudConfiguredPresenceBeforeDefaults(t *testing.T) {
 	}{
 		{name: "no eBUS"},
 		{name: "Modbus only", cfg: Config{ModbusTCPConfig: ModbusTCPConfig{Enabled: true}}},
-		{name: "eeBUS only", cfg: Config{EEBusConfig: EEBusConfig{Enabled: true}}},
 		{name: "protocol without counters", cfg: Config{TransportConfig: TransportConfig{Protocol: TransportENH}}, present: true},
 		{name: "address without counters", cfg: Config{TransportConfig: TransportConfig{Address: "synthetic-endpoint"}}, present: true},
 		{name: "injected active transport", cfg: Config{Transport: &m37CounterTransport{}}, present: true},

@@ -12,8 +12,8 @@ github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261222184945-e90e006c1
 github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261222184945-e90e006c1861/go.mod h1:E9cj4KCPsrRRC2YBGu9zGdfRSmDohxnAKIU6ebILbjU=
 github.com/Project-Helianthus/helianthus-eebus-go v0.7.1-helianthus.21.0.20261203081530-53f7a0275cd4 h1:YCTantfPJaELqQ4DTVYwXirWKa3Bs6EMNgCDKQln244=
 github.com/Project-Helianthus/helianthus-eebus-go v0.7.1-helianthus.21.0.20261203081530-53f7a0275cd4/go.mod h1:hDLBC/zLo5rGmybs4rsNSw9LEbU+92mf1jB8pDwEmR4=
-github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261215161842-28b120b397d5 h1:5wkiewSIuqehTT4NKXIAeC9zLmGMFzJ0z6aVv8CN3Pw=
-github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261215161842-28b120b397d5/go.mod h1:EO5b0LCMS04gP0cnrT9IvU80q2g5ITI9iluoz+hkJ6g=
+github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261222235014-45bf2390971f h1:ILtQb3cPxtZMCne2/vNf2TykztFL0t2MQ688UqgqOIQ=
+github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261222235014-45bf2390971f/go.mod h1:EO5b0LCMS04gP0cnrT9IvU80q2g5ITI9iluoz+hkJ6g=
 github.com/Project-Helianthus/helianthus-matterreg v0.0.0-20261203223924-f1f4fa0e0470 h1:YWuCvdI4/iMRGKs8SNX0i3ZdZRCHqTRTIUDj++t1CfE=
 github.com/Project-Helianthus/helianthus-matterreg v0.0.0-20261203223924-f1f4fa0e0470/go.mod h1:O71k1ZujT+j5K7PfHPlDurt+Fk5YwC9eJEyE6fd/50A=
 github.com/Project-Helianthus/helianthus-modbus v0.3.1-0.20261206183628-8911411f0a44 h1:b9N1tKVUrB3/WcI8mKus/fbshqUpT0ZqXgIuckn9rJo=
@@ -93,6 +93,8 @@ go.uber.org/mock v0.4.0 h1:VcM4ZOtdbR4f6VXfiOpwpVJDL6lCReaZ6mw31wqh7KU=
 go.uber.org/mock v0.4.0/go.mod h1:a6FSlNadKUHUa9IP5Vyt1zh4fC7uAwxMutEAscFbkZc=
 golang.org/x/crypto v0.0.0-20190308221718-c2843e01d9a2/go.mod h1:djNgcEr1/C05ACkg1iLfiJU5Ep61QUkGW8qpdssI0+w=
 golang.org/x/crypto v0.0.0-20191011191535-87dc89f01550/go.mod h1:yigFU9vqHzYiE8UmvKecakEJjdnWj3jj499lnFckfCI=
+golang.org/x/crypto v0.58.0/go.mod h1:Xh+kl5A+M0gMiWDytH2Hhr5Z7WbNCpv/eB/EFgfSk+w=
+golang.org/x/exp v0.0.0-20261014143641-f0251eb4aa3e/go.mod h1:DBoxwWhjaW8DJJw/YeM4zpeOKMC1FMXSblsYy+1mFSw=
 golang.org/x/mod v0.1.1-0.20191105210325-c90efee705ee/go.mod h1:QqPTAvyqsEbceGzBzNggFXnrqF1CaUcvgkdR5Ot7KZg=
 golang.org/x/mod v0.42.0 h1:ICeL3t2L30ljSPHHxDnR4fqVcBt/zR2zJAb9juavmQg=
 golang.org/x/mod v0.42.0/go.mod h1:u5fzIrRInkL8MaO1cbRkUHT64v303YIT5KEqpNr7jRs=
@@ -110,6 +112,7 @@ golang.org/x/sys v0.0.0-20190412213103-97732733099d/go.mod h1:h1NjWce9XRLGQEsW7w
 golang.org/x/sys v0.0.0-20190924154521-2837fb4f24fe/go.mod h1:h1NjWce9XRLGQEsW7wpKNCjG9DtNlClVuFLEZdDNbEs=
 golang.org/x/sys v0.49.0 h1:XbzkgYJHdqh/8m2Uu0W/dQv8nktxx4BFHp1M0gROTXA=
 golang.org/x/sys v0.49.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
+golang.org/x/term v0.47.0/go.mod h1:efAfAuG6RKABvg1ArGebRkvX6LXul14SM67o2e4mUCY=
 golang.org/x/text v0.3.0/go.mod h1:NqM8EUOU14njkJ3fqMW+pc6Ldnwhi/IjpwHt7yyuwOQ=
 golang.org/x/text v0.43.0 h1:1QivrlhwAsnMOcqgOdl9my7s9OyZl8O5/UGUTJVXoWc=
 golang.org/x/text v0.43.0/go.mod h1:hbSIYA/amXcRXTFSZqh8tWHEoqRvvbKPJ2uz/KU+a+s=

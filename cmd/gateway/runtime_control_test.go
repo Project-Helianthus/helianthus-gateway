@@ -300,8 +300,8 @@ func (env *rctlEnv) start(opts rctlProcessOptions) *rctlProcess {
 		}
 		cfg.HTTPAddr = "127.0.0.1:0"
 		cfg.MDNSAdvertise = false
-		server, advertiser, err := startHTTPServer(ctx, cfg, gateway, builder, hub, semanticProvider, nil, nil, nil, nil,
-			scheduleWriter, configWriter, busObservability, nil, http.NotFoundHandler(), nil, nil, nil,
+		server, advertiser, err := startHTTPServer(ctx, cfg, gateway, builder, hub, semanticProvider, nil, nil,
+			scheduleWriter, configWriter, busObservability, nil, nil, nil, nil, nil,
 			gatewayBuildInfo{ReleaseVersion: "0.0.0-rctl", BuildID: "rctl"}, func() bool { return false }, composed.driver, composed)
 		if err == nil {
 			process.mcpURL = "http://" + server.Addr + cfg.MCPPath
@@ -685,17 +685,17 @@ func TestRuntimeControlLifecycleDurableStoppedBootAndLaterControl(t *testing.T) 
 		}
 	}
 	if len(sidecars) != 3 {
-		t.Fatalf("service list = %+v; want the primary instance and three disabled sidecars", publicList.Drivers)
+		t.Fatalf("service list = %+v; want the primary instance, the disabled peer and two disabled sidecars", publicList.Drivers)
 	}
-	for i, id := range []runtimecontrol.DriverID{managedEEBusID, managedGrowattID, managedSunSpecID} {
+	for i, id := range []runtimecontrol.DriverID{peerStatusID, managedGrowattID, managedSunSpecID} {
 		d := sidecars[i]
 		if d.DriverID != string(id) || d.Enabled || d.ObservedState != string(drivermanager.ObservedDisabled) {
 			t.Fatalf("configured disabled sidecar = %+v; want %s DISABLED", d, id)
 		}
 	}
 	registered := process.control.Registry().List()
-	if len(registered.Drivers) != 4 || registered.Drivers[0].DriverID != primaryEBusDriverID || len(registered.Drivers[0].Sources) != 1 || len(registered.Drivers[0].Hooks) != 0 {
-		t.Fatalf("registry = %+v; want four registered drivers and lifecycle-only ebus.primary with one source and no hooks", registered.Drivers)
+	if len(registered.Drivers) != 3 || registered.Drivers[0].DriverID != primaryEBusDriverID || len(registered.Drivers[0].Sources) != 1 || len(registered.Drivers[0].Hooks) != 0 {
+		t.Fatalf("registry = %+v; want three registered drivers and lifecycle-only ebus.primary with one source and no hooks", registered.Drivers)
 	}
 	wantSource, _ := ebusPrimarySourceID(rctlGUID)
 	if registered.Drivers[0].Sources[0] != wantSource {
@@ -839,8 +839,8 @@ func TestRuntimeControlLifecycleShellStartsWhateverEBusDoes(t *testing.T) {
 			t.Fatalf("withheld = %v; want the missing source identity", process.control.withheld)
 		}
 		registered := process.control.Registry().List().Drivers
-		if len(registered) != 3 {
-			t.Fatalf("registered %d drivers without eBUS source identity; want three disabled sidecars", len(registered))
+		if len(registered) != 2 {
+			t.Fatalf("registered %d drivers without eBUS source identity; want two disabled sidecars", len(registered))
 		}
 		for _, d := range registered {
 			if d.DriverID == primaryEBusDriverID || d.Disposition != runtimecontrol.DispositionDisabled {
@@ -1912,7 +1912,7 @@ func TestRuntimeControlMCPLifecycleThroughOrdinaryHTTP(t *testing.T) {
 	if list.CatalogRevision != stopped.Revision || rctlRevision(t, list.CatalogRevision) <= uint64(cached.Revision) {
 		t.Fatalf("MCP list catalog revision %s, primary get revision %s, sidecar revision %d", list.CatalogRevision, stopped.Revision, cached.Revision)
 	}
-	if len(list.Drivers) != len(cached.Drivers)+2 {
+	if len(list.Drivers) != len(cached.Drivers)+3 { // The host owns the three others.
 		t.Fatalf("MCP list %+v differs from the service's cached view %+v", list, cached)
 	}
 	byID := make(map[runtimecontrol.DriverID]rctlWireDriver, len(list.Drivers))
