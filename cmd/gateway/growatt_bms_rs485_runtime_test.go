@@ -430,7 +430,7 @@ func TestTransportMetricsFollowTheDriverText(t *testing.T) {
 	bindings := scriptedBindings(t, &scriptedDrivers{metrics: text}, managedChargerID)
 	scrape := func() string {
 		response := httptest.NewRecorder()
-		newGatewayMetricsHandler(ebusgateway.NewBusObservabilityStore(ebusgateway.DefaultConfig()), nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		newGatewayMetricsHandler(newSyntheticHostStore(ebusgateway.DefaultConfig()), nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 		return response.Body.String()
 	}
 	previous := gatewayComposedSurfaceState.Load()

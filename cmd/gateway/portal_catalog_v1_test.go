@@ -1841,12 +1841,9 @@ func (h *overlapHost) scrape(before func()) string {
 	h.t.Helper()
 	cfg := ebusgateway.DefaultConfig()
 	cfg.PrometheusEVSEEnabled = true
-	store := ebusgateway.NewBusObservabilityStore(cfg)
+	store := newSyntheticHostStore(cfg)
 	wireSemanticMetricsProvider(store, cfg, h.bindings)
-	store.SetAdaptermuxDiagProvider(func() ebusgateway.AdaptermuxDiagSnapshot {
-		before()
-		return ebusgateway.AdaptermuxDiagSnapshot{}
-	})
+	store.SetEnergyFreshnessMetricsRefresher(func(time.Time, string) { before() })
 	return store.RenderPrometheus()
 }
 
