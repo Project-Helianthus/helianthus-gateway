@@ -59,7 +59,8 @@ Accepted records feed the existing read-only surfaces:
 
 - the driver namespace methods `read-current-limits` and `read-charger-status`,
   called through MCP `driver_method_call`, for native records;
-- MCP `semantic_v1_snapshot_get` for the published SemReg view;
+- MCP `semantic_v1_lens_get` with `lens.energy_flow` on the EVSE resource for the
+  published SemReg facts;
 - authenticated mTLS GraphQL `SemanticEVSECurrent` for the same detached SemReg
   publication;
 - the EVSE domain on the configured semantic Prometheus listener, evaluated at

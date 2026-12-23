@@ -20,6 +20,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticview"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
+	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/portal"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/catalogv1"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
@@ -793,13 +794,191 @@ func TestPortalCatalogHandlerRejectsRegistryChangeDuringCapture(t *testing.T) {
 	}
 }
 
-// The photovoltaic publication of the host reaches the Portal
+// hostMCPServer registers the graph tools the way the gateway does.
+func hostMCPServer(t *testing.T, bindings *managedSidecarBindings) http.Handler {
+	t.Helper()
+	bindGatewayComposedSurfaces(bindings.host, nil)
+	t.Cleanup(resetGatewayComposedSurfaces)
+	server, err := mcp.NewServer(emptyMCPRegistry{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := attachGatewaySemanticGraph(server); err != nil {
+		t.Fatal(err)
+	}
+	return server.Handler()
+}
+
+// hostMCPValues reads the values of one asset as an MCP client does: it lists
+// the resources of one kind and retrieves the named lenses of each resource.
+// Every candidate is returned as value, unit, published validity and
+// availability.
+func hostMCPValues(t *testing.T, handler http.Handler, asset, kind string, lenses ...string) map[string][]string {
+	t.Helper()
+	read := func(tool string, arguments, out any) {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": tool, "arguments": arguments}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := mcpRPC(t, handler, string(body))
+		if response.Error != nil || response.Result["isError"] != false {
+			t.Fatalf("MCP %s = %+v", tool, response)
+		}
+		text := response.Result["content"].([]any)[0].(map[string]any)["text"].(string)
+		envelope := struct {
+			Data any `json:"data"`
+		}{Data: out}
+		if err := json.Unmarshal([]byte(text), &envelope); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var list graph.ResourcePage
+	read(mcp.SemanticResourcesListTool, map[string]any{"kind": kind, "page_size": graph.MaxPageSize}, &list)
+	if list.NextPage != "" {
+		t.Fatal("the resources do not fit one page")
+	}
+	values := map[string][]string{}
+	for _, resource := range list.Resources {
+		if string(resource.AssetID) != asset {
+			continue
+		}
+		seen := map[semreg.CandidateID]bool{}
+		for _, lens := range lenses {
+			var result graph.LensResult
+			read(mcp.SemanticLensGetTool, map[string]any{
+				"entry": map[string]any{"kind": graph.EntryResource, "resource": resource.ResourceID},
+				"lens":  lens, "direction": graph.DirectionOutgoing, "depth": 0, "page_size": graph.MaxPageSize,
+			}, &result)
+			for _, fact := range result.Facts {
+				id := string(fact.Key.FactID)
+				for index, candidate := range fact.Candidates {
+					if seen[candidate.CandidateID] {
+						continue
+					}
+					seen[candidate.CandidateID] = true
+					value := "none"
+					if candidate.Value != nil && candidate.Value.Quantity != nil {
+						number := candidate.Value.Quantity.Number
+						value = fmt.Sprintf("%se%d %s", number.Coefficient, number.Exponent10, candidate.Value.Quantity.Unit)
+					} else if candidate.Value != nil && candidate.Value.Symbol != nil {
+						value = candidate.Value.Symbol.Token
+					}
+					if fact.Evaluation[index].CandidateID != candidate.CandidateID {
+						t.Fatalf("%s has no evaluation of its candidate", id)
+					}
+					values[id] = append(values[id], fmt.Sprintf("%s %s %s", value, candidate.Quality.Validity, candidate.Quality.Availability))
+				}
+			}
+		}
+	}
+	return values
+}
+
+// publishHostFact publishes one quantity with its resources from a driver
+// session of the host.
+func publishHostFact(ctx context.Context, session driver.Session, field contributionv1.Field, dimension semreg.DefinitionID, quantity semreg.Quantity) error {
+	tx, err := session.Publisher().Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Abort(ctx) }()
+	slot, id, binding := "part", semreg.ResourceID("resource:part"), semreg.NativeBindingID("binding:part")
+	basis, now := []semreg.EvidenceRef{surfaceEvidence("part")}, surfaceTime(time.Now())
+	resource := semreg.Resource{
+		ResourceID: id, Kind: "resource.battery_pack", State: semreg.ResourceCurrent, Revision: "1",
+		Anchor: semreg.ResourceAnchor{Class: semreg.AnchorEquipment, Basis: semreg.AnchorOperatorSlot, Slot: &slot, Evidence: basis},
+		Origin: semreg.OriginRef{Kind: semreg.OriginOperator, OriginID: "origin:operator:part", Evidence: basis},
+	}
+	charger := field.Ref.Pack == hostEVSEPack
+	if charger {
+		resource.Kind, resource.Anchor.Class = "resource.evse", semreg.AnchorComponent
+	}
+	subject, source, epoch, generation := string(id), semreg.SourceID("source:part"), semreg.SourceEpochID("epoch:part"), semreg.Uint64("1")
+	ref := semanticRef(field.Ref)
+	batch := semreg.PublicationBatch{
+		SourceUpserts: []semreg.SourceDescriptor{{ProtocolID: "protocol.test", ProfileID: "profile.test", ProfileVersion: "1", RegistryEvidence: basis[0],
+			StartedAt: surfaceTime(time.Now().Add(-time.Second)), State: semreg.SourceCurrent, Revision: "1"}},
+		BindingUpserts:      []semreg.NativeBinding{{BindingID: binding, NativeResource: basis[0], State: semreg.BindingCurrent, Revision: "1"}},
+		IdentityLinkUpserts: []semreg.IdentityLink{{BindingID: binding, Resource: &id, State: semreg.LinkQualified, Basis: basis, Revision: "1"}},
+		ResourceUpserts:     []semreg.Resource{resource},
+		FactUpserts: []semreg.FactCandidate{{
+			CandidateID: "candidate:part", Revision: "1", Evidence: basis,
+			Key: semreg.FactKey{PackID: ref.Pack.ID, PackVersion: ref.Pack.Version, FactID: ref.ID,
+				Dimensions: []semreg.Dimension{{ID: dimension, Value: semreg.Value{Kind: semreg.ValueText, Text: &subject}}}},
+			Value: &semreg.Value{Kind: semreg.ValueQuantity, Quantity: &quantity},
+			Quality: semreg.Quality{Assertion: semreg.AssertionObserved, Qualification: semreg.QualificationQualified, Promotion: semreg.PromotionPromoted,
+				Validity: semreg.ValidityGood, Availability: semreg.AvailabilityAvailable, Freshness: semreg.FreshnessFresh, Reasons: []semreg.DefinitionID{}},
+			Times:           semreg.Times{ReceivedAt: now, EvaluatedAt: now},
+			FreshnessPolicy: semreg.FreshnessPolicy{PolicyID: "policy.test", Version: "1.0.0", FreshForNS: "3600000000000", RetainForNS: "7200000000000", MaxWallUncertaintyNS: "0"},
+			BindingID:       &binding, SourceEpochID: &epoch, DriverGeneration: &generation,
+			Origin: semreg.OriginRef{OriginID: "origin:native:part", Kind: semreg.OriginNativeObservation, SourceID: &source, SourceEpochID: &epoch, BindingID: &binding, Evidence: basis},
+		}},
+	}
+	if charger {
+		surfaceAttachComponent(&batch, resource, slot)
+	}
+	surfacePublishCapability(&batch, id, binding, field, basis[0])
+	if err := tx.Stage(batch); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// TestHostStorageAndChargerValuesReachMCP: a value that a storage or a
+// charger instance publishes into the host is read over MCP with its unit
+// and quality, under the asset of that instance.
+func TestHostStorageAndChargerValuesReachMCP(t *testing.T) {
+	for name, tc := range map[string]struct {
+		id        runtimecontrol.DriverID
+		field     contributionv1.Field
+		dimension semreg.DefinitionID
+		quantity  semreg.Quantity
+		kind      string
+		want      string
+	}{
+		"storage": {"storage.primary", gatewayPortalStorageDescriptor().Fields[0], "storage.dimension.pack",
+			semreg.Quantity{Number: semreg.Decimal{Coefficient: "75", Exponent10: -2}, Unit: "unit.ratio"}, "resource.battery_pack", "75e-2 unit.ratio good available"},
+		"charger": {managedChargerID, gatewayPortalEVSEDescriptor().Fields[0], "evse.dimension.evse",
+			semreg.Quantity{Number: semreg.Decimal{Coefficient: "16"}, Unit: "unit.ampere"}, "resource.evse", "16e0 unit.ampere good available"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			drivers := &scriptedDrivers{silent: map[runtimecontrol.DriverID]bool{tc.id: true}, methods: map[runtimecontrol.DriverID]map[string]scriptedMethod{tc.id: {
+				"publish": func(ctx context.Context, session driver.Session, _ []byte) ([]byte, error) {
+					return []byte(`{}`), publishHostFact(ctx, session, tc.field, tc.dimension, tc.quantity)
+				},
+			}}}
+			bindings := scriptedBindings(t, drivers, tc.id)
+			if err := bindings.nativeRead(context.Background(), tc.id, "publish", struct{}{}, &struct{}{}); err != nil {
+				t.Fatal(err)
+			}
+			values := hostMCPValues(t, hostMCPServer(t, bindings), string(managedInstanceAsset(tc.id)), tc.kind, "lens.energy_flow")
+			if got := values[tc.field.ID]; len(got) != 1 || got[0] != tc.want {
+				t.Fatalf("MCP %s = %v; want %s", tc.field.ID, got, tc.want)
+			}
+		})
+	}
+}
+
+// The photovoltaic publication of the host reaches the MCP lens read, the Portal
 // source and the metrics scrape under the asset the host stamped.
 func TestHostPhotovoltaicReachesEveryConsumer(t *testing.T) {
 	bindings, contributions, _, asset := h08OpenPV(t)
 	if want := string(gatewayInstanceAsset(driver.DriverKind(managedHostKind()), driver.InstanceKey(managedSunSpecID))); asset != want {
 		t.Fatalf("asset = %s; want the host asset %s", asset, want)
 	}
+	server := hostMCPServer(t, bindings)
+	values := hostMCPValues(t, server, asset, "resource.inverter", "lens.energy_flow", "lens.equipment_composition")
+	for fact, want := range map[string]string{
+		"pv.ac.aggregate_active_power": "12345e-1 unit.watt good available",
+		"pv.ac.frequency":              "5e1 unit.hertz good available",
+		"pv.status.operating":          "generating good available",
+	} {
+		if got := values[fact]; len(got) != 1 || got[0] != want {
+			t.Errorf("MCP %s = %v; want %s", fact, got, want)
+		}
+	}
+
 	source := newGatewayPortalCatalogSource(contributions).(*gatewayPortalCatalogSource)
 	at := time.Now()
 	resources, _, diagnostics, err := source.CaptureDiagnostics(at)
@@ -823,6 +1002,9 @@ func TestHostPhotovoltaicReachesEveryConsumer(t *testing.T) {
 	})
 	if currents, err := hostSemanticCurrents(context.Background(), bindings.hostTree(), hostPVPack, time.Now()); err != nil || len(currents) != 0 {
 		t.Fatalf("a stopped instance keeps %d current assets: %v", len(currents), err)
+	}
+	if values := hostMCPValues(t, server, asset, "resource.inverter", "lens.energy_flow", "lens.equipment_composition"); len(values) != 0 {
+		t.Fatalf("a stopped instance keeps MCP values: %v", values)
 	}
 }
 
