@@ -381,7 +381,7 @@ func surfaceAttachComponent(batch *semreg.PublicationBatch, component semreg.Res
 		parent = evse.ResourceID
 	} else {
 		batch.RelationUpserts = []semreg.RelationInstance{{
-			Definition: semreg.PackElement(semreg.DefinitionRef{Pack: semanticPack(catalogv1.FivePacks[3]), ID: "evse.relation.asset_evse", Version: "1.0.0"}),
+			Definition: semreg.PackElement(semreg.DefinitionRef{Pack: semanticPack(hostEVSEPack), ID: "evse.relation.asset_evse", Version: "1.0.0"}),
 			From:       stationID, To: component.ResourceID, State: semreg.LinkQualified, BasisClass: semreg.RelationConfiguration,
 			Basis: component.Anchor.Evidence, Origin: component.Origin, Revision: "1",
 		}}

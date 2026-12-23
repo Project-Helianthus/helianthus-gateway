@@ -111,20 +111,41 @@ func m08Evaluate(t *testing.T, s semreg.Snapshot) semreg.EvaluationView {
 
 func m08Fixture(t *testing.T) semreg.Snapshot {
 	t.Helper()
+	return m08FixtureOf(t, m08Validators(), m08FirstPair)
+}
+
+// m08FirstPair is the first quantity field and the first read capability.
+func m08FirstPair(t *testing.T, metadata semreg.PackMetadata) (semreg.FieldMetadata, semreg.CapabilityMetadata) {
+	t.Helper()
+	var field semreg.FieldMetadata
+	for _, f := range metadata.Fields {
+		if f.CanonicalUnit != nil {
+			field = f
+			break
+		}
+	}
+	var capability semreg.CapabilityMetadata
+	for _, item := range metadata.Capabilities {
+		if bytes.Contains([]byte(item.Ref.ID), []byte(".read.")) {
+			capability = item
+			break
+		}
+	}
+	return field, capability
+}
+
+// m08FixtureOf is one fact, service and capability for each given pack, with
+// the field and capability that pick names.
+func m08FixtureOf(t *testing.T, validators []semreg.PackValidator, pick func(*testing.T, semreg.PackMetadata) (semreg.FieldMetadata, semreg.CapabilityMetadata)) semreg.Snapshot {
+	t.Helper()
 	s, _ := m08Base(t)
 	candidate := s.Facts[0].Candidates[0]
 	s.Facts = []semreg.FactEnvelope{}
 	s.Services = []semreg.ServiceInstance{}
 	s.Capabilities = []semreg.CapabilityInstance{}
-	for _, validator := range m08Validators() {
+	for _, validator := range validators {
 		metadata := validator.(semreg.PackMetadataProvider).Metadata()
-		var field semreg.FieldMetadata
-		for _, f := range metadata.Fields {
-			if f.CanonicalUnit != nil {
-				field = f
-				break
-			}
-		}
+		field, cap := pick(t, metadata)
 		label := "synthetic"
 		key := semreg.FactKey{PackID: metadata.Pack.ID, PackVersion: metadata.Pack.Version, FactID: field.Ref.ID, Dimensions: []semreg.Dimension{{ID: field.Dimension.ID, Value: semreg.Value{Kind: semreg.ValueText, Text: &label}}}}
 		c := candidate
@@ -133,13 +154,6 @@ func m08Fixture(t *testing.T) semreg.Snapshot {
 		c.Value = &semreg.Value{Kind: semreg.ValueQuantity, Quantity: &semreg.Quantity{Number: semreg.Decimal{Coefficient: "0"}, Unit: field.CanonicalUnit.ID}}
 		c.Quality.Reasons = []semreg.DefinitionID{"reason.synthetic"}
 		s.Facts = append(s.Facts, semreg.FactEnvelope{AssetID: s.AssetID, Key: key, Candidates: []semreg.FactCandidate{c}, Conflicts: []semreg.Conflict{}, Revision: "1"})
-		var cap semreg.CapabilityMetadata
-		for _, item := range metadata.Capabilities {
-			if bytes.Contains([]byte(item.Ref.ID), []byte(".read.")) {
-				cap = item
-				break
-			}
-		}
 		id := string(metadata.Pack.ID)
 		service := semreg.ServiceInstance{InstanceID: semreg.ServiceInstanceID("service:" + id), AssetID: s.AssetID, Definition: cap.Service, BindingID: s.Bindings[0].BindingID, SourceEpochID: s.Bindings[0].SourceEpochID, DriverGeneration: s.Bindings[0].DriverGeneration, Qualification: semreg.QualificationQualified, Availability: semreg.AvailabilityAvailable, Revision: "1"}
 		s.Services = append(s.Services, service)
@@ -1138,5 +1152,79 @@ func TestM08ConflictKeepsValueUnknownWithNativeReasons(t *testing.T) {
 	d := m08FactDisposition(t, m08Build(t, in), envelope.Key.FactID)
 	if d.Outcome != projection.ProjectionUnknown || d.Reason == nil || string(*d.Reason) != reasonPrefix+"value_unknown" {
 		t.Fatalf("outcome %s reason %v", d.Outcome, d.Reason)
+	}
+}
+
+// m08Pair is the first read capability of a pack that one of its quantity
+// fields supports, with that field.
+func m08Pair(t *testing.T, registry *semreg.PackMetadataRegistry, metadata semreg.PackMetadata) (semreg.FieldMetadata, semreg.CapabilityMetadata) {
+	t.Helper()
+	for _, capability := range metadata.Capabilities {
+		if !bytes.Contains([]byte(capability.Ref.ID), []byte(".read.")) {
+			continue
+		}
+		for _, field := range metadata.Fields {
+			if field.CanonicalUnit != nil && registry.FieldMatches(field.Ref, capability.Service, capability.Ref) {
+				return field, capability
+			}
+		}
+	}
+	t.Fatalf("%s: no read capability with a quantity field", metadata.Pack.ID)
+	return semreg.FieldMetadata{}, semreg.CapabilityMetadata{}
+}
+
+// The served groups are the groups of the shared registry, so a group added
+// there is read without an edit here.
+func TestServedPacksAreTheRegistryPacks(t *testing.T) {
+	registry := m08Registry(t)
+	want := registry.Packs()
+	sources := PackSources()
+	served := []semreg.PackRef{}
+	validators := []semreg.PackValidator{}
+	for _, source := range sources {
+		if source.Validator.Pack() != source.Metadata.Pack {
+			t.Fatalf("%s: validator of %s", source.Metadata.Pack.ID, source.Validator.Pack().ID)
+		}
+		served = append(served, source.Metadata.Pack)
+		validators = append(validators, source.Validator)
+	}
+	if !reflect.DeepEqual(served, want) {
+		t.Fatalf("served packs %v, registry packs %v", served, want)
+	}
+
+	pick := func(t *testing.T, metadata semreg.PackMetadata) (semreg.FieldMetadata, semreg.CapabilityMetadata) {
+		t.Helper()
+		return m08Pair(t, registry, metadata)
+	}
+	s := m08FixtureOf(t, validators, pick)
+	e := m08Evaluate(t, s)
+	report := m08Build(t, Input{AssetID: s.AssetID, Snapshot: &s, Evaluation: &e}).Assets[0].Projection
+	if !reflect.DeepEqual(report.Manifest.PackVersions, want) {
+		t.Fatalf("projected packs %v, registry packs %v", report.Manifest.PackVersions, want)
+	}
+	dispositions := map[projection.RequestedItem]projection.ProjectionDisposition{}
+	for _, d := range report.Dispositions {
+		dispositions[projection.RequestedItem{Kind: d.Kind, ItemID: d.ItemID}] = d
+	}
+	for _, source := range sources {
+		pack := source.Metadata.Pack.ID
+		for _, field := range source.Metadata.Fields {
+			if _, ok := dispositions[projection.RequestedItem{Kind: projection.ItemFact, ItemID: field.Ref.ID}]; !ok {
+				t.Errorf("%s: field %s is not read", pack, field.Ref.ID)
+			}
+		}
+		for _, capability := range source.Metadata.Capabilities {
+			if _, ok := dispositions[projection.RequestedItem{Kind: projection.ItemCapability, ItemID: capability.Ref.ID}]; !ok {
+				t.Errorf("%s: capability %s is not read", pack, capability.Ref.ID)
+			}
+		}
+		field, capability := pick(t, source.Metadata)
+		d := dispositions[projection.RequestedItem{Kind: projection.ItemCapability, ItemID: capability.Ref.ID}]
+		if d.Outcome != projection.ProjectionExact {
+			t.Errorf("%s: qualified capability %s is %s", pack, capability.Ref.ID, d.Outcome)
+		}
+		if len(d.SourceKeys) != 1 || d.SourceKeys[0].FactID != field.Ref.ID {
+			t.Errorf("%s: capability %s supporting keys %v, want %s", pack, capability.Ref.ID, d.SourceKeys, field.Ref.ID)
+		}
 	}
 }

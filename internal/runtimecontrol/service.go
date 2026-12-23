@@ -842,9 +842,12 @@ type ambiguousDecision struct {
 // only then fences the superseded attempt and ends the hold. A rejected
 // decision emits nothing and ends the hold without fencing, so a typed START
 // it would have canceled resumes with its attempt, budget and deadline
-// unchanged. It reports whether it published a view and whether another
-// resolver owns an in-progress resolution. Either suppresses fallback
-// publication so an adopted view cannot precede its acceptance event.
+// unchanged. A decision whose record cannot be read has no acceptance to
+// publish: its hold ends first, without fencing, and the view published after
+// that shows the adopted state with a resync gap. It reports whether it
+// published a view and whether another resolver owns an in-progress
+// resolution. Either suppresses fallback publication so an adopted view cannot
+// precede its acceptance event.
 func (s *Service) resolveAmbiguous(ds []*driverState) (published, resolving bool) {
 	type settled struct {
 		d     *driverState
@@ -852,7 +855,7 @@ func (s *Service) resolveAmbiguous(ds []*driverState) (published, resolving bool
 	}
 	var done []settled
 	var events []Event
-	lost := false
+	var unread []*driverState
 	for _, d := range ds {
 		d.mu.Lock()
 		amb := d.ambiguous
@@ -880,8 +883,7 @@ func (s *Service) resolveAmbiguous(ds []*driverState) (published, resolving bool
 			// reconciler cancels from the committed slots) and tell event
 			// readers to resynchronise instead of holding the driver.
 			s.report(err)
-			lost = true
-			done = append(done, settled{d: d})
+			unread = append(unread, d)
 			continue
 		}
 		adopted := rec.DesiredRevision != amb.expected
@@ -890,9 +892,14 @@ func (s *Service) resolveAmbiguous(ds []*driverState) (published, resolving bool
 		}
 		done = append(done, settled{d: d, fence: amb.fence && adopted})
 	}
+	// A held driver keeps its published intent, so these holds end before
+	// the publication that must show what the store adopted.
+	for _, d := range unread {
+		s.releaseDecision(d, false)
+	}
 	committed := true
-	if len(events) > 0 || lost {
-		if lost {
+	if len(events) > 0 || len(unread) > 0 {
+		if len(unread) > 0 {
 			s.viewMu.Lock()
 			s.pendingLost = true
 			s.viewMu.Unlock()

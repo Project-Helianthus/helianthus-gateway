@@ -20,15 +20,6 @@ var ErrCatalogChanged = errors.New("portal catalog changed during detached captu
 var ErrUnauthorized = errors.New("portal action is not authorized")
 var ErrStale = errors.New("portal action claims are stale")
 
-// FivePacks is still referenced by the host’s existing descriptor constructors.
-var FivePacks = []contributionv1.PackRef{
-	{ID: "helianthus.pack.thermal", Version: "1.0.0"},
-	{ID: "helianthus.pack.pv", Version: "1.0.0"},
-	{ID: "helianthus.pack.storage", Version: "1.1.0"},
-	{ID: "helianthus.pack.evse", Version: "1.0.0"},
-	{ID: "helianthus.pack.infrastructure", Version: "1.0.0"},
-}
-
 type Identity struct {
 	DriverID        string `json:"driver_id"`
 	ManifestID      string `json:"manifest_id"`
