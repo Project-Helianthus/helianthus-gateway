@@ -359,7 +359,7 @@ func TestM06ReplacementDrainsAndNeverServesRetiredGeneration(t *testing.T) {
 
 func TestM06NoDuplicateEagerStarts(t *testing.T) {
 	files, _ := lifecycleCompositionSources(t, token.NewFileSet())
-	forbidden := map[string]bool{"startModbusRuntime": true, "startGrowattBMSRS485Runtime": true, "startEEBusAdminAwareRuntime": true, "newGatewaySunSpecLiveSmokeWorker": true}
+	forbidden := map[string]bool{"startModbusRuntime": true, "startGrowattBMSRS485Runtime": true, "newGatewaySunSpecLiveSmokeWorker": true}
 	for _, file := range files {
 		ast.Inspect(file.syntax, func(node ast.Node) bool {
 			if call, ok := node.(*ast.CallExpr); ok {

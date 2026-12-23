@@ -69,7 +69,7 @@ func TestParseHexByteList_Multiple(t *testing.T) {
 
 // TestParseHexByteList_Invalid asserts that malformed input returns an
 // error rather than silently dropping bad items. The CLI surface must
-// fail fast so operators don't ship a misconfigured filter.
+// fail fast so operators don't deploy a misconfigured filter.
 func TestParseHexByteList_Invalid(t *testing.T) {
 	t.Parallel()
 

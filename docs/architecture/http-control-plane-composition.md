@@ -27,8 +27,7 @@ The private `httpControlPlaneProviders` owner in
 `cmd/gateway/gateway_http_providers.go` creates the shared semantic snapshot
 provider, installs the semantic operation route before constructing handlers,
 and creates the semantic metric renderer. It registers the MCP server identity,
-unconditional runtime-control tools, optional eeBUS provider and command router,
-Modbus tools, and the status,
+unconditional runtime-control tools, Modbus tools, and the status,
 bus-observability, watch and semantic adapters in their existing order. It does
 not mount routes, start services, open listeners or introduce configuration.
 

@@ -53,7 +53,7 @@ func TestRegisterEbusStandardTools_AddsFourSurfaces(t *testing.T) {
 			if profile.setup != nil {
 				profile.setup(t, server)
 			}
-			actual := selectCatalog(inventoryTools(t, server, profile))
+			actual := selectCatalog(inventoryTools(t, server))
 			if !reflect.DeepEqual(actual, expected) {
 				t.Fatalf("catalog descriptors = %#v, want %#v", actual, expected)
 			}

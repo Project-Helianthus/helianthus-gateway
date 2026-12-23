@@ -189,8 +189,8 @@ type Config struct {
             self.fail(f"cannot read immutable pre-candidate fixture: {exc}")
 
     def _transport_snapshot_candidate(self) -> str:
-        # Freeze both sides of the transport-only exception. Reading the live
-        # store here would fold unrelated future edits into the allowed case.
+        # An earlier addition to the store that the gate once admitted without a
+        # report. It is frozen, so that later edits of the store change nothing.
         candidate = self._pre_candidate_bus_observability_base()
         fixture = SCRIPT_DIR / "testdata" / "passive_smoke_transport_snapshot_edits.json"
         for edit in json.loads(fixture.read_text(encoding="utf-8")):
@@ -410,25 +410,25 @@ func (store *BusObservabilityStore) RenderPrometheus() {
             self.assertNotEqual(result.returncode, 0, "classifier accepted changed lock structure")
             self.assertIn("PASSIVE_SMOKE_REPORT is required", result.stdout)
 
-    def test_bus_observability_transport_snapshot_is_only_exception(self) -> None:
+    def test_bus_observability_transport_snapshot_addition_requires_the_report(self) -> None:
         base = self._pre_candidate_bus_observability_base()
-        allowed = self._transport_snapshot_candidate()
+        candidate = self._transport_snapshot_candidate()
         repo_path, _ = self._create_temp_repo(
-            "bus_observability_store.go", base_text=base, modified_text=allowed
+            "bus_observability_store.go", base_text=base, modified_text=candidate
         )
         result = subprocess.run(
             ["bash", "scripts/passive_smoke_gate.sh"], cwd=repo_path,
             env=self._script_env(PASSIVE_SMOKE_GATE_BASE_REF="HEAD"),
             text=True, capture_output=True, check=False,
         )
-        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
-        self.assertIn("not triggered", result.stdout)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("PASSIVE_SMOKE_REPORT is required", result.stdout)
 
-        specimen_change = allowed.replace(
+        specimen_change = candidate.replace(
             "specimens map[string]*specimenFamilyBucket // keyed by family",
             "specimens specimens.Store",
         )
-        self.assertNotEqual(specimen_change, allowed)
+        self.assertNotEqual(specimen_change, candidate)
         (repo_path / "bus_observability_store.go").write_text(specimen_change, encoding="utf-8")
         result = subprocess.run(
             ["bash", "scripts/passive_smoke_gate.sh"], cwd=repo_path,
@@ -444,7 +444,7 @@ func (store *BusObservabilityStore) RenderPrometheus() {
             '\nfunc transportSnapshotCounterMutation(writer *prometheusWriter) { writer.writeGaugeSample("ebus_unreviewed", 1, nil) }\n',
             '\nfunc transportSnapshotRenderMutation(store *BusObservabilityStore) { _ = store.RenderPrometheus() }\n',
         ):
-            (repo_path / "bus_observability_store.go").write_text(allowed + hostile, encoding="utf-8")
+            (repo_path / "bus_observability_store.go").write_text(candidate + hostile, encoding="utf-8")
             result = subprocess.run(
                 ["bash", "scripts/passive_smoke_gate.sh"], cwd=repo_path,
                 env=self._script_env(PASSIVE_SMOKE_GATE_BASE_REF="HEAD"),
@@ -590,19 +590,20 @@ func (cfg Config) ebusConfigured() bool {
         self.assertNotEqual(subprocess.run(["git", "rev-parse", "--verify", "main"], cwd=repo_path, capture_output=True, text=True, check=False).returncode, 0)
         self.assertEqual(self._pre_candidate_bus_observability_base(), (SCRIPT_DIR / "testdata" / "passive_smoke_bus_observability_store_base.go").read_text(encoding="utf-8"))
 
-    def test_transport_snapshot_fixture_survives_empty_successor_commit(self) -> None:
+    def test_committed_transport_snapshot_addition_requires_the_report(self) -> None:
         base = self._pre_candidate_bus_observability_base()
-        allowed = self._transport_snapshot_candidate()
+        candidate = self._transport_snapshot_candidate()
         repo_path, _ = self._create_temp_repo("bus_observability_store.go", base_text=base, modified_text=base)
         tracked = repo_path / "bus_observability_store.go"
-        tracked.write_text(allowed, encoding="utf-8")
+        tracked.write_text(candidate, encoding="utf-8")
         subprocess.run(["git", "add", "bus_observability_store.go"], cwd=repo_path, check=True, capture_output=True, text=True)
         subprocess.run(["git", "commit", "-m", "candidate"], cwd=repo_path, check=True, capture_output=True, text=True)
         subprocess.run(["git", "commit", "--allow-empty", "-m", "successor"], cwd=repo_path, check=True, capture_output=True, text=True)
         self.assertEqual(self._pre_candidate_bus_observability_base(), base)
-        allowed_result = subprocess.run(["bash", "scripts/passive_smoke_gate.sh"], cwd=repo_path, env=self._script_env(PASSIVE_SMOKE_GATE_BASE_REF="HEAD^^"), text=True, capture_output=True, check=False)
-        self.assertEqual(allowed_result.returncode, 0, msg=allowed_result.stdout + allowed_result.stderr)
-        tracked.write_text(allowed + '\nfunc successorHostile(store *BusObservabilityStore) { store.passive.state = "unsafe" }\n', encoding="utf-8")
+        candidate_result = subprocess.run(["bash", "scripts/passive_smoke_gate.sh"], cwd=repo_path, env=self._script_env(PASSIVE_SMOKE_GATE_BASE_REF="HEAD^^"), text=True, capture_output=True, check=False)
+        self.assertNotEqual(candidate_result.returncode, 0)
+        self.assertIn("PASSIVE_SMOKE_REPORT is required", candidate_result.stdout)
+        tracked.write_text(candidate + '\nfunc successorHostile(store *BusObservabilityStore) { store.passive.state = "unsafe" }\n', encoding="utf-8")
         hostile = subprocess.run(["bash", "scripts/passive_smoke_gate.sh"], cwd=repo_path, env=self._script_env(PASSIVE_SMOKE_GATE_BASE_REF="HEAD^^"), text=True, capture_output=True, check=False)
         self.assertNotEqual(hostile.returncode, 0)
         self.assertIn("PASSIVE_SMOKE_REPORT is required", hostile.stdout)
@@ -698,7 +699,6 @@ func (cfg Config) ebusConfigured() bool {
             base_text="package main\n\nfunc main() {\n\tsemanticRuntime.Start(ctx)\n}\n",
             modified_text=(
                 "package main\n\nfunc main() {\n"
-                "\tportalSemanticProvider := wireEEBusPromotedSemanticGraphQL(ctx, builder, semanticRuntime.Provider(), eebusAdapter)\n"
                 "\tOperationModeChangeable:    cloneBoolPtr(zone.Config.OperationModeChangeable),\n"
                 "\tportalSemanticProvider,\n"
                 "\tsemanticRuntime.Start(ctx)\n}\n"
@@ -721,7 +721,7 @@ func (cfg Config) ebusConfigured() bool {
             base_text="package main\n\nfunc main() {\n\tsemanticRuntime.Start(ctx)\n}\n",
             modified_text=(
                 "package main\n\nfunc main() {\n"
-                "\tportalSemanticProvider := wireEEBusPromotedSemanticGraphQL(ctx, builder, semanticRuntime.Provider(), transport)\n"
+                "\tportalSemanticProvider := wirePromotedSemanticGraphQL(ctx, builder, semanticRuntime.Provider(), transport)\n"
                 "\tsemanticRuntime.Start(ctx)\n}\n"
             ),
         )

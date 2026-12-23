@@ -12,7 +12,7 @@ package main
 //     is a synthetic batch published through its admitted generation's handle;
 //   - growatt.bms.rs485 and modbus.sunspec are injected managed factories that
 //     publish synthetic Storage and PV batches through their own hub admission;
-//   - eebus.primary is the registered driver, listening on the loopback
+//   - the peer instance is the registered driver, listening on the loopback
 //     interface with no partner;
 //   - the control-plane listener is in memory and the release checker is
 //     disabled;

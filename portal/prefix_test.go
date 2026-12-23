@@ -119,9 +119,9 @@ func TestM24Routes(t *testing.T) {
 }
 
 func TestM24EveryAdvertisedEndpoint(t *testing.T) {
-	for _, field := range []string{"defaults", "graphql", "catalog", "snapshot", "subscriptions", "mcp", "admin"} {
+	for _, field := range []string{"defaults", "graphql", "catalog", "snapshot", "subscriptions", "mcp"} {
 		t.Run(field, func(t *testing.T) {
-			opts := Options{BasePath: "/cards/", EEBusAdminPath: "/admin/eebus"}
+			opts := Options{BasePath: "/cards/"}
 			switch field {
 			case "graphql":
 				opts.GraphQLPath = "/query/custom"
@@ -133,8 +133,6 @@ func TestM24EveryAdvertisedEndpoint(t *testing.T) {
 				opts.SubscriptionPath = "/events/custom"
 			case "mcp":
 				opts.MCPPath = "/tools/custom"
-			case "admin":
-				opts.EEBusAdminPath = "/admin/custom"
 			}
 			root, rootRead := m24Bootstrap(t, NewHandler(opts), "/api/v1/bootstrap")
 			opts.ExternalPrefix = "/console/site"
@@ -159,10 +157,8 @@ func TestM24EveryAdvertisedEndpoint(t *testing.T) {
 			}
 		})
 	}
-	opts := Options{ExternalPrefix: "/console", BasePath: "/portal/"}
-	endpoints, _ := m24Bootstrap(t, NewHandler(opts), "/api/v1/bootstrap")
-	if endpoints["eebus_admin"] != "" {
-		t.Fatal("disabled endpoint became prefix alone")
+	if got := (servedURLs{prefix: "/console"}).endpoint(""); got != "" {
+		t.Fatalf("disabled endpoint became %q", got)
 	}
 }
 
@@ -178,7 +174,7 @@ func TestM24RejectMalformedConfiguration(t *testing.T) {
 			}
 		})
 	}
-	for _, field := range []string{"mount", "graphql", "catalog", "snapshot", "subscriptions", "mcp", "admin"} {
+	for _, field := range []string{"mount", "graphql", "catalog", "snapshot", "subscriptions", "mcp"} {
 		for _, value := range []string{"relative", "//outside", "/a//b", "/a/../b", "/a%2fb", "/a?x", "/a#x", "/a\\b"} {
 			t.Run(field+"_"+value, func(t *testing.T) {
 				opts := Options{}
@@ -195,8 +191,6 @@ func TestM24RejectMalformedConfiguration(t *testing.T) {
 					opts.SubscriptionPath = value
 				case "mcp":
 					opts.MCPPath = value
-				case "admin":
-					opts.EEBusAdminPath = value
 				}
 				w := m24Request(NewHandler(opts), "/api/v1/bootstrap")
 				if w.Code != http.StatusInternalServerError || w.Header().Get("Location") != "" {

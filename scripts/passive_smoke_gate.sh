@@ -118,8 +118,7 @@ config_ebus_presence_only() {
 
 # A detached /metrics append is not a passive-capture behavior change. Keep
 # this exception deliberately narrow: it accepts only the pre-existing SemReg
-# hunk, #977's Gateway-owned two-protocol runtime snapshot hunk, or #1137's
-# immutable configured-eBUS fact for baud metrics. Any passive
+# hunk or #1137's immutable configured-eBUS fact for baud metrics. Any passive
 # state, lock, counter, or unrelated RenderPrometheus change still requires the
 # ordinary deterministic passive-smoke report.
 bus_observability_metrics_only() {
@@ -143,48 +142,7 @@ semreg_expected = [
  "if haveSemanticMetricsProvider {", "writeSemanticMetrics(writer, semanticDomains, now)",
  "}",
 ]
-transport_runtime_expected = [
- "// transportRuntimeStatus is a two-entry, Gateway-owned lifecycle snapshot.",
- "// It is updated by composition/lifecycle transitions and is deliberately",
- "// rendered without calling into Modbus or eeBUS native runtime APIs.",
- "transportRuntimeStatus map[TransportRuntimeProtocol]TransportRuntimeStatus",
- "cfg:                    cfg,", "now:                    time.Now,",
- "cfg: cfg,", "now: time.Now,",
- "transportRuntimeStatus: map[TransportRuntimeProtocol]TransportRuntimeStatus{",
- "TransportRuntimeProtocolModbusTCP: defaultTransportRuntimeStatus(TransportRuntimeProtocolModbusTCP),",
- "TransportRuntimeProtocolEEBus:     defaultTransportRuntimeStatus(TransportRuntimeProtocolEEBus),",
- "},",
- "// SetTransportRuntimeStatus records one finite lifecycle result for the",
- "// Modbus TCP or eeBUS runtime. Callers invoke this at lifecycle transitions;",
- "// RenderPrometheus only copies the stored value and never reaches a runtime.",
- "func (store *BusObservabilityStore) SetTransportRuntimeStatus(status TransportRuntimeStatus) {",
- "if store == nil {", "return", "}",
- "status = normalizeTransportRuntimeStatus(status)",
- "if status.Protocol == \"\" {", "return", "}",
- "store.mu.Lock()",
- "if store.transportRuntimeStatus == nil {",
- "store.transportRuntimeStatus = map[TransportRuntimeProtocol]TransportRuntimeStatus{}",
- "}", "store.transportRuntimeStatus[status.Protocol] = status", "store.mu.Unlock()", "}",
- "transportRuntimeStatus := make(map[TransportRuntimeProtocol]TransportRuntimeStatus, len(store.transportRuntimeStatus))",
- "for protocol, status := range store.transportRuntimeStatus {",
- "transportRuntimeStatus[protocol] = status", "}",
- "writeTransportRuntimeMetrics(writer, transportRuntimeStatus)",
- "if current, ok := store.transportRuntimeStatus[status.Protocol]; ok &&",
- "status.Protocol == TransportRuntimeProtocolEEBus && status.Revision < current.Revision {",
- "store.mu.Unlock()", "return", "}",
-]
-# A committed combined diff places the revision fence inside the setter. During
-# development, the branch diff and working-tree diff are inspected separately,
-# so the same exact lines arrive as a trailing hunk. Accept only those two exact
-# representations; any added or reordered production line falls through.
-transport_runtime_combined_expected = (
-    transport_runtime_expected[:27]
-    + transport_runtime_expected[35:]
-    + transport_runtime_expected[27:35]
-)
-# Configuration presence changes only the detached baud metric family. Match
-# both the isolated issue diff and its exact composition with the older runtime
-# snapshot addition used by the immutable regression fixture.
+# Configuration presence changes only the detached baud metric family.
 baud_presence_field = [
  "// Captured before defaults; independent of readiness and transport counters.",
  "ebusConfigured bool",
@@ -236,18 +194,6 @@ baud_presence_expected = (
     + ["cfg: cfg,", "now: time.Now,"] + baud_presence_init
     + ["writeTransportRuntimeMetrics(writer, transportRuntimeStatus)", baud_presence_render]
 )
-baud_runtime_combined_expected = (
-    baud_presence_field + transport_runtime_combined_expected[:4]
-    + baud_presence_capture + transport_runtime_combined_expected[4:6]
-    + baud_presence_init + transport_runtime_combined_expected[8:-1]
-    + [baud_presence_render]
-)
-baud_preserve_runtime_combined_expected = (
-    baud_presence_field + transport_runtime_combined_expected[:4]
-    + baud_preserve_final_capture + transport_runtime_combined_expected[4:6]
-    + baud_presence_init + transport_runtime_combined_expected[8:-1]
-    + [baud_presence_render]
-)
 diffs = []
 for args in (("git","diff","--unified=0",f"{base}...HEAD","--","bus_observability_store.go"),
              ("git","diff","--unified=0","--","bus_observability_store.go"),
@@ -259,15 +205,8 @@ if not diffs:
 diffs = [line for line in diffs if line]
 if diffs == semreg_expected:
     required = {"semanticMetricsProvider func(time.Time) []SemanticMetricsDomain", "func (store *BusObservabilityStore) SetSemanticMetricsProvider(provider func(time.Time) []SemanticMetricsDomain) {", "semanticDomains = semanticMetricsProvider(now)", "writeSemanticMetrics(writer, semanticDomains, now)"}
-elif diffs in (transport_runtime_expected, transport_runtime_combined_expected):
-    required = {"transportRuntimeStatus map[TransportRuntimeProtocol]TransportRuntimeStatus", "func (store *BusObservabilityStore) SetTransportRuntimeStatus(status TransportRuntimeStatus) {", "store.transportRuntimeStatus[status.Protocol] = status", "writeTransportRuntimeMetrics(writer, transportRuntimeStatus)"}
-elif diffs in (baud_presence_expected, baud_runtime_combined_expected,
-               transport_runtime_expected + baud_presence_expected,
-               transport_runtime_combined_expected + baud_presence_expected,
-               baud_presence_expected + baud_preserve_delta,
-               baud_preserve_final_expected, baud_preserve_runtime_combined_expected,
-               transport_runtime_expected + baud_presence_expected + baud_preserve_delta,
-               transport_runtime_combined_expected + baud_presence_expected + baud_preserve_delta):
+elif diffs in (baud_presence_expected, baud_presence_expected + baud_preserve_delta,
+               baud_preserve_final_expected):
     required = {"ebusConfigured bool", "ebusConfigured: ebusConfigured,", baud_presence_render}
 else:
     raise SystemExit(1)
@@ -332,8 +271,6 @@ def normalize(line: str) -> str | None:
         return None
     compact = re.sub(r"\s+", " ", stripped)
     if compact in {
-        "wireEEBusPromotedSemanticGraphQL(ctx, builder, semanticRuntime.Provider(), eebusAdapter)",
-        "portalSemanticProvider := wireEEBusPromotedSemanticGraphQL(ctx, builder, semanticRuntime.Provider(), eebusAdapter)",
         "portalSemanticProvider,",
         "semanticRuntime.Provider(),",
         "OperationModeChangeable: cloneBoolPtr(zone.Config.OperationModeChangeable),",

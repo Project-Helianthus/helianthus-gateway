@@ -511,8 +511,10 @@ class CommittedMatrixTests(unittest.TestCase):
     def test_committed_matrix_tracks_every_output_binding_surface(self):
         document = MATRIX.load(COMMITTED_MATRIX)
         surfaces = {member["id"] for member in document["surfaces"]}
-        for surface in ("eebus_output", "matter_output"):
-            self.assertIn(surface, surfaces)
+        outputs = {surface for surface in surfaces if surface.endswith("_output")}
+        self.assertEqual(len(outputs), 2)
+        self.assertIn("matter_output", outputs)
+        for surface in outputs:
             for family in document["families"]:
                 self.assertIn(surface, document["cells"]["family_surface"][family["id"]])
 

@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/Project-Helianthus/helianthus-ebusreg/registry"
-	"github.com/Project-Helianthus/helianthus-eebusreg/eebusraw"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/vaillant/b503session"
 	estd "github.com/Project-Helianthus/helianthus-gateway/mcp/ebusstandard"
 )
@@ -48,12 +47,6 @@ func toolClassificationPolicy() map[string]toolClass {
 		estd.ToolCommandGet:   toolClassCoreStable,
 		estd.ToolDecode:       toolClassCoreStable,
 
-		// Owner-only raw eeBUS command surface (execution-plans#71).
-		strings.ReplaceAll(string(eebusraw.ToolV1FeaturesGet), ".", "_"):       toolClassCoreStable,
-		strings.ReplaceAll(string(eebusraw.ToolV1FeaturesDataGet), ".", "_"):   toolClassCoreStable,
-		strings.ReplaceAll(string(eebusraw.ToolV1FeaturesDataSet), ".", "_"):   toolClassCoreStable,
-		strings.ReplaceAll(string(eebusraw.ToolV1MutationsGet), ".", "_"):      toolClassCoreStable,
-		strings.ReplaceAll(string(eebusraw.ToolV1MutationsRollback), ".", "_"): toolClassCoreStable,
 		// Vaillant B503 surface (M2a_GATEWAY_MCP / execution-plans#19).
 		// Provider-scoped namespace parallel to ebus_standard; tools surface
 		// a dedicated capability signal (meta.capabilities.vaillant_b503).
@@ -108,19 +101,16 @@ func TestToolClassificationPolicy(t *testing.T) {
 		t.Fatalf("NewServer error = %v", err)
 	}
 	// Install production-wired dynamic tools so the policy check covers the
-	// registered operator inventory, not only the default NewServer tools.
+	// registered inventory, not only the default NewServer tools.
 	testInstallB503ForClassification(server)
 	server.SetBusObservabilityProvider(&testBusObservabilityProvider{snapshot: BusObservabilitySnapshot{}})
 	server.SetIdentificationEvidenceProvider(testIdentificationEvidenceProvider{})
 	registerGrowattProtocolIIV1Tool(server, &growattProtocolIIV1FixtureProvider{modbusV1FixtureProvider: &modbusV1FixtureProvider{}})
-	if err := server.RegisterEEBusV1CommandRouter(&issue749TypedRouter{}); err != nil {
-		t.Fatalf("RegisterEEBusV1CommandRouter error = %v", err)
-	}
 	if err := RegisterRuntimeControlTools(server, &rcFake{}); err != nil {
 		t.Fatalf("RegisterRuntimeControlTools error = %v", err)
 	}
 
-	res := doRPC(t, issue743OperatorHandler(t, server), rpcRequest{JSONRPC: "2.0", ID: 1, Method: "tools/list", Params: nil})
+	res := doRPC(t, server.Handler(), rpcRequest{JSONRPC: "2.0", ID: 1, Method: "tools/list", Params: nil})
 	if res.Error != nil {
 		t.Fatalf("tools/list error = %+v", res.Error)
 	}

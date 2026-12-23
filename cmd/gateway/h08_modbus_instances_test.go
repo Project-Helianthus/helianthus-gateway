@@ -219,9 +219,9 @@ func TestH08PortalSelectionNarrowsTheRecords(t *testing.T) {
 }
 
 // TestH08DialFailureOnOneInstanceLeavesTheOtherRunning composes the real
-// lifecycle: one sunspec endpoint is offline, the other runs, and eBUS, eeBUS,
-// HTTP and MCP are unaffected. No endpoint reaches a log line or a runtime
-// surface.
+// lifecycle: one sunspec endpoint is offline, the other runs, and eBUS, the
+// peer, HTTP and MCP are unaffected. No endpoint reaches a log line or a
+// runtime surface.
 func TestH08DialFailureOnOneInstanceLeavesTheOtherRunning(t *testing.T) {
 	offline, peer := h08OfflineAddress(t), h08ServePeer(t, "127.0.0.1:0")
 	siblings := h08FakeSiblings(t)

@@ -297,8 +297,6 @@ def normalize(line: str) -> str | None:
         return None
     compact = re.sub(r"\s+", " ", stripped)
     if compact in {
-        "wireEEBusPromotedSemanticGraphQL(ctx, builder, semanticRuntime.Provider(), eebusAdapter)",
-        "portalSemanticProvider := wireEEBusPromotedSemanticGraphQL(ctx, builder, semanticRuntime.Provider(), eebusAdapter)",
         "portalSemanticProvider,",
         "semanticRuntime.Provider(),",
         "OperationModeChangeable: cloneBoolPtr(zone.Config.OperationModeChangeable),",

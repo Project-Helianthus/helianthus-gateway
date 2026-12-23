@@ -35,7 +35,7 @@ func TestM06PortalReadinessFollowsThePeerInstance(t *testing.T) {
 		status = runtimecontrol.DriverStatus{Enabled: test.enabled, ObservedState: test.state, Reason: test.reason}
 		want := portal.RuntimeReadiness{
 			ProcessReadiness: "READY", HTTPReadiness: "READY", ProxyReadiness: "READY",
-			EEBusReadiness: test.want, EEBusDegradedReason: test.because,
+			Driver: portal.DriverReadiness{Key: peerReadinessKey, State: test.want, DegradedReason: test.because},
 		}
 		if got := readiness(); got != want {
 			t.Fatalf("readiness of %+v = %+v; want %+v", status, got, want)
@@ -205,8 +205,8 @@ func TestRunOrchestrationNeverStartsTheEBusDriverDirectly(t *testing.T) {
 // The deferred shutdown stack is the process-shell shutdown sequence;
 // TestGatewayProcessShellShutdownSequenceThroughLifecycle asserts its complete
 // release order. The M2M release is registered by the lifecycle itself between
-// the retained EVSE owner and the eeBUS surfaces, before the API composition;
-// the same test asserts that the eeBUS surfaces precede the registration of
+// the retained EVSE owner and the peer surfaces, before the API composition;
+// the same test asserts that the peer surfaces precede the registration of
 // the final source-selection artifact by the API composition.
 func TestRunOrchestrationRegistersTheM2MReleaseInAcquisitionOrder(t *testing.T) {
 	source, err := os.ReadFile("gateway_run_lifecycle.go")

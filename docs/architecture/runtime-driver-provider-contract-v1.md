@@ -3221,16 +3221,10 @@ confidence model.
   history retention is keyed by resolved target identity (including the
   configured-default identity), while qualification epoch only rejects stale
   responses; returning from B to A can therefore retain A's verified rows.
-- eeBUS public reads: `eebus_v1_runtime_status_get`,
-  `eebus_v1_services_list`, `eebus_v1_services_get`,
-  `eebus_v1_sessions_list`, `eebus_v1_sessions_get`,
-  `eebus_v1_topology_get`, `eebus_v1_snapshot_capture`,
-  `eebus_v1_snapshot_drop`, and `eebus_v1_pairing_status_get`.
-- eeBUS owner-only raw operations: `eebus.v1.features.get`,
-  `eebus.v1.features.data.get`, `eebus.v1.features.data.set`,
-  `eebus.v1.mutations.get`, and `eebus.v1.mutations.rollback`. Set and rollback
-  remain unavailable without the exact write authorization, mutation-lab
-  profile, and optional native mutation interface.
+- eeBUS reads, pairing and raw operations: methods of the driver namespace
+  `eebusreg`, called with `driver_method_call`. The gateway has no eeBUS tool of
+  its own. Feature writes and rollback remain unavailable without the write
+  authorization and the mutation-lab profile that the driver checks.
 - Modbus TCP production composition: `modbus_v1_raw_read`,
   `modbus_v1_profile_observation_get`, `semantic_v1_pv_current_get`, and
   `modbus_v1_tesla_hsc_status_get`. Only FC03/FC04 raw reads are admitted; the
@@ -3335,13 +3329,8 @@ Exact public source anchors for these statements:
   [`#L764-L845`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/internal/drivermanager/manager.go#L764-L845)
 - eeBUS slot replacement/retirement and provider adapter:
   [`cmd/gateway/eebus_runtime_adapter.go#L26-L156`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/eebus_runtime_adapter.go#L26-L156)
-- eeBUS public read inventory and owner-only raw command inventory:
-  [`mcp/eebus_v1.go#L19-L108`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/mcp/eebus_v1.go#L19-L108) and
-  [`mcp/eebus_v1_commands.go#L18-L69`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/mcp/eebus_v1_commands.go#L18-L69)
-- eeBUS native authorization and optional mutation runtime:
-  [`internal/eebuscommand/router.go#L50-L127`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/internal/eebuscommand/router.go#L50-L127)
-  and the closed mutation-lab profile loader
-  [`cmd/gateway/eebus_mutation_lab_profile.go#L12-L84`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/eebus_mutation_lab_profile.go#L12-L84)
+- eeBUS reads, commands, native authorization and mutation-lab profile: the
+  [driver of the eeBUS registry](https://github.com/Project-Helianthus/helianthus-eebusreg)
 - Modbus public tool/provider surface and composition:
   [`mcp/modbus_v1.go#L15-L152`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/mcp/modbus_v1.go#L15-L152),
   [`cmd/gateway/modbus_mcp_provider.go#L32-L159`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/modbus_mcp_provider.go#L32-L159), and

@@ -1022,7 +1022,6 @@ type Config struct {
             base_text="package main\n\nfunc main() {\n\tsemanticRuntime.Start(ctx)\n}\n",
             modified_text=(
                 "package main\n\nfunc main() {\n"
-                "\tportalSemanticProvider := wireEEBusPromotedSemanticGraphQL(ctx, builder, semanticRuntime.Provider(), eebusAdapter)\n"
                 "\tOperationModeChangeable:    cloneBoolPtr(zone.Config.OperationModeChangeable),\n"
                 "\tportalSemanticProvider,\n"
                 "\tsemanticRuntime.Start(ctx)\n}\n"
@@ -1045,7 +1044,7 @@ type Config struct {
             base_text="package main\n\nfunc main() {\n\tsemanticRuntime.Start(ctx)\n}\n",
             modified_text=(
                 "package main\n\nfunc main() {\n"
-                "\tportalSemanticProvider := wireEEBusPromotedSemanticGraphQL(ctx, builder, semanticRuntime.Provider(), transport)\n"
+                "\tportalSemanticProvider := wirePromotedSemanticGraphQL(ctx, builder, semanticRuntime.Provider(), transport)\n"
                 "\tsemanticRuntime.Start(ctx)\n}\n"
             ),
         )
