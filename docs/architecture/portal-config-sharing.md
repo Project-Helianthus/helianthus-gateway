@@ -37,7 +37,7 @@ continues to own protocol-neutral evaluation and publication.
 | `sharing.graphql` | `Config.HTTPAddr`, `GraphQLPath` and handlers built by `newHTTPControlPlaneProviders` and mounted by `startHTTPServer` | Proposed local data-sharing selection within host-provisioned routes. M21 bootstrap reflects operation availability; selection cannot create a listener, change a path, expose native routes or remove shell status. |
 | `sharing.mcp` | `Config.MCPPath`, MCP server/tool registration by `newHTTPControlPlaneProviders` and `installGatewayHTTPMCPSurface` | Proposed local data-sharing selection; preserve M01 shell lifecycle/status tools even with failed drivers. M21 supplies no browser MCP fallback. |
 | `adapter_proxy` | `Config.ProxyListenAddr`, proxy readiness of the eBUS driver instance through [driver connection](../../cmd/gateway/gateway_ebusreg_driver_connection.go) | Independent native adapter exposure, never implied by GraphQL/MCP selection. M01 generation admission, withdrawal and close proof still apply. |
-| `output_bindings.matter` | Dedicated `Config.M2MGraphQL` validation, [M2M runtime](../../cmd/gateway/m2m_graphql_runtime.go), [Matter feed composition](../../cmd/gateway/matter_binding_feed_v1.go) and [feed contract](matter-binding-feed-v1.md) | Local selection of an existing binding only. M01 current generation and evidence admission remain prerequisites; M21 catalog presence supplies neither native qualification nor effective output publication. |
+| `output_bindings.matter` | Registration of the [Matter bridge driver](runtime-driver-provider-contract-v1.md#driver-of-the-build-profile) in [composition](../../cmd/gateway/managed_sidecar_composition.go), with the choice applied by [the Portal configuration runtime](../../cmd/gateway/portal_config_runtime.go) | Applied at the next start only. It selects whether the driver is registered; it is no START, STOP or RESTART. M01 current generation and evidence admission remain prerequisites; M21 catalog presence supplies neither native qualification nor effective output publication. |
 
 These are application field names proposed here, not current CLI flags or new
 public GraphQL/MCP members. An enablement edit is configured eligibility, not
@@ -122,17 +122,64 @@ accepted record; changing the set requires a supported record migration. The
 host-supplied initial record copies their host-configured enablement;
 unmanaged sidecars are excluded. All initial sharing/proxy/output choices are
 false. Desired GraphQL and MCP selections require their respective
-host-provisioned routes, proxy requires host proxy configuration, and Matter
-requires existing M2M configuration. None of these checks proves effective
-operation.
+host-provisioned routes, and proxy requires host proxy configuration. Matter
+requires only a build that contains the bridge, with or without M2M GraphQL.
+None of these checks proves effective operation.
 
 A failed load retains the store's sanitized error view in GET and PUT while
 the Portal shell and bootstrap stay mounted. No failed load is replaced with
 defaults. Saves persist desired choices only; while the gateway runs they do
-not change driver lifecycle, listeners, sharing or output publication. Sharing,
-proxy and output choices remain unapplied: their effective state stays false
-and they use the plan statuses below. Existing host-controlled operation remains
-outside this record's control.
+not change driver lifecycle, listeners, sharing or output publication. The
+sharing and adapter proxy choices are planned and not applied: their effective
+state stays false and they use the plan statuses below. Existing
+host-controlled operation remains outside this record's control.
+
+### Matter output choice
+
+The Matter choice is applied at startup, when the gateway decides whether to
+register the bridge driver:
+
+| Record at startup | Bridge |
+| --- | --- |
+| Saved choice (revision other than `0`) | The saved `output_bindings.matter` value decides; it wins over `-matter-library-enabled`. |
+| No saved choice (revision `0`, or no record file) | The flag decides. |
+| A record file that exists but did not load | Off. The view shows the load error. |
+
+While no choice is saved, GET and PUT show the flag's value as
+`desired.output_bindings.matter`. Saving another setting therefore saves that
+value and does not switch the bridge. The first saved edit that changes only
+this choice is kept even when the new value equals what the revision `0` record
+held: the shown record is saved first and the edit after it, so the revision
+advances by two.
+
+The store directory stays a command-line option (`-matter-endpoint-store`). A
+bridge that is selected without it is refused with `CONFIG_INVALID`.
+
+`state.output_bindings.matter` and the `matter` surface of `listener_plan` are
+one value, read from the running bridge instance:
+
+| Condition | Status | Reason |
+| --- | --- | --- |
+| Shown choice differs from the one applied at startup | `restart_required` | `restart_required` |
+| Off and shown off | `disabled` | `not_selected` |
+| On, instance quarantined | `error` | `safety_quarantined` |
+| On, instance `RUNNING` | `effective` | `running` |
+| On, instance `FAILED` | `error` | The instance's reason, for example `config_invalid` |
+| On, desired state `STOPPED` | `withheld` | `lifecycle_stopped` |
+| On, instance in another state | `pending` | That state |
+| On, no readback | `withheld` | `evidence_unavailable` |
+
+`effective` is true only for an enabled, `RUNNING`, unquarantined instance,
+also in a `restart_required` row. Without a shown record, `desired` is null,
+status and reason report the load error, and `effective` still reports the
+running instance.
+
+A choice switches registration, not the lifecycle. The host keeps a desired
+`RUNNING` or `STOPPED` state only for declared instances. A bridge that was not
+registered at the previous start of an installation that has run before has no
+such state, so it is registered with desired state `STOPPED` and shown
+`withheld`/`lifecycle_stopped` until a lifecycle START. See
+[Driver of the build profile](runtime-driver-provider-contract-v1.md#driver-of-the-build-profile).
 
 ### Startup driver application
 
@@ -236,13 +283,15 @@ Successful `GET /api/v1/config` and `PUT /api/v1/config` responses include:
   must not be copied into diagnostic exports.
 - `state.sharing.graphql`, `state.sharing.mcp`, `state.adapter_proxy` and
   `state.output_bindings.matter` mirror their corresponding planned surfaces.
-  Driver rows follow the startup driver application above.
+  Driver rows follow the startup driver application above, and the Matter
+  surface follows the [Matter output choice](#matter-output-choice).
 
 The local surface is always desired; a valid host-reported loopback binding
 gives it scope `local_only`, and a wildcard or non-loopback binding gives it
 scope `shared`. Without binding evidence its scope remains `local_only`. GraphQL and MCP have scope
 `shared` when selected and `local_only` otherwise; proxy has scope `shared` and
-Matter has scope `output`. Every surface remains `effective: false`.
+Matter has scope `output`. The local, GraphQL, MCP and proxy surfaces remain
+`effective: false`.
 
 | Condition | Surface status | Reason | Binding |
 | --- | --- | --- | --- |
@@ -252,8 +301,11 @@ Matter has scope `output`. Every surface remains `effective: false`.
 | Selected, available invalid host binding | `withheld` | `invalid_binding` | Omitted |
 | Planned bindings conflict | `withheld` for both participants | `listener_collision` or `inconsistent_listener_owner` | Present |
 
-Matter has no listener binding in this planner. When selected it remains
-`withheld`/`evidence_unavailable`; selection alone supplies no output evidence.
+Matter has no listener binding in this planner. Its effective value, status and
+reason come from the [running bridge instance](#matter-output-choice); selection
+alone supplies no output evidence. A build without the bridge, or a process that
+composed no drivers, keeps the planner's result: `withheld`, with
+`not_selected` or `evidence_unavailable`.
 Bindings require an owner of 1–64 lowercase ASCII letters, digits, dots,
 underscores or hyphens, a valid non-multicast IP address without a zone and a
 nonzero port. A host-reported local binding is a fact, including wildcard and
@@ -303,17 +355,18 @@ unknown or absent readback yields false. After deselection, fence new use
 immediately; report pending withdrawal and any still-active owner readback
 until withdrawal is confirmed. Never label an unconfirmed native close disabled.
 
-Synthetic detached status fragment; this is not persisted:
+Synthetic detached status fragment, after a running bridge was turned off and
+before the next start; this is not persisted:
 
 ```json
 {
   "revision": "1",
   "output_bindings": {
     "matter": {
-      "desired": true,
-      "effective": false,
-      "status": "withheld",
-      "reason": "evidence_unavailable"
+      "desired": false,
+      "effective": true,
+      "status": "restart_required",
+      "reason": "restart_required"
     }
   }
 }
@@ -329,18 +382,15 @@ operation-level unavailable metadata and host-composed URLs; invent no fallback.
 Proxy enablement separately requires provisioned native configuration and an
 admitted generation with positive listener readiness. An ordinary sharing
 toggle neither binds a proxy nor grants raw reads or writes. Output binding
-selection separately requires existing host configuration and target support,
-current admitted source/binding identities, native qualification, and the
-matching SemReg evaluation/projection with its freshness, availability and loss
-rules. A running listener, feed response, catalog card or selected checkbox
-does not prove effective publication. Pure projection is not a commissioned
-output runtime. If the publisher is unimplemented or evidence is withheld,
-effective publication is false with an actionable reason. Show per-resource
-withholding; aggregate effective requires at least one confirmed current
-publication and must never imply all resources are published. Evidence loss,
-withdrawal or a generation conflict fences publication immediately, even when
-desired remains true. Retained native history stays historical and cannot
-reactivate a binding.
+selection separately requires a build that contains the output's driver.
+`effective` for the Matter output is the host's readback of the running bridge
+instance. It states that the driver is `RUNNING`. It does not state that a
+controller is commissioned or that any resource is published: publication,
+per-resource withholding, commissioning and fabric state belong to the bridge. A
+running listener, catalog card or selected checkbox proves none of these.
+Evidence loss, withdrawal or a generation conflict fences publication in the
+owner of the publication, even while the desired value remains true. Retained
+native history stays historical and cannot reactivate a binding.
 
 All MCP namespaces remain pre-stable before 1.0. Preserve eBUS envelopes,
 deterministic ordering/hashes and golden snapshots, explicit invoke intent,

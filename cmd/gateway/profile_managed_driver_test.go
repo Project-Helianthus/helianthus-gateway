@@ -8,12 +8,21 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
+	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/portalconfig"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
+	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
@@ -247,4 +256,354 @@ func TestProfileDriverDisabledIsNotRegistered(t *testing.T) {
 			t.Fatal("the disabled profile driver has a host instance")
 		}
 	}, "-family-store", "unused")
+}
+
+// TestProfileDriverStartupSelection varies the record's presence, revision,
+// stored selection and loadability, each with the flag on and off.
+func TestProfileDriverStartupSelection(t *testing.T) {
+	stored := func(revision string, selected bool) []byte {
+		record := m28AdoptedRecord(true)
+		record.Revision, record.OutputBindings = revision, portalConfigOutputs(selected)
+		return m28Marshal(t, record)
+	}
+	follow := func(flagValue bool) bool { return flagValue }
+	always := func(bool) bool { return true }
+	never := func(bool) bool { return false }
+	for _, tc := range []struct {
+		name     string
+		record   []byte // nil: nothing is stored under an unprovisioned root
+		want     func(bool) bool
+		withheld bool
+	}{
+		{name: "no record", want: follow},
+		{name: "revision 0 stored off", record: stored("0", false), want: follow},
+		{name: "revision 0 stored on", record: stored("0", true), want: follow},
+		{name: "saved on", record: stored("1", true), want: always},
+		{name: "saved off", record: stored("1", false), want: never},
+		{name: "did not load", record: []byte(`{"private_marker":true}`), want: never, withheld: true},
+	} {
+		for _, flagValue := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/flag %t", tc.name, flagValue), func(t *testing.T) {
+				cfg := ebusgateway.DefaultConfig()
+				cfg.PortalConfigRoot = filepath.Join(t.TempDir(), "unprovisioned")
+				if tc.record != nil {
+					cfg.PortalConfigRoot = t.TempDir()
+					if err := os.WriteFile(filepath.Join(cfg.PortalConfigRoot, portalConfigRecordFile), tc.record, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				portalRuntime := openGatewayPortalConfigRuntime(cfg)
+				defer func() { _ = portalRuntime.Close() }()
+				factory := newProfileTestFactory()
+				configured := profileTestConfigured(flagValue, filepath.Join(t.TempDir(), "store"))
+				want := tc.want(flagValue)
+				if err := runWithProfileDriver(t.Context(), cfg, factory, configured, func(ctx context.Context, _ ebusgateway.Config) error {
+					sidecars := prepareManagedSidecars(ctx, cfg, newTestSemanticHub(t), "", nil, portalRuntime)
+					factories := gatewayDriverFactories()
+					declared := slices.ContainsFunc(sidecars.hostInstances, func(instance gatewayHostInstance) bool {
+						return instance.Kind == string(profileTestKind) && instance.Enabled
+					})
+					if registered := slices.Contains(factories, driver.Factory(factory)); registered != want || declared != want {
+						t.Fatalf("registered = %t, declared = %t, want %t", registered, declared, want)
+					}
+					if got := portalRuntime.profile.application; got != (portalConfigApplication{host: flagValue, enabled: want, withheld: tc.withheld}) {
+						t.Fatalf("recorded application %+v", got)
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+	}
+}
+
+func profileTestConfigured(flagValue bool, store string) func() (bool, driver.Config) {
+	return func() (bool, driver.Config) {
+		options, _ := json.Marshal(map[string]string{"store": store})
+		return flagValue, driver.Config{Instance: "bridge-one", Enabled: flagValue, Options: options}
+	}
+}
+
+// profileProcess is one gateway process with the profile driver, served by the
+// production Portal configuration route.
+type profileProcess struct {
+	*rctlProcess
+	factory *profileTestFactory
+	id      runtimecontrol.DriverID
+}
+
+// startProfileProcess starts the process as the enabled profile does: the
+// lifecycle runs inside runWithProfileDriver. M2M GraphQL is not configured.
+func startProfileProcess(t *testing.T, env *rctlEnv, root string, flagValue bool) profileProcess {
+	t.Helper()
+	factory := newProfileTestFactory()
+	factory.starts = 1 // No synthetic start failure.
+	configured := profileTestConfigured(flagValue, filepath.Join(filepath.Dir(env.statePath), "store"))
+	process := env.start(rctlProcessOptions{
+		mcp: true,
+		config: func(c *ebusgateway.Config) {
+			c.PortalConfigRoot = root
+			// The primary instance stays on the fixture's in-memory plain
+			// connection; these tests use no adapter endpoint.
+			c.TransportConfig.Address, c.ScanOnStart = "192.0.2.1:9999", false
+			if !c.M2MGraphQL.Disabled() {
+				t.Fatal("the fixture configures M2M GraphQL")
+			}
+		},
+		run: func(ctx context.Context, cfg ebusgateway.Config) error {
+			return runWithProfileDriver(ctx, cfg, factory, configured, run)
+		},
+	})
+	return profileProcess{rctlProcess: process, factory: factory, id: declaredHostStatusID(life.Ref{Driver: profileTestKind, Instance: "bridge-one"})}
+}
+
+// running waits for the declared host instance, read by its status id.
+func (p profileProcess) running() runtimecontrol.DriverStatus {
+	p.env.t.Helper()
+	waitProfileTestStart(p.env.t, p.env.t.Context(), p.factory)
+	return m28WaitObserved(p.env.t, p.rctlProcess, p.id, drivermanager.ObservedRunning)
+}
+
+// absent requires that the process neither declares nor started the driver.
+func (p profileProcess) absent() {
+	t := p.env.t
+	t.Helper()
+	if status, err := p.lifecycle.Get(p.id); err == nil {
+		t.Fatalf("the driver that is off has a status: %+v", status)
+	}
+	if len(p.factory.events) != 0 || len(p.factory.planned) != 0 {
+		t.Fatalf("the driver that is off was planned %d times with %d events", len(p.factory.planned), len(p.factory.events))
+	}
+}
+
+// unchanged requires the running instance to be in the state it was in, with
+// no further driver call.
+func (p profileProcess) unchanged(before runtimecontrol.DriverStatus) {
+	t := p.env.t
+	t.Helper()
+	after, err := p.lifecycle.Get(p.id)
+	if err != nil || after.ObservedState != before.ObservedState || after.DesiredState != before.DesiredState || after.DesiredRevision != before.DesiredRevision {
+		t.Fatalf("instance changed from %+v to %+v (%v)", before, after, err)
+	}
+	if len(p.factory.events) != 0 {
+		t.Fatalf("a saved choice called the driver: %s", <-p.factory.events)
+	}
+}
+
+type profileView struct {
+	Desired *portalconfig.Record      `json:"desired"`
+	Error   *portalconfig.Error       `json:"error"`
+	Plan    portalconfig.ListenerPlan `json:"listener_plan"`
+	State   struct {
+		Output map[string]portalconfig.PlannedSurface `json:"output_bindings"`
+	} `json:"state"`
+}
+
+func (p profileProcess) config(method string, record *portalconfig.Record, wantCode int) profileView {
+	t := p.env.t
+	t.Helper()
+	var body []byte
+	if record != nil {
+		body = m28Marshal(t, *record)
+	}
+	request, err := http.NewRequest(method, strings.TrimSuffix(p.mcpURL, "/mcp")+"/portal/api/v1/config", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := rctlHTTPClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	var view profileView
+	if err := json.NewDecoder(response.Body).Decode(&view); err != nil || response.StatusCode != wantCode {
+		t.Fatalf("%s config: status %d, %+v, %v", method, response.StatusCode, view, err)
+	}
+	return view
+}
+
+func (p profileProcess) get() profileView {
+	p.env.t.Helper()
+	return p.config(http.MethodGet, nil, http.StatusOK)
+}
+
+// choose saves the shown record with the given output selection.
+func (p profileProcess) choose(view profileView, selected bool) profileView {
+	p.env.t.Helper()
+	record := *view.Desired
+	record.OutputBindings = portalConfigOutputs(selected)
+	return p.config(http.MethodPut, &record, http.StatusOK)
+}
+
+func requireProfileOutput(t *testing.T, view profileView, desired, effective bool, status, reason string) {
+	t.Helper()
+	if view.Desired == nil || (view.Desired.OutputBindings != (portalconfig.Outputs{})) != desired {
+		t.Fatalf("shown record %+v, want selection %t", view.Desired, desired)
+	}
+	if len(view.State.Output) != 1 || len(view.Plan.Surfaces) != 5 {
+		t.Fatalf("view = %+v", view)
+	}
+	for _, got := range view.State.Output {
+		if got != view.Plan.Surfaces[4] {
+			t.Fatalf("state %+v differs from the listener plan %+v", got, view.Plan.Surfaces[4])
+		}
+		if got.Desired != desired || got.Effective != effective || got.Status != status || got.Reason != reason {
+			t.Fatalf("output = %+v, want desired %t, effective %t, %s/%s", got, desired, effective, status, reason)
+		}
+	}
+}
+
+func storedProfileRecord(t *testing.T, root string) portalconfig.Record {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root, portalConfigRecordFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := portalconfig.Decode(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
+// A saved true starts the driver although the flag is off. A changed choice
+// waits for the next start, and M2M GraphQL is not needed to save it. An
+// instance that was not declared while the driver was off has no lifecycle
+// record: the host registers it and keeps it STOPPED until a START.
+func TestProfileDriverSavedChoiceUnderTheHost(t *testing.T) {
+	root := t.TempDir()
+	saved := m28AdoptedRecord(true)
+	saved.OutputBindings = portalConfigOutputs(true)
+	if err := os.WriteFile(filepath.Join(root, portalConfigRecordFile), m28Marshal(t, saved), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := newRCtlEnv(t)
+
+	process := startProfileProcess(t, env, root, false)
+	before := process.running()
+	view := process.get()
+	requireProfileOutput(t, view, true, true, "effective", "running")
+	view = process.choose(view, false)
+	requireProfileOutput(t, view, false, true, "restart_required", "restart_required")
+	process.unchanged(before)
+	requireProfileOutput(t, process.get(), false, true, "restart_required", "restart_required")
+	view = process.choose(view, true)
+	requireProfileOutput(t, view, true, true, "effective", "running")
+	process.choose(view, false)
+	process.unchanged(before)
+	process.stop()
+	if event := <-process.factory.events; event != "stop" {
+		t.Fatalf("shutdown event = %q", event)
+	}
+
+	process = startProfileProcess(t, env, root, false)
+	view = process.get()
+	requireProfileOutput(t, view, false, false, "disabled", "not_selected")
+	process.absent()
+	requireProfileOutput(t, process.choose(view, true), true, false, "restart_required", "restart_required")
+	process.absent()
+	process.stop()
+
+	process = startProfileProcess(t, env, root, false)
+	stopped := m28WaitObserved(t, process.rctlProcess, process.id, drivermanager.ObservedStopped)
+	requireProfileOutput(t, process.get(), true, false, "withheld", "lifecycle_stopped")
+	if len(process.factory.events) != 0 {
+		t.Fatal("the stopped instance was started")
+	}
+	revision := strconv.FormatUint(uint64(stopped.DesiredRevision), 10)
+	if result := process.tool(mcp.RuntimeControlStartTool, rctlMutationArgs(process.id, revision)); result.isError {
+		t.Fatalf("START: %s %s", result.code, result.message)
+	}
+	process.running()
+	requireProfileOutput(t, process.get(), true, true, "effective", "running")
+}
+
+// On a new installation the view shows the flag's value, so saving another
+// setting keeps the driver on.
+func TestProfileDriverUnsavedChoiceFollowsTheFlag(t *testing.T) {
+	root := t.TempDir()
+	env := newRCtlEnv(t)
+
+	process := startProfileProcess(t, env, root, true)
+	process.running()
+	view := process.get()
+	requireProfileOutput(t, view, true, true, "effective", "running")
+	if view.Desired.Revision != "0" || storedProfileRecord(t, root).OutputBindings != (portalconfig.Outputs{}) {
+		t.Fatalf("a choice was saved before an edit: %+v", view.Desired)
+	}
+	record := *view.Desired
+	record.Sharing.GraphQL = true
+	view = process.config(http.MethodPut, &record, http.StatusOK)
+	requireProfileOutput(t, view, true, true, "effective", "running")
+	if got := storedProfileRecord(t, root); got.Revision != "1" || !got.Sharing.GraphQL || got.OutputBindings == (portalconfig.Outputs{}) {
+		t.Fatalf("stored record %+v", got)
+	}
+	process.stop()
+
+	process = startProfileProcess(t, env, root, false)
+	process.running()
+	requireProfileOutput(t, process.get(), true, true, "effective", "running")
+}
+
+// Turning off only the driver on a new installation with the flag on saves the
+// choice, although the stored record already holds the same bytes.
+func TestProfileDriverFirstChoiceOffIsSaved(t *testing.T) {
+	root := t.TempDir()
+	env := newRCtlEnv(t)
+
+	process := startProfileProcess(t, env, root, true)
+	before := process.running()
+	view := process.choose(process.get(), false)
+	requireProfileOutput(t, view, false, true, "restart_required", "restart_required")
+	if got := storedProfileRecord(t, root); got.Revision == "0" || got.Revision != view.Desired.Revision || got.OutputBindings != (portalconfig.Outputs{}) {
+		t.Fatalf("stored record %+v", got)
+	}
+	process.unchanged(before)
+	process.stop()
+
+	process = startProfileProcess(t, env, root, true)
+	requireProfileOutput(t, process.get(), false, false, "disabled", "not_selected")
+	process.absent()
+}
+
+// A record that did not load keeps the driver off and the view shows the error.
+// Without any record the flag decides, and the view still reports the running
+// instance.
+func TestProfileDriverRecordThatDidNotLoadStaysOff(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		record       []byte
+		code         int
+	}{
+		{name: "did not load", reason: "invalid_record", record: []byte(`{"private_marker":true}`), code: http.StatusBadRequest},
+		{name: "no record", reason: "persistence_failed", code: http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "unprovisioned")
+			if tc.record != nil {
+				root = t.TempDir()
+				if err := os.WriteFile(filepath.Join(root, portalConfigRecordFile), tc.record, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			process := startProfileProcess(t, newRCtlEnv(t), root, true)
+			running := tc.record == nil
+			if running {
+				process.running()
+			}
+			view := process.config(http.MethodGet, nil, tc.code)
+			if view.Desired != nil || view.Error == nil || view.Error.Code != tc.reason || len(view.State.Output) != 1 {
+				t.Fatalf("view = %+v", view)
+			}
+			for _, got := range view.State.Output {
+				if got.Effective != running || got.Status != "error" || got.Reason != tc.reason {
+					t.Fatalf("output = %+v, want effective %t, error/%s", got, running, tc.reason)
+				}
+			}
+			if !running {
+				process.absent()
+			}
+		})
+	}
 }

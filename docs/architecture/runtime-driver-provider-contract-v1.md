@@ -2388,14 +2388,25 @@ binds the two options of that factory as flags, `-matter-library-enabled` and
 `-matter-endpoint-store`, and does not interpret them. The `nomatter` build
 defines neither flag.
 
-- **Off.** Without `-matter-library-enabled` the factory is not registered. The
-  host catalog has no instance of the driver.
+At startup the saved Portal choice (`output_bindings.matter` of an accepted
+record, revision other than `0`) decides whether the bridge is on. Without a
+saved choice `-matter-library-enabled` decides. A record that exists but did not
+load keeps the bridge off. A change of the choice applies at the next start. See
+[Matter output choice](portal-config-sharing.md#matter-output-choice).
+
+- **Off.** The factory is not registered. The host catalog has no instance of
+  the driver, and the host deletes the lifecycle record that an earlier start
+  stored for it, unless that record holds unfinished work or recovery material.
 - **On.** The factory is registered after the other drivers, and its options
   become one more declared host instance. The host plans, starts, recovers and
   stops the bridge as it does every other instance. STOP, START and RESTART
   use the host lifecycle controls, and the desired state is in the host
   lifecycle store. A failed start leaves the instance `FAILED` under the
-  host's recovery policy. Other instances continue.
+  host's recovery policy. Other instances continue. An instance without a
+  lifecycle record on a host that has run before starts with desired state
+  `STOPPED`, as every record-less driver does, and runs after a START. This
+  covers a bridge turned on for the first time on such an installation, or
+  turned on again after a start with the bridge off.
 - **Refused.** The factory refuses options without a store directory. The
   gateway then reports a refused host instance with `CONFIG_INVALID`,
   constructs no bridge and continues with its other drivers.
@@ -2803,7 +2814,7 @@ code that is not connected to that composition stays unavailable.
 | Growatt BMS RS-485 1xSxxP ESS V2.02 | When every `growatt-bms-rs485-*` configuration value is explicit and valid, the namespace method `observe-growatt-storage` reads the battery once and publishes the accepted Storage projection. The same detached SemReg report is available through mTLS GraphQL `SemanticStorageCurrent` and the Portal Storage endpoint when those surfaces are configured. | The endpoint owns serial opening, FC03 correlation, framing, immutable request/response ADU receipts, recovery, transport generation, and close. Gateway owns exact tuple/unit admission, stable asset/source/driver identity, serialized publication, and public routing; `helianthus-modbusreg` owns the four-slice observer and decoder. The semantic path is read-only, performs no Ah-to-kWh conversion, withholds `soft_starting`, and records explicit current, operating-state, and counter-continuity loss. No TCP dependency, scan, broadcast, retry loop, write, or control is introduced. |
 | OutBack AXS status tool | The typed read and its injected-provider contract exist in `mcp`. No production provider implements it. | `uncomposed`. The tool is not registered by the gateway. No write is inferred from a decoder or fixture. |
 | Gree CAN and Growatt CAN | No production provider is composed by this gateway baseline. | `unavailable` here. Receive-only registry readiness remains native evidence, not a gateway operation or transmit grant. |
-| Matter output | The default build registers the bridge of `helianthus-matterreg` with the SemReg host when `-matter-library-enabled` is set. The bridge serves the target mappings of that module and is off by default. The `nomatter` build has no such driver. | The host owns its lifecycle, see [Driver of the build profile](#driver-of-the-build-profile). The saved operator output binding is not applied. The bridge uses development attestation: no certification or conformance claim. |
+| Matter output | The default build registers the bridge of `helianthus-matterreg` with the SemReg host when the saved Portal choice is on, or, without a saved choice, when `-matter-library-enabled` is set. The bridge serves the target mappings of that module and is off by default. The `nomatter` build has no such driver. | The host owns its lifecycle, see [Driver of the build profile](#driver-of-the-build-profile). The saved operator output binding applies at the next start. The bridge uses development attestation: no certification or conformance claim. |
 
 The exact currently registered profile-facing operation names relevant to this
 contract are:

@@ -39,7 +39,7 @@ const (
 
 var activeHeatingFactory *heating.Factory
 
-// activeProfileDriver is the enabled driver of the build profile, or nil.
+// activeProfileDriver is the driver of the build profile, or nil.
 var activeProfileDriver *profileDriver
 
 func newOwningHeatingFactory() *heating.Factory {
@@ -261,7 +261,7 @@ func gatewayDriverFactories() []driver.Factory {
 	if factory := heatingFactory(); factory != nil {
 		factories = append(factories, factory)
 	}
-	if profile := activeProfileDriver; profile != nil {
+	if profile := activeProfileDriver; profile != nil && profile.registered {
 		factories = append(factories, profile.factory)
 	}
 	return factories
