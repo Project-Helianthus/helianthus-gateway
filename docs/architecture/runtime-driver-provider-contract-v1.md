@@ -87,7 +87,7 @@ Gateway source:
 [public runtime repository](https://github.com/Project-Helianthus/helianthus-gateway/tree/main).
 
 Program source:
-[software 0.7 guide](https://github.com/Project-Helianthus/helianthus-execution-plans/tree/main/software-stabilization-07-08.implementing).
+[release Project](https://github.com/orgs/Project-Helianthus/projects/2).
 Historical review coordinates remain in the linked issue and PR records.
 
 ## 1. Decision and boundary
@@ -3301,3 +3301,10 @@ another instance's source. A configured EMMA endpoint also reaches the driver,
 which decides its admission; the gateway withholds no endpoint family.
 See [Huawei composition](managed-sidecar-composition.md) for the public native
 and semantic companions, deterministic asset derivation and offline gate.
+
+## Installation writes
+
+A write to an installation needs an action that the driver admits and a current
+authorization. The driver says which commands it never offers. For the service
+that this Portal page shows, see
+[Install-Writes Non-Exposure](https://github.com/Project-Helianthus/helianthus-docs-ebus/blob/main/architecture/protocol-routing-vaillant-b503.md#9-install-writes-non-exposure-v1-invariant).
