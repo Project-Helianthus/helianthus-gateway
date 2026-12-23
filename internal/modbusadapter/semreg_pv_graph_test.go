@@ -61,7 +61,7 @@ func TestSemRegPVGraphPublishesSingleDeviceResourcesAndWithholdsMultiDeviceChain
 		if capability.Admitted() {
 			wantOutcome = SunSpecQualificationStop
 		}
-		if result.Outcome != wantOutcome || result.CapabilityID != capability.ProfileID() || result.CapabilityReason != capability.Reason() || result.SampleID != "" || result.ObservationCount != 0 || result.FlavorID != "" || len(result.Chain.RawWords()) != 0 || len(result.Chain.Occurrences()) != 0 {
+		if result.Outcome != wantOutcome || result.CapabilityID != capability.ProfileID() || result.CapabilityReason != capability.Reason() || result.SampleID != "" || result.ObservationCount != 0 || len(result.Chain.RawWords()) != 0 || len(result.Chain.Occurrences()) != 0 {
 			t.Fatalf("native posture = %#v, capability admitted=%v reason=%s", result, capability.Admitted(), capability.Reason())
 		}
 		rawAfter := snapshot.RawWords()

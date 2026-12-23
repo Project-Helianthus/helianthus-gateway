@@ -38,27 +38,14 @@ type SunSpecPollIdentity struct {
 	DeadlineIdentity uint64
 }
 
-// SunSpecFlavorEvaluation is one registry flavor decision: the flavor ID and
-// why that flavor matched or was rejected. It carries no device evidence.
-type SunSpecFlavorEvaluation struct {
-	FlavorID string
-	Reason   fronius.SunSpecFroniusFlavorReason
-}
-
 type SunSpecQualificationResult struct {
 	Outcome          SunSpecQualificationOutcome
 	CapabilityID     string
 	CapabilityReason sunspec.CapabilityReason
-	FlavorID         string
-	FlavorReason     fronius.SunSpecFroniusFlavorReason
-	// FlavorEvaluations lists every registry flavor decision in registry order
-	// once the capability is admitted, so a refusal stays diagnosable when the
-	// flavors reject for different reasons. FlavorReason stays the single
-	// reason shared by all of them, or empty when they differ.
-	FlavorEvaluations []SunSpecFlavorEvaluation
-	ObservationCount  int
-	SampleID          string
-	Chain             sunspec.ChainSnapshot
+	SupportReason    fronius.SunSpecFroniusReason
+	ObservationCount int
+	SampleID         string
+	Chain            sunspec.ChainSnapshot
 	// SemanticWithhold is the reason semantic publication was withheld.
 	// Empty means this result did not withhold a publication. The
 	// qualification posture and the chain result stay unchanged.
@@ -66,7 +53,7 @@ type SunSpecQualificationResult struct {
 }
 
 // SunSpecProducer owns bounded acquisition and delegates all model, capability,
-// and vendor-flavor decisions to helianthus-modbusreg.
+// and Fronius support decisions to helianthus-modbusreg.
 type SunSpecProducer struct {
 	adapter  *Adapter
 	config   SunSpecProducerConfig
@@ -223,9 +210,10 @@ func (source sunSpecSourceView) snapshot() (modbusreg.LogicalViewSnapshot, error
 }
 
 func (producer *SunSpecProducer) classify(identity SunSpecPollIdentity, snapshot sunspec.ChainSnapshot, retainEvidence bool) SunSpecQualificationResult {
-	capability := producer.registry.EvaluateThreePhaseMonitoring(snapshot)
+	decision := fronius.EvaluateSunSpec(producer.registry, snapshot)
+	capability := decision.Capability()
 	result := SunSpecQualificationResult{
-		CapabilityID: capability.ProfileID(), CapabilityReason: capability.Reason(),
+		CapabilityID: capability.ProfileID(), CapabilityReason: capability.Reason(), SupportReason: decision.Reason(),
 	}
 	// More than one Common occurrence is a multi-device chain. No semantic
 	// fact, service, capability or resource of any segment is published,
@@ -244,49 +232,34 @@ func (producer *SunSpecProducer) classify(identity SunSpecPollIdentity, snapshot
 		return result
 	}
 
-	selection := fronius.SelectObservedFlavor(producer.registry, snapshot)
-	result.FlavorEvaluations = sunSpecFlavorEvaluations(selection.Evaluations())
-	if selection.Matched() {
-		flavor, ok := selection.Decision()
-		if !ok || selection.Reason() != fronius.SunSpecFroniusFlavorSelectionReasonMatched ||
-			!flavor.Matched() || flavor.Reason() != fronius.SunSpecFroniusFlavorReasonMatched {
-			result.Outcome = SunSpecQualificationStop
-			return result
-		}
-		if result.SemanticWithhold != "" {
-			result.Outcome = SunSpecQualificationStop
-			return result
-		}
-		observation, err := fronius.NewSunSpecQualificationObservation(producer.registry, snapshot)
-		if err != nil {
-			result.Outcome = SunSpecQualificationStop
-			return result
-		}
-		if retainEvidence {
-			if err := producer.adapter.RecordSunSpecQualificationObservation(observation); err != nil {
-				result.Outcome = SunSpecQualificationStop
-				return result
-			}
-		} else if err := producer.adapter.RecordSunSpecCurrentObservation(observation); err != nil {
-			result.Outcome = SunSpecQualificationStop
-			return result
-		}
-		result.FlavorID, result.FlavorReason = flavor.FlavorID(), flavor.Reason()
-		result.Outcome = SunSpecQualificationGO
-		result.SampleID = observation.SampleID()
-		if retainEvidence {
-			result.ObservationCount = 1
-		}
-		result.Chain = snapshot
+	if result.SemanticWithhold != "" {
+		result.Outcome = SunSpecQualificationStop
 		return result
 	}
-	switch selection.Reason() {
-	case fronius.SunSpecFroniusFlavorSelectionReasonNoMatch:
+	if !decision.Matched() {
 		result.Outcome = SunSpecQualificationNoGo
-		result.FlavorReason = commonRejectedFroniusFlavorReason(selection.Evaluations())
-	default:
-		result.Outcome = SunSpecQualificationStop
+		return result
 	}
+	observation, err := fronius.NewSunSpecQualificationObservation(producer.registry, snapshot)
+	if err != nil {
+		result.Outcome = SunSpecQualificationStop
+		return result
+	}
+	if retainEvidence {
+		err = producer.adapter.RecordSunSpecQualificationObservation(observation)
+	} else {
+		err = producer.adapter.RecordSunSpecCurrentObservation(observation)
+	}
+	if err != nil {
+		result.Outcome = SunSpecQualificationStop
+		return result
+	}
+	result.Outcome = SunSpecQualificationGO
+	result.SampleID = observation.SampleID()
+	if retainEvidence {
+		result.ObservationCount = 1
+	}
+	result.Chain = snapshot
 	return result
 }
 
@@ -298,28 +271,4 @@ func sunSpecCommonCount(snapshot sunspec.ChainSnapshot) int {
 		}
 	}
 	return count
-}
-
-func sunSpecFlavorEvaluations(evaluations []fronius.SunSpecFroniusFlavorDecision) []SunSpecFlavorEvaluation {
-	if len(evaluations) == 0 {
-		return nil
-	}
-	out := make([]SunSpecFlavorEvaluation, len(evaluations))
-	for index, evaluation := range evaluations {
-		out[index] = SunSpecFlavorEvaluation{FlavorID: evaluation.FlavorID(), Reason: evaluation.Reason()}
-	}
-	return out
-}
-
-func commonRejectedFroniusFlavorReason(evaluations []fronius.SunSpecFroniusFlavorDecision) fronius.SunSpecFroniusFlavorReason {
-	if len(evaluations) == 0 || evaluations[0].Matched() {
-		return ""
-	}
-	reason := evaluations[0].Reason()
-	for _, evaluation := range evaluations[1:] {
-		if evaluation.Matched() || evaluation.Reason() != reason {
-			return ""
-		}
-	}
-	return reason
 }

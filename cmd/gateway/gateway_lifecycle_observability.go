@@ -103,15 +103,13 @@ func (selection startupSourceSelection) emitFinalArtifact() {
 
 // wireSemanticMetricsProvider installs the SemReg metrics provider before the
 // HTTP control plane starts when a Modbus, Growatt or EVSE domain is
-// configured. The callback reaches only immutable SemReg current views; it
-// cannot invoke the Growatt observe/publish path or any native transport
-// operation.
-func wireSemanticMetricsProvider(busObservability *gatewaycore.BusObservabilityStore, cfg gatewaycore.Config, bindings *managedSidecarBindings, teslaHSCRetained *teslaHSCRetainedOwner) {
+// configured. The callback reads only the published host cut; it cannot start
+// an acquisition, a publication or any native transport operation. The scrape
+// takes its own instant before the cut, so the callback does not evaluate at it.
+func wireSemanticMetricsProvider(busObservability *gatewaycore.BusObservabilityStore, cfg gatewaycore.Config, bindings *managedSidecarBindings) {
 	if busObservability != nil && (cfg.ModbusTCPConfig.Enabled || cfg.ModbusTCPConfig.GrowattBMSRS485.Enabled || cfg.PrometheusEVSEEnabled) {
-		busObservability.SetSemanticMetricsProvider(func(at time.Time) []gatewaycore.SemanticMetricsDomain {
-			// The Tesla owner supplies only its detached retained publication. It
-			// cannot acquire, publish, or execute a native operation from a scrape.
-			return bindings.semanticMetrics(cfg, teslaHSCRetained, at)
+		busObservability.SetSemanticMetricsProvider(func(time.Time) []gatewaycore.SemanticMetricsDomain {
+			return bindings.semanticMetrics(cfg)
 		})
 	}
 }

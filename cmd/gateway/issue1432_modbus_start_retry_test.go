@@ -4,178 +4,189 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log"
-	"net"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/modbusadapter"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
-	modbus "github.com/Project-Helianthus/helianthus-modbus"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 )
 
-// issue1432Runtime is a fake native driver whose first failures starts fail,
-// as an endpoint that is not up yet. A negative count fails every start.
-type issue1432Runtime struct {
-	failures   atomic.Int32
-	starts     atomic.Int32
-	generation atomic.Uint64
-	running    atomic.Bool
+const (
+	issue1432ID   = managedSunSpecID
+	issue1432Name = string(issue1432ID)
+	issue1432Roof = issue1432ID + ".roof"
+)
+
+// issue1432Host is a synthetic host catalog: it holds one status per instance
+// and answers the RESTART decisions of the retry supervisor.
+type issue1432Host struct {
+	mu       sync.Mutex
+	statuses map[life.Ref]life.Status
+	changed  chan struct{}
+	decided  []string
+	refusal  error
+	onDecide func(*life.Status)
 }
 
-func (r *issue1432Runtime) Start(context.Context) (uint64, error) {
-	r.starts.Add(1)
-	if n := r.failures.Load(); n != 0 {
-		if n > 0 {
-			r.failures.Add(-1)
-		}
-		return 0, errors.New("synthetic endpoint offline")
+func newIssue1432Host(ids ...runtimecontrol.DriverID) (*issue1432Host, *declaredInstanceSnapshots) {
+	h := &issue1432Host{statuses: map[life.Ref]life.Status{}, changed: make(chan struct{})}
+	refs := map[runtimecontrol.DriverID]life.Ref{}
+	for _, id := range ids {
+		ref := hostInstanceRef(gatewayHostInstance{Kind: managedHostKind(), Instance: string(id)})
+		refs[id] = ref
+		h.statuses[ref] = life.Status{Enabled: true, DesiredState: life.DesiredRunning, DesiredRevision: 1, ObservedState: life.ObservedFailed, Reason: life.ReasonProviderUnavailable}
 	}
-	r.running.Store(true)
-	return r.generation.Add(1), nil
-}
-func (r *issue1432Runtime) Stop(context.Context) error { r.running.Store(false); return nil }
-func (r *issue1432Runtime) Replace(ctx context.Context) (uint64, error) {
-	_ = r.Stop(ctx)
-	return r.Start(ctx)
-}
-func (r *issue1432Runtime) Generation() uint64    { return r.generation.Load() }
-func (r *issue1432Runtime) Revision() uint64      { return r.generation.Load() }
-func (*issue1432Runtime) SafetyQuarantined() bool { return false }
-
-// issue1432Compose replaces every sidecar adapter with a fake runtime, all
-// enabled; failures[id] sets that driver's initial failed starts.
-func issue1432Compose(t *testing.T, policy modbusStartRetryPolicy, failures map[runtimecontrol.DriverID]int32) map[runtimecontrol.DriverID]*issue1432Runtime {
-	t.Helper()
-	originalDescriptors, originalPolicy := gatewayManagedSidecarDescriptorsFor, gatewayModbusStartRetryPolicy
-	t.Cleanup(func() {
-		gatewayManagedSidecarDescriptorsFor, gatewayModbusStartRetryPolicy = originalDescriptors, originalPolicy
-	})
-	gatewayModbusStartRetryPolicy = policy
-	runtimes := map[runtimecontrol.DriverID]*issue1432Runtime{}
-	for _, id := range []runtimecontrol.DriverID{managedSunSpecID, managedGrowattID} {
-		runtimes[id] = &issue1432Runtime{}
-		runtimes[id].failures.Store(failures[id])
-	}
-	gatewayManagedSidecarDescriptorsFor = func(descriptors []runtimecontrol.Descriptor) []runtimecontrol.Descriptor {
-		for i := range descriptors {
-			id := descriptors[i].DriverID
-			descriptors[i].Disposition = runtimecontrol.DispositionEnabled
-			descriptors[i].Adapter = runtimecontrol.NewAdapter(func(context.Context, runtimecontrol.Construction) (*issue1432Runtime, error) {
-				return runtimes[id], nil
-			})
-		}
-		return descriptors
-	}
-	return runtimes
-}
-
-// issue1432Await waits for a status of id that satisfies want.
-func issue1432Await(t *testing.T, service *runtimecontrol.Service, id runtimecontrol.DriverID, want func(runtimecontrol.DriverStatus) bool) runtimecontrol.DriverStatus {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), rctlBound)
-	defer cancel()
-	for {
-		changed := service.EventNotify()
-		status, err := service.Get(id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want(status) {
-			return status
-		}
-		select {
-		case <-changed:
-		case <-ctx.Done():
-			t.Fatalf("%s: condition not reached; last %+v", id, status)
-		}
+	return h, &declaredInstanceSnapshots{refs: refs,
+		snapshot: func(ref life.Ref) (life.Status, error) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			status, ok := h.statuses[ref]
+			if !ok {
+				return life.Status{}, errors.New("unknown instance")
+			}
+			return status, nil
+		},
+		watch: func() (life.Catalog, <-chan struct{}) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			return life.Catalog{}, h.changed
+		},
+		setDesired: func(_ context.Context, ref life.Ref, method life.Method, expected life.DesiredRevision) (life.DesiredView, error) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			h.decided = append(h.decided, fmt.Sprintf("%s %s %d", ref.Instance, method, expected))
+			if h.refusal != nil {
+				return life.DesiredView{}, h.refusal
+			}
+			status := h.statuses[ref]
+			status.DesiredRevision++
+			if h.onDecide != nil {
+				h.onDecide(&status)
+			}
+			h.statuses[ref] = status
+			close(h.changed)
+			h.changed = make(chan struct{})
+			return life.DesiredView{DesiredState: status.DesiredState, DesiredRevision: status.DesiredRevision}, nil
+		},
 	}
 }
 
-// A Modbus driver whose endpoint comes up after the gateway recovers without
-// an operator: each failed START is re-issued after the bounded backoff, the
-// retries advance the desired revision and are logged, and the sibling that
+func (h *issue1432Host) set(id runtimecontrol.DriverID, mutate func(*life.Status)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ref := hostInstanceRef(gatewayHostInstance{Kind: managedHostKind(), Instance: string(id)})
+	status := h.statuses[ref]
+	mutate(&status)
+	h.statuses[ref] = status
+}
+
+func (h *issue1432Host) decisions() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.decided)
+}
+
+// issue1432Retry is a supervisor stepped by hand at an injected time.
+func issue1432Retry(declarations *declaredInstanceSnapshots, policy modbusStartRetryPolicy, now *time.Time) *modbusStartRetry {
+	retry := &modbusStartRetry{declarations: declarations, policy: policy, now: func() time.Time { return *now }, drivers: map[runtimecontrol.DriverID]*modbusStartRetryDriver{}}
+	for id := range declarations.refs {
+		retry.drivers[id] = &modbusStartRetryDriver{}
+	}
+	return retry
+}
+
+// A Modbus endpoint that comes up after the gateway is reached without an
+// operator: each failed START is re-issued after the bounded backoff, the
+// retries advance the desired revision and are logged, and the instance that
 // started at once is never restarted.
 func TestIssue1432FailedModbusStartRecoversAfterBackoff(t *testing.T) {
 	logs := captureIssue1367Logs(t)
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Log(logs.text())
-		}
+	original := gatewayModbusStartRetryPolicy
+	t.Cleanup(func() { gatewayModbusStartRetryPolicy = original })
+	gatewayModbusStartRetryPolicy = modbusStartRetryPolicy{Initial: 20 * time.Millisecond, Max: 40 * time.Millisecond}
+	h08FakeSiblings(t)
+	late, up := h08OfflineAddress(t), h08ServePeer(t, "127.0.0.1:0")
+	env := newRCtlEnv(t)
+	process := env.start(rctlProcessOptions{config: func(cfg *ebusgateway.Config) {
+		cfg.ModbusTCPConfig = h08V2(
+			ebusgateway.ModbusTCPEndpointConfig{Label: "default", Family: "sunspec", Endpoint: "tcp://" + late, Pacing: h08Pacing()},
+			ebusgateway.ModbusTCPEndpointConfig{Label: "roof", Family: "sunspec", Endpoint: up.endpoint(), Pacing: h08Pacing()},
+		)
+	}})
+	env.waitFor("three retries", func() bool { return strings.Contains(logs.text(), "attempt=3 delay=40ms") })
+	h08ServePeer(t, late)
+	h08AwaitStates(t, process, map[runtimecontrol.DriverID]drivermanager.ObservedState{
+		issue1432ID: drivermanager.ObservedRunning, issue1432Roof: drivermanager.ObservedRunning,
 	})
-	natives := issue1432Compose(t, modbusStartRetryPolicy{Initial: 20 * time.Millisecond, Max: 40 * time.Millisecond}, map[runtimecontrol.DriverID]int32{managedSunSpecID: 3})
-	process := newRCtlEnv(t).start(rctlProcessOptions{})
-	service := process.control.Service()
-	running := issue1432Await(t, service, managedSunSpecID, func(s runtimecontrol.DriverStatus) bool {
-		return s.ObservedState == drivermanager.ObservedRunning
-	})
-	if got := natives[managedSunSpecID].starts.Load(); got != 4 || !natives[managedSunSpecID].running.Load() {
-		t.Fatalf("starts=%d running=%v, want 4 starts and running", got, natives[managedSunSpecID].running.Load())
-	}
-	// The boot START is revision 1 at most; three accepted RESTARTs follow.
+	running, sibling := h08Status(t, process, issue1432ID), h08Status(t, process, issue1432Roof)
 	if running.DesiredRevision < 4 || running.DesiredState != runtimecontrol.DesiredRunning {
 		t.Fatalf("retries not visible in the control view: %+v", running)
 	}
-	text := logs.text()
+	if up.accepted.Load() != 1 {
+		t.Fatalf("sibling restarted: %+v connections=%d", sibling, up.accepted.Load())
+	}
 	for attempt, delay := range []string{"20ms", "40ms", "40ms"} {
-		line := "Modbus driver start failed; retrying driver=modbus.sunspec reason=PROVIDER_UNAVAILABLE attempt=" + string(rune('1'+attempt)) + " delay=" + delay
-		if !strings.Contains(text, line) {
-			t.Fatalf("missing log line %q in:\n%s", line, text)
+		line := fmt.Sprintf("Modbus driver start failed; retrying driver=%s reason=INTERNAL_ERROR attempt=%d delay=%s", issue1432Name, attempt+1, delay)
+		if !strings.Contains(logs.text(), line) {
+			t.Fatalf("missing log line %q in:\n%s", line, logs.text())
 		}
 	}
-	if strings.Contains(text, "attempt=4") {
-		t.Fatal("a retry was scheduled after RUNNING")
-	}
-	for _, id := range []runtimecontrol.DriverID{managedGrowattID} {
-		if natives[id].starts.Load() != 1 {
-			t.Fatalf("sibling %s restarted: starts=%d", id, natives[id].starts.Load())
-		}
-	}
+	process.stop()
 }
 
-// An operator STOP during the backoff cancels the scheduled retry: the
-// driver stays STOPPED and no further start reaches the native driver.
+// An operator STOP during the backoff cancels the scheduled retry.
 func TestIssue1432StopCancelsScheduledRetry(t *testing.T) {
-	natives := issue1432Compose(t, modbusStartRetryPolicy{Initial: 300 * time.Millisecond, Max: 300 * time.Millisecond}, map[runtimecontrol.DriverID]int32{managedGrowattID: -1})
-	process := newRCtlEnv(t).start(rctlProcessOptions{})
-	service := process.control.Service()
-	failed := issue1432Await(t, service, managedGrowattID, func(s runtimecontrol.DriverStatus) bool {
-		return s.ObservedState == drivermanager.ObservedFailed
-	})
-	ctx, cancel := context.WithTimeout(context.Background(), rctlBound)
-	defer cancel()
-	if _, err := service.Decide(ctx, runtimecontrol.MethodStop, runtimecontrol.Request{DriverID: managedGrowattID, ExpectedRevision: failed.DesiredRevision}); err != nil {
-		t.Fatal(err)
+	host, declarations := newIssue1432Host(issue1432ID)
+	now := time.Unix(100, 0)
+	retry := issue1432Retry(declarations, modbusStartRetryPolicy{Initial: time.Second, Max: 8 * time.Second}, &now)
+	if next := retry.step(context.Background()); !next.Equal(now.Add(time.Second)) {
+		t.Fatalf("next = %v", next)
 	}
-	stopped := issue1432Await(t, service, managedGrowattID, func(s runtimecontrol.DriverStatus) bool {
-		return s.DesiredState == runtimecontrol.DesiredStopped && s.ObservedState == drivermanager.ObservedStopped
+	host.set(issue1432ID, func(s *life.Status) {
+		s.DesiredState, s.DesiredRevision, s.ObservedState = life.DesiredStopped, 2, life.ObservedStopped
 	})
-	starts := natives[managedGrowattID].starts.Load()
-	time.Sleep(3 * 300 * time.Millisecond)
-	after, err := service.Get(managedGrowattID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := natives[managedGrowattID].starts.Load(); got != starts || after.DesiredRevision != stopped.DesiredRevision || after.DesiredState != runtimecontrol.DesiredStopped {
-		t.Fatalf("retry ran after STOP: starts %d -> %d, view %+v", starts, got, after)
+	now = now.Add(time.Hour)
+	if next := retry.step(context.Background()); !next.IsZero() || len(host.decisions()) != 0 || *retry.drivers[issue1432ID] != (modbusStartRetryDriver{}) {
+		t.Fatalf("retry after STOP: next=%v decisions=%v", next, host.decisions())
 	}
 }
 
-// Closing admission joins the supervisor; no retry is decided afterwards.
+// Closing the supervisor joins it; no retry is decided afterwards.
+func TestIssue1432CloseEndsRetries(t *testing.T) {
+	host, declarations := newIssue1432Host(issue1432ID)
+	retry := startModbusStartRetry(declarations, []runtimecontrol.DriverID{issue1432ID}, modbusStartRetryPolicy{Initial: time.Millisecond, Max: time.Millisecond})
+	m06Wait(t, func() bool { return len(host.decisions()) >= 2 })
+	retry.Close()
+	select {
+	case <-retry.done:
+	default:
+		t.Fatal("supervisor still running after Close")
+	}
+	decided := len(host.decisions())
+	time.Sleep(20 * time.Millisecond)
+	if got := len(host.decisions()); got != decided {
+		t.Fatalf("decision after Close: %d -> %d", decided, got)
+	}
+}
+
+// Closing admission closes the supervisor of the composed process.
 func TestIssue1432CloseAdmissionEndsRetries(t *testing.T) {
-	natives := issue1432Compose(t, modbusStartRetryPolicy{Initial: 50 * time.Millisecond, Max: 50 * time.Millisecond}, map[runtimecontrol.DriverID]int32{managedSunSpecID: -1})
-	process := newRCtlEnv(t).start(rctlProcessOptions{})
-	issue1432Await(t, process.control.Service(), managedSunSpecID, func(s runtimecontrol.DriverStatus) bool {
-		return s.ObservedState == drivermanager.ObservedFailed
-	})
+	h08FakeSiblings(t)
+	offline := h08OfflineAddress(t)
+	process := newRCtlEnv(t).start(rctlProcessOptions{config: func(cfg *ebusgateway.Config) {
+		cfg.ModbusTCPConfig = ebusgateway.ModbusTCPConfig{Enabled: true, Endpoint: "tcp://" + offline, DialTimeout: time.Second}
+	}})
+	h08AwaitStates(t, process, map[runtimecontrol.DriverID]drivermanager.ObservedState{issue1432ID: drivermanager.ObservedFailed})
+	if process.control.modbusRetry == nil {
+		t.Fatal("no supervisor composed")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), rctlBound)
 	defer cancel()
 	if err := process.control.CloseAdmission(ctx); err != nil {
@@ -186,11 +197,7 @@ func TestIssue1432CloseAdmissionEndsRetries(t *testing.T) {
 	default:
 		t.Fatal("supervisor still running after CloseAdmission")
 	}
-	starts := natives[managedSunSpecID].starts.Load()
-	time.Sleep(4 * 50 * time.Millisecond)
-	if got := natives[managedSunSpecID].starts.Load(); got != starts {
-		t.Fatalf("start after CloseAdmission: %d -> %d", starts, got)
-	}
+	process.stop()
 }
 
 func TestIssue1432BackoffDoublesToBound(t *testing.T) {
@@ -216,7 +223,7 @@ func TestIssue1432RetryableStatusVariesEveryField(t *testing.T) {
 	if !modbusStartRetryable(base) {
 		t.Fatal("base status not retryable")
 	}
-	for _, reason := range []drivermanager.ReasonCode{drivermanager.ReasonDependencyUnavailable, drivermanager.ReasonRuntimeNotReady, drivermanager.ReasonRetryExhausted} {
+	for _, reason := range []drivermanager.ReasonCode{drivermanager.ReasonDependencyUnavailable, drivermanager.ReasonRuntimeNotReady, drivermanager.ReasonRetryExhausted, drivermanager.ReasonInternalError} {
 		s := base
 		s.Reason = reason
 		if !modbusStartRetryable(s) {
@@ -230,7 +237,6 @@ func TestIssue1432RetryableStatusVariesEveryField(t *testing.T) {
 		"observed backoff": func(s *runtimecontrol.DriverStatus) { s.ObservedState = drivermanager.ObservedBackoff },
 		"quarantined":      func(s *runtimecontrol.DriverStatus) { s.SafetyQuarantined = true },
 		"config invalid":   func(s *runtimecontrol.DriverStatus) { s.Reason = drivermanager.ReasonConfigInvalid },
-		"internal error":   func(s *runtimecontrol.DriverStatus) { s.Reason = drivermanager.ReasonInternalError },
 		"close unconfirmed": func(s *runtimecontrol.DriverStatus) {
 			s.Reason = drivermanager.ReasonCloseUnconfirmed
 		},
@@ -244,25 +250,107 @@ func TestIssue1432RetryableStatusVariesEveryField(t *testing.T) {
 	}
 }
 
-// The supervised set is the composed Modbus drivers only: the peer keeps its
-// own policy, and a withheld Modbus driver is never supervised.
-func TestIssue1432SupervisesComposedModbusDriversOnly(t *testing.T) {
-	issue1432Compose(t, gatewayModbusStartRetryPolicy, nil)
+// The supervised set is the configured Modbus TCP records and the battery. The
+// charger is not in it, and a record the Portal selection disabled or withheld
+// is never supervised.
+func TestIssue1432SupervisesConfiguredEndpointsOnly(t *testing.T) {
 	cfg := ebusgateway.DefaultConfig()
-	cfg.ModbusTCPConfig = ebusgateway.ModbusTCPConfig{Enabled: true, Endpoint: "tcp://fixture.invalid:502", DialTimeout: time.Second}
+	cfg.ModbusTCPConfig = h08V2(
+		ebusgateway.ModbusTCPEndpointConfig{Label: "default", Family: "sunspec", Endpoint: h08EndpointA},
+		ebusgateway.ModbusTCPEndpointConfig{Label: "roof", Family: "sunspec", Endpoint: h08EndpointB},
+	)
+	cfg.ModbusTCPConfig = withSerialBlocks(cfg.ModbusTCPConfig)
 	sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), rctlGUID, nil, nil)
-	ids := sidecars.modbusStartRetryIDs()
-	slices.Sort(ids)
-	if want := []runtimecontrol.DriverID{managedGrowattID, managedSunSpecID}; !slices.Equal(ids, want) {
-		t.Fatalf("supervised %v, want %v", ids, want)
+	if ids := sidecars.lateStarts(); !slices.Equal(ids, []runtimecontrol.DriverID{issue1432ID, issue1432Roof, managedGrowattID}) {
+		t.Fatalf("supervised %v", ids)
 	}
-	for _, s := range sidecars.entries {
-		if s.descriptor.DriverID == managedSunSpecID {
-			s.withheld = errModbusTCPFamilyNotAdmitted
+	for name, tc := range map[string]struct {
+		selected *gatewayPortalConfigRuntime
+		want     []runtimecontrol.DriverID
+	}{
+		"disabled": {&gatewayPortalConfigRuntime{adopted: true, applied: map[runtimecontrol.DriverID]portalConfigApplication{}, selected: map[runtimecontrol.DriverID]bool{issue1432ID: false, issue1432Roof: false}}, []runtimecontrol.DriverID{managedGrowattID}},
+		"withheld": {&gatewayPortalConfigRuntime{failClosed: true, applied: map[runtimecontrol.DriverID]portalConfigApplication{}}, nil},
+	} {
+		sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), rctlGUID, nil, tc.selected)
+		if ids := sidecars.lateStarts(); !slices.Equal(ids, tc.want) {
+			t.Fatalf("%s record: supervised %v", name, ids)
 		}
 	}
-	if ids := sidecars.modbusStartRetryIDs(); !slices.Equal(ids, []runtimecontrol.DriverID{managedGrowattID}) {
-		t.Fatalf("withheld driver supervised: %v", ids)
+}
+
+// A scheduled retry that belongs to an older desired revision is replaced, so
+// the failure standing in the catalog is retried.
+func TestIssue1432StaleScheduledRevisionIsReplaced(t *testing.T) {
+	host, declarations := newIssue1432Host(issue1432ID)
+	now := time.Unix(100, 0)
+	retry := issue1432Retry(declarations, modbusStartRetryPolicy{Initial: time.Second, Max: 8 * time.Second}, &now)
+	retry.step(context.Background())
+	host.set(issue1432ID, func(s *life.Status) { s.DesiredRevision = 7 })
+	if next := retry.step(context.Background()); !next.Equal(now.Add(2 * time.Second)) {
+		t.Fatalf("next = %v; want the second delay", next)
+	}
+	now = now.Add(2 * time.Second)
+	retry.step(context.Background())
+	if want := []string{issue1432Name + " RESTART 7"}; !slices.Equal(host.decisions(), want) {
+		t.Fatalf("decisions = %v; want %v", host.decisions(), want)
+	}
+}
+
+// A failure a later attempt cannot cure cancels the scheduled retry.
+func TestIssue1432PermanentFailureCancelsScheduledRetry(t *testing.T) {
+	for name, mutate := range map[string]func(*life.Status){
+		"configuration": func(s *life.Status) { s.Reason = life.ReasonConfigInvalid },
+		"quarantine":    func(s *life.Status) { s.SafetyQuarantined = true },
+	} {
+		host, declarations := newIssue1432Host(issue1432ID)
+		now := time.Unix(100, 0)
+		retry := issue1432Retry(declarations, modbusStartRetryPolicy{Initial: time.Second, Max: 8 * time.Second}, &now)
+		retry.step(context.Background())
+		host.set(issue1432ID, mutate)
+		now = now.Add(time.Hour)
+		if next := retry.step(context.Background()); !next.IsZero() || len(host.decisions()) != 0 {
+			t.Fatalf("%s: next=%v decisions=%v", name, next, host.decisions())
+		}
+	}
+}
+
+// A transient refusal retries the same failed START. It must not advance the
+// failure series or its backoff; a refusal that is final ends the series.
+func TestIssue1432BusyDecisionKeepsFailedStartCount(t *testing.T) {
+	ctx := context.Background()
+	host, declarations := newIssue1432Host(issue1432ID)
+	host.onDecide = func(s *life.Status) { s.ObservedState, s.Reason = life.ObservedRunning, "" }
+	host.refusal = &life.Refusal{Code: life.RefusalTransitionBusy, Row: 8, Reason: "terminal work slot is being pruned"}
+	now := time.Unix(100, 0)
+	retry := issue1432Retry(declarations, modbusStartRetryPolicy{Initial: time.Second, Max: 8 * time.Second}, &now)
+	next := retry.step(ctx)
+	state := retry.drivers[issue1432ID]
+	for i := 0; i < 2; i++ {
+		now = next
+		next = retry.step(ctx)
+		if state.attempts != 1 || state.revision != 1 || !next.Equal(now.Add(time.Second)) {
+			t.Fatalf("busy decision counted as another failed START: %+v next=%v", *state, next)
+		}
+	}
+	host.refusal = nil
+	now = next
+	if next := retry.step(ctx); !next.IsZero() {
+		t.Fatalf("accepted decision left a scheduled retry: %v", next)
+	}
+	if next := retry.step(ctx); !next.IsZero() || *state != (modbusStartRetryDriver{}) {
+		t.Fatalf("retry continued after RUNNING: %+v next=%v", *state, next)
+	}
+	restart := issue1432Name + " RESTART 1"
+	if want := []string{restart, restart, restart}; !slices.Equal(host.decisions(), want) {
+		t.Fatalf("decisions = %v; want %v", host.decisions(), want)
+	}
+
+	host, declarations = newIssue1432Host(issue1432ID)
+	host.refusal = &life.Refusal{Code: life.RefusalFailedPrecondition, Row: 7, Reason: "quarantine or unresolved recovery blocks admission"}
+	retry = issue1432Retry(declarations, modbusStartRetryPolicy{Initial: time.Second, Max: 8 * time.Second}, &now)
+	now = retry.step(ctx)
+	if next := retry.step(ctx); !next.IsZero() || len(host.decisions()) != 1 {
+		t.Fatalf("final refusal rescheduled: next=%v decisions=%v", next, host.decisions())
 	}
 }
 
@@ -270,7 +358,7 @@ func TestIssue1432SupervisesComposedModbusDriversOnly(t *testing.T) {
 // epoch of a later decision; every other variation of the correlation, and a
 // START that has not completed or did not fail, is refused.
 func TestIssue1432SupersedesFailedVariesEveryField(t *testing.T) {
-	failed := runtimecontrol.LifecycleCorrelation{DriverID: managedSunSpecID, SourceID: "modbus.sunspec:fixture", Epoch: "fixture.modbus.sunspec.1", Generation: 2, Sequence: 3}
+	failed := runtimecontrol.LifecycleCorrelation{DriverID: issue1432ID, SourceID: "source:fixture", Epoch: "epoch:fixture-1", Generation: 2, Sequence: 3}
 	sidecar := func(done, failedStart bool) *managedSidecar {
 		s := &managedSidecar{key: failed, started: make(chan struct{})}
 		if done {
@@ -290,14 +378,14 @@ func TestIssue1432SupersedesFailedVariesEveryField(t *testing.T) {
 		{"same generation, same epoch", func(*runtimecontrol.LifecycleCorrelation) {}, false},
 		{"earlier generation, same epoch", func(c *runtimecontrol.LifecycleCorrelation) { c.Generation = 1 }, false},
 		{"new epoch, later sequence", func(c *runtimecontrol.LifecycleCorrelation) {
-			c.Epoch, c.Generation, c.Sequence = "fixture.modbus.sunspec.2", 1, 4
+			c.Epoch, c.Generation, c.Sequence = "epoch:fixture-2", 1, 4
 		}, true},
-		{"new epoch, same sequence", func(c *runtimecontrol.LifecycleCorrelation) { c.Epoch, c.Generation = "fixture.modbus.sunspec.2", 1 }, false},
+		{"new epoch, same sequence", func(c *runtimecontrol.LifecycleCorrelation) { c.Epoch, c.Generation = "epoch:fixture-2", 1 }, false},
 		{"new epoch, earlier sequence", func(c *runtimecontrol.LifecycleCorrelation) {
-			c.Epoch, c.Generation, c.Sequence = "fixture.modbus.sunspec.2", 1, 2
+			c.Epoch, c.Generation, c.Sequence = "epoch:fixture-2", 1, 2
 		}, false},
 		{"other driver", func(c *runtimecontrol.LifecycleCorrelation) { c.DriverID, c.Generation = managedGrowattID, 3 }, false},
-		{"other source", func(c *runtimecontrol.LifecycleCorrelation) { c.SourceID, c.Generation = "modbus.sunspec:other", 3 }, false},
+		{"other source", func(c *runtimecontrol.LifecycleCorrelation) { c.SourceID, c.Generation = "source:other", 3 }, false},
 	}
 	for _, tc := range cases {
 		c := failed
@@ -316,95 +404,8 @@ func TestIssue1432SupersedesFailedVariesEveryField(t *testing.T) {
 	}
 }
 
-// A resync after event-log overflow replaces a scheduled retry that belongs to
-// an older desired revision, so the failure standing in the catalog is retried
-// instead of the obsolete one being discarded when it fires.
-func TestIssue1432ResyncReconcilesStaleScheduledRevision(t *testing.T) {
-	issue1432Compose(t, modbusStartRetryPolicy{Initial: time.Hour, Max: time.Hour}, map[runtimecontrol.DriverID]int32{managedSunSpecID: -1})
-	process := newRCtlEnv(t).start(rctlProcessOptions{})
-	service := process.control.Service()
-	failed := issue1432Await(t, service, managedSunSpecID, func(s runtimecontrol.DriverStatus) bool {
-		return s.ObservedState == drivermanager.ObservedFailed
-	})
-	stale := failed.DesiredRevision + 7
-	retry := &modbusStartRetry{
-		service: service,
-		policy:  modbusStartRetryPolicy{Initial: time.Hour, Max: time.Hour},
-		now:     time.Now,
-		drivers: map[runtimecontrol.DriverID]*modbusStartRetryDriver{
-			managedSunSpecID: {attempts: 1, revision: stale, due: time.Now().Add(time.Hour)},
-		},
-	}
-	retry.resync()
-	state := retry.drivers[managedSunSpecID]
-	if state.revision != failed.DesiredRevision || state.due.IsZero() || state.attempts != 2 {
-		t.Fatalf("stale scheduled revision kept: %+v, want revision %d rescheduled", *state, failed.DesiredRevision)
-	}
-}
-
-func TestIssue1432GrowattInvalidConfigIsNotRetried(t *testing.T) {
-	sidecar := &managedSidecar{descriptor: runtimecontrol.Descriptor{DriverID: managedGrowattID}}
-	config := ebusgateway.GrowattBMSRS485Config{Enabled: true}
-	_, err := startGrowattBMSRS485RuntimeWithEndpoint(config, nil, nil, nil)
-	if err == nil {
-		t.Fatal("invalid enabled configuration started")
-	}
-	failure := sidecar.classifyStartFailure(err)
-	if failure.Reason.Code != drivermanager.ReasonConfigInvalid {
-		t.Fatalf("reason = %q, want %q", failure.Reason.Code, drivermanager.ReasonConfigInvalid)
-	}
-	if modbusStartRetryable(runtimecontrol.DriverStatus{Enabled: true, DesiredState: runtimecontrol.DesiredRunning, ObservedState: drivermanager.ObservedFailed, Reason: failure.Reason.Code}) {
-		t.Fatal("configuration failure is retryable")
-	}
-	if got := sidecar.classifyStartFailure(errors.New("dial failed")).Reason.Code; got != drivermanager.ReasonProviderUnavailable {
-		t.Fatalf("transport failure reason = %q", got)
-	}
-}
-
-// Exercise lifecycle binding and failed-attempt retirement with the native
-// driver; replacing the driver itself with a fake hides retained ownership.
-func TestIssue1432NativeModbusDialFailureRecovers(t *testing.T) {
-	originalDescriptors, originalPolicy := gatewayManagedSidecarDescriptorsFor, gatewayModbusStartRetryPolicy
-	t.Cleanup(func() {
-		gatewayManagedSidecarDescriptorsFor, gatewayModbusStartRetryPolicy = originalDescriptors, originalPolicy
-	})
-	gatewayModbusStartRetryPolicy = modbusStartRetryPolicy{Initial: 20 * time.Millisecond, Max: 40 * time.Millisecond}
-	var dials atomic.Int32
-	endpoint := &m03Endpoint{}
-	hub := newTestSemanticHub(t)
-	cfg := ebusgateway.ModbusTCPConfig{Enabled: true, Endpoint: "tcp://fixture.invalid:502", DialTimeout: time.Second}
-	gatewayManagedSidecarDescriptorsFor = func(descriptors []runtimecontrol.Descriptor) []runtimecontrol.Descriptor {
-		for i := range descriptors {
-			if descriptors[i].DriverID != managedSunSpecID {
-				continue
-			}
-			descriptors[i].Disposition = runtimecontrol.DispositionEnabled
-			descriptors[i].Adapter = newModbusManagedDriverAdapter(cfg, hub,
-				func(context.Context, string, string) (net.Conn, error) {
-					if dials.Add(1) <= 3 {
-						return nil, errors.New("synthetic endpoint offline")
-					}
-					client, peer := net.Pipe()
-					_ = peer.Close()
-					return client, nil
-				}, func(modbus.TCPEndpointConfig) (modbusadapter.Endpoint, error) { return endpoint, nil }, nil)
-		}
-		return descriptors
-	}
-	process := newRCtlEnv(t).start(rctlProcessOptions{})
-	running := issue1432Await(t, process.control.Service(), managedSunSpecID, func(s runtimecontrol.DriverStatus) bool {
-		if s.ObservedState == drivermanager.ObservedFailed && s.Reason != drivermanager.ReasonProviderUnavailable {
-			t.Fatalf("native retry failed permanently: %+v", s)
-		}
-		return s.ObservedState == drivermanager.ObservedRunning
-	})
-	if dials.Load() != 4 || endpoint.opens.Load() != 1 || running.DesiredRevision < 4 {
-		t.Fatalf("dials=%d opens=%d status=%+v, want four dials and a running successor", dials.Load(), endpoint.opens.Load(), running)
-	}
-}
-
 type issue1432RetirementRuntime struct {
-	issue1432Runtime
+	m06Runtime
 	stopErr     error
 	quarantined bool
 	binds       int
@@ -429,14 +430,14 @@ func TestIssue1432FailedRetirementRefusesSuccessor(t *testing.T) {
 				native.stopErr = errors.New("synthetic close failure")
 			}
 			runtime := &managedSidecarRuntime{Runtime: native}
-			manager, err := drivermanager.New(drivermanager.Config{Drivers: []drivermanager.DriverConfig{{ID: string(managedSunSpecID), Enabled: true, Runtime: runtime}}})
+			manager, err := drivermanager.New(drivermanager.Config{Drivers: []drivermanager.DriverConfig{{ID: string(issue1432ID), Enabled: true, Runtime: runtime}}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			predecessor := runtimecontrol.LifecycleCorrelation{DriverID: managedSunSpecID, SourceID: "modbus.sunspec:fixture", Epoch: "epoch:failed", Generation: 1, Sequence: 1}
+			predecessor := runtimecontrol.LifecycleCorrelation{DriverID: issue1432ID, SourceID: "source:fixture", Epoch: "epoch:failed", Generation: 1, Sequence: 1}
 			done := make(chan struct{})
 			close(done)
-			sidecar := &managedSidecar{descriptor: runtimecontrol.Descriptor{DriverID: managedSunSpecID, Sources: []runtimecontrol.SourceID{predecessor.SourceID}}, runtime: runtime, manager: manager, key: predecessor, started: done, startErr: errors.New("synthetic start failure")}
+			sidecar := &managedSidecar{descriptor: runtimecontrol.Descriptor{DriverID: issue1432ID, Sources: []runtimecontrol.SourceID{predecessor.SourceID}}, runtime: runtime, manager: manager, key: predecessor, started: done, startErr: errors.New("synthetic start failure")}
 			successor := predecessor
 			successor.Epoch, successor.Sequence = "epoch:retry", 2
 			err = sidecar.Start(context.Background(), successor)
@@ -448,171 +449,6 @@ func TestIssue1432FailedRetirementRefusesSuccessor(t *testing.T) {
 				t.Fatal("unproven predecessor was retired or successor was admitted")
 			}
 		})
-	}
-}
-
-// A failed boot followed by a RESTART can prove native close while semantic
-// cleanup remains stuck. That is not an exhausted start and must not loop.
-type issue1432StalledCleanupExecutor struct{}
-
-func (issue1432StalledCleanupExecutor) Start(context.Context, runtimecontrol.LifecycleCorrelation) error {
-	return errors.New("synthetic start failure")
-}
-
-func (issue1432StalledCleanupExecutor) Stop(context.Context, runtimecontrol.LifecycleCorrelation) runtimecontrol.StopOutcome {
-	return runtimecontrol.StopOutcome{NativeClosed: true}
-}
-
-func TestIssue1432CleanupStallIsNotRetried(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), rctlBound)
-	t.Cleanup(cancel)
-	store := runtimestate.New(runtimestate.Options{Path: filepath.Join(t.TempDir(), "runtime_state.json")})
-	if _, err := store.Load(ctx); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Stop(ctx) })
-	if err := store.EagerPersistInstanceGUID(ctx, rctlGUID, runtimestate.IdentitySourceRuntimeState); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.BootstrapControl(ctx, []runtimestate.ControlDriverConfig{{DriverID: string(managedSunSpecID), Enabled: true}}); err != nil {
-		t.Fatal(err)
-	}
-	service, err := runtimecontrol.New(runtimecontrol.Options{
-		Store: &runtimeControlStore{m: store}, Recovery: rctlNoRecovery{}, Incarnation: "fixture-cleanup",
-		Drivers:     []runtimecontrol.DriverConfig{{DriverID: managedSunSpecID, Executor: issue1432StalledCleanupExecutor{}}},
-		MaxAttempts: 2, RetryDelay: func(int) time.Duration { return time.Millisecond },
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := service.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(service.Close)
-	failed := issue1432Await(t, service, managedSunSpecID, func(s runtimecontrol.DriverStatus) bool {
-		return s.ObservedState == drivermanager.ObservedFailed
-	})
-	if _, err := service.Decide(ctx, runtimecontrol.MethodRestart, runtimecontrol.Request{DriverID: managedSunSpecID, ExpectedRevision: failed.DesiredRevision}); err != nil {
-		t.Fatal(err)
-	}
-	newRCtlEnv(t).waitFor("cleanup stall diagnostic", func() bool {
-		for _, diagnostic := range service.Diagnostics(managedSunSpecID) {
-			if diagnostic.Outcome == "CLEANUP_STALLED" {
-				return true
-			}
-		}
-		return false
-	})
-	stalled, err := service.Get(managedSunSpecID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stalled.Reason != drivermanager.ReasonRetryExhausted || stalled.SafetyQuarantined || !modbusStartRetryable(stalled) {
-		t.Fatalf("fixture must expose non-quarantined start-like exhaustion: %+v", stalled)
-	}
-	now := time.Now()
-	state := &modbusStartRetryDriver{}
-	retry := &modbusStartRetry{service: service, policy: modbusStartRetryPolicy{Initial: time.Millisecond, Max: time.Millisecond}, now: func() time.Time { return now },
-		drivers: map[runtimecontrol.DriverID]*modbusStartRetryDriver{managedSunSpecID: state}}
-	retry.resync()
-	if !state.due.IsZero() {
-		t.Fatal("resync scheduled cleanup-stalled driver")
-	}
-	retry.observe(runtimecontrol.Event{Kind: runtimecontrol.EventObservedChanged, DriverID: managedSunSpecID,
-		DesiredState: stalled.DesiredState, DesiredRevision: stalled.DesiredRevision, ObservedState: stalled.ObservedState, Reason: stalled.Reason})
-	if !state.due.IsZero() {
-		t.Fatal("event scheduled cleanup-stalled driver")
-	}
-	// A retry scheduled before cleanup stalled is discarded when it fires.
-	state.revision, state.due = stalled.DesiredRevision, now
-	if next := retry.fire(ctx); !next.IsZero() || !state.due.IsZero() {
-		t.Fatal("due retry rescheduled cleanup-stalled driver")
-	}
-}
-
-// A transient admission refusal retries the same failed START. It must not
-// advance the failure series or its backoff before another START actually fails.
-type issue1432BusyStore struct {
-	runtimecontrol.Store
-	busy atomic.Int32
-}
-
-func (s *issue1432BusyStore) Decide(ctx context.Context, method runtimecontrol.Method, req runtimecontrol.Request, planner runtimecontrol.Planner) (runtimecontrol.DesiredView, error) {
-	if s.busy.Load() > 0 {
-		s.busy.Add(-1)
-		return runtimecontrol.DesiredView{}, &runtimecontrol.Refusal{Code: runtimecontrol.RefusalTransitionBusy, Row: 8, Reason: "terminal work slot is being pruned"}
-	}
-	return s.Store.Decide(ctx, method, req, planner)
-}
-
-type issue1432RecoveringExecutor struct{ rctlCountingExecutor }
-
-func (e *issue1432RecoveringExecutor) Start(context.Context, runtimecontrol.LifecycleCorrelation) error {
-	if e.starts.Add(1) == 1 {
-		return &managedSidecarStartError{reason: drivermanager.ReasonProviderUnavailable}
-	}
-	return nil
-}
-
-func TestIssue1432BusyDecisionKeepsFailedStartCount(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), rctlBound)
-	t.Cleanup(cancel)
-	store := runtimestate.New(runtimestate.Options{Path: filepath.Join(t.TempDir(), "runtime_state.json")})
-	if _, err := store.Load(ctx); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Stop(ctx) })
-	if err := store.EagerPersistInstanceGUID(ctx, rctlGUID, runtimestate.IdentitySourceRuntimeState); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.BootstrapControl(ctx, []runtimestate.ControlDriverConfig{{DriverID: string(managedSunSpecID), Enabled: true}}); err != nil {
-		t.Fatal(err)
-	}
-	busy := &issue1432BusyStore{Store: &runtimeControlStore{m: store}}
-	executor := &issue1432RecoveringExecutor{}
-	service, err := runtimecontrol.New(runtimecontrol.Options{
-		Store: busy, Recovery: rctlNoRecovery{}, Incarnation: "fixture-busy",
-		Drivers: []runtimecontrol.DriverConfig{{DriverID: managedSunSpecID, Executor: executor}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := service.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(service.Close)
-	failed := issue1432Await(t, service, managedSunSpecID, func(s runtimecontrol.DriverStatus) bool {
-		return s.ObservedState == drivermanager.ObservedFailed
-	})
-	now := time.Now()
-	state := &modbusStartRetryDriver{}
-	retry := &modbusStartRetry{service: service, policy: modbusStartRetryPolicy{Initial: time.Second, Max: 8 * time.Second}, now: func() time.Time { return now },
-		drivers: map[runtimecontrol.DriverID]*modbusStartRetryDriver{managedSunSpecID: state}}
-	retry.resync()
-	busy.busy.Store(2)
-	for i := 0; i < 2; i++ {
-		now = state.due
-		next := retry.fire(ctx)
-		if state.attempts != 1 || state.revision != failed.DesiredRevision || !next.Equal(now.Add(time.Second)) || !state.due.Equal(next) {
-			t.Fatalf("busy decision counted as another failed START: %+v, next=%v", *state, next)
-		}
-		if executor.starts.Load() != 1 {
-			t.Fatal("busy decision reached the native START")
-		}
-	}
-	now = state.due
-	if next := retry.fire(ctx); !next.IsZero() {
-		t.Fatalf("accepted decision left a scheduled retry: %v", next)
-	}
-	running := issue1432Await(t, service, managedSunSpecID, func(s runtimecontrol.DriverStatus) bool {
-		return s.ObservedState == drivermanager.ObservedRunning
-	})
-	if executor.starts.Load() != 2 || running.DesiredRevision != failed.DesiredRevision+1 {
-		t.Fatalf("recovery after busy decisions: starts=%d status=%+v", executor.starts.Load(), running)
-	}
-	retry.resync()
-	if next := retry.fire(ctx); !next.IsZero() || !state.due.IsZero() || state.attempts != 0 || executor.starts.Load() != 2 {
-		t.Fatalf("retry continued after RUNNING: %+v, next=%v", *state, next)
 	}
 }
 

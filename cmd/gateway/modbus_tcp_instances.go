@@ -1,12 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
-	"log"
 	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 )
 
@@ -27,12 +26,10 @@ const (
 // and that the single-endpoint surfaces keep addressing.
 const modbusTCPDefaultLabel = "default"
 
-// modbusTCPFamilySpec is one row of the closed family table. A family is
-// composed only when the gateway has an admitted qualification for it; every
-// other family registers withheld and sends nothing.
+// modbusTCPFamilySpec is one row of the closed family table. Every family
+// reaches the driver, which alone decides whether an endpoint is admitted.
 type modbusTCPFamilySpec struct {
-	base     runtimecontrol.DriverID
-	composed bool
+	base runtimecontrol.DriverID
 	// cycle is the family's default acquisition cycle when the entry gives
 	// none. A family contract may raise the contract default, never widen a
 	// bound.
@@ -40,18 +37,11 @@ type modbusTCPFamilySpec struct {
 }
 
 var modbusTCPFamilyTable = map[modbusTCPFamily]modbusTCPFamilySpec{
-	modbusTCPFamilySunSpec:           {base: managedSunSpecID, composed: true, cycle: sunSpecLiveSmokeCycleInterval},
-	modbusTCPFamilyHuaweiSmartLogger: {base: "modbus.huawei.smartlogger", composed: true, cycle: 60 * time.Second},
+	modbusTCPFamilySunSpec:           {base: managedSunSpecID, cycle: 15 * time.Second},
+	modbusTCPFamilyHuaweiSmartLogger: {base: "modbus.huawei.smartlogger", cycle: 60 * time.Second},
 	modbusTCPFamilyHuaweiEMMA:        {base: "modbus.huawei.emma", cycle: modbusTCPDefaultCycle},
-	modbusTCPFamilyHuaweiSDongle:     {base: "modbus.huawei.sdongle", composed: true, cycle: 60 * time.Second},
+	modbusTCPFamilyHuaweiSDongle:     {base: "modbus.huawei.sdongle", cycle: 60 * time.Second},
 }
-
-// modbusTCPWithheldReason is a closed instance qualification reason.
-type modbusTCPWithheldReason string
-
-const modbusTCPReasonFamilyNotAdmitted modbusTCPWithheldReason = "FAMILY_NOT_ADMITTED"
-
-var errModbusTCPFamilyNotAdmitted = errors.New("modbus TCP instance withheld (FAMILY_NOT_ADMITTED)")
 
 // modbusTCPDriverID derives an instance driver ID: the family base, then a dot
 // and the label unless the label is the reserved default. Labels contain no
@@ -66,28 +56,6 @@ func modbusTCPDriverID(family modbusTCPFamily, label string) (runtimecontrol.Dri
 		return spec.base, true
 	}
 	return spec.base + runtimecontrol.DriverID("."+label), true
-}
-
-// modbusTCPInstance is the frozen construction input of one managed Modbus TCP
-// driver instance. config carries only that instance's endpoint and dial
-// timeout; pacing is nil for configuration v1, whose transport limits stay
-// exactly as they were.
-type modbusTCPInstance struct {
-	label    string
-	family   modbusTCPFamily
-	driverID runtimecontrol.DriverID
-	enabled  bool
-	config   ebusgateway.ModbusTCPConfig
-	pacing   *ebusgateway.ModbusTCPPacing
-	units    []byte
-	unit     byte
-	cycle    time.Duration
-	// v1Slot marks the instance that the single-endpoint surfaces address:
-	// raw reads, retained observations, the PV projection and its Portal panel.
-	v1Slot bool
-	// v2 is set for every instance of configuration v2.
-	v2       bool
-	withheld modbusTCPWithheldReason
 }
 
 // modbusTCPConfigurationV2 reports whether the endpoints document selected
@@ -113,24 +81,24 @@ func modbusTCPV1SlotConfigured(cfg ebusgateway.ModbusTCPConfig) bool {
 
 var errModbusTCPInstanceSet = errors.New("modbus TCP instance set refused")
 
-// modbusTCPInstancesFor derives the Modbus TCP instance set in configuration
-// order. Configuration v1 is always exactly one sunspec instance with the
-// existing driver ID, enabled only when the runtime is enabled. Configuration
-// v2 is revalidated as a whole: any invalid entry, or a duplicate label,
-// endpoint or driver ID, refuses the complete set before anything is
-// registered or constructed.
-func modbusTCPInstancesFor(cfg ebusgateway.ModbusTCPConfig) ([]modbusTCPInstance, error) {
+// modbusTCPHostInstances derives the host records of the Modbus TCP endpoints
+// in configuration order. Configuration v1 is the one record with the existing
+// driver ID. Configuration v2 is revalidated as a whole: any invalid
+// entry, or a duplicate label, endpoint or driver ID, refuses the complete set.
+func modbusTCPHostInstances(cfg ebusgateway.ModbusTCPConfig) ([]gatewayHostInstance, error) {
 	if !modbusTCPConfigurationV2(cfg) {
-		v1 := ebusgateway.ModbusTCPConfig{Enabled: cfg.Enabled, Endpoint: cfg.Endpoint, DialTimeout: cfg.DialTimeout}
-		return []modbusTCPInstance{{
-			label: modbusTCPDefaultLabel, family: modbusTCPFamilySunSpec, driverID: managedSunSpecID,
-			enabled: cfg.Enabled, config: v1, unit: sunSpecLiveSmokeUnitID, cycle: sunSpecLiveSmokeCycleInterval, v1Slot: true,
-		}}, nil
+		if !cfg.Enabled {
+			return nil, nil
+		}
+		record, err := modbusHostRecord(managedSunSpecID,
+			modbusTCPTransportOperand{Endpoint: cfg.Endpoint, DialTimeout: cfg.DialTimeout},
+			modbusTCPOptionOperand{Label: modbusTCPDefaultLabel, Family: modbusTCPFamilySunSpec})
+		return []gatewayHostInstance{record}, err
 	}
 	if !cfg.Enabled || cfg.Endpoint != "" || cfg.DialTimeout != 0 || len(cfg.Endpoints) > maxModbusTCPEndpoints {
 		return nil, errModbusTCPInstanceSet
 	}
-	instances := make([]modbusTCPInstance, 0, len(cfg.Endpoints))
+	records := make([]gatewayHostInstance, 0, len(cfg.Endpoints))
 	labels := make(map[string]bool, len(cfg.Endpoints))
 	endpoints := make(map[string]bool, len(cfg.Endpoints))
 	ids := make(map[runtimecontrol.DriverID]bool, len(cfg.Endpoints))
@@ -145,26 +113,18 @@ func modbusTCPInstancesFor(cfg ebusgateway.ModbusTCPConfig) ([]modbusTCPInstance
 			return nil, errModbusTCPInstanceSet
 		}
 		labels[entry.Label], endpoints[normalized], ids[id] = true, true, true
-		pacing := entry.Pacing
-		instance := modbusTCPInstance{
-			label: entry.Label, family: family, driverID: id, enabled: true,
-			config: ebusgateway.ModbusTCPConfig{Enabled: true, Endpoint: entry.Endpoint, DialTimeout: entry.DialTimeout},
-			pacing: &pacing, unit: sunSpecLiveSmokeUnitID, cycle: pacing.Cycle, v2: true,
-			v1Slot: family == modbusTCPFamilySunSpec && entry.Label == modbusTCPDefaultLabel,
+		pacing := modbusTCPPacingOperand(entry.Pacing)
+		options := modbusTCPOptionOperand{Label: entry.Label, Family: family, Pacing: &pacing}
+		for _, unit := range entry.Units {
+			options.Units = append(options.Units, int(unit))
 		}
-		if len(entry.Units) > 0 {
-			instance.unit = entry.Units[0]
-			instance.units = append([]byte(nil), entry.Units...)
+		record, err := modbusHostRecord(id, modbusTCPTransportOperand{Endpoint: entry.Endpoint, DialTimeout: entry.DialTimeout}, options)
+		if err != nil {
+			return nil, err
 		}
-		if !modbusTCPFamilyTable[family].composed {
-			instance.withheld = modbusTCPReasonFamilyNotAdmitted
-			if family == modbusTCPFamilyHuaweiEMMA {
-				instance.withheld = "NO_ADMITTED_CHILD_PROFILE"
-			}
-		}
-		instances = append(instances, instance)
+		records = append(records, record)
 	}
-	return instances, nil
+	return records, nil
 }
 
 // validModbusTCPEntryBounds rechecks the resolved bounds of one entry so a
@@ -179,22 +139,39 @@ func validModbusTCPEntryBounds(family modbusTCPFamily, entry ebusgateway.ModbusT
 	return validModbusTCPPacing(entry.Pacing)
 }
 
-// modbusTCPWithheldFailure is the closed executor failure of a withheld
-// instance: it lists as FAILED with PROVIDER_UNAVAILABLE, is never retried,
-// and constructs, dials and publishes nothing.
-func modbusTCPWithheldFailure(instance modbusTCPInstance) error {
-	log.Printf("Modbus TCP instance withheld driver=%s family=%s posture=WITHHELD reason=%s", instance.driverID, instance.family, instance.withheld)
-	return ebusControlFailure(drivermanager.ReasonProviderUnavailable, errModbusTCPFamilyNotAdmitted)
+// The operands below are the driver's documented configuration objects.
+// Durations are nanoseconds.
+type modbusTCPTransportOperand struct {
+	Endpoint    string        `json:"endpoint"`
+	DialTimeout time.Duration `json:"dial_timeout"`
 }
 
-// modbusTCPLogf keys categorical live-smoke lines by instance. The v1 slot
-// keeps its historical line unchanged; every other instance appends its
-// driver ID, never an endpoint.
-func modbusTCPLogf(instance modbusTCPInstance) func(string, ...any) {
-	if instance.v1Slot {
-		return log.Printf
+type modbusTCPOptionOperand struct {
+	Label  string                  `json:"label"`
+	Family modbusTCPFamily         `json:"family"`
+	Units  []int                   `json:"units,omitempty"`
+	Pacing *modbusTCPPacingOperand `json:"pacing,omitempty"`
+}
+
+type modbusTCPPacingOperand struct {
+	Gap            time.Duration `json:"gap"`
+	Settle         time.Duration `json:"settle"`
+	Cycle          time.Duration `json:"cycle"`
+	BackoffFloor   time.Duration `json:"backoff_floor"`
+	BackoffCeiling time.Duration `json:"backoff_ceiling"`
+}
+
+func modbusHostRecord(id runtimecontrol.DriverID, transport, options any) (gatewayHostInstance, error) {
+	rawTransport, err := json.Marshal(transport)
+	if err != nil {
+		return gatewayHostInstance{}, err
 	}
-	return func(format string, args ...any) {
-		log.Printf(format+" driver=%s", append(args, instance.driverID)...)
+	rawOptions, err := json.Marshal(options)
+	if err != nil {
+		return gatewayHostInstance{}, err
 	}
+	return gatewayHostInstance{
+		Kind: managedHostKind(), Instance: string(id), Enabled: true,
+		Transport: rawTransport, Options: rawOptions, statusID: id,
+	}, nil
 }

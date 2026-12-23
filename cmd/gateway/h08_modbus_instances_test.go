@@ -4,87 +4,26 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
+	"flag"
 	"fmt"
 	"log"
-	"net"
+	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/modbusadapter"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
-	modbus "github.com/Project-Helianthus/helianthus-modbus"
 )
 
-// h08Addr is a synthetic net.Addr so an injected dial error carries endpoint
-// material exactly like a real one.
-type h08Addr string
-
-func (h08Addr) Network() string  { return "tcp" }
-func (a h08Addr) String() string { return string(a) }
-
-// h08Transport replaces the Modbus TCP dialer and endpoint factory. Addresses
-// listed as failing refuse every dial with an endpoint-bearing error; every
-// other address gets an inert in-memory connection.
-type h08Transport struct {
-	mu        sync.Mutex
-	dials     map[string]int
-	failing   map[string]bool
-	factories atomic.Int32
-}
-
-func h08InstallTransport(t *testing.T, failing ...string) *h08Transport {
-	t.Helper()
-	transport := &h08Transport{dials: map[string]int{}, failing: map[string]bool{}}
-	for _, address := range failing {
-		transport.failing[address] = true
-	}
-	originalDial, originalFactory := dialModbusEndpointFn, newModbusEndpointFn
-	t.Cleanup(func() { dialModbusEndpointFn, newModbusEndpointFn = originalDial, originalFactory })
-	dialModbusEndpointFn = func(_ context.Context, network, address string) (net.Conn, error) {
-		transport.mu.Lock()
-		transport.dials[address]++
-		fail := transport.failing[address]
-		transport.mu.Unlock()
-		if fail {
-			return nil, &net.OpError{Op: "dial", Net: network, Addr: h08Addr(address), Err: errors.New("connection refused")}
-		}
-		client, peer := net.Pipe()
-		t.Cleanup(func() { _ = peer.Close(); _ = client.Close() })
-		return client, nil
-	}
-	newModbusEndpointFn = func(modbus.TCPEndpointConfig) (modbusadapter.Endpoint, error) {
-		transport.factories.Add(1)
-		return &modbusRunLifecycleEndpoint{}, nil
-	}
-	return transport
-}
-
-func (transport *h08Transport) dialed(address string) int {
-	transport.mu.Lock()
-	defer transport.mu.Unlock()
-	return transport.dials[address]
-}
-
-func (transport *h08Transport) totalDials() int {
-	transport.mu.Lock()
-	defer transport.mu.Unlock()
-	total := 0
-	for _, n := range transport.dials {
-		total += n
-	}
-	return total
-}
-
-// h08FakeSiblings keeps the real Modbus TCP descriptors and replaces only the
-// serial sidecar with an always-healthy enabled runtime.
+// h08FakeSiblings keeps the host records and replaces only the listed serial
+// sidecar with an always-healthy enabled runtime.
 func h08FakeSiblings(t *testing.T) map[runtimecontrol.DriverID]*m06Runtime {
 	t.Helper()
 	original := gatewayManagedSidecarDescriptorsFor
@@ -144,9 +83,23 @@ func h08V2(entries ...ebusgateway.ModbusTCPEndpointConfig) ebusgateway.ModbusTCP
 	return ebusgateway.ModbusTCPConfig{Enabled: true, Endpoints: entries}
 }
 
+// h08Pair configures two endpoints of one family: the v1 slot and roof.
+func h08Pair(slot, roof string) ebusgateway.ModbusTCPConfig {
+	return h08V2(
+		ebusgateway.ModbusTCPEndpointConfig{Label: "default", Family: "sunspec", Endpoint: slot, Pacing: h08Pacing()},
+		ebusgateway.ModbusTCPEndpointConfig{Label: "roof", Family: "sunspec", Endpoint: roof, Pacing: h08Pacing()},
+	)
+}
+
+// h08Pacing is the shortest rhythm the contract admits, so that a loopback
+// start ends well inside the test bound.
+func h08Pacing() ebusgateway.ModbusTCPPacing {
+	return ebusgateway.ModbusTCPPacing{Gap: 50 * time.Millisecond, Cycle: 15 * time.Second, BackoffFloor: 5 * time.Second, BackoffCeiling: 300 * time.Second}
+}
+
 func h08Status(t *testing.T, process *rctlProcess, id runtimecontrol.DriverID) runtimecontrol.DriverStatus {
 	t.Helper()
-	status, err := process.control.Service().Get(id)
+	status, err := process.lifecycle.Get(id)
 	if err != nil {
 		t.Fatalf("%s: %v", id, err)
 	}
@@ -156,7 +109,7 @@ func h08Status(t *testing.T, process *rctlProcess, id runtimecontrol.DriverID) r
 func h08AwaitStates(t *testing.T, process *rctlProcess, want map[runtimecontrol.DriverID]drivermanager.ObservedState) {
 	t.Helper()
 	service := process.control.Service()
-	ctx, cancel := context.WithTimeout(context.Background(), rctlBound)
+	ctx, cancel := context.WithTimeout(context.Background(), 6*rctlBound)
 	defer cancel()
 	refresh := time.NewTicker(5 * time.Millisecond)
 	defer refresh.Stop()
@@ -186,10 +139,20 @@ func h08AwaitStates(t *testing.T, process *rctlProcess, want map[runtimecontrol.
 	}
 }
 
-// h08RenderComposition is the characterization of one composed descriptor
-// set: identity, disposition, source, native owner, construction, durable
-// registration and service configuration. Native versions and the instance
-// GUID are normalized.
+// h08HostRecords returns the composed host records of the Modbus driver.
+func h08HostRecords(sidecars *managedSidecars) []gatewayHostInstance {
+	var records []gatewayHostInstance
+	for _, instance := range sidecars.hostInstances {
+		if instance.Kind == managedHostKind() {
+			records = append(records, instance)
+		}
+	}
+	return records
+}
+
+// h08RenderComposition is the characterization of one composition: the listed
+// sidecars, the durable registrations and the host records with their operands.
+// Native versions and the instance GUID are normalized.
 func h08RenderComposition(t *testing.T, cfg ebusgateway.Config) string {
 	t.Helper()
 	sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), rctlGUID, nil, nil)
@@ -197,58 +160,37 @@ func h08RenderComposition(t *testing.T, cfg ebusgateway.Config) string {
 	for _, s := range sidecars.entries {
 		d := s.descriptor
 		fmt.Fprintf(&b, "descriptor %s %s %s sources=%v native=%s/%s withheld=%t constructed=%t\n", d.DriverID, d.Direction, d.Disposition, d.Sources, d.NativeContract.Owner, d.NativeContract.Contract, s.withheld != nil, s.runtime != nil)
-		if s.runtime != nil {
-			if driver, ok := s.runtime.Runtime.(*modbusManagedDriver); ok {
-				fmt.Fprintf(&b, "  modbus enabled=%t endpoint=%s dial=%s paced=%t\n", driver.config.Enabled, driver.config.Endpoint, driver.config.DialTimeout, driver.pacing != nil)
-			}
-		}
 	}
 	for _, d := range sidecars.registry.List().Drivers {
 		fmt.Fprintf(&b, "registered %s\n", d.DriverID)
 	}
-	store, service := sidecars.serviceConfigs()
-	for _, c := range store {
-		fmt.Fprintf(&b, "store %s enabled=%t\n", c.DriverID, c.Enabled)
+	for _, record := range h08HostRecords(sidecars) {
+		fmt.Fprintf(&b, "host %s status=%s enabled=%t transport=%s options=%s\n", record.Instance, record.statusID, record.Enabled, record.Transport, record.Options)
 	}
-	for _, c := range service {
-		fmt.Fprintf(&b, "service %s retry=%d\n", c.DriverID, c.Retry.MaxAttempts)
-	}
+	fmt.Fprintf(&b, "retried %v\n", sidecars.lateStarts())
 	return strings.ReplaceAll(b.String(), rctlGUID, "<guid>")
 }
 
-// TestH08V1CompositionIsGoldenEquivalent characterizes configuration v1. It
-// was recorded against the composition before configuration v2 existed and
-// keeps the Modbus driver ID, source, durable registration, service
-// configuration and transport limits.
+// TestH08V1CompositionIsGoldenEquivalent characterizes configuration v1: the
+// single endpoint keeps its driver ID and becomes one host record.
 func TestH08V1CompositionIsGoldenEquivalent(t *testing.T) {
-	h08InstallTransport(t)
 	enabled := ebusgateway.DefaultConfig()
 	enabled.ModbusTCPConfig = ebusgateway.ModbusTCPConfig{Enabled: true, Endpoint: "tcp://192.0.2.40:502", DialTimeout: 3 * time.Second}
-	disabled := ebusgateway.DefaultConfig()
+	const listed = "github.com/Project-Helianthus/helianthus-modbusreg/HostInstances withheld=false constructed=false\n"
+	battery := "descriptor growatt.bms.rs485 southbound disabled sources=[growatt.bms.rs485:<guid>] native=" + listed
 	for name, tc := range map[string]struct {
 		cfg  ebusgateway.Config
 		want string
 	}{
-		"enabled": {enabled, `descriptor modbus.sunspec southbound enabled sources=[modbus.sunspec:<guid>] native=github.com/Project-Helianthus/helianthus-modbus/TCPEndpoint withheld=false constructed=true
-  modbus enabled=true endpoint=tcp://192.0.2.40:502 dial=3s paced=false
-descriptor growatt.bms.rs485 southbound disabled sources=[growatt.bms.rs485:<guid>] native=github.com/Project-Helianthus/helianthus-modbus/RTUProductionEndpoint withheld=false constructed=false
-registered ebus.primary
+		"enabled": {enabled, battery + `registered ebus.primary
 registered growatt.bms.rs485
-registered modbus.sunspec
-store modbus.sunspec enabled=true
-store growatt.bms.rs485 enabled=false
-service modbus.sunspec retry=0
-service growatt.bms.rs485 retry=0
+host modbus.sunspec status=modbus.sunspec enabled=true transport={"endpoint":"tcp://192.0.2.40:502","dial_timeout":3000000000} options={"label":"default","family":"sunspec"}
+retried [modbus.sunspec]
 `},
-		"disabled": {disabled, `descriptor modbus.sunspec southbound disabled sources=[modbus.sunspec:<guid>] native=github.com/Project-Helianthus/helianthus-modbus/TCPEndpoint withheld=false constructed=false
-descriptor growatt.bms.rs485 southbound disabled sources=[growatt.bms.rs485:<guid>] native=github.com/Project-Helianthus/helianthus-modbus/RTUProductionEndpoint withheld=false constructed=false
-registered ebus.primary
+		"disabled": {ebusgateway.DefaultConfig(), "descriptor modbus.sunspec southbound disabled sources=[modbus.sunspec:<guid>] native=" + listed + battery + `registered ebus.primary
 registered growatt.bms.rs485
 registered modbus.sunspec
-store modbus.sunspec enabled=false
-store growatt.bms.rs485 enabled=false
-service modbus.sunspec retry=0
-service growatt.bms.rs485 retry=0
+retried []
 `},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -257,179 +199,176 @@ service growatt.bms.rs485 retry=0
 			}
 		})
 	}
-	mapped, err := mapModbusInstanceRuntimeConfig(enabled.ModbusTCPConfig, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	limits := mapped.Endpoint
-	if mapped.Pacing != nil || limits.PoolLimits.MaxConnections != 1 || limits.PoolLimits.Connection.MaxInFlight != 4 || limits.SchedulerLimits.MaxInFlightRequests != 4 ||
-		limits.SchedulerLimits.SharedBurstSlots != 16 || limits.Backoff.Floor != time.Second || limits.Backoff.Ceiling != 30*time.Second {
-		t.Fatalf("v1 transport limits changed: %+v pacing=%+v", limits, mapped.Pacing)
-	}
-	instances, err := modbusTCPInstancesFor(enabled.ModbusTCPConfig)
-	if err != nil || len(instances) != 1 || !instances[0].v1Slot || instances[0].v2 || instances[0].unit != 1 || instances[0].cycle != 15*time.Second {
-		t.Fatalf("v1 instance = %+v, %v", instances, err)
-	}
 }
 
-// TestH08V1LogLinesStayUnchanged pins the categorical lines of the v1 slot
-// and keys every other instance by driver ID, never by endpoint.
-func TestH08V1LogLinesStayUnchanged(t *testing.T) {
-	output := h08CaptureLog(t)
-	v1, _ := modbusTCPInstancesFor(ebusgateway.ModbusTCPConfig{Enabled: true, Endpoint: "tcp://192.0.2.40:502", DialTimeout: time.Second})
-	modbusTCPLogf(v1[0])("modbus sunspec live smoke decision=%s", "GO")
-	(&managedSidecar{descriptor: runtimecontrol.Descriptor{DriverID: managedSunSpecID}, modbusTCP: &v1[0]}).classifyStartFailure(errors.New("dial tcp 192.0.2.40:502: refused"))
-	v2, err := modbusTCPInstancesFor(h08V2(
-		ebusgateway.ModbusTCPEndpointConfig{Label: "default", Family: "sunspec", Endpoint: h08EndpointA},
-		ebusgateway.ModbusTCPEndpointConfig{Label: "roof", Family: "sunspec", Endpoint: h08EndpointB},
-	))
-	if err != nil {
-		t.Fatal(err)
+func h08Selected(_ runtimecontrol.DriverID, enabled bool) (bool, error) { return enabled, nil }
+
+// TestH08PortalSelectionNarrowsTheRecords: a deselected driver never starts
+// and is listed as disabled, and a record that did not load withholds it. The
+// record is asked once about each enabled instance of the driver, by its name.
+func TestH08PortalSelectionNarrowsTheRecords(t *testing.T) {
+	cfg := withSerialBlocks(h08Pair(h08EndpointA, h08EndpointB))
+	serial, _ := serialRecords()
+	declared := []gatewayHostInstance{
+		{Kind: managedHostKind(), Instance: "other", Enabled: true},
+		{Kind: managedHostKind(), Instance: "off"},
+		{Kind: "foreign", Instance: "foreign", Enabled: true},
 	}
-	modbusTCPLogf(v2[1])("modbus sunspec live smoke decision=%s", "NO_GO")
-	(&managedSidecar{descriptor: runtimecontrol.Descriptor{DriverID: v2[1].driverID}, modbusTCP: &v2[1]}).classifyStartFailure(errors.New("dial tcp sunspec-b.example.invalid:1502: refused"))
-	var lines []string
-	for _, line := range strings.Split(strings.TrimSpace(output()), "\n") {
-		if index := strings.Index(line, "modbus sunspec"); index >= 0 {
-			line = line[index:]
-		} else if index := strings.Index(line, "Modbus TCP"); index >= 0 {
-			line = line[index:]
+	want := []runtimecontrol.DriverID{issue1432ID, issue1432Roof, serial[0].statusID, serial[1].statusID, "other"}
+	for name, tc := range map[string]struct {
+		selected          bool
+		err               error
+		enabled, withheld bool
+	}{
+		"selected":   {true, nil, true, false},
+		"deselected": {false, nil, false, false},
+		"withheld":   {true, errPortalConfigWithheld, false, true},
+	} {
+		var asked []runtimecontrol.DriverID
+		composed := composeModbusHost(cfg, declared, func(id runtimecontrol.DriverID, enabled bool) (bool, error) {
+			asked = append(asked, id)
+			if id != managedSunSpecID {
+				return enabled, nil
+			}
+			return tc.selected, tc.err
+		})
+		first, second := composed.instances[0], composed.instances[1]
+		if first.Enabled != tc.enabled || first.withheld != tc.withheld || !second.Enabled || second.withheld {
+			t.Fatalf("%s: records = %+v", name, composed.instances)
 		}
-		lines = append(lines, line)
-	}
-	want := []string{
-		"modbus sunspec live smoke decision=GO",
-		"Modbus TCP unavailable; continuing without Modbus",
-		"modbus sunspec live smoke decision=NO_GO driver=modbus.sunspec.roof",
-		"Modbus TCP instance unavailable; continuing driver=modbus.sunspec.roof",
-	}
-	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("log lines:\n%s\nwant:\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+		if !slices.Equal(asked, want) {
+			t.Fatalf("%s: the record was asked about %v; want %v", name, asked, want)
+		}
 	}
 }
 
-// TestH08SunSpecAndHuaweiEntriesRegisterTwoInstances fails before
-// configuration v2: only modbus.sunspec is ever registered.
-func TestH08SunSpecAndHuaweiEntriesRegisterTwoInstances(t *testing.T) {
-	transport := h08InstallTransport(t)
-	output := h08CaptureLog(t)
-	cfg := ebusgateway.DefaultConfig()
-	cfg.ModbusTCPConfig = h08V2(
-		ebusgateway.ModbusTCPEndpointConfig{Label: "default", Family: "sunspec", Endpoint: h08EndpointA},
-		ebusgateway.ModbusTCPEndpointConfig{Label: "site-a", Family: "huawei.emma", Endpoint: "tcp://emma-a.example.invalid:502", Units: []byte{1, 2}},
-	)
-	sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), rctlGUID, nil, nil)
-	var ids []runtimecontrol.DriverID
-	for _, d := range sidecars.registry.List().Drivers {
-		ids = append(ids, d.DriverID)
-	}
-	if fmt.Sprint(ids) != "[ebus.primary growatt.bms.rs485 modbus.huawei.emma.site-a modbus.sunspec]" {
-		t.Fatalf("registered = %v", ids)
-	}
-	bindings := &managedSidecarBindings{sidecars: sidecars}
-	sunspec, huawei := bindings.entry(managedSunSpecID), bindings.entry("modbus.huawei.emma.site-a")
-	if sunspec == nil || sunspec.runtime == nil || sunspec.withheld != nil || !sunspec.modbusTCP.v1Slot {
-		t.Fatal("sunspec default entry is not the composed v1 slot")
-	}
-	if sunspec.descriptor.Sources[0] != runtimecontrol.SourceID("modbus.sunspec:"+rctlGUID) || huawei.descriptor.Sources[0] != runtimecontrol.SourceID("modbus.huawei.emma.site-a:"+rctlGUID) {
-		t.Fatalf("sources = %v / %v", sunspec.descriptor.Sources, huawei.descriptor.Sources)
-	}
-	if huawei == nil || huawei.runtime != nil || huawei.withheld == nil || huawei.descriptor.Disposition != runtimecontrol.DispositionEnabled {
-		t.Fatal("Huawei entry is not a listed, withheld, unconstructed instance")
-	}
-	if code := failureReasonForH08(huawei.withheld); code != drivermanager.ReasonProviderUnavailable {
-		t.Fatalf("withheld reason = %s", code)
-	}
-	if !strings.Contains(output(), "Modbus TCP instance withheld driver=modbus.huawei.emma.site-a family=huawei.emma posture=WITHHELD reason=NO_ADMITTED_CHILD_PROFILE") {
-		t.Fatalf("withheld instance logged no closed reason: %s", output())
-	}
-	if transport.totalDials() != 0 || transport.factories.Load() != 0 {
-		t.Fatal("composition dialed or constructed an endpoint")
-	}
-	driver := sunspec.runtime.Runtime.(*modbusManagedDriver)
-	if driver.pacing == nil || driver.pacing.Gap != 200*time.Millisecond || driver.pacing.Cycle != 15*time.Second {
-		t.Fatalf("v2 sunspec instance pacing = %+v", driver.pacing)
-	}
-	mapped, err := mapModbusInstanceRuntimeConfig(driver.config, driver.pacing)
+// TestH08UnloadedPortalRecordWithholdsEveryInstance configures two endpoints
+// labelled apart from the v1 slot, the slot, the battery, the charger and a
+// declared instance. A record that does not load fails each of them without a
+// connection or a retry; an absent record changes nothing.
+func TestH08UnloadedPortalRecordWithholdsEveryInstance(t *testing.T) {
+	page, err := os.ReadFile("../../docs/architecture/managed-sidecar-composition.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mapped.Endpoint.PoolLimits.MaxConnections != 1 || mapped.Endpoint.PoolLimits.Connection.MaxInFlight != 1 || mapped.Endpoint.SchedulerLimits.MaxInFlightRequests != 1 ||
-		mapped.Endpoint.Backoff.Floor != 5*time.Second || mapped.Endpoint.Backoff.Ceiling != 300*time.Second ||
-		mapped.Pacing == nil || mapped.Pacing.Gap != 200*time.Millisecond || mapped.Pacing.Settle != time.Second {
-		t.Fatalf("v2 transport = %+v pacing=%+v", mapped.Endpoint.PoolLimits, mapped.Pacing)
+	_, rest, _ := strings.Cut(string(page), "\ngateway -host-instances='")
+	raw, _, found := strings.Cut(rest, "'\n```\n")
+	if !found {
+		t.Fatal("operator page is missing the host declaration")
 	}
-}
+	entry := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(raw), "["), "]")
+	// The charger block names its own station and connector.
+	charger := strings.NewReplacer(`"instance": "evse-east"`, `"instance": "`+string(managedChargerID)+`"`, "evse-east", "evse-a", "connector-east", "connector-a").Replace(entry)
+	other := strings.Replace(entry, "/dev/synthetic-serial", "/dev/synthetic-other", 1)
+	if charger == entry || other == entry {
+		t.Fatal("the documented declaration changed")
+	}
+	_, flags := parseGatewayFlagSet(t, "-host-instances=["+charger+","+other+"]")
+	previous := flag.CommandLine
+	flag.CommandLine = flags
+	t.Cleanup(func() { flag.CommandLine = previous })
 
-func failureReasonForH08(err error) drivermanager.ReasonCode {
-	var reasoned interface {
-		ReasonCode() drivermanager.ReasonCode
-	}
-	if errors.As(err, &reasoned) {
-		return reasoned.ReasonCode()
-	}
-	return ""
-}
-
-// TestH08DuplicateRefusesTheSetWithZeroFactoryCalls covers duplicate label,
-// endpoint and driver ID in a programmatic configuration that bypassed the
-// document: the whole Modbus TCP set is refused, nothing is constructed or
-// dialed, and the other sidecars still register.
-func TestH08DuplicateRefusesTheSetWithZeroFactoryCalls(t *testing.T) {
-	for name, entries := range map[string][]ebusgateway.ModbusTCPEndpointConfig{
-		"label":     {{Label: "roof", Family: "sunspec", Endpoint: h08EndpointA}, {Label: "roof", Family: "huawei.emma", Endpoint: h08EndpointB}},
-		"endpoint":  {{Label: "default", Family: "sunspec", Endpoint: h08EndpointA}, {Label: "roof", Family: "sunspec", Endpoint: "tcp://SUNSPEC-A.example.invalid.:0502"}},
-		"driver ID": {{Label: "default", Family: "sunspec", Endpoint: h08EndpointA}, {Label: "default", Family: "sunspec", Endpoint: h08EndpointB}},
+	yard := runtimecontrol.DriverID(strings.Replace(string(h08Roof(dongleFamily)), "roof", "yard", 1))
+	serial, _ := serialRecords()
+	battery := serial[0].statusID
+	configured := []string{issue1432Name, string(issue1432Roof), string(yard), string(battery), string(managedChargerID), "evse-east"}
+	for name, tc := range map[string]struct {
+		record   string
+		withheld bool
+	}{
+		"unloaded": {`{"private_marker":true}`, true},
+		"absent":   {"", false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			transport := h08InstallTransport(t)
-			constructed := atomic.Int32{}
-			original := gatewayManagedSidecarDescriptorsFor
-			t.Cleanup(func() { gatewayManagedSidecarDescriptorsFor = original })
-			gatewayManagedSidecarDescriptorsFor = func(d []runtimecontrol.Descriptor) []runtimecontrol.Descriptor {
-				for i := range d {
-					if d[i].DriverID != managedGrowattID {
-						constructed.Add(1)
-					}
-				}
-				return d
+			var peers []*h08Peer
+			for range 3 {
+				peers = append(peers, h08ServePeer(t, "127.0.0.1:0"))
 			}
 			cfg := ebusgateway.DefaultConfig()
-			cfg.ModbusTCPConfig = h08V2(entries...)
-			sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), rctlGUID, nil, nil)
-			var ids []runtimecontrol.DriverID
-			for _, d := range sidecars.registry.List().Drivers {
-				ids = append(ids, d.DriverID)
-			}
-			if fmt.Sprint(ids) != "[ebus.primary growatt.bms.rs485]" {
-				t.Fatalf("registered = %v", ids)
-			}
-			for _, s := range sidecars.entries {
-				if s.isModbusTCP() {
-					t.Fatalf("refused set left instance %s", s.descriptor.DriverID)
+			cfg.PortalConfigRoot = t.TempDir()
+			endpoints := h08Pair(peers[0].endpoint(), peers[1].endpoint())
+			third := endpoints.Endpoints[1]
+			third.Label, third.Family, third.Endpoint, third.Units = "yard", dongleFamily, peers[2].endpoint(), []byte{1}
+			endpoints.Endpoints = append(endpoints.Endpoints, third)
+			cfg.ModbusTCPConfig = withSerialBlocks(endpoints)
+			if tc.record != "" {
+				if err := os.WriteFile(filepath.Join(cfg.PortalConfigRoot, portalConfigRecordFile), []byte(tc.record), 0o600); err != nil {
+					t.Fatal(err)
 				}
 			}
-			if constructed.Load() != 0 || transport.factories.Load() != 0 || transport.totalDials() != 0 {
-				t.Fatalf("refused set produced descriptors=%d factories=%d dials=%d", constructed.Load(), transport.factories.Load(), transport.totalDials())
+			portalConfig := openGatewayPortalConfigRuntime(cfg)
+			defer func() { _ = portalConfig.Close() }()
+			sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), rctlGUID, nil, portalConfig)
+			records := h08HostRecords(sidecars)
+			var instances []string
+			for _, record := range records {
+				instances = append(instances, record.Instance)
+				if record.Enabled == tc.withheld || record.withheld != tc.withheld {
+					t.Fatalf("%s: enabled=%t withheld=%t", record.Instance, record.Enabled, record.withheld)
+				}
+			}
+			if !slices.Equal(instances, configured) {
+				t.Fatalf("host records = %v; want %v", instances, configured)
+			}
+			for _, instance := range declaredHostInstances(flags) {
+				if !instance.Enabled || instance.withheld {
+					t.Fatalf("the command line declaration changed: %+v", instance)
+				}
+			}
+			if !tc.withheld {
+				if ids := sidecars.lateStarts(); !slices.Equal(ids, []runtimecontrol.DriverID{issue1432ID, issue1432Roof, yard, battery}) {
+					t.Fatalf("retried %v", ids)
+				}
+				return
+			}
+			if ids := sidecars.lateStarts(); len(ids) != 0 {
+				t.Fatalf("withheld instances are retried: %v", ids)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), rctlBound)
+			defer cancel()
+			host, err := openGatewayHost(ctx, t.TempDir()+"/runtime_state.json", records, gatewayDriverFactories()...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := host.Close(context.Background()); err != nil {
+					t.Error(err)
+				}
+			}()
+			if err := host.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := host.site.WaitInitial(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for _, record := range records {
+				status := host.declarations.status(record.statusID, hostInstanceRef(record), 0)
+				if status.ObservedState != drivermanager.ObservedFailed || status.Reason != drivermanager.ReasonConfigInvalid {
+					t.Fatalf("%s: %s/%s", record.Instance, status.ObservedState, status.Reason)
+				}
+			}
+			for i, peer := range peers {
+				if peer.accepted.Load() != 0 {
+					t.Fatalf("endpoint %d was opened", i)
+				}
 			}
 		})
 	}
 }
 
 // TestH08DialFailureOnOneInstanceLeavesTheOtherRunning composes the real
-// lifecycle: one sunspec instance refuses every dial, the other runs, and
-// eBUS, the peer, HTTP and MCP are unaffected. No endpoint reaches a log line or
-// a runtime surface. It fails before configuration v2: the second instance
-// does not exist.
+// lifecycle: one sunspec endpoint is offline, the other runs, and eBUS, the
+// peer, HTTP and MCP are unaffected. No endpoint reaches a log line or a
+// runtime surface.
 func TestH08DialFailureOnOneInstanceLeavesTheOtherRunning(t *testing.T) {
-	transport := h08InstallTransport(t, "sunspec-a.example.invalid:502")
+	offline, peer := h08OfflineAddress(t), h08ServePeer(t, "127.0.0.1:0")
 	siblings := h08FakeSiblings(t)
 	output := h08CaptureLog(t)
 	env := newRCtlEnv(t)
 	process := env.start(rctlProcessOptions{mcp: true, config: func(cfg *ebusgateway.Config) {
 		cfg.ModbusTCPConfig = h08V2(
-			ebusgateway.ModbusTCPEndpointConfig{Label: "default", Family: "sunspec", Endpoint: h08EndpointA},
-			ebusgateway.ModbusTCPEndpointConfig{Label: "roof", Family: "sunspec", Endpoint: h08EndpointB},
+			ebusgateway.ModbusTCPEndpointConfig{Label: "default", Family: "sunspec", Endpoint: "tcp://" + offline, Pacing: h08Pacing()},
+			ebusgateway.ModbusTCPEndpointConfig{Label: "roof", Family: "sunspec", Endpoint: peer.endpoint(), Pacing: h08Pacing()},
 		)
 	}})
 	h08AwaitStates(t, process, map[runtimecontrol.DriverID]drivermanager.ObservedState{
@@ -438,11 +377,13 @@ func TestH08DialFailureOnOneInstanceLeavesTheOtherRunning(t *testing.T) {
 		managedGrowattID:       drivermanager.ObservedRunning,
 		primaryHeatingDriverID: drivermanager.ObservedRunning,
 	})
-	if transport.dialed("sunspec-a.example.invalid:502") == 0 || transport.dialed("sunspec-b.example.invalid:1502") != 1 {
-		t.Fatalf("dials = %v", transport.dials)
+	if peer.accepted.Load() == 0 || peer.writes.Load() != 0 {
+		t.Fatalf("connections=%d writes=%d", peer.accepted.Load(), peer.writes.Load())
 	}
-	if serial := siblings[managedGrowattID]; serial.stops.Load() != 0 || !serial.running.Load() {
-		t.Fatal("the serial sidecar was affected by the Modbus instance failure")
+	for _, serial := range siblings {
+		if serial.stops.Load() != 0 || !serial.running.Load() {
+			t.Fatal("the serial sidecar was affected by the Modbus instance failure")
+		}
 	}
 	if process.adapterStatus() == "" {
 		t.Fatal("HTTP/GraphQL shell lost its status")
@@ -453,19 +394,14 @@ func TestH08DialFailureOnOneInstanceLeavesTheOtherRunning(t *testing.T) {
 		t.Fatalf("MCP list unavailable: %+v", list)
 	}
 	listed := map[string]rctlWireDriver{}
-	var order []string
 	for _, d := range wire.Drivers {
 		listed[d.DriverID] = d
-		order = append(order, d.DriverID)
 	}
-	if fmt.Sprint(order) != fmt.Sprintf("[ebus.primary ebusreg.primary %s growatt.bms.rs485 modbus.sunspec modbus.sunspec.roof]", peerStatusID) {
-		t.Fatalf("MCP list order = %v", order)
-	}
-	if listed["modbus.sunspec"].ObservedState != "FAILED" || listed["modbus.sunspec.roof"].ObservedState != "RUNNING" {
+	if len(wire.Drivers) != 6 || listed["modbus.sunspec"].ObservedState != "FAILED" || listed["modbus.sunspec.roof"].ObservedState != "RUNNING" {
 		t.Fatalf("MCP list = %+v", wire.Drivers)
 	}
 	process.stop()
-	for _, secret := range []string{"sunspec-a", "sunspec-b", "example.invalid", ":502", ":1502"} {
+	for _, secret := range []string{offline, peer.address} {
 		if strings.Contains(output(), secret) {
 			t.Fatalf("an endpoint reached the log (%q):\n%s", secret, output())
 		}
@@ -473,193 +409,140 @@ func TestH08DialFailureOnOneInstanceLeavesTheOtherRunning(t *testing.T) {
 			t.Fatalf("an endpoint reached the runtime list (%q)", secret)
 		}
 	}
-	if !strings.Contains(output(), "Modbus TCP instance unavailable; continuing driver=modbus.sunspec") {
-		t.Fatalf("the failing instance logged no categorical line:\n%s", output())
-	}
-}
-
-// TestH08WithheldHuaweiInstanceListsWithItsClosedReason runs the real
-// lifecycle with a sunspec and a Huawei entry: the Huawei instance is listed
-// FAILED with PROVIDER_UNAVAILABLE, its endpoint is never dialed and the
-// sunspec instance runs.
-func TestH08WithheldHuaweiInstanceListsWithItsClosedReason(t *testing.T) {
-	transport := h08InstallTransport(t)
-	h08FakeSiblings(t)
-	output := h08CaptureLog(t)
-	env := newRCtlEnv(t)
-	process := env.start(rctlProcessOptions{config: func(cfg *ebusgateway.Config) {
-		cfg.ModbusTCPConfig = h08V2(
-			ebusgateway.ModbusTCPEndpointConfig{Label: "default", Family: "sunspec", Endpoint: h08EndpointA},
-			ebusgateway.ModbusTCPEndpointConfig{Label: "site-a", Family: "huawei.emma", Endpoint: "tcp://logger-a.example.invalid:502"},
-		)
-	}})
-	h08AwaitStates(t, process, map[runtimecontrol.DriverID]drivermanager.ObservedState{
-		managedSunSpecID:            drivermanager.ObservedRunning,
-		"modbus.huawei.emma.site-a": drivermanager.ObservedFailed,
-	})
-	withheld := h08Status(t, process, "modbus.huawei.emma.site-a")
-	if withheld.Reason != drivermanager.ReasonProviderUnavailable || !withheld.Enabled || withheld.SafetyQuarantined {
-		t.Fatalf("withheld instance = %+v", withheld)
-	}
-	if transport.dialed("logger-a.example.invalid:502") != 0 || transport.factories.Load() != 1 {
-		t.Fatalf("withheld instance touched its endpoint: dials=%v factories=%d", transport.dials, transport.factories.Load())
-	}
-	if !strings.Contains(output(), "reason=NO_ADMITTED_CHILD_PROFILE") || strings.Contains(output(), "logger-a") {
-		t.Fatalf("log = %s", output())
-	}
-	process.stop()
 }
 
 // TestH08RestartingOneInstanceLeavesTheOtherGenerationUnchanged drives the
 // existing helianthus_runtime_restart tool with the instance's driver ID. The
-// other instance keeps its generation, desired revision and native runtime.
+// other instance keeps its desired revision and its connection.
 func TestH08RestartingOneInstanceLeavesTheOtherGenerationUnchanged(t *testing.T) {
-	transport := h08InstallTransport(t)
+	first, second := h08ServePeer(t, "127.0.0.1:0"), h08ServePeer(t, "127.0.0.1:0")
 	h08FakeSiblings(t)
 	env := newRCtlEnv(t)
 	process := env.start(rctlProcessOptions{mcp: true, config: func(cfg *ebusgateway.Config) {
 		cfg.ModbusTCPConfig = h08V2(
-			ebusgateway.ModbusTCPEndpointConfig{Label: "default", Family: "sunspec", Endpoint: h08EndpointA},
-			ebusgateway.ModbusTCPEndpointConfig{Label: "roof", Family: "sunspec", Endpoint: h08EndpointB},
+			ebusgateway.ModbusTCPEndpointConfig{Label: "default", Family: "sunspec", Endpoint: first.endpoint(), Pacing: h08Pacing()},
+			ebusgateway.ModbusTCPEndpointConfig{Label: "roof", Family: "sunspec", Endpoint: second.endpoint(), Pacing: h08Pacing()},
 		)
 	}})
 	h08AwaitStates(t, process, map[runtimecontrol.DriverID]drivermanager.ObservedState{
 		managedSunSpecID: drivermanager.ObservedRunning, "modbus.sunspec.roof": drivermanager.ObservedRunning,
 	})
-	manager := process.sidecarManager
-	before, _ := manager.Snapshot(string(managedSunSpecID))
-	beforeStatus := h08Status(t, process, managedSunSpecID)
-	roof := h08Status(t, process, "modbus.sunspec.roof")
-	roofBefore, _ := manager.Snapshot("modbus.sunspec.roof")
+	before, roof := h08Status(t, process, managedSunSpecID), h08Status(t, process, "modbus.sunspec.roof")
+	connections := first.accepted.Load()
 	result := process.tool(mcp.RuntimeControlRestartTool, rctlMutationArgs("modbus.sunspec.roof", strconv.FormatUint(uint64(roof.DesiredRevision), 10)))
 	if result.isError {
 		t.Fatalf("restart refused: %s %s", result.code, result.message)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), rctlBound)
-	defer cancel()
-	for {
-		changed := process.control.Service().EventNotify()
-		after, _ := manager.Snapshot("modbus.sunspec.roof")
-		if after.ObservedState == drivermanager.ObservedRunning && after.Generation > roofBefore.Generation {
-			break
-		}
-		select {
-		case <-changed:
-		case <-ctx.Done():
-			t.Fatalf("restarted instance did not reach a successor generation: %+v", after)
-		}
-	}
-	after, _ := manager.Snapshot(string(managedSunSpecID))
-	afterStatus := h08Status(t, process, managedSunSpecID)
-	if after.Generation != before.Generation || after.ObservedState != drivermanager.ObservedRunning || afterStatus.DesiredRevision != beforeStatus.DesiredRevision {
-		t.Fatalf("restart of roof changed default: generation %d -> %d, revision %d -> %d", before.Generation, after.Generation, beforeStatus.DesiredRevision, afterStatus.DesiredRevision)
-	}
-	if transport.dialed("sunspec-a.example.invalid:502") != 1 || transport.dialed("sunspec-b.example.invalid:1502") != 2 {
-		t.Fatalf("dials after restart = %v", transport.dials)
+	m06Wait(t, func() bool {
+		after, err := process.lifecycle.Get("modbus.sunspec.roof")
+		return err == nil && after.ObservedState == drivermanager.ObservedRunning && after.DesiredRevision > roof.DesiredRevision && second.accepted.Load() >= 2
+	})
+	after := h08Status(t, process, managedSunSpecID)
+	if after.ObservedState != drivermanager.ObservedRunning || after.DesiredRevision != before.DesiredRevision || first.accepted.Load() != connections {
+		t.Fatalf("restart of roof changed default: %+v -> %+v, connections %d -> %d", before, after, connections, first.accepted.Load())
 	}
 	process.stop()
 }
 
 // TestH08MigrationKeepsTheDurableStateOfTheV1Driver moves a stopped v1 driver
-// to configuration v2: the default entry keeps modbus.sunspec's desired state
-// and revision, and a newly added label has no record and reads STOPPED.
+// to configuration v2: the default entry keeps the desired state and revision
+// of modbus.sunspec.
 func TestH08MigrationKeepsTheDurableStateOfTheV1Driver(t *testing.T) {
-	h08InstallTransport(t)
+	peer := h08ServePeer(t, "127.0.0.1:0")
 	h08FakeSiblings(t)
 	env := newRCtlEnv(t)
-	v1 := env.start(rctlProcessOptions{config: func(cfg *ebusgateway.Config) {
-		cfg.ModbusTCPConfig = ebusgateway.ModbusTCPConfig{Enabled: true, Endpoint: h08EndpointA, DialTimeout: time.Second}
+	v1 := env.start(rctlProcessOptions{mcp: true, config: func(cfg *ebusgateway.Config) {
+		cfg.ModbusTCPConfig = ebusgateway.ModbusTCPConfig{Enabled: true, Endpoint: peer.endpoint(), DialTimeout: time.Second}
 	}})
 	h08AwaitStates(t, v1, map[runtimecontrol.DriverID]drivermanager.ObservedState{managedSunSpecID: drivermanager.ObservedRunning})
 	running := h08Status(t, v1, managedSunSpecID)
-	ctx, cancel := context.WithTimeout(context.Background(), rctlBound)
-	defer cancel()
-	if _, err := v1.control.Service().Decide(ctx, runtimecontrol.MethodStop, runtimecontrol.Request{DriverID: managedSunSpecID, ExpectedRevision: running.DesiredRevision}); err != nil {
-		t.Fatal(err)
+	if result := v1.tool(mcp.RuntimeControlStopTool, rctlMutationArgs(managedSunSpecID, strconv.FormatUint(uint64(running.DesiredRevision), 10))); result.isError {
+		t.Fatalf("stop refused: %s %s", result.code, result.message)
 	}
 	h08AwaitStates(t, v1, map[runtimecontrol.DriverID]drivermanager.ObservedState{managedSunSpecID: drivermanager.ObservedStopped})
 	stopped := h08Status(t, v1, managedSunSpecID)
 	v1.stop()
+	connections := peer.accepted.Load()
 
-	v2 := env.start(rctlProcessOptions{config: func(cfg *ebusgateway.Config) {
-		cfg.ModbusTCPConfig = h08V2(
-			ebusgateway.ModbusTCPEndpointConfig{Label: "default", Family: "sunspec", Endpoint: h08EndpointA},
-			ebusgateway.ModbusTCPEndpointConfig{Label: "roof", Family: "sunspec", Endpoint: h08EndpointB},
-		)
+	// The second start restores the stored photovoltaic publication before
+	// control composition. Under -race that took 18.3 to 19.1 seconds in three
+	// runs on a 12-core machine with a load average of 190 to 205.
+	v2 := env.start(rctlProcessOptions{startBound: 3 * rctlBound, config: func(cfg *ebusgateway.Config) {
+		cfg.ModbusTCPConfig = h08V2(ebusgateway.ModbusTCPEndpointConfig{Label: "default", Family: "sunspec", Endpoint: peer.endpoint()})
 	}})
-	h08AwaitStates(t, v2, map[runtimecontrol.DriverID]drivermanager.ObservedState{
-		managedSunSpecID: drivermanager.ObservedStopped, "modbus.sunspec.roof": drivermanager.ObservedStopped,
-	})
+	h08AwaitStates(t, v2, map[runtimecontrol.DriverID]drivermanager.ObservedState{managedSunSpecID: drivermanager.ObservedStopped, managedGrowattID: drivermanager.ObservedRunning})
 	migrated := h08Status(t, v2, managedSunSpecID)
-	if migrated.DesiredState != runtimecontrol.DesiredStopped || migrated.DesiredRevision != stopped.DesiredRevision {
-		t.Fatalf("migrated default = %+v, v1 record = %+v", migrated, stopped)
-	}
-	added := h08Status(t, v2, "modbus.sunspec.roof")
-	if added.DesiredState != runtimecontrol.DesiredStopped {
-		t.Fatalf("label added after bootstrap = %+v, want STOPPED until an accepted START", added)
+	if migrated.DesiredState != runtimecontrol.DesiredStopped || migrated.DesiredRevision != stopped.DesiredRevision || peer.accepted.Load() != connections {
+		t.Fatalf("migrated default = %+v, v1 record = %+v, connections %d -> %d", migrated, stopped, connections, peer.accepted.Load())
 	}
 	v2.stop()
 }
 
 // TestH08TransportStatusAggregatesEveryInstance: the one Modbus TCP transport
-// status is ready only while every enabled, unwithheld instance runs; a
-// withheld family neither blocks nor fakes readiness.
+// status is ready only while every configured record runs.
 func TestH08TransportStatusAggregatesEveryInstance(t *testing.T) {
-	transport := h08InstallTransport(t)
-	natives := map[runtimecontrol.DriverID]*m06Runtime{managedSunSpecID: {}, "modbus.sunspec.roof": {fail: true}}
-	original := gatewayManagedSidecarDescriptorsFor
-	t.Cleanup(func() { gatewayManagedSidecarDescriptorsFor = original })
-	gatewayManagedSidecarDescriptorsFor = func(d []runtimecontrol.Descriptor) []runtimecontrol.Descriptor {
-		for i := range d {
-			if native, ok := natives[d[i].DriverID]; ok {
-				d[i].Adapter = runtimecontrol.NewAdapter(func(context.Context, runtimecontrol.Construction) (*m06Runtime, error) { return native, nil })
-			}
-		}
-		return d
-	}
+	first, second := h08ServePeer(t, "127.0.0.1:0"), h08OfflineAddress(t)
 	cfg := ebusgateway.DefaultConfig()
-	cfg.ModbusTCPConfig = h08V2(
-		ebusgateway.ModbusTCPEndpointConfig{Label: "default", Family: "sunspec", Endpoint: h08EndpointA},
-		ebusgateway.ModbusTCPEndpointConfig{Label: "roof", Family: "sunspec", Endpoint: h08EndpointB},
-		ebusgateway.ModbusTCPEndpointConfig{Label: "site-b", Family: "huawei.emma", Endpoint: "tcp://dongle-b.example.invalid:502"},
-	)
-	sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), rctlGUID, nil, nil)
-	manager, err := drivermanager.New(drivermanager.Config{Drivers: sidecars.driverConfigs()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = manager.Shutdown(context.Background()) }()
-	sidecars.bind(manager)
-	bindings := &managedSidecarBindings{sidecars: sidecars}
-	start := func(id runtimecontrol.DriverID, generation runtimecontrol.DriverGeneration) {
-		_ = bindings.entry(id).Start(context.Background(), runtimecontrol.LifecycleCorrelation{DriverID: id, Epoch: "synthetic-epoch", Generation: generation, Sequence: 1})
-	}
-	if bindings.modbusTCPStarted() {
-		t.Fatal("ready before any instance started")
-	}
-	start(managedSunSpecID, 1)
-	start("modbus.sunspec.roof", 1)
+	cfg.ModbusTCPConfig = h08Pair(first.endpoint(), "tcp://"+second)
+	bindings, _ := h08OpenBindings(t, cfg, nil)
 	if bindings.modbusTCPStarted() {
 		t.Fatal("ready while the roof instance failed")
 	}
 	if status := modbusRuntimeTransportStatus(cfg.ModbusTCPConfig, bindings.modbusTCPStarted()); status.State != ebusgateway.TransportRuntimeStateDegraded {
 		t.Fatalf("aggregate with a failed instance = %+v", status)
 	}
-	// The service retry of a failed START is a later generation of the epoch.
-	natives["modbus.sunspec.roof"].fail = false
-	start("modbus.sunspec.roof", 2)
-	if !bindings.modbusTCPStarted() {
-		t.Fatal("not ready although every composed instance runs and only the withheld family is down")
-	}
-	if transport.totalDials() != 0 {
-		t.Fatal("status reads performed endpoint I/O")
-	}
+	h08ServePeer(t, second)
+	retry := startModbusStartRetry(bindings.declarations(), bindings.sidecars.lateStarts(), modbusStartRetryPolicy{Initial: 20 * time.Millisecond, Max: 40 * time.Millisecond})
+	defer retry.Close()
+	m06Wait(t, bindings.modbusTCPStarted)
 }
 
-// TestH08SingleEndpointSurfacesAddressTheV1SlotOnly: raw reads, retained
-// observations, the PV projection and the Portal PV panel stay bound to the v1
-// endpoint or the v2 sunspec entry labelled default, and are unavailable as an
-// unconfigured provider otherwise.
+// h08OpenBindings opens the composed host of cfg and waits until every record
+// reached its first outcome. mutate may add operands an installation declares.
+func h08OpenBindings(t *testing.T, cfg ebusgateway.Config, mutate func(*gatewayHostInstance)) (*managedSidecarBindings, *gatewayPortalCatalogContributions) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 6*rctlBound)
+	t.Cleanup(cancel)
+	contributions, err := newGatewayPortalCatalogContributions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sidecars := prepareManagedSidecars(ctx, cfg, newTestSemanticHub(t), rctlGUID, contributions, nil)
+	records := h08HostRecords(sidecars)
+	if mutate != nil {
+		for i := range records {
+			mutate(&records[i])
+		}
+	}
+	host, err := openGatewayHost(ctx, t.TempDir()+"/runtime_state.json", records, gatewayDriverFactories()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := host.Close(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := host.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	contributions.bindHostTree(host.site.Tree())
+	bindings := &managedSidecarBindings{sidecars: sidecars, host: host}
+	m06Wait(t, func() bool {
+		for _, record := range records {
+			state := bindings.declarations().status(record.statusID, hostInstanceRef(record), 0).ObservedState
+			if state != drivermanager.ObservedRunning && state != drivermanager.ObservedFailed {
+				return false
+			}
+		}
+		return true
+	})
+	return bindings, contributions
+}
+
+// TestH08SingleEndpointSurfacesAddressTheV1SlotOnly: the single-endpoint tools
+// and the Portal PV panel stay bound to the v1 endpoint or the v2 sunspec
+// entry labelled default, and are unavailable otherwise.
 func TestH08SingleEndpointSurfacesAddressTheV1SlotOnly(t *testing.T) {
 	for name, tc := range map[string]struct {
 		cfg  ebusgateway.ModbusTCPConfig
@@ -674,7 +557,7 @@ func TestH08SingleEndpointSurfacesAddressTheV1SlotOnly(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			full := ebusgateway.DefaultConfig()
 			full.ModbusTCPConfig = tc.cfg
-			provider := newManagedModbusMCPProvider(&managedSidecarBindings{}, tc.cfg, nil)
+			provider := hostModbusMCPProvider{cfg: tc.cfg}
 			if provider.ModbusV1CoreAvailable() != tc.want || portalConfigHostEnabled(full, managedSunSpecID) != tc.want {
 				t.Fatalf("v1 slot availability = %t / %t, want %t", provider.ModbusV1CoreAvailable(), portalConfigHostEnabled(full, managedSunSpecID), tc.want)
 			}
@@ -682,90 +565,67 @@ func TestH08SingleEndpointSurfacesAddressTheV1SlotOnly(t *testing.T) {
 	}
 }
 
-// TestH08OneEntryDefaultDocumentMatchesV1ExceptPacing is the migration-table
-// obligation: a one-entry default document and the v1 configuration give the
-// same driver ID, source, durable registration, service configuration and
-// tool behavior, and their pacing differs exactly as the table states.
+// TestH08OneEntryDefaultDocumentMatchesV1ExceptPacing: a one-entry default
+// document and the v1 configuration give the same listed drivers, instance
+// key, endpoint and dial timeout; only the document states a pacing.
 func TestH08OneEntryDefaultDocumentMatchesV1ExceptPacing(t *testing.T) {
-	h08InstallTransport(t)
 	v1 := ebusgateway.DefaultConfig()
 	v1.ModbusTCPConfig = ebusgateway.ModbusTCPConfig{Enabled: true, Endpoint: h08EndpointA, DialTimeout: 5 * time.Second}
 	v2 := ebusgateway.DefaultConfig()
 	v2.ModbusTCPConfig = h08V2(ebusgateway.ModbusTCPEndpointConfig{Label: "default", Family: "sunspec", Endpoint: h08EndpointA})
-	identity := func(rendered string) string {
-		return strings.Replace(rendered, "paced=false", "paced=<pacing>", 1)
-	}
+	const pacing = `,"pacing":{"gap":200000000,"settle":1000000000,"cycle":15000000000,"backoff_floor":5000000000,"backoff_ceiling":300000000000}`
 	gotV1, gotV2 := h08RenderComposition(t, v1), h08RenderComposition(t, v2)
-	if identity(gotV1) != strings.Replace(gotV2, "paced=true", "paced=<pacing>", 1) {
+	if !strings.Contains(gotV2, pacing) || gotV1 != strings.Replace(gotV2, pacing, "", 1) {
 		t.Fatalf("identity, state or registration differ:\nv1:\n%s\nv2:\n%s", gotV1, gotV2)
 	}
-	if newManagedModbusMCPProvider(&managedSidecarBindings{}, v1.ModbusTCPConfig, nil).ModbusV1CoreAvailable() !=
-		newManagedModbusMCPProvider(&managedSidecarBindings{}, v2.ModbusTCPConfig, nil).ModbusV1CoreAvailable() {
-		t.Fatal("tool availability differs across the move")
-	}
-	instancesV1, _ := modbusTCPInstancesFor(v1.ModbusTCPConfig)
-	instancesV2, _ := modbusTCPInstancesFor(v2.ModbusTCPConfig)
-	if instancesV1[0].cycle != instancesV2[0].cycle || instancesV1[0].unit != instancesV2[0].unit || !instancesV2[0].v1Slot {
-		t.Fatalf("cycle or unit differ: %+v vs %+v", instancesV1[0], instancesV2[0])
-	}
-	mappedV1, err := mapModbusInstanceRuntimeConfig(instancesV1[0].config, instancesV1[0].pacing)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mappedV2, err := mapModbusInstanceRuntimeConfig(instancesV2[0].config, instancesV2[0].pacing)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Pacing is asserted to differ: four in flight against one, 1-30 s against
-	// 5-300 s backoff, and no gap or settle wait against both.
-	if mappedV1.Endpoint.PoolLimits.Connection.MaxInFlight != 4 || mappedV2.Endpoint.PoolLimits.Connection.MaxInFlight != 1 ||
-		mappedV1.Endpoint.Backoff.Floor != time.Second || mappedV2.Endpoint.Backoff.Floor != 5*time.Second ||
-		mappedV1.Endpoint.Backoff.Ceiling != 30*time.Second || mappedV2.Endpoint.Backoff.Ceiling != 300*time.Second ||
-		mappedV1.Pacing != nil || mappedV2.Pacing == nil || mappedV2.Pacing.Gap != 200*time.Millisecond || mappedV2.Pacing.Settle != time.Second {
-		t.Fatalf("pacing across the move: v1 %+v / %+v, v2 %+v / %+v", mappedV1.Endpoint.PoolLimits, mappedV1.Pacing, mappedV2.Endpoint.PoolLimits, mappedV2.Pacing)
-	}
 }
 
-// TestH08PacedInstanceKeepsAttemptBound pins that pacing consumes the
-// existing acquisition budget instead of extending it.
-func TestH08PacedInstanceKeepsAttemptBound(t *testing.T) {
-	pacing := ebusgateway.ModbusTCPPacing{Gap: 2 * time.Second, Settle: 10 * time.Second, Cycle: 15 * time.Second}
-	work := newManagedSunSpecInstanceWork(context.Background(), nil, nil, 1, modbusTCPInstance{pacing: &pacing, unit: 1, cycle: pacing.Cycle})
-	if work.attempt != sunSpecLiveSmokeAttemptTimeout {
-		t.Fatalf("paced attempt bound = %s; want %s", work.attempt, sunSpecLiveSmokeAttemptTimeout)
-	}
-	if !work.startToStart {
-		t.Fatal("paced instance must measure its cycle between starts")
-	}
-}
-
-// TestH08WorkerCycleIsMeasuredBetweenStarts pins that a cycle which used part
-// of the interval shortens the wait for a start-to-start worker.
-func TestH08WorkerCycleIsMeasuredBetweenStarts(t *testing.T) {
-	delays := make(chan time.Duration, 1)
-	driver := &sunSpecLiveSmokeFakeDriver{}
-	driver.pollFn = func(context.Context, sunSpecLiveSmokeAttempt) (sunSpecLiveSmokePollResult, error) {
-		time.Sleep(300 * time.Millisecond)
-		return sunSpecLiveSmokePollResult{}, errors.New("failed")
-	}
-	qualifier := &sunSpecLiveSmokeFakeQualifier{}
-	worker := newSunSpecLiveSmokeWorkerCore(context.Background(), time.Second, 2*time.Second, true, driver, qualifier, func(string, ...any) {},
-		func(ctx context.Context, delay time.Duration) error {
-			select {
-			case delays <- delay:
-			default:
+// TestH08DuplicateRefusesTheSetAndKeepsTheSerialRecords covers duplicate
+// label, endpoint and driver ID, and an entry outside its bounds, in a
+// programmatic configuration that bypassed the document: the whole Modbus TCP
+// set is refused, while the battery and charger blocks still reach the driver.
+func TestH08DuplicateRefusesTheSetAndKeepsTheSerialRecords(t *testing.T) {
+	for name, entries := range map[string][]ebusgateway.ModbusTCPEndpointConfig{
+		"label":     {{Label: "roof", Family: "sunspec", Endpoint: h08EndpointA}, {Label: "roof", Family: "huawei.emma", Endpoint: h08EndpointB}},
+		"endpoint":  {{Label: "default", Family: "sunspec", Endpoint: h08EndpointA}, {Label: "roof", Family: "sunspec", Endpoint: "tcp://SUNSPEC-A.example.invalid.:0502"}},
+		"driver ID": {{Label: "default", Family: "sunspec", Endpoint: h08EndpointA}, {Label: "default", Family: "sunspec", Endpoint: h08EndpointB}},
+		"invalid":   {{Label: "default", Family: "sunspec", Endpoint: h08EndpointA}, {Label: "roof", Family: "sunspec", Endpoint: h08EndpointB, DialTimeout: time.Hour}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			composed := composeModbusHost(withSerialBlocks(h08V2(entries...)), nil, h08Selected)
+			var ids []runtimecontrol.DriverID
+			for _, record := range composed.instances {
+				ids = append(ids, record.statusID)
 			}
-			<-ctx.Done()
-			return ctx.Err()
+			if !slices.Equal(ids, []runtimecontrol.DriverID{managedGrowattID, managedChargerID}) || len(composed.endpoints) != 0 || len(composed.refused) != 0 {
+				t.Fatalf("composition = %+v", composed)
+			}
 		})
-	worker.Start()
-	defer func() { _ = worker.Close() }()
-	select {
-	case delay := <-delays:
-		if delay > 1800*time.Millisecond || delay <= 0 {
-			t.Fatalf("start-to-start delay = %s; want below 1.8s", delay)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("worker never waited")
 	}
+}
+
+// h08RoofConfig configures one entry labelled roof for each family. Two of
+// them make an invalid set.
+func h08RoofConfig(families ...string) ebusgateway.Config {
+	cfg := ebusgateway.DefaultConfig()
+	var entries []ebusgateway.ModbusTCPEndpointConfig
+	for _, family := range families {
+		entries = append(entries, ebusgateway.ModbusTCPEndpointConfig{Label: "roof", Family: family, Endpoint: h08EndpointA, Units: []byte{1}})
+	}
+	cfg.ModbusTCPConfig = h08V2(entries...)
+	return cfg
+}
+
+// h08Roof is the driver ID of the entry labelled roof.
+func h08Roof(family string) runtimecontrol.DriverID {
+	return runtimecontrol.DriverID("modbus." + family + ".roof")
+}
+
+func h08Provider(bindings *managedSidecarBindings, cfg ebusgateway.Config) hostModbusMCPProvider {
+	return newHostModbusMCPProvider(bindings, cfg.ModbusTCPConfig).(hostModbusMCPProvider)
+}
+
+// h08ListsTool reports whether tool is listed for the configured families.
+func h08ListsTool(tool string, families ...string) bool {
+	return h08Provider(nil, h08RoofConfig(families...)).ModbusV1OptionalToolAvailable(tool)
 }

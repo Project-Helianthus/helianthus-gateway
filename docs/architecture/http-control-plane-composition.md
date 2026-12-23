@@ -33,8 +33,9 @@ not mount routes, start services, open listeners or introduce configuration.
 
 The returned handlers and MCP server use the same snapshot provider as the
 returned metric renderer. The caller passes that provider to Portal. The handlers
-and the MCP server also read the host tree through it. The metric renderer and
-Portal read only its semantic hub. While no driver host is open, an absent
+and the MCP server also read the host tree through it. The metric renderer reads
+only its semantic hub. Portal reads that hub and the assets of the managed driver
+instances. While no driver host is open, an absent
 semantic hub continues to report unavailable. Optional native providers remain
 optional; evidence capture requires its existing enablement and collaborators.
 Registration performs no native acquisition and does not confer qualification.
@@ -54,11 +55,20 @@ built.
 - The host is captured first. The assets that it does not own are then read from
   the semantic hub in one capture. The complete request is evaluated at one
   instant, which is taken after the host capture.
+- An asset whose publication cannot be evaluated at that instant has the reason
+  `publication_withheld`. The other assets of the request keep their answer.
+- The typed current reads, the metrics scrape and the Portal rows take the host
+  capture first and then their instant, in `hostSemanticCurrents`. A publication
+  that arrives while a request starts is therefore never later than its instant.
 - An asset that neither of them owns keeps the reason `asset_unknown`. An asset
   that the host owns and that has no publication has the reason
   `source_unavailable`. A snapshot that names evidence which is not public has
   the reason `publication_withheld`.
 - The evaluation and the check for public evidence are those of the hub.
+- The assets of the managed driver instances have one read for GraphQL, MCP and
+  Portal, with the admission rules of the hub. A stopped instance has the reason
+  `source_unavailable`. A running instance without a publication has the reason
+  `snapshot_unavailable`.
 - A request selects 1 through 32 assets.
 
 GraphQL `semantic_operation` goes through the host tree to the executor that the

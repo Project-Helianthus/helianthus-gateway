@@ -220,6 +220,8 @@ type rctlProcessOptions struct {
 	// loopback listener instead of the stub shell, so the ordinary MCP
 	// surface of the composed process is reachable over HTTP.
 	mcp bool
+	// startBound replaces rctlBound for the two waits of start when set.
+	startBound time.Duration
 }
 
 // start runs one process and returns once its HTTP shell started. The
@@ -334,6 +336,10 @@ func (env *rctlEnv) start(opts rctlProcessOptions) *rctlProcess {
 	}
 	process.cancel = cancel
 	warmEmbeddedSemanticCatalog(t)
+	startBound := rctlBound
+	if opts.startBound > 0 {
+		startBound = opts.startBound
+	}
 	began := time.Now()
 	runProcess := run
 	if opts.run != nil {
@@ -344,7 +350,7 @@ func (env *rctlEnv) start(opts rctlProcessOptions) *rctlProcess {
 	case process.control = <-controlReady:
 	case err := <-process.done:
 		t.Fatalf("run returned before control composition: %v", err)
-	case <-time.After(rctlBound):
+	case <-time.After(startBound):
 		t.Fatal("control composition did not run")
 	}
 	select {
@@ -352,7 +358,7 @@ func (env *rctlEnv) start(opts rctlProcessOptions) *rctlProcess {
 		process.shellAt = time.Since(began)
 	case err := <-process.done:
 		t.Fatalf("run returned before the HTTP shell started: %v", err)
-	case <-time.After(rctlBound):
+	case <-time.After(startBound):
 		t.Fatal("HTTP shell did not start")
 	}
 	t.Cleanup(func() { process.stop() })

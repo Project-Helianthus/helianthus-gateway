@@ -110,7 +110,6 @@ func (api *gatewayAPIComposition) compose() error {
 // providers that read them.
 func (api *gatewayAPIComposition) composeStartupObservability() {
 	ctx, cfg, shell := api.ctx, api.cfg, api.shell
-	evse := shell.teslaHSCRetained
 	adapterDirect := adapterDirectProxyEnabled(cfg.TransportConfig)
 	// Warn if --proxy-listen is set but adapter-direct transport was not
 	// activated (the proxy endpoint requires the adapter multiplexer).
@@ -127,7 +126,7 @@ func (api *gatewayAPIComposition) composeStartupObservability() {
 		api.stopTransportWatch = func() { stopSidecars(); stopPeer() }
 		shell.onShutdownFunc("transport watch", api.stopTransportWatch)
 	}
-	wireSemanticMetricsProvider(busObservability, *cfg, shell.bindings, evse)
+	wireSemanticMetricsProvider(busObservability, *cfg, shell.bindings)
 
 	if adapterDirect {
 		wireAdaptermuxDiagnosticProviders(busObservability, shell.adapterStatus.key)
@@ -285,7 +284,7 @@ func (api *gatewayAPIComposition) startControlPlane() (*http.Server, mdns.Advert
 		builder,
 		hub,
 		api.portalSemanticProvider,
-		newManagedModbusMCPProvider(bindings, cfg.ModbusTCPConfig, shell.teslaHSCRetained),
+		newHostModbusMCPProvider(bindings, cfg.ModbusTCPConfig),
 		api.portalCatalogSource,
 		api.lateScheduleWriter,
 		api.lateConfigWriter,

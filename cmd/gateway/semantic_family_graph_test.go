@@ -5,7 +5,6 @@ import (
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/thermal"
 	"testing"
 
-	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/modbusadapter"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/graph"
@@ -75,19 +74,10 @@ func requireFamilyGraph(t *testing.T, hub *semhub.Hub, family semanticFamily, dr
 	}
 }
 
-// Every composed family's declaration path builds the kernel the table names:
-// storage and EVSE through the preflight, the SunSpec PV class and the
-// logger-attached PV class through their class declarations and thermal
-// through the owned publication's declaration.
+// Every declaration path of the hub builds the kernel the table names: the
+// SunSpec PV class through its class declaration and thermal through the owned
+// publication's declaration.
 func TestSemanticFamilyGraphMatchesEveryComposedDeclaration(t *testing.T) {
-	t.Run("storage and evse", func(t *testing.T) {
-		hub, err := preflightSemanticHub(ebusgateway.Config{ModbusTCPConfig: ebusgateway.ModbusTCPConfig{GrowattBMSRS485: growattProductionConfig(), TeslaGen3HSC: teslaRetainedConfig()}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		requireFamilyGraph(t, hub, semanticFamilyStorage, growattStorageDriver)
-		requireFamilyGraph(t, hub, semanticFamilyEVSE, teslaEVSEDriver)
-	})
 	t.Run("pv sunspec class", func(t *testing.T) {
 		hub := newTestSemanticHub(t)
 		class, err := modbusadapter.NewSemanticPVClass(hub, semanticFamilyGraph(semanticFamilyPV))
@@ -98,17 +88,6 @@ func TestSemanticFamilyGraphMatchesEveryComposedDeclaration(t *testing.T) {
 			t.Fatal(err)
 		}
 		requireFamilyGraph(t, hub, semanticFamilyPV, "pv_sunspec")
-	})
-	t.Run("pv logger class", func(t *testing.T) {
-		hub := newTestSemanticHub(t)
-		publication, err := newHuaweiPVPublication(hub, "pv.synthetic", "source:synthetic-logger", "alpha", nil, func() bool { return true })
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := publication.class.Declare("asset:synthetic-logger-child", publication.handle.Source()); err != nil {
-			t.Fatal(err)
-		}
-		requireFamilyGraph(t, hub, semanticFamilyLoggerPV, "pv.synthetic")
 	})
 	t.Run("thermal", func(t *testing.T) {
 		hub := newTestSemanticHub(t)
@@ -138,51 +117,32 @@ func setSemanticFamilyGraph(t *testing.T, family semanticFamily, value bool) {
 	t.Fatalf("family %q is not in the table", family)
 }
 
-// A table entry reaches its family's declarations: switching the storage
-// entry off makes the storage spec stop asking for enforcement, switching the
-// EVSE entry on makes its spec ask for it, switching the SunSpec PV entry on
-// makes its class declare enforced assets, and switching the logger-attached
-// PV entry off makes its class declare assets that are not enforced. Each
-// family reads its own entry only.
+// A table entry reaches its family's declaration: the SunSpec PV class
+// declares enforced assets while its entry is on and assets that are not
+// enforced while it is off, whatever the entries of the other families say.
 func TestSemanticFamilyGraphEntryReachesDeclarations(t *testing.T) {
-	setSemanticFamilyGraph(t, semanticFamilyStorage, false)
-	setSemanticFamilyGraph(t, semanticFamilyEVSE, true)
-	setSemanticFamilyGraph(t, semanticFamilyPV, true)
-	setSemanticFamilyGraph(t, semanticFamilyLoggerPV, false)
-	if growattStorageAssetSpec("asset:synthetic-storage", "source:synthetic-storage").Graph {
-		t.Fatal("storage spec ignores the table")
-	}
-	if !teslaEVSEAssetSpec(teslaRetainedConfig()).Graph {
-		t.Fatal("EVSE spec ignores the table")
-	}
-	hub := newTestSemanticHub(t)
-	publication, err := newHuaweiPVPublication(hub, "pv.synthetic", "source:synthetic-logger", "alpha", nil, func() bool { return true })
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := publication.class.Declare("asset:synthetic-logger-child", publication.handle.Source()); err != nil {
-		t.Fatal(err)
-	}
-	requireFamilyGraph(t, hub, semanticFamilyLoggerPV, "pv.synthetic")
-	state, _ := hub.GraphState()
-	for _, asset := range state.Assets {
-		if asset.Driver == "pv.synthetic" && asset.Enforcement != semhub.GraphNotEnforced {
-			t.Fatalf("asset %q enforced although its entry is off", asset.Asset)
+	for _, value := range []bool{false, true} {
+		for _, family := range []semanticFamily{semanticFamilyEVSE, semanticFamilyLoggerPV, semanticFamilyStorage, semanticFamilyThermal} {
+			setSemanticFamilyGraph(t, family, !value)
 		}
-	}
-	pvHub := newTestSemanticHub(t)
-	class, err := modbusadapter.NewSemanticPVClass(pvHub, semanticFamilyGraph(semanticFamilyPV))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := class.Declare("asset:synthetic-pv", "source:synthetic-pv"); err != nil {
-		t.Fatal(err)
-	}
-	requireFamilyGraph(t, pvHub, semanticFamilyPV, "pv_sunspec")
-	state, _ = pvHub.GraphState()
-	for _, asset := range state.Assets {
-		if asset.Driver == "pv_sunspec" && asset.Enforcement != semhub.GraphEnforced {
-			t.Fatalf("SunSpec asset %q not enforced although its entry is on", asset.Asset)
+		setSemanticFamilyGraph(t, semanticFamilyPV, value)
+		hub := newTestSemanticHub(t)
+		class, err := modbusadapter.NewSemanticPVClass(hub, semanticFamilyGraph(semanticFamilyPV))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := class.Declare("asset:synthetic-pv", "source:synthetic-pv"); err != nil {
+			t.Fatal(err)
+		}
+		requireFamilyGraph(t, hub, semanticFamilyPV, "pv_sunspec")
+		state, err := hub.GraphState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, asset := range state.Assets {
+			if (asset.Enforcement == semhub.GraphEnforced) != value {
+				t.Fatalf("SunSpec asset %q is %q while its entry is %t", asset.Asset, asset.Enforcement, value)
+			}
 		}
 	}
 }

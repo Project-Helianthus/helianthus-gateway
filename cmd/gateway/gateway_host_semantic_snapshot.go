@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
@@ -17,7 +18,8 @@ import (
 // hostSemanticSnapshotProvider is the shared snapshot provider as the public
 // snapshot reads use it. It reads the assets of hosted drivers from the host tree
 // and every other asset from the publication hub. The metrics and the Portal use
-// the same provider through its hub read alone.
+// the same provider through its hub read alone. That read also covers the assets
+// of the managed driver instances, so these keep one answer on every surface.
 type hostSemanticSnapshotProvider hubSemanticSnapshotProvider
 
 var _ graphql.SemanticSnapshotProvider = (*hostSemanticSnapshotProvider)(nil)
@@ -34,7 +36,12 @@ func (p *hostSemanticSnapshotProvider) Capture(ctx context.Context, ids []semreg
 	if len(ids) < 1 || len(ids) > 32 {
 		return nil, nil, &semreg.Error{ID: semreg.BoundsExceeded}
 	}
-	cut, err := hostTree.SemanticInput(driver.Filter{}).Capture(ctx, driver.Filter{Assets: ids})
+	managed, _ := p.hub.(*managedInstanceCapture)
+	hosted := slices.DeleteFunc(slices.Clone(ids), managed.serves)
+	if len(hosted) == 0 {
+		return (*hubSemanticSnapshotProvider)(p).Capture(ctx, ids)
+	}
+	cut, err := hostTree.SemanticInput(driver.Filter{}).Capture(ctx, driver.Filter{Assets: hosted})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -44,7 +51,9 @@ func (p *hostSemanticSnapshotProvider) Capture(ctx context.Context, ids []semreg
 	}
 	omitted := make(map[semreg.AssetID]string, len(cut.Ref.NotIncluded))
 	for _, row := range cut.Ref.NotIncluded {
-		omitted[row.AssetID] = hostOmissionReason(row.Reason)
+		if !managed.serves(row.AssetID) {
+			omitted[row.AssetID] = hostOmissionReason(row.Reason)
+		}
 	}
 	var others []semreg.AssetID
 	for _, id := range ids {
@@ -66,11 +75,9 @@ func (p *hostSemanticSnapshotProvider) Capture(ctx context.Context, ids []semreg
 		case !ok:
 			input = rest[id]
 		default:
+			// One publication that cannot be evaluated does not fail the others.
 			evaluation, err := semhub.EvaluatePublication(snapshot, at)
-			if err != nil {
-				return nil, nil, err
-			}
-			if evaluation == nil {
+			if err != nil || evaluation == nil {
 				input.UnavailableReason = "semantic.read.reason.publication_withheld"
 				break
 			}
@@ -95,15 +102,14 @@ func (p *hostSemanticSnapshotProvider) captureOthers(ctx context.Context, ids []
 		return metadata, rest, p.now(), err
 	}
 	var at time.Time
-	hub := hubSemanticSnapshotProvider{hub: p.hub, now: func() time.Time {
+	capture, err := captureHubAssets(ctx, p.hub, ids, func() time.Time {
 		at = p.now()
 		return at
-	}}
-	metadata, inputs, err := hub.Capture(ctx, ids)
-	for _, input := range inputs {
+	})
+	for _, input := range metricInputs(capture.Assets) {
 		rest[input.AssetID] = input
 	}
-	return metadata, rest, at, err
+	return capture.Metadata, rest, at, err
 }
 
 // hostOmissionReason is the read reason of an asset that the host owns and does

@@ -92,11 +92,11 @@ func runGatewayShutdownSteps(steps []gatewayShutdownStep, result *error) {
 //     configuration, the semantic hub preflight, the release checker, the
 //     Portal contribution registry, the
 //     runtime state, the Portal configuration, the managed sidecars, the
-//     semreg host, the runtime control and the retained EVSE owner. The first
-//     failure stops the acquisition and is returned with the same text as
-//     before; the releases registered until then still run.
-//   - Defaults: an absent retained EVSE owner registers no release; a driver
-//     that is not running is logged and is not a process failure.
+//     semreg host and the runtime control. The first failure stops the
+//     acquisition and is returned with the same text as before; the releases
+//     registered until then still run.
+//   - Defaults: a driver that is not running is logged and is not a process
+//     failure.
 //   - Shutdown: every release joins one named sequence in acquisition order
 //     and runs last in, first out when the caller runs the sequence. A release
 //     either joins its error into the process result or logs it, as before.
@@ -119,7 +119,6 @@ type gatewayProcessShell struct {
 	sidecars            *managedSidecars
 	bindings            *managedSidecarBindings
 	control             *gatewayRuntimeControl
-	teslaHSCRetained    *teslaHSCRetainedOwner
 	semregHost          *gatewayHost
 	adapterStatus       adapterInstanceStatus
 	heatingPublication  *ownedHeatingPublication
@@ -174,7 +173,7 @@ func (shell *gatewayProcessShell) acquire(name string) {
 	observeGatewayProcessShellStep("acquire", name)
 }
 
-// acquireResources acquires the shell resources up to the retained EVSE owner.
+// acquireResources acquires the shell resources up to the runtime control.
 func (shell *gatewayProcessShell) acquireResources() error {
 	if err := shell.acquireRunConfiguration(); err != nil {
 		return err
@@ -182,10 +181,7 @@ func (shell *gatewayProcessShell) acquireResources() error {
 	if err := shell.acquireEvidenceAndState(); err != nil {
 		return err
 	}
-	if err := shell.acquireDriverAndControl(); err != nil {
-		return err
-	}
-	return shell.acquireRetainedEVSEOwner()
+	return shell.acquireDriverAndControl()
 }
 
 func (shell *gatewayProcessShell) acquireRunConfiguration() error {
@@ -288,6 +284,7 @@ func (shell *gatewayProcessShell) acquireDriverAndControl() error {
 	options.publication = shell.heatingPublication
 	// The sidecar service uses the owning host's D5 result.
 	shell.acquire("runtime control")
+	options.Declarations = shell.bindings.declarations()
 	control := startGatewayRuntimeControl(shell.ctx, options)
 	shell.control = control
 	gatewayRuntimeControlStarted(control)
@@ -405,6 +402,9 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 		return fmt.Errorf("semreg host: %w", err)
 	}
 	shell.semregHost = assembly
+	if shell.bindings != nil {
+		shell.bindings.host = assembly
+	}
 	watchCtx, stopWatch := context.WithCancel(shell.ctx)
 	var followed chan struct{}
 	var publicationFollowed chan struct{}
@@ -499,27 +499,4 @@ func (shell *gatewayProcessShell) bindHeatingHostBeforeStart(assembly *gatewayHo
 		startCtx = recovery.context(startCtx)
 	}
 	return startCtx, nil
-}
-
-func (shell *gatewayProcessShell) acquireRetainedEVSEOwner() error {
-	shell.acquire("retained EVSE owner")
-	teslaHSCRetained, err := startTeslaHSCRetainedOwner(shell.cfg.ModbusTCPConfig.TeslaGen3HSC, shell.semanticHub)
-	if err != nil {
-		return fmt.Errorf("tesla HSC retained owner: %w", err)
-	}
-	if teslaHSCRetained == nil {
-		return nil
-	}
-	if err := attachGatewayPortalEVSEContribution(teslaHSCRetained, shell.portalContributions); err != nil {
-		_ = teslaHSCRetained.Close()
-		return fmt.Errorf("publish EVSE portal contribution: %w", err)
-	}
-	shell.teslaHSCRetained = teslaHSCRetained
-	shell.onShutdown("retained EVSE owner", func(result error) error {
-		if err := teslaHSCRetained.Close(); err != nil {
-			result = errors.Join(result, fmt.Errorf("shutdown Tesla HSC retained owner: %w", err))
-		}
-		return result
-	})
-	return nil
 }

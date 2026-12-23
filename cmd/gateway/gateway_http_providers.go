@@ -8,17 +8,25 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"reflect"
+	"slices"
+	"strconv"
 	"sync/atomic"
+	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticmetrics"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
 	"github.com/Project-Helianthus/helianthus-gateway/m2mgraphql"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/catalogv1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/graph"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs"
 )
 
 // httpControlPlaneProviders retains the shared semantic provider and the
@@ -48,6 +56,7 @@ func newHTTPControlPlaneProviders(
 	runtimeControl *gatewayRuntimeControl,
 ) (*httpControlPlaneProviders, error) {
 	sharedSemanticProvider := newGatewaySemanticSnapshotProvider(runtimeControl)
+	serveManagedInstanceAssets(sharedSemanticProvider, gatewayComposedSurfaceState.Load())
 	if err := installGatewaySemanticOperationRoute(builder); err != nil {
 		return nil, err
 	}
@@ -169,6 +178,220 @@ func bindGatewayComposedSurfaces(opened *gatewayHost, source catalogv1.SourceCap
 	}
 	surface.tree, surface.stateDir, surface.declarations = graphTree, opened.stateDir, opened.declarations
 	gatewayComposedSurfaceState.Store(surface)
+}
+
+// managedInstanceCapture is the process hub with the assets of the managed
+// driver instances beside it. Those instances publish to the host, so their
+// assets are read from the host cut. CaptureServed reads the hub alone: the
+// scrape reads the host publications through the transport store.
+type managedInstanceCapture struct {
+	*semhub.Hub
+	tree      *tree.Tree
+	snapshot  func(life.Ref) (life.Status, error)
+	instances map[semreg.AssetID]life.Ref
+}
+
+// serveManagedInstanceAssets adds the assets of the configured managed driver
+// instances to the shared provider. Without such an instance the provider keeps
+// the process hub.
+func serveManagedInstanceAssets(provider *hubSemanticSnapshotProvider, surface *gatewayComposedSurface) {
+	hub, ok := provider.hub.(*semhub.Hub)
+	if !ok || surface == nil || surface.tree == nil || surface.declarations == nil {
+		return
+	}
+	instances := map[semreg.AssetID]life.Ref{}
+	for _, ref := range surface.declarations.refs {
+		if string(ref.Driver) == managedHostKind() {
+			instances[gatewayInstanceAsset(ref.Driver, ref.Instance)] = ref
+		}
+	}
+	if len(instances) != 0 {
+		provider.hub = &managedInstanceCapture{Hub: hub, tree: surface.tree, snapshot: surface.declarations.snapshot, instances: instances}
+	}
+}
+
+// serves reports that the asset belongs to a managed driver instance.
+func (c *managedInstanceCapture) serves(id semreg.AssetID) bool {
+	if c == nil {
+		return false
+	}
+	_, managed := c.instances[id]
+	return managed
+}
+
+// AssetIDs adds the asset of every enabled instance to the hub's selection.
+func (c *managedInstanceCapture) AssetIDs() []semreg.AssetID {
+	ids := slices.DeleteFunc(c.Hub.AssetIDs(), func(id semreg.AssetID) bool {
+		_, managed := c.instances[id]
+		return managed
+	})
+	for id, ref := range c.instances {
+		if status, err := c.snapshot(ref); err == nil && status.Enabled {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// Capture evaluates the hub assets and the instance assets at one instant. The
+// host cut is taken first, so that instant is never before a publication in it.
+func (c *managedInstanceCapture) Capture(ctx context.Context, ids []semreg.AssetID, now func() time.Time) (semhub.CoherentCapture, error) {
+	var fromHub, fromHost []semreg.AssetID
+	for _, id := range ids {
+		if _, managed := c.instances[id]; managed {
+			fromHost = append(fromHost, id)
+		} else {
+			fromHub = append(fromHub, id)
+		}
+	}
+	if len(fromHost) == 0 {
+		return captureHubAssets(ctx, c.Hub, ids, now)
+	}
+	if len(ids) > 32 {
+		return semhub.CoherentCapture{}, &semreg.Error{ID: semreg.BoundsExceeded}
+	}
+	filter := driver.Filter{Assets: fromHost}
+	cut, err := c.tree.SemanticInput(filter).Capture(ctx, filter)
+	if err != nil {
+		return semhub.CoherentCapture{}, err
+	}
+	var at time.Time
+	sample := func() time.Time { at = now(); return at }
+	var capture semhub.CoherentCapture
+	if len(fromHub) != 0 {
+		capture, err = captureHubAssets(ctx, c.Hub, fromHub, sample)
+	} else {
+		sample()
+		capture.EvaluatedAt = hostWallPoint(at)
+		capture.Metadata, err = packs.NewMetadataRegistry()
+	}
+	if err != nil {
+		return semhub.CoherentCapture{}, err
+	}
+	published := make(map[semreg.AssetID]semreg.Snapshot, len(cut.Snapshots))
+	for _, snapshot := range cut.Snapshots {
+		published[snapshot.AssetID] = snapshot
+	}
+	seen := make(map[semreg.AssetID]bool, len(fromHost))
+	for _, id := range fromHost {
+		if seen[id] {
+			return semhub.CoherentCapture{}, &semreg.Error{ID: semreg.InvalidValue}
+		}
+		seen[id] = true
+		snapshot, ok := published[id]
+		capture.Assets = append(capture.Assets, managedInstanceAssetAt(id, snapshot, ok, at))
+	}
+	return capture, ctx.Err()
+}
+
+// CaptureServed is the hub's own read, with captureHubAssets' rule for a
+// publication that cannot be evaluated.
+func (c *managedInstanceCapture) CaptureServed(ctx context.Context, now func() time.Time) (semhub.CoherentCapture, error) {
+	capture, err := c.Hub.CaptureServed(ctx, now)
+	if semreg.ErrorIdentifier(err) != semreg.InvalidTime {
+		return capture, err
+	}
+	return captureEachHubAsset(ctx, c.Hub, c.Hub.AssetIDs(), now)
+}
+
+// captureHubAssets reads a hub selection in one capture. The hub refuses the
+// whole selection when the instant precedes one publication, which happens
+// after a backward step of the wall clock. Each asset is then read alone.
+func captureHubAssets(ctx context.Context, hub semanticHubCapture, ids []semreg.AssetID, now func() time.Time) (semhub.CoherentCapture, error) {
+	capture, err := hub.Capture(ctx, ids, now)
+	if semreg.ErrorIdentifier(err) != semreg.InvalidTime {
+		return capture, err
+	}
+	return captureEachHubAsset(ctx, hub, ids, now)
+}
+
+// captureEachHubAsset reads every asset at one instant and withholds only those
+// whose publication is later than it.
+func captureEachHubAsset(ctx context.Context, hub semanticHubCapture, ids []semreg.AssetID, now func() time.Time) (semhub.CoherentCapture, error) {
+	at := now()
+	metadata, err := packs.NewMetadataRegistry()
+	if err != nil {
+		return semhub.CoherentCapture{}, err
+	}
+	out := semhub.CoherentCapture{Metadata: metadata, EvaluatedAt: hostWallPoint(at)}
+	for _, id := range ids {
+		one, err := hub.Capture(ctx, []semreg.AssetID{id}, func() time.Time { return at })
+		switch {
+		case semreg.ErrorIdentifier(err) == semreg.InvalidTime:
+			out.Assets = append(out.Assets, semhub.CapturedAsset{AssetID: id, UnavailableReason: "semantic.read.reason.publication_withheld"})
+		case err != nil:
+			return semhub.CoherentCapture{}, err
+		default:
+			out.Assets = append(out.Assets, one.Assets...)
+		}
+	}
+	return out, nil
+}
+
+func hostWallPoint(at time.Time) semreg.TimePoint {
+	return semreg.TimePoint{UnixNanoseconds: semreg.Int64(strconv.FormatInt(at.UnixNano(), 10)), ClockID: "clock.utc", UncertaintyNS: "0"}
+}
+
+// managedInstanceAssetAt applies the admission rules of the hub to one host
+// publication. A stopped instance has no current source and is withdrawn. A
+// publication that cannot be evaluated at the instant is withheld alone.
+func managedInstanceAssetAt(id semreg.AssetID, snapshot semreg.Snapshot, published bool, at time.Time) semhub.CapturedAsset {
+	asset := semhub.CapturedAsset{AssetID: id}
+	if !published {
+		asset.UnavailableReason = "semantic.read.reason.snapshot_unavailable"
+		return asset
+	}
+	asset.SourceAdmitted = slices.ContainsFunc(snapshot.Sources, func(source semreg.SourceDescriptor) bool {
+		return source.State == semreg.SourceCurrent
+	})
+	if !asset.SourceAdmitted {
+		asset.UnavailableReason = "semantic.read.reason.source_unavailable"
+		return asset
+	}
+	asset.ReadAdmitted = true
+	if asset.PublicAdmitted = publicEvidenceOnly(reflect.ValueOf(snapshot)); !asset.PublicAdmitted {
+		asset.UnavailableReason = "semantic.read.reason.publication_withheld"
+		return asset
+	}
+	evaluationContext, err := hostEvaluationContext(snapshot, at)
+	if err != nil {
+		asset.UnavailableReason = "semantic.read.reason.publication_withheld"
+		return asset
+	}
+	evaluation, err := semreg.EvaluateSnapshot(snapshot, evaluationContext)
+	if err != nil {
+		asset.UnavailableReason = "semantic.read.reason.publication_withheld"
+		return asset
+	}
+	asset.Snapshot, asset.Evaluation = &snapshot, &evaluation
+	return asset
+}
+
+// publicEvidenceOnly reports that every evidence reference in the value is
+// public or carries metadata alone, as the hub requires of its own captures.
+func publicEvidenceOnly(value reflect.Value) bool {
+	if value.Type() == reflect.TypeFor[semreg.EvidenceRef]() {
+		evidence := value.Interface().(semreg.EvidenceRef)
+		return evidence.Access == semreg.EvidenceAccessPublic || evidence.Redaction == semreg.RedactionMetadataOnly
+	}
+	switch value.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		return value.IsNil() || publicEvidenceOnly(value.Elem())
+	case reflect.Struct:
+		for i := range value.NumField() {
+			if !publicEvidenceOnly(value.Field(i)) {
+				return false
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		for i := range value.Len() {
+			if !publicEvidenceOnly(value.Index(i)) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // resetGatewayComposedSurfaces drops the holder and releases the metric lock.

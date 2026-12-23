@@ -69,4 +69,4 @@ if [[ -z "$required_version" || "$module_version" != "$required_version" ]]; the
   echo "pinned SemReg PV runtime is not selected" >&2
   exit 1
 fi
-GOWORK=off go test -race ./cmd/gateway ./internal/modbusadapter ./mcp -run '^TestH10' -count=1 -timeout=10m
+GOWORK=off go test -race ./internal/modbusadapter ./mcp -run '^TestH10' -count=1 -timeout=10m

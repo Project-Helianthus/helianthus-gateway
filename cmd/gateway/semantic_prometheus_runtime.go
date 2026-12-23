@@ -1,46 +1,413 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"math/big"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/modbusadapter"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
+	"github.com/Project-Helianthus/helianthus-gateway/portal/catalogv1"
+	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
+	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/projection"
 )
 
-// semanticPrometheusDomains reads only detached accepted publications. In
-// particular it never calls the Growatt observation path (which owns native
-// reads and publication) or a Portal, GraphQL, MCP, or native operation.
-func semanticPrometheusDomains(adapter *modbusadapter.Adapter, growatt *growattBMSRS485ProductionProvider, evse mcp.SemanticEVSEPrometheusProvider, pvEnabled, storageEnabled, evseEnabled bool, storageAsset string, at time.Time) []ebusgateway.SemanticMetricsDomain {
-	// One instant is captured before either detached view is read. The domains
-	// may be different revisions, but every individual tuple is coherent.
-	domains := make([]ebusgateway.SemanticMetricsDomain, 0, 3)
-	if pvEnabled {
-		domain := ebusgateway.SemanticMetricsDomain{Name: "pv"}
-		if adapter != nil {
-			if current, ok := adapter.SemanticPVCurrentSingleAt(at); ok {
-				domain = ebusgateway.SemanticMetricsDomain{Name: "pv", Snapshot: current.Snapshot, Evaluation: current.Evaluation, Projection: current.Projection, Available: true}
-			}
-		}
-		domains = append(domains, domain)
+var errHostSemanticUnavailable = errors.New("host semantic publication unavailable")
+
+// The domains with a typed current read. Each one is the asset set of one pack
+// in the host cut.
+var (
+	hostPVPack      = catalogv1.FivePacks[1]
+	hostStoragePack = catalogv1.FivePacks[2]
+	hostEVSEPack    = catalogv1.FivePacks[3]
+)
+
+// hostSemanticCurrent is one published asset of the host cut, evaluated at the
+// instant of the read. The photovoltaic projection keeps the items of the
+// gateway target. Every other projection lists the published facts of the pack
+// as exact, because the driver states the semantic facts itself; the facts of
+// the battery family keep the outcomes and losses of hostBatteryItems.
+type hostSemanticCurrent struct {
+	Snapshot   semreg.Snapshot             `json:"snapshot"`
+	Evaluation semreg.EvaluationView       `json:"evaluation"`
+	Selections []semreg.Selection          `json:"selections"`
+	Projection projection.ProjectionReport `json:"projection"`
+	at         time.Time
+}
+
+// hostAssetFailure is one asset of a cut that cannot be served at the instant
+// of the read. The other assets of the cut are not affected.
+type hostAssetFailure struct {
+	asset semreg.AssetID
+	err   error
+}
+
+func (f *hostAssetFailure) Error() string { return "asset " + string(f.asset) + ": " + f.err.Error() }
+func (f *hostAssetFailure) Unwrap() error { return f.err }
+
+func hostPackDomain(pack contributionv1.PackRef) string {
+	return pack.ID[strings.LastIndexByte(pack.ID, '.')+1:]
+}
+
+// hostSemanticCurrents reads the assets that publish a fact or a service of
+// the pack, in cut order; named assets limit the read to those. It reads one
+// cut and starts no native work.
+//
+// The cut is taken first and now is called once after it, so a publication that
+// arrives while the read starts is never later than the instant. A caller that
+// names an instant passes a function that returns it. An asset that cannot be
+// evaluated is left out and joined to the error as a hostAssetFailure; the
+// other assets are returned beside that error.
+func hostSemanticCurrents(ctx context.Context, graphTree *tree.Tree, pack contributionv1.PackRef, now func() time.Time, assets ...semreg.AssetID) ([]hostSemanticCurrent, error) {
+	if graphTree == nil {
+		return nil, errHostSemanticUnavailable
 	}
-	if storageEnabled {
-		domain := ebusgateway.SemanticMetricsDomain{Name: "storage"}
-		if growatt != nil && growatt.storage != nil {
-			if current, ok := growatt.storage.CurrentAt(storageAsset, at); ok {
-				domain = ebusgateway.SemanticMetricsDomain{Name: "storage", Snapshot: current.Snapshot, Evaluation: current.Evaluation, Projection: current.Projection, Available: true}
-			}
-		}
-		domains = append(domains, domain)
+	filter := driver.Filter{Assets: assets}
+	cut, err := graphTree.SemanticInput(filter).Capture(ctx, filter)
+	if err != nil {
+		return nil, err
 	}
-	if evseEnabled {
-		domain := ebusgateway.SemanticMetricsDomain{Name: "evse"}
-		if evse != nil {
-			if current, ok := evse.SemanticEVSECurrentAt(at); ok {
-				domain = ebusgateway.SemanticMetricsDomain{Name: "evse", Snapshot: current.Snapshot, Evaluation: current.Evaluation, Projection: current.Projection, Available: true}
+	at := now()
+	var out []hostSemanticCurrent
+	var failures []error
+	for _, snapshot := range cut.Snapshots {
+		if !slices.ContainsFunc(snapshot.Facts, func(envelope semreg.FactEnvelope) bool {
+			return string(envelope.Key.PackID) == pack.ID
+		}) && !slices.ContainsFunc(snapshot.Services, func(service semreg.ServiceInstance) bool {
+			return string(service.Definition.Pack.ID) == pack.ID && service.Availability != semreg.AvailabilityWithdrawn
+		}) {
+			continue
+		}
+		current, err := hostSemanticCurrentAt(snapshot, pack, at)
+		if err != nil {
+			failures = append(failures, &hostAssetFailure{asset: snapshot.AssetID, err: err})
+			continue
+		}
+		out = append(out, current)
+	}
+	return out, errors.Join(failures...)
+}
+
+func hostSemanticCurrentAt(snapshot semreg.Snapshot, pack contributionv1.PackRef, at time.Time) (hostSemanticCurrent, error) {
+	evaluationContext, err := hostEvaluationContext(snapshot, at)
+	if err != nil {
+		return hostSemanticCurrent{}, err
+	}
+	evaluation, err := semreg.EvaluateSnapshot(snapshot, evaluationContext)
+	if err != nil {
+		return hostSemanticCurrent{}, err
+	}
+	report, err := hostFactProjection(snapshot, pack)
+	if err != nil {
+		return hostSemanticCurrent{}, err
+	}
+	return hostSemanticCurrent{Snapshot: snapshot, Evaluation: evaluation, Selections: []semreg.Selection{}, Projection: report, at: at}, nil
+}
+
+// hostEvaluationContext advances an aging coordinate by the wall time elapsed
+// since it was read. A read before that instant fails. The coordinate is the
+// publication's own, unless a receipt can be aged only in its driver's epoch.
+func hostEvaluationContext(snapshot semreg.Snapshot, at time.Time) (semreg.EvaluationContext, error) {
+	coordinate, wall := snapshot.EvaluateMonotonic, snapshot.EvaluatedAt
+	if receipt, ok := hostReceiptCoordinate(snapshot); ok {
+		coordinate, wall = receipt.ReceiptMonotonic, receipt.ReceivedAt
+	}
+	base, baseOK := new(big.Int).SetString(string(coordinate.Nanoseconds), 10)
+	then, thenOK := new(big.Int).SetString(string(wall.UnixNanoseconds), 10)
+	if !baseOK || !thenOK {
+		return semreg.EvaluationContext{}, &semreg.Error{ID: semreg.InvalidTime}
+	}
+	elapsed := new(big.Int).Sub(big.NewInt(at.UnixNano()), then)
+	ticks := new(big.Int).Add(base, elapsed)
+	if elapsed.Sign() < 0 || !ticks.IsUint64() {
+		return semreg.EvaluationContext{}, &semreg.Error{ID: semreg.InvalidTime}
+	}
+	return semreg.EvaluationContext{
+		EvaluatedAt:       semreg.TimePoint{UnixNanoseconds: semreg.Int64(strconv.FormatInt(at.UnixNano(), 10)), ClockID: "clock.utc", UncertaintyNS: "0"},
+		EvaluateMonotonic: semreg.MonotonicPoint{ClockEpochID: coordinate.ClockEpochID, Nanoseconds: semreg.Uint64(ticks.String())},
+	}, nil
+}
+
+// hostReceiptCoordinate returns the times to age the facts from when the
+// driver stamped them on its own clock epoch and names the process wall clock
+// "wall.utc". SemReg compares neither with the host's coordinate, so such a
+// fact has a known age only in its own epoch. A context holds one epoch: the
+// newest receipt names it, and the latest point in it is the base, so that no
+// receipt of the epoch follows the evaluation. Receipts on "clock.utc" are
+// aged by wall time in any epoch.
+func hostReceiptCoordinate(snapshot semreg.Snapshot) (semreg.Times, bool) {
+	var receipts []semreg.Times
+	for _, envelope := range snapshot.Facts {
+		for _, candidate := range envelope.Candidates {
+			if times := candidate.Times; times.ReceivedAt.ClockID == "wall.utc" && times.ReceiptMonotonic.ClockEpochID != snapshot.EvaluateMonotonic.ClockEpochID {
+				receipts = append(receipts, times)
 			}
 		}
-		domains = append(domains, domain)
+	}
+	if len(receipts) == 0 {
+		return semreg.Times{}, false
+	}
+	newest := slices.MaxFunc(receipts, func(a, b semreg.Times) int {
+		return compareNanoseconds(string(a.ReceivedAt.UnixNanoseconds), string(b.ReceivedAt.UnixNanoseconds))
+	})
+	receipts = slices.DeleteFunc(receipts, func(times semreg.Times) bool {
+		return times.ReceiptMonotonic.ClockEpochID != newest.ReceiptMonotonic.ClockEpochID
+	})
+	return slices.MaxFunc(receipts, func(a, b semreg.Times) int {
+		return compareNanoseconds(string(a.ReceiptMonotonic.Nanoseconds), string(b.ReceiptMonotonic.Nanoseconds))
+	}), true
+}
+
+// compareNanoseconds orders two decimal counts of a validated snapshot.
+func compareNanoseconds(a, b string) int {
+	left, _ := new(big.Int).SetString(a, 10)
+	right, _ := new(big.Int).SetString(b, 10)
+	if left == nil || right == nil {
+		return strings.Compare(a, b)
+	}
+	return left.Cmp(right)
+}
+
+// hostPVItem is one item of the gateway's photovoltaic target. An item without
+// a fact has no semantic equivalent and stays withheld.
+type hostPVItem struct {
+	native   semreg.DefinitionID
+	fact     semreg.DefinitionID
+	phase    string
+	loss     projection.LossKind
+	lossText string
+	reason   semreg.DefinitionID
+}
+
+// hostPVItems is in the order of the item identifiers.
+var hostPVItems = []hostPVItem{
+	{native: "inverter.ac.current.phase_a", fact: "pv.ac.current", phase: "L1"},
+	{native: "inverter.ac.current.phase_b", fact: "pv.ac.current", phase: "L2"},
+	{native: "inverter.ac.current.phase_c", fact: "pv.ac.current", phase: "L3"},
+	{native: "inverter.ac.current.total", loss: projection.LossProvenance, lossText: "provenance: aggregate current has no accepted semantic equivalence", reason: "mapping.semantic_equivalence_unavailable"},
+	{native: "inverter.ac.energy_lifetime", fact: "pv.energy.generated", loss: projection.LossPolicy, lossText: "counter_continuity_unavailable; native baseline/reset/rollover/delta evidence remains native", reason: "counter_continuity_unavailable"},
+	{native: "inverter.ac.frequency", fact: "pv.ac.frequency"},
+	{native: "inverter.ac.power.active", fact: "pv.ac.aggregate_active_power"},
+	{native: "inverter.ac.voltage.phase_a", fact: "pv.ac.voltage", phase: "L1"},
+	{native: "inverter.ac.voltage.phase_b", fact: "pv.ac.voltage", phase: "L2"},
+	{native: "inverter.ac.voltage.phase_c", fact: "pv.ac.voltage", phase: "L3"},
+	{native: "inverter.events.1", loss: projection.LossProvenance, lossText: "provenance: event word has no accepted semantic mapping", reason: "mapping.semantic_equivalence_unavailable"},
+	{native: "inverter.events.2", loss: projection.LossProvenance, lossText: "provenance: event word has no accepted semantic mapping", reason: "mapping.semantic_equivalence_unavailable"},
+	{native: "inverter.operating_state", fact: "pv.status.operating", loss: projection.LossSymbol, lossText: "symbol: native operating state mapped to generating"},
+	{native: "inverter.temperature.cabinet", fact: "pv.temperature.inverter", loss: projection.LossProvenance, lossText: "provenance: cabinet sensor specificity reduced to inverter"},
+}
+
+// disposition accounts for the item in one snapshot. The target names the
+// generating state alone; another state is withheld here and stays in the
+// snapshot.
+func (item hostPVItem) disposition(snapshot semreg.Snapshot, phases map[string]string) projection.ProjectionDisposition {
+	out := projection.ProjectionDisposition{Kind: projection.ItemFact, ItemID: "projection.gateway.pv." + item.native, Outcome: projection.ProjectionExact, SourceKeys: []semreg.FactKey{}, Loss: []projection.LossDetail{}}
+	withhold := func(reason semreg.DefinitionID, kind projection.LossKind, text string) {
+		out.Outcome, out.Reason = projection.ProjectionWithheld, &reason
+		out.Loss = []projection.LossDetail{{Kind: kind, SourceItems: []semreg.DefinitionID{item.native}, Description: text}}
+	}
+	if item.fact == "" {
+		withhold(item.reason, item.loss, item.lossText)
+		return out
+	}
+	otherState := false
+	for _, envelope := range snapshot.Facts {
+		if envelope.Key.FactID != item.fact || item.phase != "" && !slices.ContainsFunc(envelope.Key.Dimensions, func(dimension semreg.Dimension) bool {
+			return dimension.Value.Text != nil && phases[*dimension.Value.Text] == item.phase
+		}) {
+			continue
+		}
+		if item.loss == projection.LossSymbol && !slices.ContainsFunc(envelope.Candidates, func(candidate semreg.FactCandidate) bool {
+			return candidate.Value != nil && candidate.Value.Symbol != nil && candidate.Value.Symbol.Token == "generating"
+		}) {
+			otherState = true
+			continue
+		}
+		out.SourceKeys = append(out.SourceKeys, envelope.Key)
+	}
+	switch {
+	case len(out.SourceKeys) == 0 && otherState:
+		withhold("mapping.symbol_unavailable", projection.LossSymbol, "policy: native field failed accepted PV validation")
+	case len(out.SourceKeys) == 0:
+		withhold("mapping.native_fact_missing", projection.LossProvenance, "provenance: native field absent")
+	case item.loss != "":
+		out.Outcome = projection.ProjectionTransformed
+		out.Loss = []projection.LossDetail{{Kind: item.loss, SourceItems: []semreg.DefinitionID{item.native}, Description: item.lossText}}
+		if item.reason != "" {
+			out.Reason = &item.reason
+		}
+	}
+	return out
+}
+
+// hostPhases names the phase of each phase resource.
+func hostPhases(snapshot semreg.Snapshot) map[string]string {
+	phases := map[string]string{}
+	for _, resource := range snapshot.Resources {
+		if resource.Kind == "resource.phase" && resource.Anchor.Slot != nil {
+			phases[string(resource.ResourceID)] = *resource.Anchor.Slot
+		}
+	}
+	return phases
+}
+
+func hostPVDispositions(snapshot semreg.Snapshot) []projection.ProjectionDisposition {
+	phases, out := hostPhases(snapshot), make([]projection.ProjectionDisposition, 0, len(hostPVItems))
+	for _, item := range hostPVItems {
+		out = append(out, item.disposition(snapshot, phases))
+	}
+	return out
+}
+
+// hostBatteryItem is one storage item of the battery family whose native value
+// loses something in the semantic fact. The cut carries the fact and not the
+// loss of its mapping, so the loss is stated here.
+type hostBatteryItem struct {
+	native   semreg.DefinitionID
+	loss     projection.LossKind
+	lossText string
+}
+
+const hostBatteryOperating semreg.DefinitionID = "storage.status.operating"
+
+var hostBatteryItems = map[semreg.DefinitionID]hostBatteryItem{
+	"storage.capacity.charge":    {hostBatteryNative + "cumulative_charge_amp_hours", projection.LossPolicy, "counter continuity/reset/wrap remains native evidence"},
+	"storage.capacity.discharge": {hostBatteryNative + "cumulative_discharge_amp_hours", projection.LossPolicy, "counter continuity/reset/wrap remains native evidence"},
+	"storage.pack.current":       {hostBatteryNative + "pack_current_amps", projection.LossProvenance, "native current sign reference is retained as provenance"},
+	hostBatteryOperating:         {hostBatteryNative + "operating_state", projection.LossSymbol, "charging and discharging collapse to active"},
+}
+
+func (item hostBatteryItem) detail(text string) []projection.LossDetail {
+	return []projection.LossDetail{{Kind: item.loss, SourceItems: []semreg.DefinitionID{item.native}, Description: text}}
+}
+
+// hostBatteryDispositions states the losses of the battery family on the facts
+// that its own sources publish. A fact with a candidate of another source keeps
+// its disposition. The soft starting state has no operating symbol: the driver
+// publishes the starting direction and no operating fact, and the item is
+// withheld.
+func hostBatteryDispositions(snapshot semreg.Snapshot, dispositions []projection.ProjectionDisposition) []projection.ProjectionDisposition {
+	battery := map[semreg.SourceEpochID]bool{}
+	for _, source := range snapshot.Sources {
+		if source.ProfileID == hostBatteryProfile {
+			battery[source.SourceEpochID] = true
+		}
+	}
+	published, starting := map[semreg.DefinitionID]bool{}, false
+	for _, envelope := range snapshot.Facts {
+		id := envelope.Key.FactID
+		own := len(envelope.Candidates) != 0 && !slices.ContainsFunc(envelope.Candidates, func(candidate semreg.FactCandidate) bool {
+			return candidate.SourceEpochID == nil || !battery[*candidate.SourceEpochID]
+		})
+		if before, seen := published[id]; seen {
+			own = own && before
+		}
+		published[id] = own
+		starting = starting || own && id == "storage.status.charge_direction" && slices.ContainsFunc(envelope.Candidates, func(candidate semreg.FactCandidate) bool {
+			return candidate.Value != nil && candidate.Value.Symbol != nil && candidate.Value.Symbol.Token == "starting"
+		})
+	}
+	for i := range dispositions {
+		if item, lossy := hostBatteryItems[dispositions[i].ItemID]; lossy && published[dispositions[i].ItemID] {
+			dispositions[i].Outcome, dispositions[i].Loss = projection.ProjectionTransformed, item.detail(item.lossText)
+		}
+	}
+	if _, operating := published[hostBatteryOperating]; starting && !operating {
+		reason := semreg.DefinitionID("unsupported_or_withheld")
+		at, _ := slices.BinarySearchFunc(dispositions, hostBatteryOperating, func(disposition projection.ProjectionDisposition, id semreg.DefinitionID) int {
+			return strings.Compare(string(disposition.ItemID), string(id))
+		})
+		dispositions = slices.Insert(dispositions, at, projection.ProjectionDisposition{
+			Kind: projection.ItemFact, ItemID: hostBatteryOperating, Outcome: projection.ProjectionWithheld, Reason: &reason,
+			SourceKeys: []semreg.FactKey{}, Loss: hostBatteryItems[hostBatteryOperating].detail("soft_starting is withheld"),
+		})
+	}
+	return dispositions
+}
+
+func hostFactDispositions(snapshot semreg.Snapshot, domain string) []projection.ProjectionDisposition {
+	keys := map[semreg.DefinitionID][]semreg.FactKey{}
+	var items []semreg.DefinitionID
+	for _, envelope := range snapshot.Facts {
+		id := envelope.Key.FactID
+		if !strings.HasPrefix(string(id), domain+".") {
+			continue
+		}
+		if _, seen := keys[id]; !seen {
+			items = append(items, id)
+		}
+		keys[id] = append(keys[id], envelope.Key)
+	}
+	slices.Sort(items)
+	dispositions := make([]projection.ProjectionDisposition, 0, len(items))
+	for _, id := range items {
+		dispositions = append(dispositions, projection.ProjectionDisposition{
+			Kind: projection.ItemFact, ItemID: id, Outcome: projection.ProjectionExact, SourceKeys: keys[id], Loss: []projection.LossDetail{},
+		})
+	}
+	return dispositions
+}
+
+func hostFactProjection(snapshot semreg.Snapshot, pack contributionv1.PackRef) (projection.ProjectionReport, error) {
+	domain := hostPackDomain(pack)
+	dispositions := hostFactDispositions(snapshot, domain)
+	switch pack {
+	case hostPVPack:
+		dispositions = hostPVDispositions(snapshot)
+	case hostStoragePack:
+		dispositions = hostBatteryDispositions(snapshot, dispositions)
+	}
+	requested := make([]projection.RequestedItem, 0, len(dispositions))
+	for _, disposition := range dispositions {
+		requested = append(requested, projection.RequestedItem{Kind: disposition.Kind, ItemID: disposition.ItemID})
+	}
+	return projection.Project(snapshot, projection.ProjectionManifest{
+		TargetID: semreg.TargetID("target:gateway-semantic-" + domain), TargetVersion: "1.0.0", KernelVersion: semreg.ContractKernelV1,
+		PackVersions: []semreg.PackRef{{ID: semreg.DefinitionID(pack.ID), Version: semreg.SemanticVersion(pack.Version)}}, MappingRevision: "1",
+	}, requested, dispositions, nil)
+}
+
+// hostSemanticCurrentRead is the typed current read of one pack: the asset the
+// caller names must publish that pack in the host cut.
+func hostSemanticCurrentRead(graphTree func() *tree.Tree, pack contributionv1.PackRef, now func() time.Time) func(context.Context, string) (json.RawMessage, bool) {
+	return func(ctx context.Context, asset string) (json.RawMessage, bool) {
+		currents, err := hostSemanticCurrents(ctx, graphTree(), pack, now, semreg.AssetID(asset))
+		if err != nil || len(currents) != 1 {
+			return nil, false
+		}
+		encoded, err := json.Marshal(currents[0])
+		return encoded, err == nil
+	}
+}
+
+// hostSemanticDomains renders the configured packs for the scrape. A pack with
+// no published asset reports its projection as unavailable. Only the first
+// asset of a pack carries the projection record, so the per-domain
+// availability series stays single; the facts of every asset are rendered. An
+// asset that cannot be evaluated has no series, and the others keep theirs.
+func hostSemanticDomains(ctx context.Context, graphTree *tree.Tree, packs []contributionv1.PackRef, now func() time.Time) []ebusgateway.SemanticMetricsDomain {
+	domains := make([]ebusgateway.SemanticMetricsDomain, 0, len(packs))
+	for _, pack := range packs {
+		name := hostPackDomain(pack)
+		currents, _ := hostSemanticCurrents(ctx, graphTree, pack, now)
+		if len(currents) == 0 {
+			domains = append(domains, ebusgateway.SemanticMetricsDomain{Name: name})
+			continue
+		}
+		for i, current := range currents {
+			domain := ebusgateway.SemanticMetricsDomain{Name: name, Snapshot: current.Snapshot, Evaluation: current.Evaluation, Available: true}
+			if i == 0 {
+				domain.Projection = current.Projection
+			}
+			domains = append(domains, domain)
+		}
 	}
 	return domains
 }
