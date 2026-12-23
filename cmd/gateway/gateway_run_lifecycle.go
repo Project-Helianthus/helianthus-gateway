@@ -8,7 +8,9 @@ import (
 	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/releasecheck"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
 )
 
@@ -50,9 +52,6 @@ func runGatewayLifecycle(ctx context.Context, cfg ebusgateway.Config) (result er
 			}
 			return result
 		})
-	}
-	if err := shell.acquireEEBusSurfaces(); err != nil {
-		return err
 	}
 
 	// The API composition builds the gateway, the GraphQL builder and the
@@ -163,9 +162,9 @@ func publishManagedTransportRetirement(store *ebusgateway.BusObservabilityStore,
 	if cfg.ModbusTCPConfig.Enabled {
 		store.SetTransportRuntimeStatus(retiredModbusRuntimeTransportStatus())
 	}
-	if cfg.EEBusConfig.Enabled {
+	if activePeer.enabled() {
 		// Observers have joined and this store is about to close. A terminal
 		// revision supersedes every status published during its lifetime.
-		store.SetTransportRuntimeStatus(eebusRuntimeTransportStatus(eebusRuntimeLifecycleSnapshot{State: eebusLifecycleStopped, Revision: ^uint64(0)}))
+		store.SetTransportRuntimeStatus(peerTransportStatus(runtimecontrol.DriverStatus{Enabled: true, ObservedState: drivermanager.ObservedStopped}, ^uint64(0)))
 	}
 }

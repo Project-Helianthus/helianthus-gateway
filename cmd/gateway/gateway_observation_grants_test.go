@@ -93,7 +93,7 @@ func TestTrustedObservationGrantReachesHostPlanning(t *testing.T) {
 }
 
 func TestTrustedObservationGrantsPlanTwoPeerVehicles(t *testing.T) {
-	const peerKind = "ee" + "bus-inbound"
+	const peerKind = "ee" + "busreg"
 	const ownerKind = "fixture-owner"
 	root := t.TempDir()
 	var instances []gatewayHostInstance

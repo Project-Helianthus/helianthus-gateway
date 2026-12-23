@@ -29,16 +29,14 @@ func startHTTPServer(
 	builder *graphql.Builder,
 	hub *graphql.BroadcastHub,
 	semanticProvider graphql.SemanticProvider,
-	eebusProvider mcp.EEBusV1Provider,
-	eebusCommandRouter mcp.EEBusV1CommandRouter,
 	modbusProvider mcp.ModbusV1Provider,
 	portalCatalogSource catalogv1.SourceCapture,
 	scheduleWriter mcp.ScheduleWriter,
 	configWriter mcp.ConfigWriter,
 	busObservability *ebusgateway.BusObservabilityStore,
 	watchSummaryProvider mcp.WatchSummaryProvider,
-	eebusAdminHandler http.Handler,
-	eebusLifecycle *eebusRuntimeLifecycle,
+	serveOperator operatorServer,
+	peerStatus func() runtimecontrol.DriverStatus,
 	ebusProxyReadiness func() string,
 	ebusSourceProvider func() (byte, bool),
 	buildInfo gatewayBuildInfo,
@@ -84,7 +82,7 @@ func startHTTPServer(
 	}
 
 	providers, err := newHTTPControlPlaneProviders(
-		cfg, gateway, builder, hub, semanticProvider, eebusProvider, eebusCommandRouter,
+		cfg, gateway, builder, hub, semanticProvider,
 		modbusProvider, busObservability, watchSummaryProvider, ebusSourceProvider,
 		buildInfo, daemonUpdatesAvailable, ebusDriver, runtimeControl,
 	)
@@ -105,7 +103,7 @@ func startHTTPServer(
 	mux := http.NewServeMux()
 	routePlan := newHTTPControlPlaneRoutePlan(cfg, busObservability != nil)
 	registerHTTPControlPlaneCoreRoutes(
-		mux, routePlan, cfg.DumpOutputDir, newGatewayMetricsHandler(busObservability, semanticMetrics), queryHandler, snapshotHandler, subscriptionHandler, mcpServer, eebusAdminHandler,
+		mux, routePlan, cfg.DumpOutputDir, newGatewayMetricsHandler(busObservability, semanticMetrics), queryHandler, snapshotHandler, subscriptionHandler, mcpServer,
 	)
 	var portalOptions portal.Options
 	var portalConfig *gatewayPortalConfigRuntime
@@ -119,7 +117,7 @@ func startHTTPServer(
 		}
 		portalOptions, err = newGatewayHTTPPortalOptions(gatewayHTTPPortalSurface{
 			cfg: cfg, gateway: gateway, builder: builder, mcpServer: mcpServer, semanticProvider: semanticProvider,
-			eebusProvider: eebusProvider, eebusLifecycle: eebusLifecycle, ebusProxyReadiness: ebusProxyReadiness,
+			peerStatus: peerStatus, ebusProxyReadiness: ebusProxyReadiness,
 			ebusSourceProvider: ebusSourceProvider, modbusProvider: modbusProvider, busObservability: busObservability,
 			buildInfo: buildInfo, runtimeControl: runtimeControl, portalConfig: portalConfig,
 			semanticPV: portalPVClient, semanticStorage: portalStorageClient, storageAvailable: storageAvailable,
@@ -136,18 +134,18 @@ func startHTTPServer(
 	cfg.HTTPAddr, _ = gatewayPortalHTTPAddress(cfg.HTTPAddr)
 	if portalConfig != nil {
 		// The listener releases the writer on exit or startup failure.
-		return startHTTPControlPlaneListener(ctx, cfg, mux, gateway, mcpServer, eebusProvider, portalConfig)
+		return startHTTPControlPlaneListener(ctx, cfg, mux, gateway, mcpServer, serveOperator, portalConfig)
 	}
-	return startHTTPControlPlaneListener(ctx, cfg, mux, gateway, mcpServer, eebusProvider)
+	return startHTTPControlPlaneListener(ctx, cfg, mux, gateway, mcpServer, serveOperator)
 }
 
-func gatewayPortalReadiness(eebusProvider mcp.EEBusV1Provider, eebusLifecycle *eebusRuntimeLifecycle, ebusProxyReadiness func() string) func() portal.RuntimeReadiness {
+func gatewayPortalReadiness(peerStatus func() runtimecontrol.DriverStatus, ebusProxyReadiness func() string) func() portal.RuntimeReadiness {
 	return func() portal.RuntimeReadiness {
-		snapshot := eebusLifecycle.LifecycleSnapshot()
-		if adapter, ok := eebusProvider.(*eebusRuntimeAdapter); ok && adapter.managed != nil {
-			snapshot = adapter.managed.eebusLifecycleSnapshot()
+		var status runtimecontrol.DriverStatus
+		if peerStatus != nil {
+			status = peerStatus()
 		}
-		return projectGatewayReadiness(ebusProxyReadiness, snapshot)
+		return projectGatewayReadiness(ebusProxyReadiness, status)
 	}
 }
 

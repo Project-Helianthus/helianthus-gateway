@@ -24,7 +24,7 @@ func bindM2MGraphQLFlags(fs *flag.FlagSet, cfg *ebusgateway.Config) {
 	fs.StringVar(&cfg.M2MGraphQL.ServerCertFile, "m2m-graphql-server-cert", cfg.M2MGraphQL.ServerCertFile, "server certificate file for the dedicated M2M API listener")
 	fs.StringVar(&cfg.M2MGraphQL.ServerKeyFile, "m2m-graphql-server-key", cfg.M2MGraphQL.ServerKeyFile, "server private-key file for the dedicated M2M API listener")
 	fs.Func("m2m-graphql-allowed-assets", "comma-separated opaque asset allowlist", func(value string) error {
-		cfg.M2MGraphQL.AllowedAssets = normalizeEEBusList(value, false)
+		cfg.M2MGraphQL.AllowedAssets = flagList(value)
 		sort.Strings(cfg.M2MGraphQL.AllowedAssets)
 		return nil
 	})

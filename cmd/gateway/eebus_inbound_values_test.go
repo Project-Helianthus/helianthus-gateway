@@ -1,317 +1,312 @@
 package main
 
 import (
+	"cmp"
 	"context"
-	"crypto/sha256"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
+	"net/netip"
+	"path/filepath"
 	"reflect"
-	"sort"
+	"slices"
 	"strconv"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	eebusruntime "github.com/Project-Helianthus/helianthus-eebusreg"
-	"github.com/Project-Helianthus/helianthus-eebusreg/eebusraw"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/host"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
+	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/graph"
 )
 
-// The synthetic node: device information at entity 0, the hot-water circuit at
-// 1, heating zones at 2, 3 and 12, rooms at 5, 6 and 13, and the outdoor
-// sensor at 8. Entities 12 and 13 sort after 3 and 6 only in numeric
-// entity-address order, so a text-ordered pairing would number the zones
-// differently.
-const (
-	eebusInboundTestDevice = "synthetic-device"
-	eebusInboundTestSHIP   = "synthetic-ship"
-)
+// The synthetic node: the system itself, the hot-water circuit at entity 1 and
+// heating zones at 2, 3 and 12. Entity 12 sorts before 2 and 3 as text, so a
+// reader that numbered zones by slot order would swap them.
+const eebusInboundTestSystem = "device/synthetic-device"
 
-var (
-	eebusInboundTestZones = []uint64{2, 3, 12}
-	eebusInboundTestRooms = []uint64{5, 6, 13}
-)
-
-type eebusInboundTestRuntime struct {
-	msp05bRuntime
-	mu           sync.Mutex
-	snapshot     eebusruntime.SnapshotV1
-	binding      eebusraw.RuntimeBindingV1
-	values       map[string]any
-	failValue    map[string]bool
-	afterReads   int
-	afterBinding eebusraw.RuntimeBindingV1
-	reads        int
-	featureReads int
-	// After mismatchAfter function reads of the cycle every later read and
-	// feature inventory answers the mismatchCode terminal, as the native runtime
-	// does once the remote epoch or connection generation changes.
-	mismatchAfter int
-	mismatchCode  eebusraw.ErrorCodeV1
-	// mismatchAsFailure reports the mismatch only on function reads, as a
-	// per-target failure instead of a terminal.
-	mismatchAsFailure bool
-	dataCalls         int
+func eebusInboundTestSlot(entity int) string {
+	return eebusInboundTestSystem + "/entity/" + strconv.Itoa(entity)
 }
 
-func (runtime *eebusInboundTestRuntime) mismatchTerminalAfter(reads int, code eebusraw.ErrorCodeV1) {
-	runtime.mu.Lock()
-	runtime.mismatchAfter, runtime.mismatchCode, runtime.dataCalls = reads, code, 0
-	runtime.mu.Unlock()
+// eebusInboundFact is one published reading: a temperature in hundredths of a
+// kelvin, or a token of the fact's own symbol namespace.
+type eebusInboundFact struct {
+	slot  string
+	id    semreg.DefinitionID
+	value semreg.Value
 }
 
-func (runtime *eebusInboundTestRuntime) mismatchTerminal() *eebusraw.ErrorV1 {
-	if runtime.mismatchAfter == 0 || runtime.dataCalls <= runtime.mismatchAfter {
-		return nil
+func (fact eebusInboundFact) candidate() semreg.CandidateID {
+	return semreg.CandidateID("candidate:" + fact.slot + ":" + string(fact.id))
+}
+
+func eebusInboundKelvin(slot string, id semreg.DefinitionID, hundredths int) eebusInboundFact {
+	return eebusInboundFact{slot, id, semreg.Value{Kind: semreg.ValueQuantity, Quantity: &semreg.Quantity{
+		Number: semreg.Decimal{Coefficient: strconv.Itoa(hundredths), Exponent10: -2}, Unit: "unit.kelvin",
+	}}}
+}
+
+func eebusInboundToken(slot string, id semreg.DefinitionID, token string) eebusInboundFact {
+	return eebusInboundFact{slot, id, semreg.Value{Kind: semreg.ValueSymbol, Symbol: &semreg.Symbol{
+		Namespace: id, Token: token, Known: true,
+	}}}
+}
+
+// eebusInboundTestFacts are the readings of one node. Every zone has other
+// numbers, so a value that reaches the wrong zone is seen.
+func eebusInboundTestFacts() []eebusInboundFact {
+	tank := eebusInboundTestSlot(1)
+	facts := []eebusInboundFact{
+		eebusInboundKelvin(eebusInboundTestSystem, "thermal.measurement.outdoor_air_temperature", 28065),
+		eebusInboundToken(eebusInboundTestSystem, "thermal.overrun.one_time_dhw", "active"),
+		eebusInboundKelvin(tank, "thermal.measurement.dhw_temperature", 32165),
+		eebusInboundKelvin(tank, "thermal.setpoint.dhw_temperature_setpoint", 32315),
+		eebusInboundToken(tank, "thermal.mode.dhw", "on"),
 	}
-	return eebusraw.NewErrorV1(runtime.mismatchCode, "remote binding changed", true, eebusraw.SourceLayerV1Runtime)
+	for index, entity := range []int{2, 3, 12} {
+		zone := eebusInboundTestSlot(entity)
+		facts = append(facts,
+			eebusInboundKelvin(zone, "thermal.measurement.air_temperature", 29325+10*index),
+			eebusInboundKelvin(zone, "thermal.setpoint.temperature_setpoint", 29425+10*index),
+			eebusInboundToken(zone, "thermal.mode.zone", []string{"auto", "on", "off"}[index]))
+	}
+	return facts
 }
 
-func newEEBusInboundTestRuntime(t *testing.T) *eebusInboundTestRuntime {
+func eebusInboundTestTexts() map[string]map[string]string {
+	return map[string]map[string]string{
+		eebusInboundTestSystem:   {"gateway_brand": "SyntheticBrand", "gateway_vendor": "SyntheticVendor"},
+		eebusInboundTestSlot(1):  {"mode_changeable": "true"},
+		eebusInboundTestSlot(2):  {"zone_name": "Zone 1", "mode_changeable": "true"},
+		eebusInboundTestSlot(3):  {"zone_name": "Zone 2", "mode_changeable": "false"},
+		eebusInboundTestSlot(12): {"zone_name": "Zone 3", "mode_changeable": "true"},
+	}
+}
+
+// eebusInboundPeer is a synthetic peer driver. It publishes into the session
+// that the real host gives to the configured primary instance.
+type eebusInboundPeer struct {
+	gatewayHostTestFactory
+	sessions chan driver.Session
+}
+
+func (peer eebusInboundPeer) Construct(context.Context, driver.InstancePlan) (driver.Instance, error) {
+	return eebusInboundInstance{sessions: peer.sessions}, nil
+}
+
+type eebusInboundInstance struct {
+	gatewayHostTestInstance
+	sessions chan driver.Session
+}
+
+func (instance eebusInboundInstance) Start(_ context.Context, session driver.Session) error {
+	instance.sessions <- session
+	return nil
+}
+
+// eebusInboundTestNode is the publisher of one session.
+type eebusInboundTestNode struct {
+	t       *testing.T
+	ctx     context.Context
+	opened  *gatewayHost
+	peer    eebusInboundPeer
+	session driver.Session
+	texts   map[string]map[string]string
+	// revisions counts the publications of each fact and starts those of the
+	// other records, which change only with the session. A changed record
+	// must raise its revision by one.
+	revisions map[semreg.CandidateID]int
+	starts    int
+	started   semreg.TimePoint
+}
+
+func openEEBusInboundTestNode(t *testing.T) *eebusInboundTestNode {
 	t.Helper()
-	return &eebusInboundTestRuntime{
-		snapshot: eebusInboundTestSnapshot(t, eebusruntime.ObservedRuntimeStateV1Ready),
-		binding:  eebusraw.RuntimeBindingV1{RuntimeEpoch: 7, ConnectionGeneration: 3},
-		values:   eebusInboundTestValues(),
-	}
-}
-
-func (runtime *eebusInboundTestRuntime) Snapshot() (eebusruntime.SnapshotV1, error) {
-	runtime.mu.Lock()
-	defer runtime.mu.Unlock()
-	return runtime.snapshot.Clone(), nil
-}
-
-func (runtime *eebusInboundTestRuntime) setSnapshot(snapshot eebusruntime.SnapshotV1) {
-	runtime.mu.Lock()
-	runtime.snapshot = snapshot
-	runtime.mu.Unlock()
-}
-
-func (runtime *eebusInboundTestRuntime) setBinding(binding eebusraw.RuntimeBindingV1) {
-	runtime.mu.Lock()
-	runtime.binding = binding
-	runtime.mu.Unlock()
-}
-
-// changeBindingAfter switches the binding once the given number of function
-// reads of the current cycle have been answered.
-func (runtime *eebusInboundTestRuntime) changeBindingAfter(reads int, binding eebusraw.RuntimeBindingV1) {
-	runtime.mu.Lock()
-	runtime.afterReads, runtime.afterBinding, runtime.reads = reads, binding, 0
-	runtime.mu.Unlock()
-}
-
-func (runtime *eebusInboundTestRuntime) failValueRead(entity uint64, featureType, function string) {
-	runtime.mu.Lock()
-	if runtime.failValue == nil {
-		runtime.failValue = map[string]bool{}
-	}
-	runtime.failValue[eebusInboundTestKey(entity, featureType, function)] = true
-	runtime.mu.Unlock()
-}
-
-func (runtime *eebusInboundTestRuntime) setValue(entity uint64, featureType, function string, value any) {
-	runtime.mu.Lock()
-	runtime.values[eebusInboundTestKey(entity, featureType, function)] = value
-	runtime.mu.Unlock()
-}
-
-func (runtime *eebusInboundTestRuntime) FeaturesGet(_ context.Context, _ eebusraw.ReadAuthorizationV1, request eebusraw.FeaturesGetRequestV1) (eebusraw.FeaturesGetDataV1, *eebusraw.ErrorV1) {
-	runtime.mu.Lock()
-	defer runtime.mu.Unlock()
-	runtime.featureReads++
-	if terminal := runtime.mismatchTerminal(); terminal != nil && !runtime.mismatchAsFailure {
-		return eebusraw.FeaturesGetDataV1{}, terminal
-	}
-	locator := request.Target
-	if len(locator.EntityAddress) != 1 {
-		return eebusraw.FeaturesGetDataV1{}, eebusRuntimeUnavailableError()
-	}
-	var functions []eebusraw.FunctionDescriptorV1
-	prefix := eebusInboundTestKey(locator.EntityAddress[0], locator.FeatureType, "")
-	for key := range runtime.values {
-		if strings.HasPrefix(key, prefix) {
-			functions = append(functions, eebusraw.FunctionDescriptorV1{
-				Function: strings.TrimPrefix(key, prefix), PossibleOperations: eebusraw.FullOperationsV1{Read: true},
-				Changeable: eebusraw.ChangeabilityV1Unknown, Constraints: eebusraw.ConstraintSetV1{Status: eebusraw.ConstraintStatusV1Unknown},
-			})
-		}
-	}
-	sort.Slice(functions, func(left, right int) bool { return functions[left].Function < functions[right].Function })
-	data := eebusraw.FeaturesGetDataV1{
-		Feature: locator.Clone(), Functions: functions, Runtime: runtime.binding,
-		DataTimestamp: eebusInboundTestTime(), Source: eebusraw.ObservationSourceV1Live,
-	}
-	var err error
-	if data.DataHash, err = data.ComputeDataHash(); err != nil {
-		panic(err)
-	}
-	return data, nil
-}
-
-func (runtime *eebusInboundTestRuntime) FeaturesDataGet(_ context.Context, _ eebusraw.ReadAuthorizationV1, request eebusraw.FeatureDataGetRequestV1) (eebusraw.FeatureDataGetDataV1, *eebusraw.ErrorV1) {
-	runtime.mu.Lock()
-	defer runtime.mu.Unlock()
-	target := request.Targets[0]
-	runtime.dataCalls++
-	if terminal := runtime.mismatchTerminal(); terminal != nil {
-		if runtime.mismatchAsFailure {
-			return eebusraw.FeatureDataGetDataV1{Failures: []eebusraw.ReadFailureV1{{Target: target, Error: *terminal}}}, nil
-		}
-		return eebusraw.FeatureDataGetDataV1{}, terminal
-	}
-	key := eebusInboundTestKey(target.EntityAddress[0], target.FeatureType, target.Function)
-	raw, ok := runtime.values[key]
-	if !ok || runtime.failValue[key] {
-		return eebusraw.FeatureDataGetDataV1{}, eebusRuntimeUnavailableError()
-	}
-	runtime.reads++
-	binding := runtime.binding
-	if runtime.afterReads != 0 && runtime.reads > runtime.afterReads {
-		binding = runtime.afterBinding
-	}
-	value, err := eebusraw.NewTypedValueV1(raw)
-	if err != nil {
-		panic(err)
-	}
-	now := eebusInboundTestTime()
-	sum := sha256.Sum256([]byte("synthetic-inbound-binding"))
-	observation := eebusraw.ReadObservationV1{
-		Target: target, Runtime: binding,
-		RawRequest:  eebusraw.ProtocolMessageV1{Classifier: "READ", CorrelationKey: 1, Function: target.Function},
-		RawResponse: eebusraw.ProtocolMessageV1{Classifier: "REPLY", CorrelationKey: 1, Function: target.Function, Data: &value},
-		Value:       value, RequestedAt: now, ReceivedAt: now.Add(time.Millisecond), DataTimestamp: now.Add(time.Millisecond),
-		Source:    eebusraw.ObservationSourceV1Live,
-		ReadToken: eebusraw.ReadTokenV1{ReadToken: strings.Repeat("E", 43), ExpiresAt: now.Add(time.Minute), BindingHash: eebusraw.HashV1(fmt.Sprintf("sha256:%x", sum))},
-	}
-	if observation.DataHash, err = observation.ComputeDataHash(); err != nil {
-		panic(err)
-	}
-	return eebusraw.FeatureDataGetDataV1{Results: []eebusraw.ReadObservationV1{observation}, Complete: true}, nil
-}
-
-func eebusInboundTestTime() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) }
-
-func eebusInboundTestKey(entity uint64, featureType, function string) string {
-	return strconv.FormatUint(entity, 10) + "|" + featureType + "|" + function
-}
-
-func eebusInboundTestEntity(entity uint64) string {
-	return eebusInboundTestDevice + ":[" + strconv.FormatUint(entity, 10) + "]:"
-}
-
-func eebusInboundTestSnapshot(t *testing.T, state eebusruntime.ObservedRuntimeStateV1) eebusruntime.SnapshotV1 {
-	t.Helper()
-	identity, err := eebusraw.RedactID(eebusraw.IDKindPeer, "synthetic-inbound-runtime")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	peer := eebusInboundPeer{gatewayHostTestFactory{kind: peerRef.Driver}, make(chan driver.Session, 1)}
+	opened, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "state.json"), []gatewayHostInstance{{
+		Kind: string(peerRef.Driver), Instance: string(peerRef.Instance), Enabled: true,
+		Options: json.RawMessage(`{}`), statusID: peerStatusID,
+	}}, peer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ship := eebusInboundTestSHIP
-	snapshot := eebusruntime.SnapshotV1{
-		Meta: eebusruntime.SnapshotMetaV1{Contract: eebusruntime.SnapshotContractV1, Runtime: identity,
-			LocalSKI: strings.Repeat("b", 40), MaskTier: eebusraw.MaskTierRaw,
-			CapturedAt: eebusInboundTestTime(), DataTimestamp: eebusInboundTestTime()},
-		Status:  eebusruntime.RuntimeObservationV1{State: state},
-		Devices: []eebusruntime.DeviceV1{{SKI: strings.Repeat("a", 40), SHIPID: &ship, Address: eebusInboundTestDevice, Type: "Generic"}},
-	}
-	add := func(entity uint64, entityType string, features ...string) {
-		address := eebusInboundTestEntity(entity)
-		snapshot.Entities = append(snapshot.Entities, eebusruntime.EntityV1{DeviceAddress: eebusInboundTestDevice, EntityAddress: address, Type: entityType})
-		for index, featureType := range features {
-			snapshot.Features = append(snapshot.Features, eebusruntime.FeatureV1{
-				DeviceAddress: eebusInboundTestDevice, EntityAddress: address,
-				FeatureAddress: address + strconv.Itoa(index+1), Type: featureType, Role: "server",
-			})
-		}
-	}
-	add(0, "DeviceInformation", "DeviceClassification")
-	add(1, "DHWCircuit", "Measurement", "Setpoint", "HVAC")
-	for _, zone := range eebusInboundTestZones {
-		add(zone, "HeatingZone", "DeviceClassification")
-	}
-	for _, room := range eebusInboundTestRooms {
-		add(room, "HVACRoom", "Measurement", "Setpoint", "HVAC")
-	}
-	add(8, "TemperatureSensor", "Measurement")
-	if state == eebusruntime.ObservedRuntimeStateV1Degraded {
-		snapshot.Status.Degradation = &eebusruntime.DegradationV1{Reason: eebusruntime.DegradationReasonV1RemoteDisconnect, Since: eebusInboundTestTime()}
-	}
-	snapshot, err = eebusruntime.NewSnapshotV1(snapshot)
-	if err != nil {
+	t.Cleanup(func() { _ = opened.Close(context.Background()) })
+	if err := opened.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return snapshot
+	node := &eebusInboundTestNode{t: t, ctx: ctx, opened: opened, peer: peer, revisions: map[semreg.CandidateID]int{}}
+	node.accept()
+	return node
 }
 
-func eebusInboundScaled(number, scale int64) map[string]any {
-	return map[string]any{"number": number, "scale": scale}
+// accept takes the session of the next start and publishes nothing.
+func (node *eebusInboundTestNode) accept() {
+	node.t.Helper()
+	select {
+	case node.session = <-node.peer.sessions:
+	case <-node.ctx.Done():
+		node.t.Fatal("the peer instance did not start")
+	}
+	if err := node.opened.site.WaitInitial(node.ctx); err != nil {
+		node.t.Fatal(err)
+	}
+	node.starts++
+	node.texts, node.started = nil, surfaceTime(time.Now())
 }
 
-func eebusInboundTestValues() map[string]any {
-	values := map[string]any{}
-	set := func(entity uint64, featureType, function string, value any) {
-		values[eebusInboundTestKey(entity, featureType, function)] = value
+func (node *eebusInboundTestNode) commit(fill func(*semreg.PublicationBatch)) {
+	node.t.Helper()
+	tx, err := node.session.Publisher().Begin(node.ctx)
+	if err != nil {
+		node.t.Fatal(err)
 	}
-	measurement := func(entity uint64, commodity, scope string, minimum, maximum, step map[string]any, number int64) {
-		set(entity, "Measurement", "measurementDescriptionListData", map[string]any{"measurementDescriptionData": []any{map[string]any{
-			"measurementId": int64(0), "commodityType": commodity, "measurementType": "temperature", "scopeType": scope, "unit": "degC",
-		}}})
-		set(entity, "Measurement", "measurementConstraintsListData", map[string]any{"measurementConstraintsData": []any{map[string]any{
-			"measurementId": int64(0), "valueRangeMin": minimum, "valueRangeMax": maximum, "valueStepSize": step,
-		}}})
-		set(entity, "Measurement", "measurementListData", map[string]any{"measurementData": []any{map[string]any{
-			"measurementId": int64(0), "value": eebusInboundScaled(number, -1),
-		}}})
+	batch, err := node.session.Prepare(fill)
+	if err == nil {
+		err = tx.Stage(batch)
 	}
-	setpoint := func(entity uint64, scope string, minimum, maximum, step map[string]any, number int64) {
-		set(entity, "Setpoint", "setpointDescriptionListData", map[string]any{"setpointDescriptionData": []any{map[string]any{
-			"measurementId": int64(0), "setpointId": int64(1), "setpointType": "valueAbsolute", "scopeType": scope, "unit": "degC",
-		}}})
-		set(entity, "Setpoint", "setpointConstraintsListData", map[string]any{"setpointConstraintsData": []any{map[string]any{
-			"setpointId": int64(1), "setpointRangeMin": minimum, "setpointRangeMax": maximum, "setpointStepSize": step,
-		}}})
-		set(entity, "Setpoint", "setpointListData", map[string]any{"setpointData": []any{map[string]any{
-			"setpointId": int64(1), "value": eebusInboundScaled(number, -1),
-		}}})
+	if err == nil {
+		err = tx.Commit(node.ctx)
 	}
-	hvac := func(entity uint64, functionType string, mode int64, changeable, overrun bool) {
-		set(entity, "HVAC", "hvacSystemFunctionDescriptionListData", map[string]any{"hvacSystemFunctionDescriptionData": []any{map[string]any{
-			"systemFunctionId": int64(0), "systemFunctionType": functionType,
-		}}})
-		set(entity, "HVAC", "hvacOperationModeDescriptionListData", map[string]any{"hvacOperationModeDescriptionData": []any{
-			map[string]any{"operationModeId": int64(0), "operationModeType": "auto"},
-			map[string]any{"operationModeId": int64(1), "operationModeType": "on"},
-			map[string]any{"operationModeId": int64(2), "operationModeType": "off"},
-		}})
-		set(entity, "HVAC", "hvacSystemFunctionOperationModeRelationListData", map[string]any{"hvacSystemFunctionOperationModeRelationData": []any{map[string]any{
-			"systemFunctionId": int64(0), "operationModeId": []any{int64(0), int64(1), int64(2)},
-		}}})
-		set(entity, "HVAC", "hvacSystemFunctionListData", map[string]any{"hvacSystemFunctionData": []any{map[string]any{
-			"systemFunctionId": int64(0), "currentOperationModeId": mode, "isOperationModeIdChangeable": changeable, "isOverrunActive": overrun,
-		}}})
-		if functionType == "dhw" {
-			set(entity, "HVAC", "hvacOverrunDescriptionListData", map[string]any{"hvacOverrunDescriptionData": []any{map[string]any{
-				"overrunId": int64(0), "overrunType": "oneTimeDhw", "affectedSystemFunctionId": []any{int64(0)},
-			}}})
-			set(entity, "HVAC", "hvacOverrunListData", map[string]any{"hvacOverrunData": []any{map[string]any{"overrunId": int64(0), "overrunStatus": "active"}}})
+	if err != nil {
+		node.t.Fatal(errors.Join(err, tx.Abort(node.ctx)))
+	}
+}
+
+// publish commits the resources and facts of the node and serves its texts.
+func (node *eebusInboundTestNode) publish(facts []eebusInboundFact, texts map[string]map[string]string) {
+	node.t.Helper()
+	catalog, err := graph.Embedded()
+	if err != nil {
+		node.t.Fatal(err)
+	}
+	revision := semreg.Uint64(strconv.Itoa(node.starts))
+	proof := []semreg.EvidenceRef{surfaceEvidence("inbound")}
+	now := surfaceTime(time.Now())
+	resourceID := func(slot string) semreg.ResourceID { return semreg.ResourceID("resource:" + slot) }
+	kinds := map[string]semreg.DefinitionID{
+		eebusInboundTestSystem: "resource.thermal_system", eebusInboundTestSlot(1): "resource.domestic_hot_water",
+		eebusInboundTestSlot(2): "resource.zone", eebusInboundTestSlot(3): "resource.zone", eebusInboundTestSlot(12): "resource.zone",
+	}
+	node.commit(func(batch *semreg.PublicationBatch) {
+		batch.SourceUpserts = []semreg.SourceDescriptor{{
+			SourceID: batch.SourceID, SourceEpochID: batch.SourceEpochID, ProtocolID: "protocol.test", ProfileID: "profile.test",
+			ProfileVersion: "1", RegistryEvidence: proof[0], StartedAt: node.started, State: semreg.SourceCurrent, Revision: revision,
+		}}
+		for slot, kind := range kinds {
+			class, ok := catalog.ResourceKindClass(kind)
+			if !ok {
+				node.t.Fatalf("%s is not in the element catalog", kind)
+			}
+			id, binding := resourceID(slot), semreg.NativeBindingID("binding:"+slot)
+			source, epoch := batch.SourceID, batch.SourceEpochID
+			anchor := semreg.ResourceAnchor{Class: class, Basis: semreg.AnchorNativeSlot, Slot: &slot, Evidence: proof}
+			if slot != eebusInboundTestSystem {
+				system := resourceID(eebusInboundTestSystem)
+				anchor.Parent = &system
+			}
+			batch.ResourceUpserts = append(batch.ResourceUpserts, semreg.Resource{
+				ResourceID: id, Kind: kind, State: semreg.ResourceCurrent, Revision: revision, Anchor: anchor,
+				Origin: semreg.OriginRef{Kind: semreg.OriginNativeObservation, OriginID: semreg.OriginID("origin:" + slot), SourceID: &source, SourceEpochID: &epoch, BindingID: &binding, Evidence: proof},
+			})
+			batch.BindingUpserts = append(batch.BindingUpserts, semreg.NativeBinding{
+				BindingID: binding, AssetID: batch.AssetID, SourceID: batch.SourceID, SourceEpochID: batch.SourceEpochID,
+				DriverGeneration: batch.DriverGeneration, NativeResource: proof[0], State: semreg.BindingCurrent, Revision: revision,
+			})
+			batch.IdentityLinkUpserts = append(batch.IdentityLinkUpserts, semreg.IdentityLink{
+				AssetID: batch.AssetID, BindingID: binding, Resource: &id, State: semreg.LinkQualified, Basis: proof, Revision: revision,
+			})
+		}
+		for _, fact := range facts {
+			pack := semreg.PackRef{ID: "helianthus.pack.thermal", Version: "1.0.0"}
+			subject, ok := catalog.FactSubject(pack, fact.id)
+			if !ok {
+				node.t.Fatalf("%s is not in the element catalog", fact.id)
+			}
+			id, binding, epoch := string(resourceID(fact.slot)), semreg.NativeBindingID("binding:"+fact.slot), batch.SourceEpochID
+			node.revisions[fact.candidate()]++
+			source, generation, value := batch.SourceID, batch.DriverGeneration, fact.value
+			monotonic := semreg.MonotonicPoint{ClockEpochID: "epoch.observation", Nanoseconds: "1"}
+			batch.FactUpserts = append(batch.FactUpserts, semreg.FactCandidate{
+				CandidateID: fact.candidate(), Value: &value, Revision: semreg.Uint64(strconv.Itoa(node.revisions[fact.candidate()])), Evidence: proof,
+				Key: semreg.FactKey{PackID: pack.ID, PackVersion: pack.Version, FactID: fact.id, Dimensions: []semreg.Dimension{{
+					ID: semreg.DefinitionID(subject.Dimension), Value: semreg.Value{Kind: semreg.ValueText, Text: &id},
+				}}},
+				Quality: semreg.Quality{
+					Assertion: semreg.AssertionObserved, Qualification: semreg.QualificationQualified, Promotion: semreg.PromotionPromoted,
+					Validity: semreg.ValidityGood, Availability: semreg.AvailabilityAvailable, Freshness: semreg.FreshnessFresh,
+					Reasons: []semreg.DefinitionID{"declared_by_specification"},
+				},
+				Times:           semreg.Times{PhenomenonAt: &now, SourceAt: &now, ReceivedAt: now, ReceiptMonotonic: monotonic, EvaluatedAt: now, EvaluateMonotonic: monotonic},
+				FreshnessPolicy: semreg.FreshnessPolicy{PolicyID: "policy.heating", Version: "1.0.0", FreshForNS: "1000000000", RetainForNS: "2000000000", MaxWallUncertaintyNS: "0"},
+				BindingID:       &binding, SourceEpochID: &epoch, DriverGeneration: &generation,
+				Origin: semreg.OriginRef{Kind: semreg.OriginNativeObservation, OriginID: semreg.OriginID("origin:" + string(fact.candidate())), SourceID: &source, SourceEpochID: &epoch, BindingID: &binding, Evidence: proof},
+			})
+		}
+		slices.SortFunc(batch.ResourceUpserts, func(a, b semreg.Resource) int { return cmp.Compare(a.ResourceID, b.ResourceID) })
+		slices.SortFunc(batch.BindingUpserts, func(a, b semreg.NativeBinding) int { return cmp.Compare(a.BindingID, b.BindingID) })
+		slices.SortFunc(batch.IdentityLinkUpserts, func(a, b semreg.IdentityLink) int { return cmp.Compare(a.BindingID, b.BindingID) })
+		slices.SortFunc(batch.FactUpserts, func(a, b semreg.FactCandidate) int { return cmp.Compare(a.CandidateID, b.CandidateID) })
+	})
+	first := node.texts == nil
+	node.texts = texts
+	if !first {
+		return
+	}
+	native := node.session.Native()
+	root := native.Root()
+	for slot, named := range texts {
+		ref, err := native.Node(driver.NodeSpec{Parent: &root, Kind: kinds[slot], Local: driver.NodeID(slot), Contract: "contract.test"})
+		if err != nil {
+			node.t.Fatal(err)
+		}
+		for name := range named {
+			member := driver.MemberSpec{Local: driver.MemberID(name), Schema: "native.text", Mode: "read", Scope: "instance"}
+			if err := native.ReadMember(ref, member, func(context.Context) ([]byte, error) { return []byte(node.texts[slot][name]), nil }); err != nil {
+				node.t.Fatal(err)
+			}
 		}
 	}
-	set(0, "DeviceClassification", "deviceClassificationManufacturerData", map[string]any{"brandName": "SyntheticBrand", "vendorName": "SyntheticVendor"})
-	measurement(1, "domesticHotWater", "dhwTemperature", eebusInboundScaled(0, -6), eebusInboundScaled(99, 0), eebusInboundScaled(1, 0), 485)
-	setpoint(1, "dhwTemperature", eebusInboundScaled(35, 0), eebusInboundScaled(7, 1), eebusInboundScaled(1, 0), 500)
-	hvac(1, "dhw", 1, true, true)
-	for index, zone := range eebusInboundTestZones {
-		set(zone, "DeviceClassification", "deviceClassificationUserData", map[string]any{"userLabel": "synthetic household label " + strconv.Itoa(index+1)})
-	}
-	for index, room := range eebusInboundTestRooms {
-		number := int64(index + 1)
-		measurement(room, "air", "roomAirTemperature", eebusInboundScaled(0, -6), eebusInboundScaled(6, 1), eebusInboundScaled(5, -1), 200+number)
-		setpoint(room, "roomAirTemperature", eebusInboundScaled(5, 0), eebusInboundScaled(3, 1), eebusInboundScaled(5, -1), 210+number)
-		hvac(room, "heating", number-1, number != 2, false)
-	}
-	measurement(8, "air", "outsideAirTemperature", eebusInboundScaled(-6, 1), eebusInboundScaled(8, 1), eebusInboundScaled(5, -1), 75)
-	return values
+}
+
+// withdraw takes back facts, as the driver does for a value that is no longer
+// observed.
+func (node *eebusInboundTestNode) withdraw(facts ...eebusInboundFact) {
+	node.t.Helper()
+	node.commit(func(batch *semreg.PublicationBatch) {
+		for _, fact := range facts {
+			batch.FactWithdrawals = append(batch.FactWithdrawals, fact.candidate())
+		}
+		slices.Sort(batch.FactWithdrawals)
+	})
+}
+
+func (node *eebusInboundTestNode) overlay() graphql.PromotedSemanticOverlay {
+	return peerSemanticOverlay(node.ctx, node.opened)
+}
+
+// desire asks the host to start or stop the peer instance and waits for it.
+func (node *eebusInboundTestNode) desire(method life.Method, want life.ObservedState) {
+	node.t.Helper()
+	// The host refuses a transition while it still clears the one before.
+	eebusInboundWait(node.t, 10*time.Second, "the host accepts "+string(method), func() bool {
+		status, err := node.opened.site.Snapshot(peerRef)
+		if err == nil {
+			_, err = node.opened.site.SetDesired(node.ctx, peerRef, method, status.DesiredRevision)
+		}
+		return err == nil
+	})
+	eebusInboundWait(node.t, 10*time.Second, "the peer instance is "+string(want), func() bool {
+		status, err := node.opened.site.Snapshot(peerRef)
+		return err == nil && status.ObservedState == want
+	})
 }
 
 // eebusInboundTestBase is an eBUS base provider with three zones and no
@@ -322,35 +317,19 @@ func eebusInboundTestBase() *graphql.LiveSemanticProvider {
 	return base
 }
 
-func eebusInboundWait(t *testing.T, what string, condition func() bool) {
+func eebusInboundWait(t *testing.T, limit time.Duration, what string, condition func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(limit)
 	for !condition() {
 		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
+			t.Fatalf("timed out waiting until %s", what)
 		}
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
-func eebusInboundFilled(provider graphql.SemanticProvider) bool {
-	dhw, system, zones := provider.DHW(), provider.System(), provider.Zones()
-	return dhw != nil && dhw.State.CurrentTempC != nil && system != nil && system.GatewayVendor != nil &&
-		len(zones) == 3 && zones[2].Config.SourceLabel != nil
-}
-
-func eebusInboundEmpty(provider graphql.SemanticProvider) bool {
-	dhw, system := provider.DHW(), provider.System()
-	if (dhw != nil && dhw.State.CurrentTempC != nil) || (system != nil && system.GatewayBrand != nil) {
-		return false
-	}
-	for _, zone := range provider.Zones() {
-		if zone.State.CurrentTempC != nil || zone.Config.SourceLabel != nil {
-			return false
-		}
-	}
-	return true
-}
+func eebusInboundFloat(value *float64, want float64) bool { return value != nil && *value == want }
+func eebusInboundBool(value *bool, want bool) bool        { return value != nil && *value == want }
 
 func assertEEBusInboundGraphQL(t *testing.T, provider graphql.SemanticProvider) {
 	t.Helper()
@@ -380,28 +359,33 @@ func assertEEBusInboundGraphQL(t *testing.T, provider graphql.SemanticProvider) 
 	}
 }
 
-func eebusInboundFloat(value *float64, want float64) bool { return value != nil && *value == want }
-func eebusInboundBool(value *bool, want bool) bool        { return value != nil && *value == want }
+func assertEEBusInboundEmpty(t *testing.T, what string, overlay graphql.PromotedSemanticOverlay) {
+	t.Helper()
+	if !reflect.DeepEqual(overlay, graphql.PromotedSemanticOverlay{}) {
+		t.Fatalf("%s left values: %#v", what, overlay)
+	}
+}
 
+// The published values reach every GraphQL heating field through the reader
+// that the composition installs.
 func TestEEBusInboundGraphQLReturnsHotWaterSystemAndThreeZones(t *testing.T) {
-	runtime := newEEBusInboundTestRuntime(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	builder := graphql.NewBuilder(nil, nil)
-	composed := wireEEBusPromotedSemanticGraphQL(ctx, builder, eebusInboundTestBase(), &eebusRuntimeAdapter{runtime: runtime})
-	eebusInboundWait(t, "the first inbound cycle", func() bool { return eebusInboundFilled(composed) })
+	node := openEEBusInboundTestNode(t)
+	composed := graphql.NewPromotedSemanticProvider(eebusInboundTestBase(), node.overlay)
+	if zones := composed.Zones(); composed.DHW() != nil || composed.System() != nil || zones[0].State.CurrentTempC != nil || zones[0].Config.SourceLabel != nil {
+		t.Fatal("values before the first publication")
+	}
+	node.publish(eebusInboundTestFacts(), eebusInboundTestTexts())
 	assertEEBusInboundGraphQL(t, composed)
 }
 
 func TestEEBusInboundNonNullEBusValueWins(t *testing.T) {
-	runtime := newEEBusInboundTestRuntime(t)
-	provider := newEEBusPromotedSemanticProvider(&eebusRuntimeAdapter{runtime: runtime})
-	provider.Refresh(context.Background())
+	node := openEEBusInboundTestNode(t)
+	node.publish(eebusInboundTestFacts(), eebusInboundTestTexts())
 	base := eebusInboundTestBase()
 	ebusTemp, ebusMode, ebusTarget := 19.25, "heat", 55.0
 	base.SetZones([]graphql.Zone{{ID: "zone-1", State: graphql.ZoneState{CurrentTempC: &ebusTemp}, Config: graphql.ZoneConfig{OperatingMode: ebusMode}}, {ID: "zone-2"}, {ID: "zone-3"}})
 	base.SetDHW(&graphql.DhwStatus{Config: graphql.DhwConfig{TargetTempC: &ebusTarget}})
-	composed := graphql.NewPromotedSemanticProvider(base, provider.Overlay)
+	composed := graphql.NewPromotedSemanticProvider(base, node.overlay)
 	zones := composed.Zones()
 	if !eebusInboundFloat(zones[0].State.CurrentTempC, ebusTemp) || zones[0].Config.OperatingMode != ebusMode {
 		t.Fatalf("eBUS zone value lost: %#v", zones[0])
@@ -415,213 +399,255 @@ func TestEEBusInboundNonNullEBusValueWins(t *testing.T) {
 	}
 }
 
-func TestEEBusInboundNotReadyRuntimeEmptiesOverlay(t *testing.T) {
-	for _, state := range []eebusruntime.ObservedRuntimeStateV1{eebusruntime.ObservedRuntimeStateV1Starting, eebusruntime.ObservedRuntimeStateV1Degraded, eebusruntime.ObservedRuntimeStateV1Stopped} {
-		t.Run(string(state), func(t *testing.T) {
-			runtime := newEEBusInboundTestRuntime(t)
-			provider := newEEBusPromotedSemanticProvider(&eebusRuntimeAdapter{runtime: runtime})
-			composed := graphql.NewPromotedSemanticProvider(eebusInboundTestBase(), provider.Overlay)
-			provider.Refresh(context.Background())
-			assertEEBusInboundGraphQL(t, composed)
-			runtime.setSnapshot(eebusInboundTestSnapshot(t, state))
-			provider.Refresh(context.Background())
-			if !reflect.DeepEqual(provider.Overlay(), graphql.PromotedSemanticOverlay{}) || !eebusInboundEmpty(composed) {
-				t.Fatalf("not-ready cycle kept values: %#v", provider.Overlay())
-			}
-		})
-	}
-}
-
-// Each field of the remote binding is varied on its own. A comparison that
-// ignored RuntimeEpoch or ConnectionGeneration would keep the values.
+// The driver withdraws every value of a connection that ends or changes. The
+// host does it for an instance that stops. Neither may leave a value behind,
+// and the values of the next connection or start are read again.
 func TestEEBusInboundBindingChangeDuringCycleEmptiesOverlay(t *testing.T) {
-	base := eebusraw.RuntimeBindingV1{RuntimeEpoch: 7, ConnectionGeneration: 3}
-	for _, test := range []struct {
-		name    string
-		changed eebusraw.RuntimeBindingV1
-	}{
-		{"runtime epoch", eebusraw.RuntimeBindingV1{RuntimeEpoch: 8, ConnectionGeneration: 3}},
-		{"connection generation", eebusraw.RuntimeBindingV1{RuntimeEpoch: 7, ConnectionGeneration: 4}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			runtime := newEEBusInboundTestRuntime(t)
-			provider := newEEBusPromotedSemanticProvider(&eebusRuntimeAdapter{runtime: runtime})
-			provider.Refresh(context.Background())
-			if provider.Overlay().DHW.CurrentTempC == nil {
-				t.Fatal("first cycle filled no values")
-			}
-			if _, err := readEEBusInboundValues(context.Background(), runtime, runtime.snapshot); err != nil {
-				t.Fatalf("stable binding rejected: %v", err)
-			}
-			runtime.setBinding(base)
-			runtime.changeBindingAfter(4, test.changed)
-			if _, err := readEEBusInboundValues(context.Background(), runtime, runtime.snapshot); err != errEEBusInboundBindingChanged {
-				t.Fatalf("binding change error = %v", err)
-			}
-			runtime.changeBindingAfter(4, test.changed)
-			provider.Refresh(context.Background())
-			if !reflect.DeepEqual(provider.Overlay(), graphql.PromotedSemanticOverlay{}) {
-				t.Fatalf("binding change kept values: %#v", provider.Overlay())
-			}
-		})
-	}
+	t.Run("connection change", func(t *testing.T) {
+		node := openEEBusInboundTestNode(t)
+		node.publish(eebusInboundTestFacts(), eebusInboundTestTexts())
+		composed := graphql.NewPromotedSemanticProvider(eebusInboundTestBase(), node.overlay)
+		assertEEBusInboundGraphQL(t, composed)
+		node.withdraw(eebusInboundTestFacts()...)
+		node.texts = map[string]map[string]string{}
+		assertEEBusInboundEmpty(t, "a withdrawn connection", node.overlay())
+		node.publish(eebusInboundTestFacts(), eebusInboundTestTexts())
+		assertEEBusInboundGraphQL(t, composed)
+	})
+	t.Run("instance stop", func(t *testing.T) {
+		node := openEEBusInboundTestNode(t)
+		node.publish(eebusInboundTestFacts(), eebusInboundTestTexts())
+		composed := graphql.NewPromotedSemanticProvider(eebusInboundTestBase(), node.overlay)
+		assertEEBusInboundGraphQL(t, composed)
+		node.desire(life.MethodStop, life.ObservedStopped)
+		assertEEBusInboundEmpty(t, "a stopped instance", node.overlay())
+		node.desire(life.MethodStart, life.ObservedRunning)
+		node.accept()
+		assertEEBusInboundEmpty(t, "a restart before its first publication", node.overlay())
+		node.publish(eebusInboundTestFacts(), eebusInboundTestTexts())
+		assertEEBusInboundGraphQL(t, composed)
+	})
 }
 
-// The native runtime reports a binding change on a later read as a mismatch
-// terminal with no observation, so the reader never sees the new binding. The
-// cycle must still fail and empty the overlay rather than keep the values read
-// before the change and the last-known values of the failed reads.
-func TestEEBusInboundMismatchTerminalDuringCycleEmptiesOverlay(t *testing.T) {
-	for _, test := range []struct {
-		code    eebusraw.ErrorCodeV1
-		failure bool
-	}{
-		{eebusraw.ErrorCodeV1RuntimeEpochMismatch, false},
-		{eebusraw.ErrorCodeV1ConnectionGenerationMismatch, false},
-		{eebusraw.ErrorCodeV1RuntimeEpochMismatch, true},
-		{eebusraw.ErrorCodeV1ConnectionGenerationMismatch, true},
-	} {
-		code := test.code
-		t.Run(string(code)+"/failure="+strconv.FormatBool(test.failure), func(t *testing.T) {
-			runtime := newEEBusInboundTestRuntime(t)
-			runtime.mismatchAsFailure = test.failure
-			provider := newEEBusPromotedSemanticProvider(&eebusRuntimeAdapter{runtime: runtime})
-			provider.Refresh(context.Background())
-			if provider.Overlay().DHW.CurrentTempC == nil {
-				t.Fatal("first cycle filled no values")
-			}
-			runtime.mismatchTerminalAfter(4, code)
-			if _, err := readEEBusInboundValues(context.Background(), runtime, runtime.snapshot); err != errEEBusInboundBindingChanged {
-				t.Fatalf("mismatch terminal error = %v", err)
-			}
-			runtime.mismatchTerminalAfter(4, code)
-			provider.Refresh(context.Background())
-			if !reflect.DeepEqual(provider.Overlay(), graphql.PromotedSemanticOverlay{}) {
-				t.Fatalf("mismatch terminal kept values: %#v", provider.Overlay())
-			}
-		})
-	}
-}
-
-// A read that fails for another reason stays a soft miss of that value.
-func TestEEBusInboundOtherTerminalKeepsCycle(t *testing.T) {
-	runtime := newEEBusInboundTestRuntime(t)
-	runtime.failValueRead(8, "Measurement", "measurementListData")
-	read, err := readEEBusInboundValues(context.Background(), runtime, runtime.snapshot)
-	if err != nil || len(read.Unread) != 1 || read.Unread[0] != "/system/outside_air_temperature_c" {
-		t.Fatalf("read = %v/%v", read.Unread, err)
-	}
-}
-
-func TestEEBusInboundReadReturnsObservationPerValue(t *testing.T) {
-	runtime := newEEBusInboundTestRuntime(t)
-	read, err := readEEBusInboundValues(context.Background(), runtime, runtime.snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if read.Binding != runtime.binding || len(read.Unread) != 0 {
-		t.Fatalf("binding/unread = %#v/%v", read.Binding, read.Unread)
-	}
-	// Eight hot-water and system values and five per zone.
-	if len(read.Values) != 8+5*3 {
-		t.Fatalf("values = %d", len(read.Values))
-	}
-	paths := map[string]bool{}
-	for _, value := range read.Values {
-		if value.Observation.Runtime != runtime.binding || !value.Observation.DataTimestamp.Equal(eebusInboundTestTime().Add(time.Millisecond)) {
-			t.Fatalf("%s observation = %#v", value.SemanticPath, value.Observation)
-		}
-		if strings.HasPrefix(value.SemanticPath, "/zones/") != (value.Zone != 0) {
-			t.Fatalf("%s zone = %d", value.SemanticPath, value.Zone)
-		}
-		paths[value.SemanticPath] = true
-	}
-	for _, path := range []string{"/zones/zone_3/room_temperature_c", "/zones/zone_3/name", "/dhw/overrun_active", "/system/gateway_vendor"} {
-		if !paths[path] {
-			t.Fatalf("missing %s in %v", path, paths)
-		}
-	}
-	// The third zone is the entity pair 12/13 in numeric address order.
-	for _, value := range read.Values {
-		if value.SemanticPath == "/zones/zone_3/room_temperature_c" && value.Observation.Target.EntityAddress[0] != 13 {
-			t.Fatalf("zone 3 read entity %v", value.Observation.Target.EntityAddress)
-		}
-	}
-}
-
-func TestEEBusInboundAmbiguousPairingResolvesNoZone(t *testing.T) {
-	runtime := newEEBusInboundTestRuntime(t)
-	snapshot := runtime.snapshot.Clone()
-	snapshot.Meta.DataHash = ""
-	var entities []eebusruntime.EntityV1
-	for _, entity := range snapshot.Entities {
-		if entity.EntityAddress != eebusInboundTestEntity(13) {
-			entities = append(entities, entity)
-		}
-	}
-	var features []eebusruntime.FeatureV1
-	for _, feature := range snapshot.Features {
-		if feature.EntityAddress != eebusInboundTestEntity(13) {
-			features = append(features, feature)
-		}
-	}
-	snapshot.Entities, snapshot.Features = entities, features
-	snapshot, err := eebusruntime.NewSnapshotV1(snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	read, err := readEEBusInboundValues(context.Background(), runtime, snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, value := range read.Values {
-		if value.Zone != 0 {
-			t.Fatalf("ambiguous pairing produced %s", value.SemanticPath)
-		}
-	}
-	if len(read.Values) != 8 {
-		t.Fatalf("hot-water and system values = %d", len(read.Values))
-	}
-}
-
-// The last-known value is kept only under the same remote binding. Each field
-// of the binding is varied on its own; a comparison that ignored either field
-// would carry a value across a reconnect.
-func TestEEBusInboundFailedReadKeepsLastKnownValueOfSameBinding(t *testing.T) {
-	for _, test := range []struct {
-		name    string
-		changed eebusraw.RuntimeBindingV1
-	}{
-		{"runtime epoch", eebusraw.RuntimeBindingV1{RuntimeEpoch: 9, ConnectionGeneration: 3}},
-		{"connection generation", eebusraw.RuntimeBindingV1{RuntimeEpoch: 7, ConnectionGeneration: 9}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			runtime := newEEBusInboundTestRuntime(t)
-			provider := newEEBusPromotedSemanticProvider(&eebusRuntimeAdapter{runtime: runtime})
-			provider.Refresh(context.Background())
-			runtime.failValueRead(8, "Measurement", "measurementListData")
-			provider.Refresh(context.Background())
-			if overlay := provider.Overlay(); !eebusInboundFloat(overlay.System.OutdoorTemperature, 7.5) || !eebusInboundFloat(overlay.DHW.CurrentTempC, 48.5) {
-				t.Fatalf("failed read dropped the last-known value: %#v", overlay.System)
-			}
-			runtime.setBinding(test.changed)
-			provider.Refresh(context.Background())
-			if overlay := provider.Overlay(); overlay.System.OutdoorTemperature != nil || !eebusInboundFloat(overlay.DHW.CurrentTempC, 48.5) {
-				t.Fatalf("value of a previous binding survived: %#v", overlay)
-			}
-		})
-	}
-}
-
+// A value whose profile drifted is withdrawn alone. Each published fact is
+// withdrawn in turn, and only the field it feeds may change.
 func TestEEBusInboundProfileDriftWithdrawsValue(t *testing.T) {
-	runtime := newEEBusInboundTestRuntime(t)
-	provider := newEEBusPromotedSemanticProvider(&eebusRuntimeAdapter{runtime: runtime})
-	provider.Refresh(context.Background())
-	runtime.setValue(8, "Measurement", "measurementDescriptionListData", map[string]any{"measurementDescriptionData": []any{map[string]any{
-		"measurementId": int64(0), "commodityType": "air", "measurementType": "temperature", "scopeType": "drifted", "unit": "degC",
-	}}})
-	provider.Refresh(context.Background())
-	if overlay := provider.Overlay(); overlay.System.OutdoorTemperature != nil || !eebusInboundFloat(overlay.DHW.CurrentTempC, 48.5) {
-		t.Fatalf("drifted profile kept its value: %#v", overlay)
+	node := openEEBusInboundTestNode(t)
+	facts := eebusInboundTestFacts()
+	node.publish(facts, eebusInboundTestTexts())
+	complete := node.overlay()
+	fields := map[semreg.DefinitionID]func(*graphql.PromotedSemanticOverlay, string){
+		"thermal.measurement.outdoor_air_temperature": func(o *graphql.PromotedSemanticOverlay, _ string) { o.System.OutdoorTemperature = nil },
+		"thermal.overrun.one_time_dhw":                func(o *graphql.PromotedSemanticOverlay, _ string) { o.DHW.OverrunActive = nil },
+		"thermal.measurement.dhw_temperature":         func(o *graphql.PromotedSemanticOverlay, _ string) { o.DHW.CurrentTempC = nil },
+		"thermal.setpoint.dhw_temperature_setpoint":   func(o *graphql.PromotedSemanticOverlay, _ string) { o.DHW.TargetTempC = nil },
+		"thermal.mode.dhw":                            func(o *graphql.PromotedSemanticOverlay, _ string) { o.DHW.OperatingMode = nil },
+	}
+	zone := func(clearField func(*graphql.PromotedZoneOverlay)) func(*graphql.PromotedSemanticOverlay, string) {
+		return func(o *graphql.PromotedSemanticOverlay, slot string) {
+			id := map[string]string{eebusInboundTestSlot(2): "zone-1", eebusInboundTestSlot(3): "zone-2", eebusInboundTestSlot(12): "zone-3"}[slot]
+			item := o.Zones[id]
+			clearField(&item)
+			o.Zones[id] = item
+		}
+	}
+	fields["thermal.measurement.air_temperature"] = zone(func(z *graphql.PromotedZoneOverlay) { z.CurrentTempC = nil })
+	fields["thermal.setpoint.temperature_setpoint"] = zone(func(z *graphql.PromotedZoneOverlay) { z.TargetTempC = nil })
+	fields["thermal.mode.zone"] = zone(func(z *graphql.PromotedZoneOverlay) { z.OperatingMode = nil })
+	want := node.overlay()
+	for _, fact := range facts {
+		before := node.overlay()
+		fields[fact.id](&want, fact.slot)
+		node.withdraw(fact)
+		if got := node.overlay(); !reflect.DeepEqual(got, want) || reflect.DeepEqual(got, before) {
+			t.Fatalf("after %s of %s was withdrawn: %#v, want %#v", fact.id, fact.slot, got, want)
+		}
+	}
+	node.publish(facts, eebusInboundTestTexts())
+	if got := node.overlay(); !reflect.DeepEqual(got, complete) {
+		t.Fatalf("after the values were observed again: %#v, want %#v", got, complete)
+	}
+}
+
+// Two starts of the same inputs publish the same graph and give the same
+// overlay.
+func TestEEBusInboundTwoLifecyclesGiveEqualGraphs(t *testing.T) {
+	type published struct {
+		Resources []string
+		Facts     []string
+		Overlay   graphql.PromotedSemanticOverlay
+	}
+	read := func(node *eebusInboundTestNode) published {
+		scope := driver.Filter{Assets: []semreg.AssetID{gatewayInstanceAsset(peerRef.Driver, peerRef.Instance)}}
+		cut, err := node.opened.site.Tree().SemanticInput(scope).Capture(node.ctx, scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := published{Overlay: node.overlay()}
+		for _, snapshot := range cut.Snapshots {
+			for _, resource := range snapshot.Resources {
+				result.Resources = append(result.Resources, fmt.Sprintf("%s %s %s %s", resource.ResourceID, resource.Kind, *resource.Anchor.Slot, resource.State))
+			}
+			for _, envelope := range snapshot.Facts {
+				for _, candidate := range envelope.Candidates {
+					encoded, err := json.Marshal([]any{envelope.Key, candidate.Value, candidate.Quality})
+					if err != nil {
+						t.Fatal(err)
+					}
+					result.Facts = append(result.Facts, string(encoded))
+				}
+			}
+		}
+		slices.Sort(result.Resources)
+		slices.Sort(result.Facts)
+		return result
+	}
+	node := openEEBusInboundTestNode(t)
+	node.publish(eebusInboundTestFacts(), eebusInboundTestTexts())
+	first := read(node)
+	if len(first.Resources) != 5 || len(first.Facts) != len(eebusInboundTestFacts()) {
+		t.Fatalf("the first lifecycle published %d resources and %d facts", len(first.Resources), len(first.Facts))
+	}
+	node.desire(life.MethodStop, life.ObservedStopped)
+	node.desire(life.MethodStart, life.ObservedRunning)
+	node.accept()
+	node.publish(eebusInboundTestFacts(), eebusInboundTestTexts())
+	if second := read(node); !reflect.DeepEqual(first, second) {
+		t.Fatalf("the second lifecycle differs:\n%+v\n%+v", first, second)
+	}
+}
+
+// callEEBusTestMethod calls a native method of the primary instance.
+func callEEBusTestMethod(t *testing.T, ctx context.Context, site *host.Site, name, input string, data any) {
+	t.Helper()
+	cut, err := site.Cut(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cut.Close() }()
+	var method tree.MethodRef
+	instance := peerRef.Instance
+	if _, err := cut.Walk(ctx, host.WalkFilter{PageSize: 100, Filter: tree.Filter{Instance: &instance}}, func(entry host.WalkEntry) error {
+		if entry.Descriptor.Kind == tree.EntryMethod && entry.Descriptor.Local == name {
+			method = tree.MethodRef(entry.Descriptor.Ref)
+		}
+		return nil
+	}); err != nil || method == "" {
+		t.Fatalf("method %s: %q %v", name, method, err)
+	}
+	prepared, err := cut.Prepare(ctx, host.MethodSelection{Method: method, Input: tree.Input{Encoded: []byte(input)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := site.Invoke(ctx, prepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcome, err := site.WaitOutcome(ctx, receipt.ID)
+	if err != nil || outcome.Error != "" {
+		t.Fatalf("%s: %v %s", name, err, outcome.Error)
+	}
+	if err := json.Unmarshal(outcome.Native, &struct {
+		Data any `json:"data"`
+	}{data}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// openEEBusTestInstallation starts a runtime on the state root the way the
+// gateway did before the switch, and returns it with its own identity.
+func openEEBusTestInstallation(t *testing.T, ctx context.Context, root string) (eebusruntime.Runtime, eebusruntime.AdminV1, string) {
+	t.Helper()
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().(*net.TCPAddr).AddrPort()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	runtime, admin, err := eebusruntime.NewOperatorRuntimeV1(eebusruntime.Config{
+		Enabled: true, StateRoot: root, Interface: peerLoopbackInterface(t), DiscoveryEnabled: true,
+		ListenAddress: address, PairingPolicy: eebusruntime.PairingPolicyClosed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = runtime.Shutdown() })
+	if err := runtime.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, failure := admin.Snapshot(ctx, eebusruntime.AdminSnapshotRequestV1{View: eebusruntime.AdminViewV1Trusted})
+	if failure != nil {
+		t.Fatal(failure)
+	}
+	return runtime, admin, snapshot.LocalSKI
+}
+
+// openEEBusTestRegistered opens the host with the primary instance of the
+// flags on the state root below dir.
+func openEEBusTestRegistered(t *testing.T, ctx context.Context, dir string) *gatewayHost {
+	t.Helper()
+	usePeerFlags(t, peerOnLoopback(t, dir, "discovery-enabled=true")...)
+	opened, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "state.json"), []gatewayHostInstance{activePeer.hostInstance(true)}, activePeer.factory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = opened.Close(context.Background()) })
+	if err := opened.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := opened.site.WaitInitial(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return opened
+}
+
+type peerTestStatus struct {
+	Window       string `json:"pairing_window"`
+	TrustedCount int    `json:"trusted_count"`
+}
+
+// The registered instance takes over the state root of an installation that ran
+// before the switch: it keeps the identity that partners trust, opens no
+// pairing window and is the only runtime on the root.
+func TestEEBusInboundRegisteredInstanceKeepsExistingStateRoot(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	dir := peerDir(t)
+	root := filepath.Join(dir, "peer-state")
+	before, _, identity := openEEBusTestInstallation(t, ctx, root)
+	if identity == "" {
+		t.Fatal("the installation has no identity")
+	}
+	if err := before.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	opened := openEEBusTestRegistered(t, ctx, dir)
+	var status peerTestStatus
+	callEEBusTestMethod(t, ctx, opened.site, "status", `{}`, &status)
+	if status.Window != "closed" {
+		t.Fatalf("pairing window after the switch = %q", status.Window)
+	}
+	if planned := opened.planned(); !slices.Equal(planned, []string{peerRef.String()}) {
+		t.Fatalf("instances on the state root = %v", planned)
+	}
+	second, err := eebusruntime.New(eebusruntime.Config{
+		Enabled: true, StateRoot: root, Interface: peerLoopbackInterface(t),
+		ListenAddress: netip.MustParseAddrPort("127.0.0.1:47124"), PairingPolicy: eebusruntime.PairingPolicyClosed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	startErr := second.Start(ctx)
+	_ = second.Shutdown()
+	if startErr == nil {
+		t.Fatal("a second runtime started on the state root of the registered instance")
+	}
+	if err := opened.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, after := openEEBusTestInstallation(t, ctx, root); after != identity {
+		t.Fatal("the registered instance replaced the identity of the installation")
 	}
 }

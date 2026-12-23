@@ -1,8 +1,10 @@
 package graphql
 
 import (
+	"reflect"
 	"testing"
 
+	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	graphqlgo "github.com/graphql-go/graphql"
 )
 
@@ -104,3 +106,137 @@ func assertPromotedFields(t *testing.T, zone map[string]any, target float64, mod
 func f(v float64) *float64 { return &v }
 func s(v string) *string   { return &v }
 func b(v bool) *bool       { return &v }
+
+// graphFact is a current fact of a resource, as a driver publishes it.
+func graphFact(resource string, id semreg.DefinitionID, value semreg.Value) semreg.FactEnvelope {
+	return semreg.FactEnvelope{
+		Key: semreg.FactKey{FactID: id, Dimensions: []semreg.Dimension{{ID: "dimension", Value: semreg.Value{Kind: semreg.ValueText, Text: &resource}}}},
+		Candidates: []semreg.FactCandidate{{Value: &value, Quality: semreg.Quality{
+			Validity: semreg.ValidityGood, Availability: semreg.AvailabilityAvailable, Freshness: semreg.FreshnessFresh,
+		}}},
+	}
+}
+
+func graphKelvin(coefficient string) semreg.Value {
+	return semreg.Value{Kind: semreg.ValueQuantity, Quantity: &semreg.Quantity{Number: semreg.Decimal{Coefficient: coefficient, Exponent10: -2}, Unit: "unit.kelvin"}}
+}
+
+func graphToken(token string) semreg.Value {
+	return semreg.Value{Kind: semreg.ValueSymbol, Symbol: &semreg.Symbol{Token: token, Known: true}}
+}
+
+func graphResource(id string, kind semreg.DefinitionID) semreg.Resource {
+	slot := "slot/" + id
+	return semreg.Resource{ResourceID: semreg.ResourceID(id), Kind: kind, State: semreg.ResourceCurrent, Anchor: semreg.ResourceAnchor{Slot: &slot}}
+}
+
+// graphOfOneNode is a snapshot in which every overlay field has a value.
+func graphOfOneNode() (semreg.Snapshot, map[string]map[string]string) {
+	return semreg.Snapshot{
+		Resources: []semreg.Resource{
+			graphResource("system", "resource.thermal_system"), graphResource("tank", "resource.domestic_hot_water"), graphResource("zone", "resource.zone"),
+		},
+		Facts: []semreg.FactEnvelope{
+			graphFact("system", "thermal.measurement.outdoor_air_temperature", graphKelvin("28065")),
+			graphFact("system", "thermal.overrun.one_time_dhw", graphToken("active")),
+			graphFact("tank", "thermal.measurement.dhw_temperature", graphKelvin("32165")),
+			graphFact("tank", "thermal.setpoint.dhw_temperature_setpoint", graphKelvin("32315")),
+			graphFact("tank", "thermal.mode.dhw", graphToken("on")),
+			graphFact("zone", "thermal.measurement.air_temperature", graphKelvin("29325")),
+			graphFact("zone", "thermal.setpoint.temperature_setpoint", graphKelvin("29425")),
+			graphFact("zone", "thermal.mode.zone", graphToken("auto")),
+		},
+	}, map[string]map[string]string{
+		"slot/system": {"gateway_brand": "Brand", "gateway_vendor": "Vendor"},
+		"slot/tank":   {"mode_changeable": "false"},
+		"slot/zone":   {"zone_name": "Zone 4", "mode_changeable": "true"},
+	}
+}
+
+func graphOverlay() PromotedSemanticOverlay {
+	return PromotedSemanticOverlay{
+		Zones:  map[string]PromotedZoneOverlay{"zone-4": {CurrentTempC: f(20.1), TargetTempC: f(21.1), OperatingMode: s("auto"), OperationModeChangeable: b(true), SourceLabel: s("Zone 4")}},
+		DHW:    PromotedDHWOverlay{CurrentTempC: f(48.5), TargetTempC: f(50), OperatingMode: s("on"), OperationModeChangeable: b(false), OverrunActive: b(true)},
+		System: PromotedSystemOverlay{OutdoorTemperature: f(7.5), GatewayBrand: s("Brand"), GatewayVendor: s("Vendor")},
+	}
+}
+
+func TestPromotedSemanticFromGraphReadsEveryField(t *testing.T) {
+	snapshot, texts := graphOfOneNode()
+	if got, want := PromotedSemanticFromGraph([]semreg.Snapshot{snapshot}, texts), graphOverlay(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("overlay = %#v; want %#v", got, want)
+	}
+	if got := PromotedSemanticFromGraph(nil, nil); !reflect.DeepEqual(got, PromotedSemanticOverlay{}) {
+		t.Fatalf("overlay of an empty graph = %#v", got)
+	}
+}
+
+// Each case changes one part of the graph. Only the fields it feeds may go,
+// because a doubtful value must stay out rather than reach the wrong field.
+func TestPromotedSemanticFromGraphLeavesDoubtfulValuesOut(t *testing.T) {
+	tankTemperature := func(edit func(*semreg.FactCandidate)) func(*semreg.Snapshot, map[string]map[string]string) {
+		return func(snapshot *semreg.Snapshot, _ map[string]map[string]string) {
+			edit(&snapshot.Facts[2].Candidates[0])
+		}
+	}
+	noTankTemperature := func(o *PromotedSemanticOverlay) { o.DHW.CurrentTempC = nil }
+	noZone := func(o *PromotedSemanticOverlay) { o.Zones = nil }
+	zoneName := func(name string) func(*semreg.Snapshot, map[string]map[string]string) {
+		return func(_ *semreg.Snapshot, texts map[string]map[string]string) { texts["slot/zone"]["zone_name"] = name }
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*semreg.Snapshot, map[string]map[string]string)
+		want func(*PromotedSemanticOverlay)
+	}{
+		{"withdrawn value", tankTemperature(func(c *semreg.FactCandidate) { c.Value = nil }), noTankTemperature},
+		{"invalid value", tankTemperature(func(c *semreg.FactCandidate) { c.Quality.Validity = semreg.ValiditySuspect }), noTankTemperature},
+		{"unavailable value", tankTemperature(func(c *semreg.FactCandidate) { c.Quality.Availability = semreg.AvailabilityUnavailable }), noTankTemperature},
+		{"stale value", tankTemperature(func(c *semreg.FactCandidate) { c.Quality.Freshness = semreg.FreshnessStale }), noTankTemperature},
+		{"other unit", tankTemperature(func(c *semreg.FactCandidate) { c.Value.Quantity.Unit = "unit.watt" }), noTankTemperature},
+		{"two candidates", func(snapshot *semreg.Snapshot, _ map[string]map[string]string) {
+			snapshot.Facts[2].Candidates = append(snapshot.Facts[2].Candidates, snapshot.Facts[2].Candidates[0])
+		}, noTankTemperature},
+		{"unknown symbol", func(snapshot *semreg.Snapshot, _ map[string]map[string]string) {
+			snapshot.Facts[4].Candidates[0].Value.Symbol.Known = false
+		}, func(o *PromotedSemanticOverlay) { o.DHW.OperatingMode = nil }},
+		{"other overrun state", func(snapshot *semreg.Snapshot, _ map[string]map[string]string) {
+			snapshot.Facts[1].Candidates[0].Value.Symbol.Token = "paused"
+		}, func(o *PromotedSemanticOverlay) { o.DHW.OverrunActive = nil }},
+		{"other changeable text", func(_ *semreg.Snapshot, texts map[string]map[string]string) {
+			texts["slot/tank"]["mode_changeable"] = "unknown"
+		}, func(o *PromotedSemanticOverlay) { o.DHW.OperationModeChangeable = nil }},
+		{"retired tank", func(snapshot *semreg.Snapshot, _ map[string]map[string]string) {
+			snapshot.Resources[1].State = semreg.ResourceRetired
+		}, func(o *PromotedSemanticOverlay) { o.DHW = PromotedDHWOverlay{} }},
+		{"two tanks", func(snapshot *semreg.Snapshot, _ map[string]map[string]string) {
+			snapshot.Resources = append(snapshot.Resources, graphResource("tank-2", "resource.domestic_hot_water"))
+		}, func(o *PromotedSemanticOverlay) { o.DHW = PromotedDHWOverlay{} }},
+		{"two outdoor sensors", func(snapshot *semreg.Snapshot, _ map[string]map[string]string) {
+			snapshot.Resources = append(snapshot.Resources, graphResource("system-2", "resource.thermal_system"))
+			snapshot.Facts = append(snapshot.Facts, graphFact("system-2", "thermal.measurement.outdoor_air_temperature", graphKelvin("27315")))
+		}, func(o *PromotedSemanticOverlay) { o.System.OutdoorTemperature = nil }},
+		{"two brands", func(snapshot *semreg.Snapshot, texts map[string]map[string]string) {
+			snapshot.Resources = append(snapshot.Resources, graphResource("system-2", "resource.thermal_system"))
+			texts["slot/system-2"] = map[string]string{"gateway_brand": "Other"}
+		}, func(o *PromotedSemanticOverlay) { o.System.GatewayBrand = nil }},
+		{"zone without a name", zoneName(""), noZone},
+		{"zone with a household name", zoneName("Kitchen"), noZone},
+		{"zone zero", zoneName("Zone 0"), noZone},
+		{"padded zone number", zoneName("Zone 04"), noZone},
+		{"two zones of one number", func(snapshot *semreg.Snapshot, texts map[string]map[string]string) {
+			snapshot.Resources = append(snapshot.Resources, graphResource("zone-2", "resource.zone"))
+			texts["slot/zone-2"] = map[string]string{"zone_name": "Zone 4"}
+		}, noZone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot, texts := graphOfOneNode()
+			tc.edit(&snapshot, texts)
+			want := graphOverlay()
+			tc.want(&want)
+			if got := PromotedSemanticFromGraph([]semreg.Snapshot{snapshot}, texts); !reflect.DeepEqual(got, want) {
+				t.Fatalf("overlay = %#v; want %#v", got, want)
+			}
+		})
+	}
+}

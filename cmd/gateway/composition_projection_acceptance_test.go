@@ -12,15 +12,17 @@ package main
 //     is a synthetic batch published through its admitted generation's handle;
 //   - growatt.bms.rs485 is the real managed driver and Storage publication over
 //     the existing in-memory RTU register fake;
-//   - modbus.sunspec and eebus.primary are injected managed factories; the
-//     SunSpec one publishes synthetic PV batches through its own hub admission;
-//   - the control-plane listener is in memory, the owner-only eeBUS operator
-//     socket is an inert closer and the release checker is disabled;
+//   - modbus.sunspec is an injected managed factory that publishes synthetic PV
+//     batches through its own hub admission;
+//   - eebus.primary is the registered driver, listening on the loopback
+//     interface with no partner;
+//   - the control-plane listener is in memory and the release checker is
+//     disabled;
 //   - the semantic operation route receives a fake intent owner and executor
 //     lookup; its capture, kernel and router are production.
 //
-// No socket is bound (the M2M and adapter-proxy listeners stay unconfigured),
-// no device is opened and no bus traffic leaves the process. The evidence covers this bounded software chain only: it does not
+// Only loopback sockets are bound (the M2M and adapter-proxy listeners stay
+// unconfigured), no device is opened and no bus traffic leaves the process. The evidence covers this bounded software chain only: it does not
 // establish family admission, legacy removal, candidate, hardware or release
 // readiness.
 
@@ -73,7 +75,7 @@ const (
 	m57TempField    semreg.DefinitionID = "pv.temperature.inverter"
 )
 
-var m57Drivers = []runtimecontrol.DriverID{managedEEBusID, primaryEBusDriverID, managedGrowattID, managedSunSpecID}
+var m57Drivers = []runtimecontrol.DriverID{peerStatusID, primaryEBusDriverID, managedGrowattID, managedSunSpecID}
 
 // --- in-memory transports -------------------------------------------------
 
@@ -132,11 +134,6 @@ type m57Addr struct{}
 
 func (m57Addr) Network() string { return "memory" }
 func (m57Addr) String() string  { return "m57-control-plane" }
-
-// m57Closer stands in for the owner-only eeBUS operator socket.
-type m57Closer struct{ starts, closes atomic.Int32 }
-
-func (c *m57Closer) Close() error { c.closes.Add(1); return nil }
 
 // m57GrowattEndpoint is the existing register fake with receipt instants on
 // the process clock, so the production provider (which evaluates at the wall
@@ -392,9 +389,8 @@ func m57Mode(token string) []m57Fact {
 // generation when the composition stops it; its per-generation worker races
 // withdrawal with one late publication that must be refused.
 type m57Sidecar struct {
-	id           runtimecontrol.DriverID
-	publication  *m57Publication
-	constructErr error
+	id          runtimecontrol.DriverID
+	publication *m57Publication
 	// leaseErr refuses the shell lease after a successful native start, so the
 	// composition itself must stop the generation it started.
 	leaseErr error
@@ -425,9 +421,6 @@ type m57Sidecar struct {
 func (s *m57Sidecar) adapter() runtimecontrol.LifecycleAdapter {
 	return runtimecontrol.NewAdapter(func(_ context.Context, c runtimecontrol.Construction) (*m57Sidecar, error) {
 		s.constructs.Add(1)
-		if s.constructErr != nil {
-			return nil, s.constructErr
-		}
 		if c.DriverID != s.id || len(c.Sources) != 1 {
 			return nil, errors.New("m57: construction lost the frozen descriptor identity")
 		}
@@ -722,10 +715,10 @@ func (l *m57Lookup) Lookup(route operation.Route, kind semreg.DefinitionRef) (se
 // --- process harness ------------------------------------------------------------
 
 type m57Options struct {
-	proxyTransport    bool
-	passive           bool
-	sunspecLeaseErr   error
-	eebusConstructErr error
+	proxyTransport  bool
+	passive         bool
+	sunspecLeaseErr error
+	peerRefused     bool
 }
 
 // m57Process is one runGatewayLifecycle incarnation behind the production
@@ -739,9 +732,7 @@ type m57Process struct {
 	control          *gatewayRuntimeControl
 	listener         *m57Listener
 	client           *http.Client
-	operator         *m57Closer
 	sunspec          *m57Sidecar
-	eebus            *m57Sidecar
 	owner            *m57Owner
 	lookup           *m57Lookup
 	thermal          *m57Publication
@@ -759,11 +750,11 @@ type m57Process struct {
 func m57SaveSeams() func() {
 	release, polling, discovery, background, httpServer := startGatewayReleaseChecker, startVaillantSemanticPollingFn, startDiscoveryScanLoopFn, startBackgroundFullScanFn, startHTTPServerFn
 	options, started, descriptors, growatt := gatewayRuntimeControlOptionsFor, gatewayRuntimeControlStarted, gatewayManagedSidecarDescriptorsFor, openGrowattBMSRTUEndpoint
-	listen, operator, route := listenHTTPControlPlane, startEEBusOperatorEndpoint, gatewaySemanticOperationConfigFor
+	listen, route := listenHTTPControlPlane, gatewaySemanticOperationConfigFor
 	return func() {
 		startGatewayReleaseChecker, startVaillantSemanticPollingFn, startDiscoveryScanLoopFn, startBackgroundFullScanFn, startHTTPServerFn = release, polling, discovery, background, httpServer
 		gatewayRuntimeControlOptionsFor, gatewayRuntimeControlStarted, gatewayManagedSidecarDescriptorsFor, openGrowattBMSRTUEndpoint = options, started, descriptors, growatt
-		listenHTTPControlPlane, startEEBusOperatorEndpoint, gatewaySemanticOperationConfigFor = listen, operator, route
+		listenHTTPControlPlane, gatewaySemanticOperationConfigFor = listen, route
 	}
 }
 
@@ -772,11 +763,16 @@ func m57SaveSeams() func() {
 func m57Start(t *testing.T, opts m57Options) *m57Process {
 	t.Helper()
 	env := newRCtlEnv(t)
-	p := &m57Process{t: t, env: env, done: make(chan error, 1), listener: newM57Listener(), operator: &m57Closer{}, owner: &m57Owner{}, lookup: &m57Lookup{}, thermal: m57ThermalPublication(),
-		sunspec: &m57Sidecar{id: managedSunSpecID, publication: m57PVPublication(), leaseErr: opts.sunspecLeaseErr},
-		eebus:   &m57Sidecar{id: managedEEBusID, constructErr: opts.eebusConstructErr}}
+	p := &m57Process{t: t, env: env, done: make(chan error, 1), listener: newM57Listener(), owner: &m57Owner{}, lookup: &m57Lookup{}, thermal: m57ThermalPublication(),
+		sunspec: &m57Sidecar{id: managedSunSpecID, publication: m57PVPublication(), leaseErr: opts.sunspecLeaseErr}}
 	p.client = &http.Client{Timeout: rctlBound, Transport: &http.Transport{DialContext: p.listener.dial, DisableKeepAlives: true}}
 
+	// The peer is the registered driver on the loopback interface.
+	peerOptions := peerOnLoopback(t, peerDir(t))
+	if opts.peerRefused {
+		peerOptions = append(peerOptions, "interfaces=absent0")
+	}
+	usePeerFlags(t, peerOptions...)
 	t.Cleanup(m57SaveSeams())
 
 	startGatewayReleaseChecker = func(*releasecheck.Checker, context.Context) {}
@@ -807,20 +803,17 @@ func m57Start(t *testing.T, opts m57Options) *m57Process {
 	startHTTPServerFn = nil
 	gatewayRuntimeControlOptionsFor = func(o gatewayRuntimeControlOptions) gatewayRuntimeControlOptions {
 		p.sunspec.hub.Store(o.Hub)
-		p.eebus.hub.Store(o.Hub)
 		return o
 	}
 	controlReady := make(chan *gatewayRuntimeControl, 1)
 	gatewayRuntimeControlStarted = func(control *gatewayRuntimeControl) { controlReady <- control }
-	// Replace only the inert SunSpec and eeBUS adapters; Growatt keeps its
+	// Replace only the inert SunSpec adapter; Growatt keeps its
 	// production factory. Dispositions stay those of the configuration.
 	gatewayManagedSidecarDescriptorsFor = func(descriptors []runtimecontrol.Descriptor) []runtimecontrol.Descriptor {
 		for i := range descriptors {
 			switch descriptors[i].DriverID {
 			case managedSunSpecID:
 				descriptors[i].Adapter = p.sunspec.adapter()
-			case managedEEBusID:
-				descriptors[i].Adapter = p.eebus.adapter()
 			}
 		}
 		return descriptors
@@ -840,10 +833,6 @@ func m57Start(t *testing.T, opts m57Options) *m57Process {
 		p.mu.Unlock()
 		listened <- struct{}{}
 		return p.listener, nil
-	}
-	startEEBusOperatorEndpoint = func(*mcp.Server, context.Context, string) (io.Closer, error) {
-		p.operator.starts.Add(1)
-		return p.operator, nil
 	}
 	// The production route configuration is recorded unchanged; the fake intent
 	// owner and executor lookup are injected for the downward route.
@@ -882,8 +871,6 @@ func m57Start(t *testing.T, opts m57Options) *m57Process {
 	cfg.MDNSAdvertise = false
 	cfg.PortalConfigRoot = t.TempDir()
 	cfg.ModbusTCPConfig = ebusgateway.ModbusTCPConfig{Enabled: true, Endpoint: "tcp://fixture.invalid:502", DialTimeout: time.Second, GrowattBMSRS485: growattProductionConfig()}
-	cfg.EEBusConfig.Enabled = true
-	cfg.EEBusConfig.StateRoot = t.TempDir()
 	if !cfg.M2MGraphQL.Disabled() || cfg.ProxyListenAddr != "" {
 		t.Fatal("fixture configuration would open a listener outside the control-plane seam")
 	}
@@ -1289,7 +1276,7 @@ func (p *m57Process) stopAndRequireJoined() {
 	p.t.Helper()
 	hub := p.control.hub
 	p.stop()
-	for _, s := range []*m57Sidecar{p.sunspec, p.eebus} {
+	for _, s := range []*m57Sidecar{p.sunspec} {
 		if s.running.Load() || s.workers.Load() != 0 {
 			p.t.Errorf("%s after shutdown: running=%t workers=%d", s.id, s.running.Load(), s.workers.Load())
 		}
@@ -1323,11 +1310,9 @@ func (p *m57Process) stopAndRequireJoined() {
 	if exits != discoveries {
 		p.t.Errorf("eBUS discovery tasks: %d started, %d joined", discoveries, exits)
 	}
-	// Every request was served by the production server on this listener. The
-	// server closes the operator endpoint from its own goroutines on shutdown.
-	m06Wait(p.t, func() bool { return p.operator.closes.Load() > 0 })
-	if !p.listener.closed() || p.listener.accepted.Load() == 0 || p.operator.starts.Load() != 1 {
-		p.t.Errorf("control plane endpoints after shutdown: listener closed=%t accepted=%d operator starts=%d closes=%d", p.listener.closed(), p.listener.accepted.Load(), p.operator.starts.Load(), p.operator.closes.Load())
+	// Every request was served by the production server on this listener.
+	if !p.listener.closed() || p.listener.accepted.Load() == 0 {
+		p.t.Errorf("control plane endpoint after shutdown: listener closed=%t accepted=%d", p.listener.closed(), p.listener.accepted.Load())
 	}
 	// Managed sidecars fence their generation on stop. Process exit preserves
 	// the eBUS epoch for the next incarnation, so its gate is the bridge: no
@@ -1345,7 +1330,7 @@ func (p *m57Process) stopAndRequireJoined() {
 // --- tests ------------------------------------------------------------------------
 
 // Registration, publication and every northbound reader agree: the four
-// configured drivers run under one registry; each available pack publishes an
+// configured drivers run under one catalog; each available pack publishes an
 // already-defined value through its driver's admitted source; GraphQL and MCP
 // read the same publication, revision, value and loss through the shared
 // provider; Portal advertises that same read and reports the lifecycle the
@@ -1357,7 +1342,8 @@ func TestM57ComposedDriversShareOneNorthboundPath(t *testing.T) {
 		running[id] = drivermanager.ObservedRunning
 	}
 	drivers := p.waitObserved(running)
-	registered := map[runtimecontrol.DriverID]bool{}
+	// The host, not the sidecar registry, owns the peer instance.
+	registered := map[runtimecontrol.DriverID]bool{peerStatusID: true}
 	for _, d := range p.control.Registry().List().Drivers {
 		registered[d.DriverID] = true
 	}
@@ -1369,8 +1355,8 @@ func TestM57ComposedDriversShareOneNorthboundPath(t *testing.T) {
 	p.mu.Lock()
 	listens := append([]string(nil), p.listens...)
 	p.mu.Unlock()
-	if !reflect.DeepEqual(listens, []string{"tcp " + p.cfg.HTTPAddr}) || p.operator.starts.Load() != 1 {
-		t.Fatalf("production endpoints requested: listen=%v operator=%d", listens, p.operator.starts.Load())
+	if !reflect.DeepEqual(listens, []string{"tcp " + p.cfg.HTTPAddr}) {
+		t.Fatalf("production endpoints requested: listen=%v", listens)
 	}
 
 	// The route reads through the HTTP shared provider of this process hub and
@@ -1882,20 +1868,17 @@ func TestM65RestartedDriverAdmitsOperationsOnItsSuccessor(t *testing.T) {
 // its publication is never readable. Both read as failed on the MCP list and
 // in Portal while the shell and sibling drivers keep serving.
 func TestM57FailedAndWithheldSidecarsArePresentedTruthfully(t *testing.T) {
-	p := m57Start(t, m57Options{sunspecLeaseErr: errors.New("synthetic SunSpec lease refused"), eebusConstructErr: errors.New("synthetic eeBUS construction refused")})
+	p := m57Start(t, m57Options{sunspecLeaseErr: errors.New("synthetic SunSpec lease refused"), peerRefused: true})
 	drivers := p.waitObserved(map[runtimecontrol.DriverID]drivermanager.ObservedState{
 		primaryEBusDriverID: drivermanager.ObservedRunning, managedGrowattID: drivermanager.ObservedRunning,
-		managedSunSpecID: drivermanager.ObservedFailed, managedEEBusID: drivermanager.ObservedFailed,
+		managedSunSpecID: drivermanager.ObservedFailed, peerStatusID: drivermanager.ObservedFailed,
 	})
-	for _, id := range []runtimecontrol.DriverID{managedSunSpecID, managedEEBusID} {
+	for _, id := range []runtimecontrol.DriverID{managedSunSpecID, peerStatusID} {
 		d := drivers[id]
 		if !d.Enabled || d.DesiredState != string(runtimecontrol.DesiredRunning) || d.Reason == "" || d.Reason == string(drivermanager.ReasonNone) {
 			t.Fatalf("%s lifecycle %+v", id, d)
 		}
 		p.requirePortalRow(id, "error", strings.ToLower(d.Reason), false)
-	}
-	if p.eebus.constructs.Load() != 1 || p.eebus.starts.Load() != 0 {
-		t.Fatalf("withheld eeBUS constructs=%d starts=%d", p.eebus.constructs.Load(), p.eebus.starts.Load())
 	}
 	// The refused SunSpec generation was started, then stopped and joined by
 	// the composition; the publication it made before the refusal is fenced.

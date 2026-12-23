@@ -10,6 +10,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-ebusreg/registry"
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/portal"
 )
@@ -24,8 +25,7 @@ type gatewayHTTPPortalSurface struct {
 	builder            *graphql.Builder
 	mcpServer          *mcp.Server
 	semanticProvider   graphql.SemanticProvider
-	eebusProvider      mcp.EEBusV1Provider
-	eebusLifecycle     *eebusRuntimeLifecycle
+	peerStatus         func() runtimecontrol.DriverStatus
 	ebusProxyReadiness func() string
 	ebusSourceProvider func() (byte, bool)
 	modbusProvider     mcp.ModbusV1Provider
@@ -68,8 +68,7 @@ func newGatewayHTTPPortalOptions(surface gatewayHTTPPortalSurface) (portal.Optio
 		SnapshotPath:           cfg.SnapshotPath,
 		SubscriptionPath:       cfg.SubscriptionPath,
 		MCPPath:                cfg.MCPPath,
-		EEBusAdminPath:         "/admin/eebus/v1",
-		Readiness:              gatewayPortalReadiness(surface.eebusProvider, surface.eebusLifecycle, surface.ebusProxyReadiness),
+		Readiness:              gatewayPortalReadiness(surface.peerStatus, surface.ebusProxyReadiness),
 		GatewayVersion:         surface.buildInfo.ReleaseVersion,
 		BuildID:                surface.buildInfo.BuildID,
 		SemanticPVEnabled:      cfg.PortalPV.SemanticEnabled,

@@ -449,7 +449,7 @@ func TestM38ScrapeRouteServesTransportAndSemanticInventory(t *testing.T) {
 	cfg := ebusgateway.DefaultConfig()
 	plan := newHTTPControlPlaneRoutePlan(cfg, true)
 	mux := http.NewServeMux()
-	registerHTTPControlPlaneCoreRoutes(mux, plan, t.TempDir(), newGatewayMetricsHandler(f.store, f.metrics(t)), query, snapshot, subscription, server, http.NotFoundHandler())
+	registerHTTPControlPlaneCoreRoutes(mux, plan, t.TempDir(), newGatewayMetricsHandler(f.store, f.metrics(t)), query, snapshot, subscription, server)
 
 	transportResponse, transportBody := m38Serve(t, f.store.MetricsHandler(), httptest.NewRequest(http.MethodGet, plan.metricsPath, nil))
 	response, body := m38Serve(t, mux, httptest.NewRequest(http.MethodGet, plan.metricsPath, nil))
@@ -916,7 +916,7 @@ func TestM38NilStoreComposesWithoutMetricsRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	registerHTTPControlPlaneCoreRoutes(mux, plan, t.TempDir(), newGatewayMetricsHandler(nil, f.metrics(t)), query, snapshot, subscription, server, http.NotFoundHandler())
+	registerHTTPControlPlaneCoreRoutes(mux, plan, t.TempDir(), newGatewayMetricsHandler(nil, f.metrics(t)), query, snapshot, subscription, server)
 }
 
 func m38ValueLabels(name string, slot int) string {

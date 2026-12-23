@@ -6,7 +6,9 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
+	"net/http"
 	"regexp"
 	"slices"
 	"time"
@@ -50,8 +52,72 @@ func (factory heatingResponderFactory) responderCapability(key string) ([]byte, 
 	return factory.StandardResponderCapability(driver.InstanceKey(key))
 }
 
+// peerStatusID is the driver id that saved Portal records and status readers
+// use for the peer instance configured from flags.
+const peerStatusID = runtimecontrol.DriverID(peer.PrimaryInstance)
+
+// peerMetricLabel and peerReadinessKey are the names under which the driver
+// expects its transport metric and its readiness.
+const (
+	peerMetricLabel  = peer.MetricLabel
+	peerReadinessKey = peer.ReadinessKey
+)
+
+// peerRef is the host reference of the peer instance configured from flags.
+var peerRef = life.Ref{Driver: peer.Kind, Instance: peer.PrimaryInstance}
+
+// peerDriver is a peer factory with the flags bound to it. The factory keeps
+// what it planned, so the host and the operator socket use the same one.
+type peerDriver struct {
+	factory    *peer.Factory
+	configured func() (bool, driver.Config)
+}
+
+// activePeer is the peer driver of the running configuration. Until main
+// selects the one bound to the command line, its flags are unset.
+var activePeer = bindPeerDriver(flag.NewFlagSet("", flag.ContinueOnError))
+
+func bindPeerDriver(fs *flag.FlagSet) *peerDriver {
+	factory := peer.NewFactory()
+	return &peerDriver{factory: factory, configured: factory.BindFlags(fs)}
+}
+
+func (d *peerDriver) enabled() bool {
+	enabled, _ := d.configured()
+	return enabled
+}
+
+// hostInstance is the instance the flags describe. One that is not to run
+// takes the options of unset flags, because the factory refuses a disabled
+// configuration that still names active fields.
+func (d *peerDriver) hostInstance(run bool) gatewayHostInstance {
+	configured := d.configured
+	if !run {
+		configured = bindPeerDriver(flag.NewFlagSet("", flag.ContinueOnError)).configured
+	}
+	_, config := configured()
+	return gatewayHostInstance{
+		Kind: string(peer.Kind), Instance: string(peer.PrimaryInstance), Enabled: run,
+		Options: config.Options, statusID: peerStatusID,
+	}
+}
+
+// peerOperatorServer returns the operator socket of the peer instance when the
+// instance is configured to run, and nil otherwise.
+func peerOperatorServer(instances []gatewayHostInstance) operatorServer {
+	if !slices.ContainsFunc(instances, func(instance gatewayHostInstance) bool {
+		return instance.Enabled && hostInstanceRef(instance) == peerRef
+	}) {
+		return nil
+	}
+	factory := activePeer.factory
+	return func(handler http.Handler) (func(context.Context) error, error) {
+		return factory.ServeOperator(peerRef.Instance, handler)
+	}
+}
+
 func gatewayDriverFactories() []driver.Factory {
-	factories := []driver.Factory{fieldbus.NewFactory(), new(managed.Factory), peer.NewFactory()}
+	factories := []driver.Factory{fieldbus.NewFactory(), new(managed.Factory), activePeer.factory}
 	if factory := heatingFactory(); factory != nil {
 		factories = append(factories, factory)
 	}
@@ -99,7 +165,10 @@ func configuredHostInstances(declared, existing []gatewayHostInstance) ([]gatewa
 	var instances []gatewayHostInstance
 	var refused []runtimecontrol.DriverID
 	for i, instance := range declared {
-		id := declaredHostStatusID(hostInstanceRef(instance))
+		id := instance.statusID
+		if id == "" {
+			id = declaredHostStatusID(hostInstanceRef(instance))
+		}
 		if invalid[i] || conflicts[i] {
 			refused = append(refused, id)
 			continue
