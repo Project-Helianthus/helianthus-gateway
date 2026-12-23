@@ -23,15 +23,6 @@ func EnergyReadReference(ctx context.Context) time.Time {
 	return reference
 }
 
-func energyTotalsForRead(ctx context.Context, provider SemanticProvider) *EnergyTotals {
-	if reference := EnergyReadReference(ctx); !reference.IsZero() {
-		if timed, ok := provider.(interface{ energyTotalsAt(time.Time) *EnergyTotals }); ok {
-			return timed.energyTotalsAt(reference)
-		}
-	}
-	return provider.EnergyTotals()
-}
-
 func decodeRetained[T any](document []byte, fromCache bool, set, hydrate func(T)) error {
 	var value T
 	if err := json.Unmarshal(document, &value); err != nil {

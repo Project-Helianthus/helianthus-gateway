@@ -164,7 +164,7 @@ func TestInvokeHandlerServesEveryHostedNamespace(t *testing.T) {
 		t.Fatalf("members found from tree_list = %v", keys)
 	}
 
-	const old = `devices { address } __type(name:"zone") { name }`
+	const own = `daemon_status { status } __type(name:"service_status") { name }`
 	for _, tc := range []struct{ namespace, instance string }{{"sample", "one"}, {"sample", "two"}, {"aux", "one"}} {
 		name := tc.namespace + "/" + tc.instance
 		t.Run(name, func(t *testing.T) {
@@ -173,10 +173,10 @@ func TestInvokeHandlerServesEveryHostedNamespace(t *testing.T) {
 				method:%[1]s_describe(key:$echo, facet:methods) { kind schema }
 				stream:%[1]s_describe(key:$ticks, facet:streams) { kind schema }
 				view:%[1]s_view_%[1]s_reading(instance:%[2]q) { label }
-				%[3]s }`, tc.namespace, tc.instance, old), map[string]any{
+				%[3]s }`, tc.namespace, tc.instance, own), map[string]any{
 				"label": keys[name+"/attribute/label/schema.view"], "echo": keys[name+"/method/echo/schema.echo"], "ticks": keys[name+"/stream/ticks/schema.tick"],
 			})
-			namespaceWantHTTP(t, got, fmt.Sprintf(`{"data":{"read":{"value":{"encoded":%q}},"method":{"kind":"method","schema":"schema.echo"},"stream":{"kind":"stream","schema":"schema.tick"},"view":{"label":%q},"devices":[],"__type":{"name":"zone"}}}`,
+			namespaceWantHTTP(t, got, fmt.Sprintf(`{"data":{"read":{"value":{"encoded":%q}},"method":{"kind":"method","schema":"schema.echo"},"stream":{"kind":"stream","schema":"schema.tick"},"view":{"label":%q},"daemon_status":{"status":"running"},"__type":{"name":"service_status"}}}`,
 				base64.StdEncoding.EncodeToString([]byte(`"`+name+`"`)), name))
 			called := namespaceHTTP(t, f.runtime, `mutation($key:member_key_input!,$input:String) { `+tc.namespace+`_call(key:$key,input:$input) { native error } }`,
 				map[string]any{"key": keys[name+"/method/echo/schema.echo"], "input": base64.StdEncoding.EncodeToString([]byte("hello"))})
@@ -184,9 +184,9 @@ func TestInvokeHandlerServesEveryHostedNamespace(t *testing.T) {
 		})
 	}
 
-	// The gateway schema has its own method type; both types are served.
-	got := namespaceHTTP(t, f.runtime, `{ own:__type(name:"method") { fields { name } } tree:__type(name:"tree_method") { fields { name } } attribute:__type(name:"tree_attribute") { name } }`, nil)
-	if !strings.Contains(got, `"tree":{"fields":[{"name":"descriptor"}]}`) || strings.Contains(got, `"own":null`) || strings.Contains(got, `"attribute":null`) {
+	// The types of the engine carry its prefix, so a record may use the plain name.
+	got := namespaceHTTP(t, f.runtime, `{ own:__type(name:"method") { name } tree:__type(name:"tree_method") { fields { name } } attribute:__type(name:"tree_attribute") { name } }`, nil)
+	if !strings.Contains(got, `"tree":{"fields":[{"name":"descriptor"}]}`) || !strings.Contains(got, `"own":null`) || strings.Contains(got, `"attribute":null`) {
 		t.Fatalf("method types = %s", got)
 	}
 }
@@ -202,8 +202,8 @@ func TestInvokeHandlerNamesTheNamespaceItCannotServe(t *testing.T) {
 			namespaceMust(t, b.reg.View(driver.ViewSpec{Root: record, Records: []driver.ViewRecord{{Name: record, Fields: []driver.ViewField{{Name: "label", Type: viewScalar("String", false), Member: label}}}}}))
 		}
 	})
-	got := namespaceHTTP(t, f.runtime, `{ devices { address } sample_view_reading_sample_one(instance:"one") { label } tree_list(node:"`+namespaceRootPath+`") { entries { node { descriptor { namespace } } } } }`, nil)
-	for _, want := range []string{`"devices":[]`, `{"label":"sample/one"}`, `"namespace":"sample"`, `"namespace":"two-part"`, `"namespace":"dot.ted"`} {
+	got := namespaceHTTP(t, f.runtime, `{ daemon_status { status } sample_view_reading_sample_one(instance:"one") { label } tree_list(node:"`+namespaceRootPath+`") { entries { node { descriptor { namespace } } } } }`, nil)
+	for _, want := range []string{`"daemon_status":{"status":"running"}`, `{"label":"sample/one"}`, `"namespace":"sample"`, `"namespace":"two-part"`, `"namespace":"dot.ted"`} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("response has no %s: %s", want, got)
 		}
@@ -227,15 +227,15 @@ func TestInvokeHandlerNamesTheNamespaceItCannotServe(t *testing.T) {
 // A view record named like a type of the gateway schema is refused by its own
 // field; every other field of the request stays served.
 func TestInvokeHandlerRefusesARecordNamedLikeAGatewayType(t *testing.T) {
-	for _, record := range []string{"zone", "device", "method", "invoke_result", "semantic_operation_input"} {
+	for _, record := range []string{"service_status", "watch_summary", "gateway_identity", "semantic_operation_result", "semantic_operation_input"} {
 		t.Run(record, func(t *testing.T) {
 			f := newViewFixture(t, viewFixtureOnlyNamespace("sample", "one"), func(f *viewFixture, bind map[string]viewBinding) {
 				b := bind["sample/one"]
 				member := f.publish(t, b, "amount", `1`)
 				namespaceMust(t, b.reg.View(driver.ViewSpec{Root: record, Records: []driver.ViewRecord{{Name: record, Fields: []driver.ViewField{{Name: "amount", Type: viewScalar("Int", false), Member: member}}}}}))
 			})
-			got := namespaceHTTP(t, f.runtime, `{ sample_view_`+record+` devices { address } tree_list { cut } }`, nil)
-			if !strings.Contains(got, `"sample_view_`+record+`":null`) || !strings.Contains(got, `"devices":[]`) || !strings.Contains(got, `"code":"invalid_value"`) || strings.Count(got, `"message"`) != 1 {
+			got := namespaceHTTP(t, f.runtime, `{ sample_view_`+record+` daemon_status { status } tree_list { cut } }`, nil)
+			if !strings.Contains(got, `"sample_view_`+record+`":null`) || !strings.Contains(got, `"daemon_status":{"status":"running"}`) || !strings.Contains(got, `"code":"invalid_value"`) || strings.Count(got, `"message"`) != 1 {
 				t.Fatalf("response = %s", got)
 			}
 		})
@@ -254,9 +254,9 @@ func (s namespaceFailingCuts) Capture(context.Context, driver.Filter) (tree.CutV
 // Without a tree, or with one that cannot be captured, the gateway fields answer
 // as before. A request for a namespace names the cause of its absence.
 func TestInvokeHandlerWithoutNamespaces(t *testing.T) {
-	const old, call = `{ devices { address } }`, `mutation { sample_call(key:{namespace:"sample",instance:"one",node:"x",local:"echo"}) { native } }`
-	want := namespaceHTTP(t, nil, old, nil)
-	namespaceWantHTTP(t, want, `{"data":{"devices":[]}}`)
+	const own, call = `{ daemon_status { status } }`, `mutation { sample_call(key:{namespace:"sample",instance:"one",node:"x",local:"echo"}) { native } }`
+	want := namespaceHTTP(t, nil, own, nil)
+	namespaceWantHTTP(t, want, `{"data":{"daemon_status":{"status":"running"}}}`)
 	if got := namespaceHTTP(t, nil, `{ tree_list { cut } }`, nil); !strings.Contains(got, `Cannot query field \"tree_list\"`) {
 		t.Fatalf("request without a tree = %s", got)
 	}
@@ -275,10 +275,10 @@ func TestInvokeHandlerWithoutNamespaces(t *testing.T) {
 			})
 			namespaceMust(t, err)
 			t.Cleanup(runtime.Registry.Close)
-			if got := namespaceHTTP(t, runtime, old, nil); got != want {
+			if got := namespaceHTTP(t, runtime, own, nil); got != want {
 				t.Fatalf("gateway field = %s, want %s", got, want)
 			}
-			for _, query := range []string{`{ tree_list { cut } }`, call, `{ devices { address } sample_view_reading { label } }`} {
+			for _, query := range []string{`{ tree_list { cut } }`, call, `{ daemon_status { status } sample_view_reading { label } }`} {
 				var result struct {
 					Data   any
 					Errors []struct {
@@ -293,7 +293,7 @@ func TestInvokeHandlerWithoutNamespaces(t *testing.T) {
 					t.Fatalf("%s = %s", query, got)
 				}
 			}
-			if got := namespaceHTTP(t, runtime, `{ devices {`, nil); !strings.Contains(got, "Syntax Error") || strings.Contains(got, "not served") {
+			if got := namespaceHTTP(t, runtime, `{ daemon_status {`, nil); !strings.Contains(got, "Syntax Error") || strings.Contains(got, "not served") {
 				t.Fatalf("syntax error = %s", got)
 			}
 		})

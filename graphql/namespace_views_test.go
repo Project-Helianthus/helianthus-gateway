@@ -236,30 +236,14 @@ func TestNamespaceViewInputShapeConflict(t *testing.T) {
 	namespaceAssertCode(t, namespaceExecute(f.ctx, f.schema(t), `{ sample_view_reading }`, nil), "sample_view_reading", "invalid_value")
 }
 
-// A view that declares a small part of the existing dhw type answers exactly
-// as the existing resolver does for the same values, and carries the same
-// field names, types and unit.
-func TestNamespaceViewMatchesExistingTypedResolver(t *testing.T) {
-	temperature, setpoint := 48.5, 52.0
-	for _, tc := range []struct {
-		name   string
-		status *DhwStatus
-		state  string
-		config string
-	}{
-		{"values", &DhwStatus{State: DhwState{CurrentTempC: &temperature}, Config: DhwConfig{OperatingMode: "auto", TargetTempC: &setpoint}},
-			`{"dhw_temperature":48.5}`, `{"dhw_operating_mode":"auto","dhw_temperature_setpoint":52}`},
-		{"unset", &DhwStatus{}, `{"dhw_temperature":null}`, `{"dhw_operating_mode":null,"dhw_temperature_setpoint":null}`},
+// A view serves its nested records with the declared names, types and unit, and
+// an absent value as null.
+func TestNamespaceViewServesDeclaredRecordsTypesAndUnits(t *testing.T) {
+	for _, tc := range []struct{ name, state, config string }{
+		{"values", `{"dhw_temperature":48.5}`, `{"dhw_operating_mode":"auto","dhw_temperature_setpoint":52}`},
+		{"unset", `{"dhw_temperature":null}`, `{"dhw_operating_mode":null,"dhw_temperature_setpoint":null}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			builder := NewBuilder(nil, nil)
-			provider := NewLiveSemanticProvider()
-			provider.SetDHW(tc.status)
-			builder.SetSemanticProvider(provider)
-			old, err := NewQuerySchema(builder)
-			namespaceMust(t, err)
-			want := gql.Do(gql.Params{Schema: old, RequestString: `{ dhw { state { dhw_temperature } config { dhw_operating_mode dhw_temperature_setpoint } } }`})
-
 			f := newViewFixture(t, viewFixtureOnlyNamespace("sample", "one"), func(f *viewFixture, bind map[string]viewBinding) {
 				b := bind["sample/one"]
 				state, config := f.publish(t, b, "state", tc.state), f.publish(t, b, "config", tc.config)
@@ -276,16 +260,13 @@ func TestNamespaceViewMatchesExistingTypedResolver(t *testing.T) {
 				}}))
 			})
 			schema := f.schema(t)
-			got := namespaceExecute(f.ctx, schema, `{ sample_view_dhw_status(instance:"one") { state { dhw_temperature } config { dhw_operating_mode dhw_temperature_setpoint } } }`, nil)
-			oldJSON := strings.Replace(viewJSON(t, want), `"dhw"`, `"sample_view_dhw_status"`, 1)
-			if newJSON := viewJSON(t, got); newJSON != oldJSON {
-				t.Fatalf("view answer %s differs from the existing resolver %s", newJSON, oldJSON)
+			got := viewJSON(t, namespaceExecute(f.ctx, schema, `{ sample_view_dhw_status(instance:"one") { state { dhw_temperature } config { dhw_operating_mode dhw_temperature_setpoint } } }`, nil))
+			if want := `{"sample_view_dhw_status":{"config":` + tc.config + `,"state":` + tc.state + `}}`; got != want {
+				t.Fatalf("view = %s; want %s", got, want)
 			}
-			for _, field := range []struct{ typ, name string }{{"dhw_state", "dhw_temperature"}, {"dhw_config", "dhw_operating_mode"}, {"dhw_config", "dhw_temperature_setpoint"}} {
-				oldField := old.Type(field.typ).(*gql.Object).Fields()[field.name]
-				newField := schema.Type(field.typ).(*gql.Object).Fields()[field.name]
-				if oldField.Type.String() != newField.Type.String() {
-					t.Fatalf("%s.%s: type %s, existing %s", field.typ, field.name, newField.Type, oldField.Type)
+			for _, field := range []struct{ record, name, want string }{{"dhw_state", "dhw_temperature", "Float"}, {"dhw_config", "dhw_operating_mode", "String"}, {"dhw_config", "dhw_temperature_setpoint", "Float"}} {
+				if got := schema.Type(field.record).(*gql.Object).Fields()[field.name].Type.String(); got != field.want {
+					t.Fatalf("%s.%s: type %s, want %s", field.record, field.name, got, field.want)
 				}
 			}
 			if got := schema.Type("dhw_state").(*gql.Object).Fields()["dhw_temperature"].Description; got != "unit: celsius" {
@@ -884,7 +865,7 @@ func TestNamespaceViewMemberStatusEnvelope(t *testing.T) {
 	}
 }
 
-// steppedBusSource answers the typed providers and the view members from the
+// steppedBusSource answers the host's providers and the view members from the
 // same two counters. One counter advances right after the access numbered
 // after, so a request can meet a new observation between any two reads.
 type steppedBusSource struct {
@@ -893,7 +874,7 @@ type steppedBusSource struct {
 	advance             *int
 	// always makes every access meet a new observation of both counters.
 	always bool
-	// transport marks the status block of the typed providers.
+	// transport marks the status block of the host's providers.
 	transport string
 }
 
@@ -926,8 +907,8 @@ func (s *steppedBusSource) IdentificationEvidence() IdentificationEvidenceSnapsh
 // tree reads each of them once from the source when a request captures its cut.
 const busViewCutReads = 2 * 4
 
-// busViewHandler serves the typed bus roots and a view with native and
-// projected members of the same source for the instances "one" and "two". The
+// busViewHandler serves a view with native and projected members of one
+// source for the instances "one" and "two". The
 // second instance adds 10 to every value and the nested record adds 100, so an
 // answer names the instance and record that it came from.
 func busViewHandler(t *testing.T, source *steppedBusSource) func(query string, variables map[string]any) map[string]any {
@@ -985,13 +966,15 @@ func busViewResponse(t *testing.T, source *steppedBusSource) func(query string, 
 	return serveBusView(t, f, source)
 }
 
-// serveBusView answers requests from the fixture's view and the typed roots of
-// source with the response body.
-func serveBusView(t *testing.T, f *viewFixture, source *steppedBusSource) func(query string, variables map[string]any) []byte {
+// serveBusView answers requests from the fixture's view, with source as the
+// host's providers, with the response body.
+func serveBusView(t *testing.T, f *viewFixture, source BusObservabilityProvider) func(query string, variables map[string]any) []byte {
 	t.Helper()
 	builder := NewBuilder(nil, nil)
 	builder.SetBusObservabilityProvider(source)
-	builder.SetIdentificationEvidenceProvider(source)
+	if evidence, ok := source.(IdentificationEvidenceProvider); ok {
+		builder.SetIdentificationEvidenceProvider(evidence)
+	}
 	handler, err := NewInvokeHandler(builder, nil, nil)
 	namespaceMust(t, err)
 	return func(query string, variables map[string]any) []byte {
@@ -1007,21 +990,17 @@ func serveBusView(t *testing.T, f *viewFixture, source *steppedBusSource) func(q
 	}
 }
 
-func TestBusViewRequestAnswersTypedAndNamespacedFieldsFromOneObservation(t *testing.T) {
-	const typed = `
-		bus_summary { messages { count } }
-		bus_messages { count }
-		bus_identification_evidence { count }`
+func TestBusViewRequestAnswersItsMembersFromOneObservation(t *testing.T) {
 	for name, query := range map[string]string{
-		"typed first": `query($two:Int,$instance:String!) {` + typed + `
+		"direct": `query($two:Int,$instance:String!) {
 			ebusreg_view_ebusreg_query(instance:$instance) {
 				bus_summary one:bus_messages(limit:1) two:bus_messages(limit:$two) bus_identification_evidence
 			} }`,
-		"view first": `query($two:Int,$instance:String!) {
+		"fragments": `query($two:Int,$instance:String!) {
 			ebusreg_view_ebusreg_query(instance:$instance) {
 				... on ebusreg_query { bus_summary one:bus_messages(limit:1) }
 				...rest
-			}` + typed + ` }
+			} }
 			fragment rest on ebusreg_query { two:bus_messages(limit:$two) bus_identification_evidence }`,
 	} {
 		for _, instance := range []string{"one", "two"} {
@@ -1032,10 +1011,9 @@ func TestBusViewRequestAnswersTypedAndNamespacedFieldsFromOneObservation(t *test
 						base := map[string]int{"two": 10}[instance]
 						got, err := json.Marshal(data)
 						namespaceMust(t, err)
-						want := fmt.Sprintf(`{"bus_identification_evidence":{"count":%[2]d},"bus_messages":{"count":%[1]d},"bus_summary":{"messages":{"count":%[1]d}},`+
-							`"ebusreg_view_ebusreg_query":{"bus_identification_evidence":%[4]d,"bus_summary":%[3]d,"one":"%[3]d:1","two":"%[3]d:2"}}`, bus, identification, bus+base, identification+base)
+						want := fmt.Sprintf(`{"ebusreg_view_ebusreg_query":{"bus_identification_evidence":%[2]d,"bus_summary":%[1]d,"one":"%[1]d:1","two":"%[1]d:2"}}`, bus+base, identification+base)
 						if string(got) != want {
-							t.Fatalf("mixed request = %s; want %s", got, want)
+							t.Fatalf("request = %s; want %s", got, want)
 						}
 					}
 					source := &steppedBusSource{bus: 3, identification: 5}
@@ -1076,15 +1054,14 @@ func TestBusViewRequestAnswersTypedAndNamespacedFieldsFromOneObservation(t *test
 	}
 }
 
-// A request that selects no bus member of the view reads each provider once at
-// most.
+// A request reads the providers only for the bus members that it selects.
 func TestBusViewRequestReadsOnlyWhatItSelects(t *testing.T) {
 	for _, tc := range []struct {
 		name, query string
 		reads       int
 	}{
-		{"typed", `{ bus_summary { messages { count } } bus_messages { count } }`, 2},
-		{"typed beside another view field", `{ bus_messages { count } ebusreg_view_ebusreg_query(instance:"one") { __typename } }`, 2},
+		{"one bus member", `{ ebusreg_view_ebusreg_query(instance:"one") { bus_messages } }`, 2*2 + 1},
+		{"another view field", `{ ebusreg_view_ebusreg_query(instance:"one") { __typename } }`, 0},
 		{"introspection", `{ __typename }`, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1103,12 +1080,11 @@ func TestBusViewRequestKeepsInstancesRecordsFieldsAndArgumentsApart(t *testing.T
 	request := busViewHandler(t, &steppedBusSource{bus: 3, identification: 5})
 	const members = `{ bus_summary one:bus_messages(limit:1) two:bus_messages(limit:2) skip:bus_messages(skip:1) bus_identification_evidence nested { bus_messages(limit:1) } }`
 	got, err := json.Marshal(request(`{
-		bus_messages { count }
 		first:ebusreg_view_ebusreg_query(instance:"one") `+members+`
 		second:ebusreg_view_ebusreg_query(instance:"two") `+members+`
 	}`, nil))
 	namespaceMust(t, err)
-	const want = `{"bus_messages":{"count":3},` +
+	const want = `{` +
 		`"first":{"bus_identification_evidence":5,"bus_summary":3,"nested":{"bus_messages":"103:1"},"one":"3:1","skip":"3:1000","two":"3:2"},` +
 		`"second":{"bus_identification_evidence":15,"bus_summary":13,"nested":{"bus_messages":"113:1"},"one":"13:1","skip":"13:1000","two":"13:2"}}`
 	if string(got) != want {
@@ -1117,8 +1093,8 @@ func TestBusViewRequestKeepsInstancesRecordsFieldsAndArgumentsApart(t *testing.T
 }
 
 // Every read of the source meets a new observation, so no two reads agree. The
-// request must still end after a fixed number of reads, with the typed roots
-// and the view members describing one observation.
+// request must still end after a fixed number of reads, with the view members
+// describing one observation.
 func TestBusViewRequestFinishesWhileTheBusNeverPauses(t *testing.T) {
 	source := &steppedBusSource{bus: 3, identification: 5, always: true}
 	f := newViewFixture(t, viewFixtureOnlyNamespace("ebusreg", "one"), func(_ *viewFixture, bind map[string]viewBinding) {
@@ -1180,47 +1156,37 @@ func TestBusViewRequestFinishesWhileTheBusNeverPauses(t *testing.T) {
 	// Three reads of both providers enclose two reads of the four selected
 	// members; the capture of the tree reads three members before them.
 	const reads = 3 + 3*2 + 2*4
-	for name, query := range map[string]string{"typed first": members + " " + view, "view first": view + " " + members} {
-		t.Run(name, func(t *testing.T) {
-			source.accesses = 0
-			body := serve("{ "+query+" }", nil)
-			var result struct {
-				Data   map[string]json.RawMessage
-				Errors []any
-			}
-			if err := json.Unmarshal(body, &result); err != nil || len(result.Errors) != 0 {
-				t.Fatalf("GraphQL response %s: %v", body, err)
-			}
-			if source.accesses != reads {
-				t.Fatalf("request made %d reads, want %d", source.accesses, reads)
-			}
-			var owned map[string]any
-			namespaceMust(t, json.Unmarshal(result.Data["view"], &owned))
-			if len(owned) != 4 {
-				t.Fatalf("view answered %v", owned)
-			}
-			for field, value := range owned {
-				var typed any
-				namespaceMust(t, json.Unmarshal(result.Data[field], &typed))
-				if !reflect.DeepEqual(typed, value) {
-					t.Fatalf("%s differs inside one request: typed %v, view %v", field, typed, value)
-				}
-			}
-			all := owned["all"].(map[string]any)
-			if all["count"] != float64(len(all["items"].([]any))) || len(owned["one"].(map[string]any)["items"].([]any)) != 1 ||
-				!reflect.DeepEqual(owned["bus_summary"], map[string]any{"messages": map[string]any{"count": all["count"]}}) {
-				t.Fatalf("view members disagree: %v", owned)
-			}
-		})
-	}
+	t.Run("one instance", func(t *testing.T) {
+		source.accesses = 0
+		body := serve("{ "+view+" }", nil)
+		var result struct {
+			Data   map[string]map[string]any
+			Errors []any
+		}
+		if err := json.Unmarshal(body, &result); err != nil || len(result.Errors) != 0 {
+			t.Fatalf("GraphQL response %s: %v", body, err)
+		}
+		if source.accesses != reads {
+			t.Fatalf("request made %d reads, want %d", source.accesses, reads)
+		}
+		owned := result.Data["view"]
+		if len(owned) != 4 {
+			t.Fatalf("view answered %v", owned)
+		}
+		all := owned["all"].(map[string]any)
+		if all["count"] != float64(len(all["items"].([]any))) || len(owned["one"].(map[string]any)["items"].([]any)) != 1 ||
+			!reflect.DeepEqual(owned["bus_summary"], map[string]any{"messages": map[string]any{"count": all["count"]}}) {
+			t.Fatalf("view members disagree: %v", owned)
+		}
+	})
 
-	// Beside a second instance the typed roots name neither, so the members are
+	// Beside a second instance the host fields describe neither, so the members are
 	// refused instead of answered from another observation.
 	t.Run("two instances", func(t *testing.T) {
 		source := &steppedBusSource{bus: 3, identification: 5}
 		serve := busViewResponse(t, source)
 		source.accesses, source.always = 0, true
-		body := serve(`{ bus_messages { count } ebusreg_view_ebusreg_query(instance:"one") { bus_summary } }`, nil)
+		body := serve(`{ ebusreg_view_ebusreg_query(instance:"one") { bus_summary } }`, nil)
 		if !bytes.Contains(body, []byte(`"unavailable"`)) || source.accesses != busViewCutReads+3*2+2 {
 			t.Fatalf("unsettled request made %d reads: %s", source.accesses, body)
 		}
@@ -1229,7 +1195,7 @@ func TestBusViewRequestFinishesWhileTheBusNeverPauses(t *testing.T) {
 
 // The host completes the status block with state that the instance does not
 // have. The view must answer the host's block for every bus list, whether the
-// bus pauses or not and whether a typed root is selected or not.
+// bus pauses or not.
 func TestBusViewRequestAnswersStatusFromOneSource(t *testing.T) {
 	for _, always := range []bool{false, true} {
 		source := &steppedBusSource{bus: 3, identification: 5, always: always, transport: "host"}
@@ -1250,33 +1216,28 @@ func TestBusViewRequestAnswersStatusFromOneSource(t *testing.T) {
 			}}))
 		})
 		serve := serveBusView(t, f, source)
-		const members = `bus_summary { status { transport_class } } bus_messages { status { transport_class } } bus_periodicity { status { transport_class } }`
-		const view = `view:ebusreg_view_ebusreg_query(instance:"one") { ` + members + ` }`
-		for name, query := range map[string]string{"view only": view, "typed first": members + " " + view, "view first": view + " " + members} {
-			t.Run(fmt.Sprintf("%s/never pauses=%t", name, always), func(t *testing.T) {
-				var result struct {
-					Data   map[string]any
-					Errors []any
+		const query = `{ view:ebusreg_view_ebusreg_query(instance:"one") {
+			bus_summary { status { transport_class } } bus_messages { status { transport_class } } bus_periodicity { status { transport_class } } } }`
+		t.Run(fmt.Sprintf("never pauses=%t", always), func(t *testing.T) {
+			var result struct {
+				Data   map[string]map[string]any
+				Errors []any
+			}
+			body := serve(query, nil)
+			if err := json.Unmarshal(body, &result); err != nil || len(result.Errors) != 0 {
+				t.Fatalf("GraphQL response %s: %v", body, err)
+			}
+			owned := result.Data["view"]
+			if len(owned) != 3 {
+				t.Fatalf("view answered %v", owned)
+			}
+			want := map[string]any{"status": map[string]any{"transport_class": "host"}}
+			for field, value := range owned {
+				if !reflect.DeepEqual(value, want) {
+					t.Fatalf("view %s = %v, want the host status", field, value)
 				}
-				body := serve("{ "+query+" }", nil)
-				if err := json.Unmarshal(body, &result); err != nil || len(result.Errors) != 0 {
-					t.Fatalf("GraphQL response %s: %v", body, err)
-				}
-				owned := result.Data["view"].(map[string]any)
-				if len(owned) != 3 {
-					t.Fatalf("view answered %v", owned)
-				}
-				want := map[string]any{"status": map[string]any{"transport_class": "host"}}
-				for field, value := range owned {
-					if !reflect.DeepEqual(value, want) {
-						t.Fatalf("view %s = %v, want the host status", field, value)
-					}
-					if typed, selected := result.Data[field]; selected && !reflect.DeepEqual(typed, value) {
-						t.Fatalf("%s differs inside one request: typed %v, view %v", field, typed, value)
-					}
-				}
-			})
-		}
+			}
+		})
 	}
 }
 
@@ -1295,7 +1256,7 @@ func TestBusViewRequestWalksRepeatedFragmentsOnce(t *testing.T) {
 	source := &steppedBusSource{bus: 3, identification: 5}
 	serve := busViewResponse(t, source)
 	query := `{ ...r0 first:ebusreg_view_ebusreg_query(instance:"one") { ...m0 } second:ebusreg_view_ebusreg_query(instance:"two") { ...m0 } }` +
-		chain("r", "query", "bus_messages { count }") + chain("m", "ebusreg_query", "bus_summary")
+		chain("r", "query", "daemon_status { status }") + chain("m", "ebusreg_query", "bus_summary")
 	answered := make(chan []byte, 1)
 	go func() { answered <- serve(query, nil) }()
 	select {
@@ -1306,7 +1267,7 @@ func TestBusViewRequestWalksRepeatedFragmentsOnce(t *testing.T) {
 			t.Fatalf("GraphQL response %s: %v", body, err)
 		}
 		namespaceMust(t, json.Compact(&data, result.Data))
-		if want := `{"bus_messages":{"count":3},"first":{"bus_summary":3},"second":{"bus_summary":13}}`; data.String() != want {
+		if want := `{"daemon_status":{"status":"running"},"first":{"bus_summary":3},"second":{"bus_summary":13}}`; data.String() != want {
 			t.Fatalf("nested fragments answered %s, want %s", body, want)
 		}
 	case <-time.After(20 * time.Second):

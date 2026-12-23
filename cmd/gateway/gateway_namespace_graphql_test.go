@@ -282,6 +282,7 @@ type namespaceHost struct {
 	refresh      connectedRefresh
 	admission    instanceAdmissionState
 	peer         namespacePeer
+	builder      *graphql.Builder
 	query        http.Handler
 	subscription http.Handler
 }
@@ -343,17 +344,10 @@ func newNamespaceHost(t *testing.T) *namespaceHost {
 	h.admit(t)
 	waitForGatewayHostState(t, ctx, host, life.Ref{Driver: namespacePeerKind, Instance: "peer.one"}, life.ObservedRunning)
 
-	// The old mutations use the writers of the retained composition.
-	admitted := func() (byte, bool) { return connectedSiteAddresses.initiator, true }
-	writer := newHeatingWriter(ebusregScheduleRoutes)
-	old := admittedGraphQLSemanticWriter{boiler: writer, system: writer, schedule: writer, admitted: admitted}
-	builder.SetAdmittedMutationSourceProvider(admitted)
-	builder.SetBoilerConfigWriter(old)
-	builder.SetSystemConfigWriter(old)
-	builder.SetScheduleWriter(old)
 	if err := builder.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
+	h.builder = builder
 	bindGatewayComposedSurfaces(host, nil)
 	t.Cleanup(resetGatewayComposedSurfaces)
 	h.query, _, h.subscription, err = newHTTPControlPlaneGraphQLHandlers(builder, hub, readers)
@@ -477,9 +471,27 @@ func (h *namespaceHost) call(t *testing.T, key namespaceMember, input []byte) []
 	return result[field].Native
 }
 
-// Every write gives the same result, and leaves the same values in the
-// installation, through the old mutation and through the driver's namespace.
-func TestNamespaceGraphQLWritesEqualTheOldMutations(t *testing.T) {
+// changes lists the stored values that differ from before, as the kind and key
+// of each value and its bytes.
+func (site namespaceSite) changes(before []any) []string {
+	var changed []string
+	for i, held := range site.snapshot() {
+		former := reflect.ValueOf(before[i])
+		values := reflect.ValueOf(held)
+		for _, key := range values.MapKeys() {
+			value := values.MapIndex(key).Bytes()
+			if old := former.MapIndex(key); !old.IsValid() || !bytes.Equal(old.Bytes(), value) {
+				changed = append(changed, fmt.Sprintf("%s %v=%x", []string{"grouped", "heat source", "slot counts", "slot"}[i], key, value))
+			}
+		}
+	}
+	slices.Sort(changed)
+	return changed
+}
+
+// Every write through the driver's namespace reports its result and leaves the
+// requested value in the installation; a refused write leaves it unchanged.
+func TestNamespaceGraphQLWritesTheInstallation(t *testing.T) {
 	h := newNamespaceHost(t)
 	h.step(t, "discovery", "state") // the writers find the controller in the retained documents
 	members := h.members(t)
@@ -488,22 +500,23 @@ func TestNamespaceGraphQLWritesEqualTheOldMutations(t *testing.T) {
 	const waterSlots = `[{"start_hour":4,"start_minute":0,"end_hour":20,"end_minute":30}]`
 	register := map[string]any{"opcode": 2, "group": 2, "instance": 1, "addr": 0x0f, "data": []any{0, 0, 160, 63}}
 	for _, tc := range []struct {
-		name, method, declared, fields string
-		arguments                      map[string]any
-		changes                        bool
+		name, method string
+		arguments    map[string]any
+		// changed lists the stored values that the write leaves; none is a refusal.
+		changed []string
 	}{
-		{"circuit", "set_circuit_config", "index:Int!,field:String!,value:String!", "success error", map[string]any{"index": 1, "field": "circuit_heating_curve_factor", "value": "0.9"}, true},
-		{"circuit refused", "set_circuit_config", "index:Int!,field:String!,value:String!", "success error", map[string]any{"index": 1, "field": "circuit_heating_curve_factor", "value": "steep"}, false},
-		{"system", "set_system_config", "field:String!,value:String!", "success error", map[string]any{"field": "room_humidity_limit_maximum", "value": "55"}, true},
-		{"system refused", "set_system_config", "field:String!,value:String!", "success error", map[string]any{"field": "no_such_field", "value": "55"}, false},
-		{"boiler", "set_boiler_config", "field:String!,value:String!", "success error", map[string]any{"field": "maximum_heating_flow_temperature_setpoint", "value": "65"}, true},
-		{"boiler refused", "set_boiler_config", "field:String!,value:String!", "success error", map[string]any{"field": "maximum_heating_flow_temperature_setpoint", "value": "650"}, false},
-		{"zone program", "set_zone_time_program", "zone:Int!,weekday:Int!,slots:String!", "success slot_results { slot_index accepted error_code error_description } error", map[string]any{"zone": 1, "weekday": 2, "slots": slots}, true},
-		{"zone program refused", "set_zone_time_program", "zone:Int!,weekday:Int!,slots:String!", "success slot_results { slot_index accepted error_code error_description } error", map[string]any{"zone": 1, "weekday": 2, "slots": waterSlots}, false},
-		{"water program", "set_dhw_time_program", "weekday:Int!,slots:String!", "success slot_results { slot_index accepted error_code error_description } error", map[string]any{"weekday": 3, "slots": waterSlots}, true},
-		{"water program refused", "set_dhw_time_program", "weekday:Int!,slots:String!", "success slot_results { slot_index accepted error_code error_description } error", map[string]any{"weekday": 3, "slots": `[{"start_hour":4}]`}, false},
-		{"invoke", "invoke", "address:Int!,plane:String!,method:String!,params:json", "ok error { message code category } result", map[string]any{"address": address, "plane": "system", "method": "set_ext_register", "params": register}, true},
-		{"invoke refused", "invoke", "address:Int!,plane:String!,method:String!,params:json", "ok error { message code category } result", map[string]any{"address": address, "plane": "system", "method": "no_such_method", "params": register}, false},
+		{"circuit", "set_circuit_config", map[string]any{"index": 1, "field": "circuit_heating_curve_factor", "value": "0.9"}, []string{"grouped {2 2 1 15}=6666663f"}},
+		{"circuit refused", "set_circuit_config", map[string]any{"index": 1, "field": "circuit_heating_curve_factor", "value": "steep"}, nil},
+		{"system", "set_system_config", map[string]any{"field": "room_humidity_limit_maximum", "value": "55"}, []string{"grouped {2 0 0 14}=3700"}},
+		{"system refused", "set_system_config", map[string]any{"field": "no_such_field", "value": "55"}, nil},
+		{"boiler", "set_boiler_config", map[string]any{"field": "maximum_heating_flow_temperature_setpoint", "value": "65"}, []string{"heat source 3588=1004"}},
+		{"boiler refused", "set_boiler_config", map[string]any{"field": "maximum_heating_flow_temperature_setpoint", "value": "650"}, nil},
+		{"zone program", "set_zone_time_program", map[string]any{"zone": 1, "weekday": 2, "slots": slots}, []string{"slot [1 0 2 0]=051e1500d700"}},
+		{"zone program refused", "set_zone_time_program", map[string]any{"zone": 1, "weekday": 2, "slots": waterSlots}, nil},
+		{"water program", "set_dhw_time_program", map[string]any{"weekday": 3, "slots": waterSlots}, []string{"slot [255 2 3 0]=0400141effff"}},
+		{"water program refused", "set_dhw_time_program", map[string]any{"weekday": 3, "slots": `[{"start_hour":4}]`}, nil},
+		{"invoke", "invoke", map[string]any{"address": address, "plane": "system", "method": "set_ext_register", "params": register}, []string{"grouped {2 2 1 15}=0000a03f"}},
+		{"invoke refused", "invoke", map[string]any{"address": address, "plane": "system", "method": "no_such_method", "params": register}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			key, found := members[string(heatingRef.Driver)+" method "+tc.method]
@@ -511,39 +524,21 @@ func TestNamespaceGraphQLWritesEqualTheOldMutations(t *testing.T) {
 				t.Fatalf("%s is not listed in %v", tc.method, members)
 			}
 			before := h.site.snapshot()
-			var declared, passed []string
-			for _, argument := range strings.Split(tc.declared, ",") {
-				name, _, _ := strings.Cut(argument, ":")
-				declared, passed = append(declared, "$"+argument), append(passed, name+":$"+name)
-			}
-			var old map[string]map[string]any
-			h.graph(t, "mutation("+strings.Join(declared, ",")+") { "+tc.method+"("+strings.Join(passed, ",")+") { "+tc.fields+" } }", tc.arguments, &old)
-			oldState := h.site.snapshot()
-			h.site.restore(before)
-
+			defer h.site.restore(before)
 			input, err := json.Marshal(tc.arguments)
 			if err != nil {
 				t.Fatal(err)
 			}
-			var native map[string]any
-			if err := json.Unmarshal(h.call(t, key, input), &native); err != nil {
+			var result map[string]any
+			if err := json.Unmarshal(h.call(t, key, input), &result); err != nil {
 				t.Fatal(err)
 			}
-			// GraphQL answers every selected field; an absent member is null there.
-			got, want := namespaceWithoutNulls(native), namespaceWithoutNulls(old[tc.method])
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("namespace result %v, old result %v", got, want)
+			if changed := h.site.changes(before); !slices.Equal(changed, tc.changed) {
+				t.Fatalf("the write changed %q, want %q (result %v)", changed, tc.changed, result)
 			}
-			if state := h.site.snapshot(); !reflect.DeepEqual(state, oldState) {
-				t.Fatal("the two writes left different values in the installation")
+			if succeeded := result["success"] == true || result["ok"] == true; succeeded != (tc.changed != nil) || succeeded == (result["error"] != nil) {
+				t.Fatalf("the write reports %v, want success %t", result, tc.changed != nil)
 			}
-			if changed := !reflect.DeepEqual(before, oldState); changed != tc.changes {
-				t.Fatalf("the write changed the installation: %t, want %t (result %v)", changed, tc.changes, want)
-			}
-			if result := old[tc.method]; (result["success"] == true || result["ok"] == true) != tc.changes {
-				t.Fatalf("the write reports %v, want success %t", want, tc.changes)
-			}
-			t.Logf("%s = %v", tc.method, want)
 		})
 	}
 }
@@ -664,43 +659,29 @@ func TestNamespaceGraphQLListsTheMethodsOfThePortal(t *testing.T) {
 	}
 }
 
-func namespaceWithoutNulls(value any) any {
-	switch value := value.(type) {
-	case map[string]any:
-		kept := map[string]any{}
-		for name, member := range value {
-			if member != nil {
-				kept[name] = namespaceWithoutNulls(member)
-			}
-		}
-		return kept
-	case []any:
-		kept := make([]any, len(value))
-		for i, member := range value {
-			kept[i] = namespaceWithoutNulls(member)
-		}
-		return kept
-	}
-	return value
-}
-
-// The query view of the driver serves the device inventory of the old field.
+// The query view of the driver serves the device inventory of the registry.
 func TestNamespaceGraphQLServesTheDevicesRoot(t *testing.T) {
 	h := newNamespaceHost(t)
-	const fields = `{ address manufacturer device_id software_version hardware_version planes { name methods { name } } }`
+	var want []any
+	for _, device := range h.builder.FreshSchema().Devices {
+		planes := []any{}
+		for _, plane := range device.Planes {
+			methods := []any{}
+			for _, method := range plane.Methods {
+				methods = append(methods, map[string]any{"name": method.Name})
+			}
+			planes = append(planes, map[string]any{"name": plane.Name, "methods": methods})
+		}
+		want = append(want, map[string]any{
+			"address": float64(device.Address), "manufacturer": device.Manufacturer, "device_id": device.DeviceID,
+			"software_version": device.SoftwareVersion, "hardware_version": device.HardwareVersion, "planes": planes,
+		})
+	}
 	view := string(heatingRef.Driver) + "_view_" + string(heatingRef.Driver) + "_query"
-	var result map[string]json.RawMessage
-	h.graph(t, `{ devices `+fields+` `+view+`(instance:"`+string(heatingRef.Instance)+`") { devices `+fields+` } }`, nil, &result)
-	var old []any
-	var served struct{ Devices []any }
-	if err := json.Unmarshal(result["devices"], &old); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(result[view], &served); err != nil {
-		t.Fatal(err)
-	}
-	if len(old) == 0 || !reflect.DeepEqual(old, served.Devices) {
-		t.Fatalf("old devices %v, view devices %v", old, served.Devices)
+	var result map[string]struct{ Devices []any }
+	h.graph(t, `{ `+view+`(instance:"`+string(heatingRef.Instance)+`") { devices { address manufacturer device_id software_version hardware_version planes { name methods { name } } } } }`, nil, &result)
+	if served := result[view].Devices; len(want) == 0 || !reflect.DeepEqual(served, want) {
+		t.Fatalf("registry devices %v, view devices %v", want, served)
 	}
 }
 

@@ -366,8 +366,7 @@ func TestNamespaceSubscriptionHoldsNoCut(t *testing.T) {
 func TestNamespaceSubscriptionNamesTheCompositionFailure(t *testing.T) {
 	f := newStreamFixture(t)
 	builder := NewBuilder(emptyRegistry{}, nil)
-	hub := NewBroadcastHub(nil)
-	built, err := NewSubscriptionHandler(builder, nil, nil, hub)
+	built, err := NewSubscriptionHandler(builder, nil, nil, NewBroadcastHub(nil))
 	namespaceMust(t, err)
 	handler := built.(*subscriptionHandler)
 	handler.namespaces = func(context.Context, *tree.Tree) (gql.Schema, error) {
@@ -380,31 +379,6 @@ func TestNamespaceSubscriptionNamesTheCompositionFailure(t *testing.T) {
 	forEachStreamTransport(t, func(t *testing.T, transport string) {
 		dialNamespaceStream(t, server, transport, subscribeQuery("sample"), map[string]any{"key": f.keys["sample/one"]}).
 			wantError(t, "unavailable", "synthetic capture failure")
-		// A field of the schema itself stays served.
-		client := dialNamespaceStream(t, server, transport, `subscription { zone_update { id } }`, nil)
-		deadline := time.Now().Add(namespaceStreamWait)
-		subscribed := func() int {
-			hub.mu.Lock()
-			defer hub.mu.Unlock()
-			return len(hub.zoneSubs)
-		}
-		for subscribed() == 0 {
-			if time.Now().After(deadline) {
-				t.Fatal("the zone subscription did not open")
-			}
-			time.Sleep(time.Millisecond)
-		}
-		hub.PublishZoneUpdate(Zone{ID: "zone-1"})
-		if payload, more := client.next(); !more || !strings.Contains(string(payload), `"zone-1"`) {
-			t.Fatalf("zone_update = %s", payload)
-		}
-		client.leave()
-		for subscribed() != 0 {
-			if time.Now().After(deadline) {
-				t.Fatal("the zone subscription did not close")
-			}
-			time.Sleep(time.Millisecond)
-		}
 	})
 }
 

@@ -760,7 +760,6 @@ func TestM56GraphQLNonSemanticRequestsMatchMainHandler(t *testing.T) {
 		{"long comment naming the field", http.MethodPost, "/graphql", "application/json", "", jsonBody(map[string]any{"query": "{ __typename }\n" + comment})},
 		{"large variables naming the field", http.MethodPost, "/graphql", "application/json", "",
 			jsonBody(map[string]any{"query": "{ __typename }", "variables": map[string]any{"v": strings.Repeat("semantic_operation", 16384)}})},
-		{"mutation without the field", http.MethodPost, "/graphql", "application/json", "", `{"query":"mutation { __typename } # semantic_operation"}`},
 		{"string variables", http.MethodPost, "/graphql", "application/json", "", `{"query":"{ __typename }","variables":"{\"v\":1}"}`},
 		{"batched request", http.MethodPost, "/graphql", "application/json", "", `[{"query":"{ __typename }"}]`},
 		{"trailing JSON value", http.MethodPost, "/graphql", "application/json", "", `{"query":"{ __typename }"} {}`},
@@ -798,7 +797,53 @@ func TestM56GraphQLNonSemanticRequestsMatchMainHandler(t *testing.T) {
 			}
 		})
 	}
+	// The mutation root exists for the field alone, so a mutation that does not
+	// select it has no counterpart without the route.
+	response := m56Post(t, h.handler, "application/json", []byte(`{"query":"mutation { __typename } # semantic_operation"}`))
+	if len(response.Errors) != 0 || !reflect.DeepEqual(response.Data, map[string]any{"__typename": "mutation"}) {
+		t.Fatalf("mutation without the field = %+v", response)
+	}
 	h.untouched(t)
+}
+
+// The route needs neither a registry nor an invoker: the production schema and
+// handler built without them reach the injected router's executor and answer
+// exactly as the fixture that has both.
+func TestM56GraphQLMutationServesWithoutRegistryAndInvoker(t *testing.T) {
+	outcome := semoptest.Outcome{Kind: operation.OutcomeApplied, Delivery: operation.DeliverySent, Readback: operation.ReadbackConfirms}
+	reference := newM56Harness(t, outcome)
+	want := m56Result(t, m56Post(t, reference.handler, "application/json", m56Body(t, m56Mutation, m56Input(t, reference.f.Request()))))
+
+	h := newM56Harness(t, outcome)
+	invokeHandler, err := NewInvokeHandler(h.builder, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := m56Post(t, invokeHandler, "application/json", m56Body(t, m56Mutation, m56Input(t, h.f.Request())))
+	m56Equal(t, m56Result(t, response), want)
+	if h.selected.Calls() != 1 || h.selected.Sends() != 1 {
+		t.Fatalf("executor calls=%d sends=%d; want 1 and 1", h.selected.Calls(), h.selected.Sends())
+	}
+
+	schema, err := NewSchema(h.builder, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := schema.MutationType().Fields()
+	if fields["semantic_operation"] == nil {
+		t.Fatal("semantic_operation mutation missing")
+	}
+	for _, removed := range []string{
+		"invoke", "set_boiler_config", "set_circuit_config", "set_system_config",
+		"set_zone_config", "set_zone_time_program", "set_dhw_time_program",
+	} {
+		if fields[removed] != nil {
+			t.Errorf("mutation still serves %s", removed)
+		}
+	}
+	if len(fields) != 1 {
+		t.Errorf("mutation has %d fields; want only semantic_operation", len(fields))
+	}
 }
 
 func TestM56GraphQLSchemaDeclaresClosedRoute(t *testing.T) {

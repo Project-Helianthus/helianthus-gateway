@@ -398,13 +398,6 @@ func (p promotedSemanticProvider) Solar() *SolarStatus         { return p.base.S
 func (p promotedSemanticProvider) Cylinders() []CylinderStatus { return p.base.Cylinders() }
 func (p promotedSemanticProvider) EnergyTotals() *EnergyTotals { return p.base.EnergyTotals() }
 
-func (p promotedSemanticProvider) energyTotalsAt(reference time.Time) *EnergyTotals {
-	if base, ok := p.base.(interface{ energyTotalsAt(time.Time) *EnergyTotals }); ok {
-		return base.energyTotalsAt(reference)
-	}
-	return p.base.EnergyTotals()
-}
-
 func (p promotedSemanticProvider) EnergyReferenceTime() time.Time {
 	if base, ok := p.base.(interface{ EnergyReferenceTime() time.Time }); ok {
 		return base.EnergyReferenceTime()

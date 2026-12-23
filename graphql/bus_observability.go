@@ -1811,6 +1811,60 @@ func buildBusObservabilityTypes() (*graphqlgo.Object, *graphqlgo.Object, *graphq
 	return busSummaryType, busMessagesListType, busPeriodicityListType
 }
 
+// busViewFields returns the bus fields from which captureBusViewRequest answers
+// the members of the instance view that the host completes. No root of the
+// schema serves them.
+func busViewFields(builder *Builder) graphqlgo.Fields {
+	summary, messages, periodicity := buildBusObservabilityTypes()
+	return graphqlgo.Fields{
+		"bus_summary": &graphqlgo.Field{
+			Type: summary,
+			Resolve: func(params graphqlgo.ResolveParams) (any, error) {
+				return resolveBusSummary(builder, params.Info.RootValue), nil
+			},
+		},
+		"bus_messages": &graphqlgo.Field{
+			Type: messages,
+			Args: graphqlgo.FieldConfigArgument{
+				"limit": &graphqlgo.ArgumentConfig{Type: graphqlgo.Int},
+			},
+			Resolve: func(params graphqlgo.ResolveParams) (any, error) {
+				limit, err := parseBusObservabilityLimit(params.Args)
+				if err != nil {
+					return nil, err
+				}
+				return resolveBusMessages(builder, params.Info.RootValue, limit), nil
+			},
+		},
+		"bus_periodicity": &graphqlgo.Field{
+			Type: periodicity,
+			Args: graphqlgo.FieldConfigArgument{
+				"limit": &graphqlgo.ArgumentConfig{Type: graphqlgo.Int},
+			},
+			Resolve: func(params graphqlgo.ResolveParams) (any, error) {
+				limit, err := parseBusObservabilityLimit(params.Args)
+				if err != nil {
+					return nil, err
+				}
+				return resolveBusPeriodicity(builder, params.Info.RootValue, limit), nil
+			},
+		},
+		"bus_identification_evidence": &graphqlgo.Field{
+			Type: graphqlgo.NewNonNull(buildIdentificationEvidenceType()),
+			Args: graphqlgo.FieldConfigArgument{
+				"limit": &graphqlgo.ArgumentConfig{Type: graphqlgo.Int},
+			},
+			Resolve: func(params graphqlgo.ResolveParams) (any, error) {
+				limit, err := parseBusObservabilityLimit(params.Args)
+				if err != nil {
+					return nil, err
+				}
+				return resolveBusIdentification(builder, params.Info.RootValue, limit), nil
+			},
+		},
+	}
+}
+
 func parseBusObservabilityLimit(args map[string]any) (int, error) {
 	if args == nil {
 		return 0, nil

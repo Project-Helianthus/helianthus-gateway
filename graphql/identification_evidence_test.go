@@ -27,10 +27,7 @@ func TestBusIdentificationEvidenceQueryReturnsRawBytesOnly(t *testing.T) {
 			{Address: 0x15, Sequence: 2, SessionID: "observer-x", CapturedAt: at.Add(time.Second), Request: []byte{0x71, 0x15, 0x07, 0x04, 0x00}, Response: []byte{0x01, 0xB6}},
 		},
 	}})
-	handler, err := NewHandler(builder)
-	if err != nil {
-		t.Fatalf("NewHandler error = %v", err)
-	}
+	handler := newBusViewHandler(t, builder)
 	query := `{"query":"{ bus_identification_evidence(limit: 1) { evidence_class decoded qualification session_id count items { address sequence session_id captured_at request_hex response_hex } } }"}`
 	req := httptest.NewRequest(http.MethodPost, "/graphql", strings.NewReader(query))
 	req.Header.Set("Content-Type", "application/json")
@@ -72,10 +69,7 @@ func TestBusIdentificationEvidenceQueryReturnsRawBytesOnly(t *testing.T) {
 }
 
 func TestBusIdentificationEvidenceQueryWithoutProviderIsEmpty(t *testing.T) {
-	handler, err := NewHandler(NewBuilder(mockRegistry{}, nil))
-	if err != nil {
-		t.Fatalf("NewHandler error = %v", err)
-	}
+	handler := newBusViewHandler(t, NewBuilder(mockRegistry{}, nil))
 	req := httptest.NewRequest(http.MethodPost, "/graphql", strings.NewReader(`{"query":"{ bus_identification_evidence { count items { address } } }"}`))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()

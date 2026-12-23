@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -69,52 +72,47 @@ func mcpIdentificationEvidence(t *testing.T, store *ebusgateway.BusObservability
 
 func formatNum(v any) string { b, _ := json.Marshal(v); return string(b) }
 
-func graphqlIdentificationEvidence(t *testing.T, store *ebusgateway.BusObservabilityStore, limitArg string) (*normalisedEvidence, bool) {
+func graphqlIdentificationEvidence(t *testing.T, handler http.Handler, limitArg string) (*normalisedEvidence, bool) {
 	t.Helper()
-	builder := graphql.NewBuilder(nil, nil)
-	builder.SetBusObservabilityProvider(newGraphQLBusObservabilityProvider(store))
-	handler, err := graphql.NewHandler(builder)
-	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
-	}
 	args := ""
 	if limitArg != "" {
 		args = "(limit: " + limitArg + ")"
 	}
-	query, _ := json.Marshal(map[string]string{"query": "{ bus_identification_evidence" + args + " { evidence_class decoded qualification notice session_id count items { address sequence session_id captured_at request_hex response_hex } } }"})
+	query, _ := json.Marshal(map[string]string{"query": "{ owned: " + busViewField + `(instance: "primary") { bus_identification_evidence` + args + " { evidence_class decoded qualification notice session_id count items { address sequence session_id captured_at request_hex response_hex } } } }"})
 	req := httptest.NewRequest(http.MethodPost, "/graphql", strings.NewReader(string(query)))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	var out struct {
 		Data struct {
-			E *struct {
-				EvidenceClass         string `json:"evidence_class"`
-				Qualification, Notice string
-				SessionID             string `json:"session_id"`
-				Decoded               bool
-				Count                 int
-				Items                 []struct {
-					Address, Sequence int
-					SessionID         string `json:"session_id"`
-					CapturedAt        string `json:"captured_at"`
-					RequestHex        string `json:"request_hex"`
-					ResponseHex       string `json:"response_hex"`
-				}
-			} `json:"bus_identification_evidence"`
+			Owned *struct {
+				E struct {
+					EvidenceClass         string `json:"evidence_class"`
+					Qualification, Notice string
+					SessionID             string `json:"session_id"`
+					Decoded               bool
+					Count                 int
+					Items                 []struct {
+						Address, Sequence int
+						SessionID         string `json:"session_id"`
+						CapturedAt        string `json:"captured_at"`
+						RequestHex        string `json:"request_hex"`
+						ResponseHex       string `json:"response_hex"`
+					}
+				} `json:"bus_identification_evidence"`
+			}
 		} `json:"data"`
 		Errors []any `json:"errors"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatalf("graphql body: %v %s", err, rec.Body.String())
 	}
-	if len(out.Errors) > 0 || out.Data.E == nil {
+	if len(out.Errors) > 0 || out.Data.Owned == nil {
 		return nil, true
 	}
-	e := out.Data.E
+	e := out.Data.Owned.E
 	n := &normalisedEvidence{
-		Class: e.EvidenceClass, Qualification: e.Qualification, SessionID: e.SessionID, Decoded: e.Decoded, Count: e.Count,
-		Notice: strings.NewReplacer("request_hex", "request_hex", "response_hex", "response_hex").Replace(e.Notice),
+		Class: e.EvidenceClass, Qualification: e.Qualification, Notice: e.Notice, SessionID: e.SessionID, Decoded: e.Decoded, Count: e.Count,
 	}
 	for _, it := range e.Items {
 		n.Items = append(n.Items, strings.Join([]string{
@@ -125,12 +123,17 @@ func graphqlIdentificationEvidence(t *testing.T, store *ebusgateway.BusObservabi
 }
 
 // TestIdentificationEvidenceMCPAndGraphQLAgreeOnSharedStore executes the MCP
-// tool and the GraphQL query against the same store and requires identical
+// tool and the view of the same running instance and requires identical
 // normalised payloads (ordering, timestamps, session identity, count, limit)
 // and identical accept/reject behaviour for invalid limits.
 func TestIdentificationEvidenceMCPAndGraphQLAgreeOnSharedStore(t *testing.T) {
-	store, bus := newSyntheticBusStore(ebusgateway.DefaultConfig())
-	bus.setIdentification(identificationEvidenceFixture(t))
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	t.Cleanup(cancel)
+	site := newOwnedBusSite(t, ctx)
+	site.identify(t, ctx, func(target byte) []byte {
+		return []byte{1, 'F', 'I', 'X', 'T', 'R', target, 0, 1, 0}
+	}, 0x15, 0x08, 0x26, 0x04)
+	handler := newBusViewHandler(t, site.host, newGraphQLBusObservabilityProvider(site.store))
 	cases := []struct {
 		name, mcpArgs, gqlLimit string
 		wantErr                 bool
@@ -147,8 +150,8 @@ func TestIdentificationEvidenceMCPAndGraphQLAgreeOnSharedStore(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			m, mErr := mcpIdentificationEvidence(t, store, tc.mcpArgs)
-			g, gErr := graphqlIdentificationEvidence(t, store, tc.gqlLimit)
+			m, mErr := mcpIdentificationEvidence(t, site.store, tc.mcpArgs)
+			g, gErr := graphqlIdentificationEvidence(t, handler, tc.gqlLimit)
 			if mErr != tc.wantErr || gErr != tc.wantErr {
 				t.Fatalf("error mismatch: mcp=%v graphql=%v want=%v", mErr, gErr, tc.wantErr)
 			}
@@ -179,6 +182,8 @@ func (source identificationReadFixture) BusIdentificationEvidence(string) ([]byt
 	return source.evidence, source.evidenceErr
 }
 
+// The MCP tool and the provider that completes the GraphQL view read the same
+// evidence, and a failed read of the bus or of the evidence leaves the other.
 func TestOwnedIdentificationEvidenceSurfaceParityAcrossIndependentFailures(t *testing.T) {
 	cfg := ebusgateway.DefaultConfig()
 	reference, bus := newSyntheticBusStore(cfg)
@@ -211,9 +216,21 @@ func TestOwnedIdentificationEvidenceSurfaceParityAcrossIndependentFailures(t *te
 				t.Fatal("availability or contents of the bus snapshot changed")
 			}
 			m, mErr := mcpIdentificationEvidence(t, owned, `{}`)
-			g, gErr := graphqlIdentificationEvidence(t, owned, "")
-			if mErr || gErr || !reflect.DeepEqual(m, g) {
-				t.Fatalf("owned evidence differs between surfaces: MCP error %t, GraphQL error %t", mErr, gErr)
+			if mErr {
+				t.Fatal("the MCP tool failed")
+			}
+			held := newGraphQLBusObservabilityProvider(owned).(graphql.IdentificationEvidenceProvider).IdentificationEvidence()
+			var rows []string
+			for _, exchange := range held.Exchanges {
+				rows = append(rows, strings.Join([]string{
+					formatNum(exchange.Address), formatNum(exchange.Sequence), exchange.SessionID,
+					exchange.CapturedAt.UTC().Format(time.RFC3339Nano), hex.EncodeToString(exchange.Request), hex.EncodeToString(exchange.Response),
+				}, "|"))
+			}
+			slices.Sort(rows)
+			served := slices.Sorted(slices.Values(m.Items))
+			if held.SessionID != m.SessionID || !slices.Equal(rows, served) {
+				t.Fatalf("owned evidence differs between surfaces: MCP %v, GraphQL provider %v", served, rows)
 			}
 			if tc.evidenceAvailable {
 				if !reflect.DeepEqual(m, want) {

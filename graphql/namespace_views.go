@@ -394,8 +394,7 @@ func (s namespaceViewSource) read(ctx context.Context, f tree.ViewField, args []
 	return namespaceViewValue{}, false
 }
 
-// busViewRoots are the query fields that the typed schema and the instance
-// view both answer from the same bus observations.
+// busViewRoots are the fields of the instance view that hold bus observations.
 var busViewRoots = [...]string{"bus_summary", "bus_messages", "bus_periodicity", "bus_identification_evidence"}
 
 // busViewRead is one bus member that an operation selects in the view.
@@ -408,24 +407,17 @@ type busViewRead struct {
 	args     []tree.ViewArgument
 }
 
-// captureBusViewRequest makes one operation answer the typed bus roots and the
-// same members of the named view from one observation. The tree reads an
-// unpinned member again on every access, so the first of these fields to
-// resolve reads every selected view member beside the typed snapshot and the
-// others use what it retained. When the bus keeps changing during those reads,
-// the members are answered from the typed snapshot. The host completes the
-// status block with its own admission, startup, cadence and arbitration state,
-// so the view of the only instance always answers that block from the typed
-// snapshot. The query type belongs to one request.
-func captureBusViewRequest(query *gql.Object, view string) {
-	fields := query.Fields()
-	source := fields[view].Resolve
-	typed := map[string]gql.FieldResolveFn{}
-	for _, name := range busViewRoots {
-		if field := fields[name]; field != nil {
-			typed[name] = field.Resolve
-		}
-	}
+// captureBusViewRequest makes one operation answer the bus members of a view
+// from one observation. The tree reads an unpinned member again on every
+// access, so the first view field to resolve reads every selected member beside
+// the host's snapshot and the others use what it retained. When the bus keeps
+// changing during those reads, the members are answered from the host's
+// snapshot. The host completes the status block with its own admission, startup,
+// cadence and arbitration state, so the view of the only instance always
+// answers that block from the host's snapshot. The host fields give those
+// answers. The served field belongs to one request.
+func captureBusViewRequest(served *gql.FieldDefinition, host gql.Fields) {
+	source := served.Resolve
 	retained := map[string]namespaceViewValue{}
 	var once sync.Once
 	capture := func(p gql.ResolveParams) {
@@ -434,7 +426,7 @@ func captureBusViewRequest(query *gql.Object, view string) {
 			if cache == nil {
 				return
 			}
-			reads := selectedBusViewReads(p, view, source)
+			reads := selectedBusViewReads(p, served.Name, source)
 			if len(reads) == 0 {
 				return
 			}
@@ -448,16 +440,15 @@ func captureBusViewRequest(query *gql.Object, view string) {
 				if held.err != nil || !namespaceViewServed(held.value.Status) {
 					continue // no observation to replace
 				}
-				name := read.field.Name
-				resolve := typed[name]
-				// The typed roots describe the only instance of the view.
-				described := resolve != nil && read.bound.sole
+				// The host fields describe the only instance of the view.
+				field := host[read.field.Name]
+				described := field != nil && read.bound.sole
 				p.Args = read.supplied
 				switch {
 				case described && agreed:
-					held.value.Encoded, held.err = withTypedBusStatus(p, fields[name].Type, resolve, held.value.Encoded)
+					held.value.Encoded, held.err = withHostBusStatus(p, field, held.value.Encoded)
 				case described:
-					held.value.Encoded, held.err = typedBusViewMember(p, fields[name].Type, resolve)
+					held.value.Encoded, held.err = hostBusViewMember(p, field)
 				case !agreed:
 					held.err = errors.New("bus observations changed during every read")
 				}
@@ -465,13 +456,7 @@ func captureBusViewRequest(query *gql.Object, view string) {
 			}
 		})
 	}
-	for name, resolve := range typed {
-		fields[name].Resolve = func(p gql.ResolveParams) (any, error) {
-			capture(p)
-			return resolve(p)
-		}
-	}
-	fields[view].Resolve = func(p gql.ResolveParams) (any, error) {
+	served.Resolve = func(p gql.ResolveParams) (any, error) {
 		capture(p)
 		value, err := source(p)
 		if held, ok := value.(namespaceViewSource); ok {
@@ -482,25 +467,25 @@ func captureBusViewRequest(query *gql.Object, view string) {
 	}
 }
 
-// typedBusViewMember encodes the answer of a typed bus root as a view member.
-// The typed roots and the view name and type their fields alike; decoding the
+// hostBusViewMember encodes the answer of a host field as a view member. The
+// host fields and the view name and type their fields alike; decoding the
 // member still checks the value against the declared view.
-func typedBusViewMember(p gql.ResolveParams, typ gql.Type, resolve gql.FieldResolveFn) ([]byte, error) {
-	value, err := resolve(p)
+func hostBusViewMember(p gql.ResolveParams, host *gql.Field) ([]byte, error) {
+	value, err := host.Resolve(p)
 	if err != nil {
 		return nil, err
 	}
-	record, err := typedBusViewValue(p, typ, value)
+	record, err := hostBusViewValue(p, host.Type, value)
 	if err != nil {
 		return nil, err
 	}
 	return json.Marshal(record)
 }
 
-// withTypedBusStatus replaces the status block of an encoded view member with
-// the one that the typed bus root answers. A member without that block, or a
-// typed root that has no status, leaves the member as it was read.
-func withTypedBusStatus(p gql.ResolveParams, typ gql.Type, resolve gql.FieldResolveFn, encoded []byte) ([]byte, error) {
+// withHostBusStatus replaces the status block of an encoded view member with
+// the one that the host field answers. A member without that block, or a host
+// field that has no status, leaves the member as it was read.
+func withHostBusStatus(p gql.ResolveParams, host *gql.Field, encoded []byte) ([]byte, error) {
 	const name = "status"
 	var member map[string]json.RawMessage
 	if json.Unmarshal(encoded, &member) != nil {
@@ -509,12 +494,12 @@ func withTypedBusStatus(p gql.ResolveParams, typ gql.Type, resolve gql.FieldReso
 	if _, ok := member[name]; !ok {
 		return encoded, nil
 	}
-	root, ok := gql.GetNullable(typ).(*gql.Object)
+	root, ok := gql.GetNullable(host.Type).(*gql.Object)
 	if !ok || root.Fields()[name] == nil {
 		return encoded, nil
 	}
 	field := root.Fields()[name]
-	value, err := resolve(p)
+	value, err := host.Resolve(p)
 	if err != nil {
 		return nil, err
 	}
@@ -522,7 +507,7 @@ func withTypedBusStatus(p gql.ResolveParams, typ gql.Type, resolve gql.FieldReso
 	if value, err = field.Resolve(p); err != nil {
 		return nil, err
 	}
-	status, err := typedBusViewValue(p, field.Type, value)
+	status, err := hostBusViewValue(p, field.Type, value)
 	if err != nil || status == nil {
 		return encoded, err
 	}
@@ -532,8 +517,8 @@ func withTypedBusStatus(p gql.ResolveParams, typ gql.Type, resolve gql.FieldReso
 	return json.Marshal(member)
 }
 
-// typedBusViewValue completes a resolved value with every field of its type.
-func typedBusViewValue(p gql.ResolveParams, typ gql.Type, value any) (any, error) {
+// hostBusViewValue completes a resolved value with every field of its type.
+func hostBusViewValue(p gql.ResolveParams, typ gql.Type, value any) (any, error) {
 	if required, ok := typ.(*gql.NonNull); ok {
 		typ = required.OfType
 	}
@@ -545,7 +530,7 @@ func typedBusViewValue(p gql.ResolveParams, typ gql.Type, value any) (any, error
 	case *gql.List:
 		items := make([]any, held.Len())
 		for i := range items {
-			item, err := typedBusViewValue(p, typ.OfType, held.Index(i).Interface())
+			item, err := hostBusViewValue(p, typ.OfType, held.Index(i).Interface())
 			if err != nil {
 				return nil, err
 			}
@@ -564,7 +549,7 @@ func typedBusViewValue(p gql.ResolveParams, typ gql.Type, value any) (any, error
 			if err != nil {
 				return nil, err
 			}
-			if record[name], err = typedBusViewValue(p, field.Type, member); err != nil {
+			if record[name], err = hostBusViewValue(p, field.Type, member); err != nil {
 				return nil, err
 			}
 		}
@@ -572,7 +557,7 @@ func typedBusViewValue(p gql.ResolveParams, typ gql.Type, value any) (any, error
 	case gql.Leaf:
 		return typ.Serialize(value), nil
 	}
-	return nil, namespaceInvalid("typed bus field has no view form: " + typ.String())
+	return nil, namespaceInvalid("host bus field has no view form: " + typ.String())
 }
 
 // selectedBusViewReads collects the bus members that the operation selects in

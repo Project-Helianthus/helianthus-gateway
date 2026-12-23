@@ -849,11 +849,13 @@ class BoundaryCheckTest(unittest.TestCase):
                 (root / path).write_text(text, encoding="utf-8")
 
     def test_changed_name_to_address_map_and_new_address_file_fail_the_cli(self):
-        path = "graphql/naming_contract_test.go"
-        text = (ROOT / path).read_text(encoding="utf-8")
+        # No gateway file holds a plain name to address map any more; the synthetic one keeps that shape covered.
+        path = "graphql/names_fixture.go"
         old = '"circuit_cooling_enabled": 0x0006}'
-        self.assertEqual(1, text.count(old))
-        root = self.install(self.tree({path: text}), self.rows_for({path}))
+        text = f"package fixture\n\nvar names = map[string]uint16{{{old}\n"
+        rows = [(path, item["kind"], item["item"], "GG13") for item in self.at(path, text)]
+        self.assertIn("register_table", {row[1] for row in rows})
+        root = self.install(self.tree({path: text}), rows)
         self.assertEqual(0, self.cli(root).returncode)
         (root / path).write_text(text.replace(old, '"circuit_cooling_enabled": 0x0007}', 1), encoding="utf-8")
         result = self.cli(root)
@@ -1102,12 +1104,13 @@ class BoundaryCheckTest(unittest.TestCase):
         self.assertIn("fixture_temperature", result.stderr)
 
     def test_protocol_address_mappings_are_register_table_findings(self):
+        path = "internal/vaillant/systemconfig/write_specs.go"
         cases = {
-            "graphql/mutations.go": [
-                ("addr: 0x000F", "addr: 0x0030", 1),
-                ('var circuitConfigFieldSpecs = map[string]configFieldSpec{\n',
-                 'var circuitConfigFieldSpecs = map[string]configFieldSpec{\n'
-                 '\t"circuit_probe": {group: 0x02, addr: 0x0030, valueType: configValueBoolU8},\n', 1),
+            path: [
+                ("RegisterAddr: 0x000E", "RegisterAddr: 0x0030", 1),
+                ('var systemConfigFieldSpecs = map[string]ConfigFieldSpec{\n',
+                 'var systemConfigFieldSpecs = map[string]ConfigFieldSpec{\n'
+                 '\t"system_probe": {RegisterGroup: 0x00, RegisterAddr: 0x0030, ValueType: ValueBoolU8},\n', 1),
             ],
             "internal/fixture/element.go": [
                 ("Cluster: 0x0090, Kind: ElementAttribute", "Cluster: 0x0091, Kind: ElementAttribute", 1),

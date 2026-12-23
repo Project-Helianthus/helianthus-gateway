@@ -5,13 +5,3 @@ import (
 )
 
 type ConfigBound = systemconfig.ConfigBound
-
-const (
-	SystemConfigFieldDHWBivalencePoint = systemconfig.SystemConfigFieldDHWBivalencePoint
-	ConfigBoundSourceControllerProfile = systemconfig.ConfigBoundSourceControllerProfile
-	ConfigBoundSourceUnmatchedPolicy   = systemconfig.ConfigBoundSourceUnmatchedPolicy
-	ConfigBoundReasonUnknownProfile    = systemconfig.ConfigBoundReasonUnknownProfile
-	ConfigBoundReasonUnknownRegister   = systemconfig.ConfigBoundReasonUnknownRegister
-	ConfigBoundReasonUnqualifiedBound  = systemconfig.ConfigBoundReasonUnqualifiedBound
-	ConfigBoundReasonInvalidBound      = systemconfig.ConfigBoundReasonInvalidBound
-)

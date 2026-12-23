@@ -15,7 +15,6 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/vaillant/b503session"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
-	graphqlgo "github.com/graphql-go/graphql"
 )
 
 const (
@@ -23,185 +22,35 @@ const (
 	b503HistoryTool = "ebus_v1_vaillant_errors_history_list"
 	b503MonitorTool = "ebus_v1_vaillant_live_monitor_get"
 	b503SessionTool = "ebus_v1_vaillant_live_monitor_session_get"
-
-	b503CurrentQuery = `{ current: vaillant_errors(target_address:21) { first_active_error slots } }`
-	b503HistoryQuery = `{ history: vaillant_errors_history(target_address:21, limit:2) { records { index first_active_error slots } failure { index code message } } }`
-	b503MonitorQuery = `{ monitor: vaillant_live_monitor(action:%q, issuer_token:%q, target_address:%d) { %s } }`
-	b503SessionQuery = `{ session: vaillant_live_monitor_session(target_address:21) { state owned } }`
 )
 
-var (
-	errB503ParityTimeout   = errors.New("b503dispatcher: ctx canceled before bus turnaround")
-	errB503ParityRPCFailed = errors.New("b503dispatcher: upstream rpc failed")
-	errB503ParityStale     = errors.New("b503dispatcher: stale-epoch reply discarded")
-)
+type b503TimeoutDispatcher struct{}
 
-type b503ParityDispatcher struct {
-	failIndex *byte
+var errB503Timeout = errors.New("b503dispatcher: ctx canceled before bus turnaround")
+
+func (b503TimeoutDispatcher) Invoke(context.Context, byte, []byte) ([]byte, error) {
+	return nil, errB503Timeout
 }
 
-type b503GraphQLErrorDispatcher struct{ err error }
-
-func (dispatcher b503GraphQLErrorDispatcher) Invoke(_ context.Context, _ byte, _ []byte) ([]byte, error) {
-	return nil, dispatcher.err
+func (b503TimeoutDispatcher) InvokeB503Outcome(context.Context, byte, []byte) mcp.B503DispatchOutcome {
+	return mcp.B503DispatchOutcome{Err: errB503Timeout}
 }
 
-func (dispatcher b503GraphQLErrorDispatcher) InvokeB503Outcome(_ context.Context, _ byte, _ []byte) mcp.B503DispatchOutcome {
-	return mcp.B503DispatchOutcome{Err: dispatcher.err}
-}
-
-func (dispatcher *b503ParityDispatcher) Invoke(_ context.Context, _ byte, payload []byte) ([]byte, error) {
-	if len(payload) < 2 {
-		return nil, errors.New("short request")
-	}
-	switch {
-	case payload[0] == 0x00 && payload[1] == 0x01:
-		return []byte{0x19, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, nil
-	case payload[0] == 0x01 && payload[1] == 0x01 && len(payload) == 3:
-		index := payload[2]
-		if dispatcher.failIndex != nil && index == *dispatcher.failIndex {
-			return nil, errors.New("history transport failure")
-		}
-		value := uint16(0x0119) + uint16(index)
-		return []byte{index, byte(value), byte(value >> 8), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, nil
-	default:
-		return nil, errors.New("unsupported request")
-	}
-}
-
-type b503ParityRuntime struct {
-	mcpServer *mcp.Server
-	manager   *b503session.Manager
-}
-
-func newB503ParityRuntime(t *testing.T, dispatcher mcp.RPCDispatcher) (*b503ParityRuntime, *b503GraphQLProvider) {
-	t.Helper()
-	return newB503ParityRuntimeWithManager(t, dispatcher, b503session.New(
-		b503session.TransportKey{AdapterInstanceID: "parity", TransportEpoch: 1},
-		30*time.Second,
-		nil,
-	))
-}
-
-func newB503ParityRuntimeWithManager(t *testing.T, dispatcher mcp.RPCDispatcher, manager *b503session.Manager) (*b503ParityRuntime, *b503GraphQLProvider) {
-	t.Helper()
-	server, err := mcp.NewServer(emptyMCPRegistry{}, nil)
-	if err != nil {
-		t.Fatalf("NewServer: %v", err)
-	}
-	mcp.RegisterVaillantB503Tools(server, mcp.VaillantB503Options{
-		Operations: mcp.LegacyB503Operations(dispatcher, manager), DefaultTarget: defaultVaillantTarget,
-	})
-	runtime := &b503ParityRuntime{mcpServer: server, manager: manager}
-	return runtime, &b503GraphQLProvider{operations: mcp.LegacyB503Operations(dispatcher, manager)}
-}
-
-func TestIssue552VaillantB503RefreshingSessionMCPGraphQLParity(t *testing.T) {
-	refreshStarted := make(chan struct{})
-	allowRefresh := make(chan struct{})
-	manager := b503session.New(
-		b503session.TransportKey{AdapterInstanceID: "parity", TransportEpoch: 1},
-		time.Minute,
-		func(context.Context) (b503session.TransportKey, error) {
-			close(refreshStarted)
-			<-allowRefresh
-			return b503session.TransportKey{AdapterInstanceID: "parity", TransportEpoch: 2}, nil
-		},
-	)
-	runtime, provider := newB503ParityRuntimeWithManager(t, &b503ParityDispatcher{}, manager)
-	if _, err := manager.Enable(context.Background()); err != nil {
-		t.Fatalf("Enable session: %v", err)
-	}
-	done := make(chan error, 1)
-	go func() {
-		manager.OnEpochAdvance(context.Background(), 2)
-		_, err := manager.ReadOperation(context.Background(), 0, func(context.Context, byte) b503session.DispatchOutcome {
-			return b503session.DispatchOutcome{Emitted: true, Native: b503session.NativeACK}
-		})
-		done <- err
-	}()
-	<-refreshStarted
-
-	mcpSession := mcpCallToolEnvelope(t, runtime.mcpServer.Handler(), b503SessionTool, `{"target_address":21}`)
-	graphSession := b503GraphQLResult(t, provider, b503SessionQuery)
-	if len(graphSession.Errors) != 0 {
-		t.Fatalf("GraphQL session errors: %+v", graphSession.Errors)
-	}
-	mcpState := mcpSession["data"].(map[string]any)
-	graphState := graphSession.Data.(map[string]any)["session"].(map[string]any)
-	if mcpState["state"] != "Refreshing" || mcpState["owned"] != true {
-		t.Fatalf("MCP session=%#v; want Refreshing with ownership held", mcpState)
-	}
-	if mcpState["state"] != graphState["state"] || mcpState["owned"] != graphState["owned"] {
-		t.Fatalf("session drift: MCP=%#v GraphQL=%#v", mcpState, graphState)
-	}
-	close(allowRefresh)
-	if err := <-done; err != nil {
-		t.Fatalf("triggering read: %v", err)
-	}
-}
-
-func b503GraphQLResult(t *testing.T, provider *b503GraphQLProvider, query string) *graphqlgo.Result {
-	t.Helper()
-	builder := graphql.NewBuilder(nil, nil)
-	builder.SetVaillantB503Provider(provider)
-	schema, err := graphql.NewQuerySchema(builder)
-	if err != nil {
-		t.Fatalf("NewQuerySchema: %v", err)
-	}
-	return graphqlgo.Do(graphqlgo.Params{Schema: schema, RequestString: query})
-}
-
-func TestIssue552B503GraphQLPreservesDispatcherErrorCodes(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		err  error
-		code string
-	}{
-		{name: "context cancellation before turnaround", err: errB503ParityTimeout, code: "UPSTREAM_RPC_FAILED"},
-		{name: "nak crc or protocol failure", err: errB503ParityRPCFailed, code: "UPSTREAM_RPC_FAILED"},
-		{name: "stale epoch completion", err: errB503ParityStale, code: "UPSTREAM_RPC_FAILED"},
-		{name: "cleanup pending", err: b503session.ErrCleanupPending, code: "UNKNOWN"},
-		{name: "transport down", err: b503session.ErrTransportDown, code: "TRANSPORT_DOWN"},
-		{name: "session contention", err: b503session.ErrSessionBusy, code: "SESSION_BUSY"},
+func TestIssue552B503DispatcherTimeoutMCP(t *testing.T) {
+	for _, tc := range []struct{ name, tool, args string }{
+		{"errors get", b503CurrentTool, `{"target_address":21}`},
+		{"live enable", b503MonitorTool, `{"action":"enable","target_address":21}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, provider := newB503ParityRuntime(t, b503GraphQLErrorDispatcher{err: tc.err})
-			result := b503GraphQLResult(t, provider, b503CurrentQuery)
-			if len(result.Errors) != 1 {
-				t.Fatalf("GraphQL errors=%+v; want one field-local error", result.Errors)
+			server, err := mcp.NewServer(emptyMCPRegistry{}, nil)
+			if err != nil {
+				t.Fatalf("NewServer: %v", err)
 			}
-			if !strings.Contains(result.Errors[0].Message, tc.code) {
-				t.Fatalf("GraphQL error=%q; want public code %q", result.Errors[0].Message, tc.code)
-			}
-		})
-	}
-}
-
-func TestIssue552B503DispatcherTimeoutMCPGraphQLParity(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		mcpTool    string
-		mcpArgs    string
-		graphQuery string
-	}{
-		{
-			name:       "errors get",
-			mcpTool:    b503CurrentTool,
-			mcpArgs:    `{"target_address":21}`,
-			graphQuery: b503CurrentQuery,
-		},
-		{
-			name:       "live enable",
-			mcpTool:    b503MonitorTool,
-			mcpArgs:    `{"action":"enable","target_address":21}`,
-			graphQuery: fmt.Sprintf(b503MonitorQuery, "enable", "", 21, "issuer_token"),
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			runtime, provider := newB503ParityRuntime(t, b503GraphQLErrorDispatcher{err: errB503ParityTimeout})
-			body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + tc.mcpTool + `","arguments":` + tc.mcpArgs + `}}`
-			response := mcpRPC(t, runtime.mcpServer.Handler(), body)
+			manager := b503session.New(b503session.TransportKey{AdapterInstanceID: "timeout", TransportEpoch: 1}, 30*time.Second, nil)
+			mcp.RegisterVaillantB503Tools(server, mcp.VaillantB503Options{
+				Operations: mcp.LegacyB503Operations(b503TimeoutDispatcher{}, manager), DefaultTarget: defaultVaillantTarget,
+			})
+			response := mcpRPC(t, server.Handler(), `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+tc.tool+`","arguments":`+tc.args+`}}`)
 			if response.Error != nil || response.Result == nil {
 				t.Fatalf("MCP response error=%+v result=%#v", response.Error, response.Result)
 			}
@@ -209,106 +58,11 @@ func TestIssue552B503DispatcherTimeoutMCPGraphQLParity(t *testing.T) {
 			if !strings.Contains(content, `"code":"UPSTREAM_RPC_FAILED"`) || strings.Contains(content, `"code":"UPSTREAM_TIMEOUT"`) {
 				t.Fatalf("MCP timeout classification drift: %s", content)
 			}
-
-			result := b503GraphQLResult(t, provider, tc.graphQuery)
-			if len(result.Errors) != 1 {
-				t.Fatalf("GraphQL errors=%+v; want one field-local timeout", result.Errors)
-			}
-			message := result.Errors[0].Message
-			if !strings.Contains(message, "UPSTREAM_RPC_FAILED") || strings.Contains(message, "UPSTREAM_TIMEOUT") {
-				t.Fatalf("GraphQL timeout classification %q does not match MCP", message)
-			}
 		})
 	}
 }
 
-func TestIssue552VaillantB503PromotedMCPGraphQLParity(t *testing.T) {
-	runtime, provider := newB503ParityRuntime(t, &b503ParityDispatcher{})
-	mcpHistory := mcpCallToolEnvelope(t, runtime.mcpServer.Handler(), b503HistoryTool, `{"target_address":21,"limit":2}`)
-	graphResult := b503GraphQLResult(t, provider, b503HistoryQuery)
-	if len(graphResult.Errors) != 0 {
-		t.Fatalf("GraphQL history errors: %+v", graphResult.Errors)
-	}
-
-	mcpData := mcpHistory["data"].(map[string]any)
-	mcpRows := mcpData["records"].([]any)
-	graphHistory := graphResult.Data.(map[string]any)["history"].(map[string]any)
-	graphRows := graphHistory["records"].([]any)
-	if len(mcpRows) != len(graphRows) {
-		t.Fatalf("history lengths MCP=%d GraphQL=%d", len(mcpRows), len(graphRows))
-	}
-	for index := range mcpRows {
-		mcpRow := mcpRows[index].(map[string]any)
-		graphRow := graphRows[index].(map[string]any)
-		if int(mcpRow["index"].(float64)) != graphRow["index"] || int(mcpRow["first_active_error"].(float64)) != graphRow["first_active_error"] {
-			t.Fatalf("history row %d drift: MCP=%#v GraphQL=%#v", index, mcpRow, graphRow)
-		}
-		mcpSlots := mcpRow["slots"].([]any)
-		graphSlots := graphRow["slots"].([]any)
-		if len(mcpSlots) != len(graphSlots) {
-			t.Fatalf("history row %d slot length drift", index)
-		}
-		for slot := range mcpSlots {
-			if mcpSlots[slot] == nil && graphSlots[slot] == nil {
-				continue
-			}
-			if mcpSlots[slot] == nil || graphSlots[slot] == nil || int(mcpSlots[slot].(float64)) != graphSlots[slot] {
-				t.Fatalf("history row %d slot %d drift: MCP=%#v GraphQL=%#v", index, slot, mcpSlots[slot], graphSlots[slot])
-			}
-		}
-	}
-
-	if _, err := runtime.manager.Enable(context.Background()); err != nil {
-		t.Fatalf("Enable session: %v", err)
-	}
-	mcpSession := mcpCallToolEnvelope(t, runtime.mcpServer.Handler(), b503SessionTool, `{"target_address":21}`)
-	graphSession := b503GraphQLResult(t, provider, b503SessionQuery)
-	if len(graphSession.Errors) != 0 {
-		t.Fatalf("GraphQL session errors: %+v", graphSession.Errors)
-	}
-	mcpState := mcpSession["data"].(map[string]any)
-	graphState := graphSession.Data.(map[string]any)["session"].(map[string]any)
-	if mcpState["state"] != graphState["state"] || mcpState["owned"] != graphState["owned"] {
-		t.Fatalf("session drift: MCP=%#v GraphQL=%#v", mcpState, graphState)
-	}
-}
-
-func TestIssue552VaillantB503HistoryMCPGraphQLFailureParity(t *testing.T) {
-	failIndex := byte(1)
-	runtime, provider := newB503ParityRuntime(t, &b503ParityDispatcher{failIndex: &failIndex})
-	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + b503HistoryTool + `","arguments":{"limit":2}}}`
-	response := mcpRPC(t, runtime.mcpServer.Handler(), body)
-	if response.Error != nil {
-		t.Fatalf("MCP RPC error: %+v", response.Error)
-	}
-	content := response.Result["content"].([]any)[0].(map[string]any)["text"].(string)
-	if !strings.Contains(content, `"records":[{`) || !strings.Contains(content, `"failure":{"index":1,"code":"UPSTREAM_RPC_FAILED"`) {
-		t.Fatalf("MCP partial aggregate contract drift: %s", content)
-	}
-
-	graphResult := b503GraphQLResult(t, provider, `{
-		vaillant_errors_history(limit:2) { records { index } failure { index code message } }
-		vaillant_capabilities { vaillant_b503 { reason available } }
-	}`)
-	if len(graphResult.Errors) != 0 {
-		t.Fatalf("GraphQL partial aggregate must remain typed data: %+v", graphResult.Errors)
-	}
-	if data, ok := graphResult.Data.(map[string]any); ok {
-		history := data["vaillant_errors_history"].(map[string]any)
-		records := history["records"].([]any)
-		failure := history["failure"].(map[string]any)
-		if len(records) != 1 || records[0].(map[string]any)["index"] != 0 || failure["index"] != 1 || failure["code"] != "UPSTREAM_RPC_FAILED" {
-			t.Fatalf("GraphQL partial history=%#v; want prefix and structured failure", history)
-		}
-		capability := data["vaillant_capabilities"].(map[string]any)["vaillant_b503"].(map[string]any)
-		if capability["reason"] != "AVAILABLE" || capability["available"] != true {
-			t.Fatalf("GraphQL lost sibling capability after aggregate failure: %#v", capability)
-		}
-	} else {
-		t.Fatalf("GraphQL aggregate failure discarded all root data: %#v", graphResult.Data)
-	}
-}
-
+// The MCP tools and the methods of the driver's namespace answer alike.
 func TestB503RegisteredFactoryMCPGraphQLParity(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	t.Cleanup(cancel)
@@ -333,9 +87,30 @@ func TestB503RegisteredFactoryMCPGraphQLParity(t *testing.T) {
 	if err := installGatewayHTTPMCPSurface(surface); err != nil {
 		t.Fatal(err)
 	}
-	schema, err := graphql.NewQuerySchema(surface.builder)
+	query, _, _, err := newHTTPControlPlaneGraphQLHandlers(surface.builder, graphql.NewBroadcastHub(nil), func() (mcp.Registry, mcp.Invoker) {
+		return emptyMCPRegistry{}, nil
+	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	namespace := &namespaceHost{ctx: ctx, host: host, query: query}
+	methods := namespace.members(t)
+	// call returns the canonical JSON of the native result.
+	call := func(method, args string) string {
+		t.Helper()
+		key, found := methods[string(heatingRef.Driver)+" method "+method]
+		if !found {
+			t.Fatalf("%s is not listed in %v", method, methods)
+		}
+		var result any
+		if err := json.Unmarshal(namespace.call(t, key, []byte(args)), &result); err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
 	}
 	handler := surface.server.Handler()
 	tools := gatewayInventoryProfiles(t)["b503_enabled"]
@@ -347,7 +122,7 @@ func TestB503RegisteredFactoryMCPGraphQLParity(t *testing.T) {
 		}
 		return tools[index]
 	}
-	assertParity := func(tool, args, query, field, wantJSON string) {
+	assertParity := func(tool, method, args, wantJSON string) {
 		t.Helper()
 		envelope := mcpCallToolEnvelope(t, handler, tool, args)
 		meta, _ := envelope["meta"].(map[string]any)
@@ -356,42 +131,36 @@ func TestB503RegisteredFactoryMCPGraphQLParity(t *testing.T) {
 		if meta["data_hash"] == nil || meta["contract"] == nil || capability["reason"] != "UNKNOWN" || capability["available"] != false {
 			t.Fatalf("%s envelope = %+v", tool, envelope)
 		}
-		graph := graphqlgo.Do(graphqlgo.Params{Schema: schema, RequestString: query, Context: ctx})
-		if len(graph.Errors) != 0 {
-			t.Fatalf("%s GraphQL errors = %+v", field, graph.Errors)
+		if encoded, err := json.Marshal(envelope["data"]); err != nil || string(encoded) != wantJSON {
+			t.Errorf("%s data = %s, error = %v, want %s", tool, encoded, err, wantJSON)
 		}
-		for _, data := range []any{envelope["data"], graph.Data.(map[string]any)[field]} {
-			encoded, err := json.Marshal(data)
-			if err != nil || string(encoded) != wantJSON {
-				t.Errorf("%s data = %s, error = %v, want %s", field, encoded, err, wantJSON)
-			}
+		if got := call(method, args); got != wantJSON {
+			t.Errorf("%s data = %s, want %s", method, got, wantJSON)
 		}
 	}
-	assertParity(b503CurrentTool, `{"target_address":21}`, b503CurrentQuery, "current", `{"first_active_error":281,"slots":[281,null,null,null,null]}`)
-	assertParity(b503CurrentTool, `{}`, strings.Replace(b503CurrentQuery, "(target_address:21)", "", 1), "current", `{"first_active_error":567,"slots":[567,null,null,null,null]}`)
-	assertParity(toolFor("_service_current_get"), `{"target_address":21}`,
-		`{ service: vaillant_service_current(target_address:21) { first_active_error slots } }`,
-		"service", `{"first_active_error":79,"slots":[79,null,null,null,null]}`)
-	assertParity(toolFor("_errors_history_get"), `{"target_address":21}`,
-		`{ record: vaillant_error_history(target_address:21) { index first_active_error slots } }`,
-		"record", `{"first_active_error":70,"index":9,"slots":[70,null,null,null,null]}`)
-	assertParity(toolFor("_service_history_get"), `{"target_address":21,"index":7}`,
-		`{ record: vaillant_service_history(target_address:21,index:7) { index first_active_error slots } }`,
-		"record", `{"first_active_error":74,"index":7,"slots":[74,null,null,null,null]}`)
-	assertParity(b503HistoryTool, `{"target_address":21,"limit":2}`, b503HistoryQuery, "history",
+	assertParity(b503CurrentTool, "vaillant_errors", `{"target_address":21}`, `{"first_active_error":281,"slots":[281,null,null,null,null]}`)
+	assertParity(b503CurrentTool, "vaillant_errors", `{}`, `{"first_active_error":567,"slots":[567,null,null,null,null]}`)
+	assertParity(toolFor("_service_current_get"), "vaillant_service_current", `{"target_address":21}`,
+		`{"first_active_error":79,"slots":[79,null,null,null,null]}`)
+	assertParity(toolFor("_errors_history_get"), "vaillant_error_history", `{"target_address":21}`,
+		`{"first_active_error":70,"index":9,"slots":[70,null,null,null,null]}`)
+	assertParity(toolFor("_service_history_get"), "vaillant_service_history", `{"target_address":21,"index":7}`,
+		`{"first_active_error":74,"index":7,"slots":[74,null,null,null,null]}`)
+	assertParity(b503HistoryTool, "vaillant_errors_history", `{"target_address":21,"limit":2}`,
 		`{"failure":null,"records":[{"first_active_error":338,"index":0,"slots":[338,null,null,null,null]},{"first_active_error":339,"index":1,"slots":[339,null,null,null,null]}]}`)
-	assertParity(b503HistoryTool, `{"target_address":21,"limit":4}`, strings.Replace(b503HistoryQuery, "limit:2", "limit:4", 1), "history",
+	assertParity(b503HistoryTool, "vaillant_errors_history", `{"target_address":21,"limit":4}`,
 		`{"failure":{"code":"DECODE_FAILED","index":2,"message":"b503: payload shorter than required for selector: Errorhistory wants 11 bytes, got 1"},"records":[{"first_active_error":338,"index":0,"slots":[338,null,null,null,null]},{"first_active_error":339,"index":1,"slots":[339,null,null,null,null]}]}`)
-	assertParity(b503SessionTool, `{"target_address":21}`, b503SessionQuery, "session", `{"owned":false,"state":"Idle"}`)
+	assertParity(b503SessionTool, "vaillant_live_monitor_session", `{"target_address":21}`, `{"owned":false,"state":"Idle"}`)
 
-	for _, step := range []struct{ action, code, graphError string }{
+	for _, step := range []struct{ action, code, message string }{
 		{"enable", "UNKNOWN", "b503mcp: UNKNOWN"},
 		{"enable", "UNKNOWN", "b503mcp: UNKNOWN"},
 		{"read", "SESSION_BUSY", "b503mcp: SESSION_BUSY"},
 		{"disable", "SESSION_BUSY", "b503mcp: SESSION_BUSY"},
 		{"0003", "INVALID_ARGUMENT", "invalid action (must be enable|read|disable)"},
 	} {
-		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":{"action":%q,"target_address":21,"issuer_token":"unowned"}}}`, b503MonitorTool, step.action)
+		args := fmt.Sprintf(`{"action":%q,"target_address":21,"issuer_token":"unowned"}`, step.action)
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, b503MonitorTool, args)
 		response := mcpRPC(t, handler, body)
 		if response.Error != nil || response.Result == nil {
 			t.Fatalf("%s MCP response = %+v", step.action, response)
@@ -400,18 +169,13 @@ func TestB503RegisteredFactoryMCPGraphQLParity(t *testing.T) {
 		if response.Result["isError"] != true || !strings.Contains(content, `"data":null`) || !strings.Contains(content, `"code":"`+step.code+`"`) {
 			t.Errorf("%s MCP response = %s, want %s", step.action, content, step.code)
 		}
-		graph := graphqlgo.Do(graphqlgo.Params{Schema: schema, RequestString: fmt.Sprintf(b503MonitorQuery, step.action, "unowned", 21, "issuer_token"), Context: ctx})
-		if len(graph.Errors) != 1 || graph.Errors[0].Message != step.graphError {
-			t.Errorf("%s GraphQL errors = %+v, want %s", step.action, graph.Errors, step.graphError)
+		if got, want := call("vaillant_live_monitor", args), fmt.Sprintf(`{"error":{"code":%q,"message":%q}}`, step.code, step.message); got != want {
+			t.Errorf("%s namespace result = %s, want %s", step.action, got, want)
 		}
 	}
-	assertParity(b503SessionTool, `{"target_address":21}`, b503SessionQuery, "session", `{"owned":false,"state":"Idle"}`)
-	graph := graphqlgo.Do(graphqlgo.Params{Schema: schema, Context: ctx, RequestString: `{
-		capabilities: vaillant_capabilities(target_address:21) { vaillant_b503 { reason available } }
-	}`})
-	encoded, err := json.Marshal(graph.Data)
-	if len(graph.Errors) != 0 || err != nil || string(encoded) != `{"capabilities":{"vaillant_b503":{"available":false,"reason":"UNKNOWN"}}}` {
-		t.Errorf("GraphQL availability = %s, errors = %+v, encode error = %v", encoded, graph.Errors, err)
+	assertParity(b503SessionTool, "vaillant_live_monitor_session", `{"target_address":21}`, `{"owned":false,"state":"Idle"}`)
+	if got := call("vaillant_capabilities", `{"target_address":21}`); got != `{"vaillant_b503":{"available":false,"reason":"UNKNOWN"}}` {
+		t.Errorf("namespace availability = %s", got)
 	}
 
 	request := func(target byte, payload string) string {

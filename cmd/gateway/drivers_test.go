@@ -945,7 +945,7 @@ func testDriversConnectedEnergy(t *testing.T, register bool) {
 		refreshClock = now
 	}
 	site := connectedOwnedPassiveRead(t, ctx, cfg, newConnectedPublicationWire(), semantic.Provider(), hub, nil, refreshClock, 6*time.Second)
-	// The typed route reads the passive state of the same instance.
+	// The host's provider reads the passive state of the same instance.
 	wireSemanticStartupObservability(site.store, semantic)
 	host := site.host
 	if register {
@@ -978,9 +978,9 @@ func testDriversConnectedEnergy(t *testing.T, register bool) {
 	const channel = `{ dhw ` + series + ` climate ` + series + ` }`
 	const fields = `{ gas ` + channel + ` electric ` + channel + ` solar ` + channel + ` }`
 	const view = "ebusreg_view_ebusreg_query"
-	queryEnergy := func(t *testing.T) (json.RawMessage, json.RawMessage) {
+	queryEnergy := func(t *testing.T) *mcp.EnergyTotals {
 		t.Helper()
-		body, err := json.Marshal(map[string]string{"query": `{ energy_totals ` + fields + " " + view + `(instance:"primary") { energy_totals ` + fields + ` } }`})
+		body, err := json.Marshal(map[string]string{"query": `{ ` + view + `(instance:"primary") { energy_totals ` + fields + ` } }`})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -989,41 +989,23 @@ func testDriversConnectedEnergy(t *testing.T, register bool) {
 		res := httptest.NewRecorder()
 		handler.ServeHTTP(res, req)
 		var result struct {
-			Data   map[string]json.RawMessage
+			Data map[string]struct {
+				Totals *mcp.EnergyTotals `json:"energy_totals"`
+			}
 			Errors []json.RawMessage
 		}
 		if err := json.Unmarshal(res.Body.Bytes(), &result); err != nil || len(result.Errors) != 0 {
 			t.Fatalf("GraphQL status %d, response %s, error %v", res.Code, res.Body, err)
 		}
-		var projected map[string]json.RawMessage
-		if err := json.Unmarshal(result.Data[view], &projected); err != nil {
-			t.Fatal(err)
-		}
-		return result.Data["energy_totals"], projected["energy_totals"]
-	}
-	climateOf := func(t *testing.T, typed json.RawMessage) mcp.EnergySeries {
-		t.Helper()
-		var totals mcp.EnergyTotals
-		if err := json.Unmarshal(typed, &totals); err != nil {
-			t.Fatal(err)
-		}
-		return totals.Gas.Climate
+		return result.Data[view].Totals
 	}
 	readEnergy := func(t *testing.T) mcp.EnergySeries {
 		t.Helper()
-		typedJSON, namespacedJSON := queryEnergy(t)
-		var typed, namespaced map[string]any
-		if err := json.Unmarshal(typedJSON, &typed); err != nil {
-			t.Fatal(err)
+		totals := queryEnergy(t)
+		if totals == nil {
+			t.Fatal("the view has no energy totals")
 		}
-		if err := json.Unmarshal(namespacedJSON, &namespaced); err != nil {
-			t.Fatal(err)
-		}
-		if !reflect.DeepEqual(typed, namespaced) {
-			t.Errorf("typed and namespaced energy_totals differ")
-			t.Logf("typed %s, namespaced %s", typedJSON, namespacedJSON)
-		}
-		return climateOf(t, typedJSON)
+		return totals.Gas.Climate
 	}
 	if err := attachGatewaySemanticGraph(server); err != nil {
 		t.Fatal(err)
@@ -1062,15 +1044,13 @@ func testDriversConnectedEnergy(t *testing.T, register bool) {
 	t.Run("MCP", func(t *testing.T) { testConnectedEnergyMCP(t, server.Handler(), semantic.Provider(), now(), 12.5) })
 	semantic.Provider().SetEnergyClock(now)
 	t.Run("GraphQL/unavailable", func(t *testing.T) {
-		// Losing the owner's passive connection withdraws its view. The typed
-		// root keeps the last published value.
+		// Losing the owner's passive connection withdraws its view. The host's
+		// provider keeps the last published value.
 		site.reachPassiveState(t, ctx, "unavailable")
 		awaitConnectedCondition(t, ctx, "withdrawn energy view", func() bool {
-			_, namespaced := queryEnergy(t)
-			return string(namespaced) == "null"
+			return queryEnergy(t) == nil
 		})
-		typed, _ := queryEnergy(t)
-		checkBroadcast(t, climateOf(t, typed))
+		checkBroadcast(t, newMCPSemanticProvider(semantic.Provider()).EnergyTotals().Gas.Climate)
 	})
 }
 

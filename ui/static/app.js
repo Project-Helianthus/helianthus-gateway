@@ -51,14 +51,16 @@ function graphKey(deviceAddress, plane) {
 async function fetchGraph() {
   const query = `
     query PortalProjections {
-      devices {
-        address
-        manufacturer
-        deviceId
-        projections {
-          plane
-          nodes { id path canonicalPath }
-          edges { id from to }
+      owned: ebusreg_view_ebusreg_query(instance: "primary") {
+        devices {
+          address
+          manufacturer
+          deviceId: device_id
+          projections {
+            plane
+            nodes { id path canonicalPath: canonical_path }
+            edges { id from to }
+          }
         }
       }
     }
@@ -76,7 +78,7 @@ async function fetchGraph() {
     const message = payload.errors.map((err) => err.message).join("; ");
     throw new Error(message);
   }
-  return payload.data || { devices: [] };
+  return (payload.data && payload.data.owned) || { devices: [] };
 }
 
 function normalizeDevices(data) {
