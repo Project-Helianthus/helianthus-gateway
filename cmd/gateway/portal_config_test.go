@@ -279,7 +279,7 @@ func testPortalConfigComposition(t *testing.T, production bool) {
 			if production {
 				// Registration does not add a driver to the closed persisted
 				// Portal controls. CAN remains host-only, like any unknown option.
-				for _, id := range []string{string(managedGrowattCANID), "family.unmanaged"} {
+				for _, id := range []string{string(fieldbusStatusIDs()[fieldbusV104]), "family.unmanaged"} {
 					unsupported := *view.Desired
 					unsupported.Drivers = append(append([]portalconfig.Driver(nil), unsupported.Drivers...), portalconfig.Driver{ID: id, Enabled: true})
 					body, err := json.Marshal(unsupported)

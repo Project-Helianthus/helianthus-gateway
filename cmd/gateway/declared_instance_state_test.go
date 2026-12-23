@@ -106,7 +106,7 @@ func TestRuntimeListShowsAcceptedDeclaredInstance(t *testing.T) {
 	t.Run("fixed families", func(t *testing.T) {
 		call, _ := serveDeclaredInstanceTest(t, nil, combinedFieldbusFlags(t, nil)...)
 		list := listDeclaredInstanceTest(t, call)
-		for _, id := range fieldbusStatusIDs {
+		for _, id := range fieldbusStatusIDs() {
 			i := slices.IndexFunc(list.Drivers, func(entry rctlWireDriver) bool { return entry.DriverID == string(id) })
 			if i == -1 || list.Drivers[i].ObservedState != "RUNNING" || list.Drivers[i].Reason != "NONE" {
 				t.Errorf("runtime list missing the running fixed declaration %s", id)
@@ -180,7 +180,9 @@ func serveDeclaredInstanceTest(t *testing.T, unavailable []life.Ref, args ...str
 	service := control.Service()
 	env.waitFor("declaration refusals", func() bool {
 		for _, entry := range service.List().Drivers {
-			if strings.HasPrefix(string(entry.DriverID), "fieldbus.") || strings.HasPrefix(string(entry.DriverID), "host.") {
+			// The instances of the family flags are accepted here and keep running.
+			if id := string(entry.DriverID); !strings.HasPrefix(id, "fieldbus.family.") &&
+				(strings.HasPrefix(id, "fieldbus.") || strings.HasPrefix(id, "host.")) {
 				if entry.ObservedState != drivermanager.ObservedFailed {
 					return false
 				}

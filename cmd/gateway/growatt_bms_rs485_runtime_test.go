@@ -32,14 +32,14 @@ import (
 
 func growattProductionConfig() ebusgateway.GrowattBMSRS485Config {
 	return ebusgateway.GrowattBMSRS485Config{
-		Enabled: true, AssetID: "asset:growatt-bms-a", SourceID: "growatt-bms-a", SourceEpoch: "source-epoch-1", DriverGeneration: 1, UnitID: 7,
+		Enabled: true, AssetID: "asset:growatt-bms-a", UnitID: 7,
 		SerialPath: "/dev/fixture", Baud: 9600, Parity: "even", StopBits: 1,
 		ResponseTimeout: time.Second, MaxResponseDelay: 100 * time.Millisecond, MaxQuiescence: 200 * time.Millisecond,
 	}
 }
 
 // TestH08BatteryRecordCarriesEveryOption varies every connection field of the
-// battery block; the identity fields of the block are not operands.
+// battery block; the asset of the block is not an operand.
 func TestH08BatteryRecordCarriesEveryOption(t *testing.T) {
 	render := func(cfg ebusgateway.GrowattBMSRS485Config) string {
 		t.Helper()

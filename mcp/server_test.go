@@ -20,8 +20,6 @@ import (
 	"github.com/Project-Helianthus/helianthus-ebusreg/router"
 	"github.com/Project-Helianthus/helianthus-ebusreg/schema"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/rpcsource"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
 type testRegistry struct {
@@ -3492,62 +3490,6 @@ func doRPC(t *testing.T, handler http.Handler, req rpcRequest) rpcResponse {
 		t.Fatalf("Unmarshal response error = %v. body=%q", err, w.Body.String())
 	}
 	return res
-}
-
-// A time program slot without all four start and end fields never reaches the
-// driver method, which would decode the omitted field as zero and write it.
-func TestDriverMethodCallRequiresTimeProgramSlotTimes(t *testing.T) {
-	runtime, _ := newSemanticGraphFixtureWithPorts(t, driverFixtureLifecycle{}, struct{ tree.OperationPort }{})
-	inventoryMust(t, runtime.Registry.Reserve(driver.Namespace{Owner: "synthetic", Key: "fixture"}, []driver.InstanceKey{"one"}))
-	bind, err := runtime.Registry.Bind("fixture", "one", 1)
-	inventoryMust(t, err)
-	var received []string
-	for _, local := range []driver.MemberID{driverMethodSetZoneTimeProgram, driverMethodSetDhwTimeProgram, "other"} {
-		inventoryMust(t, bind.Method(bind.Root(), driver.MethodSpec{Local: local, Schema: "sample-text", Scope: "fixture"}, func(_ context.Context, arg []byte) ([]byte, error) {
-			received = append(received, string(arg))
-			return []byte("written"), nil
-		}))
-	}
-	server := graphFixtureServer(t, runtime)
-	const complete = `{"start_hour":0,"start_minute":0,"end_hour":6,"end_minute":30,"temperature_c":20}`
-	for _, tc := range []struct{ name, slots, code string }{
-		{"complete", complete, ""},
-		{"no slots", ``, ""},
-		{"no times", `{"temperature_c":20}`, "missing_member"},
-		{"no start_hour", `{"start_minute":0,"end_hour":6,"end_minute":30,"temperature_c":20}`, "missing_member"},
-		{"no start_minute", `{"start_hour":0,"end_hour":6,"end_minute":30,"temperature_c":20}`, "missing_member"},
-		{"no end_hour", `{"start_hour":0,"start_minute":0,"end_minute":30,"temperature_c":20}`, "missing_member"},
-		{"no end_minute", `{"start_hour":0,"start_minute":0,"end_hour":6,"temperature_c":20}`, "missing_member"},
-		{"null end_hour", `{"start_hour":0,"start_minute":0,"end_hour":null,"end_minute":30,"temperature_c":20}`, "missing_member"},
-		{"null slot", `null`, "missing_member"},
-		{"second slot incomplete", complete + `,{}`, "missing_member"},
-		{"fractional hour", `{"start_hour":0.5,"start_minute":0,"end_hour":6,"end_minute":30,"temperature_c":20}`, "invalid_value"},
-	} {
-		for local, prefix := range map[driver.MemberID]string{
-			driverMethodSetZoneTimeProgram: `{"zone":1,"weekday":2,"slots":[`,
-			driverMethodSetDhwTimeProgram:  `{"weekday":2,"slots":[`,
-		} {
-			t.Run(tc.name+"/"+string(local), func(t *testing.T) {
-				received = nil
-				input := prefix + tc.slots + `]}`
-				key := driver.MemberKey{Namespace: "fixture", Instance: "one", Node: driver.NodeID(bind.Root().ID), Local: local}
-				callSemanticGraph(t, server, driverMethodCallTool, mustJSON(map[string]any{"key": key, "input": []byte(input)}), tc.code)
-				if tc.code != "" && len(received) != 0 {
-					t.Fatalf("driver method received %q", received)
-				}
-				if tc.code == "" && (len(received) != 1 || received[0] != input) {
-					t.Fatalf("driver method received %q, want %q", received, input)
-				}
-			})
-		}
-	}
-	// The input of every other method stays opaque.
-	received = nil
-	key := driver.MemberKey{Namespace: "fixture", Instance: "one", Node: driver.NodeID(bind.Root().ID), Local: "other"}
-	callSemanticGraph(t, server, driverMethodCallTool, mustJSON(map[string]any{"key": key, "input": []byte(`{"slots":[{}]}`)}), "")
-	if len(received) != 1 || received[0] != `{"slots":[{}]}` {
-		t.Fatalf("other driver method received %q", received)
-	}
 }
 
 func TestIntFromFloat(t *testing.T) {

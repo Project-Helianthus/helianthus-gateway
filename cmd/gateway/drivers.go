@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -27,14 +26,6 @@ import (
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 	"golang.org/x/text/unicode/norm"
-)
-
-type fieldbusFamily int
-
-const (
-	fieldbusV104 fieldbusFamily = iota
-	fieldbusPCS
-	fieldbusLINK
 )
 
 var activeHeatingFactory *heating.Factory
@@ -365,98 +356,66 @@ func conflictingHostClaims(planned [][]driver.TransportClaim) []bool {
 	return conflicts
 }
 
-func configuredFieldbusInstances(cfg fieldbusConfig, declared ...fieldbusDeclaration) ([]gatewayHostInstance, []runtimecontrol.DriverID) {
-	v104 := cfg.v104
-	families := [...]struct {
-		enabled  bool
-		active   bool
-		iface    string
-		instance func() (gatewayHostInstance, error)
-	}{
-		fieldbusV104: {v104.Enabled, v104.Interface != "" || v104.StaleAfter != 0, v104.Interface, func() (gatewayHostInstance, error) {
-			return fieldbusHostInstance(v104.Interface, fieldbus.Options{Profile: fieldbus.ProfileV104, CacheAge: v104.StaleAfter})
-		}},
-		fieldbusPCS: {cfg.pcs.Enabled, cfg.pcs != (projectDriverConfig{}), cfg.pcs.Interface, func() (gatewayHostInstance, error) {
-			return projectHostInstance(cfg.pcs, fieldbus.ProfilePCS)
-		}},
-		fieldbusLINK: {cfg.link.Enabled, cfg.link != (projectDriverConfig{}), cfg.link.Interface, func() (gatewayHostInstance, error) {
-			return projectHostInstance(cfg.link, fieldbus.ProfileLINK)
-		}},
+// fieldbusFlagReaders holds, for each flag set, the reader of the startup flags
+// that the CAN driver declared on it.
+var fieldbusFlagReaders sync.Map
+
+// bindFieldbusFlags lets the CAN driver declare its startup flags.
+func bindFieldbusFlags(fs *flag.FlagSet) {
+	fieldbusFlagReaders.Store(fs, fieldbus.NewFactory().BindFlags(fs))
+}
+
+// declaredFieldbusInstances returns the instances that the parsed flags
+// configure, the refused ones included.
+func declaredFieldbusInstances(fs *flag.FlagSet) []fieldbus.FlagInstance {
+	read, ok := fieldbusFlagReaders.Load(fs)
+	if !ok {
+		return nil
 	}
-	useCount := make(map[string]int, len(families)+len(declared))
-	for _, family := range families {
-		if family.enabled {
-			useCount[family.iface]++
-		}
-	}
-	for _, entry := range declared {
-		useCount[entry.iface]++
-	}
+	_, instances := read.(func() (bool, []fieldbus.FlagInstance))()
+	return instances
+}
+
+// configuredFieldbusInstances turns the driver's records into host instances
+// and the status identifiers of the refused ones.
+func configuredFieldbusInstances(records []fieldbus.FlagInstance) ([]gatewayHostInstance, []runtimecontrol.DriverID) {
 	var instances []gatewayHostInstance
-	var refused []runtimecontrol.DriverID
-	profiles := make(map[string]bool, len(families)+len(declared))
-	for i, family := range families {
-		if !family.enabled {
-			if family.active {
-				refused = append(refused, fieldbusStatusIDs[i])
-			}
+	listed := make(map[runtimecontrol.DriverID]bool, len(records))
+	for _, record := range records {
+		if record.Refusal != nil {
 			continue
 		}
-		instance, err := family.instance()
-		if err != nil || useCount[family.iface] > 1 {
-			refused = append(refused, fieldbusStatusIDs[i])
-			continue
+		instance := gatewayHostInstance{
+			Kind: string(fieldbus.Kind), Instance: record.Config.Instance, Enabled: record.Config.Enabled,
+			Transport: record.Config.Transport, Options: record.Config.Options,
+			statusID: fieldbusStatusID(record.Config.Instance, record.Position),
 		}
-		instance.statusID = fieldbusStatusIDs[i]
-		instances = append(instances, instance)
-		profiles[instance.Instance] = true
-	}
-	declaredRefusals := make([]runtimecontrol.DriverID, len(declared))
-	for i, entry := range declared {
-		profile := declaredFieldbusProfile(entry.options)
-		id := declaredFieldbusStatusID(profile, i+1)
-		if useCount[entry.iface] > 1 || profiles[profile] {
-			declaredRefusals[i] = id
-			continue
-		}
-		instance, err := fieldbusHostInstanceRaw(entry.iface, profile, entry.options)
-		if err != nil {
-			declaredRefusals[i] = id
-			continue
-		}
-		instance.statusID = id
-		instances = append(instances, instance)
-		profiles[profile] = true
-	}
-	listed := make(map[runtimecontrol.DriverID]bool, len(instances))
-	for _, instance := range instances {
 		listed[instance.statusID] = true
+		instances = append(instances, instance)
 	}
-	for i, id := range declaredRefusals {
-		if id == "" {
+	var refused []runtimecontrol.DriverID
+	for _, record := range records {
+		if record.Refusal == nil {
 			continue
 		}
+		id := fieldbusStatusID(record.Config.Instance, record.Position)
 		if listed[id] {
-			id = declaredFieldbusStatusID("", i+1)
+			id = fieldbusStatusID("", record.Position)
 		}
 		refused = append(refused, id)
 	}
 	return instances, refused
 }
 
-func declaredFieldbusProfile(options json.RawMessage) string {
-	var identity struct {
-		Profile string `json:"profile"`
-	}
-	if json.Unmarshal(options, &identity) != nil {
-		return ""
-	}
-	return identity.Profile
-}
-
 var fieldbusProfileToken = regexp.MustCompile(`^[a-z0-9]+(?:[.-][a-z0-9]+)*$`)
 
-func declaredFieldbusStatusID(profile string, position int) runtimecontrol.DriverID {
+// fieldbusStatusID names one configured instance in the runtime list. Position
+// is zero for an instance of the family flags and otherwise the place of its
+// entry in the instance list.
+func fieldbusStatusID(profile string, position int) runtimecontrol.DriverID {
+	if position == 0 {
+		return runtimecontrol.DriverID("fieldbus.family." + profile)
+	}
 	if profile == "" {
 		return runtimecontrol.DriverID(fmt.Sprintf("fieldbus.entry.%d", position))
 	}
@@ -465,111 +424,6 @@ func declaredFieldbusStatusID(profile string, position int) runtimecontrol.Drive
 		return runtimecontrol.DriverID(id)
 	}
 	return runtimecontrol.DriverID(fmt.Sprintf("fieldbus.invalid.%x", sha256.Sum256([]byte(profile))))
-}
-
-func fieldbusHostInstance(iface string, options fieldbus.Options) (gatewayHostInstance, error) {
-	raw, err := json.Marshal(options)
-	if err != nil {
-		return gatewayHostInstance{}, err
-	}
-	return fieldbusHostInstanceRaw(iface, string(options.Profile), raw)
-}
-
-func fieldbusHostInstanceRaw(iface, profile string, options json.RawMessage) (gatewayHostInstance, error) {
-	transport, err := json.Marshal(fieldbus.TransportConfig{Interface: iface})
-	if err != nil {
-		return gatewayHostInstance{}, err
-	}
-	parsed, err := fieldbus.ParseConfig(transport, options)
-	if err != nil {
-		return gatewayHostInstance{}, err
-	}
-	if err := parsed.RequireResolvedSelections(); err != nil {
-		return gatewayHostInstance{}, err
-	}
-	if profile == "" {
-		return gatewayHostInstance{}, errors.New("fieldbus options require a profile")
-	}
-	return gatewayHostInstance{
-		Kind: string(fieldbus.Kind), Instance: profile, Enabled: true,
-		Transport: transport, Options: options,
-	}, nil
-}
-
-func projectHostInstance(cfg projectDriverConfig, profile fieldbus.Profile) (gatewayHostInstance, error) {
-	flavor, err := cfg.selectionFlavor()
-	if err != nil {
-		return gatewayHostInstance{}, err
-	}
-	contexts, err := parseProjectContexts(cfg.Context)
-	if err != nil {
-		return gatewayHostInstance{}, err
-	}
-
-	options := fieldbus.Options{Profile: profile, CacheAge: cfg.StaleAfter}
-	if profile == fieldbus.ProfileLINK {
-		if cfg.NativeContract != "" || cfg.Scope != "local" {
-			return gatewayHostInstance{}, errors.New("LINK requires local scope and per-source contract")
-		}
-		options.Sources, err = fieldbus.ParseLINKSourceSelectors(cfg.SourceSelectors, cfg.ProjectCode, cfg.Release)
-		if err != nil {
-			return gatewayHostInstance{}, err
-		}
-		if len(options.Sources) != len(contexts) {
-			return gatewayHostInstance{}, errors.New("one explicit context per selection required")
-		}
-		for i := range options.Sources {
-			entry, route := &options.Sources[i], contexts[i]
-			if route.Source != entry.Source {
-				return gatewayHostInstance{}, fmt.Errorf("context[%d].source must match ordered selection", i)
-			}
-			if route.Destination != 244 && route.Destination != 245 {
-				return gatewayHostInstance{}, errors.New("invalid LINK context")
-			}
-			entry.PCSFlavor, entry.Direction = flavor, "module-to-coordinator"
-			entry.Scope, entry.Bank = cfg.Scope, cfg.Bank
-			entry.Endpoint, entry.Group, entry.Slot, entry.Epoch = route.Endpoint, route.Group, route.Slot, route.Epoch
-			entry.RouteSet, entry.Destination = true, route.Destination
-		}
-	} else {
-		if cfg.SourceSelectors != "" {
-			return gatewayHostInstance{}, errors.New("PCS cannot contain LINK source selectors")
-		}
-		route := contexts[0]
-		options.PCS = &fieldbus.PCSSelection{
-			Flavor: flavor, ProjectCode: cfg.ProjectCode, Release: cfg.Release, Choice: cfg.NativeContract,
-			Direction: "bms-to-pcs", Scope: cfg.Scope, Bank: cfg.Bank,
-			Endpoint: route.Endpoint, Group: route.Group, Slot: route.Slot, Epoch: route.Epoch,
-			RouteSet: true, Source: route.Source, Destination: route.Destination,
-		}
-	}
-	assertions := make([]associationAssertions, len(contexts))
-	for i, route := range contexts {
-		assertions[i] = route.associationAssertions
-	}
-	options.Context, err = json.Marshal(assertions)
-	if err != nil {
-		return gatewayHostInstance{}, err
-	}
-	return fieldbusHostInstance(cfg.Interface, options)
-}
-
-func (c projectDriverConfig) selectionFlavor() (string, error) {
-	flavor := ""
-	switch c.NativeProfile {
-	case "standard":
-		flavor = "pcs-standard"
-	case "extended19":
-		flavor = "pcs-extended19"
-	case "parallel":
-		flavor = "pcs-parallel"
-	default:
-		return "", errors.New("explicit native-profile standard, extended19 or parallel required")
-	}
-	if (flavor == "pcs-parallel" && c.Bank != "parallel") || (flavor != "pcs-parallel" && c.Bank != "ordinary") {
-		return "", errors.New("explicit matching bank required")
-	}
-	return flavor, nil
 }
 
 type heatingRuntimeState struct{ manager *runtimestate.Manager }

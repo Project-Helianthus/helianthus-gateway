@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"go/ast"
 	"go/token"
 	"net/http"
@@ -558,22 +559,22 @@ func TestM06FailedHostStartThenShutdownKeepsSiblingsRunning(t *testing.T) {
 	}
 }
 
-// TestManagedSidecarRegistersGrowattCANContractNames checks the boundary
+// TestManagedSidecarRegistersFieldbusContractNames checks the boundary
 // between the configured host instances and the retained sidecar registry.
-func TestManagedSidecarRegistersGrowattCANContractNames(t *testing.T) {
-	cfg := parseGatewayFlags(t, combinedFieldbusFlags(t, nil)...)
+func TestManagedSidecarRegistersFieldbusContractNames(t *testing.T) {
+	cfg := useGatewayFlags(t, combinedFieldbusFlags(t, nil)...)
 	sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), "", nil, nil)
 	for _, d := range sidecars.registry.List().Drivers {
 		if strings.HasPrefix(d.NativeContract.Contract, "CX") {
 			t.Errorf("%s registers a work-item contract name %q", d.DriverID, d.NativeContract.Contract)
 		}
-		for _, id := range fieldbusStatusIDs {
+		for _, id := range fieldbusStatusIDs() {
 			if d.DriverID == id {
 				t.Errorf("old sidecar registered: %s", d.DriverID)
 			}
 		}
 	}
-	instances, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg))
+	instances, refused := configuredFieldbusInstances(declaredFieldbusInstances(flag.CommandLine))
 	if len(refused) != 0 || len(instances) != 3 {
 		t.Fatalf("host instances = %v, refusals = %v", instances, refused)
 	}

@@ -301,7 +301,7 @@ func TestOtherDeclaredInstancesAnswerAsBefore(t *testing.T) {
 	f.control.service = service
 	otherKind := life.Ref{Driver: "fieldbus", Instance: f.ref.Instance}
 	otherKey := life.Ref{Driver: f.ref.Driver, Instance: "other"}
-	otherKindID, otherKeyID := fieldbusStatusIDs[0], declaredHostStatusID(otherKey)
+	otherKindID, otherKeyID := fieldbusStatusIDs()[0], declaredHostStatusID(otherKey)
 	f.host.declarations.refs[otherKindID] = otherKind
 	f.host.declarations.refs[otherKeyID] = otherKey
 	f.statuses[f.ref] = life.Status{DesiredRevision: 10, ObservedState: life.ObservedRunning}

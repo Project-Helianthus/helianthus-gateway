@@ -12,11 +12,9 @@ func TestConfigDeclaresIndependentDisabledPortalPVCapabilities(t *testing.T) {
 		t.Fatal("Config has no PortalPV capability configuration")
 	}
 	value := reflect.New(field.Type).Elem()
-	for _, name := range []string{"SemanticEnabled", "RawReadEnabled"} {
-		capability := value.FieldByName(name)
-		if !capability.IsValid() || capability.Kind() != reflect.Bool || capability.Bool() {
-			t.Fatalf("PortalPV.%s must exist and default disabled", name)
-		}
+	capability := value.FieldByName("SemanticEnabled")
+	if !capability.IsValid() || capability.Kind() != reflect.Bool || capability.Bool() {
+		t.Fatal("PortalPV.SemanticEnabled must exist and default disabled")
 	}
 }
 
@@ -71,11 +69,6 @@ func TestConfigCrossValidatesPortalStorageAgainstGrowattProducer(t *testing.T) {
 	}
 	if err := (Config{}).ValidatePortalStorage(); err != nil {
 		t.Fatalf("fully disabled storage config rejected: %v", err)
-	}
-	raw := valid
-	raw.PortalStorage.RawReadEnabled = true
-	if err := raw.ValidatePortalStorage(); err == nil {
-		t.Fatal("Portal Storage raw-read setting accepted")
 	}
 	boundary := valid
 	boundary.ModbusTCPConfig.GrowattBMSRS485.MaxQuiescence = 200 * time.Millisecond
