@@ -67,8 +67,8 @@ func TestF19d_EscapeDecodedAA_TreatedAsData(t *testing.T) {
 	escapes := make([]bool, len(wire))
 	escapes[6] = true
 	// If CRC happens to also be 0xAA, mark it too; otherwise leave
-	// false (the byte isn't a SYN candidate so the flag doesn't
-	// matter for this test).
+	// false (the byte isn't a SYN candidate so the flag has no
+	// effect in this test).
 	if wire[8] == 0xAA {
 		escapes[8] = true
 	}
@@ -318,7 +318,7 @@ func TestF19d_BufferCascade_Eliminated(t *testing.T) {
 
 // TestF19d_F18_RegressionGuard pins that F-19d's wasEscaped plumbing
 // is contained to the passive reconstructor path. F-18's
-// echo-passthrough lives in the active mux (internal/adaptermux),
+// echo-passthrough lives in the active mux (adaptermux),
 // not the passive tap, so it cannot interact with the WasEscaped
 // flag. This test verifies the structural separation: the F-19d
 // signature changes do not leak into PassiveEvent fields the
@@ -329,7 +329,7 @@ func TestF19d_F18_RegressionGuard(t *testing.T) {
 
 	// The new field WasEscaped exists on PassiveTapEvent (the type
 	// the passive reconstructor consumes). The active mux's
-	// PassiveEvent (in internal/adaptermux/mux.go) is a different
+	// PassiveEvent (in adaptermux/mux.go) is a different
 	// type defined in a different package — F-19d does not touch
 	// it. This test pins that PassiveTapEvent's WasEscaped field
 	// can be set without affecting any other behavior.

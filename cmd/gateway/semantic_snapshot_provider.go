@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"time"
 
-	gatewaycore "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticview"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
@@ -21,9 +20,6 @@ type hubSemanticSnapshotProvider struct {
 	hub semanticHubCapture
 	now func() time.Time
 }
-
-var _ graphql.SemanticSnapshotProvider = (*hubSemanticSnapshotProvider)(nil)
-var _ mcp.SemanticSnapshotProvider = (*hubSemanticSnapshotProvider)(nil)
 
 func newGatewaySemanticSnapshotProvider(control *gatewayRuntimeControl) *hubSemanticSnapshotProvider {
 	provider := &hubSemanticSnapshotProvider{now: time.Now}
@@ -51,10 +47,12 @@ func (p *hubSemanticSnapshotProvider) Capture(ctx context.Context, ids []semreg.
 
 // The ordinary HTTP composition installs the same adapter on both surfaces,
 // before either handler can serve requests. Each surface captures once per read.
-func newHTTPControlPlaneSemanticHandlers(gateway *gatewaycore.Gateway, builder *graphql.Builder, broadcast *graphql.BroadcastHub, provider *hubSemanticSnapshotProvider) (http.Handler, http.Handler, http.Handler, *mcp.Server, error) {
-	builder.SetSemanticSnapshotProvider(provider)
+// The adapter also reads the assets of hosted drivers.
+func newHTTPControlPlaneSemanticHandlers(builder *graphql.Builder, broadcast *graphql.BroadcastHub, provider *hubSemanticSnapshotProvider) (http.Handler, http.Handler, http.Handler, *mcp.Server, error) {
+	snapshots := (*hostSemanticSnapshotProvider)(provider)
+	builder.SetSemanticSnapshotProvider(snapshots)
 	status := composedReaderStatus()
-	readers := readersForGateway(gateway, status)
+	readers := heatingReaders(status)
 	query, snapshot, subscription, err := newHTTPControlPlaneGraphQLHandlers(builder, broadcast, readers)
 	if err != nil {
 		return nil, nil, nil, nil, err
@@ -65,16 +63,12 @@ func newHTTPControlPlaneSemanticHandlers(gateway *gatewaycore.Gateway, builder *
 		return nil, nil, nil, nil, err
 	}
 	server.SetReaderSource(readers)
-	if err := mcp.RegisterSemanticSnapshotTool(server, provider); err != nil {
+	if err := mcp.RegisterSemanticSnapshotTool(server, snapshots); err != nil {
 		return nil, nil, nil, nil, err
 	}
 	return query, snapshot, subscription, server, nil
 }
 
-func readersForGateway(gateway *gatewaycore.Gateway, status *adapterInstanceStatus) currentReaders {
-	factory := heatingFactory()
-	if gateway == nil {
-		return gatewayReaders(nil, nil, status, factory)
-	}
-	return gatewayReaders(gateway.Registry, gateway.Router, status, factory)
+func heatingReaders(status *adapterInstanceStatus) currentReaders {
+	return gatewayReaders(status, heatingFactory())
 }

@@ -679,7 +679,7 @@ func TestSemanticGraphComposedHostParity(t *testing.T) {
 	first := surfaceCaptureStable(t, opened, dir)
 	surfaceRequireResources(t, first)
 
-	gw, builder, hub := composedSurfaceHTTPParts()
+	_, builder, hub := composedSurfaceHTTPParts()
 	cfg := ebusgateway.DefaultConfig()
 	cfg.HTTPAddr = "127.0.0.1:0"
 	cfg.MDNSAdvertise = false
@@ -689,8 +689,8 @@ func TestSemanticGraphComposedHostParity(t *testing.T) {
 	cfg.GraphQLPath = "/graphql"
 	cfg.MCPPath = "/mcp"
 	cfg.MetricsPath = "/metrics"
-	server, advertiser, err := startHTTPServer(context.Background(), cfg, gw, builder, hub,
-		nil, nil, nil, nil, source, nil, nil, ebusgateway.NewBusObservabilityStore(cfg), nil, http.NotFoundHandler(), nil, nil, nil, gatewayBuildInfo{ReleaseVersion: "0.0.0-fixture"}, nil, nil, nil)
+	server, advertiser, err := startHTTPServer(context.Background(), cfg, builder, hub,
+		nil, nil, source, nil, nil, newSyntheticHostStore(cfg), nil, nil, nil, nil, nil, gatewayBuildInfo{ReleaseVersion: "0.0.0-fixture"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -765,8 +765,8 @@ func TestSemanticGraphReturnedPinAcrossSurfaces(t *testing.T) {
 	bindGatewayComposedSurfaces(opened, nil)
 	t.Cleanup(resetGatewayComposedSurfaces)
 
-	gateway, builder, hub := composedSurfaceHTTPParts()
-	query, snapshot, subscription, server, err := newHTTPControlPlaneSemanticHandlers(gateway, builder, hub, nil)
+	_, builder, hub := composedSurfaceHTTPParts()
+	query, snapshot, subscription, server, err := newHTTPControlPlaneSemanticHandlers(builder, hub, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -777,7 +777,7 @@ func TestSemanticGraphReturnedPinAcrossSurfaces(t *testing.T) {
 	cfg.GraphQLPath, cfg.MCPPath = "/graphql", "/mcp"
 	mux := http.NewServeMux()
 	registerHTTPControlPlaneCoreRoutes(mux, newHTTPControlPlaneRoutePlan(cfg, false), cfg.DumpOutputDir,
-		nil, query, snapshot, subscription, server, http.NotFoundHandler())
+		nil, query, snapshot, subscription, server)
 	allowed := map[string]struct{}{"asset:installation": {}}
 	for _, instance := range surfaceHostInstances() {
 		allowed[string(gatewayInstanceAsset(surfaceDriverKind, driver.InstanceKey(instance.Instance)))] = struct{}{}
@@ -1586,5 +1586,126 @@ func TestGatewayGraphScopeDropsUnpublishedAssetsAndOmissions(t *testing.T) {
 	}
 	if filteredLens.Cut.Completeness != graph.CutPartial || filteredLens.Resources == nil || filteredLens.Cut.Members == nil {
 		t.Fatalf("filtered lens shape: %+v", filteredLens.Cut)
+	}
+}
+
+// manyFactsDriver publishes one asset with more observed facts than the default
+// reservation of the kernel holds: every fact of manyFacts for each pack.
+type manyFactsDriver struct {
+	*surfaceDriverFactory
+	packs int
+}
+
+var manyFacts = []struct{ id, unit string }{
+	{"storage.state.soc", "unit.ratio"}, {"storage.pack.voltage", "unit.volt"}, {"storage.pack.current", "unit.ampere"}, {"storage.temperature.pack", "unit.kelvin"},
+}
+
+// manyFactValue is a different canonical coefficient for every fact.
+func manyFactValue(pack, fact int) int { return 100*pack + 10*fact + 1 }
+
+func (d *manyFactsDriver) Construct(context.Context, driver.InstancePlan) (driver.Instance, error) {
+	return &manyFactsInstance{drivers: d}, nil
+}
+
+type manyFactsInstance struct {
+	surfaceInstance
+	drivers *manyFactsDriver
+}
+
+func (i *manyFactsInstance) Start(ctx context.Context, session driver.Session) error {
+	err := i.drivers.publishFacts(ctx, session)
+	if err != nil {
+		i.drivers.fail(err)
+	}
+	return err
+}
+
+func (d *manyFactsDriver) publishFacts(ctx context.Context, session driver.Session) error {
+	tx, err := session.Publisher().Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Abort(ctx) }()
+	basis := []semreg.EvidenceRef{surfaceEvidence("many")}
+	now := time.Now()
+	batch := semreg.PublicationBatch{
+		SourceUpserts: []semreg.SourceDescriptor{{ProtocolID: "protocol.test", ProfileID: "profile.test", ProfileVersion: "1", RegistryEvidence: basis[0],
+			StartedAt: surfaceTime(now.Add(-time.Second)), State: semreg.SourceCurrent, Revision: "1"}},
+	}
+	epoch, generation, source := semreg.SourceEpochID("placeholder"), semreg.Uint64("1"), semreg.SourceID("placeholder")
+	wall, mono := surfaceTime(now), semreg.MonotonicPoint{ClockEpochID: "clock:many", Nanoseconds: "1"}
+	for n := range d.packs {
+		slot := fmt.Sprintf("pack-%03d", n)
+		pack := semreg.ResourceID("resource:many:" + slot)
+		text, binding := string(pack), semreg.NativeBindingID("binding:many:"+slot)
+		batch.BindingUpserts = append(batch.BindingUpserts, semreg.NativeBinding{BindingID: binding, NativeResource: surfaceEvidence(slot), State: semreg.BindingCurrent, Revision: "1"})
+		batch.IdentityLinkUpserts = append(batch.IdentityLinkUpserts, semreg.IdentityLink{BindingID: binding, Resource: &pack, State: semreg.LinkQualified, Basis: basis, Revision: "1"})
+		batch.ResourceUpserts = append(batch.ResourceUpserts, semreg.Resource{ResourceID: pack, Kind: "resource.battery_pack", State: semreg.ResourceCurrent, Revision: "1",
+			Anchor: semreg.ResourceAnchor{Class: semreg.AnchorEquipment, Basis: semreg.AnchorOperatorSlot, Slot: &slot, Evidence: basis},
+			Origin: semreg.OriginRef{Kind: semreg.OriginOperator, OriginID: semreg.OriginID("origin:operator:" + slot), Evidence: basis}})
+		for index, fact := range manyFacts {
+			name := slot + ":" + fact.id
+			batch.FactUpserts = append(batch.FactUpserts, semreg.FactCandidate{
+				CandidateID: semreg.CandidateID("candidate:many:" + name), Revision: "1",
+				Value: &semreg.Value{Kind: semreg.ValueQuantity, Quantity: &semreg.Quantity{Number: semreg.Decimal{Coefficient: strconv.Itoa(manyFactValue(n, index)), Exponent10: -4}, Unit: semreg.DefinitionID(fact.unit)}},
+				Key: semreg.FactKey{PackID: "helianthus.pack.storage", PackVersion: semreg.SemanticVersion(hostStoragePack.Version), FactID: semreg.DefinitionID(fact.id),
+					Dimensions: []semreg.Dimension{{ID: "storage.dimension.pack", Value: semreg.Value{Kind: semreg.ValueText, Text: &text}}}},
+				Quality: semreg.Quality{Assertion: semreg.AssertionObserved, Qualification: semreg.QualificationQualified, Promotion: semreg.PromotionPromoted,
+					Validity: semreg.ValidityGood, Availability: semreg.AvailabilityAvailable, Freshness: semreg.FreshnessFresh, Reasons: []semreg.DefinitionID{}},
+				Times:           semreg.Times{ReceivedAt: wall, ReceiptMonotonic: mono, EvaluatedAt: wall, EvaluateMonotonic: mono},
+				FreshnessPolicy: semreg.FreshnessPolicy{PolicyID: "policy:many", Version: "1.0.0", FreshForNS: "60000000000", RetainForNS: "120000000000", MaxWallUncertaintyNS: "0"},
+				BindingID:       &binding, SourceEpochID: &epoch, DriverGeneration: &generation, Evidence: basis,
+				Origin: semreg.OriginRef{OriginID: semreg.OriginID("origin:many:" + name), Kind: semreg.OriginNativeObservation, SourceID: &source, SourceEpochID: &epoch, BindingID: &binding, Evidence: basis},
+			})
+		}
+	}
+	slices.SortFunc(batch.FactUpserts, func(a, b semreg.FactCandidate) int { return cmp.Compare(a.CandidateID, b.CandidateID) })
+	if err := tx.Stage(batch); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// TestGatewayHostHoldsAnAssetWithManyFacts opens the gateway's own host
+// configuration. The kernel's default reservation is 40 observations for an
+// asset; an installation with a larger asset must keep every fact.
+func TestGatewayHostHoldsAnAssetWithManyFacts(t *testing.T) {
+	const packs = 30
+	drivers := &manyFactsDriver{newSurfaceDriverFactory(false), packs}
+	opened := openPlannedHostForTest(t, []gatewayHostInstance{{Kind: string(surfaceDriverKind), Instance: "many", Enabled: true}}, drivers)
+	if err := opened.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var readErr error
+	read := func() map[string]string {
+		var currents []hostSemanticCurrent
+		currents, readErr = hostSemanticCurrents(context.Background(), opened.site.Tree(), hostStoragePack, time.Now)
+		if len(currents) == 0 {
+			return nil
+		}
+		values := map[string]string{}
+		for _, envelope := range currents[0].Snapshot.Facts {
+			values[*envelope.Key.Dimensions[0].Value.Text+" "+string(envelope.Key.FactID)] = string(envelope.Candidates[0].Value.Quantity.Number.Coefficient)
+		}
+		return values
+	}
+	deadline := time.Now().Add(8 * time.Second)
+	for len(read()) == 0 && drivers.failure() == nil && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := drivers.failure(); err != nil {
+		t.Fatalf("the publication of %d facts is refused: %v", packs*len(manyFacts), err)
+	}
+	held := read()
+	for n := range packs {
+		for index, fact := range manyFacts {
+			name := fmt.Sprintf("resource:many:pack-%03d %s", n, fact.id)
+			if got := held[name]; got != strconv.Itoa(manyFactValue(n, index)) {
+				t.Fatalf("%s = %q; %d facts are held: %v", name, got, len(held), readErr)
+			}
+		}
+	}
+	if len(held) != 120 {
+		t.Fatalf("%d facts are held", len(held))
 	}
 }

@@ -7,8 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/Project-Helianthus/helianthus-gateway/internal/adaptermux/ptytest"
 )
 
 // Kills: a classification by path prefix alone, which would leave a character
@@ -19,9 +17,8 @@ func TestNormalizeTransportConfig_ClassifiesByFileTypeOutsideDev(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	pair := ptytest.Open(t)
 	link := filepath.Join(dir, "adapter")
-	if err := os.Symlink(pair.DevicePath, link); err != nil {
+	if err := os.Symlink(os.DevNull, link); err != nil {
 		t.Fatal(err)
 	}
 	socket := filepath.Join(dir, "sock")

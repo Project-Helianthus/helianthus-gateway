@@ -37,7 +37,7 @@ jobs:
           clean: true
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version: '1.27.4'
           # The persistent runner keeps its module directory; restoring the
           # setup-go cache over it only adds tar conflicts and minutes.
           # Hosted runners start empty and keep the cache.
@@ -67,7 +67,7 @@ jobs:
       - uses: actions/setup-go@v5
         id: go
         with:
-          go-version: '1.22'
+          go-version: '1.27.4'
           # setup-go keys its cache on go.sum alone, shared with every job.
           # This race leg keeps its own cache in the next step.
           cache: false
@@ -106,10 +106,8 @@ jobs:
       - run: GOMODCACHE="$(go env GOMODCACHE)" python3 scripts/check_no_matter_profile.py
       - name: SemReg PV public integration
         run: GOWORK=off go test -race -count=1 ./m2mgraphql ./portal ./cmd/gateway -run 'TestSemanticPV|TestPortalPV|TestM2MGraphQLRuntime'
-      - run: python3 scripts/passive_canary_verifier_test.py
       - run: python3 scripts/source_selection_m4_gate_test.py
       - run: python3 scripts/transport_gate_test.py
-      - run: python3 scripts/passive_smoke_gate_test.py
       - run: python3 scripts/check_python_lint.py
       - run: python3 -m unittest discover -s tests -p test_python_lint.py -v
       - run: python3 -m unittest discover -s tests -p test_changelog_fragments.py -v
@@ -139,7 +137,7 @@ jobs:
       - uses: actions/setup-go@v5
         id: go
         with:
-          go-version: '1.22'
+          go-version: '1.27.4'
           # setup-go keys its cache on go.sum alone, shared with every job.
           # This race leg keeps its own cache in the next step.
           cache: false
@@ -263,7 +261,7 @@ jobs:
         run: python3 scripts/changelog_fragments.py check --require-new --base "$PR_BASE" --head "$PR_HEAD"
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version: '1.27.4'
           # The persistent runner keeps its module directory; restoring the
           # setup-go cache over it only adds tar conflicts and minutes.
           # Hosted runners start empty and keep the cache.
@@ -283,7 +281,7 @@ jobs:
         id: lint
         with:
           # Keep in sync with GOLANGCI_LINT_EXPECTED_VERSION in scripts/ci_local.sh.
-          version: v2.11.4
+          version: v2.15.0
           install-mode: binary
           # Shared restored caches can lose staticcheck's noreturn facts on
           # persistent runners. Hosted runners retain the action cache.

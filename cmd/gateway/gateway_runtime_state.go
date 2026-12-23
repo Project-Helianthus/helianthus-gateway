@@ -7,9 +7,9 @@ import (
 	"log"
 	"runtime/debug"
 	"sort"
-	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
@@ -55,18 +55,66 @@ func loadGatewayRuntimeState(ctx context.Context, cfg ebusgateway.Config, buildI
 	return mgr, state, identityErr
 }
 
-func projectGatewayReadiness(ebusProxyReadiness func() string, snapshot eebusRuntimeLifecycleSnapshot) portal.RuntimeReadiness {
-	eebusReadiness := eebusReadinessWithOperatorEndpoint(eebusReadinessForLifecycle(snapshot))
-	proxyReadiness := ebusProxyReadinessDisabled
+// hasPeerInstance reports whether the host owns the peer instance.
+func (opened *gatewayHost) hasPeerInstance() bool {
+	if opened == nil || opened.declarations == nil {
+		return false
+	}
+	_, owned := opened.declarations.refs[peerStatusID]
+	return owned
+}
+
+// peerInstanceStatus reads the peer instance from its owner: the host, or the
+// control service when the gateway refused the configuration of the instance.
+func (shell *gatewayProcessShell) peerInstanceStatus() (runtimecontrol.DriverStatus, bool) {
+	if shell.semregHost.hasPeerInstance() {
+		declarations := shell.semregHost.declarations
+		return declarations.status(peerStatusID, declarations.refs[peerStatusID], 0), true
+	}
+	if service := shell.control.Service(); service != nil {
+		status, err := service.Get(peerStatusID)
+		return status, err == nil
+	}
+	return runtimecontrol.DriverStatus{}, false
+}
+
+// peerStatus is peerInstanceStatus for the process surfaces. An instance that
+// nothing owns, because the host did not open, is not running.
+func (shell *gatewayProcessShell) peerStatus() runtimecontrol.DriverStatus {
+	if status, ok := shell.peerInstanceStatus(); ok {
+		return status
+	}
+	return runtimecontrol.DriverStatus{DriverID: peerStatusID, Enabled: activePeer.enabled(), ObservedState: drivermanager.ObservedFailed}
+}
+
+// peerReadiness maps the status of the peer instance to the readiness and the
+// degraded reason that the Portal shows.
+func peerReadiness(status runtimecontrol.DriverStatus) (string, string) {
+	switch {
+	case !status.Enabled:
+		return "DISABLED", ""
+	case status.ObservedState == drivermanager.ObservedStarting:
+		return "STARTING", ""
+	case status.ObservedState == drivermanager.ObservedRunning:
+		return "READY", ""
+	case status.Reason == drivermanager.ReasonConfigInvalid:
+		return "DEGRADED", "CONFIGURATION_INVALID"
+	default:
+		return "DEGRADED", "UNKNOWN_STARTUP_FAILURE"
+	}
+}
+
+func projectGatewayReadiness(ebusProxyReadiness func() string, peer runtimecontrol.DriverStatus) portal.RuntimeReadiness {
+	peerState, peerReason := peerReadiness(peer)
+	proxyReadiness := "DISABLED"
 	if ebusProxyReadiness != nil {
 		proxyReadiness = ebusProxyReadiness()
 	}
 	return portal.RuntimeReadiness{
-		ProcessReadiness:    string(eebusReadiness.ProcessReadiness),
-		HTTPReadiness:       "READY",
-		ProxyReadiness:      proxyReadiness,
-		EEBusReadiness:      string(eebusReadiness.EEBusReadiness),
-		EEBusDegradedReason: string(eebusReadiness.EEBusDegradedReason),
+		ProcessReadiness: "READY",
+		HTTPReadiness:    "READY",
+		ProxyReadiness:   proxyReadiness,
+		Driver:           portal.DriverReadiness{Key: peerReadinessKey, State: peerState, DegradedReason: peerReason},
 	}
 }
 
@@ -240,24 +288,17 @@ var errLifecycleOnlyRecoveryMaterial = errors.New("runtime control: committed re
 
 // controlRecovery is the D5 RecoveryAdapter of the gateway composition. It
 // runs inside the service's recovery step, before any reconciler or executor
-// call, and orders the two pre-admission duties of every driver:
+// call. It restores committed D5 material through the managed adapter (inner,
+// for example a Recorder over managed semantic assets) when one is configured;
+// with no managed adapter, committed material has no owner and fails exactly
+// the drivers it names closed, unchanged.
 //
-//  1. restore committed D5 material first: through the managed adapter
-//     (inner, for example a Recorder over managed semantic assets) when one
-//     is configured; with no managed adapter, committed material has no
-//     owner and fails exactly the drivers it names closed, unchanged;
-//  2. then prepare each driver that restoration did not withhold: for the
-//     asset-free ebus.primary source this is the inert hub admission with an
-//     empty, complete epoch barrier, also when desired state is STOPPED.
-//
-// A failed restoration or preparation is reported as a scoped restore
-// failure, so the service withholds only the named drivers (FAILED until an
+// A failed restoration is reported as a scoped restore failure, so the service withholds only the named drivers (FAILED until an
 // explicit repair) and every other driver keeps running. Secure delegates to
 // the managed adapter; lifecycle-only transitions retain nothing new.
 type controlRecovery struct {
 	inner   runtimecontrol.RecoveryAdapter
 	drivers []runtimecontrol.DriverID
-	prepare map[runtimecontrol.DriverID]func(context.Context) error
 	// withheld names drivers the Portal record withholds. They are failed
 	// closed here, whatever their durable intent, so a retained STOPPED
 	// intent cannot present them as merely stopped.
@@ -281,7 +322,7 @@ func (r *controlRecovery) Restore(ctx context.Context, material *runtimecontrol.
 		restoreErr = errLifecycleOnlyRecoveryMaterial
 		r.block(blocked, restoreErr, material.DriverIDs)
 	}
-	return r.finish(ctx, blocked, restoreErr)
+	return r.finish(blocked, restoreErr)
 }
 
 func (r *controlRecovery) RestoreEmpty(ctx context.Context) error {
@@ -291,7 +332,7 @@ func (r *controlRecovery) RestoreEmpty(ctx context.Context) error {
 		restoreErr = empty.RestoreEmpty(ctx)
 		r.block(blocked, restoreErr, nil)
 	}
-	return r.finish(ctx, blocked, restoreErr)
+	return r.finish(blocked, restoreErr)
 }
 
 // block marks the drivers a restoration failure withholds: the drivers a
@@ -312,22 +353,12 @@ func (r *controlRecovery) block(blocked map[runtimecontrol.DriverID]bool, err er
 	}
 }
 
-func (r *controlRecovery) finish(ctx context.Context, blocked map[runtimecontrol.DriverID]bool, restoreErr error) error {
-	var prepErrs []error
-	for _, id := range r.drivers {
-		prepare := r.prepare[id]
-		if blocked[id] || prepare == nil {
-			continue
-		}
-		if err := prepare(ctx); err != nil {
-			blocked[id] = true
-			prepErrs = append(prepErrs, fmt.Errorf("%s: %w", id, err))
-		}
-	}
+func (r *controlRecovery) finish(blocked map[runtimecontrol.DriverID]bool, restoreErr error) error {
+	var withheldErrs []error
 	for id, err := range r.withheld {
 		if !blocked[id] {
 			blocked[id] = true
-			prepErrs = append(prepErrs, fmt.Errorf("%s: %w", id, err))
+			withheldErrs = append(withheldErrs, fmt.Errorf("%s: %w", id, err))
 		}
 	}
 	if len(blocked) == 0 {
@@ -338,7 +369,7 @@ func (r *controlRecovery) finish(ctx context.Context, blocked map[runtimecontrol
 		failed = append(failed, id)
 	}
 	sort.Slice(failed, func(i, j int) bool { return failed[i] < failed[j] })
-	return &runtimecontrol.RestoreError{Drivers: failed, Err: errors.Join(append([]error{restoreErr}, prepErrs...)...)}
+	return &runtimecontrol.RestoreError{Drivers: failed, Err: errors.Join(append([]error{restoreErr}, withheldErrs...)...)}
 }
 
 func (r *controlRecovery) Secure(ctx context.Context, id runtimecontrol.DriverID, terminal runtimecontrol.Transition) (*runtimecontrol.RecoveryMaterial, error) {
@@ -377,7 +408,7 @@ func ebusPrimarySourceID(instanceGUID string) (runtimecontrol.SourceID, error) {
 	if err != nil || guid == "" {
 		return "", errPrimarySourceIdentityUnavailable
 	}
-	id, err := semhub.NativeID(semhub.KindSource, "ebus", primaryEBusDriverID, guid)
+	id, err := semhub.NativeID(semhub.KindSource, "ebus", primaryHeatingDriverID, guid)
 	if err != nil {
 		return "", fmt.Errorf("ebus.primary source identity: %w", err)
 	}
@@ -448,22 +479,4 @@ func knownRuntimeMembers(manager *runtimestate.Manager) []runtimestate.KnownBusM
 		return nil
 	}
 	return current.KnownBusMembers
-}
-
-func recordAdmittedSourceInRuntimeState(
-	mgr *runtimestate.Manager,
-	admittedSource byte,
-	companion byte,
-	selectionMethod runtimestate.SelectionMethod,
-	hasCompanion bool,
-) {
-	self := runtimestate.Self{
-		LastAdmittedSource: admittedSource,
-		LastAdmittedAt:     time.Now().UTC(),
-		SelectionMethod:    selectionMethod,
-	}
-	if hasCompanion {
-		self.CompanionTarget = &companion
-	}
-	mgr.UpdateSelf(self)
 }

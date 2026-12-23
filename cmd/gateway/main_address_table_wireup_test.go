@@ -30,8 +30,8 @@ func TestRun_AddressTableInserterWiresThroughPassiveReconstructor(t *testing.T) 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	startHTTPServerFn = func(_ context.Context, _ ebusgateway.Config, gateway *ebusgateway.Gateway, _ *graphql.Builder, _ *graphql.BroadcastHub, _ graphql.SemanticProvider, _ mcp.ScheduleWriter, _ mcp.ConfigWriter, store *ebusgateway.BusObservabilityStore, _ *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
-		if gateway != nil || store == nil || !store.HasOwnedBusSource() {
+	startHTTPServerFn = func(_ context.Context, _ ebusgateway.Config, _ *graphql.Builder, _ *graphql.BroadcastHub, _ graphql.SemanticProvider, _ mcp.ScheduleWriter, _ mcp.ConfigWriter, store *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
+		if store == nil {
 			t.Fatal("HTTP did not receive the instance-owned passive view")
 		}
 		if err := listener.SetDeadline(time.Now().Add(scriptBound)); err != nil {

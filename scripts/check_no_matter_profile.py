@@ -12,11 +12,7 @@ MODULE = "github.com/Project-Helianthus/helianthus-gateway"
 
 def matter_dependency(path):
     path = path.lower()
-    return (
-        path == MODULE.lower() + "/matter"
-        or path.startswith(MODULE.lower() + "/matter/")
-        or any(part in path for part in ("go-fabric", "matter", "connectedhomeip", "/project-chip/"))
-    )
+    return any(part in path for part in ("go-fabric", "matter", "connectedhomeip", "/project-chip/"))
 
 
 def check(root):
@@ -37,7 +33,7 @@ def check(root):
         if profile == "default-production":
             default_packages = set(packages)
         closures[profile] = sorted(p for p in packages if matter_dependency(p))
-    required = {MODULE + suffix for suffix in ("/matter", "/matter/feedv1", "/matter/libraryhost")}
+    required = {"github.com/Project-Helianthus/helianthus-matterreg/driver", "thingfabric.dev/go-fabric/node"}
     if not required <= default_packages:
         raise RuntimeError("default profile lost its Matter dependency closure")
     if closures["nomatter"]:

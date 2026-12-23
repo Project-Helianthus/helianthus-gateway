@@ -24,7 +24,6 @@ const ingressTestPrefix = "/api/hassio_ingress/fixture-token_0"
 var portalDynamicRequestTargets = map[string]string{
 	"endpoint":                           "bootstrap graphql or portal_catalog",
 	"`${endpoint}?${params.toString()}`": "relative explorer read literal",
-	"`${this._eebusAdminPath}${path}`":   "bootstrap eebus_admin",
 }
 
 var portalRequestCallPattern = regexp.MustCompile(`(?:\bfetch|\bnew EventSource)\(\s*`)
@@ -88,13 +87,12 @@ func TestPortalUnderIngressPrefixBuildsEveryRequestUnderPrefix(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{}`)
 	})
-	// Stand-ins for the GraphQL and eeBUS admin routes the control plane
-	// registers on the same listener.
+	// Stand-in for the GraphQL route the control plane registers on the same
+	// listener.
 	mux.Handle("/graphql", stub)
-	mux.Handle("/admin/eebus/v1/", stub)
 	registerHTTPPortalRoutes(mux, "/portal", portal.Options{
 		GraphQLPath: "/graphql", SnapshotPath: "/snapshot", SubscriptionPath: "/graphql/subscriptions",
-		MCPPath: "/mcp", EEBusAdminPath: "/admin/eebus/v1",
+		MCPPath:      "/mcp",
 		ListRegistry: func() []portal.RegistryDevice { return nil },
 	}, newGatewayPortalCatalogSource(contributions))
 
@@ -239,10 +237,7 @@ func TestPortalUnderIngressPrefixBuildsEveryRequestUnderPrefix(t *testing.T) {
 		t.Fatalf("catalog through Ingress status=%d body=%s", catalog.Code, catalog.Body.String())
 	}
 	do(http.MethodPost, endpoint("graphql"), `{"query":"{__typename}"}`)
-	admin := endpoint("eebus_admin")
-	admin.Path += "/status"
-	do(http.MethodGet, admin, "")
-	if want := []string{"POST /graphql", "GET /admin/eebus/v1/status"}; !slices.Equal(reached, want) {
+	if want := []string{"POST /graphql"}; !slices.Equal(reached, want) {
 		t.Fatalf("gateway routes reached through Ingress = %v; want %v", reached, want)
 	}
 	if len(escaped) != 0 {

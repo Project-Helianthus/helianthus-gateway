@@ -17,10 +17,14 @@ remain the gate. Companion pages:
   what the gate, the ship scripts and the override point at once this matrix has
   run (deliverable d).
 
+The AdapterMux lives in `helianthus-ebusgo`. The gateway no longer carries the
+matrix runner; the paths named below as plain text are those of the code this
+page was written from.
+
 ## 1. Shape of the product
 
 The proxy is deprecated and its multiplexing role is carried by the AdapterMux
-([internal/adaptermux](https://github.com/Project-Helianthus/helianthus-gateway/tree/main/internal/adaptermux)). The matrix is one product with
+([adaptermux](https://github.com/Project-Helianthus/helianthus-ebusgo/tree/main/adaptermux)). The matrix is one product with
 one report:
 
 - a **grid** of axis 1 (southbound transport: where the symbol stream comes
@@ -44,8 +48,7 @@ for. Hardware is needed once per transport, never once per permutation (§8).
 | `UARTENH` | UART-direct, ENH-over-serial | ENH framing at 9600 baud on a serial line (`protocols/ens.md`) | no | reserved: blocked-infra (BI-02) |
 | `UARTRAW` | UART-direct, RAW | raw eBUS symbols from a line interface; no public native serial contract exists yet (Unknown) | no | reserved: blocked-infra (BI-02) |
 
-"Mux today" is read from [internal/adaptermux/mux.go](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/internal/adaptermux/mux.go)
-and [cmd/gateway/gateway_adapter_direct.go](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/gateway_adapter_direct.go).
+"Mux today" is read from [adaptermux/mux.go](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/adaptermux/mux.go).
 The UART-direct rows are reserved now and stay blocked-infra until the hardware
 exists, as the steer requires.
 
@@ -164,7 +167,7 @@ has no age limit and there is no fairness rotation.
 
 The smoke checks of these three cells also read AdapterMux series that the
 gateway does not publish yet
-([cmd/matrix-runner/README.md](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/matrix-runner/README.md), smoke
+(`cmd/matrix-runner/README.md`, smoke
 command). Until it does, each check ends with its own status and names the
 missing series, and the cell does not pass.
 
@@ -285,8 +288,8 @@ pairing note in `development/ad10-migration-equivalence.md`.
 
 ## 7. matrix-runner case naming for 0.7 (proposal, not implemented)
 
-Current scheme, read from [internal/matrix](https://github.com/Project-Helianthus/helianthus-gateway/tree/main/internal/matrix) and
-[cmd/matrix-runner](https://github.com/Project-Helianthus/helianthus-gateway/tree/main/cmd/matrix-runner): case IDs are an upper-case prefix
+Current scheme, read from `internal/matrix` and
+`cmd/matrix-runner`: case IDs are an upper-case prefix
 and two digits (`T01`–`T88`, `P01`–`P06`); suites are `full88` (default) and
 `passive`; expected-failure keys are upper-cased (`normalizeExpectedFailures`);
 each case writes `<output-dir>/<case_id>/configs`, `logs/runner.log` and

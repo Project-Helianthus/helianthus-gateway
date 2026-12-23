@@ -9,22 +9,21 @@ import (
 	"github.com/Project-Helianthus/helianthus-ebusreg/registry"
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/portal"
 )
 
 // gatewayHTTPPortalSurface holds the collaborators of the Portal surface that
-// the HTTP server mounts when a Portal path is configured. gateway, builder,
-// mcpServer and portalConfig are required; every other collaborator keeps its
+// the HTTP server mounts when a Portal path is configured. builder, mcpServer
+// and portalConfig are required; every other collaborator keeps its
 // own nil handling inside the Portal.
 type gatewayHTTPPortalSurface struct {
 	cfg                ebusgateway.Config
-	gateway            *ebusgateway.Gateway
 	builder            *graphql.Builder
 	mcpServer          *mcp.Server
 	semanticProvider   graphql.SemanticProvider
-	eebusProvider      mcp.EEBusV1Provider
-	eebusLifecycle     *eebusRuntimeLifecycle
+	peerStatus         func() runtimecontrol.DriverStatus
 	ebusProxyReadiness func() string
 	ebusSourceProvider func() (byte, bool)
 	busObservability   *ebusgateway.BusObservabilityStore
@@ -38,8 +37,6 @@ type gatewayHTTPPortalSurface struct {
 
 func (surface gatewayHTTPPortalSurface) validate() error {
 	switch {
-	case surface.gateway == nil && heatingFactory() == nil:
-		return fmt.Errorf("gateway missing for http portal surface")
 	case surface.builder == nil:
 		return fmt.Errorf("graphql builder missing for http portal surface")
 	case surface.mcpServer == nil:
@@ -65,8 +62,7 @@ func newGatewayHTTPPortalOptions(surface gatewayHTTPPortalSurface) (portal.Optio
 		SnapshotPath:           cfg.SnapshotPath,
 		SubscriptionPath:       cfg.SubscriptionPath,
 		MCPPath:                cfg.MCPPath,
-		EEBusAdminPath:         "/admin/eebus/v1",
-		Readiness:              gatewayPortalReadiness(surface.eebusProvider, surface.eebusLifecycle, surface.ebusProxyReadiness),
+		Readiness:              gatewayPortalReadiness(surface.peerStatus, surface.ebusProxyReadiness),
 		GatewayVersion:         surface.buildInfo.ReleaseVersion,
 		BuildID:                surface.buildInfo.BuildID,
 		SemanticPVEnabled:      cfg.PortalPV.SemanticEnabled,
@@ -84,11 +80,7 @@ func newGatewayHTTPPortalOptions(surface gatewayHTTPPortalSurface) (portal.Optio
 		// server would make the Portal's ebus-standard routes answer 404.
 		EbusStandardServer: surface.mcpServer.EbusStandardServer(),
 	}
-	if surface.gateway == nil {
-		opts.ExplorerReads = ownedExplorerReads()
-	} else if surface.gateway.Bus != nil {
-		opts.ExplorerBus = surface.gateway.Bus
-	}
+	opts.ExplorerReads = ownedExplorerReads()
 	return opts, nil
 }
 

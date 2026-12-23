@@ -107,7 +107,6 @@ func newHTTPSurfaceFixture(t *testing.T) httpSurfaceFixture {
 	t.Helper()
 	reg := registry.NewDeviceRegistry([]registry.PlaneProvider{httpSurfaceFixtureProvider{}})
 	reg.Register(registry.DeviceInfo{Address: 0x15, Manufacturer: "Fixture", DeviceID: "fixture-device", SerialNumber: "synthetic-serial", SoftwareVersion: "0100", HardwareVersion: "0200"})
-	gateway := &ebusgateway.Gateway{Registry: reg}
 	builder := graphql.NewBuilder(reg, nil)
 	server, err := mcp.NewServer(reg, nil)
 	if err != nil {
@@ -123,11 +122,11 @@ func newHTTPSurfaceFixture(t *testing.T) httpSurfaceFixture {
 		return portal.ForwardedResponse{Status: 204}, nil
 	}
 	return httpSurfaceFixture{surface: gatewayHTTPPortalSurface{
-		cfg: cfg, gateway: gateway, builder: builder, mcpServer: server,
+		cfg: cfg, builder: builder, mcpServer: server,
 		semanticProvider:   httpSurfaceSemanticFixture{},
 		ebusProxyReadiness: func() string { return "READY" },
 		ebusSourceProvider: func() (byte, bool) { return 0x31, true },
-		busObservability:   ebusgateway.NewBusObservabilityStore(ebusgateway.DefaultConfig()),
+		busObservability:   newSyntheticHostStore(ebusgateway.DefaultConfig()),
 		buildInfo:          gatewayBuildInfo{ReleaseVersion: "0.0.0-fixture", BuildID: "fixture-build"},
 		portalConfig:       portalConfig,
 		semanticPV:         forwarded,
@@ -140,7 +139,7 @@ func newHTTPSurfaceFixture(t *testing.T) httpSurfaceFixture {
 // server composed inline before the Portal surface had its own builder. It is
 // the reference the named composition must reproduce.
 func httpSurfaceInlinePortalOptions(s gatewayHTTPPortalSurface) portal.Options {
-	cfg, gateway, builder, semanticProvider := s.cfg, s.gateway, s.builder, s.semanticProvider
+	cfg, builder, semanticProvider := s.cfg, s.builder, s.semanticProvider
 	var getPortalBusObservability func() any
 	if s.busObservability != nil {
 		getPortalBusObservability = func() any {
@@ -153,8 +152,7 @@ func httpSurfaceInlinePortalOptions(s gatewayHTTPPortalSurface) portal.Options {
 		SnapshotPath:           cfg.SnapshotPath,
 		SubscriptionPath:       cfg.SubscriptionPath,
 		MCPPath:                cfg.MCPPath,
-		EEBusAdminPath:         "/admin/eebus/v1",
-		Readiness:              gatewayPortalReadiness(s.eebusProvider, s.eebusLifecycle, s.ebusProxyReadiness),
+		Readiness:              gatewayPortalReadiness(s.peerStatus, s.ebusProxyReadiness),
 		GatewayVersion:         s.buildInfo.ReleaseVersion,
 		BuildID:                s.buildInfo.BuildID,
 		SemanticPVEnabled:      cfg.PortalPV.SemanticEnabled,
@@ -168,7 +166,7 @@ func httpSurfaceInlinePortalOptions(s gatewayHTTPPortalSurface) portal.Options {
 				schemaByAddr[sd.Address] = sd
 			}
 			items := make([]portal.RegistryDevice, 0)
-			gateway.Registry.Iterate(func(entry registry.DeviceEntry) bool {
+			s.mcpServer.CurrentRegistry().Iterate(func(entry registry.DeviceEntry) bool {
 				if entry == nil {
 					return true
 				}
@@ -263,9 +261,7 @@ func httpSurfaceInlinePortalOptions(s gatewayHTTPPortalSurface) portal.Options {
 		},
 		ExplorerSourceProvider: s.ebusSourceProvider,
 		EbusStandardServer:     s.mcpServer.EbusStandardServer(),
-	}
-	if gateway.Bus != nil {
-		opts.ExplorerBus = gateway.Bus
+		ExplorerReads:          ownedExplorerReads(),
 	}
 	return opts
 }
@@ -281,7 +277,7 @@ func httpSurfacePortalView(t *testing.T, opts portal.Options) map[string]any {
 	for i := 0; i < value.NumField(); i++ {
 		name := value.Type().Field(i).Name
 		field := value.Field(i)
-		if field.Kind() != reflect.Func && field.Kind() != reflect.Ptr {
+		if field.Kind() != reflect.Func && field.Kind() != reflect.Pointer {
 			view[name] = field.Interface()
 			continue
 		}
@@ -337,7 +333,7 @@ func httpSurfacePortalView(t *testing.T, opts portal.Options) map[string]any {
 
 func TestGatewayHTTPSurfacesPortalOptionsMatchInlineComposition(t *testing.T) {
 	fixture := newHTTPSurfaceFixture(t)
-	installStandardCatalog(fixture.surface.mcpServer, newLentHeatingFactory(nil))
+	installStandardCatalog(fixture.surface.mcpServer, newOwningHeatingFactory())
 	// The second configuration takes every absent-collaborator branch.
 	sparse := fixture.surface
 	sparse.storageAvailable, sparse.busObservability, sparse.semanticProvider = false, nil, nil
@@ -395,7 +391,6 @@ func TestGatewayHTTPSurfacesPortalOptionsMatchInlineComposition(t *testing.T) {
 
 func TestGatewayHTTPSurfacesRejectMissingPortalWiring(t *testing.T) {
 	for name, mutate := range map[string]func(*gatewayHTTPPortalSurface){
-		"gateway":              func(s *gatewayHTTPPortalSurface) { s.gateway = nil },
 		"builder":              func(s *gatewayHTTPPortalSurface) { s.builder = nil },
 		"mcp server":           func(s *gatewayHTTPPortalSurface) { s.mcpServer = nil },
 		"portal configuration": func(s *gatewayHTTPPortalSurface) { s.portalConfig = nil },
@@ -431,11 +426,11 @@ func httpSurfaceMCPFixture(t *testing.T) gatewayHTTPMCPSurface {
 		t.Fatal(err)
 	}
 	cfg := ebusgateway.DefaultConfig()
-	installStandardCatalog(server, newLentHeatingFactory(nil))
+	installStandardCatalog(server, newOwningHeatingFactory())
 	// A protocol outside the published responder rows leaves the package-level
 	// responder capability untouched.
 	cfg.TransportConfig.Protocol = "fixture-unpublished"
-	return gatewayHTTPMCPSurface{server: server, gateway: &ebusgateway.Gateway{Registry: reg}, builder: graphql.NewBuilder(reg, nil), cfg: &cfg}
+	return gatewayHTTPMCPSurface{server: server, builder: graphql.NewBuilder(reg, nil), cfg: &cfg}
 }
 
 func httpSurfaceVaillantTools(t *testing.T, server *mcp.Server) []string {
@@ -452,7 +447,6 @@ func httpSurfaceVaillantTools(t *testing.T, server *mcp.Server) []string {
 func TestGatewayHTTPSurfacesRejectMissingMCPWiring(t *testing.T) {
 	for name, mutate := range map[string]func(*gatewayHTTPMCPSurface){
 		"mcp server":      func(s *gatewayHTTPMCPSurface) { s.server = nil },
-		"gateway":         func(s *gatewayHTTPMCPSurface) { s.gateway = nil },
 		"graphql builder": func(s *gatewayHTTPMCPSurface) { s.builder = nil },
 		"configuration":   func(s *gatewayHTTPMCPSurface) { s.cfg = nil },
 	} {
@@ -486,24 +480,21 @@ func TestGatewayHTTPSurfacesInstallMCPSurface(t *testing.T) {
 
 func TestGatewayHTTPSurfacesServerRejectsMissingWiring(t *testing.T) {
 	reg := registry.NewDeviceRegistry(nil)
-	gateway := &ebusgateway.Gateway{Registry: reg}
 	builder := graphql.NewBuilder(reg, nil)
 	hub := graphql.NewBroadcastHub(nil)
 	cfg := ebusgateway.DefaultConfig()
 	cfg.HTTPAddr = "127.0.0.1:0"
 	for name, inputs := range map[string]struct {
-		gateway *ebusgateway.Gateway
 		builder *graphql.Builder
 		hub     *graphql.BroadcastHub
 		want    string
 	}{
-		"gateway": {nil, builder, hub, "gateway missing for http server"},
-		"builder": {gateway, nil, hub, "graphql builder missing for http server"},
-		"hub":     {gateway, builder, nil, "graphql broadcast hub missing for http server"},
+		"builder": {nil, hub, "graphql builder missing for http server"},
+		"hub":     {builder, nil, "graphql broadcast hub missing for http server"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			server, advertiser, err := startHTTPServer(context.Background(), cfg, inputs.gateway, inputs.builder, inputs.hub,
-				nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, gatewayBuildInfo{}, nil, nil, nil)
+			server, advertiser, err := startHTTPServer(context.Background(), cfg, inputs.builder, inputs.hub,
+				nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, gatewayBuildInfo{}, nil, nil)
 			if server != nil || advertiser != nil || err == nil || err.Error() != inputs.want {
 				t.Fatalf("server=%v advertiser=%v err=%v; want %q", server, advertiser, err, inputs.want)
 			}

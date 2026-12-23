@@ -72,14 +72,6 @@ func (store *BusObservabilityStore) RenderPrometheus() string {
 		return ""
 	}
 
-	if store.HasOwnedBusSource() {
-		return store.renderOwnedPrometheus()
-	}
-
-	return store.renderLentPrometheus()
-}
-
-func (store *BusObservabilityStore) renderOwnedPrometheus() string {
 	store.mu.RLock()
 	now := store.now()
 	statuses := maps.Clone(store.transportRuntimeStatus)
@@ -173,17 +165,6 @@ func writeEnergyBroadcastMetrics(writer *prometheusWriter) {
 			}
 		}
 	}
-}
-
-func readExpvarInt(value *expvar.Int) int64 {
-	if value == nil {
-		return 0
-	}
-	raw, err := strconv.ParseInt(value.String(), 10, 64)
-	if err != nil {
-		return 0
-	}
-	return raw
 }
 
 func readExpvarMapInt(value *expvar.Map, key string) int64 {

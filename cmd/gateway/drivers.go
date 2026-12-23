@@ -6,9 +6,15 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
+	"log"
+	"net"
+	"net/http"
 	"regexp"
 	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	fieldbus "github.com/Project-Helianthus/helianthus-canbusreg/driver"
@@ -33,9 +39,8 @@ const (
 
 var activeHeatingFactory *heating.Factory
 
-func newLentHeatingFactory(lend func(context.Context) (any, any, any, any, func() int, func() string, error)) *heating.Factory {
-	return heating.NewLentFactory(lend)
-}
+// activeProfileDriver is the enabled driver of the build profile, or nil.
+var activeProfileDriver *profileDriver
 
 func newOwningHeatingFactory() *heating.Factory {
 	return heating.NewFactory()
@@ -51,10 +56,213 @@ func (factory heatingResponderFactory) responderCapability(key string) ([]byte, 
 	return factory.StandardResponderCapability(driver.InstanceKey(key))
 }
 
+// peerStatusID is the driver id that saved Portal records and status readers
+// use for the peer instance configured from flags.
+const peerStatusID = runtimecontrol.DriverID(peer.PrimaryInstance)
+
+// peerMetricLabel and peerReadinessKey are the names under which the driver
+// expects its transport metric and its readiness.
+const (
+	peerMetricLabel  = peer.MetricLabel
+	peerReadinessKey = peer.ReadinessKey
+)
+
+// peerRef is the host reference of the peer instance configured from flags.
+var peerRef = life.Ref{Driver: peer.Kind, Instance: peer.PrimaryInstance}
+
+// peerDriver is a peer factory with the flags bound to it. The factory keeps
+// what it planned, so the host and the operator socket use the same one.
+type peerDriver struct {
+	factory    *peerFactory
+	configured func() (bool, driver.Config)
+}
+
+// peerFactory is the peer factory of the driver, which resolves the listener
+// address of an instance while it plans. An interface may get its address only
+// after the gateway has started, so an address that is not there yet does not
+// refuse the configuration: each start attempt plans again, and the retry
+// policy of the driver covers it.
+type peerFactory struct {
+	*peer.Factory
+	plan  func(driver.Config) ([]driver.InstancePlan, error)
+	serve func(driver.InstanceKey, http.Handler) (func(context.Context) error, error)
+
+	mu      sync.Mutex
+	configs map[driver.InstanceKey]driver.Config
+	// waiting holds the instances whose address is not there yet, each with
+	// the operator socket to open once it is.
+	waiting map[driver.InstanceKey]*waitingOperator
+}
+
+// waitingOperator is an operator socket that opens when the driver can plan
+// its instance. handler is nil until the socket is asked for and after it stops.
+type waitingOperator struct {
+	handler http.Handler
+	stop    func(context.Context) error
+}
+
+func newPeerFactory() *peerFactory {
+	factory := peer.NewFactory()
+	return &peerFactory{
+		Factory: factory, plan: factory.Plan, serve: factory.ServeOperator,
+		configs: map[driver.InstanceKey]driver.Config{}, waiting: map[driver.InstanceKey]*waitingOperator{},
+	}
+}
+
+// peerAddressMissing reports a plan refused only because the interface, or the
+// one address of it that the configuration selects, is not there.
+func peerAddressMissing(err error) bool {
+	var lookup *net.OpError
+	return errors.As(err, &lookup) || err != nil && strings.Contains(err.Error(), "unique valid addresses in configured subnets")
+}
+
+func (f *peerFactory) Plan(config driver.Config) ([]driver.InstancePlan, error) {
+	key := driver.InstanceKey(config.Instance)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	plans, err := f.plan(config)
+	switch {
+	case peerAddressMissing(err):
+		// The plan of an unset configuration carries the same retry policy.
+		_, unset := bindPeerDriver(flag.NewFlagSet("", flag.ContinueOnError)).configured()
+		unset.Instance = config.Instance
+		if plans, err = peer.NewFactory().Plan(unset); err != nil {
+			return nil, err
+		}
+		if f.waiting[key] == nil {
+			f.waiting[key] = new(waitingOperator)
+		}
+	case err != nil:
+		return nil, err
+	default:
+		f.addressFoundLocked(key)
+	}
+	config.Transport, config.Options = bytes.Clone(config.Transport), bytes.Clone(config.Options)
+	f.configs[key] = config
+	return plans, nil
+}
+
+// Construct plans the instance again, so that every start attempt resolves the
+// address anew.
+func (f *peerFactory) Construct(ctx context.Context, plan driver.InstancePlan) (driver.Instance, error) {
+	if err := f.replan(plan.Instance); err != nil {
+		return nil, err
+	}
+	return f.Factory.Construct(ctx, plan)
+}
+
+func (f *peerFactory) replan(key driver.InstanceKey) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	config, ok := f.configs[key]
+	if !ok {
+		return nil
+	}
+	if _, err := f.plan(config); err != nil {
+		log.Printf("driver start attempt failed driver=%s: %v", key, err)
+		if peerAddressMissing(err) {
+			return peerAddressError{err}
+		}
+		return err
+	}
+	f.addressFoundLocked(key)
+	return nil
+}
+
+// peerAddressError enters the retry series of the host.
+type peerAddressError struct{ error }
+
+func (peerAddressError) Retryable() bool { return true }
+
+func (failure peerAddressError) Unwrap() error { return failure.error }
+
+func (f *peerFactory) addressFoundLocked(key driver.InstanceKey) {
+	operator := f.waiting[key]
+	delete(f.waiting, key)
+	if operator == nil || operator.handler == nil {
+		return
+	}
+	stop, err := f.serve(key, operator.handler)
+	if err != nil {
+		log.Printf("operator socket unavailable driver=%s: %v", key, err)
+		return
+	}
+	operator.stop = stop
+}
+
+// serveOperator opens the operator socket of an instance. The driver opens it
+// only for an instance it has planned, so the socket of an instance that waits
+// for its address opens together with that address.
+func (f *peerFactory) serveOperator(key driver.InstanceKey, handler http.Handler) (func(context.Context) error, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	operator := f.waiting[key]
+	if operator == nil {
+		return f.serve(key, handler)
+	}
+	operator.handler = handler
+	return func(ctx context.Context) error {
+		f.mu.Lock()
+		stop := operator.stop
+		operator.handler, operator.stop = nil, nil
+		f.mu.Unlock()
+		if stop == nil {
+			return nil
+		}
+		return stop(ctx)
+	}, nil
+}
+
+// activePeer is the peer driver of the running configuration. Until main
+// selects the one bound to the command line, its flags are unset.
+var activePeer = bindPeerDriver(flag.NewFlagSet("", flag.ContinueOnError))
+
+func bindPeerDriver(fs *flag.FlagSet) *peerDriver {
+	factory := newPeerFactory()
+	return &peerDriver{factory: factory, configured: factory.BindFlags(fs)}
+}
+
+func (d *peerDriver) enabled() bool {
+	enabled, _ := d.configured()
+	return enabled
+}
+
+// hostInstance is the instance the flags describe. One that is not to run
+// takes the options of unset flags, because the factory refuses a disabled
+// configuration that still names active fields.
+func (d *peerDriver) hostInstance(run bool) gatewayHostInstance {
+	configured := d.configured
+	if !run {
+		configured = bindPeerDriver(flag.NewFlagSet("", flag.ContinueOnError)).configured
+	}
+	_, config := configured()
+	return gatewayHostInstance{
+		Kind: string(peer.Kind), Instance: string(peer.PrimaryInstance), Enabled: run,
+		Options: config.Options, statusID: peerStatusID,
+	}
+}
+
+// peerOperatorServer returns the operator socket of the peer instance when the
+// instance is configured to run, and nil otherwise.
+func peerOperatorServer(instances []gatewayHostInstance) operatorServer {
+	if !slices.ContainsFunc(instances, func(instance gatewayHostInstance) bool {
+		return instance.Enabled && hostInstanceRef(instance) == peerRef
+	}) {
+		return nil
+	}
+	factory := activePeer.factory
+	return func(handler http.Handler) (func(context.Context) error, error) {
+		return factory.serveOperator(peerRef.Instance, handler)
+	}
+}
+
 func gatewayDriverFactories() []driver.Factory {
-	factories := []driver.Factory{fieldbus.NewFactory(), new(managed.Factory), peer.NewFactory()}
+	factories := []driver.Factory{fieldbus.NewFactory(), new(managed.Factory), activePeer.factory}
 	if factory := heatingFactory(); factory != nil {
 		factories = append(factories, factory)
+	}
+	if profile := activeProfileDriver; profile != nil {
+		factories = append(factories, profile.factory)
 	}
 	return factories
 }
@@ -362,20 +570,6 @@ func (c projectDriverConfig) selectionFlavor() (string, error) {
 		return "", errors.New("explicit matching bank required")
 	}
 	return flavor, nil
-}
-
-func attachHeatingBusView(factory *heating.Factory, connection *heatingConnection) error {
-	return factory.AttachLentBusView(heatingInstanceKey, func(ctx context.Context) (*heating.LentBusViewSnapshot, error) {
-		builder := connection.busView.Load()
-		if builder == nil {
-			return nil, nil
-		}
-		document, err := builder.LentBusViewDocument(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return heating.NewLentBusViewSnapshot(document)
-	})
 }
 
 type heatingRuntimeState struct{ manager *runtimestate.Manager }

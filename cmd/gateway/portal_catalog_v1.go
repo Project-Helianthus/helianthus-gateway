@@ -241,10 +241,12 @@ type gatewayPortalCatalogSource struct {
 	// unchanged set is logged once and not on every capture.
 	droppedMu sync.Mutex
 	dropped   string
+	// now is read after each host cut.
+	now func() time.Time
 }
 
 func newGatewayPortalCatalogSource(contributions *gatewayPortalCatalogContributions) catalogv1.SourceCapture {
-	return &gatewayPortalCatalogSource{contributions: contributions}
+	return &gatewayPortalCatalogSource{contributions: contributions, now: time.Now}
 }
 func (s *gatewayPortalCatalogSource) PortalCatalogContributions() *gatewayPortalCatalogContributions {
 	if s == nil {
@@ -683,8 +685,14 @@ func gatewayInstanceAsset(kind driver.DriverKind, instance driver.InstanceKey) s
 	return semreg.AssetID("asset:instance:" + hex.EncodeToString(sum[:8]))
 }
 
-func (s *gatewayPortalCatalogSource) Capture(at time.Time) (catalogv1.Capture, error) {
-	resources, fields, diagnostics, err := s.CaptureDiagnostics(at)
+// Capture evaluates each row after its cut. The composer's instant precedes the
+// cut, so a publication between the two would be later than it.
+func (s *gatewayPortalCatalogSource) Capture(time.Time) (catalogv1.Capture, error) {
+	now := time.Now
+	if s != nil && s.now != nil {
+		now = s.now
+	}
+	resources, fields, diagnostics, err := s.CaptureDiagnostics(now)
 	s.logDropped(diagnostics)
 	// These packs are the domains this source serves. The composer does not
 	// invent them, and a capture may add another admitted domain beside them.
@@ -719,8 +727,9 @@ func (s *gatewayPortalCatalogSource) logDropped(diagnostics []gatewayPortalCatal
 }
 
 // CaptureDiagnostics is Capture plus one diagnostic for every resource the
-// capture could not keep, so a dropped resource always carries its reason.
-func (s *gatewayPortalCatalogSource) CaptureDiagnostics(at time.Time) ([]catalogv1.Resource, []catalogv1.Field, []gatewayPortalCatalogDiagnostic, error) {
+// capture could not keep, so a dropped resource always carries its reason. now
+// gives the instant of each row and is read after the cut of that row.
+func (s *gatewayPortalCatalogSource) CaptureDiagnostics(now func() time.Time) ([]catalogv1.Resource, []catalogv1.Field, []gatewayPortalCatalogDiagnostic, error) {
 	out := portalCapture{resources: []catalogv1.Resource{}, fields: []catalogv1.Field{}, diagnostics: []gatewayPortalCatalogDiagnostic{}}
 	if s == nil {
 		return out.resources, out.fields, out.diagnostics, nil
@@ -747,13 +756,16 @@ func (s *gatewayPortalCatalogSource) CaptureDiagnostics(at time.Time) ([]catalog
 		{gatewayPortalEVSEDescriptor(), managedChargerID},
 	} {
 		descriptor := panel.descriptor
-		currents, err := hostSemanticCurrents(context.Background(), graphTree, descriptor.Requires.Packs[0], at, managedInstanceAsset(panel.instance))
+		currents, err := hostSemanticCurrents(context.Background(), graphTree, descriptor.Requires.Packs[0], now, managedInstanceAsset(panel.instance))
 		if err == nil && len(currents) == 0 || !slices.ContainsFunc(accepted(), func(admitted contributionv1.AcceptedDescriptor) bool {
 			return admitted.Key.DriverID == descriptor.Contributor.DriverID && admitted.Key.ManifestID == descriptor.ManifestID
 		}) {
 			continue
 		}
-		if err != nil {
+		var failed *hostAssetFailure
+		if errors.As(err, &failed) {
+			out.drop(descriptor, failed.asset, portalDropEvaluationFailed)
+		} else if err != nil {
 			return out.resources, out.fields, out.diagnostics, err
 		}
 		for _, current := range currents {
@@ -812,6 +824,8 @@ const (
 	portalDropContributorUnadmitted = "contributor_unadmitted"
 	// The snapshot's revisions or evaluation cannot be recorded.
 	portalDropSourceIncomplete = "source_record_incomplete"
+	// The publication cannot be evaluated at the instant of the read.
+	portalDropEvaluationFailed = "evaluation_failed"
 )
 
 type portalAttribution struct {
@@ -840,14 +854,18 @@ type portalCapture struct {
 func (c *portalCapture) add(attribution portalAttribution, descriptor contributionv1.Manifest, snapshot semreg.Snapshot, evaluation any, selections any, projection any) {
 	resource, reason := portalSnapshotResource(attribution, descriptor, snapshot, evaluation, selections, projection)
 	if reason != "" {
-		diagnostic := gatewayPortalCatalogDiagnostic{AssetID: string(snapshot.AssetID), ResourceID: portalResourceContext(descriptor), DriverID: descriptor.Contributor.DriverID, ManifestID: descriptor.ManifestID, Reason: reason}
-		if len(descriptor.Requires.Packs) == 1 {
-			diagnostic.Domain = descriptor.Requires.Packs[0].ID
-		}
-		c.diagnostics = append(c.diagnostics, diagnostic)
+		c.drop(descriptor, snapshot.AssetID, reason)
 		return
 	}
 	c.resources = append(c.resources, resource)
+}
+
+func (c *portalCapture) drop(descriptor contributionv1.Manifest, asset semreg.AssetID, reason string) {
+	diagnostic := gatewayPortalCatalogDiagnostic{AssetID: string(asset), ResourceID: portalResourceContext(descriptor), DriverID: descriptor.Contributor.DriverID, ManifestID: descriptor.ManifestID, Reason: reason}
+	if len(descriptor.Requires.Packs) == 1 {
+		diagnostic.Domain = descriptor.Requires.Packs[0].ID
+	}
+	c.diagnostics = append(c.diagnostics, diagnostic)
 }
 
 // portalSnapshotCapture captures one asset snapshot for one descriptor.

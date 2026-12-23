@@ -5,22 +5,13 @@ import (
 	"log"
 )
 
-// gatewayConsumerSurface is resolved at cleanup time, after generation tasks join.
-type gatewayConsumerSurface struct {
-	listener      io.Closer
-	reconstructor io.Closer
-}
-
-// gatewayConsumerShutdown owns only the HTTP and retained native-consumer tail.
-// The lifecycle shell joins generation tasks before calling shutdown and cancels
-// the control-plane context afterwards. Call shutdown once from that shell.
+// gatewayConsumerShutdown owns only the HTTP and observability tail. The
+// lifecycle shell cancels the control-plane context after shutdown. Call
+// shutdown once from that shell.
 type gatewayConsumerShutdown struct {
 	stopTransportWatch func()
 	publishRetirement  func()
 	drainHTTP          func() error
-	surface            func() gatewayConsumerSurface
-	deduplicator       io.Closer
-	busObservability   io.Closer
 	advertiser         io.Closer
 	logf               func(string, ...any)
 }
@@ -35,14 +26,6 @@ func (s gatewayConsumerShutdown) shutdown() {
 	if s.drainHTTP != nil {
 		s.logError("http server shutdown", s.drainHTTP())
 	}
-	var surface gatewayConsumerSurface
-	if s.surface != nil {
-		surface = s.surface()
-	}
-	s.close("broadcast listener close", surface.listener)
-	s.close("deduplicator close", s.deduplicator)
-	s.close("reconstructor close", surface.reconstructor)
-	s.close("bus observability close", s.busObservability)
 	s.close("mdns close", s.advertiser)
 }
 

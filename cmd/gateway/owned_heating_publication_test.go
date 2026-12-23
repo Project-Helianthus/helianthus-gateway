@@ -102,7 +102,7 @@ func startOwnedHeatingTest(t *testing.T, instances ...*ownedHeatingTestInstance)
 	}
 	site, err := host.Open(ctx, host.Config{
 		StateDir: t.TempDir(), Instances: []host.InstanceConfig{{Kind: heatingRef.Driver, Instance: heatingRef.Instance, Enabled: true}},
-	}, recoveryLogFactory{Factory: factory, lines: lines, lent: func(string) bool { return false }, publication: lifetime})
+	}, recoveryLogFactory{Factory: factory, lines: lines, publication: lifetime})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,6 +379,20 @@ func TestOwnedHeatingDeclarationRefreshesControlDelivery(t *testing.T) {
 	}
 }
 
+// syntheticFlowQualification is a qualified flow binding of a synthetic heat
+// source.
+func syntheticFlowQualification(asset semreg.AssetID, handle *semhub.Handle, initiator byte) string {
+	return fmt.Sprintf(`{
+		"Identity":{"Asset":%q,"Source":%q,"Epoch":%q,"Generation":%q,"Binding":"binding:synthetic-boiler",
+			"Service":"service:synthetic-boiler","Product":"synthetic-boiler-family","Profile":"boiler.synthetic",
+			"Revision":"1","Codec":"DATA2c","ResponseForm":"operation_selector",
+			"Initiator":%d,"Target":8,"PB":181,"SB":9,"Operation":13,"Selector":[24,0]},
+		"Qualified":true,
+		"Basis":[{"owner":"test.synthetic","kind":"identity.witness","digest":"sha256:%x","contract":"semreg.kernel.v1","access":"authorized","redaction":"metadata_only"}],
+		"Policy":{"policy_id":"policy:synthetic-boiler","version":"1.0.0","fresh_for_ns":"10000000000","retain_for_ns":"20000000000","max_wall_uncertainty_ns":"0"}
+	}`, asset, handle.Source(), handle.Epoch(), fmt.Sprint(handle.Generation()), initiator, sha256.Sum256([]byte("synthetic flow")))
+}
+
 func TestOwnedHeatingQualifiedWithdrawalOrders(t *testing.T) {
 	for _, loss := range []bool{false, true} {
 		for _, readerFirst := range []bool{false, true} {
@@ -417,7 +431,7 @@ func TestOwnedHeatingQualifiedWithdrawalOrders(t *testing.T) {
 				reports := make(chan driver.CloseReport, 4)
 				lost := make(chan struct{})
 				wrapped := &qualifiedCloseObserver{Factory: recoveryLogFactory{
-					Factory: step, lines: lines, lent: func(string) bool { return false }, publication: lifetime,
+					Factory: step, lines: lines, publication: lifetime,
 				}, reports: reports, lost: lost}
 				host, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "runtime.json"), []gatewayHostInstance{heatingHostInstance(cfg, true)}, wrapped)
 				if err != nil {
@@ -469,15 +483,7 @@ func TestOwnedHeatingQualifiedWithdrawalOrders(t *testing.T) {
 						close(release)
 					}
 				}()
-				qualification := fmt.Sprintf(`{
-					"Identity":{"Asset":%q,"Source":%q,"Epoch":%q,"Generation":%q,"Binding":"binding:synthetic-boiler",
-						"Service":"service:synthetic-boiler","Product":"synthetic-boiler-family","Profile":"boiler.synthetic",
-						"Revision":"1","Codec":"DATA2c","ResponseForm":"operation_selector",
-						"Initiator":%d,"Target":8,"PB":181,"SB":9,"Operation":13,"Selector":[24,0]},
-					"Qualified":true,
-					"Basis":[{"owner":"test.synthetic","kind":"identity.witness","digest":"sha256:%x","contract":"semreg.kernel.v1","access":"authorized","redaction":"metadata_only"}],
-					"Policy":{"policy_id":"policy:synthetic-boiler","version":"1.0.0","fresh_for_ns":"10000000000","retain_for_ns":"20000000000","max_wall_uncertainty_ns":"0"}
-				}`, asset, sourceID, handle.Epoch(), fmt.Sprint(handle.Generation()), source, sha256.Sum256([]byte("synthetic flow")))
+				qualification := syntheticFlowQualification(asset, handle, source)
 				if err := flow.Bind(source, 0, handle, qualification,
 					func(id semreg.AssetID, source semreg.SourceID, packs []semreg.PackValidator, fenced func(semreg.Snapshot) error) error {
 						if withdrawing.Load() && first.CompareAndSwap(false, true) {

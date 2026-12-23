@@ -1,83 +1,12 @@
 package main
 
 import (
-	"context"
-	"fmt"
 	"testing"
 
-	"github.com/Project-Helianthus/helianthus-ebusreg/registry"
-	"github.com/Project-Helianthus/helianthus-ebusreg/vaillant/productids"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	graphqlgo "github.com/graphql-go/graphql"
 )
-
-func TestIssue946CatalogAggregateProjectsVaillantRegulatorCapability(t *testing.T) {
-	catalog, err := productids.LoadCatalog()
-	if err != nil {
-		t.Fatalf("LoadCatalog() error: %v", err)
-	}
-
-	tests := []struct {
-		name       string
-		devices    []registry.DeviceInfo
-		catalogErr error
-		want       graphql.VaillantRegulatorCapability
-	}{
-		{
-			name: "present wins over unknown",
-			devices: []registry.DeviceInfo{
-				{Address: 0x15, Manufacturer: "Vaillant", SerialNumber: "21-22-09-0020028521-0082-005409-N4"},
-				{Address: 0x60, Manufacturer: "Vaillant"},
-			},
-			want: graphql.VaillantRegulatorCapabilityPresent,
-		},
-		{
-			name: "none requires catalog-known non-regulators",
-			devices: []registry.DeviceInfo{
-				{Address: 0x15, Manufacturer: "Vaillant", SerialNumber: "21-22-09-0010002315-0082-005409-N4"},
-			},
-			want: graphql.VaillantRegulatorCapabilityNone,
-		},
-		{
-			name: "mixed known and unknown is unknown",
-			devices: []registry.DeviceInfo{
-				{Address: 0x15, Manufacturer: "Vaillant", SerialNumber: "21-22-09-0010002315-0082-005409-N4"},
-				{Address: 0x60, Manufacturer: "Vaillant"},
-			},
-			want: graphql.VaillantRegulatorCapabilityUnknown,
-		},
-		{
-			name:       "catalog failure is unknown",
-			devices:    []registry.DeviceInfo{{Address: 0x15, Manufacturer: "Vaillant", SerialNumber: "21-22-09-0020028521-0082-005409-N4"}},
-			catalogErr: fmt.Errorf("catalog unavailable"),
-			want:       graphql.VaillantRegulatorCapabilityUnknown,
-		},
-		{
-			name: "no vaillant identity is unknown",
-			devices: []registry.DeviceInfo{
-				{Address: 0x15, Manufacturer: "other", DeviceID: "BASV"},
-			},
-			want: graphql.VaillantRegulatorCapabilityUnknown,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			provider := graphql.NewLiveSemanticProvider()
-			poller := &vaillantSemanticPoller{
-				reg:         newTestRegistry(tc.devices...),
-				catalog:     catalog,
-				catalogErr:  tc.catalogErr,
-				publication: newVaillantSemanticPublication(provider, nil, nil),
-			}
-			poller.refreshRegulatorCapability(context.Background())
-			if got := provider.VaillantRegulatorCapability(); got != tc.want {
-				t.Fatalf("published regulator capability = %q; want %q", got, tc.want)
-			}
-		})
-	}
-}
 
 func TestIssue946VaillantRegulatorCapabilityMCPGraphQLParityAndSnapshot(t *testing.T) {
 	provider := graphql.NewLiveSemanticProvider()

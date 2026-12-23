@@ -12,11 +12,9 @@ import (
 	"testing"
 	"time"
 
-	gatewaycore "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/vaillant/b503session"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	graphqlgo "github.com/graphql-go/graphql"
 )
 
@@ -30,6 +28,12 @@ const (
 	b503HistoryQuery = `{ history: vaillant_errors_history(target_address:21, limit:2) { records { index first_active_error slots } failure { index code message } } }`
 	b503MonitorQuery = `{ monitor: vaillant_live_monitor(action:%q, issuer_token:%q, target_address:%d) { %s } }`
 	b503SessionQuery = `{ session: vaillant_live_monitor_session(target_address:21) { state owned } }`
+)
+
+var (
+	errB503ParityTimeout   = errors.New("b503dispatcher: ctx canceled before bus turnaround")
+	errB503ParityRPCFailed = errors.New("b503dispatcher: upstream rpc failed")
+	errB503ParityStale     = errors.New("b503dispatcher: stale-epoch reply discarded")
 )
 
 type b503ParityDispatcher struct {
@@ -65,7 +69,12 @@ func (dispatcher *b503ParityDispatcher) Invoke(_ context.Context, _ byte, payloa
 	}
 }
 
-func newB503ParityRuntime(t *testing.T, dispatcher mcp.RPCDispatcher) (*b503Runtime, *b503GraphQLProvider) {
+type b503ParityRuntime struct {
+	mcpServer *mcp.Server
+	manager   *b503session.Manager
+}
+
+func newB503ParityRuntime(t *testing.T, dispatcher mcp.RPCDispatcher) (*b503ParityRuntime, *b503GraphQLProvider) {
 	t.Helper()
 	return newB503ParityRuntimeWithManager(t, dispatcher, b503session.New(
 		b503session.TransportKey{AdapterInstanceID: "parity", TransportEpoch: 1},
@@ -74,7 +83,7 @@ func newB503ParityRuntime(t *testing.T, dispatcher mcp.RPCDispatcher) (*b503Runt
 	))
 }
 
-func newB503ParityRuntimeWithManager(t *testing.T, dispatcher mcp.RPCDispatcher, manager *b503session.Manager) (*b503Runtime, *b503GraphQLProvider) {
+func newB503ParityRuntimeWithManager(t *testing.T, dispatcher mcp.RPCDispatcher, manager *b503session.Manager) (*b503ParityRuntime, *b503GraphQLProvider) {
 	t.Helper()
 	server, err := mcp.NewServer(emptyMCPRegistry{}, nil)
 	if err != nil {
@@ -83,7 +92,7 @@ func newB503ParityRuntimeWithManager(t *testing.T, dispatcher mcp.RPCDispatcher,
 	mcp.RegisterVaillantB503Tools(server, mcp.VaillantB503Options{
 		Operations: mcp.LegacyB503Operations(dispatcher, manager), DefaultTarget: defaultVaillantTarget,
 	})
-	runtime := &b503Runtime{mcpServer: server, manager: manager, dispatcher: dispatcher}
+	runtime := &b503ParityRuntime{mcpServer: server, manager: manager}
 	return runtime, &b503GraphQLProvider{operations: mcp.LegacyB503Operations(dispatcher, manager)}
 }
 
@@ -149,9 +158,9 @@ func TestIssue552B503GraphQLPreservesDispatcherErrorCodes(t *testing.T) {
 		err  error
 		code string
 	}{
-		{name: "context cancellation before turnaround", err: errRawFrameUpstreamTimeout, code: "UPSTREAM_RPC_FAILED"},
-		{name: "nak crc or protocol failure", err: errRawFrameUpstreamRPCFailed, code: "UPSTREAM_RPC_FAILED"},
-		{name: "stale epoch completion", err: errRawFrameStaleEpoch, code: "UPSTREAM_RPC_FAILED"},
+		{name: "context cancellation before turnaround", err: errB503ParityTimeout, code: "UPSTREAM_RPC_FAILED"},
+		{name: "nak crc or protocol failure", err: errB503ParityRPCFailed, code: "UPSTREAM_RPC_FAILED"},
+		{name: "stale epoch completion", err: errB503ParityStale, code: "UPSTREAM_RPC_FAILED"},
 		{name: "cleanup pending", err: b503session.ErrCleanupPending, code: "UNKNOWN"},
 		{name: "transport down", err: b503session.ErrTransportDown, code: "TRANSPORT_DOWN"},
 		{name: "session contention", err: b503session.ErrSessionBusy, code: "SESSION_BUSY"},
@@ -190,7 +199,7 @@ func TestIssue552B503DispatcherTimeoutMCPGraphQLParity(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			runtime, provider := newB503ParityRuntime(t, b503GraphQLErrorDispatcher{err: errRawFrameUpstreamTimeout})
+			runtime, provider := newB503ParityRuntime(t, b503GraphQLErrorDispatcher{err: errB503ParityTimeout})
 			body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + tc.mcpTool + `","arguments":` + tc.mcpArgs + `}}`
 			response := mcpRPC(t, runtime.mcpServer.Handler(), body)
 			if response.Error != nil || response.Result == nil {
@@ -304,57 +313,21 @@ func TestB503RegisteredFactoryMCPGraphQLParity(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	t.Cleanup(cancel)
 	surface := httpSurfaceMCPFixture(t)
-	cfg := connectedPublicationConfig()
+	cfg := rccOwnedConfig()
 	cfg.SemanticCachePath = filepath.Join(t.TempDir(), "cache.json")
 	cfg.ScanSource = connectedSiteAddresses.initiator
 	cfg.ScanSourceAuto = false
+	cfg.ScanOnStart = false
+	cfg.BroadcastListen = false
 	wire := &b503ParityWire{connectedCountingWire: newConnectedPublicationWire()}
-	cfg.Transport = wire
-	driverBus, err := gatewaycore.New(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = driverBus.Close() })
-	driverBus.Start(ctx)
-	registerConnectedSite(t, driverBus)
+	endpoint := newScriptedEndpoint(t, false)
+	endpoint.mu.Lock()
+	endpoint.busReply = wire.serve
+	endpoint.mu.Unlock()
+	cfg.TransportConfig.Address = endpoint.bound()
 
-	decoy := &pf02Wire{connectedBarrierWire: connectedBarrierWire{connectedCountingWire: newConnectedPublicationWire()}}
-	gatewayCfg := cfg
-	gatewayCfg.Transport = decoy
-	surface.gateway, err = gatewaycore.New(ctx, gatewayCfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = surface.gateway.Close() })
-	surface.gateway.Start(ctx)
-	surface.sourceProvider = func() (byte, bool) { return gatewaySource, true }
-
-	previousFactory := activeHeatingFactory
-	activeHeatingFactory = newLentHeatingFactory(func(context.Context) (any, any, any, any, func() int, func() string, error) {
-		if err := heatingFactory().AwaitAdmission(heatingInstanceKey); err != nil {
-			return nil, nil, nil, nil, nil, nil, err
-		}
-		return driverBus.Registry, driverBus.Bus, driverBus.Transport, driverBus.Router, driverBus.RefreshRouterPlanes, nil, nil
-	})
-	t.Cleanup(func() { activeHeatingFactory = previousFactory })
-	factory := heatingFactory()
-	stepped := connectedSteppedFactory{Factory: factory, ready: make(chan connectedRefresh, 1), now: time.Now}
-	host, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "runtime.json"), []gatewayHostInstance{heatingHostInstance(cfg, true)}, stepped)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := host.Close(context.Background()); err != nil {
-			t.Error(err)
-		}
-	})
-	if err := host.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	waitForGatewayHostState(t, ctx, host, heatingRef, life.ObservedRunning)
-	if err := factory.Admit(heatingInstanceKey, cfg.ScanSource, resolveStartupScanSourceConfig(cfg).StartupCompanionTarget); err != nil {
-		t.Fatal(err)
-	}
+	host, _ := startConnectedOwner(t, ctx, cfg, nil, time.Now)
+	admitConnectedSite(t, cfg.ScanSource, connectedSiteAddresses.controller)
 	bindGatewayComposedSurfaces(host, nil)
 	t.Cleanup(resetGatewayComposedSurfaces)
 	if err := installGatewayHTTPMCPSurface(surface); err != nil {
@@ -455,9 +428,6 @@ func TestB503RegisteredFactoryMCPGraphQLParity(t *testing.T) {
 	if got := wire.frames(); !slices.Equal(got, want) {
 		t.Errorf("driver frames = %v, want %v", got, want)
 	}
-	if got := decoy.sent(); got != (pf02WireActivity{}) {
-		t.Errorf("gateway transport activity = %+v, want zero", got)
-	}
 }
 
 // The ordinary synthetic wire echoes requests. Add fixed read replies at
@@ -466,6 +436,43 @@ type b503ParityWire struct {
 	connectedCountingWire
 	requests []string
 	replied  bool
+}
+
+// serve connects the wire to the active connection of an adapter endpoint. The
+// adapter sends the source itself once it wins arbitration.
+func (wire *b503ParityWire) serve(session *scriptedSession) func(byte, byte) error {
+	send := func(symbols ...byte) []byte {
+		_, _ = wire.Write(symbols)
+		wire.mu.Lock()
+		defer wire.mu.Unlock()
+		var reply []byte
+		for _, symbol := range wire.pending {
+			frame := scriptEncode(scriptReplyReceived, symbol)
+			reply = append(reply, frame[:]...)
+		}
+		wire.pending = wire.pending[:0]
+		return reply
+	}
+	return func(command, value byte) error {
+		if command == scriptRequestStart {
+			if err := wire.StartArbitration(value); err != nil {
+				return err
+			}
+			send(value)
+			return session.write(scriptEncode(scriptReplyStarted, value))
+		}
+		wire.mu.Lock()
+		answered := wire.answered
+		wire.mu.Unlock()
+		switch {
+		case value == 0xa9:
+			return session.writeRaw(send(0xa9, 0))
+		case value == scriptIdleSymbol && !answered:
+			return session.writeRaw(send(0xa9, 1))
+		default:
+			return session.writeRaw(send(value))
+		}
+	}
 }
 
 func (wire *b503ParityWire) StartArbitration(source byte) error {

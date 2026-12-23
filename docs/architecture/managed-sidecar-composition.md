@@ -11,24 +11,16 @@ Proven: the gateway composes these sidecar families through the shared registry,
 native manager and durable service. Disabled entries remain visible without constructing native
 runtimes. Consumer bindings acquire only the current admitted generation.
 
-The managed eeBUS shell intentionally registers its read and command-router
-MCP bindings even when eeBUS is disabled, stopped or unavailable. This changes the
-previous eager-start behavior, which omitted these tools without a started
-runtime. Discovery does not grant native admission: live reads return
-`backend_unavailable` and the command router returns `disconnected` while no
-generation is admitted. Existing request authorization, trust and mutation
-safeguards still apply. The disabled-case M06 fixture pins the complete eeBUS
-public list of nine read/evidence tools, excludes the five operator-only raw
-command tools from that list, and checks unavailable reads, mutations and
-rollback without native construction. The managed GraphQL compatibility
-overlay is composed but empty without admitted observations. When explicitly enabled, synchronized one-shot
-evidence also retains the managed provider and router; registration alone does
-not establish evidence availability. Portal readiness reads the managed
+The gateway registers no eeBUS tool of its own. The driver host lists the eeBUS
+instance also when it is disabled or stopped, and the driver namespace
+`eebusreg` serves its reads, pairing and commands. The managed GraphQL
+compatibility overlay is composed but empty without admitted observations.
+Portal readiness reads the managed
 lifecycle snapshot rather than a retained eager runtime.
 
 `prepareManagedSidecars` registers `ebus.primary` before assembling the shared
-manager. `composeEBusPrimary` accepts that same descriptor when identical;
-conflicting registrations still fail. The retained Tesla HSC owner starts after
+manager; conflicting registrations still fail. The SemReg host owns that
+instance. The retained Tesla HSC owner starts after
 the runtime control service, and its shutdown remains in reverse acquisition
 order. Native sidecar work and consumer leases belong to their managed
 generations rather than duplicate eager shutdown calls.
@@ -48,10 +40,10 @@ configuration category) rather than `INTERNAL_ERROR`. The error carries no
 native text. SunSpec and Growatt BMS RS-485 keep non-retryable start errors
 and the service policy. The gateway re-issues a failed Modbus START as an
 ordinary RESTART decision (see "Modbus start retry and failed-start succession"
-below). A Growatt BMS RS-485 START that fails because its configuration is
-incomplete or its RS-485 timing is rejected reports `CONFIG_INVALID`. Every
-other Growatt BMS RS-485 and Modbus TCP start failure reports
-`PROVIDER_UNAVAILABLE`.
+below). The Modbus instances run in the driver host, which reports their
+reasons. A configuration that the driver refuses reports `CONFIG_INVALID`. A
+start failure for which the driver names no reason, such as an endpoint that
+does not answer, reports `INTERNAL_ERROR`.
 
 eeBUS classifies a native start error with the construction categories, so
 a protected-credentials failure reports `LOCAL_IDENTITY_UNAVAILABLE` and only
@@ -282,38 +274,38 @@ leaves every other instance and eBUS, eeBUS, HTTP and MCP untouched. A v2
 instance holds one connection with one request in flight. Every request of
 the instance, including retries and on-demand reads, passes one gate that
 enforces the gap after the previous completion and the settle wait after each
-connect; a wait never extends a read or attempt bound. SmartLogger and
-S-Dongle instances compose their admitted native read-only providers. EMMA
-registers withheld (`NO_ADMITTED_CHILD_PROFILE`): it lists as FAILED with
-`PROVIDER_UNAVAILABLE`, logs one categorical line and constructs, dials and
-publishes nothing. The PV projection and its Portal panel keep addressing the
-v1 slot only: the v1 endpoint, or the v2 `sunspec` entry labelled `default`.
-Register reads and retained observations are native methods of each instance.
-Logs carry driver IDs, never endpoints. The `TestH08` fixtures in
-`cmd/gateway` cover this offline; they qualify no installation.
+connect; a wait never extends a read or attempt bound. Every configured family,
+EMMA included, reaches the driver, which decides whether it admits the
+endpoint. The gateway withholds no family. The PV projection and its Portal
+panel keep addressing the v1 slot only: the v1 endpoint, or the v2 `sunspec`
+entry labelled `default`. Register reads and retained observations are native
+methods of each instance. Logs carry driver IDs, never endpoints. The `TestH08`
+fixtures in `cmd/gateway` cover this offline; they qualify no installation.
 
 ### Modbus start retry and failed-start succession
 
 A supervisor in the gateway shell re-issues the failed START of a managed
 Modbus driver. It supervises every composed Modbus TCP instance (the v1
-`modbus.sunspec` descriptor and each v2 instance) and `growatt.bms.rs485`.
-eeBUS keeps its own service policy. A disabled driver, an uncomposed driver and
-a withheld driver (including a Huawei instance withheld as
-`NO_ADMITTED_CHILD_PROFILE`) are not supervised.
+`modbus.sunspec` instance and each v2 instance, of every endpoint family) and
+`growatt.bms.rs485`. The charger and the instances of `-host-instances` are not
+supervised. eeBUS keeps its own service policy. A disabled instance, an
+instance that the driver refused and an instance that a Portal record withholds
+are not supervised.
 
 A failed START of a supervised driver that is desired `RUNNING` schedules one
 retry when its reason is `PROVIDER_UNAVAILABLE`, `DEPENDENCY_UNAVAILABLE`,
-`RUNTIME_NOT_READY` or `RETRY_EXHAUSTED` and the driver is not quarantined. The
-retry is an ordinary durable `RESTART` decision against the failed desired
+`RUNTIME_NOT_READY`, `RETRY_EXHAUSTED` or `INTERNAL_ERROR` and the driver is not
+quarantined. The host reports an endpoint that does not answer as
+`INTERNAL_ERROR`. The retry is an ordinary durable `RESTART` decision against the failed desired
 revision, fenced by that expected revision. The sidecar's start errors stay
 non-retryable at the service, so each retry is one START attempt under a new
 decision with its own budget. The backoff, the fencing, what ends a retry,
 the runtime-control view and the log line are defined in the
 [runtime/provider contract](runtime-driver-provider-contract-v1.md#automatic-start-retry-of-managed-modbus-drivers).
-`CONFIG_INVALID`, `INTERNAL_ERROR`, `CLOSE_UNCONFIRMED` and a quarantine are
-never retried. `RETRY_EXHAUSTED` caused by `CLEANUP_STALLED` is also excluded:
-unresolved semantic cleanup blocks recovery admission. A terminal decision
-refusal ends the scheduled retry rather than starting another backoff.
+`CONFIG_INVALID`, `CLOSE_UNCONFIRMED` and a quarantine are never retried. A
+`CLEANUP_STALLED` diagnostic does not stop the scheduling. Unresolved semantic
+cleanup blocks recovery admission, so the host refuses that RESTART. A terminal
+decision refusal ends the scheduled retry rather than starting another backoff.
 
 **Failed-start succession.** The executor records the lifecycle key of its
 START. A START under a different key succeeds a failed START only when all of
@@ -395,13 +387,12 @@ The compiled registry lives in
 | `LifecycleAdapter.Construct(ctx, construction)` | Returns `drivermanager.Runtime` or error. `NewAdapter[R]` wraps a typed factory and rejects a nil runtime, including typed nil. |
 | `Hooks`, `ResolveHook` | All reserved hooks are unimplemented; unknown hooks also fail. Leave hooks empty. Existing MCP/Portal/semantic wiring is explicit application composition. |
 
-The existing production example is `composeEBusPrimary` in
-[`gateway_run_setup.go`](../../cmd/gateway/gateway_run_setup.go). It binds
-manager hooks before startup and accepts the identical `ebus.primary`
-descriptor registered by `prepareManagedSidecars`. Its typed factory returns
-the already prepared native runtime wrapper; registry acceptance alone does
-not connect the service to a family. The gateway explicitly composes the
-family bindings described above; reserved hooks remain unavailable.
+The existing production example is `prepareManagedSidecars` in
+[`managed_sidecar_composition.go`](../../cmd/gateway/managed_sidecar_composition.go).
+Its typed factories return the prepared native runtime wrappers; registry
+acceptance alone does not connect the service to a family. The gateway
+explicitly composes the family bindings described above; reserved hooks remain
+unavailable.
 
 ## Adapter inputs, outputs and ownership
 
@@ -483,7 +474,7 @@ nor semantic cleanup.
 
 | Rule | Existing API and behavior | Sidecar obligation |
 | --- | --- | --- |
-| D1: new epochs | `runtimecontrol.Service` reconciliation allocates a new epoch on process start, explicit RESTART and START after completed STOP; driver generation begins at 1 and increases on retry. `ebusControlRuntime.Prepare`, `Start`, `Stop` demonstrate inert admission and succession. | Admit/restore before opening; bind the full key and native-generation mapping. Use hub `AdmitSuccessor` only after predecessor close and retirement. Never reuse a configured legacy epoch for a managed successor. |
+| D1: new epochs | `runtimecontrol.Service` reconciliation allocates a new epoch on process start, explicit RESTART and START after completed STOP; driver generation begins at 1 and increases on retry. `managedSidecar.Start` and `Stop` demonstrate inert admission and succession. | Admit/restore before opening; bind the full key and native-generation mapping. Use hub `AdmitSuccessor` only after predecessor close and retirement. Never reuse a configured legacy epoch for a managed successor. |
 | D2: shell-up, driver-failed, explicit repair | `runtimestate.Manager.BootstrapControl`, `ControlLoad`, service cached views and `startGatewayRuntimeControl` preserve failed-load disposition without overwriting control state. | A corrupt, unreadable, unsupported or locked store keeps affected drivers failed and unopened. Keep HTTP, health, MCP, GraphQL and status available. Use the existing explicit offline repair process; never seed over a failed load or silently discard recovery material. |
 | D3: desired-state idempotence | `Service.Control` / `Decide` durably accept decisions with expected desired revision; return desired state/revision only. A same-desired no-op writes, emits, fences and wakes nothing. START on failed desired RUNNING is a no-op; repair requires RESTART, which the gateway issues itself for a managed Modbus driver. | Reuse refusal ordering, transition slots and bounded reconciliation. Add no lifecycle receipt, client key, completed-operation record or new request member. Caller cancellation after acceptance does not retract durable intent. |
 | D5: recovery | `Service.Start` restores committed material through `RecoveryAdapter` before executor calls. `Recorder` implements managed write-ahead restoration and `Secure`; terminal slots are pruned only after recovery material is committed. | Fail affected drivers closed on failed/unknown restoration. Resume pending work; settle historical ACTIVE correlations before new-epoch work; finish pending cleanup. Never reopen merely because desired state says RUNNING. Preserve unrelated valid state and native evidence. |
@@ -509,12 +500,9 @@ DRAINING and blocks successor admission. Native close unconfirmed means
 pending remains durable. Sending cancel, reaching a deadline or seeing a nil
 pointer proves no close.
 
-Use the existing generation-task behavior in
-[`ebus_generation_tasks.go`](../../cmd/gateway/ebus_generation_tasks.go) and
-`ebusControlExecutor` as the ownership reference, including guarded effect
-installation, joined callbacks and late-admission cleanup. These are eBUS
-implementations; a sidecar wrapper must supply equivalent ownership without
-importing eBUS protocol details into shared runtime code. Generation-key checks
+A sidecar wrapper supplies guarded effect installation, joined callbacks and
+late-admission cleanup without importing protocol details into shared runtime
+code. Generation-key checks
 cover driver, source, epoch, driver generation, native mapping and applicable
 lifecycle sequence. A stale callback cannot install a provider, change health,
 publish or revive a lease, even after a new generation becomes available.
@@ -549,7 +537,7 @@ and native qualification; no status read opens an endpoint.
 | Growatt BMS RS-485 | Proven: production provider/open seam exists. | Existing family/revision admission and qualified native evidence remain required. | Proven: inert managed factory and generation-owned lifecycle wrapper exist. Shared service registration and generation-guarded consumer rebinding are composed. Semantic recovery remains subject to the managed-recorder boundary. No Protocol II or CAN inference. |
 | eeBUS | Proven: runtime, operator adapter and slot exist. | Existing trust, pairing and native use-case evidence remain independent of process health. | Proven: shared service registration and generation-guarded runtime, operator and capture bindings. Native qualification and semantic promotion remain separate. |
 | Huawei SmartLogger | Admitted native read-only provider composed per configured instance. | Native identity, catalog and child-profile admission remain required; physical qualification is Unknown. | One source per instance; lazily declared PV assets per admitted inverter. No cross-family fallback. |
-| Huawei EMMA | Identity-only supplied-evidence seam exists. | No admitted acquisition profile. | Withheld as a registered instance (`NO_ADMITTED_CHILD_PROFILE`); registry issue 199 remains the prerequisite. |
+| Huawei EMMA | Planned by the driver per configured instance. | Native identity and profile admission belong to the driver; physical qualification is Unknown. | One host instance per configured endpoint. The gateway does not withhold the family. |
 | Huawei S-Dongle | Admitted native read-only provider composed per configured instance. | Native same-connection identity tuple and child profile remain required; no inherited qualification. | One source per instance and one PV asset per admitted child. The native recorded-stop safeguards remain enforced. |
 | Growatt Protocol II | Typed/injected-provider contracts exist. | Separate evidence required; BMS RS-485 evidence is insufficient. | Withheld pending its own evidence and decision. |
 | OutBack | Typed/injected-provider contracts exist. | Unknown without its own accepted native evidence. | Withheld pending its own evidence and decision. |
@@ -646,8 +634,8 @@ readiness remain **Unknown**.
 ### Huawei read-only PV composition
 
 Refs [gateway issue 1363](https://github.com/Project-Helianthus/helianthus-gateway/issues/1363).
-This is the admitted SmartLogger/S-Dongle slice. EMMA acquisition remains blocked
-by [the native prerequisite](https://github.com/Project-Helianthus/helianthus-modbusreg/issues/199).
+This is the SmartLogger/S-Dongle slice. A configured EMMA endpoint also reaches
+the driver, which decides its admission; the gateway does not withhold it.
 It adds no storage, meter, control or all-family readiness claim. Storage and
 meter withholding and the per-instance Portal contribution are specified in the
 next section.
@@ -828,8 +816,8 @@ close withdraw it again as a no-op. A withdrawal before
 admission closes the lease, so a late start never reopens it. Every work
 generation of an instance uses a strictly later Portal generation, and the
 registry keeps the withdrawn generation fenced. A refused admission fails the
-START like any other startup failure. A withheld instance, such as EMMA, is
-never constructed and contributes nothing.
+START like any other startup failure. An instance that a Portal record withholds
+is never started and contributes nothing.
 
 `TestH11ComposedHuaweiPathOffline` runs one composed fixture through
 `prepareManagedSidecars` and the managed lifecycle. The fixture has synthetic

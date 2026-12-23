@@ -17,7 +17,7 @@ func (s primaryInstanceRuntimeControl) Control(ctx context.Context, method runti
 		return runtimecontrol.DesiredView{}, err
 	}
 	primary := s.declarations.primary
-	if primary != nil && request.DriverID == primary.ID() && !primary.lent(string(primary.ref.Instance)) {
+	if primary != nil && request.DriverID == primary.ID() {
 		// Use the same host operation and refusal mapping as a declared instance.
 		decision := declaredInstanceRuntimeControl{declarations: &declaredInstanceSnapshots{
 			refs: map[runtimecontrol.DriverID]life.Ref{request.DriverID: primary.ref}, setDesired: s.declarations.setDesired,

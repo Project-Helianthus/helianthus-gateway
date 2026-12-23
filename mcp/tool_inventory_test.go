@@ -47,21 +47,15 @@ func (*inventorySemantic) Capture(context.Context, []semreg.AssetID) (*semreg.Pa
 type inventoryProfile struct {
 	name, condition, source string
 	setup                   func(*testing.T, *Server)
-	operator                bool
 }
 
 func inventoryProfiles() []inventoryProfile {
 	profiles := []inventoryProfile{
-		{name: "operator_commands_only", condition: "command router present; eeBUS provider absent", operator: true, setup: func(t *testing.T, s *Server) {
-			inventoryMust(t, s.RegisterEEBusV1CommandRouter(&issue749CommandRuntime{}))
-		}},
-		{name: "operator_eebus_only", condition: "eeBUS provider present; command router absent", operator: true, setup: func(t *testing.T, s *Server) { inventoryMust(t, s.RegisterEEBusV1Provider(&msp06Provider{})) }},
 		{name: "ordinary_composed", condition: "all composed ordinary optional providers present", setup: inventoryComposedGraph},
-		{name: "operator_composed", condition: "all composed ordinary and operator providers present", operator: true, setup: inventoryComposedGraph},
 		{name: "semantic_enabled", condition: "shared semantic provider present", source: "mcp/semantic_snapshot.go", setup: func(t *testing.T, s *Server) { inventoryMust(t, RegisterSemanticSnapshotTool(s, &inventorySemantic{})) }},
 		{name: "constructor", condition: "NewServer; optional providers absent"},
-		{name: "runtime_disabled", condition: "runtime service absent; eeBUS absent", source: "mcp/runtime_control.go", setup: func(t *testing.T, s *Server) { inventoryMust(t, RegisterRuntimeControlTools(s, nil)) }},
-		{name: "runtime_enabled", condition: "runtime service present; eeBUS absent", source: "mcp/runtime_control.go", setup: func(t *testing.T, s *Server) { inventoryMust(t, RegisterRuntimeControlTools(s, &rcFake{})) }},
+		{name: "runtime_disabled", condition: "runtime service absent", source: "mcp/runtime_control.go", setup: func(t *testing.T, s *Server) { inventoryMust(t, RegisterRuntimeControlTools(s, nil)) }},
+		{name: "runtime_enabled", condition: "runtime service present", source: "mcp/runtime_control.go", setup: func(t *testing.T, s *Server) { inventoryMust(t, RegisterRuntimeControlTools(s, &rcFake{})) }},
 		{name: "semantic_disabled", condition: "shared semantic provider absent; discovery remains configured", source: "mcp/semantic_snapshot.go", setup: func(t *testing.T, s *Server) { inventoryMust(t, RegisterSemanticSnapshotTool(s, nil)) }},
 		{name: "b503_disabled", condition: "invalid B503 options; registration withheld", source: "mcp/vaillant_b503.go", setup: func(_ *testing.T, s *Server) { RegisterVaillantB503Tools(s, VaillantB503Options{}) }},
 		{name: "b503_enabled", condition: "B503 dispatcher and session manager present", source: "mcp/vaillant_b503.go", setup: func(_ *testing.T, s *Server) {
@@ -72,9 +66,6 @@ func inventoryProfiles() []inventoryProfile {
 			s.SetBusObservabilityProvider(&inventoryBus{testBusObservabilityProvider: &testBusObservabilityProvider{}})
 		}},
 		{name: "watch_enabled", condition: "watch summary provider present", source: "mcp/server.go", setup: func(_ *testing.T, s *Server) { s.SetWatchSummaryProvider(&testWatchSummaryProvider{}) }},
-		{name: "eebus_enabled", condition: "eeBUS provider present", source: "mcp/eebus_v1.go", setup: func(t *testing.T, s *Server) { inventoryMust(t, s.RegisterEEBusV1Provider(&msp06Provider{})) }},
-		{name: "operator_disabled", condition: "operator handler; optional providers absent", operator: true},
-		{name: "operator_enabled", condition: "eeBUS provider and command router present", operator: true, setup: inventoryOperator},
 	}
 	targets := []struct {
 		name, source string
@@ -101,7 +92,6 @@ func inventoryComposed(t *testing.T, s *Server) {
 	RegisterVaillantB503Tools(s, VaillantB503Options{Operations: LegacyB503Operations(&stubB503Dispatcher{}, newDefaultMgr())})
 	s.SetBusObservabilityProvider(&inventoryBus{testBusObservabilityProvider: &testBusObservabilityProvider{}})
 	s.SetWatchSummaryProvider(&testWatchSummaryProvider{})
-	inventoryOperator(t, s)
 }
 
 func inventoryComposedGraph(t *testing.T, s *Server) {
@@ -110,21 +100,12 @@ func inventoryComposedGraph(t *testing.T, s *Server) {
 	inventoryMust(t, RegisterSemanticGraphTools(s, runtime))
 }
 
-func inventoryOperator(t *testing.T, s *Server) {
-	inventoryMust(t, s.RegisterEEBusV1Provider(&msp06Provider{}))
-	inventoryMust(t, s.RegisterEEBusV1CommandRouter(&issue749CommandRuntime{}))
-}
-
-func inventoryTools(t *testing.T, s *Server, p inventoryProfile) []Tool {
+func inventoryTools(t *testing.T, s *Server) []Tool {
 	t.Helper()
-	h := s.Handler()
-	if p.operator {
-		h = s.eebusV1OperatorHandler()
-	}
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
+	s.Handler().ServeHTTP(rec, req)
 	var result struct {
 		Result struct {
 			Tools []Tool `json:"tools"`
@@ -171,14 +152,6 @@ func inventorySource(name string, p inventoryProfile, base map[string]string) st
 		return "mcp/driver_members.go"
 	case SemanticResourcesListTool, SemanticTraverseTool, SemanticLensGetTool, SemanticCatalogGetTool:
 		return "mcp/semantic_graph.go"
-	}
-	if strings.HasPrefix(name, "eebus_v1_") {
-		for _, tool := range eebusV1Tools() {
-			if tool.Name == name {
-				return "mcp/eebus_v1.go"
-			}
-		}
-		return "mcp/eebus_v1_commands.go"
 	}
 	if p.name == "identification_enabled" && name != toolBusIdentificationEvidenceListName {
 		return "mcp/server.go"
@@ -262,7 +235,7 @@ func TestMCPToolInventory(t *testing.T) {
 	for _, tool := range defaultServerTools() {
 		base[tool.Name] = "mcp/server_tools.go"
 	}
-	for _, tool := range inventoryTools(t, constructor, inventoryProfile{}) {
+	for _, tool := range inventoryTools(t, constructor) {
 		if base[tool.Name] == "" {
 			base[tool.Name] = "mcp/ebus_standard_wiring.go"
 		}
@@ -275,11 +248,7 @@ func TestMCPToolInventory(t *testing.T) {
 			if p.setup != nil {
 				p.setup(t, s)
 			}
-			surface := "ordinary"
-			if p.operator {
-				surface = "operator"
-			}
-			for _, tool := range inventoryTools(t, s, p) {
+			for _, tool := range inventoryTools(t, s) {
 				condition := p.condition
 				if base[tool.Name] != "" {
 					condition = "always: NewServer"
@@ -288,7 +257,7 @@ func TestMCPToolInventory(t *testing.T) {
 				if source == "mcp/semantic_graph.go" || source == "mcp/driver_members.go" {
 					condition = "shared runtime tree present"
 				}
-				doc.Rows = append(doc.Rows, inventoryRow{tool.Name, surface, p.name, condition, source})
+				doc.Rows = append(doc.Rows, inventoryRow{tool.Name, "ordinary", p.name, condition, source})
 			}
 		})
 	}

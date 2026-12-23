@@ -16,7 +16,6 @@ func TestOwnedStartupDiagnosticsRecordObservedSelection(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	store := newOwnedHeatingObservability(cfg, &recordedBusDocuments{})
-	t.Cleanup(func() { _ = store.Close() })
 	diagnostics := newOwnedStartupDiagnostics(
 		startupSourceSelection{metrics: metrics, artifactBuilder: artifact},
 		store, ctx, 1,
@@ -58,7 +57,6 @@ func TestOwnedStartupDiagnosticsRecordObservedSelection(t *testing.T) {
 func TestOwnedStartupDiagnosticsKeepsExplicitSourceOutsideProbeOverlay(t *testing.T) {
 	cfg := rccOwnedConfig()
 	store := newOwnedHeatingObservability(cfg, &recordedBusDocuments{})
-	t.Cleanup(func() { _ = store.Close() })
 	metrics := gatewaycore.NewStartupSourceSelectionMetrics()
 	artifact := gatewaycore.NewSourceSelectionArtifactBuilder("enh")
 	artifact.SetExplicitSource(0x31)
@@ -97,7 +95,6 @@ func TestOwnedStartupDiagnosticsKeepsExplicitSourceOutsideProbeOverlay(t *testin
 func TestOwnedStartupArtifactCountsObservedBaselineAddresses(t *testing.T) {
 	source := &recordedBusDocuments{}
 	store := newOwnedHeatingObservability(rccOwnedConfig(), source)
-	t.Cleanup(func() { _ = store.Close() })
 	artifact := gatewaycore.NewSourceSelectionArtifactBuilder("enh")
 	wireSourceSelectionBaselineEvidence(artifact, store)
 

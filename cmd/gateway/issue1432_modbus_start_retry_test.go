@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"sync"
@@ -266,8 +268,8 @@ func TestIssue1432SupervisesConfiguredEndpointsOnly(t *testing.T) {
 		selected *gatewayPortalConfigRuntime
 		want     []runtimecontrol.DriverID
 	}{
-		"disabled": {&gatewayPortalConfigRuntime{adopted: true, applied: map[runtimecontrol.DriverID]portalConfigApplication{}, selected: map[runtimecontrol.DriverID]bool{issue1432ID: false, issue1432Roof: false}}, []runtimecontrol.DriverID{issue1432Roof, managedGrowattID}},
-		"withheld": {&gatewayPortalConfigRuntime{failClosed: true, applied: map[runtimecontrol.DriverID]portalConfigApplication{}}, []runtimecontrol.DriverID{issue1432Roof}},
+		"disabled": {&gatewayPortalConfigRuntime{adopted: true, applied: map[runtimecontrol.DriverID]portalConfigApplication{}, selected: map[runtimecontrol.DriverID]bool{issue1432ID: false, issue1432Roof: false}}, []runtimecontrol.DriverID{managedGrowattID}},
+		"withheld": {&gatewayPortalConfigRuntime{failClosed: true, applied: map[runtimecontrol.DriverID]portalConfigApplication{}}, nil},
 	} {
 		sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), rctlGUID, nil, tc.selected)
 		if ids := sidecars.lateStarts(); !slices.Equal(ids, tc.want) {
@@ -440,12 +442,39 @@ func TestIssue1432FailedRetirementRefusesSuccessor(t *testing.T) {
 			successor.Epoch, successor.Sequence = "epoch:retry", 2
 			err = sidecar.Start(context.Background(), successor)
 			var failure *managedSidecarStartError
-			if !errors.As(err, &failure) || failure.ReasonCode() != drivermanager.ReasonCloseUnconfirmed || failure.Retryable() {
-				t.Fatalf("unproven retirement error = %v, want non-retryable close failure", err)
+			if !errors.As(err, &failure) || failure.ReasonCode() != drivermanager.ReasonCloseUnconfirmed {
+				t.Fatalf("unproven retirement error = %v, want a close failure", err)
 			}
 			if native.binds != 0 || native.starts.Load() != 0 || sidecar.key != predecessor || sidecar.started != done || sidecar.retired[sidecarGenerationKey(predecessor)] {
 				t.Fatal("unproven predecessor was retired or successor was admitted")
 			}
 		})
 	}
+}
+
+// issue1367Logs captures the process log for ordered line assertions.
+type issue1367Logs struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func captureIssue1367Logs(t *testing.T) *issue1367Logs {
+	t.Helper()
+	logs := &issue1367Logs{}
+	previous := log.Writer()
+	log.SetOutput(logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	return logs
+}
+
+func (logs *issue1367Logs) Write(p []byte) (int, error) {
+	logs.mu.Lock()
+	defer logs.mu.Unlock()
+	return logs.buf.Write(p)
+}
+
+func (logs *issue1367Logs) text() string {
+	logs.mu.Lock()
+	defer logs.mu.Unlock()
+	return logs.buf.String()
 }

@@ -261,19 +261,14 @@ func TestActivePassiveDeduplicator_B524CorrelatedReadUsesShadowWatchObserver(t *
 
 	forceHealthyDedup(deduplicator)
 	stateKey := NewB524WatchKey(0x15, 0x06, 0x03, 0x01, 0x001C)
-	catalog, activations := testShadowCatalogAndActivations(t, nil, WatchActivationSourceTooling)
-	shadow := newTestShadowCache(t, catalog, activations, time.Unix(0, 0), ShadowCacheOptions{})
-	if err := shadow.BootstrapRuntimeDescriptor(WatchDescriptor{
+	deduplicator.SetWatchObserver(activeWatchObserver(WatchDescriptor{
 		Key:               stateKey,
 		SemanticClass:     WatchSemanticClassState,
 		FreshnessProfile:  WatchFreshnessProfileStateFast,
 		DecoderID:         "test.semantic",
 		CorrelationPolicy: WatchCorrelationPolicyRequestResponse,
 		DirectApplyPolicy: WatchDirectApplyPolicyStateDefault,
-	}, WatchActivationSourcePoller); err != nil {
-		t.Fatalf("BootstrapRuntimeDescriptor() error = %v", err)
-	}
-	deduplicator.SetWatchObserver(shadow)
+	}))
 
 	base := time.Unix(0, 0)
 	deduplicator.nowFunc = func() time.Time { return base }
@@ -323,19 +318,14 @@ func TestActivePassiveDeduplicator_B524ConfigShadowObserverDoesNotPromoteToState
 
 	forceHealthyDedup(deduplicator)
 	configKey := NewB524WatchKey(0x15, 0x06, 0x03, 0x01, 0x0005)
-	catalog, activations := testShadowCatalogAndActivations(t, nil, WatchActivationSourceTooling)
-	shadow := newTestShadowCache(t, catalog, activations, time.Unix(0, 0), ShadowCacheOptions{})
-	if err := shadow.BootstrapRuntimeDescriptor(WatchDescriptor{
+	deduplicator.SetWatchObserver(activeWatchObserver(WatchDescriptor{
 		Key:               configKey,
 		SemanticClass:     WatchSemanticClassConfig,
 		FreshnessProfile:  WatchFreshnessProfileConfig,
 		DecoderID:         "test.semantic.config",
 		CorrelationPolicy: WatchCorrelationPolicyRequestResponse,
 		DirectApplyPolicy: WatchDirectApplyPolicyConfigOptIn,
-	}, WatchActivationSourcePoller); err != nil {
-		t.Fatalf("BootstrapRuntimeDescriptor() error = %v", err)
-	}
-	deduplicator.SetWatchObserver(shadow)
+	}))
 
 	base := time.Unix(0, 0)
 	deduplicator.nowFunc = func() time.Time { return base }
@@ -405,31 +395,17 @@ func TestActivePassiveDeduplicator_B524ConfigDirectApplyRemainsObservabilityOnly
 	for _, test := range cases {
 		test := test
 		t.Run(test.name, func(t *testing.T) {
-			catalog, err := NewWatchCatalog([]WatchDescriptor{{
+			base := time.Unix(0, 0)
+			cfg := DefaultConfig()
+			cfg.ObserveFirstFlags = test.flags
+			cfg.WatchObserver = activeWatchObserver(WatchDescriptor{
 				Key:               configKey,
 				SemanticClass:     WatchSemanticClassConfig,
 				FreshnessProfile:  WatchFreshnessProfileConfig,
 				DecoderID:         "test.semantic.config.flags",
 				CorrelationPolicy: WatchCorrelationPolicyRequestResponse,
 				DirectApplyPolicy: WatchDirectApplyPolicyConfigOptIn,
-			}})
-			if err != nil {
-				t.Fatalf("NewWatchCatalog error = %v", err)
-			}
-			activations := NewWatchActivationSet(catalog)
-			if err := activations.Activate(WatchActivationSourcePoller, configKey); err != nil {
-				t.Fatalf("Activate error = %v", err)
-			}
-			base := time.Unix(0, 0)
-			shadow := NewShadowCache(ShadowCacheOptions{
-				Catalog:      catalog,
-				Activations:  activations,
-				FeatureFlags: test.flags,
-				Now:          func() time.Time { return base },
 			})
-			cfg := DefaultConfig()
-			cfg.ObserveFirstFlags = test.flags
-			cfg.WatchObserver = shadow
 			deduplicator, err := NewActivePassiveDeduplicator(cfg)
 			if err != nil {
 				t.Fatalf("NewActivePassiveDeduplicator error = %v", err)
@@ -696,23 +672,9 @@ func TestActivePassiveDeduplicator_B509ThirdPartyAdmissionUsesActiveNormalizedDe
 			if test.class == WatchSemanticClassConfig {
 				descriptor.FreshnessProfile = WatchFreshnessProfileConfig
 			}
-			catalog, err := NewWatchCatalog([]WatchDescriptor{descriptor})
-			if err != nil {
-				t.Fatalf("NewWatchCatalog error = %v", err)
-			}
-			activations := NewWatchActivationSet(catalog)
-			if err := activations.Activate(WatchActivationSourcePoller, key); err != nil {
-				t.Fatalf("Activate error = %v", err)
-			}
-			shadow := NewShadowCache(ShadowCacheOptions{
-				Catalog:      catalog,
-				Activations:  activations,
-				FeatureFlags: NormalizeObserveFirstFeatureFlags(true, true, true, ObserveFirstExternalWritePolicyRecordAndInvalidate),
-				Now:          func() time.Time { return base },
-			})
 			cfg := DefaultConfig()
-			cfg.WatchObserver = shadow
-			cfg.ObserveFirstFlags = shadow.FeatureFlags()
+			cfg.WatchObserver = activeWatchObserver(descriptor)
+			cfg.ObserveFirstFlags = NormalizeObserveFirstFeatureFlags(true, true, true, ObserveFirstExternalWritePolicyRecordAndInvalidate)
 			deduplicator, err := NewActivePassiveDeduplicator(cfg)
 			if err != nil {
 				t.Fatalf("NewActivePassiveDeduplicator error = %v", err)
@@ -1115,6 +1077,17 @@ func newTestDeduplicator(t *testing.T) *ActivePassiveDeduplicator {
 		t.Fatalf("NewActivePassiveDeduplicator error = %v", err)
 	}
 	return deduplicator
+}
+
+// activeWatchObserver reports one active descriptor and misses every other key.
+func activeWatchObserver(descriptor WatchDescriptor) staticWatchObserver {
+	return staticWatchObserver{byCanonical: map[string]WatchObservation{
+		descriptor.Key.Canonical(): {
+			State:         WatchObservationStateActive,
+			Descriptor:    descriptor,
+			HasDescriptor: true,
+		},
+	}}
 }
 
 type staticWatchObserver struct {

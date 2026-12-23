@@ -73,16 +73,12 @@ echo "==> python script tests"
 python3 -m venv .tmp/metrics-inventory-venv
 .tmp/metrics-inventory-venv/bin/python -m pip install pytest
 .tmp/metrics-inventory-venv/bin/python -m pytest tests/test_metrics_inventory_docs.py tests/test_naming_contract.py tests/test_dispatch_documentation.py tests/test_rename_underscore_packages.py -q -p no:cacheprovider
-python3 scripts/passive_canary_verifier_test.py
 python3 scripts/source_selection_m4_gate_test.py
 python3 scripts/transport_gate_test.py
-python3 scripts/passive_smoke_gate_test.py
 python3 scripts/tesla_evse_semreg_boundary_test.py
 python3 scripts/semreg_mapping_gate_test.py
 python3 scripts/huawei_pv_semreg_gate_test.py
 python3 scripts/test_reset_runtime_control.py
-python3 scripts/adaptermux_v2_smoke_test.py
-python3 scripts/adaptermux_v2_addon_commands_test.py
 python3 scripts/offline_acceptance_matrix_test.py
 python3 scripts/move_go_declarations_test.py
 python3 scripts/offline_acceptance_matrix.py check
@@ -90,7 +86,7 @@ python3 scripts/offline_acceptance_matrix.py check
 if command -v golangci-lint >/dev/null 2>&1; then
   echo "==> golangci-lint"
   # Keep in sync with the version pinned in .github/workflows/ci.yml.
-  GOLANGCI_LINT_EXPECTED_VERSION="2.11.4"
+  GOLANGCI_LINT_EXPECTED_VERSION="2.15.0"
   golangci_lint_installed="$(golangci-lint --version 2>/dev/null | sed -nE 's/.*version v?([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' | head -n1)"
   if [ "${golangci_lint_installed%%.*}" != "${GOLANGCI_LINT_EXPECTED_VERSION%%.*}" ]; then
     echo "WARNING: golangci-lint ${golangci_lint_installed:-unknown} installed; CI pins v${GOLANGCI_LINT_EXPECTED_VERSION} (major v${GOLANGCI_LINT_EXPECTED_VERSION%%.*}). Local lint results may differ from CI." >&2
@@ -111,6 +107,3 @@ echo "==> Tesla EVSE SemReg mapping gate"
 
 echo "==> Huawei PV SemReg mapping gate"
 ./scripts/huawei_pv_semreg_gate.sh
-
-echo "==> passive smoke gate"
-./scripts/passive_smoke_gate.sh

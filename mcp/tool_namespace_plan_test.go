@@ -15,7 +15,6 @@ import (
 var toolNamespacePlanPrefixes = []string{
 	"driver_",
 	"ebus_v1_",
-	"eebus_v1_",
 	"modbus_v1_",
 	"semantic_v1_",
 	"helianthus_v1_",
@@ -39,7 +38,7 @@ func toolNamespacePlanRegistered(t *testing.T) map[string]bool {
 		if p.setup != nil {
 			p.setup(t, s)
 		}
-		for _, tool := range inventoryTools(t, s, p) {
+		for _, tool := range inventoryTools(t, s) {
 			names[tool.Name] = true
 		}
 	}
@@ -49,7 +48,7 @@ func toolNamespacePlanRegistered(t *testing.T) map[string]bool {
 // toolNamespacePlanDispatched lists the tool names the gateway compares a
 // caller's tool name against before dispatch.
 func toolNamespacePlanDispatched() []string {
-	names := []string{
+	return []string{
 		SemanticSnapshotTool,
 		SemanticResourcesListTool,
 		SemanticTraverseTool,
@@ -93,18 +92,7 @@ func toolNamespacePlanDispatched() []string {
 		toolVaillantB503LiveMonitorName,
 		toolVaillantB503LiveSessionGetName,
 		OutBackAXSV1StatusGetTool,
-		eebusV1RuntimeStatusTool,
-		eebusV1ServicesListTool,
-		eebusV1ServicesGetTool,
-		eebusV1SessionsListTool,
-		eebusV1SessionsGetTool,
-		eebusV1TopologyGetTool,
-		eebusV1PairingStatusTool,
 	}
-	for _, spec := range eebusV1CommandSpecs {
-		names = append(names, strings.ReplaceAll(string(spec.tool), ".", "_"))
-	}
-	return names
 }
 
 func toolNamespacePlanReadDoc(t *testing.T) []toolNamespacePlanRow {
@@ -244,7 +232,7 @@ func TestToolNamespacePlanRejectsDeviations(t *testing.T) {
 			return r, dispatched, rows
 		},
 		"dispatched_unregistered": func() (map[string]bool, []string, []toolNamespacePlanRow) {
-			return registered, append(append([]string(nil), dispatched...), "eebus.v1.features.data.get"), rows
+			return registered, append(append([]string(nil), dispatched...), "semantic.v1.snapshot.get"), rows
 		},
 		"dispatched_constant_unregistered": func() (map[string]bool, []string, []toolNamespacePlanRow) {
 			r := cloneRegistered()

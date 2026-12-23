@@ -73,12 +73,9 @@ var processShellAcquisitionOrder = []string{
 	"portal contribution registry",
 	"runtime state",
 	"portal configuration",
-	"stale eeBUS operator socket clean-up",
 	"managed sidecars",
 	"semreg host",
 	"runtime control",
-	"eeBUS adapter",
-	"eeBUS admin handler",
 }
 
 // apiCompositionAcquisitionOrder is the process-owned API startup order.
@@ -122,7 +119,6 @@ func TestGatewayProcessShellShutdownSequenceThroughLifecycle(t *testing.T) {
 		"register:runtime state",
 		"acquire:portal configuration",
 		"register:portal configuration",
-		"acquire:stale eeBUS operator socket clean-up",
 		"acquire:managed sidecars",
 		"acquire:semreg host",
 		"register:final source-selection artifact",
@@ -130,8 +126,6 @@ func TestGatewayProcessShellShutdownSequenceThroughLifecycle(t *testing.T) {
 		"register:sidecar manager",
 		"acquire:runtime control",
 		"register:runtime control",
-		"acquire:eeBUS adapter",
-		"acquire:eeBUS admin handler",
 		"register:transport watch",
 		"acquire:graphql builder",
 		"acquire:semantic runtime",
@@ -205,24 +199,25 @@ func TestGatewayProcessShellReleasesOnlyAcquiredResourcesOnFailure(t *testing.T)
 // A failed API composition step stops the startup with its own error and runs
 // only the releases registered before it, last in, first out.
 func TestGatewayProcessShellReleasesOnlyComposedAPIOnFailure(t *testing.T) {
-	t.Run("gateway observer stays dormant", func(t *testing.T) {
+	t.Run("observations come from the owner", func(t *testing.T) {
 		trace := observeProcessShellSteps(t)
-		called := false
+		var owned bool
 		result := runRCCLifecycle(t, rccLifecycleOptions{configure: func(*ebusgateway.Config) {
-			wireObserveFirstObserversFn = func(*ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
-				called = true
-				return nil, nil, errors.New("synthetic observer failure")
+			start := startHTTPServerFn
+			startHTTPServerFn = func(ctx context.Context, cfg ebusgateway.Config, builder *graphql.Builder, hub *graphql.BroadcastHub, provider graphql.SemanticProvider, schedule mcp.ScheduleWriter, config mcp.ConfigWriter, store *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
+				owned = store != nil
+				return start(ctx, cfg, builder, hub, provider, schedule, config, store)
 			}
 		}})
-		if called || result.runErr != nil {
-			t.Fatalf("former observer was reached or prevented startup: called=%v error=%v", called, result.runErr)
+		if !owned || result.runErr != nil {
+			t.Fatalf("composed store reads the owner = %v, error = %v", owned, result.runErr)
 		}
 		requireProcessShellSteps(t, "acquisitions", trace.phase("acquire"), processAcquisitionOrder(apiCompositionAcquisitionOrder...))
 	})
 	t.Run("HTTP control plane", func(t *testing.T) {
 		trace := observeProcessShellSteps(t)
 		result := runRCCLifecycle(t, rccLifecycleOptions{observability: true, configure: func(*ebusgateway.Config) {
-			startHTTPServerFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore, *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
+			startHTTPServerFn = func(context.Context, ebusgateway.Config, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
 				return nil, nil, errors.New("synthetic control plane failure")
 			}
 		}})
@@ -270,10 +265,7 @@ func completeAPICompositionInputs(t *testing.T) apiCompositionInputs {
 	shell.semanticHub = &semhub.Hub{}
 	shell.releaseChecker = releasecheck.New(releasecheck.Options{CurrentVersion: "0.0.0-test"})
 	shell.bindings = &managedSidecarBindings{}
-	shell.ebusDriver = &ebusDriverController{}
 	shell.control = &gatewayRuntimeControl{}
-	shell.eebusAdapter = &eebusRuntimeAdapter{}
-	shell.eebusAdminHandler = http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
 	return apiCompositionInputs{ctx: ctx, shell: shell, cfg: &cfg, source: newGatewayPortalCatalogSource(contributions)}
 }
 
@@ -297,10 +289,7 @@ func TestGatewayAPICompositionRejectsMissingWiring(t *testing.T) {
 		{"semantic publication hub", func(in *apiCompositionInputs) { in.shell.semanticHub = nil }},
 		{"release checker", func(in *apiCompositionInputs) { in.shell.releaseChecker = nil }},
 		{"managed sidecar bindings", func(in *apiCompositionInputs) { in.shell.bindings = nil }},
-		{"eBUS driver", func(in *apiCompositionInputs) { in.shell.ebusDriver = nil }},
 		{"runtime control", func(in *apiCompositionInputs) { in.shell.control = nil }},
-		{"eeBUS adapter", func(in *apiCompositionInputs) { in.shell.eebusAdapter = nil }},
-		{"eeBUS admin handler", func(in *apiCompositionInputs) { in.shell.eebusAdminHandler = nil }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

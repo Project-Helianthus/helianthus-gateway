@@ -59,7 +59,7 @@ func TestProxyReadinessForHostInstance(t *testing.T) {
 			if test.otherInstance {
 				status.key = "other"
 			}
-			readiness := gatewayPortalReadiness(nil, nil, status.proxyReadiness)()
+			readiness := gatewayPortalReadiness(func() runtimecontrol.DriverStatus { return runtimecontrol.DriverStatus{} }, status.proxyReadiness)()
 			if got := readiness.ProxyReadiness; got != test.want {
 				t.Fatalf("proxy readiness = %q, want %q", got, test.want)
 			}
@@ -107,45 +107,8 @@ func TestHostInstanceAdmissionRequiresRunningAndMatchingReads(t *testing.T) {
 	}
 }
 
-func TestHostInstanceLentViewUsesCurrentGatewayAuthority(t *testing.T) {
-	factory := &instanceStatusFixture{key: "synthetic", lent: true, condition: "registry condition"}
-	var source byte = 49
-	status := &adapterInstanceStatus{
-		key: factory.key, factory: factory, proxyConfigured: true,
-		hostState:       func() string { return "STARTING" },
-		legacyState:     func() string { return "RUNNING" },
-		legacyCondition: func() string { return "gateway condition" },
-		legacyProxy:     func() string { return "READY" },
-		legacySource:    func() (byte, bool) { return source, source != 0 },
-	}
-	if got, ok := status.admittedSource(); got != source || !ok {
-		t.Fatalf("lent source = (%d, %t), want (%d, true)", got, ok, source)
-	}
-	if got := status.lifecycle(); got != adapterStatusDegraded {
-		t.Fatalf("lent lifecycle = %q, want degraded", got)
-	}
-	if got := status.condition(); got != "gateway condition" {
-		t.Fatalf("lent condition = %q, want gateway condition", got)
-	}
-	if got := status.proxyReadiness(); got != "READY" {
-		t.Fatalf("lent proxy readiness = %q, want READY", got)
-	}
-
-	// The lending composition still owns withdrawal once the factory stops
-	// reporting a live substrate.
-	status.lending = true
-	factory.lent = false
-	if got, ok := status.admittedSource(); got != source || !ok {
-		t.Fatalf("configured lender source = (%d, %t), want (%d, true)", got, ok, source)
-	}
-	source = 0
-	if got, ok := status.admittedSource(); got != 0 || ok {
-		t.Fatalf("withdrawn lent source = (%d, %t), want (0, false)", got, ok)
-	}
-}
-
 func TestOwnedInstanceBoundListenerAndAdmittedSource(t *testing.T) {
-	address := newIssue851AdapterServer(t)
+	address := newScriptedEndpoint(t, false).bound()
 	env := newRCtlEnv(t)
 	env.seed(false, nil)
 	process := env.start(rctlProcessOptions{config: func(cfg *gatewaycore.Config) {
@@ -181,19 +144,14 @@ func TestHostInstanceBindsAdmissionBeforeStartingFactory(t *testing.T) {
 	cfg := gatewaycore.DefaultConfig()
 	cfg.RuntimeStatePath = filepath.Join(t.TempDir(), "runtime.json")
 	cfg.BroadcastListen = false
-	wire := newConnectedPublicationWire()
-	cfg.Transport = &wire
-	gateway, err := gatewaycore.New(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gateway.Start(ctx)
-	t.Cleanup(func() { _ = gateway.Close() })
+	cfg.ScanOnStart = false
+	cfg.ScanSource = 49
+	cfg.StartupSource.Source = &cfg.ScanSource
+	cfg.TransportConfig = rccOwnedConfig().TransportConfig
+	cfg.TransportConfig.Address = newScriptedEndpoint(t, false).bound()
 
 	previous := activeHeatingFactory
-	activeHeatingFactory = newLentHeatingFactory(func(context.Context) (any, any, any, any, func() int, func() string, error) {
-		return gateway.Registry, gateway.Bus, gateway.Transport, gateway.Router, gateway.RefreshRouterPlanes, nil, nil
-	})
+	activeHeatingFactory = newOwningHeatingFactory()
 	t.Cleanup(func() { activeHeatingFactory = previous })
 	noticed := make(chan byte, 1)
 	if err := heatingFactory().AttachAdmittedSourceNotifier(heatingInstanceKey, func(source, _ byte, _ string) {
@@ -203,15 +161,13 @@ func TestHostInstanceBindsAdmissionBeforeStartingFactory(t *testing.T) {
 	}
 
 	instance := heatingHostInstance(cfg, true)
-	instance.Transport = []byte(`{"protocol":"tcp-plain","scan_source":49}`)
-	instance.Options = []byte(`{"scan":false,"startup_source_override":49}`)
 	shell := &gatewayProcessShell{ctx: ctx, cfg: &cfg, sidecars: &managedSidecars{hostInstances: []gatewayHostInstance{instance}}}
 	t.Cleanup(func() {
 		if err := shell.runShutdown(nil); err != nil {
 			t.Error(err)
 		}
 	})
-	if err := shell.acquireSemRegHost(); err != nil {
+	if err := shell.acquireSemRegHost(nil); err != nil {
 		t.Fatal(err)
 	}
 	waitForGatewayHostState(t, ctx, shell.semregHost, heatingRef, "RUNNING")

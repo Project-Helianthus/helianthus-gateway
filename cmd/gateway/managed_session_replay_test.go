@@ -1317,8 +1317,8 @@ func newManagedReplaySurface(t *testing.T, opened *gatewayHost) managedReplaySur
 	t.Helper()
 	bindGatewayComposedSurfaces(opened, nil)
 	t.Cleanup(resetGatewayComposedSurfaces)
-	gateway, builder, hub := composedSurfaceHTTPParts()
-	query, snapshot, subscription, server, err := newHTTPControlPlaneSemanticHandlers(gateway, builder, hub, nil)
+	_, builder, hub := composedSurfaceHTTPParts()
+	query, snapshot, subscription, server, err := newHTTPControlPlaneSemanticHandlers(builder, hub, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1329,7 +1329,7 @@ func newManagedReplaySurface(t *testing.T, opened *gatewayHost) managedReplaySur
 	cfg.GraphQLPath, cfg.MCPPath = "/graphql", "/mcp"
 	mux := http.NewServeMux()
 	registerHTTPControlPlaneCoreRoutes(mux, newHTTPControlPlaneRoutePlan(cfg, false), cfg.DumpOutputDir,
-		nil, query, snapshot, subscription, server, http.NotFoundHandler())
+		nil, query, snapshot, subscription, server)
 	return managedReplaySurface{t: t, mux: mux}
 }
 

@@ -73,7 +73,7 @@ func TestIngressPrefixBuildsEveryServedURL(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			handler := NewHandler(Options{
-				ExternalPrefix: tc.prefix, BasePath: tc.mount, EEBusAdminPath: "/admin/eebus/v1",
+				ExternalPrefix: tc.prefix, BasePath: tc.mount,
 				ListRegistry: func() []RegistryDevice { return nil },
 			})
 			mountDir := strings.TrimSuffix(tc.mount, "/")
@@ -110,7 +110,7 @@ func TestIngressPrefixBuildsEveryServedURL(t *testing.T) {
 				if bootstrap.Read.BasePath != base {
 					t.Fatalf("portal_read.base_path=%q; want %q", bootstrap.Read.BasePath, base)
 				}
-				if len(bootstrap.Endpoints) != len(direct.Endpoints) || bootstrap.Endpoints["eebus_admin"] == "" {
+				if len(bootstrap.Endpoints) != len(direct.Endpoints) || bootstrap.Endpoints["graphql"] == "" {
 					t.Fatalf("endpoint set changed: %v", bootstrap.Endpoints)
 				}
 				for name, value := range direct.Endpoints {

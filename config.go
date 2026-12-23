@@ -42,6 +42,10 @@ const (
 	// companion without an identity witness.
 	DefaultPassiveCompanionCorroborationInterval = 5 * time.Second
 
+	DefaultSemanticReadFailureBudget      = 2
+	DefaultSemanticReadOpenCooldown       = 15 * time.Second
+	DefaultSemanticReadHalfOpenProbeLimit = 1
+
 	DefaultMetricsPath                             = "/metrics"
 	DefaultObserveFirstRecentMessageCapacity       = 1024
 	DefaultObserveFirstPeriodicityCapacity         = 256
@@ -93,35 +97,8 @@ type GrowattBMSCANConfig struct {
 	StaleAfter time.Duration
 }
 
-type EEBusPairingWindowMode string
-
-const EEBusPairingWindowClosed EEBusPairingWindowMode = "closed"
-
-// EEBusConfig is the disabled-by-default configuration boundary for the eeBUS
-// runtime sidecar.
-type EEBusConfig struct {
-	Enabled            bool
-	ListenPort         uint16
-	Interfaces         []string
-	Subnets            []string
-	StateRoot          string
-	DiscoveryEnabled   bool
-	CertificatePath    string
-	PrivateKeyPath     string
-	TrustStorePath     string
-	RemoteSKIAllowlist []string
-	PairingWindowMode  EEBusPairingWindowMode
-	// OperatorSocketDir is the directory of the owner-only eeBUS operator MCP
-	// socket. Empty selects the default, the sibling "<StateRoot>-operator" of
-	// the state root, with a bounded fallback when that cannot be used. It is
-	// independent of the eeBUS runtime sidecar: it applies with eeBUS disabled
-	// too, because the operator MCP endpoint does not depend on the sidecar.
-	OperatorSocketDir string
-}
-
 // M2MGraphQLConfig configures the dedicated public M2M API listener. The field
-// and CLI prefix retain their pre-v1 name while the listener also hosts other
-// versioned M2M contracts such as the Matter binding feed.
+// and CLI prefix retain their pre-v1 name. The listener serves GraphQL only.
 // An all-zero value is disabled. Any partially populated value is rejected by
 // the command runtime rather than being silently enabled. An enabled listener
 // requires the listen address, server identity, server certificate and key and
@@ -283,15 +260,6 @@ func (config M2MGraphQLConfig) Validate() error {
 	return nil
 }
 
-func DefaultEEBusConfig() EEBusConfig {
-	return EEBusConfig{
-		Interfaces:         []string{},
-		Subnets:            []string{},
-		RemoteSKIAllowlist: []string{},
-		PairingWindowMode:  EEBusPairingWindowClosed,
-	}
-}
-
 type WatchObserver interface {
 	Observe(key WatchKey) WatchObservation
 }
@@ -323,7 +291,6 @@ type Config struct {
 	GrowattBMSCANConfig      GrowattBMSCANConfig
 	GrowattPCSCANConfig      GrowattProjectCANConfig
 	GrowattLINKCANConfig     GrowattProjectCANConfig
-	EEBusConfig              EEBusConfig
 	M2MGraphQL               M2MGraphQLConfig
 	PortalPV                 PortalPVConfig
 	PortalStorage            PortalStorageConfig
@@ -381,7 +348,6 @@ type Config struct {
 	LocalAddressSnapshotter                LocalBusAddressSnapshotter
 	AdmittedSource                         func() byte
 	WatchObserver                          WatchObserver
-	WatchEfficiencyObserver                WatchEfficiencyObserver
 	HTTPAddr                               string
 	MetricsPath                            string
 	GraphQLPath                            string
@@ -474,7 +440,6 @@ func DefaultConfig() Config {
 			WriteTimeout: 5 * time.Second,
 			DialTimeout:  5 * time.Second,
 		},
-		EEBusConfig: DefaultEEBusConfig(),
 		BusConfig:   protocol.DefaultBusConfig(),
 		Providers:   vaillantproviders.Default(),
 		ScanOnStart: true,

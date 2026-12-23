@@ -347,7 +347,6 @@ func TestExplorerSingleB524Read(t *testing.T) {
 				return nil, fmt.Errorf("unexpected frame: %02x.%02x", frame.Primary, frame.Secondary)
 			}
 			// Return a response with 5-byte header [kind, instance, group, addr_lo, addr_hi] + float32 LE payload.
-			// Matches parseB524ReadPayload format in semantic_vaillant.go.
 			kind := frame.Data[0]
 			inst := frame.Data[3]
 			group := frame.Data[2]
@@ -639,7 +638,6 @@ func TestExplorerB524ScanLifecycle(t *testing.T) {
 				return nil, fmt.Errorf("unexpected frame")
 			}
 			// 5-byte header format: [kind, instance, group, addr_lo, addr_hi, data...]
-			// Matches parseB524ReadPayload in semantic_vaillant.go.
 			kind := frame.Data[0]
 			inst := frame.Data[3]
 			group := frame.Data[2]

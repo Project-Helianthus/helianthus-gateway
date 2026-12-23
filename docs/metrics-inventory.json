@@ -13,7 +13,7 @@
   },
   "families": [
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [
         "family",
         "freshness_profile"
@@ -21,13 +21,13 @@
       "name": "active_read_saved_seconds",
       "omission": "HELP and TYPE remain; only retained buckets with a usable recent duration estimate emit a sample.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_watch_efficiency.go",
       "source_guards": [],
       "type": "gauge"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [
         "family",
         "freshness_profile"
@@ -35,13 +35,13 @@
       "name": "active_reads_avoided_total",
       "omission": "HELP and TYPE remain; samples only for retained map entries. Missing entry is not a measured zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_watch_efficiency.go",
       "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [
         "family",
         "reason"
@@ -49,13 +49,13 @@
       "name": "ambiguous_total",
       "omission": "HELP and TYPE remain; samples only for retained map entries. Missing entry is not a measured zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_watch_efficiency.go",
       "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [
         "family",
         "freshness_profile"
@@ -63,21 +63,21 @@
       "name": "direct_apply_total",
       "omission": "HELP and TYPE remain; samples only for retained map entries. Missing entry is not a measured zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_watch_efficiency.go",
       "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [
         "subclass"
       ],
       "name": "ebus_active_echo_mismatch_subclass_total",
       "omission": "HELP and TYPE remain; samples only for retained map entries. Missing entry is not a measured zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "counter"
     },
@@ -90,7 +90,7 @@
       "production": "Bound only when the active classifier implements the diagnostic snapshot seam.",
       "source": "bus_observability_store.go",
       "source_guards": [
-        "haveAdaptermuxDiag"
+        "adapter != nil"
       ],
       "type": "gauge"
     },
@@ -105,7 +105,7 @@
       "production": "Bound only when the active classifier implements the diagnostic snapshot seam.",
       "source": "bus_observability_store.go",
       "source_guards": [
-        "haveAdaptermuxDiag"
+        "adapter != nil"
       ],
       "type": "counter"
     },
@@ -118,7 +118,7 @@
       "production": "Bound only when the active classifier implements the diagnostic snapshot seam.",
       "source": "bus_observability_store.go",
       "source_guards": [
-        "haveAdaptermuxDiag"
+        "adapter != nil"
       ],
       "type": "counter"
     },
@@ -131,7 +131,7 @@
       "production": "Bound only when the active classifier implements the diagnostic snapshot seam.",
       "source": "bus_observability_store.go",
       "source_guards": [
-        "haveAdaptermuxDiag"
+        "adapter != nil"
       ],
       "type": "counter"
     },
@@ -144,7 +144,7 @@
       "production": "Bound only when the active classifier implements the diagnostic snapshot seam.",
       "source": "bus_observability_store.go",
       "source_guards": [
-        "haveAdaptermuxDiag"
+        "adapter != nil"
       ],
       "type": "counter"
     },
@@ -157,7 +157,7 @@
       "production": "Bound only when the active classifier implements the diagnostic snapshot seam.",
       "source": "bus_observability_store.go",
       "source_guards": [
-        "haveAdaptermuxDiag"
+        "adapter != nil"
       ],
       "type": "counter"
     },
@@ -170,7 +170,7 @@
       "production": "Bound only when the active classifier implements the diagnostic snapshot seam.",
       "source": "bus_observability_store.go",
       "source_guards": [
-        "haveAdaptermuxDiag"
+        "adapter != nil"
       ],
       "type": "counter"
     },
@@ -183,7 +183,7 @@
       "production": "Bound only when the active classifier implements the diagnostic snapshot seam.",
       "source": "bus_observability_store.go",
       "source_guards": [
-        "haveAdaptermuxDiag"
+        "adapter != nil"
       ],
       "type": "counter"
     },
@@ -196,7 +196,7 @@
       "production": "Bound only when the active classifier implements the diagnostic snapshot seam.",
       "source": "bus_observability_store.go",
       "source_guards": [
-        "haveAdaptermuxDiag"
+        "adapter != nil"
       ],
       "type": "counter"
     },
@@ -209,7 +209,7 @@
       "production": "Bound only when the active classifier implements the diagnostic snapshot seam.",
       "source": "bus_observability_store.go",
       "source_guards": [
-        "haveAdaptermuxDiag"
+        "adapter != nil"
       ],
       "type": "counter"
     },
@@ -224,7 +224,7 @@
       "production": "Bound only when the active classifier implements the diagnostic snapshot seam.",
       "source": "bus_observability_store.go",
       "source_guards": [
-        "haveAdaptermuxDiag"
+        "adapter != nil"
       ],
       "type": "counter"
     },
@@ -247,8 +247,8 @@
       "name": "ebus_bus_busy_ratio",
       "omission": "HELP, TYPE and samples omitted otherwise; zero may mean idle within a usable observation window.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [
         "passive.state == \"available\" && passiveTiming != \"unavailable\""
       ],
@@ -260,74 +260,74 @@
       "name": "ebus_bus_busy_seconds_total",
       "omission": "HELP, TYPE and samples omitted otherwise; zero may mean idle within a usable observation window.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [
         "passive.state == \"available\" && passiveTiming != \"unavailable\""
       ],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [],
       "name": "ebus_dedup_degraded_state",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "gauge"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [
         "reason"
       ],
       "name": "ebus_dedup_degraded_total",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [],
       "name": "ebus_dedup_epoch_resets_total",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [],
       "name": "ebus_dedup_local_participant_inbound_total",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [
         "reason"
       ],
       "name": "ebus_dedup_pending_flush_total",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [
         "class",
         "phase",
@@ -336,13 +336,13 @@
       "name": "ebus_errors_total",
       "omission": "HELP and TYPE remain; samples only for retained map entries. Missing entry is not a measured zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [
         "family",
         "frame_type",
@@ -352,13 +352,13 @@
       "name": "ebus_frame_bytes_total",
       "omission": "HELP and TYPE remain; samples only for retained map entries. Missing entry is not a measured zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [
         "dst",
         "family",
@@ -369,35 +369,35 @@
       "name": "ebus_frames_observed_total",
       "omission": "HELP and TYPE remain; samples only for retained map entries. Missing entry is not a measured zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [],
       "name": "ebus_observability_recent_messages",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "gauge"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [],
       "name": "ebus_observability_series_budget_overflow_total",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [
         "scope",
         "timing_quality",
@@ -406,37 +406,37 @@
       "name": "ebus_observability_transport_info",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "gauge"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [],
       "name": "ebus_passive_capability_probe_attempts_total",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [
         "outcome"
       ],
       "name": "ebus_passive_capability_probe_outcomes_total",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [
         "from",
         "to"
@@ -444,48 +444,48 @@
       "name": "ebus_passive_capability_transitions_total",
       "omission": "HELP and TYPE remain; samples only for retained map entries. Missing entry is not a measured zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [
         "reason"
       ],
       "name": "ebus_passive_capability_unavailable_reason",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "gauge"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [],
       "name": "ebus_passive_completed_transactions_total",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [],
       "name": "ebus_passive_direct_apply_candidates_evaluated_total",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_watch_efficiency.go",
       "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [
         "consumer",
         "criticality"
@@ -493,183 +493,183 @@
       "name": "ebus_passive_fanout_overflow_total",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [
         "reason"
       ],
       "name": "ebus_passive_reconstructor_abandons_total",
       "omission": "HELP and TYPE remain; samples only for retained map entries. Missing entry is not a measured zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [],
       "name": "ebus_passive_reconstructor_invalid_src_class_skipped_total",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [],
       "name": "ebus_passive_reconstructor_prefix_resync_skipped_total",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [
         "reason"
       ],
       "name": "ebus_passive_reconstructor_recoveries_total",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [],
       "name": "ebus_passive_tap_connected",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "gauge"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [],
       "name": "ebus_passive_tap_reconnect_attempts_total",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [],
       "name": "ebus_passive_tap_reconnect_failures_total",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [],
       "name": "ebus_passive_tap_reconnect_successes_total",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [
         "reason"
       ],
       "name": "ebus_passive_warmup_blocker_reason",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "gauge"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [],
       "name": "ebus_passive_warmup_completed_transactions",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "gauge"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [
         "mode"
       ],
       "name": "ebus_passive_warmup_completion_mode",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "gauge"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [],
       "name": "ebus_passive_warmup_elapsed_seconds",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "gauge"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [],
       "name": "ebus_passive_warmup_required_transactions",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "gauge"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [
         "state"
       ],
       "name": "ebus_passive_warmup_state",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "gauge"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [],
       "name": "ebus_periodicity_tuple_budget_overflow_total",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "counter"
     },
@@ -705,41 +705,41 @@
       "type": "gauge"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [
         "policy"
       ],
       "name": "external_write_policy_state",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "gauge"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [
         "flag"
       ],
       "name": "feature_flag_enabled",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "gauge"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [
         "reason"
       ],
       "name": "feature_flag_normalizations_total",
       "omission": "Declared each render; scalar or fixed vocabulary samples include zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_metrics.go",
       "source_guards": [],
       "type": "counter"
     },
@@ -1279,7 +1279,7 @@
       "production": "Lifecycle installs the bus snapshot provider; nil classifier contributes zero shadow drops.",
       "source": "bus_observability_host_metrics.go",
       "source_guards": [
-        "haveV8Rollout"
+        "rollout != nil"
       ],
       "type": "counter"
     },
@@ -1292,7 +1292,7 @@
       "production": "Lifecycle installs the bus snapshot provider; nil classifier contributes zero shadow drops.",
       "source": "bus_observability_host_metrics.go",
       "source_guards": [
-        "haveV8Rollout"
+        "rollout != nil"
       ],
       "type": "counter"
     },
@@ -1305,7 +1305,7 @@
       "production": "Lifecycle installs the bus snapshot provider; nil classifier contributes zero shadow drops.",
       "source": "bus_observability_host_metrics.go",
       "source_guards": [
-        "haveV8Rollout"
+        "rollout != nil"
       ],
       "type": "counter"
     },
@@ -1318,7 +1318,7 @@
       "production": "Lifecycle installs the bus snapshot provider; nil classifier contributes zero shadow drops.",
       "source": "bus_observability_host_metrics.go",
       "source_guards": [
-        "haveV8Rollout"
+        "rollout != nil"
       ],
       "type": "counter"
     },
@@ -1705,12 +1705,12 @@
       "production": "Lifecycle installs the bus snapshot provider; nil classifier contributes zero shadow drops.",
       "source": "bus_observability_host_metrics.go",
       "source_guards": [
-        "haveV8Rollout"
+        "rollout != nil"
       ],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [
         "family",
         "freshness_profile",
@@ -1719,13 +1719,13 @@
       "name": "missed_due_to_transport_limitations_total",
       "omission": "HELP and TYPE remain; samples only for retained map entries. Missing entry is not a measured zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_watch_efficiency.go",
       "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Bus observability store exists.",
+      "enablement": "The metrics read of the driver instance succeeds.",
       "labels": [
         "family",
         "freshness_profile"
@@ -1733,8 +1733,8 @@
       "name": "passive_hits_total",
       "omission": "HELP and TYPE remain; samples only for retained map entries. Missing entry is not a measured zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Composed store renderer; observed state varies.",
-      "source": "bus_observability_store.go",
+      "production": "Engine renderer behind the driver instance; observed state varies.",
+      "source": "engine/bus_observability_watch_efficiency.go",
       "source_guards": [],
       "type": "counter"
     }
@@ -1750,10 +1750,6 @@
       "w.Write"
     ],
     "bus_observability_host_metrics.go:RenderPrometheus": [
-      "store.renderLentPrometheus",
-      "store.renderOwnedPrometheus"
-    ],
-    "bus_observability_host_metrics.go:renderOwnedPrometheus": [
       "buffer.String",
       "buffer.WriteString",
       "newPrometheusWriter",
@@ -1772,19 +1768,6 @@
     ],
     "bus_observability_host_metrics.go:writeRolloutMetrics": [
       "writer.writeCounterSample",
-      "writer.writeHelp",
-      "writer.writeType"
-    ],
-    "bus_observability_store.go:renderLentPrometheus": [
-      "buffer.String",
-      "newPrometheusWriter",
-      "writeAdapterDiagnostics",
-      "writeEnergyBroadcastMetrics",
-      "writeRolloutMetrics",
-      "writeSemanticMetrics",
-      "writeTransportRuntimeMetrics",
-      "writer.writeCounterSample",
-      "writer.writeGaugeSample",
       "writer.writeHelp",
       "writer.writeType"
     ],
@@ -1863,44 +1846,22 @@
   "route": "/metrics (default; configurable MetricsPath)",
   "store_renderer_guards": {
     "bus_observability_host_metrics.go:RenderPrometheus": {
-      "store.renderLentPrometheus": [],
-      "store.renderOwnedPrometheus": [
-        "store.HasOwnedBusSource()"
-      ]
-    },
-    "bus_observability_host_metrics.go:renderOwnedPrometheus": {
-      "buffer.WriteString": [],
+      "store.owned.source.BusMetrics": [],
       "refreshEnergy": [
         "refreshEnergy != nil"
-      ],
-      "store.owned.source.BusMetrics": [],
-      "writeAdapterDiagnostics": [
-        "adapter != nil"
-      ],
-      "writeEnergyBroadcastMetrics": [],
-      "writeRolloutMetrics": [
-        "rollout != nil"
       ],
       "writeSemanticMetrics": [
         "semantic != nil"
       ],
-      "writeTransportRuntimeMetrics": []
-    },
-    "bus_observability_store.go:renderLentPrometheus": {
-      "energyMetricsRefresher": [
-        "energyMetricsRefresher != nil"
-      ],
+      "writeTransportRuntimeMetrics": [],
       "writeAdapterDiagnostics": [
-        "haveAdaptermuxDiag"
+        "adapter != nil"
+      ],
+      "writeRolloutMetrics": [
+        "rollout != nil"
       ],
       "writeEnergyBroadcastMetrics": [],
-      "writeRolloutMetrics": [
-        "haveV8Rollout"
-      ],
-      "writeSemanticMetrics": [
-        "haveSemanticMetricsProvider"
-      ],
-      "writeTransportRuntimeMetrics": []
+      "buffer.WriteString": []
     }
   }
 }

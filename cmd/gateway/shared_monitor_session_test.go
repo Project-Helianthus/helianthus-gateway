@@ -9,7 +9,6 @@ import (
 	"slices"
 	"testing"
 
-	gatewaycore "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	graphqlgo "github.com/graphql-go/graphql"
 )
@@ -26,27 +25,12 @@ func TestB503RegisteredFactorySettledMonitor(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
-			factory, frames := newLentHeatingFactory(nil).NewB503SyntheticFixture(t, heatingInstanceKey)
+			factory, frames := newOwningHeatingFactory().NewB503SyntheticFixture(t, heatingInstanceKey)
 			previousFactory := activeHeatingFactory
 			activeHeatingFactory = factory
 			t.Cleanup(func() { activeHeatingFactory = previousFactory })
 
 			surface := httpSurfaceMCPFixture(t)
-			decoy := &pf02Wire{connectedBarrierWire: connectedBarrierWire{connectedCountingWire: newConnectedPublicationWire()}}
-			cfg := connectedPublicationConfig()
-			cfg.Transport = decoy
-			gateway, err := gatewaycore.New(ctx, cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if err := gateway.Close(); err != nil {
-					t.Error(err)
-				}
-			})
-			gateway.Start(ctx)
-			surface.gateway = gateway
-			surface.sourceProvider = func() (byte, bool) { return gatewaySource, true }
 			if err := installGatewayHTTPMCPSurface(surface); err != nil {
 				t.Fatal(err)
 			}
@@ -82,9 +66,6 @@ func TestB503RegisteredFactorySettledMonitor(t *testing.T) {
 				t.Helper()
 				if got := frames(); !slices.Equal(got, want) {
 					t.Fatalf("driver frames = %v, want %v", got, want)
-				}
-				if got := decoy.sent(); got != (pf02WireActivity{}) {
-					t.Fatalf("gateway transport activity = %+v, want zero", got)
 				}
 			}
 			assertGraphError := func(action, token string, address byte, field, code string) {

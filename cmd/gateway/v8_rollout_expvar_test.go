@@ -95,14 +95,14 @@ func TestV8RolloutExpvarSurface_NamesMatchPrometheus(t *testing.T) {
 func TestV8RolloutSurfacesReadCurrentOwnedDiagnostics(t *testing.T) {
 	orig := v8RolloutExpvarCurrent.Load()
 	t.Cleanup(func() { v8RolloutExpvarCurrent.Store(orig) })
-	store := gatewaycore.NewBusObservabilityStore(gatewaycore.DefaultConfig())
+	store := newSyntheticHostStore(gatewaycore.DefaultConfig())
 	primary, other := "primary", "other"
 	totals := map[string]gatewaycore.V8RolloutSnapshot{
 		primary: {Round9AbsorbEntered: 4, PayloadAaAutoSynAbsorbed: 6, PayloadAaAutoSynRecovered: 2, PayloadAaAutoSynDrainExhausted: 1, V8ShadowWouldHaveDroppedTotal: 9},
 		other:   {Round9AbsorbEntered: 37, PayloadAaAutoSynAbsorbed: 51, PayloadAaAutoSynRecovered: 23, PayloadAaAutoSynDrainExhausted: 13, V8ShadowWouldHaveDroppedTotal: 83},
 	}
 	view := func(key string) func() gatewaycore.V8RolloutSnapshot {
-		read := currentOwnedAdapterView(key, func(string) (bool, error) { return false, nil },
+		read := currentOwnedAdapterView(key,
 			func(key string) (gatewaycore.V8RolloutSnapshot, error) { return totals[key], nil })
 		return func() gatewaycore.V8RolloutSnapshot {
 			value, _ := read()

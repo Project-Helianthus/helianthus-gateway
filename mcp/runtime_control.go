@@ -52,7 +52,7 @@ var (
 )
 
 // RegisterRuntimeControlTools appends the five lifecycle tools to the ordinary
-// tool inventory. Registration does not depend on driver state or on eeBUS;
+// tool inventory. Registration does not depend on driver state;
 // with a nil service the tools stay listed and answer UNAVAILABLE.
 func RegisterRuntimeControlTools(server *Server, service RuntimeControlService) error {
 	if server == nil {

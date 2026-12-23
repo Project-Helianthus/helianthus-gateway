@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -456,9 +457,6 @@ type Server struct {
 	idempotency              map[string]idempotencyEntry
 	snapshotMu               sync.RWMutex
 	snapshots                map[string]snapshotState
-	eebusV1Mu                sync.RWMutex
-	eebusV1                  *eebusV1Runtime
-	eebusV1CommandRouter     EEBusV1CommandRouter
 	serverVersion            string
 	sharedSemanticMu         sync.RWMutex
 	sharedSemanticProvider   SemanticSnapshotProvider
@@ -727,9 +725,6 @@ func (s *Server) hasToolNamed(name string) bool {
 	if s == nil {
 		return false
 	}
-	if _, ok := eebusV1CommandSpecForName(name); ok {
-		return true
-	}
 	for _, tool := range s.tools {
 		if tool.Name == name {
 			return true
@@ -994,7 +989,7 @@ func (s *Server) dispatch(ctx context.Context, method string, params json.RawMes
 	case "initialize":
 		return s.handleInitialize(params)
 	case "tools/list":
-		return s.handleToolsList(ctx)
+		return s.handleToolsList()
 	case "tools/call":
 		return s.handleToolsCall(ctx, params)
 	case "ping":
@@ -1030,20 +1025,72 @@ func (s *Server) handleInitialize(params json.RawMessage) (any, *rpcError) {
 	}, nil
 }
 
-func (s *Server) handleToolsList(ctx context.Context) (any, *rpcError) {
-	tools := s.tools
-	if eebusV1BoundaryFromContext(ctx) == eebusV1OperatorBoundary {
-		s.eebusV1Mu.RLock()
-		commandsRegistered := !eebusV1NilCommandRouter(s.eebusV1CommandRouter)
-		s.eebusV1Mu.RUnlock()
-		if commandsRegistered {
-			tools = append([]Tool(nil), tools...)
-			tools = append(tools, eebusV1CommandTools()...)
-		}
-	}
+func (s *Server) handleToolsList() (any, *rpcError) {
 	return map[string]any{
-		"tools": tools,
+		"tools": s.tools,
 	}, nil
+}
+
+func jsonHasDuplicateKeys(document []byte) bool {
+	decoder := json.NewDecoder(bytes.NewReader(document))
+	decoder.UseNumber()
+	duplicate, err := walkJSONValue(decoder)
+	if err != nil {
+		return false
+	}
+	if duplicate {
+		return true
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return false
+	}
+	return false
+}
+
+func walkJSONValue(decoder *json.Decoder) (bool, error) {
+	token, err := decoder.Token()
+	if err != nil {
+		return false, err
+	}
+	delimiter, ok := token.(json.Delim)
+	if !ok {
+		return false, nil
+	}
+	switch delimiter {
+	case '{':
+		seen := make(map[string]struct{})
+		for decoder.More() {
+			rawKey, err := decoder.Token()
+			if err != nil {
+				return false, err
+			}
+			key, ok := rawKey.(string)
+			if !ok {
+				return false, errors.New("JSON object key is not a string")
+			}
+			if _, exists := seen[key]; exists {
+				return true, nil
+			}
+			seen[key] = struct{}{}
+			duplicate, err := walkJSONValue(decoder)
+			if err != nil || duplicate {
+				return duplicate, err
+			}
+		}
+		_, err := decoder.Token()
+		return false, err
+	case '[':
+		for decoder.More() {
+			duplicate, err := walkJSONValue(decoder)
+			if err != nil || duplicate {
+				return duplicate, err
+			}
+		}
+		_, err := decoder.Token()
+		return false, err
+	default:
+		return false, errors.New("unexpected JSON delimiter")
+	}
 }
 
 type callToolParams struct {
@@ -1064,7 +1111,7 @@ func (s *Server) handleToolsCall(ctx context.Context, params json.RawMessage) (a
 	if rawCall.Name == "" {
 		return nil, rpcErrorInvalidParams("tools/call missing name")
 	}
-	hasDuplicateKeys := eebusV1JSONHasDuplicateKeys(params)
+	hasDuplicateKeys := jsonHasDuplicateKeys(params)
 	if !s.hasToolNamed(rawCall.Name) {
 		return nil, rpcErrorInvalidParams(fmt.Sprintf("unknown tool %q", rawCall.Name))
 	}
@@ -1092,12 +1139,6 @@ func (s *Server) handleToolsCall(ctx context.Context, params json.RawMessage) (a
 		// before any decoding into a map could discard a member.
 		return s.handleRuntimeControlRawCall(ctx, rawCall.Name, rawCall.Arguments, hasDuplicateKeys), nil
 	}
-	if spec, ok := eebusV1CommandSpecForName(rawCall.Name); ok {
-		if hasDuplicateKeys {
-			return eebusV1MalformedCommandResult(spec), nil
-		}
-		return s.handleEEBusV1CommandRawCall(ctx, spec, rawCall.Arguments), nil
-	}
 	if hasDuplicateKeys {
 		return nil, rpcErrorInvalidParams("tools/call params contain duplicate object keys")
 	}
@@ -1112,10 +1153,6 @@ func (s *Server) handleToolsCall(ctx context.Context, params json.RawMessage) (a
 	}
 
 	if result, handled := s.handleVaillantB503Call(ctx, call.Name, call.Arguments); handled {
-		return result, nil
-	}
-
-	if result, handled := s.handleEEBusV1Call(ctx, call.Name, call.Arguments); handled {
 		return result, nil
 	}
 

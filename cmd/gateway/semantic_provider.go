@@ -334,6 +334,62 @@ func (adapter mcpSemanticProviderAdapter) BoilerStatus() *mcp.BoilerStatus {
 	return out
 }
 
+// mcpConfigBound maps a published GraphQL configuration bound to its MCP
+// form.
+func mcpConfigBound(bound *graphql.ConfigBound) *mcp.ConfigBound {
+	if bound == nil {
+		return nil
+	}
+	return &mcp.ConfigBound{
+		NarrowedOnly: bound.NarrowedOnly,
+		MinC:         bound.MinC,
+		MaxC:         bound.MaxC,
+		Source:       bound.Source,
+		Reason:       bound.Reason,
+		Profile:      bound.Profile,
+	}
+}
+
+func (adapter mcpSemanticProviderAdapter) System() *mcp.SystemStatus {
+	if adapter.provider == nil {
+		return nil
+	}
+	status := adapter.provider.System()
+	if status == nil {
+		return nil
+	}
+	return &mcp.SystemStatus{
+		State: &mcp.SystemState{
+			SystemOff:                    cloneBoolPtr(status.State.SystemOff),
+			SystemWaterPressure:          cloneFloatPtr(status.State.SystemWaterPressure),
+			SystemFlowTemperature:        cloneFloatPtr(status.State.SystemFlowTemperature),
+			OutdoorTemperature:           cloneFloatPtr(status.State.OutdoorTemperature),
+			OutdoorTemperatureAvg24h:     cloneFloatPtr(status.State.OutdoorTemperatureAvg24h),
+			MaintenanceDue:               cloneBoolPtr(status.State.MaintenanceDue),
+			HwcCylinderTemperatureTop:    cloneFloatPtr(status.State.HwcCylinderTemperatureTop),
+			HwcCylinderTemperatureBottom: cloneFloatPtr(status.State.HwcCylinderTemperatureBottom),
+		},
+		Config: &mcp.SystemConfig{
+			AdaptiveHeatingCurve:         cloneBoolPtr(status.Config.AdaptiveHeatingCurve),
+			AlternativePoint:             cloneFloatPtr(status.Config.AlternativePoint),
+			HeatingCircuitBivalencePoint: cloneFloatPtr(status.Config.HeatingCircuitBivalencePoint),
+			DhwBivalencePoint:            cloneFloatPtr(status.Config.DhwBivalencePoint),
+			DhwBivalenceBound:            mcpConfigBound(status.Config.DhwBivalenceBound),
+			HcEmergencyTemperature:       cloneFloatPtr(status.Config.HcEmergencyTemperature),
+			HwcMaxFlowTempDesired:        cloneFloatPtr(status.Config.HwcMaxFlowTempDesired),
+			MaxRoomHumidity:              cloneIntPtr(status.Config.MaxRoomHumidity),
+			MaintenanceDate:              cloneStringPtr(status.Config.MaintenanceDate),
+			InstallerName:                cloneStringPtr(status.Config.InstallerName),
+			InstallerPhone:               cloneStringPtr(status.Config.InstallerPhone),
+			InstallerMenuCode:            cloneIntPtr(status.Config.InstallerMenuCode),
+		},
+		Properties: &mcp.SystemProperties{
+			SystemScheme:            cloneIntPtr(status.Properties.SystemScheme),
+			ModuleConfigurationVR71: cloneIntPtr(status.Properties.ModuleConfigurationVR71),
+		},
+	}
+}
+
 func cloneBoolPtr(value *bool) *bool {
 	if value == nil {
 		return nil

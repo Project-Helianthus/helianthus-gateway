@@ -26,11 +26,6 @@ func NewOwnedBusObservabilityStore(cfg Config, source OwnedBusReadSource, key st
 	return store
 }
 
-// HasOwnedBusSource reports which observation source was selected at composition.
-func (store *BusObservabilityStore) HasOwnedBusSource() bool {
-	return store != nil && store.owned != nil
-}
-
 func readBusDocument[T any](document []byte, err error) T {
 	var value T
 	if err != nil || json.Unmarshal(document, &value) != nil {
@@ -90,15 +85,6 @@ func (store *BusObservabilityStore) ownedSnapshot() (BusObservabilitySnapshot, b
 		Messages:    readBusDocument[[]BusMessageRecord](document.Messages, nil),
 		Periodicity: periodicity,
 	}, true
-}
-
-// OwnedIdentificationEvidence reads the identification store independently of
-// the bus snapshot. The boolean identifies the route even when data is absent.
-func (store *BusObservabilityStore) OwnedIdentificationEvidence() (IdentificationEvidenceSnapshot, bool) {
-	if !store.HasOwnedBusSource() {
-		return IdentificationEvidenceSnapshot{}, false
-	}
-	return readBusDocument[IdentificationEvidenceSnapshot](store.owned.source.BusIdentificationEvidence(store.owned.key)), true
 }
 
 // SetAdmissionStabilityWindow installs the AD08 / AD22 flap-mitigation

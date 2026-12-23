@@ -484,39 +484,39 @@ body {
   background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 
-.eebus-partner .snapshot-controls {
+.pairing-partner .snapshot-controls {
   align-items: center;
 }
 
-.eebus-heading-row,
-.eebus-workspace-heading {
+.pairing-heading-row,
+.pairing-workspace-heading {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 1rem;
 }
 
-.eebus-heading-row h2,
-.eebus-workspace-heading h3,
-.eebus-workspace h4 {
+.pairing-heading-row h2,
+.pairing-workspace-heading h3,
+.pairing-workspace h4 {
   margin-top: 0;
 }
 
-.eebus-health-strip {
+.pairing-health-strip {
   margin: 0.85rem 0;
   min-height: 2.75rem;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.eebus-workspace-nav {
+.pairing-workspace-nav {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0.65rem;
   margin: 1rem 0;
 }
 
-.eebus-workspace-nav .button {
+.pairing-workspace-nav .button {
   min-height: 4rem;
   display: flex;
   flex-direction: column;
@@ -526,28 +526,28 @@ body {
   text-align: left;
 }
 
-.eebus-workspace-nav .button span {
+.pairing-workspace-nav .button span {
   color: var(--muted);
   font-size: 0.78rem;
 }
 
-.eebus-workspace-nav .button[aria-current="page"] {
+.pairing-workspace-nav .button[aria-current="page"] {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 14%, var(--panel));
 }
 
-.eebus-workspace {
+.pairing-workspace {
   padding: 1rem;
   border: 1px solid var(--border);
   border-radius: 0.65rem;
   background: color-mix(in srgb, var(--panel) 86%, transparent);
 }
 
-.eebus-workspace[hidden] {
+.pairing-workspace[hidden] {
   display: none;
 }
 
-.eebus-workspace-status {
+.pairing-workspace-status {
   min-height: 2.75rem;
   display: flex;
   align-items: center;
@@ -556,7 +556,7 @@ body {
   border-left: 3px solid var(--border);
 }
 
-.eebus-field {
+.pairing-field {
   display: flex;
   flex-wrap: wrap;
   gap: 0.35rem;
@@ -565,28 +565,28 @@ body {
   font-weight: 600;
 }
 
-.eebus-field span {
+.pairing-field span {
   color: var(--muted);
   font-size: 0.78rem;
   font-weight: 400;
 }
 
-.eebus-ski-input {
+.pairing-ski-input {
   width: 100%;
   min-height: 2.75rem;
   margin-top: 0.35rem;
   font-family: "IBM Plex Mono", "Fira Code", monospace;
 }
 
-.eebus-partner-state {
+.pairing-partner-state {
   margin-top: 0;
   color: var(--muted);
   font-weight: 600;
 }
 
-.eebus-partner,
-.eebus-spine-node,
-.eebus-candidate-panel {
+.pairing-partner,
+.pairing-topology-node,
+.pairing-candidate-panel {
   margin: 0.75rem 0;
   padding: 0.75rem;
   border: 1px solid var(--border);
@@ -594,15 +594,15 @@ body {
   background: color-mix(in srgb, var(--panel) 92%, transparent);
 }
 
-.eebus-partner pre,
-.eebus-spine-node pre,
-.eebus-candidate-panel pre {
+.pairing-partner pre,
+.pairing-topology-node pre,
+.pairing-candidate-panel pre {
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.eebus-spine-tree {
+.pairing-topology-tree {
   display: grid;
   gap: 0.5rem;
 }
@@ -631,20 +631,20 @@ body {
     grid-template-columns: 1fr;
   }
 
-  .eebus-heading-row,
-  .eebus-workspace-heading {
+  .pairing-heading-row,
+  .pairing-workspace-heading {
     flex-direction: column;
   }
 
-  .eebus-workspace-nav {
+  .pairing-workspace-nav {
     grid-template-columns: 1fr;
   }
 
-  .eebus-workspace .snapshot-controls {
+  .pairing-workspace .snapshot-controls {
     align-items: stretch;
   }
 
-  .eebus-workspace .snapshot-controls > * {
+  .pairing-workspace .snapshot-controls > * {
     width: 100%;
     min-height: 2.75rem;
   }

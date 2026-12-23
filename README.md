@@ -28,19 +28,16 @@ companions group the existing command declarations by responsibility:
 
 - `gateway_cli.go` -- flags, CLI parsing, and command-line normalization.
 - `gateway_admission.go` -- startup admission and observe-first helpers.
-- `gateway_adapter_direct.go` -- adapter-direct wiring and proxy callbacks.
 - `gateway_v8_admin_http.go` -- V8 diagnostic event surface.
 - `gateway_run_lifecycle.go` -- `runGatewayLifecycle`, the process entry over
-  the four composition owners below.
+  the three composition owners below.
 - `gateway_process_shell.go` -- process shell: resources and the named shutdown
   sequence.
-- `gateway_api_composition.go` -- API composition: gateway, GraphQL builder,
-  semantic runtime, late-bound writers, HTTP control plane and the consumer
+- `gateway_api_composition.go` -- API composition: GraphQL builder, semantic
+  runtime, late-bound writers, HTTP control plane and the consumer
   shutdown registration.
-- `gateway_retained_consumers.go` -- retained eBUS consumers that live across
-  eBUS generations.
-- `gateway_ebus_generation_owners.go` -- eBUS generation owners: per-generation
-  tasks, fencing and teardown.
+- `gateway_retained_consumers.go` -- late-bound eBUS writers and watch providers
+  over the driver instance.
 - `gateway_consumer_shutdown.go` -- HTTP drain and retained-consumer teardown.
 - `gateway_http_server.go` -- HTTP server lifecycle: validation, provider
   composition, core routes, Portal mount, listener, and mDNS.
@@ -48,8 +45,6 @@ companions group the existing command declarations by responsibility:
   capability, and schedule and configuration writers.
 - `gateway_http_portal_surface.go` -- Portal surface options.
 - `gateway_portal_projection.go` -- Portal semantic projection helpers.
-- `gateway_responder_capability.go` -- responder capability projection.
-- `gateway_static_seed.go` -- static registry seed bootstrap.
 - `gateway_runtime_state.go` -- runtime-state bootstrap and readiness projection.
 
 Each composition owner's contract and the complete shutdown sequence are stated
@@ -120,7 +115,7 @@ replace protocol owners, and the Gateway does not redefine their evidence.
 
 ## Quickstart (copy/paste)
 
-Prerequisites: Git, Go 1.22 or newer, Python 3.11 or newer with the Ruff
+Prerequisites: Git, Go 1.27.4 or newer, Python 3.11 or newer with the Ruff
 version pinned in `requirements-lint.txt` installed for that interpreter, and
 Node.js 20 or newer. The public module graph resolves over HTTPS without a
 GitHub token, `GOPRIVATE`, a `.netrc` file, or sibling checkouts.
@@ -280,7 +275,6 @@ not exist yet. Serial devices are supported on Linux and macOS.
 | smoke tests (unit/integration) | `go test ./... -run Smoke -count=1` |
 | gateway flags smoke-check | `go run ./cmd/gateway -h` |
 | smoke entrypoint smoke-check | `EBUS_SMOKE=0 go run ./cmd/smoke` |
-| ebusd helper smoke-check | `go run ./cmd/ebusdscan -h` |
 | Python lint baseline (CI parity) | `python3 scripts/check_python_lint.py` |
 
 ### Python lint baseline

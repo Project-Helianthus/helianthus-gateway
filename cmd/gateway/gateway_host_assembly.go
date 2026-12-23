@@ -37,6 +37,9 @@ type gatewayHostInstance struct {
 	Options   json.RawMessage
 	statusID  runtimecontrol.DriverID
 	withheld  bool
+	// asset is the configured asset of an option block. The driver takes no
+	// asset operand; a typed read accepts this name for the instance.
+	asset string
 }
 
 // gatewayHost is the process's SemReg host.
@@ -75,8 +78,8 @@ func (d *declaredInstanceSnapshots) transportMetrics() string {
 	return text.String()
 }
 
-func (opened *gatewayHost) bindPrimaryInstanceView(id, hostID runtimecontrol.DriverID, service *runtimecontrol.Service, lent func(string) bool) *driverInstanceView {
-	view := &driverInstanceView{id: id, service: service, lent: lent}
+func (opened *gatewayHost) bindPrimaryInstanceView(id, hostID runtimecontrol.DriverID, service *runtimecontrol.Service) *driverInstanceView {
+	view := &driverInstanceView{id: id, service: service}
 	if opened != nil && opened.declarations != nil {
 		declarations := opened.declarations
 		view.instances = declarations
@@ -142,7 +145,9 @@ func hostInstancesFromDescriptors(descriptors []runtimecontrol.Descriptor) []gat
 }
 
 func gatewayHostConfig(statePath string, instances []gatewayHostInstance) host.Config {
-	cfg := host.Config{StateDir: gatewayRuntimeStateDir(statePath)}
+	// 4096 is the largest retained reservation the semantic kernel contract
+	// admits for one asset, so the gateway adds no limit of its own.
+	cfg := host.Config{StateDir: gatewayRuntimeStateDir(statePath), RetainedObservationCapacity: 4096}
 	for _, instance := range instances {
 		key := instance.Instance
 		if key == "" {

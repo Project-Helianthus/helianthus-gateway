@@ -243,7 +243,8 @@ func m38Setup(t *testing.T) *m38Fixture {
 			f.registry.Bindings = append(f.registry.Bindings, *bindings[dimension])
 		}
 	}
-	f.store = ebusgateway.NewBusObservabilityStore(ebusgateway.DefaultConfig())
+	store, bus := newSyntheticBusStore(ebusgateway.DefaultConfig())
+	f.store, bus.exposition = store, m38BusFamilies
 	f.store.SetTransportRuntimeStatus(modbusRuntimeTransportStatus(ebusgateway.ModbusTCPConfig{Enabled: true}, true))
 	return f
 }
@@ -424,14 +425,17 @@ func m38AssertWithheld(t *testing.T, body string, entries []m38Series) {
 	}
 }
 
+// m38BusFamilies stands for the metric families of the bus owner.
+const m38BusFamilies = "# TYPE ebus_observability_transport_info gauge\n" +
+	"# TYPE feature_flag_enabled gauge\n"
+
 func m38AssertTransport(t *testing.T, body string) {
 	t.Helper()
 	for _, want := range []string{
 		"# TYPE helianthus_transport_runtime_status gauge\n",
 		`helianthus_transport_runtime_status{`,
 		`protocol="modbus_tcp"`,
-		"# TYPE ebus_observability_transport_info gauge\n",
-		"# TYPE feature_flag_enabled gauge\n",
+		m38BusFamilies,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("scrape lost transport series %q:\n%s", want, body)
@@ -442,14 +446,14 @@ func m38AssertTransport(t *testing.T, body string) {
 func TestM38ScrapeRouteServesTransportAndSemanticInventory(t *testing.T) {
 	f := m38Setup(t)
 	gateway := &ebusgateway.Gateway{Registry: registry.NewDeviceRegistry(nil)}
-	query, snapshot, subscription, server, err := newHTTPControlPlaneSemanticHandlers(gateway, graphql.NewBuilder(gateway.Registry, nil), graphql.NewBroadcastHub(nil), f.provider)
+	query, snapshot, subscription, server, err := newHTTPControlPlaneSemanticHandlers(graphql.NewBuilder(gateway.Registry, nil), graphql.NewBroadcastHub(nil), f.provider)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := ebusgateway.DefaultConfig()
 	plan := newHTTPControlPlaneRoutePlan(cfg, true)
 	mux := http.NewServeMux()
-	registerHTTPControlPlaneCoreRoutes(mux, plan, t.TempDir(), newGatewayMetricsHandler(f.store, f.metrics(t)), query, snapshot, subscription, server, http.NotFoundHandler())
+	registerHTTPControlPlaneCoreRoutes(mux, plan, t.TempDir(), newGatewayMetricsHandler(f.store, f.metrics(t)), query, snapshot, subscription, server)
 
 	transportResponse, transportBody := m38Serve(t, f.store.MetricsHandler(), httptest.NewRequest(http.MethodGet, plan.metricsPath, nil))
 	response, body := m38Serve(t, mux, httptest.NewRequest(http.MethodGet, plan.metricsPath, nil))
@@ -911,12 +915,12 @@ func TestM38NilStoreComposesWithoutMetricsRoute(t *testing.T) {
 		t.Fatalf("metrics path = %q without bus observability; want none", plan.metricsPath)
 	}
 	gateway := &ebusgateway.Gateway{Registry: registry.NewDeviceRegistry(nil)}
-	query, snapshot, subscription, server, err := newHTTPControlPlaneSemanticHandlers(gateway, graphql.NewBuilder(gateway.Registry, nil), graphql.NewBroadcastHub(nil), f.provider)
+	query, snapshot, subscription, server, err := newHTTPControlPlaneSemanticHandlers(graphql.NewBuilder(gateway.Registry, nil), graphql.NewBroadcastHub(nil), f.provider)
 	if err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	registerHTTPControlPlaneCoreRoutes(mux, plan, t.TempDir(), newGatewayMetricsHandler(nil, f.metrics(t)), query, snapshot, subscription, server, http.NotFoundHandler())
+	registerHTTPControlPlaneCoreRoutes(mux, plan, t.TempDir(), newGatewayMetricsHandler(nil, f.metrics(t)), query, snapshot, subscription, server)
 }
 
 func m38ValueLabels(name string, slot int) string {

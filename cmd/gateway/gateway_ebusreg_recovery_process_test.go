@@ -171,7 +171,7 @@ func startEbusregProcess(t *testing.T, logs *processLogs, endpoint *scriptedEndp
 			t.Error(err)
 		}
 	})
-	if err := shell.acquireSemRegHost(); err != nil {
+	if err := shell.acquireSemRegHost(nil); err != nil {
 		t.Fatal(err)
 	}
 	return &ebusregProcess{

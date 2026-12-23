@@ -107,7 +107,7 @@ func publishOwnerAndContributor(t *testing.T, ownerAvailability semreg.Availabil
 		t.Fatal(err)
 	}
 	metrics.now = provider.now
-	store := ebusgateway.NewBusObservabilityStore(ebusgateway.DefaultConfig())
+	store := newSyntheticHostStore(ebusgateway.DefaultConfig())
 	return m38Scrape(t, newGatewayMetricsHandler(store, metrics))
 }
 

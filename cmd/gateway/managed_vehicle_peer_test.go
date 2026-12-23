@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	vehicleObserverKind = "ee" + "bus-inbound"
+	vehicleObserverKind = "ee" + "busreg"
 	vehicleOwnerKind    = "fixture.vehicle"
 	vehiclePeerPrefix   = "evse.coordination.peer."
 	vehiclePeerRole     = "evse.dimension.coordination_peer_role"
