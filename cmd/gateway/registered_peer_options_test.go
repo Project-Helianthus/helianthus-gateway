@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"flag"
 	"maps"
 	"net"
 	"os"
@@ -34,20 +33,8 @@ func TestRegisteredPeerOptions(t *testing.T) {
 	if err := json.Unmarshal([]byte(replacer.Replace(string(raw))), &fixture); err != nil {
 		t.Fatal(err)
 	}
-	factories := gatewayDriverFactories()
-	index := slices.IndexFunc(factories, func(factory driver.Factory) bool {
-		return slices.Contains(factory.Descriptor().Kinds, driver.DriverKind(fixture.Kind))
-	})
-	if index < 0 {
-		t.Fatalf("no registered factory for %q", fixture.Kind)
-	}
-	factory := factories[index]
-	binder, ok := factory.(interface {
-		BindFlags(*flag.FlagSet) func() (bool, driver.Config)
-	})
-	if !ok {
-		t.Fatalf("registered factory for %q does not bind flags", fixture.Kind)
-	}
+	original := activePeer
+	t.Cleanup(func() { activePeer = original })
 	for _, tc := range fixture.Cases {
 		t.Run(tc.Name, func(t *testing.T) {
 			args := tc.Args
@@ -57,19 +44,31 @@ func TestRegisteredPeerOptions(t *testing.T) {
 				want = maps.Clone(fixture.AddonOptions)
 				maps.Copy(want, tc.Options)
 			}
-			_, gatewayFlags := parseGatewayFlagSet(t, args...)
-			factoryFlags := flag.NewFlagSet("registered-peer", flag.ContinueOnError)
-			readOptions := binder.BindFlags(factoryFlags)
-			if gatewayFlags.Lookup(fixture.OperatorSocketFlag) == nil || factoryFlags.Lookup(fixture.OperatorSocketFlag) != nil {
-				t.Fatalf("the gateway must own %s", fixture.OperatorSocketFlag)
+			// The process command line carries the gateway flags and the flags
+			// the registered factory binds, once each.
+			_, flags := parseGatewayFlagSet(t)
+			if flags.Lookup(fixture.OperatorSocketFlag) != nil {
+				t.Fatalf("the gateway must not bind %s itself", fixture.OperatorSocketFlag)
 			}
-			if err := factoryFlags.Parse(args); err != nil {
+			activePeer = bindPeerDriver(flags)
+			if flags.Lookup(fixture.OperatorSocketFlag) == nil {
+				t.Fatalf("the registered factory does not bind %s", fixture.OperatorSocketFlag)
+			}
+			if err := flags.Parse(args); err != nil {
 				t.Fatal(err)
 			}
-			if factoryFlags.NArg() != 0 || gatewayFlags.NArg() != 0 {
-				t.Fatalf("unparsed arguments: factory=%v gateway=%v", factoryFlags.Args(), gatewayFlags.Args())
+			if flags.NArg() != 0 {
+				t.Fatalf("unparsed arguments: %v", flags.Args())
 			}
-			enabled, options := readOptions()
+			factories := gatewayDriverFactories()
+			index := slices.IndexFunc(factories, func(factory driver.Factory) bool {
+				return slices.Contains(factory.Descriptor().Kinds, driver.DriverKind(fixture.Kind))
+			})
+			if index < 0 {
+				t.Fatalf("no registered factory for %q", fixture.Kind)
+			}
+			factory := factories[index]
+			enabled, options := activePeer.configured()
 			var operands map[string]any
 			if err := json.Unmarshal(options.Options, &operands); err != nil {
 				t.Fatal(err)

@@ -209,7 +209,7 @@ func inventoryRegistrationCallCoverage(t *testing.T) {
 			"registerRuntimeControlMCPTools": {"RegisterRuntimeControlTools"},
 		},
 		"gateway_http_mcp_surface.go":      {"installGatewayHTTPMCPSurface": {"RegisterVaillantB503Tools"}},
-		"gateway_http_providers.go":        {"newHTTPControlPlaneProviders": {"newHTTPControlPlaneSemanticHandlers", "registerRuntimeControlMCPTools", "RegisterEEBusV1Provider", "RegisterEEBusV1CommandRouter", "RegisterModbusV1Tools", "SetBusObservabilityProvider", "SetWatchSummaryProvider"}},
+		"gateway_http_providers.go":        {"newHTTPControlPlaneProviders": {"newHTTPControlPlaneSemanticHandlers", "registerRuntimeControlMCPTools", "RegisterModbusV1Tools", "SetBusObservabilityProvider", "SetWatchSummaryProvider"}},
 		"vaillant_b503_wiring.go":          {"installVaillantB503": {"RegisterVaillantB503Tools"}},
 		"semantic_snapshot_provider.go":    {"newHTTPControlPlaneSemanticHandlers": {"NewServer", "RegisterSemanticSnapshotTool"}},
 		"../../mcp/server_construction.go": {"NewServer": {"defaultServerTools", "RegisterEbusStandardTools"}},

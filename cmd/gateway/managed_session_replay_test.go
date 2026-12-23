@@ -1329,7 +1329,7 @@ func newManagedReplaySurface(t *testing.T, opened *gatewayHost) managedReplaySur
 	cfg.GraphQLPath, cfg.MCPPath = "/graphql", "/mcp"
 	mux := http.NewServeMux()
 	registerHTTPControlPlaneCoreRoutes(mux, newHTTPControlPlaneRoutePlan(cfg, false), cfg.DumpOutputDir,
-		nil, query, snapshot, subscription, server, http.NotFoundHandler())
+		nil, query, snapshot, subscription, server)
 	return managedReplaySurface{t: t, mux: mux}
 }
 

@@ -267,7 +267,7 @@ func testPortalConfigComposition(t *testing.T, production bool) {
 			wantDrivers := []portalconfig.Driver{{ID: string(primaryEBusDriverID), Enabled: true}}
 			if production {
 				wantDrivers = append(wantDrivers,
-					portalconfig.Driver{ID: string(managedEEBusID)},
+					portalconfig.Driver{ID: string(peerStatusID)},
 					portalconfig.Driver{ID: string(managedGrowattID)},
 					portalconfig.Driver{ID: string(managedSunSpecID)},
 				)

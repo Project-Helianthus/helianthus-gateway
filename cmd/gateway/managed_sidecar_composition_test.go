@@ -59,7 +59,7 @@ func m06Factories(t *testing.T, failed runtimecontrol.DriverID, disabled runtime
 	original := gatewayManagedSidecarDescriptorsFor
 	t.Cleanup(func() { gatewayManagedSidecarDescriptorsFor = original })
 	runtimes := map[runtimecontrol.DriverID]*m06Runtime{}
-	for _, id := range []runtimecontrol.DriverID{managedSunSpecID, managedGrowattID, managedEEBusID} {
+	for _, id := range []runtimecontrol.DriverID{managedSunSpecID, managedGrowattID} {
 		runtimes[id] = &m06Runtime{fail: id == failed}
 	}
 	gatewayManagedSidecarDescriptorsFor = func(descriptors []runtimecontrol.Descriptor) []runtimecontrol.Descriptor {
@@ -169,7 +169,7 @@ func TestM06ProductionRegistrationFailureIsolationAndShutdown(t *testing.T) {
 		}
 		return true
 	})
-	nativeIDs := []runtimecontrol.DriverID{primaryEBusDriverID, heatingStatusID, managedSunSpecID, managedGrowattID, managedEEBusID}
+	nativeIDs := []runtimecontrol.DriverID{primaryEBusDriverID, heatingStatusID, managedSunSpecID, managedGrowattID, peerStatusID}
 	counts := map[runtimecontrol.DriverID]int{}
 	for _, entry := range process.lifecycle.List().Drivers {
 		counts[entry.DriverID]++
@@ -184,7 +184,7 @@ func TestM06ProductionRegistrationFailureIsolationAndShutdown(t *testing.T) {
 	}
 	m06Wait(t, func() bool {
 		failed, _ := process.control.Service().Get(managedGrowattID)
-		healthy, _ := process.control.Service().Get(managedEEBusID)
+		healthy, _ := process.control.Service().Get(managedSunSpecID)
 		return failed.ObservedState == drivermanager.ObservedFailed && healthy.ObservedState == drivermanager.ObservedRunning
 	})
 	if process.adapterStatus() == "" {
@@ -238,7 +238,7 @@ func TestM06ProductionRegistrationFailureIsolationAndShutdown(t *testing.T) {
 }
 
 func TestM06DesiredStateSelection(t *testing.T) {
-	natives := m06Factories(t, "", managedEEBusID)
+	natives := m06Factories(t, "", managedSunSpecID)
 	env := newRCtlEnv(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -249,7 +249,7 @@ func TestM06DesiredStateSelection(t *testing.T) {
 	if err := store.EagerPersistInstanceGUID(ctx, env.guid, runtimestate.IdentitySourceRuntimeState); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.BootstrapControl(ctx, []runtimestate.ControlDriverConfig{{DriverID: primaryEBusDriverID, Enabled: true}, {DriverID: string(managedSunSpecID), Enabled: true}, {DriverID: string(managedGrowattID), Enabled: true}, {DriverID: string(managedEEBusID), Enabled: true}}); err != nil {
+	if _, err := store.BootstrapControl(ctx, []runtimestate.ControlDriverConfig{{DriverID: primaryEBusDriverID, Enabled: true}, {DriverID: string(managedSunSpecID), Enabled: true}, {DriverID: string(managedGrowattID), Enabled: true}, {DriverID: string(peerStatusID), Enabled: true}}); err != nil {
 		t.Fatal(err)
 	}
 	record, err := store.ControlDriver(string(managedGrowattID))
@@ -270,15 +270,15 @@ func TestM06DesiredStateSelection(t *testing.T) {
 	}
 	process := env.start(rctlProcessOptions{})
 	m06Wait(t, func() bool {
-		view, _ := process.control.Service().Get(managedSunSpecID)
-		return view.ObservedState == drivermanager.ObservedRunning
+		view, _ := process.control.Service().Get(managedGrowattID)
+		return view.ObservedState == drivermanager.ObservedStopped
 	})
 	stopped, _ := process.control.Service().Get(managedGrowattID)
-	disabled, _ := process.control.Service().Get(managedEEBusID)
+	disabled, _ := process.control.Service().Get(managedSunSpecID)
 	if stopped.DesiredState != runtimecontrol.DesiredStopped || stopped.ObservedState != drivermanager.ObservedStopped || disabled.Enabled || disabled.DesiredState != runtimecontrol.DesiredRunning {
 		t.Fatalf("desired state changed: stopped=%+v disabled=%+v", stopped, disabled)
 	}
-	if natives[managedGrowattID].starts.Load() != 0 || natives[managedEEBusID].starts.Load() != 0 {
+	if natives[managedGrowattID].starts.Load() != 0 || natives[managedSunSpecID].starts.Load() != 0 {
 		t.Fatal("stopped or disabled sidecar started")
 	}
 	process.stop()
@@ -387,14 +387,14 @@ func TestM06NoDuplicateEagerStarts(t *testing.T) {
 			t.Fatalf("disabled %s constructed", s.descriptor.DriverID)
 		}
 	}
-	if len(sidecars.registry.List().Drivers) != 4 {
+	if len(sidecars.registry.List().Drivers) != 3 {
 		t.Fatal("disabled descriptor batch was not registered")
 	}
 }
 
 func TestM06LifecycleCorrelationRejectsEveryFieldDrift(t *testing.T) {
 	mutations := map[string]func(*runtimecontrol.LifecycleCorrelation){
-		"DriverID":   func(c *runtimecontrol.LifecycleCorrelation) { c.DriverID = managedEEBusID },
+		"DriverID":   func(c *runtimecontrol.LifecycleCorrelation) { c.DriverID = managedGrowattID },
 		"SourceID":   func(c *runtimecontrol.LifecycleCorrelation) { c.SourceID = "other-source" },
 		"Epoch":      func(c *runtimecontrol.LifecycleCorrelation) { c.Epoch = "other-epoch" },
 		"Generation": func(c *runtimecontrol.LifecycleCorrelation) { c.Generation++ },
@@ -461,7 +461,7 @@ func TestM06ConstructionFailureKeepsSiblingRegistered(t *testing.T) {
 	process := env.start(rctlProcessOptions{})
 	m06Wait(t, func() bool {
 		failed, _ := process.control.Service().Get(managedGrowattID)
-		sibling, _ := process.control.Service().Get(managedEEBusID)
+		sibling, _ := process.control.Service().Get(managedSunSpecID)
 		return failed.ObservedState == drivermanager.ObservedFailed && sibling.ObservedState == drivermanager.ObservedRunning
 	})
 	if natives[managedGrowattID].starts.Load() != 0 {
@@ -474,8 +474,9 @@ func TestM06ConstructionFailureKeepsSiblingRegistered(t *testing.T) {
 }
 
 func TestM06RegistrationRefusalKeepsSiblingsRunning(t *testing.T) {
+	const healthy = managedSunSpecID
 	for _, disabled := range []runtimecontrol.DriverID{"", managedGrowattID} {
-		for _, source := range []runtimecontrol.SourceID{"eebus.primary", "invalid source"} {
+		for _, source := range []runtimecontrol.SourceID{runtimecontrol.SourceID(healthy), "invalid source"} {
 			t.Run(string(disabled)+"/"+string(source), func(t *testing.T) {
 				natives := m06Factories(t, "", disabled)
 				factory := gatewayManagedSidecarDescriptorsFor
@@ -499,7 +500,7 @@ func TestM06RegistrationRefusalKeepsSiblingsRunning(t *testing.T) {
 				}
 				defer func() { _ = manager.Shutdown(context.Background()) }()
 				sidecars.bind(manager, nil)
-				for _, id := range []runtimecontrol.DriverID{managedSunSpecID, managedEEBusID} {
+				for _, id := range []runtimecontrol.DriverID{healthy} {
 					if _, err := sidecars.registry.Binding(id); err != nil {
 						t.Fatalf("healthy %s registration refused: %v", id, err)
 					}
@@ -536,8 +537,8 @@ func TestM06LeaseSetupFailureIsReturnedAndNativeStopped(t *testing.T) {
 	}
 }
 
-// A host endpoint that never answers fails its own start only: the sidecars
-// keep running, and the host and the manager both shut down.
+// A host endpoint that never answers fails its own start only: the sidecar
+// keeps running, and the host and the manager both shut down.
 func TestM06FailedHostStartThenShutdownKeepsSiblingsRunning(t *testing.T) {
 	siblings := h08FakeSiblings(t)
 	offline := h08OfflineAddress(t)
@@ -545,16 +546,16 @@ func TestM06FailedHostStartThenShutdownKeepsSiblingsRunning(t *testing.T) {
 		cfg.ModbusTCPConfig = ebusgateway.ModbusTCPConfig{Enabled: true, Endpoint: "tcp://" + offline, DialTimeout: time.Second}
 	}})
 	h08AwaitStates(t, process, map[runtimecontrol.DriverID]drivermanager.ObservedState{
-		managedSunSpecID: drivermanager.ObservedFailed, managedGrowattID: drivermanager.ObservedRunning, managedEEBusID: drivermanager.ObservedRunning,
+		managedSunSpecID: drivermanager.ObservedFailed, managedGrowattID: drivermanager.ObservedRunning,
 	})
-	for _, id := range []runtimecontrol.DriverID{managedGrowattID, managedEEBusID} {
-		if !siblings[id].running.Load() || siblings[id].stops.Load() != 0 {
+	for id, sibling := range siblings {
+		if !sibling.running.Load() || sibling.stops.Load() != 0 {
 			t.Fatalf("failed host start affected sibling %s", id)
 		}
 	}
 	process.stop()
-	for _, id := range []runtimecontrol.DriverID{managedGrowattID, managedEEBusID} {
-		if siblings[id].running.Load() || siblings[id].stops.Load() != 1 {
+	for id, sibling := range siblings {
+		if sibling.running.Load() || sibling.stops.Load() != 1 {
 			t.Fatalf("sibling %s did not close exactly once", id)
 		}
 	}

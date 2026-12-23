@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net/http"
 	"slices"
 	"time"
 
@@ -87,11 +86,9 @@ func runGatewayShutdownSteps(steps []gatewayShutdownStep, result *error) {
 //   - Startup: acquireResources acquires, in this order, the run
 //     configuration, the semantic hub preflight, the release checker, the
 //     Portal contribution registry, the
-//     runtime state, the Portal configuration, the stale eeBUS operator socket
-//     clean-up, the managed sidecars, the semreg host, the eBUS driver and the
-//     runtime control. acquireEEBusSurfaces then
-//     creates the eeBUS adapter and admin handler. The first failure stops the acquisition
-//     and is returned with
+//     runtime state, the Portal configuration, the managed sidecars, the
+//     semreg host, the eBUS driver and the runtime control. The first failure
+//     stops the acquisition and is returned with
 //     the same text as before; the releases registered until then still run.
 //   - Defaults: an eBUS control service that is unavailable or a
 //     driver that is not running is logged and is not a process failure.
@@ -120,8 +117,6 @@ type gatewayProcessShell struct {
 	ebusDriver          *ebusDriverController
 	adapterClassifier   activeTxnClassifier
 	control             *gatewayRuntimeControl
-	eebusAdapter        *eebusRuntimeAdapter
-	eebusAdminHandler   http.HandlerFunc
 	semregHost          *gatewayHost
 	adapterStatus       adapterInstanceStatus
 	heatingPublication  *ownedHeatingPublication
@@ -254,11 +249,6 @@ func (shell *gatewayProcessShell) acquireEvidenceAndState() error {
 }
 
 func (shell *gatewayProcessShell) acquireDriverAndControl() error {
-	// Earlier builds created the eeBUS operator MCP socket inside the eeBUS
-	// state root, whose store rejects any entry it does not own. Clear that
-	// one stale socket before any eeBUS resource opens.
-	shell.acquire("stale eeBUS operator socket clean-up")
-	clearLegacyEEBusOperatorSocket(eebusEnabledStateRoot(*shell.cfg))
 	// Construct the protocol-neutral manager and stable eBUS provider before
 	// opening any eBUS resource. Driver-local construction failure is retained
 	// as categorical state and never promoted to process failure.
@@ -341,6 +331,7 @@ func (shell *gatewayProcessShell) acquireDriverAndControl() error {
 		return lent
 	})
 	shell.portalConfig.primaryInstance = instanceView
+	shell.portalConfig.peerInstance = shell.peerInstanceStatus
 	if service := control.Service(); service == nil && !shell.ownsHeating() {
 		log.Printf("eBUS control service unavailable; continuing without eBUS")
 	} else if view, err := instanceView.Get(instanceView.ID()); err == nil && view.ObservedState != "RUNNING" {
@@ -562,15 +553,4 @@ func (shell *gatewayProcessShell) bindHeatingHostBeforeStart(assembly *gatewayHo
 		startCtx = recovery.context(startCtx)
 	}
 	return startCtx, nil
-}
-
-// acquireEEBusSurfaces creates the eeBUS adapter and admin handler over the
-// managed bindings. It runs
-// after the caller has composed the Portal catalog source and the M2M runtime.
-func (shell *gatewayProcessShell) acquireEEBusSurfaces() error {
-	shell.acquire("eeBUS adapter")
-	shell.eebusAdapter = &eebusRuntimeAdapter{managed: shell.bindings}
-	shell.acquire("eeBUS admin handler")
-	shell.eebusAdminHandler = http.HandlerFunc(shell.bindings.serveEEBusAdmin)
-	return nil
 }

@@ -122,7 +122,7 @@ func TestDriversPlanDocumentedHostDeclaration(t *testing.T) {
 }
 
 func TestDriversPlanPeerHostDeclaration(t *testing.T) {
-	const kind = "ee" + "bus-inbound"
+	const kind = "ee" + "busreg"
 	const instance = "peer-east"
 	factories := gatewayDriverFactories()
 	if len(factories) != 3 {
@@ -132,6 +132,7 @@ func TestDriversPlanPeerHostDeclaration(t *testing.T) {
 	if len(kinds) != 1 || string(kinds[0]) != kind {
 		t.Fatalf("peer factory kinds = %v, want only %q", kinds, kind)
 	}
+	primaryRef := kind + "/" + string(peerStatusID)
 	peerRef := kind + "/" + instance
 	stateRoot := t.TempDir() + "/peer-state"
 	peer := fmt.Sprintf(`{"kind":%q,"instance":%q,"transport":{},"options":{
@@ -169,9 +170,10 @@ func TestDriversPlanPeerHostDeclaration(t *testing.T) {
 					t.Fatalf("planned instances = %v, want baseline %v", got, want)
 				}
 			}
-			var wantPeerPlans []string
+			// The host always plans the instance of the flags, here disabled.
+			wantPeerPlans := []string{primaryRef}
 			if tc.want == peerRef {
-				wantPeerPlans = []string{peerRef}
+				wantPeerPlans = []string{primaryRef, peerRef}
 			}
 			peerPlans := slices.DeleteFunc(host.planned(), func(ref string) bool {
 				return !strings.HasPrefix(ref, kind+"/")

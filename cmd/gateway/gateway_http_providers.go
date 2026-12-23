@@ -48,8 +48,6 @@ func newHTTPControlPlaneProviders(
 	builder *graphql.Builder,
 	hub *graphql.BroadcastHub,
 	semanticProvider graphql.SemanticProvider,
-	eebusProvider mcp.EEBusV1Provider,
-	eebusCommandRouter mcp.EEBusV1CommandRouter,
 	modbusProvider mcp.ModbusV1Provider,
 	busObservability *ebusgateway.BusObservabilityStore,
 	watchSummaryProvider mcp.WatchSummaryProvider,
@@ -97,16 +95,6 @@ func newHTTPControlPlaneProviders(
 	}
 	if err := registerRuntimeControlMCPTools(mcpServer, runtimeControl); err != nil {
 		return nil, fmt.Errorf("register runtime control MCP tools: %w", err)
-	}
-	if eebusProvider != nil {
-		if err := mcpServer.RegisterEEBusV1Provider(eebusProvider); err != nil {
-			return nil, fmt.Errorf("register eeBUS MCP provider: %w", err)
-		}
-	}
-	if eebusCommandRouter != nil {
-		if err := mcpServer.RegisterEEBusV1CommandRouter(eebusCommandRouter); err != nil {
-			return nil, fmt.Errorf("register eeBUS MCP command router: %w", err)
-		}
 	}
 	mcp.RegisterModbusV1Tools(mcpServer, modbusProvider)
 	mcpServer.SetAdmittedRPCSourceProvider(ebusSourceProvider)

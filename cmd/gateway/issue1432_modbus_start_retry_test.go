@@ -440,8 +440,8 @@ func TestIssue1432FailedRetirementRefusesSuccessor(t *testing.T) {
 			successor.Epoch, successor.Sequence = "epoch:retry", 2
 			err = sidecar.Start(context.Background(), successor)
 			var failure *managedSidecarStartError
-			if !errors.As(err, &failure) || failure.ReasonCode() != drivermanager.ReasonCloseUnconfirmed || failure.Retryable() {
-				t.Fatalf("unproven retirement error = %v, want non-retryable close failure", err)
+			if !errors.As(err, &failure) || failure.ReasonCode() != drivermanager.ReasonCloseUnconfirmed {
+				t.Fatalf("unproven retirement error = %v, want a close failure", err)
 			}
 			if native.binds != 0 || native.starts.Load() != 0 || sidecar.key != predecessor || sidecar.started != done || sidecar.retired[sidecarGenerationKey(predecessor)] {
 				t.Fatal("unproven predecessor was retired or successor was admitted")

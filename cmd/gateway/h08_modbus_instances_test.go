@@ -19,13 +19,13 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 )
 
-// h08FakeSiblings keeps the host records and replaces only the listed Growatt
-// and eeBUS sidecars with always-healthy enabled runtimes.
+// h08FakeSiblings keeps the host records and replaces only the listed serial
+// sidecar with an always-healthy enabled runtime.
 func h08FakeSiblings(t *testing.T) map[runtimecontrol.DriverID]*m06Runtime {
 	t.Helper()
 	original := gatewayManagedSidecarDescriptorsFor
 	t.Cleanup(func() { gatewayManagedSidecarDescriptorsFor = original })
-	runtimes := map[runtimecontrol.DriverID]*m06Runtime{managedGrowattID: {}, managedEEBusID: {}}
+	runtimes := map[runtimecontrol.DriverID]*m06Runtime{managedGrowattID: {}}
 	gatewayManagedSidecarDescriptorsFor = func(descriptors []runtimecontrol.Descriptor) []runtimecontrol.Descriptor {
 		for i := range descriptors {
 			runtime, ok := runtimes[descriptors[i].DriverID]
@@ -166,20 +166,17 @@ func TestH08V1CompositionIsGoldenEquivalent(t *testing.T) {
 	enabled := ebusgateway.DefaultConfig()
 	enabled.ModbusTCPConfig = ebusgateway.ModbusTCPConfig{Enabled: true, Endpoint: "tcp://192.0.2.40:502", DialTimeout: 3 * time.Second}
 	const listed = "github.com/Project-Helianthus/helianthus-modbusreg/HostInstances withheld=false constructed=false\n"
-	eebus := "descriptor eebus.primary southbound disabled sources=[eebus.primary:<guid>] native=github.com/Project-Helianthus/helianthus-eebusreg/" + managedEEBusContractForGolden(t) + " withheld=false constructed=false\n"
 	battery := "descriptor growatt.bms.rs485 southbound disabled sources=[growatt.bms.rs485:<guid>] native=" + listed
 	for name, tc := range map[string]struct {
 		cfg  ebusgateway.Config
 		want string
 	}{
-		"enabled": {enabled, battery + eebus + `registered ebus.primary
-registered eebus.primary
+		"enabled": {enabled, battery + `registered ebus.primary
 registered growatt.bms.rs485
 host modbus.sunspec status=modbus.sunspec enabled=true transport={"endpoint":"tcp://192.0.2.40:502","dial_timeout":3000000000} options={"label":"default","family":"sunspec"}
 retried [modbus.sunspec]
 `},
-		"disabled": {ebusgateway.DefaultConfig(), "descriptor modbus.sunspec southbound disabled sources=[modbus.sunspec:<guid>] native=" + listed + battery + eebus + `registered ebus.primary
-registered eebus.primary
+		"disabled": {ebusgateway.DefaultConfig(), "descriptor modbus.sunspec southbound disabled sources=[modbus.sunspec:<guid>] native=" + listed + battery + `registered ebus.primary
 registered growatt.bms.rs485
 registered modbus.sunspec
 retried []
@@ -191,15 +188,6 @@ retried []
 			}
 		})
 	}
-}
-
-func managedEEBusContractForGolden(t *testing.T) string {
-	t.Helper()
-	contract := managedEEBusDescriptor(ebusgateway.DefaultConfig(), "eebus.primary").NativeContract.Contract
-	if contract == "" {
-		t.Fatal("eeBUS native contract missing")
-	}
-	return contract
 }
 
 func h08Selected(_ runtimecontrol.DriverID, enabled bool) (bool, error) { return enabled, nil }
@@ -248,15 +236,16 @@ func TestH08DialFailureOnOneInstanceLeavesTheOtherRunning(t *testing.T) {
 	h08AwaitStates(t, process, map[runtimecontrol.DriverID]drivermanager.ObservedState{
 		managedSunSpecID:      drivermanager.ObservedFailed,
 		"modbus.sunspec.roof": drivermanager.ObservedRunning,
-		managedEEBusID:        drivermanager.ObservedRunning,
 		managedGrowattID:      drivermanager.ObservedRunning,
 		primaryEBusDriverID:   drivermanager.ObservedRunning,
 	})
 	if peer.accepted.Load() == 0 || peer.writes.Load() != 0 {
 		t.Fatalf("connections=%d writes=%d", peer.accepted.Load(), peer.writes.Load())
 	}
-	if siblings[managedEEBusID].stops.Load() != 0 || !siblings[managedEEBusID].running.Load() {
-		t.Fatal("eeBUS was affected by the Modbus instance failure")
+	for _, serial := range siblings {
+		if serial.stops.Load() != 0 || !serial.running.Load() {
+			t.Fatal("the serial sidecar was affected by the Modbus instance failure")
+		}
 	}
 	if process.adapterStatus() == "" {
 		t.Fatal("HTTP/GraphQL shell lost its status")
@@ -343,7 +332,7 @@ func TestH08MigrationKeepsTheDurableStateOfTheV1Driver(t *testing.T) {
 	v2 := env.start(rctlProcessOptions{startBound: 3 * rctlBound, config: func(cfg *ebusgateway.Config) {
 		cfg.ModbusTCPConfig = h08V2(ebusgateway.ModbusTCPEndpointConfig{Label: "default", Family: "sunspec", Endpoint: peer.endpoint()})
 	}})
-	h08AwaitStates(t, v2, map[runtimecontrol.DriverID]drivermanager.ObservedState{managedSunSpecID: drivermanager.ObservedStopped, managedEEBusID: drivermanager.ObservedRunning})
+	h08AwaitStates(t, v2, map[runtimecontrol.DriverID]drivermanager.ObservedState{managedSunSpecID: drivermanager.ObservedStopped, managedGrowattID: drivermanager.ObservedRunning})
 	migrated := h08Status(t, v2, managedSunSpecID)
 	if migrated.DesiredState != runtimecontrol.DesiredStopped || migrated.DesiredRevision != stopped.DesiredRevision || peer.accepted.Load() != connections {
 		t.Fatalf("migrated default = %+v, v1 record = %+v, connections %d -> %d", migrated, stopped, connections, peer.accepted.Load())

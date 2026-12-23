@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
@@ -14,6 +15,10 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/mdns"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/catalogv1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/host"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
+	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
 // gatewayAPIComposition owns the API composition of the gateway: the startup
@@ -25,8 +30,8 @@ import (
 //
 // Contract:
 //   - Required collaborators: the process context, the process shell after
-//     acquireResources and acquireEEBusSurfaces, the run configuration that
-//     the shell prepared and the Portal catalog source.
+//     acquireResources, the run configuration that the shell prepared and the
+//     Portal catalog source.
 //     newGatewayAPIComposition rejects a missing collaborator before any side
 //     effect.
 //   - Startup: compose builds, in this order, the startup source selection
@@ -97,8 +102,6 @@ func newGatewayAPIComposition(ctx context.Context, shell *gatewayProcessShell, c
 		{"managed sidecar bindings", func() bool { return shell.bindings == nil }},
 		{"eBUS driver", func() bool { return shell.ebusDriver == nil && !shell.ownsHeating() }},
 		{"runtime control", func() bool { return shell.control == nil }},
-		{"eeBUS adapter", func() bool { return shell.eebusAdapter == nil }},
-		{"eeBUS admin handler", func() bool { return shell.eebusAdminHandler == nil }},
 	}
 	for _, requirement := range required {
 		if requirement.missing() {
@@ -151,7 +154,9 @@ func (api *gatewayAPIComposition) composeStartupObservability() error {
 	busObservability := api.busObservability
 	api.stopTransportWatch = func() {}
 	if busObservability != nil {
-		api.stopTransportWatch = shell.bindings.observeTransports(ctx, *cfg, busObservability)
+		stopSidecars := shell.bindings.observeTransports(ctx, *cfg, busObservability)
+		stopPeer := shell.observePeerTransport(ctx, busObservability)
+		api.stopTransportWatch = func() { stopSidecars(); stopPeer() }
 		shell.onShutdownFunc("transport watch", api.stopTransportWatch)
 	}
 	wireSemanticMetricsProvider(busObservability, *cfg, shell.bindings)
@@ -269,9 +274,11 @@ func (api *gatewayAPIComposition) composeSemanticRuntime() {
 	ctx, shell, builder := api.ctx, api.shell, api.builder
 	shell.acquire("semantic runtime")
 	semanticRuntime := graphql.NewSemanticRuntime(nil, shell.liveSemantic, api.hub)
-	builder.SetSemanticProvider(semanticRuntime.Provider())
 	api.semanticRuntime = semanticRuntime
-	api.portalSemanticProvider = wireEEBusPromotedSemanticGraphQL(ctx, builder, semanticRuntime.Provider(), shell.eebusAdapter)
+	api.portalSemanticProvider = graphql.NewPromotedSemanticProvider(semanticRuntime.Provider(), func() graphql.PromotedSemanticOverlay {
+		return peerSemanticOverlay(ctx, shell.semregHost, semanticRuntime.Provider().Zones())
+	})
+	builder.SetSemanticProvider(api.portalSemanticProvider)
 	builder.SetStatusProvider(newRuntimeStatusProviderForControl(semanticRuntime.Provider(), api.liveAdmittedEBusSource, shell.buildInfo, shell.releaseChecker.UpdatesAvailable, shell.adapterStatus.lifecycle))
 	semanticRuntime.SetBootLiveTimeout(api.cfg.BootLiveTimeout)
 	semanticRuntime.Start(ctx)
@@ -371,7 +378,6 @@ func (api *gatewayAPIComposition) startControlPlane() (*http.Server, mdns.Advert
 	ctx, cfg, shell := api.ctx, api.cfg, api.shell
 	gateway, builder, hub, busObservability := api.gateway, api.builder, api.hub, api.busObservability
 	ebusDriver, control, bindings := shell.ebusDriver, shell.control, shell.bindings
-	eebusAdapter, eebusAdminHandler := shell.eebusAdapter, shell.eebusAdminHandler
 	resolvedBuildInfo, daemonReleaseChecker := shell.buildInfo, shell.releaseChecker
 	lateWatchProvider, liveAdmittedEBusSource := api.lateWatchProvider, api.liveAdmittedEBusSource
 	startHTTPServerOverride := startHTTPServerFn
@@ -382,8 +388,6 @@ func (api *gatewayAPIComposition) startControlPlane() (*http.Server, mdns.Advert
 		builder *graphql.Builder,
 		hub *graphql.BroadcastHub,
 		semanticProvider graphql.SemanticProvider,
-		eebusProvider mcp.EEBusV1Provider,
-		eebusCommandRouter mcp.EEBusV1CommandRouter,
 		modbusProvider mcp.ModbusV1Provider,
 		portalCatalogSource catalogv1.SourceCapture,
 		scheduleWriter mcp.ScheduleWriter,
@@ -398,8 +402,8 @@ func (api *gatewayAPIComposition) startControlPlane() (*http.Server, mdns.Advert
 			)
 		}
 		return startHTTPServer(
-			ctx, cfg, gateway, builder, hub, semanticProvider, eebusProvider, eebusCommandRouter,
-			modbusProvider, portalCatalogSource, scheduleWriter, configWriter, busObservability, lateWatchProvider, eebusAdminHandler, nil, shell.adapterStatus.proxyReadiness, liveAdmittedEBusSource, resolvedBuildInfo, daemonReleaseChecker.UpdatesAvailable, ebusDriver, control,
+			ctx, cfg, gateway, builder, hub, semanticProvider,
+			modbusProvider, portalCatalogSource, scheduleWriter, configWriter, busObservability, lateWatchProvider, peerOperatorServer(shell.sidecars.hostInstances), shell.peerStatus, shell.adapterStatus.proxyReadiness, liveAdmittedEBusSource, resolvedBuildInfo, daemonReleaseChecker.UpdatesAvailable, ebusDriver, control,
 		)
 	}
 	// Keep the control plane alive through final transport retirement. The main
@@ -420,8 +424,6 @@ func (api *gatewayAPIComposition) startControlPlane() (*http.Server, mdns.Advert
 		builder,
 		hub,
 		api.portalSemanticProvider,
-		eebusMCPProvider(eebusAdapter),
-		eebusMCPCommandRouter(eebusAdapter),
 		newHostModbusMCPProvider(bindings, cfg.ModbusTCPConfig),
 		api.portalCatalogSource,
 		api.lateScheduleWriter,
@@ -429,4 +431,52 @@ func (api *gatewayAPIComposition) startControlPlane() (*http.Server, mdns.Advert
 		busObservability,
 		nil,
 	)
+}
+
+// peerSemanticOverlay reads the heating values the peer instance has published
+// to the host. The instance publishes into its own asset, so values of other
+// drivers are never read. known are the zones the values are to fill.
+func peerSemanticOverlay(ctx context.Context, opened *gatewayHost, known []graphql.Zone) graphql.PromotedSemanticOverlay {
+	if !opened.hasPeerInstance() {
+		return graphql.PromotedSemanticOverlay{}
+	}
+	scope := driver.Filter{Assets: []semreg.AssetID{gatewayInstanceAsset(peerRef.Driver, peerRef.Instance)}}
+	published, err := opened.site.Tree().SemanticInput(scope).Capture(ctx, scope)
+	if err != nil || !slices.ContainsFunc(published.Snapshots, func(snapshot semreg.Snapshot) bool { return len(snapshot.Resources) != 0 }) {
+		return graphql.PromotedSemanticOverlay{}
+	}
+	texts, err := peerNativeTexts(ctx, opened)
+	if err != nil {
+		return graphql.PromotedSemanticOverlay{}
+	}
+	return graphql.PromotedSemanticFromGraph(published.Snapshots, texts, known)
+}
+
+// peerNativeTexts reads the native texts of the peer instance by the slot of
+// their node and their local name.
+func peerNativeTexts(ctx context.Context, opened *gatewayHost) (map[string]map[string]string, error) {
+	cut, err := opened.site.Cut(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cut.Close() }()
+	instance := peerRef.Instance
+	texts := map[string]map[string]string{}
+	_, err = cut.Walk(ctx, host.WalkFilter{PageSize: 100, Filter: tree.Filter{Instance: &instance}}, func(entry host.WalkEntry) error {
+		if entry.Descriptor.Kind != tree.EntryAttribute || entry.Descriptor.Withdrawn || entry.Value == nil ||
+			entry.Value.Status == tree.StatusUnavailable || entry.Value.Status == tree.StatusAbsent {
+			return nil
+		}
+		key, err := tree.ParseKey(string(entry.Descriptor.Ref))
+		if err != nil || key.Node.Driver != peerRef.Driver || key.Node.Transport == "" {
+			return nil
+		}
+		slot := string(key.Node.Transport)
+		if texts[slot] == nil {
+			texts[slot] = map[string]string{}
+		}
+		texts[slot][entry.Descriptor.Local] = string(entry.Value.Encoded)
+		return nil
+	})
+	return texts, err
 }

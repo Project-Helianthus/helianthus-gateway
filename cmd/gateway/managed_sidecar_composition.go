@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"net/http"
 	"runtime/debug"
 	"slices"
 	"sync"
@@ -17,7 +16,6 @@ import (
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/eebusadmin"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
@@ -35,7 +33,6 @@ const (
 	managedGrowattLINKID   runtimecontrol.DriverID = "growatt.bms.link.can"
 	managedSunSpecID       runtimecontrol.DriverID = "modbus.sunspec"
 	managedGrowattID       runtimecontrol.DriverID = "growatt.bms.rs485"
-	managedEEBusID         runtimecontrol.DriverID = "eebus.primary"
 )
 
 type managedSidecars struct {
@@ -54,20 +51,12 @@ type managedSidecar struct {
 	runtime    *managedSidecarRuntime
 	manager    *drivermanager.Manager
 	withheld   error
-	// retry is the service retry policy of this sidecar's START. The manager
-	// retry budget stays zero, so the service is its only retry owner.
-	retry    runtimecontrol.RetryPolicy
-	mu       sync.Mutex
-	key      runtimecontrol.LifecycleCorrelation
-	retired  map[runtimecontrol.LifecycleCorrelation]bool
-	started  chan struct{}
-	startErr error
+	mu         sync.Mutex
+	key        runtimecontrol.LifecycleCorrelation
+	retired    map[runtimecontrol.LifecycleCorrelation]bool
+	started    chan struct{}
+	startErr   error
 }
-
-// eebusManagedStartRetry restores the startup window of the earlier eeBUS
-// lifecycle for eebus.primary: three start attempts, five seconds apart. The
-// other sidecars keep the service policy and non-retryable start errors.
-var eebusManagedStartRetry = runtimecontrol.RetryPolicy{MaxAttempts: eebusStartupMaxAttempts, Delay: eebusStartupBackoff}
 
 // This seam replaces only inert adapters, before any descriptor is registered.
 var gatewayManagedSidecarDescriptorsFor = func(d []runtimecontrol.Descriptor) []runtimecontrol.Descriptor { return d }
@@ -117,7 +106,7 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 		listed = append(listed, descriptor(id, false, source(id), native, unavailable))
 	}
 	composed.disabled = nil
-	descriptors := gatewayManagedSidecarDescriptorsFor(append(listed, managedEEBusDescriptor(cfg, source(managedEEBusID))))
+	descriptors := gatewayManagedSidecarDescriptorsFor(listed)
 	// Snapshot host enablement before the portal record narrows eligibility.
 	hostInstances := hostInstancesFromDescriptors(descriptors)
 	primaryApplication := portalConfig.application(primaryHeatingDriverID, true)
@@ -129,6 +118,11 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 	}
 	instancesForHost, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg), declaredFieldbusInstances(flag.CommandLine)...)
 	hostInstances = append(hostInstances, instancesForHost...)
+	peerRuns, peerWithheld := portalConfig.configure(peerStatusID, activePeer.enabled())
+	peerInstance := activePeer.hostInstance(peerRuns && peerWithheld == nil)
+	peerInstance.withheld = peerWithheld != nil
+	peerInstances, peerRefused := configuredHostInstances([]gatewayHostInstance{peerInstance}, hostInstances)
+	hostInstances = append(hostInstances, peerInstances...)
 	declarations := slices.Concat(composed.instances, composed.declared)
 	if profile := activeProfileDriver; profile != nil {
 		declarations = append(declarations, profile.instance)
@@ -137,6 +131,7 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 	hostInstances = append(hostInstances, planned...)
 	hostRefused = append(composed.refused, composed.narrowed(hostRefused)...)
 	fieldbusRefusals := len(refused)
+	hostRefused = append(peerRefused, hostRefused...)
 	refusalReasons := make(map[runtimecontrol.DriverID]string, len(hostRefused))
 	for _, refusal := range hostRefused {
 		refused = append(refused, refusal.id)
@@ -215,7 +210,7 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 		}
 	}
 	registrationErrors := make(map[runtimecontrol.DriverID]error)
-	for _, id := range []runtimecontrol.DriverID{managedEEBusID, managedGrowattCANID, managedGrowattPCSID, managedGrowattLINKID, managedGrowattID, managedSunSpecID} {
+	for _, id := range []runtimecontrol.DriverID{managedSunSpecID, managedGrowattCANID, managedGrowattPCSID, managedGrowattLINKID, managedGrowattID} {
 		for _, d := range descriptors {
 			if d.DriverID == id {
 				registrationErrors[id] = registry.Register(d)
@@ -234,9 +229,6 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 			withheld = errors.Join(withheld, portal)
 		}
 		sidecar := &managedSidecar{descriptor: d, withheld: withheld}
-		if d.DriverID == managedEEBusID {
-			sidecar.retry = eebusManagedStartRetry
-		}
 		result.entries = append(result.entries, sidecar)
 		if sidecar.withheld != nil || d.Disposition != runtimecontrol.DispositionEnabled {
 			continue
@@ -329,34 +321,8 @@ func (sidecars *managedSidecars) driverConfigs() []drivermanager.DriverConfig {
 }
 
 // classifyStartFailure is the manager classifier of one failed sidecar
-// attempt. It runs once per failed attempt that is still current, so it owns
-// the single operator log line of that failure.
-func (s *managedSidecar) classifyStartFailure(err error) drivermanager.Failure {
-	if s.descriptor.DriverID == managedEEBusID {
-		return classifyManagedEEBusStartFailure(err)
-	}
-	return drivermanager.Failure{Reason: drivermanager.Reason{Code: drivermanager.ReasonProviderUnavailable}}
-}
-
-// classifyManagedEEBusStartFailure logs one sanitized line for a failed
-// eeBUS start: the stage and the closed categories only, never native error
-// text, identities, addresses or paths. A configuration category is
-// reported to the lifecycle as CONFIG_INVALID, every other category as
-// PROVIDER_UNAVAILABLE.
-func classifyManagedEEBusStartFailure(err error) drivermanager.Failure {
-	stage, reason, operatorReason := "lifecycle", eebusadmin.EEBusDegradedReasonUnknownStartupFailure, eebusadmin.EEBusDegradedReason("")
-	var failure *eebusManagedStartError
-	if errors.As(err, &failure) {
-		stage, reason, operatorReason = string(failure.stage), failure.reason, failure.operatorReason
-	}
-	line := "eeBUS runtime unavailable; continuing without eeBUS stage=" + stage + " reason=" + string(reason)
-	if operatorReason != "" {
-		line += " operator_reason=" + string(operatorReason)
-	}
-	log.Print(line)
-	if reason == eebusadmin.EEBusDegradedReasonConfigurationInvalid {
-		return drivermanager.Failure{Reason: drivermanager.Reason{Code: drivermanager.ReasonConfigInvalid}}
-	}
+// attempt.
+func (*managedSidecar) classifyStartFailure(error) drivermanager.Failure {
 	return drivermanager.Failure{Reason: drivermanager.Reason{Code: drivermanager.ReasonProviderUnavailable}}
 }
 
@@ -364,13 +330,10 @@ func classifyManagedEEBusStartFailure(err error) drivermanager.Failure {
 // whose manager attempt did not reach RUNNING. It carries the manager's
 // categorical reason, never native error text, so the control service
 // reports that reason rather than INTERNAL_ERROR. cause is the reason a driver
-// gave when it refused the configuration. It is retryable only for a
-// sidecar with a service retry policy and a failed, unquarantined attempt;
-// the service decides how many attempts remain.
+// gave when it refused the configuration.
 type managedSidecarStartError struct {
-	reason    drivermanager.ReasonCode
-	cause     string
-	retryable bool
+	reason drivermanager.ReasonCode
+	cause  string
 }
 
 func (e *managedSidecarStartError) Error() string {
@@ -381,7 +344,6 @@ func (e *managedSidecarStartError) Error() string {
 }
 func (e *managedSidecarStartError) Unwrap() error                        { return drivermanager.ErrUnavailable }
 func (e *managedSidecarStartError) ReasonCode() drivermanager.ReasonCode { return e.reason }
-func (e *managedSidecarStartError) Retryable() bool                      { return e.retryable }
 
 func (sidecars *managedSidecars) bind(manager *drivermanager.Manager, primary *ebusDriverRuntime) {
 	if sidecars == nil {
@@ -399,7 +361,7 @@ func (sidecars *managedSidecars) serviceConfigs() ([]runtimestate.ControlDriverC
 	if sidecars != nil {
 		for _, s := range sidecars.entries {
 			store = append(store, runtimestate.ControlDriverConfig{DriverID: string(s.descriptor.DriverID), Enabled: s.descriptor.Disposition == runtimecontrol.DispositionEnabled})
-			service = append(service, runtimecontrol.DriverConfig{DriverID: s.descriptor.DriverID, Executor: s, Retry: s.retry})
+			service = append(service, runtimecontrol.DriverConfig{DriverID: s.descriptor.DriverID, Executor: s})
 		}
 	}
 	return store, service
@@ -511,8 +473,7 @@ func (s *managedSidecar) Start(ctx context.Context, correlation runtimecontrol.L
 	if err == nil {
 		snapshot, _ := s.manager.Snapshot(string(s.descriptor.DriverID))
 		if snapshot.ObservedState != drivermanager.ObservedRunning {
-			err = &managedSidecarStartError{reason: snapshot.Reason.Code,
-				retryable: s.retry.MaxAttempts > 1 && snapshot.ObservedState == drivermanager.ObservedFailed && !snapshot.SafetyQuarantined}
+			err = &managedSidecarStartError{reason: snapshot.Reason.Code}
 		}
 	}
 	s.mu.Lock()
@@ -583,14 +544,11 @@ type managedSidecarRuntime struct {
 }
 
 type managedSidecarLease struct {
-	fenced         atomic.Bool
-	mu             sync.Mutex
-	readers        int
-	drained        chan struct{}
-	cancel         context.CancelFunc
-	worker         *eebusPromotedSemanticProvider
-	adminHandler   http.Handler
-	adminAvailable bool
+	fenced  atomic.Bool
+	mu      sync.Mutex
+	readers int
+	drained chan struct{}
+	cancel  context.CancelFunc
 }
 
 func (runtime *managedSidecarRuntime) BindCorrelation(c drivermanager.Correlation) {
@@ -667,9 +625,6 @@ func (runtime *managedSidecarRuntime) Stop(ctx context.Context) (result error) {
 		case <-drained:
 		case <-ctx.Done():
 			return ctx.Err()
-		}
-		if err := lease.worker.Close(ctx); err != nil {
-			return err
 		}
 	}
 	if err := runtime.Runtime.Stop(ctx); err != nil {
@@ -917,27 +872,6 @@ func (b *managedSidecarBindings) observeTransports(ctx context.Context, cfg ebus
 			}
 		}
 	}()
-	for _, s := range b.sidecars.entries {
-		if s.descriptor.DriverID != managedEEBusID {
-			continue
-		}
-		wg.Add(1)
-		go func(s *managedSidecar) {
-			defer wg.Done()
-			for {
-				_, changed, ok := s.manager.Watch(string(s.descriptor.DriverID))
-				store.SetTransportRuntimeStatus(eebusRuntimeTransportStatus(b.eebusLifecycleSnapshot()))
-				if !ok {
-					return
-				}
-				select {
-				case <-watchCtx.Done():
-					return
-				case <-changed:
-				}
-			}
-		}(s)
-	}
 	return func() { cancel(); wg.Wait() }
 }
 
