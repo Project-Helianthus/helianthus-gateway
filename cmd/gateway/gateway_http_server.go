@@ -12,7 +12,6 @@ import (
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticoperations"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticview"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
@@ -267,33 +266,16 @@ func portalTCPModbusProvider(provider mcp.ModbusV1Provider) mcp.ModbusV1Provider
 	return provider
 }
 
-// installGatewaySemanticOperationRoute composes the one GraphQL
-// semantic_operation route over the shared current-generation capture and the
-// SemReg operation kernel, and injects its executor lookup. The default lookup
-// holds no send-capable executor; a qualified driver composition supplies its
-// own. No runtime intent owner is composed yet, so the route answers
-// UNAVAILABLE without capture or send until that integration exists.
-func installGatewaySemanticOperationRoute(builder *graphql.Builder, snapshots semanticoperations.SnapshotCapture) error {
-	return composeGatewaySemanticOperationRoute(builder, snapshots, nil, semanticoperations.NoExecutors())
-}
-
-func composeGatewaySemanticOperationRoute(builder *graphql.Builder, snapshots semanticoperations.SnapshotCapture, intents semanticoperations.IntentOwner, executors semanticoperations.ExecutorLookup) error {
+// installGatewaySemanticOperationRoute installs the one GraphQL
+// semantic_operation route over the host tree. The tree is bound after this
+// composition, so the route reads it on each request.
+func installGatewaySemanticOperationRoute(builder *graphql.Builder) error {
 	if builder == nil {
 		return fmt.Errorf("graphql builder missing for semantic operation route")
 	}
-	kernel, err := semanticoperations.NewBuiltinKernel()
-	if err != nil {
-		return fmt.Errorf("compose semantic operation kernel: %w", err)
-	}
-	builder.SetSemanticOperationRouter(semanticoperations.NewRouter(gatewaySemanticOperationConfigFor(semanticoperations.Config{
-		Snapshots: snapshots, Kernel: kernel, Intents: intents, Executors: executors,
-	})))
+	builder.SetSemanticOperationRouter(&hostSemanticOperationRouter{tree: gatewayComposedTree})
 	return nil
 }
-
-// gatewaySemanticOperationConfigFor is a test seam around the production route
-// composition; production leaves the configuration unchanged.
-var gatewaySemanticOperationConfigFor = func(config semanticoperations.Config) semanticoperations.Config { return config }
 
 // configureGatewayPortalSemanticRead binds Portal to the HTTP shared provider.
 func configureGatewayPortalSemanticRead(opts *portal.Options, provider *hubSemanticSnapshotProvider) {

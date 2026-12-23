@@ -5,8 +5,8 @@ package main
 //
 // Every test runs the real post-G5 lifecycle entrypoint (run, which is
 // runGatewayLifecycle) with the production HTTP control plane, runtime control
-// service, managed sidecar registry, semantic hub, shared snapshot provider and
-// semantic operation route. The replaced parts are:
+// service, managed sidecar registry, semantic hub and shared snapshot provider.
+// The replaced parts are:
 //   - ebus.primary dials an in-process net.Pipe (the G5 rctl fixture); its
 //     poller, discovery and background scans are stubbed, so the Thermal value
 //     is a synthetic batch published through its admitted generation's handle;
@@ -16,8 +16,9 @@ package main
 //     SunSpec one publishes synthetic PV batches through its own hub admission;
 //   - the control-plane listener is in memory, the owner-only eeBUS operator
 //     socket is an inert closer and the release checker is disabled;
-//   - the semantic operation route receives a fake intent owner and executor
-//     lookup; its capture, kernel and router are production.
+//   - operations on hub publications go to the retained hub dispatcher over the
+//     hub of the process, with a fake intent owner and executor lookup. The
+//     production route serves the host tree and has no executor for them.
 //
 // No socket is bound (the M2M and adapter-proxy listeners stay unconfigured),
 // no device is opened and no bus traffic leaves the process. The evidence covers this bounded software chain only: it does not
@@ -35,6 +36,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -605,7 +607,7 @@ type m57Executor struct {
 	snapshots semanticoperations.SnapshotCapture
 	republish func() error
 	hold      bool
-	// kernel, when set, is the production route kernel: the executor submits
+	// kernel, when set, is the kernel of the dispatcher: the executor submits
 	// its record to the admission once itself, keeping the kernel's verdict.
 	kernel      *operation.Kernel
 	verdict     error
@@ -747,10 +749,14 @@ type m57Process struct {
 	endpoint         *scriptedEndpoint
 	hostDialAttempts atomic.Int32
 
+	// The hub dispatcher and the capture and kernel that it uses.
+	snapshots  *hubSemanticSnapshotProvider
+	kernel     *operation.Kernel
+	dispatcher http.Handler
+
 	mu      sync.Mutex
 	listens []string
 	growatt []*m57GrowattEndpoint
-	route   []semanticoperations.Config
 }
 
 // m57SaveSeams returns the restore function of every package seam m57Start
@@ -758,11 +764,11 @@ type m57Process struct {
 func m57SaveSeams() func() {
 	release, httpServer := startGatewayReleaseChecker, startHTTPServerFn
 	options, started, descriptors, growatt := gatewayRuntimeControlOptionsFor, gatewayRuntimeControlStarted, gatewayManagedSidecarDescriptorsFor, openGrowattBMSRTUEndpoint
-	listen, operator, route := listenHTTPControlPlane, startEEBusOperatorEndpoint, gatewaySemanticOperationConfigFor
+	listen, operator := listenHTTPControlPlane, startEEBusOperatorEndpoint
 	return func() {
 		startGatewayReleaseChecker, startHTTPServerFn = release, httpServer
 		gatewayRuntimeControlOptionsFor, gatewayRuntimeControlStarted, gatewayManagedSidecarDescriptorsFor, openGrowattBMSRTUEndpoint = options, started, descriptors, growatt
-		listenHTTPControlPlane, startEEBusOperatorEndpoint, gatewaySemanticOperationConfigFor = listen, operator, route
+		listenHTTPControlPlane, startEEBusOperatorEndpoint = listen, operator
 	}
 }
 
@@ -820,15 +826,6 @@ func m57Start(t *testing.T, opts m57Options) *m57Process {
 		p.operator.starts.Add(1)
 		return p.operator, nil
 	}
-	// The production route configuration is recorded unchanged; the fake intent
-	// owner and executor lookup are injected for the downward route.
-	gatewaySemanticOperationConfigFor = func(config semanticoperations.Config) semanticoperations.Config {
-		p.mu.Lock()
-		p.route = append(p.route, config)
-		p.mu.Unlock()
-		config.Intents, config.Executors = p.owner, p.lookup
-		return config
-	}
 
 	cfg := env.config()
 	p.endpoint = newScriptedEndpoint(t, true)
@@ -883,7 +880,26 @@ func m57Start(t *testing.T, opts m57Options) *m57Process {
 	case <-time.After(rctlBound):
 		t.Fatal("control plane did not start")
 	}
+	p.composeDispatcher()
 	return p
+}
+
+// composeDispatcher serves the retained hub dispatcher over the hub of this
+// process behind the same GraphQL mutation.
+func (p *m57Process) composeDispatcher() {
+	p.t.Helper()
+	kernel, err := semanticoperations.NewBuiltinKernel()
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	p.snapshots, p.kernel = newGatewaySemanticSnapshotProvider(p.control), kernel
+	builder := graphql.NewBuilder(nil, nil)
+	builder.SetSemanticOperationRouter(semanticoperations.NewRouter(semanticoperations.Config{
+		Snapshots: p.snapshots, Kernel: kernel, Intents: p.owner, Executors: p.lookup,
+	}))
+	if p.dispatcher, err = graphql.NewInvokeHandler(builder, emptyLateInvokeRegistry{}, emptyLateInvoker{}); err != nil {
+		p.t.Fatal(err)
+	}
 }
 
 func (p *m57Process) stop() {
@@ -1190,10 +1206,23 @@ func m57SetModeRequest(t *testing.T, asset semanticview.Asset, token string) m57
 		SourceID: source.SourceID, SourceEpochID: capability.SourceEpochID, DriverGeneration: capability.DriverGeneration}}
 }
 
-// operate posts one semantic_operation mutation to the production GraphQL
-// route. It is safe to call from any goroutine.
+// operate posts one semantic_operation mutation to the hub dispatcher. It is
+// safe to call from any goroutine.
 func (p *m57Process) operate(request m57OperationRequest) (map[string]any, error) {
-	status, raw, err := p.send(http.MethodPost, p.cfg.GraphQLPath, request.body)
+	posted := httptest.NewRequest(http.MethodPost, p.cfg.GraphQLPath, bytes.NewReader(request.body))
+	posted.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	p.dispatcher.ServeHTTP(recorder, posted)
+	return m57OperationResult(recorder.Code, recorder.Body.Bytes(), nil)
+}
+
+// operateProduction posts one semantic_operation mutation to the production
+// GraphQL route of the process.
+func (p *m57Process) operateProduction(request m57OperationRequest) (map[string]any, error) {
+	return m57OperationResult(p.send(http.MethodPost, p.cfg.GraphQLPath, request.body))
+}
+
+func m57OperationResult(status int, raw []byte, err error) (map[string]any, error) {
 	if err != nil || status != http.StatusOK {
 		return nil, fmt.Errorf("semantic_operation: status=%d err=%v body=%s", status, err, raw)
 	}
@@ -1246,16 +1275,6 @@ func (p *m57Process) requirePortalRow(id runtimecontrol.DriverID, status, reason
 	if row["status"] != status || row["reason"] != reason || row["effective"] != effective {
 		p.t.Fatalf("Portal %s row %v; want %s/%s effective=%t", id, row, status, reason, effective)
 	}
-}
-
-func (p *m57Process) routeConfig() semanticoperations.Config {
-	p.t.Helper()
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if len(p.route) != 1 {
-		p.t.Fatalf("semantic operation route composed %d times", len(p.route))
-	}
-	return p.route[0]
 }
 
 // stopAndRequireJoined stops the process and checks that every task the
@@ -1335,14 +1354,6 @@ func TestM57ComposedDriversShareOneNorthboundPath(t *testing.T) {
 		t.Fatalf("production endpoints requested: listen=%v operator=%d", listens, p.operator.starts.Load())
 	}
 
-	// The route reads through the HTTP shared provider of this process hub and
-	// production installs no intent owner and the default executor lookup.
-	route := p.routeConfig()
-	shared, ok := route.Snapshots.(*hubSemanticSnapshotProvider)
-	if !ok || shared.hub != semanticHubCapture(p.control.hub) || route.Kernel == nil || route.Intents != nil || !reflect.DeepEqual(route.Executors, semanticoperations.NoExecutors()) {
-		t.Fatalf("production route configuration: %+v", route)
-	}
-
 	// One already-defined value per available pack: Thermal through the
 	// admitted eBUS generation, Storage through the real Growatt driver on an
 	// ordinary MCP read, PV (with one explicitly withheld value) through the
@@ -1364,6 +1375,13 @@ func TestM57ComposedDriversShareOneNorthboundPath(t *testing.T) {
 	p.requireAdmitted(thermalView, primaryHeatingDriverID)
 	if d := m57Disposition(t, thermalView, m57ModeField); d.Outcome != projection.ProjectionExact || !reflect.DeepEqual(m57Value(t, thermalView, m57ModeField), m57Symbol(m57ModeField, "off")) {
 		t.Fatalf("Thermal mode %+v", d)
+	}
+	// The production route serves hosted drivers. A hub publication has no
+	// executor there, and the hub dispatcher is not reached from it.
+	refused, err := p.operateProduction(m57SetModeRequest(t, thermalView, "heat"))
+	m57RequireResult(t, "production operation on a hub publication", refused, err, "failed", "rejected", "not_sent", semanticoperations.ReasonExecutorMissing)
+	if p.lookup.calls.Load() != 0 {
+		t.Fatal("the production route reached the hub dispatcher")
 	}
 	storageView := m57Asset(t, view, storageAsset)
 	p.requireAdmitted(storageView, managedGrowattID)
@@ -1505,8 +1523,8 @@ func TestM57LifecycleToolsReplaceGenerationsAndRefuseLatePublication(t *testing.
 	p.stopAndRequireJoined()
 }
 
-// The fake downward route runs through the production GraphQL route, shared
-// provider and built-in SemReg kernel. Within one generation the injected
+// The fake downward route runs through the hub dispatcher, the shared provider
+// and the built-in SemReg kernel. Within one generation the injected
 // executor's readback confirms; across an ordinary MCP RESTART the same
 // completion is never confirmed because the kernel refuses evidence naming the
 // successor epoch, a retired-generation publication is refused, and a request
@@ -1528,7 +1546,7 @@ func m57RestartRejectsLateOperationCompletion(t *testing.T, opts m57Options) {
 	}
 	p.waitObserved(running)
 	hub := p.control.hub
-	shared := p.routeConfig().Snapshots
+	shared := p.snapshots
 	retired := p.ebusHandle()
 	if err := p.thermal.declare(hub, retired, primaryHeatingDriverID); err != nil {
 		t.Fatal(err)
@@ -1560,7 +1578,7 @@ func m57RestartRejectsLateOperationCompletion(t *testing.T, opts m57Options) {
 		t.Fatal("route changed without a lifecycle transition")
 	}
 	late := newM57Executor(shared, republish, true)
-	late.kernel = p.routeConfig().Kernel
+	late.kernel = p.kernel
 	t.Cleanup(late.unhold)
 	p.lookup.inject(inFlight.route, late)
 	type outcome struct {
@@ -1680,7 +1698,7 @@ func (r m57OperationRequest) with(t *testing.T, member string, value any) m57Ope
 // After a managed driver restarts, the shared snapshot holds the retired
 // route's withdrawn capability beside the successor's current one. The
 // successor's operation is admitted, dispatched and confirmed through the
-// production GraphQL route, shared provider and built-in kernel, while every
+// hub dispatcher, shared provider and built-in kernel, while every
 // request naming a retired route member is refused without reaching executor
 // lookup. Before the SemReg fix every request for the successor route was
 // refused with capability_unavailable.
@@ -1713,7 +1731,7 @@ func TestM65RestartedDriverAdmitsOperationsOnItsSuccessor(t *testing.T) {
 			}
 			p.waitObserved(running)
 			hub := p.control.hub
-			shared := p.routeConfig().Snapshots
+			shared := p.snapshots
 			retired, err := shape.handle(p)
 			if err != nil {
 				t.Fatal(err)
