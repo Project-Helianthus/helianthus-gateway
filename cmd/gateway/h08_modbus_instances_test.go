@@ -372,10 +372,10 @@ func TestH08DialFailureOnOneInstanceLeavesTheOtherRunning(t *testing.T) {
 		)
 	}})
 	h08AwaitStates(t, process, map[runtimecontrol.DriverID]drivermanager.ObservedState{
-		managedSunSpecID:      drivermanager.ObservedFailed,
-		"modbus.sunspec.roof": drivermanager.ObservedRunning,
-		managedGrowattID:      drivermanager.ObservedRunning,
-		primaryEBusDriverID:   drivermanager.ObservedRunning,
+		managedSunSpecID:       drivermanager.ObservedFailed,
+		"modbus.sunspec.roof":  drivermanager.ObservedRunning,
+		managedGrowattID:       drivermanager.ObservedRunning,
+		primaryHeatingDriverID: drivermanager.ObservedRunning,
 	})
 	if peer.accepted.Load() == 0 || peer.writes.Load() != 0 {
 		t.Fatalf("connections=%d writes=%d", peer.accepted.Load(), peer.writes.Load())

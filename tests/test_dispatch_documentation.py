@@ -11,17 +11,6 @@ class DispatchDocumentationTest(unittest.TestCase):
         self.assertIn('exact SemReg dependency is owned by', readme)
         self.assertNotIn('accepted Gateway baseline pins SemReg at', readme)
 
-    def test_dispatcher_owner_references(self):
-        source = (ROOT / 'cmd/gateway/vaillant_b503_dispatcher.go').read_text()
-        header = source.split('import (', 1)[0]
-        for reference in ('b503Bus interface', 'generation-bound substrate',
-                          'source provider', 'bus.Send', 'liveMonitorMu',
-                          'dedicates', 'stale epoch'):
-            with self.subTest(reference=reference):
-                self.assertIn(reference, header)
-        self.assertNotIn('execution-plans', header)
-        self.assertNotIn('Plan canonical', header)
-
 
 if __name__ == '__main__':
     unittest.main()

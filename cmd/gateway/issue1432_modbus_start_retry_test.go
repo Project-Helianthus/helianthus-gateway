@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"sync"
@@ -448,4 +450,31 @@ func TestIssue1432FailedRetirementRefusesSuccessor(t *testing.T) {
 			}
 		})
 	}
+}
+
+// issue1367Logs captures the process log for ordered line assertions.
+type issue1367Logs struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func captureIssue1367Logs(t *testing.T) *issue1367Logs {
+	t.Helper()
+	logs := &issue1367Logs{}
+	previous := log.Writer()
+	log.SetOutput(logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	return logs
+}
+
+func (logs *issue1367Logs) Write(p []byte) (int, error) {
+	logs.mu.Lock()
+	defer logs.mu.Unlock()
+	return logs.buf.Write(p)
+}
+
+func (logs *issue1367Logs) text() string {
+	logs.mu.Lock()
+	defer logs.mu.Unlock()
+	return logs.buf.String()
 }

@@ -15,6 +15,8 @@ import (
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
+const issue1373InvalidPayloadText = `error="driver: payload does not match expected schema"`
+
 func newRecoveryLinesFixture() (*recoveryLines, *driverInstanceView, *[]string) {
 	view := &driverInstanceView{id: "fixture.primary"}
 	ref := life.Ref{Driver: "synthetic.recovery", Instance: "receiver"}
@@ -159,7 +161,7 @@ func startRecoveryFixtureHost(t *testing.T, lines *recoveryLines, policy driver.
 	}
 	site, err := host.Open(ctx, host.Config{
 		StateDir: t.TempDir(), Instances: []host.InstanceConfig{{Kind: lines.ref.Driver, Instance: lines.ref.Instance, Enabled: true}},
-	}, recoveryLogFactory{Factory: factory, lines: lines, lent: func(string) bool { return false }})
+	}, recoveryLogFactory{Factory: factory, lines: lines})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +350,7 @@ func TestRecoveryLinesStartAttemptsAreCountedUntilRunning(t *testing.T) {
 	refused := func(generation life.DriverGeneration) {
 		attempt := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: generation}, recoveryFixturePolicy())
 		lines.Failed("dial_refused", "connect: connection refused", "", false)
-		lines.finish(attempt, false)
+		lines.finish(attempt)
 		failure.Generation = generation
 		lines.refresh(failure)
 	}
@@ -360,12 +362,12 @@ func TestRecoveryLinesStartAttemptsAreCountedUntilRunning(t *testing.T) {
 	namespace, _, _ := strings.Cut(payloadText, ":")
 	attempt := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 2}, recoveryFixturePolicy())
 	lines.Failed("handshake_timeout", namespace+": no response within timeout window", "", false)
-	lines.finish(attempt, false)
+	lines.finish(attempt)
 	failure.Generation = 2
 	lines.refresh(failure)
 	attempt = lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 3}, recoveryFixturePolicy())
 	lines.Started(11)
-	lines.finish(attempt, false)
+	lines.finish(attempt)
 	attempt.admitted = true
 	lines.refresh(life.Status{DesiredState: life.DesiredRunning, ObservedState: life.ObservedRunning})
 	refused(4)
@@ -458,7 +460,7 @@ func TestRecoveryLinesNameNoEndpoint(t *testing.T) {
 	attempt := lines.begin(life.NativeStart{Epoch: "first"}, recoveryFixturePolicy())
 	cause := "connect:\tconnection refused tcp://unit.invalid:1234 token@unit.invalid [2001:db8::1]:1234 192.0.2.1 unit.invalid:1234"
 	lines.Failed("dial_refused", cause, "", false)
-	lines.finish(attempt, false)
+	lines.finish(attempt)
 	lines.refresh(life.Status{DesiredState: life.DesiredRunning, ObservedState: life.ObservedFailed, Epoch: attempt.start.Epoch})
 	requireRecoveryLines(t, view, *output, []string{
 		`start attempt 1 failed (class=dial_refused, error="connect: connection refused <redacted> <redacted> <redacted> <redacted> <redacted>")`,
@@ -466,17 +468,6 @@ func TestRecoveryLinesNameNoEndpoint(t *testing.T) {
 	if got, want := recoveryErrorText(strings.Repeat("x", 161)), strings.Repeat("x", 160); got != want {
 		t.Fatalf("bounded cause length = %d, want %d", len(got), len(want))
 	}
-}
-
-func TestRecoveryLinesLentAttemptIsSilent(t *testing.T) {
-	lines, view, output := newRecoveryLinesFixture()
-	attempt := lines.begin(life.NativeStart{Epoch: "first"}, recoveryFixturePolicy())
-	lines.Started(11)
-	lines.Lost("adapter_connection_lost", 11)
-	lines.finish(attempt, true)
-	attempt.admitted, attempt.lost, attempt.retired = true, true, true
-	lines.refresh(life.Status{DesiredState: life.DesiredRunning, ObservedState: life.ObservedRunning})
-	requireRecoveryLines(t, view, *output, nil)
 }
 
 func TestRecoveryLinesHandshakeSuffix(t *testing.T) {
@@ -495,7 +486,7 @@ func TestRecoveryLinesHandshakeSuffix(t *testing.T) {
 	for attemptIndex, handshake := range slices.Concat(fixtures, fixtures) {
 		attempt := lines.begin(start, recoveryFixturePolicy())
 		lines.Failed("invalid_payload", cause, handshake, false)
-		lines.finish(attempt, false)
+		lines.finish(attempt)
 		lines.recordDecisions([]life.AdmissionEvent{{Kind: life.NativeRetryScheduled, Start: start}})
 		lines.refresh(life.Status{DesiredState: life.DesiredRunning, ObservedState: life.ObservedBackoff, Reason: life.ReasonRetryScheduled, Epoch: start.Epoch, Generation: start.HostGeneration})
 		fields := "class=invalid_payload, " + issue1373InvalidPayloadText + ", handshake=(" + handshake + ")"
@@ -509,7 +500,7 @@ func TestRecoveryLinesHandshakeSuffix(t *testing.T) {
 	}
 	attempt := lines.begin(start, recoveryFixturePolicy())
 	lines.Started(77)
-	lines.finish(attempt, false)
+	lines.finish(attempt)
 	attempt.admitted = true
 	lines.refresh(life.Status{DesiredState: life.DesiredRunning, ObservedState: life.ObservedRunning})
 	want = append(want,

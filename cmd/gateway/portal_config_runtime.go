@@ -29,7 +29,7 @@ import (
 // compiled set, independent of registration outcomes, so a refused
 // registration never invalidates an accepted record. The record requires
 // exactly this set, so changing it needs a documented, supported record migration.
-var portalConfigDriverIDs = []runtimecontrol.DriverID{primaryEBusDriverID, peerStatusID, managedGrowattID, managedSunSpecID}
+var portalConfigDriverIDs = []runtimecontrol.DriverID{primaryHeatingDriverID, peerStatusID, managedGrowattID, managedSunSpecID}
 
 // portalConfigRecordFile is the store's record inside the host-owned root.
 const portalConfigRecordFile = "portal-config.json"
@@ -103,7 +103,7 @@ func openGatewayPortalConfigRuntime(cfg ebusgateway.Config) *gatewayPortalConfig
 // composition gives each compiled driver.
 func portalConfigHostEnabled(cfg ebusgateway.Config, id runtimecontrol.DriverID) bool {
 	switch id {
-	case primaryEBusDriverID:
+	case primaryHeatingDriverID:
 		return true
 	case peerStatusID:
 		return activePeer.enabled()

@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticoperations"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticview"
@@ -378,7 +377,7 @@ func newHostedSurface(t *testing.T, ctx context.Context, hub *semhub.Hub) hosted
 	if err := installGatewaySemanticOperationRoute(builder); err != nil {
 		t.Fatal(err)
 	}
-	query, _, _, server, err := newHTTPControlPlaneSemanticHandlers(&ebusgateway.Gateway{}, builder, graphql.NewBroadcastHub(nil), provider)
+	query, _, _, server, err := newHTTPControlPlaneSemanticHandlers(builder, graphql.NewBroadcastHub(nil), provider)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -755,8 +754,8 @@ func TestHostSemanticOperationReturnsWhatTheExecutorStates(t *testing.T) {
 func TestHostSemanticOperationReachesTheHeatingDriver(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	wire := namespaceWire{newConnectedPublicationWire()}
-	site := newNamespaceSite(wire.connectedCountingWire)
+	wire := namespaceWire{newConnectedPublicationWire(), newNamespacePrograms()}
+	site := newNamespaceSite(wire)
 	endpoint := newScriptedEndpoint(t, false)
 	endpoint.mu.Lock()
 	endpoint.busReply = wire.serve
@@ -785,7 +784,7 @@ func TestHostSemanticOperationReachesTheHeatingDriver(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForGatewayHostState(t, ctx, host, heatingRef, life.ObservedRunning)
-	admitConnectedSite(t, connectedSiteAddresses.initiator, resolveStartupScanSourceConfig(cfg).StartupCompanionTarget)
+	admitConnectedSite(t, connectedSiteAddresses.initiator, cfg.StartupCompanionTarget)
 	devices, err := factory.Registry(heatingInstanceKey)
 	if err != nil {
 		t.Fatal(err)

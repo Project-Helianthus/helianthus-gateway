@@ -19,30 +19,27 @@ func gatewayReaders[
 		comparable
 		mcp.Invoker
 	}, Key ~string,
-](lentRegistry Reg, lentRouter Inv, status *adapterInstanceStatus, factory interface {
+](status *adapterInstanceStatus, factory interface {
 	Registry(Key) (Reg, error)
 	Router(Key) (Inv, error)
 }) currentReaders {
 	empty := Reg(new(R))
-	var missingRouter Inv
+	var noRouter Inv
 	return func() (mcp.Registry, mcp.Invoker) {
-		if status == nil || !status.hostOwnsInstance() {
-			return lentRegistry, lentRouter
-		}
-		if status.readAdmission == nil {
-			return empty, lentRouter
+		if status == nil || status.factory == nil || status.readAdmission == nil {
+			return empty, noRouter
 		}
 		admission := status.readAdmission()
 		if admission == nil || status.hostState() != "RUNNING" {
-			return empty, lentRouter
+			return empty, noRouter
 		}
 		registry, registryErr := factory.Registry(Key(status.key))
 		router, routerErr := factory.Router(Key(status.key))
 		// A replacement can reuse the same source address. Compare the
 		// admission record so the registry and router belong to one run.
-		if registryErr != nil || routerErr != nil || registry == nil || router == missingRouter ||
+		if registryErr != nil || routerErr != nil || registry == nil || router == noRouter ||
 			status.readAdmission() != admission || status.hostState() != "RUNNING" {
-			return empty, lentRouter
+			return empty, noRouter
 		}
 		return registry, router
 	}

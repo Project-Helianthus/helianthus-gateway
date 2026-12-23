@@ -66,7 +66,7 @@ func TestEbusregInstanceFollowsTheHostStore(t *testing.T) {
 		peerRevisions = append(peerRevisions, waitForGatewayHostState(t, ctx, host, hostInstanceRef(peer), life.ObservedRunning).DesiredRevision)
 	}
 
-	host.bindPrimaryInstanceView(id, instance.statusID, control.Service(), func(string) bool { return false })
+	host.bindPrimaryInstanceView(id, instance.statusID, control.Service())
 	call := primaryTestTools(t, host, control)
 	beforeList := listDeclaredInstanceTest(t, call)
 	before := requireCatalogReadback(t, call, beforeList, string(id))
@@ -153,7 +153,7 @@ func TestPrimaryInstanceControlsRunningInstance(t *testing.T) {
 			before := waitForGatewayHostState(t, ctx, host, ref, life.ObservedRunning)
 			control := &gatewayRuntimeControl{service: &runtimecontrol.Service{}}
 			id := portalConfigDriverIDs[0]
-			host.bindPrimaryInstanceView(id, instance.statusID, control.Service(), func(string) bool { return false })
+			host.bindPrimaryInstanceView(id, instance.statusID, control.Service())
 			call := primaryTestTools(t, host, control)
 			result := call(test.tool, rctlMutationArgs(id, strconv.FormatUint(uint64(before.DesiredRevision), 10)))
 			if result.isError {
@@ -181,37 +181,6 @@ func TestPrimaryInstanceControlsRunningInstance(t *testing.T) {
 	}
 }
 
-func TestPrimaryInstanceControlUsesGatewayWhileLent(t *testing.T) {
-	f := newInstanceViewFixture(t)
-	f.lentKey = string(f.ref.Instance)
-	decisions := 0
-	f.host.declarations.setDesired = func(_ context.Context, ref life.Ref, method life.Method, revision life.DesiredRevision) (life.DesiredView, error) {
-		decisions++
-		if ref != f.ref || method != life.MethodStart || revision != 17 {
-			t.Fatalf("host decision = %s %s at %d", ref, method, revision)
-		}
-		return life.DesiredView{DesiredState: life.DesiredRunning, DesiredRevision: 18}, nil
-	}
-	f.bind()
-	f.register(t)
-	legacy, err := f.control.Service().Get(f.id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	args := rctlMutationArgs(f.id, strconv.FormatUint(uint64(legacy.DesiredRevision), 10))
-	want, err := f.control.Service().Control(context.Background(), runtimecontrol.MethodStart, []byte(args))
-	rctlSameOutcome(t, "start while lent", f.call(mcp.RuntimeControlStartTool, args), want, err)
-	if decisions != 0 {
-		t.Fatalf("start while lent made %d host decisions", decisions)
-	}
-	f.lentKey = "other"
-	f.register(t)
-	rctlWantDesired(t, "start after lending", f.call(mcp.RuntimeControlStartTool, rctlMutationArgs(f.id, "17")), runtimecontrol.DesiredRunning, 18)
-	if decisions != 1 {
-		t.Fatalf("start after lending made %d host decisions", decisions)
-	}
-}
-
 func TestRestartDuringBackoffThroughTheTool(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), rctlBound)
 	defer cancel()
@@ -227,7 +196,7 @@ func TestRestartDuringBackoffThroughTheTool(t *testing.T) {
 	host, _ := startPrimaryTestHost(t, ctx, filepath.Join(t.TempDir(), "runtime_state.json"), []gatewayHostInstance{instance}, factory)
 	control := &gatewayRuntimeControl{service: &runtimecontrol.Service{}}
 	id := portalConfigDriverIDs[0]
-	host.bindPrimaryInstanceView(id, instance.statusID, control.Service(), func(string) bool { return false })
+	host.bindPrimaryInstanceView(id, instance.statusID, control.Service())
 	call := primaryTestTools(t, host, control)
 	backoff := waitForGatewayHostState(t, ctx, host, ref, life.ObservedBackoff)
 	before := getDeclaredInstanceTest(t, call, string(id))
@@ -285,7 +254,7 @@ func TestPortalRecordNotLoadedShowsConfigInvalid(t *testing.T) {
 	host, _ := startPrimaryTestHost(t, ctx, env.statePath, []gatewayHostInstance{instance}, factory)
 	control := &gatewayRuntimeControl{service: &runtimecontrol.Service{}}
 	id := portalConfigDriverIDs[0]
-	portalRuntime.primaryInstance = host.bindPrimaryInstanceView(id, instance.statusID, control.Service(), func(string) bool { return false })
+	portalRuntime.primaryInstance = host.bindPrimaryInstanceView(id, instance.statusID, control.Service())
 	call := primaryTestTools(t, host, control)
 	status := getDeclaredInstanceTest(t, call, string(id))
 	if status.Enabled || status.ObservedState != "FAILED" || status.Reason != "CONFIG_INVALID" {
@@ -304,7 +273,7 @@ func TestPortalRecordNotLoadedShowsConfigInvalid(t *testing.T) {
 func TestOtherDeclaredInstancesAnswerAsBefore(t *testing.T) {
 	f := newInstanceViewFixture(t)
 	ctx := context.Background()
-	store := runtimestate.New(runtimestate.Options{Path: ctlStatePath(t)})
+	store := runtimestate.New(runtimestate.Options{Path: identifiedStatePath(t)})
 	if _, err := store.Load(ctx); err != nil {
 		t.Fatal(err)
 	}

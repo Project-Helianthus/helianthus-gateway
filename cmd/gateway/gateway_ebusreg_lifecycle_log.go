@@ -356,7 +356,7 @@ func (l *recoveryLines) clock() time.Time {
 // host's decision: its BACKOFF line follows that line.
 func (l *recoveryLines) startsPending() bool {
 	for _, attempt := range l.queue {
-		if attempt.finished && attempt.failure != nil && !attempt.printedStart && !attempt.lent {
+		if attempt.finished && attempt.failure != nil && !attempt.printedStart {
 			return true
 		}
 	}
@@ -367,7 +367,7 @@ func (l *recoveryLines) startsPending() bool {
 // decided yet: its recovered line precedes the RUNNING line.
 func (l *recoveryLines) admissionPending() bool {
 	for _, attempt := range l.queue {
-		if attempt.finished && attempt.generation != 0 && !attempt.lent && !attempt.admitted && !attempt.lost && !attempt.retired {
+		if attempt.finished && attempt.generation != 0 && !attempt.admitted && !attempt.lost && !attempt.retired {
 			return true
 		}
 	}
@@ -413,7 +413,7 @@ func (l *recoveryLines) failureLines(status life.Status) {
 			kept = append(kept, failure)
 			continue
 		}
-		if attempt.lent || attempt.generation == 0 {
+		if attempt.generation == 0 {
 			continue
 		}
 		if !gone && (!attempt.printedStart || (!attempt.admitted && !attempt.retired && !attempt.lost && !settled)) {

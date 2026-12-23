@@ -28,15 +28,9 @@ type runtimeCatalogPublication struct {
 }
 
 func newRuntimeCatalogView(service *runtimecontrol.Service, declarations *declaredInstanceSnapshots) *runtimeCatalogView {
-	// Ownership comes from the configured composition. Keep it fixed for
-	// this publication and its decisions, including between lent generations.
+	// The configured composition stays fixed for this publication and its
+	// decisions.
 	sources := *declarations
-	if primary := sources.primary; primary != nil {
-		selected := *primary
-		lent := primary.lent(string(primary.ref.Instance))
-		selected.lent = func(string) bool { return lent }
-		sources.primary = &selected
-	}
 	view := &runtimeCatalogView{primaryInstanceRuntimeControl: primaryInstanceRuntimeControl{
 		declaredInstanceRuntimeControl{Service: service, declarations: &sources},
 	}}
@@ -150,7 +144,7 @@ func (v *runtimeCatalogView) compose(host life.Catalog, sidecars runtimecontrol.
 			entries[id] = v.declarations.projectStatus(id, ref, status, found, revision)
 		}
 	}
-	if primary != nil && !primary.lent(string(primary.ref.Instance)) {
+	if primary != nil {
 		status, found := hostEntries[primary.ref.ID()]
 		entries[primary.ID()] = v.declarations.projectStatus(primary.ID(), primary.ref, status, found, revision)
 	}

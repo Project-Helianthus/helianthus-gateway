@@ -40,7 +40,7 @@ func lifecycleLostGeneration(lines *recoveryLines) {
 	first := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
 	lines.Started(11)
 	lines.Lost("adapter_connection_lost", 11)
-	lines.finish(first, false)
+	lines.finish(first)
 	first.admitted, first.lost, first.retired = true, true, true
 	lines.refresh(lifecycleBackoff(1, 1500*time.Millisecond))
 }
@@ -66,7 +66,7 @@ func TestLifecycleLinesRecoveredLineBeforeRunning(t *testing.T) {
 
 	second := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
 	lines.Started(22)
-	lines.finish(second, false)
+	lines.finish(second)
 	// The host shows RUNNING before the admission reaches the journal.
 	lines.refresh(lifecycleRunning())
 	for _, line := range *output {
@@ -96,7 +96,7 @@ func TestLifecycleLinesRecoveredLineBeforeRunning(t *testing.T) {
 	lifecycleLostGeneration(lines)
 	second = lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
 	lines.Started(22)
-	lines.finish(second, false)
+	lines.finish(second)
 	second.admitted = true
 	lines.Lost("adapter_connection_lost", 22)
 	second.lost, second.retired = true, true
@@ -114,7 +114,7 @@ func TestLifecycleLinesRecoveredLineBeforeRunning(t *testing.T) {
 
 	third := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
 	lines.Started(33)
-	lines.finish(third, false)
+	lines.finish(third)
 	third.admitted = true
 	lines.refresh(lifecycleRunning())
 	lines.refresh(lifecycleRunning())
@@ -136,7 +136,7 @@ func TestLifecycleLinesRecoveredLineBeforeRunning(t *testing.T) {
 			lifecycleLostGeneration(lines)
 			second := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
 			lines.Started(22)
-			lines.finish(second, false)
+			lines.finish(second)
 			second.admitted = true
 			lines.Lost("adapter_connection_lost", 22)
 			second.lost = true
@@ -159,7 +159,7 @@ func TestLifecycleLinesRecoveredLineBeforeRunning(t *testing.T) {
 
 			third := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
 			lines.Started(33)
-			lines.finish(third, false)
+			lines.finish(third)
 			third.admitted = true
 			lines.refresh(lifecycleRunning())
 			lines.refresh(lifecycleRunning())
@@ -183,7 +183,7 @@ func TestLifecycleLinesReplayedLossIsNotRecovery(t *testing.T) {
 	second := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
 	lines.Started(22)
 	lines.Lost("adapter_connection_lost", 22)
-	lines.finish(second, false)
+	lines.finish(second)
 	second.admitted, second.lost = true, true
 	lines.refresh(lifecycleRunning())
 
@@ -217,13 +217,13 @@ func TestLifecycleLinesFirstRunningOfARecoveringBootIsRecovered(t *testing.T) {
 			if tc.recovering {
 				failed := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
 				lines.Failed("dial_refused", "connect: connection refused", "", false)
-				lines.finish(failed, false)
+				lines.finish(failed)
 				failed.retryScheduled = true
 				lines.refresh(life.Status{DesiredState: life.DesiredRunning, ObservedState: life.ObservedStarting, Epoch: "one", Generation: generation})
 			}
 			next := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
 			lines.Started(33)
-			lines.finish(next, false)
+			lines.finish(next)
 			next.admitted = true
 			lines.refresh(lifecycleRunning())
 			lines.refresh(lifecycleRunning())
@@ -290,14 +290,14 @@ func TestLifecycleLinesCoalescedRecoveryWritesRunningAfterRecovered(t *testing.T
 	lines.refresh(lifecycleRunning())
 	first := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
 	lines.Started(11)
-	lines.finish(first, false)
+	lines.finish(first)
 	first.admitted = true
 	lines.refresh(lifecycleRunning())
 	lines.Lost("adapter_connection_lost", 11)
 	first.lost, first.retired = true, true
 	second := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
 	lines.Started(22)
-	lines.finish(second, false)
+	lines.finish(second)
 	second.admitted = true
 	lines.refresh(lifecycleRunning())
 	lines.refresh(lifecycleRunning())
@@ -328,7 +328,7 @@ func TestLifecycleLinesOpeningFailureWithoutRetryWritesNoFailedLine(t *testing.T
 	lines, view, output := lifecycleFixture()
 	attempt := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
 	lines.Failed("config_rejected", "invalid syntax", "", true)
-	lines.finish(attempt, false)
+	lines.finish(attempt)
 	lines.refresh(life.Status{DesiredState: life.DesiredRunning, ObservedState: life.ObservedFailed, Reason: life.ReasonConfigInvalid, Epoch: "one"})
 	requireRecoveryLines(t, view, *output, []string{`start attempt 1 failed (class=config_rejected, error="invalid syntax")`})
 }
@@ -455,7 +455,7 @@ func startUnitFixtureHostWith(t *testing.T, lines *recoveryLines, configure func
 	}
 	site, err := host.Open(ctx, host.Config{
 		StateDir: t.TempDir(), Instances: []host.InstanceConfig{{Kind: lines.ref.Driver, Instance: lines.ref.Instance, Enabled: true}},
-	}, recoveryLogFactory{Factory: factory, lines: lines, lent: func(string) bool { return false }})
+	}, recoveryLogFactory{Factory: factory, lines: lines})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -569,7 +569,7 @@ func TestLifecycleLinesFailedUnitReportedBeforeStartedIsWrittenWithItsGeneration
 	factory := &unitFixtureFactory{recoveryFixtureFactory: base, before: [][]string{{"unit-early"}}}
 	site, err := host.Open(ctx, host.Config{
 		StateDir: t.TempDir(), Instances: []host.InstanceConfig{{Kind: lines.ref.Driver, Instance: lines.ref.Instance, Enabled: true}},
-	}, recoveryLogFactory{Factory: factory, lines: lines, lent: func(string) bool { return false }})
+	}, recoveryLogFactory{Factory: factory, lines: lines})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -596,7 +596,7 @@ func TestLifecycleLinesFirstReadAfterAdmissionAndQuarantineWritesFailedLine(t *t
 	first := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
 	lines.Started(11)
 	lines.Lost("adapter_connection_lost", 11)
-	lines.finish(first, false)
+	lines.finish(first)
 	first.admitted, first.lost, first.retired = true, true, true
 	failed := lifecycleRunning()
 	failed.ObservedState, failed.Reason, failed.SafetyQuarantined = life.ObservedFailed, "CLOSE_UNCONFIRMED", true
@@ -626,7 +626,7 @@ func TestLifecycleLinesRefusedHookFailsTheConstruction(t *testing.T) {
 	base := &recoveryFixtureFactory{ref: lines.ref, policy: recoveryFixturePolicy(), pending: make(chan *recoveryFixtureInstance, 1)}
 	base.pending <- &recoveryFixtureInstance{lines: lines, returned: make(chan struct{}), loss: make(chan struct{})}
 	refusing := &unitFixtureFactory{recoveryFixtureFactory: base, attach: errors.New("already attempted to start")}
-	wrapped := recoveryLogFactory{Factory: refusing, lines: lines, lent: func(string) bool { return false }}
+	wrapped := recoveryLogFactory{Factory: refusing, lines: lines}
 	_, err := wrapped.Construct(context.Background(), driver.InstancePlan{Driver: lines.ref.Driver, Instance: lines.ref.Instance, RetryPolicy: recoveryFixturePolicy()})
 	if err == nil || !strings.Contains(err.Error(), "already attempted to start") {
 		t.Fatalf("construction = %v; want the refusal", err)
@@ -714,7 +714,7 @@ func TestLifecycleLinesFailedUnitWaitsForAdmissionDespiteStaleBackoff(t *testing
 	second := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
 	lines.Started(22)
 	lines.unitFailed(&recoveryLogInstance{lines: lines, attempt: second}, "unit-q", errors.New("synthetic unit-q"))
-	lines.finish(second, false)
+	lines.finish(second)
 	// The host still shows the BACKOFF that preceded the retry.
 	lines.refresh(lifecycleBackoff(1, 1500*time.Millisecond))
 	if got := taskFailureLines(*output); len(got) != 0 {
@@ -740,7 +740,7 @@ func TestLifecycleLinesDrainWritesTheFailedUnitOfAStartTheWatcherNeverRendered(t
 	attempt := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
 	lines.Started(11)
 	lines.unitFailed(&recoveryLogInstance{lines: lines, attempt: attempt}, "unit-z", errors.New("synthetic unit-z"))
-	lines.finish(attempt, false)
+	lines.finish(attempt)
 	attempt.admitted = true
 	lines.drain()
 	lines.drain()
@@ -754,11 +754,11 @@ func TestLifecycleLinesStaleBackoffPrecedesTheAttemptItScheduled(t *testing.T) {
 	first := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
 	lines.Started(11)
 	lines.Lost("adapter_connection_lost", 11)
-	lines.finish(first, false)
+	lines.finish(first)
 	first.admitted, first.lost, first.retired = true, true, true
 	second := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
 	lines.Started(22)
-	lines.finish(second, false)
+	lines.finish(second)
 	second.admitted = true
 	// The retained snapshot is the scheduled BACKOFF; the journal already holds
 	// the admission of its replacement.
@@ -781,12 +781,12 @@ func TestLifecycleLinesBackoffStaysAfterTheLossOfItsOwnSeries(t *testing.T) {
 	first := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
 	lines.Started(11)
 	lines.Lost("adapter_connection_lost", 11)
-	lines.finish(first, false)
+	lines.finish(first)
 	first.admitted, first.lost, first.retired = true, true, true
 	second := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
 	lines.Started(22)
 	lines.Lost("adapter_connection_lost", 22)
-	lines.finish(second, false)
+	lines.finish(second)
 	second.admitted, second.lost, second.retired = true, true, true
 	lines.refresh(lifecycleBackoff(1, 1500*time.Millisecond))
 	got := *output
@@ -810,7 +810,7 @@ func TestLifecycleLinesCloseOutWritesUnitsWithoutAWatcher(t *testing.T) {
 	attempt := lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
 	lines.Started(11)
 	lines.unitFailed(&recoveryLogInstance{lines: lines, attempt: attempt}, "unit-y", errors.New("synthetic unit-y"))
-	lines.finish(attempt, false)
+	lines.finish(attempt)
 	attempt.admitted = true
 	lines.closeOut(nil)
 	lines.closeOut(nil)
@@ -821,7 +821,7 @@ func TestLifecycleLinesCloseOutWritesUnitsWithoutAWatcher(t *testing.T) {
 	attempt = lines.begin(life.NativeStart{Epoch: "one", HostGeneration: 1}, recoveryFixturePolicy())
 	lines.Started(11)
 	lines.unitFailed(&recoveryLogInstance{lines: lines, attempt: attempt}, "unit-w", errors.New("synthetic unit-w"))
-	lines.finish(attempt, false)
+	lines.finish(attempt)
 	attempt.admitted = true
 	followed := make(chan struct{})
 	done := make(chan struct{})
@@ -1055,13 +1055,13 @@ func TestLifecycleLinesBackoffOfAConsumedFailedAttemptStaysBeforeItsRetry(t *tes
 	first := lines.begin(start, recoveryFixturePolicy())
 	lines.Started(11)
 	lines.Lost("adapter_connection_lost", 11)
-	lines.finish(first, false)
+	lines.finish(first)
 	lines.settlePage([]life.AdmissionEvent{
 		{Kind: life.NativeAdmitted, Start: start}, {Kind: life.NativeLost, Start: start}, {Kind: life.NativeRetired, Start: start},
 	}, lifecycleBackoff(1, 1500*time.Millisecond))
 	failed := lines.begin(start, recoveryFixturePolicy())
 	lines.Failed("dial_refused", "connect: connection refused", "", false)
-	lines.finish(failed, false)
+	lines.finish(failed)
 	lines.settlePage(nil, lifecycleBackoff(1, 1500*time.Millisecond))
 
 	// The schedule of the failed attempt arrives on a later read, and so does
@@ -1071,7 +1071,7 @@ func TestLifecycleLinesBackoffOfAConsumedFailedAttemptStaysBeforeItsRetry(t *tes
 	lines.Started(22)
 	retry.admitted = true
 	lines.Lost("adapter_connection_lost", 22)
-	lines.finish(retry, false)
+	lines.finish(retry)
 	events := []life.AdmissionEvent{
 		{Kind: life.NativeAdmitted, Start: start}, {Kind: life.NativeLost, Start: start}, {Kind: life.NativeRetired, Start: start},
 	}

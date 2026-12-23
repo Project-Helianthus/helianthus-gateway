@@ -153,9 +153,7 @@ func TestMainStartsControlPlaneBeforeWarmupAndRetiresItInLIFOOrder(t *testing.T)
 	last := -1
 	for _, closeCall := range []string{
 		"s.stopTransportWatch()", "s.publishRetirement()", "s.drainHTTP()",
-		`s.close("broadcast listener close", surface.listener)`,
 		`s.close("deduplicator close", s.deduplicator)`,
-		`s.close("reconstructor close", surface.reconstructor)`,
 		`s.close("bus observability close", s.busObservability)`,
 		`s.close("mdns close", s.advertiser)`,
 	} {
@@ -164,41 +162,6 @@ func TestMainStartsControlPlaneBeforeWarmupAndRetiresItInLIFOOrder(t *testing.T)
 			t.Fatalf("teardown call %q is absent or out of order", closeCall)
 		}
 		last = next
-	}
-}
-
-// The configuration phase before resource startup is asserted by
-// TestGatewayProcessShellShutdownSequenceThroughLifecycle (run configuration
-// is the first acquisition) and by
-// TestGatewayProcessShellReleasesOnlyAcquiredResourcesOnFailure (a run
-// configuration failure acquires nothing else).
-func TestRunOrchestrationKeepsStartupSignalsDistinct(t *testing.T) {
-	signalSource, err := os.ReadFile("startup_scan.go")
-	if err != nil {
-		t.Fatalf("read startup_scan.go: %v", err)
-	}
-	for _, signal := range []string{
-		"firstPassDone", "semanticBootstrapReady", "activeProbePassed", "admissionFailed",
-	} {
-		if !strings.Contains(string(signalSource), signal) {
-			t.Fatalf("startup signal %q is not distinct", signal)
-		}
-	}
-}
-
-// The order of driver preparation, its shutdown registration and the
-// single-owner control start is asserted by
-// TestGatewayProcessShellShutdownSequenceThroughLifecycle
-// (acquire:eBUS driver -> register:eBUS driver -> acquire:runtime control).
-// The absence of a direct driver start stays a source pin over every
-// lifecycle composition file.
-func TestRunOrchestrationNeverStartsTheEBusDriverDirectly(t *testing.T) {
-	_, text := lifecycleCompositionSources(t, token.NewFileSet())
-	if !strings.Contains(text, "prepareGatewayEBusDriver(shell.cfg, sidecars.driverConfigs()...)") || !strings.Contains(text, "startGatewayRuntimeControl(shell.ctx") {
-		t.Fatal("the process shell no longer prepares the eBUS driver and starts the runtime control")
-	}
-	if strings.Contains(text, "ebusDriver.Start(") {
-		t.Fatal("the lifecycle starts the eBUS driver directly; the runtime control is its single owner")
 	}
 }
 
@@ -256,33 +219,16 @@ func TestRunOrchestrationKeepsFlagsConfigurationAdmissionAndStartupBarriersOrder
 	}
 
 	assertOrder(mainText, "flag.Parse()", "applyTransportSourcePolicy(&cfg)", "run(ctx, cfg)")
-	// The run configuration, the driver preparation and the runtime control
-	// start are process-shell acquisitions; the startup source selection is
-	// the first API composition step.
-	// TestGatewayProcessShellShutdownSequenceThroughLifecycle asserts their
-	// order and that every shell acquisition precedes the startup source
-	// selection, which precedes the registration of the final source-selection
-	// artifact.
+	// The run configuration, the startup source selection and the runtime
+	// control start are process-shell acquisitions, whose order
+	// TestGatewayProcessShellShutdownSequenceThroughLifecycle asserts.
 	assertOrder(lifecycleText, "shell.acquireResources()", "api.compose()")
-	// The semantic barrier and the once-only inserter subscription are owned
-	// by retainedEBusConsumers; TestRetainedEBusConsumersClosesSemanticBarrierOnce,
-	// TestRetainedEBusConsumersCreatesBarrierOnlyForDeferredStartupScan and
-	// TestRetainedEBusConsumersSubscribesInserterOnceAfterAdmission pin them.
-	// The lifecycle creates that owner, then the generation owners, before
-	// it binds the generation tasks. The startup discovery scan and the
-	// background full scan are methods of ebusGenerationOwners:
-	// TestRuntimeControlCharacterizationLifecycleOrderingHealthy pins the
-	// semantic poller, the discovery scan and the background full scan in that
-	// order, and TestEBusGenerationOwnersTaskGraph pins the task names and
-	// their prerequisites.
+	// The retained consumers exist before the control plane serves them.
 	assertOrder(lifecycleText,
 		"api.compose()",
-		"newRetainedEBusConsumers(ctx",
+		"newRetainedEBusConsumers(api.retainedConsumerOptions())",
 		"api.serve(retained)",
-		"retained.openSemanticBarrierOnProcessExit()",
-		"newEBusGenerationOwners(ctx",
-		"newEBusGenerationTaskRunner(generationOwners.taskConfig())",
-		"control.BindTasks(ctx, generationTasks",
+		"<-ctx.Done()",
 	)
 }
 

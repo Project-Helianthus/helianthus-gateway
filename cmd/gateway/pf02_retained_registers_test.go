@@ -339,17 +339,10 @@ func rccOwnedConfig() gatewaycore.Config {
 
 func pf02StartGateway(t *testing.T, wire *pf02Wire, withController bool) (context.Context, *http.Client, pf02WireActivity) {
 	t.Helper()
-	// This site has local zones and no timer programs or paired peripherals.
-	// Their startup reads would age the boiler sample before the sweep pauses.
-	clear(wire.site.configs)
 	if withController {
-		wire.site.remote(remoteThermostats.group, 0x01, device_slot_connected, []byte{0})
-		wire.site.remote(remoteFunctionalModules.group, 0x00, device_slot_connected, []byte{0})
 		// Slots after the two fixture circuits report that they are absent.
-		for _, instance := range allCircuitRefreshInstances() {
-			if instance > 1 {
-				wire.site.local(localCircuits.group, instance, circuit_type, vpU16(0))
-			}
+		for instance := byte(2); instance <= 0x0A; instance++ {
+			wire.site.local(0x02, instance, 0x0002, siteU16(0))
 		}
 	}
 
@@ -569,7 +562,7 @@ func TestPF02WireEscapedSymbols(t *testing.T) {
 	request := (gatewaycore.PassiveClassifiedEvent{}).Request
 	request.Source, request.Target = cfg.ScanSource, connectedSiteAddresses.heatSource
 	request.Primary, request.Secondary = pf02ReadPrimary, pf02ReadSecondary
-	request.Data = buildB509ReadSelector(register)
+	request.Data = []byte{connectedSiteCommands.read, register >> 8, register & 0xff}
 	reply, err := gateway.Bus.Send(ctx, request)
 	if err != nil {
 		t.Fatal(err)

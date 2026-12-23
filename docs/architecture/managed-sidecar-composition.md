@@ -19,8 +19,8 @@ Portal readiness reads the managed
 lifecycle snapshot rather than a retained eager runtime.
 
 `prepareManagedSidecars` registers `ebus.primary` before assembling the shared
-manager. `composeEBusPrimary` accepts that same descriptor when identical;
-conflicting registrations still fail. The retained Tesla HSC owner starts after
+manager; conflicting registrations still fail. The SemReg host owns that
+instance. The retained Tesla HSC owner starts after
 the runtime control service, and its shutdown remains in reverse acquisition
 order. Native sidecar work and consumer leases belong to their managed
 generations rather than duplicate eager shutdown calls.
@@ -387,13 +387,12 @@ The compiled registry lives in
 | `LifecycleAdapter.Construct(ctx, construction)` | Returns `drivermanager.Runtime` or error. `NewAdapter[R]` wraps a typed factory and rejects a nil runtime, including typed nil. |
 | `Hooks`, `ResolveHook` | All reserved hooks are unimplemented; unknown hooks also fail. Leave hooks empty. Existing MCP/Portal/semantic wiring is explicit application composition. |
 
-The existing production example is `composeEBusPrimary` in
-[`gateway_run_setup.go`](../../cmd/gateway/gateway_run_setup.go). It binds
-manager hooks before startup and accepts the identical `ebus.primary`
-descriptor registered by `prepareManagedSidecars`. Its typed factory returns
-the already prepared native runtime wrapper; registry acceptance alone does
-not connect the service to a family. The gateway explicitly composes the
-family bindings described above; reserved hooks remain unavailable.
+The existing production example is `prepareManagedSidecars` in
+[`managed_sidecar_composition.go`](../../cmd/gateway/managed_sidecar_composition.go).
+Its typed factories return the prepared native runtime wrappers; registry
+acceptance alone does not connect the service to a family. The gateway
+explicitly composes the family bindings described above; reserved hooks remain
+unavailable.
 
 ## Adapter inputs, outputs and ownership
 
@@ -539,7 +538,7 @@ conformance tests. These fixtures do not establish shared-service activation.
 
 | Rule | Existing API and behavior | Sidecar obligation |
 | --- | --- | --- |
-| D1: new epochs | `runtimecontrol.Service` reconciliation allocates a new epoch on process start, explicit RESTART and START after completed STOP; driver generation begins at 1 and increases on retry. `ebusControlRuntime.Prepare`, `Start`, `Stop` demonstrate inert admission and succession. | Admit/restore before opening; bind the full key and native-generation mapping. Use hub `AdmitSuccessor` only after predecessor close and retirement. Never reuse a configured legacy epoch for a managed successor. |
+| D1: new epochs | `runtimecontrol.Service` reconciliation allocates a new epoch on process start, explicit RESTART and START after completed STOP; driver generation begins at 1 and increases on retry. `managedSidecar.Start` and `Stop` demonstrate inert admission and succession. | Admit/restore before opening; bind the full key and native-generation mapping. Use hub `AdmitSuccessor` only after predecessor close and retirement. Never reuse a configured legacy epoch for a managed successor. |
 | D2: shell-up, driver-failed, explicit repair | `runtimestate.Manager.BootstrapControl`, `ControlLoad`, service cached views and `startGatewayRuntimeControl` preserve failed-load disposition without overwriting control state. | A corrupt, unreadable, unsupported or locked store keeps affected drivers failed and unopened. Keep HTTP, health, MCP, GraphQL and status available. Use the existing explicit offline repair process; never seed over a failed load or silently discard recovery material. |
 | D3: desired-state idempotence | `Service.Control` / `Decide` durably accept decisions with expected desired revision; return desired state/revision only. A same-desired no-op writes, emits, fences and wakes nothing. START on failed desired RUNNING is a no-op; repair requires RESTART, which the gateway issues itself for a managed Modbus driver. | Reuse refusal ordering, transition slots and bounded reconciliation. Add no lifecycle receipt, client key, completed-operation record or new request member. Caller cancellation after acceptance does not retract durable intent. |
 | D5: recovery | `Service.Start` restores committed material through `RecoveryAdapter` before executor calls. `Recorder` implements managed write-ahead restoration and `Secure`; terminal slots are pruned only after recovery material is committed. | Fail affected drivers closed on failed/unknown restoration. Resume pending work; settle historical ACTIVE correlations before new-epoch work; finish pending cleanup. Never reopen merely because desired state says RUNNING. Preserve unrelated valid state and native evidence. |
@@ -565,12 +564,9 @@ DRAINING and blocks successor admission. Native close unconfirmed means
 pending remains durable. Sending cancel, reaching a deadline or seeing a nil
 pointer proves no close.
 
-Use the existing generation-task behavior in
-[`ebus_generation_tasks.go`](../../cmd/gateway/ebus_generation_tasks.go) and
-`ebusControlExecutor` as the ownership reference, including guarded effect
-installation, joined callbacks and late-admission cleanup. These are eBUS
-implementations; a sidecar wrapper must supply equivalent ownership without
-importing eBUS protocol details into shared runtime code. Generation-key checks
+A sidecar wrapper supplies guarded effect installation, joined callbacks and
+late-admission cleanup without importing protocol details into shared runtime
+code. Generation-key checks
 cover driver, source, epoch, driver generation, native mapping and applicable
 lifecycle sequence. A stale callback cannot install a provider, change health,
 publish or revive a lease, even after a new generation becomes available.

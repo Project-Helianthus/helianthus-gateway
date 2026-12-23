@@ -60,8 +60,8 @@ func TestGraphQLWatchSummaryProviderAdapter_ParityWithMCPAdapter(t *testing.T) {
 		}
 	}
 
-	got := graphQLWatchSummaryToMCPShape(newGraphQLWatchSummaryProvider(shadow).Snapshot())
-	want := newMCPWatchSummaryProvider(shadow).Snapshot()
+	got := graphQLWatchSummaryToMCPShape(mapGraphQLWatchSummary(shadow.WatchSummary()))
+	want := mapMCPWatchSummary(shadow.WatchSummary())
 
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("GraphQL/MCP watch summary parity mismatch\nwant: %#v\ngot:  %#v", want, got)

@@ -18,7 +18,6 @@ import (
 type recoveryLogFactory struct {
 	driver.Factory
 	lines       *recoveryLines
-	lent        func(string) bool
 	publication *ownedHeatingPublication
 	bind        func(driver.InstanceKey) error
 }
@@ -30,7 +29,6 @@ func (f recoveryLogFactory) Construct(ctx context.Context, plan driver.InstanceP
 	}
 	wrapped := &recoveryLogInstance{
 		Instance: instance, lines: f.lines, policy: plan.RetryPolicy,
-		lent:        func() bool { return f.lent(string(plan.Instance)) },
 		publication: f.publication,
 	}
 	if source, ok := f.Factory.(unitFailureSource); ok {
@@ -61,7 +59,6 @@ type recoveryLogInstance struct {
 	driver.Instance
 	lines       *recoveryLines
 	policy      driver.RetryPolicy
-	lent        func() bool
 	publication *ownedHeatingPublication
 	// attempt is the latest start of this instance, guarded by the lock of lines.
 	attempt *recoveryAttempt
@@ -84,7 +81,7 @@ func (i *recoveryLogInstance) Start(ctx context.Context, session driver.Session)
 		i.publication.begin(start)
 	}
 	err := i.Instance.Start(ctx, session)
-	i.lines.finish(attempt, i.lent())
+	i.lines.finish(attempt)
 	return err
 }
 
@@ -130,7 +127,6 @@ type recoveryAttempt struct {
 	failure          *recoveryFailure
 	trigger          string
 	finished         bool
-	lent             bool
 	admitted         bool
 	retryScheduled   bool
 	lost             bool
@@ -207,9 +203,9 @@ func (l *recoveryLines) begin(start life.NativeStart, policy driver.RetryPolicy)
 	return attempt
 }
 
-func (l *recoveryLines) finish(attempt *recoveryAttempt, lent bool) {
+func (l *recoveryLines) finish(attempt *recoveryAttempt) {
 	l.mu.Lock()
-	attempt.finished, attempt.lent = true, lent
+	attempt.finished = true
 	l.starting = nil
 	l.mu.Unlock()
 	select {
@@ -430,11 +426,6 @@ func (l *recoveryLines) render(attempt, next *recoveryAttempt, status life.Statu
 	}
 	if !attempt.printedStart {
 		l.markSuccessor(attempt)
-	}
-	if attempt.lent {
-		l.resetSeries()
-		l.starts = 0
-		return true
 	}
 	if !attempt.printedStart {
 		if l.reason == "" && attempt.failure != nil {

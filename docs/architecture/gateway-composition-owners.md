@@ -2,9 +2,10 @@
 
 `runGatewayLifecycle` in
 [gateway_run_lifecycle.go](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/gateway_run_lifecycle.go) is the
-entry of the gateway process. It composes four owners, each with its own
-contract: the process shell, the API composition, the retained eBUS consumers
-and the eBUS generation owners. `startHTTPServer` in
+entry of the gateway process. It composes three owners, each with its own
+contract: the process shell, the API composition and the retained eBUS
+consumers. The eBUS driver module owns the bus, its generations and their
+tasks. `startHTTPServer` in
 [gateway_http_server.go](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/gateway_http_server.go) is the
 server-lifecycle entry over two surface builders; its contract is stated in
 [HTTP control-plane composition](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/architecture/http-control-plane-composition.md).
@@ -29,22 +30,14 @@ flags are the ones of the former single function.
 5. Create the API composition (`newGatewayAPIComposition`) and compose the API
    (`compose`).
 6. Create the retained eBUS consumers from the collaborators the API
-   composition holds and the leaf capture state root
-   (`newRetainedEBusConsumers`).
+   composition holds (`newRetainedEBusConsumers`).
 7. Serve the HTTP control plane and register the consumer shutdown (`serve`).
-8. Open the semantic barrier on process exit.
-9. Create the eBUS generation owners and their task runner, register the
-   generation-task release and bind the tasks to the runtime control
-   (`BindTasks`).
-10. Wait for the process context to end and return; the deferred shutdown
-    sequence then runs.
+8. Register the release that closes the runtime-control admission.
+9. Wait for the process context to end and return; the deferred shutdown
+   sequence then runs.
 
-The HTTP control plane serves through stable fail-closed bindings before any
-eBUS generation task is bound. Every post-start eBUS step (current-session
-source validation and admission, the startup discovery scan, revalidation,
-background scanning and passive promotion) runs as a task of the admitted
-generation: once per admitted generation, including a later START from STOPPED
-and a manager-driven replacement, cancelled and joined before any successor.
+The HTTP control plane serves through stable fail-closed bindings that refuse
+writes until the driver instance admits a source.
 
 ## Process shell
 
@@ -52,8 +45,7 @@ Owner: `gatewayProcessShell` in
 [gateway_process_shell.go](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/gateway_process_shell.go).
 
 - Collaborators: the process context and the gateway configuration, which the
-  shell updates in place while it prepares the run configuration and the eBUS
-  driver.
+  shell updates in place while it prepares the run configuration.
 - Startup validation: `newGatewayProcessShell` rejects a missing context or
   configuration before any side effect and registers the endpoint redaction as
   the first release.
@@ -61,11 +53,11 @@ Owner: `gatewayProcessShell` in
   semantic hub preflight, the release checker, the Portal contribution
   registry, the runtime state, the Portal
   configuration, the stale eeBUS operator socket clean-up, the managed
-  sidecars, the eBUS driver, the runtime control and the retained EVSE owner.
+  sidecars, the SemReg host with the eBUS driver instance and the startup
+  source selection, the runtime control and the retained EVSE owner.
   `acquireEEBusSurfaces` then creates the eeBUS adapter and admin handler.
-- Defaults: an absent retained EVSE owner
-  registers no release; an unavailable eBUS control service or a driver that is
-  not running is logged and is not a process failure.
+- Defaults: an absent retained EVSE owner registers no release; an eBUS driver
+  that is not running is logged and is not a process failure.
 - Failure isolation: the first failed acquisition stops the startup with its
   existing error text; the releases registered until then still run. A release
   that fails or panics does not prevent the earlier releases from running.
@@ -81,39 +73,32 @@ Owner: `gatewayAPIComposition` in
 
 - Collaborators: the process context, the process shell after
   `acquireResources` and `acquireEEBusSurfaces` (runtime state, semantic
-  publication hub, release checker, managed sidecar bindings, eBUS driver,
-  runtime control, eeBUS adapter and admin handler), the run configuration the
+  publication hub, release checker, managed sidecar bindings, runtime control,
+  eeBUS adapter and admin handler), the run configuration the
   shell prepared, and the Portal catalog source. `serve` also requires the
   retained eBUS consumers.
 - Startup validation: `newGatewayAPIComposition` rejects each missing
   collaborator, and a run configuration other than the shell's, with its own
   error before any step runs; `serve` rejects missing retained consumers before
   it starts anything.
-- Startup: `compose` builds, in order, the startup source selection with its
-  delayed artifact emission; the observe-first observers with the transport
-  watch and the semantic metrics and adapter multiplexer providers; the gateway
-  (created, then started) with its v8 rollout observability; the static seed;
-  the GraphQL builder with the live admitted source; the address-table inserter
-  with its runtime-state observer; the broadcast hub on the gateway router
-  plane; the semantic runtime with the eeBUS promoted semantic provider and the
-  status provider; and the late-bound writers and watch providers, after which
-  the builder starts. `serve` registers the control-plane context, starts the
-  HTTP control plane through `startHTTPServerFn` and registers the consumer
-  shutdown. Neither waits for an eBUS generation.
+- Startup: `compose` takes the startup source selection and the bus
+  observability of the driver instance from the shell, then builds, in order,
+  the transport watch with the semantic metrics and adapter multiplexer
+  providers; the GraphQL builder with the live admitted source; the semantic
+  runtime with the eeBUS promoted semantic provider and the status provider;
+  and the late-bound writers and watch providers, after which the builder
+  starts. `serve` registers the control-plane context and the composed
+  surfaces, starts the HTTP control plane through `startHTTPServerFn` and registers the consumer shutdown.
 - Defaults: without bus observability no transport watch is registered and the
-  observability providers stay unset; the static seed is applied only when it
-  is enabled; the mutable eBUS surfaces (schedule, configuration and GraphQL
-  writers, watch providers) are late-bound and fail closed until a generation
-  admits a source; an empty HTTP address starts no listener, and the consumer
-  shutdown then has no HTTP drain.
+  observability providers stay unset; the mutable eBUS surfaces (schedule,
+  configuration and GraphQL writers, watch providers) are late-bound and fail
+  closed until the driver instance admits a source; an empty HTTP address
+  starts no listener, and the consumer shutdown then has no HTTP drain.
 - Failure isolation: the first failing step returns its error unchanged and the
-  releases registered until then still run. A gateway close failure is logged
-  and leaves the process result unchanged. The address-table inserter reads the
-  admitted source live from the builder, so a source admitted later is never
-  mistaken for a third-party initiator.
-- Shutdown: the releases join the shutdown sequence in the order final
-  source-selection artifact, transport watch, gateway, control-plane context,
-  consumers. They run in reverse after the generation tasks have joined.
+  releases registered until then still run.
+- Shutdown: the releases join the shutdown sequence in the order transport
+  watch, control-plane context, composed surfaces, consumers. They run in
+  reverse after the runtime-control admission has closed.
 
 ## Retained eBUS consumers
 
@@ -122,46 +107,14 @@ Owner: `retainedEBusConsumers` in
 the full contract is in
 [gateway consumer shutdown](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/architecture/gateway-consumer-shutdown.md#retained-ebus-consumers).
 
-- Collaborators: the gateway, GraphQL builder, semantic runtime, semantic
-  publication hub, broadcast hub, runtime control, address-table inserter,
-  eeBUS runtime adapter, live admitted-source authority and the five late-bound
-  writers and watch providers are required; bus observability and the
-  deduplicator are optional.
+- Collaborators: the eeBUS runtime adapter, the live admitted-source authority
+  and the five late-bound writers and watch providers are required.
 - Startup validation: `newRetainedEBusConsumers` rejects a missing collaborator
-  before the HTTP control plane starts. It starts nothing.
-- Defaults: every consumer runs on the process context and is created once, by
-  the first admitted generation, then survives stopped periods with truthful
-  unavailability.
-- Failure isolation: the process surface records readiness only after every
-  fallible step succeeded; a failed step is retried by the next admitted
-  generation. A generation publishes its reconstructor and admitted source only
-  through the generation fence.
-- Shutdown: the owner registers no release of its own. The consumer shutdown
-  reads the listener and reconstructor through the owner after the generation
-  tasks have joined and closes them.
-
-## eBUS generation owners
-
-Owner: `ebusGenerationOwners` in
-[gateway_ebus_generation_owners.go](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/gateway_ebus_generation_owners.go).
-
-- Collaborators: the process context, the runtime-state manager, the gateway,
-  the GraphQL builder, the runtime control, the retained consumers and the
-  source-selection metrics and artifact builder are required; bus
-  observability, the adapter classifier and the loaded runtime state are
-  optional.
-- Startup validation: `newEBusGenerationOwners` rejects a missing collaborator;
-  `newEBusGenerationTaskRunner` rejects an invalid task graph. Neither starts a
-  task.
-- Defaults: the four generation tasks (source admission, semantic surface,
-  startup scan and passive observe-first) run once per admitted generation;
-  only the newest admitted generation keeps its startup state.
-- Failure isolation: every effect a task installs goes through the generation
-  scope, every goroutine a task starts is joined with the generation, and a
-  withdrawn generation installs nothing.
-- Shutdown: `runGatewayLifecycle` registers the generation-task release last,
-  so it runs first: it closes the runtime-control admission, which fences and
-  joins the generation tasks, before any process consumer is torn down.
+  before the HTTP control plane starts. It binds the writers and watch
+  providers to the driver instance and starts nothing.
+- Defaults: the bindings stay in place while the driver instance is stopped and
+  refuse writes without an admitted source.
+- Shutdown: the owner holds no resource and registers no release.
 
 ## Shutdown sequence
 
@@ -173,16 +126,16 @@ order. Optional releases are registered only when their resource exists.
 | 1 | 13 | process shell | endpoint redaction of the process result |
 | 2 | 12 | process shell | stop the runtime state |
 | 3 | 11 | process shell | close the Portal configuration |
-| 4 | 10 | process shell | shut down the eBUS driver, joining the stop errors of the managed sidecars |
-| 5 | 9 | process shell | close the runtime-control admission and native resources |
-| 6 | 8 | process shell | close the retained EVSE owner (optional) |
-| 7 | 7 | `runGatewayLifecycle` | close the M2M sidecar (optional) |
-| 8 | 6 | API composition | write the final source-selection artifact |
-| 9 | 5 | API composition | stop the transport watch (with bus observability) |
-| 10 | 4 | API composition | close the gateway |
-| 11 | 3 | API composition | cancel the control-plane context |
-| 12 | 2 | API composition | consumer shutdown: transport watch, retirement, HTTP drain, listener, deduplicator, reconstructor, bus observability, mDNS |
-| 13 | 1 | `runGatewayLifecycle` | close the runtime-control admission and join the generation tasks |
+| 4 | 10 | process shell | write the final source-selection artifact |
+| 5 | 9 | process shell | close the SemReg host and its driver instances |
+| 6 | 8 | process shell | shut down the sidecar manager, joining the stop errors of the managed sidecars |
+| 7 | 7 | process shell | close the runtime-control admission and native resources |
+| 8 | 6 | process shell | close the retained EVSE owner (optional) |
+| 9 | 5 | `runGatewayLifecycle` | close the M2M sidecar (optional) |
+| 10 | 4 | API composition | stop the transport watch (with bus observability) |
+| 11 | 3 | API composition | cancel the control-plane context and reset the composed surfaces |
+| 12 | 2 | API composition | consumer shutdown: transport watch, retirement, HTTP drain, deduplicator, bus observability, mDNS |
+| 13 | 1 | `runGatewayLifecycle` | close the runtime-control admission |
 
 The consumer shutdown steps are detailed in
 [gateway consumer shutdown](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/architecture/gateway-consumer-shutdown.md).

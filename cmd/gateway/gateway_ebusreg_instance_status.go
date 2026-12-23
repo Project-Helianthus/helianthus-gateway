@@ -5,7 +5,6 @@ import "sync/atomic"
 type instanceStatusFactory interface {
 	Condition(string) string
 	ProxyReady(string) (bool, error)
-	Lent(string) (bool, error)
 }
 
 type instanceAdmission struct {
@@ -32,28 +31,13 @@ type adapterInstanceStatus struct {
 	readAdmission func() *instanceAdmission
 
 	proxyConfigured bool
-	legacyState     func() string
-	legacyCondition func() string
-	legacyProxy     func() string
-	legacySource    func() (byte, bool)
-}
-
-func (status *adapterInstanceStatus) hostOwnsInstance() bool {
-	if status.factory == nil {
-		return false
-	}
-	lent, _ := status.factory.Lent(status.key)
-	return !lent
 }
 
 func (status *adapterInstanceStatus) lifecycle() string {
-	if status.hostOwnsInstance() {
-		return adapterLifecycleText(status.hostState(), func() string { return status.factory.Condition(status.key) })
+	if status.factory == nil {
+		return ""
 	}
-	if status.legacyState != nil {
-		return adapterLifecycleText(status.legacyState(), status.legacyCondition)
-	}
-	return ""
+	return adapterLifecycleText(status.hostState(), func() string { return status.factory.Condition(status.key) })
 }
 
 func adapterLifecycleText(state string, condition func() string) string {
@@ -71,26 +55,17 @@ func adapterLifecycleText(state string, condition func() string) string {
 }
 
 func (status *adapterInstanceStatus) condition() string {
-	if status.hostOwnsInstance() {
-		return status.factory.Condition(status.key)
+	if status.factory == nil {
+		return ""
 	}
-	if status.legacyCondition != nil {
-		return status.legacyCondition()
-	}
-	return ""
+	return status.factory.Condition(status.key)
 }
 
 func (status *adapterInstanceStatus) proxyReadiness() string {
 	if !status.proxyConfigured {
 		return "DISABLED"
 	}
-	if !status.hostOwnsInstance() {
-		if status.legacyProxy != nil {
-			return status.legacyProxy()
-		}
-		return "DEGRADED"
-	}
-	if status.hostState() == "RUNNING" {
+	if status.factory != nil && status.hostState() == "RUNNING" {
 		if ready, err := status.factory.ProxyReady(status.key); err == nil && ready {
 			return "READY"
 		}
@@ -99,13 +74,7 @@ func (status *adapterInstanceStatus) proxyReadiness() string {
 }
 
 func (status *adapterInstanceStatus) admittedSource() (byte, bool) {
-	if !status.hostOwnsInstance() {
-		if status.legacySource != nil {
-			return status.legacySource()
-		}
-		return 0, false
-	}
-	if status.readAdmission == nil {
+	if status.factory == nil || status.readAdmission == nil {
 		return 0, false
 	}
 	// An admission record changes identity even if a replacement reuses the address.

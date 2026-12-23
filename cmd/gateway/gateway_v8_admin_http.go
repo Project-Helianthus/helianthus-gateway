@@ -13,38 +13,30 @@ import (
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/adaptermux/v8classifier"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/mdns"
 )
 
 var (
-	buildVersion                              = "dev"
-	buildID                                   = "unknown"
-	startDiscoveryScanLoopFn                  = startDiscoveryScanLoopWithClassifier
-	startVaillantSemanticPollingFn            = startVaillantSemanticPolling
-	startPassiveTransactionReconstructor      = ebusgateway.StartPassiveTransactionReconstructor
-	startBroadcastListenerWithReconstructorFn = ebusgateway.StartBroadcastListenerWithReconstructor
-	startHTTPServerFn                         func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore, *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error)
-	admissionStabilityRefreshDelay            = time.Duration(ebusgateway.StartupAdmissionStateMinStabilitySecondsDefault)*time.Second + 200*time.Millisecond
-	instanceGUIDPattern                       = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	buildVersion        = "dev"
+	buildID             = "unknown"
+	startHTTPServerFn   func(context.Context, ebusgateway.Config, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error)
+	instanceGUIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
 	// Expvar callbacks resolve the same counter reader as the metrics
 	// endpoint. Registration stays process-wide; each run supplies its reader.
 	v8RolloutExpvarPublishOnce sync.Once
 	v8RolloutExpvarCurrent     atomic.Pointer[v8RolloutExpvarSource]
 
-	// v8AdminEventsCurrentClassifier is the indirection layer for
-	// the /debug/v8/admin-events HTTP surface. Same rationale as
+	// v8AdminEventsCurrentReader is the indirection layer for the
+	// /debug/v8/admin-events HTTP surface. Same rationale as
 	// v8RolloutExpvarCurrent: the handler is registered ONCE at
 	// startHTTPServer and dereferences this atomic.Pointer at
 	// request time. run() updates the pointer on each invocation
-	// (test re-entry safe). When the active transport isn't
-	// adapter-direct, classifier is nil; the handler returns an
-	// empty events array + dropped=0 in that case so the contract
+	// (test re-entry safe). Without a readable instance the handler
+	// returns an empty events array + dropped=0, so the contract
 	// degrades cleanly without 404-ing.
-	v8AdminEventsCurrentClassifier atomic.Pointer[v8classifier.Classifier]
-	v8AdminEventsCurrentProvider   atomic.Pointer[v8AdminClassifierProvider]
+	v8AdminEventsCurrentReader atomic.Pointer[v8AdminEventsReader]
 )
 
 // v8RolloutExpvarSource reads the same counters as the metrics endpoint.
@@ -52,56 +44,34 @@ type v8RolloutExpvarSource struct {
 	read func() ebusgateway.V8RolloutSnapshot
 }
 
-type v8AdminClassifierProvider struct {
-	withClassifier func(func(*v8classifier.Classifier))
-	ownedEvents    func(peek bool) (v8AdminEventsResponse, bool)
-}
+// v8AdminEventsReader reads the admin events of the driver instance, and
+// reports false when the instance has no diagnostics.
+type v8AdminEventsReader func(peek bool) (v8AdminEventsResponse, bool)
 
-func wireV8AdminEvents(withClassifier func(func(*v8classifier.Classifier)), key string, lending bool) {
-	provider := &v8AdminClassifierProvider{withClassifier: withClassifier}
-	if factory := heatingFactory(); factory != nil && !lending {
-		diagnostics := currentOwnedAdapterView(key, factory.Lent, factory.AdapterDiagnostics)
-		provider.ownedEvents = func(peek bool) (v8AdminEventsResponse, bool) {
-			view, ok := diagnostics()
-			if !ok {
-				return v8AdminEventsResponse{}, false
-			}
-			events, dropped := view.V8AdminEvents(peek)
-			resp := v8AdminEventsResponse{
-				Events:  make([]v8AdminEventJSON, len(events)),
-				Dropped: dropped,
-			}
-			for i, event := range events {
-				resp.Events[i] = v8AdminEventJSON{
-					At:         event.At,
-					Kind:       event.Kind,
-					FSMState:   event.FSMState,
-					Byte:       fmt.Sprintf("0x%02X", event.Byte),
-					WasEscaped: event.WasEscaped,
-				}
-			}
-			return resp, true
+func wireV8AdminEvents(key string) {
+	diagnostics := currentOwnedAdapterView(key, heatingFactory().AdapterDiagnostics)
+	reader := v8AdminEventsReader(func(peek bool) (v8AdminEventsResponse, bool) {
+		view, ok := diagnostics()
+		if !ok {
+			return v8AdminEventsResponse{}, false
 		}
-	}
-	v8AdminEventsCurrentClassifier.Store(nil)
-	v8AdminEventsCurrentProvider.Store(provider)
-}
-
-func withCurrentV8AdminClassifier(callback func(*v8classifier.Classifier)) {
-	if callback == nil {
-		return
-	}
-	// Direct pointer is retained as a test/backward-compatible injection seam.
-	// Production clears it and installs the generation-aware provider below.
-	if classifier := v8AdminEventsCurrentClassifier.Load(); classifier != nil {
-		callback(classifier)
-		return
-	}
-	provider := v8AdminEventsCurrentProvider.Load()
-	if provider == nil || provider.withClassifier == nil {
-		return
-	}
-	provider.withClassifier(callback)
+		events, dropped := view.V8AdminEvents(peek)
+		resp := v8AdminEventsResponse{
+			Events:  make([]v8AdminEventJSON, len(events)),
+			Dropped: dropped,
+		}
+		for i, event := range events {
+			resp.Events[i] = v8AdminEventJSON{
+				At:         event.At,
+				Kind:       event.Kind,
+				FSMState:   event.FSMState,
+				Byte:       fmt.Sprintf("0x%02X", event.Byte),
+				WasEscaped: event.WasEscaped,
+			}
+		}
+		return resp, true
+	})
+	v8AdminEventsCurrentReader.Store(&reader)
 }
 
 type v8AdminEventsResponse struct {
@@ -203,38 +173,10 @@ func handleV8AdminEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func readV8AdminEvents(peekOnly bool) v8AdminEventsResponse {
-	if provider := v8AdminEventsCurrentProvider.Load(); provider != nil && provider.ownedEvents != nil {
-		if resp, ok := provider.ownedEvents(peekOnly); ok {
+	if read := v8AdminEventsCurrentReader.Load(); read != nil {
+		if resp, ok := (*read)(peekOnly); ok {
 			return resp
 		}
 	}
-	resp := v8AdminEventsResponse{Events: []v8AdminEventJSON{}}
-	withCurrentV8AdminClassifier(func(classifier *v8classifier.Classifier) {
-		var events []v8classifier.ClassifierAdminEvent
-		var dropped uint64
-		if peekOnly {
-			// Non-destructive ATOMIC read: events + dropped come
-			// from a single mutex acquire (Codex round-2 MEDIUM
-			// on PR #657 — separate calls would race against a
-			// concurrent drain/overflow emit). The classifier
-			// exposes the destructive variant via DrainAdminEvents.
-			events, dropped = classifier.PeekAdminEvents()
-		} else {
-			events, dropped = classifier.DrainAdminEvents()
-		}
-		resp.Dropped = dropped
-		if len(events) > 0 {
-			resp.Events = make([]v8AdminEventJSON, len(events))
-			for i, ev := range events {
-				resp.Events[i] = v8AdminEventJSON{
-					At:         ev.At,
-					Kind:       ev.Kind.String(),
-					FSMState:   ev.FSMState.String(),
-					Byte:       fmt.Sprintf("0x%02X", ev.Byte),
-					WasEscaped: ev.WasEscaped,
-				}
-			}
-		}
-	})
-	return resp
+	return v8AdminEventsResponse{Events: []v8AdminEventJSON{}}
 }

@@ -139,33 +139,6 @@ func TestOtherDeclaredInstancesKeepTheirAnswers(t *testing.T) {
 	}
 }
 
-func TestEbusregEntryUsesGatewayReadbackWhileLent(t *testing.T) {
-	fixture := newInstanceViewFixture(t)
-	fixture.statuses[fixture.ref] = life.Status{
-		Enabled: true, DesiredState: life.DesiredRunning, ObservedState: life.ObservedRunning,
-	}
-	fixture.lentKey = string(fixture.ref.Instance)
-	fixture.bind()
-	legacy, err := fixture.control.Service().Get(fixture.id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := fixture.host.declarations.primary.Get(fixture.id); err != nil || got != legacy {
-		t.Fatalf("view = %+v, %v, want gateway readback %+v", got, err, legacy)
-	}
-	if got := fixture.requireReadback(t, fixture.id, nil); got.ObservedState != "DISABLED" || got.Enabled {
-		t.Fatalf("readback = %+v, want the gateway's disabled entry", got)
-	}
-	fixture.requirePortal(t, "withheld", "evidence_unavailable", nil)
-	// Instance is the Lent key. An unrelated key must not keep this view lent.
-	fixture.lentKey = "other"
-	fixture.register(t)
-	if got := fixture.requireReadback(t, fixture.id, nil); got.ObservedState != "RUNNING" || !got.Enabled {
-		t.Fatalf("readback after lending ends = %+v, want the host's running entry", got)
-	}
-	fixture.requirePortal(t, "effective", "running", nil)
-}
-
 type instanceViewFixture struct {
 	host     *gatewayHost
 	control  *gatewayRuntimeControl
@@ -174,7 +147,6 @@ type instanceViewFixture struct {
 	hostID   runtimecontrol.DriverID
 	id       runtimecontrol.DriverID
 	statuses map[life.Ref]life.Status
-	lentKey  string
 	call     func(string, string) rctlToolResult
 	source   *syntheticCatalogSource
 }
@@ -206,7 +178,7 @@ func newInstanceViewFixture(t *testing.T) *instanceViewFixture {
 }
 
 func (f *instanceViewFixture) bind() {
-	f.portal.primaryInstance = f.host.bindPrimaryInstanceView(f.id, f.hostID, f.control.Service(), func(key string) bool { return key == f.lentKey })
+	f.portal.primaryInstance = f.host.bindPrimaryInstanceView(f.id, f.hostID, f.control.Service())
 }
 
 func (f *instanceViewFixture) register(t *testing.T) {

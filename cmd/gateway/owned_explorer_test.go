@@ -52,7 +52,7 @@ func TestOwnedExplorerReadsFollowWithdrawalAndReplacement(t *testing.T) {
 	step := connectedSteppedFactory{Factory: factory, ready: make(chan connectedRefresh, 2), now: time.Now}
 	lines := newRecoveryLines(&driverInstanceView{id: "fixture.primary"}, heatingRef, t.Logf)
 	host, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "runtime.json"), []gatewayHostInstance{heatingHostInstance(cfg, true)},
-		recoveryLogFactory{Factory: step, lines: lines, lent: func(string) bool { return false }, bind: factory.AwaitAdmission})
+		recoveryLogFactory{Factory: step, lines: lines, bind: factory.AwaitAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}

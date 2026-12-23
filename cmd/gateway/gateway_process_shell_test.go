@@ -204,9 +204,9 @@ func TestGatewayProcessShellReleasesOnlyComposedAPIOnFailure(t *testing.T) {
 		var owned bool
 		result := runRCCLifecycle(t, rccLifecycleOptions{configure: func(*ebusgateway.Config) {
 			start := startHTTPServerFn
-			startHTTPServerFn = func(ctx context.Context, cfg ebusgateway.Config, gateway *ebusgateway.Gateway, builder *graphql.Builder, hub *graphql.BroadcastHub, provider graphql.SemanticProvider, schedule mcp.ScheduleWriter, config mcp.ConfigWriter, store *ebusgateway.BusObservabilityStore, shadow *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
+			startHTTPServerFn = func(ctx context.Context, cfg ebusgateway.Config, builder *graphql.Builder, hub *graphql.BroadcastHub, provider graphql.SemanticProvider, schedule mcp.ScheduleWriter, config mcp.ConfigWriter, store *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
 				owned = store.HasOwnedBusSource() && store.EvidenceBuffer() == nil
-				return start(ctx, cfg, gateway, builder, hub, provider, schedule, config, store, shadow)
+				return start(ctx, cfg, builder, hub, provider, schedule, config, store)
 			}
 		}})
 		if !owned || result.runErr != nil {
@@ -217,7 +217,7 @@ func TestGatewayProcessShellReleasesOnlyComposedAPIOnFailure(t *testing.T) {
 	t.Run("HTTP control plane", func(t *testing.T) {
 		trace := observeProcessShellSteps(t)
 		result := runRCCLifecycle(t, rccLifecycleOptions{observability: true, configure: func(*ebusgateway.Config) {
-			startHTTPServerFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore, *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
+			startHTTPServerFn = func(context.Context, ebusgateway.Config, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
 				return nil, nil, errors.New("synthetic control plane failure")
 			}
 		}})
@@ -265,7 +265,6 @@ func completeAPICompositionInputs(t *testing.T) apiCompositionInputs {
 	shell.semanticHub = &semhub.Hub{}
 	shell.releaseChecker = releasecheck.New(releasecheck.Options{CurrentVersion: "0.0.0-test"})
 	shell.bindings = &managedSidecarBindings{}
-	shell.ebusDriver = &ebusDriverController{}
 	shell.control = &gatewayRuntimeControl{}
 	return apiCompositionInputs{ctx: ctx, shell: shell, cfg: &cfg, source: newGatewayPortalCatalogSource(contributions)}
 }
@@ -290,7 +289,6 @@ func TestGatewayAPICompositionRejectsMissingWiring(t *testing.T) {
 		{"semantic publication hub", func(in *apiCompositionInputs) { in.shell.semanticHub = nil }},
 		{"release checker", func(in *apiCompositionInputs) { in.shell.releaseChecker = nil }},
 		{"managed sidecar bindings", func(in *apiCompositionInputs) { in.shell.bindings = nil }},
-		{"eBUS driver", func(in *apiCompositionInputs) { in.shell.ebusDriver = nil }},
 		{"runtime control", func(in *apiCompositionInputs) { in.shell.control = nil }},
 	}
 	for _, tc := range cases {

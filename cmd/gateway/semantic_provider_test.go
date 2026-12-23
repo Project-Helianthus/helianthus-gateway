@@ -218,24 +218,24 @@ func (*recordingSemanticWriter) M8CommandRoutingState() (m8sourcestate.CommandRo
 	}}, nil
 }
 
-func (writer *recordingSemanticWriter) SetBoilerConfig(context.Context, string, string) vaillantConfigWriteResult {
+func (writer *recordingSemanticWriter) SetBoilerConfig(context.Context, string, string) heatingConfigResult {
 	writer.calls++
-	return vaillantConfigWriteResult{Success: true}
+	return heatingConfigResult{Success: true}
 }
 
-func (writer *recordingSemanticWriter) SetSystemConfig(context.Context, string, string) vaillantConfigWriteResult {
+func (writer *recordingSemanticWriter) SetSystemConfig(context.Context, string, string) heatingConfigResult {
 	writer.calls++
-	return vaillantConfigWriteResult{Success: true}
+	return heatingConfigResult{Success: true}
 }
 
-func (writer *recordingSemanticWriter) SetZoneTimeProgram(context.Context, int, int, []vaillantTimeProgramSlot) (*vaillantTimeProgramWriteResult, error) {
+func (writer *recordingSemanticWriter) SetZoneTimeProgram(context.Context, int, int, []heatingProgramSlot) (*heatingProgramResult, error) {
 	writer.calls++
-	return &vaillantTimeProgramWriteResult{Success: true}, nil
+	return &heatingProgramResult{Success: true}, nil
 }
 
-func (writer *recordingSemanticWriter) SetDhwTimeProgram(context.Context, int, []vaillantTimeProgramSlot) (*vaillantTimeProgramWriteResult, error) {
+func (writer *recordingSemanticWriter) SetDhwTimeProgram(context.Context, int, []heatingProgramSlot) (*heatingProgramResult, error) {
 	writer.calls++
-	return &vaillantTimeProgramWriteResult{Success: true}, nil
+	return &heatingProgramResult{Success: true}, nil
 }
 
 func TestAdmittedSemanticWritersBlockUntilSourceAdmitted(t *testing.T) {
@@ -347,17 +347,17 @@ func (adapter admittedMCPConfigAdapter) SetBoilerConfig(ctx context.Context, fie
 type capturingNativeScheduleWriter struct {
 	zone    int
 	weekday int
-	slots   []vaillantTimeProgramSlot
-	result  *vaillantTimeProgramWriteResult
+	slots   []heatingProgramSlot
+	result  *heatingProgramResult
 	err     error
 }
 
-func (writer *capturingNativeScheduleWriter) SetZoneTimeProgram(_ context.Context, zone int, weekday int, slots []vaillantTimeProgramSlot) (*vaillantTimeProgramWriteResult, error) {
+func (writer *capturingNativeScheduleWriter) SetZoneTimeProgram(_ context.Context, zone int, weekday int, slots []heatingProgramSlot) (*heatingProgramResult, error) {
 	writer.zone, writer.weekday, writer.slots = zone, weekday, slots
 	return writer.result, writer.err
 }
 
-func (writer *capturingNativeScheduleWriter) SetDhwTimeProgram(_ context.Context, weekday int, slots []vaillantTimeProgramSlot) (*vaillantTimeProgramWriteResult, error) {
+func (writer *capturingNativeScheduleWriter) SetDhwTimeProgram(_ context.Context, weekday int, slots []heatingProgramSlot) (*heatingProgramResult, error) {
 	writer.zone, writer.weekday, writer.slots = -1, weekday, slots
 	return writer.result, writer.err
 }
@@ -372,14 +372,14 @@ func TestAdmittedScheduleWritersMapSlotsAndResults(t *testing.T) {
 		{StartHour: 5, StartMinute: 30, EndHour: 21, EndMinute: 45, TemperatureC: &tempC},
 		{StartHour: 22, StartMinute: 10, EndHour: 23, EndMinute: 55},
 	}
-	wantSlots := []vaillantTimeProgramSlot{
+	wantSlots := []heatingProgramSlot{
 		{StartHour: 5, StartMinute: 30, EndHour: 21, EndMinute: 45, TemperatureC: &tempC},
 		{StartHour: 22, StartMinute: 10, EndHour: 23, EndMinute: 55},
 	}
-	native := &vaillantTimeProgramWriteResult{
+	native := &heatingProgramResult{
 		Success: false,
 		Error:   "partial",
-		SlotResults: []vaillantTimeProgramSlotResult{
+		SlotResults: []heatingProgramSlotResult{
 			{SlotIndex: 0, Accepted: true, ErrorCode: 0, ErrorDesc: "accepted"},
 			{SlotIndex: 1, Accepted: false, ErrorCode: 3, ErrorDesc: "timer unavailable"},
 		},
@@ -437,7 +437,7 @@ func TestAdmittedScheduleWritersMapSlotsAndResults(t *testing.T) {
 	if got, err := mcpWriter.SetZoneTimeProgram(context.Background(), 0, 0, request); got != nil || !errors.Is(err, failure) {
 		t.Fatalf("nil native result = %#v/%v; want nil and the native error", got, err)
 	}
-	underlying.result, underlying.err = &vaillantTimeProgramWriteResult{Error: "weekday must be 0-6"}, nil
+	underlying.result, underlying.err = &heatingProgramResult{Error: "weekday must be 0-6"}, nil
 	if got, err := graphWriter.SetDhwTimeProgram(context.Background(), 9, nil); err != nil || got.SlotResults != nil || got.Error != "weekday must be 0-6" || underlying.slots != nil {
 		t.Fatalf("rejected write = %#v/%v slots %#v; want nil slot results and nil native slots", got, err, underlying.slots)
 	}
@@ -452,14 +452,14 @@ func admittedTestSource(source byte) admittedSourceProvider {
 // fixedConfigWriter returns the same native configuration write result for
 // every boiler and system write.
 type fixedConfigWriter struct {
-	result vaillantConfigWriteResult
+	result heatingConfigResult
 }
 
-func (writer fixedConfigWriter) SetBoilerConfig(context.Context, string, string) vaillantConfigWriteResult {
+func (writer fixedConfigWriter) SetBoilerConfig(context.Context, string, string) heatingConfigResult {
 	return writer.result
 }
 
-func (writer fixedConfigWriter) SetSystemConfig(context.Context, string, string) vaillantConfigWriteResult {
+func (writer fixedConfigWriter) SetSystemConfig(context.Context, string, string) heatingConfigResult {
 	return writer.result
 }
 
@@ -471,10 +471,9 @@ func (writer fixedConfigWriter) SetSystemConfig(context.Context, string, string)
 //     the cases where only Error differs.
 //
 // The GraphQL boiler and system results are checked through the admitted
-// GraphQL writer, the MCP result through its mapping and through the MCP
-// adapter over a poller without a bus.
+// GraphQL writer and the MCP result through its mapping.
 func TestConfigWriterAdaptersMapNativeResultFields(t *testing.T) {
-	cases := []vaillantConfigWriteResult{
+	cases := []heatingConfigResult{
 		{Success: true},
 		{Success: false},
 		{Success: true, Error: "note"},
@@ -495,22 +494,20 @@ func TestConfigWriterAdaptersMapNativeResultFields(t *testing.T) {
 			t.Fatalf("MCP result = %+v; want %+v", mapped, native)
 		}
 	}
+}
 
-	poller := &vaillantSemanticPoller{}
-	adapter := &mcpConfigWriterAdapter{poller: poller}
-	for _, call := range []struct {
-		name   string
-		native vaillantConfigWriteResult
-		mapped mcp.ConfigSetResult
-	}{
-		{name: "boiler", native: poller.SetBoilerConfig(context.Background(), "unknown_field", "1"), mapped: adapter.SetBoilerConfig(context.Background(), "unknown_field", "1")},
-		{name: "system", native: poller.SetSystemConfig(context.Background(), "unknown_field", "1"), mapped: adapter.SetSystemConfig(context.Background(), "unknown_field", "1")},
+func TestMCPConfigBoundCarriesEveryField(t *testing.T) {
+	if got := mcpConfigBound(nil); got != nil {
+		t.Fatalf("absent bound = %+v; want nil", got)
+	}
+	for _, bound := range []graphql.ConfigBound{
+		{NarrowedOnly: true, MinC: -20, MaxC: 30, Source: "profile", Profile: "fixture"},
+		{MinC: -10, MaxC: 10, Source: "policy", Reason: "unmatched"},
 	} {
-		if call.native.Error == "" {
-			t.Fatalf("%s: native refusal carries no error", call.name)
-		}
-		if call.mapped.Success != call.native.Success || call.mapped.Error != call.native.Error {
-			t.Fatalf("%s: MCP adapter result = %+v; want %+v", call.name, call.mapped, call.native)
+		want := mcp.ConfigBound{NarrowedOnly: bound.NarrowedOnly, MinC: bound.MinC, MaxC: bound.MaxC,
+			Source: bound.Source, Reason: bound.Reason, Profile: bound.Profile}
+		if got := mcpConfigBound(&bound); got == nil || *got != want {
+			t.Fatalf("MCP bound = %+v; want %+v", got, want)
 		}
 	}
 }

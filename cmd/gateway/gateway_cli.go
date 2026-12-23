@@ -344,49 +344,6 @@ func bindFlags(fs *flag.FlagSet, cfg *ebusgateway.Config) *gatewayFlagInputs {
 	return inputs
 }
 
-// parseHexByteList parses a comma-separated list of hex byte literals
-// (e.g. "0x71, 0xFD" or "71,FD") into []byte. Empty input returns a nil
-// slice with no error. Whitespace around items is trimmed. Per-byte
-// parsing accepts the standard Go base prefix (0x / 0X / no-prefix-hex),
-// so "0x71", "0X71", and "71" all parse to 0x71. Invalid items return an
-// error naming the offending substring.
-//
-// Used to materialize the --phantom-initiator-reject-bytes CLI flag into
-// the IsKnownInitiatorByte predicate plumbed into adaptermux (Codex P2
-// thread on PR #634, batch-24).
-func parseHexByteList(value string) ([]byte, error) {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return nil, nil
-	}
-	parts := strings.Split(value, ",")
-	out := make([]byte, 0, len(parts))
-	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		// strconv.ParseUint with base 0 accepts "0x71", "0X71", "71"
-		// (treated as decimal!) — to keep "71" parsing as hex we
-		// fall back to base 16 when no 0x prefix is present.
-		var (
-			parsed uint64
-			err    error
-		)
-		lower := strings.ToLower(part)
-		if strings.HasPrefix(lower, "0x") {
-			parsed, err = strconv.ParseUint(part[2:], 16, 8)
-		} else {
-			parsed, err = strconv.ParseUint(part, 16, 8)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("invalid hex byte %q: %w", part, err)
-		}
-		out = append(out, byte(parsed))
-	}
-	return out, nil
-}
-
 func parseStartupProbeTargets(value string) ([]byte, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
@@ -428,6 +385,19 @@ func parseStartupProbeTargets(value string) ([]byte, error) {
 // The classifier is threaded explicitly into startDiscoveryScanLoopFn
 // at the call site in run() — never captured in a package-level closure —
 // so classifier state is strictly instance-local (Codex PR #502 P2).
+
+func isInitiatorCapableAddress(address byte) bool {
+	return isInitiatorCapableNibble(address>>4) && isInitiatorCapableNibble(address&0x0F)
+}
+
+func isInitiatorCapableNibble(nibble byte) bool {
+	switch nibble {
+	case 0x0, 0x1, 0x3, 0x7, 0xF:
+		return true
+	default:
+		return false
+	}
+}
 
 // flagList splits a comma-separated flag value into its distinct entries.
 func flagList(value string) []string {

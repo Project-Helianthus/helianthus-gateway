@@ -43,15 +43,12 @@ is a known discrepancy for its own follow-up.
    `TransportEbusdTCP` (`"ebusd-tcp"`) in [config.go](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/config.go); the
    `-transport` flag in [cmd/gateway/gateway_cli.go](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/gateway_cli.go)
    accepts `enh, ens, udp-plain, tcp-plain, or ebusd-tcp`; ebusd-tcp timeout
-   clamping in [gateway.go](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/gateway.go); the ebusd-tcp scan preload in
-   [cmd/gateway/startup_scan.go](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/startup_scan.go); and the fixed
-   ebusd-tcp row of the responder capability in
-   [cmd/gateway/gateway_responder_capability.go](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/gateway_responder_capability.go).
+   clamping in [gateway.go](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/gateway.go). The eBUS driver
+   module owns the ebusd-tcp scan preload and the fixed ebusd-tcp row of the
+   responder capability.
    [AGENTS.md](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/AGENTS.md) does not withdraw it; its gate rule names the
    T01..T88 result, which includes T05–T08. In ebusd-tcp mode the AdapterMux is
-   not in the path (`wireAdapterDirectWithConnectionLost` in
-   [cmd/gateway/gateway_adapter_direct.go](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/gateway_adapter_direct.go)
-   composes the mux only for `adapter-direct` and `adapter-direct-ens`), so the
+   not in the path (the eBUS driver module composes the mux only for `adapter-direct` and `adapter-direct-ens`), so the
    kept cell sits in the compatibility block, outside the two axes.
 2. **The non-mux direct transports are still supported.** `enh`, `ens`,
    `udp-plain` and `tcp-plain` without the `adapter-direct://` scheme do not

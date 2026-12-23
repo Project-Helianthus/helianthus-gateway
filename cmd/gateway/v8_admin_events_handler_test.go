@@ -24,41 +24,45 @@ import (
 // v8_admin_events_handler_test.go pins the HTTP contract for the
 // /debug/v8/admin-events endpoint added by F-NEW-26 (2026-05-21).
 
-func isolateV8AdminProvider(t *testing.T) {
+func isolateV8AdminReader(t *testing.T) {
 	t.Helper()
-	originalProvider := v8AdminEventsCurrentProvider.Load()
-	originalClassifier := v8AdminEventsCurrentClassifier.Load()
+	originalReader := v8AdminEventsCurrentReader.Load()
 	originalRollout := v8RolloutExpvarCurrent.Load()
-	v8AdminEventsCurrentProvider.Store(nil)
+	v8AdminEventsCurrentReader.Store(nil)
 	t.Cleanup(func() {
-		v8AdminEventsCurrentProvider.Store(originalProvider)
-		v8AdminEventsCurrentClassifier.Store(originalClassifier)
+		v8AdminEventsCurrentReader.Store(originalReader)
 		v8RolloutExpvarCurrent.Store(originalRollout)
 	})
 }
 
-// TestHandleV8AdminEvents_NilClassifier_ReturnsEmptyResponse pins
-// the nil-safe degradation contract: when no classifier is
-// registered in v8AdminEventsCurrentClassifier (non-adapter-direct
-// transport, or run() not yet completed), the handler returns
+// installV8AdminEvents installs a reader over one buffered event. A drain
+// empties the buffer; a peek keeps it.
+func installV8AdminEvents(event v8AdminEventJSON) {
+	buffered := []v8AdminEventJSON{event}
+	reader := v8AdminEventsReader(func(peek bool) (v8AdminEventsResponse, bool) {
+		resp := v8AdminEventsResponse{Events: append([]v8AdminEventJSON{}, buffered...)}
+		if !peek {
+			buffered = nil
+		}
+		return resp, true
+	})
+	v8AdminEventsCurrentReader.Store(&reader)
+}
+
+// TestHandleV8AdminEvents_NilReader_ReturnsEmptyResponse pins
+// the nil-safe degradation contract: when no reader is
+// installed in v8AdminEventsCurrentReader (run() not yet
+// completed), the handler returns
 // `{"events": [], "dropped": 0}` with HTTP 200. Tooling that
 // probes this endpoint unconditionally must NOT see a 404.
-func TestHandleV8AdminEvents_NilClassifier_ReturnsEmptyResponse(t *testing.T) {
-	isolateV8AdminProvider(t)
-	// Restore the original pointer after the test so subsequent
-	// tests that depend on a registered classifier (none today,
-	// but defensively) are not affected.
-	orig := v8AdminEventsCurrentClassifier.Load()
-	t.Cleanup(func() { v8AdminEventsCurrentClassifier.Store(orig) })
-
-	v8AdminEventsCurrentClassifier.Store(nil)
-
+func TestHandleV8AdminEvents_NilReader_ReturnsEmptyResponse(t *testing.T) {
+	isolateV8AdminReader(t)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/debug/v8/admin-events", nil)
 	handleV8AdminEvents(rec, req)
 
 	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d; want 200 (nil-classifier must not 404)", rec.Code)
+		t.Fatalf("status = %d; want 200 (a missing reader must not 404)", rec.Code)
 	}
 	if ct := rec.Header().Get("Content-Type"); ct != "application/json; charset=utf-8" {
 		t.Errorf("Content-Type = %q; want application/json", ct)
@@ -75,33 +79,21 @@ func TestHandleV8AdminEvents_NilClassifier_ReturnsEmptyResponse(t *testing.T) {
 		t.Fatalf("invalid JSON: %v\nbody=%s", err, rec.Body.String())
 	}
 	if len(resp.Events) != 0 {
-		t.Errorf("events length = %d; want 0 (nil classifier)", len(resp.Events))
+		t.Errorf("events length = %d; want 0 (no reader)", len(resp.Events))
 	}
 	if resp.Dropped != 0 {
 		t.Errorf("dropped = %d; want 0", resp.Dropped)
 	}
 }
 
-// TestHandleV8AdminEvents_DrainsClassifierEvents pins the
-// happy-path contract: a registered classifier with buffered
+// TestHandleV8AdminEvents_DrainsReaderEvents pins the
+// happy-path contract: an installed reader with buffered
 // admin events returns those events JSON-encoded, drains the
 // buffer, and a subsequent GET returns the empty envelope.
-func TestHandleV8AdminEvents_DrainsClassifierEvents(t *testing.T) {
-	isolateV8AdminProvider(t)
-	orig := v8AdminEventsCurrentClassifier.Load()
-	t.Cleanup(func() { v8AdminEventsCurrentClassifier.Store(orig) })
-
-	c := v8classifier.New(v8classifier.ModeShadow)
-	v8AdminEventsCurrentClassifier.Store(c)
-
-	// Trigger an AA-injection drop to populate the ring buffer.
+func TestHandleV8AdminEvents_DrainsReaderEvents(t *testing.T) {
+	isolateV8AdminReader(t)
 	now := time.Date(2026, 5, 21, 9, 30, 0, 0, time.UTC)
-	c.Observe(transport.StreamEvent{
-		Kind: transport.StreamEventStarted, Data: 0x71,
-	}, now)
-	c.Observe(transport.StreamEvent{
-		Kind: transport.StreamEventByte, Byte: 0xAA,
-	}, now)
+	installV8AdminEvents(v8AdminEventJSON{At: now, Kind: "aa_injection_drop", FSMState: "PASSIVE_TRACKING", Byte: "0xAA"})
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/debug/v8/admin-events", nil)
@@ -162,10 +154,7 @@ func TestHandleV8AdminEvents_DrainsClassifierEvents(t *testing.T) {
 // respond 405 — the drain is state-mutating; only GET is the
 // documented action.
 func TestHandleV8AdminEvents_OnlyGetAllowed(t *testing.T) {
-	isolateV8AdminProvider(t)
-	orig := v8AdminEventsCurrentClassifier.Load()
-	t.Cleanup(func() { v8AdminEventsCurrentClassifier.Store(orig) })
-
+	isolateV8AdminReader(t)
 	for _, method := range []string{
 		http.MethodPost,
 		http.MethodPut,
@@ -195,21 +184,9 @@ func TestHandleV8AdminEvents_OnlyGetAllowed(t *testing.T) {
 // `max-age=1` (peek) so caching proxies treat the two modes
 // correctly.
 func TestHandleV8AdminEvents_PeekDoesNotDrain(t *testing.T) {
-	isolateV8AdminProvider(t)
-	orig := v8AdminEventsCurrentClassifier.Load()
-	t.Cleanup(func() { v8AdminEventsCurrentClassifier.Store(orig) })
-
-	c := v8classifier.New(v8classifier.ModeShadow)
-	v8AdminEventsCurrentClassifier.Store(c)
-
-	// Populate the ring with one event.
+	isolateV8AdminReader(t)
 	now := time.Date(2026, 5, 21, 10, 0, 0, 0, time.UTC)
-	c.Observe(transport.StreamEvent{
-		Kind: transport.StreamEventStarted, Data: 0x71,
-	}, now)
-	c.Observe(transport.StreamEvent{
-		Kind: transport.StreamEventByte, Byte: 0xAA,
-	}, now)
+	installV8AdminEvents(v8AdminEventJSON{At: now, Kind: "aa_injection_drop", FSMState: "PASSIVE_TRACKING", Byte: "0xAA"})
 
 	// First peek.
 	rec1 := httptest.NewRecorder()
@@ -278,58 +255,10 @@ func TestHandleV8AdminEvents_PeekDoesNotDrain(t *testing.T) {
 	}
 }
 
-// TestV8AdminEventsCurrentClassifier_AtomicSwap pins the
-// indirection contract used by the handler: the package-level
-// atomic.Pointer can be swapped at test re-entry without
-// affecting the registered handler. Mirrors the contract added
-// for v8RolloutExpvarCurrent in PR #655.
-func TestV8AdminEventsCurrentClassifier_AtomicSwap(t *testing.T) {
-	isolateV8AdminProvider(t)
-	orig := v8AdminEventsCurrentClassifier.Load()
-	t.Cleanup(func() { v8AdminEventsCurrentClassifier.Store(orig) })
-
-	v8AdminEventsCurrentClassifier.Store(nil)
-	if got := v8AdminEventsCurrentClassifier.Load(); got != nil {
-		t.Errorf("after Store(nil) Load() = %v; want nil", got)
-	}
-
-	c := v8classifier.New(v8classifier.ModeShadow)
-	v8AdminEventsCurrentClassifier.Store(c)
-	if got := v8AdminEventsCurrentClassifier.Load(); got != c {
-		t.Errorf("after Store(c) Load() = %p; want %p", got, c)
-	}
-}
-
-type diagnosticsGenerationFixture struct {
-	issue851Classifier
-	issue1419DiagClassifier
-	retiredShadow uint64
-}
-
-func (*diagnosticsGenerationFixture) LastTxnClass() string { return "" }
-
-func (fixture *diagnosticsGenerationFixture) WithV8Classifier(read func(*v8classifier.Classifier)) {
-	if fixture.v8 != nil {
-		read(fixture.v8)
-	}
-}
-
-func (fixture *diagnosticsGenerationFixture) V8ShadowWouldHaveDroppedTotal() uint64 {
-	return fixture.retiredShadow + fixture.v8.ShadowWouldHaveDroppedTotal()
-}
-
-func TestAdapterDiagnosticsWiringPreservesTotalsAndAdminAcrossRebuild(t *testing.T) {
-	isolateV8AdminProvider(t)
-	ctx := context.Background()
-	cfg := connectedPublicationConfig()
-	wire := newConnectedPublicationWire()
-	cfg.Transport = &wire
-	gateway, err := gatewaycore.New(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = gateway.Close() })
-
+// A planned key with no instance reads the zero totals and the empty event
+// list of the driver.
+func TestAdapterDiagnosticsWiringReadsPlannedInstance(t *testing.T) {
+	isolateV8AdminReader(t)
 	factory := newOwningHeatingFactory()
 	previousFactory := activeHeatingFactory
 	activeHeatingFactory = nil
@@ -342,96 +271,17 @@ func TestAdapterDiagnosticsWiringPreservesTotalsAndAdminAcrossRebuild(t *testing
 	if err != nil || len(plans) != 1 {
 		t.Fatalf("plan = %v, %v", plans, err)
 	}
-	store := gatewaycore.NewBusObservabilityStore(cfg)
-	classifier := &diagnosticsGenerationFixture{
-		issue851Classifier:      issue851Classifier{v8: v8classifier.New(v8classifier.ModeShadow)},
-		issue1419DiagClassifier: issue1419DiagClassifier{snapshot: issue1419Snapshot(3, 1, 7, 2)},
-	}
-	// Without a factory the classifier of the shell supplies the totals.
-	wireAdaptermuxDiagnosticProviders(store, classifier, heatingInstanceKey, false, true)
-	wireV8RolloutObservability(store, gateway.Bus, classifier, heatingInstanceKey, false)
-
-	observe := func(index, count int) time.Time {
-		at := time.Unix(int64(10+index), 123456789).UTC()
-		for i := 0; i < count; i++ {
-			c := classifier.v8
-			c.Observe(transport.StreamEvent{Kind: transport.StreamEventStarted, Data: 0x71}, at)
-			c.Observe(transport.StreamEvent{Kind: transport.StreamEventByte, Byte: 0xAA}, at)
-			c.Observe(transport.StreamEvent{Kind: transport.StreamEventReset}, at)
-		}
-		return at
-	}
-	fetch := func(query, cache string) v8AdminEventsResponse {
-		t.Helper()
-		return fetchDiagnosticsAdminEvents(t, query, cache)
-	}
-	checkEvent := func(at time.Time, count int) {
-		t.Helper()
-		peek := fetch("?peek=true", "private, max-age=1")
-		if len(peek.Events) != count || peek.Dropped != 0 {
-			t.Fatalf("admin response = %+v, want %d events without drops", peek, count)
-		}
-		for _, event := range peek.Events {
-			if !event.At.Equal(at) || event.Kind != "aa_injection_drop" || event.FSMState != "PASSIVE_TRACKING" ||
-				event.Byte != "0xAA" || event.WasEscaped {
-				t.Fatalf("unexpected event: %+v", event)
-			}
-		}
-		if got := fetch("", "no-store"); !reflect.DeepEqual(got, peek) {
-			t.Fatalf("drain = %+v, want peek %+v", got, peek)
-		}
-		if got := fetch("", "no-store"); len(got.Events) != 0 || got.Dropped != 0 {
-			t.Fatalf("after drain: %+v", got)
-		}
-	}
-	checkTotals := func(shadow, lead, suffix, stale, ends uint64) {
-		t.Helper()
-		const shadowName = "helianthus_v8_shadow_would_have_dropped_total"
-		exported := store.RenderPrometheus()
-		for _, sample := range []string{
-			fmt.Sprintf("%s %d", shadowName, shadow),
-			fmt.Sprintf(`_adaptermux_escape_pair_verify_failures_total{step="lead"} %d`, lead),
-			fmt.Sprintf(`_adaptermux_escape_pair_verify_failures_total{step="suffix"} %d`, suffix),
-			fmt.Sprintf("_adaptermux_stale_active_bytes_discarded_total %d", stale),
-			fmt.Sprintf(`_adaptermux_transaction_endings_total{reason="max_ownership"} %d`, ends),
-		} {
-			if !strings.Contains(exported, sample+"\n") {
-				t.Errorf("missing metric sample %q", sample)
-			}
-		}
-		if got := expvar.Get(shadowName).String(); got != fmt.Sprint(shadow) {
-			t.Errorf("expvar shadow total = %s, want %d", got, shadow)
-		}
-	}
-
-	checkEvent(observe(0, 1), 1)
-	checkTotals(1, 3, 1, 7, 2)
-	classifier.retiredShadow = classifier.V8ShadowWouldHaveDroppedTotal()
-	classifier.v8 = nil
-	if got := fetch("?peek=true", "private, max-age=1"); len(got.Events) != 0 || got.Dropped != 0 {
-		t.Fatalf("between generations: %+v", got)
-	}
-	checkTotals(1, 3, 1, 7, 2)
-	classifier.v8 = v8classifier.New(v8classifier.ModeShadow)
-	classifier.snapshot = issue1419Snapshot(5, 5, 8, 7)
-	checkEvent(observe(1, 2), 2)
-	checkTotals(3, 5, 5, 8, 7)
-
-	// A planned key with no instance reads the driver's retained view.
-	// The same shell classifier still has the totals above and would leak
-	// them if the providers fell back just because there was no live instance.
-	activeHeatingFactory = factory
-	wireAdaptermuxDiagnosticProviders(store, classifier, heatingInstanceKey, false, true)
-	wireV8RolloutObservability(store, gateway.Bus, classifier, heatingInstanceKey, false)
+	store := gatewaycore.NewBusObservabilityStore(gatewaycore.DefaultConfig())
+	wireAdaptermuxDiagnosticProviders(store, heatingInstanceKey)
+	wireV8RolloutObservability(store, heatingInstanceKey)
 	if got := expvar.Get("helianthus_v8_shadow_would_have_dropped_total").String(); got != "0" {
-		t.Fatalf("owned planned key shadow total = %s, want 0", got)
+		t.Fatalf("planned key shadow total = %s, want 0", got)
 	}
 	if got := store.RenderPrometheus(); !strings.Contains(got, "_adaptermux_stale_active_bytes_discarded_total 0\n") {
-		t.Fatal("owned planned key did not supply its zero stale-byte total")
+		t.Fatal("planned key did not supply its zero stale-byte total")
 	}
-	observe(1, 1)
-	if got := fetch("?peek=true", "private, max-age=1"); len(got.Events) != 0 || got.Dropped != 0 {
-		t.Fatalf("owned planned key admin response: %+v", got)
+	if got := fetchDiagnosticsAdminEvents(t, "?peek=true", "private, max-age=1"); len(got.Events) != 0 || got.Dropped != 0 {
+		t.Fatalf("planned key admin response: %+v", got)
 	}
 }
 
@@ -454,7 +304,7 @@ func fetchDiagnosticsAdminEvents(t *testing.T, query, cache string) v8AdminEvent
 }
 
 func TestOwnedAdapterDiagnosticsThroughHostReplacement(t *testing.T) {
-	isolateV8AdminProvider(t)
+	isolateV8AdminReader(t)
 	t.Setenv(v8classifier.EnvVarName, "shadow")
 	endpoint, sessions := newDiagnosticsScriptedEndpoint(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -473,7 +323,7 @@ func TestOwnedAdapterDiagnosticsThroughHostReplacement(t *testing.T) {
 	step := connectedSteppedFactory{Factory: factory, ready: make(chan connectedRefresh, 2), now: time.Now}
 	lines := newRecoveryLines(&driverInstanceView{id: "fixture.primary"}, heatingRef, t.Logf)
 	host, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "runtime.json"), []gatewayHostInstance{heatingHostInstance(cfg, true)},
-		recoveryLogFactory{Factory: step, lines: lines, lent: func(string) bool { return false }, bind: factory.AwaitAdmission})
+		recoveryLogFactory{Factory: step, lines: lines, bind: factory.AwaitAdmission})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -487,16 +337,13 @@ func TestOwnedAdapterDiagnosticsThroughHostReplacement(t *testing.T) {
 	}
 	first := waitForGatewayHostState(t, ctx, host, heatingRef, life.ObservedRunning)
 	key := heatingInstanceKey
-	if lent, err := factory.Lent(key); err != nil || lent {
-		t.Fatalf("instance lending = %t, %v", lent, err)
-	}
 
 	store := newOwnedHeatingObservability(cfg, factory)
 	if store == nil || !store.HasOwnedBusSource() {
 		t.Fatal("process did not compose the instance collector")
 	}
-	wireAdaptermuxDiagnosticProviders(store, nil, key, false, true)
-	wireV8RolloutObservability(store, nil, nil, key, false)
+	wireAdaptermuxDiagnosticProviders(store, key)
+	wireV8RolloutObservability(store, key)
 
 	const peek, peekCache, drainCache = "?peek=true", "private, max-age=1", "no-store"
 	checkTotals := func(resets, shadow int) {

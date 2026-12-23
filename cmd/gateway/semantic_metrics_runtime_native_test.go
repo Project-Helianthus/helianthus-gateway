@@ -286,8 +286,8 @@ func TestNativePointScrapeManagedDriverClasses(t *testing.T) {
 			if scope.withController {
 				const cylinderLoadingOffset = 0x0029
 				const cylinderLoadingStartHysteresis = 0x0027
-				wire.site.local(localRegulator.group, regulatorInstance, cylinderLoadingOffset, vpF32(5))
-				wire.site.local(localRegulator.group, regulatorInstance, cylinderLoadingStartHysteresis, vpF32(math.NaN()))
+				wire.site.local(0, 0, cylinderLoadingOffset, siteF32(5))
+				wire.site.local(0, 0, cylinderLoadingStartHysteresis, siteF32(math.NaN()))
 			} else {
 				clear(wire.site.b524)
 			}

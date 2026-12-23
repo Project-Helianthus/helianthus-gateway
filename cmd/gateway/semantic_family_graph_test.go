@@ -1,6 +1,8 @@
 package main
 
 import (
+	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/thermal"
 	"testing"
 
 	"github.com/Project-Helianthus/helianthus-gateway/internal/modbusadapter"
@@ -73,8 +75,8 @@ func requireFamilyGraph(t *testing.T, hub *semhub.Hub, family semanticFamily, dr
 }
 
 // Every declaration path of the hub builds the kernel the table names: the
-// SunSpec PV class through its class declaration and thermal through its
-// publisher's declaration.
+// SunSpec PV class through its class declaration and thermal through the owned
+// publication's declaration.
 func TestSemanticFamilyGraphMatchesEveryComposedDeclaration(t *testing.T) {
 	t.Run("pv sunspec class", func(t *testing.T) {
 		hub := newTestSemanticHub(t)
@@ -88,11 +90,16 @@ func TestSemanticFamilyGraphMatchesEveryComposedDeclaration(t *testing.T) {
 		requireFamilyGraph(t, hub, semanticFamilyPV, "pv_sunspec")
 	})
 	t.Run("thermal", func(t *testing.T) {
-		publisher, _, _ := m15Fixture(t)
-		if publisher.scalar(publisher.binding.Identity.Target) == nil {
-			t.Fatalf("thermal fixture did not publish: %v", publisher.lastError)
+		hub := newTestSemanticHub(t)
+		handle, err := hub.AdmitSource(semhub.Admission{Source: "source:synthetic-boiler", Driver: primaryHeatingDriverID})
+		if err != nil {
+			t.Fatal(err)
 		}
-		requireFamilyGraph(t, publisher.hub, semanticFamilyThermal, string(primaryEBusDriverID))
+		publication := &ownedHeatingPublication{hub: hub, source: handle.Source(), driver: primaryHeatingDriverID}
+		if err := publication.declarer(handle)("asset:synthetic-boiler", handle.Source(), []semreg.PackValidator{thermal.New()}, func(semreg.Snapshot) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		requireFamilyGraph(t, hub, semanticFamilyThermal, primaryHeatingDriverID)
 	})
 }
 

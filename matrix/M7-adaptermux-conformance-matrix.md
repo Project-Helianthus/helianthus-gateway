@@ -44,8 +44,7 @@ for. Hardware is needed once per transport, never once per permutation (§8).
 | `UARTENH` | UART-direct, ENH-over-serial | ENH framing at 9600 baud on a serial line (`protocols/ens.md`) | no | reserved: blocked-infra (BI-02) |
 | `UARTRAW` | UART-direct, RAW | raw eBUS symbols from a line interface; no public native serial contract exists yet (Unknown) | no | reserved: blocked-infra (BI-02) |
 
-"Mux today" is read from [internal/adaptermux/mux.go](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/internal/adaptermux/mux.go)
-and [cmd/gateway/gateway_adapter_direct.go](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/gateway_adapter_direct.go).
+"Mux today" is read from [internal/adaptermux/mux.go](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/internal/adaptermux/mux.go).
 The UART-direct rows are reserved now and stay blocked-infra until the hardware
 exists, as the steer requires.
 

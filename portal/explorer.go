@@ -830,7 +830,7 @@ func (es *explorerStore) readB509Register(ctx context.Context, target, source by
 }
 
 // extractB524Payload extracts register data from a B524 response.
-// Mirrors the logic from parseB524ReadPayload in semantic_vaillant.go:
+// Header forms:
 // - 5-byte header: [instance, group, addr_lo, addr_hi, ...data] when len >= 5 and group/addr match at positions [2],[3:4]
 // - 4-byte header: [kind, group, addr_lo, addr_hi, ...data] when group/addr match at positions [1],[2:3]
 // The group and addr parameters are from the original request, used to detect the header format.
@@ -1322,7 +1322,6 @@ const (
 )
 
 // explorerSendWithRetry sends a frame on the bus with retry logic.
-// Mirrors the retry pattern from semantic_vaillant.go readB524Value.
 func explorerSendWithRetry(ctx context.Context, bus ExplorerBus, frame protocol.Frame) (*protocol.Frame, error) {
 	return retryExplorerRead(ctx, func(ctx context.Context) (*protocol.Frame, error) {
 		return bus.Send(ctx, frame)

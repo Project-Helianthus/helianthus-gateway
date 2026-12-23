@@ -56,7 +56,7 @@ func TestMCPWatchSummaryProviderAdapter_DirectApplyPolicyGoldenAndNormalizedFlag
 			if err != nil {
 				t.Fatalf("NewServer error = %v", err)
 			}
-			server.SetWatchSummaryProvider(newMCPWatchSummaryProvider(shadow))
+			server.SetWatchSummaryProvider(shadowWatchSummary{shadow})
 
 			first := mcpCallToolEnvelope(t, server.Handler(), mcpToolWatchSummaryGet, `{}`)
 			second := mcpCallToolEnvelope(t, server.Handler(), mcpToolWatchSummaryGet, `{}`)
@@ -208,7 +208,7 @@ func TestMCPWatchSummaryProviderAdapterWiresRuntimeShadowCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewServer error = %v", err)
 	}
-	server.SetWatchSummaryProvider(newMCPWatchSummaryProvider(shadow))
+	server.SetWatchSummaryProvider(shadowWatchSummary{shadow})
 
 	tools := mcpToolsList(t, server.Handler())
 	if !mcpToolsContain(tools, mcpToolWatchSummaryGet) {
@@ -239,4 +239,10 @@ func TestMCPWatchSummaryProviderAdapterWiresRuntimeShadowCache(t *testing.T) {
 	if got, _ := degraded["shadowing_enabled"].(bool); !got {
 		t.Fatalf("watch summary degraded.shadowing_enabled = %v; want true", degraded["shadowing_enabled"])
 	}
+}
+
+type shadowWatchSummary struct{ cache *ebusgateway.ShadowCache }
+
+func (summary shadowWatchSummary) Snapshot() mcp.WatchSummary {
+	return mapMCPWatchSummary(summary.cache.WatchSummary())
 }

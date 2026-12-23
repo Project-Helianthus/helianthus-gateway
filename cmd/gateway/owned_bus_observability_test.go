@@ -65,18 +65,15 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 		t.Fatal(err)
 	}
 	refresh := <-stepped
-	if lent, err := factory.Lent(heatingInstanceKey); err != nil || lent {
-		t.Fatalf("factory ownership: lent=%t error=%v", lent, err)
-	}
 
 	// The former collector is an independent reference for the same input.
 	referenceCfg := cfg
 	reference, _ := newReferenceCollector(t, &referenceCfg)
 	separateEvidence := identificationEvidenceFixture(t)
 	observer := cfg.BusConfig.Observer
-	store := newOwnedHeatingObservability(cfg, ownedHeatingBusSource())
+	store := newOwnedHeatingObservability(cfg, heatingFactory())
 	if !store.HasOwnedBusSource() || store.EvidenceBuffer() != nil ||
-		cfg.BusConfig.Observer != observer || cfg.WatchEfficiencyObserver != nil || shouldStartPassiveObserveFirst(cfg) {
+		cfg.BusConfig.Observer != observer || cfg.WatchEfficiencyObserver != nil {
 		t.Fatal("owned composition installed a gateway observer")
 	}
 
