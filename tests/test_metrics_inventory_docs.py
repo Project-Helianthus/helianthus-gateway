@@ -21,14 +21,15 @@ SOURCES = [
     "semantic_prometheus_text.go", "semantic_prometheus_native.go",
 ]
 HOST_DISPATCHER = ("bus_observability_host_metrics.go", "RenderPrometheus")
-LENT_RENDERER = ("bus_observability_store.go", "renderLentPrometheus")
-OWNED_RENDERER = ("bus_observability_host_metrics.go", "renderOwnedPrometheus")
+# The bus owner renders its own families in the pinned engine package.
+ENGINE_MODULE = "github.com/Project-Helianthus/helianthus-ebusgo"
+ENGINE_MAIN = "https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/"
+ENGINE_SOURCES = ["engine/bus_observability_metrics.go", "engine/bus_observability_watch_efficiency.go"]
 SHARED_WRITER_SOURCES = {
-    "writeAdapterDiagnostics": LENT_RENDERER[0],
+    "writeAdapterDiagnostics": "bus_observability_store.go",
     "writeRolloutMetrics": HOST_DISPATCHER[0],
     "writeEnergyBroadcastMetrics": HOST_DISPATCHER[0],
 }
-DISPATCH_CALLS = {f"store.{renderer[1]}" for renderer in (LENT_RENDERER, OWNED_RENDERER)}
 
 # Parse Go syntax rather than treating literal name matches as an output graph.
 # The dynamic writer and format sites below are resolved explicitly, fail closed.
@@ -99,30 +100,26 @@ def literal(expr):
 
 
 def store_renderer_guards(analysis):
-    """Record each route's conditions on the calls that select or compose its output."""
-    common = SHARED_WRITER_SOURCES.keys() | {"writeSemanticMetrics", "writeTransportRuntimeMetrics"}
-    methods = {
-        HOST_DISPATCHER: DISPATCH_CALLS,
-        LENT_RENDERER: common | {"energyMetricsRefresher"},
-        OWNED_RENDERER: common | {"store.owned.source.BusMetrics", "buffer.WriteString", "refreshEnergy"},
-    }
+    """Record the conditions on the calls that compose the store's output."""
+    methods = SHARED_WRITER_SOURCES.keys() | {
+        "writeSemanticMetrics", "writeTransportRuntimeMetrics", "store.owned.source.BusMetrics", "buffer.WriteString",
+        "refreshEnergy"}
     result = {}
     for c in analysis["Calls"]:
         caller = c["Source"], c["Function"]
-        if c["Method"] in methods.get(caller, ()):
+        if caller == HOST_DISPATCHER and c["Method"] in methods:
             calls = result.setdefault(":".join(caller), {})
             assert c["Method"] not in calls, f"multiple renderer calls: {caller}: {c['Method']}"
             calls[c["Method"]] = c["Guards"]
     return result
 
 
-def sample_guards(call, lent_calls):
+def sample_guards(call, host_calls):
     guards = set(call["Guards"])
     if SHARED_WRITER_SOURCES.get(call["Function"]) == call["Source"]:
-        # Follow the lent renderer to the extracted blocks. Validate the owned
-        # renderer's corresponding call conditions in the route snapshot.
-        assert call["Function"] in lent_calls, f"missing lent renderer call: {call['Function']}"
-        guards.update(lent_calls[call["Function"]])
+        # Follow the host renderer to the extracted blocks.
+        assert call["Function"] in host_calls, f"missing host renderer call: {call['Function']}"
+        guards.update(host_calls[call["Function"]])
     return guards
 
 
@@ -131,7 +128,7 @@ def expected_families(analysis):
     families = {}
     samples = {}
     guards = {}
-    lent_calls = store_renderer_guards(analysis).get(":".join(LENT_RENDERER), {})
+    host_calls = store_renderer_guards(analysis).get(":".join(HOST_DISPATCHER), {})
     for c in analysis["Calls"]:
         method, args = c["Method"], c["Args"]
         if method.endswith(".writeType"):
@@ -150,7 +147,7 @@ def expected_families(analysis):
                 sample = 'labelMap("protocol", "x", "device", "x", "index", "x", "point", "x", "unit", "x", "driver_instance", "x")'
             samples.setdefault(name, []).append(sample)
             # Only conditions shared by every alternative emission are guards.
-            path_guards = sample_guards(c, lent_calls)
+            path_guards = sample_guards(c, host_calls)
             if name in guards:
                 guards[name].intersection_update(path_guards)
             else:
@@ -272,9 +269,35 @@ def inspect_go():
         yield inspect
 
 
+def pinned_engine_sources(**overrides):
+    """Locate the pinned engine sources; fetch the module when the cache lacks it."""
+    env = {**os.environ, "GOWORK": "off", "GOFLAGS": "-mod=readonly", **overrides}
+    found = subprocess.run(["go", "mod", "download", "-json", ENGINE_MODULE], cwd=ROOT, env=env, capture_output=True, text=True, timeout=300)
+    assert found.returncode == 0, f"the pinned engine module is not available: {found.stdout}{found.stderr}"
+    return {source: Path(json.loads(found.stdout)["Dir"]) / source for source in ENGINE_SOURCES}
+
+
 @pytest.fixture(scope="module")
-def analysis(inspect_go):
-    return inspect_go(SOURCES)
+def engine():
+    return pinned_engine_sources()
+
+
+def test_engine_sources_resolve_from_an_empty_module_cache(engine, tmp_path):
+    # The populated download cache serves as the proxy, so this needs no network.
+    found = subprocess.run(["go", "env", "GOMODCACHE"], cwd=ROOT, capture_output=True, text=True, timeout=60)
+    assert found.returncode == 0, found.stderr
+    proxy = (Path(found.stdout.strip()) / "cache" / "download").as_uri()
+    empty = tmp_path / "modcache"
+    fetched = pinned_engine_sources(GOMODCACHE=str(empty), GOPROXY=proxy, GOFLAGS="-mod=readonly -modcacherw")
+    assert fetched.keys() == engine.keys()
+    for source, path in fetched.items():
+        assert path.is_relative_to(empty)
+        assert path.read_bytes() == engine[source].read_bytes()
+
+
+@pytest.fixture(scope="module")
+def analysis(inspect_go, engine):
+    return inspect_go(SOURCES + ENGINE_SOURCES, engine)
 
 
 def test_guards_require_every_emission_path(inspect_go, tmp_path):
@@ -339,7 +362,8 @@ def validate(inventory, page, analysis):
 
 def table_row(row):
     labels = ", ".join(f"`{x}`" for x in row["labels"]) or "none"
-    return f"| `{row['name']}` | {row['type']} | {labels} | {row['enablement']} | {row['omission']} | {row['production']} | [{Path(row['source']).name}]({PUBLIC_MAIN}{row['source']}) |"
+    main = ENGINE_MAIN if row["source"] in ENGINE_SOURCES else PUBLIC_MAIN
+    return f"| `{row['name']}` | {row['type']} | {labels} | {row['enablement']} | {row['omission']} | {row['production']} | [{Path(row['source']).name}]({main}{row['source']}) |"
 
 
 def test_inventory_and_documentation(analysis):
@@ -403,18 +427,16 @@ def test_dynamic_writer_fails_closed(analysis):
 
 
 @pytest.mark.parametrize(("renderer", "condition", "body", "rejection"), [
-    (LENT_RENDERER, "haveAdaptermuxDiag", "writeAdapterDiagnostics(writer, adaptermuxDiag)",
+    (HOST_DISPATCHER, "adapter != nil", "writeAdapterDiagnostics(writer, adapter())",
      "_adaptermux_active_arbitration_held: wrong source_guards"),
-    (LENT_RENDERER, "haveV8Rollout", "writeRolloutMetrics(writer, v8Rollout)",
+    (HOST_DISPATCHER, "rollout != nil", "writeRolloutMetrics(writer, rollout())",
      "helianthus_payload_aa_auto_syn_absorbed_total: wrong source_guards"),
-    (OWNED_RENDERER, "adapter != nil", "writeAdapterDiagnostics(writer, adapter())",
-     "store renderer call guards changed"),
-    (OWNED_RENDERER, "rollout != nil", "writeRolloutMetrics(writer, rollout())",
+    (HOST_DISPATCHER, "semantic != nil", "writeSemanticMetrics(writer, semantic(now), now)",
      "store renderer call guards changed"),
     (HOST_DISPATCHER, "energyHasData", 'writer.writeHelp("energy_broadcast_selectors",',
      "energy_broadcast_freshness_transitions_total: wrong source_guards"),
 ])
-def test_removing_emission_guard_fails_inventory(inspect_go, tmp_path, renderer, condition, body, rejection):
+def test_removing_emission_guard_fails_inventory(inspect_go, engine, tmp_path, renderer, condition, body, rejection):
     path = renderer[0]
     source = (ROOT / path).read_text()
     guarded = f"if {condition} {{\n\t\t{body}"
@@ -422,7 +444,7 @@ def test_removing_emission_guard_fails_inventory(inspect_go, tmp_path, renderer,
     # Keep a Go block and all writer calls, but remove the condition selecting them.
     mutated = tmp_path / Path(path).name
     mutated.write_text(source.replace(guarded, f"{{\n\t\t{body}"))
-    changed = inspect_go(SOURCES, {path: mutated})
+    changed = inspect_go(SOURCES + ENGINE_SOURCES, {**engine, path: mutated})
     inventory = json.loads((ROOT / "docs/metrics-inventory.json").read_text())
     with pytest.raises(AssertionError, match=re.escape(rejection) + r"(?:\n|$)"):
         validate(inventory, (ROOT / PAGE).read_text(), changed)
@@ -431,7 +453,7 @@ def test_removing_emission_guard_fails_inventory(inspect_go, tmp_path, renderer,
 # Restrict the graph to metrics composition and output operations. Data
 # preparation, validation, sorting and unrelated HTTP routes are not exposition.
 OUTPUT_ROOTS = {"RenderPrometheus", "writeTransportRuntimeMetrics", "writeBaudObservationMetrics", "writeSemanticMetrics", "renderSemanticFact", "Render", "text", "writeSample", "writeGaugeSample", "writeCounterSample", "writeType", "writeHelp", "newGatewayMetricsHandler", "MetricsHandler", "startHTTPServer", "newHTTPControlPlaneProviders", "registerHTTPControlPlaneCoreRoutes", "RenderSemanticPrometheus", "sections"}
-OUTPUT_ROOTS |= SHARED_WRITER_SOURCES.keys() | {LENT_RENDERER[1], OWNED_RENDERER[1]}
+OUTPUT_ROOTS |= SHARED_WRITER_SOURCES.keys()
 COMPOSITION_CALLS = {
     "newHTTPControlPlaneProviders", "newGatewayMetricsHandler", "newGatewaySemanticMetrics", "gatewaySemanticMetricRegistry",
     "store.MetricsHandler", "store.RenderPrometheus", "transport.ServeHTTP",
@@ -439,7 +461,7 @@ COMPOSITION_CALLS = {
     "newPrometheusWriter", "writeSemanticMetrics", "renderSemanticFact",
     "writeTransportRuntimeMetrics", "writeBaudObservationMetrics", "emit",
     "store.owned.source.BusMetrics",
-} | SHARED_WRITER_SOURCES.keys() | DISPATCH_CALLS
+} | SHARED_WRITER_SOURCES.keys()
 OUTPUT_RECEIVERS = {"writer", "w", "writer.buffer", "buffer", "availability", "samples", "values"}
 OUTPUT_METHODS = {"writeHelp", "writeType", "writeSample", "writeGaugeSample", "writeCounterSample", "Write", "WriteString", "WriteByte", "String"}
 
@@ -463,7 +485,7 @@ def is_metrics_call(call):
 def renderer_calls(analysis):
     result = {}
     for call in analysis["Calls"]:
-        if call["Function"] in OUTPUT_ROOTS and is_metrics_call(call):
+        if call["Source"] in SOURCES and call["Function"] in OUTPUT_ROOTS and is_metrics_call(call):
             key = call["Source"] + ":" + call["Function"]
             result.setdefault(key, set()).add(call["Method"])
     return {key: sorted(value) for key, value in sorted(result.items())}
@@ -498,12 +520,7 @@ def test_finite_format_renderers_and_route_composition(analysis):
         ],
         "cmd/gateway/semantic_metrics_runtime.go": ["transport := store.MetricsHandler()", "transport.ServeHTTP(w, r)", "semanticmetrics.Render(view, registry)", "semantic.sections(r.Context())", "huaweiWireCounters.text()", "return semanticmetrics.Registry{}"],
         "cmd/gateway/gateway_http_control_plane.go": ['mux.Handle("/debug/vars", expvar.Handler())', "mux.Handle(plan.metricsPath, metricsHandler)", "if hasBusObservability {"],
-        "bus_observability_store.go": [
-            "if adaptermuxDiagProvider != nil {\n\t\tadaptermuxDiag = adaptermuxDiagProvider()\n\t\thaveAdaptermuxDiag = true",
-            "if v8RolloutProvider != nil {\n\t\tv8Rollout = v8RolloutProvider()\n\t\thaveV8Rollout = true",
-        ],
         HOST_DISPATCHER[0]: [
-            "if store.HasOwnedBusSource() {\n\t\treturn store.renderOwnedPrometheus()\n\t}\n\n\treturn store.renderLentPrometheus()",
             "adapter := store.adaptermuxDiagProvider", "rollout := store.v8RolloutProvider",
             "engine, err := store.owned.source.BusMetrics(store.owned.key)",
             'if err != nil {\n\t\tengine = ""', "buffer.WriteString(engine)",
@@ -540,12 +557,10 @@ def test_renderer_snapshot_ignores_unrelated_calls(analysis):
     ("cmd/gateway/gateway_http_server.go", "startHTTPServer", "newHTTPControlPlaneProviders"),
     ("cmd/gateway/gateway_http_providers.go", "newHTTPControlPlaneProviders", "newGatewaySemanticMetrics"),
     ("cmd/gateway/gateway_http_providers.go", "newHTTPControlPlaneProviders", "gatewaySemanticMetricRegistry"),
-    (*HOST_DISPATCHER, "store.renderOwnedPrometheus"),
-    (*HOST_DISPATCHER, "store.renderLentPrometheus"),
-    (*LENT_RENDERER, "writeEnergyBroadcastMetrics"),
-    (*OWNED_RENDERER, "store.owned.source.BusMetrics"),
-    (*OWNED_RENDERER, "buffer.WriteString"),
-    (*OWNED_RENDERER, "writeEnergyBroadcastMetrics"),
+    (*HOST_DISPATCHER, "store.owned.source.BusMetrics"),
+    (*HOST_DISPATCHER, "buffer.WriteString"),
+    (*HOST_DISPATCHER, "writeAdapterDiagnostics"),
+    (*HOST_DISPATCHER, "writeEnergyBroadcastMetrics"),
     ("prometheus_writer.go", "writeCounterSample", "writer.writeSample"),
     ("prometheus_writer.go", "writeGaugeSample", "writer.writeSample"),
 ])

@@ -12,56 +12,30 @@ import (
 
 func TestGraphQLWatchSummaryProviderAdapter_ParityWithMCPAdapter(t *testing.T) {
 	now := time.Date(2026, time.March, 13, 9, 0, 0, 0, time.UTC)
-	stateKey := ebusgateway.NewB509WatchKey(0x15, 0x1001)
-	configKey := ebusgateway.NewB524WatchKey(0x15, 0x02, 0x09, 0x00, 0x2345)
-
-	catalog, err := ebusgateway.NewWatchCatalog([]ebusgateway.WatchDescriptor{
-		{
-			Key:               stateKey,
-			SemanticClass:     ebusgateway.WatchSemanticClassState,
-			FreshnessProfile:  ebusgateway.WatchFreshnessProfileStateFast,
-			DecoderID:         "test.watch.state",
-			CorrelationPolicy: ebusgateway.WatchCorrelationPolicyRequestResponse,
-			DirectApplyPolicy: ebusgateway.WatchDirectApplyPolicyStateDefault,
+	// Every field holds a distinct value, so a swapped or dropped field differs.
+	summary := ebusgateway.WatchSummary{
+		LastUpdatedAt: &now,
+		Inventory: ebusgateway.WatchSummaryInventory{
+			TotalEntries: 1, PinnedEntries: 2, EvictableEntries: 3, StaticPinnedFootprint: 4, WriteConfirmPinnedActive: 5,
+			StateClasses: watchClassCounts("present", 6, "tombstone", 7),
+			PinClasses:   watchClassCounts("static", 8, "evictable", 9),
 		},
-		{
-			Key:               configKey,
-			SemanticClass:     ebusgateway.WatchSemanticClassConfig,
-			FreshnessProfile:  ebusgateway.WatchFreshnessProfileConfig,
-			DecoderID:         "test.watch.config",
-			CorrelationPolicy: ebusgateway.WatchCorrelationPolicyRequestResponse,
-			DirectApplyPolicy: ebusgateway.WatchDirectApplyPolicyConfigOptIn,
+		ActivationCounts: ebusgateway.WatchSummaryActivationCounts{
+			CatalogDescriptors: 10, ActiveKeys: 11, SourceClasses: watchClassCounts("poller", 12),
 		},
-	})
-	if err != nil {
-		t.Fatalf("NewWatchCatalog error = %v", err)
+		FreshnessClasses:              watchClassCounts("state_fast", 13, "config", 14),
+		DirectApplyEligibilityClasses: watchClassCounts("state_eligible", 15, "config_eligible", 16),
+		Degraded: ebusgateway.WatchSummaryDegraded{
+			Active: true, PinnedBudgetDegraded: true, Reasons: []string{"pinned_budget"},
+		},
 	}
-	activations := ebusgateway.NewWatchActivationSet(catalog)
-	if err := activations.Activate(ebusgateway.WatchActivationSourcePoller, stateKey, configKey); err != nil {
-		t.Fatalf("Activate poller error = %v", err)
+	got := graphQLWatchSummaryToMCPShape(mapGraphQLWatchSummary(summary))
+	want := mapMCPWatchSummary(summary)
+	if want.Inventory.TotalEntries != 1 || want.Inventory.PinnedEntries != 2 || want.Inventory.EvictableEntries != 3 ||
+		want.Inventory.StaticPinnedFootprint != 4 || want.Inventory.WriteConfirmPinnedActive != 5 ||
+		want.ActivationCounts.CatalogDescriptors != 10 || want.ActivationCounts.ActiveKeys != 11 {
+		t.Fatalf("MCP watch summary counts = %+v", want)
 	}
-
-	shadow := ebusgateway.NewShadowCache(ebusgateway.ShadowCacheOptions{
-		Catalog:      catalog,
-		Activations:  activations,
-		FeatureFlags: ebusgateway.NormalizeObserveFirstFeatureFlags(true, true, true, ebusgateway.ObserveFirstExternalWritePolicyRecordAndInvalidate),
-		Now:          func() time.Time { return now },
-	})
-	for _, key := range []ebusgateway.WatchKey{stateKey, configKey} {
-		write := shadow.Write(ebusgateway.ShadowWrite{
-			Key:        key,
-			Source:     ebusgateway.ShadowWriteSourcePassive,
-			Confidence: ebusgateway.ShadowConfidenceHigh,
-			Value:      []byte{0x01},
-			ObservedAt: now,
-		})
-		if !write.Accepted {
-			t.Fatalf("Shadow write for %q rejected: %s", key.Canonical(), write.Reason)
-		}
-	}
-
-	got := graphQLWatchSummaryToMCPShape(mapGraphQLWatchSummary(shadow.WatchSummary()))
-	want := mapMCPWatchSummary(shadow.WatchSummary())
 
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("GraphQL/MCP watch summary parity mismatch\nwant: %#v\ngot:  %#v", want, got)

@@ -13,7 +13,7 @@ const declaredRuntimeProtocol TransportRuntimeProtocol = "fixture_peer"
 // Mutations the cases catch: an undeclared label admitted, a declaration
 // without its disabled row, and a repeated declaration that resets a status.
 func TestTransportRuntimeMetricsAdmitsOnlyDeclaredProtocols(t *testing.T) {
-	store := NewBusObservabilityStore(DefaultConfig())
+	store := newHostAssertionStore(DefaultConfig())
 	ready := TransportRuntimeStatus{Protocol: declaredRuntimeProtocol, State: TransportRuntimeStateReady, Reason: TransportRuntimeReasonNone, Outcome: TransportRuntimeOutcomeAvailable}
 	const declared = `helianthus_transport_runtime_status{outcome=%q,protocol="fixture_peer",reason=%q,state=%q} 1` + "\n"
 	rows := func() string {
@@ -46,7 +46,7 @@ func TestTransportRuntimeMetricsAdmitsOnlyDeclaredProtocols(t *testing.T) {
 }
 
 func TestTransportRuntimeMetricsRenderDetachedFiniteSnapshot(t *testing.T) {
-	store := NewBusObservabilityStore(DefaultConfig())
+	store := newHostAssertionStore(DefaultConfig())
 	store.DeclareTransportRuntime(declaredRuntimeProtocol)
 	store.SetTransportRuntimeStatus(TransportRuntimeStatus{
 		Protocol: TransportRuntimeProtocolModbusTCP,
@@ -76,7 +76,7 @@ func TestTransportRuntimeMetricsRenderDetachedFiniteSnapshot(t *testing.T) {
 }
 
 func TestTransportRuntimeMetricsRejectUnboundedLabels(t *testing.T) {
-	store := NewBusObservabilityStore(DefaultConfig())
+	store := newHostAssertionStore(DefaultConfig())
 	store.DeclareTransportRuntime(declaredRuntimeProtocol)
 	store.SetTransportRuntimeStatus(TransportRuntimeStatus{
 		Protocol: TransportRuntimeProtocolModbusTCP,
@@ -96,7 +96,7 @@ func TestTransportRuntimeMetricsRejectUnboundedLabels(t *testing.T) {
 }
 
 func TestTransportRuntimeMetricsScrapeIsStableDuringLifecycleReplacement(t *testing.T) {
-	store := NewBusObservabilityStore(DefaultConfig())
+	store := newHostAssertionStore(DefaultConfig())
 	store.DeclareTransportRuntime(declaredRuntimeProtocol)
 	statuses := []TransportRuntimeStatus{
 		{Protocol: declaredRuntimeProtocol, State: TransportRuntimeStateStarting, Reason: TransportRuntimeReasonNone, Outcome: TransportRuntimeOutcomePending},
@@ -121,7 +121,7 @@ func TestTransportRuntimeMetricsScrapeIsStableDuringLifecycleReplacement(t *test
 }
 
 func TestTransportRuntimeMetricsRejectsStaleDeclaredLifecycleRevision(t *testing.T) {
-	store := NewBusObservabilityStore(DefaultConfig())
+	store := newHostAssertionStore(DefaultConfig())
 	store.DeclareTransportRuntime(declaredRuntimeProtocol)
 	store.SetTransportRuntimeStatus(TransportRuntimeStatus{Protocol: declaredRuntimeProtocol, State: TransportRuntimeStateReady, Reason: TransportRuntimeReasonNone, Outcome: TransportRuntimeOutcomeAvailable, Revision: 2})
 	store.SetTransportRuntimeStatus(TransportRuntimeStatus{Protocol: declaredRuntimeProtocol, State: TransportRuntimeStateDegraded, Reason: TransportRuntimeReasonStartupFailed, Outcome: TransportRuntimeOutcomeUnavailable, Revision: 1})
@@ -132,7 +132,7 @@ func TestTransportRuntimeMetricsRejectsStaleDeclaredLifecycleRevision(t *testing
 }
 
 func TestTransportRuntimeMetricsAcceptsNewerInvalidDeclaredRevisionAsUnknown(t *testing.T) {
-	store := NewBusObservabilityStore(DefaultConfig())
+	store := newHostAssertionStore(DefaultConfig())
 	store.DeclareTransportRuntime(declaredRuntimeProtocol)
 	store.SetTransportRuntimeStatus(TransportRuntimeStatus{Protocol: declaredRuntimeProtocol, State: TransportRuntimeStateReady, Reason: TransportRuntimeReasonNone, Outcome: TransportRuntimeOutcomeAvailable, Revision: 1})
 	store.SetTransportRuntimeStatus(TransportRuntimeStatus{Protocol: declaredRuntimeProtocol, State: TransportRuntimeState("invalid"), Reason: "invalid", Outcome: TransportRuntimeOutcomeAvailable, Revision: 2})

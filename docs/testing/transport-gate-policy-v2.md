@@ -1,8 +1,19 @@
 # Transport gate policy v2 (AdapterMux conformance matrix)
 
-Status: applied. This page is deliverable (d) of
+Status: retired in this repository. The AdapterMux, the matrix runner and the
+eBUS part of the transport gate left the gateway with
+[#1804](https://github.com/Project-Helianthus/helianthus-gateway/issues/1804);
+`helianthus-ebusgo` owns the AdapterMux and has its own transport gate. The
+gateway's
+[scripts/transport_gate.sh](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/scripts/transport_gate.sh)
+keeps only the offline Modbus RTU part, reads no report and has no owner
+override, and the passive smoke gate is removed. The rest of this page records
+the policy as it was applied. Its report form stays the `adaptermux-v2` form of
+the [hardware acceptance catalog](hardware-acceptance-catalog.md).
+
+This page is deliverable (d) of
 [#1378](https://github.com/Project-Helianthus/helianthus-gateway/issues/1378).
-The transport gate checks the AdapterMux conformance matrix
+The transport gate checked the AdapterMux conformance matrix
 ([M7-adaptermux-conformance-matrix.md](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/matrix/M7-adaptermux-conformance-matrix.md)):
 `TRANSPORT_MATRIX_REPORT` points at an `adaptermux-v2` index, checked by the
 rules of §4 in
@@ -14,7 +25,7 @@ session's `adaptermux-v2` report exists.
 
 ## 1. When this policy takes force
 
-The policy is in force.
+The policy was in force until the retirement stated above.
 [#1544](https://github.com/Project-Helianthus/helianthus-gateway/issues/1544)
 states the switch condition in its correction criterion: the switch does
 not wait for a run of the old form, the keepers of T01–T08 are the cells the
@@ -54,7 +65,7 @@ hardware waiver is implied either way.
   points at an `adaptermux-v2` index. A `full88` report is rejected by the suite
   check of §4 instead of by a second variable.
 - The passive smoke gate's trigger path list
-  ([scripts/passive_smoke_gate.sh](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/scripts/passive_smoke_gate.sh)),
+  (`scripts/passive_smoke_gate.sh`),
   the report variable `PASSIVE_SMOKE_REPORT`, and the override variable names
   `PASSIVE_SMOKE_GATE_OWNER_OVERRIDE` and `PASSIVE_SMOKE_GATE_OWNER_REASON`.
 
@@ -86,8 +97,8 @@ separate change.
 | same file, messages and comments naming the old matrix | "TRANSPORT_MATRIX_REPORT is required for eBUS transport/protocol changes", "expected 88 cases", "require current M6a T01..T88 evidence" (B503 classifier comment), "Keep the 88-case transport gate" (SemReg comment), "an unrelated 88-case transport report" (main loop comment) | name the `adaptermux-v2` matrix; a `full88` report is rejected with a message that names the new form; no behavior change in the classifiers |
 | [scripts/transport_gate_test.py](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/scripts/transport_gate_test.py) | 88-case report fixtures | `adaptermux-v2` fixtures, with negative cases for: wrong suite, the retired form, wrong inventory version, unknown or missing case, duplicate case, `planned` outside PL-01/PL-02/PL-03/PL-04, a cell in a category the gate does not accept, `uart_direct_hardware_absent` on a non-UART cell, `xfail` outside XF-01, `xpass`, unexpected `fail`, missing setup, two hardware setups within one transport |
 | [AGENTS.md](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/AGENTS.md), "Gates and validation" | "require the applicable T01..T88 result"; the override "covers only the physical requirements (the eBUS `TRANSPORT_MATRIX_REPORT` T01..T88 check and the AD01..AD12 block)" | "require the applicable AdapterMux conformance matrix (`adaptermux-v2`) result"; the override covers the eBUS `TRANSPORT_MATRIX_REPORT` `adaptermux-v2` check, AD cells included |
-| [cmd/matrix-runner/README.md](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/matrix-runner/README.md), suite table | `full88` "still the gate's report form"; `adaptermux-v2` "not yet the gate's form" | `adaptermux-v2` is the gate's report form; `full88` is historical |
-| [internal/matrix/topology.go](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/internal/matrix/topology.go), [internal/matrix/runner.go](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/internal/matrix/runner.go), [cmd/matrix-runner/main.go](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/matrix-runner/main.go) | suites `full88` (default) and `passive`; `adaptermux-v2` added by the implementation ticket | unchanged by the switch: `full88` stays the runner's default flag value and stays generable to reproduce historical reports until the proxy repository is archived; the gate accepts only `adaptermux-v2` |
+| `cmd/matrix-runner/README.md`, suite table | `full88` "still the gate's report form"; `adaptermux-v2` "not yet the gate's form" | `adaptermux-v2` is the gate's report form; `full88` is historical |
+| `internal/matrix/topology.go`, `internal/matrix/runner.go`, `cmd/matrix-runner/main.go` | suites `full88` (default) and `passive`; `adaptermux-v2` added by the implementation ticket | unchanged by the switch: `full88` stays the runner's default flag value and stays generable to reproduce historical reports until the proxy repository is archived; the gate accepts only `adaptermux-v2` |
 | [docs/testing/consolidated-candidate-handoff.md](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/testing/consolidated-candidate-handoff.md) | range rows T01–T04, T05–T08, T09–T24, T25–T88, PX01–PX12; rows AD01–AD12 | to change with the next session's hand-off: one row per axis-1 transport and family (AD, PX, CX), the compatibility block, AD11 marked retired; the session section names one report |
 | operator ship wrappers `ship_ticket.zsh` and `ship_fix.zsh` (outside this repository) | export `TRANSPORT_GATE_OWNER_OVERRIDE=OVERRIDE_TRANSPORT_GATE_BY_OWNER` with `TRANSPORT_GATE_OWNER_REASON="T01..T88/AD01..AD12 deferred to the consolidated 0.7 candidate hardware session (gateway #1099); offline gates and exact-HEAD reviews required; no live writes"`; never set `TRANSPORT_MATRIX_REPORT` | either pass `TRANSPORT_MATRIX_REPORT` with an `adaptermux-v2` report covering the change, or export the same two override variables with a reason that names the `adaptermux-v2` cells in scope (transport × invariant family) and the tracking issue of the consolidated session. A reason that cites #1099 is invalid once #1099 is closed. |
 

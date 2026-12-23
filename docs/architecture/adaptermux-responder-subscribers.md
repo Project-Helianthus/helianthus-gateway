@@ -2,9 +2,11 @@
 
 Status: design for
 [#991](https://github.com/Project-Helianthus/helianthus-gateway/issues/991).
-No code implements it yet. Every rule below is a software decision for the
-implementation slices listed at the end; none of it is a protocol fact or a
-hardware qualification. Wire timing of the responder path is **Unknown**.
+The AdapterMux now lives in the `adaptermux` package of `helianthus-ebusgo`;
+the paths below are those of the gateway tree the design was written against.
+Every rule below is a software decision for the implementation slices listed at
+the end; none of it is a protocol fact or a hardware qualification. Wire timing
+of the responder path is **Unknown**.
 
 ## Purpose
 

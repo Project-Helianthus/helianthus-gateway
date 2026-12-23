@@ -22,12 +22,6 @@ const (
 	ObserveFirstFeatureFlagNormalizationReasonConfigRequiresInvalidation ObserveFirstFeatureFlagNormalizationReason = "config_requires_invalidation"
 )
 
-var observeFirstExternalWritePolicies = []ObserveFirstExternalWritePolicy{
-	ObserveFirstExternalWritePolicyInvalidateOnly,
-	ObserveFirstExternalWritePolicyRecordOnly,
-	ObserveFirstExternalWritePolicyRecordAndInvalidate,
-}
-
 var observeFirstFeatureFlagNormalizationReasons = []ObserveFirstFeatureFlagNormalizationReason{
 	ObserveFirstFeatureFlagNormalizationReasonMasterOffClamp,
 	ObserveFirstFeatureFlagNormalizationReasonConfigRequiresState,

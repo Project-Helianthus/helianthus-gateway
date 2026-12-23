@@ -56,7 +56,6 @@ type gatewayAPIComposition struct {
 
 	startupSelection   startupSourceSelection
 	busObservability   *ebusgateway.BusObservabilityStore
-	deduplicator       *ebusgateway.ActivePassiveDeduplicator
 	stopTransportWatch func()
 
 	builder                *graphql.Builder
@@ -216,7 +215,7 @@ func (api *gatewayAPIComposition) serve(retained *retainedEBusConsumers) error {
 	if err != nil {
 		return err
 	}
-	cfg, busObservability, deduplicator := api.cfg, api.busObservability, api.deduplicator
+	cfg, busObservability := api.cfg, api.busObservability
 	stopTransportWatch := api.stopTransportWatch
 	consumerShutdown := gatewayConsumerShutdown{
 		stopTransportWatch: stopTransportWatch,
@@ -229,12 +228,6 @@ func (api *gatewayAPIComposition) serve(retained *retainedEBusConsumers) error {
 			}
 			return nil
 		},
-	}
-	if deduplicator != nil {
-		consumerShutdown.deduplicator = deduplicator
-	}
-	if busObservability != nil {
-		consumerShutdown.busObservability = busObservability
 	}
 	if advertiser != nil {
 		consumerShutdown.advertiser = advertiser

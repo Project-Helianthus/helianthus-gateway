@@ -35,7 +35,6 @@ SELF_TEST_ALLOWLIST = {
     pathlib.Path("source_selection_m4_test.go"),
     pathlib.Path("scripts/source_selection_m4_gate.py"),
     pathlib.Path("scripts/transport_gate.sh"),
-    pathlib.Path("scripts/passive_smoke_gate.sh"),
     pathlib.Path("docs/transport-gate-evidence/2026-04-25-adapter-direct-enh.yaml"),
 }
 
@@ -157,10 +156,6 @@ RETAINED_PUBLIC = {
     pathlib.Path("cmd/gateway/main_test.go"): {
         "source-addr": "CLI compatibility tests document retained explicit source config input",
         "-source-addr": "CLI compatibility tests document retained explicit source config input",
-    },
-    pathlib.Path("scripts/passive_matrix_case_ha.sh"): {
-        "source-addr": "HA matrix script passes auto so current gateway selects/validates the source",
-        "-source-addr": "HA matrix script passes auto so current gateway selects/validates the source",
     },
 }
 

@@ -1188,7 +1188,7 @@ func (reconstructor *PassiveTransactionReconstructor) handleACKSymbolLocked(even
 		reconstructor.state.ackCorrelation = m2aRequestACKCorrelation(symbol)
 		events = append(events, reconstructor.abandonLocked(PassiveAbandonReasonNACK, observedAt, ebuserrors.ErrNACK, symbol, wasEscaped))
 		// P6 — after a request-phase NACK the eBUS spec (AM2 in
-		// internal/adaptermux/wire_phase.go:185-198) permits the
+		// adaptermux/wire_phase.go:185-198) permits the
 		// initiator to retransmit the request immediately without a
 		// SYN gap or re-arbitration. The retry's source byte follows
 		// the NACK directly, so we must keep the Layer 1 inter-frame

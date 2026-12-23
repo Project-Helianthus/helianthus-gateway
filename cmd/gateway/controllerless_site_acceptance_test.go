@@ -786,10 +786,7 @@ func controllerlessStartupBlocks(t *testing.T, ctx context.Context, owner *contr
 	t.Helper()
 	cfg := ebusgateway.DefaultConfig()
 	cfg.BroadcastListen = true
-	store := ebusgateway.NewBusObservabilityStore(cfg)
-	if store == nil {
-		t.Fatal("NewBusObservabilityStore() = nil")
-	}
+	store := newSyntheticHostStore(cfg)
 	store.SetStartupSurfaceProvider(func() *ebusgateway.BusObservabilityStartup { return semanticStartupSurface(owner.provider) })
 
 	handler := newBusViewHandler(t, owner.host, newGraphQLBusObservabilityProvider(store))

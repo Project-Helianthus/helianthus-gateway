@@ -72,7 +72,7 @@ func TestNativePointRouteComposedScrape(t *testing.T) {
 		t.Fatalf("runtime carries %d injected domains and %d prebuilt observations; want none", len(metrics.domains), len(metrics.native))
 	}
 	before := gatewayMetricStoreBytes(t, directory)
-	handler := newGatewayMetricsHandler(ebusgateway.NewBusObservabilityStore(ebusgateway.DefaultConfig()), metrics)
+	handler := newGatewayMetricsHandler(newSyntheticHostStore(ebusgateway.DefaultConfig()), metrics)
 	body := m38Scrape(t, handler)
 	if gatewayMetricStoreBytes(t, directory) != before {
 		t.Fatal("scrape wrote the metric store")

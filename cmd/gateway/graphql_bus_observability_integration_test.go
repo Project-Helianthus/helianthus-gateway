@@ -26,10 +26,7 @@ func TestGraphQLBusObservabilityProviderAdapter_ParityWithMCPAdapter(t *testing.
 	cfg.TransportConfig.Protocol = ebusgateway.TransportENS
 	cfg.SemanticStateInterval = 7 * time.Minute
 
-	store := ebusgateway.NewBusObservabilityStore(cfg)
-	if store == nil {
-		t.Fatal("NewBusObservabilityStore() = nil")
-	}
+	store, bus := newSyntheticBusStore(cfg)
 	startupAt := time.Date(2026, time.March, 12, 17, 45, 0, 0, time.UTC)
 	store.SetStartupSurfaceProvider(func() *ebusgateway.BusObservabilityStartup {
 		return &ebusgateway.BusObservabilityStartup{
@@ -41,23 +38,11 @@ func TestGraphQLBusObservabilityProviderAdapter_ParityWithMCPAdapter(t *testing.
 	})
 	store.RecordBusAdmissionTransition("active", 0x7F, 0x08, "active_probe_passed")
 
-	if err := store.OnBusEvent(protocol.BusEvent{
-		Kind: protocol.BusEventAttemptComplete,
-		Request: protocol.Frame{
-			Source:    0x08,
-			Target:    0x15,
-			Primary:   0xB5,
-			Secondary: 0x09,
-			Data:      []byte{0x03},
-		},
-		HasRequest: true,
-	}); err != nil {
-		t.Fatalf("OnBusEvent error = %v", err)
-	}
+	bus.attempt(testPassiveTransactionEvent(time.Now().UTC(), 0x08, 0x15, 0xB5, 0x09))
 
 	base := time.Date(2026, time.March, 12, 18, 0, 0, 0, time.UTC)
-	store.OnPassiveClassifiedEvent(testPassiveTransactionEvent(base.Add(10*time.Second), 0x10, 0x08, 0xB5, 0x24))
-	store.OnPassiveClassifiedEvent(testPassiveTransactionEvent(base.Add(20*time.Second), 0x10, 0x08, 0xB5, 0x24))
+	bus.observe(testPassiveTransactionEvent(base.Add(10*time.Second), 0x10, 0x08, 0xB5, 0x24))
+	bus.observe(testPassiveTransactionEvent(base.Add(20*time.Second), 0x10, 0x08, 0xB5, 0x24))
 
 	got := graphQLSnapshotToMCPShape(t, newGraphQLBusObservabilityProvider(store).Snapshot())
 	want := newMCPBusObservabilityProvider(store).Snapshot()
@@ -107,7 +92,7 @@ func TestRun_WiresBusObservabilityIntoGraphQLQueries(t *testing.T) {
 	defer cancel()
 
 	startHTTPServerFn = func(_ context.Context, cfg ebusgateway.Config, builder *graphql.Builder, hub *graphql.BroadcastHub, semanticProvider graphql.SemanticProvider, scheduleWriter mcp.ScheduleWriter, _ mcp.ConfigWriter, busObservability *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
-		if busObservability == nil || !busObservability.HasOwnedBusSource() {
+		if busObservability == nil {
 			t.Fatal("control plane did not receive the instance-owned collector")
 		}
 		if err := listener.SetDeadline(time.Now().Add(scriptBound)); err != nil {

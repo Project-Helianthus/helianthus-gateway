@@ -170,7 +170,7 @@ func busParityCompare(name string, mcpValue, graphqlValue any) error {
 	return nil
 }
 
-// The runtime store rejects response-less attempts. Use a provider snapshot to
+// The bus owner rejects response-less attempts. Use a provider snapshot to
 // exercise retained rows with absent response bytes at the dispatch boundary.
 type busParityMCPIdentificationFixture struct {
 	mcp.IdentificationEvidenceSnapshot
@@ -235,14 +235,14 @@ func TestBusGraphQLParityRetainedEvidence(t *testing.T) {
 				})
 			case "refused_identification":
 				// A failed attempt must not replace successful exchanges or their capture times.
-				retained, _ := store.OwnedIdentificationEvidence()
+				retained := store.IdentificationEvidence()
 				site.identify(t, ctx, func(byte) []byte { return nil }, 0x50)
-				if held, _ := store.OwnedIdentificationEvidence(); !reflect.DeepEqual(retained, held) {
+				if held := store.IdentificationEvidence(); !reflect.DeepEqual(retained, held) {
 					t.Fatal("failed acquisition replaced retained evidence")
 				}
 			}
 			busBefore := store.Snapshot()
-			evidenceBefore, _ := store.OwnedIdentificationEvidence()
+			evidenceBefore := store.IdentificationEvidence()
 			wantMessages, wantSeries, wantEvidence := 0, 0, 0
 			if state != "empty" {
 				wantMessages, wantSeries, wantEvidence = 4, 2, 2
@@ -312,7 +312,7 @@ func TestBusGraphQLParityRetainedEvidence(t *testing.T) {
 				}
 			}
 			busAfter := store.Snapshot()
-			evidenceAfter, _ := store.OwnedIdentificationEvidence()
+			evidenceAfter := store.IdentificationEvidence()
 			after, _ := json.Marshal([]any{busAfter.Messages, busAfter.Periodicity, busAfter.Summary.LastUpdatedAt, evidenceAfter})
 			if string(before) != string(after) {
 				t.Fatal("read changed retained native evidence")

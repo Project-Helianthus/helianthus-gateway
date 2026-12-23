@@ -79,8 +79,7 @@ func newOwnedBusSite(t *testing.T, ctx context.Context) *ownedBusSite {
 
 	observer := cfg.BusConfig.Observer
 	store := newOwnedHeatingObservability(cfg, heatingFactory())
-	if !store.HasOwnedBusSource() || store.EvidenceBuffer() != nil ||
-		cfg.BusConfig.Observer != observer || cfg.WatchEfficiencyObserver != nil {
+	if store == nil || cfg.BusConfig.Observer != observer {
 		t.Fatal("owned composition installed a gateway observer")
 	}
 	site.store = store
@@ -116,8 +115,7 @@ func newOwnedBusSite(t *testing.T, ctx context.Context) *ownedBusSite {
 func (site *ownedBusSite) identify(t *testing.T, ctx context.Context, reply func(address byte) []byte, addresses ...byte) {
 	t.Helper()
 	held := func() int {
-		evidence, _ := site.store.OwnedIdentificationEvidence()
-		return len(evidence.Exchanges)
+		return len(site.store.IdentificationEvidence().Exchanges)
 	}
 	want := held()
 	for _, address := range addresses {
@@ -178,14 +176,13 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 	site := newOwnedBusSite(t, ctx)
 	cfg, host, store, active, factory := site.cfg, site.host, site.store, site.active, heatingFactory()
 
-	// The former collector is an independent reference for the same input.
-	referenceCfg := cfg
-	reference, _ := newReferenceCollector(t, &referenceCfg)
+	// The synthetic bus is an independent reference for the same input.
+	reference, referenceBus := newSyntheticBusStore(cfg)
 	separateEvidence := identificationEvidenceFixture(t)
 	mcpProvider := newMCPBusObservabilityProvider(store)
 	graphProvider := newGraphQLBusObservabilityProvider(store)
 	identity := graphProvider.(graphql.IdentificationEvidenceProvider)
-	if empty := identity.IdentificationEvidence(); len(empty.Exchanges) != 0 || empty.SessionID == separateEvidence.Snapshot().SessionID {
+	if empty := identity.IdentificationEvidence(); len(empty.Exchanges) != 0 || empty.SessionID == separateEvidence.SessionID {
 		t.Fatal("empty owned evidence read used another collector")
 	}
 
@@ -200,7 +197,7 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 
 	reply := ownedFixtureIdentity(0x15)
 	site.identify(t, ctx, ownedFixtureIdentity, 0x15)
-	evidence, _ := store.OwnedIdentificationEvidence()
+	evidence := store.IdentificationEvidence()
 	expectOwnedBusDocument(t, "identification", evidence, factory.BusIdentificationEvidence)
 	exchange := evidence.Exchanges[0]
 	if exchange.Address != 0x15 || exchange.SessionID != evidence.SessionID || exchange.Sequence != 1 ||
@@ -215,7 +212,7 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 	writePassive := func(command [2]byte) {
 		t.Helper()
 		site.writePassive(t, command)
-		reference.OnPassiveClassifiedEvent(testPassiveTransactionEvent(time.Now(), 0x10, 0x08, command[0], command[1]))
+		referenceBus.observe(testPassiveTransactionEvent(time.Now(), 0x10, 0x08, command[0], command[1]))
 	}
 	for _, command := range [][2]byte{{7, 4}, {7, 5}, {7, 4}, {0xb5, 9}, {0xb5, 0x16}, {0xb5, 0x24}, {0xb5, 0x55}} {
 		writePassive(command)
@@ -342,7 +339,7 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 		countOwnedPassiveMessages(snapshot.Messages), len(snapshot.Periodicity), snapshot.Summary.SpecimenFamilies, len(evidence.Exchanges))
 }
 
-// expectReferenceObservations compares what the owner and the former collector
+// expectReferenceObservations compares what the owner and the synthetic bus
 // retained from the same passive input. Their receipt times differ.
 func expectReferenceObservations(t *testing.T, reference, store *gatewaycore.BusObservabilityStore) {
 	t.Helper()
@@ -404,7 +401,6 @@ func checkMixedRequests(t *testing.T, ctx context.Context, host *gatewayHost, ow
 	t.Helper()
 	source := &mixedRequestSource{OwnedBusReadSource: owner}
 	store := gatewaycore.NewOwnedBusObservabilityStore(cfg, source, heatingInstanceKey)
-	t.Cleanup(func() { _ = store.Close() })
 	handler := newBusViewHandler(t, host, newGraphQLBusObservabilityProvider(store))
 	// The host state differs from what the instance reports about itself.
 	at := time.Unix(1, 0).UTC()
@@ -551,7 +547,7 @@ func checkOwnedNamespaceAndWithdrawal(t *testing.T, ctx context.Context, host *g
 		t.Fatal(err)
 	}
 	waitForGatewayHostState(t, ctx, host, heatingRef, life.ObservedStopped)
-	if evidence, owned := store.OwnedIdentificationEvidence(); !owned || evidence.SessionID != "" || len(evidence.Exchanges) != 0 {
+	if evidence := store.IdentificationEvidence(); evidence.SessionID != "" || len(evidence.Exchanges) != 0 {
 		t.Fatalf("the store retained the stopped instance evidence: %+v", evidence)
 	}
 	for _, root := range roots {
