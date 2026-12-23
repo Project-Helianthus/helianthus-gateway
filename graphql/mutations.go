@@ -318,7 +318,6 @@ func NewInvokeHandler(builder *Builder, registry InvokeRegistry, invoker Invoker
 		if composed.QueryType().Fields()[view] != nil {
 			captureBusViewRequest(composed.QueryType(), view)
 		}
-		captureBusViewRequest(composed.QueryType(), view)
 		if provider, ok := builder.semanticProvider().(interface{ EnergyReferenceTime() time.Time }); ok {
 			ctx = WithEnergyReadReference(ctx, provider.EnergyReferenceTime())
 		}

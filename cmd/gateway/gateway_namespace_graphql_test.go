@@ -96,26 +96,26 @@ type namespaceSite struct {
 	setZoneTemperature func(float64)
 }
 
-func newNamespaceSite(wire connectedCountingWire) namespaceSite {
-	site := wire.site
+func newNamespaceSite(wire namespaceWire) namespaceSite {
+	site, programs := wire.site, wire.programs
 	return namespaceSite{
 		snapshot: func() []any {
 			site.mu.Lock()
 			defer site.mu.Unlock()
-			return []any{copiedValues(site.b524), copiedValues(site.b509), copiedValues(site.slots), copiedValues(site.timers)}
+			return []any{copiedValues(site.b524), copiedValues(site.b509), copiedValues(programs.counts), copiedValues(programs.slots)}
 		},
 		restore: func(values []any) {
 			site.mu.Lock()
 			defer site.mu.Unlock()
 			restoreValues(site.b524, values[0])
 			restoreValues(site.b509, values[1])
-			restoreValues(site.slots, values[2])
-			restoreValues(site.timers, values[3])
+			restoreValues(programs.counts, values[2])
+			restoreValues(programs.slots, values[3])
 		},
 		setZoneTemperature: func(value float64) {
 			site.mu.Lock()
 			defer site.mu.Unlock()
-			site.local(localZones.group, 0, zone_current_temp, vpF32(value))
+			site.local(0x03, 0, 0x000F, siteF32(value))
 		},
 	}
 }
@@ -133,10 +133,68 @@ func restoreValues[K comparable](values map[K][]byte, held any) {
 	maps.Copy(values, copiedValues(held.(map[K][]byte)))
 }
 
+// namespacePrograms holds the time programs that the synthetic installation does
+// not have: two zones and the hot water. A program is named by its zone and kind.
+// The mutex of the installation guards the values.
+type namespacePrograms struct {
+	counts map[[2]byte][]byte // slots of each weekday
+	slots  map[[4]byte][]byte // by program, weekday and slot
+}
+
+func newNamespacePrograms() *namespacePrograms {
+	programs := &namespacePrograms{counts: map[[2]byte][]byte{}, slots: map[[4]byte][]byte{}}
+	for _, program := range [][2]byte{{0, 0}, {1, 0}, {0xFF, 2}} {
+		programs.counts[program] = []byte{1, 1, 1, 1, 1, 1, 1, 0}
+		temperature := siteU16(200)
+		if program[1] != 0 {
+			temperature = []byte{0xFF, 0xFF}
+		}
+		for weekday := range byte(7) {
+			programs.slots[[4]byte{program[0], program[1], weekday, 0}] = append([]byte{6, 0, 22, 0}, temperature...)
+		}
+	}
+	return programs
+}
+
+// respond answers a read with the stored program and stores the slot of a write.
+func (programs *namespacePrograms) respond(data []byte) []byte {
+	unavailable := []byte{0x03, 0, 0, 0, 0, 0, 0, 0, 0}
+	if len(data) < 3 {
+		return unavailable
+	}
+	program := [2]byte{data[1], data[2]}
+	counts, known := programs.counts[program]
+	if !known {
+		return unavailable
+	}
+	switch {
+	case data[0] == 0xA3: // limits: slots, resolution, duration, temperatures
+		if program[1] != 0 {
+			return []byte{0, 3, 10, 10, 0, 0, 5, 30, 0}
+		}
+		return []byte{0, 3, 10, 10, 1, 1, 5, 30, 0}
+	case data[0] == 0xA4:
+		return append([]byte{0}, counts...)
+	case data[0] == 0xA5 && len(data) >= 5:
+		if slot, ok := programs.slots[[4]byte{program[0], program[1], data[3], data[4]}]; ok {
+			return append([]byte{0}, slot...)
+		}
+	case data[0] == 0xA6 && len(data) >= 12 && int(data[3]) < len(counts):
+		programs.slots[[4]byte{program[0], program[1], data[3], data[4]}] = slices.Clone(data[6:12])
+		counts[data[3]] = data[5]
+		return []byte{0}
+	}
+	return unavailable
+}
+
 // namespaceWire answers a register read with the reply kind, group and register
 // in front of the value. The router's decoder accepts only this header; the
-// synthetic installation puts the instance before the group.
-type namespaceWire struct{ connectedCountingWire }
+// synthetic installation puts the instance before the group. It also answers the
+// time programs.
+type namespaceWire struct {
+	connectedCountingWire
+	programs *namespacePrograms
+}
 
 func (wire namespaceWire) Write(payload []byte) (int, error) {
 	wire.mu.Lock()
@@ -145,12 +203,22 @@ func (wire namespaceWire) Write(payload []byte) (int, error) {
 		echoed := len(wire.pending)
 		wire.feed(symbol)
 		telegram := wire.telegram
-		if len(wire.pending) == echoed || telegram[2] != 0xB5 || telegram[3] != 0x24 || telegram[6] != 0 {
+		if len(wire.pending) == echoed || telegram[2] != 0xB5 {
 			continue
 		}
 		selector := telegram[5 : len(telegram)-1]
+		if telegram[3] == 0x55 {
+			wire.site.mu.Lock()
+			reply := wire.programs.respond(selector)
+			wire.site.mu.Unlock()
+			wire.pending = append(wire.pending[:echoed], connectedResponseSymbols(reply)...)
+			continue
+		}
+		if telegram[3] != 0x24 || telegram[6] != 0 {
+			continue
+		}
 		wire.site.mu.Lock()
-		reply, _ := wire.site.respondB524(selector)
+		reply := wire.site.respondGrouped(selector)
 		wire.site.mu.Unlock()
 		if len(reply) > 5 {
 			reply = append([]byte{reply[0], selector[2], selector[4], selector[5]}, reply[5:]...)
@@ -222,7 +290,7 @@ func newNamespaceHost(t *testing.T) *namespaceHost {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	t.Cleanup(cancel)
-	wire := namespaceWire{newConnectedPublicationWire()}
+	wire := namespaceWire{newConnectedPublicationWire(), newNamespacePrograms()}
 	endpoint := newScriptedEndpoint(t, false)
 	endpoint.mu.Lock()
 	endpoint.busReply = wire.serve
@@ -239,7 +307,7 @@ func newNamespaceHost(t *testing.T) *namespaceHost {
 	t.Cleanup(func() { activeHeatingFactory = previous })
 	factory := heatingFactory()
 	h := &namespaceHost{
-		ctx: ctx, site: newNamespaceSite(wire.connectedCountingWire), companion: resolveStartupScanSourceConfig(cfg).StartupCompanionTarget,
+		ctx: ctx, site: newNamespaceSite(wire), companion: cfg.StartupCompanionTarget,
 		stepped: make(chan connectedRefresh, 1), peer: namespacePeer{ticks: make(chan string)},
 	}
 	// Each read of the driver's clock is a second later, so that a step reads the
@@ -260,7 +328,7 @@ func newNamespaceHost(t *testing.T) *namespaceHost {
 		}
 	})
 	// The handlers read the registry and router of the admitted generation.
-	readers := readersForGateway(nil, &adapterInstanceStatus{
+	readers := heatingReaders(&adapterInstanceStatus{
 		key: heatingInstanceKey, factory: heatingStatusFactory{factory}, hostState: host.heatingObservedState, readAdmission: h.admission.current.Load,
 	})
 	builder := graphql.NewBuilder(readerSnapshots(readers.registry, mcp.Registry.IterateSnapshots), nil)
