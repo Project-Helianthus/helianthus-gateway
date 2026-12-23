@@ -42,9 +42,8 @@ func TestSunSpecProducerQualifiesExactObservedFroniusChainThroughRegistry(t *tes
 	}
 	if result.CapabilityID != sunspec.ThreePhaseMonitoringCapabilityID ||
 		result.CapabilityReason != sunspec.CapabilityReasonAdmitted ||
-		result.FlavorID != fronius.SunSpecFroniusObservedFlavorID ||
-		result.FlavorReason != fronius.SunSpecFroniusFlavorReasonMatched {
-		t.Fatalf("registry decisions = %#v; want exact capability and flavor match", result)
+		result.SupportReason != fronius.SunSpecFroniusReasonMatched {
+		t.Fatalf("registry decisions = %#v; want capability admission and Fronius support", result)
 	}
 	if got := sunSpecWireKeys(result.Chain.Occurrences()); !reflect.DeepEqual(got, []sunspec.WireKey{
 		{ModelID: 1, ModelLength: 65}, {ModelID: 113, ModelLength: 60},
@@ -100,9 +99,8 @@ func TestSunSpecProducerQualifiesExactObservedFroniusControlsChainThroughRegistr
 	}
 	if result.CapabilityID != sunspec.ThreePhaseMonitoringCapabilityID ||
 		result.CapabilityReason != sunspec.CapabilityReasonAdmitted ||
-		result.FlavorID != fronius.SunSpecFroniusObservedFlavorV11ID ||
-		result.FlavorReason != fronius.SunSpecFroniusFlavorReasonMatched {
-		t.Fatalf("registry decisions = %#v; want exact capability and V1.1 flavor match", result)
+		result.SupportReason != fronius.SunSpecFroniusReasonMatched {
+		t.Fatalf("registry decisions = %#v; want capability admission and Fronius support", result)
 	}
 	if got := sunSpecWireKeys(result.Chain.Occurrences()); !reflect.DeepEqual(got, []sunspec.WireKey{
 		{ModelID: 1, ModelLength: 65}, {ModelID: 113, ModelLength: 60},
@@ -441,7 +439,7 @@ func TestSunSpecQualificationRetentionRejectsUnserializableObservationWithoutSto
 	}
 }
 
-func TestSunSpecProducerReturnsNoGoForAdmittedCapabilityWithFlavorMismatch(t *testing.T) {
+func TestSunSpecProducerPublishesAdmittedFloatChain(t *testing.T) {
 	listener, _ := serveSunSpecChain(t, admittedFloatChainWords())
 	adapter, err := Start(context.Background(), integrationConfig(t, "tcp://"+listener.Addr().String()), realDialer, realFactory)
 	if err != nil {
@@ -459,22 +457,15 @@ func TestSunSpecProducerReturnsNoGoForAdmittedCapabilityWithFlavorMismatch(t *te
 	if err != nil {
 		t.Fatalf("Qualify(live float chain): %v", err)
 	}
-	// This chain is unobserved for flavors 1.0.0 and 1.1.0 (chain mismatch) and
-	// carries the firmware of neither flavor 1.2.0's tuple, so the flavors
-	// reject for different reasons and the shared FlavorReason stays empty; the
-	// per-flavor evaluations carry the detail.
-	if result.Outcome != SunSpecQualificationNoGo ||
+	if result.Outcome != SunSpecQualificationGO ||
 		result.CapabilityReason != sunspec.CapabilityReasonAdmitted ||
-		result.FlavorReason != "" ||
-		!reflect.DeepEqual(result.FlavorEvaluations, []SunSpecFlavorEvaluation{
-			{FlavorID: fronius.SunSpecFroniusObservedFlavorID, Reason: fronius.SunSpecFroniusFlavorReasonChainMismatch},
-			{FlavorID: fronius.SunSpecFroniusObservedFlavorV11ID, Reason: fronius.SunSpecFroniusFlavorReasonChainMismatch},
-			{FlavorID: fronius.SunSpecFroniusObservedFlavorV12ID, Reason: fronius.SunSpecFroniusFlavorReasonFirmwareMismatch},
-		}) ||
-		result.ObservationCount != 0 || result.SampleID != "" {
-		t.Fatalf("flavor-mismatch result = %#v; want closed NO_GO without observation", result)
+		result.SupportReason != fronius.SunSpecFroniusReasonMatched ||
+		result.ObservationCount != 1 || result.SampleID == "" {
+		t.Fatalf("admitted float chain result = %#v; want GO with one observation", result)
 	}
-	assertNoSunSpecQualificationChain(t, result)
+	if _, _, ok := adapter.SunSpecQualificationObservation(result.CapabilityID, result.SampleID); !ok {
+		t.Fatal("the published observation is not retained")
+	}
 }
 
 func TestSunSpecProducerRejectsMixedTransportGenerationWithoutPublishing(t *testing.T) {
@@ -518,8 +509,7 @@ func TestSunSpecProducerSourceDelegatesSemanticSelectionToModbusreg(t *testing.T
 	text := string(source)
 	for _, required := range []string{
 		"NewStandardSunSpecDecoderRegistry",
-		"EvaluateThreePhaseMonitoring",
-		"fronius.SelectObservedFlavor",
+		"fronius.EvaluateSunSpec",
 	} {
 		if !strings.Contains(text, required) {
 			t.Fatalf("producer does not delegate through %s", required)
@@ -529,6 +519,7 @@ func TestSunSpecProducerSourceDelegatesSemanticSelectionToModbusreg(t *testing.T
 		"sunspec.phase1",
 		"deferredSunSpecModelInRaw",
 		"EvaluateFroniusObservedFlavor(snapshot)",
+		"fronius.SelectObservedFlavor",
 		"id >= 111",
 		"id >= 120",
 		"id >= 200",

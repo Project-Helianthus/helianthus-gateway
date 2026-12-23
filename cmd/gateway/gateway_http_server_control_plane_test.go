@@ -238,7 +238,7 @@ func TestHTTPPortalBootstrapMatchesMountedCatalog(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			source := newGatewayPortalCatalogSource(nil, nil, nil, contributions)
+			source := newGatewayPortalCatalogSource(contributions)
 			registerHTTPPortalRoutes(mux, mount, portal.Options{}, source)
 			res := httptest.NewRecorder()
 			mux.ServeHTTP(res, httptest.NewRequest(http.MethodGet, mount+"/api/v1/bootstrap", nil))

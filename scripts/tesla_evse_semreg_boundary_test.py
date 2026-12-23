@@ -11,10 +11,13 @@ PRODUCTION_PATHS = (
     Path("cmd/gateway/gateway_retained_consumers.go"),
     Path("cmd/gateway/gateway_ebus_generation_owners.go"),
     Path("cmd/gateway/gateway_run_setup.go"),
-    Path("cmd/gateway/modbus_mcp_provider.go"),
+    Path("cmd/gateway/managed_sidecar_composition.go"),
     Path("cmd/gateway/m2m_graphql_runtime.go"),
 )
-OWNER = Path("cmd/gateway/tesla_hsc_retained_owner.go")
+OWNERS = (
+    Path("cmd/gateway/managed_sidecar_composition.go"),
+    Path("cmd/gateway/tesla_hsc_retained_owner.go"),
+)
 FORBIDDEN_PRODUCTION = (
     "NewTeslaGen3EVSESemanticPublication(",
     "TeslaGen3EVSESemanticEvidence{",
@@ -35,8 +38,12 @@ def main() -> int:
     ]
     if offenders:
         raise SystemExit("Tesla EVSE injection reached production composition: " + ", ".join(offenders))
-    owner = OWNER.read_text()
-    unsafe = [token for token in FORBIDDEN_OWNER if token in owner]
+    unsafe = [
+        f"{path}:{token}"
+        for path in OWNERS
+        for token in FORBIDDEN_OWNER
+        if token in path.read_text()
+    ]
     if unsafe:
         raise SystemExit("Tesla retained owner gained send or activation code: " + ", ".join(unsafe))
     return 0

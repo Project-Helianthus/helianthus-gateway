@@ -10,7 +10,9 @@ type driverInstanceView struct {
 	id           runtimecontrol.DriverID
 	service      *runtimecontrol.Service
 	declarations *declaredInstanceSnapshots
-	ref          life.Ref
+	// instances reads the other instances the host owns.
+	instances *declaredInstanceSnapshots
+	ref       life.Ref
 }
 
 func (v *driverInstanceView) ID() runtimecontrol.DriverID {
@@ -21,6 +23,11 @@ func (v *driverInstanceView) Get(id runtimecontrol.DriverID) (runtimecontrol.Dri
 	if id == v.ID() {
 		if status, ok := v.hostStatus(v.service.List().Revision); ok {
 			return status, nil
+		}
+	}
+	if v.instances != nil {
+		if ref, ok := v.instances.refs[id]; ok {
+			return v.instances.status(id, ref, v.service.List().Revision), nil
 		}
 	}
 	return v.service.Get(id)

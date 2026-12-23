@@ -883,3 +883,10 @@ func operatorHash(parts ...string) string {
 	sum := sha256.Sum256([]byte("helianthus.gateway.configuration.v1\x00" + strings.Join(parts, "\x00")))
 	return hex.EncodeToString(sum[:])
 }
+
+// publicationRelationKey orders relation keys as the kernel does: the canonical
+// definition bytes, then the two endpoints.
+func publicationRelationKey(key semreg.RelationKey) string {
+	definition, _ := semreg.CanonicalJSON(key.Definition)
+	return string(definition) + "\x00" + string(key.From) + "\x00" + string(key.To)
+}

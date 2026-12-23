@@ -676,8 +676,13 @@ func TestManagedSessionReplayDetectsDifferences(t *testing.T) {
 	if failures := baseline.failures(); len(failures) != 0 {
 		t.Fatalf("baseline differs: %v", failures)
 	}
-	if len(baseline.DeclaredAbsent) != 3 || len(baseline.Fields) != 39 || len(baseline.UnexpectedAdditions) != 0 {
-		t.Fatalf("baseline: %d fields, absent %v, unexpected %v", len(baseline.Fields), baseline.DeclaredAbsent, baseline.UnexpectedAdditions)
+	if len(baseline.Fields) != 39 {
+		t.Fatalf("baseline compared %d fields, want 39", len(baseline.Fields))
+	}
+	for _, field := range baseline.Fields {
+		if !field.Present || !field.Equal {
+			t.Errorf("baseline field %s: expected %v, observed %v (present=%t)", field.Path, field.Expected, field.Observed, field.Present)
+		}
 	}
 	for _, prefix := range fixture.ApprovedAdditionPrefixes {
 		if baseline.ApprovedAdditions[prefix] == 0 && !strings.HasSuffix(prefix, "RawBits") {
@@ -735,11 +740,6 @@ func TestManagedSessionReplayDetectsDifferences(t *testing.T) {
 			if fixture.FieldMap[path] != "Status.Revision.Family" {
 				t.Fatalf("%s maps to %q", path, fixture.FieldMap[path])
 			}
-		}
-		absent := slices.Clone(baseline.DeclaredAbsent)
-		slices.Sort(absent)
-		if got := absent; !slices.Equal(got, []string{"native_observation.unit_id", "profile", "qualified"}) {
-			t.Fatalf("declared absences = %v", got)
 		}
 		equal := 0
 		for _, field := range baseline.Fields {
@@ -816,17 +816,47 @@ func TestManagedSessionReplayDetectsDifferences(t *testing.T) {
 			t.Fatalf("absent = %v", report.UndeclaredAbsent)
 		}
 	})
-	t.Run("declared absence gains a counterpart", func(t *testing.T) {
-		grown := fixture.sample(t)
-		grown.(map[string]any)["Profile"] = "synthetic"
-		report, err := compareManagedReplay(fixture, expected, grown)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Equal(report.ClosedGaps, []string{"profile"}) {
-			t.Fatalf("closed gaps = %v", report.ClosedGaps)
-		}
-	})
+	for _, field := range []struct {
+		response string
+		donor    string
+		wrong    any
+	}{
+		{"UnitID", "native_observation.unit_id", json.Number("8")},
+		{"Profile", "profile", "other-profile"},
+		{"Qualified", "qualified", false},
+	} {
+		t.Run(field.response, func(t *testing.T) {
+			for _, mutation := range []struct {
+				name  string
+				value any
+			}{
+				{name: "missing"},
+				{name: "null"},
+				{name: "wrong", value: field.wrong},
+			} {
+				t.Run(mutation.name, func(t *testing.T) {
+					changed := fixture.sample(t).(map[string]any)
+					wantMissing := mutation.name == "missing"
+					if wantMissing {
+						delete(changed, field.response)
+					} else {
+						changed[field.response] = mutation.value
+					}
+					report, err := compareManagedReplay(fixture, expected, changed)
+					if err != nil {
+						t.Fatal(err)
+					}
+					differences := report.Mismatched
+					if wantMissing {
+						differences = report.UndeclaredAbsent
+					}
+					if !slices.Equal(differences, []string{field.donor}) || len(report.failures()) != 1 {
+						t.Fatalf("differences = %v, failures = %v", differences, report.failures())
+					}
+				})
+			}
+		})
+	}
 	t.Run("diagnostic member with no record", func(t *testing.T) {
 		for name, edit := range map[string]func(root map[string]any){
 			"Diagnostic.Outbound": func(root map[string]any) { root["Diagnostic"].(map[string]any)["Outbound"] = true },

@@ -37,6 +37,9 @@ type gatewayHostInstance struct {
 	Options   json.RawMessage
 	statusID  runtimecontrol.DriverID
 	withheld  bool
+	// asset is the configured asset of an option block. The driver takes no
+	// asset operand; a typed read accepts this name for the instance.
+	asset string
 }
 
 // gatewayHost is the process's SemReg host.
@@ -47,6 +50,10 @@ type gatewayHost struct {
 	declarations *declaredInstanceSnapshots
 }
 
+// transportMetricsSource is a driver factory that renders the transport event
+// counts of its running instances in the metrics text format.
+type transportMetricsSource interface{ TransportMetrics() string }
+
 type declaredInstanceSnapshots struct {
 	refs       map[runtimecontrol.DriverID]life.Ref
 	withheld   map[life.Ref]bool
@@ -55,12 +62,27 @@ type declaredInstanceSnapshots struct {
 	setDesired func(context.Context, life.Ref, life.Method, life.DesiredRevision) (life.DesiredView, error)
 	unmatched  []string
 	primary    *driverInstanceView
+	// transports are the factories that count native transport events.
+	transports []transportMetricsSource
+}
+
+// transportMetrics is the driver's own text, unchanged.
+func (d *declaredInstanceSnapshots) transportMetrics() string {
+	if d == nil {
+		return ""
+	}
+	var text strings.Builder
+	for _, source := range d.transports {
+		text.WriteString(source.TransportMetrics())
+	}
+	return text.String()
 }
 
 func (opened *gatewayHost) bindPrimaryInstanceView(id, hostID runtimecontrol.DriverID, service *runtimecontrol.Service) *driverInstanceView {
 	view := &driverInstanceView{id: id, service: service}
 	if opened != nil && opened.declarations != nil {
 		declarations := opened.declarations
+		view.instances = declarations
 		if ref, ok := declarations.refs[hostID]; ok {
 			view.declarations, view.ref = declarations, ref
 			declarations.primary = view
@@ -123,7 +145,9 @@ func hostInstancesFromDescriptors(descriptors []runtimecontrol.Descriptor) []gat
 }
 
 func gatewayHostConfig(statePath string, instances []gatewayHostInstance) host.Config {
-	cfg := host.Config{StateDir: gatewayRuntimeStateDir(statePath)}
+	// 4096 is the largest retained reservation the semantic kernel contract
+	// admits for one asset, so the gateway adds no limit of its own.
+	cfg := host.Config{StateDir: gatewayRuntimeStateDir(statePath), RetainedObservationCapacity: 4096}
 	for _, instance := range instances {
 		key := instance.Instance
 		if key == "" {
@@ -264,6 +288,11 @@ func openGatewayHostWithRestore(ctx context.Context, statePath string, instances
 		opened.declarations = &declaredInstanceSnapshots{
 			refs: refs, withheld: withheld, snapshot: site.Snapshot, watch: site.WatchLifecycleCatalog,
 			setDesired: site.SetDesired, unmatched: site.Unmatched(),
+		}
+		for _, factory := range factories {
+			if source, ok := factory.(transportMetricsSource); ok {
+				opened.declarations.transports = append(opened.declarations.transports, source)
+			}
 		}
 	}
 	return opened, nil

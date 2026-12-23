@@ -103,7 +103,7 @@ func assertRegisteredPeerPlan(t *testing.T, factory driver.Factory, factories []
 			t.Fatalf("plan refusal = %v, want %q", err, refusal)
 		}
 		instances, refused := configuredHostInstances([]gatewayHostInstance{peer}, nil)
-		if len(instances) != 0 || len(refused) != 1 || refused[0] != declaredHostStatusID(hostInstanceRef(peer)) {
+		if len(instances) != 0 || len(refused) != 1 || refused[0].id != declaredHostStatusID(hostInstanceRef(peer)) {
 			t.Fatalf("invalid host input yielded %d instances and %v refusals", len(instances), refused)
 		}
 		return

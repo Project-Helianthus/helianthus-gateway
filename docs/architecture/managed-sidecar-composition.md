@@ -40,10 +40,10 @@ configuration category) rather than `INTERNAL_ERROR`. The error carries no
 native text. SunSpec and Growatt BMS RS-485 keep non-retryable start errors
 and the service policy. The gateway re-issues a failed Modbus START as an
 ordinary RESTART decision (see "Modbus start retry and failed-start succession"
-below). A Growatt BMS RS-485 START that fails because its configuration is
-incomplete or its RS-485 timing is rejected reports `CONFIG_INVALID`. Every
-other Growatt BMS RS-485 and Modbus TCP start failure reports
-`PROVIDER_UNAVAILABLE`.
+below). The Modbus instances run in the driver host, which reports their
+reasons. A configuration that the driver refuses reports `CONFIG_INVALID`. A
+start failure for which the driver names no reason, such as an endpoint that
+does not answer, reports `INTERNAL_ERROR`.
 
 eeBUS classifies a native start error with the construction categories, so
 a protected-credentials failure reports `LOCAL_IDENTITY_UNAVAILABLE` and only
@@ -274,13 +274,11 @@ leaves every other instance and eBUS, eeBUS, HTTP and MCP untouched. A v2
 instance holds one connection with one request in flight. Every request of
 the instance, including retries and on-demand reads, passes one gate that
 enforces the gap after the previous completion and the settle wait after each
-connect; a wait never extends a read or attempt bound. SmartLogger and
-S-Dongle instances compose their admitted native read-only providers. EMMA
-registers withheld (`NO_ADMITTED_CHILD_PROFILE`): it lists as FAILED with
-`PROVIDER_UNAVAILABLE`, logs one categorical line and constructs, dials and
-publishes nothing. Raw reads, retained observations, the PV projection and its
-Portal panel keep addressing the v1 slot only: the v1 endpoint, or the v2
-`sunspec` entry labelled `default`. Logs carry driver IDs, never endpoints.
+connect; a wait never extends a read or attempt bound. Every configured family,
+EMMA included, reaches the driver, which decides whether it admits the
+endpoint. The gateway withholds no family. Raw reads, retained observations,
+the PV projection and its Portal panel keep addressing the v1 slot only: the v1
+endpoint, or the v2 `sunspec` entry labelled `default`. Logs carry driver IDs, never endpoints.
 The `TestH08` fixtures in `cmd/gateway` and `internal/modbusadapter` cover
 this offline; they qualify no installation.
 
@@ -288,24 +286,26 @@ this offline; they qualify no installation.
 
 A supervisor in the gateway shell re-issues the failed START of a managed
 Modbus driver. It supervises every composed Modbus TCP instance (the v1
-`modbus.sunspec` descriptor and each v2 instance) and `growatt.bms.rs485`.
-eeBUS keeps its own service policy. A disabled driver, an uncomposed driver and
-a withheld driver (including a Huawei instance withheld as
-`NO_ADMITTED_CHILD_PROFILE`) are not supervised.
+`modbus.sunspec` instance and each v2 instance, of every endpoint family) and
+`growatt.bms.rs485`. The charger and the instances of `-host-instances` are not
+supervised. eeBUS keeps its own service policy. A disabled instance, an
+instance that the driver refused and an instance that a Portal record withholds
+are not supervised.
 
 A failed START of a supervised driver that is desired `RUNNING` schedules one
 retry when its reason is `PROVIDER_UNAVAILABLE`, `DEPENDENCY_UNAVAILABLE`,
-`RUNTIME_NOT_READY` or `RETRY_EXHAUSTED` and the driver is not quarantined. The
-retry is an ordinary durable `RESTART` decision against the failed desired
+`RUNTIME_NOT_READY`, `RETRY_EXHAUSTED` or `INTERNAL_ERROR` and the driver is not
+quarantined. The host reports an endpoint that does not answer as
+`INTERNAL_ERROR`. The retry is an ordinary durable `RESTART` decision against the failed desired
 revision, fenced by that expected revision. The sidecar's start errors stay
 non-retryable at the service, so each retry is one START attempt under a new
 decision with its own budget. The backoff, the fencing, what ends a retry,
 the runtime-control view and the log line are defined in the
 [runtime/provider contract](runtime-driver-provider-contract-v1.md#automatic-start-retry-of-managed-modbus-drivers).
-`CONFIG_INVALID`, `INTERNAL_ERROR`, `CLOSE_UNCONFIRMED` and a quarantine are
-never retried. `RETRY_EXHAUSTED` caused by `CLEANUP_STALLED` is also excluded:
-unresolved semantic cleanup blocks recovery admission. A terminal decision
-refusal ends the scheduled retry rather than starting another backoff.
+`CONFIG_INVALID`, `CLOSE_UNCONFIRMED` and a quarantine are never retried. A
+`CLEANUP_STALLED` diagnostic does not stop the scheduling. Unresolved semantic
+cleanup blocks recovery admission, so the host refuses that RESTART. A terminal
+decision refusal ends the scheduled retry rather than starting another backoff.
 
 **Failed-start succession.** The executor records the lifecycle key of its
 START. A START under a different key succeeds a failed START only when all of
@@ -601,7 +601,7 @@ and native qualification; no status read opens an endpoint.
 | Growatt BMS RS-485 | Proven: production provider/open seam exists. | Existing family/revision admission and qualified native evidence remain required. | Proven: inert managed factory and generation-owned lifecycle wrapper exist. Shared service registration and generation-guarded consumer rebinding are composed. Semantic recovery remains subject to the managed-recorder boundary. No Protocol II or CAN inference. |
 | eeBUS | Proven: runtime, operator adapter and slot exist. | Existing trust, pairing and native use-case evidence remain independent of process health. | Proven: shared service registration and generation-guarded runtime, operator and capture bindings. Native qualification and semantic promotion remain separate. |
 | Huawei SmartLogger | Admitted native read-only provider composed per configured instance. | Native identity, catalog and child-profile admission remain required; physical qualification is Unknown. | One source per instance; lazily declared PV assets per admitted inverter. No cross-family fallback. |
-| Huawei EMMA | Identity-only supplied-evidence seam exists. | No admitted acquisition profile. | Withheld as a registered instance (`NO_ADMITTED_CHILD_PROFILE`); registry issue 199 remains the prerequisite. |
+| Huawei EMMA | Planned by the driver per configured instance. | Native identity and profile admission belong to the driver; physical qualification is Unknown. | One host instance per configured endpoint. The gateway does not withhold the family. |
 | Huawei S-Dongle | Admitted native read-only provider composed per configured instance. | Native same-connection identity tuple and child profile remain required; no inherited qualification. | One source per instance and one PV asset per admitted child. The native recorded-stop safeguards remain enforced. |
 | Growatt Protocol II | Typed/injected-provider contracts exist. | Separate evidence required; BMS RS-485 evidence is insufficient. | Withheld pending its own evidence and decision. |
 | OutBack | Typed/injected-provider contracts exist. | Unknown without its own accepted native evidence. | Withheld pending its own evidence and decision. |
@@ -698,8 +698,8 @@ readiness remain **Unknown**.
 ### Huawei read-only PV composition
 
 Refs [gateway issue 1363](https://github.com/Project-Helianthus/helianthus-gateway/issues/1363).
-This is the admitted SmartLogger/S-Dongle slice. EMMA acquisition remains blocked
-by [the native prerequisite](https://github.com/Project-Helianthus/helianthus-modbusreg/issues/199).
+This is the SmartLogger/S-Dongle slice. A configured EMMA endpoint also reaches
+the driver, which decides its admission; the gateway does not withhold it.
 It adds no storage, meter, control or all-family readiness claim. Storage and
 meter withholding and the per-instance Portal contribution are specified in the
 next section.
@@ -883,8 +883,8 @@ close withdraw it again as a no-op. A withdrawal before
 admission closes the lease, so a late start never reopens it. Every work
 generation of an instance uses a strictly later Portal generation, and the
 registry keeps the withdrawn generation fenced. A refused admission fails the
-START like any other startup failure. A withheld instance, such as EMMA, is
-never constructed and contributes nothing.
+START like any other startup failure. An instance that a Portal record withholds
+is never started and contributes nothing.
 
 `TestH11ComposedHuaweiPathOffline` runs one composed fixture through
 `prepareManagedSidecars` and the managed lifecycle. The fixture has synthetic

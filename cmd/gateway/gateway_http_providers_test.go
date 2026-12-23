@@ -158,7 +158,7 @@ func TestHTTPProviderCompositionAvailability(t *testing.T) {
 			}
 			var modbus mcp.ModbusV1Provider
 			if mask&4 != 0 {
-				modbus = newGatewayModbusMCPProviderWithRuntimes(nil, &growattBMSRS485ProductionProvider{}, nil)
+				modbus = batteryMCPProvider()
 			}
 			composed, err := newHTTPControlPlaneProviders(cfg, builder, graphql.NewBroadcastHub(nil), nil, modbus, bus, watch, nil, gatewayBuildInfo{ReleaseVersion: "0.7.0"}, nil, nil)
 			if err != nil {

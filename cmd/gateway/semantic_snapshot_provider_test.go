@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -17,11 +18,14 @@ import (
 	"time"
 
 	"github.com/Project-Helianthus/helianthus-ebusreg/registry"
+	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticview"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/portal"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/thermal"
 )
@@ -636,48 +640,49 @@ func TestM11WithheldEBusKeepsProcessHubReadable(t *testing.T) {
 	}
 }
 
-// Use the native Storage publication boundary, then read only through the
-// production shared provider with an injected clock.
+// Publish one storage value, then read only through the production shared
+// provider with an injected clock.
 func TestM11StorageProviderAging(t *testing.T) {
-	fake := &growattEndpointFake{words: growattBMSProductionWords(), failAt: -1, mismatch: -1, generation: 4}
-	runtime := startGrowattRuntimeWithFake(t, growattProductionConfig(), fake)
-	native, err := runtime.GrowattBMSRS485V202(context.Background())
+	hub := newTestSemanticHub(t)
+	publication := m57StoragePublication()
+	handle, err := hub.AdmitSource(semhub.Admission{Source: "source:aging-storage", Driver: string(managedGrowattID)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	evidence, ok := runtime.LastObservationEvidence()
-	if !ok {
-		t.Fatal("missing native evidence")
-	}
-	received := time.Unix(1800000000, 0)
-	evidence.ReceiptWall = received
-	evidence.ReceiptMonotonic = 7 * time.Second
-	if _, err := runtime.storage.Publish(native.Status, evidence); err != nil {
+	if err := publication.declare(hub, handle, managedGrowattID); err != nil {
 		t.Fatal(err)
 	}
-	provider := newGatewaySemanticSnapshotProvider(&gatewayRuntimeControl{hub: runtime.storage.hub})
-	before, err := runtime.storage.hub.Inspect(runtime.storage.assetID)
+	if err := publication.publish(hub, handle, m57StorageFacts(1, false)); err != nil {
+		t.Fatal(err)
+	}
+	provider := newGatewaySemanticSnapshotProvider(&gatewayRuntimeControl{hub: hub})
+	before, err := hub.Inspect(publication.asset)
 	if err != nil {
 		t.Fatal(err)
 	}
+	receivedNS, err := strconv.ParseInt(string(before.Snapshot.Facts[0].Candidates[0].Times.ReceivedAt.UnixNanoseconds), 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	received := time.Unix(0, receivedNS)
 	for _, tc := range []struct {
 		name         string
 		elapsed      time.Duration
 		freshness    semreg.Freshness
 		availability semreg.Availability
 	}{
-		{"fresh", 59 * time.Second, semreg.FreshnessFresh, semreg.AvailabilityAvailable},
-		{"fresh-boundary", 60 * time.Second, semreg.FreshnessStale, semreg.AvailabilityDegraded},
-		{"degraded", 299 * time.Second, semreg.FreshnessStale, semreg.AvailabilityDegraded},
-		{"retention-boundary", 300 * time.Second, semreg.FreshnessExpired, semreg.AvailabilityUnavailable},
-		{"expired", 301 * time.Second, semreg.FreshnessExpired, semreg.AvailabilityUnavailable},
+		{"fresh", time.Hour - time.Second, semreg.FreshnessFresh, semreg.AvailabilityAvailable},
+		{"fresh-boundary", time.Hour, semreg.FreshnessStale, semreg.AvailabilityDegraded},
+		{"degraded", 2*time.Hour - time.Second, semreg.FreshnessStale, semreg.AvailabilityDegraded},
+		{"retention-boundary", 2 * time.Hour, semreg.FreshnessExpired, semreg.AvailabilityUnavailable},
+		{"expired", 2*time.Hour + time.Second, semreg.FreshnessExpired, semreg.AvailabilityUnavailable},
 		// With serialized wall points, a forward wall step advances age too.
-		{"forward-wall-step", time.Hour, semreg.FreshnessExpired, semreg.AvailabilityUnavailable},
+		{"forward-wall-step", 24 * time.Hour, semreg.FreshnessExpired, semreg.AvailabilityUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
 			provider.now = func() time.Time { calls++; return received.Add(tc.elapsed) }
-			metadata, inputs, err := provider.Capture(context.Background(), []semreg.AssetID{runtime.storage.assetID})
+			metadata, inputs, err := provider.Capture(context.Background(), []semreg.AssetID{publication.asset})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -693,10 +698,10 @@ func TestM11StorageProviderAging(t *testing.T) {
 					t.Fatalf("fact=%+v want %s/%s", fact, tc.freshness, tc.availability)
 				}
 			}
-			if view.Assets[0].Evaluation.Context.EvaluateMonotonic.ClockEpochID != semreg.ClockEpochID(evidence.ClockEpoch) {
+			if view.Assets[0].Evaluation.Context.EvaluateMonotonic.ClockEpochID != publication.clockEpoch {
 				t.Fatal("lost publisher aging epoch")
 			}
-			againMetadata, againInputs, err := provider.Capture(context.Background(), []semreg.AssetID{runtime.storage.assetID})
+			againMetadata, againInputs, err := provider.Capture(context.Background(), []semreg.AssetID{publication.asset})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -707,11 +712,221 @@ func TestM11StorageProviderAging(t *testing.T) {
 		})
 	}
 	provider.now = func() time.Time { return received.Add(-time.Nanosecond) }
-	if _, _, err := provider.Capture(context.Background(), []semreg.AssetID{runtime.storage.assetID}); semreg.ErrorIdentifier(err) != semreg.InvalidTime {
+	if _, _, err := provider.Capture(context.Background(), []semreg.AssetID{publication.asset}); semreg.ErrorIdentifier(err) != semreg.InvalidTime {
 		t.Fatalf("backward wall step must fail closed: %v", err)
 	}
-	after, err := runtime.storage.hub.Inspect(runtime.storage.assetID)
+	after, err := hub.Inspect(publication.asset)
 	if err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatalf("read changed publication: %v", err)
+	}
+}
+
+// sharedInstanceReads composes the production HTTP providers over one opened
+// host and one process hub that holds a storage publication of its own.
+type sharedInstanceReads struct {
+	providers *httpControlPlaneProviders
+	view      func(context.Context) (semanticview.View, error)
+	hubAsset  semreg.AssetID
+}
+
+func newSharedInstanceReads(t *testing.T, bindings *managedSidecarBindings) sharedInstanceReads {
+	t.Helper()
+	hub, publication := newTestSemanticHub(t), m57StoragePublication()
+	handle, err := hub.AdmitSource(semhub.Admission{Source: "source:shared-read", Driver: "driver.shared-read"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := publication.declare(hub, handle, "driver.shared-read"); err != nil {
+		t.Fatal(err)
+	}
+	if err := publication.publish(hub, handle, m57StorageFacts(1, false)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(resetGatewayComposedSurfaces)
+	bindGatewayComposedSurfaces(bindings.host, nil)
+	_, builder, broadcast := composedSurfaceHTTPParts()
+	providers, err := newHTTPControlPlaneProviders(ebusgateway.DefaultConfig(), builder, broadcast, nil, nil, nil, nil, nil,
+		gatewayBuildInfo{ReleaseVersion: "0.0.0-fixture"}, nil, &gatewayRuntimeControl{hub: hub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var opts portal.Options
+	configureGatewayPortalSemanticRead(&opts, providers.sharedSemanticProvider)
+	return sharedInstanceReads{providers: providers, view: opts.SharedSemanticView, hubAsset: publication.asset}
+}
+
+// read returns the assets of the Portal view after it required GraphQL, and MCP
+// when asked, to answer the same selection with the same publications. The MCP
+// tool has a fixed deadline, which a large publication can miss under race.
+func (r sharedInstanceReads) read(t *testing.T, withMCP bool) map[semreg.AssetID]semanticview.Asset {
+	t.Helper()
+	view, err := r.view(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	assets, ids := map[semreg.AssetID]semanticview.Asset{}, []string{}
+	for _, asset := range view.Assets {
+		assets[asset.AssetID] = asset
+		ids = append(ids, strconv.Quote(string(asset.AssetID)))
+	}
+	selection := "[" + strings.Join(ids, ",") + "]"
+	graphQL := m11GraphQL(t, r.providers.queryHandler, `{ semantic_snapshot(asset_ids:`+selection+`) { assets { asset_id unavailable_reason snapshot { snapshot_id } } } }`)
+	if graphQL["errors"] != nil {
+		t.Fatalf("GraphQL semantic_snapshot: %v", graphQL["errors"])
+	}
+	answers := map[string]any{"GraphQL": graphQL["data"].(map[string]any)["semantic_snapshot"]}
+	if withMCP {
+		response := mcpRPC(t, r.providers.mcpServer.Handler(), `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"semantic_v1_snapshot_get","arguments":{"asset_ids":`+selection+`}}}`)
+		if response.Error != nil {
+			t.Fatalf("MCP error: %+v", response.Error)
+		}
+		var envelope map[string]any
+		if err := json.Unmarshal([]byte(response.Result["content"].([]any)[0].(map[string]any)["text"].(string)), &envelope); err != nil {
+			t.Fatal(err)
+		}
+		if envelope["error"] != nil {
+			t.Fatalf("MCP answer = %v", envelope["error"])
+		}
+		answers["MCP"] = envelope["data"]
+	}
+	for surface, data := range answers {
+		answer, ok := data.(map[string]any)
+		if !ok || len(answer["assets"].([]any)) != len(assets) {
+			t.Fatalf("%s answer = %v", surface, data)
+		}
+		for _, row := range answer["assets"].([]any) {
+			got := row.(map[string]any)
+			want := assets[semreg.AssetID(got["asset_id"].(string))]
+			reason, _ := got["unavailable_reason"].(string)
+			snapshot, served := got["snapshot"].(map[string]any)
+			if reason != want.UnavailableReason || served != (want.Snapshot != nil) || served && snapshot["snapshot_id"] != string(want.Snapshot.SnapshotID) {
+				t.Fatalf("%s row = %v; the Portal has %q", surface, got, want.UnavailableReason)
+			}
+		}
+	}
+	return assets
+}
+
+// decideInstance applies one lifecycle decision and waits for its state.
+func decideInstance(t *testing.T, bindings *managedSidecarBindings, id runtimecontrol.DriverID, method life.Method, want life.ObservedState) {
+	t.Helper()
+	declarations := bindings.declarations()
+	ref := declarations.refs[id]
+	status, err := declarations.snapshot(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := declarations.setDesired(context.Background(), ref, method, status.DesiredRevision); err != nil {
+		t.Fatal(err)
+	}
+	m06Wait(t, func() bool {
+		status, err := declarations.snapshot(ref)
+		return err == nil && status.ObservedState == want
+	})
+}
+
+// TestSharedReadsServeTheRunningInstance reads one instance of the real driver
+// through GraphQL and the Portal view. The publication leaves the shared reads
+// when the instance stops and returns when it starts; the hub publication stays.
+func TestSharedReadsServeTheRunningInstance(t *testing.T) {
+	bindings, _, _, published := h08OpenPV(t)
+	asset := semreg.AssetID(published)
+	reads := newSharedInstanceReads(t, bindings)
+	power := func(got semanticview.Asset) bool {
+		return got.Snapshot != nil && got.Evaluation != nil && slices.ContainsFunc(got.Snapshot.Facts, func(fact semreg.FactEnvelope) bool {
+			return strings.HasPrefix(string(fact.Key.FactID), "pv.ac.power")
+		})
+	}
+	requireHub := func(assets map[semreg.AssetID]semanticview.Asset) {
+		t.Helper()
+		if len(assets) != 2 || assets[reads.hubAsset].Snapshot == nil {
+			t.Fatalf("the hub publication is missing: %v", assets)
+		}
+	}
+
+	running := reads.read(t, false)
+	requireHub(running)
+	if !power(running[asset]) || running[asset].Evaluation.Context.EvaluatedAt != running[reads.hubAsset].Evaluation.Context.EvaluatedAt {
+		t.Fatalf("running instance = %+v", running[asset])
+	}
+	facts := len(running[asset].Snapshot.Facts)
+	decideInstance(t, bindings, managedSunSpecID, life.MethodStop, life.ObservedStopped)
+	stopped := reads.read(t, true)
+	requireHub(stopped)
+	if got := stopped[asset]; got.Snapshot != nil || got.UnavailableReason != "semantic.read.reason.source_unavailable" {
+		t.Fatalf("stopped instance = %+v", got)
+	}
+	decideInstance(t, bindings, managedSunSpecID, life.MethodStart, life.ObservedRunning)
+	m06Wait(t, func() bool {
+		_, inputs, err := reads.providers.sharedSemanticProvider.Capture(context.Background(), []semreg.AssetID{asset})
+		return err == nil && inputs[0].Snapshot != nil && len(inputs[0].Snapshot.Facts) == facts
+	})
+	if restarted := reads.read(t, false); !power(restarted[asset]) {
+		t.Fatalf("restarted instance = %+v", restarted[asset])
+	}
+}
+
+// TestSharedReadsNameEveryManagedInstance: each instance of the managed kind
+// appears under the asset that the host gave it, whatever its key. An instance without a publication gives the reason.
+func TestSharedReadsNameEveryManagedInstance(t *testing.T) {
+	const labelled, unread runtimecontrol.DriverID = "instance.roof", "instance.unread"
+	ids := []runtimecontrol.DriverID{managedSunSpecID, labelled, unread, managedChargerID}
+	drivers := &scriptedDrivers{silent: map[runtimecontrol.DriverID]bool{unread: true}}
+	bindings := scriptedBindings(t, drivers, ids...)
+	reads := newSharedInstanceReads(t, bindings)
+	assets := reads.read(t, true)
+	if len(assets) != len(ids)+1 || assets[reads.hubAsset].Snapshot == nil {
+		t.Fatalf("%d assets; want %d", len(assets), len(ids)+1)
+	}
+	for _, id := range ids {
+		got, listed := assets[managedInstanceAsset(id)]
+		reason := ""
+		if drivers.silent[id] {
+			reason = "semantic.read.reason.snapshot_unavailable"
+		}
+		if !listed || got.UnavailableReason != reason || (got.Snapshot == nil) != drivers.silent[id] {
+			t.Errorf("%s: listed %t, reason %q", id, listed, got.UnavailableReason)
+		}
+	}
+
+	provider := reads.providers.sharedSemanticProvider
+	charger := managedInstanceAsset(managedChargerID)
+	// One instance alone needs no hub asset.
+	if _, inputs, err := provider.Capture(context.Background(), []semreg.AssetID{charger}); err != nil || len(inputs) != 1 || inputs[0].Snapshot == nil {
+		t.Fatalf("single instance read = %+v, %v", inputs, err)
+	}
+	if _, _, err := provider.Capture(context.Background(), []semreg.AssetID{charger, charger}); semreg.ErrorIdentifier(err) != semreg.InvalidValue {
+		t.Fatalf("repeated asset = %v", err)
+	}
+	many := []semreg.AssetID{charger}
+	for i := range 32 {
+		many = append(many, semreg.AssetID("asset:many-"+strconv.Itoa(i)))
+	}
+	if _, _, err := provider.Capture(context.Background(), many); semreg.ErrorIdentifier(err) != semreg.BoundsExceeded {
+		t.Fatalf("33 assets = %v", err)
+	}
+
+	// GraphQL, MCP and the Portal follow the lifecycle of one instance.
+	decideInstance(t, bindings, managedChargerID, life.MethodStop, life.ObservedStopped)
+	stopped := reads.read(t, true)
+	if got := stopped[charger]; got.Snapshot != nil || got.UnavailableReason != "semantic.read.reason.source_unavailable" || stopped[managedInstanceAsset(labelled)].Snapshot == nil {
+		t.Fatalf("stopped charger = %+v", got)
+	}
+	decideInstance(t, bindings, managedChargerID, life.MethodStart, life.ObservedRunning)
+	if got := reads.read(t, true)[charger]; got.Snapshot == nil {
+		t.Fatalf("restarted charger = %+v", got)
+	}
+
+	// Evidence that is neither public nor metadata alone withholds the asset.
+	snapshot := *assets[charger].Snapshot
+	at := time.Now()
+	if got := managedInstanceAssetAt(charger, snapshot, true, at); got.Snapshot == nil {
+		t.Fatalf("public publication = %+v", got)
+	}
+	snapshot.Sources = slices.Clone(snapshot.Sources)
+	snapshot.Sources[0].RegistryEvidence.Access = semreg.EvidenceAccessAuthorized
+	snapshot.Sources[0].RegistryEvidence.Redaction = semreg.RedactionNone
+	if got := managedInstanceAssetAt(charger, snapshot, true, at); got.Snapshot != nil || got.UnavailableReason != "semantic.read.reason.publication_withheld" {
+		t.Fatalf("restricted publication = %+v", got)
 	}
 }

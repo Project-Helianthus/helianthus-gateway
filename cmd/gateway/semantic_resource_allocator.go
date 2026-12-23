@@ -146,13 +146,6 @@ func (r *semanticResourceAllocator) slotOrdinal(kind semreg.DefinitionID, class 
 	return ordinal, nil
 }
 
-// keepSlotOrdinal records the ordinal a committed publication used.
-func (r *semanticResourceAllocator) keepSlotOrdinal(kind semreg.DefinitionID, base string, ordinal uint64) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.ordinals[string(kind)+"\x00"+base] = ordinal
-}
-
 // semanticOrdinalSlot is the operator slot of the ordinal-th unit in base.
 func semanticOrdinalSlot(base string, ordinal uint64) string {
 	return base + "#" + strconv.FormatUint(ordinal, 10)

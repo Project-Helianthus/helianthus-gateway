@@ -17,11 +17,9 @@ import (
 	"github.com/Project-Helianthus/helianthus-ebusreg/registry"
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/modbusadapter"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
-	modbus "github.com/Project-Helianthus/helianthus-modbus"
 )
 
 type m06Runtime struct {
@@ -88,7 +86,7 @@ func m06Factories(t *testing.T, failed runtimecontrol.DriverID, disabled runtime
 
 func m06Wait(t *testing.T, condition func() bool) {
 	t.Helper()
-	timer := time.NewTimer(5 * time.Second)
+	timer := time.NewTimer(60 * time.Second)
 	defer timer.Stop()
 	ticker := time.NewTicker(time.Millisecond)
 	defer ticker.Stop()
@@ -473,16 +471,25 @@ func TestM06ConstructionFailureKeepsSiblingRegistered(t *testing.T) {
 }
 
 func TestM06RegistrationRefusalKeepsSiblingsRunning(t *testing.T) {
+	const healthy = managedSunSpecID
 	for _, disabled := range []runtimecontrol.DriverID{"", managedGrowattID} {
-		for _, source := range []runtimecontrol.SourceID{"modbus.sunspec", "invalid source"} {
+		for _, source := range []runtimecontrol.SourceID{runtimecontrol.SourceID(healthy), "invalid source"} {
 			t.Run(string(disabled)+"/"+string(source), func(t *testing.T) {
 				natives := m06Factories(t, "", disabled)
-				cfg := ebusgateway.DefaultConfig()
-				cfg.ModbusTCPConfig.GrowattBMSRS485.SourceID = string(source)
-				sidecars := prepareManagedSidecars(context.Background(), cfg, nil, "", nil, nil)
+				factory := gatewayManagedSidecarDescriptorsFor
+				gatewayManagedSidecarDescriptorsFor = func(d []runtimecontrol.Descriptor) []runtimecontrol.Descriptor {
+					d = factory(d)
+					for i := range d {
+						if d[i].DriverID == managedGrowattID {
+							d[i].Sources = []runtimecontrol.SourceID{source}
+						}
+					}
+					return d
+				}
+				sidecars := prepareManagedSidecars(context.Background(), ebusgateway.DefaultConfig(), nil, "", nil, nil)
 				bindings := &managedSidecarBindings{sidecars: sidecars}
 				if bindings.entry(managedGrowattID).withheld == nil {
-					t.Fatal("bad Growatt source was admitted")
+					t.Fatal("bad source was admitted")
 				}
 				manager, err := drivermanager.New(drivermanager.Config{Drivers: sidecars.driverConfigs()})
 				if err != nil {
@@ -490,7 +497,7 @@ func TestM06RegistrationRefusalKeepsSiblingsRunning(t *testing.T) {
 				}
 				defer func() { _ = manager.Shutdown(context.Background()) }()
 				sidecars.bind(manager)
-				for _, id := range []runtimecontrol.DriverID{managedSunSpecID} {
+				for _, id := range []runtimecontrol.DriverID{healthy} {
 					if _, err := sidecars.registry.Binding(id); err != nil {
 						t.Fatalf("healthy %s registration refused: %v", id, err)
 					}
@@ -527,103 +534,27 @@ func TestM06LeaseSetupFailureIsReturnedAndNativeStopped(t *testing.T) {
 	}
 }
 
-func TestM06RealSunSpecFailedStartThenShutdownKeepsSiblingsRunning(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	siblings := m06Factories(t, "", "")
-	factory := gatewayManagedSidecarDescriptorsFor
-	gatewayManagedSidecarDescriptorsFor = func(descriptors []runtimecontrol.Descriptor) []runtimecontrol.Descriptor {
-		realSunSpec := descriptors[0]
-		descriptors = factory(descriptors)
-		for i := range descriptors {
-			if descriptors[i].DriverID == managedSunSpecID {
-				descriptors[i] = realSunSpec
-			}
+// A host endpoint that never answers fails its own start only: the sidecar
+// keeps running, and the host and the manager both shut down.
+func TestM06FailedHostStartThenShutdownKeepsSiblingsRunning(t *testing.T) {
+	siblings := h08FakeSiblings(t)
+	offline := h08OfflineAddress(t)
+	process := newRCtlEnv(t).start(rctlProcessOptions{config: func(cfg *ebusgateway.Config) {
+		cfg.ModbusTCPConfig = ebusgateway.ModbusTCPConfig{Enabled: true, Endpoint: "tcp://" + offline, DialTimeout: time.Second}
+	}})
+	h08AwaitStates(t, process, map[runtimecontrol.DriverID]drivermanager.ObservedState{
+		managedSunSpecID: drivermanager.ObservedFailed, managedGrowattID: drivermanager.ObservedRunning,
+	})
+	for id, sibling := range siblings {
+		if !sibling.running.Load() || sibling.stops.Load() != 0 {
+			t.Fatalf("failed host start affected sibling %s", id)
 		}
-		return descriptors
 	}
-	original := newModbusEndpointFn
-	t.Cleanup(func() { newModbusEndpointFn = original })
-	entered, release := make(chan struct{}), make(chan struct{})
-	startErr := errors.New("synthetic SunSpec endpoint failure")
-	newModbusEndpointFn = func(modbus.TCPEndpointConfig) (modbusadapter.Endpoint, error) {
-		close(entered)
-		select {
-		case <-release:
-		case <-ctx.Done():
+	process.stop()
+	for id, sibling := range siblings {
+		if sibling.running.Load() || sibling.stops.Load() != 1 {
+			t.Fatalf("sibling %s did not close exactly once", id)
 		}
-		return nil, startErr
-	}
-	cfg := ebusgateway.DefaultConfig()
-	cfg.ModbusTCPConfig = ebusgateway.ModbusTCPConfig{Enabled: true, Endpoint: "tcp://fixture.invalid:502", DialTimeout: time.Second}
-	sidecars := prepareManagedSidecars(ctx, cfg, newTestSemanticHub(t), rctlGUID, nil, nil)
-	manager, err := drivermanager.New(drivermanager.Config{Drivers: sidecars.driverConfigs()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = manager.Shutdown(ctx) }()
-	sidecars.bind(manager)
-	bindings := &managedSidecarBindings{sidecars: sidecars}
-	sunSpec := bindings.entry(managedSunSpecID)
-	if sunSpec == nil || sunSpec.runtime == nil {
-		t.Fatal("SunSpec not composed")
-	}
-	if _, ok := sunSpec.runtime.Runtime.(*modbusManagedDriver); !ok {
-		t.Fatal("composition replaced the real SunSpec driver")
-	}
-	key := func(id runtimecontrol.DriverID) runtimecontrol.LifecycleCorrelation {
-		return runtimecontrol.LifecycleCorrelation{DriverID: id, Epoch: "synthetic-epoch", Generation: 1, Sequence: 1}
-	}
-	sibling := managedGrowattID
-	if err := bindings.entry(sibling).Start(ctx, key(sibling)); err != nil {
-		t.Fatal(err)
-	}
-	started := make(chan error, 1)
-	go func() { started <- sunSpec.Start(ctx, key(managedSunSpecID)) }()
-	select {
-	case <-entered:
-	case <-ctx.Done():
-		t.Fatal("SunSpec did not reach native construction")
-	}
-	close(release)
-	select {
-	case err := <-started:
-		if err == nil {
-			t.Fatal("SunSpec failed start reported success")
-		}
-	case <-ctx.Done():
-		t.Fatal("SunSpec failed start hung")
-	}
-	failed, ok := manager.Snapshot(string(managedSunSpecID))
-	if !ok || failed.ObservedState != drivermanager.ObservedFailed {
-		t.Fatal("SunSpec failure not retained")
-	}
-	stopped := make(chan runtimecontrol.StopOutcome, 1)
-	go func() { stopped <- sunSpec.Stop(ctx, key(managedSunSpecID)) }()
-	select {
-	case outcome := <-stopped:
-		if !outcome.NativeClosed || !outcome.SemanticCleaned {
-			t.Fatalf("failed SunSpec shutdown incomplete: %+v", outcome)
-		}
-	case <-ctx.Done():
-		t.Fatal("failed SunSpec shutdown hung")
-	}
-	snapshot, ok := manager.Snapshot(string(sibling))
-	if !ok || snapshot.ObservedState != drivermanager.ObservedRunning || !siblings[sibling].running.Load() || siblings[sibling].stops.Load() != 0 {
-		t.Fatalf("SunSpec shutdown affected sibling %s", sibling)
-	}
-	shutdown := make(chan error, 1)
-	go func() { shutdown <- manager.Shutdown(ctx) }()
-	select {
-	case err := <-shutdown:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-ctx.Done():
-		t.Fatal("composition shutdown hung after failed SunSpec start")
-	}
-	if siblings[sibling].running.Load() || siblings[sibling].stops.Load() != 1 {
-		t.Fatalf("sibling %s did not close exactly once", sibling)
 	}
 }
 

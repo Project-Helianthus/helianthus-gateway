@@ -511,7 +511,7 @@ func validModbusTCPUnits(family modbusTCPFamily, units []byte) bool {
 		}
 		seen[unit] = true
 	}
-	return family != modbusTCPFamilySunSpec || (len(units) == 1 && units[0] == sunSpecLiveSmokeUnitID)
+	return family != modbusTCPFamilySunSpec || (len(units) == 1 && units[0] == 1)
 }
 
 // modbusTCPPacingBound is one pacing member: its bound in its own unit and the

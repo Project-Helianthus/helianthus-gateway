@@ -1,9 +1,6 @@
 package main
 
 import (
-	"sync"
-
-	"github.com/Project-Helianthus/helianthus-gateway/internal/modbusadapter"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/catalogv1"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
 )
@@ -68,51 +65,4 @@ func gatewayPortalHuaweiDescriptor(driver string) contributionv1.Manifest {
 		Fields:      []contributionv1.Field{},
 		Views:       []contributionv1.View{{ID: huaweiPortalManifestID + ".routing", Group: group, Label: contributionv1.Label{Key: huaweiPortalManifestID + ".routing", Default: "Routing"}, Renderer: "evidence_table", Slot: "native_diagnostics", FieldIDs: []string{}, DiagnosticIDs: ids}},
 		Actions:     []contributionv1.Action{}, Diagnostics: diagnostics}
-}
-
-// huaweiPortalLease publishes one work generation's contribution and
-// withdraws it exactly once. A withdrawal that precedes publication closes the
-// lease, so a late Start can never reopen a stopped generation.
-type huaweiPortalLease struct {
-	mu            sync.Mutex
-	contributions *gatewayPortalCatalogContributions
-	owner         contributionv1.DriverGeneration
-	lease         *gatewayPortalContributionLifecycle
-	withdrawn     bool
-}
-
-func (l *huaweiPortalLease) publish(adapter *modbusadapter.Adapter) error {
-	return l.publishActive(adapter != nil && adapter.PublicationActive())
-}
-
-// publishActive admits the contribution only while the generation's
-// publication scope is active.
-func (l *huaweiPortalLease) publishActive(active bool) error {
-	if l == nil || l.contributions == nil {
-		return nil
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.withdrawn || l.lease != nil || !active {
-		return nil
-	}
-	lease, err := startGatewayPortalContributionLifecycle(l.contributions, l.owner, []contributionv1.Manifest{gatewayPortalHuaweiDescriptor(l.owner.DriverID)})
-	if err != nil {
-		return err
-	}
-	l.lease = lease
-	return nil
-}
-
-func (l *huaweiPortalLease) withdraw() {
-	if l == nil {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.withdrawn = true
-	if l.lease != nil {
-		l.lease.Stop()
-		l.lease = nil
-	}
 }

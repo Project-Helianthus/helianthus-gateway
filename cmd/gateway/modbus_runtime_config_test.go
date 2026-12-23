@@ -8,16 +8,6 @@ import (
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 )
 
-func TestMapModbusRuntimeConfigDisabledIsInert(t *testing.T) {
-	config, err := mapModbusRuntimeConfig(ebusgateway.ModbusTCPConfig{})
-	if err != nil {
-		t.Fatalf("map disabled config: %v", err)
-	}
-	if config.Enabled {
-		t.Fatal("disabled config became enabled")
-	}
-}
-
 func TestBindFlagsModbusTCP(t *testing.T) {
 	cfg := ebusgateway.DefaultConfig()
 	fs := flag.NewFlagSet("modbus", flag.ContinueOnError)
@@ -59,37 +49,6 @@ func TestBindFlagsGrowattBMSRS485KeepsLifecycleIdentityExplicit(t *testing.T) {
 	if !config.Enabled || config.AssetID != "asset:growatt-bms-a" || config.SourceID != "growatt-bms-a" || config.SourceEpoch != "epoch-7" ||
 		config.DriverGeneration != 3 || config.UnitID != 7 || config.Baud != 9600 || config.Parity != "even" || config.StopBits != 1 {
 		t.Fatalf("Growatt BMS config = %+v", config)
-	}
-}
-
-func TestMapModbusRuntimeConfigRejectsActiveFieldsWhileDisabled(t *testing.T) {
-	_, err := mapModbusRuntimeConfig(ebusgateway.ModbusTCPConfig{
-		Endpoint: "tcp://127.0.0.1:502",
-	})
-	if err == nil {
-		t.Fatal("disabled config with endpoint was accepted")
-	}
-}
-
-func TestMapModbusRuntimeConfigBuildsFiniteReadOnlyBounds(t *testing.T) {
-	config, err := mapModbusRuntimeConfig(ebusgateway.ModbusTCPConfig{
-		Enabled:     true,
-		Endpoint:    "tcp://192.0.2.10:502",
-		DialTimeout: 3 * time.Second,
-	})
-	if err != nil {
-		t.Fatalf("map enabled config: %v", err)
-	}
-	if !config.Enabled || config.Endpoint.Endpoint != "tcp://192.0.2.10:502" {
-		t.Fatalf("mapped config = %+v", config)
-	}
-	if config.Endpoint.SchedulerLimits.MaxActiveAdmissionKeys < 2 ||
-		config.Endpoint.SchedulerLimits.ProtectedSlotsPerKey < 1 ||
-		config.Endpoint.SchedulerLimits.TotalQueued < 2 ||
-		config.Endpoint.MaxRequestDeadline <= 0 ||
-		config.Endpoint.MaxResponseDeadline <= 0 ||
-		config.Endpoint.RuntimeAcquisitionSource == nil {
-		t.Fatalf("mapped bounds are incomplete: %+v", config.Endpoint)
 	}
 }
 

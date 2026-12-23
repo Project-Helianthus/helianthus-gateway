@@ -428,7 +428,7 @@ type Config struct {
             "TestRTUProductionRejectsRecoveryBoundsAndNoByteTimeout\n"
             "TESTS\n"
             "fi\n"
-            'if [[ "$1" == "test" && "$2" == "./cmd/gateway" && "$*" != *"M04"* ]]; then exit 1; fi\n'
+            'if [[ "$1" == "test" && "$2" == "./cmd/gateway" && "$*" != *"H08"* ]]; then exit 1; fi\n'
             f"exit {exit_code}\n",
             encoding="utf-8",
         )
@@ -511,9 +511,9 @@ type Config struct {
             ("cmd/gateway/gateway_http_portal_surface.go", "// base\n", "// modified\n"),
             ("cmd/gateway/gateway_http_mcp_surface.go", "// base\n", "// modified\n"),
 			("cmd/gateway/gateway_run_setup.go", "// base\n", "// modified\n"),
-            ("cmd/gateway/growatt_bms_rs485_runtime.go", "// base\n", "// modified\n"),
-            ("cmd/gateway/growatt_managed_driver.go", "// base\n", "// modified\n"),
-			("cmd/gateway/growatt_storage_semreg.go", "// base\n", "// modified\n"),
+            ("cmd/gateway/managed_sidecar_composition.go", "// base\n", "// modified\n"),
+            ("cmd/gateway/drivers.go", "// base\n", "// modified\n"),
+			("cmd/gateway/semantic_prometheus_runtime.go", "// base\n", "// modified\n"),
             ("cmd/gateway/m2m_graphql_runtime.go", "// base\n", "// modified\n"),
 			("cmd/gateway/m2m_graphql_config.go", "// base\n", "// modified\n"),
 			("cmd/gateway/portal_pv_client.go", "// base\n", "// modified\n"),
@@ -528,7 +528,7 @@ type Config struct {
             ("cmd/gateway/gateway_retained_consumers.go", "// base\n", "// modified\n"),
             ("cmd/gateway/gateway_ebus_generation_owners.go", "// base\n", "// modified\n"),
             ("cmd/gateway/modbus_endpoint_file.go", "// base\n", "// modified\n"),
-            ("cmd/gateway/modbus_mcp_provider.go", "// base\n", "// modified\n"),
+            ("cmd/gateway/modbus_tcp_instances.go", "// base\n", "// modified\n"),
             ("mcp/growatt_bms_rs485_v202.go", "// base\n", "// modified\n"),
             ("mcp/growatt_bms_rs485_v202_runtime.go", "// base\n", "// modified\n"),
             ("mcp/modbus_v1.go", "// base\n", "// modified\n"),
@@ -566,9 +566,9 @@ type Config struct {
             ("cmd/gateway/gateway_http_portal_surface.go", "// base\n", "// modified\n"),
             ("cmd/gateway/gateway_http_mcp_surface.go", "// base\n", "// modified\n"),
 			("cmd/gateway/gateway_run_setup.go", "// base\n", "// modified\n"),
-            ("cmd/gateway/growatt_bms_rs485_runtime.go", "// base\n", "// modified\n"),
-            ("cmd/gateway/growatt_managed_driver.go", "// base\n", "// modified\n"),
-			("cmd/gateway/growatt_storage_semreg.go", "// base\n", "// modified\n"),
+            ("cmd/gateway/managed_sidecar_composition.go", "// base\n", "// modified\n"),
+            ("cmd/gateway/drivers.go", "// base\n", "// modified\n"),
+			("cmd/gateway/semantic_prometheus_runtime.go", "// base\n", "// modified\n"),
             ("cmd/gateway/m2m_graphql_runtime.go", "// base\n", "// modified\n"),
 			("cmd/gateway/m2m_graphql_config.go", "// base\n", "// modified\n"),
 			("cmd/gateway/portal_pv_client.go", "// base\n", "// modified\n"),
@@ -583,7 +583,7 @@ type Config struct {
             ("cmd/gateway/gateway_retained_consumers.go", "// base\n", "// modified\n"),
             ("cmd/gateway/gateway_ebus_generation_owners.go", "// base\n", "// modified\n"),
             ("cmd/gateway/modbus_endpoint_file.go", "// base\n", "// modified\n"),
-            ("cmd/gateway/modbus_mcp_provider.go", "// base\n", "// modified\n"),
+            ("cmd/gateway/modbus_tcp_instances.go", "// base\n", "// modified\n"),
             ("mcp/growatt_bms_rs485_v202.go", "// base\n", "// modified\n"),
             ("mcp/growatt_bms_rs485_v202_runtime.go", "// base\n", "// modified\n"),
             ("mcp/modbus_v1.go", "// base\n", "// modified\n"),
@@ -619,7 +619,7 @@ type Config struct {
                 self.assertIn("transport gate: not triggered.", result.stdout)
 
     def test_modbus_rtu_gate_fails_closed_for_missing_pinned_endpoint_test(self) -> None:
-        repo_path = self._create_temp_repo("cmd/gateway/growatt_bms_rs485_runtime.go")
+        repo_path = self._create_temp_repo("cmd/gateway/managed_sidecar_composition.go")
         result = subprocess.run(
             ["bash", "scripts/transport_gate.sh"],
             cwd=repo_path,

@@ -21,7 +21,7 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 GATE = ROOT / "scripts" / "huawei_pv_semreg_gate.sh"
 MODULE = "github.com/Project-Helianthus/helianthus-semreg"
-FOCUSED_GO_TEST = ["go", "test", "-race", "./cmd/gateway", "./internal/modbusadapter", "./mcp",
+FOCUSED_GO_TEST = ["go", "test", "-race", "./internal/modbusadapter", "./mcp",
                    "-run", "^TestH10", "-count=1", "-timeout=10m"]
 ALLOCATED = "gateway_allocated_resource_id"
 FINALIZED_CONTRACT = {

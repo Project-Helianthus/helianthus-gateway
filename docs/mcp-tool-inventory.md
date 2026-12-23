@@ -41,9 +41,10 @@ The production Modbus profiles cover every combination of three owners. Their
 mask uses SunSpec core = 1, Growatt storage = 2 and Tesla retained = 4.
 The [gateway coverage test](../cmd/gateway/mcp_tool_inventory_test.go) compares
 actual production constructors with these profiles without starting a listener.
-It also checks every present and withheld entry in the
-[provider registry](../cmd/gateway/modbus_provider_registry.go), rejects an
-unknown branch and checks the production registration construction points.
+For each combination it also compares the availability of every optional tool
+in the [host provider](../cmd/gateway/managed_sidecar_composition.go) with the
+owners of the mask, rejects an unknown optional tool and checks the production
+registration construction points.
 Huawei, Growatt protocol, OutBack, Fronius and additional Tesla helper profiles
 are explicitly target/uncomposed where the ordinary production composition does
 not install their structural interfaces. A target row establishes helper

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/modbusadapter"
 	"github.com/Project-Helianthus/helianthus-gateway/m2mgraphql"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
@@ -72,19 +71,7 @@ func (connection *boundedM2MConnection) Close() error {
 	return err
 }
 
-func newM2MGraphQLRuntime(config ebusgateway.Config, adapter *modbusadapter.Adapter, growatt ...*growattBMSRS485ProductionProvider) (*m2mGraphQLRuntime, error) {
-	var storage *growattBMSRS485ProductionProvider
-	if len(growatt) == 1 {
-		storage = growatt[0]
-	}
-	return newM2MGraphQLRuntimeWithTesla(config, adapter, storage, nil)
-}
-
-func newM2MGraphQLRuntimeWithTesla(config ebusgateway.Config, adapter *modbusadapter.Adapter, growatt *growattBMSRS485ProductionProvider, tesla *teslaHSCRetainedOwner) (*m2mGraphQLRuntime, error) {
-	return newM2MGraphQLRuntimeWithRoutes(config, adapter, growatt, tesla, nil)
-}
-
-func newM2MGraphQLRuntimeWithRoutes(config ebusgateway.Config, adapter *modbusadapter.Adapter, growatt *growattBMSRS485ProductionProvider, tesla *teslaHSCRetainedOwner, routes func(http.Handler) (http.Handler, error), managed ...*managedSidecarBindings) (*m2mGraphQLRuntime, error) {
+func newM2MGraphQLRuntimeWithRoutes(config ebusgateway.Config, bindings *managedSidecarBindings, routes func(http.Handler) (http.Handler, error)) (*m2mGraphQLRuntime, error) {
 	if config.M2MGraphQL.Disabled() {
 		return nil, nil
 	}
@@ -102,58 +89,19 @@ func newM2MGraphQLRuntimeWithRoutes(config ebusgateway.Config, adapter *modbusad
 	for _, asset := range config.M2MGraphQL.AllowedAssets {
 		allowed[asset] = struct{}{}
 	}
-	var semanticEVSECurrent func(context.Context, string) (json.RawMessage, bool)
-	if tesla != nil {
-		semanticEVSECurrent = func(ctx context.Context, asset string) (json.RawMessage, bool) {
-			current, err := currentTeslaEVSEPublic(ctx, asset, tesla)
-			return current, err == nil
-		}
-	}
-	pvCurrent := func(_ context.Context, asset string) (json.RawMessage, bool) {
-		if adapter == nil {
-			return nil, false
-		}
-		current, ok := adapter.SemanticPVCurrentByAsset(asset)
-		if !ok {
-			return nil, false
-		}
-		encoded, err := json.Marshal(map[string]any{"snapshot": current.Snapshot, "evaluation": current.Evaluation, "selections": current.Selections, "projection": current.Projection})
-		return encoded, err == nil
-	}
-	storageCurrent := newGrowattStorageGraphQLProvider(growatt)
-	if len(managed) == 1 && managed[0] != nil {
-		bindings := managed[0]
-		pvCurrent = func(ctx context.Context, asset string) (out json.RawMessage, ok bool) {
-			err := bindings.modbus(ctx, func(adapter *modbusadapter.Adapter) error {
-				current, available := adapter.SemanticPVCurrentByAsset(asset)
-				if !available {
-					return errors.New("PV publication unavailable")
-				}
-				var err error
-				out, err = json.Marshal(map[string]any{"snapshot": current.Snapshot, "evaluation": current.Evaluation, "selections": current.Selections, "projection": current.Projection})
-				return err
-			})
-			return out, err == nil
-		}
-		storageCurrent = func(ctx context.Context, asset string) (out json.RawMessage, ok bool) {
-			err := bindings.growatt(ctx, func(provider *growattBMSRS485ProductionProvider) error {
-				var err error
-				out, err = currentGrowattStoragePublic(ctx, asset, provider)
-				return err
-			})
-			return out, err == nil
-		}
-	}
+	pvCurrent := hostSemanticCurrentRead(bindings.hostTree, hostPVPack, bindings.now)
+	storageCurrent := bindings.storageCurrentRead(config)
+	evseCurrent := bindings.chargerCurrentRead
 	graphqlHandler, err := m2mgraphql.NewHandler(m2mgraphql.Config{
 		AllowedAssets:          allowed,
 		SemanticPVCurrent:      pvCurrent,
 		SemanticStorageCurrent: storageCurrent,
-		SemanticEVSECurrent:    semanticEVSECurrent,
+		SemanticEVSECurrent:    evseCurrent,
 	})
 	if err != nil {
 		return nil, errors.New("M2M GraphQL handler configuration is invalid")
 	}
-	graphqlHandler, err = gatewayRemoteSemanticHandler(graphqlHandler, allowed, pvCurrent, storageCurrent, semanticEVSECurrent)
+	graphqlHandler, err = gatewayRemoteSemanticHandler(graphqlHandler, allowed, pvCurrent, storageCurrent, evseCurrent)
 	if err != nil {
 		return nil, errors.New("M2M GraphQL handler configuration is invalid")
 	}
@@ -178,38 +126,12 @@ func newM2MGraphQLRuntimeWithRoutes(config ebusgateway.Config, adapter *modbusad
 	return runtime, nil
 }
 
-func currentTeslaEVSEPublic(ctx context.Context, asset string, tesla *teslaHSCRetainedOwner) (json.RawMessage, error) {
-	if tesla == nil || asset != tesla.cfg.AssetID {
-		return nil, errors.New("tesla HSC EVSE asset unavailable")
-	}
-	current, err := tesla.TeslaGen3EVSESemanticCurrent(ctx)
-	if err != nil {
-		return nil, err
-	}
-	encoded, err := json.Marshal(current)
-	if err != nil || !json.Valid(encoded) {
-		return nil, errors.New("tesla HSC EVSE publication is invalid")
-	}
-	return json.RawMessage(encoded), nil
-}
-
 func newM2MRequestDeadlineHandler(next http.Handler, timeout time.Duration) http.Handler {
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		ctx, cancel := context.WithTimeout(request.Context(), timeout)
 		defer cancel()
 		next.ServeHTTP(response, request.WithContext(ctx))
 	})
-}
-
-// newGrowattStorageGraphQLProvider deliberately refreshes through the same
-// serialized native-observation -> SemReg publication transaction as MCP.
-// A GraphQL or Portal reader therefore neither depends on MCP priming nor
-// observes an unevaluated cache entry.
-func newGrowattStorageGraphQLProvider(growatt ...*growattBMSRS485ProductionProvider) func(context.Context, string) (json.RawMessage, bool) {
-	return func(ctx context.Context, asset string) (json.RawMessage, bool) {
-		published, err := currentGrowattStoragePublic(ctx, asset, growatt...)
-		return published, err == nil
-	}
 }
 
 // gatewayGraphCodedError carries a SemReg error id in the extension the remote
@@ -326,21 +248,6 @@ func gatewaySemanticElementCatalogRead(ctx context.Context, _ map[string]any) (j
 		return nil, err
 	}
 	return gatewayGraphFinish(graphTree.Catalog(ctx))
-}
-
-func currentGrowattStoragePublic(ctx context.Context, asset string, growatt ...*growattBMSRS485ProductionProvider) (json.RawMessage, error) {
-	if len(growatt) != 1 || growatt[0] == nil || growatt[0].storage == nil || asset != string(growatt[0].storage.assetID) {
-		return nil, errors.New("growatt BMS storage asset unavailable")
-	}
-	published, err := growatt[0].GrowattStorageSemanticCurrent(ctx)
-	if err != nil {
-		return nil, err
-	}
-	encoded, err := json.Marshal(published)
-	if err != nil || !json.Valid(encoded) {
-		return nil, errors.New("growatt BMS storage publication is invalid")
-	}
-	return json.RawMessage(encoded), nil
 }
 
 func newM2MTLSConfig(config ebusgateway.M2MGraphQLConfig) (*tls.Config, error) {
