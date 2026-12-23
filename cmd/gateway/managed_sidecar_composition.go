@@ -85,6 +85,13 @@ func sidecarNativeContract(owner, contract string) runtimecontrol.NativeContract
 	return ref
 }
 
+// profileDriver is a driver that the build profile adds to the host, with the
+// instance its options describe.
+type profileDriver struct {
+	factory  driver.Factory
+	instance gatewayHostInstance
+}
+
 func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *semhub.Hub, guid string, contributions *gatewayPortalCatalogContributions, portalConfig *gatewayPortalConfigRuntime) *managedSidecars {
 	descriptor := func(id runtimecontrol.DriverID, enabled bool, source runtimecontrol.SourceID, native runtimecontrol.NativeContractRef, adapter runtimecontrol.LifecycleAdapter) runtimecontrol.Descriptor {
 		disposition := runtimecontrol.DispositionDisabled
@@ -124,7 +131,11 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 	}
 	instancesForHost, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg), declaredFieldbusInstances(flag.CommandLine)...)
 	hostInstances = append(hostInstances, instancesForHost...)
-	planned, hostRefused := configuredHostInstances(append(composed.instances, composed.declared...), hostInstances)
+	declarations := slices.Concat(composed.instances, composed.declared)
+	if profile := activeProfileDriver; profile != nil {
+		declarations = append(declarations, profile.instance)
+	}
+	planned, hostRefused := configuredHostInstances(declarations, hostInstances)
 	hostInstances = append(hostInstances, planned...)
 	hostRefused = append(composed.refused, composed.narrowed(hostRefused)...)
 	fieldbusRefusals := len(refused)

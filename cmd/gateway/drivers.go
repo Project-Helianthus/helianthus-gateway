@@ -33,6 +33,9 @@ const (
 
 var activeHeatingFactory *heating.Factory
 
+// activeProfileDriver is the enabled driver of the build profile, or nil.
+var activeProfileDriver *profileDriver
+
 func newLentHeatingFactory(lend func(context.Context) (any, any, any, any, func() int, func() string, error)) *heating.Factory {
 	return heating.NewLentFactory(lend)
 }
@@ -55,6 +58,9 @@ func gatewayDriverFactories() []driver.Factory {
 	factories := []driver.Factory{fieldbus.NewFactory(), new(managed.Factory), peer.NewFactory()}
 	if factory := heatingFactory(); factory != nil {
 		factories = append(factories, factory)
+	}
+	if profile := activeProfileDriver; profile != nil {
+		factories = append(factories, profile.factory)
 	}
 	return factories
 }
