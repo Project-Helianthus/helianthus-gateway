@@ -3,8 +3,17 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -143,4 +152,90 @@ func TestInstancePortalPanelIsPublishedForItsInstance(t *testing.T) {
 			t.Errorf("another %s is a member", name)
 		}
 	}
+}
+
+// TestDocumentedInstanceStatusMembersExist: every member that the operator page
+// names for a child of the instance status is one that the pinned driver
+// answers with, and the page promises no source-descriptor count.
+func TestDocumentedInstanceStatusMembersExist(t *testing.T) {
+	members := pinnedChildStatusMembers(t)
+	raw, err := os.ReadFile("../../docs/architecture/managed-sidecar-composition.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	_, rest, found := strings.Cut(page, "Each child of the instance status also reports")
+	paragraph, _, ended := strings.Cut(rest, "A retained group keeps")
+	if !found || !ended {
+		t.Fatal("operator page is missing the child status paragraph")
+	}
+	named := regexp.MustCompile("`([a-z]+(?:_[a-z]+)+)`").FindAllStringSubmatch(paragraph, -1)
+	if len(named) == 0 {
+		t.Fatal("the child status paragraph names no member")
+	}
+	for _, name := range named {
+		if !slices.Contains(members, name[1]) {
+			t.Errorf("the page names %s; the driver answers with %v", name[1], members)
+		}
+	}
+	if slices.Contains(members, "source_descriptors") {
+		t.Fatal("the driver reports the source-descriptor count; document it")
+	}
+	flat := strings.Join(strings.Fields(page), " ")
+	if !strings.Contains(flat, "The status does not report how many source descriptors the asset holds.") ||
+		strings.Contains(flat, "source-descriptor counts so the growth toward a bound is visible") {
+		t.Error("the page promises a source-descriptor count that no read returns")
+	}
+}
+
+// pinnedChildStatusMembers returns the JSON names of a child in the answer of
+// the driver method read-instance-status: the one record of the pinned driver
+// that carries the state of an identity link.
+func pinnedChildStatusMembers(t *testing.T) []string {
+	t.Helper()
+	pkg := reflect.TypeOf(gatewayDriverFactories()[1]).Elem().PkgPath()
+	dir, err := exec.Command("go", "list", "-f", "{{.Dir}}", pkg).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := filepath.Glob(filepath.Join(strings.TrimSpace(string(dir)), "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var records [][]string
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			record, ok := node.(*ast.StructType)
+			if !ok {
+				return true
+			}
+			var members []string
+			for _, field := range record.Fields.List {
+				if field.Tag == nil {
+					continue
+				}
+				tag, err := strconv.Unquote(field.Tag.Value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				member, _, _ := strings.Cut(reflect.StructTag(tag).Get("json"), ",")
+				members = append(members, member)
+			}
+			if slices.Contains(members, "identity_link_state") {
+				records = append(records, members)
+			}
+			return true
+		})
+	}
+	if len(records) != 1 {
+		t.Fatalf("the pinned driver declares %d child status records, want one: %v", len(records), records)
+	}
+	return records[0]
 }
