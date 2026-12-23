@@ -241,7 +241,7 @@ func TestIssue1432RetryableStatusVariesEveryField(t *testing.T) {
 	}
 }
 
-// The supervised set is the composed Modbus drivers only: eeBUS keeps its
+// The supervised set is the composed Modbus drivers only: the peer keeps its
 // own policy, and a withheld Modbus driver is never supervised.
 func TestIssue1432SupervisesComposedModbusDriversOnly(t *testing.T) {
 	issue1432Compose(t, gatewayModbusStartRetryPolicy, nil)

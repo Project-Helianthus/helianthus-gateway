@@ -40,11 +40,12 @@ func TestModbusRuntimeTransportStatusDoesNotClaimDisabledOrFailedRuntimeReady(t 
 // their retirement was published.
 var retiredTransportMetrics = []string{
 	`protocol="modbus_tcp",reason="shutdown",state="retired"`,
-	`protocol="eebus",reason="shutdown",state="retired"`,
+	`protocol="` + peerMetricLabel + `",reason="shutdown",state="retired"`,
 }
 
 func TestGatewayPublishesRetirementBeforeObservabilityClose(t *testing.T) {
 	store := ebusgateway.NewBusObservabilityStore(ebusgateway.DefaultConfig())
+	store.DeclareTransportRuntime(peerMetricLabel)
 	cfg := ebusgateway.DefaultConfig()
 	cfg.ModbusTCPConfig.Enabled = true
 	usePeerFlags(t, "enabled=true")
@@ -116,6 +117,7 @@ func TestMetricsListenerPublishesRetirementBeforeSharedContextShutdown(t *testin
 	controlCtx, cancelControl := newGatewayControlPlaneContext(sharedCtx)
 	defer cancelControl()
 	store := ebusgateway.NewBusObservabilityStore(ebusgateway.DefaultConfig())
+	store.DeclareTransportRuntime(peerMetricLabel)
 	cfg := ebusgateway.DefaultConfig()
 	cfg.HTTPAddr = "127.0.0.1:0"
 	cfg.ModbusTCPConfig.Enabled = true

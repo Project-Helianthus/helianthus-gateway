@@ -28,7 +28,7 @@ The implementation comparison is:
 | `cmd/gateway/gateway_http_portal_surface.go` | Builds the Portal `Options` (paths, readiness, registry, semantic, projection and bus reads, raw Modbus audit) through named functions before the server binds the shared view and mounts the Portal | Keep option values equal to the mounted composition; the mount stays in the server. |
 | `portal/static/index.html` | Relative `assets/app.css` and `assets/app.js` under a served `<base href>` | Resolve from the canonical Portal directory. |
 | `portal/handler.go`, bootstrap | Host-composed endpoints using the served prefix and Portal base path | Preserve handler composition; every advertised endpoint carries the served prefix. |
-| `portal/web/src/app.js` | Relative `api/v1/` fetches and SSE URL resolved against the served base; bootstrap GraphQL, catalog and eeBUS admin endpoints used verbatim after same-origin path validation, with no root-path fallback; capability-based legacy sections | Contribution cards use one generic renderer; advertised endpoints stay authoritative. |
+| `portal/web/src/app.js` | Relative `api/v1/` fetches and SSE URL resolved against the served base; bootstrap GraphQL and catalog endpoints used verbatim after same-origin path validation, with no root-path fallback; capability-based legacy sections | Contribution cards use one generic renderer; advertised endpoints stay authoritative. |
 | `cmd/gateway/portal_catalog_contributions.go` | Generation-fenced descriptor publication and withdrawal | Reuse the registry; no per-family handler/bootstrap switch. |
 
 The existing sixth-contribution example is in
@@ -394,8 +394,8 @@ construction: it selects no route, mount, prefix stripping, capability or
 authorization, and other routes never read it. Contribution data never
 chooses these paths. Validation errors identify only the invalid
 `Options` field from the closed list `ExternalPrefix`, `BasePath`, `GraphQLPath`,
-`PortalCatalogPath`, `SnapshotPath`, `SubscriptionPath`, `MCPPath` and
-`EEBusAdminPath`; they never include the supplied path value. Invalid
+`PortalCatalogPath`, `SnapshotPath`, `SubscriptionPath` and
+`MCPPath`; they never include the supplied path value. Invalid
 configuration is rejected rather than normalized. The HTTP failure response
 remains generic; these field diagnostics belong to path validation.
 
@@ -415,7 +415,6 @@ options-derived paths. Empty/disabled endpoints remain absent, never `P` alone.
 | Bootstrap | `/portal/api/v1/bootstrap` | `/console/portal/api/v1/bootstrap` | `<I>/portal/api/v1/bootstrap` |
 | Ordinary GraphQL | `/graphql` | `/console/graphql` | `<I>/graphql` |
 | Portal catalog | `/graphql/portal/v1` | `/console/graphql/portal/v1` | `<I>/graphql/portal/v1` |
-| eeBUS admin boundary | `/admin/eebus/v1` | `/console/admin/eebus/v1` | `<I>/admin/eebus/v1` |
 | Legacy SSE | `/portal/api/v1/stream?max_events_per_second=2&interval_ms=1000` | `/console/portal/api/v1/stream?max_events_per_second=2&interval_ms=1000` | `<I>/portal/api/v1/stream?max_events_per_second=2&interval_ms=1000` |
 
 Redirect the bare mount before loading relative assets. Support only the
@@ -440,7 +439,7 @@ gateway HTTP listener and sends `I` in `X-Ingress-Path`. The add-on therefore
 passes only the existing `-portal-path /portal` (its Ingress entry `portal/`
 names that mount) and no prefix option; the gateway builds the redirect, shell
 base, bootstrap endpoints and `portal_read.base_path` under `I`, so the page,
-GraphQL, the catalog, the eeBUS admin sections and the live stream all stay
+GraphQL, the catalog, the pairing page and the live stream all stay
 under the Ingress path while the direct listener keeps root-relative URLs.
 Ingress reaches the same listener and routes as the direct port, so it exposes
 no additional route.
@@ -462,7 +461,7 @@ omits, not to the forwarded set. This is **Unknown** in current code: no such
 list or test exists today.
 
 An entry point that forwards only a subset of the listener must omit endpoints
-it does not forward, for example `mcp` and `eebus_admin`, rather than advertise
+it does not forward, for example `mcp`, rather than advertise
 them under the prefix. This omission remains separate entry-point work; the
 current handler prefixes configured non-empty endpoints. Home Assistant Ingress
 forwards the whole listener, so its advertised endpoints are reachable.

@@ -974,7 +974,7 @@ func (r *recordingMetrics) OnRevalidate(o string) {
 // AD18 — UpsertKnownBusMember with duplicate Addr replaces, never appends. The
 // surviving entry MUST carry the second call's payload — an implementation
 // that ignores the second upsert (no-op-on-duplicate) would also satisfy a
-// count-only check and ship a stale cache (Codex R3 P2 caught this).
+// count-only check and keep a stale cache (Codex R3 P2 caught this).
 func TestUpsert_DuplicateAddrReplaces(t *testing.T) {
 	dir := freshTempDir(t)
 	path := filepath.Join(dir, "runtime_state.json")

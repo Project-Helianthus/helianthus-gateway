@@ -93,11 +93,12 @@ func TestK02RuntimeLabelDimensions(t *testing.T) {
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			// Fixed dimensions documented in docs/transport-prometheus-runtime-v1.md.
-			protocols := []string{"modbus_tcp", "eebus"}
+			protocols := admissionMetricRuntimeProtocols
 			states := []string{"disabled", "starting", "ready", "degraded", "retired", "unknown"}
 			reasons := []string{"not_configured", "none", "startup_failed", "shutdown", "unknown"}
 			outcomes := []string{"unavailable", "pending", "available", "unknown"}
 			store := route.open(DefaultConfig())
+			store.DeclareTransportRuntime(declaredRuntimeProtocol)
 			const metric = "helianthus_transport_runtime_status"
 			seen := make(map[string]bool)
 			for _, p := range protocols {
@@ -130,6 +131,7 @@ func TestK02RuntimeLabelDimensions(t *testing.T) {
 				for _, field := range []string{"state", "reason", "outcome", "protocol"} {
 					t.Run(p+"/"+field, func(t *testing.T) {
 						store := route.open(DefaultConfig())
+						store.DeclareTransportRuntime(declaredRuntimeProtocol)
 						store.SetTransportRuntimeStatus(TransportRuntimeStatus{
 							Protocol: TransportRuntimeProtocol(p), State: TransportRuntimeStateReady,
 							Reason: TransportRuntimeReasonNone, Outcome: TransportRuntimeOutcomeAvailable,
@@ -177,10 +179,11 @@ func TestK02RuntimeLabelDimensions(t *testing.T) {
 	}
 }
 
-var admissionMetricRuntimeProtocols = []string{"modbus_tcp", "eebus"}
+var admissionMetricRuntimeProtocols = []string{"modbus_tcp", string(declaredRuntimeProtocol)}
 
 func TestM54AbsoluteMetricSeriesMatrix(t *testing.T) {
 	store := NewBusObservabilityStore(DefaultConfig())
+	store.DeclareTransportRuntime(declaredRuntimeProtocol)
 	errors := []struct {
 		kind   protocol.BusEventKind
 		labels string
@@ -308,6 +311,7 @@ func TestOwnedBusAdmissionMetricIdentityAmplification(t *testing.T) {
 				snapshot: []byte(`{"summary":{"status":{}}}`),
 			}
 			store := NewOwnedBusObservabilityStore(DefaultConfig(), source, "fixture")
+			store.DeclareTransportRuntime(declaredRuntimeProtocol)
 			t.Cleanup(func() { _ = store.Close() })
 
 			var baseline map[string]bool

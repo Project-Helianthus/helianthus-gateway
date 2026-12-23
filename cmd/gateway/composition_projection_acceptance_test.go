@@ -14,7 +14,7 @@ package main
 //     the existing in-memory RTU register fake;
 //   - modbus.sunspec is an injected managed factory that publishes synthetic PV
 //     batches through its own hub admission;
-//   - eebus.primary is the registered driver, listening on the loopback
+//   - the peer instance is the registered driver, listening on the loopback
 //     interface with no partner;
 //   - the control-plane listener is in memory and the release checker is
 //     disabled;

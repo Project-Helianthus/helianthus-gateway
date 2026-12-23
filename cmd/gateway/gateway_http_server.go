@@ -151,7 +151,7 @@ func gatewayPortalReadiness(peerStatus func() runtimecontrol.DriverStatus, ebusP
 
 // registerRuntimeControlMCPTools registers the helianthus.runtime tools on the
 // ordinary MCP server as thin delegates of the composed control service. They
-// stay registered for the shell's lifetime whatever eBUS or eeBUS do (G5 D4:
+// stay registered for the shell's lifetime whatever the hosted drivers do (G5 D4:
 // tool disappearance is not an unavailable-state signal); a control path
 // without a service still lists them and answers UNAVAILABLE.
 func registerRuntimeControlMCPTools(server *mcp.Server, control *gatewayRuntimeControl) error {

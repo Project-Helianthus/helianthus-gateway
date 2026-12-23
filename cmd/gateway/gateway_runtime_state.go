@@ -112,11 +112,10 @@ func projectGatewayReadiness(ebusProxyReadiness func() string, peer runtimecontr
 		proxyReadiness = ebusProxyReadiness()
 	}
 	return portal.RuntimeReadiness{
-		ProcessReadiness:    "READY",
-		HTTPReadiness:       "READY",
-		ProxyReadiness:      proxyReadiness,
-		EEBusReadiness:      peerState,
-		EEBusDegradedReason: peerReason,
+		ProcessReadiness: "READY",
+		HTTPReadiness:    "READY",
+		ProxyReadiness:   proxyReadiness,
+		Driver:           portal.DriverReadiness{Key: peerReadinessKey, State: peerState, DegradedReason: peerReason},
 	}
 }
 

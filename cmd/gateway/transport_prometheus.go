@@ -61,6 +61,7 @@ func peerTransportStatus(instance runtimecontrol.DriverStatus, revision uint64) 
 // observePeerTransport publishes the peer transport status now and after every
 // host lifecycle change, until the returned function is called.
 func (shell *gatewayProcessShell) observePeerTransport(ctx context.Context, store *ebusgateway.BusObservabilityStore) func() {
+	store.DeclareTransportRuntime(peerMetricLabel)
 	if !shell.semregHost.hasPeerInstance() {
 		store.SetTransportRuntimeStatus(peerTransportStatus(shell.peerStatus(), 0))
 		return func() {}
