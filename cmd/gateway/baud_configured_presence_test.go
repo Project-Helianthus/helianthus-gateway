@@ -37,14 +37,8 @@ func TestBaudPresenceSurvivesDriverPreparation(t *testing.T) {
 			if cfg.Transport == nil {
 				t.Fatal("driver preparation did not inject the stable transport")
 			}
-			store, dedup, err := wireObserveFirstObservers(&cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
+			store := newOwnedHeatingObservability(cfg, newOwningHeatingFactory())
 			defer func() { _ = store.Close() }()
-			if dedup != nil {
-				defer func() { _ = dedup.Close() }()
-			}
 			response := httptest.NewRecorder()
 			store.MetricsHandler().ServeHTTP(response, httptest.NewRequest("GET", "/metrics", nil))
 			body := response.Body.String()

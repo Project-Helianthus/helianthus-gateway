@@ -36,10 +36,6 @@ var activeHeatingFactory *heating.Factory
 // activeProfileDriver is the enabled driver of the build profile, or nil.
 var activeProfileDriver *profileDriver
 
-func newLentHeatingFactory(lend func(context.Context) (any, any, any, any, func() int, func() string, error)) *heating.Factory {
-	return heating.NewLentFactory(lend)
-}
-
 func newOwningHeatingFactory() *heating.Factory {
 	return heating.NewFactory()
 }
@@ -345,20 +341,6 @@ func (c projectDriverConfig) selectionFlavor() (string, error) {
 		return "", errors.New("explicit matching bank required")
 	}
 	return flavor, nil
-}
-
-func attachHeatingBusView(factory *heating.Factory, connection *heatingConnection) error {
-	return factory.AttachLentBusView(heatingInstanceKey, func(ctx context.Context) (*heating.LentBusViewSnapshot, error) {
-		builder := connection.busView.Load()
-		if builder == nil {
-			return nil, nil
-		}
-		document, err := builder.LentBusViewDocument(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return heating.NewLentBusViewSnapshot(document)
-	})
 }
 
 type heatingRuntimeState struct{ manager *runtimestate.Manager }

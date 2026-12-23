@@ -235,7 +235,7 @@ func TestRecordBusAdmissionTransitionWithStabilityRefreshPublishesOneShotActive(
 	}
 }
 
-func TestWireObserveFirstObserversWiresDedupSnapshotterIntoObservabilityStore(t *testing.T) {
+func TestReferenceCollectorReadsLocalAddressFromDeduplicator(t *testing.T) {
 	cfg := ebusgateway.DefaultConfig()
 	cfg.BroadcastListen = true
 	b524Key := ebusgateway.NewB524WatchKey(0x15, 0x06, 0x03, 0x01, 0x001C)
@@ -261,22 +261,7 @@ func TestWireObserveFirstObserversWiresDedupSnapshotterIntoObservabilityStore(t 
 		},
 	}
 
-	busObservability, deduplicator, err := wireObserveFirstObservers(&cfg)
-	if err != nil {
-		t.Fatalf("wireObserveFirstObservers error = %v", err)
-	}
-	if busObservability == nil {
-		t.Fatal("busObservability = nil")
-	}
-	if deduplicator == nil {
-		t.Fatal("deduplicator = nil")
-	}
-	if cfg.WatchObserver == nil {
-		t.Fatal("WatchObserver = nil; want runtime observer wired")
-	}
-	if cfg.WatchEfficiencyObserver == nil {
-		t.Fatal("WatchEfficiencyObserver = nil; want bus observability wiring")
-	}
+	busObservability, deduplicator := newReferenceCollector(t, &cfg)
 
 	local := deduplicator.LocalAddressSnapshot()
 	if !local.Known || local.Address != 0x31 {

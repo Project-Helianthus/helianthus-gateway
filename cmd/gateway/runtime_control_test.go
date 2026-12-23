@@ -233,7 +233,6 @@ type rctlProcessOptions struct {
 func (env *rctlEnv) start(opts rctlProcessOptions) *rctlProcess {
 	t := env.t
 	t.Helper()
-	originalWire := wireObserveFirstObserversFn
 	originalDiscovery := startDiscoveryScanLoopFn
 	originalSemantic := startVaillantSemanticPollingFn
 	originalHTTP := startHTTPServerFn
@@ -242,7 +241,6 @@ func (env *rctlEnv) start(opts rctlProcessOptions) *rctlProcess {
 	originalOptions := gatewayRuntimeControlOptionsFor
 	originalStarted := gatewayRuntimeControlStarted
 	t.Cleanup(func() {
-		wireObserveFirstObserversFn = originalWire
 		startDiscoveryScanLoopFn = originalDiscovery
 		startVaillantSemanticPollingFn = originalSemantic
 		startHTTPServerFn = originalHTTP
@@ -259,9 +257,6 @@ func (env *rctlEnv) start(opts rctlProcessOptions) *rctlProcess {
 	var composed *gatewayRuntimeControl
 	shell := make(chan *graphql.Builder, 1)
 	startGatewayReleaseChecker = func(*releasecheck.Checker, context.Context) {}
-	wireObserveFirstObserversFn = func(*ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
-		return nil, nil, nil
-	}
 	startVaillantSemanticPollingFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.LiveSemanticProvider, *graphql.BroadcastHub, <-chan struct{}) *vaillantSemanticPoller {
 		env.semantic.Add(1)
 		env.event("semantic_poller")

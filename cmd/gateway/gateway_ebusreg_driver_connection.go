@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"sync/atomic"
 	"time"
 
 	gatewaycore "github.com/Project-Helianthus/helianthus-gateway"
@@ -24,13 +23,11 @@ const heatingInstanceKey = "primary"
 const heatingKind = "ebusreg"
 const heatingStatusID runtimecontrol.DriverID = heatingKind + "." + heatingInstanceKey
 
-var activeHeatingConnection *heatingConnection
-
-// A configured lender owns the retained views even before the instance starts
-// and between generations, when Lent reports false.
+// ownedHeatingBusSource returns the factory whose instance owns the bus
+// observations. A lent instance has no such views.
 func ownedHeatingBusSource() gatewaycore.OwnedBusReadSource {
 	factory := heatingFactory()
-	if factory == nil || activeHeatingConnection != nil {
+	if factory == nil {
 		return nil
 	}
 	lent, _ := factory.Lent(heatingInstanceKey)
@@ -42,62 +39,6 @@ func ownedHeatingBusSource() gatewaycore.OwnedBusReadSource {
 
 func newOwnedHeatingObservability(cfg gatewaycore.Config, source gatewaycore.OwnedBusReadSource) *gatewaycore.BusObservabilityStore {
 	return gatewaycore.NewOwnedBusObservabilityStore(cfg, source, heatingInstanceKey)
-}
-
-type heatingConnection struct {
-	ready       chan struct{}
-	scanRelease <-chan struct{}
-	registry    any
-	bus         any
-	transport   any
-	router      any
-	refresh     func() int
-	passive     func() string
-	sink        heatingDocumentSink
-	busView     atomic.Pointer[graphql.Builder]
-}
-
-func newHeatingConnection() *heatingConnection {
-	return &heatingConnection{ready: make(chan struct{})}
-}
-
-func (connection *heatingConnection) lend(ctx context.Context) (any, any, any, any, func() int, func() string, error) {
-	select {
-	case <-ctx.Done():
-		return nil, nil, nil, nil, nil, nil, ctx.Err()
-	case <-connection.ready:
-	}
-	factory := heatingFactory()
-	if err := factory.AttachLentStartupScanBarrier(heatingInstanceKey, connection.scanRelease); err != nil {
-		return nil, nil, nil, nil, nil, nil, err
-	}
-	if err := factory.AwaitAdmission(heatingInstanceKey); err != nil {
-		return nil, nil, nil, nil, nil, nil, err
-	}
-	return connection.registry, connection.bus, connection.transport, connection.router, connection.refresh, connection.passive, nil
-}
-
-func (connection *heatingConnection) publish(api *gatewayAPIComposition, scanRelease <-chan struct{}) error {
-	factory := heatingFactory()
-	if err := factory.AttachDocumentSink(heatingInstanceKey, &connection.sink); err != nil {
-		return err
-	}
-	if store := api.busObservability; store != nil {
-		connection.passive = func() string {
-			return store.Snapshot().Summary.Status.Capability.PassiveState
-		}
-	}
-	gateway := api.gateway
-	connection.registry, connection.bus, connection.transport = gateway.Registry, gateway.Bus, gateway.Transport
-	if gateway.Router != nil {
-		connection.router = gateway.Router
-	}
-	connection.refresh = gateway.RefreshRouterPlanes
-	connection.scanRelease = scanRelease
-	connection.sink = heatingDocumentSink{provider: api.semanticRuntime.Provider(), hub: api.hub}
-	connection.busView.Store(api.builder)
-	close(connection.ready)
-	return nil
 }
 
 var heatingRef = life.Ref{Driver: driver.DriverKind(heatingKind), Instance: heatingInstanceKey}
@@ -171,33 +112,6 @@ func logHeatingFailure(action string, err error) {
 	if err != nil {
 		log.Print(fmt.Errorf("heating %s: %w", action, err))
 	}
-}
-
-func admitHeatingWithHub(source, companion byte, hub *semhub.Hub, handle *semhub.Handle, owner runtimecontrol.DriverID, qualification string) error {
-	declare := func(asset semreg.AssetID, source semreg.SourceID, validators []semreg.PackValidator, fenced func(semreg.Snapshot) error) error {
-		_, err := hub.Declare(semhub.AssetSpec{
-			AssetID: asset, SourceID: source, Driver: string(owner),
-			Validators: validators, Graph: semanticFamilyGraph(semanticFamilyThermal),
-			OnControl: func(event semhub.ControlEvent) error { return fenced(event.View.Snapshot) },
-		})
-		return err
-	}
-	begin := func(authority any, asset semreg.AssetID) (any, error) {
-		current, ok := authority.(*semhub.Handle)
-		if !ok || current != handle {
-			return nil, errors.New("heating publication authority changed")
-		}
-		tx, err := hub.Begin(current, asset)
-		if err != nil {
-			return nil, err
-		}
-		return heatingTransaction{tx}, nil
-	}
-	snapshot := func(asset semreg.AssetID) (semreg.Snapshot, error) {
-		view, err := hub.Inspect(asset)
-		return view.Snapshot, err
-	}
-	return heatingFactory().AdmitLentBoilerFlow(heatingInstanceKey, source, companion, handle, qualification, declare, begin, hub.ReadAdmitted, snapshot)
 }
 
 type heatingTransaction struct{ *semhub.Tx }

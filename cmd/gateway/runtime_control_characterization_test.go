@@ -139,11 +139,9 @@ type rccLifecycleResult struct {
 func runRCCLifecycle(t *testing.T, options rccLifecycleOptions) rccLifecycleResult {
 	t.Helper()
 	originalHTTP := startHTTPServerFn
-	originalWire := wireObserveFirstObserversFn
 	originalRelease := startGatewayReleaseChecker
 	t.Cleanup(func() {
 		startHTTPServerFn = originalHTTP
-		wireObserveFirstObserversFn = originalWire
 		startGatewayReleaseChecker = originalRelease
 	})
 

@@ -49,50 +49,6 @@ func waitForStartupScanFirstPass(ctx context.Context, cfg ebusgateway.Config, fi
 	}
 }
 
-func wireObserveFirstObservers(cfg *ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
-	if cfg == nil {
-		return nil, nil, nil
-	}
-
-	if source := ownedHeatingBusSource(); source != nil {
-		return newOwnedHeatingObservability(*cfg, source), nil, nil
-	}
-
-	observer := &runtimeWatchObserver{primary: cfg.WatchObserver}
-
-	dedupCfg := *cfg
-	dedupCfg.WatchObserver = cfg.WatchObserver
-
-	var deduplicator *ebusgateway.ActivePassiveDeduplicator
-	if cfg.BroadcastListen {
-		dedup, err := ebusgateway.NewActivePassiveDeduplicator(dedupCfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		deduplicator = dedup
-		observer.fallback = deduplicator
-	}
-
-	observerCfg := *cfg
-	observerCfg.WatchObserver = observer
-	if deduplicator != nil {
-		observerCfg.LocalAddressSnapshotter = deduplicator
-	}
-
-	busObservability := ebusgateway.NewBusObservabilityStore(observerCfg)
-	cfg.BusConfig.Observer = ebusgateway.ChainBusObservers(cfg.BusConfig.Observer, busObservability)
-	identificationEvidence := ebusgateway.NewIdentificationEvidenceStore(nil)
-	busObservability.SetLentIdentificationEvidence(identificationEvidence)
-	cfg.BusConfig.Observer = ebusgateway.ChainBusObservers(cfg.BusConfig.Observer, identificationEvidence)
-	cfg.WatchObserver = observer
-	cfg.WatchEfficiencyObserver = busObservability
-	if deduplicator != nil {
-		cfg.BusConfig.Observer = ebusgateway.ChainBusObservers(cfg.BusConfig.Observer, deduplicator)
-	}
-
-	return busObservability, deduplicator, nil
-}
-
 func applyTransportSourcePolicy(cfg *ebusgateway.Config) {
 	if cfg == nil {
 		return

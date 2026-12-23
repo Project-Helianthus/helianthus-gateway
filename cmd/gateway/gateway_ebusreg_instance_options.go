@@ -91,7 +91,7 @@ func heatingHostInstance(cfg gatewaycore.Config, enabled bool) gatewayHostInstan
 		ObserveFirst: cfg.ObserveFirstEnabled, PassiveState: cfg.PassiveStateDirectApply, PassiveConfig: cfg.PassiveConfigDirectApply,
 		ExternalWrite: string(cfg.ExternalWritePolicy), Broadcast: cfg.BroadcastListen,
 	}
-	if activeHeatingConnection == nil && adapterDirectProxyEnabled(transportConfig) {
+	if adapterDirectProxyEnabled(transportConfig) {
 		optionsDoc.AdapterMuxIdleReleaseGrace = adapterMuxOptions.IdleReleaseGrace.String()
 		optionsDoc.AdapterMuxMaxOwnership = adapterMuxOptions.MaxOwnershipDuration.String()
 		optionsDoc.AdapterMuxReadTimeout = adapterMuxOptions.ReadTimeout.String()

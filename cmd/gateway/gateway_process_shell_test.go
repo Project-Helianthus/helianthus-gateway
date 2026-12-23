@@ -211,17 +211,18 @@ func TestGatewayProcessShellReleasesOnlyAcquiredResourcesOnFailure(t *testing.T)
 // A failed API composition step stops the startup with its own error and runs
 // only the releases registered before it, last in, first out.
 func TestGatewayProcessShellReleasesOnlyComposedAPIOnFailure(t *testing.T) {
-	t.Run("gateway observer stays dormant", func(t *testing.T) {
+	t.Run("observations come from the owner", func(t *testing.T) {
 		trace := observeProcessShellSteps(t)
-		called := false
+		var owned bool
 		result := runRCCLifecycle(t, rccLifecycleOptions{configure: func(*ebusgateway.Config) {
-			wireObserveFirstObserversFn = func(*ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
-				called = true
-				return nil, nil, errors.New("synthetic observer failure")
+			start := startHTTPServerFn
+			startHTTPServerFn = func(ctx context.Context, cfg ebusgateway.Config, gateway *ebusgateway.Gateway, builder *graphql.Builder, hub *graphql.BroadcastHub, provider graphql.SemanticProvider, schedule mcp.ScheduleWriter, config mcp.ConfigWriter, store *ebusgateway.BusObservabilityStore, shadow *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
+				owned = store.HasOwnedBusSource() && store.EvidenceBuffer() == nil
+				return start(ctx, cfg, gateway, builder, hub, provider, schedule, config, store, shadow)
 			}
 		}})
-		if called || result.runErr != nil {
-			t.Fatalf("former observer was reached or prevented startup: called=%v error=%v", called, result.runErr)
+		if !owned || result.runErr != nil {
+			t.Fatalf("composed store reads the owner = %v, error = %v", owned, result.runErr)
 		}
 		requireProcessShellSteps(t, "acquisitions", trace.phase("acquire"), processAcquisitionOrder(apiCompositionAcquisitionOrder...))
 	})
