@@ -125,7 +125,6 @@ func newHTTPSurfaceFixture(t *testing.T) httpSurfaceFixture {
 		cfg: cfg, builder: builder, mcpServer: server,
 		semanticProvider:   httpSurfaceSemanticFixture{},
 		ebusProxyReadiness: func() string { return "READY" },
-		ebusSourceProvider: func() (byte, bool) { return 0x31, true },
 		busObservability:   newSyntheticHostStore(ebusgateway.DefaultConfig()),
 		buildInfo:          gatewayBuildInfo{ReleaseVersion: "0.0.0-fixture", BuildID: "fixture-build"},
 		portalConfig:       portalConfig,
@@ -259,9 +258,6 @@ func httpSurfaceInlinePortalOptions(s gatewayHTTPPortalSurface) portal.Options {
 			}
 			return portal.ProjectionGraph{}, false
 		},
-		ExplorerSourceProvider: s.ebusSourceProvider,
-		EbusStandardServer:     s.mcpServer.EbusStandardServer(),
-		ExplorerReads:          ownedExplorerReads(),
 	}
 	return opts
 }
@@ -319,9 +315,6 @@ func httpSurfacePortalView(t *testing.T, opts portal.Options) map[string]any {
 				graph, ok := opts.GetProjection(query.address, query.plane)
 				view[fmt.Sprintf("%s(%02X,%s)", name, query.address, query.plane)] = fmt.Sprint(graph, ok)
 			}
-		case "ExplorerSourceProvider":
-			source, ok := opts.ExplorerSourceProvider()
-			view[name] = fmt.Sprint(field.Pointer(), source, ok)
 		case "SemanticPV", "SemanticStorage":
 			view[name] = field.Pointer()
 		default:
@@ -370,7 +363,7 @@ func TestGatewayHTTPSurfacesPortalOptionsMatchInlineComposition(t *testing.T) {
 	if semantic := got.ListSemantic(); semantic.FM5DegradedReason == nil || len(semantic.Zones) != 1 || semantic.AdapterInfo == nil {
 		t.Fatalf("semantic fixture not exercised: %+v", semantic)
 	}
-	if got.GetBusObservability == nil || got.Config == nil || got.EbusStandardServer == nil {
+	if got.GetBusObservability == nil || got.Config == nil {
 		t.Fatal("fixture options lost a composed collaborator")
 	}
 

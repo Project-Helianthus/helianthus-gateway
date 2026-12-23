@@ -98,6 +98,12 @@ type namespaceSite struct {
 
 func newNamespaceSite(wire namespaceWire) namespaceSite {
 	site, programs := wire.site, wire.programs
+	// A synthetic serial number: a status byte and eight characters in each of
+	// the four replies.
+	site.serialChunks = map[byte][]byte{}
+	for at, text := range []string{"00000000", "11111111", "22222222", "33333333"} {
+		site.serialChunks[0x24+byte(at)] = append([]byte{0}, text...)
+	}
 	return namespaceSite{
 		snapshot: func() []any {
 			site.mu.Lock()
@@ -637,8 +643,8 @@ func TestNamespaceGraphQLRefusesTimeProgramsWithoutTimes(t *testing.T) {
 	}
 }
 
-// The Portal finds a method by its local name, so the driver must list every name
-// that the page calls.
+// The Portal finds a member by its local name, so the driver must list every name
+// that the page calls, reads or follows.
 func TestNamespaceGraphQLListsTheMethodsOfThePortal(t *testing.T) {
 	page, err := os.ReadFile(filepath.Join("..", "..", "portal", "web", "src", "app.js"))
 	if err != nil {
@@ -648,13 +654,25 @@ func TestNamespaceGraphQLListsTheMethodsOfThePortal(t *testing.T) {
 	for _, match := range regexp.MustCompile(`_callNativeMethod\(\s*"([^"]+)"`).FindAllSubmatch(page, -1) {
 		called[string(match[1])] = true
 	}
-	if len(called) != 6 {
-		t.Fatalf("the page calls %v, want 6 methods", called)
+	if len(called) != 14 {
+		t.Fatalf("the page calls %v, want 14 methods", called)
 	}
 	members := newNamespaceHost(t).members(t)
 	for local := range called {
 		if _, found := members[string(heatingRef.Driver)+" method "+local]; !found {
 			t.Errorf("the driver does not list %s", local)
+		}
+	}
+	for kind, pattern := range map[string]string{
+		"attribute": `_readNativeAttribute\(\s*"([^"]+)"`,
+		"stream":    `_nativeMethodKey\(\s*"([^"]+)", undefined, "stream"\)`,
+	} {
+		used := regexp.MustCompile(pattern).FindAllSubmatch(page, -1)
+		if len(used) != 1 {
+			t.Fatalf("the page uses %d members of kind %s, want 1", len(used), kind)
+		}
+		if _, found := members[string(heatingRef.Driver)+" "+kind+" "+string(used[0][1])]; !found {
+			t.Errorf("the driver does not list the %s %s", kind, used[0][1])
 		}
 	}
 }

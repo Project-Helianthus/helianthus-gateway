@@ -25,7 +25,6 @@ type gatewayHTTPPortalSurface struct {
 	semanticProvider   graphql.SemanticProvider
 	peerStatus         func() runtimecontrol.DriverStatus
 	ebusProxyReadiness func() string
-	ebusSourceProvider func() (byte, bool)
 	busObservability   *ebusgateway.BusObservabilityStore
 	buildInfo          gatewayBuildInfo
 	runtimeControl     *gatewayRuntimeControl
@@ -74,13 +73,7 @@ func newGatewayHTTPPortalOptions(surface gatewayHTTPPortalSurface) (portal.Optio
 		GetBusObservability:    getPortalBusObservability,
 		ListProjections:        gatewayPortalProjectionDevices(surface.builder),
 		GetProjection:          gatewayPortalProjectionGraph(surface.builder),
-		ExplorerSourceProvider: surface.ebusSourceProvider,
-		// The in-process L7 catalog sub-server is the instance the MCP server
-		// installed, so both surfaces reach the same embedded catalog. A nil
-		// server would make the Portal's ebus-standard routes answer 404.
-		EbusStandardServer: surface.mcpServer.EbusStandardServer(),
 	}
-	opts.ExplorerReads = ownedExplorerReads()
 	return opts, nil
 }
 
