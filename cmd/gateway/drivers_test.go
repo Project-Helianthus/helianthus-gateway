@@ -969,7 +969,7 @@ func testDriversConnectedEnergy(t *testing.T, register bool) {
 	semantic.Provider().SetEnergyClock(now)
 	bindGatewayComposedSurfaces(host, nil)
 	t.Cleanup(resetGatewayComposedSurfaces)
-	handler, _, _, server, err := newHTTPControlPlaneSemanticHandlers(nil, builder, hub, newGatewaySemanticSnapshotProvider(nil))
+	handler, _, _, server, err := newHTTPControlPlaneSemanticHandlers(builder, hub, newGatewaySemanticSnapshotProvider(nil))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -106,8 +106,8 @@ func TestRun_WiresBusObservabilityIntoGraphQLQueries(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	startHTTPServerFn = func(_ context.Context, cfg ebusgateway.Config, gateway *ebusgateway.Gateway, builder *graphql.Builder, hub *graphql.BroadcastHub, semanticProvider graphql.SemanticProvider, scheduleWriter mcp.ScheduleWriter, _ mcp.ConfigWriter, busObservability *ebusgateway.BusObservabilityStore, _ *ebusgateway.ShadowCache) (*http.Server, mdns.Advertiser, error) {
-		if gateway != nil || busObservability == nil || !busObservability.HasOwnedBusSource() {
+	startHTTPServerFn = func(_ context.Context, cfg ebusgateway.Config, builder *graphql.Builder, hub *graphql.BroadcastHub, semanticProvider graphql.SemanticProvider, scheduleWriter mcp.ScheduleWriter, _ mcp.ConfigWriter, busObservability *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
+		if busObservability == nil || !busObservability.HasOwnedBusSource() {
 			t.Fatal("control plane did not receive the instance-owned collector")
 		}
 		if err := listener.SetDeadline(time.Now().Add(scriptBound)); err != nil {
@@ -602,4 +602,12 @@ func testPassiveTransactionEvent(observedAt time.Time, source, target, primary, 
 		},
 		ObservedAt: observedAt,
 	}
+}
+
+func cloneUint8Ptr(value *uint8) *uint8 {
+	if value == nil {
+		return nil
+	}
+	copyValue := *value
+	return &copyValue
 }

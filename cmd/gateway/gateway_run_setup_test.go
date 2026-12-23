@@ -24,9 +24,6 @@ func TestM11RuntimeControlHandsProcessHubToSharedReads(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if control.bridge != nil || control.withheld == nil {
-		t.Fatal("fixture did not withhold ebus.primary")
-	}
 	provider := newGatewaySemanticSnapshotProvider(control)
 	provider.now = func() time.Time { return time.Unix(0, 1800000000000000020) }
 	_, inputs, err := provider.Capture(context.Background(), []semreg.AssetID{id})

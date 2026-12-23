@@ -433,10 +433,10 @@ func TestH08DialFailureOnOneInstanceLeavesTheOtherRunning(t *testing.T) {
 		)
 	}})
 	h08AwaitStates(t, process, map[runtimecontrol.DriverID]drivermanager.ObservedState{
-		managedSunSpecID:      drivermanager.ObservedFailed,
-		"modbus.sunspec.roof": drivermanager.ObservedRunning,
-		managedGrowattID:      drivermanager.ObservedRunning,
-		primaryEBusDriverID:   drivermanager.ObservedRunning,
+		managedSunSpecID:       drivermanager.ObservedFailed,
+		"modbus.sunspec.roof":  drivermanager.ObservedRunning,
+		managedGrowattID:       drivermanager.ObservedRunning,
+		primaryHeatingDriverID: drivermanager.ObservedRunning,
 	})
 	if transport.dialed("sunspec-a.example.invalid:502") == 0 || transport.dialed("sunspec-b.example.invalid:1502") != 1 {
 		t.Fatalf("dials = %v", transport.dials)
@@ -629,7 +629,7 @@ func TestH08TransportStatusAggregatesEveryInstance(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = manager.Shutdown(context.Background()) }()
-	sidecars.bind(manager, nil)
+	sidecars.bind(manager)
 	bindings := &managedSidecarBindings{sidecars: sidecars}
 	start := func(id runtimecontrol.DriverID, generation runtimecontrol.DriverGeneration) {
 		_ = bindings.entry(id).Start(context.Background(), runtimecontrol.LifecycleCorrelation{DriverID: id, Epoch: "synthetic-epoch", Generation: generation, Sequence: 1})

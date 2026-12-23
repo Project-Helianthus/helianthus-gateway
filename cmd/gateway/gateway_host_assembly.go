@@ -57,8 +57,8 @@ type declaredInstanceSnapshots struct {
 	primary    *driverInstanceView
 }
 
-func (opened *gatewayHost) bindPrimaryInstanceView(id, hostID runtimecontrol.DriverID, service *runtimecontrol.Service, lent func(string) bool) *driverInstanceView {
-	view := &driverInstanceView{id: id, service: service, lent: lent}
+func (opened *gatewayHost) bindPrimaryInstanceView(id, hostID runtimecontrol.DriverID, service *runtimecontrol.Service) *driverInstanceView {
+	view := &driverInstanceView{id: id, service: service}
 	if opened != nil && opened.declarations != nil {
 		declarations := opened.declarations
 		if ref, ok := declarations.refs[hostID]; ok {

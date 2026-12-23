@@ -410,7 +410,7 @@ func TestRegisteredOutputCompositionOperatorSocket(t *testing.T) {
 	}
 	cfg := ebusgateway.DefaultConfig()
 	cfg.HTTPAddr, cfg.MDNSAdvertise = "127.0.0.1:0", false
-	server, _, err := startHTTPControlPlaneListener(context.Background(), cfg, http.NewServeMux(), nil, new(mcp.Server), operator)
+	server, _, err := startHTTPControlPlaneListener(context.Background(), cfg, http.NewServeMux(), new(mcp.Server), operator)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -429,7 +429,7 @@ func TestRegisteredOutputCompositionOperatorSocket(t *testing.T) {
 		t.Fatalf("operator socket stopped %d times; want once", stopped.Load())
 	}
 	refused := func(http.Handler) (func(context.Context) error, error) { return nil, errors.New("synthetic refusal") }
-	if _, _, err := startHTTPControlPlaneListener(context.Background(), cfg, http.NewServeMux(), nil, new(mcp.Server), refused); err == nil {
+	if _, _, err := startHTTPControlPlaneListener(context.Background(), cfg, http.NewServeMux(), new(mcp.Server), refused); err == nil {
 		t.Fatal("the control plane started without the operator socket it was given")
 	}
 }

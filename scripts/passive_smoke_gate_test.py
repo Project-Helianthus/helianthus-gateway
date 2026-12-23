@@ -832,17 +832,9 @@ class PassiveHarnessDriverAdmissionTests(unittest.TestCase):
     def test_matched_text_is_what_the_gateway_logs(self) -> None:
         self.assertIn("'ebus.primary withheld'", self._function_source("ebus_driver_admitted"))
         gateway = REPO_ROOT / "cmd" / "gateway"
-        driver = (gateway / "ebus_driver_runtime.go").read_text(encoding="utf-8")
-        self.assertRegex(driver, r"(?m)^const primaryEBusDriverID\s*=\s*primaryHeatingDriverID$")
-
         composition = (gateway / "managed_sidecar_composition.go").read_text(encoding="utf-8")
         self.assertRegex(composition, r'(?m)^\s*primaryHeatingDriverID\s*=\s*"ebus\.primary"$')
         self.assertIn("portalConfig.configure(primaryHeatingDriverID, true)", composition)
-
-        setup = (gateway / "gateway_run_setup.go").read_text(encoding="utf-8")
-        self.assertIn("id := runtimecontrol.DriverID(primaryEBusDriverID)", setup)
-        self.assertIn("opts.PortalConfig.configure(id, !opts.Disabled)", setup)
-        self.assertIn('report(fmt.Errorf("ebus.primary withheld: %w", control.withheld))', setup)
 
         portal = (gateway / "portal_config_runtime.go").read_text(encoding="utf-8")
         self.assertIn(

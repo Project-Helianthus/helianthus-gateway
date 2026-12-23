@@ -246,7 +246,7 @@ func TestGatewayHostShutdownWritesCheckpointInPlace(t *testing.T) {
 		t.Fatal(err)
 	}
 	shell.sidecars = &managedSidecars{hostInstances: []gatewayHostInstance{{Kind: "family.alpha", Instance: "primary", Enabled: false}}}
-	if err := shell.acquireSemRegHost(); err != nil {
+	if err := shell.acquireSemRegHost(nil); err != nil {
 		t.Fatal(err)
 	}
 	if shell.semregHost == nil {
@@ -351,7 +351,7 @@ func TestGatewayHostRegistrationSkipsAnExistingUnwritableStateDirectory(t *testi
 		t.Fatal(err)
 	}
 	shell.sidecars = &managedSidecars{hostInstances: []gatewayHostInstance{{Kind: "family.alpha", Instance: "primary", Enabled: false}}}
-	if err := shell.acquireSemRegHost(); err != nil {
+	if err := shell.acquireSemRegHost(nil); err != nil {
 		t.Fatalf("unwritable state directory returned %v; the process continues", err)
 	}
 	if shell.semregHost != nil {
@@ -374,7 +374,7 @@ func TestGatewayHostRegistrationSkipsAnUnusableStateDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	shell.sidecars = &managedSidecars{hostInstances: []gatewayHostInstance{{Kind: "family.alpha", Instance: "primary", Enabled: false}}}
-	if err := shell.acquireSemRegHost(); err != nil {
+	if err := shell.acquireSemRegHost(nil); err != nil {
 		t.Fatalf("unusable state directory returned %v; the process continues", err)
 	}
 	if shell.semregHost != nil {

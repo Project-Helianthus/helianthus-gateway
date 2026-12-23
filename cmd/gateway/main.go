@@ -13,12 +13,8 @@ import (
 )
 
 func main() {
-	// The local worker branch is selected from argv alone, before any gateway
-	// configuration, flag, listener or job exists.
-	if code, selected := dispatchEBusLocalWorker(os.Args, newEBusLocalWorkerChildPorts); selected {
-		os.Exit(code)
-	}
-	// A command of a selected driver is likewise dispatched from argv alone.
+	// A command of a selected driver is dispatched from argv alone, before any
+	// gateway configuration, flag, listener or job exists.
 	if code, selected := dispatchEarly(os.Args); selected {
 		os.Exit(code)
 	}

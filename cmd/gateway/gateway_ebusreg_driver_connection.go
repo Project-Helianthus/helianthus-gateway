@@ -23,20 +23,6 @@ const heatingInstanceKey = "primary"
 const heatingKind = "ebusreg"
 const heatingStatusID runtimecontrol.DriverID = heatingKind + "." + heatingInstanceKey
 
-// ownedHeatingBusSource returns the factory whose instance owns the bus
-// observations. A lent instance has no such views.
-func ownedHeatingBusSource() gatewaycore.OwnedBusReadSource {
-	factory := heatingFactory()
-	if factory == nil {
-		return nil
-	}
-	lent, _ := factory.Lent(heatingInstanceKey)
-	if lent {
-		return nil
-	}
-	return factory
-}
-
 func newOwnedHeatingObservability(cfg gatewaycore.Config, source gatewaycore.OwnedBusReadSource) *gatewaycore.BusObservabilityStore {
 	return gatewaycore.NewOwnedBusObservabilityStore(cfg, source, heatingInstanceKey)
 }
@@ -241,7 +227,6 @@ func convertHeatingValue[T any](value any) (T, error) {
 type heatingStatusViews interface {
 	Condition(driver.InstanceKey) string
 	ProxyReady(string) (bool, error)
-	Lent(string) (bool, error)
 }
 
 type heatingStatusFactory struct {

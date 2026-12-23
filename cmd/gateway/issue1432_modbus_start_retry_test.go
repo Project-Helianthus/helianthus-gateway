@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"net"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -611,4 +614,31 @@ func TestIssue1432BusyDecisionKeepsFailedStartCount(t *testing.T) {
 	if next := retry.fire(ctx); !next.IsZero() || !state.due.IsZero() || state.attempts != 0 || executor.starts.Load() != 2 {
 		t.Fatalf("retry continued after RUNNING: %+v, next=%v", *state, next)
 	}
+}
+
+// issue1367Logs captures the process log for ordered line assertions.
+type issue1367Logs struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func captureIssue1367Logs(t *testing.T) *issue1367Logs {
+	t.Helper()
+	logs := &issue1367Logs{}
+	previous := log.Writer()
+	log.SetOutput(logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	return logs
+}
+
+func (logs *issue1367Logs) Write(p []byte) (int, error) {
+	logs.mu.Lock()
+	defer logs.mu.Unlock()
+	return logs.buf.Write(p)
+}
+
+func (logs *issue1367Logs) text() string {
+	logs.mu.Lock()
+	defer logs.mu.Unlock()
+	return logs.buf.String()
 }

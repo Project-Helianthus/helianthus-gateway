@@ -7,11 +7,9 @@ import (
 	"log"
 	"net/http"
 	"slices"
-	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/mdns"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/catalogv1"
@@ -23,10 +21,8 @@ import (
 
 // gatewayAPIComposition owns the API composition of the gateway: the startup
 // source selection and the observability providers that the API reads, the
-// gateway itself, the static seed, the GraphQL builder, the address-table
-// inserter and its runtime-state observer, the hub and router plane, the
-// semantic runtime, the late-bound eBUS writers, the HTTP control plane and the
-// registration of the consumer shutdown.
+// GraphQL builder, the semantic runtime, the late-bound eBUS writers, the HTTP
+// control plane and the registration of the consumer shutdown.
 //
 // Contract:
 //   - Required collaborators: the process context, the process shell after
@@ -34,31 +30,24 @@ import (
 //     Portal catalog source.
 //     newGatewayAPIComposition rejects a missing collaborator before any side
 //     effect.
-//   - Startup: compose builds, in this order, the startup source selection
-//     with its delayed artifact emission, the instance's bus observability with
-//     the transport watch and the semantic metrics and adapter multiplexer
-//     providers, the gateway (created, then started) with its v8 rollout
-//     observability, the static seed, the GraphQL builder with the live
-//     admitted source, the address-table inserter, the hub and router plane,
-//     the semantic runtime, and the late-bound writers, then starts the
-//     builder. serve, called after the caller has created the retained eBUS
-//     consumers, starts the HTTP control plane through startHTTPServerFn on
-//     the control-plane context and registers the consumer shutdown. Neither
-//     waits for an eBUS generation.
+//   - Startup: compose builds, in this order, the bus observability of the
+//     owning instance with the transport watch and the semantic metrics and
+//     adapter multiplexer providers, its v8 rollout observability, the GraphQL
+//     builder with the live admitted source, the semantic runtime, and the
+//     late-bound writers, then starts the builder. serve, called after the
+//     caller has created the retained eBUS consumers, starts the HTTP control
+//     plane through startHTTPServerFn on the control-plane context and
+//     registers the consumer shutdown. Neither waits for the driver.
 //   - Defaults: without bus observability no transport watch is registered
-//     and the observability providers stay unset; the static seed is applied
-//     only when it is enabled; the mutable eBUS surfaces are late-bound and
-//     fail closed until a generation admits a source; an empty HTTP address
-//     starts no listener and registers a consumer shutdown without an HTTP
-//     drain.
+//     and the observability providers stay unset; the mutable eBUS surfaces
+//     are late-bound and fail closed until the driver admits a source; an
+//     empty HTTP address starts no listener and registers a consumer shutdown
+//     without an HTTP drain.
 //   - Failure isolation: the first failing step returns its error unchanged
-//     and the releases registered until then still run. A gateway close
-//     failure is logged and leaves the process result unchanged.
+//     and the releases registered until then still run.
 //   - Shutdown: the releases join the process-shell shutdown sequence in this
-//     order: final source-selection artifact, transport watch, gateway,
-//     control-plane context, consumers. They run in reverse after the
-//     generation tasks have joined, so the consumers are closed first and the
-//     final artifact is written last of them.
+//     order: transport watch, control-plane context, composed surfaces,
+//     consumers. They run in reverse, so the consumers are closed first.
 type gatewayAPIComposition struct {
 	ctx                 context.Context
 	cfg                 *ebusgateway.Config
@@ -70,10 +59,8 @@ type gatewayAPIComposition struct {
 	deduplicator       *ebusgateway.ActivePassiveDeduplicator
 	stopTransportWatch func()
 
-	gateway                *ebusgateway.Gateway
 	builder                *graphql.Builder
 	liveAdmittedEBusSource func() (byte, bool)
-	addressTableInserter   *ebusgateway.AddressTableInserter
 	hub                    *graphql.BroadcastHub
 	semanticRuntime        *graphql.SemanticRuntime
 	portalSemanticProvider graphql.SemanticProvider
@@ -100,7 +87,6 @@ func newGatewayAPIComposition(ctx context.Context, shell *gatewayProcessShell, c
 		{"semantic publication hub", func() bool { return shell.semanticHub == nil }},
 		{"release checker", func() bool { return shell.releaseChecker == nil }},
 		{"managed sidecar bindings", func() bool { return shell.bindings == nil }},
-		{"eBUS driver", func() bool { return shell.ebusDriver == nil && !shell.ownsHeating() }},
 		{"runtime control", func() bool { return shell.control == nil }},
 	}
 	for _, requirement := range required {
@@ -113,24 +99,17 @@ func newGatewayAPIComposition(ctx context.Context, shell *gatewayProcessShell, c
 
 // compose builds the API in startup order. It starts no listener.
 func (api *gatewayAPIComposition) compose() error {
-	if err := api.composeStartupObservability(); err != nil {
-		return err
-	}
-	if !api.shell.ownsHeating() {
-		if err := api.composeGateway(); err != nil {
-			return err
-		}
-	}
-	api.composeRolloutObservability()
+	api.composeStartupObservability()
+	wireV8RolloutObservability(api.busObservability, api.shell.adapterStatus.key)
 	api.composeGraphQLBuilder()
 	api.composeSemanticRuntime()
 	return api.composeLateBoundWriters()
 }
 
-// composeStartupObservability prepares the startup source selection and the
-// bus observability of the owning instance and installs the providers that read
-// them. Without a factory there is no bus observability.
-func (api *gatewayAPIComposition) composeStartupObservability() error {
+// composeStartupObservability takes the startup source selection and the bus
+// observability of the owning instance from the process shell and installs the
+// providers that read them.
+func (api *gatewayAPIComposition) composeStartupObservability() {
 	ctx, cfg, shell := api.ctx, api.cfg, api.shell
 	evse := shell.teslaHSCRetained
 	adapterDirect := adapterDirectProxyEnabled(cfg.TransportConfig)
@@ -139,19 +118,8 @@ func (api *gatewayAPIComposition) composeStartupObservability() error {
 	if cfg.ProxyListenAddr != "" && !adapterDirect {
 		log.Printf("warning: --proxy-listen requires adapter-direct transport; proxy endpoint not started")
 	}
-	if shell.ownsHeating() {
-		api.busObservability = shell.ownedObservability
-		api.startupSelection = shell.startupDiagnostics.selection
-	} else {
-		shell.acquire("startup source selection")
-		startupSelection, err := newStartupSourceSelection(*cfg)
-		if err != nil {
-			return err
-		}
-		api.startupSelection = startupSelection
-		startupSelection.startArtifactEmission(ctx)
-		shell.onShutdownFunc("final source-selection artifact", startupSelection.emitFinalArtifact)
-	}
+	api.busObservability = shell.ownedObservability
+	api.startupSelection = shell.startupDiagnostics.selection
 	busObservability := api.busObservability
 	api.stopTransportWatch = func() {}
 	if busObservability != nil {
@@ -162,58 +130,18 @@ func (api *gatewayAPIComposition) composeStartupObservability() error {
 	}
 	wireSemanticMetricsProvider(busObservability, *cfg, shell.bindings, evse)
 
-	wireAdaptermuxDiagnosticProviders(busObservability, shell.adapterClassifier, shell.adapterStatus.key, false, adapterDirect)
-	return nil
-}
-
-// composeGateway creates and starts the gateway, registers its close and
-// applies the static seed when it is enabled.
-func (api *gatewayAPIComposition) composeGateway() error {
-	ctx, shell := api.ctx, api.shell
-	shell.acquire("gateway")
-	gateway, err := ebusgateway.New(ctx, *api.cfg)
-	if err != nil {
-		return err
+	if adapterDirect {
+		wireAdaptermuxDiagnosticProviders(busObservability, shell.adapterStatus.key)
 	}
-	api.gateway = gateway
-
-	shell.onShutdown("gateway", func(result error) error {
-		if err := gateway.Close(); err != nil {
-			log.Printf("gateway close: %v", err)
-		}
-		return result
-	})
-
-	gateway.Start(ctx)
-
-	// When enabled, plant the static seed entries into the registry at
-	// startup. They make known addresses that do not answer an active scan
-	// visible from MCP, GraphQL and Portal before passive observation produces
-	// corroborated evidence. Identity (manufacturer and device id) comes from
-	// the seed table; serial and software or hardware versions stay empty
-	// until enrichment populates them.
-	if api.cfg.EnableStaticSeedTable {
-		shell.acquire("static seed")
-		applyStaticSeedTable(gateway.Registry)
-	}
-	return nil
-}
-
-func (api *gatewayAPIComposition) composeRolloutObservability() {
-	shell := api.shell
-	wireV8RolloutObservability(api.busObservability, rolloutBus(api.gateway), shell.adapterClassifier, shell.adapterStatus.key, false)
 }
 
 // composeGraphQLBuilder creates the GraphQL builder with the live admitted
-// source, the address-table inserter and its runtime-state observer, and the
-// broadcast hub on the gateway router plane.
+// source.
 func (api *gatewayAPIComposition) composeGraphQLBuilder() {
-	cfg, shell, gateway := api.cfg, api.shell, api.gateway
+	cfg, shell := api.cfg, api.shell
 	shell.acquire("graphql builder")
-	readers := readersForGateway(gateway, &shell.adapterStatus)
+	readers := heatingReaders(&shell.adapterStatus)
 	builder := graphql.NewBuilder(readerSnapshots(readers.registry, mcp.Registry.IterateSnapshots), nil)
-	shell.adapterStatus.bindLegacyDriver(shell.ebusDriver)
-	shell.adapterStatus.legacySource = newManagedEBusSourceProvider(shell.ebusDriver, builder.AdmittedMutationSource)
 	liveAdmittedEBusSource := shell.adapterStatus.admittedSource
 	builder.SetAdmittedMutationSourceProvider(liveAdmittedEBusSource)
 	api.builder, api.liveAdmittedEBusSource = builder, liveAdmittedEBusSource
@@ -222,51 +150,7 @@ func (api *gatewayAPIComposition) composeGraphQLBuilder() {
 	}
 	wireSourceSelectionBaselineEvidence(api.startupSelection.artifactBuilder, api.busObservability)
 	builder.SetGatewayIdentityProvider(newRuntimeGatewayIdentityProvider(*cfg))
-	if shell.ownsHeating() {
-		api.hub = shell.broadcast
-		return
-	}
-
-	// The address table and its inserter consume the passive reconstructor's
-	// classified events to insert passively observed addresses into the
-	// registry as passive_observed or corroborated. The inserter is idle until
-	// the retained consumers subscribe it to the reconstructor.
-	//
-	// The inserter reads the admitted source live from the builder: source
-	// selection may change the admitted source after startup, and a snapshot
-	// taken here would let the inserter mistake the gateway's own admitted
-	// source for a third-party initiator.
-	shell.acquire("address-table inserter")
-	addressTableCfg := *cfg
-	addressTableCfg.AdmittedSource = func() byte {
-		source, ok := builder.AdmittedMutationSource()
-		if !ok {
-			return 0
-		}
-		return source
-	}
-	addressTable := ebusgateway.NewAddressTable(gateway.Registry)
-	addressTableInserter := ebusgateway.NewAddressTableInserter(addressTable, addressTableCfg)
-	// Every passive observation that flows through the inserter refreshes the
-	// presence of a known bus member in the runtime state. The refresh keeps
-	// identity, companion address and confidence of an existing entry: only
-	// the directed-probe responder path may raise confidence to verified, and
-	// only identity probes write identity and companion address. Without it
-	// the known bus members would stay empty after a fresh install and the
-	// revalidator would have nothing to revalidate.
-	runtimeStateMgr := shell.runtimeStateMgr
-	addressTableInserter.SetRuntimeStateObserver(func(addr byte, observedAt time.Time, reportedSource string) {
-		// Fresh passive evidence clears the eviction blocklist entry of the
-		// address: an address observed on the bus again is not a stale ghost.
-		globalEvictionBlocklist.clear(addr)
-		runtimeStateMgr.RefreshKnownBusMemberPresence(addr, observedAt, runtimestate.LastSource(reportedSource))
-	})
-	api.addressTableInserter = addressTableInserter
-	shell.acquire("router plane")
-	hub := graphql.NewBroadcastHub(nil)
-	gateway.AddRouterPlane(hub)
-	gateway.RefreshRouterPlanes()
-	api.hub = hub
+	api.hub = shell.broadcast
 }
 
 // composeSemanticRuntime wires and starts the semantic runtime and the
@@ -312,26 +196,13 @@ func (api *gatewayAPIComposition) composeLateBoundWriters() error {
 // retainedConsumerOptions returns the collaborators of the retained eBUS
 // consumers that the composition holds.
 func (api *gatewayAPIComposition) retainedConsumerOptions() retainedEBusConsumerOptions {
-	selection := api.startupSelection
 	return retainedEBusConsumerOptions{
-		Config:               *api.cfg,
-		Owned:                api.shell.ownsHeating(),
-		SourceSelectionAdmit: selection.admissionPath == ebusgateway.TransportAdmissionSourceSelectionCapable && !selection.overrideSet,
-		Gateway:              api.gateway,
-		Builder:              api.builder,
-		SemanticRuntime:      api.semanticRuntime,
-		SemanticHub:          api.shell.semanticHub,
-		Hub:                  api.hub,
-		Control:              api.shell.control,
-		AddressTableInserter: api.addressTableInserter,
-		AdmittedSource:       api.liveAdmittedEBusSource,
-		ScheduleWriter:       api.lateScheduleWriter,
-		ConfigWriter:         api.lateConfigWriter,
-		WatchProvider:        api.lateWatchProvider,
-		GraphQLWriter:        api.lateGraphQLWriter,
-		GraphQLWatchSource:   api.lateGraphQLWatchProvider,
-		BusObservability:     api.busObservability,
-		Deduplicator:         api.deduplicator,
+		AdmittedSource:     api.liveAdmittedEBusSource,
+		ScheduleWriter:     api.lateScheduleWriter,
+		ConfigWriter:       api.lateConfigWriter,
+		WatchProvider:      api.lateWatchProvider,
+		GraphQLWriter:      api.lateGraphQLWriter,
+		GraphQLWatchSource: api.lateGraphQLWatchProvider,
 	}
 }
 
@@ -358,7 +229,6 @@ func (api *gatewayAPIComposition) serve(retained *retainedEBusConsumers) error {
 			}
 			return nil
 		},
-		surface: retained.surface,
 	}
 	if deduplicator != nil {
 		consumerShutdown.deduplicator = deduplicator
@@ -377,15 +247,14 @@ func (api *gatewayAPIComposition) serve(retained *retainedEBusConsumers) error {
 // and starts the HTTP control plane through startHTTPServerFn.
 func (api *gatewayAPIComposition) startControlPlane() (*http.Server, mdns.Advertiser, error) {
 	ctx, cfg, shell := api.ctx, api.cfg, api.shell
-	gateway, builder, hub, busObservability := api.gateway, api.builder, api.hub, api.busObservability
-	ebusDriver, control, bindings := shell.ebusDriver, shell.control, shell.bindings
+	builder, hub, busObservability := api.builder, api.hub, api.busObservability
+	control, bindings := shell.control, shell.bindings
 	resolvedBuildInfo, daemonReleaseChecker := shell.buildInfo, shell.releaseChecker
 	lateWatchProvider, liveAdmittedEBusSource := api.lateWatchProvider, api.liveAdmittedEBusSource
 	startHTTPServerOverride := startHTTPServerFn
 	startHTTPServerFn := func(
 		ctx context.Context,
 		cfg ebusgateway.Config,
-		gateway *ebusgateway.Gateway,
 		builder *graphql.Builder,
 		hub *graphql.BroadcastHub,
 		semanticProvider graphql.SemanticProvider,
@@ -394,17 +263,16 @@ func (api *gatewayAPIComposition) startControlPlane() (*http.Server, mdns.Advert
 		scheduleWriter mcp.ScheduleWriter,
 		configWriter mcp.ConfigWriter,
 		busObservability *ebusgateway.BusObservabilityStore,
-		shadowCache *ebusgateway.ShadowCache,
 	) (*http.Server, mdns.Advertiser, error) {
 		if startHTTPServerOverride != nil {
 			return startHTTPServerOverride(
-				ctx, cfg, gateway, builder, hub, semanticProvider, scheduleWriter,
-				configWriter, busObservability, shadowCache,
+				ctx, cfg, builder, hub, semanticProvider, scheduleWriter,
+				configWriter, busObservability,
 			)
 		}
 		return startHTTPServer(
-			ctx, cfg, gateway, builder, hub, semanticProvider,
-			modbusProvider, portalCatalogSource, scheduleWriter, configWriter, busObservability, lateWatchProvider, peerOperatorServer(shell.sidecars.hostInstances), shell.peerStatus, shell.adapterStatus.proxyReadiness, liveAdmittedEBusSource, resolvedBuildInfo, daemonReleaseChecker.UpdatesAvailable, ebusDriver, control,
+			ctx, cfg, builder, hub, semanticProvider,
+			modbusProvider, portalCatalogSource, scheduleWriter, configWriter, busObservability, lateWatchProvider, peerOperatorServer(shell.sidecars.hostInstances), shell.peerStatus, shell.adapterStatus.proxyReadiness, liveAdmittedEBusSource, resolvedBuildInfo, daemonReleaseChecker.UpdatesAvailable, control,
 		)
 	}
 	// Keep the control plane alive through final transport retirement. The main
@@ -421,7 +289,6 @@ func (api *gatewayAPIComposition) startControlPlane() (*http.Server, mdns.Advert
 	return startHTTPServerFn(
 		controlPlaneCtx,
 		*cfg,
-		gateway,
 		builder,
 		hub,
 		api.portalSemanticProvider,
@@ -430,8 +297,11 @@ func (api *gatewayAPIComposition) startControlPlane() (*http.Server, mdns.Advert
 		api.lateScheduleWriter,
 		api.lateConfigWriter,
 		busObservability,
-		nil,
 	)
+}
+
+func adapterDirectProxyEnabled(config ebusgateway.TransportConfig) bool {
+	return ebusgateway.EBusDriverTransportProtocol(config) == ebusgateway.TransportAdapterDirect
 }
 
 // peerSemanticOverlay reads the heating values the peer instance has published

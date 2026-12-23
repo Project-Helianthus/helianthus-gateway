@@ -36,7 +36,6 @@ const (
 type managedSidecars struct {
 	registry      *runtimecontrol.Registry
 	entries       []*managedSidecar
-	primary       *ebusDriverRuntime
 	hostInstances []gatewayHostInstance
 }
 
@@ -170,17 +169,13 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 	result := &managedSidecars{registry: registry, hostInstances: hostInstances}
 	// Register fixed identities before the configurable Growatt identity.
 	// A refusal withholds only its driver; no factory runs during registration.
+	// The primary identity stays reserved here: the semreg host runs its
+	// instance, so its adapter constructs nothing.
 	if primarySource, err := ebusPrimarySourceID(guid); err == nil {
 		if native, err := readEBusPrimaryNativeContract(); err == nil {
-			if primary, err := newEBusPrimaryDescriptor(native, primarySource, runtimecontrol.NewAdapter(func(context.Context, runtimecontrol.Construction) (*ebusDriverRuntime, error) {
-				if result.primary == nil {
-					return nil, drivermanager.ErrUnavailable
-				}
-				return result.primary, nil
+			if primary, err := newEBusPrimaryDescriptor(native, primarySource, runtimecontrol.NewAdapter(func(context.Context, runtimecontrol.Construction) (drivermanager.Runtime, error) {
+				return nil, drivermanager.ErrUnavailable
 			})); err == nil {
-				if heatingFactory() == nil {
-					result.hostInstances = append(result.hostInstances, hostInstancesFromDescriptors([]runtimecontrol.Descriptor{primary})...)
-				}
 				// The accepted selection is part of the frozen registration.
 				if !primaryApplication.enabled {
 					primary.Disposition = runtimecontrol.DispositionDisabled
@@ -309,11 +304,10 @@ func (e *managedSidecarStartError) Error() string {
 func (e *managedSidecarStartError) Unwrap() error                        { return drivermanager.ErrUnavailable }
 func (e *managedSidecarStartError) ReasonCode() drivermanager.ReasonCode { return e.reason }
 
-func (sidecars *managedSidecars) bind(manager *drivermanager.Manager, primary *ebusDriverRuntime) {
+func (sidecars *managedSidecars) bind(manager *drivermanager.Manager) {
 	if sidecars == nil {
 		return
 	}
-	sidecars.primary = primary
 	for _, s := range sidecars.entries {
 		s.manager = manager
 	}

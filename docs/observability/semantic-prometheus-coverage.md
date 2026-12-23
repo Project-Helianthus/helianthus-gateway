@@ -280,8 +280,9 @@ statements describe composition, not a live target.
 
 ## Adapter telemetry is expvar-only
 
-These declarations are served as expvar JSON at `/debug/vars`, not Prometheus
-text at `/metrics`. Their names do not establish Prometheus types. No forwarding
+The eBUS driver module registers these values. They are served as expvar JSON at
+`/debug/vars`, not Prometheus text at `/metrics`. Their names do not establish
+Prometheus types. No forwarding
 writer was found in the composed route. They are distinct from the rendered
 `ebus_adaptermux_*` diagnostic counters and gauge in the table.
 
@@ -297,8 +298,7 @@ writer was found in the composed route. They are distinct from the rendered
 | `ebus_adapter_temperature_celsius` | `expvar.NewFloat` |
 | `ebus_adapter_wifi_rssi_dbm` | `expvar.NewFloat` |
 
-[Adapter declaration source](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/semantic_vaillant_adapter_info.go)
-and [route registration](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/gateway_http_control_plane.go) own this
+The [route registration](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/gateway_http_control_plane.go) owns this
 separation. The offline guard checks structured inventory, page rows, writer
 syntax, finite dynamic field expansion, types, label keys and route composition.
 Its independent negative controls remove a rendered family, promote an expvar

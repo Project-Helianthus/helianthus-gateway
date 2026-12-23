@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"go/printer"
 	"go/token"
 	"io"
 	"reflect"
@@ -19,7 +18,7 @@ type consumerShutdownCloser struct {
 func (c consumerShutdownCloser) Close() error { return c.close() }
 
 func TestGatewayConsumerShutdownOrderAndFailures(t *testing.T) {
-	for _, failure := range []string{"", "http", "listener", "deduplicator", "reconstructor", "bus observability", "mdns"} {
+	for _, failure := range []string{"", "http", "deduplicator", "bus observability", "mdns"} {
 		t.Run("failure="+failure, func(t *testing.T) {
 			var events, logs []string
 			closeResource := func(name string) func() error {
@@ -34,24 +33,17 @@ func TestGatewayConsumerShutdownOrderAndFailures(t *testing.T) {
 			resource := func(name string) io.Closer {
 				return consumerShutdownCloser{closeResource(name)}
 			}
-			// Installation happens after registration, as it does for a first generation.
-			var surface gatewayConsumerSurface
 			owner := gatewayConsumerShutdown{
 				stopTransportWatch: func() { events = append(events, "watch") },
 				publishRetirement:  func() { events = append(events, "retire") },
 				drainHTTP:          closeResource("http"),
-				surface: func() gatewayConsumerSurface {
-					events = append(events, "snapshot")
-					return surface
-				},
-				deduplicator:     resource("deduplicator"),
-				busObservability: resource("bus observability"),
-				advertiser:       resource("mdns"),
+				deduplicator:       resource("deduplicator"),
+				busObservability:   resource("bus observability"),
+				advertiser:         resource("mdns"),
 				logf: func(format string, args ...any) {
 					logs = append(logs, fmt.Sprintf(format, args...))
 				},
 			}
-			surface = gatewayConsumerSurface{resource("listener"), resource("reconstructor")}
 			parent, cancelParent := context.WithCancel(context.Background())
 			control, cancelControl := newGatewayControlPlaneContext(parent)
 			cancelParent()
@@ -61,9 +53,9 @@ func TestGatewayConsumerShutdownOrderAndFailures(t *testing.T) {
 			func() {
 				defer func() { cancelControl(); events = append(events, "cancel") }()
 				defer owner.shutdown()
-				defer func() { events = append(events, "generation join") }()
+				defer func() { events = append(events, "earlier release") }()
 			}()
-			want := []string{"generation join", "watch", "retire", "http", "snapshot", "listener", "deduplicator", "reconstructor", "bus observability", "mdns", "cancel"}
+			want := []string{"earlier release", "watch", "retire", "http", "deduplicator", "bus observability", "mdns", "cancel"}
 			if !reflect.DeepEqual(events, want) {
 				t.Fatalf("events = %v; want exactly %v", events, want)
 			}
@@ -72,7 +64,7 @@ func TestGatewayConsumerShutdownOrderAndFailures(t *testing.T) {
 			}
 			var wantLogs []string
 			if failure != "" {
-				label := map[string]string{"http": "http server shutdown", "listener": "broadcast listener close", "deduplicator": "deduplicator close", "reconstructor": "reconstructor close", "bus observability": "bus observability close", "mdns": "mdns close"}[failure]
+				label := map[string]string{"http": "http server shutdown", "deduplicator": "deduplicator close", "bus observability": "bus observability close", "mdns": "mdns close"}[failure]
 				wantLogs = []string{label + ": synthetic close failure"}
 			}
 			if !reflect.DeepEqual(logs, wantLogs) {
@@ -88,7 +80,6 @@ func TestGatewayConsumerShutdownNilResources(t *testing.T) {
 	gatewayConsumerShutdown{
 		stopTransportWatch: func() { events = append(events, "watch") },
 		publishRetirement:  func() { events = append(events, "retire") },
-		surface:            func() gatewayConsumerSurface { return gatewayConsumerSurface{} },
 	}.shutdown()
 	if !reflect.DeepEqual(events, []string{"watch", "retire"}) {
 		t.Fatalf("nil resources changed transitions: %v", events)
@@ -111,10 +102,8 @@ func requireStepsInOrder(t *testing.T, label string, got, want []string) {
 }
 
 // The process registers the cancellation of the control-plane context, starts
-// the HTTP control plane, registers the consumer shutdown over its server and
-// only then registers and binds the generation tasks. At shutdown the
-// generation tasks join first, then the consumers close, then the control-plane
-// context is canceled.
+// the HTTP control plane and registers the consumer shutdown over its server.
+// At shutdown the consumers close, then the control-plane context is canceled.
 func TestGatewayConsumerShutdownLifecycleWiring(t *testing.T) {
 	trace := observeProcessShellSteps(t)
 	result := runRCCLifecycle(t, rccLifecycleOptions{dial: rccDialHealthyAfterRelease, scanOnStart: true, cancelAt: "background", releaseDialAtHTTP: true, observability: true})
@@ -125,48 +114,21 @@ func TestGatewayConsumerShutdownLifecycleWiring(t *testing.T) {
 		"register:control-plane context",
 		"acquire:HTTP control plane",
 		"register:consumers",
-		"register:generation tasks",
-		"release:generation tasks",
 		"release:consumers",
 		"release:control-plane context",
 	})
 
 	fset := token.NewFileSet()
-	files, compositionText := lifecycleCompositionSources(t, fset)
-	// The generation-task release closes the admission of the runtime control,
-	// which joins the generation tasks.
-	var lifecycle strings.Builder
-	if err := printer.Fprint(&lifecycle, fset, lifecycleFunctionDecl(t, files, "runGatewayLifecycle").Body); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(lifecycle.String(), `shell.onShutdown("generation tasks"`) || strings.Count(lifecycle.String(), "control.CloseAdmission(closeCtx)") != 1 {
-		t.Fatal("the generation-task release of runGatewayLifecycle does not close the runtime-control admission")
-	}
+	_, compositionText := lifecycleCompositionSources(t, fset)
 	for _, binding := range []string{
 		"stopTransportWatch: stopTransportWatch,",
 		"publishManagedTransportRetirement(busObservability, *cfg)",
 		"return shutdownHTTPControlPlane(server)",
-		"surface: retained.surface,",
 		"consumerShutdown.deduplicator = deduplicator", "consumerShutdown.busObservability = busObservability",
 		"consumerShutdown.advertiser = advertiser",
 	} {
 		if strings.Count(compositionText, binding) != 1 {
 			t.Fatalf("shutdown binding %q must occur exactly once", binding)
-		}
-	}
-	// The retained owner snapshots the listener and reconstructor under its
-	// surface lock.
-	method := lifecycleMethodDecl(t, files, "retainedEBusConsumers", "surface")
-	var body strings.Builder
-	if err := printer.Fprint(&body, fset, method.Body); err != nil {
-		t.Fatal(err)
-	}
-	for _, binding := range []string{
-		"c.surfaceMu.Lock()\n\tdefer c.surfaceMu.Unlock()",
-		"surface.listener = c.listener", "surface.reconstructor = c.reconstructor",
-	} {
-		if strings.Count(body.String(), binding) != 1 {
-			t.Fatalf("surface binding %q must occur exactly once in (*retainedEBusConsumers).surface", binding)
 		}
 	}
 }
@@ -181,13 +143,10 @@ func TestGatewayConsumerShutdownWaitsForHTTPDrain(t *testing.T) {
 			events = append(events, "drained")
 			return nil
 		},
-		surface: func() gatewayConsumerSurface {
-			events = append(events, "snapshot")
-			return gatewayConsumerSurface{listener: consumerShutdownCloser{func() error {
-				events = append(events, "listener")
-				return nil
-			}}}
-		},
+		busObservability: consumerShutdownCloser{func() error {
+			events = append(events, "bus observability")
+			return nil
+		}},
 	}
 	go func() { owner.shutdown(); close(done) }()
 	<-entered
@@ -198,7 +157,7 @@ func TestGatewayConsumerShutdownWaitsForHTTPDrain(t *testing.T) {
 	}
 	close(release)
 	<-done
-	if !reflect.DeepEqual(events, []string{"drained", "snapshot", "listener"}) {
+	if !reflect.DeepEqual(events, []string{"drained", "bus observability"}) {
 		t.Fatalf("HTTP drain and release order = %v", events)
 	}
 }

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"reflect"
 
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/m8sourcestate"
@@ -210,44 +209,6 @@ func (writer admittedGraphQLSemanticWriter) SetDhwTimeProgram(ctx context.Contex
 		return &mcp.TimeProgramWriteResult{Success: false, Error: "schedule writer unavailable"}, nil
 	}
 	return mcpTimeProgramWriteResult(writer.schedule.SetDhwTimeProgram(ctx, weekday, timeProgramSlotsFromMCP(slots)))
-}
-
-// mcpConfigWriterAdapter adapts the semantic poller's config write methods
-// to the MCP ConfigWriter interface and maps their native results.
-type mcpConfigWriterAdapter struct {
-	poller interface {
-		ebusregBoilerConfigWriter
-		ebusregSystemConfigWriter
-	}
-}
-
-func (a *mcpConfigWriterAdapter) ebusregPollerAvailable() bool {
-	if a == nil || a.poller == nil {
-		return false
-	}
-	ebusregPoller := reflect.ValueOf(a.poller)
-	return ebusregPoller.Kind() != reflect.Pointer || !ebusregPoller.IsNil()
-}
-
-func (a *mcpConfigWriterAdapter) M8CommandRoutingState() (m8sourcestate.CommandRoutingFragment, error) {
-	if !a.ebusregPollerAvailable() {
-		return m8sourcestate.CommandRoutingFragment{}, fmt.Errorf("config writer unavailable")
-	}
-	return ebusregConfigRoutes()
-}
-
-func (a *mcpConfigWriterAdapter) SetSystemConfig(ctx context.Context, field string, value string) mcp.ConfigSetResult {
-	if !a.ebusregPollerAvailable() {
-		return mcp.ConfigSetResult{Error: "system config writer unavailable"}
-	}
-	return mcpConfigSetResult(a.poller.SetSystemConfig(ctx, field, value))
-}
-
-func (a *mcpConfigWriterAdapter) SetBoilerConfig(ctx context.Context, field string, value string) mcp.ConfigSetResult {
-	if !a.ebusregPollerAvailable() {
-		return mcp.ConfigSetResult{Error: "boiler config writer unavailable"}
-	}
-	return mcpConfigSetResult(a.poller.SetBoilerConfig(ctx, field, value))
 }
 
 // graphqlBoilerConfigResult maps a native configuration write result to the

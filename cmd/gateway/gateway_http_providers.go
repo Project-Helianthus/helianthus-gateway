@@ -36,7 +36,6 @@ type httpControlPlaneProviders struct {
 // mounting routes or opening listeners. Optional native providers remain optional.
 func newHTTPControlPlaneProviders(
 	cfg ebusgateway.Config,
-	gateway *ebusgateway.Gateway,
 	builder *graphql.Builder,
 	hub *graphql.BroadcastHub,
 	semanticProvider graphql.SemanticProvider,
@@ -46,14 +45,13 @@ func newHTTPControlPlaneProviders(
 	ebusSourceProvider func() (byte, bool),
 	buildInfo gatewayBuildInfo,
 	daemonUpdatesAvailable func() bool,
-	ebusDriver *ebusDriverController,
 	runtimeControl *gatewayRuntimeControl,
 ) (*httpControlPlaneProviders, error) {
 	sharedSemanticProvider := newGatewaySemanticSnapshotProvider(runtimeControl)
 	if err := installGatewaySemanticOperationRoute(builder); err != nil {
 		return nil, err
 	}
-	queryHandler, snapshotHandler, subscriptionHandler, mcpServer, err := newHTTPControlPlaneSemanticHandlers(gateway, builder, hub, sharedSemanticProvider)
+	queryHandler, snapshotHandler, subscriptionHandler, mcpServer, err := newHTTPControlPlaneSemanticHandlers(builder, hub, sharedSemanticProvider)
 	if err != nil {
 		return nil, err
 	}
@@ -92,8 +90,6 @@ func newHTTPControlPlaneProviders(
 	status := &adapterInstanceStatus{}
 	if surface := gatewayComposedSurfaceState.Load(); surface != nil && surface.adapterStatus != nil {
 		status = surface.adapterStatus
-	} else {
-		status.bindLegacyDriver(ebusDriver)
 	}
 	mcpServer.SetStatusProvider(newMCPRuntimeStatusProviderForControl(semanticProvider, ebusSourceProvider, buildInfo, daemonUpdatesAvailable, status.lifecycle, status.condition))
 	if busObservability != nil {

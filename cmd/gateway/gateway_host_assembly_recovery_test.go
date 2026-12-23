@@ -71,7 +71,7 @@ func TestDeclaredInstanceRuntimeRecovery(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	control := startGatewayRuntimeControl(ctx, gatewayRuntimeControlOptions{Sidecars: sidecars, Store: store, Hub: hub, InstanceGUID: env.guid, Disabled: true})
+	control := startGatewayRuntimeControl(ctx, gatewayRuntimeControlOptions{Sidecars: sidecars, Store: store, Hub: hub, InstanceGUID: env.guid})
 	t.Cleanup(func() {
 		if err := control.CloseAdmission(context.Background()); err != nil {
 			t.Error(err)
