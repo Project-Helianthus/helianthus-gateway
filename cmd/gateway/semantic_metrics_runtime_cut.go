@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -57,10 +58,19 @@ func servedDomains(assets []semhub.CapturedAsset) []ebusgateway.SemanticMetricsD
 // before the next scrape reads them: a published resource takes a free slot, a
 // withdrawn resource retires its slot, and a cut with no resource retires every
 // slot. A cut that cannot be read whole changes nothing, because a publication
-// that is only unavailable must not retire its slots. A scrape never calls it.
+// that is only unavailable must not retire its slots. It works through the held
+// store. A scrape never calls it.
 func (m *gatewaySemanticMetrics) Reconcile(ctx context.Context) error {
+	return m.reconcile(ctx, nil)
+}
+
+// reconcile is Reconcile with an optional record of the identities this process
+// has read. With a record, the cut is read while publications still arrive: a
+// stored assignment that the process has not read yet keeps its slot, unless
+// the cut lists its resource as not current. Without one, the cut is complete.
+func (m *gatewaySemanticMetrics) reconcile(ctx context.Context, seen map[string]bool) error {
 	registry, ids := m.configured()
-	if registry.StoreDirectory == "" || registry.StoreError != "" {
+	if m.slots == nil || registry.StoreError != "" {
 		return nil
 	}
 	capture, serves, err := m.provider.captureServed(ctx)
@@ -86,29 +96,45 @@ func (m *gatewaySemanticMetrics) Reconcile(ctx context.Context) error {
 		return fmt.Errorf("cut capture: %w", err)
 	}
 	var members []semanticmetrics.CutMember
-	current := map[semreg.ResourceID]bool{}
+	current, listed := map[semreg.ResourceID]bool{}, map[semreg.ResourceID]bool{}
+	var unavailable error
 	for _, input := range inputs {
 		if input.Snapshot == nil {
-			return fmt.Errorf("cut is not whole: asset %s is unavailable", input.AssetID)
+			unavailable = fmt.Errorf("cut is not whole: asset %s is unavailable", input.AssetID)
+			continue
 		}
 		members = append(members, cutMembersOf(*input.Snapshot)...)
 		for _, resource := range input.Snapshot.Resources {
+			listed[resource.ResourceID] = true
 			if resource.State == semreg.ResourceCurrent {
 				current[resource.ResourceID] = true
 			}
 		}
 	}
+	if seen != nil {
+		for _, member := range members {
+			seen[slotIdentity(member.ResourceID, member.FactID, member.Dimensions)] = true
+		}
+	}
+	if unavailable != nil {
+		return unavailable
+	}
+	stored := m.slots.Export().Bindings
 	// A missing binding can remove the fact along with its provenance. The
 	// explicit current resource still holds its existing fact identities.
-	for _, binding := range registry.Bindings {
-		if !binding.Retired && current[binding.ResourceID] && len(binding.Fields) == 1 {
+	for _, binding := range stored {
+		if binding.Retired || len(binding.Fields) != 1 {
+			continue
+		}
+		unread := seen != nil && !listed[binding.ResourceID] && !seen[slotIdentity(binding.ResourceID, binding.Fields[0], binding.Dimensions)]
+		if current[binding.ResourceID] || unread {
 			members = append(members, semanticmetrics.CutMember{
 				Domain: binding.Domain, ResourceID: binding.ResourceID, FactID: binding.Fields[0],
 				Dimensions: binding.Dimensions, Current: true, Held: true,
 			})
 		}
 	}
-	next, err := composeGatewaySemanticStore(registry.StoreDirectory, members, true)
+	next, err := assignGatewaySemanticSlots(m.slots, registry.StoreDirectory, members)
 	if err != nil {
 		m.logf("semantic metric store: %s", err.Error())
 		m.adopt(semanticmetrics.Registry{StoreError: err.Error(), StoreDirectory: registry.StoreDirectory})
@@ -119,6 +145,12 @@ func (m *gatewaySemanticMetrics) Reconcile(ctx context.Context) error {
 	}
 	m.adopt(next)
 	return nil
+}
+
+// slotIdentity is the resource, fact and qualifiers that a slot is keyed by.
+func slotIdentity(resource semreg.ResourceID, fact semreg.DefinitionID, dimensions []semreg.Dimension) string {
+	raw, _ := json.Marshal(dimensions)
+	return string(resource) + "\x00" + string(fact) + "\x00" + string(raw)
 }
 
 // cutMembersOf lists the facts of one publication that the slot renderer

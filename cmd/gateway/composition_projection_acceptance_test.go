@@ -719,6 +719,8 @@ type m57Options struct {
 	passive         bool
 	sunspecLeaseErr error
 	peerRefused     bool
+	// statePath, when set, is the runtime state file of an earlier process.
+	statePath string
 }
 
 // m57Process is one runGatewayLifecycle incarnation behind the production
@@ -767,6 +769,9 @@ func m57SaveSeams() func() {
 func m57Start(t *testing.T, opts m57Options) *m57Process {
 	t.Helper()
 	env := newRCtlEnv(t)
+	if opts.statePath != "" {
+		env.statePath = opts.statePath
+	}
 	p := &m57Process{t: t, env: env, done: make(chan error, 1), listener: newM57Listener(), owner: &m57Owner{}, lookup: &m57Lookup{}, thermal: m57ThermalPublication(),
 		sunspec: &m57Sidecar{id: managedSunSpecID, publication: m57PVPublication(), facts: m57PVFacts, leaseErr: opts.sunspecLeaseErr},
 		storage: &m57Sidecar{id: managedGrowattID, publication: m57StoragePublication(), facts: m57StorageFacts}}
@@ -1391,12 +1396,12 @@ func TestM57ComposedDriversShareOneNorthboundPath(t *testing.T) {
 		}
 	}
 
-	// The scrape route serves the transport exposition and declares the
-	// semantic availability family; with no durable slot registry it withholds
-	// every semantic sample rather than exporting an unregistered value.
-	metrics := string(p.request(http.MethodGet, p.cfg.MetricsPath, nil))
+	// The scrape route serves the transport exposition and the semantic
+	// availability family. The composed heating publication has a stored slot
+	// and no admitted value, so it reports availability 0 and no value.
+	metrics := slotStartScrape(t, p, `helianthus_semantic_field_available{domain="thermal",field="thermal.mode.system",slot="0"} 0`)
 	transport, availability := strings.Index(metrics, "# TYPE helianthus_transport_runtime_status gauge"), strings.Index(metrics, "# TYPE helianthus_semantic_field_available gauge")
-	if transport < 0 || availability < transport || strings.Contains(metrics, "helianthus_semantic_field_available{") || strings.Contains(metrics, "helianthus_thermal_") {
+	if transport < 0 || availability < transport || strings.Contains(metrics, "helianthus_thermal_") {
 		t.Fatalf("scrape route sections:\n%s", metrics)
 	}
 
