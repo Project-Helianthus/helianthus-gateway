@@ -62,7 +62,8 @@ func TestIssue552B503DispatcherTimeoutMCP(t *testing.T) {
 	}
 }
 
-// The MCP tools and the methods of the driver's namespace answer alike.
+// The MCP tools and the methods of the driver's namespace read the same slots. The
+// namespace also says what an error or history entry holds: its category and state.
 func TestB503RegisteredFactoryMCPGraphQLParity(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	t.Cleanup(cancel)
@@ -122,7 +123,7 @@ func TestB503RegisteredFactoryMCPGraphQLParity(t *testing.T) {
 		}
 		return tools[index]
 	}
-	assertParity := func(tool, method, args, wantJSON string) {
+	assertResults := func(tool, method, args, wantJSON, wantNamespaceJSON string) {
 		t.Helper()
 		envelope := mcpCallToolEnvelope(t, handler, tool, args)
 		meta, _ := envelope["meta"].(map[string]any)
@@ -134,22 +135,37 @@ func TestB503RegisteredFactoryMCPGraphQLParity(t *testing.T) {
 		if encoded, err := json.Marshal(envelope["data"]); err != nil || string(encoded) != wantJSON {
 			t.Errorf("%s data = %s, error = %v, want %s", tool, encoded, err, wantJSON)
 		}
-		if got := call(method, args); got != wantJSON {
-			t.Errorf("%s data = %s, want %s", method, got, wantJSON)
+		if got := call(method, args); got != wantNamespaceJSON {
+			t.Errorf("%s data = %s, want %s", method, got, wantNamespaceJSON)
 		}
 	}
-	assertParity(b503CurrentTool, "vaillant_errors", `{"target_address":21}`, `{"first_active_error":281,"slots":[281,null,null,null,null]}`)
-	assertParity(b503CurrentTool, "vaillant_errors", `{}`, `{"first_active_error":567,"slots":[567,null,null,null,null]}`)
+	assertParity := func(tool, method, args, wantJSON string) {
+		t.Helper()
+		assertResults(tool, method, args, wantJSON, wantJSON)
+	}
+	const (
+		errorCategory   = `"category":{"grade":"Hypothesis","raw":1},`
+		serviceCategory = `"category":{"grade":"Hypothesis","label":"predictive maintenance","raw":2},`
+		codeOnly        = `,"state":"code_only"`
+	)
+	assertResults(b503CurrentTool, "vaillant_errors", `{"target_address":21}`, `{"first_active_error":281,"slots":[281,null,null,null,null]}`,
+		`{`+errorCategory+`"first_active_error":281,"slots":[281,null,null,null,null]`+codeOnly+`}`)
+	assertResults(b503CurrentTool, "vaillant_errors", `{}`, `{"first_active_error":567,"slots":[567,null,null,null,null]}`,
+		`{`+errorCategory+`"first_active_error":567,"slots":[567,null,null,null,null]`+codeOnly+`}`)
 	assertParity(toolFor("_service_current_get"), "vaillant_service_current", `{"target_address":21}`,
 		`{"first_active_error":79,"slots":[79,null,null,null,null]}`)
-	assertParity(toolFor("_errors_history_get"), "vaillant_error_history", `{"target_address":21}`,
-		`{"first_active_error":70,"index":9,"slots":[70,null,null,null,null]}`)
-	assertParity(toolFor("_service_history_get"), "vaillant_service_history", `{"target_address":21,"index":7}`,
-		`{"first_active_error":74,"index":7,"slots":[74,null,null,null,null]}`)
-	assertParity(b503HistoryTool, "vaillant_errors_history", `{"target_address":21,"limit":2}`,
-		`{"failure":null,"records":[{"first_active_error":338,"index":0,"slots":[338,null,null,null,null]},{"first_active_error":339,"index":1,"slots":[339,null,null,null,null]}]}`)
-	assertParity(b503HistoryTool, "vaillant_errors_history", `{"target_address":21,"limit":4}`,
-		`{"failure":{"code":"DECODE_FAILED","index":2,"message":"b503: payload shorter than required for selector: Errorhistory wants 11 bytes, got 1"},"records":[{"first_active_error":338,"index":0,"slots":[338,null,null,null,null]},{"first_active_error":339,"index":1,"slots":[339,null,null,null,null]}]}`)
+	assertResults(toolFor("_errors_history_get"), "vaillant_error_history", `{"target_address":21}`,
+		`{"first_active_error":70,"index":9,"slots":[70,null,null,null,null]}`,
+		`{`+errorCategory+`"first_active_error":70,"index":9,"slots":[70,null,null,null,null]`+codeOnly+`}`)
+	assertResults(toolFor("_service_history_get"), "vaillant_service_history", `{"target_address":21,"index":7}`,
+		`{"first_active_error":74,"index":7,"slots":[74,null,null,null,null]}`,
+		`{`+serviceCategory+`"first_active_error":74,"index":7,"slots":[74,null,null,null,null]`+codeOnly+`}`)
+	assertResults(b503HistoryTool, "vaillant_errors_history", `{"target_address":21,"limit":2}`,
+		`{"failure":null,"records":[{"first_active_error":338,"index":0,"slots":[338,null,null,null,null]},{"first_active_error":339,"index":1,"slots":[339,null,null,null,null]}]}`,
+		`{"failure":null,"records":[{`+errorCategory+`"first_active_error":338,"index":0,"slots":[338,null,null,null,null]`+codeOnly+`},{`+errorCategory+`"first_active_error":339,"index":1,"slots":[339,null,null,null,null]`+codeOnly+`}]}`)
+	assertResults(b503HistoryTool, "vaillant_errors_history", `{"target_address":21,"limit":4}`,
+		`{"failure":{"code":"DECODE_FAILED","index":2,"message":"b503: payload shorter than required for selector: Errorhistory wants 11 bytes, got 1"},"records":[{"first_active_error":338,"index":0,"slots":[338,null,null,null,null]},{"first_active_error":339,"index":1,"slots":[339,null,null,null,null]}]}`,
+		`{"failure":{"code":"DECODE_FAILED","index":2,"message":"b503: payload shorter than required for selector: Errorhistory wants 11 bytes, got 1"},"records":[{`+errorCategory+`"first_active_error":338,"index":0,"slots":[338,null,null,null,null]`+codeOnly+`},{`+errorCategory+`"first_active_error":339,"index":1,"slots":[339,null,null,null,null]`+codeOnly+`}]}`)
 	assertParity(b503SessionTool, "vaillant_live_monitor_session", `{"target_address":21}`, `{"owned":false,"state":"Idle"}`)
 
 	for _, step := range []struct{ action, code, message string }{

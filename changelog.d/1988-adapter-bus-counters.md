@@ -14,3 +14,5 @@ Six counter families are new:
 A family without a sample still has its `HELP` and `TYPE` lines. The `helianthus-ebusreg`, `helianthus-ebusgo` and `helianthus-semreg` requirements move with them.
 
 The hardware run sheets, the candidate handoff, the matrix pages and the acceptance catalog name the matrix runner `cmd/matrix-runner` and its smoke command in `helianthus-ebusgo`. The run sheet no longer requires an 88-case report, and the `AD10` proxy-side baseline that only its cases could produce is removed with it.
+
+The new driver pin also changes results in the driver's namespace: `vaillant_errors`, `vaillant_error_history`, `vaillant_service_history` and `vaillant_errors_history` now give the `category` of each entry and, where the record selects one, its `state`. The B503 MCP tools do not give these members.
