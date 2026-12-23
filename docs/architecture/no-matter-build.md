@@ -11,11 +11,12 @@ python3 scripts/check_no_matter_profile.py
 
 ## Default build
 
-The bridge is off unless it is enabled:
+The bridge is a hosted driver. It is off unless a saved Portal choice or the
+flag enables it:
 
 | Flag | Meaning |
 |---|---|
-| `-matter-library-enabled` | Registers the bridge with the SemReg host. Default: off. |
+| `-matter-library-enabled` | Registers the bridge with the SemReg host while the Portal holds no saved choice. Default: off. |
 | `-matter-endpoint-store` | Directory of the bridge's durable endpoint and fabric store. Required when the bridge is enabled. |
 
 The host plans, starts, recovers and stops the bridge like its other driver
@@ -23,8 +24,11 @@ instances. An enabled bridge without a store directory is refused with
 `CONFIG_INVALID`, and the gateway continues with its other drivers. See
 [Driver of the build profile](runtime-driver-provider-contract-v1.md#driver-of-the-build-profile).
 
-The flags are the only enablement. The Matter output choice that the Portal
-saves in the operator record is stored and is not applied to the bridge.
+The Matter output choice that the Portal saves applies at the next start and
+wins over `-matter-library-enabled`. While no choice is saved, the flag decides.
+A configuration record that exists but did not load keeps the bridge off. The
+Portal offers the choice whether or not M2M GraphQL is configured. See
+[Matter output choice](portal-config-sharing.md#matter-output-choice).
 
 The bridge uses development attestation. It is not certified, and a controller
 can warn about it or refuse it during commissioning.
@@ -33,8 +37,8 @@ can warn about it or refuse it during commissioning.
 
 The `nomatter` build defines neither flag, so a command line that passes one
 fails at start. Its dependency closure contains neither `helianthus-matterreg`
-nor the Matter stack that module uses. The Portal reports Matter unavailable
-even when ordinary M2M GraphQL is enabled.
+nor the Matter stack that module uses. The Portal does not offer the Matter
+choice, with or without M2M GraphQL.
 
 ## Common to both builds
 

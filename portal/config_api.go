@@ -19,6 +19,9 @@ type ConfigCallbacks struct {
 	// shown record, or for nil when no valid record is available. Nil keeps
 	// every driver withheld with evidence_unavailable.
 	Drivers func(context.Context, *portalconfig.Record) []ConfigDriverState
+	// Output completes the planned output surface with host-owned application
+	// and owner readback. Nil keeps the plan's result.
+	Output func(context.Context, portalconfig.PlannedSurface) portalconfig.PlannedSurface
 	// OperatorRecords serves the operator-record section; nil withholds it.
 	OperatorRecords *ConfigOperatorRecords
 }
@@ -181,16 +184,26 @@ func (c *ConfigCallbacks) driverStates(ctx context.Context, r *portalconfig.Reco
 	return states
 }
 
-func configView(r portalconfig.Record, drivers []ConfigDriverState, availability ...portalconfig.ListenerAvailability) map[string]any {
+// outputState keeps the plan's result without a host callback.
+func (c *ConfigCallbacks) outputState(ctx context.Context, planned portalconfig.PlannedSurface) portalconfig.PlannedSurface {
+	if c != nil && c.Output != nil {
+		return c.Output(ctx, planned)
+	}
+	return planned
+}
+
+func configView(r portalconfig.Record, drivers []ConfigDriverState, output func(portalconfig.PlannedSurface) portalconfig.PlannedSurface, availability ...portalconfig.ListenerAvailability) map[string]any {
 	var bindings portalconfig.ListenerAvailability
 	if len(availability) == 1 {
 		bindings = availability[0]
 	}
 	plan := portalconfig.DeriveListenerPlan(r, bindings)
+	// One value serves the listener plan and the state, so they agree.
+	plan.Surfaces[4] = output(plan.Surfaces[4])
 	return map[string]any{"desired": r, "listener_plan": plan, "listener_application": "pending", "state": map[string]any{"drivers": drivers, "sharing": map[string]any{"graphql": plan.Surfaces[1], "mcp": plan.Surfaces[2]}, "adapter_proxy": plan.Surfaces[3], "output_bindings": map[string]any{"matter": plan.Surfaces[4]}}}
 }
 
-func configError(w http.ResponseWriter, err error, drivers func(*portalconfig.Record) []ConfigDriverState, historical ...portalconfig.Record) {
+func configError(w http.ResponseWriter, err error, drivers func(*portalconfig.Record) []ConfigDriverState, output func(portalconfig.PlannedSurface) portalconfig.PlannedSurface, historical ...portalconfig.Record) {
 	safe := &portalconfig.Error{Code: "persistence_failed", Field: "record", NextStep: "check local storage"}
 	var typed *portalconfig.Error
 	if errors.As(err, &typed) {
@@ -207,14 +220,18 @@ func configError(w http.ResponseWriter, err error, drivers func(*portalconfig.Re
 		status = http.StatusConflict
 	}
 	unavailable := map[string]any{"desired": nil, "effective": false, "status": "error", "reason": safe.Code}
+	// Without a shown record the desired value is unknown, but the running
+	// instance still reports whether it is effective.
+	current := output(portalconfig.DeriveListenerPlan(portalconfig.Record{}, portalconfig.ListenerAvailability{}).Surfaces[4])
+	outputError := map[string]any{"desired": nil, "effective": current.Effective, "status": "error", "reason": safe.Code}
 	view := map[string]any{"desired": nil, "error": safe, "state": map[string]any{
 		"drivers":         drivers(nil),
 		"sharing":         map[string]any{"graphql": unavailable, "mcp": unavailable},
 		"adapter_proxy":   unavailable,
-		"output_bindings": map[string]any{"matter": unavailable},
+		"output_bindings": map[string]any{"matter": outputError},
 	}}
 	if len(historical) == 1 && historical[0].Format == portalconfig.Format {
-		view = configView(historical[0], drivers(&historical[0]))
+		view = configView(historical[0], drivers(&historical[0]), output)
 		view["historical"] = true
 		view["error"] = safe
 	}
@@ -234,8 +251,11 @@ func (h *handler) handleConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	drivers := func(record *portalconfig.Record) []ConfigDriverState { return c.driverStates(r.Context(), record) }
+	output := func(planned portalconfig.PlannedSurface) portalconfig.PlannedSurface {
+		return c.outputState(r.Context(), planned)
+	}
 	if c == nil || c.Read == nil || (r.Method == http.MethodPut && c.Update == nil) {
-		configError(w, errors.New("unavailable"), drivers)
+		configError(w, errors.New("unavailable"), drivers, output)
 		return
 	}
 	var availability portalconfig.ListenerAvailability
@@ -274,10 +294,10 @@ func (h *handler) handleConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		configError(w, err, drivers, record)
+		configError(w, err, drivers, output, record)
 		return
 	}
-	view := configView(record, drivers(&record), availability)
+	view := configView(record, drivers(&record), output, availability)
 	if section := operatorRecordsSummary(r.Context(), c.OperatorRecords); section != nil {
 		view["operator_records"] = section
 	}

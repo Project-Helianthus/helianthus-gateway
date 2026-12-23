@@ -73,10 +73,12 @@ func sidecarNativeContract(owner, contract string) runtimecontrol.NativeContract
 }
 
 // profileDriver is a driver that the build profile adds to the host, with the
-// instance its options describe.
+// instance its options describe. The instance is enabled by the flag's value;
+// registered is the decision startup takes from that value and the saved choice.
 type profileDriver struct {
-	factory  driver.Factory
-	instance gatewayHostInstance
+	factory    driver.Factory
+	instance   gatewayHostInstance
+	registered bool
 }
 
 func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *semhub.Hub, guid string, contributions *gatewayPortalCatalogContributions, portalConfig *gatewayPortalConfigRuntime) *managedSidecars {
@@ -123,7 +125,14 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 	hostInstances = append(hostInstances, peerInstances...)
 	declarations := slices.Concat(composed.instances, composed.declared)
 	if profile := activeProfileDriver; profile != nil {
-		declarations = append(declarations, profile.instance)
+		// Decided before the factory list is built: a driver that is off is
+		// neither registered nor declared.
+		instance := profile.instance
+		instance.statusID = declaredHostStatusID(hostInstanceRef(instance))
+		instance.Enabled = portalConfig.configureOutput(instance.statusID, instance.Enabled)
+		if profile.registered = instance.Enabled; profile.registered {
+			declarations = append(declarations, instance)
+		}
 	}
 	planned, hostRefused := configuredHostInstances(declarations, hostInstances)
 	hostInstances = append(hostInstances, planned...)

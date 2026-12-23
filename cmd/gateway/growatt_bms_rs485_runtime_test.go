@@ -715,13 +715,12 @@ func (h recordedHost) serialCurrents(t *testing.T, certs m2mTLSCertificates) (st
 		h.machine(t, certs, serial.TeslaGen3HSC.AssetID, (*m2mgraphql.Client).EVSECurrent)
 }
 
-// TestHostKeepsTheRecordedCurrents compares every recorded typed current with
-// the machine read of the same source. The recorded tool answers held the same
-// entries, so they are compared with that read too. The photovoltaic values
-// come from the registered driver over TCP; the battery and the charger
+// TestHostKeepsTheRecordedCurrents compares the typed currents of the recorded
+// tool answers with the machine read of the same source. The photovoltaic
+// values come from the registered driver over TCP; the battery and the charger
 // publication is the recorded one, published again.
 func TestHostKeepsTheRecordedCurrents(t *testing.T) {
-	battery, charger := decodeRecordedCurrent(t, recordedFile(t, "m2m/storage.json")), decodeRecordedCurrent(t, recordedFile(t, "m2m/evse.json"))
+	battery, charger := decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_storage.json")), decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_evse.json"))
 	certs := newM2MTLSCertificates(t)
 	host := openRecordedHost(t, battery.Snapshot, charger.Snapshot)
 	pv := host.machine(t, certs, string(managedInstanceAsset(managedSunSpecID)), (*m2mgraphql.Client).Current)
@@ -730,11 +729,8 @@ func TestHostKeepsTheRecordedCurrents(t *testing.T) {
 		served  recordedCurrent
 		entries int
 	}{
-		"m2m/pv.json":                {pv, 54},
 		"consumers/mcp_pv.json":      {pv, 54},
-		"m2m/storage.json":           {storage, 23},
 		"consumers/mcp_storage.json": {storage, 23},
-		"m2m/evse.json":              {evse, 11},
 		"consumers/mcp_evse.json":    {evse, 11},
 	} {
 		recorded := decodeRecordedCurrent(t, recordedFile(t, name))
@@ -766,7 +762,7 @@ func TestHostKeepsTheRecordedWithheldItems(t *testing.T) {
 // TestScrapeKeepsTheRecordedSeries compares every recorded semantic series of
 // the three domains, except the evidence age, which is a time.
 func TestScrapeKeepsTheRecordedSeries(t *testing.T) {
-	battery, charger := decodeRecordedCurrent(t, recordedFile(t, "m2m/storage.json")), decodeRecordedCurrent(t, recordedFile(t, "m2m/evse.json"))
+	battery, charger := decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_storage.json")), decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_evse.json"))
 	host := openRecordedHost(t, battery.Snapshot, charger.Snapshot)
 	recorded := string(recordedFile(t, "consumers/prometheus_semantic.txt"))
 	rendered := ebusgateway.RenderSemanticPrometheus(hostSemanticDomains(context.Background(), host.bindings.hostTree(), []contributionv1.PackRef{hostPVPack, hostStoragePack, hostEVSEPack}, time.Now), time.Now())
@@ -791,7 +787,7 @@ func TestScrapeKeepsTheRecordedSeries(t *testing.T) {
 // TestPortalKeepsTheRecordedCatalog compares the recorded Portal capture and
 // catalog with those of the host.
 func TestPortalKeepsTheRecordedCatalog(t *testing.T) {
-	battery, charger := decodeRecordedCurrent(t, recordedFile(t, "m2m/storage.json")), decodeRecordedCurrent(t, recordedFile(t, "m2m/evse.json"))
+	battery, charger := decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_storage.json")), decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_evse.json"))
 	host := openRecordedHost(t, battery.Snapshot, charger.Snapshot)
 	source := newGatewayPortalCatalogSource(host.contributions).(*gatewayPortalCatalogSource)
 	resources, fields, diagnostics, err := source.CaptureDiagnostics(time.Now)
@@ -859,7 +855,7 @@ func TestPortalKeepsTheRecordedCatalog(t *testing.T) {
 // TestBatteryLossesStayWithTheirFamily: the same facts from a source of another
 // profile are exact, also in the starting direction.
 func TestBatteryLossesStayWithTheirFamily(t *testing.T) {
-	battery := decodeRecordedCurrent(t, recordedFile(t, "m2m/storage.json")).Snapshot
+	battery := decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_storage.json")).Snapshot
 	outcomes := func(snapshot semreg.Snapshot) map[projection.ProjectionOutcome]int {
 		counts := map[projection.ProjectionOutcome]int{}
 		for _, item := range hostBatteryDispositions(snapshot, hostFactDispositions(snapshot, "storage")) {

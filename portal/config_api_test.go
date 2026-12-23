@@ -486,3 +486,57 @@ func TestOperatorRecordConfigAPIWithholdsWithoutHostCallbacks(t *testing.T) {
 		t.Fatal("a section failure is hidden or leaks", w.Code, w.Body.String())
 	}
 }
+
+// TestConfigOutputSurfaceComesFromHost varies the record's readability: the
+// host's surface serves both the listener plan and the state, and without a
+// shown record only its effective value is reported.
+func TestConfigOutputSurfaceComesFromHost(t *testing.T) {
+	accepted := portalconfig.Record{Format: portalconfig.Format, Revision: "2", Drivers: []portalconfig.Driver{}}
+	loadError := &portalconfig.Error{Code: "invalid_record"}
+	for _, tc := range []struct {
+		name      string
+		readErr   error
+		record    portalconfig.Record
+		host      bool
+		effective bool
+		// status is the status of the single output row.
+		status, reason string
+	}{
+		{name: "accepted", record: accepted, host: true, effective: true, status: "restart_required", reason: "host_reason"},
+		{name: "accepted stopped", record: accepted, host: true, status: "restart_required", reason: "host_reason"},
+		{name: "historical", record: accepted, readErr: loadError, host: true, effective: true, status: "restart_required", reason: "host_reason"},
+		{name: "no record running", readErr: loadError, host: true, effective: true, status: "error", reason: "invalid_record"},
+		{name: "no record stopped", readErr: loadError, host: true, status: "error", reason: "invalid_record"},
+		{name: "accepted without host", record: accepted, status: "withheld", reason: "not_selected"},
+		{name: "no record without host", readErr: loadError, status: "error", reason: "invalid_record"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			callbacks := &ConfigCallbacks{Read: func(context.Context) (portalconfig.Record, error) { return tc.record, tc.readErr }}
+			if tc.host {
+				callbacks.Output = func(_ context.Context, planned portalconfig.PlannedSurface) portalconfig.PlannedSurface {
+					planned.Effective, planned.Status, planned.Reason = tc.effective, "restart_required", "host_reason"
+					return planned
+				}
+			}
+			w := httptest.NewRecorder()
+			NewHandler(Options{Config: callbacks}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/config", nil))
+			var view struct {
+				Plan  portalconfig.ListenerPlan `json:"listener_plan"`
+				State struct {
+					Output map[string]portalconfig.PlannedSurface `json:"output_bindings"`
+				} `json:"state"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || len(view.State.Output) != 1 {
+				t.Fatalf("view %s: %v", w.Body, err)
+			}
+			for _, got := range view.State.Output {
+				if got.Effective != tc.effective || got.Status != tc.status || got.Reason != tc.reason {
+					t.Fatalf("output = %+v, want effective %t, %s/%s", got, tc.effective, tc.status, tc.reason)
+				}
+				if tc.record.Format != "" && (len(view.Plan.Surfaces) != 5 || view.Plan.Surfaces[4] != got) {
+					t.Fatalf("listener plan %+v differs from state %+v", view.Plan.Surfaces, got)
+				}
+			}
+		})
+	}
+}

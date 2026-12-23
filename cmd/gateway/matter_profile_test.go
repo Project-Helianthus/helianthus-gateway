@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 )
 
 func TestMatterProfileFlagAndLifecycle(t *testing.T) {
@@ -18,13 +19,15 @@ func TestMatterProfileFlagAndLifecycle(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
 		enable, planned bool
+		saved           bool // a saved choice of on
 		args            []string
 	}{
 		{name: "disabled"},
 		{name: "enabled without a store", enable: true},
 		{name: "enabled with a store", enable: true, planned: true, args: []string{"-" + storeFlag, store}},
+		{name: "saved on with the flag off", saved: true, planned: true, args: []string{"-" + storeFlag, store}},
 	} {
-		if tc.enable && !matterProfileEnabled {
+		if (tc.enable || tc.saved) && !matterProfileEnabled {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
@@ -57,7 +60,11 @@ func TestMatterProfileFlagAndLifecycle(t *testing.T) {
 				if got != ctx || config.M2MGraphQL.Disabled() != cfg.M2MGraphQL.Disabled() {
 					t.Fatal("ordinary lifecycle inputs changed")
 				}
-				assertProfilePlan(t, config, tc.enable, tc.planned, store)
+				var portalRuntime *gatewayPortalConfigRuntime
+				if tc.saved {
+					portalRuntime = &gatewayPortalConfigRuntime{adopted: true, savedOutput: true, applied: map[runtimecontrol.DriverID]portalConfigApplication{}}
+				}
+				assertProfilePlan(t, config, portalRuntime, tc.enable || tc.saved, tc.planned, store)
 				return sentinel
 			})(ctx, cfg)
 			if calls != 1 || !errors.Is(err, sentinel) {
@@ -77,12 +84,12 @@ func TestMatterProfileFlagAndLifecycle(t *testing.T) {
 
 // assertProfilePlan opens the gateway host, without starting it, on what the
 // profile registered. It creates no node, endpoint or store.
-func assertProfilePlan(t *testing.T, cfg ebusgateway.Config, registered, planned bool, store string) {
+func assertProfilePlan(t *testing.T, cfg ebusgateway.Config, portalRuntime *gatewayPortalConfigRuntime, registered, planned bool, store string) {
 	t.Helper()
-	sidecars := prepareManagedSidecars(t.Context(), cfg, newTestSemanticHub(t), "", nil, nil)
+	sidecars := prepareManagedSidecars(t.Context(), cfg, newTestSemanticHub(t), "", nil, portalRuntime)
 	profile := activeProfileDriver
-	if (profile != nil) != registered {
-		t.Fatalf("profile driver registered = %v, want %v", profile != nil, registered)
+	if got := profile != nil && profile.registered; got != registered {
+		t.Fatalf("profile driver registered = %v, want %v", got, registered)
 	}
 	host := openPlannedHostForTest(t, sidecars.hostInstances, gatewayDriverFactories()...)
 	var claims []string
@@ -108,21 +115,19 @@ func assertProfilePlan(t *testing.T, cfg ebusgateway.Config, registered, planned
 	}
 }
 
+// The choice is offered by every build that contains the bridge, with or
+// without M2M GraphQL.
 func TestMatterProfilePortalAvailability(t *testing.T) {
 	cfg := ebusgateway.DefaultConfig()
-	if got := portalConfigConstraints(cfg, nil).Matter; got {
-		t.Fatal("disabled M2M advertises Matter")
-	}
 	// A synthetic listener setting is sufficient to enable the configuration;
 	// this test opens no listener and loads no TLS material.
-	cfg.M2MGraphQL.ListenAddr = "synthetic"
-	if cfg.M2MGraphQL.Disabled() {
-		t.Fatal("M2M fixture remained disabled")
-	}
-	if got := portalConfigConstraints(cfg, nil).Matter; got != matterProfileEnabled {
-		t.Fatalf("Matter=%v want %v", got, matterProfileEnabled)
-	}
-	if cfg.M2MGraphQL.Disabled() {
-		t.Fatal("profile changed ordinary M2M availability")
+	for _, listener := range []string{"", "synthetic"} {
+		cfg.M2MGraphQL.ListenAddr = listener
+		if cfg.M2MGraphQL.Disabled() != (listener == "") {
+			t.Fatal("M2M fixture state")
+		}
+		if got := portalConfigConstraints(cfg, nil).Matter; got != matterProfileEnabled {
+			t.Fatalf("listener %q: Matter=%v want %v", listener, got, matterProfileEnabled)
+		}
 	}
 }
