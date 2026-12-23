@@ -2929,8 +2929,7 @@ confidence model.
   enabled. The configured semantic Prometheus listener reads the same
   publications.
 
-Portal has no raw Modbus route. The `-portal-modbus-raw-read-enabled` option is
-still accepted and has no effect.
+Portal has no raw Modbus route and the gateway has no option for one.
 
 The gateway exposes no public driver lifecycle `list/get/start/stop/restart`
 operation at this baseline. The control service in section 4 is the contract
@@ -2939,17 +2938,16 @@ for that later implementation.
 ### 11.1 Growatt BMS RS-485 V2.02 native and Storage composition
 
 The Growatt BMS observer is disabled unless all of the following are explicitly
-configured: `growatt-bms-rs485-enabled`, asset ID, source ID, source epoch,
-nonzero driver generation, unicast unit ID, serial path, baud/parity/stop bits, response
-timeout, maximum response delay, and maximum quiescence. The selected protocol
+configured: `growatt-bms-rs485-enabled`, asset ID, unicast unit ID, serial path,
+baud/parity/stop bits, response timeout, maximum response delay, and maximum quiescence. The selected protocol
 tuple is fixed in the gateway binary to `1xSxxP ESS`, `Rev2.01`, `V2.0`, and
 `2.02`; configuration cannot select another family or revision. Absent,
 disabled, partial, invalid, broadcast/reserved-unit, or invalid-timing input
 never opens a serial endpoint.
 
 For each successful poll, the gateway retains one immutable native envelope
-with its owner-assigned observation ID/revision, configured source ID/source
-epoch/driver generation, upstream clock and transport-generation receipts, last
+with its owner-assigned observation ID/revision, source ID/source epoch/driver
+generation, upstream clock and transport-generation receipts, last
 receipt wall and monotonic coordinates, and all four FC03 request/response ADUs
 and words. The envelope is committed only after every ordered slice is bound to
 its exact unit/function/offset/quantity and the existing registry observer has

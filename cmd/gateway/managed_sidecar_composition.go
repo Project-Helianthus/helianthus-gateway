@@ -28,9 +28,6 @@ import (
 
 const (
 	primaryHeatingDriverID                         = "ebus.primary"
-	managedGrowattCANID    runtimecontrol.DriverID = "growatt.bms.can"
-	managedGrowattPCSID    runtimecontrol.DriverID = "growatt.bms.pcs.can"
-	managedGrowattLINKID   runtimecontrol.DriverID = "growatt.bms.link.can"
 	managedSunSpecID       runtimecontrol.DriverID = "modbus.sunspec"
 	managedGrowattID       runtimecontrol.DriverID = "growatt.bms.rs485"
 )
@@ -117,7 +114,7 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 		instance.withheld = primaryApplication.withheld
 		hostInstances = append(hostInstances, instance)
 	}
-	instancesForHost, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg), declaredFieldbusInstances(flag.CommandLine)...)
+	instancesForHost, refused := configuredFieldbusInstances(declaredFieldbusInstances(flag.CommandLine))
 	hostInstances = append(hostInstances, instancesForHost...)
 	peerRuns, peerWithheld := portalConfig.configure(peerStatusID, activePeer.enabled())
 	peerInstance := activePeer.hostInstance(peerRuns && peerWithheld == nil)
@@ -214,7 +211,7 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 		}
 	}
 	registrationErrors := make(map[runtimecontrol.DriverID]error)
-	for _, id := range []runtimecontrol.DriverID{managedSunSpecID, managedGrowattCANID, managedGrowattPCSID, managedGrowattLINKID, managedGrowattID} {
+	for _, id := range []runtimecontrol.DriverID{managedSunSpecID, managedGrowattID} {
 		for _, d := range descriptors {
 			if d.DriverID == id {
 				registrationErrors[id] = registry.Register(d)
@@ -869,12 +866,6 @@ func (sidecars *managedSidecars) shutdownError() error {
 		}
 	}
 	return result
-}
-
-var fieldbusStatusIDs = [...]runtimecontrol.DriverID{
-	fieldbusV104: managedGrowattCANID,
-	fieldbusPCS:  managedGrowattPCSID,
-	fieldbusLINK: managedGrowattLINKID,
 }
 
 // managedChargerID names the instance of the charger block.

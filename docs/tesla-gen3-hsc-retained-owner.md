@@ -8,10 +8,11 @@ sequence, credential, or write authorization.
 
 ## Configuration
 
-Enabling the owner requires explicit public endpoint, asset, source,
-source-epoch, clock-epoch, EVSE, connector, driver-generation, node, and exact
-profile identities. Disabled configuration must be all-zero. The endpoint ID is
-a public label and must never contain a private serial path.
+Enabling the owner requires explicit public endpoint, EVSE, connector, node, and
+exact profile identities. The asset identity is optional. The source identity
+and epochs and the driver generation belong to the driver and have no gateway
+option. Disabled configuration must be all-zero. The endpoint ID is a public
+label and must never contain a private serial path.
 
 The command flags use the `tesla-gen3-hsc-*` prefix. There are no Tesla serial,
 activation, request, write, credential, or authorization flags.
@@ -24,7 +25,7 @@ The owner accepts two record shapes:
 - provisional allocated current: one t25 request/t26 acknowledgement followed
   by one later t27 request/t28 terminal response.
 
-Every exchange must carry the configured endpoint, source, epoch, generation,
+Every exchange must carry the owner's endpoint, source, epoch, generation,
 node, `wc3_24_44_3` operation version, a strictly increasing correlation ID,
 wall and monotonic receipt coordinates, and a successful terminal outcome. The
 owner validates request and response RTU ADUs, including unit, function and

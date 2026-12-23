@@ -18,6 +18,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -358,8 +359,7 @@ func assertHostConfigurationRefusal(t *testing.T, sidecars *managedSidecars, kin
 }
 
 func TestDriversComposeThreeConfiguredInstances(t *testing.T) {
-	cfg := fieldbusConfigFrom(parseGatewayFlags(t, combinedFieldbusFlags(t, nil)...))
-	instances, refused := configuredFieldbusInstances(cfg)
+	instances, refused := flaggedFieldbusInstances(t, combinedFieldbusFlags(t, nil)...)
 	if len(refused) != 0 {
 		t.Fatalf("configurations refused: %v", refused)
 	}
@@ -390,8 +390,7 @@ func TestDriversDeclaredOptionsReachThePlan(t *testing.T) {
 	for _, age := range []int{1000000000, 2000000000} {
 		options := fmt.Sprintf(`{"cache_age": %d, "profile": %q}`, age, instance.Instance)
 		argument := fmt.Sprintf(`[{"options": %s, "interface":"test-alt"}]`, options)
-		cfg, fs := parseGatewayFlagSet(t, "-fieldbus-instances="+argument)
-		planned, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg), declaredFieldbusInstances(fs)...)
+		planned, refused := flaggedFieldbusInstances(t, "-fieldbus-instances="+argument)
 		if len(planned) != 1 || len(refused) != 0 {
 			t.Fatalf("planned = %v, refused = %v", planned, refused)
 		}
@@ -408,6 +407,129 @@ func TestDriversDeclaredOptionsReachThePlan(t *testing.T) {
 			plans[0].Transports[0].ConfigKey != "test-alt" {
 			t.Fatalf("factory planned %v, error %v", plans, err)
 		}
+	}
+}
+
+type fieldbusFamily int
+
+const (
+	fieldbusV104 fieldbusFamily = iota
+	fieldbusPCS
+	fieldbusLINK
+)
+
+// fieldbusStatusIDs are the status identifiers of the instances that the family
+// flags configure, in the driver's order.
+var fieldbusStatusIDs = sync.OnceValue(func() [3]runtimecontrol.DriverID {
+	return familyStatusIDs("v104", "pcs-standard", "link-two-sources")
+})
+
+// familyStatusIDs names the recorded instances as instances of the family flags.
+func familyStatusIDs(names ...string) (ids [3]runtimecontrol.DriverID) {
+	raw, err := os.ReadFile("testdata/fieldbus-host-instances-v1.json")
+	if err != nil {
+		panic(err)
+	}
+	var docs []fieldbusInstanceDocument
+	if err := json.Unmarshal(raw, &docs); err != nil {
+		panic(err)
+	}
+	for i, name := range names {
+		for _, doc := range docs {
+			var instance gatewayHostInstance
+			if doc.Name != name {
+				continue
+			}
+			if err := json.Unmarshal(doc.Instance, &instance); err != nil {
+				panic(err)
+			}
+			ids[i] = runtimecontrol.DriverID("fieldbus.family." + instance.Instance)
+		}
+	}
+	return ids
+}
+
+// flaggedFieldbusInstances composes the host instances that the arguments
+// configure.
+func flaggedFieldbusInstances(t *testing.T, args ...string) ([]gatewayHostInstance, []runtimecontrol.DriverID) {
+	t.Helper()
+	_, fs := parseGatewayFlagSet(t, args...)
+	return configuredFieldbusInstances(declaredFieldbusInstances(fs))
+}
+
+// useGatewayFlags parses the arguments and makes their flag set the process's
+// for the test, as main does.
+func useGatewayFlags(t *testing.T, args ...string) ebusgateway.Config {
+	t.Helper()
+	cfg, fs := parseGatewayFlagSet(t, args...)
+	previous := flag.CommandLine
+	flag.CommandLine = fs
+	t.Cleanup(func() { flag.CommandLine = previous })
+	return cfg
+}
+
+// The instance list reaches the host with the same records as the family flags
+// of the same selections.
+func TestDriversInstanceListDocuments(t *testing.T) {
+	var entries []string
+	var want []gatewayHostInstance
+	for _, doc := range fieldbusInstanceDocuments(t) {
+		if doc.Name == "pcs-extended" {
+			continue
+		}
+		var instance gatewayHostInstance
+		if err := json.Unmarshal(doc.Instance, &instance); err != nil {
+			t.Fatal(err)
+		}
+		var transport struct {
+			Interface string `json:"interface"`
+		}
+		if err := json.Unmarshal(instance.Transport, &transport); err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, fmt.Sprintf(`{"interface":%q,"options":%s}`, transport.Interface, instance.Options))
+		want = append(want, instance)
+	}
+	instances, refused := flaggedFieldbusInstances(t, "-fieldbus-instances=["+strings.Join(entries, ",")+"]")
+	if len(refused) != 0 || len(instances) != len(want) || len(want) != 3 {
+		t.Fatalf("host instances = %v, refusals = %v", instances, refused)
+	}
+	for i, instance := range instances {
+		got := instance
+		if got.statusID != runtimecontrol.DriverID("fieldbus.profile."+want[i].Instance) ||
+			got.Kind != want[i].Kind || got.Instance != want[i].Instance || !got.Enabled {
+			t.Fatalf("host instance %d = %+v, want %+v", i, got, want[i])
+		}
+		for _, member := range [][2]json.RawMessage{{got.Transport, want[i].Transport}, {got.Options, want[i].Options}} {
+			var a, b any
+			if err := json.Unmarshal(member[0], &a); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(member[1], &b); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(a, b) {
+				t.Fatalf("host instance %d member = %s, want %s", i, member[0], member[1])
+			}
+		}
+	}
+}
+
+// A refused instance of the family flags keeps its own status identifier when
+// the instance list configures the same profile.
+func TestDriversRefusedFamilyBesideListedProfile(t *testing.T) {
+	known := referenceFieldbusInstance(t)
+	args := []string{}
+	for _, doc := range fieldbusInstanceDocuments(t) {
+		if doc.Name == "v104" {
+			args = doc.flags(t, map[string]string{"stale-after": "0s"})
+		}
+	}
+	args = append(args, fmt.Sprintf(`-fieldbus-instances=[{"interface":"test-a","options":%s}]`, known.Options))
+	instances, refused := flaggedFieldbusInstances(t, args...)
+	if len(instances) != 1 || instances[0].statusID != runtimecontrol.DriverID("fieldbus.profile."+known.Instance) ||
+		!slices.Equal(refused, []runtimecontrol.DriverID{fieldbusStatusIDs()[fieldbusV104]}) {
+		t.Fatalf("host instances = %v, refusals = %v", instances, refused)
 	}
 }
 
@@ -493,8 +615,7 @@ func TestDriversFieldbusFlagRequiresStrictJSON(t *testing.T) {
 		})
 	}
 	for _, args := range [][]string{nil, {"-fieldbus-instances="}, {"-fieldbus-instances=[]"}} {
-		cfg, fs := parseGatewayFlagSet(t, args...)
-		planned, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg), declaredFieldbusInstances(fs)...)
+		planned, refused := flaggedFieldbusInstances(t, args...)
 		if len(planned) != 0 || len(refused) != 0 {
 			t.Fatalf("%v: planned = %v, refused = %v", args, planned, refused)
 		}
@@ -514,9 +635,8 @@ func TestDriversDeclaredInterfaceOwnership(t *testing.T) {
 		t.Run(tc.iface, func(t *testing.T) {
 			argument := fmt.Sprintf(`[{"interface":%q,"options":%s}]`, tc.iface, first.Options)
 			args := append(combinedFieldbusFlags(t, nil), "-fieldbus-instances="+argument)
-			cfg, fs := parseGatewayFlagSet(t, args...)
-			planned, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg), declaredFieldbusInstances(fs)...)
-			want := []runtimecontrol.DriverID{fieldbusStatusIDs[tc.family], runtimecontrol.DriverID("fieldbus.profile." + first.Instance)}
+			planned, refused := flaggedFieldbusInstances(t, args...)
+			want := []runtimecontrol.DriverID{fieldbusStatusIDs()[tc.family], runtimecontrol.DriverID("fieldbus.profile." + first.Instance)}
 			if len(planned) != 2 || !slices.Equal(refused, want) {
 				t.Fatalf("planned = %v, refused = %v, want two siblings and refusals %v", planned, refused, want)
 			}
@@ -533,8 +653,7 @@ func TestDriversDeclaredInterfaceOwnership(t *testing.T) {
 	}
 	for _, iface := range []string{"test-a", "test-b"} {
 		argument := fmt.Sprintf(`[{"interface":"test-a","options":%s},{"interface":%q,"options":%s}]`, first.Options, iface, second.Options)
-		cfg, fs := parseGatewayFlagSet(t, "-fieldbus-instances="+argument)
-		planned, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg), declaredFieldbusInstances(fs)...)
+		planned, refused := flaggedFieldbusInstances(t, "-fieldbus-instances="+argument)
 		if iface == "test-a" {
 			want := []runtimecontrol.DriverID{
 				runtimecontrol.DriverID("fieldbus.profile." + first.Instance),
@@ -548,9 +667,8 @@ func TestDriversDeclaredInterfaceOwnership(t *testing.T) {
 		}
 	}
 
-	cfg, fs := parseGatewayFlagSet(t, append(combinedFieldbusFlags(t, nil),
+	planned, refused := flaggedFieldbusInstances(t, append(combinedFieldbusFlags(t, nil),
 		fmt.Sprintf(`-fieldbus-instances=[{"interface":"test-alt","options":%s}]`, first.Options))...)
-	planned, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg), declaredFieldbusInstances(fs)...)
 	want := []runtimecontrol.DriverID{runtimecontrol.DriverID("fieldbus.profile." + first.Instance)}
 	if len(planned) != 3 || !slices.Equal(refused, want) {
 		t.Fatalf("profile already used by a fixed instance: planned = %v, refused = %v, want %v", planned, refused, want)
@@ -571,8 +689,7 @@ func TestDriversDeclaredRefusalsKeepValidSibling(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			entries := fmt.Sprintf(`[{"interface":"test-a","options":%s},{"interface":%q,"options":%s}]`, known.Options, tc.iface, tc.options)
-			cfg, fs := parseGatewayFlagSet(t, "-fieldbus-instances="+entries)
-			planned, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg), declaredFieldbusInstances(fs)...)
+			planned, refused := flaggedFieldbusInstances(t, "-fieldbus-instances="+entries)
 			if len(planned) != 1 || planned[0].Instance != known.Instance ||
 				string(planned[0].Transport) != `{"interface":"test-a"}` ||
 				!slices.Equal(refused, []runtimecontrol.DriverID{tc.statusID}) {
@@ -720,6 +837,18 @@ func (doc fieldbusInstanceDocument) flags(t *testing.T, overrides map[string]str
 	return args
 }
 
+// familyFlagArgs returns the family flags of one recorded instance.
+func familyFlagArgs(t *testing.T, name string) []string {
+	t.Helper()
+	for _, doc := range fieldbusInstanceDocuments(t) {
+		if doc.Name == name {
+			return doc.flags(t, nil)
+		}
+	}
+	t.Fatalf("no recorded instance %q", name)
+	return nil
+}
+
 func combinedFieldbusFlags(t *testing.T, overrides map[string]map[string]string) []string {
 	t.Helper()
 	var args []string
@@ -734,8 +863,7 @@ func combinedFieldbusFlags(t *testing.T, overrides map[string]map[string]string)
 func TestDriversHostInstanceDocuments(t *testing.T) {
 	for _, tc := range fieldbusInstanceDocuments(t) {
 		t.Run(tc.Name, func(t *testing.T) {
-			cfg := parseGatewayFlags(t, tc.flags(t, nil)...)
-			instances, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg))
+			instances, refused := flaggedFieldbusInstances(t, tc.flags(t, nil)...)
 			if len(refused) != 0 {
 				t.Fatalf("configurations refused: %v", refused)
 			}
@@ -794,20 +922,19 @@ func TestDriversConfigurationRefusals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			env := newRCtlEnv(t)
-			cfg := parseGatewayFlags(t, combinedFieldbusFlags(t, nil)...)
-			valid, refused := configuredFieldbusInstances(fieldbusConfigFrom(cfg))
+			valid, refused := flaggedFieldbusInstances(t, combinedFieldbusFlags(t, nil)...)
 			if len(refused) != 0 || len(valid) != 3 {
 				t.Fatalf("fixture instances = %v, refusals = %v", valid, refused)
 			}
-			cfg = parseGatewayFlags(t, combinedFieldbusFlags(t, map[string]map[string]string{tc.document: tc.overrides})...)
-			id := fieldbusStatusIDs[tc.family]
+			cfg := useGatewayFlags(t, combinedFieldbusFlags(t, map[string]map[string]string{tc.document: tc.overrides})...)
+			id := fieldbusStatusIDs()[tc.family]
 			hub := newTestSemanticHub(t)
 			sidecars := prepareManagedSidecars(ctx, cfg, hub, env.guid, nil, nil)
 			entry := (&managedSidecarBindings{sidecars: sidecars}).entry(id)
 			if entry == nil || entry.runtime != nil {
 				t.Fatalf("refused family %s has missing status entry or a constructed runtime", id)
 			}
-			for _, sibling := range fieldbusStatusIDs {
+			for _, sibling := range fieldbusStatusIDs() {
 				if sibling != id && (&managedSidecarBindings{sidecars: sidecars}).entry(sibling) != nil {
 					t.Fatalf("valid family %s received a refusal entry", sibling)
 				}

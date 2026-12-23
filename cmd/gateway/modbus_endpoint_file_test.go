@@ -117,7 +117,7 @@ func TestResolveModbusEndpointFileDisabledIsInertForAnyRetainedInputs(t *testing
 }
 
 func TestResolveModbusEndpointFileDisabledPreservesIndependentGrowattRTUConfig(t *testing.T) {
-	growatt := ebusgateway.GrowattBMSRS485Config{Enabled: true, SourceID: "growatt-bms-a", SourceEpoch: "epoch-1", DriverGeneration: 1}
+	growatt := ebusgateway.GrowattBMSRS485Config{Enabled: true, AssetID: "asset:growatt-bms-a", UnitID: 7}
 	cfg := ebusgateway.ModbusTCPConfig{
 		Endpoint: "tcp://retained.invalid:502", DialTimeout: -time.Second, GrowattBMSRS485: growatt,
 	}

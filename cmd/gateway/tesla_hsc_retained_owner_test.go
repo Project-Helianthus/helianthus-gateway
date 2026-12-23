@@ -26,19 +26,18 @@ func TestTeslaHSCRetainedFlagsBindOnlyNonSendConfiguration(t *testing.T) {
 	bindFlags(flags, &cfg)
 	args := []string{
 		"-tesla-gen3-hsc-retained-enabled=true", "-tesla-gen3-hsc-endpoint-id=endpoint-a",
-		"-tesla-gen3-hsc-asset-id=asset:tesla-a", "-tesla-gen3-hsc-source-id=source:tesla-a",
-		"-tesla-gen3-hsc-source-epoch=epoch:a", "-tesla-gen3-hsc-clock-epoch=clock:a",
+		"-tesla-gen3-hsc-asset-id=asset:tesla-a",
 		"-tesla-gen3-hsc-evse-id=evse-a", "-tesla-gen3-hsc-connector-id=connector-a",
-		"-tesla-gen3-hsc-profile=wc3_24_44_3", "-tesla-gen3-hsc-driver-generation=9", "-tesla-gen3-hsc-node=0x10",
+		"-tesla-gen3-hsc-profile=wc3_24_44_3", "-tesla-gen3-hsc-node=0x10",
 	}
 	if err := flags.Parse(args); err != nil {
 		t.Fatal(err)
 	}
-	want := ebusgateway.TeslaGen3HSCRetainedConfig{Enabled: true, EndpointID: "endpoint-a", AssetID: "asset:tesla-a", SourceID: "source:tesla-a", SourceEpoch: "epoch:a", ClockEpoch: "clock:a", EVSEID: "evse-a", ConnectorID: "connector-a", Profile: "wc3_24_44_3", DriverGeneration: 9, Node: 0x10}
+	want := ebusgateway.TeslaGen3HSCRetainedConfig{Enabled: true, EndpointID: "endpoint-a", AssetID: "asset:tesla-a", EVSEID: "evse-a", ConnectorID: "connector-a", Profile: "wc3_24_44_3", Node: 0x10}
 	if !reflect.DeepEqual(cfg.ModbusTCPConfig.TeslaGen3HSC, want) {
 		t.Fatalf("config = %#v, want %#v", cfg.ModbusTCPConfig.TeslaGen3HSC, want)
 	}
-	for _, forbidden := range []string{"serial", "request", "write", "activate", "credential", "authorization"} {
+	for _, forbidden := range []string{"serial", "request", "write", "activate", "credential", "authorization", "source-id", "source-epoch", "clock-epoch", "driver-generation"} {
 		if flags.Lookup("tesla-gen3-hsc-"+forbidden) != nil {
 			t.Fatalf("forbidden Tesla retained flag exists: %s", forbidden)
 		}
@@ -47,9 +46,9 @@ func TestTeslaHSCRetainedFlagsBindOnlyNonSendConfiguration(t *testing.T) {
 
 func teslaRetainedConfig() ebusgateway.TeslaGen3HSCRetainedConfig {
 	return ebusgateway.TeslaGen3HSCRetainedConfig{
-		Enabled: true, EndpointID: "tesla-hsc-public-a", AssetID: "asset:tesla-wc3-a", SourceID: "source:tesla-wc3-a",
-		SourceEpoch: "epoch:tesla-wc3-a", ClockEpoch: "clock:tesla-wc3-a", EVSEID: "evse-a", ConnectorID: "connector-a",
-		Profile: tesla.Gen3CurrentLimitOperationVersion24443, DriverGeneration: 7, Node: 0x10,
+		Enabled: true, EndpointID: "tesla-hsc-public-a", AssetID: "asset:tesla-wc3-a",
+		EVSEID: "evse-a", ConnectorID: "connector-a",
+		Profile: tesla.Gen3CurrentLimitOperationVersion24443, Node: 0x10,
 	}
 }
 

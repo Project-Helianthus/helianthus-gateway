@@ -66,7 +66,10 @@ installation.
 
 The gateway registers the CAN Registry driver with the SemReg host through
 [`drivers.go`](../../cmd/gateway/drivers.go). The family is disabled by default.
-The host passes the configured interface and profile options to the factory.
+The driver declares the startup flags of its families and `-fieldbus-instances`
+on the gateway's command line, and returns one record for each configured
+instance, refused ones included.
+The host passes the interface and profile options of each record to the factory.
 An explicit PCS or LINK selection that cannot be resolved is reported as
 `CONFIG_INVALID` before the factory starts.
 
@@ -147,8 +150,8 @@ Both facts are available through the SemReg graph.
 
 The runtime list and get tools show each accepted declaration's observed
 host state and categorical reason, including `RUNNING` and start failures.
-Each of the three fixed fieldbus families appears with its observed state
-under its existing status identifier when admitted. The runtime list also
+The instance of each family's own flags appears as `fieldbus.family.<profile>`
+with its observed state, or with `CONFIG_INVALID` when refused. The runtime list also
 includes the managed driver descriptors. For an instance that the registry
 host runs, `helianthus_runtime_start`, `helianthus_runtime_stop` and
 `helianthus_runtime_restart` pass the requested action and the caller's
