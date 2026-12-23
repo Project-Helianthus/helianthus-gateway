@@ -54,7 +54,7 @@ func installGatewayHTTPMCPSurface(surface gatewayHTTPMCPSurface) error {
 		factory = heatingResponderFactory{heating}
 		installStandardCatalog(surface.server, heating)
 	}
-	installGatewayResponderCapability(*surface.cfg, surface.gateway, factory, activeHeatingConnection != nil)
+	installGatewayResponderCapability(*surface.cfg, surface.gateway, factory, false)
 	if surface.scheduleWriter != nil {
 		surface.server.SetScheduleWriter(surface.scheduleWriter)
 	}

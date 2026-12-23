@@ -121,10 +121,8 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 	// Snapshot host enablement before the portal record narrows eligibility.
 	hostInstances := hostInstancesFromDescriptors(descriptors)
 	primaryApplication := portalConfig.application(primaryHeatingDriverID, true)
-	if heatingFactory() != nil && activeHeatingConnection == nil {
+	if heatingFactory() != nil {
 		_, _ = portalConfig.configure(primaryHeatingDriverID, true)
-	}
-	if heatingFactory() != nil && (!primaryApplication.withheld || activeHeatingConnection == nil) {
 		instance := heatingHostInstance(cfg, primaryApplication.enabled && !primaryApplication.withheld)
 		instance.withheld = primaryApplication.withheld
 		hostInstances = append(hostInstances, instance)
@@ -205,7 +203,7 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 				}
 				return result.primary, nil
 			})); err == nil {
-				if heatingFactory() == nil || activeHeatingConnection != nil {
+				if heatingFactory() == nil {
 					result.hostInstances = append(result.hostInstances, hostInstancesFromDescriptors([]runtimecontrol.Descriptor{primary})...)
 				}
 				// The accepted selection is part of the frozen registration.

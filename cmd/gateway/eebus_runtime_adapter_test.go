@@ -313,14 +313,12 @@ func TestMSP05BRunJoinsLaterErrorWithSidecarShutdown(t *testing.T) {
 func TestMSP05BRunJoinsHTTPStartupErrorWithSidecarShutdown(t *testing.T) {
 	originalResolver := resolveEEBusInterfaceAddressesFn
 	originalFactory := newEEBusRuntimeFn
-	originalWire := wireObserveFirstObserversFn
 	originalDiscovery := startDiscoveryScanLoopFn
 	originalSemantic := startVaillantSemanticPollingFn
 	originalHTTP := startHTTPServerFn
 	t.Cleanup(func() {
 		resolveEEBusInterfaceAddressesFn = originalResolver
 		newEEBusRuntimeFn = originalFactory
-		wireObserveFirstObserversFn = originalWire
 		startDiscoveryScanLoopFn = originalDiscovery
 		startVaillantSemanticPollingFn = originalSemantic
 		startHTTPServerFn = originalHTTP
@@ -345,14 +343,12 @@ func TestMSP05BRunJoinsHTTPStartupErrorWithSidecarShutdown(t *testing.T) {
 func TestMSP05BRunCleanCancellationReturnsSidecarShutdownError(t *testing.T) {
 	originalResolver := resolveEEBusInterfaceAddressesFn
 	originalFactory := newEEBusRuntimeFn
-	originalWire := wireObserveFirstObserversFn
 	originalDiscovery := startDiscoveryScanLoopFn
 	originalSemantic := startVaillantSemanticPollingFn
 	originalHTTP := startHTTPServerFn
 	t.Cleanup(func() {
 		resolveEEBusInterfaceAddressesFn = originalResolver
 		newEEBusRuntimeFn = originalFactory
-		wireObserveFirstObserversFn = originalWire
 		startDiscoveryScanLoopFn = originalDiscovery
 		startVaillantSemanticPollingFn = originalSemantic
 		startHTTPServerFn = originalHTTP
@@ -379,7 +375,6 @@ func TestIssue846RunKeepsGatewayAvailableWhenEEBusStartupFails(t *testing.T) {
 	originalResolver := resolveEEBusInterfaceAddressesFn
 	originalOperatorFactory := newEEBusOperatorRuntimeFn
 	originalRuntimeFactory := newEEBusRuntimeFn
-	originalWire := wireObserveFirstObserversFn
 	originalDiscovery := startDiscoveryScanLoopFn
 	originalSemantic := startVaillantSemanticPollingFn
 	originalHTTP := startHTTPServerFn
@@ -387,7 +382,6 @@ func TestIssue846RunKeepsGatewayAvailableWhenEEBusStartupFails(t *testing.T) {
 		resolveEEBusInterfaceAddressesFn = originalResolver
 		newEEBusOperatorRuntimeFn = originalOperatorFactory
 		newEEBusRuntimeFn = originalRuntimeFactory
-		wireObserveFirstObserversFn = originalWire
 		startDiscoveryScanLoopFn = originalDiscovery
 		startVaillantSemanticPollingFn = originalSemantic
 		startHTTPServerFn = originalHTTP
@@ -524,9 +518,6 @@ func installMSP05BRunDependencies(runtime eebusruntime.Runtime) {
 	}
 	newEEBusRuntimeFn = func(eebusruntime.Config) (eebusruntime.Runtime, error) {
 		return runtime, nil
-	}
-	wireObserveFirstObserversFn = func(*ebusgateway.Config) (*ebusgateway.BusObservabilityStore, *ebusgateway.ActivePassiveDeduplicator, error) {
-		return nil, nil, nil
 	}
 	startDiscoveryScanLoopFn = func(context.Context, ebusgateway.Config, *ebusgateway.Gateway, *graphql.Builder, activeTxnClassifier) startupScanSignals {
 		return startupScanSignals{}

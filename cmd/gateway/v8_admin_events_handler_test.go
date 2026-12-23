@@ -318,7 +318,7 @@ func (fixture *diagnosticsGenerationFixture) V8ShadowWouldHaveDroppedTotal() uin
 	return fixture.retiredShadow + fixture.v8.ShadowWouldHaveDroppedTotal()
 }
 
-func TestAdapterDiagnosticsWiringPreservesLentTotalsAndAdminAcrossRebuild(t *testing.T) {
+func TestAdapterDiagnosticsWiringPreservesTotalsAndAdminAcrossRebuild(t *testing.T) {
 	isolateV8AdminProvider(t)
 	ctx := context.Background()
 	cfg := connectedPublicationConfig()
@@ -330,9 +330,9 @@ func TestAdapterDiagnosticsWiringPreservesLentTotalsAndAdminAcrossRebuild(t *tes
 	}
 	t.Cleanup(func() { _ = gateway.Close() })
 
-	factory := newLentHeatingFactory(nil)
+	factory := newOwningHeatingFactory()
 	previousFactory := activeHeatingFactory
-	activeHeatingFactory = factory
+	activeHeatingFactory = nil
 	t.Cleanup(func() { activeHeatingFactory = previousFactory })
 	plans, err := factory.Plan(driver.Config{
 		Instance: heatingInstanceKey, Enabled: true,
@@ -347,8 +347,9 @@ func TestAdapterDiagnosticsWiringPreservesLentTotalsAndAdminAcrossRebuild(t *tes
 		issue851Classifier:      issue851Classifier{v8: v8classifier.New(v8classifier.ModeShadow)},
 		issue1419DiagClassifier: issue1419DiagClassifier{snapshot: issue1419Snapshot(3, 1, 7, 2)},
 	}
-	wireAdaptermuxDiagnosticProviders(store, classifier, heatingInstanceKey, true, true)
-	wireV8RolloutObservability(store, gateway.Bus, classifier, heatingInstanceKey, true)
+	// Without a factory the classifier of the shell supplies the totals.
+	wireAdaptermuxDiagnosticProviders(store, classifier, heatingInstanceKey, false, true)
+	wireV8RolloutObservability(store, gateway.Bus, classifier, heatingInstanceKey, false)
 
 	observe := func(index, count int) time.Time {
 		at := time.Unix(int64(10+index), 123456789).UTC()
@@ -419,6 +420,7 @@ func TestAdapterDiagnosticsWiringPreservesLentTotalsAndAdminAcrossRebuild(t *tes
 	// A planned key with no instance reads the driver's retained view.
 	// The same shell classifier still has the totals above and would leak
 	// them if the providers fell back just because there was no live instance.
+	activeHeatingFactory = factory
 	wireAdaptermuxDiagnosticProviders(store, classifier, heatingInstanceKey, false, true)
 	wireV8RolloutObservability(store, gateway.Bus, classifier, heatingInstanceKey, false)
 	if got := expvar.Get("helianthus_v8_shadow_would_have_dropped_total").String(); got != "0" {

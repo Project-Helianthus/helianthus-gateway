@@ -5355,11 +5355,6 @@ cmd/gateway/gateway_retained_consumers.go	name	ebus	GG08
 cmd/gateway/gateway_retained_consumers.go	name	ebus	GG08
 cmd/gateway/gateway_retained_consumers.go	name	ebus	GG08
 cmd/gateway/gateway_retained_consumers.go	name	ebus	GG08
-cmd/gateway/gateway_retained_consumers.go	name	ebus	GG08
-cmd/gateway/gateway_retained_consumers.go	name	ebus	GG08
-cmd/gateway/gateway_retained_consumers.go	name	ebus	GG08
-cmd/gateway/gateway_retained_consumers.go	name	ebus	GG08
-cmd/gateway/gateway_retained_consumers.go	name	ebus	GG08
 cmd/gateway/gateway_retained_consumers.go	name	eebus	GG10
 cmd/gateway/gateway_retained_consumers.go	name	vaillant	GG08
 cmd/gateway/gateway_retained_consumers_test.go	import	github.com/Project-Helianthus/helianthus-ebusgo/protocol	GG08

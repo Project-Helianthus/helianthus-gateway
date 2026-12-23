@@ -21,7 +21,6 @@ import (
 var (
 	buildVersion                              = "dev"
 	buildID                                   = "unknown"
-	wireObserveFirstObserversFn               = wireObserveFirstObservers
 	startDiscoveryScanLoopFn                  = startDiscoveryScanLoopWithClassifier
 	startVaillantSemanticPollingFn            = startVaillantSemanticPolling
 	startPassiveTransactionReconstructor      = ebusgateway.StartPassiveTransactionReconstructor
@@ -103,27 +102,6 @@ func withCurrentV8AdminClassifier(callback func(*v8classifier.Classifier)) {
 		return
 	}
 	provider.withClassifier(callback)
-}
-
-type runtimeWatchObserver struct {
-	primary  ebusgateway.WatchObserver
-	fallback ebusgateway.WatchObserver
-}
-
-func (observer *runtimeWatchObserver) Observe(key ebusgateway.WatchKey) ebusgateway.WatchObservation {
-	if key == nil {
-		return ebusgateway.WatchObservation{State: ebusgateway.WatchObservationStateCatalogMiss}
-	}
-	if observer != nil && observer.primary != nil {
-		observation := observer.primary.Observe(key)
-		if observation.State != ebusgateway.WatchObservationStateCatalogMiss {
-			return observation
-		}
-	}
-	if observer != nil && observer.fallback != nil {
-		return observer.fallback.Observe(key)
-	}
-	return ebusgateway.WatchObservation{State: ebusgateway.WatchObservationStateCatalogMiss}
 }
 
 type v8AdminEventsResponse struct {

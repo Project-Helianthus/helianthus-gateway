@@ -28,7 +28,6 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
@@ -925,66 +924,37 @@ func TestDriversConnectedEnergyOnLocalGraphQL(t *testing.T) {
 }
 
 func testDriversConnectedEnergy(t *testing.T, register bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	budget := 8 * time.Second
+	if !register {
+		// The passive tap settles in real time after its adapter reset.
+		budget += ebusgateway.DefaultObserveFirstWarmupPostResetWindow
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	t.Cleanup(cancel)
-	cfg, gateway := connectedEnergySite(t, ctx)
-	builder := graphql.NewBuilder(gateway.Registry, nil)
+	cfg, _ := connectedEnergySite(t, ctx)
+	builder := graphql.NewBuilder(emptyMCPRegistry{}, nil)
 	hub := graphql.NewBroadcastHub(nil)
 	semantic := graphql.WireSemantic(builder, nil, hub)
-	connection := newHeatingConnection()
-	activeHeatingConnection = connection
-	activeHeatingFactory = newLentHeatingFactory(connection.lend)
-	t.Cleanup(func() { activeHeatingConnection, activeHeatingFactory = nil, nil })
 	var ticks atomic.Int64
 	day := time.Now()
 	now := func() time.Time { return day.Add(time.Duration(ticks.Add(1)) * time.Second) }
-	var factory driver.Factory = heatingFactory()
-	var stepped chan connectedRefresh
+	var refreshClock func() time.Time
 	if register {
-		stepped = make(chan connectedRefresh, 1)
-		factory = connectedSteppedFactory{Factory: factory, ready: stepped, now: now}
+		refreshClock = now
 	}
-	host, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "runtime.json"),
-		[]gatewayHostInstance{heatingHostInstance(cfg, true)}, factory)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := host.Close(context.Background()); err != nil {
-			t.Error(err)
-		}
-	})
-	if err := host.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var passive atomic.Value
-	passive.Store("ready")
-	state := func() string { return passive.Load().(string) }
-	semantic.Provider().SetEnergyPassiveStateProvider(state)
-	connection.passive = state
-	if err := connection.publish(&gatewayAPIComposition{
-		cfg: &cfg, gateway: gateway, semanticRuntime: semantic, hub: hub,
-	}, nil); err != nil {
-		t.Fatal(err)
-	}
-	waitForGatewayHostState(t, ctx, host, heatingRef, life.ObservedRunning)
+	site := connectedOwnedPassiveRead(t, ctx, cfg, newConnectedPublicationWire(), semantic.Provider(), hub, nil, refreshClock, 6*time.Second)
+	// The typed route reads the passive state of the same instance.
+	wireSemanticStartupObservability(site.store, semantic)
+	host := site.host
 	if register {
-		companion := resolveStartupScanSourceConfig(cfg).StartupCompanionTarget
-		if err := heatingFactory().Admit(heatingInstanceKey, connectedSiteAddresses.initiator, companion); err != nil {
-			t.Fatal(err)
-		}
-		refresh := <-stepped
-		for _, step := range []string{"discovery", "energy"} {
-			if err := refresh.RunRefreshStep(ctx, step); err != nil {
-				t.Fatal(err)
-			}
-		}
+		site.run(ctx, "discovery")
+		site.run(ctx, "energy")
 	} else {
 		stream, err := hub.SubscribeEnergy(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		publishConnectedEnergyFrame(t, gateway, day)
+		site.exchange(t, ctx, connectedEnergyFrame(day), nil)
 		select {
 		case <-stream:
 		case <-ctx.Done():
@@ -997,7 +967,7 @@ func testDriversConnectedEnergy(t *testing.T, register bool) {
 	semantic.Provider().SetEnergyClock(now)
 	bindGatewayComposedSurfaces(host, nil)
 	t.Cleanup(resetGatewayComposedSurfaces)
-	handler, _, _, server, err := newHTTPControlPlaneSemanticHandlers(gateway, builder, hub, newGatewaySemanticSnapshotProvider(nil))
+	handler, _, _, server, err := newHTTPControlPlaneSemanticHandlers(nil, builder, hub, newGatewaySemanticSnapshotProvider(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1006,7 +976,7 @@ func testDriversConnectedEnergy(t *testing.T, register bool) {
 	const channel = `{ dhw ` + series + ` climate ` + series + ` }`
 	const fields = `{ gas ` + channel + ` electric ` + channel + ` solar ` + channel + ` }`
 	const view = "ebusreg_view_ebusreg_query"
-	readEnergy := func(t *testing.T) mcp.EnergySeries {
+	queryEnergy := func(t *testing.T) (json.RawMessage, json.RawMessage) {
 		t.Helper()
 		body, err := json.Marshal(map[string]string{"query": `{ energy_totals ` + fields + " " + view + `(instance:"primary") { energy_totals ` + fields + ` } }`})
 		if err != nil {
@@ -1027,22 +997,31 @@ func testDriversConnectedEnergy(t *testing.T, register bool) {
 		if err := json.Unmarshal(result.Data[view], &projected); err != nil {
 			t.Fatal(err)
 		}
-		var typed, namespaced map[string]any
-		if err := json.Unmarshal(result.Data["energy_totals"], &typed); err != nil {
+		return result.Data["energy_totals"], projected["energy_totals"]
+	}
+	climateOf := func(t *testing.T, typed json.RawMessage) mcp.EnergySeries {
+		t.Helper()
+		var totals mcp.EnergyTotals
+		if err := json.Unmarshal(typed, &totals); err != nil {
 			t.Fatal(err)
 		}
-		if err := json.Unmarshal(projected["energy_totals"], &namespaced); err != nil {
+		return totals.Gas.Climate
+	}
+	readEnergy := func(t *testing.T) mcp.EnergySeries {
+		t.Helper()
+		typedJSON, namespacedJSON := queryEnergy(t)
+		var typed, namespaced map[string]any
+		if err := json.Unmarshal(typedJSON, &typed); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(namespacedJSON, &namespaced); err != nil {
 			t.Fatal(err)
 		}
 		if !reflect.DeepEqual(typed, namespaced) {
 			t.Errorf("typed and namespaced energy_totals differ")
-			t.Logf("typed %s, namespaced %s", result.Data["energy_totals"], projected["energy_totals"])
+			t.Logf("typed %s, namespaced %s", typedJSON, namespacedJSON)
 		}
-		var totals mcp.EnergyTotals
-		if err := json.Unmarshal(result.Data["energy_totals"], &totals); err != nil {
-			t.Fatal(err)
-		}
-		return totals.Gas.Climate
+		return climateOf(t, typedJSON)
 	}
 	if err := attachGatewaySemanticGraph(server); err != nil {
 		t.Fatal(err)
@@ -1063,19 +1042,34 @@ func testDriversConnectedEnergy(t *testing.T, register bool) {
 		t.Run("MCP", func(t *testing.T) { testConnectedEnergyMCP(t, server.Handler(), semantic.Provider(), now(), 0) })
 		return
 	}
+	checkBroadcast := func(t *testing.T, climate mcp.EnergySeries) {
+		t.Helper()
+		if climate.Today != 12.5 || climate.TodayMeta.Provenance != "broadcast" ||
+			climate.TodayMeta.AgeSeconds <= 0 || climate.TodayMeta.LastObservedUTC == "" {
+			t.Fatalf("broadcast value and observation missing: %+v", climate)
+		}
+	}
 	t.Run("GraphQL", func(t *testing.T) {
-		for _, next := range []string{"ready", "warming_up", "unavailable"} {
+		for _, next := range []string{"warming_up", "available"} {
 			t.Run(next, func(t *testing.T) {
-				passive.Store(next)
-				climate := readEnergy(t)
-				if climate.Today != 12.5 || climate.TodayMeta.Provenance != "broadcast" ||
-					climate.TodayMeta.AgeSeconds <= 0 || climate.TodayMeta.LastObservedUTC == "" {
-					t.Fatalf("broadcast value and observation missing: %+v", climate)
-				}
+				site.reachPassiveState(t, ctx, next)
+				checkBroadcast(t, readEnergy(t))
 			})
 		}
 	})
 	t.Run("MCP", func(t *testing.T) { testConnectedEnergyMCP(t, server.Handler(), semantic.Provider(), now(), 12.5) })
+	semantic.Provider().SetEnergyClock(now)
+	t.Run("GraphQL/unavailable", func(t *testing.T) {
+		// Losing the owner's passive connection withdraws its view. The typed
+		// root keeps the last published value.
+		site.reachPassiveState(t, ctx, "unavailable")
+		awaitConnectedCondition(t, ctx, "withdrawn energy view", func() bool {
+			_, namespaced := queryEnergy(t)
+			return string(namespaced) == "null"
+		})
+		typed, _ := queryEnergy(t)
+		checkBroadcast(t, climateOf(t, typed))
+	})
 }
 
 func testConnectedEnergyMCP(t *testing.T, handler http.Handler, provider *graphql.LiveSemanticProvider, reference time.Time, today float64) {

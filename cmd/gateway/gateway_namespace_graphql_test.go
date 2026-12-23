@@ -21,8 +21,8 @@ import (
 	"testing"
 	"time"
 
-	gatewaycore "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
+	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 	"github.com/gorilla/websocket"
@@ -165,6 +165,44 @@ func (wire namespaceWire) Write(payload []byte) (int, error) {
 	return len(payload), nil
 }
 
+// serve connects the wire to the active connection of an adapter endpoint. The
+// adapter sends the source itself once it wins arbitration.
+func (wire namespaceWire) serve(session *scriptedSession) func(byte, byte) error {
+	const escapeSymbol = 0xa9
+	send := func(symbols ...byte) []byte {
+		_, _ = wire.Write(symbols)
+		wire.mu.Lock()
+		defer wire.mu.Unlock()
+		var reply []byte
+		for _, symbol := range wire.pending {
+			frame := scriptEncode(scriptReplyReceived, symbol)
+			reply = append(reply, frame[:]...)
+		}
+		wire.pending = wire.pending[:0]
+		return reply
+	}
+	return func(command, value byte) error {
+		if command == scriptRequestStart {
+			if err := wire.StartArbitration(value); err != nil {
+				return err
+			}
+			send(value)
+			return session.write(scriptEncode(scriptReplyStarted, value))
+		}
+		wire.mu.Lock()
+		answered := wire.answered
+		wire.mu.Unlock()
+		switch {
+		case value == escapeSymbol:
+			return session.writeRaw(send(escapeSymbol, 0))
+		case value == scriptIdleSymbol && !answered:
+			return session.writeRaw(send(escapeSymbol, 1))
+		default:
+			return session.writeRaw(send(value))
+		}
+	}
+}
+
 // namespaceHost is the composed gateway host over the synthetic installation,
 // with the handlers that the HTTP control plane mounts.
 type namespaceHost struct {
@@ -174,6 +212,7 @@ type namespaceHost struct {
 	companion    byte
 	stepped      chan connectedRefresh
 	refresh      connectedRefresh
+	admission    instanceAdmissionState
 	peer         namespacePeer
 	query        http.Handler
 	subscription http.Handler
@@ -184,26 +223,21 @@ func newNamespaceHost(t *testing.T) *namespaceHost {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	t.Cleanup(cancel)
 	wire := namespaceWire{newConnectedPublicationWire()}
-	cfg := connectedPublicationConfig()
-	cfg.Transport = wire
+	endpoint := newScriptedEndpoint(t, false)
+	endpoint.mu.Lock()
+	endpoint.busReply = wire.serve
+	endpoint.mu.Unlock()
+	cfg := rccOwnedConfig()
+	cfg.TransportConfig.Address = endpoint.bound()
 	cfg.SemanticCachePath = filepath.Join(t.TempDir(), "cache.json")
 	cfg.ScanSource = connectedSiteAddresses.initiator
-	gateway, err := gatewaycore.New(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = gateway.Close() })
-	gateway.Start(ctx)
-	registerConnectedSite(t, gateway)
-	gateway.RefreshRouterPlanes()
-	builder := graphql.NewBuilder(gateway.Registry, nil)
-	hub := graphql.NewBroadcastHub(nil)
-	semantic := graphql.WireSemantic(builder, nil, hub)
-	connection := newHeatingConnection()
-	previousConnection, previousFactory := activeHeatingConnection, activeHeatingFactory
-	activeHeatingConnection = connection
-	activeHeatingFactory = newLentHeatingFactory(connection.lend)
-	t.Cleanup(func() { activeHeatingConnection, activeHeatingFactory = previousConnection, previousFactory })
+	cfg.ScanSourceAuto = false
+	cfg.ScanOnStart = false
+	cfg.BroadcastListen = false
+	previous := activeHeatingFactory
+	activeHeatingFactory = newOwningHeatingFactory()
+	t.Cleanup(func() { activeHeatingFactory = previous })
+	factory := heatingFactory()
 	h := &namespaceHost{
 		ctx: ctx, site: newNamespaceSite(wire.connectedCountingWire), companion: resolveStartupScanSourceConfig(cfg).StartupCompanionTarget,
 		stepped: make(chan connectedRefresh, 1), peer: namespacePeer{ticks: make(chan string)},
@@ -215,7 +249,7 @@ func newNamespaceHost(t *testing.T) *namespaceHost {
 	now := func() time.Time { return started.Add(time.Duration(ticks.Add(1)) * time.Second) }
 	host, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "runtime.json"), []gatewayHostInstance{
 		heatingHostInstance(cfg, true), {Kind: string(namespacePeerKind), Instance: "peer.one", Enabled: true},
-	}, connectedSteppedFactory{Factory: heatingFactory(), ready: h.stepped, now: now}, h.peer)
+	}, connectedSteppedFactory{Factory: factory, ready: h.stepped, now: now, awaitAdmission: factory.AwaitAdmission}, h.peer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,10 +259,17 @@ func newNamespaceHost(t *testing.T) *namespaceHost {
 			t.Error(err)
 		}
 	})
-	if err := host.Start(ctx); err != nil {
+	// The handlers read the registry and router of the admitted generation.
+	readers := readersForGateway(nil, &adapterInstanceStatus{
+		key: heatingInstanceKey, factory: heatingStatusFactory{factory}, hostState: host.heatingObservedState, readAdmission: h.admission.current.Load,
+	})
+	builder := graphql.NewBuilder(readerSnapshots(readers.registry, mcp.Registry.IterateSnapshots), nil)
+	hub := graphql.NewBroadcastHub(nil)
+	semantic := graphql.WireSemantic(builder, nil, hub)
+	if err := factory.AttachDocumentSink(heatingInstanceKey, &heatingDocumentSink{provider: semantic.Provider(), hub: hub}); err != nil {
 		t.Fatal(err)
 	}
-	if err := connection.publish(&gatewayAPIComposition{cfg: &cfg, gateway: gateway, builder: builder, semanticRuntime: semantic, hub: hub}, nil); err != nil {
+	if err := host.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
 	h.admit(t)
@@ -247,20 +288,20 @@ func newNamespaceHost(t *testing.T) *namespaceHost {
 	}
 	bindGatewayComposedSurfaces(host, nil)
 	t.Cleanup(resetGatewayComposedSurfaces)
-	h.query, _, h.subscription, err = newHTTPControlPlaneGraphQLHandlers(builder, hub, readersForGateway(gateway, nil))
+	h.query, _, h.subscription, err = newHTTPControlPlaneGraphQLHandlers(builder, hub, readers)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return h
 }
 
-// admit waits for the current generation and admits its source.
+// admit waits for the current generation, registers the synthetic devices on it
+// and admits its source.
 func (h *namespaceHost) admit(t *testing.T) {
 	t.Helper()
 	waitForGatewayHostState(t, h.ctx, h.host, heatingRef, life.ObservedRunning)
-	if err := heatingFactory().Admit(heatingInstanceKey, connectedSiteAddresses.initiator, h.companion); err != nil {
-		t.Fatal(err)
-	}
+	admitConnectedSite(t, connectedSiteAddresses.initiator, h.companion)
+	h.admission.transition("active", connectedSiteAddresses.initiator, h.companion, "")
 	select {
 	case h.refresh = <-h.stepped:
 	case <-h.ctx.Done():

@@ -259,11 +259,16 @@ func TestPortalRecordNotLoadedShowsConfigInvalid(t *testing.T) {
 		t.Fatal("invalid record did not fail closed")
 	}
 	previous := activeHeatingFactory
-	activeHeatingFactory = newLentHeatingFactory(func(context.Context) (any, any, any, any, func() int, func() string, error) {
-		t.Error("transport opened by the withheld declaration")
-		return nil, nil, nil, nil, nil, nil, life.ErrUnavailable
-	})
+	activeHeatingFactory = newOwningHeatingFactory()
 	t.Cleanup(func() { activeHeatingFactory = previous })
+	endpoint := newScriptedEndpoint(t, false)
+	cfg.TransportConfig = rccOwnedConfig().TransportConfig
+	cfg.TransportConfig.Address = endpoint.bound()
+	t.Cleanup(func() {
+		if opened := endpoint.sessionCount(); opened != 0 {
+			t.Errorf("the withheld declaration opened its transport %d times", opened)
+		}
+	})
 	env := newRCtlEnv(t)
 	sidecars := prepareManagedSidecars(ctx, cfg, newTestSemanticHub(t), env.guid, nil, portalRuntime)
 	i := slices.IndexFunc(sidecars.hostInstances, func(instance gatewayHostInstance) bool { return instance.statusID == heatingStatusID })

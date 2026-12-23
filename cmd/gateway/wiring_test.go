@@ -393,9 +393,9 @@ func TestResponderCapabilityProvider_ENS_WithMuxBypass_ReportsNone(t *testing.T)
 func TestM5Portal_EbusStandardServer_WiredInProduction(t *testing.T) {
 	surface := newHTTPSurfaceFixture(t).surface
 	server := surface.mcpServer
-	previousFactory, previousConnection := activeHeatingFactory, activeHeatingConnection
-	activeHeatingFactory, activeHeatingConnection = newLentHeatingFactory(nil), nil
-	t.Cleanup(func() { activeHeatingFactory, activeHeatingConnection = previousFactory, previousConnection })
+	previousFactory := activeHeatingFactory
+	activeHeatingFactory = newOwningHeatingFactory()
+	t.Cleanup(func() { activeHeatingFactory = previousFactory })
 	t.Cleanup(clearResponderCapability)
 
 	handlerFor := func() http.Handler {
@@ -516,9 +516,8 @@ func TestResponderFactoryDocumentAndPublicEnvelopes(t *testing.T) {
 	const serialPath = "/dev/ttyExample"
 	bridge := string(commandBridgeProtocol)
 	mixedCase := strings.NewReplacer("b", "B", "s", "S", "tcp", "TcP")
-	previousFactory, previousConnection := activeHeatingFactory, activeHeatingConnection
-	activeHeatingConnection = nil
-	t.Cleanup(func() { activeHeatingFactory, activeHeatingConnection = previousFactory, previousConnection })
+	previousFactory := activeHeatingFactory
+	t.Cleanup(func() { activeHeatingFactory = previousFactory })
 	t.Cleanup(clearResponderCapability)
 	for _, tc := range []struct {
 		name, protocol, network, endpoint string
@@ -546,7 +545,7 @@ func TestResponderFactoryDocumentAndPublicEnvelopes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Planning alone exercises the real factory document without opening a transport.
-			factory := newLentHeatingFactory(nil)
+			factory := newOwningHeatingFactory()
 			activeHeatingFactory = factory
 			plan := func(key, protocol, network, address string) {
 				t.Helper()
@@ -576,9 +575,9 @@ func TestResponderFactoryDocumentAndPublicEnvelopes(t *testing.T) {
 	}
 }
 
-func TestResponderInstallationKeepsLendingAuthority(t *testing.T) {
-	previousFactory, previousConnection := activeHeatingFactory, activeHeatingConnection
-	t.Cleanup(func() { activeHeatingFactory, activeHeatingConnection = previousFactory, previousConnection })
+func TestResponderInstallationReadsInstanceOwnership(t *testing.T) {
+	previousFactory := activeHeatingFactory
+	t.Cleanup(func() { activeHeatingFactory = previousFactory })
 	t.Cleanup(clearResponderCapability)
 
 	t.Run("before planning", func(t *testing.T) {
@@ -586,48 +585,22 @@ func TestResponderInstallationKeepsLendingAuthority(t *testing.T) {
 		surface.cfg.TransportConfig.Protocol = ebusgateway.TransportENH
 		surface.cfg.TransportConfig.Address = "adapter-direct://fixture.invalid:9999"
 		surface.gateway.Transport = muxBypassTransport{}
-		activeHeatingConnection = newHeatingConnection()
-		activeHeatingFactory = newLentHeatingFactory(activeHeatingConnection.lend)
-		if err := installGatewayHTTPMCPSurface(surface); err != nil {
-			t.Fatal(err)
-		}
-		_, want := expectedResponderEncodings("ENH", true)
-		assertStandardResponderSurfaces(t, surface.server, want)
-
-		// The same unplanned factory has no answer in a driver-owned composition.
-		activeHeatingConnection = nil
-		surface = httpSurfaceMCPFixture(t)
+		activeHeatingFactory = newOwningHeatingFactory()
 		if err := installGatewayHTTPMCPSurface(surface); err != nil {
 			t.Fatal(err)
 		}
 		assertStandardResponderSurfaces(t, surface.server, "")
 	})
-	for _, tc := range []struct {
-		name    string
-		lending bool
-		lent    bool
-	}{
-		{"between ready generations", true, false},
-		{"running lent instance", false, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			surface := httpSurfaceMCPFixture(t)
-			surface.cfg.TransportConfig.Protocol = ebusgateway.TransportENS
-			surface.gateway.Transport = responderCapableTransport{}
-			factory := &responderFactoryFixture{lent: tc.lent, lookupErr: fmt.Errorf("document must not be read")}
-			installGatewayResponderCapability(*surface.cfg, surface.gateway, factory, tc.lending)
-			_, want := expectedResponderEncodings("ENS", false)
-			assertStandardResponderSurfaces(t, surface.server, want)
-			if tc.lending && len(factory.ownershipKeys) != 0 {
-				t.Fatalf("active lending connection made ownership calls: %v", factory.ownershipKeys)
-			}
-			if !tc.lending {
-				assertResponderLookup(t, factory, false)
-			} else if len(factory.lookupKeys) != 0 {
-				t.Fatalf("active lending connection made document calls: %v", factory.lookupKeys)
-			}
-		})
-	}
+	t.Run("running lent instance", func(t *testing.T) {
+		surface := httpSurfaceMCPFixture(t)
+		surface.cfg.TransportConfig.Protocol = ebusgateway.TransportENS
+		surface.gateway.Transport = responderCapableTransport{}
+		factory := &responderFactoryFixture{lent: true, lookupErr: fmt.Errorf("document must not be read")}
+		installGatewayResponderCapability(*surface.cfg, surface.gateway, factory, false)
+		_, want := expectedResponderEncodings("ENS", false)
+		assertStandardResponderSurfaces(t, surface.server, want)
+		assertResponderLookup(t, factory, false)
+	})
 }
 
 func assertStandardResponderSurfaces(t *testing.T, server *mcp.Server, want string) {

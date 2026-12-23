@@ -313,9 +313,9 @@ func (shell *gatewayProcessShell) acquireDriverAndControl() error {
 		shell.adapterClassifier = legacy.classifier
 		options = shell.runtimeControlOptions()
 	}
-	// The sidecar service uses the owning host's D5 result. For a lent
-	// instance it still owns eBUS reconciliation and prepares the inert eBUS
-	// source after restoring D5 material.
+	// The sidecar service uses the owning host's D5 result. Without a factory
+	// it still owns eBUS reconciliation and prepares the inert eBUS source after
+	// restoring D5 material.
 	shell.acquire("runtime control")
 	options.Declarations = shell.bindings.declarations()
 	control := startGatewayRuntimeControl(shell.ctx, options)
@@ -335,13 +335,8 @@ func (shell *gatewayProcessShell) acquireDriverAndControl() error {
 		}
 		return result
 	})
-	factory, lending := heatingFactory(), activeHeatingConnection != nil
+	factory := heatingFactory()
 	instanceView := shell.semregHost.bindPrimaryInstanceView(shell.primaryInstance.ID(), heatingStatusID, control.Service(), func(key string) bool {
-		// The lending composition also owns readback before its first generation
-		// is ready and between generations, when Lent reports false.
-		if lending {
-			return true
-		}
 		lent, _ := factory.Lent(key)
 		return lent
 	})
@@ -359,7 +354,7 @@ func (shell *gatewayProcessShell) acquireDriverAndControl() error {
 // logs and skips a state directory it cannot create or write, following the
 // runtime-state loader.
 func (shell *gatewayProcessShell) ownsHeating() bool {
-	return heatingFactory() != nil && activeHeatingConnection == nil
+	return heatingFactory() != nil
 }
 
 func (shell *gatewayProcessShell) runtimeControlOptions() gatewayRuntimeControlOptions {
@@ -385,7 +380,6 @@ func (shell *gatewayProcessShell) acquireSemRegHostWithRestore(startupRecovery *
 	status.key = heatingInstanceKey
 	status.hostState = func() string { return shell.semregHost.heatingObservedState() }
 	status.proxyConfigured = shell.cfg.ProxyListenAddr != ""
-	status.lending = activeHeatingConnection != nil
 	factory := heatingFactory()
 	if factory != nil {
 		status.factory = heatingStatusFactory{factory}
@@ -472,15 +466,11 @@ func (shell *gatewayProcessShell) acquireSemRegHostWithRestore(startupRecovery *
 	if shell.bindings != nil {
 		shell.bindings.host = assembly
 	}
-	connection := activeHeatingConnection
 	watchCtx, stopWatch := context.WithCancel(shell.ctx)
 	var followed chan struct{}
 	var publicationFollowed chan struct{}
 	shell.onShutdown("semreg host", func(result error) error {
 		stopWatch()
-		if connection != nil {
-			connection.busView.Store(nil)
-		}
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := assembly.Close(closeCtx); err != nil {
@@ -497,7 +487,7 @@ func (shell *gatewayProcessShell) acquireSemRegHostWithRestore(startupRecovery *
 		}
 		return result
 	})
-	startCtx, err := shell.bindHeatingHostBeforeStart(assembly, connection, recovery)
+	startCtx, err := shell.bindHeatingHostBeforeStart(assembly, recovery)
 	if err != nil {
 		return err
 	}
@@ -529,7 +519,7 @@ func (shell *gatewayProcessShell) acquireSemRegHostWithRestore(startupRecovery *
 	return nil
 }
 
-func (shell *gatewayProcessShell) bindHeatingHostBeforeStart(assembly *gatewayHost, connection *heatingConnection, recovery *recoveryLines) (context.Context, error) {
+func (shell *gatewayProcessShell) bindHeatingHostBeforeStart(assembly *gatewayHost, recovery *recoveryLines) (context.Context, error) {
 	factory := heatingFactory()
 	status := &shell.adapterStatus
 	if factory != nil && assembly.hasHeatingDeclaration() {
@@ -561,11 +551,6 @@ func (shell *gatewayProcessShell) bindHeatingHostBeforeStart(assembly *gatewayHo
 				if err := factory.AttachStartupSourceHint(heatingInstanceKey, runtimeSourceHint(shell.runtimeStateMgr)); err != nil {
 					return nil, err
 				}
-			}
-		}
-		if connection != nil {
-			if err := attachHeatingBusView(factory, connection); err != nil {
-				return nil, fmt.Errorf("semreg host bus view: %w", err)
 			}
 		}
 	}

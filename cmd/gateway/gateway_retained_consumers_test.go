@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"net"
 	"reflect"
 	"strings"
 	"sync"
@@ -21,6 +23,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
+	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
@@ -348,7 +351,7 @@ func TestRetainedEBusConsumersRecordsSurfaceWithoutStartingLegacyAcquisition(t *
 	}
 	retained := newRetainedTestConsumers(t, context.Background(), retainedBarrierOptions(t))
 	for generation := 1; generation <= 2; generation++ {
-		if err := retained.ensureProcessSurface(context.Background(), retained.cfg); err != nil {
+		if err := retained.ensureProcessSurface(); err != nil {
 			t.Fatalf("generation %d: ensureProcessSurface() error = %v", generation, err)
 		}
 	}
@@ -379,14 +382,18 @@ func publishConnectedEnergyFrame(t *testing.T, gateway *ebusgateway.Gateway, day
 	if gateway.RefreshRouterPlanes() == 0 {
 		t.Fatal("synthetic registry produced no broadcast planes")
 	}
-	date := uint16(day.Year()-2000)<<9 | uint16(day.Month())<<5 | uint16(day.Day())
-	command := [2]byte{0xb5, 0x16}
-	frame := protocol.Frame{Primary: command[0], Secondary: command[1], Data: []byte{1, 0, 0xff, 4, 3, 0, 0, 0, 0, 0, 0}}
-	binary.LittleEndian.PutUint16(frame.Data[5:7], date)
-	binary.LittleEndian.PutUint32(frame.Data[7:], math.Float32bits(12500))
-	if errs := gateway.Router.HandleBroadcast(frame); len(errs) != 0 {
+	if errs := gateway.Router.HandleBroadcast(connectedEnergyFrame(day)); len(errs) != 0 {
 		t.Fatal(errs)
 	}
+}
+
+func connectedEnergyFrame(day time.Time) protocol.Frame {
+	date := uint16(day.Year()-2000)<<9 | uint16(day.Month())<<5 | uint16(day.Day())
+	command := [2]byte{0xb5, 0x16}
+	frame := protocol.Frame{Source: 0x10, Target: protocol.AddressBroadcast, Primary: command[0], Secondary: command[1], Data: []byte{1, 0, 0xff, 4, 3, 0, 0, 0, 0, 0, 0}}
+	binary.LittleEndian.PutUint16(frame.Data[5:7], date)
+	binary.LittleEndian.PutUint32(frame.Data[7:], math.Float32bits(12500))
+	return frame
 }
 
 func connectedEnergySite(t *testing.T, ctx context.Context) (ebusgateway.Config, *ebusgateway.Gateway) {
@@ -437,33 +444,87 @@ func (wire connectedBarrierWire) RequestInfo(id transport.AdapterInfoID) ([]byte
 	return wire.info.RequestInfo(id)
 }
 
-func TestConnectedDriverHonorsStartupScanBarrierForAdapterInfo(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	t.Cleanup(cancel)
-	raw := connectedInfoTransport{transport.NewLoopback(), make(chan transport.AdapterInfoID, 4)}
-	cfg := ebusgateway.DefaultConfig()
-	cfg.Transport = raw
-	cfg.SemanticCachePath = ""
-	cfg.ScanOnStart = true
-	gateway, err := ebusgateway.New(ctx, cfg)
+// recordAdapterInfoRequests forwards one adapter connection at a time and
+// records the identifier of every information request.
+func recordAdapterInfoRequests(t *testing.T, address string) (string, <-chan transport.AdapterInfoID) {
+	t.Helper()
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = gateway.Close() })
-	gateway.Start(ctx)
+	t.Cleanup(func() { _ = listener.Close() })
+	requests := make(chan transport.AdapterInfoID, 4)
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			adapter, err := net.Dial("tcp4", address)
+			if err != nil {
+				_ = client.Close()
+				return
+			}
+			go func() {
+				_, _ = io.Copy(client, adapter)
+				_ = client.Close()
+			}()
+			var pair [2]byte
+			for {
+				if _, err := io.ReadFull(client, pair[:]); err != nil {
+					break
+				}
+				if command, data, ok := scriptDecode(pair[0], pair[1]); ok && command == scriptRequestInfo {
+					select {
+					case requests <- transport.AdapterInfoID(data):
+					default:
+					}
+				}
+				if _, err := adapter.Write(pair[:]); err != nil {
+					break
+				}
+			}
+			_ = adapter.Close()
+		}
+	}()
+	return listener.Addr().String(), requests
+}
 
-	opts := retainedTestOptions(t)
-	opts.Config = cfg
-	opts.SourceSelectionAdmit = true
-	opts.Gateway = gateway
-	opts.Builder = graphql.NewBuilder(gateway.Registry, nil)
-	opts.SemanticRuntime = graphql.WireSemantic(opts.Builder, nil, opts.Hub)
-	retained := newRetainedTestConsumers(t, ctx, opts)
-	connection := newHeatingConnection()
-	activeHeatingConnection = connection
-	activeHeatingFactory = newLentHeatingFactory(connection.lend)
-	t.Cleanup(func() { activeHeatingConnection, activeHeatingFactory = nil, nil })
-
+func TestConnectedDriverHonorsStartupScanBarrierForAdapterInfo(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	t.Cleanup(cancel)
+	wire := &pf02Wire{
+		connectedBarrierWire: connectedBarrierWire{connectedCountingWire: newConnectedPublicationWire()},
+		identities: map[byte]controllerlessDevice{
+			connectedSiteAddresses.heatSource: {deviceID: "BAI00", serialRaw: controllerlessSerialRaw(controllerlessCatalogPart(t, "Boiler"))},
+		},
+	}
+	endpoint := newScriptedEndpoint(t, false)
+	entered, release := make(chan struct{}), make(chan struct{})
+	enter, open := sync.OnceFunc(func() { close(entered) }), sync.OnceFunc(func() { close(release) })
+	t.Cleanup(open)
+	endpoint.mu.Lock()
+	endpoint.busReply = func(session *scriptedSession) func(byte, byte) error {
+		reply := connectedAdapterReplies(wire, session, nil)
+		return func(command, data byte) error {
+			// Hold the first arbitration, so no source can be admitted.
+			enter()
+			<-release
+			return reply(command, data)
+		}
+	}
+	endpoint.mu.Unlock()
+	address, requests := recordAdapterInfoRequests(t, endpoint.bound())
+	cfg := rccOwnedConfig()
+	cfg.TransportConfig.Address = address
+	cfg.SemanticCachePath = ""
+	cfg.BroadcastListen = false
+	cfg.ScanOnStart = true
+	cfg.StartupSource.Source = &cfg.ScanSource
+	cfg.StartupProbeTargets = []byte{connectedSiteAddresses.heatSource}
+	previous := activeHeatingFactory
+	activeHeatingFactory = newOwningHeatingFactory()
+	t.Cleanup(func() { activeHeatingFactory = previous })
 	host, err := openGatewayHost(ctx, t.TempDir()+"/runtime.json",
 		[]gatewayHostInstance{heatingHostInstance(cfg, true)}, heatingFactory())
 	if err != nil {
@@ -473,30 +534,36 @@ func TestConnectedDriverHonorsStartupScanBarrierForAdapterInfo(t *testing.T) {
 	if err := host.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := connection.publish(&gatewayAPIComposition{
-		cfg: &cfg, gateway: gateway, semanticRuntime: opts.SemanticRuntime, hub: opts.Hub,
-	}, retained.semanticBarrier); err != nil {
+	waitForGatewayHostState(t, ctx, host, heatingRef, life.ObservedRunning)
+	scan, err := heatingFactory().StartupScanSignals(heatingInstanceKey)
+	if err != nil {
 		t.Fatal(err)
 	}
-	waitForGatewayHostState(t, ctx, host, heatingRef, life.ObservedRunning)
 	select {
-	case <-retained.semanticBarrier:
-		t.Fatal("fixture opened the startup scan barrier")
-	default:
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("the instance never started its admission probe")
 	}
 	select {
-	case request := <-raw.requests:
-		t.Fatalf("driver issued %v on the lent transport while the Gateway startup scan barrier was closed and no source was admitted", request)
+	case <-scan.SemanticBootstrapReady:
+		t.Fatal("the startup scan barrier opened before a source was admitted")
+	case request := <-requests:
+		t.Fatalf("driver issued %v while the startup scan barrier was closed and no source was admitted", request)
 	case <-time.After(100 * time.Millisecond):
 	}
-	retained.closeSemanticBarrier()
+	open()
 	select {
-	case request := <-raw.requests:
+	case request := <-requests:
 		if request != transport.AdapterInfoVersion {
 			t.Fatalf("first adapter request = %v, want version", request)
 		}
 	case <-ctx.Done():
 		t.Fatal("driver never requested adapter information after the startup scan barrier opened")
+	}
+	select {
+	case <-scan.SemanticBootstrapReady:
+	default:
+		t.Fatal("driver requested adapter information before the startup scan barrier opened")
 	}
 }
 
@@ -571,8 +638,10 @@ func (factory connectedSteppedFactory) Construct(ctx context.Context, plan drive
 			return nil, err
 		}
 	}
-	refresh.HoldPolling()
-	refresh.SetPollTiming(factory.now, func(context.Context, time.Duration) bool { return true })
+	if factory.now != nil {
+		refresh.HoldPolling()
+		refresh.SetPollTiming(factory.now, func(context.Context, time.Duration) bool { return true })
+	}
 	factory.ready <- refresh
 	return instance, nil
 }
@@ -728,7 +797,8 @@ func testConnectedPassiveRead(t *testing.T, policy ebusgateway.ObserveFirstExter
 		store, run, graphqlWatch, mcpWatch = connectedBaselinePassiveRead(t, ctx, cfg, provider, hub, record)
 		exchange = stream.exchange
 	} else {
-		store, run, exchange = connectedOwnedPassiveRead(t, ctx, cfg, wire, provider, hub, record, phaseBudget)
+		site := connectedOwnedPassiveRead(t, ctx, cfg, wire, provider, hub, record, time.Now, phaseBudget)
+		store, run, exchange = site.store, site.run, site.exchange
 		graphqlWatch = heatingGraphQLWatchSummary{}
 		mcpWatch = heatingMCPWatchSummary{}
 	}
@@ -807,11 +877,7 @@ func connectedBaselinePassiveRead(t *testing.T, ctx context.Context, cfg ebusgat
 		}
 		return nil
 	})
-	store, dedup, err := wireObserveFirstObservers(&cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = dedup.Close(); _ = store.Close() })
+	store, dedup := newReferenceCollector(t, &cfg)
 	gateway, err := ebusgateway.New(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -849,7 +915,127 @@ func connectedBaselinePassiveRead(t *testing.T, ctx context.Context, cfg ebusgat
 	return store, run, newGraphQLWatchSummaryProvider(poller.shadow), newMCPWatchSummaryProvider(poller.shadow)
 }
 
-func connectedOwnedPassiveRead(t *testing.T, ctx context.Context, cfg ebusgateway.Config, active connectedCountingWire, provider *graphql.LiveSemanticProvider, hub *graphql.BroadcastHub, record func(protocol.Frame), phaseBudget time.Duration) (*ebusgateway.BusObservabilityStore, func(context.Context, string), func(*testing.T, context.Context, protocol.Frame, []byte)) {
+type connectedOwnedSite struct {
+	host     *gatewayHost
+	store    *ebusgateway.BusObservabilityStore
+	run      func(context.Context, string)
+	exchange func(*testing.T, context.Context, protocol.Frame, []byte)
+	// resetPassive reports an adapter reset on the passive connection.
+	resetPassive func(*testing.T)
+	// losePassive closes the passive connection and refuses its replacement.
+	losePassive func()
+}
+
+// reachPassiveState moves the passive tap to its next state with real input. An
+// adapter reset selects the short settling window, complete transactions end the
+// warmup and a lost connection ends the tap.
+func (site connectedOwnedSite) reachPassiveState(t *testing.T, ctx context.Context, want string) {
+	t.Helper()
+	switch want {
+	case "available":
+		command := [2]byte{0x07, 0}
+		site.resetPassive(t)
+		awaitConnectedCondition(t, ctx, "passive settling after the reset", func() bool {
+			return site.store.Snapshot().Summary.Status.Warmup.Blocker == "post_reset_settling"
+		})
+		for range ebusgateway.DefaultObserveFirstWarmupPostResetTransactions {
+			site.exchange(t, ctx, protocol.Frame{Source: 0x10, Target: protocol.AddressBroadcast, Primary: command[0], Secondary: command[1], Data: []byte{1}}, nil)
+		}
+	case "unavailable":
+		site.losePassive()
+	}
+	awaitConnectedCondition(t, ctx, "passive state "+want, func() bool {
+		return site.store.Snapshot().Summary.Status.Capability.PassiveState == want
+	})
+}
+
+// startConnectedOwner runs the owning instance without a source until the caller
+// admits one. A clock holds its polling for single steps; without a clock the
+// instance runs its own schedule and broadcast consumer.
+func startConnectedOwner(t *testing.T, ctx context.Context, cfg ebusgateway.Config, sink *heatingDocumentSink, now func() time.Time) (*gatewayHost, connectedRefresh) {
+	t.Helper()
+	previous := activeHeatingFactory
+	activeHeatingFactory = newOwningHeatingFactory()
+	t.Cleanup(func() { activeHeatingFactory = previous })
+	owner := heatingFactory()
+	factory := connectedSteppedFactory{
+		Factory: owner, ready: make(chan connectedRefresh, 1), now: now,
+		awaitAdmission: owner.AwaitAdmission,
+	}
+	host, err := openGatewayHost(ctx, t.TempDir()+"/runtime.json", []gatewayHostInstance{heatingHostInstance(cfg, true)}, factory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = host.Close(context.Background()) })
+	if sink != nil {
+		if err := owner.AttachDocumentSink(heatingInstanceKey, sink); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := host.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitForGatewayHostState(t, ctx, host, heatingRef, life.ObservedRunning)
+	if lent, err := owner.Lent(heatingInstanceKey); err != nil || lent {
+		t.Fatalf("instance ownership: lent=%t error=%v", lent, err)
+	}
+	return host, <-factory.ready
+}
+
+// admitConnectedSite registers the synthetic devices on the instance and
+// admits the source and companion.
+func admitConnectedSite(t *testing.T, source, companion byte) {
+	t.Helper()
+	devices, err := heatingFactory().Registry(heatingInstanceKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerConnectedDevices(t, devices)
+	if err := heatingFactory().Admit(heatingInstanceKey, source, companion); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// listenConnectedSite registers the synthetic devices on the instance and routes
+// broadcasts to them.
+func listenConnectedSite(t *testing.T) {
+	t.Helper()
+	devices, err := heatingFactory().Registry(heatingInstanceKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes, err := heatingFactory().Router(heatingInstanceKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerConnectedDevices(t, devices)
+	if (&ebusgateway.Gateway{Registry: devices, Router: routes}).RefreshRouterPlanes() == 0 {
+		t.Fatal("no device plane receives broadcasts")
+	}
+}
+
+// connectedAdapterReplies answers the active connection of an adapter from a
+// synthetic wire and records each request the wire answered.
+func connectedAdapterReplies(wire *pf02Wire, session *scriptedSession, record func(protocol.Frame)) func(byte, byte) error {
+	return func(command, data byte) error {
+		if command == scriptRequestStart {
+			_ = wire.StartArbitration(data)
+			return session.write(scriptEncode(scriptReplyStarted, data))
+		}
+		wire.mu.Lock()
+		wasAnswered := wire.answered
+		wire.mu.Unlock()
+		reply := wire.adapterSend(data)
+		wire.mu.Lock()
+		if telegram := wire.telegram; record != nil && !wasAnswered && wire.answered && len(telegram) >= 6 {
+			record(protocol.Frame{Source: telegram[0], Target: telegram[1], Primary: telegram[2], Secondary: telegram[3], Data: bytes.Clone(telegram[5 : len(telegram)-1])})
+		}
+		wire.mu.Unlock()
+		return session.writeRaw(reply)
+	}
+}
+
+func connectedOwnedPassiveRead(t *testing.T, ctx context.Context, cfg ebusgateway.Config, active connectedCountingWire, provider *graphql.LiveSemanticProvider, hub *graphql.BroadcastHub, record func(protocol.Frame), now func() time.Time, phaseBudget time.Duration) connectedOwnedSite {
 	t.Helper()
 	endpoint := newScriptedEndpoint(t, false)
 	passiveReady := make(chan *scriptedSession, 1)
@@ -859,58 +1045,22 @@ func connectedOwnedPassiveRead(t *testing.T, ctx context.Context, cfg ebusgatewa
 		if session.index == 2 {
 			passiveReady <- session
 		}
-		return func(command, data byte) error {
-			if command == scriptRequestStart {
-				_ = wire.StartArbitration(data)
-				return session.write(scriptEncode(scriptReplyStarted, data))
-			}
-			wire.mu.Lock()
-			wasAnswered := wire.answered
-			wire.mu.Unlock()
-			reply := wire.adapterSend(data)
-			wire.mu.Lock()
-			if telegram := wire.telegram; !wasAnswered && wire.answered && len(telegram) >= 6 {
-				record(protocol.Frame{Source: telegram[0], Target: telegram[1], Primary: telegram[2], Secondary: telegram[3], Data: bytes.Clone(telegram[5 : len(telegram)-1])})
-			}
-			wire.mu.Unlock()
-			return session.writeRaw(reply)
-		}
+		return connectedAdapterReplies(wire, session, record)
 	}
 	endpoint.mu.Unlock()
 	cfg.TransportConfig = rccOwnedConfig().TransportConfig
 	cfg.TransportConfig.Address = endpoint.bound()
 	cfg.ScanOnStart = false
-	previous := activeHeatingFactory
-	activeHeatingFactory = newOwningHeatingFactory()
-	t.Cleanup(func() { activeHeatingFactory = previous })
-	owner := heatingFactory()
-	factory := connectedSteppedFactory{
-		Factory: owner, ready: make(chan connectedRefresh, 1), now: time.Now,
-		awaitAdmission: owner.AwaitAdmission,
-	}
-	host, err := openGatewayHost(ctx, t.TempDir()+"/runtime.json", []gatewayHostInstance{heatingHostInstance(cfg, true)}, factory)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = host.Close(context.Background()) })
-	if err := owner.AttachDocumentSink(heatingInstanceKey, &heatingDocumentSink{provider: provider, hub: hub}); err != nil {
-		t.Fatal(err)
-	}
-	if err := host.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
 	startupCtx, finishStartup := context.WithTimeout(ctx, phaseBudget)
 	defer finishStartup()
-	waitForGatewayHostState(t, startupCtx, host, heatingRef, life.ObservedRunning)
-	devices, err := owner.Registry(heatingInstanceKey)
-	if err != nil {
-		t.Fatal(err)
+	host, refresh := startConnectedOwner(t, ctx, cfg, &heatingDocumentSink{provider: provider, hub: hub}, now)
+	if now != nil {
+		admitConnectedSite(t, cfg.ScanSource, resolveStartupScanSourceConfig(cfg).StartupCompanionTarget)
+	} else {
+		// Without an admitted source the instance only listens.
+		listenConnectedSite(t)
 	}
-	registerConnectedDevices(t, devices)
-	if err := owner.Admit(heatingInstanceKey, connectedSiteAddresses.initiator, connectedSiteAddresses.controller); err != nil {
-		t.Fatal(err)
-	}
-	store := newOwnedHeatingObservability(cfg, owner)
+	store := newOwnedHeatingObservability(cfg, heatingFactory())
 	var passive *scriptedSession
 	select {
 	case passive = <-passiveReady:
@@ -925,14 +1075,21 @@ func connectedOwnedPassiveRead(t *testing.T, ctx context.Context, cfg ebusgatewa
 			t.Errorf("passive connection sent %d starts and %d symbols", starts, sends)
 		}
 	})
-	refresh := <-factory.ready
 	run := func(ctx context.Context, step string) {
 		t.Helper()
 		if err := refresh.RunRefreshStep(ctx, step); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return store, run, passive.exchange
+	return connectedOwnedSite{host: host, store: store, run: run, exchange: passive.exchange, resetPassive: func(t *testing.T) {
+		t.Helper()
+		if err := passive.writeRaw(scriptReset(0x01)); err != nil {
+			t.Fatal(err)
+		}
+	}, losePassive: func() {
+		endpoint.refuse()
+		_ = passive.conn.Close()
+	}}
 }
 
 func (session *scriptedSession) exchange(t *testing.T, ctx context.Context, request protocol.Frame, response []byte) {
@@ -987,46 +1144,28 @@ func awaitConnectedCondition(t *testing.T, ctx context.Context, label string, re
 func TestConnectedQualifiedBoilerFlowUsesAdmittedHub(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	t.Cleanup(cancel)
-	cfg := connectedPublicationConfig()
-	cfg.SemanticCachePath = ""
-	cfg.BroadcastListen = false
 	var flowReads atomic.Int32
 	selector := []byte{connectedSiteCommands.read, byte(boiler_b509_flow_temperature >> 8), byte(boiler_b509_flow_temperature & 0xff)}
-	cfg.BusConfig.Observer = protocol.BusObserverFunc(func(e protocol.BusEvent) error {
-		if e.Kind == protocol.BusEventRequestComplete && e.Request.Target == connectedSiteAddresses.heatSource && bytes.Equal(e.Request.Data, selector) {
-			flowReads.Add(1)
-		}
-		return nil
-	})
-	gateway, err := ebusgateway.New(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
+	wire := &pf02Wire{connectedBarrierWire: connectedBarrierWire{connectedCountingWire: newConnectedPublicationWire()}}
+	endpoint := newScriptedEndpoint(t, false)
+	endpoint.mu.Lock()
+	endpoint.busReply = func(session *scriptedSession) func(byte, byte) error {
+		return connectedAdapterReplies(wire, session, func(request protocol.Frame) {
+			if request.Target == connectedSiteAddresses.heatSource && bytes.Equal(request.Data, selector) {
+				flowReads.Add(1)
+			}
+		})
 	}
-	t.Cleanup(func() { _ = gateway.Close() })
-	gateway.Start(ctx)
-	registerConnectedSite(t, gateway)
-	hub := graphql.NewBroadcastHub(nil)
-	runtime := graphql.WireSemantic(graphql.NewBuilder(gateway.Registry, nil), nil, hub)
-	connection := newHeatingConnection()
-	activeHeatingFactory = newLentHeatingFactory(connection.lend)
-	t.Cleanup(func() { activeHeatingFactory = nil })
-	factory := connectedSteppedFactory{Factory: heatingFactory(), ready: make(chan connectedRefresh, 1), now: time.Now}
-	host, err := openGatewayHost(ctx, t.TempDir()+"/runtime.json", []gatewayHostInstance{heatingHostInstance(cfg, true)}, factory)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = host.Close(context.Background()) })
-	if err := connection.publish(&gatewayAPIComposition{
-		cfg: &cfg, gateway: gateway, semanticRuntime: runtime, hub: hub,
-	}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := host.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	waitForGatewayHostState(t, ctx, host, heatingRef, life.ObservedRunning)
-	refresh := <-factory.ready
+	endpoint.mu.Unlock()
+	cfg := rccOwnedConfig()
+	cfg.TransportConfig.Address = endpoint.bound()
+	cfg.SemanticCachePath = ""
+	cfg.BroadcastListen = false
+	cfg.ScanOnStart = false
+	provider := graphql.NewLiveSemanticProvider()
+	_, refresh := startConnectedOwner(t, ctx, cfg, &heatingDocumentSink{provider: provider, hub: graphql.NewBroadcastHub(nil)}, time.Now)
 	base, handle, _ := m15Fixture(t)
+	admitConnectedSite(t, base.binding.Identity.Initiator, connectedSiteAddresses.controller)
 	base.binding.Identity.Target = connectedSiteAddresses.heatSource
 	base.attempt.Identity = base.binding.Identity
 	base.binding.Basis[0] = boilerThermalEvidence(base.attempt)
@@ -1036,7 +1175,28 @@ func TestConnectedQualifiedBoilerFlowUsesAdmittedHub(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := admitHeatingWithHub(base.binding.Identity.Initiator, connectedSiteAddresses.controller, base.hub, handle, primaryEBusDriverID, string(doc)); err != nil {
+	flow, err := heatingFactory().OwnedBoilerFlow(heatingInstanceKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The production publication declares and begins against the same hub.
+	publication := &ownedHeatingPublication{hub: base.hub, source: handle.Source(), driver: string(primaryEBusDriverID)}
+	if err := flow.Bind(base.binding.Identity.Initiator, connectedSiteAddresses.controller, handle, string(doc), publication.declarer(handle),
+		func(authority any, asset semreg.AssetID) (any, error) {
+			if authority != handle {
+				return nil, errors.New("wrong authority")
+			}
+			tx, err := base.hub.Begin(handle, asset)
+			if err != nil {
+				return nil, err
+			}
+			return heatingTransaction{tx}, nil
+		}, base.hub.ReadAdmitted,
+		func(asset semreg.AssetID) (semreg.Snapshot, error) {
+			view, err := base.hub.Inspect(asset)
+			return view.Snapshot, err
+		},
+	); err != nil {
 		t.Fatal(err)
 	}
 	for _, step := range []string{"discovery", "boiler_fast"} {
@@ -1044,7 +1204,7 @@ func TestConnectedQualifiedBoilerFlowUsesAdmittedHub(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	status := runtime.Provider().BoilerStatus()
+	status := provider.BoilerStatus()
 	if status == nil || status.State.FlowTemperatureC == nil || *status.State.FlowTemperatureC != 40 || flowReads.Load() != 1 {
 		t.Fatalf("qualified flow read count %d, status %+v", flowReads.Load(), status)
 	}
@@ -1062,7 +1222,7 @@ func TestConnectedQualifiedBoilerFlowUsesAdmittedHub(t *testing.T) {
 		t.Fatal(err)
 	}
 	view, err = base.hub.Inspect(base.binding.Identity.Asset)
-	status = runtime.Provider().BoilerStatus()
+	status = provider.BoilerStatus()
 	if err != nil || len(view.Snapshot.Facts) != 0 || status == nil || status.State.FlowTemperatureC != nil || status.State.WaterPressureBar == nil || flowReads.Load() != 1 {
 		t.Fatalf("withdrawal facts %+v, status %+v, reads %d: %v", view.Snapshot.Facts, status, flowReads.Load(), err)
 	}

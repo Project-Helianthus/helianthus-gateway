@@ -11,7 +11,6 @@ import (
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 )
 
 // errRetainedEBusConsumersWiring reports a required collaborator that the
@@ -120,11 +119,6 @@ type retainedEBusConsumers struct {
 	insertSubscribeOnce sync.Once
 
 	admittedSourceMu sync.Mutex
-	heatingHost      *gatewayHost
-	heatingEpoch     life.SourceEpoch
-	heatingSource    byte
-	heatingGenCtx    context.Context
-	heatingCompanion byte
 }
 
 // newRetainedEBusConsumers validates the collaborators and creates the
@@ -217,9 +211,6 @@ func (c *retainedEBusConsumers) closeSemanticBarrier() {
 	if c.semanticBarrier != nil {
 		c.semanticBarrierOnce.Do(func() {
 			close(c.semanticBarrier)
-			c.admittedSourceMu.Lock()
-			defer c.admittedSourceMu.Unlock()
-			c.reconcileHeatingAdmission()
 		})
 	}
 }
@@ -350,7 +341,6 @@ func (c *retainedEBusConsumers) installAdmittedSource(scope *ebusGenerationScope
 	return scope.Commit(func() {
 		c.admittedSourceMu.Lock()
 		c.builder.SetAdmittedMutationSource(source)
-		c.reconcileHeatingAdmission()
 		c.admittedSourceMu.Unlock()
 	})
 }
@@ -359,7 +349,6 @@ func (c *retainedEBusConsumers) clearAdmittedSource(scope *ebusGenerationScope) 
 	return scope.Commit(func() {
 		c.admittedSourceMu.Lock()
 		c.builder.ClearAdmittedMutationSource()
-		c.withdrawHeatingAdmission()
 		c.admittedSourceMu.Unlock()
 	})
 }
@@ -374,8 +363,6 @@ func (c *retainedEBusConsumers) withdrawAdmittedSource(force bool) {
 	defer c.admittedSourceMu.Unlock()
 	if force || !c.control.EBusAdmitted() {
 		c.builder.ClearAdmittedMutationSource()
-		c.heatingGenCtx = nil
-		c.withdrawHeatingAdmission()
 	}
 }
 
@@ -388,16 +375,10 @@ func (c *retainedEBusConsumers) admittedSourceOrZero() byte {
 	return source
 }
 
-// ensureProcessSurface creates the process-scoped eBUS consumers once,
-// from the first admitted generation's validated configuration. They use
-// the process context, so a stopped interval never tears them down. genCtx is
-// the calling generation's context; it ends when that generation is fenced.
-func (c *retainedEBusConsumers) ensureProcessSurface(genCtx context.Context, genCfg ebusgateway.Config) error {
-	c.admittedSourceMu.Lock()
-	c.heatingGenCtx = genCtx
-	c.heatingCompanion = resolveStartupScanSourceConfig(genCfg).StartupCompanionTarget
-	c.reconcileHeatingAdmission()
-	c.admittedSourceMu.Unlock()
+// ensureProcessSurface creates the process-scoped eBUS consumers once, for
+// the first admitted generation. They use the process context, so a stopped
+// interval never tears them down.
+func (c *retainedEBusConsumers) ensureProcessSurface() error {
 	c.surfaceMu.Lock()
 	ready := c.surfaceReady
 	c.surfaceMu.Unlock()
@@ -410,71 +391,6 @@ func (c *retainedEBusConsumers) ensureProcessSurface(genCtx context.Context, gen
 	}
 	c.recordReadiness()
 	return nil
-}
-
-func (c *retainedEBusConsumers) reconcileHeatingAdmission() {
-	if c.heatingHost == nil || c.heatingGenCtx == nil || c.heatingGenCtx.Err() != nil || !c.control.EBusAdmitted() {
-		return
-	}
-	if c.semanticBarrier != nil {
-		select {
-		case <-c.semanticBarrier:
-		default:
-			return
-		}
-	}
-	source, ok := c.builder.AdmittedMutationSource()
-	if !ok {
-		return
-	}
-	status, err := c.heatingHost.site.Snapshot(heatingRef)
-	if err != nil || status.ObservedState != life.ObservedRunning || (status.Epoch == c.heatingEpoch && source == c.heatingSource) {
-		return
-	}
-	bridge := c.control.bridge
-	if bridge == nil {
-		return
-	}
-	handle, err := bridge.PublicationHandle(bridge.View().Key)
-	if err != nil {
-		logHeatingFailure("publication authority", err)
-		return
-	}
-	// The production qualification owner currently has no eligible binding.
-	if err := admitHeatingWithHub(source, c.heatingCompanion, c.semanticHub, handle, primaryEBusDriverID, ""); err != nil {
-		logHeatingFailure("admission", err)
-		return
-	}
-	c.heatingEpoch = status.Epoch
-	c.heatingSource = source
-}
-
-func (c *retainedEBusConsumers) withdrawHeatingAdmission() {
-	if c.heatingEpoch == "" {
-		return
-	}
-	epoch := c.heatingEpoch
-	c.heatingEpoch = ""
-	if status, err := c.heatingHost.site.Snapshot(heatingRef); err == nil && status.ObservedState == life.ObservedRunning && status.Epoch == epoch {
-		logHeatingFailure("withdrawal", heatingFactory().Withdraw(heatingInstanceKey))
-	}
-}
-
-func (c *retainedEBusConsumers) watchHeatingHost(ctx context.Context) {
-	for {
-		_, changed, err := c.heatingHost.site.Watch(heatingRef)
-		if err != nil {
-			return
-		}
-		c.admittedSourceMu.Lock()
-		c.reconcileHeatingAdmission()
-		c.admittedSourceMu.Unlock()
-		select {
-		case <-ctx.Done():
-			return
-		case <-changed:
-		}
-	}
 }
 
 // createPromoter creates the passive promotion pipeline.
