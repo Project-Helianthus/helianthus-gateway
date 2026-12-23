@@ -230,15 +230,15 @@ func (i *gatewayPortalSemanticIndex) namespaceHasMember(contract contributionv1.
 }
 
 func gatewayPortalPVDescriptor() contributionv1.Manifest {
-	return newGatewayPortalDescriptor("pv.primary", "portal.pv", "inverter", "pv.ac.frequency", "pv.service.inverter", "pv.capability.read.inverter", "unit.hertz", catalogv1.FivePacks[1])
+	return newGatewayPortalDescriptor("pv.primary", "portal.pv", "inverter", "pv.ac.frequency", "pv.service.inverter", "pv.capability.read.inverter", "unit.hertz", hostPVPack)
 }
 
 func gatewayPortalStorageDescriptor() contributionv1.Manifest {
-	return newGatewayPortalDescriptor("storage.primary", "portal.storage", "pack", "storage.state.soc", "storage.service.pack", "storage.capability.read.pack", "unit.ratio", catalogv1.FivePacks[2])
+	return newGatewayPortalDescriptor("storage.primary", "portal.storage", "pack", "storage.state.soc", "storage.service.pack", "storage.capability.read.pack", "unit.ratio", hostStoragePack)
 }
 
 func gatewayPortalEVSEDescriptor() contributionv1.Manifest {
-	return newGatewayPortalDescriptor("evse.primary", "portal.evse", "evse", "evse.limit.configured_current", "evse.service.evse", "evse.capability.read.evse", "unit.ampere", catalogv1.FivePacks[3])
+	return newGatewayPortalDescriptor("evse.primary", "portal.evse", "evse", "evse.limit.configured_current", "evse.service.evse", "evse.capability.read.evse", "unit.ampere", hostEVSEPack)
 }
 
 func newGatewayPortalDescriptor(driver, id, group, field, service, capability, unit string, pack contributionv1.PackRef) contributionv1.Manifest {
@@ -717,7 +717,7 @@ func (s *gatewayPortalCatalogSource) Capture(time.Time) (catalogv1.Capture, erro
 	s.logDropped(diagnostics)
 	// These packs are the domains this source serves. The composer does not
 	// invent them, and a capture may add another admitted domain beside them.
-	domains := append([]contributionv1.PackRef(nil), catalogv1.FivePacks...)
+	domains := registryPacks()
 	served, servedErr := s.servedCapture(context.Background())
 	if servedErr != nil {
 		log.Printf("portal catalog: served cut not read: %s", servedErr.Error())

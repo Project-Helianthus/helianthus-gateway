@@ -1,14 +1,13 @@
 package main
 
 import (
-	"github.com/Project-Helianthus/helianthus-gateway/portal/catalogv1"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
 )
 
 // huaweiPortalNativeContract is the typed native contract that the Huawei
 // instance contribution's diagnostics reference: the instance status that the
 // driver method read-instance-status returns. A member is a JSON path of it.
-var huaweiPortalNativeContract = contributionv1.NativeContractRef{Owner: "helianthus-ebusgateway", Contract: "huawei-instance-status", Version: "2.0.0"}
+var huaweiPortalNativeContract = contributionv1.NativeContractRef{Owner: "helianthus-gateway", Contract: "huawei-instance-status", Version: "2.0.0"}
 
 // huaweiPortalManifestID is the per-instance contribution. Its owner is the
 // instance driver, so every instance contributes under its own identity.
@@ -60,7 +59,7 @@ func gatewayPortalHuaweiDescriptor(driver string) contributionv1.Manifest {
 	}
 	return contributionv1.Manifest{Contract: contributionv1.Contract, ManifestID: huaweiPortalManifestID, ManifestVersion: "1.0.0",
 		Contributor: contributionv1.Contributor{DriverID: driver, NativeContract: huaweiPortalNativeContract},
-		Requires:    contributionv1.Requirements{SemanticKernel: contributionv1.SemanticKernel, Packs: []contributionv1.PackRef{catalogv1.FivePacks[1]}},
+		Requires:    contributionv1.Requirements{SemanticKernel: contributionv1.SemanticKernel, Packs: []contributionv1.PackRef{hostPVPack}},
 		Groups:      []contributionv1.Group{{ID: group, Label: contributionv1.Label{Key: huaweiPortalManifestID + ".group", Default: "Instance"}, ResourceContext: group}},
 		Fields:      []contributionv1.Field{},
 		Views:       []contributionv1.View{{ID: huaweiPortalManifestID + ".routing", Group: group, Label: contributionv1.Label{Key: huaweiPortalManifestID + ".routing", Default: "Routing"}, Renderer: "evidence_table", Slot: "native_diagnostics", FieldIDs: []string{}, DiagnosticIDs: ids}},

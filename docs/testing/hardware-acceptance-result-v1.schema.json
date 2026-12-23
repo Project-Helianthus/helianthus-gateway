@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/Project-Helianthus/helianthus-ebusgateway/raw/main/docs/testing/hardware-acceptance-result-v1.schema.json",
+  "$id": "https://github.com/Project-Helianthus/helianthus-gateway/raw/main/docs/testing/hardware-acceptance-result-v1.schema.json",
   "title": "Transitional hardware acceptance result v1",
   "description": "Shape only. Catalog-aware identity, exact inventory, review and category validation is additionally required. Synthetic records never establish live acceptance.",
   "type": "object",

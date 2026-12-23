@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs"
 	"math/rand"
 	"reflect"
 	"strings"
@@ -208,8 +209,23 @@ func TestWithdrawAbsentOrRepeatedIdentityIsRevisionNoop(t *testing.T) {
 		t.Fatal("repeated withdrawal changed catalog revision")
 	}
 }
+
+// registryDomains is every value group of the shared registry.
+func registryDomains(t *testing.T) []contributionv1.PackRef {
+	t.Helper()
+	registry, err := packs.NewMetadataRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	domains := []contributionv1.PackRef{}
+	for _, pack := range registry.Packs() {
+		domains = append(domains, contributionv1.PackRef{ID: string(pack.ID), Version: string(pack.Version)})
+	}
+	return domains
+}
 func TestCatalogDomainsAbsentAndDeterministic(t *testing.T) {
-	s := &sourceFake{domains: FivePacks}
+	domains := registryDomains(t)
+	s := &sourceFake{domains: domains}
 	c := New(contributionv1.NewStaticIndex(), s, nil)
 	c.now = func() time.Time { return time.Unix(1, 0).UTC() }
 	a, err := c.Catalog()
@@ -220,7 +236,7 @@ func TestCatalogDomainsAbsentAndDeterministic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(a.Domains) != 5 || a.CatalogDigest != b.CatalogDigest || s.calls.Load() != 2 {
+	if len(a.Domains) != len(domains) || a.CatalogDigest != b.CatalogDigest || s.calls.Load() != 2 {
 		t.Fatalf("catalog=%+v calls=%d", a, s.calls.Load())
 	}
 	for _, d := range a.Domains {

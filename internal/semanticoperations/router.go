@@ -25,11 +25,6 @@ import (
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/operation"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/evse"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/infrastructure"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/pv"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/storage"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/thermal"
 )
 
 // API resource bounds of the route contract. They are not native control ranges.
@@ -332,7 +327,12 @@ func NoExecutors() ExecutorLookup { return noExecutors{} }
 // NewBuiltinKernel returns the SemReg operation kernel over the accepted
 // built-in pack validators, with the kernel's default bounded retention.
 func NewBuiltinKernel() (*operation.Kernel, error) {
-	return operation.NewKernel(thermal.New(), pv.New(), storage.New(), evse.New(), infrastructure.New())
+	sources := semanticview.PackSources()
+	validators := make([]semreg.PackValidator, 0, len(sources))
+	for _, source := range sources {
+		validators = append(validators, source.Validator)
+	}
+	return operation.NewKernel(validators...)
 }
 
 // Config composes a Router. Snapshots, Kernel and Intents are required for a

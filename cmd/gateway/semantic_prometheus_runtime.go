@@ -11,7 +11,7 @@ import (
 	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
-	"github.com/Project-Helianthus/helianthus-gateway/portal/catalogv1"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticview"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
@@ -24,10 +24,31 @@ var errHostSemanticUnavailable = errors.New("host semantic publication unavailab
 // The domains with a typed current read. Each one is the asset set of one pack
 // in the host cut.
 var (
-	hostPVPack      = catalogv1.FivePacks[1]
-	hostStoragePack = catalogv1.FivePacks[2]
-	hostEVSEPack    = catalogv1.FivePacks[3]
+	hostPVPack      = registryPack("helianthus.pack.pv")
+	hostStoragePack = registryPack("helianthus.pack.storage")
+	hostEVSEPack    = registryPack("helianthus.pack.evse")
 )
+
+// registryPacks is every value group of the shared registry, ordered by pack.
+func registryPacks() []contributionv1.PackRef {
+	sources := semanticview.PackSources()
+	refs := make([]contributionv1.PackRef, 0, len(sources))
+	for _, source := range sources {
+		pack := source.Metadata.Pack
+		refs = append(refs, contributionv1.PackRef{ID: string(pack.ID), Version: string(pack.Version)})
+	}
+	return refs
+}
+
+// registryPack is the value group of the shared registry with this name.
+func registryPack(name string) contributionv1.PackRef {
+	for _, pack := range registryPacks() {
+		if pack.ID == name {
+			return pack
+		}
+	}
+	panic("the shared registry has no value group " + name)
+}
 
 // hostSemanticCurrent is one published asset of the host cut, evaluated at the
 // instant of the read. The photovoltaic projection keeps the items of the

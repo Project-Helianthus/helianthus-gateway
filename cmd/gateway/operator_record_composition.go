@@ -6,13 +6,9 @@ import (
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/portalconfig"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticview"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/evse"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/infrastructure"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/pv"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/storage"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/thermal"
 )
 
 // operatorHomeOwner is who owns one configured home at startup. The
@@ -139,5 +135,10 @@ func configuredOperatorRecords(cfg ebusgateway.Config) ([]operatorAssetRecords, 
 // operatorRecordPacks is the stable pack list of a configuration-owned home.
 // The catalog covers each of them, and declaration equality compares this order.
 func operatorRecordPacks() []semreg.PackValidator {
-	return []semreg.PackValidator{evse.New(), infrastructure.New(), pv.New(), storage.New(), thermal.New()}
+	sources := semanticview.PackSources()
+	validators := make([]semreg.PackValidator, 0, len(sources))
+	for _, source := range sources {
+		validators = append(validators, source.Validator)
+	}
+	return validators
 }
