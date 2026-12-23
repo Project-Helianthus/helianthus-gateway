@@ -1886,25 +1886,12 @@ func TestM65RestartedDriverAdmitsOperationsOnItsSuccessor(t *testing.T) {
 // its publication is never readable. Both read as failed on the MCP list and
 // in Portal while the shell and sibling drivers keep serving.
 func TestM57FailedAndWithheldSidecarsArePresentedTruthfully(t *testing.T) {
-	// The peer reads as failed only after its own start attempts, which take
-	// longer than the first supervised SunSpec retry. Hold that retry off, so
-	// that the checks below see exactly one refused SunSpec generation. The
-	// policy is restored after the process of this test has stopped.
-	policy := gatewayModbusStartRetryPolicy
-	t.Cleanup(func() { gatewayModbusStartRetryPolicy = policy })
-	gatewayModbusStartRetryPolicy = modbusStartRetryPolicy{Initial: time.Hour, Max: time.Hour}
 	p := m57Start(t, m57Options{sunspecLeaseErr: errors.New("synthetic SunSpec lease refused"), peerRefused: true})
-	drivers := p.waitObserved(map[runtimecontrol.DriverID]drivermanager.ObservedState{
-		primaryEBusDriverID: drivermanager.ObservedRunning, managedGrowattID: drivermanager.ObservedRunning,
-		managedSunSpecID: drivermanager.ObservedFailed, peerStatusID: drivermanager.ObservedFailed,
-	})
-	for _, id := range []runtimecontrol.DriverID{managedSunSpecID, peerStatusID} {
-		d := drivers[id]
-		if !d.Enabled || d.DesiredState != string(runtimecontrol.DesiredRunning) || d.Reason == "" || d.Reason == string(drivermanager.ReasonNone) {
-			t.Fatalf("%s lifecycle %+v", id, d)
-		}
-		p.requirePortalRow(id, "error", strings.ToLower(d.Reason), false)
-	}
+	failed := []runtimecontrol.DriverID{managedSunSpecID, peerStatusID}
+	// The driver whose lease was refused is started again after a few seconds,
+	// before the peer has used up its own start attempts. Its first generation
+	// is therefore checked as soon as it reads as failed.
+	p.waitObserved(map[runtimecontrol.DriverID]drivermanager.ObservedState{failed[0]: drivermanager.ObservedFailed})
 	// The refused SunSpec generation was started, then stopped and joined by
 	// the composition; the publication it made before the refusal is fenced.
 	if p.sunspec.starts.Load() != 1 || p.sunspec.stops.Load() != 1 || p.sunspec.workers.Load() != 0 || p.sunspec.running.Load() {
@@ -1912,6 +1899,24 @@ func TestM57FailedAndWithheldSidecarsArePresentedTruthfully(t *testing.T) {
 	}
 	if late := p.sunspec.lateResults(); len(late) != 1 || semreg.ErrorIdentifier(late[0]) != semreg.StaleDriverGeneration {
 		t.Fatalf("refused generation's racing publication: %v", late)
+	}
+
+	// The refused peer reads as failed only after its last start attempt.
+	for deadline := time.Now().Add(3 * rctlBound); p.drivers()[peerStatusID].ObservedState != string(drivermanager.ObservedFailed); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("refused peer lifecycle %+v; want failed", p.drivers()[peerStatusID])
+		}
+	}
+	drivers := p.waitObserved(map[runtimecontrol.DriverID]drivermanager.ObservedState{
+		primaryEBusDriverID: drivermanager.ObservedRunning, managedGrowattID: drivermanager.ObservedRunning,
+		managedSunSpecID: drivermanager.ObservedFailed, peerStatusID: drivermanager.ObservedFailed,
+	})
+	for _, id := range failed {
+		d := drivers[id]
+		if !d.Enabled || d.DesiredState != string(runtimecontrol.DesiredRunning) || d.Reason == "" || d.Reason == string(drivermanager.ReasonNone) {
+			t.Fatalf("%s lifecycle %+v", id, d)
+		}
+		p.requirePortalRow(id, "error", strings.ToLower(d.Reason), false)
 	}
 	if pvView := m57Asset(t, p.read(m57PVAsset), m57PVAsset); pvView.UnavailableReason != "semantic.read.reason.source_unavailable" || pvView.Snapshot != nil {
 		t.Fatalf("refused SunSpec generation readable: %+v", pvView)
