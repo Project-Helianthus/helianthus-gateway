@@ -107,9 +107,11 @@ Version 4 makes `adaptermux-v2` the active form, retires P03 to P05 in that form
 A report of an earlier version is read with a build of that version.
 
 Any added, removed or renamed gate/case, changed transition, category, result
-vocabulary or schema requires a new catalog version and a new ledger entry;
-retain earlier entries unchanged. Consumers reject unknown versions. Do not
-replace a signature under an existing version to admit drift. Tests compare the
+vocabulary or schema is edited in place while no release contains the version,
+and its ledger entry follows the catalog. From the first release that contains
+it, any such change requires a new catalog version and a new ledger entry; retain
+earlier entries unchanged and do not replace a signature to admit drift.
+Consumers reject unknown versions. Tests compare the
 ledger with canonical identity and independently compare the handoff and matrix
 inventories. If an owning handoff row changes, regenerate and review the owned
 catalog files; never patch the handoff to make this check pass.
