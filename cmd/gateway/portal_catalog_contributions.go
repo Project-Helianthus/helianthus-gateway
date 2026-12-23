@@ -65,6 +65,14 @@ func (c *gatewayPortalCatalogContributions) bindHostTree(graph *tree.Tree) {
 	c.index.bindHostTree(graph)
 }
 
+// bindInstanceAssets supplies the configured assets of the host instances.
+func (c *gatewayPortalCatalogContributions) bindInstanceAssets(assets instanceAssets) {
+	if c == nil || c.index == nil {
+		return
+	}
+	c.index.bindInstanceAssets(assets)
+}
+
 // bindActionAdmission installs the host invoker and revalidator both catalog
 // composers read. A nil pair leaves actions undiscoverable.
 func (c *gatewayPortalCatalogContributions) bindActionAdmission(invoker catalogv1.Invoker, revalidator catalogv1.Revalidator) {

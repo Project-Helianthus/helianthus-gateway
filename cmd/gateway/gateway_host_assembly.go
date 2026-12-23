@@ -37,8 +37,8 @@ type gatewayHostInstance struct {
 	Options   json.RawMessage
 	statusID  runtimecontrol.DriverID
 	withheld  bool
-	// asset is the configured asset of an option block. The driver takes no
-	// asset operand; a typed read accepts this name for the instance.
+	// asset is the configured asset of an option block. The host publishes the
+	// instance under it.
 	asset string
 }
 
@@ -56,6 +56,7 @@ type transportMetricsSource interface{ TransportMetrics() string }
 
 type declaredInstanceSnapshots struct {
 	refs       map[runtimecontrol.DriverID]life.Ref
+	assets     instanceAssets
 	withheld   map[life.Ref]bool
 	snapshot   func(life.Ref) (life.Status, error)
 	watch      func() (life.Catalog, <-chan struct{})
@@ -159,6 +160,7 @@ func gatewayHostConfig(statePath string, instances []gatewayHostInstance) host.C
 			Enabled:   instance.Enabled,
 			Transport: append(json.RawMessage(nil), instance.Transport...),
 			Options:   append(json.RawMessage(nil), instance.Options...),
+			AssetID:   semreg.AssetID(instance.asset),
 		})
 	}
 	return cfg
@@ -286,7 +288,7 @@ func openGatewayHostWithRestore(ctx context.Context, statePath string, instances
 	}
 	if len(refs) != 0 {
 		opened.declarations = &declaredInstanceSnapshots{
-			refs: refs, withheld: withheld, snapshot: site.Snapshot, watch: site.WatchLifecycleCatalog,
+			refs: refs, assets: configuredInstanceAssets(instances), withheld: withheld, snapshot: site.Snapshot, watch: site.WatchLifecycleCatalog,
 			setDesired: site.SetDesired, unmatched: site.Unmatched(),
 		}
 		for _, factory := range factories {

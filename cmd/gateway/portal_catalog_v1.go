@@ -62,6 +62,7 @@ type gatewayPortalSemanticIndex struct {
 	catalog  *graph.Catalog
 	hostMu   sync.RWMutex
 	host     *tree.Tree
+	assets   instanceAssets
 }
 
 func newGatewayPortalSemanticIndex() (*gatewayPortalSemanticIndex, error) {
@@ -92,6 +93,24 @@ func (i *gatewayPortalSemanticIndex) hostTree() *tree.Tree {
 	i.hostMu.RLock()
 	defer i.hostMu.RUnlock()
 	return i.host
+}
+
+func (i *gatewayPortalSemanticIndex) bindInstanceAssets(assets instanceAssets) {
+	if i == nil {
+		return
+	}
+	i.hostMu.Lock()
+	i.assets = assets
+	i.hostMu.Unlock()
+}
+
+func (i *gatewayPortalSemanticIndex) instanceAssets() instanceAssets {
+	if i == nil {
+		return nil
+	}
+	i.hostMu.RLock()
+	defer i.hostMu.RUnlock()
+	return i.assets
 }
 
 // catalogElements is the element catalog the Portal target report reads.
@@ -517,6 +536,7 @@ type gatewayHostActionAdmission struct {
 	tree   *tree.Tree
 	status func(life.Ref) (life.Status, error)
 	calls  *gatewayNativeCallMemory
+	assets instanceAssets
 }
 
 func newGatewayHostActionAdmission(graphTree *tree.Tree, status func(life.Ref) (life.Status, error)) gatewayHostActionAdmission {
@@ -548,7 +568,7 @@ func (a gatewayHostActionAdmission) Invoke(action catalogv1.Action, claim catalo
 			return nil, err
 		}
 		defer func() { _ = cut.Close() }()
-		method, instance, err := gatewayNativeActionMethod(ctx, a.tree, cut, action, claim)
+		method, instance, err := gatewayNativeActionMethod(ctx, a.tree, a.assets, cut, action, claim)
 		if err != nil {
 			return nil, err
 		}
@@ -589,7 +609,7 @@ func (a gatewayHostActionAdmission) Invoke(action catalogv1.Action, claim catalo
 // gatewayNativeActionMethod resolves the authorized resource and the native
 // registration on one cut. An instance method takes precedence over a
 // transport method on that instance.
-func gatewayNativeActionMethod(ctx context.Context, graphTree *tree.Tree, cut *tree.TreeCut, action catalogv1.Action, claim catalogv1.Claims) (tree.MethodRef, life.Ref, error) {
+func gatewayNativeActionMethod(ctx context.Context, graphTree *tree.Tree, assets instanceAssets, cut *tree.TreeCut, action catalogv1.Action, claim catalogv1.Claims) (tree.MethodRef, life.Ref, error) {
 	local := action.NativeMemberID
 	ref := life.Ref{}
 	if graphTree.Registry == nil || action.ResourceID == "" {
@@ -625,7 +645,7 @@ func gatewayNativeActionMethod(ctx context.Context, graphTree *tree.Tree, cut *t
 			continue
 		}
 		parsed, err := tree.ParseKey(string(change.Ref))
-		if err != nil || gatewayInstanceAsset(parsed.Node.Driver, parsed.Node.Instance) != asset {
+		if err != nil || assets.of(life.Ref{Driver: parsed.Node.Driver, Instance: parsed.Node.Instance}) != asset {
 			continue
 		}
 		level, err := parsed.Node.Level()
@@ -679,7 +699,8 @@ func gatewayListPortalCut(ctx context.Context, list func(context.Context, graph.
 	}
 }
 
-// gatewayInstanceAsset is the asset the host stamps on one driver instance.
+// gatewayInstanceAsset is the asset the host derives for one driver instance
+// without a configured one.
 func gatewayInstanceAsset(kind driver.DriverKind, instance driver.InstanceKey) semreg.AssetID {
 	sum := sha256.Sum256([]byte(life.Ref{Driver: kind, Instance: instance}.ID()))
 	return semreg.AssetID("asset:instance:" + hex.EncodeToString(sum[:8]))
@@ -756,7 +777,8 @@ func (s *gatewayPortalCatalogSource) CaptureDiagnostics(now func() time.Time) ([
 		{gatewayPortalEVSEDescriptor(), managedChargerID},
 	} {
 		descriptor := panel.descriptor
-		currents, err := hostSemanticCurrents(context.Background(), graphTree, descriptor.Requires.Packs[0], now, managedInstanceAsset(panel.instance))
+		currents, err := hostSemanticCurrents(context.Background(), graphTree, descriptor.Requires.Packs[0], now,
+			s.contributions.index.instanceAssets().of(life.Ref{Driver: driver.DriverKind(managedHostKind()), Instance: driver.InstanceKey(panel.instance)}))
 		if err == nil && len(currents) == 0 || !slices.ContainsFunc(accepted(), func(admitted contributionv1.AcceptedDescriptor) bool {
 			return admitted.Key.DriverID == descriptor.Contributor.DriverID && admitted.Key.ManifestID == descriptor.ManifestID
 		}) {
