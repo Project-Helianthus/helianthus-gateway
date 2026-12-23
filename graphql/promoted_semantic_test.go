@@ -163,10 +163,10 @@ func graphOverlay() PromotedSemanticOverlay {
 
 func TestPromotedSemanticFromGraphReadsEveryField(t *testing.T) {
 	snapshot, texts := graphOfOneNode()
-	if got, want := PromotedSemanticFromGraph([]semreg.Snapshot{snapshot}, texts), graphOverlay(); !reflect.DeepEqual(got, want) {
+	if got, want := PromotedSemanticFromGraph([]semreg.Snapshot{snapshot}, texts, nil), graphOverlay(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("overlay = %#v; want %#v", got, want)
 	}
-	if got := PromotedSemanticFromGraph(nil, nil); !reflect.DeepEqual(got, PromotedSemanticOverlay{}) {
+	if got := PromotedSemanticFromGraph(nil, nil, nil); !reflect.DeepEqual(got, PromotedSemanticOverlay{}) {
 		t.Fatalf("overlay of an empty graph = %#v", got)
 	}
 }
@@ -234,8 +234,67 @@ func TestPromotedSemanticFromGraphLeavesDoubtfulValuesOut(t *testing.T) {
 			tc.edit(&snapshot, texts)
 			want := graphOverlay()
 			tc.want(&want)
-			if got := PromotedSemanticFromGraph([]semreg.Snapshot{snapshot}, texts); !reflect.DeepEqual(got, want) {
+			if got := PromotedSemanticFromGraph([]semreg.Snapshot{snapshot}, texts, nil); !reflect.DeepEqual(got, want) {
 				t.Fatalf("overlay = %#v; want %#v", got, want)
+			}
+		})
+	}
+}
+
+// The instance names only zones that the user labelled. Each case gives the
+// published zones in address order with their names; "" is an unlabelled zone.
+// Every zone has its own temperature, so a value in the wrong zone is seen.
+func TestPromotedSemanticFromGraphNumbersUnlabelledZones(t *testing.T) {
+	const none = ""
+	for _, tc := range []struct {
+		name  string
+		names []string
+		known []Zone
+		want  map[string]int
+	}{
+		{"one zone", []string{none}, []Zone{{ID: "zone-1"}}, map[string]int{"zone-1": 0}},
+		{"all unlabelled", []string{none, none, none}, []Zone{{ID: "zone-1"}, {ID: "zone-2"}, {ID: "zone-3"}}, map[string]int{"zone-1": 0, "zone-2": 1, "zone-3": 2}},
+		{"first unlabelled", []string{none, "Zone 2"}, []Zone{{ID: "zone-1"}, {ID: "zone-2"}, {ID: "zone-3"}}, map[string]int{"zone-1": 0, "zone-2": 1}},
+		{"middle unlabelled", []string{"Zone 1", none, "Zone 3"}, []Zone{{ID: "zone-3"}}, map[string]int{"zone-1": 0, "zone-2": 1, "zone-3": 2}},
+		{"last unlabelled", []string{"Zone 1", none}, []Zone{{ID: "zone-1"}, {ID: "zone-2"}}, map[string]int{"zone-1": 0, "zone-2": 1}},
+		{"more zones than known", []string{none, none}, []Zone{{ID: "zone-1"}}, map[string]int{"zone-1": 0, "zone-2": 1}},
+		// A zone without values is not published, so these places prove nothing.
+		{"one of two known zones", []string{none}, []Zone{{ID: "zone-1"}, {ID: "zone-2"}}, nil},
+		{"gap between names", []string{none, "Zone 3"}, []Zone{{ID: "zone-3"}}, map[string]int{"zone-3": 1}},
+		{"gap after the last name", []string{"Zone 1", none}, []Zone{{ID: "zone-3"}}, map[string]int{"zone-1": 0}},
+		{"household name keeps its place", []string{"Kitchen", none}, []Zone{{ID: "zone-2"}}, map[string]int{"zone-2": 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var snapshot semreg.Snapshot
+			texts := map[string]map[string]string{}
+			temperatures := []string{"29315", "29415", "29515"}
+			// Entity 12 follows 3 as an address but precedes it as text.
+			entities := []string{"2", "3", "12"}
+			for index, name := range tc.names {
+				id := "zone at " + entities[index]
+				zone := graphResource(id, "resource.zone")
+				slot := "device/synthetic/entity/" + entities[index]
+				zone.Anchor.Slot = &slot
+				// Published in reverse, so that only the address orders them.
+				snapshot.Resources = append([]semreg.Resource{zone}, snapshot.Resources...)
+				snapshot.Facts = append(snapshot.Facts, graphFact(id, "thermal.measurement.air_temperature", graphKelvin(temperatures[index])))
+				if name != none {
+					texts[slot] = map[string]string{"zone_name": name}
+				}
+			}
+			var want map[string]PromotedZoneOverlay
+			for id, index := range tc.want {
+				if want == nil {
+					want = map[string]PromotedZoneOverlay{}
+				}
+				zone := PromotedZoneOverlay{CurrentTempC: f(float64(20 + index))}
+				if tc.names[index] != none {
+					zone.SourceLabel = s(tc.names[index])
+				}
+				want[id] = zone
+			}
+			if got := PromotedSemanticFromGraph([]semreg.Snapshot{snapshot}, texts, tc.known).Zones; !reflect.DeepEqual(got, want) {
+				t.Fatalf("zones = %#v; want %#v", got, want)
 			}
 		})
 	}

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -21,6 +22,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/portal"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
 // peerFlag spells one command line option of the peer driver.
@@ -262,6 +264,115 @@ func TestRegisteredOutputCompositionRetriesFailedStart(t *testing.T) {
 			t.Fatalf("the peer did not start again: %+v", status)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// peerWithoutAddress makes the active peer answer its next plans as it does
+// while the interface, or the configured address on it, is not there. It
+// returns the number of plans left to answer that way.
+func peerWithoutAddress(t *testing.T, plans int32, missing string) *atomic.Int32 {
+	t.Helper()
+	left := new(atomic.Int32)
+	left.Store(plans)
+	fs := flag.NewFlagSet("peer-without-address", flag.ContinueOnError)
+	absent := bindPeerDriver(fs)
+	for _, option := range peerOnLoopback(t, peerDir(t), missing) {
+		if err := fs.Parse([]string{peerFlag(option)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, options := absent.configured()
+	plan := activePeer.factory.plan
+	activePeer.factory.plan = func(config driver.Config) ([]driver.InstancePlan, error) {
+		if left.Add(-1) >= 0 {
+			config.Options = options.Options
+			return absent.factory.Factory.Plan(config)
+		}
+		return plan(config)
+	}
+	return left
+}
+
+// An interface that is absent, or has no address yet, when the gateway boots is
+// looked up again by each start attempt. The gateway is not restarted.
+func TestRegisteredOutputCompositionRetriesMissingAddress(t *testing.T) {
+	for name, missing := range map[string]string{
+		"interface": "interfaces=absent-interface",
+		"address":   "subnets=192.0.2.0/24",
+	} {
+		t.Run(name, func(t *testing.T) {
+			options := peerOnLoopback(t, peerDir(t))
+			usePeerFlags(t, options...)
+			// The composition and the host plan once each, then the first
+			// start attempt plans.
+			left := peerWithoutAddress(t, 3, missing)
+			env := newRCtlEnv(t)
+			process := env.start(rctlProcessOptions{})
+			env.waitFor("the first attempt looks for the address", func() bool { return left.Load() <= 0 })
+			waiting := m28WaitObserved(t, process, peerStatusID, drivermanager.ObservedStarting)
+			if peerListens(peerAddress(t, options)) {
+				t.Fatal("the peer listens without its address")
+			}
+			deadline := time.Now().Add(20 * time.Second)
+			for {
+				status, err := process.lifecycle.Get(peerStatusID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if status.ObservedState == drivermanager.ObservedRunning {
+					if status.DesiredRevision != waiting.DesiredRevision {
+						t.Fatalf("the retry changed the intent: %+v, before %+v", status, waiting)
+					}
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("the peer did not start again: %+v", status)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			if !peerListens(peerAddress(t, options)) {
+				t.Fatal("the running peer does not listen")
+			}
+		})
+	}
+}
+
+// An instance without its address keeps the retry policy of the driver, and
+// its operator socket opens with the address and stops once.
+func TestRegisteredOutputCompositionMissingAddressPlan(t *testing.T) {
+	usePeerFlags(t, peerOnLoopback(t, peerDir(t))...)
+	factory := activePeer.factory
+	instance := activePeer.hostInstance(true)
+	config := driver.Config{Instance: instance.Instance, Enabled: true, Options: instance.Options}
+	want, err := factory.Factory.Plan(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerWithoutAddress(t, 2, "interfaces=absent-interface")
+	var served, stopped int
+	factory.serve = func(driver.InstanceKey, http.Handler) (func(context.Context) error, error) {
+		served++
+		return func(context.Context) error { stopped++; return nil }, nil
+	}
+	plans, err := factory.Plan(config)
+	if err != nil || !reflect.DeepEqual(plans, want) || plans[0].RetryPolicy.Budget == 0 {
+		t.Fatalf("plan without an address = %+v (%v); want %+v", plans, err, want)
+	}
+	stop, err := factory.serveOperator(peerRef.Instance, http.NotFoundHandler())
+	if err != nil || served != 0 {
+		t.Fatalf("operator socket before the address: served %d times, %v", served, err)
+	}
+	var retry interface{ Retryable() bool }
+	if _, err := factory.Construct(context.Background(), plans[0]); !errors.As(err, &retry) || !retry.Retryable() || served != 0 {
+		t.Fatalf("attempt without an address = %v, socket served %d times", err, served)
+	}
+	for range 2 {
+		if _, err := factory.Construct(context.Background(), plans[0]); err != nil || served != 1 {
+			t.Fatalf("attempt with an address = %v, socket served %d times", err, served)
+		}
+	}
+	if err := errors.Join(stop(context.Background()), stop(context.Background())); err != nil || stopped != 1 {
+		t.Fatalf("operator socket stopped %d times, %v", stopped, err)
 	}
 }
 

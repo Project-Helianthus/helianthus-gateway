@@ -3,15 +3,28 @@ package main
 import (
 	"cmp"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha1"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +36,9 @@ import (
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/graph"
+	"github.com/gorilla/websocket"
+	"github.com/grandcat/zeroconf"
+	"github.com/miekg/dns"
 )
 
 // The synthetic node: the system itself, the hot-water circuit at entity 1 and
@@ -289,7 +305,7 @@ func (node *eebusInboundTestNode) withdraw(facts ...eebusInboundFact) {
 }
 
 func (node *eebusInboundTestNode) overlay() graphql.PromotedSemanticOverlay {
-	return peerSemanticOverlay(node.ctx, node.opened)
+	return peerSemanticOverlay(node.ctx, node.opened, eebusInboundTestBase().Zones())
 }
 
 // desire asks the host to start or stop the peer instance and waits for it.
@@ -331,6 +347,13 @@ func eebusInboundWait(t *testing.T, limit time.Duration, what string, condition 
 func eebusInboundFloat(value *float64, want float64) bool { return value != nil && *value == want }
 func eebusInboundBool(value *bool, want bool) bool        { return value != nil && *value == want }
 
+// hasPeerZoneValues reports whether the zone has the values published for the
+// zone with this number.
+func hasPeerZoneValues(zone graphql.Zone, number int) bool {
+	return eebusInboundFloat(zone.State.CurrentTempC, float64(200+number)/10) && eebusInboundFloat(zone.Config.TargetTempC, float64(210+number)/10) &&
+		zone.Config.OperatingMode == []string{"auto", "on", "off"}[number-1] && eebusInboundBool(zone.Config.OperationModeChangeable, number != 2)
+}
+
 func assertEEBusInboundGraphQL(t *testing.T, provider graphql.SemanticProvider) {
 	t.Helper()
 	dhw := provider.DHW()
@@ -349,10 +372,7 @@ func assertEEBusInboundGraphQL(t *testing.T, provider graphql.SemanticProvider) 
 	}
 	for index, zone := range zones {
 		number := index + 1
-		mode := []string{"auto", "on", "off"}[index]
-		if zone.ID != "zone-"+strconv.Itoa(number) || !eebusInboundFloat(zone.State.CurrentTempC, float64(200+number)/10) ||
-			!eebusInboundFloat(zone.Config.TargetTempC, float64(210+number)/10) || zone.Config.OperatingMode != mode ||
-			!eebusInboundBool(zone.Config.OperationModeChangeable, number != 2) ||
+		if zone.ID != "zone-"+strconv.Itoa(number) || !hasPeerZoneValues(zone, number) ||
 			zone.Config.SourceLabel == nil || *zone.Config.SourceLabel != "Zone "+strconv.Itoa(number) {
 			t.Fatalf("zone %d values = %#v", number, zone)
 		}
@@ -376,6 +396,33 @@ func TestEEBusInboundGraphQLReturnsHotWaterSystemAndThreeZones(t *testing.T) {
 	}
 	node.publish(eebusInboundTestFacts(), eebusInboundTestTexts())
 	assertEEBusInboundGraphQL(t, composed)
+}
+
+// The driver publishes a zone name only for a zone that the user labelled. The
+// values of the other zones reach GraphQL all the same, each in its own zone.
+func TestEEBusInboundUnlabelledZonesKeepTheirValues(t *testing.T) {
+	for _, labelled := range [][]int{{}, {3}, {2, 12}} {
+		t.Run(fmt.Sprint("labelled entities ", labelled), func(t *testing.T) {
+			node := openEEBusInboundTestNode(t)
+			texts := eebusInboundTestTexts()
+			for _, entity := range []int{2, 3, 12} {
+				if !slices.Contains(labelled, entity) {
+					delete(texts[eebusInboundTestSlot(entity)], "zone_name")
+				}
+			}
+			node.publish(eebusInboundTestFacts(), texts)
+			zones := graphql.NewPromotedSemanticProvider(eebusInboundTestBase(), node.overlay).Zones()
+			for index, zone := range zones {
+				number := index + 1
+				if !hasPeerZoneValues(zone, number) {
+					t.Errorf("zone %d values = %#v", number, zone)
+				}
+				if wantLabel := slices.Contains(labelled, []int{2, 3, 12}[index]); (zone.Config.SourceLabel != nil) != wantLabel {
+					t.Errorf("zone %d label = %v; want one: %t", number, zone.Config.SourceLabel, wantLabel)
+				}
+			}
+		})
+	}
 }
 
 func TestEEBusInboundNonNullEBusValueWins(t *testing.T) {
@@ -517,8 +564,8 @@ func TestEEBusInboundTwoLifecyclesGiveEqualGraphs(t *testing.T) {
 	}
 }
 
-// callEEBusTestMethod calls a native method of the primary instance.
-func callEEBusTestMethod(t *testing.T, ctx context.Context, site *host.Site, name, input string, data any) {
+// callPeerTestMethod calls a native method of the primary instance.
+func callPeerTestMethod(t *testing.T, ctx context.Context, site *host.Site, name, input string, data any) {
 	t.Helper()
 	cut, err := site.Cut(ctx)
 	if err != nil {
@@ -554,21 +601,60 @@ func callEEBusTestMethod(t *testing.T, ctx context.Context, site *host.Site, nam
 	}
 }
 
-// openEEBusTestInstallation starts a runtime on the state root the way the
-// gateway did before the switch, and returns it with its own identity.
-func openEEBusTestInstallation(t *testing.T, ctx context.Context, root string) (eebusruntime.Runtime, eebusruntime.AdminV1, string) {
+// peerTestNetwork is the interface and address on which a test runtime
+// discovers its partner: the loopback interface where it carries multicast,
+// else the first other interface that does.
+func peerTestNetwork(t *testing.T) (net.Interface, netip.Addr) {
 	t.Helper()
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	interfaces, err := net.Interfaces()
 	if err != nil {
 		t.Fatal(err)
 	}
-	address := listener.Addr().(*net.TCPAddr).AddrPort()
+	slices.SortStableFunc(interfaces, func(a, b net.Interface) int {
+		return cmp.Compare(b.Flags&net.FlagLoopback, a.Flags&net.FlagLoopback)
+	})
+	const usable = net.FlagUp | net.FlagRunning | net.FlagMulticast
+	for _, iface := range interfaces {
+		if iface.Flags&usable != usable || iface.Flags&net.FlagPointToPoint != 0 {
+			continue
+		}
+		addresses, err := iface.Addrs()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, address := range addresses {
+			if prefix, err := netip.ParsePrefix(address.String()); err == nil && prefix.Addr().Is4() {
+				return iface, prefix.Addr()
+			}
+		}
+	}
+	t.Fatal("no interface carries multicast and has an IPv4 address")
+	return net.Interface{}, netip.Addr{}
+}
+
+// peerTestInstallation is an eeBUS runtime that runs the way the gateway ran
+// it before the switch, with its own identity.
+type peerTestInstallation struct {
+	runtime eebusruntime.Runtime
+	admin   eebusruntime.AdminV1
+	ski     string
+	actions int
+}
+
+func openPeerTestInstallation(t *testing.T, ctx context.Context, root string) *peerTestInstallation {
+	t.Helper()
+	iface, address := peerTestNetwork(t)
+	listener, err := net.Listen("tcp4", netip.AddrPortFrom(address, 0).String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := listener.Addr().(*net.TCPAddr).AddrPort()
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}
 	runtime, admin, err := eebusruntime.NewOperatorRuntimeV1(eebusruntime.Config{
-		Enabled: true, StateRoot: root, Interface: peerLoopbackInterface(t), DiscoveryEnabled: true,
-		ListenAddress: address, PairingPolicy: eebusruntime.PairingPolicyClosed,
+		Enabled: true, StateRoot: root, Interface: iface.Name, DiscoveryEnabled: true,
+		ListenAddress: netip.AddrPortFrom(address, endpoint.Port()), PairingPolicy: eebusruntime.PairingPolicyClosed,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -577,18 +663,245 @@ func openEEBusTestInstallation(t *testing.T, ctx context.Context, root string) (
 	if err := runtime.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, failure := admin.Snapshot(ctx, eebusruntime.AdminSnapshotRequestV1{View: eebusruntime.AdminViewV1Trusted})
-	if failure != nil {
-		t.Fatal(failure)
-	}
-	return runtime, admin, snapshot.LocalSKI
+	installation := &peerTestInstallation{runtime: runtime, admin: admin}
+	installation.ski = installation.view(t, ctx, eebusruntime.AdminViewV1Trusted).LocalSKI
+	return installation
 }
 
-// openEEBusTestRegistered opens the host with the primary instance of the
-// flags on the state root below dir.
-func openEEBusTestRegistered(t *testing.T, ctx context.Context, dir string) *gatewayHost {
+func (installation *peerTestInstallation) view(t *testing.T, ctx context.Context, view eebusruntime.AdminViewV1) eebusruntime.AdminSnapshotV1 {
 	t.Helper()
-	usePeerFlags(t, peerOnLoopback(t, dir, "discovery-enabled=true")...)
+	snapshot, failure := installation.admin.Snapshot(ctx, eebusruntime.AdminSnapshotRequestV1{View: view})
+	if failure != nil {
+		t.Fatalf("%s view: %s", view, failure.Code)
+	}
+	return snapshot
+}
+
+func (installation *peerTestInstallation) trusted(t *testing.T, ctx context.Context) []string {
+	t.Helper()
+	var trusted []string
+	for _, partner := range installation.view(t, ctx, eebusruntime.AdminViewV1Trusted).Trusted {
+		trusted = append(trusted, partner.SKI)
+	}
+	return trusted
+}
+
+func (installation *peerTestInstallation) precondition(revision uint64) eebusruntime.MutationPreconditionV1 {
+	installation.actions++
+	return eebusruntime.MutationPreconditionV1{IdempotencyKey: fmt.Sprint("pairing-", installation.actions), ExpectedStateRevision: revision}
+}
+
+// pair takes the operator steps that make the partner a trusted one. A step
+// that is refused, because the state moved on, is taken again.
+func (installation *peerTestInstallation) pair(t *testing.T, ctx context.Context, ski string) {
+	t.Helper()
+	windowOpen := false
+	eebusInboundWait(t, 20*time.Second, "the installation connects to its partner", func() bool {
+		snapshot := installation.view(t, ctx, eebusruntime.AdminViewV1Discovered)
+		if !windowOpen {
+			_, failure := installation.admin.OpenPairingWindow(ctx, eebusruntime.OpenPairingWindowRequestV1{
+				MutationPreconditionV1: installation.precondition(snapshot.StateRevision), Duration: 2 * time.Minute,
+			})
+			windowOpen = failure == nil
+			return false
+		}
+		index := slices.IndexFunc(snapshot.Discovered, func(row eebusruntime.DiscoveredPartnerV1) bool { return row.SKI == ski })
+		if index < 0 {
+			return false
+		}
+		selected, failure := installation.admin.Select(ctx, eebusruntime.SelectRequestV1{
+			MutationPreconditionV1: installation.precondition(snapshot.StateRevision), Observation: snapshot.Discovered[index].Observation, ExpectedSKI: ski,
+		})
+		if failure != nil {
+			return false
+		}
+		_, failure = installation.admin.Connect(ctx, eebusruntime.ConnectRequestV1{
+			MutationPreconditionV1: installation.precondition(selected.StateRevision), Selection: selected.Selection,
+		})
+		return failure == nil
+	})
+	eebusInboundWait(t, 20*time.Second, "the installation trusts its partner", func() bool {
+		if slices.Contains(installation.trusted(t, ctx), ski) {
+			return true
+		}
+		snapshot := installation.view(t, ctx, eebusruntime.AdminViewV1Candidate)
+		for _, candidate := range snapshot.Candidates {
+			if candidate.SKI == ski && candidate.AssociationComplete {
+				_, _ = installation.admin.Confirm(ctx, eebusruntime.ConfirmRequestV1{
+					MutationPreconditionV1: installation.precondition(snapshot.StateRevision), Candidate: candidate.Candidate, ExpectedSKI: ski,
+				})
+			}
+		}
+		return false
+	})
+}
+
+// peerTestAnnouncement is the service type and the text record of an announced
+// service.
+type peerTestAnnouncement struct {
+	service string
+	text    []string
+}
+
+// listenPeerTestAnnouncements receives the services announced on the network of
+// the test, over each address family that carries multicast there. It is opened
+// before the installation that it is to hear.
+func listenPeerTestAnnouncements(t *testing.T) <-chan peerTestAnnouncement {
+	t.Helper()
+	iface, _ := peerTestNetwork(t)
+	announced := make(chan peerTestAnnouncement)
+	stop := make(chan struct{})
+	var readers sync.WaitGroup
+	t.Cleanup(readers.Wait) // Runs after the sockets below are closed.
+	t.Cleanup(func() { close(stop) })
+	listening := 0
+	for network, group := range map[string]string{"udp4": "224.0.0.251", "udp6": "ff02::fb"} {
+		connection, err := net.ListenMulticastUDP(network, &iface, &net.UDPAddr{IP: net.ParseIP(group), Port: 5353})
+		if err != nil {
+			t.Logf("no announcements over %s: %v", network, err)
+			continue
+		}
+		listening++
+		t.Cleanup(func() { _ = connection.Close() })
+		readers.Go(func() {
+			buffer := make([]byte, 65536)
+			for {
+				size, _, err := connection.ReadFromUDP(buffer)
+				if err != nil {
+					return
+				}
+				var message dns.Msg
+				if message.Unpack(buffer[:size]) != nil {
+					continue
+				}
+				for _, record := range slices.Concat(message.Answer, message.Extra) {
+					text, ok := record.(*dns.TXT)
+					if !ok {
+						continue
+					}
+					labels := dns.SplitDomainName(text.Hdr.Name)
+					if len(labels) != 4 {
+						continue
+					}
+					select {
+					case announced <- peerTestAnnouncement{labels[1] + "." + labels[2], text.Txt}:
+					case <-stop:
+						return
+					}
+				}
+			}
+		})
+	}
+	if listening == 0 {
+		t.Fatal("no announcements can be received")
+	}
+	return announced
+}
+
+// openPeerTestPartner opens a synthetic partner that accepts every connection.
+// It announces itself the way the installation does, with its own identity, and
+// answers the connection handshake. It returns the SKI.
+func openPeerTestPartner(t *testing.T, announcements <-chan peerTestAnnouncement, installation string) string {
+	t.Helper()
+	const partnerID = "synthetic-partner"
+	var announcement peerTestAnnouncement
+	for deadline := time.After(20 * time.Second); !slices.Contains(announcement.text, "ski="+installation); {
+		select {
+		case announcement = <-announcements:
+		case <-deadline:
+			t.Fatal("the installation announced no service")
+		}
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, err := key.PublicKey.ECDH()
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := sha1.Sum(public.Bytes()) // The SKI is this digest of the public key.
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: partnerID}, SubjectKeyId: identity[:],
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true, IsCA: true,
+	}
+	certificate, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	iface, address := peerTestNetwork(t)
+	listener, err := net.Listen("tcp4", netip.AddrPortFrom(address, 0).String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		upgrader := websocket.Upgrader{Subprotocols: websocket.Subprotocols(request), CheckOrigin: func(*http.Request) bool { return true }}
+		connection, err := upgrader.Upgrade(writer, request, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = connection.Close() }()
+		send := func(kind byte, body string) {
+			_ = connection.WriteMessage(websocket.BinaryMessage, append([]byte{kind}, body...))
+		}
+		const ready = `{"connectionHello":[{"phase":"ready"},{"waiting":60000}]}`
+		for {
+			_, message, err := connection.ReadMessage()
+			if err != nil {
+				return
+			}
+			switch text := string(message); {
+			case text == "\x00\x00":
+				send(0, "\x00")
+				send(1, ready)
+			case strings.Contains(text, `"prolongationRequest":true`):
+				send(1, ready)
+			case strings.Contains(text, `"announceMax"`):
+				send(1, `{"messageProtocolHandshake":[{"handshakeType":"select"},{"version":[{"major":1},{"minor":0}]},{"formats":[{"format":["JSON-UTF8"]}]}]}`)
+			case strings.Contains(text, `"connectionPinState"`):
+				send(1, `{"connectionPinState":[{"pinState":"none"}]}`)
+			case strings.Contains(text, `"accessMethodsRequest"`):
+				send(1, `{"accessMethods":[{"id":"`+partnerID+`"}]}`)
+			}
+		}
+	}))
+	_ = server.Listener.Close()
+	server.Listener = listener
+	server.TLS = &tls.Config{
+		Certificates: []tls.Certificate{{Certificate: [][]byte{certificate}, PrivateKey: key}},
+		ClientAuth:   tls.RequireAnyClientCert, MinVersion: tls.VersionTLS12,
+	}
+	server.StartTLS()
+	t.Cleanup(func() {
+		server.CloseClientConnections()
+		server.Close()
+	})
+	ski := hex.EncodeToString(identity[:])
+	text := slices.Clone(announcement.text)
+	for index, field := range text {
+		switch name, _, _ := strings.Cut(field, "="); name {
+		case "id":
+			text[index] = "id=" + partnerID
+		case "ski":
+			text[index] = "ski=" + ski
+		}
+	}
+	announced, err := zeroconf.RegisterProxy(partnerID, announcement.service, "local.", listener.Addr().(*net.TCPAddr).Port,
+		partnerID, []string{address.String()}, text, []net.Interface{iface})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(announced.Shutdown)
+	return ski
+}
+
+// openPeerTestRegistered opens the host with the primary instance of the
+// flags on the state root below dir.
+func openPeerTestRegistered(t *testing.T, ctx context.Context, dir string) *gatewayHost {
+	t.Helper()
+	iface, address := peerTestNetwork(t)
+	usePeerFlags(t, peerOnLoopback(t, dir, "discovery-enabled=true", "interfaces="+iface.Name, "subnets="+netip.PrefixFrom(address, 32).String())...)
 	opened, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "state.json"), []gatewayHostInstance{activePeer.hostInstance(true)}, activePeer.factory)
 	if err != nil {
 		t.Fatal(err)
@@ -608,26 +921,49 @@ type peerTestStatus struct {
 	TrustedCount int    `json:"trusted_count"`
 }
 
+type peerTestPartners struct {
+	Partners []struct {
+		SKI string `json:"remote_ski"`
+	} `json:"partners"`
+}
+
 // The registered instance takes over the state root of an installation that ran
-// before the switch: it keeps the identity that partners trust, opens no
-// pairing window and is the only runtime on the root.
+// before the switch: it keeps the identity that partners trust and the partners
+// that the installation trusts, opens no pairing window and is the only runtime
+// on the root.
 func TestEEBusInboundRegisteredInstanceKeepsExistingStateRoot(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	dir := peerDir(t)
 	root := filepath.Join(dir, "peer-state")
-	before, _, identity := openEEBusTestInstallation(t, ctx, root)
-	if identity == "" {
+	announcements := listenPeerTestAnnouncements(t)
+	before := openPeerTestInstallation(t, ctx, root)
+	if before.ski == "" {
 		t.Fatal("the installation has no identity")
 	}
-	if err := before.Shutdown(); err != nil {
+	partner := openPeerTestPartner(t, announcements, before.ski)
+	before.pair(t, ctx, partner)
+	trusted := before.trusted(t, ctx)
+	if !slices.Equal(trusted, []string{partner}) {
+		t.Fatalf("trusted partners before the switch = %v, want %s", trusted, partner)
+	}
+	if err := before.runtime.Shutdown(); err != nil {
 		t.Fatal(err)
 	}
-	opened := openEEBusTestRegistered(t, ctx, dir)
+	opened := openPeerTestRegistered(t, ctx, dir)
 	var status peerTestStatus
-	callEEBusTestMethod(t, ctx, opened.site, "status", `{}`, &status)
-	if status.Window != "closed" {
-		t.Fatalf("pairing window after the switch = %q", status.Window)
+	callPeerTestMethod(t, ctx, opened.site, "status", `{}`, &status)
+	if status.Window != "closed" || status.TrustedCount != len(trusted) {
+		t.Fatalf("after the switch: pairing window %q, %d trusted partners; want closed, %d", status.Window, status.TrustedCount, len(trusted))
+	}
+	var kept peerTestPartners
+	callPeerTestMethod(t, ctx, opened.site, "partners", `{"view":"trusted"}`, &kept)
+	var after []string
+	for _, row := range kept.Partners {
+		after = append(after, row.SKI)
+	}
+	if !slices.Equal(after, trusted) {
+		t.Fatalf("trusted partners after the switch = %v, want %v", after, trusted)
 	}
 	if planned := opened.planned(); !slices.Equal(planned, []string{peerRef.String()}) {
 		t.Fatalf("instances on the state root = %v", planned)
@@ -647,7 +983,7 @@ func TestEEBusInboundRegisteredInstanceKeepsExistingStateRoot(t *testing.T) {
 	if err := opened.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, after := openEEBusTestInstallation(t, ctx, root); after != identity {
+	if after := openPeerTestInstallation(t, ctx, root); after.ski != before.ski {
 		t.Fatal("the registered instance replaced the identity of the installation")
 	}
 }

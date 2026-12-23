@@ -2,6 +2,7 @@ package graphql
 
 import (
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,10 +29,13 @@ type promotedSemanticProvider struct {
 // publishes beside its facts, by resource slot and then by name.
 //
 // Hot-water, outdoor and gateway values are read only when exactly one resource
-// supplies them. A zone is identified by the number in its zone_name text; a
-// zone without that text, or one of two zones with the same number, is left
-// out, because its values could otherwise reach another zone.
-func PromotedSemanticFromGraph(snapshots []semreg.Snapshot, texts map[string]map[string]string) PromotedSemanticOverlay {
+// supplies them. A zone is identified by the number in its zone_name text. The
+// instance publishes that text only for a zone the user labelled, so any other
+// zone takes its number from its place in the entity address order, where that
+// order and the known zones prove it. A zone whose number stays open, or one of
+// two zones with the same number, is left out, because its values could
+// otherwise reach another zone.
+func PromotedSemanticFromGraph(snapshots []semreg.Snapshot, texts map[string]map[string]string, known []Zone) PromotedSemanticOverlay {
 	graph := promotedGraph{
 		slots: map[semreg.DefinitionID][]promotedResource{},
 		facts: map[semreg.ResourceID]map[semreg.DefinitionID]*semreg.Value{},
@@ -52,26 +56,34 @@ func PromotedSemanticFromGraph(snapshots []semreg.Snapshot, texts map[string]map
 		overlay.DHW.OperationModeChangeable = graph.flag(tanks[0], "mode_changeable")
 		overlay.DHW.OverrunActive = promotedOverrun(graph.only(systems, "thermal.overrun.one_time_dhw"))
 	}
-	numbers := map[string]int{}
-	for _, zone := range graph.slots["resource.zone"] {
-		numbers[graph.zoneNumber(zone)]++
+	zones := graph.slots["resource.zone"]
+	numbers := graph.zoneNumbers(zones, highestZoneNumber(known))
+	uses := map[uint64]int{}
+	for _, number := range numbers {
+		uses[number]++
 	}
-	for _, zone := range graph.slots["resource.zone"] {
-		number := graph.zoneNumber(zone)
-		if number == "" || numbers[number] != 1 {
+	for _, zone := range zones {
+		number := numbers[zone.id]
+		if number == 0 || uses[number] != 1 {
+			continue
+		}
+		item := PromotedZoneOverlay{
+			CurrentTempC:            promotedCelsius(graph.fact(zone, "thermal.measurement.air_temperature")),
+			TargetTempC:             promotedCelsius(graph.fact(zone, "thermal.setpoint.temperature_setpoint")),
+			OperatingMode:           promotedToken(graph.fact(zone, "thermal.mode.zone")),
+			OperationModeChangeable: graph.flag(zone, "mode_changeable"),
+		}
+		if graph.zoneName(zone) != "" {
+			label := "Zone " + strconv.FormatUint(number, 10)
+			item.SourceLabel = &label
+		}
+		if item == (PromotedZoneOverlay{}) {
 			continue
 		}
 		if overlay.Zones == nil {
 			overlay.Zones = map[string]PromotedZoneOverlay{}
 		}
-		label := "Zone " + number
-		overlay.Zones["zone-"+number] = PromotedZoneOverlay{
-			CurrentTempC:            promotedCelsius(graph.fact(zone, "thermal.measurement.air_temperature")),
-			TargetTempC:             promotedCelsius(graph.fact(zone, "thermal.setpoint.temperature_setpoint")),
-			OperatingMode:           promotedToken(graph.fact(zone, "thermal.mode.zone")),
-			OperationModeChangeable: graph.flag(zone, "mode_changeable"),
-			SourceLabel:             &label,
-		}
+		overlay.Zones["zone-"+strconv.FormatUint(number, 10)] = item
 	}
 	return overlay
 }
@@ -163,16 +175,100 @@ func (graph promotedGraph) flag(resource promotedResource, name string) *bool {
 	return nil
 }
 
-func (graph promotedGraph) zoneNumber(zone promotedResource) string {
-	number, ok := strings.CutPrefix(graph.texts[zone.slot]["zone_name"], "Zone ")
+func (graph promotedGraph) zoneName(zone promotedResource) string {
+	return graph.texts[zone.slot]["zone_name"]
+}
+
+// zoneNumbers returns the number of every zone that has a proven one. The
+// zones of a device are numbered in the order of their entity addresses, and a
+// zone without any value is not published. So the zones between two named ones
+// have a number only if they fill the gap exactly, and those after the last
+// named one only if they reach the highest known zone.
+func (graph promotedGraph) zoneNumbers(zones []promotedResource, highest uint64) map[semreg.ResourceID]uint64 {
+	type placedZone struct {
+		id      semreg.ResourceID
+		address []uint64
+		name    string
+	}
+	numbers := map[semreg.ResourceID]uint64{}
+	devices := map[string][]placedZone{}
+	for _, zone := range zones {
+		name := graph.zoneName(zone)
+		if number, ok := positiveNumber(name, "Zone "); ok {
+			numbers[zone.id] = number
+		}
+		if device, address, ok := entityAddress(zone.slot); ok {
+			devices[device] = append(devices[device], placedZone{zone.id, address, name})
+		}
+	}
+	for _, placed := range devices {
+		slices.SortFunc(placed, func(left, right placedZone) int { return slices.Compare(left.address, right.address) })
+		last, open := uint64(0), []placedZone(nil)
+		settle := func() {
+			for index, zone := range open {
+				// A name that is no zone number keeps its place but gives none.
+				if zone.name == "" {
+					numbers[zone.id] = last + uint64(index) + 1
+				}
+			}
+		}
+		for _, zone := range placed {
+			number := numbers[zone.id]
+			if number == 0 {
+				open = append(open, zone)
+				continue
+			}
+			if last+uint64(len(open))+1 == number {
+				settle()
+			}
+			last, open = number, nil
+		}
+		if last+uint64(len(open)) >= highest {
+			settle()
+		}
+	}
+	return numbers
+}
+
+// entityAddress splits the slot "<device>/entity/<n>.<n>" of an entity.
+func entityAddress(slot string) (string, []uint64, bool) {
+	const separator = "/entity/"
+	at := strings.LastIndex(slot, separator)
+	if at < 0 {
+		return "", nil, false
+	}
+	var address []uint64
+	for _, part := range strings.Split(slot[at+len(separator):], ".") {
+		value, err := strconv.ParseUint(part, 10, 64)
+		if err != nil {
+			return "", nil, false
+		}
+		address = append(address, value)
+	}
+	return slot[:at], address, true
+}
+
+func highestZoneNumber(zones []Zone) uint64 {
+	var highest uint64
+	for _, zone := range zones {
+		if number, ok := positiveNumber(zone.ID, "zone-"); ok {
+			highest = max(highest, number)
+		}
+	}
+	return highest
+}
+
+// positiveNumber reads the canonical positive number after the prefix.
+func positiveNumber(text, prefix string) (uint64, bool) {
+	number, ok := strings.CutPrefix(text, prefix)
 	if !ok {
-		return ""
+		return 0, false
 	}
 	value, err := strconv.ParseUint(number, 10, 32)
 	if err != nil || value == 0 || strconv.FormatUint(value, 10) != number {
-		return ""
+		return 0, false
 	}
-	return number
+	return value, true
 }
 
 // promotedCelsius converts a kelvin quantity exactly before it rounds to the

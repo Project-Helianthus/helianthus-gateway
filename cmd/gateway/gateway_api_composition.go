@@ -277,7 +277,7 @@ func (api *gatewayAPIComposition) composeSemanticRuntime() {
 	semanticRuntime := graphql.NewSemanticRuntime(nil, shell.liveSemantic, api.hub)
 	api.semanticRuntime = semanticRuntime
 	api.portalSemanticProvider = graphql.NewPromotedSemanticProvider(semanticRuntime.Provider(), func() graphql.PromotedSemanticOverlay {
-		return peerSemanticOverlay(ctx, shell.semregHost)
+		return peerSemanticOverlay(ctx, shell.semregHost, semanticRuntime.Provider().Zones())
 	})
 	builder.SetSemanticProvider(api.portalSemanticProvider)
 	builder.SetStatusProvider(newRuntimeStatusProviderForControl(semanticRuntime.Provider(), api.liveAdmittedEBusSource, shell.buildInfo, shell.releaseChecker.UpdatesAvailable, shell.adapterStatus.lifecycle))
@@ -436,8 +436,8 @@ func (api *gatewayAPIComposition) startControlPlane() (*http.Server, mdns.Advert
 
 // peerSemanticOverlay reads the heating values the peer instance has published
 // to the host. The instance publishes into its own asset, so values of other
-// drivers are never read.
-func peerSemanticOverlay(ctx context.Context, opened *gatewayHost) graphql.PromotedSemanticOverlay {
+// drivers are never read. known are the zones the values are to fill.
+func peerSemanticOverlay(ctx context.Context, opened *gatewayHost, known []graphql.Zone) graphql.PromotedSemanticOverlay {
 	if !opened.hasPeerInstance() {
 		return graphql.PromotedSemanticOverlay{}
 	}
@@ -450,7 +450,7 @@ func peerSemanticOverlay(ctx context.Context, opened *gatewayHost) graphql.Promo
 	if err != nil {
 		return graphql.PromotedSemanticOverlay{}
 	}
-	return graphql.PromotedSemanticFromGraph(published.Snapshots, texts)
+	return graphql.PromotedSemanticFromGraph(published.Snapshots, texts, known)
 }
 
 // peerNativeTexts reads the native texts of the peer instance by the slot of
