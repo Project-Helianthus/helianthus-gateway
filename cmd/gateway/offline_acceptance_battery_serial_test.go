@@ -276,7 +276,7 @@ func startBatterySerialFixture(t *testing.T, conflict bool) *batterySerialFixtur
 
 	bindGatewayComposedSurfaces(f.host, nil)
 	t.Cleanup(resetGatewayComposedSurfaces)
-	_, builder, broadcast := composedSurfaceHTTPParts()
+	builder, broadcast := composedSurfaceHTTPParts()
 	cfg.GraphQLPath, cfg.MCPPath = "/graphql", "/mcp"
 	providers, err := newHTTPControlPlaneProviders(cfg, builder, broadcast, nil, nil, nil, nil, nil,
 		gatewayBuildInfo{ReleaseVersion: "0.0.0-fixture"}, nil, &gatewayRuntimeControl{hub: hub})
@@ -287,7 +287,7 @@ func startBatterySerialFixture(t *testing.T, conflict bool) *batterySerialFixtur
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	registerHTTPControlPlaneCoreRoutes(mux, newHTTPControlPlaneRoutePlan(cfg, false), cfg.DumpOutputDir, nil,
+	registerHTTPControlPlaneCoreRoutes(mux, newHTTPControlPlaneRoutePlan(cfg, false), nil,
 		providers.queryHandler, providers.snapshotHandler, providers.subscriptionHandler, providers.mcpServer)
 	f.surface = managedReplaySurface{t: t, mux: mux}
 	return f
