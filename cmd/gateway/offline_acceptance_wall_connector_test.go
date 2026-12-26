@@ -294,7 +294,7 @@ func startWallConnector(t *testing.T, endpoint reflect.Type, flags []string, pat
 	}
 	bindGatewayComposedSurfaces(opened, nil)
 	t.Cleanup(resetGatewayComposedSurfaces)
-	_, builder, broadcast := composedSurfaceHTTPParts()
+	builder, broadcast := composedSurfaceHTTPParts()
 	query, snapshot, subscription, server, err := newHTTPControlPlaneSemanticHandlers(builder, broadcast, &hubSemanticSnapshotProvider{hub: hub, now: time.Now})
 	if err != nil {
 		t.Fatal(err)
@@ -304,7 +304,7 @@ func startWallConnector(t *testing.T, endpoint reflect.Type, flags []string, pat
 	}
 	cfg.GraphQLPath, cfg.MCPPath = "/graphql", "/mcp"
 	mux := http.NewServeMux()
-	registerHTTPControlPlaneCoreRoutes(mux, newHTTPControlPlaneRoutePlan(cfg, false), cfg.DumpOutputDir,
+	registerHTTPControlPlaneCoreRoutes(mux, newHTTPControlPlaneRoutePlan(cfg, false),
 		nil, query, snapshot, subscription, server)
 	return opened, sidecars, managedReplaySurface{t: t, mux: mux}, wire
 }
