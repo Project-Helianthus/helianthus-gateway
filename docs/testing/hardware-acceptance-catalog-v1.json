@@ -1176,10 +1176,13 @@
         "ENS-AD02",
         "ENS-AD03",
         "ENS-AD04",
+        "ENS-AD05",
         "ENS-AD06",
         "ENS-AD07",
+        "ENS-AD08",
         "ENS-AD09",
         "ENS-AD10",
+        "ENS-AD12",
         "ENS-PX01",
         "ENS-PX02",
         "ENS-PX03",
@@ -1190,10 +1193,13 @@
         "ENH-AD02",
         "ENH-AD03",
         "ENH-AD04",
+        "ENH-AD05",
         "ENH-AD06",
         "ENH-AD07",
+        "ENH-AD08",
         "ENH-AD09",
         "ENH-AD10",
+        "ENH-AD12",
         "ENH-PX01",
         "ENH-PX02",
         "ENH-PX03",
@@ -1370,19 +1376,6 @@
       ]
     },
     {
-      "id": "PL-03",
-      "outcome": "planned",
-      "reason": "mux_raw_symbol_forwarding_not_implemented",
-      "cases": [
-        "ENS-AD05",
-        "ENS-AD08",
-        "ENS-AD12",
-        "ENH-AD05",
-        "ENH-AD08",
-        "ENH-AD12"
-      ]
-    },
-    {
       "id": "PL-04",
       "outcome": "planned",
       "reason": "fifo_order_superseded_by_address_priority",
@@ -1402,7 +1395,6 @@
     "BI-02",
     "PL-01",
     "PL-02",
-    "PL-03",
     "PL-04"
   ],
   "transition": [

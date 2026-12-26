@@ -4,12 +4,10 @@ Status: planning deliverable (b) and (c) of
 [#1378](https://github.com/Project-Helianthus/helianthus-gateway/issues/1378),
 following the operator steer of 2026-10-27 recorded on that issue. This page
 defines the schema of the matrix that replaces the 88-case transport matrix. It
-is not in force, claims no result and changes no code: until the new matrix has
-run once on hardware, the 88-case `TRANSPORT_MATRIX_REPORT` check, the
-AD01..AD12 block of [scripts/transport_gate.sh](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/scripts/transport_gate.sh)
-and the owner override citing
-[#1099](https://github.com/Project-Helianthus/helianthus-gateway/issues/1099)
-remain the gate. Companion pages:
+claims no result. The gateway no longer checks a matrix report, and no 88-case
+report is required
+([transport gate policy v2](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/testing/transport-gate-policy-v2.md)).
+Companion pages:
 
 - [M7-adaptermux-conformance-cell-map.md](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/matrix/M7-adaptermux-conformance-cell-map.md):
   where each of T01–T88 goes (deliverable a).
@@ -17,9 +15,13 @@ remain the gate. Companion pages:
   what the gate, the ship scripts and the override point at once this matrix has
   run (deliverable d).
 
-The AdapterMux lives in `helianthus-ebusgo`. The gateway no longer carries the
-matrix runner; the paths named below as plain text are those of the code this
-page was written from.
+The AdapterMux lives in `helianthus-ebusgo`, and so do the matrix runner
+[`cmd/matrix-runner`](https://github.com/Project-Helianthus/helianthus-ebusgo/tree/main/cmd/matrix-runner)
+and its smoke command
+[`scripts/adaptermux_v2_smoke.py`](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/scripts/adaptermux_v2_smoke.py).
+The runner's [README](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/cmd/matrix-runner/README.md)
+states its options, environment variables and current inventory. Other paths
+named below as plain text are those of the code this page was written from.
 
 ## 1. Shape of the product
 
@@ -166,10 +168,14 @@ The quoted assertion's "fairly" means this selection; a waiting external bid
 has no age limit and there is no fairness rotation.
 
 The smoke checks of these three cells also read AdapterMux series that the
-gateway does not publish yet
-(`cmd/matrix-runner/README.md`, smoke
-command). Until it does, each check ends with its own status and names the
-missing series, and the cell does not pass.
+gateway publishes on `/metrics`:
+`ebus_adaptermux_session_discontinuities_total`,
+`ebus_adaptermux_upstream_reconnects_total`,
+`ebus_adaptermux_contended_selections_total` and
+`ebus_adaptermux_retained_bids_total`
+([smoke command](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/cmd/matrix-runner/README.md#smoke-command)). When a
+candidate does not publish one of them, the check ends with its own status and
+names the missing series, and the cell does not pass.
 
 ## 4. Compatibility block
 
@@ -200,11 +206,10 @@ through one of these):
 | BI-02 | `blocked-infra` | every `UARTENS-*`, `UARTENH-*`, `UARTRAW-*` cell, without execution | `uart_direct_hardware_absent` | steer: UART-direct reserved |
 | PL-01 | `planned` | every `UDP-*` and `TCP-*` grid cell | `mux_southbound_plain_not_implemented` | the mux accepts only `enh`/`ens` upstream; no open ticket implements plain southbound framing |
 | PL-02 | `planned` | every `*-PX09`, `*-PX10`, `*-PX11` cell | `mux_local_responder_not_implemented` | #991 (deferred) |
-| PL-03 | `planned` | `ENS-AD05`, `ENH-AD05`, `ENS-AD08`, `ENH-AD08`, `ENS-AD12`, `ENH-AD12` | `mux_raw_symbol_forwarding_not_implemented` | the raw-symbol contract is settled but not implemented: ENH/ENS decoding still collapses escape pairs before the mux sees them, so raw-pair delivery to an external session (AD05), per-symbol echo of raw symbols (AD08) and the wire-symbol assertions (AD12) cannot hold ([mux-raw-symbol-continuity.md](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/architecture/mux-raw-symbol-continuity.md)); the cells leave PL-03 when the raw-forwarding slice of #1003 lands and the inventory version is bumped |
 | PL-04 | `planned` | `ENS-PX05`, `ENH-PX05`, `ENS-PX06`, `ENH-PX06`, `ENS-PX07`, `ENH-PX07`, `ENS-PX08`, `ENH-PX08` | `fifo_order_superseded_by_address_priority` | address priority replaced FIFO order ([adapter-arbitration-decision.md](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/architecture/adapter-arbitration-decision.md)), so the FIFO registration-order statements of PX05–PX08 cannot hold; the cells stay in the inventory and leave PL-04 when they are re-specified for address priority and the inventory version is bumped |
 
 Precedence for the reported reason when categories overlap: BI-02, then PL-01,
-then PL-02, then PL-03, then PL-04. Old expected-failure reasons that are not carried (T07/T08, and
+then PL-02, then PL-04. Old expected-failure reasons that are not carried (T07/T08, and
 ebusd → proxy over plain UDP) are listed in the cell map.
 
 Projected verdict mix for the first hardware run if the candidate code keeps
@@ -213,14 +218,14 @@ today's mux scope (no plain southbound, no local responder):
 | Cells | Count | Expected verdict |
 |---|---|---|
 | `ENS`, `ENH` × (AD01–AD03, AD06, AD10, PX01–PX04, PX12, CX01) | 22 | executed; `pass` expected |
-| `ENS`, `ENH` × (AD04, AD07, AD09) | 6 | executed; no `pass` until the gateway publishes the series their smoke checks read (§3, procedures) |
+| `ENS`, `ENH` × (AD04, AD07, AD09) | 6 | executed; `pass` expected; their smoke checks read series the gateway publishes (§3, procedures) |
 | `ENS`, `ENH` × PX05–PX08 | 8 | `planned` (PL-04) |
-| `ENS`, `ENH` × (AD05, AD08, AD12) | 6 | `planned` (PL-03) |
+| `ENS`, `ENH` × (AD05, AD08, AD12) | 6 | executed; `pass` expected |
 | `ENS`, `ENH` × PX09–PX11 | 6 | `planned` (PL-02) |
 | `UDP`, `TCP` × all 24 | 48 | `planned` (PL-01) |
 | UART rows × all 24 | 72 | `blocked-infra` (BI-02) |
 | compatibility block | 5 | executed; `pass` expected |
-| **total** | **173** | 33 executed, 68 planned, 72 blocked-infra |
+| **total** | **173** | 39 executed, 62 planned, 72 blocked-infra |
 
 ## 6. Index completion (AD10, AD11, AD12)
 
@@ -229,10 +234,10 @@ happens after the proxy goes away: from the non-mux direct transports (the
 add-on's default transport is `enh` without the mux), from ebusd-tcp, and one
 last time from proxy deployments. The `AD10` cell of each southbound S pairs two
 compositions of the same bus in the same hardware setup: the configuration the
-mux replaces (`S-DS01`) and the mux (`S-AD01` workload). In the transition
-session the old-form proxy run with an ENH client leg on that southbound (T13,
-T14, T15, T16 for ENS, ENH, UDP-plain, TCP-plain) is attached as an additional
-replaced side. Each pair is compared with the record design of
+mux replaces (`S-DS01`) and the mux (`S-AD01` workload). No old-form proxy run
+is attached as a further replaced side, because no old-form case runs
+([policy page](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/testing/transport-gate-policy-v2.md#5-the-consolidated-session)).
+Each pair is compared with the record design of
 `development/ad10-migration-equivalence.md` in `helianthus-docs-ebus`: values,
 presence, types, units and lineage per semantic field, and MCP/GraphQL parity,
 as separate decisions; equal values with wrong provenance are not equivalence.
@@ -273,7 +278,12 @@ The settled contract
   tracking) use a separately decoded logical view that keeps escape provenance;
   that view is a host projection, not the wire contract.
 
-The `AD12` cells assert this on every row once raw forwarding is implemented; until then `ENS-AD12` and `ENH-AD12`, and the AD05 and AD08 cells whose raw-pair delivery and per-symbol echo depend on the same forwarding, are `planned` (PL-03) rather than failing or falsely passing, and the switch to `adaptermux-v2` does not wait for them. The assertion: no double escaping, no collapsed
+The `AD12` cells assert this. The runner's inventory version 3 executes
+`ENS-AD05`, `ENH-AD05`, `ENS-AD08`, `ENH-AD08`, `ENS-AD12` and `ENH-AD12`: the
+raw-pair delivery and per-symbol echo they assert rest on the raw forwarding
+of the `adaptermux` package
+([mux-raw-symbol-continuity.md](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/architecture/mux-raw-symbol-continuity.md)).
+No hardware result exists for them. The assertion: no double escaping, no collapsed
 pair, raw `0xAA` as the only structural SYN, reserved bytes in a CRC position
 sent and verified as both raw symbols.
 
@@ -286,9 +296,14 @@ vocabulary and the conflict note of `development/ad01-ad12-evidence-index.md`;
 a status note at the top of `development/ad11-rollback-equivalence.md`; and a
 pairing note in `development/ad10-migration-equivalence.md`.
 
-## 7. matrix-runner case naming for 0.7 (proposal, not implemented)
+## 7. matrix-runner case naming for 0.7
 
-Current scheme, read from `internal/matrix` and
+This section is the proposal as it was written. `cmd/matrix-runner` of
+`helianthus-ebusgo` implements the suite, and its
+[README](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/cmd/matrix-runner/README.md) governs
+its flags, environment and inventory.
+
+Scheme at the time of the proposal, read from `internal/matrix` and
 `cmd/matrix-runner`: case IDs are an upper-case prefix
 and two digits (`T01`–`T88`, `P01`–`P06`); suites are `full88` (default) and
 `passive`; expected-failure keys are upper-cased (`normalizeExpectedFailures`);
@@ -332,9 +347,9 @@ Proposal for the implementation ticket:
   `--start-ebusd`/`--stop-ebusd` remain for the external client.
 - **Reserved cells** UART cells are written with outcome `blocked-infra` and
   `infra_reason = uart_direct_hardware_absent` without executing commands;
-  PL-01, PL-02, PL-03 and PL-04 cells are written with outcome `planned` and their
-  `planned_reason`, without executing commands (PL-03 cells included: they never
-  run against the missing raw forwarding, and they stay in the 173-cell inventory). This is new: today `planned` comes only from a dry run.
+  PL-01, PL-02 and PL-04 cells are written with outcome `planned` and their
+  `planned_reason`, without executing commands (they stay in the 173-cell
+  inventory). This is new: today `planned` comes only from a dry run.
 - **Default expected failures** move from `defaultExpectedFailure` to an
   explicit inventory table for the suite (XF-01 only).
 
@@ -380,8 +395,8 @@ any more.
 
 The consolidated session on the 0.7 candidate
 ([#1099](https://github.com/Project-Helianthus/helianthus-gateway/issues/1099))
-is the last run of `full88` and the first run of `adaptermux-v2`, on the same
-hardware session and the same per-transport setups.
+runs `adaptermux-v2` only, on one hardware setup per transport. No `full88`
+report is part of it.
 
 ## 9. Open points
 
