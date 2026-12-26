@@ -787,7 +787,8 @@ exhausts its budget ends `FAILED` with desired `RUNNING` unchanged; recovery is
 a RESTART, never a START no-op. For a managed Modbus driver the gateway issues
 that RESTART itself after a bounded backoff (see "Automatic start retry of
 managed Modbus drivers" in section 7); for every other driver the RESTART comes
-from an operator.
+from an operator. A driver whose plan holds a persistent retry does not end
+`FAILED` after a retryable failure.
 
 Cleanup runs within the same nonrenewable budget. Each cleanup attempt is
 charged durably in the slot before the executor's `Stop` is invoked, so
@@ -2029,11 +2030,10 @@ An adapter may report a retry classification and owner-authorized earliest time;
 the manager consumes it within one configured lifecycle budget. A driver policy
 may add a persistent phase after that budget: while the driver is desired
 `RUNNING`, a retryable failure series then continues with capped exponential
-backoff instead of ending `FAILED`/`RETRY_EXHAUSTED`. Only `ebus.primary`
-enables it (described under the shell integration below); every other driver
-keeps the bounded budget. A managed Modbus driver does not use the persistent
-phase either: its failed START is re-issued by the service-level supervisor
-described under "Automatic start retry of managed Modbus drivers" in section 7.
+backoff instead of ending `FAILED`/`RETRY_EXHAUSTED`. `ebus.primary` enables
+it (described under the shell integration below), and so does every managed
+Modbus driver (see "Automatic start retry of managed Modbus drivers" in
+section 7).
 Modbus reconnect and request retry remain inside the current Modbus owner and
 its one total operation context.
 
@@ -2420,10 +2420,19 @@ the bridge, which keeps its fabrics there.
 
 ### Automatic start retry of managed Modbus drivers
 
-A failed START of a managed Modbus driver is retried without an operator. The
-retry is a transition of the service state machine and not of DriverManager.
-While the retry waits, the driver stays `FAILED` with its reason. The retry
-itself is an ordinary durable RESTART decision.
+A failed START of a managed Modbus driver is retried without an operator. Every
+Modbus driver plans a persistent retry of its own START. While it waits, the
+driver is `BACKOFF` with `RETRY_SCHEDULED`, the driver host makes the further
+attempts, and the desired revision does not change. The waits are the driver's:
+from 1 s up to 5 s, or from the backoff floor up to the backoff ceiling of a TCP
+endpoint whose pacing sets them (5 s and 5 min by default in the version 2
+endpoint configuration). A configuration that the driver refuses reports
+`CONFIG_INVALID` and is not retried.
+
+The gateway supervisor described below acts only on an instance whose START
+ends `FAILED`. Its retry is a transition of the service state machine and not of
+DriverManager. While it waits, the driver stays `FAILED` with its reason. The
+retry itself is an ordinary durable RESTART decision.
 
 | From | Condition | Transition |
 | --- | --- | --- |
@@ -2432,10 +2441,8 @@ itself is an ordinary durable RESTART decision.
 | `FAILED`, desired `RUNNING` | Any other failure: `CONFIG_INVALID`, `CLOSE_UNCONFIRMED`, or a quarantine | No retry. The driver stays `FAILED` until an operator decision, and START stays a no-op (CTL-06). A quarantine also refuses START and RESTART until process restart. |
 | `FAILED` | The RESTART is accepted | Desired state stays `RUNNING` and the desired revision advances. The observation becomes `STARTING` with `START_REQUESTED` under a new epoch, then `RUNNING` or `FAILED` again. |
 
-`INTERNAL_ERROR` is retried because the driver names no reason for an endpoint
-that does not answer, and the driver host reports such a start with that
-reason. A start that fails for another internal cause has the same reason and
-is retried too.
+`INTERNAL_ERROR` is the reason of a start that ends `FAILED` and for which no
+other reason is named.
 
 **Supervisor.** The gateway starts one supervisor after the service and the
 manager watch run. It watches the lifecycle catalog of the driver host. At

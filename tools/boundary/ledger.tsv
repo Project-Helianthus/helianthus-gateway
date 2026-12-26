@@ -1014,8 +1014,6 @@ cmd/gateway/h08_modbus_instances_test.go	name	modbus	GG09
 cmd/gateway/h08_modbus_instances_test.go	name	modbus	GG09
 cmd/gateway/h08_modbus_instances_test.go	name	modbus	GG09
 cmd/gateway/h08_modbus_instances_test.go	name	modbus	GG09
-cmd/gateway/h08_modbus_instances_test.go	name	modbus	GG09
-cmd/gateway/h08_modbus_instances_test.go	name	modbus	GG09
 cmd/gateway/h08_modbus_instances_test.go	name	sunspec	GG09
 cmd/gateway/h08_modbus_instances_test.go	name	sunspec	GG09
 cmd/gateway/h08_modbus_instances_test.go	name	sunspec	GG09

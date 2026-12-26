@@ -676,14 +676,20 @@ func openRecordedHost(t *testing.T, battery, charger semreg.Snapshot) recordedHo
 	contributions.bindHostTree(host.site.Tree())
 	publishHostPortalDescriptors(contributions, composed)
 	served := recordedHost{bindings: &managedSidecarBindings{host: host, sidecars: &managedSidecars{hostInstances: composed.instances}}, contributions: contributions, cfg: cfg}
+	// The photovoltaic asset publishes a battery of its own, so the storage
+	// domain waits for the asset beside it.
 	m06Wait(t, func() bool {
+		var currents [][]hostSemanticCurrent
 		for _, pack := range []contributionv1.PackRef{hostPVPack, hostStoragePack, hostEVSEPack} {
-			currents, err := hostSemanticCurrents(context.Background(), host.site.Tree(), pack, time.Now)
-			if err != nil || len(currents) != 1 || len(currents[0].Snapshot.Facts) == 0 {
+			served, err := hostSemanticCurrents(context.Background(), host.site.Tree(), pack, time.Now)
+			if err != nil || len(served) == 0 || slices.ContainsFunc(served, func(current hostSemanticCurrent) bool { return len(current.Snapshot.Facts) == 0 }) {
 				return false
 			}
+			currents = append(currents, served)
 		}
-		return true
+		return slices.ContainsFunc(currents[1], func(current hostSemanticCurrent) bool {
+			return current.Snapshot.AssetID != currents[0][0].Snapshot.AssetID
+		})
 	})
 	return served
 }

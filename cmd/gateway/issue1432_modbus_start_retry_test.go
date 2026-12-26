@@ -103,9 +103,9 @@ func issue1432Retry(declarations *declaredInstanceSnapshots, policy modbusStartR
 }
 
 // A Modbus endpoint that comes up after the gateway is reached without an
-// operator: each failed START is re-issued after the bounded backoff, the
-// retries advance the desired revision and are logged, and the instance that
-// started at once is never restarted.
+// operator: the host retries the failed start on the driver's times, the
+// gateway's supervisor decides nothing for it, so the desired revision stands,
+// and the instance that started at once is never restarted.
 func TestIssue1432FailedModbusStartRecoversAfterBackoff(t *testing.T) {
 	logs := captureIssue1367Logs(t)
 	original := gatewayModbusStartRetryPolicy
@@ -120,23 +120,26 @@ func TestIssue1432FailedModbusStartRecoversAfterBackoff(t *testing.T) {
 			ebusgateway.ModbusTCPEndpointConfig{Label: "roof", Family: "sunspec", Endpoint: up.endpoint(), Pacing: h08Pacing()},
 		)
 	}})
-	env.waitFor("three retries", func() bool { return strings.Contains(logs.text(), "attempt=3 delay=40ms") })
+	h08AwaitStates(t, process, map[runtimecontrol.DriverID]drivermanager.ObservedState{
+		issue1432ID: drivermanager.ObservedBackoff, issue1432Roof: drivermanager.ObservedRunning,
+	})
+	failed := h08Status(t, process, issue1432ID)
+	if failed.Reason != drivermanager.ReasonRetryScheduled {
+		t.Fatalf("waiting instance = %+v; want RETRY_SCHEDULED", failed)
+	}
 	h08ServePeer(t, late)
 	h08AwaitStates(t, process, map[runtimecontrol.DriverID]drivermanager.ObservedState{
 		issue1432ID: drivermanager.ObservedRunning, issue1432Roof: drivermanager.ObservedRunning,
 	})
 	running, sibling := h08Status(t, process, issue1432ID), h08Status(t, process, issue1432Roof)
-	if running.DesiredRevision < 4 || running.DesiredState != runtimecontrol.DesiredRunning {
-		t.Fatalf("retries not visible in the control view: %+v", running)
+	if running.DesiredRevision != failed.DesiredRevision || running.DesiredState != runtimecontrol.DesiredRunning {
+		t.Fatalf("recovery changed the control view: %+v -> %+v", failed, running)
 	}
 	if up.accepted.Load() != 1 {
 		t.Fatalf("sibling restarted: %+v connections=%d", sibling, up.accepted.Load())
 	}
-	for attempt, delay := range []string{"20ms", "40ms", "40ms"} {
-		line := fmt.Sprintf("Modbus driver start failed; retrying driver=%s reason=INTERNAL_ERROR attempt=%d delay=%s", issue1432Name, attempt+1, delay)
-		if !strings.Contains(logs.text(), line) {
-			t.Fatalf("missing log line %q in:\n%s", line, logs.text())
-		}
+	if strings.Contains(logs.text(), "Modbus driver start failed; retrying") {
+		t.Fatalf("the supervisor scheduled a retry beside the host:\n%s", logs.text())
 	}
 	process.stop()
 }
@@ -183,7 +186,7 @@ func TestIssue1432CloseAdmissionEndsRetries(t *testing.T) {
 	process := newRCtlEnv(t).start(rctlProcessOptions{config: func(cfg *ebusgateway.Config) {
 		cfg.ModbusTCPConfig = ebusgateway.ModbusTCPConfig{Enabled: true, Endpoint: "tcp://" + offline, DialTimeout: time.Second}
 	}})
-	h08AwaitStates(t, process, map[runtimecontrol.DriverID]drivermanager.ObservedState{issue1432ID: drivermanager.ObservedFailed})
+	h08AwaitStates(t, process, map[runtimecontrol.DriverID]drivermanager.ObservedState{issue1432ID: drivermanager.ObservedBackoff})
 	if process.control.modbusRetry == nil {
 		t.Fatal("no supervisor composed")
 	}

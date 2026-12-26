@@ -26,7 +26,9 @@ func newB503GraphQLProvider() *b503GraphQLProvider {
 			if err != nil {
 				return mcp.B503Current{}, b503ReadError(err.Code, err.Message)
 			}
-			return mcp.B503Current(value), nil
+			// The older tool keeps its members. The driver's namespace says what
+			// kind of entry it read.
+			return mcp.B503Current{FirstActiveError: value.FirstActiveError, Slots: value.Slots}, nil
 		},
 		ServiceCurrent: func(ctx context.Context, target byte) (mcp.B503Current, error) {
 			if factory == nil {
@@ -36,7 +38,9 @@ func newB503GraphQLProvider() *b503GraphQLProvider {
 			if err != nil {
 				return mcp.B503Current{}, b503ReadError(err.Code, err.Message)
 			}
-			return mcp.B503Current(value), nil
+			// The older tool keeps its members. The driver's namespace says what
+			// kind of entry it read.
+			return mcp.B503Current{FirstActiveError: value.FirstActiveError, Slots: value.Slots}, nil
 		},
 		ErrorHistory: func(ctx context.Context, target byte, index *byte) (mcp.VaillantB503HistoryRecord, error) {
 			if factory == nil {
@@ -46,7 +50,7 @@ func newB503GraphQLProvider() *b503GraphQLProvider {
 			if err != nil {
 				return mcp.VaillantB503HistoryRecord{}, b503ReadError(err.Code, err.Message)
 			}
-			return mcp.VaillantB503HistoryRecord(value), nil
+			return mcp.VaillantB503HistoryRecord{Index: value.Index, FirstActiveError: value.FirstActiveError, Slots: value.Slots}, nil
 		},
 		ServiceHistory: func(ctx context.Context, target byte, index *byte) (mcp.VaillantB503HistoryRecord, error) {
 			if factory == nil {
@@ -56,7 +60,7 @@ func newB503GraphQLProvider() *b503GraphQLProvider {
 			if err != nil {
 				return mcp.VaillantB503HistoryRecord{}, b503ReadError(err.Code, err.Message)
 			}
-			return mcp.VaillantB503HistoryRecord(value), nil
+			return mcp.VaillantB503HistoryRecord{Index: value.Index, FirstActiveError: value.FirstActiveError, Slots: value.Slots}, nil
 		},
 		ErrorsHistory: func(ctx context.Context, target byte, limit int) (mcp.VaillantB503HistoryList, error) {
 			if factory == nil {
@@ -71,7 +75,7 @@ func newB503GraphQLProvider() *b503GraphQLProvider {
 			}
 			result := mcp.VaillantB503HistoryList{Records: make([]mcp.VaillantB503HistoryRecord, len(value.Records))}
 			for i, record := range value.Records {
-				result.Records[i] = mcp.VaillantB503HistoryRecord(record)
+				result.Records[i] = mcp.VaillantB503HistoryRecord{Index: record.Index, FirstActiveError: record.FirstActiveError, Slots: record.Slots}
 			}
 			if value.Failure != nil {
 				failure := mcp.VaillantB503HistoryFailure(*value.Failure)

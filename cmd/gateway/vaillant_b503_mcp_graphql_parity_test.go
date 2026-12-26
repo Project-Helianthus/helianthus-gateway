@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -62,7 +63,9 @@ func TestIssue552B503DispatcherTimeoutMCP(t *testing.T) {
 	}
 }
 
-// The MCP tools and the methods of the driver's namespace answer alike.
+// The MCP tools and the methods of the driver's namespace answer alike, except
+// that a method also says what kind of entry it read. A client reads those
+// members through the generic method call of MCP and of GraphQL.
 func TestB503RegisteredFactoryMCPGraphQLParity(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	t.Cleanup(cancel)
@@ -122,7 +125,36 @@ func TestB503RegisteredFactoryMCPGraphQLParity(t *testing.T) {
 		}
 		return tools[index]
 	}
-	assertParity := func(tool, method, args, wantJSON string) {
+	// genericCall calls a method with the MCP tool of the driver methods.
+	genericCall := func(method, args string) string {
+		t.Helper()
+		key := methods[string(heatingRef.Driver)+" method "+method]
+		request, err := json.Marshal(map[string]any{
+			"key":   map[string]string{"namespace": key.Namespace, "instance": key.Instance, "node": key.Node, "local": key.Local},
+			"input": []byte(args),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := mcpCallToolEnvelope(t, handler, "driver_method_call", string(request))["data"].(map[string]any)
+		native, _ := data["native"].(string)
+		decoded, err := base64.StdEncoding.DecodeString(native)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result any
+		if err := json.Unmarshal(decoded, &result); err != nil {
+			t.Fatalf("driver_method_call %s = %v: %v", method, data, err)
+		}
+		encoded, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
+	}
+	// assertParity compares the tool with wantJSON and both generic calls with
+	// methodJSON.
+	assertParity := func(tool, method, args, wantJSON, methodJSON string) {
 		t.Helper()
 		envelope := mcpCallToolEnvelope(t, handler, tool, args)
 		meta, _ := envelope["meta"].(map[string]any)
@@ -134,23 +166,48 @@ func TestB503RegisteredFactoryMCPGraphQLParity(t *testing.T) {
 		if encoded, err := json.Marshal(envelope["data"]); err != nil || string(encoded) != wantJSON {
 			t.Errorf("%s data = %s, error = %v, want %s", tool, encoded, err, wantJSON)
 		}
-		if got := call(method, args); got != wantJSON {
-			t.Errorf("%s data = %s, want %s", method, got, wantJSON)
+		if got := call(method, args); got != methodJSON {
+			t.Errorf("%s data = %s, want %s", method, got, methodJSON)
+		}
+		if got := genericCall(method, args); got != methodJSON {
+			t.Errorf("driver_method_call %s data = %s, want %s", method, got, methodJSON)
 		}
 	}
-	assertParity(b503CurrentTool, "vaillant_errors", `{"target_address":21}`, `{"first_active_error":281,"slots":[281,null,null,null,null]}`)
-	assertParity(b503CurrentTool, "vaillant_errors", `{}`, `{"first_active_error":567,"slots":[567,null,null,null,null]}`)
-	assertParity(toolFor("_service_current_get"), "vaillant_service_current", `{"target_address":21}`,
+	// entry is one history or current entry as a tool gives it, and as a
+	// method gives it, with the kind of the entry.
+	const active = `"category":{"grade":"Hypothesis","raw":1},`
+	const maintenance = `"category":{"grade":"Hypothesis","label":"predictive maintenance","raw":2},`
+	entry := func(category, members string) (string, string) {
+		return "{" + members + "}", "{" + category + members + `,"state":"code_only"}`
+	}
+	same := func(tool, method, args, wantJSON string) {
+		t.Helper()
+		assertParity(tool, method, args, wantJSON, wantJSON)
+	}
+	one := func(tool, method, args, category, members string) {
+		t.Helper()
+		toolJSON, methodJSON := entry(category, members)
+		assertParity(tool, method, args, toolJSON, methodJSON)
+	}
+	one(b503CurrentTool, "vaillant_errors", `{"target_address":21}`, active, `"first_active_error":281,"slots":[281,null,null,null,null]`)
+	one(b503CurrentTool, "vaillant_errors", `{}`, active, `"first_active_error":567,"slots":[567,null,null,null,null]`)
+	same(toolFor("_service_current_get"), "vaillant_service_current", `{"target_address":21}`,
 		`{"first_active_error":79,"slots":[79,null,null,null,null]}`)
-	assertParity(toolFor("_errors_history_get"), "vaillant_error_history", `{"target_address":21}`,
-		`{"first_active_error":70,"index":9,"slots":[70,null,null,null,null]}`)
-	assertParity(toolFor("_service_history_get"), "vaillant_service_history", `{"target_address":21,"index":7}`,
-		`{"first_active_error":74,"index":7,"slots":[74,null,null,null,null]}`)
+	one(toolFor("_errors_history_get"), "vaillant_error_history", `{"target_address":21}`, active,
+		`"first_active_error":70,"index":9,"slots":[70,null,null,null,null]`)
+	one(toolFor("_service_history_get"), "vaillant_service_history", `{"target_address":21,"index":7}`, maintenance,
+		`"first_active_error":74,"index":7,"slots":[74,null,null,null,null]`)
+	firstTool, firstMethod := entry(active, `"first_active_error":338,"index":0,"slots":[338,null,null,null,null]`)
+	secondTool, secondMethod := entry(active, `"first_active_error":339,"index":1,"slots":[339,null,null,null,null]`)
+	const short = `{"code":"DECODE_FAILED","index":2,"message":"b503: payload shorter than required for selector: Errorhistory wants 11 bytes, got 1"}`
+	list := func(failure, first, second string) string {
+		return `{"failure":` + failure + `,"records":[` + first + "," + second + `]}`
+	}
 	assertParity(b503HistoryTool, "vaillant_errors_history", `{"target_address":21,"limit":2}`,
-		`{"failure":null,"records":[{"first_active_error":338,"index":0,"slots":[338,null,null,null,null]},{"first_active_error":339,"index":1,"slots":[339,null,null,null,null]}]}`)
+		list("null", firstTool, secondTool), list("null", firstMethod, secondMethod))
 	assertParity(b503HistoryTool, "vaillant_errors_history", `{"target_address":21,"limit":4}`,
-		`{"failure":{"code":"DECODE_FAILED","index":2,"message":"b503: payload shorter than required for selector: Errorhistory wants 11 bytes, got 1"},"records":[{"first_active_error":338,"index":0,"slots":[338,null,null,null,null]},{"first_active_error":339,"index":1,"slots":[339,null,null,null,null]}]}`)
-	assertParity(b503SessionTool, "vaillant_live_monitor_session", `{"target_address":21}`, `{"owned":false,"state":"Idle"}`)
+		list(short, firstTool, secondTool), list(short, firstMethod, secondMethod))
+	same(b503SessionTool, "vaillant_live_monitor_session", `{"target_address":21}`, `{"owned":false,"state":"Idle"}`)
 
 	for _, step := range []struct{ action, code, message string }{
 		{"enable", "UNKNOWN", "b503mcp: UNKNOWN"},
@@ -173,7 +230,7 @@ func TestB503RegisteredFactoryMCPGraphQLParity(t *testing.T) {
 			t.Errorf("%s namespace result = %s, want %s", step.action, got, want)
 		}
 	}
-	assertParity(b503SessionTool, "vaillant_live_monitor_session", `{"target_address":21}`, `{"owned":false,"state":"Idle"}`)
+	same(b503SessionTool, "vaillant_live_monitor_session", `{"target_address":21}`, `{"owned":false,"state":"Idle"}`)
 	if got := call("vaillant_capabilities", `{"target_address":21}`); got != `{"vaillant_b503":{"available":false,"reason":"UNKNOWN"}}` {
 		t.Errorf("namespace availability = %s", got)
 	}
@@ -181,14 +238,22 @@ func TestB503RegisteredFactoryMCPGraphQLParity(t *testing.T) {
 	request := func(target byte, payload string) string {
 		return fmt.Sprintf("%02x>%02x b503:%s", cfg.ScanSource, target, payload)
 	}
-	want := []string{
-		request(21, "0001"), request(21, "0001"), request(8, "0001"), request(8, "0001"),
-		request(21, "0002"), request(21, "0002"), request(21, "0101"), request(21, "0101"),
-		request(21, "010207"), request(21, "010207"),
-		request(21, "010100"), request(21, "010101"), request(21, "010100"), request(21, "010101"),
-		request(21, "010100"), request(21, "010101"), request(21, "010102"),
-		request(21, "010100"), request(21, "010101"), request(21, "010102"),
+	// Every read goes out once for the tool and once for each generic call.
+	var want []string
+	read := func(target byte, payloads ...string) {
+		for range 3 {
+			for _, payload := range payloads {
+				want = append(want, request(target, payload))
+			}
+		}
 	}
+	read(21, "0001")
+	read(8, "0001")
+	read(21, "0002")
+	read(21, "0101")
+	read(21, "010207")
+	read(21, "010100", "010101")
+	read(21, "010100", "010101", "010102")
 	if got := wire.frames(); !slices.Equal(got, want) {
 		t.Errorf("driver frames = %v, want %v", got, want)
 	}
