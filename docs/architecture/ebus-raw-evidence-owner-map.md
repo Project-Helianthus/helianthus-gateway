@@ -66,13 +66,6 @@ has no implied process-restart durability.
 | Discovery evidence: [the discovery buffer](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/engine/evidence/discovery/buffer.go) of the engine. | Bounded address entries with observation counts, not frame bytes. | No direct raw-byte export. Promotion here is discovery candidacy, not semantic qualification. |
 | Watch values and read scheduling: [the shadow cache](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/engine/shadow_cache.go) and [the read scheduler](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/engine/semantic_read_scheduler.go) of the engine. | Bounded entries with generation, age, source and confidence. | Detached watch summaries through [watch_summary_provider.go](../../cmd/gateway/watch_summary_provider.go). |
 
-The repository also keeps
-[passive_transaction_reconstructor.go](../../passive_transaction_reconstructor.go)
-and [active_passive_deduplicator.go](../../active_passive_deduplicator.go) for the
-smoke runner in [smoke.go](../../smoke.go). The gateway command constructs
-neither of them. Their windows and queues are transient and hold no evidence
-history.
-
 ## STOP, retained age and provenance
 
 The driver module fences withdrawal, stops its transport and replaces its
