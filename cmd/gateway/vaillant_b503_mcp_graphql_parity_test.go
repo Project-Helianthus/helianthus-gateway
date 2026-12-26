@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -63,9 +64,8 @@ func TestIssue552B503DispatcherTimeoutMCP(t *testing.T) {
 	}
 }
 
-// The MCP tools and the methods of the driver's namespace answer alike, except
-// that a method also says what kind of entry it read. A client reads those
-// members through the generic method call of MCP and of GraphQL.
+// The MCP tools and the methods of the driver's namespace read the same slots. The
+// namespace also says what an error or history entry holds: its category and state.
 func TestB503RegisteredFactoryMCPGraphQLParity(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	t.Cleanup(cancel)
@@ -257,6 +257,58 @@ func TestB503RegisteredFactoryMCPGraphQLParity(t *testing.T) {
 	if got := wire.frames(); !slices.Equal(got, want) {
 		t.Errorf("driver frames = %v, want %v", got, want)
 	}
+
+	// An eight-byte reply to an indexed request is a record of the category form.
+	// Its code has no member in the MCP types, so no tool reports it as read.
+	wire.answer("000801ffffffffff190187", "010101", "010207")
+	const refused = `"code":"DECODE_FAILED"`
+	for _, tc := range []struct{ tool, args string }{
+		{toolFor("_errors_history_get"), `{"target_address":21,"index":1}`},
+		{toolFor("_service_history_get"), `{"target_address":21,"index":7}`},
+	} {
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, tc.tool, tc.args)
+		response := mcpRPC(t, handler, body)
+		if response.Error != nil || response.Result == nil {
+			t.Fatalf("%s MCP response = %+v", tc.tool, response)
+		}
+		content := response.Result["content"].([]any)[0].(map[string]any)["text"].(string)
+		if response.Result["isError"] != true || !strings.Contains(content, `"data":null`) || !strings.Contains(content, refused) {
+			t.Errorf("%s MCP response = %s, want %s", tc.tool, content, refused)
+		}
+	}
+	wantReads := []string{request(21, "010100"), request(21, "010101")}
+	t.Run("MCPCategoryListStopsOnWire", func(t *testing.T) {
+		before := len(wire.frames())
+		envelope := mcpCallToolEnvelope(t, handler, b503HistoryTool, `{"target_address":21,"limit":3}`)
+		encoded, err := json.Marshal(envelope["data"])
+		wantList := `{"failure":{` + refused + `,"index":1,"message":"` + b503CategoryRecordMessage + `"},"records":[{"first_active_error":338,"index":0,"slots":[338,null,null,null,null]}]}`
+		if err != nil || string(encoded) != wantList {
+			t.Errorf("%s data = %s, error = %v, want %s", b503HistoryTool, encoded, err, wantList)
+		}
+		if got := wire.frames()[before:]; !slices.Equal(got, wantReads) {
+			t.Errorf("MCP history requests = %v, want %v", got, wantReads)
+		}
+	})
+	t.Run("GraphQLCategoryListStopsOnWire", func(t *testing.T) {
+		before := len(wire.frames())
+		target := byte(21)
+		result, err := newB503GraphQLProvider().ErrorsHistory(ctx, &target, 3)
+		failure := result.Failure
+		if err != nil || failure == nil || failure.Index != 1 || failure.Code != "DECODE_FAILED" || failure.Message != b503CategoryRecordMessage {
+			t.Errorf("GraphQL history failure = %+v, error = %v, want category decode failure at index 1", failure, err)
+		}
+		if len(result.Records) != 1 {
+			t.Fatalf("GraphQL history records = %+v, want only index 0", result.Records)
+		}
+		code := 338
+		record := result.Records[0]
+		if record.Index != 0 || !reflect.DeepEqual(record.FirstActiveError, &code) || !reflect.DeepEqual(record.Slots, []*int{&code, nil, nil, nil, nil}) {
+			t.Errorf("GraphQL history record = %+v, want index 0 with first active error %d and four empty slots", record, code)
+		}
+		if got := wire.frames()[before:]; !slices.Equal(got, wantReads) {
+			t.Errorf("GraphQL history requests = %v, want %v", got, wantReads)
+		}
+	})
 }
 
 // The ordinary synthetic wire echoes requests. Add fixed read replies at
@@ -265,6 +317,17 @@ type b503ParityWire struct {
 	connectedCountingWire
 	requests []string
 	replied  bool
+	override map[string]string
+}
+
+// answer replaces the fixed reply to each of the given selectors.
+func (wire *b503ParityWire) answer(reply string, selectors ...string) {
+	wire.mu.Lock()
+	defer wire.mu.Unlock()
+	wire.override = map[string]string{}
+	for _, selector := range selectors {
+		wire.override[selector] = reply
+	}
 }
 
 // serve connects the wire to the active connection of an adapter endpoint. The
@@ -347,6 +410,9 @@ func (wire *b503ParityWire) Write(payload []byte) (int, error) {
 		reply = "0001019a"
 	case "010207":
 		reply = "000b074a00ffffffffffffffff70"
+	}
+	if replaced, found := wire.override[selector]; found {
+		reply = replaced
 	}
 	encoded, decodeErr := hex.DecodeString(reply)
 	wire.pending = append(wire.pending, encoded...)

@@ -7,7 +7,10 @@ eBUS part of the transport gate left the gateway with
 gateway's
 [scripts/transport_gate.sh](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/scripts/transport_gate.sh)
 keeps only the offline Modbus RTU part, reads no report and has no owner
-override, and the passive smoke gate is removed. The rest of this page records
+override, and the passive smoke gate is removed. The matrix runner is
+[`cmd/matrix-runner`](https://github.com/Project-Helianthus/helianthus-ebusgo/tree/main/cmd/matrix-runner)
+in `helianthus-ebusgo`, and its smoke command is
+[`scripts/adaptermux_v2_smoke.py`](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/scripts/adaptermux_v2_smoke.py). The rest of this page records
 the policy as it was applied. Its report form stays the `adaptermux-v2` form of
 the [hardware acceptance catalog](hardware-acceptance-catalog.md).
 
@@ -95,7 +98,7 @@ separate change.
 | same file, owner-override block | comment: covered "the eBUS TRANSPORT_MATRIX_REPORT (T01..T88) check and the AD01..AD12 block" | covers the `adaptermux-v2` `TRANSPORT_MATRIX_REPORT` check, AD cells included; behavior unchanged |
 | same file, AD block (`adapter_direct_touched`, `HELIANTHUS_AD_GATE_SKIP`) | an `internal/adaptermux/*.go` change failed unless `HELIANTHUS_AD_GATE_SKIP` named a reason, because "a formal matrix report ... is pending implementation" | the AD cells are part of the report; for such a change the gate states that the report's AD cells are present and accepted, and `HELIANTHUS_AD_GATE_SKIP` is removed |
 | same file, messages and comments naming the old matrix | "TRANSPORT_MATRIX_REPORT is required for eBUS transport/protocol changes", "expected 88 cases", "require current M6a T01..T88 evidence" (B503 classifier comment), "Keep the 88-case transport gate" (SemReg comment), "an unrelated 88-case transport report" (main loop comment) | name the `adaptermux-v2` matrix; a `full88` report is rejected with a message that names the new form; no behavior change in the classifiers |
-| [scripts/transport_gate_test.py](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/scripts/transport_gate_test.py) | 88-case report fixtures | `adaptermux-v2` fixtures, with negative cases for: wrong suite, the retired form, wrong inventory version, unknown or missing case, duplicate case, `planned` outside PL-01/PL-02/PL-03/PL-04, a cell in a category the gate does not accept, `uart_direct_hardware_absent` on a non-UART cell, `xfail` outside XF-01, `xpass`, unexpected `fail`, missing setup, two hardware setups within one transport |
+| [scripts/transport_gate_test.py](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/scripts/transport_gate_test.py) | 88-case report fixtures | `adaptermux-v2` fixtures, with negative cases for: wrong suite, the retired form, wrong inventory version, unknown or missing case, duplicate case, `planned` outside PL-01/PL-02/PL-04, a cell in a category the gate does not accept, `uart_direct_hardware_absent` on a non-UART cell, `xfail` outside XF-01, `xpass`, unexpected `fail`, missing setup, two hardware setups within one transport |
 | [AGENTS.md](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/AGENTS.md), "Gates and validation" | "require the applicable T01..T88 result"; the override "covers only the physical requirements (the eBUS `TRANSPORT_MATRIX_REPORT` T01..T88 check and the AD01..AD12 block)" | "require the applicable AdapterMux conformance matrix (`adaptermux-v2`) result"; the override covers the eBUS `TRANSPORT_MATRIX_REPORT` `adaptermux-v2` check, AD cells included |
 | `cmd/matrix-runner/README.md`, suite table | `full88` "still the gate's report form"; `adaptermux-v2` "not yet the gate's form" | `adaptermux-v2` is the gate's report form; `full88` is historical |
 | `internal/matrix/topology.go`, `internal/matrix/runner.go`, `cmd/matrix-runner/main.go` | suites `full88` (default) and `passive`; `adaptermux-v2` added by the implementation ticket | unchanged by the switch: `full88` stays the runner's default flag value and stays generable to reproduce historical reports until the proxy repository is archived; the gate accepts only `adaptermux-v2` |
@@ -115,7 +118,8 @@ listed in `author-evidence/issue1378-matrix-v2/dependent-ticket-comments.md`.
 ## 4. Report format the gate checks
 
 `TRANSPORT_MATRIX_REPORT` points at the `index.json` written by
-`matrix-runner --suite adaptermux-v2`; when the session runs one hardware setup
+[`cmd/matrix-runner`](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/cmd/matrix-runner/README.md) of
+`helianthus-ebusgo`; when the session runs one hardware setup
 at a time, the filtered invocations share one output directory and session
 and the last one leaves the aggregated index (matrix page §7). Existing fields keep their meaning; the
 new fields are those proposed in §7 of the matrix page.
@@ -151,14 +155,14 @@ Acceptance per reserved category:
 | Category | Cells | Accepted outcome and reason |
 |---|---|---|
 | BI-02 | every UART cell | `blocked-infra`, `infra_reason = uart_direct_hardware_absent` |
-| PL-01, PL-02, PL-03, PL-04 | as declared by the inventory | `planned`, `planned_reason` equal to the category reason |
+| PL-01, PL-02, PL-04 | as declared by the inventory | `planned`, `planned_reason` equal to the category reason |
 | RS (`cell_awaiting_respecification`) | none today | not accepted: a report carrying it fails the gate |
 
 XF-01 names `TCP-CX01`, which PL-01 reserves today, so no `xfail` can pass the
 gate until the plain rows leave PL-01.
 
 The gate prints one summary line with counts per outcome and per transport,
-like `transport gate: PASS (suite=adaptermux-v2, matrix_inventory_version=2,
+like `transport gate: PASS (suite=adaptermux-v2, matrix_inventory_version=3,
 total=173; ...; by transport: ...)`. When an `internal/adaptermux/*.go` file
 changed, it also states that the report's AD cells are present and accepted.
 
@@ -169,7 +173,7 @@ Synthetic shape (values illustrative, two of 173 cases shown):
   "generated_at": "synthetic",
   "target": "ha-addon",
   "suite": "adaptermux-v2",
-  "matrix_inventory_version": "2",
+  "matrix_inventory_version": "3",
   "session_id": "session-a",
   "candidate": "candidate-a",
   "cases": [
@@ -204,13 +208,12 @@ in the ship wrappers changes as in §3.
 
 ## 6. Residual risk stated for the switch
 
-- 68 of 173 cells are `planned` in the projected first run (no plain southbound
-  framing in the mux; no local responder for PX09–PX11; raw symbol forwarding
-  not implemented for the `ENS` and `ENH` cells of AD05, AD08 and AD12; the
-  FIFO-order cells PX05–PX08 of `ENS` and `ENH` reserved because address
-  priority replaced FIFO order), 33 are executed, and 72 are
-  `blocked-infra` (UART-direct). The gate accepts them only through their
-  categories; they are not passing evidence.
+- 62 of 173 cells are `planned` in the projected first run (no plain southbound
+  framing in the mux; no local responder for PX09–PX11; the FIFO-order cells
+  PX05–PX08 of `ENS` and `ENH` reserved because address priority replaced FIFO
+  order), 39 are executed, and 72 are `blocked-infra` (UART-direct). The gate
+  accepts the reserved cells only through their categories; they are not
+  passing evidence.
 - No `full88` report pairs with the first `adaptermux-v2` report. The T01–T08
   questions rest on their keeper cells alone; the retired T09–T88 questions
   have no counterpart beyond the legs the cell map assigns.

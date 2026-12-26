@@ -3,10 +3,23 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 )
+
+// The driver reads an eight-byte history record into its Entry member only. The
+// MCP and GraphQL history types have no member for it, so they refuse the record.
+const b503CategoryRecordMessage = "b503mcp: history record has the category form, which has no slots"
+
+func b503SlotsError(slots []*int) error {
+	if slots == nil {
+		return publicB503Error("DECODE_FAILED", b503CategoryRecordMessage)
+	}
+	return nil
+}
 
 type b503GraphQLProvider struct {
 	operations mcp.B503Operations
@@ -50,7 +63,7 @@ func newB503GraphQLProvider() *b503GraphQLProvider {
 			if err != nil {
 				return mcp.VaillantB503HistoryRecord{}, b503ReadError(err.Code, err.Message)
 			}
-			return mcp.VaillantB503HistoryRecord{Index: value.Index, FirstActiveError: value.FirstActiveError, Slots: value.Slots}, nil
+			return mcp.VaillantB503HistoryRecord{Index: value.Index, FirstActiveError: value.FirstActiveError, Slots: value.Slots}, b503SlotsError(value.Slots)
 		},
 		ServiceHistory: func(ctx context.Context, target byte, index *byte) (mcp.VaillantB503HistoryRecord, error) {
 			if factory == nil {
@@ -60,26 +73,40 @@ func newB503GraphQLProvider() *b503GraphQLProvider {
 			if err != nil {
 				return mcp.VaillantB503HistoryRecord{}, b503ReadError(err.Code, err.Message)
 			}
-			return mcp.VaillantB503HistoryRecord{Index: value.Index, FirstActiveError: value.FirstActiveError, Slots: value.Slots}, nil
+			return mcp.VaillantB503HistoryRecord{Index: value.Index, FirstActiveError: value.FirstActiveError, Slots: value.Slots}, b503SlotsError(value.Slots)
 		},
 		ErrorsHistory: func(ctx context.Context, target byte, limit int) (mcp.VaillantB503HistoryList, error) {
 			if factory == nil {
 				return unavailableB503History(unavailableB503Read()), nil
 			}
-			value, err := factory.ErrorsHistoryListWithLimit(key, ctx, target, &limit)
-			if err != nil {
-				if err.Code == "" {
-					return unavailableB503History(unavailableB503Read()), nil
+			if limit < 1 || limit > 16 {
+				return mcp.VaillantB503HistoryList{}, publicB503Error("INVALID_ARGUMENT", "b503mcp: INVALID_ARGUMENT: limit must be between 1 and 16")
+			}
+			result := mcp.VaillantB503HistoryList{Records: make([]mcp.VaillantB503HistoryRecord, 0, limit)}
+			// Verify each record before requesting the next index.
+			for index := range limit {
+				requested := byte(index)
+				record, err := factory.ErrorHistoryAt(key, ctx, target, &requested)
+				failure := mcp.VaillantB503HistoryFailure{Index: index}
+				switch {
+				case err != nil && err.Code == "":
+					unavailable := unavailableB503Read()
+					failure.Code, failure.Message = unavailable.Code, unavailable.Message
+				case err != nil:
+					failure.Code = err.Code
+					// A list reports the read detail separately from its typed code.
+					failure.Message = strings.TrimPrefix(err.Message, "b503mcp: "+err.Code+": ")
+				case record.Slots == nil:
+					failure.Code, failure.Message = "DECODE_FAILED", b503CategoryRecordMessage
+				case record.Index != index:
+					failure.Code = "DECODE_FAILED"
+					failure.Message = fmt.Sprintf("requested history index %d, device echoed %d", index, record.Index)
+				default:
+					result.Records = append(result.Records, mcp.VaillantB503HistoryRecord{Index: record.Index, FirstActiveError: record.FirstActiveError, Slots: record.Slots})
+					continue
 				}
-				return mcp.VaillantB503HistoryList{}, publicB503Error(err.Code, err.Message)
-			}
-			result := mcp.VaillantB503HistoryList{Records: make([]mcp.VaillantB503HistoryRecord, len(value.Records))}
-			for i, record := range value.Records {
-				result.Records[i] = mcp.VaillantB503HistoryRecord{Index: record.Index, FirstActiveError: record.FirstActiveError, Slots: record.Slots}
-			}
-			if value.Failure != nil {
-				failure := mcp.VaillantB503HistoryFailure(*value.Failure)
 				result.Failure = &failure
+				break
 			}
 			return result, nil
 		},
