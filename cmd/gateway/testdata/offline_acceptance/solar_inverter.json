@@ -1,0 +1,178 @@
+{
+  "args": [
+    "-modbus-tcp-endpoints-file"
+  ],
+  "endpoint_placeholders": [
+    "tcp://first.invalid:502",
+    "tcp://second.invalid:502"
+  ],
+  "namespace": "modbusreg",
+  "instances": [
+    "modbus.sunspec",
+    "modbus.sunspec.roof"
+  ],
+  "segment": "unit-1.segment-1",
+  "power_key": "m113.o2.W",
+  "frequency_key": "m113.o2.Hz",
+  "missing_key": "m113.o3.W",
+  "scan_blocks": [
+    {
+      "offset": 40000,
+      "count": 2
+    },
+    {
+      "offset": 40069,
+      "count": 2
+    }
+  ],
+  "measurement_block": {
+    "offset": 40091,
+    "count": 4
+  },
+  "configurations": {
+    "native_mcp": {
+      "contract": "helianthus.modbus-tcp-endpoints.v2",
+      "endpoints": [
+        {
+          "label": "default",
+          "family": "sunspec",
+          "endpoint": "tcp://first.invalid:502",
+          "pacing": {
+            "cycle_s": 3600,
+            "gap_ms": 50,
+            "settle_ms": 0
+          }
+        },
+        {
+          "label": "roof",
+          "family": "sunspec",
+          "endpoint": "tcp://second.invalid:502",
+          "pacing": {
+            "cycle_s": 3600,
+            "gap_ms": 50,
+            "settle_ms": 0
+          }
+        }
+      ]
+    },
+    "degraded": {
+      "contract": "helianthus.modbus-tcp-endpoints.v2",
+      "endpoints": [
+        {
+          "label": "default",
+          "family": "sunspec",
+          "endpoint": "tcp://first.invalid:502",
+          "pacing": {
+            "cycle_s": 3600,
+            "gap_ms": 50,
+            "settle_ms": 0
+          }
+        }
+      ]
+    },
+    "recovery": {
+      "contract": "helianthus.modbus-tcp-endpoints.v2",
+      "endpoints": [
+        {
+          "label": "default",
+          "family": "sunspec",
+          "endpoint": "tcp://first.invalid:502",
+          "pacing": {
+            "cycle_s": 15,
+            "gap_ms": 50,
+            "settle_ms": 0
+          }
+        },
+        {
+          "label": "roof",
+          "family": "sunspec",
+          "endpoint": "tcp://second.invalid:502",
+          "pacing": {
+            "cycle_s": 3600,
+            "gap_ms": 50,
+            "settle_ms": 0
+          }
+        }
+      ]
+    },
+    "label": {
+      "contract": "helianthus.modbus-tcp-endpoints.v2",
+      "endpoints": [
+        {
+          "label": "default",
+          "family": "sunspec",
+          "endpoint": "tcp://first.invalid:502",
+          "pacing": {
+            "cycle_s": 15,
+            "gap_ms": 50,
+            "settle_ms": 0
+          }
+        },
+        {
+          "label": "default",
+          "family": "sunspec",
+          "endpoint": "tcp://second.invalid:502",
+          "pacing": {
+            "cycle_s": 15,
+            "gap_ms": 50,
+            "settle_ms": 0
+          }
+        }
+      ]
+    },
+    "endpoint": {
+      "contract": "helianthus.modbus-tcp-endpoints.v2",
+      "endpoints": [
+        {
+          "label": "default",
+          "family": "sunspec",
+          "endpoint": "tcp://first.invalid:502",
+          "pacing": {
+            "cycle_s": 15,
+            "gap_ms": 50,
+            "settle_ms": 0
+          }
+        },
+        {
+          "label": "roof",
+          "family": "sunspec",
+          "endpoint": "tcp://first.invalid:502",
+          "pacing": {
+            "cycle_s": 15,
+            "gap_ms": 50,
+            "settle_ms": 0
+          }
+        }
+      ]
+    }
+  },
+  "refusals": {
+    "label": "DUPLICATE_LABEL",
+    "endpoint": "DUPLICATE_ENDPOINT"
+  },
+  "images": {
+    "sibling": {
+      "measurements": {
+        "20": 812.25,
+        "22": 59.5
+      },
+      "word_overrides": {
+        "52": 29797
+      }
+    },
+    "degraded": {
+      "measurements": {
+        "20": 4321.5
+      },
+      "word_overrides": {
+        "93": 32640
+      }
+    },
+    "successor": {
+      "measurements": {
+        "20": 765.25,
+        "22": 58.5
+      }
+    }
+  }
+}
