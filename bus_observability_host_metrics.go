@@ -26,21 +26,6 @@ func (store *BusObservabilityStore) SetEnergyFreshnessMetricsRefresher(refresher
 	store.mu.Unlock()
 }
 
-// SetAdaptermuxDiagProvider registers a snapshot provider callback for
-// batch-21 forensic counters. Wired in cmd/gateway/main.go after the
-// adaptermux is constructed; the callback closes over the mux and is
-// invoked on each /metrics scrape. nil-store and nil-provider are no-
-// ops (defensive — keeps test setup that does not exercise adaptermux
-// from blowing up).
-func (store *BusObservabilityStore) SetAdaptermuxDiagProvider(provider func() AdaptermuxDiagSnapshot) {
-	if store == nil {
-		return
-	}
-	store.mu.Lock()
-	store.adaptermuxDiagProvider = provider
-	store.mu.Unlock()
-}
-
 // SetV8RolloutProvider registers a snapshot provider callback for the
 // v8 frame-atomic-visibility rollout counters. Wired in cmd/gateway/main.go
 // after the gateway's protocol.Bus and the adaptermux's v8 classifier are
@@ -76,7 +61,6 @@ func (store *BusObservabilityStore) RenderPrometheus() string {
 	now := store.now()
 	statuses := maps.Clone(store.transportRuntimeStatus)
 	semantic := store.semanticMetricsProvider
-	adapter := store.adaptermuxDiagProvider
 	rollout := store.v8RolloutProvider
 	refreshEnergy := store.energyFreshnessMetricsRefresher
 	store.mu.RUnlock()
@@ -99,9 +83,6 @@ func (store *BusObservabilityStore) RenderPrometheus() string {
 		writeSemanticMetrics(writer, semantic(now), now)
 	}
 	writeTransportRuntimeMetrics(writer, statuses, store.busConfigured)
-	if adapter != nil {
-		writeAdapterDiagnostics(writer, adapter())
-	}
 	if rollout != nil {
 		writeRolloutMetrics(writer, rollout())
 	}

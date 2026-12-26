@@ -3,8 +3,7 @@
 Refs [gateway #1099](https://github.com/Project-Helianthus/helianthus-gateway/issues/1099)
 and [gateway #551](https://github.com/Project-Helianthus/helianthus-gateway/issues/551).
 This page is the run sheet of the single operator session on the release
-candidate in the `adaptermux-v2` form of the transport matrix, with the last
-run of the `full88` form on the same setups. It extends the
+candidate in the `adaptermux-v2` form of the transport matrix. It extends the
 [consolidated candidate handoff](consolidated-candidate-handoff.md) and the
 [reduced run sheet for a site without a system controller](site-without-controller-run-sheet.md).
 Nothing on this page was run. It records no result and grants no authority to
@@ -34,10 +33,18 @@ After any stop, the as-found state is restored first and reported afterwards.
 |---|---|---|
 | E1 | The candidate is frozen and its private candidate record names every component and pin; the add-on contents equal that record. | orchestrator |
 | E2 | Offline acceptance ([offline acceptance matrix](offline-acceptance-matrix.md), [gateway #1449](https://github.com/Project-Helianthus/helianthus-gateway/issues/1449)) is closed on that record, graph axis included. | orchestrator |
-| E3 | The matrix tooling, which this repository no longer carries, is available for the candidate: the `adaptermux-v2` suite of the matrix runner, its smoke command, the AD10 comparison and the add-on target commands. No cell awaits re-specification. | orchestrator |
+| E3 | The matrix tooling of `helianthus-ebusgo` is available for the candidate: the `adaptermux-v2` suite of the [matrix runner](https://github.com/Project-Helianthus/helianthus-ebusgo/tree/main/cmd/matrix-runner) `cmd/matrix-runner`, its smoke command [`scripts/adaptermux_v2_smoke.py`](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/scripts/adaptermux_v2_smoke.py), the AD10 comparison and the add-on target commands `scripts/adaptermux_v2_addon_*.sh`. The [runner README](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/cmd/matrix-runner/README.md) states their options and environment variables. No cell awaits re-specification. | orchestrator |
 | E4 | The private site profiles are filled in, the restore steps are written and dry-run, and the as-found snapshot of each site is taken at the start of its part. | orchestrator |
-| E5 | The operator's word for the session at each site names every changing step: add-on installs and restarts, option changes, adapter host-link switches, the class W adapter actions (including `UDP-DS01` and `TCP-DS01`), the compatibility compositions (the proxy listener is gone while they run), the optional native point export switch, VB-L2 while adapter-direct mux is still the running composition at the end of step 4 on the `ENS` setup, the composition of the one `T13` or `T14` case run immediately after `AD10`, the return to adapter-direct mux after that case and before the explorer run, the compositions of the other `full88` cases of each setup, and separately each operator-only row of the last table. | operator |
+| E5 | The operator's word for the session at each site names every changing step: add-on installs and restarts, option changes, adapter host-link switches, the class W adapter actions (including `UDP-DS01` and `TCP-DS01`), the compatibility compositions (the proxy listener is gone while they run), the optional native point export switch, VB-L2 while adapter-direct mux is still the running composition at the end of step 4 on the `ENS` setup, and separately each operator-only row of the last table. | operator |
 | E6 | A fix during the session invalidates the affected results as the handoff states; nothing from the earlier candidate is carried forward silently. | orchestrator |
+
+The runner declares its own matrix inventory version, which its
+[README](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/cmd/matrix-runner/README.md#inventory)
+states. This sheet and the [acceptance catalog](hardware-acceptance-catalog.md)
+follow version 3, which executes `AD05`, `AD08` and `AD12` on `ENS` and `ENH`.
+`AD08` and `AD12` need the mux ENH listener (`--mux-enh-addr`), and `AD12` needs
+a workload target that answers B524 register reads: a NACK or no answer fails
+the cell.
 
 ## Hardware setups
 
@@ -76,17 +83,16 @@ and the same candidate label; which report the gate reads is decided by the
 is that aggregate, and its case-id set is the full inventory. That aggregate
 is the `adaptermux-v2` report: those invocations share one output directory
 and the runner rebuilds `index.json` from the case directories left there.
-The `full88` runner does not rebuild its index that way. Its one report is
-the assembled index in the [last `full88` report](#last-full88-report).
 
 ## Per-setup order
 
 Each setup runs in this order. The runner flags, the smoke command and the
-add-on target commands are those of the matrix runner.
-Steps 3, 5, 6 and 10 run on the `ENS` and `ENH` setups, where those cells
-are executable. Step 9 runs on the `ENS`, `ENH`, plain UDP and plain TCP
-setups, each with only the cases that belong to that setup, and not on the
-serial rows. On the plain UDP setup the only executable cell is `UDP-DS01`,
+add-on target commands are those of `cmd/matrix-runner` in
+`helianthus-ebusgo`; its
+[README](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/cmd/matrix-runner/README.md)
+states how they are invoked.
+Steps 3, 5 and 6 run on the `ENS` and `ENH` setups, where those cells
+are executable. On the plain UDP setup the only executable cell is `UDP-DS01`,
 and on the plain TCP setup it is `TCP-DS01`, both in step 4. Their grid
 cells, including `AD10`, stay planned and are written in step 8 without
 execution.
@@ -102,125 +108,28 @@ Explorer.
 |---|---|---|
 | 1 | As-found snapshot | add-on options, gateway composition, adapter host link, the ebusd add-on's settings, including `network_device` |
 | 2 | Baseline measurement | ten minutes of read-only observation: the gateway's counters, the passive frame list, the startup phase |
-| 3 | Smoke-checked cells | `AD01`, `AD02`, `AD03`, `AD06`, `AD07`, `PX01` to `PX04`, `PX12`, and `CX01` with the smoke command and the default external client `ebusd`. That `CX01` verdict stays in the session report. Step 7 does not run `CX01` again in that output directory. `AD10` waits for step 6 |
+| 3 | Smoke-checked cells | `AD01`, `AD02`, `AD03`, `AD05` to `AD08`, `AD12`, `PX01` to `PX04`, `PX12`, and `CX01` with the smoke command and the default external client `ebusd`. That `CX01` verdict stays in the session report. Step 7 does not run `CX01` again in that output directory. `AD10` waits for step 6 |
 | 4 | Class W cells | `AD04` (adapter reset) and `AD09` (host-link disconnect and reconnect) on the `ENS` and `ENH` setups, and `UDP-DS01` and `TCP-DS01` on the plain UDP and plain TCP setups. When the runner names the case and asks for its ID, the operator types it; without that answer the cell fails and no command runs. That answer only lets the cell start: for `AD04` and `AD09` it is not the moment of the adapter action, and the operator does not touch the adapter then. The operator performs the adapter action only after the smoke command has taken its first reading, announced the action and the operator has typed the case ID again at that cue; the action then falls inside the case window. When the smoke command ends before that cue, for example with status 4 because a series it reads is missing, no cue is given and no adapter action is performed: the adapter is not reset and its host link is not touched, and the cell keeps the runner's `fail`. `UDP-DS01` and `TCP-DS01` have no adapter action from the smoke command and pass only when it exits 0. At site A, on the `ENS` setup only, after those class W cells and before step 5 reconfigures the add-on, VB-L1 and VB-L2 run while adapter-direct mux is still the running composition. No composition change is made for them. If that composition is no longer the running one, they stay Not run with that reason and are not attempted on another composition. On that setup they are recorded, or marked Not run for the reason in the B503 section, before the composition is left. They are not deferred to A-10. A-10 does not run them and does not switch the gateway back to the mux composition for them. Other setups do not run them |
 | 5 | Compatibility compositions | `ENS-DS01` on the ENS setup; `ENH-DS01` and `EBUSD-ES01` on the ENH setup. `UDP-DS01` and `TCP-DS01` are the class W cells of their own setups in step 4, not cells of this step. The add-on is reconfigured to the non-mux composition on the operator's word; the ebusd add-on has no proxy listener while these cells run. At site A, on the ENH setup only, VB-L3 and VB-L4 are performed in this step after `EBUSD-ES01`, while the ebusd-tcp composition is still the running composition, and before step 6. On that setup they are recorded, or marked Not run for the reason in the B503 section, before the composition is left. They are not deferred to A-10, and that composition is not opened again for them. Other setups do not run them and do not wait for them |
-| 6 | Return to the mux composition | `ENS` and `ENH` only: read back the options and the transport class, then `AD10` at once against the paired compatibility records from step 5. No measurement interval is inserted before `AD10`: the comparison includes live on/off and temperature fields, and a multi-minute gap is not part of the step. The next invocation on the `ENS` setup is `T13` alone, and on the `ENH` setup it is `T14` alone, each into that setup's `full88` output directory, after the operator's word for that case's composition. No explorer run, no reserved cell and no other `full88` case is inserted between the `AD10` semantic record and that case's semantic record. Step 9 does not select that case again, so it does not replace the case directory. On a site that runs step 7, after that invocation the operator's word returns the gateway to adapter-direct mux before step 7, so the explorer run is on that composition. A site that does not run step 7 does not make that return for the explorer. On the plain UDP and plain TCP setups `AD10` is planned and is not run, and there is no such invocation |
+| 6 | Return to the mux composition | `ENS` and `ENH` only: read back the options and the transport class, then `AD10` at once against the paired compatibility records from step 5. No measurement interval is inserted before `AD10`: the comparison includes live on/off and temperature fields, and a multi-minute gap is not part of the step. On the plain UDP and plain TCP setups `AD10` is planned and is not run |
 | 7 | Explorer certification run | site A only, for the `ENS` and `ENH` setups whose `CX01` cells were smoke-checked in step 3, and only after step 6 has returned the gateway to adapter-direct mux. One `CX01` cell per transport stores the invocation's external client, and selecting that cell again in the session report's output directory replaces its case directory. Step 7 is a separate invocation with `--external-client vrc-explorer` through the guarded relay, written to its own output directory. That invocation does not use the session report's output directory, so the smoke-checked `CX01` verdict from step 3 stays the session report's `CX01`. The invocation meets the coexistence cell's pass criterion only when its runner outcome is `pass`: the gateway smoke command and the client workload both pass, with no corrupted frame attributable to the mux and no starvation of either side. A finished scan with no guard refusal does not meet that criterion while the smoke command fails |
 | 8 | Reserved cells | the planned and `blocked-infra` cells of the row are written without execution. This does not include `UDP-DS01` or `TCP-DS01` |
-| 9 | Last `full88` run | the [last `full88` run](#last-full88-report) of the cases that belong to this setup. On `ENS` the case list does not include `T13`, and on `ENH` it does not include `T14`: those two cases are only the invocation immediately after `AD10`, and a later run would replace that case directory. Each composition is set on the operator's word. The invocation uses this setup's own output directory. On `ENS` and `ENH` that is the same directory as the adjacent `T13` or `T14` case. It is not another setup's directory or the aggregate directory. It runs before any restore of this setup; step 11 does not start until it has ended or stopped. The serial rows have no case of this step |
-| 10 | `AD10` proxy-side baseline | `ENS` and `ENH` only, from records: the [proxy-side baseline comparison](#ad10-proxy-side-baseline) of the `T13` record written immediately after `ENS-AD10`, or the `T14` record written immediately after `ENH-AD10`, with the `AD10` record of step 6. The case is read from that setup's `full88` output directory. No bus action. On the plain UDP and plain TCP setups it is not done, because `UDP-AD10` and `TCP-AD10` stay planned |
-| 11 | Restore | only after steps 9 and 10 of this setup, the as-found snapshot of step 1 is restored and read back; final measurement |
+| 9 | Restore | the as-found snapshot of step 1 is restored and read back; final measurement |
 
 The runner records every non-zero smoke status as a failed step and stores
 that step as outcome `fail`. Smoke status 4 means a series the check reads
-is missing. `AD04`, `AD07` and `AD09` end with that status while the gateway
-does not publish those series, and the recorded outcome of each stays
-`fail`. That outcome is not a pass, and it does not satisfy A-02, A-03 or
+is missing. The gateway publishes on `/metrics` the series that the checks of
+`AD04`, `AD07` and `AD09` read:
+`ebus_adaptermux_session_discontinuities_total`,
+`ebus_adaptermux_upstream_reconnects_total`,
+`ebus_adaptermux_contended_selections_total` and
+`ebus_adaptermux_retained_bids_total`. A candidate without one of them ends
+the cell with that status, and the recorded outcome stays `fail`. That outcome is not a pass, and it does not satisfy A-02, A-03 or
 B-01. A-02 is judged on the executable cells of the `ENS` setup alone, the
 first setup site A runs. A-03 and B-01 are met only when, after every setup
 of the site has run, every executable cell in the session report has runner
 outcome `pass`. An executable cell that was not run is absent, and an absent
 executable cell fails the row as well.
-
-## Last `full88` report
-
-This session is the last run of the old form and the first run of the new
-one. The [transport gate policy v2](transport-gate-policy-v2.md#1-when-this-policy-takes-force)
-takes force only when the session has produced both reports in the same
-hardware session, against the same candidate and the same per-transport
-setups: the last `full88` report (`T01` to `T88`) and the first
-`adaptermux-v2` report. Until then the 88-case gate stays in force. A session
-that ends without the `full88` report gives no evidence for the switch.
-
-- The `full88` suite (the runner's default) runs the cases that belong to
-  each of the `ENS`, `ENH`, plain UDP and plain TCP setups. A case belongs
-  to the setup of the transport that faces the adapter: the gateway
-  transport of a direct-adapter case, the ebusd transport of a via-ebusd-tcp
-  case, and the proxy transport of a proxy case. The cases of each setup are
-  listed below. A case is not run on any other setup. The serial rows have
-  none. `T13` belongs to `ENS` and `T14` belongs to `ENH`.
-- On `ENS` and `ENH`, the one case `T13` or `T14` is the invocation
-  immediately after step 6, into that setup's own output directory. Step 9
-  of the same setup then runs the remaining cases of its list, with the
-  runner's case list naming those remaining cases and not `T13` or `T14`,
-  into that same directory. On plain UDP and plain TCP, step 9 runs every
-  case of the list into that setup's own directory. Step 9 runs after step
-  8 and before the restore in step 11. The adjacent `T13` or `T14`
-  invocation also runs before that restore. The as-found snapshot of step 1
-  is therefore restored only after both forms have run on that setup, and
-  the setup rows (A-02, A-03, B-01) include this step. A setup never writes
-  into another setup's directory or into the aggregate directory.
-- The runner writes `index.json` from the cases of that invocation only. It
-  does not rebuild the index from case directories left by an earlier
-  invocation. A later invocation replaces `index.json` and replaces the case
-  directory of every case it selects. The per-setup `index.json` is therefore
-  not the report A-13 or B-07 reads.
-- After the last of those setups has finished step 9, and before A-13 or
-  B-07 is judged, the operator assembles one directory that is not a setup
-  directory and not the `adaptermux-v2` directory. For each case `T01` to
-  `T88`, that case's directory is copied from the output directory of the
-  setup the case belongs to, once. `T13` is the directory written
-  immediately after `ENS-AD10`, and `T14` is the directory written
-  immediately after `ENH-AD10`. The assembled `index.json` has `suite`
-  `full88`, the same `target` as those invocations, and `cases` equal to the
-  `verdict.json` of each copied directory, from `T01` to `T88`, with no case
-  missing and no case repeated. The runner is not started against that
-  directory. A-13 and B-07 read this index and do not run `full88` again
-  after a restore. A missing case, or a case copied from any other setup,
-  fails the row.
-- Its cases, proxy adjuncts and expected-failure inventory are those of the
-  handoff's [transport step](consolidated-candidate-handoff.md#one-operator-session)
-  and the [smoke matrix](https://github.com/Project-Helianthus/helianthus-docs-ebus/blob/main/development/smoke-matrix.md#matrix-coverage);
-  this page does not restate them. Each composition its cases need is set on
-  the operator's word (E5).
-- Each setup directory, and the assembled directory, is never that of the
-  `adaptermux-v2` session report. The `full88` cases do not replace, and are
-  not counted as, any cell of the `adaptermux-v2` report, and no
-  `adaptermux-v2` cell is counted in them.
-- The operator's private record names the same session label, candidate label
-  and hardware setup labels for both reports, and names each setup directory
-  and the aggregate directory.
-
-| Setup | Cases that belong to it |
-|---|---|
-| `ENS` | `T01`, `T05`, `T09`, `T13`, `T17`, `T21`, `T25` to `T28`, `T41` to `T44`, `T57` to `T60`, `T73` to `T76` |
-| `ENH` | `T02`, `T06`, `T10`, `T14`, `T18`, `T22`, `T29` to `T32`, `T45` to `T48`, `T61` to `T64`, `T77` to `T80` |
-| plain UDP | `T03`, `T07`, `T11`, `T15`, `T19`, `T23`, `T33` to `T36`, `T49` to `T52`, `T65` to `T68`, `T81` to `T84` |
-| plain TCP | `T04`, `T08`, `T12`, `T16`, `T20`, `T24`, `T37` to `T40`, `T53` to `T56`, `T69` to `T72`, `T85` to `T88` |
-
-### `AD10` proxy-side baseline
-
-In this session `T13` (gateway to proxy over ENH, proxy to the adapter over
-ENS) and `T14` (the same, proxy to the adapter over ENH) are the additional
-replaced side of `ENS-AD10` and `ENH-AD10`, as the
-[matrix page](../../matrix/M7-adaptermux-conformance-matrix.md#6-index-completion-ad10-ad11-ad12)
-and the [transport gate policy v2](transport-gate-policy-v2.md#5-the-transition-session)
-state. The runner pairs `AD10` only with `S-DS01` and, on ENH, `EBUSD-ES01`,
-so this comparison is a separate record, made in step 10 of the `ENS` and
-`ENH` setups:
-
-- the record of `T13`, written on `ENS` immediately after the step 6 `AD10`
-  record, or of `T14`, written on `ENH` the same way, is compared with the
-  mux record of that setup's `AD10` cell from step 6, with the record design
-  `development/ad10-migration-equivalence.md` of `helianthus-docs-ebus`:
-  presence, types, units, values, lineage and MCP/GraphQL parity as separate
-  decisions; equal values with another lineage are not equivalent;
-- the two semantic records are not separated by the explorer run, by
-  reserved-cell processing, or by any other `full88` case. The comparison
-  includes live on/off and temperature fields, so that gap is not part of
-  it. Step 9 does not select `T13` or `T14` again, and no other setup runs
-  those cases, so the case directory step 10 reads is still that adjacent
-  run;
-- the comparison does not change the runner outcome of the `AD10` cell and is
-  not counted as a cell of either report;
-- when the `T13` or `T14` run did not pass, or holds no record that the
-  record design can compare, the baseline of that setup is recorded as **not
-  done** with that reason. That is a finding of the session; it is not
-  replaced by the `S-DS01` or `EBUSD-ES01` pair;
-- `T15` and `T16` have no executed `AD10` cell in this session, because
-  `UDP-AD10` and `TCP-AD10` stay planned; their baseline is recorded as **not
-  done** with that reason.
 
 ## Site A rows (vendor system controller)
 
@@ -237,8 +146,6 @@ so this comparison is a separate record, made in step 10 of the `ENS` and
 | A-09 One live setpoint write (operator, optional) | the operator present at the controller | [one live setpoint write](#one-live-setpoint-write). This is the only optional live setpoint change on the sheet | every step of that section. A doubtful readback or return stops for a hand restore and no further write | Not run |
 | A-10 B503 live re-verification | boiler-class heat source; the operator's word | [B503 rows](#b503-live-re-verification): read the records. VB-L1 and VB-L2 were taken at the end of step 4 on the `ENS` setup, while adapter-direct mux was still the running composition. VB-L3 and VB-L4 were taken from the ENH step 5 record. A-10 does not run the rows again, does not switch back to the mux composition, and does not open the ebusd-tcp composition | VB-L1 and VB-L2 are the records made while adapter-direct mux was still the running composition, or Not run with the B503 reason when that setup does not apply. VB-L3 and VB-L4 are the records made while ebusd-tcp was still the running composition, or Not run with the B503 reason when that setup does not apply | Not run |
 | A-11 Retained rows and consumers | the operator reviews each criterion first | the handoff's retained and consumer rows | as the handoff defines | Not run |
-| A-13 Last `full88` report | A-02 and A-03, whose per-setup order ran step 9 on each of the `ENS`, `ENH`, plain UDP and plain TCP setups before its restore in step 11 | assemble and read the [last `full88` report](#last-full88-report) from those case directories, including the `T13` and `T14` directories written beside `AD10`; nothing is run again after a restore | one assembled `full88` index covering every case `T01` to `T88`, each the verdict copied from the setup that case belongs to, on the same session, candidate and setups as the `adaptermux-v2` session report, classified by the current transport gate. A missing case, a case taken from another setup, or a missing report fails the row. A per-setup `index.json` is not this report | Not run |
-| A-14 `AD10` proxy-side baseline | A-02 and A-03, whose per-setup order ran step 10 on the `ENS` and `ENH` setups | read the [proxy-side baseline](#ad10-proxy-side-baseline) records of step 10 | the `T13` comparison with `ENS-AD10` and the `T14` comparison with `ENH-AD10` are recorded and equivalent on every decision, including live on/off and temperature fields. The `T13` and `T14` records are the ones taken immediately after that setup's `AD10`, not a later case and not a case from another setup. A baseline recorded as not done, or a decision that is not equivalent, fails the row and is a finding. A difference is not excused by the explorer run or by the other cases of step 9, because those runs are not between the two records. `T15` and `T16` are recorded as not done because `UDP-AD10` and `TCP-AD10` stay planned, and that does not fail the row | Not run |
 | A-12 Restore and exit | all rows done or stopped | restore, final measurement, the operator looks at the appliance and the controller | as found, or the candidate left installed on the operator's word | Not run |
 
 ## Site B rows (third-party controller bridge)
@@ -259,8 +166,6 @@ recorded and never adjusted away.
 | B-03 Bridge variant rows | B-01 running | the bridge variant rows of the reduced sheet | as that section defines | Not run |
 | B-04 Graph axis, reduced block | the family is in the graph in the candidate | [graph-axis checks](#graph-axis-checks), reduced block | every row of that block | Not run |
 | B-05 Native point export | the candidate carries the export | [native point export checks](#native-point-export-checks) | heat-source points only; no controller-class point | Not run |
-| B-07 Last `full88` report | B-01, whose per-setup order ran step 9 on each of the `ENS`, `ENH`, plain UDP and plain TCP setups before its restore in step 11 | assemble and read the [last `full88` report](#last-full88-report), as A-13, from the case directories of B-01, run with the heat source as workload target; nothing is run again after a restore | as A-13 | Not run |
-| B-08 `AD10` proxy-side baseline | B-01, whose per-setup order ran step 10 on the `ENS` and `ENH` setups | read the [proxy-side baseline](#ad10-proxy-side-baseline) records of step 10 | as A-14 | Not run |
 | B-06 Restore and exit | all rows done or stopped | restore, final measurement, the operator looks at the appliance and the room-control app | as found, or the candidate left installed on the operator's word | Not run |
 
 Not at site B: A-04 (the Explorer scans a vendor controller), A-05 (the
@@ -405,7 +310,6 @@ the ebusd-tcp composition for them.
 | Before each site's part | the word for the session scope (E5) |
 | At the start, after each host-link switch and at the end | a look at the appliance and the controller or the room-control app |
 | Class W cells, once per setup | type the case ID when the runner asks; this does not start the adapter action. For `AD04` and `AD09`, reset the adapter (`AD04`) or disconnect and reconnect its host link (`AD09`) only after the smoke command announces the action and the case ID is typed again at that cue. When the smoke command ends without that cue, for example with status 4, perform no adapter action. On the plain UDP and plain TCP setups, type the case ID for `UDP-DS01` or `TCP-DS01`; those cells pass only on a smoke exit of 0 |
-| Last `full88` run, each setup | the word for the `T13` composition immediately after `AD10` on the `ENS` setup, and for the `T14` composition immediately after `AD10` on the `ENH` setup; then, on a site that runs the explorer, the word to return to adapter-direct mux before that run; then the word for each remaining case of that setup in step 9, before its restore in step 11. After the last setup's step 9, assemble the one index; that assembly does not run the suite |
 | Compatibility compositions | the word for reconfiguring the add-on and for the proxy listener's absence. At site A, VB-L1 and the word for VB-L2 at the end of step 4 on the `ENS` setup, while adapter-direct mux is still running, before this reconfiguration. VB-L3 and the word for VB-L4 while the ebusd-tcp composition of step 5 is still running |
 | Site A | read and save the identification exchange record, complete on the retained request and response bytes |
 | Site A | two display values for M-03; the zone and circuit counts for R-01; the word for the one R-06 refusal invoke, which is not a setpoint write |

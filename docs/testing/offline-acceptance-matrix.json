@@ -69,8 +69,8 @@
     },
     {
       "id": "outback_power",
-      "title": "OutBack power system over Modbus TCP",
-      "release": "in_0_7"
+      "title": "OutBack power system via the dedicated Modbus TCP provider",
+      "release": "not_in_0_7"
     },
     {
       "id": "gree_vrf_can",
@@ -934,58 +934,58 @@
       },
       "outback_power": {
         "native_mcp": {
-          "state": "not_run",
+          "state": "not_in_0_7",
           "test": null,
-          "reason": null,
-          "issue": null
+          "reason": "Dedicated native MCP needs the 0.8 provider. The retained status tool has fixture coverage only.",
+          "issue": "helianthus-gateway#1467"
         },
         "semantic_mcp": {
-          "state": "not_run",
+          "state": "not_in_0_7",
           "test": null,
-          "reason": null,
-          "issue": null
+          "reason": "OutBack semantic MCP needs the 0.8 provider's qualified publication.",
+          "issue": "helianthus-gateway#1467"
         },
         "graphql": {
-          "state": "not_run",
+          "state": "not_in_0_7",
           "test": null,
-          "reason": null,
-          "issue": null
+          "reason": "OutBack GraphQL needs the 0.8 provider's qualified publication.",
+          "issue": "helianthus-gateway#1467"
         },
         "portal": {
-          "state": "not_run",
+          "state": "not_in_0_7",
           "test": null,
-          "reason": null,
-          "issue": null
+          "reason": "An OutBack Portal view needs the 0.8 provider's qualified publication.",
+          "issue": "helianthus-gateway#1467"
         },
         "home_assistant": {
-          "state": "not_run",
+          "state": "not_in_0_7",
           "test": null,
-          "reason": null,
-          "issue": null
+          "reason": "The OutBack Home Assistant contract needs the 0.8 provider's qualified publication.",
+          "issue": "helianthus-gateway#1467"
         },
         "prometheus_semantic": {
-          "state": "not_run",
+          "state": "not_in_0_7",
           "test": null,
-          "reason": null,
-          "issue": null
+          "reason": "OutBack semantic metrics need the 0.8 provider's qualified publication.",
+          "issue": "helianthus-gateway#1467"
         },
         "prometheus_native": {
-          "state": "not_run",
+          "state": "not_in_0_7",
           "test": null,
-          "reason": null,
-          "issue": null
+          "reason": "OutBack native metrics need native points from the 0.8 provider.",
+          "issue": "helianthus-gateway#1467"
         },
         "eebus_output": {
-          "state": "not_run",
+          "state": "not_in_0_7",
           "test": null,
-          "reason": null,
-          "issue": null
+          "reason": "An OutBack eeBUS binding needs qualified OutBack data from the 0.8 provider.",
+          "issue": "helianthus-gateway#1467"
         },
         "matter_output": {
-          "state": "not_run",
+          "state": "not_in_0_7",
           "test": null,
-          "reason": null,
-          "issue": null
+          "reason": "An OutBack Matter binding needs qualified OutBack data from the 0.8 provider.",
+          "issue": "helianthus-gateway#1467"
         }
       },
       "gree_vrf_can": {
@@ -1464,34 +1464,34 @@
       },
       "outback_power": {
         "resources": {
-          "state": "not_run",
+          "state": "not_in_0_7",
           "test": null,
-          "reason": null,
-          "issue": null
+          "reason": "Canonical OutBack resources need 0.8 provider qualification.",
+          "issue": "helianthus-gateway#1467"
         },
         "relations": {
-          "state": "not_run",
+          "state": "not_in_0_7",
           "test": null,
-          "reason": null,
-          "issue": null
+          "reason": "OutBack relations need the 0.8 provider's qualified resource graph.",
+          "issue": "helianthus-gateway#1467"
         },
         "plane_membership": {
-          "state": "not_run",
+          "state": "not_in_0_7",
           "test": null,
-          "reason": null,
-          "issue": null
+          "reason": "OutBack plane membership needs the 0.8 provider's qualified resource graph.",
+          "issue": "helianthus-gateway#1467"
         },
         "lens_parity": {
-          "state": "not_run",
+          "state": "not_in_0_7",
           "test": null,
-          "reason": null,
-          "issue": null
+          "reason": "OutBack lens parity needs the 0.8 provider's graph publication.",
+          "issue": "helianthus-gateway#1467"
         },
         "target_reports": {
-          "state": "not_run",
+          "state": "not_in_0_7",
           "test": null,
-          "reason": null,
-          "issue": null
+          "reason": "OutBack target reports need the 0.8 provider's lens data.",
+          "issue": "helianthus-gateway#1467"
         }
       },
       "gree_vrf_can": {
@@ -2180,52 +2180,52 @@
       },
       "outback_power": {
         "normal": {
-          "state": "not_run",
+          "state": "not_in_0_7",
           "test": null,
-          "reason": null,
-          "issue": null
+          "reason": "Normal OutBack acquisition needs the 0.8 provider. SunSpec coverage is tracked under sunspec_inverter.",
+          "issue": "helianthus-gateway#1467"
         },
         "degraded": {
-          "state": "not_run",
+          "state": "not_in_0_7",
           "test": null,
-          "reason": null,
-          "issue": null
+          "reason": "OutBack degraded acquisition needs the 0.8 provider.",
+          "issue": "helianthus-gateway#1467"
         },
         "reset": {
-          "state": "not_run",
+          "state": "not_in_0_7",
           "test": null,
-          "reason": null,
-          "issue": null
+          "reason": "OutBack reset behavior needs the 0.8 provider lifecycle.",
+          "issue": "helianthus-gateway#1467"
         },
         "partial_failure": {
-          "state": "not_run",
+          "state": "not_in_0_7",
           "test": null,
-          "reason": null,
-          "issue": null
+          "reason": "OutBack partial failure handling needs the 0.8 provider acquisition path.",
+          "issue": "helianthus-gateway#1467"
         },
         "stale_generation": {
-          "state": "not_run",
+          "state": "not_in_0_7",
           "test": null,
-          "reason": null,
-          "issue": null
+          "reason": "OutBack stale generation handling needs a generation of the 0.8 provider.",
+          "issue": "helianthus-gateway#1467"
         },
         "identity_conflict": {
-          "state": "not_run",
+          "state": "not_in_0_7",
           "test": null,
-          "reason": null,
-          "issue": null
+          "reason": "OutBack identity conflict handling needs the 0.8 provider's qualification path.",
+          "issue": "helianthus-gateway#1467"
         },
         "unknown_capability": {
-          "state": "not_run",
+          "state": "not_in_0_7",
           "test": null,
-          "reason": null,
-          "issue": null
+          "reason": "OutBack unknown capability handling needs the 0.8 provider's capability admission.",
+          "issue": "helianthus-gateway#1467"
         },
         "cleanup": {
-          "state": "not_run",
+          "state": "not_in_0_7",
           "test": null,
-          "reason": null,
-          "issue": null
+          "reason": "OutBack cleanup needs the 0.8 provider lifecycle.",
+          "issue": "helianthus-gateway#1467"
         }
       },
       "gree_vrf_can": {
