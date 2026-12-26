@@ -2418,6 +2418,28 @@ operations through the scoped operations of that session. The gateway has no
 Matter projection, no feed and no route for it. The store directory belongs to
 the bridge, which keeps its fabrics there.
 
+### eBUS instance without an adapter address
+
+An `-address` flag that is given and empty means that no eBUS adapter is set.
+Without the flag the default address applies.
+
+- The gateway declares the eBUS instance disabled. It constructs no instance,
+  so it opens no adapter connection, proxy listener, passive observer or startup
+  scan. It logs one line at start, and every other instance starts as usual.
+- The runtime list and get tools show `ebus.primary` and `ebusreg.primary` as
+  not enabled, observed `DISABLED`, with reason `ADDRESS_NOT_SET`. The Portal
+  configuration row of `ebus.primary` shows `disabled` / `address_not_set`.
+- A host that starts without a lifecycle record gives a disabled instance
+  desired state `STOPPED`. The gateway records why before creating the first
+  lifecycle record. When an address is set, the gateway ties the note to the
+  desired-state revision before sending START and removes it after acceptance.
+  A later operator STOP has a newer revision and stays even if the note remains.
+  An existing lifecycle record keeps its desired state while the address is empty.
+- If neither note location can be written on the first no-address boot, the
+  gateway serves the disabled row with the lifecycle host unopened. If a
+  configured boot cannot bind a pending note to its revision, startup returns
+  the persistence error before exposing lifecycle commands.
+
 ### Automatic start retry of managed Modbus drivers
 
 A failed START of a managed Modbus driver is retried without an operator. Every
