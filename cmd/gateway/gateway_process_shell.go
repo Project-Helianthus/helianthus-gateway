@@ -299,7 +299,9 @@ func (shell *gatewayProcessShell) acquireDriverAndControl() error {
 	instanceView := shell.semregHost.bindPrimaryInstanceView(shell.primaryInstance.ID(), heatingStatusID, control.Service())
 	shell.portalConfig.primaryInstance = instanceView
 	shell.portalConfig.peerInstance = shell.peerInstanceStatus
-	if view, err := instanceView.Get(instanceView.ID()); err == nil && view.ObservedState != "RUNNING" {
+	if shell.cfg.HeatingAdapterUnset {
+		log.Printf("no adapter address is set (-address is empty): %s is listed and not started", instanceView.ID())
+	} else if view, err := instanceView.Get(instanceView.ID()); err == nil && view.ObservedState != "RUNNING" {
 		log.Printf("eBUS driver not running at startup; continuing desired=%s state=%s reason=%s", view.DesiredState, view.ObservedState, view.Reason)
 	}
 	return nil
@@ -394,13 +396,9 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 			return refs, err
 		}
 	}
-	assembly, err = openGatewayHostWithRestore(shell.ctx, shell.cfg.RuntimeStatePath, instances, restore, factories...)
-	if err != nil {
-		if gatewayHostStateDirUnavailable(err, gatewayRuntimeStateDir(shell.cfg.RuntimeStatePath)) {
-			log.Printf("semreg host: %v", err)
-			return nil
-		}
-		return fmt.Errorf("semreg host: %w", err)
+	assembly, err = shell.openSemRegHost(instances, restore, factories)
+	if err != nil || assembly == nil {
+		return err
 	}
 	shell.semregHost = assembly
 	if shell.bindings != nil {
@@ -446,6 +444,11 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 			return fmt.Errorf("semreg host: %w", err)
 		}
 	}
+	if !shell.cfg.HeatingAdapterUnset {
+		if err := startNeverStartedHeating(shell.ctx, assembly); err != nil {
+			return err
+		}
+	}
 	pagesFollowed = assembly.followDriverPages(watchCtx, shell.portalContributions, describers)
 	shell.portalConfig.startTurnedOnOutput(shell.ctx, assembly, activeProfileDriver)
 	if publication := shell.heatingPublication; publication != nil {
@@ -463,6 +466,31 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 		}()
 	}
 	return nil
+}
+
+func (shell *gatewayProcessShell) openSemRegHost(instances []gatewayHostInstance, restore func(context.Context) ([]life.Ref, error), factories []driver.Factory) (*gatewayHost, error) {
+	stateDir := gatewayRuntimeStateDir(shell.cfg.RuntimeStatePath)
+	if shell.cfg.HeatingAdapterUnset {
+		if err := noteNeverStartedHeating(stateDir); err != nil {
+			// Opening the host could persist STOPPED without its no-address
+			// reason. Keep the instance listed and leave the store unseeded.
+			log.Printf("semreg host: could not record missing adapter address: %v", err)
+			shell.semregHost = unopenedHeatingHost(instances)
+			return nil, nil
+		}
+	}
+	assembly, err := openGatewayHostWithRestore(shell.ctx, shell.cfg.RuntimeStatePath, instances, restore, factories...)
+	if err == nil {
+		return assembly, nil
+	}
+	if gatewayHostStateDirUnavailable(err, stateDir) {
+		log.Printf("semreg host: %v", err)
+		if shell.cfg.HeatingAdapterUnset {
+			shell.semregHost = unopenedHeatingHost(instances)
+		}
+		return nil, nil
+	}
+	return nil, fmt.Errorf("semreg host: %w", err)
 }
 
 func (shell *gatewayProcessShell) bindHeatingHostBeforeStart(assembly *gatewayHost, recovery *recoveryLines) (context.Context, error) {
