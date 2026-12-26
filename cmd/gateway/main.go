@@ -24,6 +24,7 @@ func main() {
 	activePeer = bindPeerDriver(flag.CommandLine)
 	profile := bindMatterProfile(flag.CommandLine)
 	flag.Parse()
+	applyAdapterAddressPresence(flag.CommandLine, &cfg)
 	if err := resolveModbusEndpointFile(&cfg.ModbusTCPConfig, inputs.modbusEndpointFile); err != nil {
 		log.Fatalf("gateway: %v", err)
 	}

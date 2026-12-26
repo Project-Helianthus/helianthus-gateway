@@ -222,7 +222,7 @@ not exist yet. Serial devices are supported on Linux and macOS.
 |---|---|---|
 | `-transport` | `enh` | `enh`, `ens`, `ebusd-tcp`, `udp-plain`, `tcp-plain` |
 | `-network` | `unix` | `unix`, `tcp`, `udp`, or `serial` |
-| `-address` | `/var/run/ebusd/ebusd.socket` | socket path, serial device path, `host:port`, or endpoint URI |
+| `-address` | `/var/run/ebusd/ebusd.socket` | socket path, serial device path, `host:port`, or endpoint URI; given empty (`-address ""`), no eBUS adapter is set |
 | `-http-addr` | `:8080` | empty disables HTTP server |
 | `-graphql-path` | `/graphql` | query/mutation endpoint |
 | `-subscription-path` | `/graphql/subscriptions` | WebSocket/SSE subscriptions |
