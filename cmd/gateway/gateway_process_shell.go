@@ -395,12 +395,16 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 			return refs, err
 		}
 	}
-	// Read before the host writes its records.
-	firstRecords := shell.cfg.HeatingAdapterUnset && lifecycleRecordsMissing(gatewayRuntimeStateDir(shell.cfg.RuntimeStatePath))
+	if shell.cfg.HeatingAdapterUnset {
+		noteNeverStartedHeating(gatewayRuntimeStateDir(shell.cfg.RuntimeStatePath))
+	}
 	assembly, err = openGatewayHostWithRestore(shell.ctx, shell.cfg.RuntimeStatePath, instances, restore, factories...)
 	if err != nil {
 		if gatewayHostStateDirUnavailable(err, gatewayRuntimeStateDir(shell.cfg.RuntimeStatePath)) {
 			log.Printf("semreg host: %v", err)
+			if shell.cfg.HeatingAdapterUnset {
+				shell.semregHost = unopenedHeatingHost(instances)
+			}
 			return nil
 		}
 		return fmt.Errorf("semreg host: %w", err)
@@ -446,7 +450,9 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 		}
 	}
 	shell.portalConfig.startTurnedOnOutput(shell.ctx, assembly, activeProfileDriver)
-	startNeverStartedHeating(shell.ctx, assembly, shell.cfg.HeatingAdapterUnset, firstRecords)
+	if !shell.cfg.HeatingAdapterUnset {
+		startNeverStartedHeating(shell.ctx, assembly)
+	}
 	if publication := shell.heatingPublication; publication != nil {
 		publicationFollowed = make(chan struct{})
 		go func() {

@@ -20,7 +20,10 @@ import (
 
 	gatewaycore "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/releasecheck"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
@@ -215,15 +218,24 @@ func countingAdapter(t *testing.T) (string, *atomic.Int32) {
 	return listener.Addr().String(), accepted
 }
 
-// stopDriver records the STOP of an operator.
+// stopDriver records the STOP of an operator. While the decision path is busy
+// with a start attempt, the answer is retriable and the STOP is sent again.
 func (c *gatewayChild) stopDriver(entry rctlWireDriver) {
 	c.t.Helper()
-	arguments := fmt.Sprintf(`{"DriverID":%q,"ExpectedRevision":%q}`, entry.DriverID, entry.DesiredRevision)
-	_, body := c.request(http.MethodPost, "/mcp", rctlRPCBody("tools/call", rctlCallParams(mcp.RuntimeControlStopTool, arguments)))
-	result, rpcErr := rctlDecodeRPC(c.t, []byte(body))
-	if rpcErr != nil || rctlDecodeTool(c.t, result).isError {
-		c.t.Fatalf("STOP %s: %s", entry.DriverID, body)
-	}
+	c.await("an accepted STOP of "+entry.DriverID, func() bool {
+		current := c.drivers()[entry.DriverID]
+		arguments := fmt.Sprintf(`{"DriverID":%q,"ExpectedRevision":%q}`, current.DriverID, current.DesiredRevision)
+		_, body := c.request(http.MethodPost, "/mcp", rctlRPCBody("tools/call", rctlCallParams(mcp.RuntimeControlStopTool, arguments)))
+		result, rpcErr := rctlDecodeRPC(c.t, []byte(body))
+		if rpcErr != nil {
+			c.t.Fatalf("STOP %s: %s", entry.DriverID, body)
+		}
+		tool := rctlDecodeTool(c.t, result)
+		if tool.isError && !strings.Contains(body, "TRANSITION_BUSY") {
+			c.t.Fatalf("STOP %s: %s", entry.DriverID, body)
+		}
+		return !tool.isError
+	})
 }
 
 func requireNoAdapter(t *testing.T, gateway *gatewayChild) {
@@ -294,6 +306,19 @@ func TestGatewayWithoutAdapterAddressProcess(t *testing.T) {
 		gateway.stop()
 		requireOneStartMessage(t, gateway)
 	})
+	// The runtime list reports the instance where no lifecycle records can be
+	// kept.
+	t.Run("state directory unavailable", func(t *testing.T) {
+		dir := t.TempDir()
+		blocker := filepath.Join(dir, "blocked")
+		if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		gateway := startGatewayChild(t, dir, "-address", "", "-runtime-state-path", filepath.Join(blocker, "runtime_state.json"))
+		requireNoAdapter(t, gateway)
+		gateway.stop()
+		requireOneStartMessage(t, gateway)
+	})
 	t.Run("another configured instance", func(t *testing.T) {
 		data, err := os.ReadFile(instanceFlagsFixture)
 		if err != nil {
@@ -355,6 +380,118 @@ func TestGatewayWithoutAdapterAddressProcess(t *testing.T) {
 			t.Errorf("after the STOP of an operator = %+v; want desired STOPPED", entry)
 		}
 		third.stop()
+	})
+}
+
+// restoreProbe runs at the restore step of the host start.
+type restoreProbe func()
+
+func (probe restoreProbe) Restore(context.Context, *runtimecontrol.RecoveryMaterial) error {
+	probe()
+	return nil
+}
+
+func (probe restoreProbe) RestoreEmpty(context.Context) error {
+	probe()
+	return nil
+}
+
+func (restoreProbe) Secure(context.Context, runtimecontrol.DriverID, runtimecontrol.Transition) (*runtimecontrol.RecoveryMaterial, error) {
+	return nil, nil
+}
+
+// A start that is interrupted on either side of the lifecycle records still
+// starts the instance at a later start with an address.
+func TestNeverStartedHeatingSurvivesInterruption(t *testing.T) {
+	previous := activeHeatingFactory
+	t.Cleanup(func() { activeHeatingFactory = previous })
+
+	address, _ := countingAdapter(t)
+	cfg := gatewaycore.DefaultConfig()
+	cfg.TransportConfig.Network, cfg.TransportConfig.Address = "tcp", address
+	unset := cfg
+	unset.TransportConfig.Address, unset.HeatingAdapterUnset = "", true
+
+	open := func(t *testing.T, ctx context.Context, statePath string) *gatewayHost {
+		t.Helper()
+		opened, err := openGatewayHost(ctx, statePath, []gatewayHostInstance{heatingHostInstance(cfg, true)}, gatewayDriverFactories()...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = opened.Close(context.Background()) })
+		if err := opened.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return opened
+	}
+	desired := func(t *testing.T, opened *gatewayHost) life.DesiredState {
+		t.Helper()
+		status, err := opened.site.Snapshot(heatingRef)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return status.DesiredState
+	}
+	// firstStart starts the shell without an address. atRecords runs where the
+	// host has its first lifecycle records and has not finished its start.
+	firstStart := func(t *testing.T, statePath string, atRecords func()) {
+		t.Helper()
+		// Each process has its own factory.
+		activeHeatingFactory = newOwningHeatingFactory()
+		defer func() { activeHeatingFactory = newOwningHeatingFactory() }()
+		config := unset
+		config.RuntimeStatePath = statePath
+		sidecars := &managedSidecars{hostInstances: []gatewayHostInstance{heatingHostInstance(unset, false)}}
+		shell := &gatewayProcessShell{ctx: context.Background(), cfg: &config, sidecars: sidecars, runtimeStateMgr: runtimestate.New(runtimestate.Options{Path: statePath})}
+		recovery := newOwnedStartupRecovery(restoreProbe(atRecords), sidecars)
+		if err := shell.acquireSemRegHost(recovery); err != nil {
+			t.Fatal(err)
+		}
+		if err := shell.runShutdown(nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("after the first records", func(t *testing.T) {
+		statePath := filepath.Join(t.TempDir(), "runtime_state.json")
+		probed := false
+		firstStart(t, statePath, func() {
+			probed = true
+			// What a process that ends here leaves behind.
+			if _, err := os.Stat(filepath.Join(filepath.Dir(statePath), "lifecycle", "runtime-control.json")); err != nil {
+				t.Errorf("lifecycle records: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(filepath.Dir(statePath), neverStartedNote)); err != nil {
+				t.Errorf("lifecycle records without the never-started note: %v", err)
+			}
+		})
+		if !probed {
+			t.Fatal("the start never reached its restore step")
+		}
+		opened := open(t, context.Background(), statePath)
+		startNeverStartedHeating(context.Background(), opened)
+		if got := desired(t, opened); got != life.DesiredRunning {
+			t.Fatalf("desired = %s, want RUNNING", got)
+		}
+	})
+	t.Run("before the first START is accepted", func(t *testing.T) {
+		statePath := filepath.Join(t.TempDir(), "runtime_state.json")
+		firstStart(t, statePath, func() {})
+		cancelled, cancel := context.WithCancel(context.Background())
+		cancel()
+		opened := open(t, context.Background(), statePath)
+		startNeverStartedHeating(cancelled, opened)
+		if got := desired(t, opened); got != life.DesiredStopped {
+			t.Fatalf("desired after the interrupted START = %s, want STOPPED", got)
+		}
+		if err := opened.Close(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		opened = open(t, context.Background(), statePath)
+		startNeverStartedHeating(context.Background(), opened)
+		if got := desired(t, opened); got != life.DesiredRunning {
+			t.Fatalf("desired at the next start = %s, want RUNNING", got)
+		}
 	})
 }
 

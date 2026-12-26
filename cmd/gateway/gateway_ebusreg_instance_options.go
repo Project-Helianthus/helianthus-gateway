@@ -12,6 +12,7 @@ import (
 
 	gatewaycore "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 )
 
@@ -49,16 +50,31 @@ func lifecycleRecordsMissing(stateDir string) bool {
 	return load == life.ControlLoadMissing
 }
 
-// startNeverStartedHeating runs after the host has started. While no address is
-// set it writes the note. The first start that runs the instance removes the
-// note and sends one START, so a later STOP of an operator stays.
-func startNeverStartedHeating(ctx context.Context, opened *gatewayHost, addressUnset, firstRecords bool) {
+// noteNeverStartedHeating runs before the host opens while no address is set.
+// It writes the note ahead of the first lifecycle records, so that an
+// interrupted start never leaves those records without it.
+func noteNeverStartedHeating(stateDir string) {
+	if !lifecycleRecordsMissing(stateDir) {
+		return
+	}
+	err := os.MkdirAll(stateDir, 0o700)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(stateDir, neverStartedNote), nil, 0o600)
+	}
+	if err != nil {
+		log.Printf("heating instance: unstarted state not noted: %v", err)
+	}
+}
+
+// startNeverStartedHeating runs after the host has started with an address set.
+// The first start that runs the instance sends one START where the record says
+// STOPPED, and removes the note only after that, so a later STOP of an operator
+// stays.
+func startNeverStartedHeating(ctx context.Context, opened *gatewayHost) {
 	note := filepath.Join(opened.stateDir, neverStartedNote)
-	if addressUnset {
-		if firstRecords {
-			if err := os.WriteFile(note, nil, 0o600); err != nil {
-				log.Printf("heating instance: unstarted state not noted: %v", err)
-			}
+	if _, err := os.Stat(note); err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			log.Printf("heating instance: not started: %v", err)
 		}
 		return
 	}
@@ -66,15 +82,40 @@ func startNeverStartedHeating(ctx context.Context, opened *gatewayHost, addressU
 	if err != nil || !status.Enabled {
 		return // The note stays until a start that runs the instance.
 	}
-	if err := os.Remove(note); err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
-			log.Printf("heating instance: not started: %v", err)
+	if status.DesiredState == life.DesiredStopped {
+		if _, err := opened.site.SetDesired(ctx, heatingRef, life.MethodStart, status.DesiredRevision); err != nil {
+			log.Printf("heating instance: START after an address was set: %v", err)
+			return
 		}
-		return
 	}
-	if _, err := opened.site.SetDesired(ctx, heatingRef, life.MethodStart, status.DesiredRevision); err != nil {
-		log.Printf("heating instance: START after an address was set: %v", err)
+	if err := os.Remove(note); err != nil {
+		log.Printf("heating instance: unstarted note not removed: %v", err)
 	}
+}
+
+// unopenedHeatingHost stands for the host that did not open while no address is
+// set: the runtime driver list still reports the configured instance, as not
+// started, and no lifecycle decision is accepted.
+func unopenedHeatingHost(instances []gatewayHostInstance) *gatewayHost {
+	for _, instance := range instances {
+		if !instance.addressUnset {
+			continue
+		}
+		ref := hostInstanceRef(instance)
+		status := life.Status{InstanceID: ref.ID(), DesiredState: life.DesiredStopped, ObservedState: life.ObservedDisabled}
+		return &gatewayHost{declarations: &declaredInstanceSnapshots{
+			refs:         map[runtimecontrol.DriverID]life.Ref{instance.statusID: ref},
+			addressUnset: map[life.Ref]bool{ref: true},
+			snapshot:     func(life.Ref) (life.Status, error) { return status, nil },
+			watch: func() (life.Catalog, <-chan struct{}) {
+				return life.Catalog{Drivers: []life.Status{status}}, nil
+			},
+			setDesired: func(context.Context, life.Ref, life.Method, life.DesiredRevision) (life.DesiredView, error) {
+				return life.DesiredView{}, &life.Refusal{Code: life.RefusalUnavailable, Row: 3, Reason: "the driver host is not open"}
+			},
+		}}
+	}
+	return nil
 }
 
 type heatingTransportOptions struct {
