@@ -74,6 +74,13 @@ tests.
 prints the count per axis. It is run once, by hand, against the frozen candidate when the release's offline
 acceptance is closed; it is not part of the local gate.
 
+## OutBack release scope
+
+The existing SunSpec overlay is part of the 0.7 SunSpec path. Its composed acceptance evidence is tracked
+under `sunspec_inverter`. The `outback_power` row covers the dedicated OutBack provider and its qualification,
+scheduled for 0.8. The retained OutBack status tool has fixture coverage and is uncomposed in the production
+gateway. [Gateway issue #1467](https://github.com/Project-Helianthus/helianthus-gateway/issues/1467#issuecomment-6959979102)
+
 ## Known gaps among the named tests
 
 Cells that were named earlier and are `not_run` again, because the test at hand does not assert the cell:
@@ -93,11 +100,11 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 
 | Axis | Cells | `not_run` | `pass` | `not_applicable` | `not_in_0_7` |
 |---|---|---|---|---|---|
-| `family_surface` | 135 | 116 | 10 | 0 | 9 |
-| `family_graph` | 75 | 70 | 0 | 0 | 5 |
-| `family_condition` | 120 | 100 | 12 | 0 | 8 |
+| `family_surface` | 135 | 107 | 10 | 0 | 18 |
+| `family_graph` | 75 | 65 | 0 | 0 | 10 |
+| `family_condition` | 120 | 92 | 12 | 0 | 16 |
 | `graph_negative` | 7 | 7 | 0 | 0 | 0 |
-| total | 337 | 293 | 22 | 0 | 22 |
+| total | 337 | 271 | 22 | 0 | 44 |
 
 ### Families
 
@@ -116,7 +123,7 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | `growatt_bms_pcs_can` | Growatt battery management PCS link over CAN | `in_0_7` |
 | `growatt_bms_link_can` | Growatt battery management LINK link over CAN | `in_0_7` |
 | `tesla_wall_connector` | Tesla wall connector family | `in_0_7` |
-| `outback_power` | OutBack power system over Modbus TCP | `in_0_7` |
+| `outback_power` | OutBack power system via the dedicated Modbus TCP provider | `not_in_0_7` |
 | `gree_vrf_can` | Gree VRF over CAN, receive-only | `in_0_7` |
 
 ### Surfaces
@@ -173,7 +180,7 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | `growatt_bms_pcs_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `growatt_bms_link_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `tesla_wall_connector` | `not_run` | `not_run` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `outback_power` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `outback_power` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` |
 | `gree_vrf_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 
 ### Family x graph
@@ -193,7 +200,7 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | `growatt_bms_pcs_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `growatt_bms_link_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `tesla_wall_connector` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `outback_power` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `outback_power` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` |
 | `gree_vrf_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 
 ### Family x condition
@@ -213,7 +220,7 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | `growatt_bms_pcs_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `growatt_bms_link_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `tesla_wall_connector` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `outback_power` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `outback_power` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` |
 | `gree_vrf_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 
 ### Graph negatives
@@ -251,11 +258,25 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_surface growatt_bms_rs485 x semantic_mcp | `pass` | cmd/gateway TestComposedBatterySerialReads |  |  |
 | family_surface growatt_bms_rs485 x graphql | `pass` | cmd/gateway TestRecordedCurrentsAreTheDriverHostReplies |  |  |
 | family_surface tesla_wall_connector x graphql | `pass` | cmd/gateway TestRecordedCurrentsAreTheDriverHostReplies |  |  |
+| family_surface outback_power x native_mcp | `not_in_0_7` |  | Dedicated native MCP needs the 0.8 provider. The retained status tool has fixture coverage only. | helianthus-gateway#1467 |
+| family_surface outback_power x semantic_mcp | `not_in_0_7` |  | OutBack semantic MCP needs the 0.8 provider's qualified publication. | helianthus-gateway#1467 |
+| family_surface outback_power x graphql | `not_in_0_7` |  | OutBack GraphQL needs the 0.8 provider's qualified publication. | helianthus-gateway#1467 |
+| family_surface outback_power x portal | `not_in_0_7` |  | An OutBack Portal view needs the 0.8 provider's qualified publication. | helianthus-gateway#1467 |
+| family_surface outback_power x home_assistant | `not_in_0_7` |  | The OutBack Home Assistant contract needs the 0.8 provider's qualified publication. | helianthus-gateway#1467 |
+| family_surface outback_power x prometheus_semantic | `not_in_0_7` |  | OutBack semantic metrics need the 0.8 provider's qualified publication. | helianthus-gateway#1467 |
+| family_surface outback_power x prometheus_native | `not_in_0_7` |  | OutBack native metrics need native points from the 0.8 provider. | helianthus-gateway#1467 |
+| family_surface outback_power x eebus_output | `not_in_0_7` |  | An OutBack eeBUS binding needs qualified OutBack data from the 0.8 provider. | helianthus-gateway#1467 |
+| family_surface outback_power x matter_output | `not_in_0_7` |  | An OutBack Matter binding needs qualified OutBack data from the 0.8 provider. | helianthus-gateway#1467 |
 | family_graph huawei_energy_manager x resources | `not_in_0_7` |  | Semantic publication of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits acquisition; the composed instance publishes nothing. | helianthus-modbusreg#199 |
 | family_graph huawei_energy_manager x relations | `not_in_0_7` |  | Semantic publication of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits acquisition; the composed instance publishes nothing. | helianthus-modbusreg#199 |
 | family_graph huawei_energy_manager x plane_membership | `not_in_0_7` |  | Semantic publication of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits acquisition; the composed instance publishes nothing. | helianthus-modbusreg#199 |
 | family_graph huawei_energy_manager x lens_parity | `not_in_0_7` |  | Semantic publication of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits acquisition; the composed instance publishes nothing. | helianthus-modbusreg#199 |
 | family_graph huawei_energy_manager x target_reports | `not_in_0_7` |  | Semantic publication of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits acquisition; the composed instance publishes nothing. | helianthus-modbusreg#199 |
+| family_graph outback_power x resources | `not_in_0_7` |  | Canonical OutBack resources need 0.8 provider qualification. | helianthus-gateway#1467 |
+| family_graph outback_power x relations | `not_in_0_7` |  | OutBack relations need the 0.8 provider's qualified resource graph. | helianthus-gateway#1467 |
+| family_graph outback_power x plane_membership | `not_in_0_7` |  | OutBack plane membership needs the 0.8 provider's qualified resource graph. | helianthus-gateway#1467 |
+| family_graph outback_power x lens_parity | `not_in_0_7` |  | OutBack lens parity needs the 0.8 provider's graph publication. | helianthus-gateway#1467 |
+| family_graph outback_power x target_reports | `not_in_0_7` |  | OutBack target reports need the 0.8 provider's lens data. | helianthus-gateway#1467 |
 | family_condition ebus_vaillant x normal | `pass` | cmd/gateway TestPF02HostedRetainedRegisterReceipt |  |  |
 | family_condition ebus_heat_source_only x normal | `pass` | cmd/gateway TestPF02HostedRetainedRegisterReceipt |  |  |
 | family_condition sunspec_inverter x normal | `pass` | cmd/gateway TestHostPhotovoltaicReachesEveryConsumer |  |  |
@@ -276,4 +297,12 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_condition growatt_bms_rs485 x identity_conflict | `pass` | cmd/gateway TestComposedBatterySerialLifecycle |  |  |
 | family_condition growatt_bms_rs485 x cleanup | `pass` | cmd/gateway TestComposedBatterySerialLifecycle |  |  |
 | family_condition tesla_wall_connector x normal | `pass` | cmd/gateway TestRecordedCurrentsAreTheDriverHostReplies |  |  |
+| family_condition outback_power x normal | `not_in_0_7` |  | Normal OutBack acquisition needs the 0.8 provider. SunSpec coverage is tracked under sunspec_inverter. | helianthus-gateway#1467 |
+| family_condition outback_power x degraded | `not_in_0_7` |  | OutBack degraded acquisition needs the 0.8 provider. | helianthus-gateway#1467 |
+| family_condition outback_power x reset | `not_in_0_7` |  | OutBack reset behavior needs the 0.8 provider lifecycle. | helianthus-gateway#1467 |
+| family_condition outback_power x partial_failure | `not_in_0_7` |  | OutBack partial failure handling needs the 0.8 provider acquisition path. | helianthus-gateway#1467 |
+| family_condition outback_power x stale_generation | `not_in_0_7` |  | OutBack stale generation handling needs a generation of the 0.8 provider. | helianthus-gateway#1467 |
+| family_condition outback_power x identity_conflict | `not_in_0_7` |  | OutBack identity conflict handling needs the 0.8 provider's qualification path. | helianthus-gateway#1467 |
+| family_condition outback_power x unknown_capability | `not_in_0_7` |  | OutBack unknown capability handling needs the 0.8 provider's capability admission. | helianthus-gateway#1467 |
+| family_condition outback_power x cleanup | `not_in_0_7` |  | OutBack cleanup needs the 0.8 provider lifecycle. | helianthus-gateway#1467 |
 <!-- offline-acceptance-matrix:end -->
