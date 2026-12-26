@@ -287,7 +287,7 @@ fixtures in `cmd/gateway` cover this offline; they qualify no installation.
 ### Modbus start retry and failed-start succession
 
 A Modbus driver retries its own failed START in the driver host (see the
-[runtime/provider contract](runtime-driver-provider-contract-v1.md#automatic-start-retry-of-managed-modbus-drivers)).
+[runtime/provider contract](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/architecture/runtime-driver-provider-contract-v1.md#automatic-start-retry-of-managed-modbus-drivers)).
 A supervisor in the gateway shell re-issues the START of a managed Modbus
 driver only when it ends `FAILED`. It supervises every composed Modbus TCP instance (the v1
 `modbus.sunspec` instance and each v2 instance, of every endpoint family) and
