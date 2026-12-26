@@ -349,7 +349,7 @@ func (scenario plantLoggerScenario) open(t *testing.T, addresses map[string]stri
 	bindings, _ := h08OpenBindings(t, cfg, nil)
 	t.Cleanup(resetGatewayComposedSurfaces)
 	bindGatewayComposedSurfaces(bindings.host, nil)
-	_, builder, broadcast := composedSurfaceHTTPParts()
+	builder, broadcast := composedSurfaceHTTPParts()
 	providers, err := newHTTPControlPlaneProviders(cfg, builder, broadcast, nil, nil, nil, nil, nil,
 		gatewayBuildInfo{ReleaseVersion: "0.0.0-fixture"}, nil, &gatewayRuntimeControl{hub: newTestSemanticHub(t)})
 	if err != nil {
