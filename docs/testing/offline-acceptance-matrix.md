@@ -101,11 +101,11 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 
 | Axis | Cells | `not_run` | `pass` | `not_applicable` | `not_in_0_7` |
 |---|---|---|---|---|---|
-| `family_surface` | 135 | 107 | 10 | 0 | 18 |
+| `family_surface` | 135 | 104 | 13 | 0 | 18 |
 | `family_graph` | 75 | 65 | 0 | 0 | 10 |
-| `family_condition` | 120 | 92 | 12 | 0 | 16 |
+| `family_condition` | 120 | 85 | 19 | 0 | 16 |
 | `graph_negative` | 7 | 7 | 0 | 0 | 0 |
-| total | 337 | 271 | 22 | 0 | 44 |
+| total | 337 | 261 | 32 | 0 | 44 |
 
 ### Families
 
@@ -172,7 +172,7 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | `ebus_heat_source_only` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `pass` | `not_run` | `not_run` |
 | `eebus_energy_manager` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `sunspec_inverter` | `not_run` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `huawei_smartlogger` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `huawei_smartlogger` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `huawei_sdongle` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `huawei_energy_manager` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` |
 | `growatt_inverter_rtu` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
@@ -212,7 +212,7 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | `ebus_heat_source_only` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `eebus_energy_manager` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `sunspec_inverter` | `pass` | `not_run` | `not_run` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `huawei_smartlogger` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `huawei_smartlogger` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
 | `huawei_sdongle` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `huawei_energy_manager` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` |
 | `growatt_inverter_rtu` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
@@ -246,6 +246,9 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_surface ebus_heat_source_only x prometheus_native | `pass` | cmd/gateway TestNativePointScrapeManagedDriverClasses |  |  |
 | family_surface sunspec_inverter x semantic_mcp | `pass` | cmd/gateway TestHostPhotovoltaicReachesEveryConsumer |  |  |
 | family_surface sunspec_inverter x graphql | `pass` | cmd/gateway TestRecordedCurrentsAreTheDriverHostReplies |  |  |
+| family_surface huawei_smartlogger x native_mcp | `pass` | cmd/gateway TestComposedPlantLoggerReads |  |  |
+| family_surface huawei_smartlogger x semantic_mcp | `pass` | cmd/gateway TestComposedPlantLoggerReads |  |  |
+| family_surface huawei_smartlogger x graphql | `pass` | cmd/gateway TestComposedPlantLoggerReads |  |  |
 | family_surface huawei_energy_manager x native_mcp | `not_in_0_7` |  | Acquisition of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits it; the composed instance is never dialled and publishes nothing, so the cell cannot be exercised in the release. | helianthus-modbusreg#199 |
 | family_surface huawei_energy_manager x semantic_mcp | `not_in_0_7` |  | Semantic publication of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits acquisition; the composed instance publishes nothing. | helianthus-modbusreg#199 |
 | family_surface huawei_energy_manager x graphql | `not_in_0_7` |  | Acquisition of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits it; the composed instance is never dialled and publishes nothing, so the cell cannot be exercised in the release. | helianthus-modbusreg#199 |
@@ -282,6 +285,13 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_condition ebus_heat_source_only x normal | `pass` | cmd/gateway TestPF02HostedRetainedRegisterReceipt |  |  |
 | family_condition sunspec_inverter x normal | `pass` | cmd/gateway TestHostPhotovoltaicReachesEveryConsumer |  |  |
 | family_condition sunspec_inverter x partial_failure | `pass` | cmd/gateway TestH08DialFailureOnOneInstanceLeavesTheOtherRunning |  |  |
+| family_condition huawei_smartlogger x normal | `pass` | cmd/gateway TestComposedPlantLoggerReads |  |  |
+| family_condition huawei_smartlogger x degraded | `pass` | cmd/gateway TestComposedPlantLoggerReads |  |  |
+| family_condition huawei_smartlogger x reset | `pass` | cmd/gateway TestComposedPlantLoggerLifecycle |  |  |
+| family_condition huawei_smartlogger x partial_failure | `pass` | cmd/gateway TestComposedPlantLoggerLifecycle |  |  |
+| family_condition huawei_smartlogger x stale_generation | `pass` | cmd/gateway TestComposedPlantLoggerLifecycle |  |  |
+| family_condition huawei_smartlogger x identity_conflict | `pass` | cmd/gateway TestComposedPlantLoggerReads |  |  |
+| family_condition huawei_smartlogger x cleanup | `pass` | cmd/gateway TestComposedPlantLoggerLifecycle |  |  |
 | family_condition huawei_energy_manager x normal | `not_in_0_7` |  | Acquisition of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits it; the composed instance is never dialled and publishes nothing, so the cell cannot be exercised in the release. | helianthus-modbusreg#199 |
 | family_condition huawei_energy_manager x degraded | `not_in_0_7` |  | Acquisition of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits it; the composed instance is never dialled and publishes nothing, so the cell cannot be exercised in the release. | helianthus-modbusreg#199 |
 | family_condition huawei_energy_manager x reset | `not_in_0_7` |  | Acquisition of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits it; the composed instance is never dialled and publishes nothing, so the cell cannot be exercised in the release. | helianthus-modbusreg#199 |

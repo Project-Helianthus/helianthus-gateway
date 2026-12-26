@@ -430,20 +430,20 @@
       },
       "huawei_smartlogger": {
         "native_mcp": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPlantLoggerReads",
           "reason": null,
           "issue": null
         },
         "semantic_mcp": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPlantLoggerReads",
           "reason": null,
           "issue": null
         },
         "graphql": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPlantLoggerReads",
           "reason": null,
           "issue": null
         },
@@ -1730,38 +1730,38 @@
       },
       "huawei_smartlogger": {
         "normal": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPlantLoggerReads",
           "reason": null,
           "issue": null
         },
         "degraded": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPlantLoggerReads",
           "reason": null,
           "issue": null
         },
         "reset": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPlantLoggerLifecycle",
           "reason": null,
           "issue": null
         },
         "partial_failure": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPlantLoggerLifecycle",
           "reason": null,
           "issue": null
         },
         "stale_generation": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPlantLoggerLifecycle",
           "reason": null,
           "issue": null
         },
         "identity_conflict": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPlantLoggerReads",
           "reason": null,
           "issue": null
         },
@@ -1772,8 +1772,8 @@
           "issue": null
         },
         "cleanup": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPlantLoggerLifecycle",
           "reason": null,
           "issue": null
         }
