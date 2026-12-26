@@ -55,6 +55,8 @@ type gatewayPortalConfigRuntime struct {
 	selected map[runtimecontrol.DriverID]bool
 	// savedOutput is the output selection of the loaded record.
 	savedOutput bool
+	// adapterAddressUnset reports that no adapter address is set.
+	adapterAddressUnset bool
 
 	primaryInstance *driverInstanceView
 	// peerInstance reads the peer instance, which the host owns.
@@ -84,7 +86,7 @@ func openGatewayPortalConfigRuntime(cfg ebusgateway.Config) *gatewayPortalConfig
 	for _, id := range portalConfigDriverIDs {
 		seed = append(seed, portalconfig.Driver{ID: string(id), Enabled: portalConfigHostEnabled(cfg, id)})
 	}
-	runtime := &gatewayPortalConfigRuntime{applied: map[runtimecontrol.DriverID]portalConfigApplication{}}
+	runtime := &gatewayPortalConfigRuntime{applied: map[runtimecontrol.DriverID]portalConfigApplication{}, adapterAddressUnset: cfg.HeatingAdapterUnset}
 	runtime.store, runtime.loadErr = openGatewayPortalConfigDrivers(cfg, seed)
 	if runtime.loadErr == nil {
 		record, err := runtime.store.Read()
@@ -375,6 +377,10 @@ func (r *gatewayPortalConfigRuntime) driverStates(record *portalconfig.Record, r
 			desired := record.Drivers[i].Enabled
 			state.Desired = &desired
 			state.Status, state.Reason = r.selectionStatus(id, desired, record.Revision != "0", status, observed)
+		}
+		// The saved selection stays as it is; no address means no start.
+		if id == primaryHeatingDriverID && r.adapterAddressUnset {
+			state.Status, state.Reason = "disabled", portalReasonAddressNotSet
 		}
 		states = append(states, state)
 	}

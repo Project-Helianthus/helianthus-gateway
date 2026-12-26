@@ -1,0 +1,74 @@
+{
+  "replay": "testdata/huawei/smartlogger_replay.json",
+  "args": [
+    "-modbus-tcp-endpoints-file"
+  ],
+  "document": {
+    "contract": "helianthus.modbus-tcp-endpoints.v2",
+    "endpoints": [
+      {
+        "label": "sibling",
+        "family": "huawei.smartlogger",
+        "endpoint": "tcp://sibling.example.invalid:502",
+        "dial_timeout": "1s",
+        "units": [
+          1
+        ],
+        "pacing": {
+          "gap_ms": 850,
+          "cycle_s": 60,
+          "backoff_floor_s": 60,
+          "backoff_ceiling_s": 60
+        }
+      },
+      {
+        "label": "array",
+        "family": "huawei.smartlogger",
+        "endpoint": "tcp://array.example.invalid:502",
+        "dial_timeout": "1s",
+        "units": [
+          1,
+          2
+        ],
+        "pacing": {
+          "gap_ms": 850,
+          "cycle_s": 60,
+          "backoff_floor_s": 60,
+          "backoff_ceiling_s": 60
+        }
+      },
+      {
+        "label": "recovery",
+        "family": "huawei.smartlogger",
+        "endpoint": "tcp://recovery.example.invalid:502",
+        "dial_timeout": "1s",
+        "units": [
+          1
+        ],
+        "pacing": {
+          "gap_ms": 850,
+          "cycle_s": 60,
+          "backoff_floor_s": 60,
+          "backoff_ceiling_s": 60
+        }
+      }
+    ]
+  },
+  "instance_ids": {
+    "array": "modbus.huawei.smartlogger.array",
+    "sibling": "modbus.huawei.smartlogger.sibling",
+    "recovery": "modbus.huawei.smartlogger.recovery"
+  },
+  "short_listing": [
+    {"request": [43, 14, 3, 135], "reply": [43, 14, 3, 3, 255, 136, 13, 135, 1, 4]},
+    {"request": [43, 14, 3, 139], "source": [43, 14, 3, 145], "replace": [{"offset": 4, "value": 0}, {"offset": 5, "value": 0}, {"offset": 7, "value": 139}]}
+  ],
+  "family": "huawei.smartlogger",
+  "source_protocol": "modbus.huawei",
+  "responses": {
+    "degraded": {"unit": 2, "request": [3, 125, 106, 0, 14], "reply": [131, 3]},
+    "identity_conflict": {"unit": 2, "request": [3, 117, 48, 0, 15], "reply": [3, 30, 88, 85, 78, 50, 48, 48, 48, 45, 53, 48, 75, 84, 76, 45, 77, 51, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]},
+    "successor": {"unit": 1, "request": [3, 125, 106, 0, 14], "reply": [3, 28, 0, 65, 156, 224, 0, 65, 101, 18, 0, 0, 0, 0, 0, 0, 0, 116, 0, 0, 0, 228, 0, 0, 0, 0, 0, 0, 0, 0]},
+    "retired": {"unit": 1, "request": [3, 125, 106, 0, 14], "reply": [3, 28, 0, 67, 35, 128, 0, 65, 101, 18, 0, 0, 0, 0, 0, 0, 0, 116, 0, 0, 0, 228, 0, 0, 0, 0, 0, 0, 0, 0]}
+  }
+}
