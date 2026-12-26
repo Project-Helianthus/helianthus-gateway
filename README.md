@@ -233,10 +233,21 @@ not exist yet. Serial devices are supported on Linux and macOS.
 | `-instance-guid` | _empty_ | lowercase UUIDv4 published via GraphQL and Zeroconf |
 | `-mdns` | `true` | set `false` outside trusted LAN |
 
-A device that no profile knows is recorded for a report through the eBUS driver,
-not through a gateway option: the `record_device` method of
-[`helianthus-ebusreg`](https://github.com/Project-Helianthus/helianthus-ebusreg).
-The gateway stores and uploads no record.
+### Unknown-device reports
+
+When the running gateway exposes bus observability, read the retained
+identification exchanges through its MCP endpoint:
+
+```bash
+curl -fsS http://127.0.0.1:8080/mcp \
+  -H 'content-type: application/json' \
+  --data '{"jsonrpc":"2.0","id":"device-report","method":"tools/call","params":{"name":"ebus_v1_bus_identification_evidence_list","arguments":{}}}'
+```
+
+The JSON payload in `result.content[0].text` contains `data.items`. Find the
+device address there and save its `request_hex` and `response_hex` for the
+report. The call reads identification exchanges already held in memory.
+Full device dump recording and upload are unavailable in this build.
 
 ## Validation Commands
 
