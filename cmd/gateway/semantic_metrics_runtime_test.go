@@ -445,15 +445,15 @@ func m38AssertTransport(t *testing.T, body string) {
 
 func TestM38ScrapeRouteServesTransportAndSemanticInventory(t *testing.T) {
 	f := m38Setup(t)
-	gateway := &ebusgateway.Gateway{Registry: registry.NewDeviceRegistry(nil)}
-	query, snapshot, subscription, server, err := newHTTPControlPlaneSemanticHandlers(graphql.NewBuilder(gateway.Registry, nil), graphql.NewBroadcastHub(nil), f.provider)
+	reg := registry.NewDeviceRegistry(nil)
+	query, snapshot, subscription, server, err := newHTTPControlPlaneSemanticHandlers(graphql.NewBuilder(reg, nil), graphql.NewBroadcastHub(nil), f.provider)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := ebusgateway.DefaultConfig()
 	plan := newHTTPControlPlaneRoutePlan(cfg, true)
 	mux := http.NewServeMux()
-	registerHTTPControlPlaneCoreRoutes(mux, plan, t.TempDir(), newGatewayMetricsHandler(f.store, f.metrics(t)), query, snapshot, subscription, server)
+	registerHTTPControlPlaneCoreRoutes(mux, plan, newGatewayMetricsHandler(f.store, f.metrics(t)), query, snapshot, subscription, server)
 
 	transportResponse, transportBody := m38Serve(t, f.store.MetricsHandler(), httptest.NewRequest(http.MethodGet, plan.metricsPath, nil))
 	response, body := m38Serve(t, mux, httptest.NewRequest(http.MethodGet, plan.metricsPath, nil))
@@ -896,10 +896,10 @@ func TestM38StartHTTPServerSharesProviderWithScrapeRoute(t *testing.T) {
 		t.Fatal("Portal must consume the delegated shared provider")
 	}
 	routes := callerCalls["registerHTTPControlPlaneCoreRoutes"]
-	if len(routes) != 1 || len(routes[0].Args) < 4 || callName(routes[0].Args[3]) != "newGatewayMetricsHandler" {
+	if len(routes) != 1 || len(routes[0].Args) < 3 || callName(routes[0].Args[2]) != "newGatewayMetricsHandler" {
 		t.Fatal("the core routes must mount the composed scrape handler")
 	}
-	handler := routes[0].Args[3].(*ast.CallExpr)
+	handler := routes[0].Args[2].(*ast.CallExpr)
 	if len(handler.Args) != 2 || ident(handler.Args[0]) != "busObservability" || ident(handler.Args[1]) != metrics {
 		t.Fatal("the scrape handler must compose the bus store with the shared semantic runtime")
 	}
@@ -914,13 +914,13 @@ func TestM38NilStoreComposesWithoutMetricsRoute(t *testing.T) {
 	if plan.metricsPath != "" {
 		t.Fatalf("metrics path = %q without bus observability; want none", plan.metricsPath)
 	}
-	gateway := &ebusgateway.Gateway{Registry: registry.NewDeviceRegistry(nil)}
-	query, snapshot, subscription, server, err := newHTTPControlPlaneSemanticHandlers(graphql.NewBuilder(gateway.Registry, nil), graphql.NewBroadcastHub(nil), f.provider)
+	reg := registry.NewDeviceRegistry(nil)
+	query, snapshot, subscription, server, err := newHTTPControlPlaneSemanticHandlers(graphql.NewBuilder(reg, nil), graphql.NewBroadcastHub(nil), f.provider)
 	if err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	registerHTTPControlPlaneCoreRoutes(mux, plan, t.TempDir(), newGatewayMetricsHandler(nil, f.metrics(t)), query, snapshot, subscription, server)
+	registerHTTPControlPlaneCoreRoutes(mux, plan, newGatewayMetricsHandler(nil, f.metrics(t)), query, snapshot, subscription, server)
 }
 
 // m38UnitLabels is the expected unit label of each registry unit that has one.
