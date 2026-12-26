@@ -75,7 +75,6 @@ func startGatewayChild(t *testing.T, dir string, args ...string) *gatewayChild {
 		"-runtime-state-path", filepath.Join(dir, "runtime_state.json"),
 		"-portal-config-root", dir,
 		"-semantic-cache-path", filepath.Join(dir, "semantic_cache.json"),
-		"-dump-output-dir", filepath.Join(dir, "dumps"),
 	}, args...)
 	raw, err := json.Marshal(argv)
 	if err != nil {
