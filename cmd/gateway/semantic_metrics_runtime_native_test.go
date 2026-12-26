@@ -271,29 +271,35 @@ func TestNativePointScrapeRequiresDeclaredFreshQuantity(t *testing.T) {
 }
 
 func TestNativePointScrapeManagedDriverClasses(t *testing.T) {
+	// Only the controller-capable gateway publishes the window, so it runs first.
+	var window time.Duration
+	published := func(t *testing.T) time.Duration {
+		t.Helper()
+		if window == 0 {
+			t.Run("published-window", func(t *testing.T) {
+				ctx, client, _, _ := startManagedNativeGateway(t, true)
+				window = publishedNativeWindow(t, ctx, client)
+			})
+		}
+		if window == 0 {
+			t.Fatal("no published freshness window")
+		}
+		return window
+	}
 	for _, scope := range []struct {
 		name           string
 		withController bool
 	}{
-		{"boiler-only", false},
 		{"controller-capable", true},
+		{"boiler-only", false},
 	} {
 		t.Run(scope.name, func(t *testing.T) {
-			wire := &pf02Wire{
-				connectedBarrierWire: connectedBarrierWire{connectedCountingWire: newConnectedPublicationWire()},
-				flight:               &pf02Flight{entered: make(chan struct{}), release: make(chan struct{})},
+			// A nested gateway has to stop before this case starts its own.
+			if !scope.withController {
+				published(t)
 			}
-			if scope.withController {
-				const cylinderLoadingOffset = 0x0029
-				const cylinderLoadingStartHysteresis = 0x0027
-				wire.site.local(0, 0, cylinderLoadingOffset, siteF32(5))
-				wire.site.local(0, 0, cylinderLoadingStartHysteresis, siteF32(math.NaN()))
-			} else {
-				clear(wire.site.b524)
-			}
-
 			started := time.Now()
-			ctx, client, before := pf02StartGateway(t, wire, scope.withController)
+			ctx, client, wire, before := startManagedNativeGateway(t, scope.withController)
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://pf02.invalid/metrics", nil)
 			if err != nil {
 				t.Fatal(err)
@@ -315,13 +321,9 @@ func TestNativePointScrapeManagedDriverClasses(t *testing.T) {
 				t.Fatalf("scrape changed transport activity from %+v to %+v", before, after)
 			}
 
-			want := map[string]string{}
+			var want []managedNativePoint
 			add := func(device, index, point, family, value string) {
-				labels := fmt.Sprintf(`{device=%q,driver_instance="primary",%spoint=%q,protocol=%q,unit=`, device, index, point, fixtureNativeProtocol)
-				want[`helianthus_native_point_age`+labels+`"seconds"}`] = ""
-				if value != "" {
-					want["helianthus_native_"+family+labels+`"kelvin"}`] = value
-				}
+				want = append(want, newManagedNativePoint(device, index, point, family, value))
 			}
 			add("boiler", "", "flow_temperature", "temperature", "313.15")
 			if scope.withController {
@@ -331,14 +333,138 @@ func TestNativePointScrapeManagedDriverClasses(t *testing.T) {
 				add("controller", "", "cylinder_loading_offset", "temperature_difference", "5")
 				add("controller", "", "cylinder_loading_start_hysteresis", "", "")
 			}
-			checkManagedNativeSamples(t, string(data), want, time.Since(started))
+			maxAge := time.Since(started)
+			if scope.withController && window == 0 {
+				window = publishedNativeWindow(t, ctx, client)
+			}
+			for _, problem := range checkManagedNativeSamples(string(data), want, published(t), maxAge) {
+				t.Error(problem)
+			}
 			t.Log("managed scrape completed with zero additional arbitrations or symbols after the bus drained")
 		})
 	}
+	t.Run("sweep-longer-than-window", func(t *testing.T) {
+		testNativePointScrapeSweepLongerThanWindow(t, published(t))
+	})
 }
 
-func checkManagedNativeSamples(t *testing.T, body string, want map[string]string, maxAge time.Duration) {
+func startManagedNativeGateway(t *testing.T, withController bool) (context.Context, *http.Client, *pf02Wire, pf02WireActivity) {
 	t.Helper()
+	wire := &pf02Wire{
+		connectedBarrierWire: connectedBarrierWire{connectedCountingWire: newConnectedPublicationWire()},
+		flight:               &pf02Flight{entered: make(chan struct{}), release: make(chan struct{})},
+	}
+	if withController {
+		const cylinderLoadingOffset = 0x0029
+		const cylinderLoadingStartHysteresis = 0x0027
+		wire.site.local(0, 0, cylinderLoadingOffset, siteF32(5))
+		wire.site.local(0, 0, cylinderLoadingStartHysteresis, siteF32(math.NaN()))
+	} else {
+		clear(wire.site.b524)
+	}
+	ctx, client, before := pf02StartGateway(t, wire, withController)
+	return ctx, client, wire, before
+}
+
+// The published values are what a sweep longer than the window leaves behind:
+// the first point was read one window before the scrape, the second just inside it.
+func testNativePointScrapeSweepLongerThanWindow(t *testing.T, window time.Duration) {
+	aged := func(age time.Duration) *semreg.Uint64 {
+		value := semreg.Uint64(strconv.FormatInt(int64(age), 10))
+		return &value
+	}
+	runtimeTree := namespaceFixture(t, []namespacePublished{
+		{namespace: "family.metrics", instance: "primary", kind: "boiler", point: "flow_temperature", schema: "ebusreg.retained_point.temperature", unit: "unit.kelvin", encoded: "313.15", freshness: semreg.FreshnessStale, age: aged(window)},
+		{namespace: "family.metrics", instance: "primary", kind: "controller", point: "cylinder_loading_offset", schema: "ebusreg.retained_point.temperature_difference", unit: "unit.kelvin", encoded: "5", freshness: semreg.FreshnessFresh, age: aged(window - time.Nanosecond)},
+	})
+	metrics, err := newGatewaySemanticMetrics(nil, gatewaySemanticMetricRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	metrics.tree = runtimeTree
+	body := m38Scrape(t, newGatewayMetricsHandler(newSyntheticHostStore(ebusgateway.DefaultConfig()), metrics))
+	want := []managedNativePoint{
+		newManagedNativePoint("boiler", "", "flow_temperature", "temperature", "313.15"),
+		newManagedNativePoint("controller", "", "cylinder_loading_offset", "temperature_difference", "5"),
+	}
+	for _, problem := range checkManagedNativeSamples(body, want, window, window) {
+		t.Error(problem)
+	}
+}
+
+// managedNativePoint is one point the scrape must account for. An empty value
+// means the point has no number to publish, so only its age may appear.
+type managedNativePoint struct {
+	ageSeries, valueSeries, value string
+}
+
+func newManagedNativePoint(device, index, point, family, value string) managedNativePoint {
+	labels := fmt.Sprintf(`{device=%q,driver_instance="primary",%spoint=%q,protocol=%q,unit=`, device, index, point, fixtureNativeProtocol)
+	return managedNativePoint{
+		ageSeries:   `helianthus_native_point_age` + labels + `"seconds"}`,
+		valueSeries: "helianthus_native_" + family + labels + `"kelvin"}`,
+		value:       value,
+	}
+}
+
+// publishedNativeWindow reads the freshness window from the flow temperature
+// facts the running gateway publishes. The retained points state none of their
+// own; the points these tests expect are read in the same fast-changing class.
+func publishedNativeWindow(t *testing.T, ctx context.Context, client *http.Client) time.Duration {
+	t.Helper()
+	var list struct {
+		Members []struct {
+			AssetID string `json:"asset_id"`
+		} `json:"members"`
+	}
+	if err := pf02CallTool(ctx, client, "semantic_v1_resources_list", map[string]any{"page_size": 100}, &list); err != nil {
+		t.Fatal(err)
+	}
+	windows := map[time.Duration]bool{}
+	var collect func(any)
+	collect = func(node any) {
+		switch node := node.(type) {
+		case []any:
+			for _, child := range node {
+				collect(child)
+			}
+		case map[string]any:
+			policy, _ := node["freshness_policy"].(map[string]any)
+			id, _ := policy["policy_id"].(string)
+			if strings.HasPrefix(id, "ebusreg.freshness.") && strings.HasSuffix(id, ".flow_temperature") {
+				text, _ := policy["fresh_for_ns"].(string)
+				nanoseconds, err := strconv.ParseInt(text, 10, 64)
+				if err != nil || nanoseconds <= 0 {
+					t.Fatalf("policy %s has window %q", id, text)
+				}
+				windows[time.Duration(nanoseconds)] = true
+			}
+			for _, child := range node {
+				collect(child)
+			}
+		}
+	}
+	for _, member := range list.Members {
+		var snapshot any
+		if err := pf02CallTool(ctx, client, "semantic_v1_snapshot_get", map[string]any{"asset_ids": []string{member.AssetID}}, &snapshot); err != nil {
+			t.Fatal(err)
+		}
+		collect(snapshot)
+	}
+	if len(windows) != 1 {
+		t.Fatalf("flow temperature freshness windows %v, want one", windows)
+	}
+	for window := range windows {
+		return window
+	}
+	return 0
+}
+
+// checkManagedNativeSamples reads the age of each point first. A point younger
+// than the window must have its exact value; an older one must have none.
+func checkManagedNativeSamples(body string, want []managedNativePoint, window, maxAge time.Duration) []string {
+	var problems []string
+	samples := map[string]string{}
 	for _, line := range strings.Split(body, "\n") {
 		if !strings.HasPrefix(line, "helianthus_native_") {
 			continue
@@ -352,22 +478,37 @@ func checkManagedNativeSamples(t *testing.T, body string, want map[string]string
 			continue
 		}
 		series, sample, _ := strings.Cut(line, " ")
-		value, ok := want[series]
+		if _, duplicate := samples[series]; duplicate {
+			problems = append(problems, fmt.Sprintf("duplicate native sample %q", line))
+		}
+		samples[series] = sample
+	}
+	for _, point := range want {
+		sample, ok := samples[point.ageSeries]
+		delete(samples, point.ageSeries)
 		if !ok {
-			t.Errorf("unexpected or duplicate native sample %q", line)
+			problems = append(problems, fmt.Sprintf("missing native sample %q", point.ageSeries))
 			continue
 		}
-		delete(want, series)
-		if value == "" {
-			age, err := strconv.ParseFloat(sample, 64)
-			if err != nil || math.IsNaN(age) || age < 0 || age > maxAge.Seconds() {
-				t.Errorf("invalid held age %q", line)
-			}
-		} else if sample != value {
-			t.Errorf("sample %q = %q, want %q", series, sample, value)
+		age, err := strconv.ParseFloat(sample, 64)
+		if err != nil || math.IsNaN(age) || age < 0 || age > maxAge.Seconds() {
+			problems = append(problems, fmt.Sprintf("invalid held age %q of %q", sample, point.ageSeries))
+			continue
+		}
+		if point.value == "" || age >= window.Seconds() {
+			// A value sample left here is reported as unexpected below.
+			continue
+		}
+		got, ok := samples[point.valueSeries]
+		delete(samples, point.valueSeries)
+		if !ok {
+			problems = append(problems, fmt.Sprintf("missing native sample %q at age %gs", point.valueSeries, age))
+		} else if got != point.value {
+			problems = append(problems, fmt.Sprintf("sample %q = %q, want %q", point.valueSeries, got, point.value))
 		}
 	}
-	for series := range want {
-		t.Errorf("missing native sample %q", series)
+	for series, sample := range samples {
+		problems = append(problems, fmt.Sprintf("unexpected native sample %q with value %q", series, sample))
 	}
+	return problems
 }

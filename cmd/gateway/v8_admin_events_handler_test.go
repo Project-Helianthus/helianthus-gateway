@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"expvar"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -264,13 +267,13 @@ func TestAdapterDiagnosticsWiringReadsPlannedInstance(t *testing.T) {
 	t.Cleanup(func() { activeHeatingFactory = previousFactory })
 	plans, err := factory.Plan(driver.Config{
 		Instance: heatingInstanceKey, Enabled: true,
-		Transport: []byte(`{"protocol":"tcp-plain"}`),
+		Transport: []byte(`{"protocol":"adapter-direct","address":"127.0.0.1:9"}`),
 		Options:   []byte(`{"scan":false}`),
 	})
 	if err != nil || len(plans) != 1 {
 		t.Fatalf("plan = %v, %v", plans, err)
 	}
-	store := newSyntheticHostStore(gatewaycore.DefaultConfig())
+	store := newOwnedHeatingObservability(gatewaycore.DefaultConfig(), factory)
 	wireAdaptermuxDiagnosticProviders(store, heatingInstanceKey)
 	wireV8RolloutObservability(store, heatingInstanceKey)
 	if got := expvar.Get("helianthus_v8_shadow_would_have_dropped_total").String(); got != "0" {
@@ -281,6 +284,80 @@ func TestAdapterDiagnosticsWiringReadsPlannedInstance(t *testing.T) {
 	}
 	if got := fetchDiagnosticsAdminEvents(t, "?peek=true", "private, max-age=1"); len(got.Events) != 0 || got.Dropped != 0 {
 		t.Fatalf("planned key admin response: %+v", got)
+	}
+	// Every line of the driver's text is served, and its six bus families are
+	// there with nothing counted.
+	native, err := factory.BusMetrics(heatingInstanceKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertOwnedMetricLines(t, readGatewayMetrics(store), native)
+	assertAdapterBusSamples(t, store, native, map[string][]string{
+		"_session_discontinuities_total": {`{session="gateway"} 0`, `{session="passive"} 0`},
+		"_upstream_reconnects_total":     {" 0"},
+		"_contended_selections_total":    {`{winner="external"} 0`, `{winner="gateway"} 0`},
+		"_retained_bids_total":           {`{result="granted"} 0`, `{result="not_granted"} 0`},
+		"_start_handoffs_total":          nil,
+		"_responder_events_total": {
+			`{event="competing"} 0`, `{event="late"} 0`, `{event="nack"} 0`, `{event="retransmit"} 0`,
+			`{event="stage_discard"} 0`, `{event="stale"} 0`, `{event="window_send"} 0`,
+		},
+	})
+}
+
+func readGatewayMetrics(store *gatewaycore.BusObservabilityStore) string {
+	recorder := httptest.NewRecorder()
+	newGatewayMetricsHandler(store, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	return recorder.Body.String()
+}
+
+// assertAdapterBusSamples reads /metrics and requires, for each family, the
+// HELP and TYPE lines of the driver's text and exactly the given samples,
+// written without the name. The exact name is the one of the metrics inventory
+// that ends as given, not one taken from the text under test.
+func assertAdapterBusSamples(t *testing.T, store *gatewaycore.BusObservabilityStore, driverText string, want map[string][]string) {
+	t.Helper()
+	exposition := readGatewayMetrics(store)
+	raw, err := os.ReadFile("../../docs/metrics-inventory.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inventory struct {
+		Families []struct{ Name string } `json:"families"`
+	}
+	if err := json.Unmarshal(raw, &inventory); err != nil {
+		t.Fatal(err)
+	}
+	for suffix, samples := range want {
+		var names, help []string
+		for _, family := range inventory.Families {
+			if strings.HasSuffix(family.Name, suffix) {
+				names = append(names, family.Name)
+			}
+		}
+		if len(names) != 1 {
+			t.Errorf("inventory lists %q for %q, want one family", names, suffix)
+			continue
+		}
+		name := names[0]
+		for _, line := range strings.Split(driverText, "\n") {
+			if strings.HasPrefix(line, "# HELP "+name+" ") {
+				help = append(help, line)
+			}
+		}
+		if len(help) != 1 || strings.Count(exposition, help[0]+"\n") != 1 ||
+			strings.Count(exposition, "# TYPE "+name+" counter\n") != 1 {
+			t.Errorf("%s: HELP or TYPE line missing", name)
+		}
+		var got []string
+		for _, line := range strings.Split(exposition, "\n") {
+			if rest, ok := strings.CutPrefix(line, name); ok {
+				got = append(got, rest)
+			}
+		}
+		if !slices.Equal(got, samples) {
+			t.Errorf("%s samples = %q, want %q", name, got, samples)
+		}
 	}
 }
 
@@ -361,6 +438,46 @@ func TestOwnedAdapterDiagnosticsThroughHostReplacement(t *testing.T) {
 			t.Errorf("expvar shadow total = %s, want %d", got, shadow)
 		}
 		t.Logf("gateway metrics: reset=%d shadow=%d", resets, shadow)
+	}
+	// checkBusTotals compares /metrics with the totals the driver reports now.
+	checkBusTotals := func() (sessions map[string]uint64, reconnects, handoffs31 uint64) {
+		t.Helper()
+		diagnostics, err := factory.AdapterDiagnostics(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		totals := diagnostics.CumulativeActiveTxnSnapshot()
+		native, err := factory.BusMetrics(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		samples := func(label string, counts map[string]uint64) []string {
+			var out []string
+			for _, value := range slices.Sorted(maps.Keys(counts)) {
+				out = append(out, fmt.Sprintf(`{%s="%s"} %d`, label, value, counts[value]))
+			}
+			return out
+		}
+		// The two fixed sessions have a sample before anything is counted.
+		delivered := map[string]uint64{"gateway": 0, "passive": 0}
+		maps.Copy(delivered, totals.SessionDiscontinuities)
+		handoffs := make(map[string]uint64, len(totals.StartHandoffs))
+		for initiator, count := range totals.StartHandoffs {
+			handoffs[fmt.Sprintf("0x%02x", initiator)] = count
+		}
+		assertAdapterBusSamples(t, store, native, map[string][]string{
+			"_session_discontinuities_total": samples("session", delivered),
+			"_upstream_reconnects_total":     {fmt.Sprintf(" %d", totals.UpstreamReconnects)},
+			"_contended_selections_total":    samples("winner", totals.ContendedSelections),
+			"_retained_bids_total":           samples("result", totals.RetainedBids),
+			"_start_handoffs_total":          samples("initiator", handoffs),
+			"_responder_events_total":        samples("event", totals.ResponderEvents),
+		})
+		return delivered, totals.UpstreamReconnects, totals.StartHandoffs[49]
+	}
+	if before, _, _ := checkBusTotals(); before["gateway"] != 0 ||
+		!strings.Contains(store.RenderPrometheus(), "_session_discontinuities_total{session=\"gateway\"} 0\n") {
+		t.Errorf("session without a discontinuity: %v", before)
 	}
 	checkEvents := func(count int, earliest time.Time) v8AdminEventsResponse {
 		t.Helper()
@@ -467,12 +584,36 @@ func TestOwnedAdapterDiagnosticsThroughHostReplacement(t *testing.T) {
 	}
 	checkTotals(1, 301)
 	// Request the new generation's events before its first metrics scrape.
-	nextEvents := emitShadow(exercise(2), 2)
+	secondSession := exercise(2)
+	nextEvents := emitShadow(secondSession, 2)
 	if drained := fetchDiagnosticsAdminEvents(t, "", drainCache); !reflect.DeepEqual(drained, nextEvents) {
 		t.Fatal("replacement drain differed from peek")
 	}
 	checkEvents(0, time.Time{})
 	checkTotals(2, 303)
+	// The adapter connection is lost and the replacement generation connects
+	// again. The fixture's construction signals are drained to make room.
+	for len(step.ready) > 0 {
+		<-step.ready
+	}
+	if err := secondSession.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	diagnostics, err := factory.AdapterDiagnostics(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(scriptBound); diagnostics.CumulativeActiveTxnSnapshot().UpstreamReconnects == 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("driver counted no reconnect")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	boundaries, reconnects, handoffs := checkBusTotals()
+	if boundaries["gateway"] == 0 || reconnects == 0 || handoffs == 0 {
+		t.Errorf("replaced generation reported no bus totals: sessions=%v reconnects=%d handoffs=%d", boundaries, reconnects, handoffs)
+	}
+	t.Logf("bus totals: sessions=%v reconnects=%d handoffs=%d", boundaries, reconnects, handoffs)
 }
 
 type diagnosticsScriptedSession struct {

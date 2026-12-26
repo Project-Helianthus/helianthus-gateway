@@ -5,11 +5,11 @@ go 1.27.4
 require (
 	github.com/Project-Helianthus/helianthus-canbusreg v0.0.0-20261223041636-789f0962f466
 	github.com/Project-Helianthus/helianthus-ebusgo v0.5.1-0.20261223045851-748934c9cba3
-	github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261223100416-087c3e21af94
+	github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261223152914-965b7cd3691d
 	github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261222235014-45bf2390971f
 	github.com/Project-Helianthus/helianthus-matterreg v0.0.0-20261203223924-f1f4fa0e0470
 	github.com/Project-Helianthus/helianthus-modbusreg v0.6.8-0.20261222183154-30cfc9a6a89f
-	github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261223000553-bd7bb194ad43
+	github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261223054555-6d0cb51370cb
 	github.com/gorilla/websocket v1.5.3
 	github.com/grandcat/zeroconf v1.0.0
 	github.com/graphql-go/graphql v0.8.1

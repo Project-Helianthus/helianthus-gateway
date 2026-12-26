@@ -82,150 +82,204 @@
       "type": "counter"
     },
     {
-      "enablement": "Adaptermux diagnostic provider is non-nil.",
+      "enablement": "The metrics read of the driver instance succeeds on an adapter-direct transport.",
       "labels": [],
       "name": "ebus_adaptermux_active_arbitration_held",
-      "omission": "Entire family omitted without provider; scalar counters include zero; transaction endings include present reason entries only.",
+      "omission": "Family omitted on another transport or without a planned instance; a planned instance that is not running keeps it. The one sample is present, also with 0.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Bound only when the active classifier implements the diagnostic snapshot seam.",
-      "source": "bus_observability_store.go",
-      "source_guards": [
-        "adapter != nil"
-      ],
+      "production": "Adapter renderer behind the driver instance; totals stay across stop and replacement.",
+      "source": "helianthus-ebusreg/driver/ebus_adapter_metrics.go",
+      "source_guards": [],
       "type": "gauge"
     },
     {
-      "enablement": "Adaptermux diagnostic provider is non-nil.",
+      "enablement": "The metrics read of the driver instance succeeds on an adapter-direct transport.",
+      "labels": [
+        "winner"
+      ],
+      "name": "ebus_adaptermux_contended_selections_total",
+      "omission": "Family omitted on another transport or without a planned instance; a planned instance that is not running keeps it. Both sides have a sample, also with 0.",
+      "owner_page": "docs/observability/semantic-prometheus-coverage.md",
+      "production": "Adapter renderer behind the driver instance; totals stay across stop and replacement.",
+      "source": "helianthus-ebusreg/driver/ebus_adapter_metrics.go",
+      "source_guards": [],
+      "type": "counter"
+    },
+    {
+      "enablement": "The metrics read of the driver instance succeeds on an adapter-direct transport.",
       "labels": [
         "step"
       ],
       "name": "ebus_adaptermux_escape_pair_verify_failures_total",
-      "omission": "Entire family omitted without provider; scalar counters include zero; transaction endings include present reason entries only.",
+      "omission": "Family omitted on another transport or without a planned instance; a planned instance that is not running keeps it. Both steps have a sample, also with 0.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Bound only when the active classifier implements the diagnostic snapshot seam.",
-      "source": "bus_observability_store.go",
-      "source_guards": [
-        "adapter != nil"
-      ],
+      "production": "Adapter renderer behind the driver instance; totals stay across stop and replacement.",
+      "source": "helianthus-ebusreg/driver/ebus_adapter_metrics.go",
+      "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Adaptermux diagnostic provider is non-nil.",
+      "enablement": "The metrics read of the driver instance succeeds on an adapter-direct transport.",
       "labels": [],
       "name": "ebus_adaptermux_foreign_initiator_releases_total",
-      "omission": "Entire family omitted without provider; scalar counters include zero; transaction endings include present reason entries only.",
+      "omission": "Family omitted on another transport or without a planned instance; a planned instance that is not running keeps it. The one sample is present, also with 0.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Bound only when the active classifier implements the diagnostic snapshot seam.",
-      "source": "bus_observability_store.go",
-      "source_guards": [
-        "adapter != nil"
-      ],
+      "production": "Adapter renderer behind the driver instance; totals stay across stop and replacement.",
+      "source": "helianthus-ebusreg/driver/ebus_adapter_metrics.go",
+      "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Adaptermux diagnostic provider is non-nil.",
+      "enablement": "The metrics read of the driver instance succeeds on an adapter-direct transport.",
       "labels": [],
       "name": "ebus_adaptermux_inter_write_drained_bytes_total",
-      "omission": "Entire family omitted without provider; scalar counters include zero; transaction endings include present reason entries only.",
+      "omission": "Family omitted on another transport or without a planned instance; a planned instance that is not running keeps it. The one sample is present, also with 0.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Bound only when the active classifier implements the diagnostic snapshot seam.",
-      "source": "bus_observability_store.go",
-      "source_guards": [
-        "adapter != nil"
-      ],
+      "production": "Adapter renderer behind the driver instance; totals stay across stop and replacement.",
+      "source": "helianthus-ebusreg/driver/ebus_adapter_metrics.go",
+      "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Adaptermux diagnostic provider is non-nil.",
+      "enablement": "The metrics read of the driver instance succeeds on an adapter-direct transport.",
+      "labels": [
+        "event"
+      ],
+      "name": "ebus_adaptermux_responder_events_total",
+      "omission": "Family omitted on another transport or without a planned instance; a planned instance that is not running keeps it. Every event of the driver's fixed set has a sample, also with 0.",
+      "owner_page": "docs/observability/semantic-prometheus-coverage.md",
+      "production": "Adapter renderer behind the driver instance; totals stay across stop and replacement.",
+      "source": "helianthus-ebusreg/driver/ebus_adapter_metrics.go",
+      "source_guards": [],
+      "type": "counter"
+    },
+    {
+      "enablement": "The metrics read of the driver instance succeeds on an adapter-direct transport.",
+      "labels": [
+        "result"
+      ],
+      "name": "ebus_adaptermux_retained_bids_total",
+      "omission": "Family omitted on another transport or without a planned instance; a planned instance that is not running keeps it. The granted and not_granted samples are present, also with 0.",
+      "owner_page": "docs/observability/semantic-prometheus-coverage.md",
+      "production": "Adapter renderer behind the driver instance; totals stay across stop and replacement.",
+      "source": "helianthus-ebusreg/driver/ebus_adapter_metrics.go",
+      "source_guards": [],
+      "type": "counter"
+    },
+    {
+      "enablement": "The metrics read of the driver instance succeeds on an adapter-direct transport.",
+      "labels": [
+        "session"
+      ],
+      "name": "ebus_adaptermux_session_discontinuities_total",
+      "omission": "Family omitted on another transport or without a planned instance; a planned instance that is not running keeps it. The gateway and passive sessions have a sample, also with 0; so does every connected external session.",
+      "owner_page": "docs/observability/semantic-prometheus-coverage.md",
+      "production": "Adapter renderer behind the driver instance; totals stay across stop and replacement.",
+      "source": "helianthus-ebusreg/driver/ebus_adapter_metrics.go",
+      "source_guards": [],
+      "type": "counter"
+    },
+    {
+      "enablement": "The metrics read of the driver instance succeeds on an adapter-direct transport.",
       "labels": [],
       "name": "ebus_adaptermux_stale_active_bytes_discarded_total",
-      "omission": "Entire family omitted without provider; scalar counters include zero; transaction endings include present reason entries only.",
+      "omission": "Family omitted on another transport or without a planned instance; a planned instance that is not running keeps it. The one sample is present, also with 0.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Bound only when the active classifier implements the diagnostic snapshot seam.",
-      "source": "bus_observability_store.go",
-      "source_guards": [
-        "adapter != nil"
-      ],
+      "production": "Adapter renderer behind the driver instance; totals stay across stop and replacement.",
+      "source": "helianthus-ebusreg/driver/ebus_adapter_metrics.go",
+      "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Adaptermux diagnostic provider is non-nil.",
+      "enablement": "The metrics read of the driver instance succeeds on an adapter-direct transport.",
+      "labels": [
+        "initiator"
+      ],
+      "name": "ebus_adaptermux_start_handoffs_total",
+      "omission": "Family omitted on another transport or without a planned instance; a planned instance that is not running keeps it. HELP and TYPE remain; a sample only for an initiator with a handed request.",
+      "owner_page": "docs/observability/semantic-prometheus-coverage.md",
+      "production": "Adapter renderer behind the driver instance; totals stay across stop and replacement.",
+      "source": "helianthus-ebusreg/driver/ebus_adapter_metrics.go",
+      "source_guards": [],
+      "type": "counter"
+    },
+    {
+      "enablement": "The metrics read of the driver instance succeeds on an adapter-direct transport.",
       "labels": [],
       "name": "ebus_adaptermux_syn_seen_after_transport_window_expired_total",
-      "omission": "Entire family omitted without provider; scalar counters include zero; transaction endings include present reason entries only.",
+      "omission": "Family omitted on another transport or without a planned instance; a planned instance that is not running keeps it. The one sample is present, also with 0.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Bound only when the active classifier implements the diagnostic snapshot seam.",
-      "source": "bus_observability_store.go",
-      "source_guards": [
-        "adapter != nil"
-      ],
+      "production": "Adapter renderer behind the driver instance; totals stay across stop and replacement.",
+      "source": "helianthus-ebusreg/driver/ebus_adapter_metrics.go",
+      "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Adaptermux diagnostic provider is non-nil.",
+      "enablement": "The metrics read of the driver instance succeeds on an adapter-direct transport.",
       "labels": [],
       "name": "ebus_adaptermux_syn_seen_during_grant_window_total",
-      "omission": "Entire family omitted without provider; scalar counters include zero; transaction endings include present reason entries only.",
+      "omission": "Family omitted on another transport or without a planned instance; a planned instance that is not running keeps it. The one sample is present, also with 0.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Bound only when the active classifier implements the diagnostic snapshot seam.",
-      "source": "bus_observability_store.go",
-      "source_guards": [
-        "adapter != nil"
-      ],
+      "production": "Adapter renderer behind the driver instance; totals stay across stop and replacement.",
+      "source": "helianthus-ebusreg/driver/ebus_adapter_metrics.go",
+      "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Adaptermux diagnostic provider is non-nil.",
+      "enablement": "The metrics read of the driver instance succeeds on an adapter-direct transport.",
       "labels": [],
       "name": "ebus_adaptermux_syn_seen_while_inter_write_empty_total",
-      "omission": "Entire family omitted without provider; scalar counters include zero; transaction endings include present reason entries only.",
+      "omission": "Family omitted on another transport or without a planned instance; a planned instance that is not running keeps it. The one sample is present, also with 0.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Bound only when the active classifier implements the diagnostic snapshot seam.",
-      "source": "bus_observability_store.go",
-      "source_guards": [
-        "adapter != nil"
-      ],
+      "production": "Adapter renderer behind the driver instance; totals stay across stop and replacement.",
+      "source": "helianthus-ebusreg/driver/ebus_adapter_metrics.go",
+      "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Adaptermux diagnostic provider is non-nil.",
+      "enablement": "The metrics read of the driver instance succeeds on an adapter-direct transport.",
       "labels": [],
       "name": "ebus_adaptermux_syn_suppressed_between_writes_total",
-      "omission": "Entire family omitted without provider; scalar counters include zero; transaction endings include present reason entries only.",
+      "omission": "Family omitted on another transport or without a planned instance; a planned instance that is not running keeps it. The one sample is present, also with 0.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Bound only when the active classifier implements the diagnostic snapshot seam.",
-      "source": "bus_observability_store.go",
-      "source_guards": [
-        "adapter != nil"
-      ],
+      "production": "Adapter renderer behind the driver instance; totals stay across stop and replacement.",
+      "source": "helianthus-ebusreg/driver/ebus_adapter_metrics.go",
+      "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Adaptermux diagnostic provider is non-nil.",
+      "enablement": "The metrics read of the driver instance succeeds on an adapter-direct transport.",
       "labels": [],
       "name": "ebus_adaptermux_syn_suppressed_pre_echo_total",
-      "omission": "Entire family omitted without provider; scalar counters include zero; transaction endings include present reason entries only.",
+      "omission": "Family omitted on another transport or without a planned instance; a planned instance that is not running keeps it. The one sample is present, also with 0.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Bound only when the active classifier implements the diagnostic snapshot seam.",
-      "source": "bus_observability_store.go",
-      "source_guards": [
-        "adapter != nil"
-      ],
+      "production": "Adapter renderer behind the driver instance; totals stay across stop and replacement.",
+      "source": "helianthus-ebusreg/driver/ebus_adapter_metrics.go",
+      "source_guards": [],
       "type": "counter"
     },
     {
-      "enablement": "Adaptermux diagnostic provider is non-nil.",
+      "enablement": "The metrics read of the driver instance succeeds on an adapter-direct transport.",
       "labels": [
         "reason"
       ],
       "name": "ebus_adaptermux_transaction_endings_total",
-      "omission": "Entire family omitted without provider; scalar counters include zero; transaction endings include present reason entries only.",
+      "omission": "Family omitted on another transport or without a planned instance; a planned instance that is not running keeps it. Once the instance has run, every ending reason of the driver's fixed set has a sample, also with 0; before that HELP and TYPE only.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Bound only when the active classifier implements the diagnostic snapshot seam.",
-      "source": "bus_observability_store.go",
-      "source_guards": [
-        "adapter != nil"
-      ],
+      "production": "Adapter renderer behind the driver instance; totals stay across stop and replacement.",
+      "source": "helianthus-ebusreg/driver/ebus_adapter_metrics.go",
+      "source_guards": [],
+      "type": "counter"
+    },
+    {
+      "enablement": "The metrics read of the driver instance succeeds on an adapter-direct transport.",
+      "labels": [],
+      "name": "ebus_adaptermux_upstream_reconnects_total",
+      "omission": "Family omitted on another transport or without a planned instance; a planned instance that is not running keeps it. The one sample is present, also with 0.",
+      "owner_page": "docs/observability/semantic-prometheus-coverage.md",
+      "production": "Adapter renderer behind the driver instance; totals stay across stop and replacement.",
+      "source": "helianthus-ebusreg/driver/ebus_adapter_metrics.go",
+      "source_guards": [],
       "type": "counter"
     },
     {
@@ -1792,7 +1846,6 @@
       "buffer.WriteString",
       "newPrometheusWriter",
       "store.owned.source.BusMetrics",
-      "writeAdapterDiagnostics",
       "writeEnergyBroadcastMetrics",
       "writeRolloutMetrics",
       "writeSemanticMetrics",
@@ -1806,12 +1859,6 @@
     ],
     "bus_observability_host_metrics.go:writeRolloutMetrics": [
       "writer.writeCounterSample",
-      "writer.writeHelp",
-      "writer.writeType"
-    ],
-    "bus_observability_store.go:writeAdapterDiagnostics": [
-      "writer.writeCounterSample",
-      "writer.writeGaugeSample",
       "writer.writeHelp",
       "writer.writeType"
     ],
@@ -1892,9 +1939,6 @@
         "semantic != nil"
       ],
       "writeTransportRuntimeMetrics": [],
-      "writeAdapterDiagnostics": [
-        "adapter != nil"
-      ],
       "writeRolloutMetrics": [
         "rollout != nil"
       ],
