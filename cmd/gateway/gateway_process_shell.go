@@ -352,6 +352,7 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 	}
 	shell.primaryInstance = &driverInstanceView{id: primaryHeatingDriverID}
 	factories := gatewayDriverFactories()
+	describers := slices.Clone(factories)
 	var recovery *recoveryLines
 	shell.broadcast = graphql.NewBroadcastHub(nil)
 	shell.liveSemantic = graphql.NewLiveSemanticProvider()
@@ -408,8 +409,12 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 	watchCtx, stopWatch := context.WithCancel(shell.ctx)
 	var followed chan struct{}
 	var publicationFollowed chan struct{}
+	var pagesFollowed <-chan struct{}
 	shell.onShutdown("semreg host", func(result error) error {
 		stopWatch()
+		if pagesFollowed != nil {
+			<-pagesFollowed
+		}
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := assembly.Close(closeCtx); err != nil {
@@ -441,6 +446,7 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 			return fmt.Errorf("semreg host: %w", err)
 		}
 	}
+	pagesFollowed = assembly.followDriverPages(watchCtx, shell.portalContributions, describers)
 	shell.portalConfig.startTurnedOnOutput(shell.ctx, assembly, activeProfileDriver)
 	if publication := shell.heatingPublication; publication != nil {
 		publicationFollowed = make(chan struct{})

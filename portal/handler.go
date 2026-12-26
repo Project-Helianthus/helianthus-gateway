@@ -78,20 +78,11 @@ type Options struct {
 	GetBusObservability       func() any
 	ListProjections           func() []ProjectionDevice
 	GetProjection             func(address byte, plane string) (ProjectionGraph, bool)
-	ExplorerBus               ExplorerBus
-	ExplorerReads             ExplorerReads
-	ExplorerSource            byte // static fallback for standalone/test handlers
-	ExplorerSourceProvider    func() (byte, bool)
-	// EbusStandardServer is the in-process L7 catalog sub-server consumed
-	// by the M5_PORTAL read-only consumer UI. Nil disables the
-	// /api/v1/ebus-standard/* routes (they return 404) and hides the
-	// capability in /api/v1/bootstrap.
-	EbusStandardServer     PortalEbusStandardServer
-	SemanticPVEnabled      bool
-	SemanticStorageEnabled bool
-	SemanticPV             func(context.Context) (ForwardedResponse, error)
-	SemanticStorage        func(context.Context) (ForwardedResponse, error)
-	Readiness              func() RuntimeReadiness
+	SemanticPVEnabled         bool
+	SemanticStorageEnabled    bool
+	SemanticPV                func(context.Context) (ForwardedResponse, error)
+	SemanticStorage           func(context.Context) (ForwardedResponse, error)
+	Readiness                 func() RuntimeReadiness
 }
 
 type RuntimeReadiness struct {
@@ -157,7 +148,6 @@ type handler struct {
 	timeline      *timelineBuffer
 	snapshots     *snapshotStore
 	sessions      *sessionStore
-	explorer      *explorerStore
 }
 
 type RegistryDevice struct {
@@ -657,10 +647,6 @@ func NewHandler(opts Options) http.Handler {
 		snapshots:     newSnapshotStore(50),
 		sessions:      newSessionStore(100),
 	}
-	if opts.ExplorerBus != nil || opts.ExplorerReads != nil {
-		h.explorer = newExplorerStore(opts.ExplorerBus, opts.ExplorerSource, opts.ExplorerSourceProvider)
-		h.explorer.reads = opts.ExplorerReads
-	}
 	return h
 }
 
@@ -1051,7 +1037,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (h *handler) handleAPI(w http.ResponseWriter, r *http.Request, path string) {
 	w.Header().Set("Cache-Control", "no-store")
 
-	// Explorer routes support POST/DELETE, must be checked before the GET-only guard.
+	// These routes are checked before the GET-only guard.
 	trimmed := strings.Trim(path, "/")
 	if trimmed == "config" {
 		h.handleConfig(w, r)
@@ -1065,18 +1051,6 @@ func (h *handler) handleAPI(w http.ResponseWriter, r *http.Request, path string)
 		h.handleSemanticStorage(w, r)
 		return
 	}
-	if h.explorer != nil && h.routeExplorer(w, r, trimmed) {
-		return
-	}
-	// ebus_standard L7 consumer UI (M5_PORTAL). routeEbusStandard returns
-	// true if the path matched the ebus-standard/ prefix, even when the
-	// sub-server is nil (in which case it responds with 404). Placed
-	// before the GET-only guard for symmetry with explorer, though all
-	// ebus-standard routes are GET-only and enforce that internally.
-	if h.routeEbusStandard(w, r, trimmed) {
-		return
-	}
-
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -1116,16 +1090,8 @@ func (h *handler) handleAPI(w http.ResponseWriter, r *http.Request, path string)
 				"sessions":          true,
 				"issue_builder":     true,
 				"migration":         false,
-				"explorer":          h.explorer != nil,
-				// ebus_standard gates the L7 Standard Catalog consumer UI
-				// (M5_PORTAL). When the sub-server is nil, routeEbusStandard
-				// responds 404 for /api/v1/ebus-standard/* — the frontend
-				// must then disable the nav button and skip auto-activation
-				// of section-l7-catalog, otherwise the bootstrap fetch
-				// surfaces a broken section. Codex P2 on PR #507.
-				"ebus_standard":    h.opts.EbusStandardServer != nil,
-				"semantic_pv":      h.opts.SemanticPVEnabled && h.opts.SemanticPV != nil,
-				"semantic_storage": h.opts.SemanticStorageEnabled && h.opts.SemanticStorage != nil,
+				"semantic_pv":       h.opts.SemanticPVEnabled && h.opts.SemanticPV != nil,
+				"semantic_storage":  h.opts.SemanticStorageEnabled && h.opts.SemanticStorage != nil,
 			},
 			"endpoints": map[string]string{
 				"graphql":                  urls.endpoint(h.opts.GraphQLPath),
@@ -1149,13 +1115,6 @@ func (h *handler) handleAPI(w http.ResponseWriter, r *http.Request, path string)
 				"session_load":             base + "api/v1/sessions/load",
 				"issue_draft":              base + "api/v1/issues/draft",
 				"issue_export":             base + "api/v1/issues/export",
-				"explorer_scans":           base + "api/v1/explorer/scans",
-				"explorer_scan_current":    base + "api/v1/explorer/scans/current",
-				"explorer_scan_results":    base + "api/v1/explorer/scans/current/results",
-				"explorer_scan_stream":     base + "api/v1/explorer/scans/current/stream",
-				"explorer_read_b524":       base + "api/v1/explorer/read/b524",
-				"explorer_read_b509":       base + "api/v1/explorer/read/b509",
-				"explorer_read_scanid":     base + "api/v1/explorer/read/scanid",
 				"semantic_pv_current":      base + "api/v1/semantic/pv/current",
 			},
 			"limits": map[string]any{
@@ -1338,18 +1297,6 @@ func classifyRoute(path string) string {
 		return "api.issues.draft"
 	case strings.HasPrefix(path, "/api/v1/issues/export"):
 		return "api.issues.export"
-	case strings.HasPrefix(path, "/api/v1/explorer/"):
-		return "api.explorer"
-	case strings.HasPrefix(path, "/api/v1/ebus-standard/services"):
-		return "api.ebus_standard.services"
-	case strings.HasPrefix(path, "/api/v1/ebus-standard/commands"):
-		return "api.ebus_standard.commands"
-	case strings.HasPrefix(path, "/api/v1/ebus-standard/command"):
-		return "api.ebus_standard.command"
-	case strings.HasPrefix(path, "/api/v1/ebus-standard/decode"):
-		return "api.ebus_standard.decode"
-	case strings.HasPrefix(path, "/api/v1/ebus-standard/"):
-		return "api.ebus_standard"
 	case strings.HasPrefix(path, "/assets/"):
 		return "assets"
 	case path == "/" || strings.EqualFold(path, "/index.html"):

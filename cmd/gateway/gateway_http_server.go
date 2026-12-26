@@ -112,8 +112,7 @@ func startHTTPServer(
 		portalOptions, err = newGatewayHTTPPortalOptions(gatewayHTTPPortalSurface{
 			cfg: cfg, builder: builder, mcpServer: mcpServer, semanticProvider: semanticProvider,
 			peerStatus: peerStatus, ebusProxyReadiness: ebusProxyReadiness,
-			ebusSourceProvider: ebusSourceProvider, busObservability: busObservability,
-			buildInfo: buildInfo, runtimeControl: runtimeControl, portalConfig: portalConfig,
+			busObservability: busObservability, buildInfo: buildInfo, runtimeControl: runtimeControl, portalConfig: portalConfig,
 			semanticPV: portalPVClient, semanticStorage: portalStorageClient, storageAvailable: storageAvailable,
 		})
 		if err != nil {

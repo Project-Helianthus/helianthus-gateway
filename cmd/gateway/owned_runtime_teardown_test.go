@@ -4,8 +4,8 @@ package main
 
 import (
 	"context"
-	"errors"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,7 +14,6 @@ import (
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
-	"github.com/Project-Helianthus/helianthus-gateway/portal"
 )
 
 func startOwnedTeardownProcess(t *testing.T, endpoint *scriptedEndpoint, task func(context.Context), decorate func(net.Conn) net.Conn) *rctlProcess {
@@ -222,12 +221,12 @@ func TestRuntimeControlHeldWriteReleasesLeaseButWithholdsCloseProof(t *testing.T
 		}
 	})
 	process.waitObserved(drivermanager.ObservedRunning)
-	reader := ownedExplorerReads()
+	reader := heatingFactory()
 	ctx, cancel := context.WithTimeout(context.Background(), rctlBound)
 	defer cancel()
 	readDone := make(chan error, 1)
 	go func() {
-		_, err := reader.Identification(ctx, 0, 0x08, 0x24)
+		_, err := reader.ExplorerIdentificationChunk(heatingInstanceKey, ctx, 0, 0x08, 0x24)
 		readDone <- err
 	}()
 	waitOwnedTeardownSignal(t, progressed, "native START Write made wire progress")
@@ -240,7 +239,7 @@ func TestRuntimeControlHeldWriteReleasesLeaseButWithholdsCloseProof(t *testing.T
 	}
 
 	process.decide(runtimecontrol.MethodStop)
-	if err := waitOwnedTeardownResult(t, readDone, "admitted reader released"); !errors.Is(err, portal.ErrExplorerSourceUnavailable) || ctx.Err() != nil {
+	if err := waitOwnedTeardownResult(t, readDone, "admitted reader released"); err == nil || !strings.Contains(err.Error(), "explorer source unavailable") || ctx.Err() != nil {
 		t.Fatalf("admitted reader returned %v with caller context %v; want source admission withdrawn while Write stays held", err, ctx.Err())
 	}
 	// Keep the socket open until the deadline reaches it so an already-closed
