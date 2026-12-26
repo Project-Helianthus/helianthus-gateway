@@ -35,8 +35,22 @@ HOST_DISPATCHER = ("bus_observability_host_metrics.go", "RenderPrometheus")
 ENGINE_MODULE = "github.com/Project-Helianthus/helianthus-ebusgo"
 ENGINE_MAIN = "https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/"
 ENGINE_SOURCES = ["engine/bus_observability_metrics.go", "engine/bus_observability_watch_efficiency.go"]
+
+
+def composed_module(alias):
+    """The module of the driver that the composition file imports under alias."""
+    text = (ROOT / "cmd/gateway/drivers.go").read_text()
+    found = re.findall(rf'(?m)^\s*{alias}\s+"(github\.com/Project-Helianthus/[^"/]+)/driver"$', text)
+    assert len(found) == 1, f"composed driver import not found: {alias}"
+    return found[0]
+
+
+# The same driver writes the adapter families behind its engine text.
+ADAPTER_MODULE = composed_module("heating")
+ADAPTER_PREFIX = ADAPTER_MODULE.rsplit("/", 1)[1] + "/driver/"
+# The driver files are found by the method they define.
+ADAPTER_METHODS = ("adapterMetrics", "BusMetrics")
 SHARED_WRITER_SOURCES = {
-    "writeAdapterDiagnostics": "bus_observability_store.go",
     "writeRolloutMetrics": HOST_DISPATCHER[0],
     "writeEnergyBroadcastMetrics": HOST_DISPATCHER[0],
 }
@@ -47,9 +61,9 @@ ANALYZER = r'''
 package main
 import("bytes"; "encoding/json"; "go/ast"; "go/format"; "go/parser"; "go/token"; "os"; "strconv")
 type Call struct { Source, Function, Method string; Args []string; Guards []string }
-type Result struct { Calls []Call; Fields map[string]string; Units map[string]string; Expvar map[string]string }
+type Result struct { Calls []Call; Fields map[string]string; Units map[string]string; Expvar map[string]string; Consts map[string]string }
 func main() {
- r:=Result{Fields:map[string]string{}, Units:map[string]string{}, Expvar:map[string]string{}}
+ r:=Result{Fields:map[string]string{}, Units:map[string]string{}, Expvar:map[string]string{}, Consts:map[string]string{}}
  for _,path:=range os.Args[1:] {
   fs:=token.NewFileSet(); f,e:=parser.ParseFile(fs,path,nil,0); if e!=nil { panic(e) }
   text:=func(n ast.Node) string { var b bytes.Buffer; format.Node(&b,fs,n); return b.String() }
@@ -63,6 +77,9 @@ func main() {
    stack:=[]ast.Node{}
    ast.Inspect(fn.Body,func(n ast.Node) bool {
     if n==nil {stack=stack[:len(stack)-1]; return false}; stack=append(stack,n)
+    if v,ok:=n.(*ast.ValueSpec); ok && len(v.Names)==len(v.Values) {
+     for i,value:=range v.Values { if basic,ok:=value.(*ast.BasicLit); ok && basic.Kind==token.STRING { r.Consts[path+":"+fn.Name.Name+":"+v.Names[i].Name],_=strconv.Unquote(basic.Value) } }
+    }
     c,ok:=n.(*ast.CallExpr); if !ok {return true}; method:=text(c.Fun)
     args:=[]string{}; for _,a:=range c.Args {args=append(args,text(a))}
     guards:=[]string{}; for i,parent:=range stack[:len(stack)-1] {
@@ -133,6 +150,39 @@ def sample_guards(call, host_calls):
     return guards
 
 
+def adapter_families(analysis):
+    """Resolve the driver's adapter writers, reached from the metrics read; fail closed."""
+    calls = [c for c in analysis["Calls"] if c["Source"].startswith(ADAPTER_PREFIX)]
+    if not calls:
+        return {}
+    read = {c["Method"] for c in calls if c["Function"] == "BusMetrics"}
+    assert {"f.adapterMetrics", "acquired.BusMetrics"} <= read, "driver metrics read no longer composes both texts"
+    composed = {c["Method"].removeprefix("w.") for c in calls
+                if c["Function"] == "adapterMetrics" and c["Method"].startswith("w.write")}
+    # The generic writers forward the name of their caller.
+    generic = ("counter", "labelled", "family", "sample")
+    writers = [c for c in calls if c["Method"].startswith("w.") and c["Method"].removeprefix("w.") in generic
+               and c["Function"] not in generic]
+    assert {c["Function"] for c in writers} == composed, "driver adapter writers and composed calls differ"
+    families, named_samples, named_families = {}, [], []
+    for c in writers:
+        method, args = c["Method"].removeprefix("w."), c["Args"]
+        if method == "sample":
+            named_samples.append((c["Function"], args[0]))
+            continue
+        if method == "family":
+            name = analysis["Consts"][f"{c['Source']}:{c['Function']}:{args[0]}"]
+            kind, labels = literal(args[1]), []
+            named_families.append((c["Function"], args[0]))
+        else:
+            name, kind = literal(args[0]), "counter"
+            labels = [literal(args[2])] if method == "labelled" else []
+        assert name not in families, f"duplicate declaration: {name}"
+        families[name] = dict(type=kind, source=c["Source"], labels=labels, source_guards=sorted(c["Guards"]))
+    assert named_samples == named_families, "driver family without its sample"
+    return families
+
+
 def expected_families(analysis):
     """Resolve literal writer sites and the two finite dynamic renderers."""
     families = {}
@@ -178,6 +228,9 @@ def expected_families(analysis):
         assert unit in {"", "unit.ratio"} or unit in UNIT_LABELS, f"{name}: unit without a label: {unit}"
         label = UNIT_LABELS.get(unit)
         families[name] = dict(type="gauge", source="internal/semanticmetrics/metrics.go", labels=["slot", "unit"] if label else ["slot"], field=field, constant_unit=label)
+    adapter = adapter_families(analysis)
+    assert not set(adapter) & set(families), "adapter family declared twice"
+    families.update(adapter)
     families["helianthus_semantic_field_available"] = dict(
         type="gauge", source="internal/semanticmetrics/metrics.go", labels=["domain", "field", "slot"])
     families["helianthus_huawei_transport_events_total"] = dict(
@@ -278,16 +331,30 @@ def inspect_go():
             result = json.loads(parsed.stdout)
             for call in result["Calls"]:
                 call["Source"] = inputs[call["Source"]]
+            constants = (key.rsplit(":", 2) + [value] for key, value in result["Consts"].items())
+            result["Consts"] = {f"{inputs[path]}:{function}:{name}": value for path, function, name, value in constants}
             return result
         yield inspect
 
 
+def pinned_module_dir(module, env):
+    found = subprocess.run(["go", "mod", "download", "-json", module], cwd=ROOT, env=env, capture_output=True, text=True, timeout=300)
+    assert found.returncode == 0, f"the pinned module is not available: {found.stdout}{found.stderr}"
+    return Path(json.loads(found.stdout)["Dir"])
+
+
 def pinned_engine_sources(**overrides):
-    """Locate the pinned engine sources; fetch the module when the cache lacks it."""
+    """Locate the pinned engine and adapter sources; fetch a module when the cache lacks it."""
     env = {**os.environ, "GOWORK": "off", "GOFLAGS": "-mod=readonly", **overrides}
-    found = subprocess.run(["go", "mod", "download", "-json", ENGINE_MODULE], cwd=ROOT, env=env, capture_output=True, text=True, timeout=300)
-    assert found.returncode == 0, f"the pinned engine module is not available: {found.stdout}{found.stderr}"
-    return {source: Path(json.loads(found.stdout)["Dir"]) / source for source in ENGINE_SOURCES}
+    directory = pinned_module_dir(ENGINE_MODULE, env)
+    sources = {source: directory / source for source in ENGINE_SOURCES}
+    driver = sorted((pinned_module_dir(ADAPTER_MODULE, env) / "driver").glob("*.go"))
+    for method in ADAPTER_METHODS:
+        files = [path for path in driver if not path.name.endswith("_test.go")
+                 and f"func (f *Factory) {method}(" in path.read_text()]
+        assert len(files) == 1, f"the pinned driver defines {method} in {len(files)} files"
+        sources[ADAPTER_PREFIX + files[0].name] = files[0]
+    return sources
 
 
 @pytest.fixture(scope="module")
@@ -310,7 +377,7 @@ def test_engine_sources_resolve_from_an_empty_module_cache(engine, tmp_path):
 
 @pytest.fixture(scope="module")
 def analysis(inspect_go, engine):
-    return inspect_go(SOURCES + ENGINE_SOURCES, engine)
+    return inspect_go(SOURCES + list(engine), engine)
 
 
 def test_guards_require_every_emission_path(inspect_go, tmp_path):
@@ -377,6 +444,8 @@ def table_row(row):
     labels = ", ".join(f"`{x}`" for x in row["labels"]) or "none"
     main = ENGINE_MAIN if row["source"] in ENGINE_SOURCES else PUBLIC_MAIN
     link = DRIVER_LINK if row["source"] == DRIVER_SOURCE else main + row["source"]
+    if row["source"].startswith(ADAPTER_PREFIX):
+        link = f"https://{ADAPTER_MODULE}/blob/main/driver/{row['source'].removeprefix(ADAPTER_PREFIX)}"
     return f"| `{row['name']}` | {row['type']} | {labels} | {row['enablement']} | {row['omission']} | {row['production']} | [{Path(row['source']).name}]({link}) |"
 
 
@@ -441,8 +510,6 @@ def test_dynamic_writer_fails_closed(analysis):
 
 
 @pytest.mark.parametrize(("renderer", "condition", "body", "rejection"), [
-    (HOST_DISPATCHER, "adapter != nil", "writeAdapterDiagnostics(writer, adapter())",
-     "_adaptermux_active_arbitration_held: wrong source_guards"),
     (HOST_DISPATCHER, "rollout != nil", "writeRolloutMetrics(writer, rollout())",
      "helianthus_payload_aa_auto_syn_absorbed_total: wrong source_guards"),
     (HOST_DISPATCHER, "semantic != nil", "writeSemanticMetrics(writer, semantic(now), now)",
@@ -458,10 +525,26 @@ def test_removing_emission_guard_fails_inventory(inspect_go, engine, tmp_path, r
     # Keep a Go block and all writer calls, but remove the condition selecting them.
     mutated = tmp_path / Path(path).name
     mutated.write_text(source.replace(guarded, f"{{\n\t\t{body}"))
-    changed = inspect_go(SOURCES + ENGINE_SOURCES, {**engine, path: mutated})
+    changed = inspect_go(SOURCES + list(engine), {**engine, path: mutated})
     inventory = json.loads((ROOT / "docs/metrics-inventory.json").read_text())
     with pytest.raises(AssertionError, match=re.escape(rejection) + r"(?:\n|$)"):
         validate(inventory, (ROOT / PAGE).read_text(), changed)
+
+
+@pytest.mark.parametrize(("function", "method", "rejection"), [
+    ("BusMetrics", "f.adapterMetrics", "driver metrics read no longer composes both texts"),
+    ("adapterMetrics", "w.writeTransactionFamilies", "driver adapter writers and composed calls differ"),
+    ("adapterMetrics", "w.writeArbitrationHold", "driver adapter writers and composed calls differ"),
+    ("adapterMetrics", "w.writeBusAccessFamilies", "driver adapter writers and composed calls differ"),
+    ("writeArbitrationHold", "w.sample", "driver family without its sample"),
+])
+def test_adapter_families_require_the_driver_composition(analysis, function, method, rejection):
+    changed = copy.deepcopy(analysis)
+    changed["Calls"] = [c for c in changed["Calls"] if not (
+        c["Source"].startswith(ADAPTER_PREFIX) and (c["Function"], c["Method"]) == (function, method))]
+    assert len(changed["Calls"]) < len(analysis["Calls"])
+    with pytest.raises(AssertionError, match="^" + re.escape(rejection)):
+        adapter_families(changed)
 
 
 # Restrict the graph to metrics composition and output operations. Data
@@ -530,7 +613,7 @@ def test_finite_format_renderers_and_route_composition(analysis):
         "cmd/gateway/semantic_metrics_runtime.go": ["transport := store.MetricsHandler()", "transport.ServeHTTP(w, r)", "semanticmetrics.Render(view, registry)", "semantic.sections(r.Context())", "extra = surface.declarations.transportMetrics()", "extra = slots + cut + native + extra", "return semanticmetrics.Registry{}"],
         "cmd/gateway/gateway_http_control_plane.go": ['mux.Handle("/debug/vars", expvar.Handler())', "mux.Handle(plan.metricsPath, metricsHandler)", "if hasBusObservability {"],
         HOST_DISPATCHER[0]: [
-            "adapter := store.adaptermuxDiagProvider", "rollout := store.v8RolloutProvider",
+            "rollout := store.v8RolloutProvider",
             "engine, err := store.owned.source.BusMetrics(store.owned.key)",
             'if err != nil {\n\t\tengine = ""', "buffer.WriteString(engine)",
             "refreshEnergy(now, passiveState)",
@@ -568,7 +651,6 @@ def test_renderer_snapshot_ignores_unrelated_calls(analysis):
     ("cmd/gateway/gateway_http_providers.go", "newHTTPControlPlaneProviders", "gatewaySemanticMetricRegistry"),
     (*HOST_DISPATCHER, "store.owned.source.BusMetrics"),
     (*HOST_DISPATCHER, "buffer.WriteString"),
-    (*HOST_DISPATCHER, "writeAdapterDiagnostics"),
     (*HOST_DISPATCHER, "writeEnergyBroadcastMetrics"),
     ("prometheus_writer.go", "writeCounterSample", "writer.writeSample"),
     ("prometheus_writer.go", "writeGaugeSample", "writer.writeSample"),

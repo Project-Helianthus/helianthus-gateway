@@ -29,27 +29,34 @@ The [v2 matrix](../../matrix/M7-adaptermux-conformance-matrix.md),
 It has 173 cells: seven transports × 24 invariants, plus five compatibility
 cells. AD11, P03, P04 and P05 are retired in that form. The catalog includes every old
 T01–T88 transition mapping, its disposition, reason code, keeper cells and
-expected-failure disposition; AD10 additionally uses T13–T16 as proxy baselines
-and ENH-AD10 uses EBUSD-ES01. UART and PX cells have no T predecessor.
+expected-failure disposition; the mapping names T13–T16 as former proxy baselines
+of AD10, which no session runs, and ENH-AD10 uses EBUSD-ES01. UART and PX cells have no T predecessor.
 The `adaptermux-v2` form replaces the five range and twelve AD summary gates
 with 173 cells, retaining the other handoff gates except P03, P04 and P05
 (217 gates in total). That form is the active form. The `full88` form stays
 in the catalog as published history. The reader refuses a report of another form.
 
+The cells of the `adaptermux-v2` form are run by
+[`cmd/matrix-runner`](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/cmd/matrix-runner/README.md)
+of `helianthus-ebusgo` and judged by its smoke command
+[`scripts/adaptermux_v2_smoke.py`](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/scripts/adaptermux_v2_smoke.py).
+Its categories follow the runner's inventory version 3, which executes `AD05`,
+`AD08` and `AD12` on `ENS` and `ENH`.
+
 Full88 expected failures are classified separately in `full88_expected_failures`.
-Its four FULL88-XF categories enumerate the runner's 40 default cases and exact
+Its four FULL88-XF categories enumerate that form's 40 default cases and exact
 expectation reasons. An `xfail` record must supply the matching category and
 reason; custom runner overrides require a separately reviewed catalog update.
 These records are structurally valid but leave acceptance incomplete. Planned
 and infrastructure-blocked categories remain restricted to the v2 form.
 
 Category membership and exact reasons are machine readable. BI-02 precedes
-PL-01, then PL-02, then PL-03, then PL-04. The `adaptermux-v2` inventory has
-33 executable, 68 planned and 72 UART infrastructure-blocked cells. BI-01
+PL-01, then PL-02, then PL-04. The `adaptermux-v2` inventory has
+39 executable, 62 planned and 72 UART infrastructure-blocked cells. BI-01
 applies only to executable cells and does not contain the FIFO-order cells,
 which are PL-04. XF-01 names TCP-CX01, but PL-01 currently takes precedence;
 UDP-CX01 has no expected-failure allowance. Planned is valid only in PL-01,
-PL-02, PL-03 or PL-04, never as generic missing evidence. Allowed non-pass categories
+PL-02 or PL-04, never as generic missing evidence. Allowed non-pass categories
 are not passing physical acceptance. Fail, timeout, not-run, omitted-checks and
 xpass remain visible and prevent completion.
 
@@ -99,11 +106,11 @@ revision identifiers. Whitespace in either input is immaterial.
 | 1 | dgQZfJpvcTWqfdroLGAAKl8T+/Th28VeKtZKOyPC/70= |
 | 2 | wRyjMhSFWd3AJtm3OPlrL1TgZavYzPatH+u9D1eBIcU= |
 | 3 | sZqH2XdQaX+rFACbTkYv6onReT1u32uPWzAE4qm33sw= |
-| 4 | 7+GifEPuYJSeCj5yXKsJSW3AEXOZjQDjM/BIPcmYs+Y= |
+| 4 | P2DPEjxAg8oV7C2R73FenbTrDI7C3V1N5X6GbND2WKg= |
 
 Version 3 renames the report key `catalogue_version` to the catalog spelling
 `catalog_version` and changes nothing else; the reader refuses the earlier key.
-Version 4 makes `adaptermux-v2` the active form, retires P03 to P05 in that form, adds PL-04 and narrows BI-01, and the reader refuses a report of another form.
+Version 4 makes `adaptermux-v2` the active form, retires P03 to P05 in that form, adds PL-04, narrows BI-01 to the executable cells (the `ENS` and `ENH` AD05, AD08 and AD12 cells among them), and the reader refuses a report of another form.
 A report of an earlier version is read with a build of that version.
 
 Any added, removed or renamed gate/case, changed transition, category, result
