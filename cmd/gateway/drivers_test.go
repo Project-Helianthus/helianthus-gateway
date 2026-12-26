@@ -1061,7 +1061,7 @@ func testDriversConnectedEnergy(t *testing.T, register bool) {
 	if deadline, ok := t.Deadline(); ok {
 		phaseBudget = time.Until(deadline)
 	}
-	cfg, _ := connectedEnergySite(t, ctx)
+	cfg, _ := connectedEnergySite(t)
 	builder := graphql.NewBuilder(emptyMCPRegistry{}, nil)
 	hub := graphql.NewBroadcastHub(nil)
 	semantic := graphql.WireSemantic(builder, nil, hub)
