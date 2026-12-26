@@ -400,6 +400,9 @@ func testNativePointScrapeAcquisitionExpiresDuringSweep(t *testing.T, window tim
 	ctx, cancel := context.WithTimeout(context.Background(), pf02PhaseTimeout)
 	t.Cleanup(cancel)
 	wire := &pf02Wire{connectedBarrierWire: connectedBarrierWire{connectedCountingWire: newConnectedPublicationWire()}}
+	// This owner has only a boiler identity. Leave the controller silent so
+	// root discovery can publish the serial-qualified boiler as the root.
+	clear(wire.site.b524)
 	cfg := rccOwnedConfig()
 	cfg.TransportConfig.Address = wire.listen(t)
 	cfg.SemanticCachePath = ""
@@ -408,7 +411,8 @@ func testNativePointScrapeAcquisitionExpiresDuringSweep(t *testing.T, window tim
 	cfg.ObserveFirstEnabled = false
 	cfg.ScanRequestTimeout = 100 * time.Millisecond
 	cfg.SemanticRequestTimeout = 100 * time.Millisecond
-	clock := &surfaceRetentionClock{start: time.Now()}
+	// Keep synthetic receipts at or before the host cut's wall clock.
+	clock := &surfaceRetentionClock{start: time.Now().Add(-window)}
 	host, refresh := startConnectedOwner(t, ctx, cfg, nil, clock.Now)
 	devices, err := heatingFactory().Registry(heatingInstanceKey)
 	if err != nil {
