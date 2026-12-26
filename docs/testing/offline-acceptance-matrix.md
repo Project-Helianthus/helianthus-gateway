@@ -136,7 +136,7 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | `portal` | Portal contribution and navigation |
 | `home_assistant` | Home Assistant consumer contract (replayed against the gateway surface) |
 | `prometheus_semantic` | Prometheus semantic families |
-| `prometheus_native` | Prometheus native point families (optional export) |
+| `prometheus_native` | Prometheus native point families (always composed) |
 | `eebus_output` | eeBUS output binding |
 | `matter_output` | Matter output binding |
 
