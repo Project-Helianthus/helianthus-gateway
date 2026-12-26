@@ -32,7 +32,7 @@ import (
 
 func growattProductionConfig() ebusgateway.GrowattBMSRS485Config {
 	return ebusgateway.GrowattBMSRS485Config{
-		Enabled: true, AssetID: "asset:growatt-bms-a", UnitID: 7,
+		Enabled: true, AssetID: "asset:storage-1", UnitID: 7,
 		SerialPath: "/dev/fixture", Baud: 9600, Parity: "even", StopBits: 1,
 		ResponseTimeout: time.Second, MaxResponseDelay: 100 * time.Millisecond, MaxQuiescence: 200 * time.Millisecond,
 	}
@@ -776,6 +776,7 @@ func TestHostKeepsTheRecordedWithheldItems(t *testing.T) {
 
 // TestScrapeKeepsTheRecordedSeries compares every recorded semantic series of
 // the three domains, except the evidence age, which is a time.
+// The separate battery asset sorts after the inverter asset.
 func TestScrapeKeepsTheRecordedSeries(t *testing.T) {
 	battery, charger := decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_storage.json")), decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_evse.json"))
 	host := openRecordedHost(t, battery.Snapshot, charger.Snapshot)

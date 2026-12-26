@@ -7,6 +7,20 @@ import (
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 )
 
+func TestStorageProjectionPrefersTheSeparateBattery(t *testing.T) {
+	inverter := hostSemanticCurrent{Snapshot: decodeRecordedCurrent(t, recordedFile(t, "m2m/pv.json")).Snapshot}
+	battery := hostSemanticCurrent{Snapshot: decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_storage.json")).Snapshot}
+	if got := hostStorageProjectionIndex([]hostSemanticCurrent{inverter, battery}); got != 1 {
+		t.Errorf("projection asset index = %d, want the separate battery at index 1", got)
+	}
+	if got := hostStorageProjectionIndex([]hostSemanticCurrent{battery, inverter}); got != 0 {
+		t.Errorf("projection asset index = %d, want the separate battery at index 0", got)
+	}
+	if got := hostStorageProjectionIndex([]hostSemanticCurrent{inverter}); got != 0 {
+		t.Errorf("projection asset index = %d, want the only asset at index 0", got)
+	}
+}
+
 func TestBindFlagsPrometheusEVSEIsExplicitAndDisabledByDefault(t *testing.T) {
 	cfg := ebusgateway.DefaultConfig()
 	if cfg.PrometheusEVSEEnabled {

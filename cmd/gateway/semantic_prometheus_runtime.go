@@ -407,11 +407,24 @@ func hostSemanticCurrentRead(graphTree func() *tree.Tree, pack contributionv1.Pa
 	}
 }
 
+func hostStorageProjectionIndex(currents []hostSemanticCurrent) int {
+	if batteryIndex := slices.IndexFunc(currents, func(current hostSemanticCurrent) bool {
+		return slices.ContainsFunc(current.Snapshot.Sources, func(source semreg.SourceDescriptor) bool {
+			return source.ProfileID == hostBatteryProfile
+		})
+	}); batteryIndex >= 0 {
+		return batteryIndex
+	}
+	return 0
+}
+
 // hostSemanticDomains renders the configured packs for the scrape. A pack with
-// no published asset reports its projection as unavailable. Only the first
-// asset of a pack carries the projection record, so the per-domain
-// availability series stays single; the facts of every asset are rendered. An
-// asset that cannot be evaluated has no series, and the others keep theirs.
+// no published asset reports its projection as unavailable. One asset of a
+// pack carries the projection record and the per-domain availability series.
+// The first asset in cut order carries it by default. Storage prefers the
+// first asset with the battery profile whose projection defines the recorded
+// series. An asset that cannot be evaluated has no series, and the others
+// keep theirs.
 //
 // One asset's snapshot can hold facts of several packs. Each fact is rendered
 // once: in the domain of its own pack, or, when the list serves the asset under
@@ -437,6 +450,10 @@ func hostSemanticDomains(ctx context.Context, graphTree *tree.Tree, packs []cont
 			domains = append(domains, ebusgateway.SemanticMetricsDomain{Name: name})
 			continue
 		}
+		projectionIndex := 0
+		if pack == hostStoragePack {
+			projectionIndex = hostStorageProjectionIndex(served[p])
+		}
 		for i, current := range served[p] {
 			snapshot := current.Snapshot
 			first := !placed[snapshot.SnapshotID]
@@ -446,7 +463,7 @@ func hostSemanticDomains(ctx context.Context, graphTree *tree.Tree, packs []cont
 				return own != pack.ID && (servedUnder[snapshot.SnapshotID][own] || !first)
 			})
 			domain := ebusgateway.SemanticMetricsDomain{Name: name, Snapshot: snapshot, Evaluation: current.Evaluation, Available: true}
-			if i == 0 {
+			if i == projectionIndex {
 				domain.Projection = current.Projection
 			}
 			domains = append(domains, domain)
