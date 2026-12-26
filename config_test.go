@@ -420,3 +420,21 @@ func TestM2MGraphQLConfig_RejectsDuplicateAllowedAssets(t *testing.T) {
 		}
 	}
 }
+
+// An unset adapter keeps its empty address. Without that choice an empty
+// address takes the default socket.
+func TestApplyDefaultsKeepsAnUnsetAdapterAddressEmpty(t *testing.T) {
+	for _, unset := range []bool{false, true} {
+		cfg := DefaultConfig()
+		cfg.TransportConfig.Address = ""
+		cfg.HeatingAdapterUnset = unset
+
+		want := DefaultConfig().TransportConfig.Address
+		if unset {
+			want = ""
+		}
+		if got := applyDefaults(cfg).TransportConfig.Address; got != want {
+			t.Errorf("unset = %v: address = %q, want %q", unset, got, want)
+		}
+	}
+}

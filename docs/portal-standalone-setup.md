@@ -54,6 +54,7 @@ stable before Helianthus 1.0.
 | Saved desired selection | Accepted preference. An unsaved checkbox is only a draft. |
 | `restart_required` | Saved driver eligibility differs from startup eligibility. Arrange an operator-controlled gateway restart, with action-time confirmation where device effects are possible; then reload status. Saving alone leaves the current driver running or stopped as before. |
 | `disabled` / `not_selected` | Startup applied deselection and owner readback confirms disabled. After an adopted edit, the driver is neither constructed nor started at the next startup. |
+| `disabled` / `address_not_set` | The gateway was started with an empty `-address`, so no eBUS adapter is set and `ebus.primary` is not started. Start the gateway with an adapter address to use it. The saved desired selection is unchanged. |
 | `effective` / `running` | Current readback reports an enabled, running driver outside safety quarantine. This does not prove native qualification, fresh data or output publication. |
 | `withheld` | Inspect the reason. `unsupported_selection` cannot widen host enablement; `evidence_unavailable` supplies no positive owner evidence; `lifecycle_stopped` requires the separate lifecycle owner, not another checkbox save. |
 | `pending` or `error` | Inspect the driver reason. During scheduled `BACKOFF`, the row may show the next attempt, attempt number and sanitized last failure. This is the owner's retry schedule, not permission to force a restart or repair native trust. |
