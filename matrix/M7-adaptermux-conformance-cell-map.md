@@ -236,12 +236,12 @@ adjunct of the proxy repository whose cases move into the mux's arbitration
 
 ## Adjacent passive suite (outside the 88)
 
-The passive smoke suite is `P01`, `P02` and `P06`
-(`scripts/passive_smoke_gate.sh`).
-It is not part of T01–T88. `P03`, `P04` and `P05` depended on proxy topologies
-and leave that suite. The cells below carry part of their assertions with their
-own checks, unchanged; the last column names the part no cell carries. The
-transport gate policy records the same mapping.
+`P01`, `P02` and `P06` remain required passive hardware cases. The gateway's
+passive gate was removed and a replacement procedure has yet to be identified.
+`P03`, `P04` and `P05` depended on proxy topologies and leave the passive
+suite. The `adaptermux-v2` cells below can run with their own procedures and
+carry part of those three cases' assertions. The last column names the part
+no cell carries. The transport gate policy records the same mapping.
 
 | Case | Topology | Proxy-dependent | Cells that carry part of it | Part no cell carries |
 |---|---|---|---|---|
@@ -252,5 +252,4 @@ transport gate policy records the same mapping.
 | P06 | via ebusd-tcp ENS; `unsupported_or_misconfigured` | no | unchanged | — |
 
 Each cell runs in its own window; `ENS-CX01` and `ENH-CX01` are not a load on
-`ENS-AD03` or `ENH-AD03`. The passive gate keeps its own owner override
-(`PASSIVE_SMOKE_GATE_OWNER_OVERRIDE`, `PASSIVE_SMOKE_GATE_OWNER_REASON`).
+`ENS-AD03` or `ENH-AD03`.

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -227,12 +228,39 @@ func TestB503RegisteredFactoryMCPGraphQLParity(t *testing.T) {
 			t.Errorf("%s MCP response = %s, want %s", tc.tool, content, refused)
 		}
 	}
-	envelope := mcpCallToolEnvelope(t, handler, b503HistoryTool, `{"target_address":21,"limit":3}`)
-	encoded, err := json.Marshal(envelope["data"])
-	wantList := `{"failure":{` + refused + `,"index":1,"message":"` + b503CategoryRecordMessage + `"},"records":[{"first_active_error":338,"index":0,"slots":[338,null,null,null,null]}]}`
-	if err != nil || string(encoded) != wantList {
-		t.Errorf("%s data = %s, error = %v, want %s", b503HistoryTool, encoded, err, wantList)
-	}
+	wantReads := []string{request(21, "010100"), request(21, "010101")}
+	t.Run("MCPCategoryListStopsOnWire", func(t *testing.T) {
+		before := len(wire.frames())
+		envelope := mcpCallToolEnvelope(t, handler, b503HistoryTool, `{"target_address":21,"limit":3}`)
+		encoded, err := json.Marshal(envelope["data"])
+		wantList := `{"failure":{` + refused + `,"index":1,"message":"` + b503CategoryRecordMessage + `"},"records":[{"first_active_error":338,"index":0,"slots":[338,null,null,null,null]}]}`
+		if err != nil || string(encoded) != wantList {
+			t.Errorf("%s data = %s, error = %v, want %s", b503HistoryTool, encoded, err, wantList)
+		}
+		if got := wire.frames()[before:]; !slices.Equal(got, wantReads) {
+			t.Errorf("MCP history requests = %v, want %v", got, wantReads)
+		}
+	})
+	t.Run("GraphQLCategoryListStopsOnWire", func(t *testing.T) {
+		before := len(wire.frames())
+		target := byte(21)
+		result, err := newB503GraphQLProvider().ErrorsHistory(ctx, &target, 3)
+		failure := result.Failure
+		if err != nil || failure == nil || failure.Index != 1 || failure.Code != "DECODE_FAILED" || failure.Message != b503CategoryRecordMessage {
+			t.Errorf("GraphQL history failure = %+v, error = %v, want category decode failure at index 1", failure, err)
+		}
+		if len(result.Records) != 1 {
+			t.Fatalf("GraphQL history records = %+v, want only index 0", result.Records)
+		}
+		code := 338
+		record := result.Records[0]
+		if record.Index != 0 || !reflect.DeepEqual(record.FirstActiveError, &code) || !reflect.DeepEqual(record.Slots, []*int{&code, nil, nil, nil, nil}) {
+			t.Errorf("GraphQL history record = %+v, want index 0 with first active error %d and four empty slots", record, code)
+		}
+		if got := wire.frames()[before:]; !slices.Equal(got, wantReads) {
+			t.Errorf("GraphQL history requests = %v, want %v", got, wantReads)
+		}
+	})
 }
 
 // The ordinary synthetic wire echoes requests. Add fixed read replies at
