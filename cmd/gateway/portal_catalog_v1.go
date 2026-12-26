@@ -63,7 +63,22 @@ type gatewayPortalSemanticIndex struct {
 	hostMu   sync.RWMutex
 	host     *tree.Tree
 	assets   instanceAssets
+
+	// A cut reads every attribute of every instance, so one cut answers every
+	// membership question until the tree changes. members are the registrations
+	// that membersOf held at position membersAt of its change log.
+	membersMu sync.Mutex
+	members   map[gatewayPortalMemberName][]gatewayPortalMemberSource
+	membersOf *tree.Tree
+	membersAt uint64
 }
+
+type gatewayPortalMemberName struct {
+	kind  tree.ChangeKind
+	local string
+}
+
+type gatewayPortalMemberSource struct{ owner, schema, contract string }
 
 func newGatewayPortalSemanticIndex() (*gatewayPortalSemanticIndex, error) {
 	r, err := packs.NewMetadataRegistry()
@@ -200,33 +215,53 @@ func (i *gatewayPortalSemanticIndex) namespaceHasMember(contract contributionv1.
 	default:
 		return false
 	}
+	for _, source := range i.treeMembers(graphTree)[gatewayPortalMemberName{want, member}] {
+		if source.owner == contract.Owner || source.schema == contract.Contract || source.contract == contract.Contract {
+			return true
+		}
+	}
+	return false
+}
+
+// treeMembers lists the fields and methods that the tree currently holds.
+func (i *gatewayPortalSemanticIndex) treeMembers(graphTree *tree.Tree) map[gatewayPortalMemberName][]gatewayPortalMemberSource {
+	i.membersMu.Lock()
+	defer i.membersMu.Unlock()
+	// The position is read first: a change during the cut leads to another cut.
+	position := graphTree.Registry.Position()
+	if i.membersOf == graphTree && i.membersAt == position {
+		return i.members
+	}
 	changes, ok := graphTree.Registry.Since(0)
 	if !ok {
-		return false
+		return nil
 	}
 	ctx := context.Background()
 	cut, err := graphTree.Capture(ctx, tree.CutOptions{})
 	if err != nil {
-		return false
+		return nil
 	}
 	defer func() { _ = cut.Close() }()
 	owners := map[driver.NamespaceID]driver.DriverKind{}
 	for _, entry := range cut.Roster() {
 		owners[entry.Key] = entry.Owner
 	}
+	members := map[gatewayPortalMemberName][]gatewayPortalMemberSource{}
 	for _, change := range changes {
-		if change.Kind != want {
+		if change.Kind != tree.ChangeMember && change.Kind != tree.ChangeMethod {
 			continue
 		}
 		descriptor, err := cut.Describe(ctx, change.Ref)
-		if err != nil || descriptor.Withdrawn || descriptor.Local != member {
+		if err != nil || descriptor.Withdrawn {
 			continue
 		}
-		if owners[descriptor.Namespace] == driver.DriverKind(contract.Owner) || string(descriptor.Schema) == contract.Contract || string(descriptor.Contract) == contract.Contract {
-			return true
-		}
+		name := gatewayPortalMemberName{change.Kind, string(descriptor.Local)}
+		members[name] = append(members[name], gatewayPortalMemberSource{
+			owner: string(owners[descriptor.Namespace]), schema: string(descriptor.Schema), contract: string(descriptor.Contract),
+		})
 	}
-	return false
+	i.members, i.membersOf, i.membersAt = members, graphTree, position
+	return members
 }
 
 func gatewayPortalPVDescriptor() contributionv1.Manifest {

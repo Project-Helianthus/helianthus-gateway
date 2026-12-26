@@ -118,6 +118,9 @@ type connectedSite struct {
 	b509 map[uint16][]byte
 	// silent lists the devices that answer nothing.
 	silent map[byte]bool
+	// serialChunks are the heat source's replies to the one-byte serial number
+	// reads; nil answers none of them.
+	serialChunks map[byte][]byte
 }
 
 func siteF32(v float64) []byte {
@@ -343,6 +346,10 @@ func (s *connectedSite) respondGrouped(data []byte) []byte {
 // respondHeatSource answers a read with the stored value or two zero bytes, and
 // stores the value of a write.
 func (s *connectedSite) respondHeatSource(data []byte) ([]byte, bool) {
+	if len(data) == 1 {
+		chunk, ok := s.serialChunks[data[0]]
+		return chunk, ok
+	}
 	if len(data) < 3 {
 		return nil, false
 	}

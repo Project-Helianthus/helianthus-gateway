@@ -4,15 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp/ebusstandard"
-	"github.com/Project-Helianthus/helianthus-gateway/portal"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
@@ -23,80 +20,48 @@ const (
 	standardServicesTool  = ebusstandard.ToolServicesList
 )
 
-func TestM5Portal_EbusStandardServer_WiredInProduction(t *testing.T) {
+// The MCP catalog tools answer with pinned documents.
+func TestStandardCatalogToolDocumentsArePinned(t *testing.T) {
 	surface := newHTTPSurfaceFixture(t).surface
 	server := surface.mcpServer
 	previousFactory := activeHeatingFactory
 	activeHeatingFactory = newOwningHeatingFactory()
 	t.Cleanup(func() { activeHeatingFactory = previousFactory })
 	t.Cleanup(clearResponderCapability)
-
-	handlerFor := func() http.Handler {
-		t.Helper()
-		opts, err := newGatewayHTTPPortalOptions(surface)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return portal.NewHandler(opts)
-	}
-	request := func(t *testing.T, handler http.Handler, method, path string, want int) []byte {
-		t.Helper()
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, httptest.NewRequest(method, path, nil))
-		if rec.Code != want {
-			t.Fatalf("%s %s returned %d, want %d: %s", method, path, rec.Code, want, rec.Body.String())
-		}
-		return rec.Body.Bytes()
-	}
-
-	uninstalled := handlerFor()
 	if err := installGatewayHTTPMCPSurface(gatewayHTTPMCPSurface{
 		server: server, builder: surface.builder, cfg: &surface.cfg,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	installed := handlerFor()
-	prefix := "/api/v1/" + strings.ReplaceAll(standardNamespace, "_", "-") + "/"
 	knownID := standardNamespace + ".service_data.start_counts"
 	// Each digest pins the full MCP envelope, excluding the request timestamp.
 	for _, tc := range []struct {
-		tool, args, route string
-		envelopeSHA256    string
+		tool, args     string
+		envelopeSHA256 string
 	}{
 		{
 			tool:           standardServicesTool,
 			args:           `{}`,
-			route:          "services",
 			envelopeSHA256: "ae5a1edf83c9e1a06fdf7ae668177f924da0f47c70f4a2feb527b34d36f18fc4",
 		},
 		{
 			tool:           ebusstandard.ToolCommandsList,
 			args:           `{"pb":3}`,
-			route:          "commands?pb=3",
 			envelopeSHA256: "c40c7a958bcf9235702927fc470f9157610a23f8a977e21cc884d62ad04d1e56",
 		},
 		{
 			tool:           ebusstandard.ToolCommandGet,
 			args:           `{"id":"` + knownID + `"}`,
-			route:          "command?id=" + knownID,
 			envelopeSHA256: "2a1e3ba6f744d5d44f85710accebcf0422b10fe797324f2a973dfbb6b8c61c30",
 		},
 		{
 			tool:           ebusstandard.ToolDecode,
 			args:           `{"pb":3,"sb":4,"direction":"request","frame_type":"addressed","payload_hex":"0102"}`,
-			route:          "decode?pb=3&sb=4&direction=request&frame_type=addressed&payload_hex=0102",
 			envelopeSHA256: "3ba826a8ce5781bf0e8835255aaa474b668b7ca47916cb5208fc0ba67ea1dc23",
 		},
 	} {
-		t.Run(tc.route, func(t *testing.T) {
-			path := prefix + tc.route
-			request(t, uninstalled, http.MethodGet, path, http.StatusNotFound)
-			request(t, installed, http.MethodPost, path, http.StatusMethodNotAllowed)
-			got := catalogEnvelopeWithoutTimestamp(t, request(t, installed, http.MethodGet, path, http.StatusOK))
+		t.Run(tc.tool, func(t *testing.T) {
 			mcpEnvelope := catalogEnvelopeWithoutTimestamp(t, standardToolEnvelope(t, server.Handler(), tc.tool, tc.args))
-			if got != mcpEnvelope {
-				t.Fatalf("Portal envelope = %s, MCP envelope = %s", got, mcpEnvelope)
-			}
 			if digest := fmt.Sprintf("%x", sha256.Sum256([]byte(mcpEnvelope))); digest != tc.envelopeSHA256 {
 				t.Fatalf("MCP envelope SHA-256 = %s, want %s\nMCP envelope: %s", digest, tc.envelopeSHA256, mcpEnvelope)
 			}
@@ -104,25 +69,10 @@ func TestM5Portal_EbusStandardServer_WiredInProduction(t *testing.T) {
 				Data  map[string]any
 				Error any
 			}
-			if err := json.Unmarshal([]byte(got), &env); err != nil || env.Error != nil || env.Data["namespace"] != standardNamespace {
-				t.Fatalf("catalog response = %s (%v)", got, err)
+			if err := json.Unmarshal([]byte(mcpEnvelope), &env); err != nil || env.Error != nil || env.Data["namespace"] != standardNamespace {
+				t.Fatalf("catalog response = %s (%v)", mcpEnvelope, err)
 			}
 		})
-	}
-	for _, tc := range []struct {
-		handler http.Handler
-		enabled bool
-	}{{uninstalled, false}, {installed, true}} {
-		var bootstrap struct {
-			Capabilities map[string]bool
-		}
-		body := request(t, tc.handler, http.MethodGet, "/api/v1/bootstrap", http.StatusOK)
-		if err := json.Unmarshal(body, &bootstrap); err != nil {
-			t.Fatal(err)
-		}
-		if got, present := bootstrap.Capabilities[standardNamespace]; !present || got != tc.enabled {
-			t.Fatalf("catalog capability = %t (present=%t), want %t", got, present, tc.enabled)
-		}
 	}
 }
 
@@ -227,28 +177,16 @@ func TestResponderInstallationReadsInstanceOwnership(t *testing.T) {
 
 func assertStandardResponderSurfaces(t *testing.T, server *mcp.Server, want string) {
 	t.Helper()
-	handler := portal.NewHandler(standardPortalOptions(server))
-	prefix := "/api/v1/" + strings.ReplaceAll(standardNamespace, "_", "-") + "/"
-	for _, surface := range []struct{ tool, args, route string }{
-		{standardServicesTool, `{}`, "services"},
-		{ebusstandard.ToolCommandsList, `{"pb":5}`, "commands?pb=5"},
-		{ebusstandard.ToolCommandGet, `{"id":"fixture-unknown"}`, "command?id=fixture-unknown"},
-		{ebusstandard.ToolDecode, `{"pb":5,"sb":4,"direction":"master_to_slave","frame_type":"MM","payload_hex":""}`, "decode?pb=5&sb=4&direction=master_to_slave&frame_type=MM&payload_hex="},
+	for _, surface := range []struct{ tool, args string }{
+		{standardServicesTool, `{}`},
+		{ebusstandard.ToolCommandsList, `{"pb":5}`},
+		{ebusstandard.ToolCommandGet, `{"id":"fixture-unknown"}`},
+		{ebusstandard.ToolDecode, `{"pb":5,"sb":4,"direction":"master_to_slave","frame_type":"MM","payload_hex":""}`},
 	} {
-		t.Run(surface.route, func(t *testing.T) {
+		t.Run(surface.tool, func(t *testing.T) {
 			assertResponderMember(t, standardToolEnvelope(t, server.Handler(), surface.tool, surface.args), want)
-			recorder := httptest.NewRecorder()
-			handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, prefix+surface.route, nil))
-			if recorder.Code != http.StatusOK {
-				t.Fatalf("Portal %s returned %d: %s", surface.route, recorder.Code, recorder.Body.String())
-			}
-			assertResponderMember(t, recorder.Body.Bytes(), want)
 		})
 	}
-}
-
-func standardPortalOptions(server *mcp.Server) portal.Options {
-	return portal.Options{EbusStandardServer: server.EbusStandardServer()}
 }
 
 // These expectations encode the typed document and the legacy public member

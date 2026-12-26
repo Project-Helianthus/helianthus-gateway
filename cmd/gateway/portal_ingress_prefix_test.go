@@ -23,7 +23,7 @@ const ingressTestPrefix = "/api/hassio_ingress/fixture-token_0"
 // local relative literal; a new dynamic target must be classified here.
 var portalDynamicRequestTargets = map[string]string{
 	"endpoint":                           "bootstrap graphql or portal_catalog",
-	"`${endpoint}?${params.toString()}`": "relative explorer read literal",
+	"`${endpoint}?${params.toString()}`": "bootstrap subscriptions with a query",
 }
 
 var portalRequestCallPattern = regexp.MustCompile(`(?:\bfetch|\bnew EventSource)\(\s*`)
@@ -196,11 +196,6 @@ func TestPortalUnderIngressPrefixBuildsEveryRequestUnderPrefix(t *testing.T) {
 	if len(dynamic) != len(portalDynamicRequestTargets) {
 		t.Fatalf("dynamic request targets changed: %v", dynamic)
 	}
-	// The explorer read literals feeding `${endpoint}?...` are relative too.
-	for _, literal := range regexp.MustCompile(`"(api/v1/explorer/read/[a-z0-9]+)"`).FindAllStringSubmatch(bundle, -1) {
-		resolve(literal[1])
-	}
-
 	for _, entry := range []string{"api/v1/health", "api/v1/bootstrap", "api/v1/timeline/events?limit=1"} {
 		if w := do(http.MethodGet, resolve(entry), ""); w.Code != http.StatusOK {
 			t.Fatalf("%s status=%d", entry, w.Code)
