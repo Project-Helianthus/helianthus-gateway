@@ -2154,10 +2154,10 @@
           "issue": null
         },
         "stale_generation": {
-          "state": "not_run",
-          "test": null,
-          "reason": "The managed restart waits for the predecessor acquisition to return before opening the successor. The serial seam leaves no predecessor result to deliver after successor publication.",
-          "issue": "helianthus-gateway#2016"
+          "state": "pass",
+          "test": "cmd/gateway TestComposedWallConnectorLifecycle",
+          "reason": null,
+          "issue": null
         },
         "identity_conflict": {
           "state": "pass",

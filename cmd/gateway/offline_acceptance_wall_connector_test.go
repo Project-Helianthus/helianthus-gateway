@@ -62,25 +62,28 @@ type wallConnectorSourceExpectation struct {
 }
 
 type wallConnectorWire struct {
-	t        *testing.T
-	endpoint reflect.Type
-	config   map[string][][]byte
-	streams  map[string][]*wallConnectorStream
-	attempts map[string]int
-	mu       sync.Mutex
+	t                 *testing.T
+	endpoint          reflect.Type
+	config            map[string][][]byte
+	streams           map[string][]*wallConnectorStream
+	attempts          map[string]int
+	delayFirstReplyTo string
+	mu                sync.Mutex
 }
 
 type wallConnectorStream struct {
-	mu        sync.Mutex
-	started   time.Time
-	ready     chan struct{}
-	closed    chan struct{}
-	closeOnce sync.Once
-	pending   []byte
-	replies   map[string][]byte
-	requests  []string
-	unknown   []string
-	readBytes int
+	mu           sync.Mutex
+	started      time.Time
+	ready        chan struct{}
+	closed       chan struct{}
+	closeOnce    sync.Once
+	pending      []byte
+	replies      map[string][]byte
+	requests     []string
+	unknown      []string
+	readBytes    int
+	delayReplyTo string
+	heldReply    []byte
 }
 
 func (s *wallConnectorStream) RTUOffset() time.Duration { return time.Since(s.started) }
@@ -116,12 +119,33 @@ func (s *wallConnectorStream) WriteRTU(_ context.Context, frame []byte) (int, er
 		s.unknown = append(s.unknown, key)
 		return 0, errors.New("unexpected synthetic serial request")
 	}
+	if key == s.delayReplyTo {
+		s.heldReply = reply
+		s.delayReplyTo = ""
+		return len(frame), nil
+	}
+	s.queueReply(reply)
+	return len(frame), nil
+}
+
+// queueReply presents bytes on this line. The caller holds s.mu.
+func (s *wallConnectorStream) queueReply(reply []byte) {
 	s.pending = append(s.pending, reply...)
 	select {
 	case s.ready <- struct{}{}:
 	default:
 	}
-	return len(frame), nil
+}
+
+func (s *wallConnectorStream) releaseHeldReply(t *testing.T, want []byte) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !bytes.Equal(s.heldReply, want) {
+		t.Fatal("the predecessor did not retain the requested allocation reply")
+	}
+	s.queueReply(s.heldReply)
+	s.heldReply = nil
 }
 
 func (s *wallConnectorStream) Close() error {
@@ -161,6 +185,9 @@ func (f wallConnectorFactory) Construct(ctx context.Context, plan driver.Instanc
 		}
 		stream := &wallConnectorStream{started: time.Now(), pending: slices.Clone(frames[0]),
 			ready: make(chan struct{}, 1), closed: make(chan struct{}), replies: make(map[string][]byte)}
+		if wire.attempts[path] == 1 {
+			stream.delayReplyTo = wire.delayFirstReplyTo
+		}
 		for index := 1; index < len(frames); index += 2 {
 			stream.replies[hex.EncodeToString(frames[index])] = frames[index+1]
 		}
@@ -232,7 +259,7 @@ func (fixture wallConnectorFixtureData) flags(t *testing.T, extra json.RawMessag
 	return append(slices.Clone(fixture.GatewayFlags), "-host-instances="+string(encoded))
 }
 
-func startWallConnector(t *testing.T, endpoint reflect.Type, flags []string, paths map[string][][]byte) (*gatewayHost, *managedSidecars, managedReplaySurface, *wallConnectorWire) {
+func startWallConnector(t *testing.T, endpoint reflect.Type, flags []string, paths map[string][][]byte, delayFirstReplyTo string) (*gatewayHost, *managedSidecars, managedReplaySurface, *wallConnectorWire) {
 	t.Helper()
 	cfg, fs := parseGatewayFlagSet(t, flags...)
 	previous := flag.CommandLine
@@ -248,7 +275,7 @@ func startWallConnector(t *testing.T, endpoint reflect.Type, flags []string, pat
 	if index < 0 {
 		t.Fatal("configured serial factory is not registered")
 	}
-	wire := &wallConnectorWire{t: t, endpoint: endpoint, config: paths, streams: make(map[string][]*wallConnectorStream), attempts: make(map[string]int)}
+	wire := &wallConnectorWire{t: t, endpoint: endpoint, config: paths, streams: make(map[string][]*wallConnectorStream), attempts: make(map[string]int), delayFirstReplyTo: delayFirstReplyTo}
 	factories[index] = wallConnectorFactory{Factory: factories[index], wire: wire}
 	opened, err := openGatewayHost(t.Context(), t.TempDir()+"/runtime_state.json", records, factories...)
 	if err != nil {
@@ -313,7 +340,7 @@ func TestComposedWallConnectorReads(t *testing.T) {
 	for _, name := range []string{"native_mcp", "semantic_mcp"} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				_, _, surface, wire := startWallConnector(t, endpoint, fixture.flags(t, nil), map[string][][]byte{fixture.Primary.Path: frames})
+				_, _, surface, wire := startWallConnector(t, endpoint, fixture.flags(t, nil), map[string][][]byte{fixture.Primary.Path: frames}, "")
 				time.Sleep(time.Second)
 				synctest.Wait()
 				stream := wire.opened(t, fixture.Primary.Path, 1)
@@ -484,7 +511,7 @@ func TestComposedWallConnectorLifecycle(t *testing.T) {
 	ref := life.Ref{Driver: fixture.Primary.Driver, Instance: fixture.Primary.Instance}
 	path, siblingPath := fixture.Primary.Path, fixture.Sibling.Path
 	siblingAsset := gatewayInstanceAsset(fixture.Sibling.Driver, fixture.Sibling.Instance)
-	for _, name := range []string{"degraded", "reset", "partial_failure", "identity_conflict", "cleanup"} {
+	for _, name := range []string{"degraded", "reset", "partial_failure", "stale_generation", "identity_conflict", "cleanup"} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				config := map[string][][]byte{path: frames}
@@ -499,7 +526,11 @@ func TestComposedWallConnectorLifecycle(t *testing.T) {
 				if name == "partial_failure" || name == "degraded" {
 					config[path] = nil
 				}
-				opened, sidecars, surface, wire := startWallConnector(t, endpoint, fixture.flags(t, extra), config)
+				var delayReplyTo string
+				if name == "stale_generation" {
+					delayReplyTo = hex.EncodeToString(frames[len(frames)-2])
+				}
+				opened, sidecars, surface, wire := startWallConnector(t, endpoint, fixture.flags(t, extra), config, delayReplyTo)
 				time.Sleep(time.Second)
 				synctest.Wait()
 				snapshot := func(asset semreg.AssetID) semanticview.Asset {
@@ -537,11 +568,25 @@ func TestComposedWallConnectorLifecycle(t *testing.T) {
 					requireWallConnectorUnavailable(t, snapshot(siblingAsset))
 				default:
 					old := wire.opened(t, path, 1)
-					old.requireInitialRequests(t, frames)
-					epoch := requireWallConnectorAllocation(t, snapshot(fixture.Primary.Asset), fixture.Primary, fixture.Source, fixture.InitialAmperes, "1", old.started)
+					oldFrames := frames
+					if name == "stale_generation" {
+						// The driver sent the request while this line was live.
+						select {
+						case <-old.closed:
+							t.Fatal("the predecessor closed before restart")
+						default:
+						}
+						oldFrames = slices.Clone(frames)
+						oldFrames[len(oldFrames)-1] = nil
+					}
+					old.requireInitialRequests(t, oldFrames)
 					status, err := opened.site.Snapshot(ref)
-					if err != nil || status.ObservedState != life.ObservedRunning {
+					if err != nil || status.ObservedState != life.ObservedRunning || status.Epoch == "" {
 						t.Fatalf("charger did not start: %+v %v", status, err)
+					}
+					epoch := string(status.Epoch)
+					if name != "stale_generation" {
+						epoch = requireWallConnectorAllocation(t, snapshot(fixture.Primary.Asset), fixture.Primary, fixture.Source, fixture.InitialAmperes, "1", old.started)
 					}
 					if name == "cleanup" {
 						sibling := wire.opened(t, siblingPath, 1)
@@ -593,6 +638,22 @@ func TestComposedWallConnectorLifecycle(t *testing.T) {
 					current := requireWallConnectorAllocation(t, live, fixture.Primary, fixture.Source, fixture.SuccessorAmperes, "1", successor.started)
 					if epoch != string(status.Epoch) || current != string(running.Epoch) || current == epoch {
 						t.Fatalf("served epochs do not match the predecessor and successor: %s -> %s", epoch, current)
+					}
+					if name == "stale_generation" {
+						old.releaseHeldReply(t, frames[len(frames)-1])
+						synctest.Wait()
+						old.requireInitialRequests(t, oldFrames)
+						successor.requireInitialRequests(t, fresh)
+						wire.mu.Lock()
+						attempts := wire.attempts[path]
+						wire.mu.Unlock()
+						if attempts != 2 {
+							t.Fatalf("serial open attempts after late reply = %d, want 2", attempts)
+						}
+						live = snapshot(fixture.Primary.Asset)
+						if got := requireWallConnectorAllocation(t, live, fixture.Primary, fixture.Source, fixture.SuccessorAmperes, "1", successor.started); got != current {
+							t.Fatalf("late reply changed the served epoch: %s -> %s", current, got)
+						}
 					}
 					for _, fact := range live.Snapshot.Facts {
 						for _, candidate := range fact.Candidates {

@@ -103,9 +103,9 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 |---|---|---|---|---|---|
 | `family_surface` | 135 | 107 | 10 | 0 | 18 |
 | `family_graph` | 75 | 65 | 0 | 0 | 10 |
-| `family_condition` | 120 | 93 | 11 | 0 | 16 |
+| `family_condition` | 120 | 92 | 12 | 0 | 16 |
 | `graph_negative` | 7 | 7 | 0 | 0 | 0 |
-| total | 337 | 272 | 21 | 0 | 44 |
+| total | 337 | 271 | 22 | 0 | 44 |
 
 ### Families
 
@@ -220,7 +220,7 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | `growatt_bms_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `growatt_bms_pcs_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `growatt_bms_link_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `tesla_wall_connector` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `pass` |
+| `tesla_wall_connector` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
 | `outback_power` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` |
 | `gree_vrf_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 
@@ -295,7 +295,7 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_condition tesla_wall_connector x degraded | `pass` | cmd/gateway TestComposedWallConnectorLifecycle |  |  |
 | family_condition tesla_wall_connector x reset | `pass` | cmd/gateway TestComposedWallConnectorLifecycle |  |  |
 | family_condition tesla_wall_connector x partial_failure | `pass` | cmd/gateway TestComposedWallConnectorLifecycle |  |  |
-| family_condition tesla_wall_connector x stale_generation | `not_run` |  | The managed restart waits for the predecessor acquisition to return before opening the successor. The serial seam leaves no predecessor result to deliver after successor publication. | helianthus-gateway#2016 |
+| family_condition tesla_wall_connector x stale_generation | `pass` | cmd/gateway TestComposedWallConnectorLifecycle |  |  |
 | family_condition tesla_wall_connector x identity_conflict | `pass` | cmd/gateway TestComposedWallConnectorLifecycle |  |  |
 | family_condition tesla_wall_connector x cleanup | `pass` | cmd/gateway TestComposedWallConnectorLifecycle |  |  |
 | family_condition outback_power x normal | `not_in_0_7` |  | Normal OutBack acquisition needs the 0.8 provider. SunSpec coverage is tracked under sunspec_inverter. | helianthus-gateway#1467 |
