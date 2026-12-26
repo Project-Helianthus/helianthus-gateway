@@ -346,6 +346,9 @@ func TestNativePointScrapeManagedDriverClasses(t *testing.T) {
 	t.Run("sweep-longer-than-window", func(t *testing.T) {
 		testNativePointScrapeSweepLongerThanWindow(t, published(t))
 	})
+	t.Run("acquisition-expires-during-sweep", func(t *testing.T) {
+		testNativePointScrapeAcquisitionExpiresDuringSweep(t, published(t))
+	})
 }
 
 func startManagedNativeGateway(t *testing.T, withController bool) (context.Context, *http.Client, *pf02Wire, pf02WireActivity) {
@@ -389,6 +392,78 @@ func testNativePointScrapeSweepLongerThanWindow(t *testing.T, window time.Durati
 	}
 	for _, problem := range checkManagedNativeSamples(body, want, window, window) {
 		t.Error(problem)
+	}
+}
+
+func testNativePointScrapeAcquisitionExpiresDuringSweep(t *testing.T, window time.Duration) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), pf02PhaseTimeout)
+	t.Cleanup(cancel)
+	wire := &pf02Wire{connectedBarrierWire: connectedBarrierWire{connectedCountingWire: newConnectedPublicationWire()}}
+	cfg := rccOwnedConfig()
+	cfg.TransportConfig.Address = wire.listen(t)
+	cfg.SemanticCachePath = ""
+	cfg.BroadcastListen = false
+	cfg.ScanOnStart = false
+	cfg.ObserveFirstEnabled = false
+	cfg.ScanRequestTimeout = 100 * time.Millisecond
+	cfg.SemanticRequestTimeout = 100 * time.Millisecond
+	clock := &surfaceRetentionClock{start: time.Now()}
+	host, refresh := startConnectedOwner(t, ctx, cfg, nil, clock.Now)
+	devices, err := heatingFactory().Registry(heatingInstanceKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	devices.Register(controllerlessIdentity(controllerlessHeatSource, "BAI00", controllerlessCatalogPart(t, "Boiler")))
+	if err := heatingFactory().Admit(heatingInstanceKey, controllerlessSource, 0); err != nil {
+		t.Fatal(err)
+	}
+	step := func(name string) {
+		t.Helper()
+		if err := refresh.RunRefreshStep(ctx, name); err != nil {
+			t.Fatalf("refresh step %s: %v", name, err)
+		}
+	}
+	step("regulator_capability")
+	step("discovery")
+	step("boiler_fast")
+
+	metrics, err := newGatewaySemanticMetrics(nil, gatewaySemanticMetricRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	metrics.tree, metrics.now = host.site.Tree(), clock.Now
+	handler := newGatewayMetricsHandler(newSyntheticHostStore(cfg), metrics)
+	point := newManagedNativePoint("boiler", "", "flow_temperature", "temperature", "313.15")
+	scrape := func(age time.Duration) string {
+		t.Helper()
+		before := wire.sent()
+		body := m38Scrape(t, handler)
+		if after := wire.sent(); after != before {
+			t.Fatalf("scrape at %s changed bus activity from %+v to %+v", age, before, after)
+		}
+		ageSample := point.ageSeries + " " + strconv.FormatFloat(age.Seconds(), 'f', -1, 64) + "\n"
+		if strings.Count(body, point.ageSeries+" ") != 1 || !strings.Contains(body, ageSample) {
+			t.Errorf("expected one flow age sample %q", strings.TrimSpace(ageSample))
+		}
+		return body
+	}
+	inside := window - time.Nanosecond
+	clock.advance.Store(int64(inside))
+	body := scrape(inside)
+	if strings.Count(body, point.valueSeries+" ") != 1 || !strings.Contains(body, point.valueSeries+" "+point.value+"\n") {
+		t.Errorf("expected flow temperature %s at age %s", point.value, inside)
+	}
+
+	// Continue the sweep in a different group while the fast reading expires.
+	clock.advance.Store(int64(window))
+	before := wire.sent()
+	step("boiler_medium")
+	if wire.sent() == before {
+		t.Fatal("boiler_medium sent no bus traffic")
+	}
+	if strings.Contains(scrape(window), point.valueSeries+" ") {
+		t.Errorf("flow temperature still present at expiry (%s)", window)
 	}
 }
 
