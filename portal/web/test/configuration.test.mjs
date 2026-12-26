@@ -257,3 +257,19 @@ test("Issue 1375 Portal renders the schedule it receives from the config API", a
   assert.deepEqual(Object.keys(plain(h.shell._configDraft)).sort(), ["adapter_proxy", "drivers", "format", "output_bindings", "revision", "sharing"]);
   assert.equal(h.shell._configView.state.drivers[0].recovery.attempt, 3);
 });
+
+// Issue #1444: a failed driver shows why. Class and cause are escaped, and a
+// failure without a class shows nothing.
+test("Issue 1444 Portal shows the failure of a failed driver", async () => {
+  const failedRow = (failure) => ({ driver_id: "fixture.family.b", desired: true, effective: false, status: "pending", reason: "failed", ...(failure === undefined ? {} : { failure }) });
+  const html = await renderedWith(failedRow({ class: "DIAL_FAILED", cause: "the connection was refused" }));
+  assert.match(html, /Driver fixture\.family\.b[\s\S]*Status: pending; Reason: failed; Failure: DIAL_FAILED \(the connection was refused\)<\/span>/);
+  assert.equal(html.match(/Failure:/g).length, 1);
+  assert.match(await renderedWith(failedRow({ class: "OTHER", cause: "" })), /Reason: failed; Failure: OTHER<\/span>/);
+  for (const failure of [undefined, null, {}, [], "text", 7, { class: "" }, { class: 3, cause: "x" }]) {
+    assert.doesNotMatch(await renderedWith(failedRow(failure)), /Failure:/, JSON.stringify(failure));
+  }
+  const hostile = await renderedWith(failedRow({ class: "<i>class</i>", cause: "<img src=x>" }));
+  assert.doesNotMatch(hostile, /<i>class|<img/);
+  assert.match(hostile, /Failure: &lt;i&gt;class&lt;\/i&gt; \(&lt;img src=x&gt;\)/);
+});

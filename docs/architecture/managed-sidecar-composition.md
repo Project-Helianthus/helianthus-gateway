@@ -42,7 +42,7 @@ reasons. A configuration that the driver refuses reports `CONFIG_INVALID`. Any
 other failed Modbus START, such as an endpoint that does not answer, is
 retried by the driver's own plan: the instance is `BACKOFF` with
 `RETRY_SCHEDULED` (see "Modbus start retry and failed-start succession"
-below).
+below). The gateway logs the failure's class and cause once for each change.
 
 eeBUS classifies a native start error with the construction categories, so
 a protected-credentials failure reports `LOCAL_IDENTITY_UNAVAILABLE` and only
@@ -287,28 +287,13 @@ fixtures in `cmd/gateway` cover this offline; they qualify no installation.
 ### Modbus start retry and failed-start succession
 
 A Modbus driver retries its own failed START in the driver host (see the
-[runtime/provider contract](runtime-driver-provider-contract-v1.md#automatic-start-retry-of-managed-modbus-drivers)).
-A supervisor in the gateway shell re-issues the START of a managed Modbus
-driver only when it ends `FAILED`. It supervises every composed Modbus TCP instance (the v1
-`modbus.sunspec` instance and each v2 instance, of every endpoint family) and
-`growatt.bms.rs485`. The charger and the instances of `-host-instances` are not
-supervised. eeBUS keeps its own service policy. A disabled instance, an
-instance that the driver refused and an instance that a Portal record withholds
-are not supervised.
-
-A failed START of a supervised driver that is desired `RUNNING` schedules one
-retry when its reason is `PROVIDER_UNAVAILABLE`, `DEPENDENCY_UNAVAILABLE`,
-`RUNTIME_NOT_READY`, `RETRY_EXHAUSTED` or `INTERNAL_ERROR` and the driver is not
-quarantined. The retry is an ordinary durable `RESTART` decision against the failed desired
-revision, fenced by that expected revision. The sidecar's start errors stay
-non-retryable at the service, so each retry is one START attempt under a new
-decision with its own budget. The backoff, the fencing, what ends a retry,
-the runtime-control view and the log line are defined in the
-[runtime/provider contract](runtime-driver-provider-contract-v1.md#automatic-start-retry-of-managed-modbus-drivers).
-`CONFIG_INVALID`, `CLOSE_UNCONFIRMED` and a quarantine are never retried. A
-`CLEANUP_STALLED` diagnostic does not stop the scheduling. Unresolved semantic
-cleanup blocks recovery admission, so the host refuses that RESTART. A terminal
-decision refusal ends the scheduled retry rather than starting another backoff.
+[runtime/provider contract](runtime-driver-provider-contract-v1.md#start-retry-of-managed-modbus-drivers)).
+This covers every composed Modbus TCP instance (the v1 `modbus.sunspec`
+instance and each v2 instance, of every endpoint family) and
+`growatt.bms.rs485`. The gateway runs no restart loop of its own. eeBUS keeps
+its own service policy. A configuration that the driver refuses reports
+`CONFIG_INVALID` and is not retried, and a driver that ends `FAILED` waits for
+an operator RESTART.
 
 **Failed-start succession.** The executor records the lifecycle key of its
 START. A START under a different key succeeds a failed START only when all of
@@ -318,7 +303,7 @@ the following hold:
 - the driver and the source are the same;
 - the new key is a later generation of the same epoch (a service retry, which
   keeps its decision sequence), or it belongs to a different epoch with a later
-  decision sequence (a RESTART, including the supervisor's).
+  decision sequence (a RESTART).
 
 Every other key is refused as stale. A key of the same epoch with a different
 decision sequence is also stale.
@@ -331,7 +316,7 @@ a native attempt even when no endpoint opened.
 | Retirement | Result |
 | --- | --- |
 | Proven: the stop returns no error and the native runtime is not safety-quarantined | The predecessor's generation is recorded as retired, so a START under it is refused as stale and a STOP for it reports the close as done. The failed START record is cleared. The successor binds its lifecycle and starts. |
-| Unproven: the stop returns an error, or the native runtime reports the safety quarantine | The START fails with a non-retryable start error that names `CLOSE_UNCONFIRMED` and carries no native text. The lifecycle is not rebound. The recorded key and the failed START record stay as they were, the predecessor is not recorded as retired, the native runtime is not started and no successor is admitted. The supervisor does not retry it. |
+| Unproven: the stop returns an error, or the native runtime reports the safety quarantine | The START fails with a non-retryable start error that names `CLOSE_UNCONFIRMED` and carries no native text. The lifecycle is not rebound. The recorded key and the failed START record stay as they were, the predecessor is not recorded as retired, the native runtime is not started and no successor is admitted. |
 
 The control service preserves this start-error reason and publishes
 `FAILED/CLOSE_UNCONFIRMED` with `SafetyQuarantined` set. It refuses subsequent
@@ -343,8 +328,7 @@ cleanup and persistence retries. Proven closure of its own correlation permits
 semantic cleanup retries and terminal slot pruning without clearing quarantine;
 an unconfirmed cleanup close retains its obligation without automatic retry.
 
-Offline fixtures in `cmd/gateway` cover the backoff, the retryable reasons,
-the supervised set, the cancellation conditions, the succession keys and the
+Offline fixtures in `cmd/gateway` cover the retry, the succession keys and the
 refused succession; they qualify no installation.
 
 ## Contract precedence and evidence
@@ -354,8 +338,8 @@ owns G5 decisions D1, D2, D3 and D5. They are reused unchanged. The local
 [runtime/provider contract](runtime-driver-provider-contract-v1.md) records the
 implemented seams; its S1/D3 amendment supersedes historical receipt and
 idempotency-record passages. The
-[bidirectional registration proposal](bidirectional-driver-registration.md)
-does not make reserved hooks available.
+[bidirectional registration page](bidirectional-driver-registration.md)
+describes the reserved hooks.
 
 Native protocol meaning remains with the public
 [Modbus registry](https://github.com/Project-Helianthus/helianthus-modbusreg),
@@ -388,14 +372,14 @@ The compiled registry lives in
 | `Registry.List`, `Get`, `Binding` | Detached coherent reads; list order is bytewise by driver ID. `Binding` returns the stored adapter and frozen construction material without opening anything. |
 | `Construction` | Exactly `DriverID`, `Direction`, `NativeContract`, `Sources`. It contains no epoch, generation, endpoint configuration or authority. |
 | `LifecycleAdapter.Construct(ctx, construction)` | Returns `drivermanager.Runtime` or error. `NewAdapter[R]` wraps a typed factory and rejects a nil runtime, including typed nil. |
-| `Hooks`, `ResolveHook` | All reserved hooks are unimplemented; unknown hooks also fail. Leave hooks empty. Existing MCP/Portal/semantic wiring is explicit application composition. |
+| `Hooks`, `ResolveHook` | A descriptor may declare the reserved hooks; unknown hooks fail. The sidecar descriptors declare none: their MCP/Portal/semantic wiring is explicit application composition. See the [registration page](bidirectional-driver-registration.md). |
 
 The existing production example is `prepareManagedSidecars` in
 [`managed_sidecar_composition.go`](../../cmd/gateway/managed_sidecar_composition.go).
 Its typed factories return the prepared native runtime wrappers; registry
 acceptance alone does not connect the service to a family. The gateway
-explicitly composes the family bindings described above; reserved hooks remain
-unavailable.
+explicitly composes the family bindings described above; it declares no
+reserved hook for them.
 
 ## Adapter inputs, outputs and ownership
 

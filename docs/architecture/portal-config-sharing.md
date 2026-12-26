@@ -244,7 +244,15 @@ tools' `recovery` member, projected from the same cached readback:
 with every address removed). The Portal shows when the next attempt is due, the
 attempt number and the last failure beside the row's status and reason; it
 parses none of the text. The member changes no status, reason or `effective`
-value. The public contract is the
+value.
+
+A row carries an optional `failure` object while the readback is `FAILED` with a
+described failure, and no `failure` member otherwise. It is the MCP runtime
+tools' `failure` member: `class` (one of the four classes above) and `cause`
+(display text of at most 160 printable ASCII characters with every address
+removed). The Portal shows both beside the row's status and reason. The member
+changes no status, reason or `effective` value. The public contract of both
+members is the
 [MCP page](https://github.com/Project-Helianthus/helianthus-docs/blob/main/api/mcp.md).
 
 ## Detached listener plan and API validation

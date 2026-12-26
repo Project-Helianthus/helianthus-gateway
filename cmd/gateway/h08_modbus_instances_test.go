@@ -167,7 +167,6 @@ func h08RenderComposition(t *testing.T, cfg ebusgateway.Config) string {
 	for _, record := range h08HostRecords(sidecars) {
 		fmt.Fprintf(&b, "host %s status=%s enabled=%t transport=%s options=%s\n", record.Instance, record.statusID, record.Enabled, record.Transport, record.Options)
 	}
-	fmt.Fprintf(&b, "retried %v\n", sidecars.lateStarts())
 	return strings.ReplaceAll(b.String(), rctlGUID, "<guid>")
 }
 
@@ -185,12 +184,10 @@ func TestH08V1CompositionIsGoldenEquivalent(t *testing.T) {
 		"enabled": {enabled, battery + `registered ebus.primary
 registered growatt.bms.rs485
 host modbus.sunspec status=modbus.sunspec enabled=true transport={"endpoint":"tcp://192.0.2.40:502","dial_timeout":3000000000} options={"label":"default","family":"sunspec"}
-retried [modbus.sunspec]
 `},
 		"disabled": {ebusgateway.DefaultConfig(), "descriptor modbus.sunspec southbound disabled sources=[modbus.sunspec:<guid>] native=" + listed + battery + `registered ebus.primary
 registered growatt.bms.rs485
 registered modbus.sunspec
-retried []
 `},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -316,13 +313,7 @@ func TestH08UnloadedPortalRecordWithholdsEveryInstance(t *testing.T) {
 				}
 			}
 			if !tc.withheld {
-				if ids := sidecars.lateStarts(); !slices.Equal(ids, []runtimecontrol.DriverID{issue1432ID, issue1432Roof, yard, battery}) {
-					t.Fatalf("retried %v", ids)
-				}
 				return
-			}
-			if ids := sidecars.lateStarts(); len(ids) != 0 {
-				t.Fatalf("withheld instances are retried: %v", ids)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), rctlBound)
 			defer cancel()

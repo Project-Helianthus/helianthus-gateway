@@ -117,8 +117,8 @@ func TestH08EveryFamilyReachesTheDriver(t *testing.T) {
 		ids = append(ids, record.statusID)
 	}
 	want := []runtimecontrol.DriverID{managedSunSpecID, "modbus.huawei.smartlogger.site-a", "modbus.huawei.sdongle.site-b", "modbus.huawei.emma.site-c"}
-	if !slices.Equal(ids, want) || !slices.Equal(sidecars.lateStarts(), want) || !slices.Equal(sidecars.endpoints, want) {
-		t.Fatalf("host records = %v retried = %v endpoints = %v; want %v", ids, sidecars.lateStarts(), sidecars.endpoints, want)
+	if !slices.Equal(ids, want) || !slices.Equal(sidecars.endpoints, want) {
+		t.Fatalf("host records = %v endpoints = %v; want %v", ids, sidecars.endpoints, want)
 	}
 }
 

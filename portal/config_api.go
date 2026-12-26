@@ -142,7 +142,8 @@ func (h *handler) handleOperatorRecords(w http.ResponseWriter, r *http.Request, 
 // ConfigDriverState is one driver's desired selection (nil when no valid
 // record is available), owner-confirmed effective state and closed status.
 // Recovery is present only while the owner reports the driver in backoff with a
-// schedule; it is absent, never null, in every other state.
+// schedule, and Failure only while it reports the driver failed with a known
+// cause; each is absent, never null, in every other state.
 type ConfigDriverState struct {
 	DriverID  string                `json:"driver_id"`
 	Desired   *bool                 `json:"desired"`
@@ -150,6 +151,15 @@ type ConfigDriverState struct {
 	Status    string                `json:"status"`
 	Reason    string                `json:"reason"`
 	Recovery  *ConfigDriverRecovery `json:"recovery,omitempty"`
+	Failure   *ConfigDriverFailure  `json:"failure,omitempty"`
+}
+
+// ConfigDriverFailure is the cause of a failed driver, in the shape of the MCP
+// runtime tools' failure member: the failure class of the recovery member and
+// the address-free cause text of at most 160 printable ASCII characters.
+type ConfigDriverFailure struct {
+	Class string `json:"class"`
+	Cause string `json:"cause"`
 }
 
 // ConfigDriverRecovery is the recovery schedule of a driver in backoff, in the

@@ -368,6 +368,7 @@ func (r *gatewayPortalConfigRuntime) driverStates(record *portalconfig.Record, r
 		}
 		if observed {
 			state.Recovery = portalConfigRecovery(status)
+			state.Failure = portalConfigFailure(status)
 		}
 		if record == nil {
 			state.Status, state.Reason = "error", r.errorCode()
@@ -433,6 +434,16 @@ func portalConfigRecovery(status runtimecontrol.DriverStatus) *portal.ConfigDriv
 		LastFailureClass: string(recovery.FailureClass),
 		LastFailureCause: recovery.FailureCause,
 	}
+}
+
+// portalConfigFailure is the cause of a driver the owner reports failed, and
+// nil in every other state.
+func portalConfigFailure(status runtimecontrol.DriverStatus) *portal.ConfigDriverFailure {
+	failure, ok := status.Failure()
+	if !ok {
+		return nil
+	}
+	return &portal.ConfigDriverFailure{Class: string(failure.FailureClass), Cause: failure.FailureCause}
 }
 
 // portalConfigReadbackStatus maps the service view of a configured-enabled

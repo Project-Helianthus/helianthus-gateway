@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/portalconfig"
@@ -145,10 +146,16 @@ func hostInstancesFromDescriptors(descriptors []runtimecontrol.Descriptor) []gat
 	return instances
 }
 
+// gatewayStartupBudget is the time one start may take. A driver reads its device
+// once inside the start, at the request rhythm that device needs, and the
+// slowest supported rhythm takes about five minutes for each unit behind one
+// endpoint. The host default of 30 seconds ends such a start as failed.
+const gatewayStartupBudget = 30 * time.Minute
+
 func gatewayHostConfig(statePath string, instances []gatewayHostInstance) host.Config {
 	// 4096 is the largest retained reservation the semantic kernel contract
 	// admits for one asset, so the gateway adds no limit of its own.
-	cfg := host.Config{StateDir: gatewayRuntimeStateDir(statePath), RetainedObservationCapacity: 4096}
+	cfg := host.Config{StateDir: gatewayRuntimeStateDir(statePath), RetainedObservationCapacity: 4096, StartupBudget: gatewayStartupBudget}
 	for _, instance := range instances {
 		key := instance.Instance
 		if key == "" {

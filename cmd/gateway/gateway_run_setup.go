@@ -100,8 +100,9 @@ type gatewayRuntimeControl struct {
 	portalConfig *gatewayPortalConfigRuntime
 
 	closeOnce sync.Once
-	// modbusRetry re-issues failed Modbus host starts; nil without any.
-	modbusRetry *modbusStartRetry
+	// failureLog writes the failure causes of the host's instances; nil
+	// without a host.
+	failureLog *driverFailureLog
 }
 
 // newGatewayIncarnation returns a fresh process incarnation name, so source
@@ -190,7 +191,7 @@ func startGatewayRuntimeControl(ctx context.Context, opts gatewayRuntimeControlO
 	if err := service.Start(startCtx); err != nil {
 		report(fmt.Errorf("start control service: %w", err))
 	}
-	control.modbusRetry = startModbusStartRetry(opts.Declarations, opts.Sidecars.lateStarts(), gatewayModbusStartRetryPolicy)
+	control.failureLog = startDriverFailureLog(opts.Declarations)
 	return control
 }
 
@@ -232,8 +233,7 @@ func (control *gatewayRuntimeControl) CloseAdmission(context.Context) error {
 		return nil
 	}
 	control.closeOnce.Do(func() {
-		// No start retry is decided once admission closes.
-		control.modbusRetry.Close()
+		control.failureLog.Close()
 		if control.service != nil {
 			control.service.Close()
 		}

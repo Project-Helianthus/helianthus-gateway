@@ -628,7 +628,11 @@
             "observed_state": "FAILED",
             "reason": "RETRY_EXHAUSTED",
             "safety_quarantined": false,
-            "revision": "29"
+            "revision": "29",
+            "failure": {
+              "class": "DIAL_FAILED",
+              "cause": "dial: connection refused"
+            }
           },
           {
             "driver_id": "fixture.h.running-retry-reason",

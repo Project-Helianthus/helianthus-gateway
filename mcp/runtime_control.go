@@ -179,9 +179,10 @@ func runtimeControlTools() []Tool {
 }
 
 // runtimeControlDriverV1 is the wire projection of one cached DriverStatus,
-// in the contract's field order. Recovery is the one optional member: it is
-// present only while the driver is in BACKOFF with a published schedule, and
-// absent (never null, never empty) in every other state.
+// in the contract's field order. Recovery and Failure are the two optional
+// members: Recovery is present only while the driver is in BACKOFF with a
+// published schedule, Failure only while it is FAILED with a known cause, and
+// each is absent (never null, never empty) otherwise.
 type runtimeControlDriverV1 struct {
 	DriverID          string                    `json:"driver_id"`
 	Enabled           bool                      `json:"enabled"`
@@ -192,6 +193,14 @@ type runtimeControlDriverV1 struct {
 	SafetyQuarantined bool                      `json:"safety_quarantined"`
 	Revision          string                    `json:"revision"`
 	Recovery          *runtimeControlRecoveryV1 `json:"recovery,omitempty"`
+	Failure           *runtimeControlCauseV1    `json:"failure,omitempty"`
+}
+
+// runtimeControlCauseV1 is the closed failure object, both members required,
+// with the class set and the cause text rules of the recovery object.
+type runtimeControlCauseV1 struct {
+	Class string `json:"class"`
+	Cause string `json:"cause"`
 }
 
 // runtimeControlRecoveryV1 is the closed recovery object, all four members
@@ -234,6 +243,9 @@ func runtimeControlDriver(status runtimecontrol.DriverStatus) runtimeControlDriv
 			LastFailureClass: string(recovery.FailureClass),
 			LastFailureCause: recovery.FailureCause,
 		}
+	}
+	if failure, ok := status.Failure(); ok {
+		driver.Failure = &runtimeControlCauseV1{Class: string(failure.FailureClass), Cause: failure.FailureCause}
 	}
 	return driver
 }

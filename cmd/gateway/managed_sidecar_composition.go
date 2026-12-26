@@ -38,8 +38,6 @@ type managedSidecars struct {
 	hostInstances []gatewayHostInstance
 	// endpoints names the configured TCP records of the host.
 	endpoints []runtimecontrol.DriverID
-	// late names the host records whose failed start is retried.
-	late []runtimecontrol.DriverID
 }
 
 type managedSidecar struct {
@@ -189,9 +187,6 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 		if slices.Contains(composed.endpoints, instance.statusID) {
 			result.endpoints = append(result.endpoints, instance.statusID)
 		}
-		if instance.statusID != managedChargerID {
-			result.late = append(result.late, instance.statusID)
-		}
 	}
 	// Register fixed identities before the refused ones. A refusal withholds
 	// only its driver; no factory runs during registration.
@@ -294,15 +289,6 @@ func (sidecars *managedSidecars) portalWithheld() map[runtimecontrol.DriverID]er
 		}
 	}
 	return withheld
-}
-
-// lateStarts names the host records whose failed start is retried: an endpoint
-// that comes up after the gateway is still reached.
-func (sidecars *managedSidecars) lateStarts() []runtimecontrol.DriverID {
-	if sidecars == nil {
-		return nil
-	}
-	return sidecars.late
 }
 
 func (sidecars *managedSidecars) driverConfigs() []drivermanager.DriverConfig {
