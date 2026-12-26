@@ -2430,10 +2430,15 @@ Without the flag the default address applies.
   not enabled, observed `DISABLED`, with reason `ADDRESS_NOT_SET`. The Portal
   configuration row of `ebus.primary` shows `disabled` / `address_not_set`.
 - A host that starts without a lifecycle record gives a disabled instance
-  desired state `STOPPED`. The gateway notes this in the runtime-state
-  directory, and the first start that runs the instance removes the note and
-  sends one START. A later STOP of an operator stays. An existing lifecycle
-  record keeps its desired state while the address is empty.
+  desired state `STOPPED`. The gateway records why before creating the first
+  lifecycle record. When an address is set, the gateway ties the note to the
+  desired-state revision before sending START and removes it after acceptance.
+  A later operator STOP has a newer revision and stays even if the note remains.
+  An existing lifecycle record keeps its desired state while the address is empty.
+- If neither note location can be written on the first no-address boot, the
+  gateway serves the disabled row with the lifecycle host unopened. If a
+  configured boot cannot bind a pending note to its revision, startup returns
+  the persistence error before exposing lifecycle commands.
 
 ### Automatic start retry of managed Modbus drivers
 

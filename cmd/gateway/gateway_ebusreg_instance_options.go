@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io/fs"
 	"log"
 	"os"
@@ -37,51 +38,108 @@ func applyAdapterAddressPresence(flags *flag.FlagSet, cfg *gatewaycore.Config) {
 // the heating instance then says STOPPED although nobody stopped it.
 const neverStartedNote = "heating-never-started"
 
-// lifecycleRecordsMissing reports that the host has no lifecycle records yet.
-// The host keeps them in the "lifecycle" directory below its state directory.
-func lifecycleRecordsMissing(stateDir string) bool {
-	store, err := life.OpenFileStore(filepath.Join(stateDir, "lifecycle"))
+func neverStartedNoteDirs(stateDir string) [2]string {
+	return [2]string{stateDir, filepath.Join(stateDir, "lifecycle")}
+}
+
+// noteNeverStartedHeating records the reason for the disabled instance before
+// the host can create its first lifecycle records. If the usual note cannot be
+// written, the lifecycle directory can carry it alongside those records.
+func noteNeverStartedHeating(stateDir string) error {
+	dirs := neverStartedNoteDirs(stateDir)
+	if err := os.MkdirAll(dirs[1], 0o700); err != nil {
+		return err
+	}
+	store, err := life.OpenFileStore(dirs[1])
 	if err != nil {
-		return errors.Is(err, fs.ErrNotExist)
+		return err
 	}
 	defer store.Release()
 	defer store.Close()
 	load, _ := store.ControlLoad()
-	return load == life.ControlLoadMissing
+	if load != life.ControlLoadMissing {
+		return nil
+	}
+	// Reuse a note from a boot interrupted before the first records. Creating
+	// a second pending note would allow another START after the first one.
+	for _, dir := range dirs {
+		if info, err := os.Lstat(filepath.Join(dir, neverStartedNote)); err == nil && info.Mode().IsRegular() {
+			return syncHeatingNoteDir(dir)
+		}
+	}
+	var writeErr error
+	for _, dir := range dirs {
+		note, err := os.OpenFile(filepath.Join(dir, neverStartedNote), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			writeErr = errors.Join(writeErr, err)
+			continue
+		}
+		return errors.Join(note.Close(), syncHeatingNoteDir(dir))
+	}
+	return writeErr
 }
 
-// noteNeverStartedHeating runs before the host opens while no address is set.
-// It writes the note ahead of the first lifecycle records, so that an
-// interrupted start never leaves those records without it.
-func noteNeverStartedHeating(stateDir string) {
-	if !lifecycleRecordsMissing(stateDir) {
-		return
+func syncHeatingNoteDir(path string) error {
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
 	}
-	err := os.MkdirAll(stateDir, 0o700)
-	if err == nil {
-		err = os.WriteFile(filepath.Join(stateDir, neverStartedNote), nil, 0o600)
+	defer func() { _ = dir.Close() }()
+	return dir.Sync()
+}
+
+// bindNeverStartedNote associates the note with the desired revision before
+// issuing START. A retry can use it at the same revision after interruption.
+func bindNeverStartedNote(dir string, revision life.DesiredRevision) (string, error) {
+	note := filepath.Join(dir, neverStartedNote)
+	bound := fmt.Sprintf("%s.%d", note, revision)
+	info, err := os.Lstat(note)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	if err == nil && info.Mode().IsRegular() {
+		if err := os.Rename(note, bound); err != nil {
+			return "", err
+		}
+	}
+	info, err = os.Lstat(bound)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
 	}
 	if err != nil {
-		log.Printf("heating instance: unstarted state not noted: %v", err)
+		return "", err
 	}
+	if !info.Mode().IsRegular() {
+		return "", nil
+	}
+	return bound, syncHeatingNoteDir(dir)
 }
 
-// startNeverStartedHeating runs after the host has started with an address set.
-// The first start that runs the instance sends one START where the record says
-// STOPPED, and removes the note only after that, so a later STOP of an operator
-// stays.
-func startNeverStartedHeating(ctx context.Context, opened *gatewayHost) {
-	note := filepath.Join(opened.stateDir, neverStartedNote)
-	if _, err := os.Stat(note); err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
-			log.Printf("heating instance: not started: %v", err)
-		}
-		return
-	}
+// startNeverStartedHeating only acts on a note for the initial desired
+// revision. An accepted lifecycle decision advances that revision, even if
+// the corresponding note survives cleanup.
+func startNeverStartedHeating(ctx context.Context, opened *gatewayHost) error {
 	status, err := opened.site.Snapshot(heatingRef)
 	if err != nil || !status.Enabled {
-		return // The note stays until a start that runs the instance.
+		return nil // The note stays until a start that runs the instance.
 	}
+	for _, dir := range neverStartedNoteDirs(opened.stateDir) {
+		note, err := bindNeverStartedNote(dir, status.DesiredRevision)
+		if err != nil {
+			// Until the note is bound, a later boot could mistake an
+			// operator's STOP for the original disabled state.
+			return fmt.Errorf("heating instance: could not bind unstarted note: %w", err)
+		}
+		if note == "" {
+			continue
+		}
+		startHeatingFromNote(ctx, opened, status, note)
+		return nil
+	}
+	return nil
+}
+
+func startHeatingFromNote(ctx context.Context, opened *gatewayHost, status life.Status, note string) {
 	if status.DesiredState == life.DesiredStopped {
 		if _, err := opened.site.SetDesired(ctx, heatingRef, life.MethodStart, status.DesiredRevision); err != nil {
 			log.Printf("heating instance: START after an address was set: %v", err)

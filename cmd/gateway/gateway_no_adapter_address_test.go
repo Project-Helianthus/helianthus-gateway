@@ -406,9 +406,9 @@ func TestNeverStartedHeatingSurvivesInterruption(t *testing.T) {
 	previous := activeHeatingFactory
 	t.Cleanup(func() { activeHeatingFactory = previous })
 
-	address, _ := countingAdapter(t)
 	cfg := gatewaycore.DefaultConfig()
-	cfg.TransportConfig.Network, cfg.TransportConfig.Address = "tcp", address
+	cfg.TransportConfig.Network = "unix"
+	cfg.TransportConfig.Address = filepath.Join(t.TempDir(), "absent.sock")
 	unset := cfg
 	unset.TransportConfig.Address, unset.HeatingAdapterUnset = "", true
 
@@ -469,7 +469,9 @@ func TestNeverStartedHeatingSurvivesInterruption(t *testing.T) {
 			t.Fatal("the start never reached its restore step")
 		}
 		opened := open(t, context.Background(), statePath)
-		startNeverStartedHeating(context.Background(), opened)
+		if err := startNeverStartedHeating(context.Background(), opened); err != nil {
+			t.Fatal(err)
+		}
 		if got := desired(t, opened); got != life.DesiredRunning {
 			t.Fatalf("desired = %s, want RUNNING", got)
 		}
@@ -480,7 +482,9 @@ func TestNeverStartedHeatingSurvivesInterruption(t *testing.T) {
 		cancelled, cancel := context.WithCancel(context.Background())
 		cancel()
 		opened := open(t, context.Background(), statePath)
-		startNeverStartedHeating(cancelled, opened)
+		if err := startNeverStartedHeating(cancelled, opened); err != nil {
+			t.Fatal(err)
+		}
 		if got := desired(t, opened); got != life.DesiredStopped {
 			t.Fatalf("desired after the interrupted START = %s, want STOPPED", got)
 		}
@@ -488,9 +492,165 @@ func TestNeverStartedHeatingSurvivesInterruption(t *testing.T) {
 			t.Fatal(err)
 		}
 		opened = open(t, context.Background(), statePath)
-		startNeverStartedHeating(context.Background(), opened)
+		if err := startNeverStartedHeating(context.Background(), opened); err != nil {
+			t.Fatal(err)
+		}
 		if got := desired(t, opened); got != life.DesiredRunning {
 			t.Fatalf("desired at the next start = %s, want RUNNING", got)
+		}
+	})
+
+	t.Run("cannot write the first note", func(t *testing.T) {
+		dir := t.TempDir()
+		statePath := filepath.Join(dir, "runtime_state.json")
+		blocker := filepath.Join(dir, neverStartedNote)
+		if err := os.Mkdir(blocker, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		firstStart(t, statePath, func() {
+			if _, err := os.Stat(filepath.Join(dir, "lifecycle", "runtime-control.json")); err != nil {
+				t.Fatalf("lifecycle records: %v", err)
+			}
+		})
+		if err := os.Rename(blocker, filepath.Join(dir, "previous-blocker")); err != nil {
+			t.Fatal(err)
+		}
+		ctx := context.Background()
+		opened := open(t, ctx, statePath)
+		if err := startNeverStartedHeating(ctx, opened); err != nil {
+			t.Fatal(err)
+		}
+		if got := desired(t, opened); got != life.DesiredRunning {
+			t.Fatalf("desired after the note write failed = %s, want RUNNING", got)
+		}
+	})
+
+	t.Run("both note paths blocked", func(t *testing.T) {
+		dir := t.TempDir()
+		statePath := filepath.Join(dir, "runtime_state.json")
+		dirs := neverStartedNoteDirs(dir)
+		if err := os.Mkdir(dirs[1], 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range dirs {
+			if err := os.Mkdir(filepath.Join(path, neverStartedNote), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		firstStart(t, statePath, func() {
+			t.Error("lifecycle registration ran without a durable note")
+		})
+		if _, err := os.Stat(filepath.Join(dirs[1], "runtime-control.json")); !os.IsNotExist(err) {
+			t.Fatalf("lifecycle records without a durable note: stat error = %v", err)
+		}
+		ctx := context.Background()
+		opened := open(t, ctx, statePath)
+		if got := desired(t, opened); got != life.DesiredRunning {
+			t.Fatalf("configured adapter after the failed notes = %s, want RUNNING", got)
+		}
+	})
+
+	t.Run("cannot bind the pending note before admitting decisions", func(t *testing.T) {
+		dir := t.TempDir()
+		statePath := filepath.Join(dir, "runtime_state.json")
+		firstStart(t, statePath, func() {})
+		ctx := context.Background()
+		opened := open(t, ctx, statePath)
+		status, err := opened.site.Snapshot(heatingRef)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bound := fmt.Sprintf("%s.%d", filepath.Join(dir, neverStartedNote), status.DesiredRevision)
+		if err := os.Mkdir(bound, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := opened.Close(ctx); err != nil {
+			t.Fatal(err)
+		}
+		activeHeatingFactory = newOwningHeatingFactory()
+		config := cfg
+		config.RuntimeStatePath = statePath
+		shell := &gatewayProcessShell{ctx: ctx, cfg: &config, sidecars: &managedSidecars{
+			hostInstances: []gatewayHostInstance{heatingHostInstance(cfg, true)},
+		}}
+		defer func() { _ = shell.runShutdown(nil) }()
+		if err := shell.acquireSemRegHost(nil); err == nil || !strings.Contains(err.Error(), "bind unstarted note") {
+			t.Fatalf("host startup error = %v, want the pending note bind failure before serving decisions", err)
+		}
+	})
+
+	t.Run("reuse the fallback after an interrupted boot", func(t *testing.T) {
+		dir := t.TempDir()
+		note := filepath.Join(dir, neverStartedNote)
+		if err := os.Mkdir(note, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := noteNeverStartedHeating(dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(note, filepath.Join(dir, "previous-blocker")); err != nil {
+			t.Fatal(err)
+		}
+		firstStart(t, filepath.Join(dir, "runtime_state.json"), func() {
+			if _, err := os.Stat(note); !os.IsNotExist(err) {
+				t.Errorf("a second pending note was created: stat error = %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "lifecycle", neverStartedNote)); err != nil {
+				t.Errorf("fallback note: %v", err)
+			}
+		})
+	})
+
+	t.Run("START accepted before note cleanup", func(t *testing.T) {
+		statePath := filepath.Join(t.TempDir(), "runtime_state.json")
+		firstStart(t, statePath, func() {})
+		ctx, finish := context.WithTimeout(context.Background(), 10*time.Second)
+		defer finish()
+		opened := open(t, ctx, statePath)
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		if err := startNeverStartedHeating(cancelled, opened); err != nil {
+			t.Fatal(err)
+		}
+
+		// Commit START through the same lifecycle API without cleaning up the
+		// note, as if the gateway were interrupted just after acceptance.
+		decide := func(method life.Method) life.DesiredView {
+			t.Helper()
+			status, err := opened.site.Snapshot(heatingRef)
+			if err != nil {
+				t.Fatal(err)
+			}
+			view, err := opened.site.SetDesired(ctx, heatingRef, method, status.DesiredRevision)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return view
+		}
+		if got := decide(life.MethodStart).DesiredState; got != life.DesiredRunning {
+			t.Fatalf("accepted START desired = %s, want RUNNING", got)
+		}
+		waitForGatewayHostState(t, ctx, opened, heatingRef, life.ObservedBackoff)
+		stopped := decide(life.MethodStop)
+		if stopped.DesiredState != life.DesiredStopped {
+			t.Fatalf("accepted STOP desired = %s, want STOPPED", stopped.DesiredState)
+		}
+		waitForGatewayHostState(t, ctx, opened, heatingRef, life.ObservedStopped)
+		if err := opened.Close(ctx); err != nil {
+			t.Fatal(err)
+		}
+		activeHeatingFactory = newOwningHeatingFactory()
+		opened = open(t, ctx, statePath)
+		if err := startNeverStartedHeating(ctx, opened); err != nil {
+			t.Fatal(err)
+		}
+		status, err := opened.site.Snapshot(heatingRef)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status.DesiredState != life.DesiredStopped || status.DesiredRevision != stopped.DesiredRevision {
+			t.Fatalf("after the operator STOP = %s at revision %d, want STOPPED at revision %d",
+				status.DesiredState, status.DesiredRevision, stopped.DesiredRevision)
 		}
 	})
 }
