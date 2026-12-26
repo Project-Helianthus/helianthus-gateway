@@ -39,8 +39,7 @@ type startupSourceSelection struct {
 // special case so every classifier call site agrees on the dispatch.
 // Adapter-direct multiplexer mode always wraps a source-selection-capable
 // underlying transport (ENH/ENS), so the source-address selector runs through
-// the shared PassiveTransactionReconstructor regardless of multiplexer
-// presence.
+// the driver's passive observation regardless of multiplexer presence.
 func composeStartupSourceSelection(cfg gatewaycore.Config) (startupSourceSelection, error) {
 	var selection startupSourceSelection
 	admissionPath, _ := gatewaycore.ResolveAdmissionPath(cfg.TransportConfig.Protocol)
@@ -114,11 +113,10 @@ func wireSemanticMetricsProvider(busObservability *gatewaycore.BusObservabilityS
 	}
 }
 
-// wireAdaptermuxDiagnosticProviders exposes the adapter multiplexer
-// diagnostic snapshot, the arbitration hold and the escape-pair failure
-// counters of the instance key through the bus observability Prometheus
-// surface. The caller installs them on an adapter-direct transport only;
-// without them the ebus_adaptermux_syn_seen_* metrics are absent.
+// wireAdaptermuxDiagnosticProviders lists the arbitration hold reason of the
+// instance key in the bus summary's degraded reasons. The caller installs it on
+// an adapter-direct transport only. The adapter multiplexer metric families are
+// part of the driver's metrics text.
 func wireAdaptermuxDiagnosticProviders(busObservability *gatewaycore.BusObservabilityStore, key string) {
 	diagnostics := currentOwnedAdapterView(key, heatingFactory().AdapterDiagnostics)
 	busObservability.SetActiveArbitrationHoldProvider(func() string {
@@ -126,27 +124,6 @@ func wireAdaptermuxDiagnosticProviders(busObservability *gatewaycore.BusObservab
 			return view.ActiveArbitrationHoldReason()
 		}
 		return ""
-	})
-	busObservability.SetAdaptermuxDiagProvider(func() gatewaycore.AdaptermuxDiagSnapshot {
-		view, ok := diagnostics()
-		if !ok {
-			return gatewaycore.AdaptermuxDiagSnapshot{InactiveReasonCounts: map[string]uint64{}}
-		}
-		s := view.CumulativeActiveTxnSnapshot()
-		return gatewaycore.AdaptermuxDiagSnapshot{
-			SynSuppressedPreEcho:               s.SynSuppressedPreEcho,
-			SynSeenDuringGrantWindow:           s.SynSeenDuringGrantWindow,
-			SynSeenWhileInterWriteEmpty:        s.SynSeenWhileInterWriteEmpty,
-			SynSeenAfterTransportWindowExpired: s.SynSeenAfterTransportWindowExpired,
-			SynSuppressedBetweenWrites:         s.SynSuppressedBetweenWrites,
-			InactiveReasonCounts:               s.InactiveReasonCounts,
-			StaleActiveBytesDiscarded:          s.StaleActiveBytesDiscarded,
-			InterWriteDrainTotal:               s.InterWriteDrainTotal,
-			ForeignInitiatorReleases:           s.ForeignInitiatorReleases,
-			EscapePairLeadFailures:             s.EscapePairLeadFailures,
-			EscapePairSuffixFailures:           s.EscapePairSuffixFailures,
-			ActiveArbitrationHeld:              view.ActiveArbitrationHoldReason() != "",
-		}
 	})
 }
 

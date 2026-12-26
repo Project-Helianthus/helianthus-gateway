@@ -287,7 +287,7 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 		t.Fatalf("MCP did not read composed state: %+v", got)
 	}
 
-	_, energyGateway := connectedEnergySite(t, ctx)
+	_, energyGateway := connectedEnergySite(t)
 	semantic := graphql.WireSemantic(nil, energyGateway.Router, nil)
 	wireSemanticStartupObservability(store, semantic)
 	semantic.Start(ctx)
@@ -300,7 +300,6 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 	store.SetV8RolloutProvider(func() gatewaycore.V8RolloutSnapshot {
 		return gatewaycore.V8RolloutSnapshot{Round9AbsorbEntered: 4}
 	})
-	store.SetAdaptermuxDiagProvider(func() gatewaycore.AdaptermuxDiagSnapshot { return gatewaycore.AdaptermuxDiagSnapshot{} })
 	recorder := httptest.NewRecorder()
 	newGatewayMetricsHandler(store, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	nativeMetrics, err := factory.BusMetrics(heatingInstanceKey)
@@ -313,7 +312,6 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 		"# TYPE helianthus_transport_runtime_status gauge",
 		"# TYPE helianthus_round9_absorb_entered_total counter",
 		"helianthus_round9_absorb_entered_total 4",
-		"_adaptermux_active_arbitration_held 0",
 		"_baud_observation_available 0",
 		"# HELP energy_broadcast_selectors Current energy selector freshness state counts (recomputed at scrape time).",
 		"# TYPE energy_broadcast_selectors gauge",
