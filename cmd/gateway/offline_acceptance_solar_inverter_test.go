@@ -44,7 +44,6 @@ type inverterFixture struct {
 	ScanBlocks           []inverterRegisterBlock    `json:"scan_blocks"`
 	MeasurementBlock     inverterRegisterBlock      `json:"measurement_block"`
 	Configurations       map[string]json.RawMessage `json:"configurations"`
-	Refusals             map[string]string          `json:"refusals"`
 	Images               map[string]struct {
 		Measurements  map[int]float32 `json:"measurements"`
 		WordOverrides map[int]uint16  `json:"word_overrides"`
@@ -97,12 +96,7 @@ func (fixture inverterFixture) configured(t *testing.T, name string, first, sibl
 	}
 	path := h08WriteDocument(t, h08Encode(t, document), 0o600)
 	cfg, inputs := h08ParseFlags(t, append(slices.Clone(fixture.Args), path)...)
-	err := h08Resolve(cfg, inputs)
-	if want := fixture.Refusals[name]; want != "" {
-		if got := string(h08Category(err)); got != want {
-			t.Fatalf("endpoint document for %s: refusal = %q (%v), want %q", name, got, err, want)
-		}
-	} else if err != nil {
+	if err := h08Resolve(cfg, inputs); err != nil {
 		t.Fatal(err)
 	}
 	return *cfg
@@ -457,28 +451,6 @@ func waitInverterConnection(t *testing.T, ctx context.Context, event <-chan int,
 func TestComposedSunSpecInverterLifecycle(t *testing.T) {
 	fixture := loadInverterFixture(t)
 	firstID, siblingID := runtimecontrol.DriverID(fixture.Instances[0]), runtimecontrol.DriverID(fixture.Instances[1])
-	t.Run("identity_conflict", func(t *testing.T) {
-		for _, field := range []string{"label", "endpoint"} {
-			t.Run(field, func(t *testing.T) {
-				first, sibling := h08ServePeer(t, "127.0.0.1:0"), h08ServePeer(t, "127.0.0.1:0")
-				setInverterImage(first, recordedPVImage())
-				setInverterImage(sibling, fixture.image(t, "sibling"))
-				cfg := fixture.configured(t, field, first.endpoint(), sibling.endpoint())
-				bindings, _ := h08OpenBindings(t, cfg, nil)
-				surface := newManagedReplaySurface(t, bindings.host)
-				for _, ns := range inverterMCPRoster(t, surface).Namespaces {
-					if ns.Namespace == fixture.Namespace && len(ns.Instances) != 0 {
-						t.Fatalf("refused set exposed native instances: %v", ns.Instances)
-					}
-				}
-				requireInverterLivePower(t, bindings, managedInstanceAsset(firstID), "")
-				requireInverterLivePower(t, bindings, managedInstanceAsset(siblingID), "")
-				if first.accepted.Load() != 0 || sibling.accepted.Load() != 0 {
-					t.Fatalf("conflicting configuration opened a transport: %d / %d", first.accepted.Load(), sibling.accepted.Load())
-				}
-			})
-		}
-	})
 
 	t.Run("degraded", func(t *testing.T) {
 		peer := h08ServePeer(t, "127.0.0.1:0")

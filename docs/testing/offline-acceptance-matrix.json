@@ -1710,10 +1710,10 @@
           "issue": null
         },
         "identity_conflict": {
-          "state": "pass",
-          "test": "cmd/gateway TestComposedSunSpecInverterLifecycle",
-          "reason": null,
-          "issue": null
+          "state": "not_run",
+          "test": null,
+          "reason": "Composed acquisition has yet to demonstrate refusal of a mismatched device identity and absence of conflicting or sibling-derived values.",
+          "issue": "helianthus-gateway#2019"
         },
         "unknown_capability": {
           "state": "not_run",

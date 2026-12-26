@@ -94,61 +94,7 @@
           }
         }
       ]
-    },
-    "label": {
-      "contract": "helianthus.modbus-tcp-endpoints.v2",
-      "endpoints": [
-        {
-          "label": "default",
-          "family": "sunspec",
-          "endpoint": "tcp://first.invalid:502",
-          "pacing": {
-            "cycle_s": 15,
-            "gap_ms": 50,
-            "settle_ms": 0
-          }
-        },
-        {
-          "label": "default",
-          "family": "sunspec",
-          "endpoint": "tcp://second.invalid:502",
-          "pacing": {
-            "cycle_s": 15,
-            "gap_ms": 50,
-            "settle_ms": 0
-          }
-        }
-      ]
-    },
-    "endpoint": {
-      "contract": "helianthus.modbus-tcp-endpoints.v2",
-      "endpoints": [
-        {
-          "label": "default",
-          "family": "sunspec",
-          "endpoint": "tcp://first.invalid:502",
-          "pacing": {
-            "cycle_s": 15,
-            "gap_ms": 50,
-            "settle_ms": 0
-          }
-        },
-        {
-          "label": "roof",
-          "family": "sunspec",
-          "endpoint": "tcp://first.invalid:502",
-          "pacing": {
-            "cycle_s": 15,
-            "gap_ms": 50,
-            "settle_ms": 0
-          }
-        }
-      ]
     }
-  },
-  "refusals": {
-    "label": "DUPLICATE_LABEL",
-    "endpoint": "DUPLICATE_ENDPOINT"
   },
   "images": {
     "sibling": {
