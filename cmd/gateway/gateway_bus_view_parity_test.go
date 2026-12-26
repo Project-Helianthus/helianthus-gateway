@@ -116,7 +116,7 @@ func TestCapturedBusAndEnergyProjections(t *testing.T) {
 	energyObserved := time.Date(2026, time.March, 12, 12, 0, 0, 0, time.UTC)
 	ctx, cancel := context.WithTimeout(context.Background(), scriptBound)
 	defer cancel()
-	_, gateway := connectedEnergySite(t, ctx)
+	_, gateway := connectedEnergySite(t)
 	publishConnectedEnergyFrame(t, gateway, energyObserved)
 	select {
 	case event := <-gateway.Router.Events():

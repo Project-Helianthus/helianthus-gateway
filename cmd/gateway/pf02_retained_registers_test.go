@@ -577,28 +577,15 @@ func TestPF02WireEscapedSymbols(t *testing.T) {
 	const register = 0xaa00
 	value := []byte{0xa9, 0xaa}
 	wire.site.b509[register] = value
-	ctx, cancel := context.WithTimeout(context.Background(), pf02PhaseTimeout)
 	cfg := gatewaycore.DefaultConfig()
 	wire.configure(&cfg)
 	cfg.ScanSource = connectedSiteAddresses.initiator
-	gateway, err := gatewaycore.New(ctx, cfg)
-	if err != nil {
-		cancel()
-		t.Fatal(err)
-	}
-	gateway.Start(ctx)
-	t.Cleanup(func() {
-		cancel()
-		<-gateway.Bus.Done()
-		if err := gateway.Close(); err != nil {
-			t.Error(err)
-		}
-	})
-	request := (gatewaycore.PassiveClassifiedEvent{}).Request
+	bus := startWireBus(t, cfg)
+	request := (observedTransaction{}).Request
 	request.Source, request.Target = cfg.ScanSource, connectedSiteAddresses.heatSource
 	request.Primary, request.Secondary = pf02ReadPrimary, pf02ReadSecondary
 	request.Data = []byte{connectedSiteCommands.read, register >> 8, register & 0xff}
-	reply, err := gateway.Bus.Send(ctx, request)
+	reply, err := bus.Send(t.Context(), request)
 	if err != nil {
 		t.Fatal(err)
 	}
