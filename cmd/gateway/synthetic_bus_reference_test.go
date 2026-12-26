@@ -57,7 +57,7 @@ func newSyntheticHostStore(cfg gatewaycore.Config) *gatewaycore.BusObservability
 }
 
 // observe retains one completed transaction seen by the passive listener.
-func (bus *syntheticBus) observe(event gatewaycore.PassiveClassifiedEvent) {
+func (bus *syntheticBus) observe(event observedTransaction) {
 	bus.mu.Lock()
 	defer bus.mu.Unlock()
 	family := syntheticFamily(event.Request.Primary, event.Request.Secondary)
@@ -94,13 +94,13 @@ func (bus *syntheticBus) observe(event gatewaycore.PassiveClassifiedEvent) {
 }
 
 // attempt retains one completed request of the active scope.
-func (bus *syntheticBus) attempt(event gatewaycore.PassiveClassifiedEvent) {
+func (bus *syntheticBus) attempt(event observedTransaction) {
 	bus.mu.Lock()
 	defer bus.mu.Unlock()
 	bus.retain("active", syntheticFamily(event.Request.Primary, event.Request.Secondary), event)
 }
 
-func (bus *syntheticBus) retain(scope, family string, event gatewaycore.PassiveClassifiedEvent) {
+func (bus *syntheticBus) retain(scope, family string, event observedTransaction) {
 	record := gatewaycore.BusMessageRecord{
 		Scope: scope, Family: family, FrameType: "initiator_target", Outcome: "success", ObservedAt: event.ObservedAt,
 		Source: event.Request.Source, Target: event.Request.Target,
