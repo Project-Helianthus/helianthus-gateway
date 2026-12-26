@@ -37,13 +37,12 @@ A sidecar START whose manager attempt does not reach `RUNNING` returns a
 closed executor error carrying the manager's reason, so the lifecycle view
 reports `PROVIDER_UNAVAILABLE` (or `CONFIG_INVALID` for an eeBUS
 configuration category) rather than `INTERNAL_ERROR`. The error carries no
-native text. SunSpec and Growatt BMS RS-485 keep non-retryable start errors
-and the service policy. The gateway re-issues a failed Modbus START as an
-ordinary RESTART decision (see "Modbus start retry and failed-start succession"
-below). The Modbus instances run in the driver host, which reports their
-reasons. A configuration that the driver refuses reports `CONFIG_INVALID`. A
-start failure for which the driver names no reason, such as an endpoint that
-does not answer, reports `INTERNAL_ERROR`.
+native text. The Modbus instances run in the driver host, which reports their
+reasons. A configuration that the driver refuses reports `CONFIG_INVALID`. Any
+other failed Modbus START, such as an endpoint that does not answer, is
+retried by the driver's own plan: the instance is `BACKOFF` with
+`RETRY_SCHEDULED` (see "Modbus start retry and failed-start succession"
+below).
 
 eeBUS classifies a native start error with the construction categories, so
 a protected-credentials failure reports `LOCAL_IDENTITY_UNAVAILABLE` and only
@@ -287,8 +286,10 @@ fixtures in `cmd/gateway` cover this offline; they qualify no installation.
 
 ### Modbus start retry and failed-start succession
 
-A supervisor in the gateway shell re-issues the failed START of a managed
-Modbus driver. It supervises every composed Modbus TCP instance (the v1
+A Modbus driver retries its own failed START in the driver host (see the
+[runtime/provider contract](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/architecture/runtime-driver-provider-contract-v1.md#automatic-start-retry-of-managed-modbus-drivers)).
+A supervisor in the gateway shell re-issues the START of a managed Modbus
+driver only when it ends `FAILED`. It supervises every composed Modbus TCP instance (the v1
 `modbus.sunspec` instance and each v2 instance, of every endpoint family) and
 `growatt.bms.rs485`. The charger and the instances of `-host-instances` are not
 supervised. eeBUS keeps its own service policy. A disabled instance, an
@@ -298,8 +299,7 @@ are not supervised.
 A failed START of a supervised driver that is desired `RUNNING` schedules one
 retry when its reason is `PROVIDER_UNAVAILABLE`, `DEPENDENCY_UNAVAILABLE`,
 `RUNTIME_NOT_READY`, `RETRY_EXHAUSTED` or `INTERNAL_ERROR` and the driver is not
-quarantined. The host reports an endpoint that does not answer as
-`INTERNAL_ERROR`. The retry is an ordinary durable `RESTART` decision against the failed desired
+quarantined. The retry is an ordinary durable `RESTART` decision against the failed desired
 revision, fenced by that expected revision. The sidecar's start errors stay
 non-retryable at the service, so each retry is one START attempt under a new
 decision with its own budget. The backoff, the fencing, what ends a retry,
@@ -685,8 +685,10 @@ generation's retained observations through the registry's fact-withdrawal
 path and the instance status lists each withdrawal (asset, source epoch,
 generation, count, reason `capacity`). The per-asset retained reservation is
 never raised and nothing is removed implicitly.
-A retired epoch keeps its source descriptor on every asset it published, and
-the semantic kernel bounds an asset at 32 source descriptors. A START whose
+The semantic kernel removes an ended source epoch, with its source descriptor,
+bindings and identity links, once no current record and no observation within
+its retention refers to it. It bounds an asset at 32 source descriptors after
+that removal. A START whose
 new epoch could no longer publish on an asset of the instance source fails
 before any epoch is admitted, so the instance never runs without publication.
 Each re-admission of a child whose identity was lost adds a binding
@@ -733,13 +735,13 @@ per hour.
 | The same four reasons reported withheld | +1 binding, +1 identity link | none | 127 | 4 h 14 min | 127 h |
 | Absent from one complete listing | +1 binding, +1 identity link | none | 127 | 4 h 14 min | 127 h |
 | Absent from an incomplete listing | none | none | never | never | never |
-| Operator restart (STOP and START) | +1 source descriptor, +1 cursor, +1 binding, +1 identity link; the previous epoch's binding and link stay in the snapshot | the same | 31 (source descriptors) | 31 min | 31 h |
 
 No cause adds a generation fence, and only a restart adds a publication cursor.
 Every bound is reached as stated and then refused explicitly: the 128th
 re-admission of the affected child is refused with `binding_capacity` while the
-sibling keeps publishing, and the 32nd restart (the 33rd START) fails with the
-source-descriptor capacity error. An automatic restart after publication is not
+sibling keeps publishing. A restart is not in the table: the kernel removes the
+ended epoch once nothing refers to it, so restarts alone reach no bound. An
+automatic restart after publication is not
 reachable offline: a running managed generation reports no failure to the
 manager, whose automatic retry follows only a failed START, and a failed START
 publishes nothing. On one published child of each fixture the pinned kernel
@@ -756,12 +758,13 @@ so absence needs hysteresis: a child is withdrawn for absence only after three
 consecutive complete listings. A genuine identity change reaches the binding
 and identity-link bounds after 127 events without operator action, inside 168
 events at one per hour, and neither gateway remedy prevents that growth.
-Kernel compaction of withdrawn incarnations is therefore needed as well.
-Because compaction is needed, the gateway does not yet change its publication:
+Kernel compaction of withdrawn incarnations is therefore needed as well, and
+the kernel now removes those that nothing refers to any more. The gateway has
+not changed its publication:
 the withdrawal and the new incarnation on re-admission described above stay in
 force for every cause in the table. The instance status reports each child's
 link state and binding incarnations, so identity-loss growth is visible while
-the instance runs. It does not show the growth that restarts add.
+the instance runs.
 
 Each instance serves the native method `read-instance-status`. It exposes
 family, routing, evidence state, published resource IDs and categorical losses.

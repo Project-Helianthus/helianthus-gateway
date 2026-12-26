@@ -14,7 +14,6 @@ import (
 type instanceStatusFixture struct {
 	key       string
 	condition string
-	lent      bool
 	ready     bool
 	proxyErr  error
 }
@@ -24,10 +23,6 @@ func (factory *instanceStatusFixture) Condition(key string) string {
 		return ""
 	}
 	return factory.condition
-}
-
-func (factory *instanceStatusFixture) Lent(key string) (bool, error) {
-	return key == factory.key && factory.lent, nil
 }
 
 func (factory *instanceStatusFixture) ProxyReady(key string) (bool, error) {

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,9 +32,13 @@ func TestPF02HostedRetainedRegisterReceipt(t *testing.T) {
 		name           string
 		withController bool
 		wantPoints     []string
+		// refusingNodes counts the device nodes that offer the method and
+		// refuse every call: the function module of the controller, which
+		// is not uniquely observed.
+		refusingNodes int
 	}{
-		{"boiler-only", false, []string{boilerPoint}},
-		{"controller-capable", true, []string{boilerPoint, controllerPoint}},
+		{"boiler-only", false, []string{boilerPoint}, 0},
+		{"controller-capable", true, []string{boilerPoint, controllerPoint}, 1},
 	} {
 		t.Run(scope.name, func(t *testing.T) {
 			flight := &pf02Flight{entered: make(chan struct{}), release: make(chan struct{})}
@@ -46,15 +51,11 @@ func TestPF02HostedRetainedRegisterReceipt(t *testing.T) {
 			}
 			ctx, client, before := pf02StartGateway(t, wire, scope.withController)
 			inventoryStarted := time.Now()
-			// The driver also registers a device node for the function module of the
-			// controller fixture, with the method and, as the module reports no
-			// serial number, without retained replies.
-			modules := 0
-			if scope.withController {
-				modules = 1
+			busNode, keys := pf02WaitForMethods(t, ctx, client, len(scope.wantPoints)+scope.refusingNodes)
+			modules := pf02FunctionModules(t, keys)
+			if len(modules) != scope.refusingNodes {
+				t.Fatalf("function module keys = %v, want %d: %v", modules, scope.refusingNodes, keys)
 			}
-			busNode, keys := pf02WaitForMethods(t, ctx, client, len(scope.wantPoints)+modules)
-			keys = pf02WithoutModules(t, ctx, client, keys, modules)
 			t.Logf("paginated method inventory took %s", time.Since(inventoryStarted))
 			readsStarted := time.Now()
 
@@ -73,6 +74,12 @@ func TestPF02HostedRetainedRegisterReceipt(t *testing.T) {
 				seen := make(map[string]bool, len(keys))
 				for i, key := range keys {
 					rows, err := pf02CallRegisters(publications, client, key, nil)
+					if modules[key] {
+						if err == nil || err.Error() != "retained device route is no longer uniquely observed" || len(rows) != 0 {
+							t.Fatalf("function module %v returned %d rows and error %v, want route refusal", key, len(rows), err)
+						}
+						continue
+					}
 					if err != nil {
 						lastErr = err
 						return false
@@ -95,9 +102,11 @@ func TestPF02HostedRetainedRegisterReceipt(t *testing.T) {
 						}
 					}
 				}
-				return len(expected) == len(keys)
+				return len(expected) == len(scope.wantPoints)
 			})
 			cancelPublications()
+
+			keys = slices.DeleteFunc(keys, func(key driver.MemberKey) bool { return modules[key] })
 
 			if before.arbitrations == 0 || before.symbols == 0 {
 				t.Fatalf("acquisition did not use the managed transport: %+v", before)
@@ -205,29 +214,20 @@ func pf02WithdrawDuringSweep(ctx context.Context, wire *pf02Wire) (pf02WireActiv
 	return drained, nil
 }
 
-// pf02WithoutModules returns the keys of the other devices and requires the
-// given number of function module keys, none of which yields a retained row.
-func pf02WithoutModules(t *testing.T, ctx context.Context, client *http.Client, keys []driver.MemberKey, modules int) []driver.MemberKey {
+func pf02FunctionModules(t *testing.T, keys []driver.MemberKey) map[driver.MemberKey]bool {
 	t.Helper()
-	var others []driver.MemberKey
+	modules := make(map[driver.MemberKey]bool)
 	for _, key := range keys {
 		node := string(key.Node)
 		name, err := base64.RawURLEncoding.DecodeString(node[strings.LastIndexByte(node, '/')+1:])
 		if err != nil {
 			t.Fatalf("device node %q: %v", node, err)
 		}
-		if !bytes.Contains(name, []byte("native.function_module_")) {
-			others = append(others, key)
-			continue
-		}
-		if rows, _ := pf02CallRegisters(ctx, client, key, nil); len(rows) != 0 {
-			t.Fatalf("function module without a serial number returned %d retained rows", len(rows))
+		if bytes.Contains(name, []byte("native.function_module_")) {
+			modules[key] = true
 		}
 	}
-	if len(keys)-len(others) != modules {
-		t.Fatalf("function module keys = %d, want %d: %v", len(keys)-len(others), modules, keys)
-	}
-	return others
+	return modules
 }
 
 func pf02WaitForMethods(t *testing.T, ctx context.Context, client *http.Client, want int) (driver.NodeID, []driver.MemberKey) {

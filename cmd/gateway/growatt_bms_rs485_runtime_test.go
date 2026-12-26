@@ -32,7 +32,7 @@ import (
 
 func growattProductionConfig() ebusgateway.GrowattBMSRS485Config {
 	return ebusgateway.GrowattBMSRS485Config{
-		Enabled: true, AssetID: "asset:growatt-bms-a", UnitID: 7,
+		Enabled: true, AssetID: "asset:storage-1", UnitID: 7,
 		SerialPath: "/dev/fixture", Baud: 9600, Parity: "even", StopBits: 1,
 		ResponseTimeout: time.Second, MaxResponseDelay: 100 * time.Millisecond, MaxQuiescence: 200 * time.Millisecond,
 	}
@@ -676,14 +676,20 @@ func openRecordedHost(t *testing.T, battery, charger semreg.Snapshot) recordedHo
 	contributions.bindHostTree(host.site.Tree())
 	publishHostPortalDescriptors(contributions, composed)
 	served := recordedHost{bindings: &managedSidecarBindings{host: host, sidecars: &managedSidecars{hostInstances: composed.instances}}, contributions: contributions, cfg: cfg}
+	// The photovoltaic asset publishes a battery of its own, so the storage
+	// domain waits for the asset beside it.
 	m06Wait(t, func() bool {
+		var currents [][]hostSemanticCurrent
 		for _, pack := range []contributionv1.PackRef{hostPVPack, hostStoragePack, hostEVSEPack} {
-			currents, err := hostSemanticCurrents(context.Background(), host.site.Tree(), pack, time.Now)
-			if err != nil || len(currents) != 1 || len(currents[0].Snapshot.Facts) == 0 {
+			served, err := hostSemanticCurrents(context.Background(), host.site.Tree(), pack, time.Now)
+			if err != nil || len(served) == 0 || slices.ContainsFunc(served, func(current hostSemanticCurrent) bool { return len(current.Snapshot.Facts) == 0 }) {
 				return false
 			}
+			currents = append(currents, served)
 		}
-		return true
+		return slices.ContainsFunc(currents[1], func(current hostSemanticCurrent) bool {
+			return current.Snapshot.AssetID != currents[0][0].Snapshot.AssetID
+		})
 	})
 	return served
 }
@@ -770,6 +776,7 @@ func TestHostKeepsTheRecordedWithheldItems(t *testing.T) {
 
 // TestScrapeKeepsTheRecordedSeries compares every recorded semantic series of
 // the three domains, except the evidence age, which is a time.
+// The separate battery asset sorts after the inverter asset.
 func TestScrapeKeepsTheRecordedSeries(t *testing.T) {
 	battery, charger := decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_storage.json")), decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_evse.json"))
 	host := openRecordedHost(t, battery.Snapshot, charger.Snapshot)

@@ -579,8 +579,9 @@ func assertM2MTLSDial(t *testing.T, addr string, roots *x509.CertPool, name stri
 	}
 }
 
-// The machine GraphQL route serves the host publication of an allowed asset. An
-// asset that publishes no storage service has no storage read.
+// The machine GraphQL route serves the host publication of an allowed asset: a
+// photovoltaic endpoint publishes its battery too, so it has a storage read. An
+// asset that publishes no charger service has no charger read.
 func TestM2MGraphQLServesTheHostPublication(t *testing.T) {
 	bindings, _, _, asset := h08OpenPV(t)
 	certs := newM2MTLSCertificates(t)
@@ -609,8 +610,12 @@ func TestM2MGraphQLServesTheHostPublication(t *testing.T) {
 	if err != nil || bytes.Contains(response.Body, []byte(`"errors"`)) || !bytes.Contains(response.Body, []byte("pv.ac.power")) || !bytes.Contains(response.Body, []byte(asset)) {
 		t.Fatalf("photovoltaic response=%s err=%v", response.Body, err)
 	}
-	if response, err := client.StorageCurrent(context.Background()); err == nil && !bytes.Contains(response.Body, []byte("SOURCE_UNAVAILABLE")) {
-		t.Fatalf("storage response=%s; want SOURCE_UNAVAILABLE", response.Body)
+	response, err = client.StorageCurrent(context.Background())
+	if err != nil || bytes.Contains(response.Body, []byte(`"errors"`)) || !bytes.Contains(response.Body, []byte("storage.state.soc")) || !bytes.Contains(response.Body, []byte(asset)) {
+		t.Fatalf("storage response=%s err=%v", response.Body, err)
+	}
+	if response, err := client.EVSECurrent(context.Background()); err == nil && !bytes.Contains(response.Body, []byte("SOURCE_UNAVAILABLE")) {
+		t.Fatalf("charger response=%s; want SOURCE_UNAVAILABLE", response.Body)
 	}
 }
 

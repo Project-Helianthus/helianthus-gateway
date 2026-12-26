@@ -372,7 +372,7 @@ func TestH08DialFailureOnOneInstanceLeavesTheOtherRunning(t *testing.T) {
 		)
 	}})
 	h08AwaitStates(t, process, map[runtimecontrol.DriverID]drivermanager.ObservedState{
-		managedSunSpecID:       drivermanager.ObservedFailed,
+		managedSunSpecID:       drivermanager.ObservedBackoff,
 		"modbus.sunspec.roof":  drivermanager.ObservedRunning,
 		managedGrowattID:       drivermanager.ObservedRunning,
 		primaryHeatingDriverID: drivermanager.ObservedRunning,
@@ -397,7 +397,7 @@ func TestH08DialFailureOnOneInstanceLeavesTheOtherRunning(t *testing.T) {
 	for _, d := range wire.Drivers {
 		listed[d.DriverID] = d
 	}
-	if len(wire.Drivers) != 6 || listed["modbus.sunspec"].ObservedState != "FAILED" || listed["modbus.sunspec.roof"].ObservedState != "RUNNING" {
+	if len(wire.Drivers) != 6 || listed["modbus.sunspec"].ObservedState != "BACKOFF" || listed["modbus.sunspec.roof"].ObservedState != "RUNNING" {
 		t.Fatalf("MCP list = %+v", wire.Drivers)
 	}
 	process.stop()
@@ -491,14 +491,13 @@ func TestH08TransportStatusAggregatesEveryInstance(t *testing.T) {
 	if status := modbusRuntimeTransportStatus(cfg.ModbusTCPConfig, bindings.modbusTCPStarted()); status.State != ebusgateway.TransportRuntimeStateDegraded {
 		t.Fatalf("aggregate with a failed instance = %+v", status)
 	}
+	// The host retries the failed start of the driver on the driver's times.
 	h08ServePeer(t, second)
-	retry := startModbusStartRetry(bindings.declarations(), bindings.sidecars.lateStarts(), modbusStartRetryPolicy{Initial: 20 * time.Millisecond, Max: 40 * time.Millisecond})
-	defer retry.Close()
 	m06Wait(t, bindings.modbusTCPStarted)
 }
 
 // h08OpenBindings opens the composed host of cfg and waits until every record
-// reached its first outcome. mutate may add operands an installation declares.
+// reached its first outcome: running, failed, or waiting to retry a start. mutate may add operands an installation declares.
 func h08OpenBindings(t *testing.T, cfg ebusgateway.Config, mutate func(*gatewayHostInstance)) (*managedSidecarBindings, *gatewayPortalCatalogContributions) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 6*rctlBound)
@@ -531,7 +530,7 @@ func h08OpenBindings(t *testing.T, cfg ebusgateway.Config, mutate func(*gatewayH
 	m06Wait(t, func() bool {
 		for _, record := range records {
 			state := bindings.declarations().status(record.statusID, hostInstanceRef(record), 0).ObservedState
-			if state != drivermanager.ObservedRunning && state != drivermanager.ObservedFailed {
+			if state != drivermanager.ObservedRunning && state != drivermanager.ObservedFailed && state != drivermanager.ObservedBackoff {
 				return false
 			}
 		}

@@ -1080,8 +1080,8 @@ func assertCatalogMatchesRuntime(t *testing.T, graphTree *tree.Tree, body []byte
 func assertCatalogFieldEndpoints(t *testing.T, fields []graph.CatalogFieldMetadata) {
 	t.Helper()
 	unknownUnit := semreg.DefinitionRef{
-		Pack: semreg.PackRef{ID: "helianthus.pack.evse", Version: "1.0.0"},
-		ID:   "evse.vehicle.approximate_efficiency", Version: "1.0.0",
+		Pack: semreg.PackRef{ID: "helianthus.pack.energy_management", Version: "1.0.0"},
+		ID:   "energy.tariff.component_threshold", Version: "1.0.0",
 	}
 	index := slices.IndexFunc(fields, func(field graph.CatalogFieldMetadata) bool { return field.Definition == unknownUnit })
 	if index < 0 || fields[index].Unit != (graph.CatalogFieldUnit{State: graph.FieldMetadataUnknown}) {

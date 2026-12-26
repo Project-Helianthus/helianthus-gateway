@@ -39,6 +39,8 @@ func newB503GraphQLProvider() *b503GraphQLProvider {
 			if err != nil {
 				return mcp.B503Current{}, b503ReadError(err.Code, err.Message)
 			}
+			// The older tool keeps its members. The driver's namespace says what
+			// kind of entry it read.
 			return mcp.B503Current{FirstActiveError: value.FirstActiveError, Slots: value.Slots}, nil
 		},
 		ServiceCurrent: func(ctx context.Context, target byte) (mcp.B503Current, error) {
@@ -49,6 +51,8 @@ func newB503GraphQLProvider() *b503GraphQLProvider {
 			if err != nil {
 				return mcp.B503Current{}, b503ReadError(err.Code, err.Message)
 			}
+			// The older tool keeps its members. The driver's namespace says what
+			// kind of entry it read.
 			return mcp.B503Current{FirstActiveError: value.FirstActiveError, Slots: value.Slots}, nil
 		},
 		ErrorHistory: func(ctx context.Context, target byte, index *byte) (mcp.VaillantB503HistoryRecord, error) {
