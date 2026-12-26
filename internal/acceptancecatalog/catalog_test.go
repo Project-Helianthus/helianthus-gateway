@@ -314,8 +314,8 @@ func TestMatrixInventory(t *testing.T) {
 		}
 	}
 	// Independent category membership and reason controls from the policy contract.
-	reasons := map[string]string{"XF-01": "southbound plain tcp under dual-client load reports no signal (carried from proxy dual-client)", "BI-01": "adapter_no_signal", "BI-02": "uart_direct_hardware_absent", "PL-01": "mux_southbound_plain_not_implemented", "PL-02": "mux_local_responder_not_implemented", "PL-03": "mux_raw_symbol_forwarding_not_implemented", "PL-04": "fifo_order_superseded_by_address_priority"}
-	equal(t, c.CategoryPrecedence, []string{"BI-02", "PL-01", "PL-02", "PL-03", "PL-04"})
+	reasons := map[string]string{"XF-01": "southbound plain tcp under dual-client load reports no signal (carried from proxy dual-client)", "BI-01": "adapter_no_signal", "BI-02": "uart_direct_hardware_absent", "PL-01": "mux_southbound_plain_not_implemented", "PL-02": "mux_local_responder_not_implemented", "PL-04": "fifo_order_superseded_by_address_priority"}
+	equal(t, c.CategoryPrecedence, []string{"BI-02", "PL-01", "PL-02", "PL-04"})
 	if len(c.Categories) != len(reasons) {
 		t.Fatal("category count")
 	}
@@ -330,22 +330,19 @@ func TestMatrixInventory(t *testing.T) {
 			uart := strings.HasPrefix(s, "UART")
 			plain := (s == "UDP" || s == "TCP") && i != "DS01"
 			responder := i == "PX09" || i == "PX10" || i == "PX11"
-			raw := (s == "ENS" || s == "ENH") && (i == "AD05" || i == "AD08" || i == "AD12")
 			fifo := (s == "ENS" || s == "ENH") && (i == "PX05" || i == "PX06" || i == "PX07" || i == "PX08")
 			match := false
 			switch cat.ID {
 			case "XF-01":
 				match = id == "TCP-CX01"
 			case "BI-01":
-				match = !uart && !plain && !responder && !raw && !fifo
+				match = !uart && !plain && !responder && !fifo
 			case "BI-02":
 				match = uart
 			case "PL-01":
 				match = plain
 			case "PL-02":
 				match = responder
-			case "PL-03":
-				match = raw
 			case "PL-04":
 				match = fifo
 			}
@@ -545,7 +542,7 @@ func TestOutcomesAndCategories(t *testing.T) {
 		t.Run("category-"+field, func(t *testing.T) {
 			changed := clone(r)
 			for i := range changed.Records {
-				if changed.Records[i].Category == "PL-03" {
+				if changed.Records[i].Category == "PL-04" {
 					reflect.ValueOf(&changed.Records[i]).Elem().FieldByName(field).SetString("O22-other")
 					break
 				}
@@ -561,8 +558,8 @@ func TestOutcomesAndCategories(t *testing.T) {
 			for i := range changed.Records {
 				if changed.Records[i].CaseID == id {
 					changed.Records[i].Outcome = "planned"
-					changed.Records[i].Category = "PL-03"
-					changed.Records[i].Reason = "mux_raw_symbol_forwarding_not_implemented"
+					changed.Records[i].Category = "PL-04"
+					changed.Records[i].Reason = "fifo_order_superseded_by_address_priority"
 				}
 			}
 			if _, err := ValidateReport(c, changed, r.Identity); err == nil {
@@ -592,6 +589,49 @@ func TestOutcomesAndCategories(t *testing.T) {
 	}
 	if complete, err := ValidateReport(full, live, live.Identity); err != nil || !complete {
 		t.Fatalf("live-claim consistency control: %v %v", complete, err)
+	}
+}
+
+// The runner's inventory version 3 executes the raw-symbol cells: each takes an
+// executable cell's outcomes, and the former reservation is refused.
+func TestRawSymbolCellsAreExecutable(t *testing.T) {
+	c := loadCatalog(t)
+	base := syntheticReport(c, "adaptermux-v2")
+	base.Source = "live"
+	for i := range base.Records {
+		base.Records[i].Source = "live"
+	}
+	// set gives one case the outcome, category and reason of a fabricated record.
+	set := func(t *testing.T, id, outcome, category, reason string) Report {
+		t.Helper()
+		changed := clone(base)
+		for i := range changed.Records {
+			if record := &changed.Records[i]; record.CaseID == id {
+				record.Outcome, record.Category, record.Reason = outcome, category, reason
+				record.EvidenceGrade = "Proven"
+				return changed
+			}
+		}
+		t.Fatalf("no record for %s", id)
+		return changed
+	}
+	for _, id := range []string{"ENS-AD05", "ENS-AD08", "ENS-AD12", "ENH-AD05", "ENH-AD08", "ENH-AD12"} {
+		t.Run(id, func(t *testing.T) {
+			for _, accepted := range [][3]string{{"pass", "", ""}, {"fail", "", ""}, {"blocked-infra", "BI-01", "adapter_no_signal"}} {
+				if _, err := ValidateReport(c, set(t, id, accepted[0], accepted[1], accepted[2]), base.Identity); err != nil {
+					t.Errorf("%s refused: %v", accepted[0], err)
+				}
+			}
+			reserved := set(t, id, "planned", "PL-03", "mux_raw_symbol_forwarding_not_implemented")
+			if _, err := ValidateReport(c, reserved, base.Identity); err == nil {
+				t.Error("former reservation admitted")
+			}
+		})
+	}
+	for _, id := range []string{"UDP-AD05", "TCP-AD08", "UARTENH-AD12", "ENS-PX09", "ENH-PX05"} {
+		if _, err := ValidateReport(c, set(t, id, "pass", "", ""), base.Identity); err == nil {
+			t.Errorf("pass on reserved cell %s admitted", id)
+		}
 	}
 }
 
@@ -724,7 +764,7 @@ func TestCatalogVersionFour(t *testing.T) {
 	if len(c.Forms["adaptermux-v2"]) != 217 {
 		t.Fatalf("adaptermux-v2 gates = %d, want 217", len(c.Forms["adaptermux-v2"]))
 	}
-	equal(t, c.CategoryPrecedence, []string{"BI-02", "PL-01", "PL-02", "PL-03", "PL-04"})
+	equal(t, c.CategoryPrecedence, []string{"BI-02", "PL-01", "PL-02", "PL-04"})
 	fifo := []string{"ENS-PX05", "ENS-PX06", "ENS-PX07", "ENS-PX08", "ENH-PX05", "ENH-PX06", "ENH-PX07", "ENH-PX08"}
 	var pl04, bi01 []string
 	for _, cat := range c.Categories {

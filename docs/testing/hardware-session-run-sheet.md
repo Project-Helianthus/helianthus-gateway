@@ -40,10 +40,11 @@ After any stop, the as-found state is restored first and reported afterwards.
 
 The runner declares its own matrix inventory version, which its
 [README](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/cmd/matrix-runner/README.md#inventory)
-states. At version 3 it also executes `AD05`, `AD08` and `AD12` on `ENS` and
-`ENH`; this sheet's step list and the
-[acceptance catalog](hardware-acceptance-catalog.md) still carry those cells
-as reserved. That difference is open and this sheet does not settle it.
+states. This sheet and the [acceptance catalog](hardware-acceptance-catalog.md)
+follow version 3, which executes `AD05`, `AD08` and `AD12` on `ENS` and `ENH`.
+`AD08` and `AD12` need the mux ENH listener (`--mux-enh-addr`), and `AD12` needs
+a workload target that answers B524 register reads: a NACK or no answer fails
+the cell.
 
 ## Hardware setups
 
@@ -107,7 +108,7 @@ Explorer.
 |---|---|---|
 | 1 | As-found snapshot | add-on options, gateway composition, adapter host link, the ebusd add-on's settings, including `network_device` |
 | 2 | Baseline measurement | ten minutes of read-only observation: the gateway's counters, the passive frame list, the startup phase |
-| 3 | Smoke-checked cells | `AD01`, `AD02`, `AD03`, `AD06`, `AD07`, `PX01` to `PX04`, `PX12`, and `CX01` with the smoke command and the default external client `ebusd`. That `CX01` verdict stays in the session report. Step 7 does not run `CX01` again in that output directory. `AD10` waits for step 6 |
+| 3 | Smoke-checked cells | `AD01`, `AD02`, `AD03`, `AD05` to `AD08`, `AD12`, `PX01` to `PX04`, `PX12`, and `CX01` with the smoke command and the default external client `ebusd`. That `CX01` verdict stays in the session report. Step 7 does not run `CX01` again in that output directory. `AD10` waits for step 6 |
 | 4 | Class W cells | `AD04` (adapter reset) and `AD09` (host-link disconnect and reconnect) on the `ENS` and `ENH` setups, and `UDP-DS01` and `TCP-DS01` on the plain UDP and plain TCP setups. When the runner names the case and asks for its ID, the operator types it; without that answer the cell fails and no command runs. That answer only lets the cell start: for `AD04` and `AD09` it is not the moment of the adapter action, and the operator does not touch the adapter then. The operator performs the adapter action only after the smoke command has taken its first reading, announced the action and the operator has typed the case ID again at that cue; the action then falls inside the case window. When the smoke command ends before that cue, for example with status 4 because a series it reads is missing, no cue is given and no adapter action is performed: the adapter is not reset and its host link is not touched, and the cell keeps the runner's `fail`. `UDP-DS01` and `TCP-DS01` have no adapter action from the smoke command and pass only when it exits 0. At site A, on the `ENS` setup only, after those class W cells and before step 5 reconfigures the add-on, VB-L1 and VB-L2 run while adapter-direct mux is still the running composition. No composition change is made for them. If that composition is no longer the running one, they stay Not run with that reason and are not attempted on another composition. On that setup they are recorded, or marked Not run for the reason in the B503 section, before the composition is left. They are not deferred to A-10. A-10 does not run them and does not switch the gateway back to the mux composition for them. Other setups do not run them |
 | 5 | Compatibility compositions | `ENS-DS01` on the ENS setup; `ENH-DS01` and `EBUSD-ES01` on the ENH setup. `UDP-DS01` and `TCP-DS01` are the class W cells of their own setups in step 4, not cells of this step. The add-on is reconfigured to the non-mux composition on the operator's word; the ebusd add-on has no proxy listener while these cells run. At site A, on the ENH setup only, VB-L3 and VB-L4 are performed in this step after `EBUSD-ES01`, while the ebusd-tcp composition is still the running composition, and before step 6. On that setup they are recorded, or marked Not run for the reason in the B503 section, before the composition is left. They are not deferred to A-10, and that composition is not opened again for them. Other setups do not run them and do not wait for them |
 | 6 | Return to the mux composition | `ENS` and `ENH` only: read back the options and the transport class, then `AD10` at once against the paired compatibility records from step 5. No measurement interval is inserted before `AD10`: the comparison includes live on/off and temperature fields, and a multi-minute gap is not part of the step. On the plain UDP and plain TCP setups `AD10` is planned and is not run |

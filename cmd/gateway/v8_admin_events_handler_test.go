@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -312,21 +313,30 @@ func readGatewayMetrics(store *gatewaycore.BusObservabilityStore) string {
 
 // assertAdapterBusSamples reads /metrics and requires, for each family, the
 // HELP and TYPE lines of the driver's text and exactly the given samples,
-// written without the name. A family is selected by the end of the one counter
-// name of the driver's text that carries it.
+// written without the name. The exact name is the one of the metrics inventory
+// that ends as given, not one taken from the text under test.
 func assertAdapterBusSamples(t *testing.T, store *gatewaycore.BusObservabilityStore, driverText string, want map[string][]string) {
 	t.Helper()
 	exposition := readGatewayMetrics(store)
+	raw, err := os.ReadFile("../../docs/metrics-inventory.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inventory struct {
+		Families []struct{ Name string } `json:"families"`
+	}
+	if err := json.Unmarshal(raw, &inventory); err != nil {
+		t.Fatal(err)
+	}
 	for suffix, samples := range want {
 		var names, help []string
-		for _, line := range strings.Split(driverText, "\n") {
-			if fields := strings.Fields(line); len(fields) == 4 && fields[1] == "TYPE" && fields[3] == "counter" &&
-				strings.HasSuffix(fields[2], suffix) {
-				names = append(names, fields[2])
+		for _, family := range inventory.Families {
+			if strings.HasSuffix(family.Name, suffix) {
+				names = append(names, family.Name)
 			}
 		}
 		if len(names) != 1 {
-			t.Errorf("driver text declares %q for %q, want one counter family", names, suffix)
+			t.Errorf("inventory lists %q for %q, want one family", names, suffix)
 			continue
 		}
 		name := names[0]

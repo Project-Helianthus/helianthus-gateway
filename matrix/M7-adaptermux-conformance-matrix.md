@@ -206,11 +206,10 @@ through one of these):
 | BI-02 | `blocked-infra` | every `UARTENS-*`, `UARTENH-*`, `UARTRAW-*` cell, without execution | `uart_direct_hardware_absent` | steer: UART-direct reserved |
 | PL-01 | `planned` | every `UDP-*` and `TCP-*` grid cell | `mux_southbound_plain_not_implemented` | the mux accepts only `enh`/`ens` upstream; no open ticket implements plain southbound framing |
 | PL-02 | `planned` | every `*-PX09`, `*-PX10`, `*-PX11` cell | `mux_local_responder_not_implemented` | #991 (deferred) |
-| PL-03 | `planned` | `ENS-AD05`, `ENH-AD05`, `ENS-AD08`, `ENH-AD08`, `ENS-AD12`, `ENH-AD12` | `mux_raw_symbol_forwarding_not_implemented` | the raw-symbol contract is settled but not implemented: ENH/ENS decoding still collapses escape pairs before the mux sees them, so raw-pair delivery to an external session (AD05), per-symbol echo of raw symbols (AD08) and the wire-symbol assertions (AD12) cannot hold ([mux-raw-symbol-continuity.md](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/architecture/mux-raw-symbol-continuity.md)); the cells leave PL-03 when the raw-forwarding slice of #1003 lands and the inventory version is bumped |
 | PL-04 | `planned` | `ENS-PX05`, `ENH-PX05`, `ENS-PX06`, `ENH-PX06`, `ENS-PX07`, `ENH-PX07`, `ENS-PX08`, `ENH-PX08` | `fifo_order_superseded_by_address_priority` | address priority replaced FIFO order ([adapter-arbitration-decision.md](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/architecture/adapter-arbitration-decision.md)), so the FIFO registration-order statements of PX05–PX08 cannot hold; the cells stay in the inventory and leave PL-04 when they are re-specified for address priority and the inventory version is bumped |
 
 Precedence for the reported reason when categories overlap: BI-02, then PL-01,
-then PL-02, then PL-03, then PL-04. Old expected-failure reasons that are not carried (T07/T08, and
+then PL-02, then PL-04. Old expected-failure reasons that are not carried (T07/T08, and
 ebusd → proxy over plain UDP) are listed in the cell map.
 
 Projected verdict mix for the first hardware run if the candidate code keeps
@@ -221,12 +220,12 @@ today's mux scope (no plain southbound, no local responder):
 | `ENS`, `ENH` × (AD01–AD03, AD06, AD10, PX01–PX04, PX12, CX01) | 22 | executed; `pass` expected |
 | `ENS`, `ENH` × (AD04, AD07, AD09) | 6 | executed; `pass` expected; their smoke checks read series the gateway publishes (§3, procedures) |
 | `ENS`, `ENH` × PX05–PX08 | 8 | `planned` (PL-04) |
-| `ENS`, `ENH` × (AD05, AD08, AD12) | 6 | `planned` (PL-03) |
+| `ENS`, `ENH` × (AD05, AD08, AD12) | 6 | executed; `pass` expected |
 | `ENS`, `ENH` × PX09–PX11 | 6 | `planned` (PL-02) |
 | `UDP`, `TCP` × all 24 | 48 | `planned` (PL-01) |
 | UART rows × all 24 | 72 | `blocked-infra` (BI-02) |
 | compatibility block | 5 | executed; `pass` expected |
-| **total** | **173** | 33 executed, 68 planned, 72 blocked-infra |
+| **total** | **173** | 39 executed, 62 planned, 72 blocked-infra |
 
 ## 6. Index completion (AD10, AD11, AD12)
 
@@ -279,7 +278,12 @@ The settled contract
   tracking) use a separately decoded logical view that keeps escape provenance;
   that view is a host projection, not the wire contract.
 
-The `AD12` cells assert this on every row once raw forwarding is implemented; until then `ENS-AD12` and `ENH-AD12`, and the AD05 and AD08 cells whose raw-pair delivery and per-symbol echo depend on the same forwarding, are `planned` (PL-03) rather than failing or falsely passing, and the switch to `adaptermux-v2` does not wait for them. The assertion: no double escaping, no collapsed
+The `AD12` cells assert this. The runner's inventory version 3 executes
+`ENS-AD05`, `ENH-AD05`, `ENS-AD08`, `ENH-AD08`, `ENS-AD12` and `ENH-AD12`: the
+raw-pair delivery and per-symbol echo they assert rest on the raw forwarding
+of the `adaptermux` package
+([mux-raw-symbol-continuity.md](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/architecture/mux-raw-symbol-continuity.md)).
+No hardware result exists for them. The assertion: no double escaping, no collapsed
 pair, raw `0xAA` as the only structural SYN, reserved bytes in a CRC position
 sent and verified as both raw symbols.
 
@@ -343,9 +347,9 @@ Proposal for the implementation ticket:
   `--start-ebusd`/`--stop-ebusd` remain for the external client.
 - **Reserved cells** UART cells are written with outcome `blocked-infra` and
   `infra_reason = uart_direct_hardware_absent` without executing commands;
-  PL-01, PL-02, PL-03 and PL-04 cells are written with outcome `planned` and their
-  `planned_reason`, without executing commands (PL-03 cells included: they never
-  run against the missing raw forwarding, and they stay in the 173-cell inventory). This is new: today `planned` comes only from a dry run.
+  PL-01, PL-02 and PL-04 cells are written with outcome `planned` and their
+  `planned_reason`, without executing commands (they stay in the 173-cell
+  inventory). This is new: today `planned` comes only from a dry run.
 - **Default expected failures** move from `defaultExpectedFailure` to an
   explicit inventory table for the suite (XF-01 only).
 
