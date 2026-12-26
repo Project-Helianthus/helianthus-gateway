@@ -368,3 +368,29 @@ func (i *busParityInvoker) Invoke(context.Context, router.Plane, string, map[str
 const busParityNotice = "Raw bytes of the directed 07 04 identification exchange as seen by the gateway bus observer. " +
 	"request_hex is QQ ZZ PB SB NN [data]; response_hex is NN [data]; CRC and ACK bytes are not retained. " +
 	"Nothing is decoded, normalised or qualified."
+
+// siteRouting holds the device registry and broadcast router of one synthetic
+// site.
+type siteRouting struct {
+	Registry *registry.DeviceRegistry
+	Router   *router.BusEventRouter
+}
+
+func newSiteRouting(providers []registry.PlaneProvider) *siteRouting {
+	return &siteRouting{Registry: registry.NewDeviceRegistry(providers), Router: router.NewBusEventRouter(nil)}
+}
+
+// refreshPlanes routes broadcasts to the planes of every registered device.
+func (site *siteRouting) refreshPlanes() int {
+	var planes []router.Plane
+	site.Registry.Iterate(func(entry registry.DeviceEntry) bool {
+		for _, plane := range entry.Planes() {
+			if routed, ok := plane.(router.Plane); ok {
+				planes = append(planes, routed)
+			}
+		}
+		return true
+	})
+	site.Router.SetPlanes(planes)
+	return len(planes)
+}

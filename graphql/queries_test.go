@@ -11,11 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Project-Helianthus/helianthus-ebusgo/transport"
 	"github.com/Project-Helianthus/helianthus-ebusgo/types"
 	"github.com/Project-Helianthus/helianthus-ebusreg/registry"
 	"github.com/Project-Helianthus/helianthus-ebusreg/schema"
-	"github.com/Project-Helianthus/helianthus-gateway"
 	graphqlgo "github.com/graphql-go/graphql"
 	graphqlclient "github.com/machinebox/graphql"
 )
@@ -108,20 +106,9 @@ func TestQueryResolvers_Integration(t *testing.T) {
 		},
 	}
 
-	gateway, err := ebusgateway.New(context.Background(), ebusgateway.Config{
-		Transport: transport.NewLoopback(),
-		Providers: []registry.PlaneProvider{provider},
-	})
-	if err != nil {
-		t.Fatalf("gateway.New error = %v", err)
-	}
-	defer func() {
-		if err := gateway.Close(); err != nil {
-			t.Fatalf("gateway.Close error = %v", err)
-		}
-	}()
+	devices := registry.NewDeviceRegistry([]registry.PlaneProvider{provider})
 
-	gateway.Registry.Register(registry.DeviceInfo{
+	devices.Register(registry.DeviceInfo{
 		Address:         0x10,
 		Manufacturer:    "vaillant",
 		DeviceID:        "device-a",
@@ -129,7 +116,7 @@ func TestQueryResolvers_Integration(t *testing.T) {
 		SoftwareVersion: "1.0",
 		HardwareVersion: "7603",
 	})
-	gateway.Registry.Register(registry.DeviceInfo{
+	devices.Register(registry.DeviceInfo{
 		Address:         0x11,
 		Manufacturer:    "vaillant",
 		DeviceID:        "device-a",
@@ -138,7 +125,7 @@ func TestQueryResolvers_Integration(t *testing.T) {
 		HardwareVersion: "7603",
 	})
 
-	builder := NewBuilder(gateway.Registry, nil)
+	builder := NewBuilder(devices, nil)
 	builder.SetGatewayIdentityProvider(testGatewayIdentityProvider{
 		identity: GatewayIdentity{InstanceGUID: "4d9336aa-f125-4f12-8b07-fcd18dbfcb10"},
 	})
