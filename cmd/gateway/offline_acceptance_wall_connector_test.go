@@ -80,9 +80,6 @@ type wallConnectorStream struct {
 	replies   map[string][]byte
 	requests  []string
 	unknown   []string
-	hold      string
-
-	delayed   []byte
 	readBytes int
 }
 
@@ -118,11 +115,6 @@ func (s *wallConnectorStream) WriteRTU(_ context.Context, frame []byte) (int, er
 	if !known {
 		s.unknown = append(s.unknown, key)
 		return 0, errors.New("unexpected synthetic serial request")
-	}
-	if key == s.hold {
-		// Keep a duplicate of the actual reply on this serial connection for
-		// delivery after its generation has retired.
-		s.delayed = slices.Clone(reply)
 	}
 	s.pending = append(s.pending, reply...)
 	select {
@@ -168,8 +160,7 @@ func (f wallConnectorFactory) Construct(ctx context.Context, plan driver.Instanc
 			return []reflect.Value{reflect.Zero(opener.Out(0)), reflect.ValueOf(errors.New("synthetic serial line unavailable")).Convert(opener.Out(1))}
 		}
 		stream := &wallConnectorStream{started: time.Now(), pending: slices.Clone(frames[0]),
-			ready: make(chan struct{}, 1), closed: make(chan struct{}), replies: make(map[string][]byte),
-			hold: hex.EncodeToString(frames[len(frames)-2])}
+			ready: make(chan struct{}, 1), closed: make(chan struct{}), replies: make(map[string][]byte)}
 		for index := 1; index < len(frames); index += 2 {
 			stream.replies[hex.EncodeToString(frames[index])] = frames[index+1]
 		}
@@ -493,7 +484,7 @@ func TestComposedWallConnectorLifecycle(t *testing.T) {
 	ref := life.Ref{Driver: fixture.Primary.Driver, Instance: fixture.Primary.Instance}
 	path, siblingPath := fixture.Primary.Path, fixture.Sibling.Path
 	siblingAsset := gatewayInstanceAsset(fixture.Sibling.Driver, fixture.Sibling.Instance)
-	for _, name := range []string{"degraded", "reset", "partial_failure", "stale_generation", "identity_conflict", "cleanup"} {
+	for _, name := range []string{"degraded", "reset", "partial_failure", "identity_conflict", "cleanup"} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				config := map[string][][]byte{path: frames}
@@ -584,13 +575,6 @@ func TestComposedWallConnectorLifecycle(t *testing.T) {
 					wire.mu.Lock()
 					config[path] = fresh
 					wire.mu.Unlock()
-					if name == "stale_generation" {
-						old.mu.Lock()
-						if len(old.delayed) == 0 {
-							t.Fatal("the predecessor did not request the held allocation reply")
-						}
-						old.mu.Unlock()
-					}
 					if _, err := opened.site.SetDesired(t.Context(), ref, life.MethodRestart, status.DesiredRevision); err != nil {
 						t.Fatal(err)
 					}
@@ -605,39 +589,17 @@ func TestComposedWallConnectorLifecycle(t *testing.T) {
 						running.Epoch == status.Epoch || running.DesiredRevision <= status.DesiredRevision {
 						t.Fatalf("restart did not admit a new host generation: before=%+v after=%+v err=%v", status, running, err)
 					}
-					current := requireWallConnectorAllocation(t, snapshot(fixture.Primary.Asset), fixture.Primary, fixture.Source, fixture.SuccessorAmperes, "1", successor.started)
+					live := snapshot(fixture.Primary.Asset)
+					current := requireWallConnectorAllocation(t, live, fixture.Primary, fixture.Source, fixture.SuccessorAmperes, "1", successor.started)
 					if epoch != string(status.Epoch) || current != string(running.Epoch) || current == epoch {
 						t.Fatalf("served epochs do not match the predecessor and successor: %s -> %s", epoch, current)
 					}
-					if name == "stale_generation" {
-						old.mu.Lock()
-						before := old.readBytes
-						old.pending = append(old.pending, old.delayed...)
-						old.delayed = nil
-						select {
-						case old.ready <- struct{}{}:
-						default:
-						}
-						old.mu.Unlock()
-						synctest.Wait()
-						old.mu.Lock()
-						after := old.readBytes
-						old.mu.Unlock()
-						if after != before || wire.opened(t, path, 2) != successor {
-							t.Fatal("retired transport consumed a late reply or was reopened")
-						}
-						live := snapshot(fixture.Primary.Asset)
-						if got := requireWallConnectorAllocation(t, live, fixture.Primary, fixture.Source, fixture.SuccessorAmperes, "1", successor.started); got != current {
-							t.Fatalf("late reply changed successor epoch to %s", got)
-						}
-						for _, fact := range live.Snapshot.Facts {
-							for _, candidate := range fact.Candidates {
-								if candidate.SourceEpochID != nil && string(*candidate.SourceEpochID) == epoch {
-									t.Fatalf("retired generation still serves %s", fact.Key.FactID)
-								}
+					for _, fact := range live.Snapshot.Facts {
+						for _, candidate := range fact.Candidates {
+							if candidate.SourceEpochID != nil && string(*candidate.SourceEpochID) == epoch {
+								t.Fatalf("retired generation still serves %s", fact.Key.FactID)
 							}
 						}
-						successor.requireInitialRequests(t, fresh)
 					}
 				}
 			})
