@@ -19,12 +19,14 @@ descriptors and attributes, allowing for the controller's presentation of
 the [Matter target][matter-target].
 
 The pinned [Matter factory][matter-factory] loads the
-[Electrical Sensor pilot][matter-pilot]. Its positive measurement is qualified
-charger phase current as `ActiveCurrent` in mA on Electrical Sensor
-(`0x0510`). The [embedded profile loader][matter-loader] does not load the
-other composition profiles. The steps below identify requested observations
-that need further binding support. An owned, mounted endpoint and a current
-attribute read are needed for a positive result.
+[Electrical Sensor pilot][matter-pilot]. Its intended mapping is qualified
+charger phase current to `ActiveCurrent` in mA on Electrical Sensor (`0x0510`). The
+[bridge planner][matter-planner] withholds the pilot because of missing
+mandatory rows, including `FeatureMap`, `PowerMode`,
+`NumberOfMeasurementTypes` and `Accuracy`. Even with admitted phase current,
+the expected result is a binding refusal, with no charger or phase endpoint
+and no `ActiveCurrent` read.
+The [embedded profile loader][matter-loader] loads only this pilot.
 
 For every type, scrape `/metrics` after the configured sources have run.
 The [metrics inventory][metrics] defines the always-composed
@@ -107,9 +109,9 @@ configuration. Count a VRF output only if the
 
 ### Matter controller
 
-Read the charger's Electrical Sensor `ActiveCurrent` when the phase is
-admitted. Inspect the same bridge for the inverter. Inverter readback remains
-blocked by the pinned profiles. A VRF endpoint is outside the pinned roster.
+Browse the bridge. Expect no charger or phase endpoint and no `ActiveCurrent`
+read because the pilot is withheld. Inverter readback remains blocked by the
+pinned profiles. A VRF endpoint is outside the pinned roster.
 
 ### Metrics
 
@@ -121,15 +123,15 @@ their respective source instances.
 ### Kept evidence
 
 Record the peer's entity inventory and reads, controller endpoint inventory
-and phase-current readback, and the scrape correlated to the three inputs.
-Record any withheld observations in the same handoff records.
+and the scrape correlated to the three inputs. Record the withheld charger
+pilot and the missing inverter and VRF observations in the handoff.
 
 ### Pass
 
 The peer independently resolves and reads the inverter and charger where
-their use cases qualify, and the metrics and Matter charger readback match the
-input observations. Complete Matter acceptance requires inverter readback
-on the same bridge.
+their use cases qualify, and the metrics match the input observations.
+Matter charger readback remains blocked by the withheld pilot. INT-13 remains
+open until charger and inverter readback can be verified on the same bridge.
 
 ## Type C — RS-485 Wall Connector and CAN VRF on two hosts
 
@@ -152,10 +154,10 @@ handoff rules if the outcome is indeterminate.
 
 ### Matter controller
 
-On the charger host's bridge, read Electrical Sensor `ActiveCurrent` and
-correlate it with the admitted charger phase, including after any approved
-control case. Measured current and the requested limit are separate values.
-This case requires no cross-host merge or VRF endpoint.
+Browse the charger host's bridge. Expect no charger or phase endpoint and no
+`ActiveCurrent` read because the pilot is withheld, including after any
+approved eeBUS control case. This case requires no cross-host merge or VRF
+endpoint.
 
 ### Metrics
 
@@ -167,15 +169,17 @@ each comparison.
 ### Kept evidence
 
 Record the manager's announcement, requested limit, result, charger readback
-and restoration, the Matter current read and both scrapes. Keep host and
-resource attribution in the existing result record.
+and restoration, the Matter endpoint inventory and both scrapes. Record the
+withheld charger pilot and keep host and resource attribution in the existing
+result record.
 
 ### Pass
 
 The manager addresses the intended charger, the approved limit has a matching
-applied readback and verified restoration, and the same charger's Matter
-measurement and the two host scrapes match their respective sources. An
-unavailable route or unexecuted control leaves the control requirement open.
+applied readback and verified restoration, and both host scrapes match their
+respective sources. An unavailable route or unexecuted control leaves the
+control requirement open. Matter charger readback remains blocked by the
+withheld pilot, so INT-13 remains open.
 
 ## Type D — Logger with multiple inverters, a separate SunSpec inverter and a Wall Connector
 
@@ -197,12 +201,11 @@ admitted resources. The run sheet supplies no fixed logger child count.
 
 ### Matter controller
 
-Browse one bridge. Compare each charger Electrical Sensor endpoint to its
-admitted phase and retain the endpoint inventory across reconnect. The
-installation target is separate endpoints for admitted inverter resources
-and the charger below that one bridge. The pinned profiles support only
-eligible charger phase measurements, so inverter multiplicity under the
-bridge remains blocked.
+Browse one bridge and retain its endpoint inventory across reconnect. Expect
+no charger or phase endpoint and no `ActiveCurrent` read because the pilot
+is withheld. The installation target is separate endpoints for admitted
+inverter resources and the charger under one bridge. Inverter multiplicity
+under the bridge remains blocked by the pinned profiles.
 
 ### Metrics
 
@@ -215,13 +218,15 @@ overflow and any missing or collapsed series.
 
 Record expected versus observed inverter and charger inventory, per-resource
 reads, the controller's one-bridge inventory before and after reconnect,
-and the matching scrape. Keep the approved logger child inventory privately.
+and the matching scrape. Record the withheld charger pilot and keep the
+approved logger child inventory privately.
 
 ### Pass
 
 Distinct admitted resources remain distinguishable in peer reads and metrics.
-Complete Matter acceptance requires all expected inverter and charger readings
-under one bridge with stable separation across reconnect.
+Matter charger readback remains blocked by the withheld pilot. INT-13 remains
+open until all expected inverter and charger readings can be verified under
+one bridge with stable separation across reconnect.
 
 ## Type E — Boiler without a regulator
 
@@ -291,6 +296,7 @@ pass on the current pin.
 [matter-factory]: https://github.com/Project-Helianthus/helianthus-matterreg/blob/main/driver/factory.go
 [matter-pilot]: https://github.com/Project-Helianthus/helianthus-matterreg/blob/main/targets/pilot/profile.go
 [matter-loader]: https://github.com/Project-Helianthus/helianthus-matterreg/blob/main/targets/composition/profiles.go
+[matter-planner]: https://github.com/Project-Helianthus/helianthus-matterreg/blob/main/node/bridge.go
 [heating-input]: https://github.com/Project-Helianthus/helianthus-ebusreg/blob/main/driver/vaillant/heat/resources.go
 [sunspec]: https://github.com/Project-Helianthus/helianthus-modbusreg/blob/main/driver/modbus_factory_sunspec_pv.go
 [vendor-pv]: https://github.com/Project-Helianthus/helianthus-modbusreg/blob/main/driver/modbus_factory_huawei.go
