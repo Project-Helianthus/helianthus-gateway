@@ -109,11 +109,12 @@ type DriverStatus struct {
 	NextAttempt    int
 	NextAttemptUTC time.Time
 	// LastFailureClass and LastFailureCause describe the failure that
-	// scheduled that retry, as the executor reported it: one of the closed
-	// failure classes (empty when the executor named none) and display text
-	// that is bounded, printable ASCII and free of addresses. Both are empty
-	// in every state but a BACKOFF with an executor-reported failure.
-	// DriverStatus.Recovery is their rendering.
+	// scheduled that retry, or in FAILED the last failure, as the owner
+	// reported it: one of the closed failure classes (empty when the owner
+	// named none) and display text. Both are empty in every state but a
+	// BACKOFF or FAILED with an owner-reported failure.
+	// DriverStatus.Recovery and DriverStatus.Failure are their renderings,
+	// with the text bounded, printable ASCII and free of addresses.
 	LastFailureClass drivermanager.FailureClass
 	LastFailureCause string
 }

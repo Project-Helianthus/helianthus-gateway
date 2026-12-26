@@ -784,10 +784,8 @@ obligations are durably cleared. An unconfirmed native close publishes
 blocks admission until process restart. RESTART withdraws the admitted
 generation, then starts one replacement under a new epoch. A START that
 exhausts its budget ends `FAILED` with desired `RUNNING` unchanged; recovery is
-a RESTART, never a START no-op. For a managed Modbus driver the gateway issues
-that RESTART itself after a bounded backoff (see "Automatic start retry of
-managed Modbus drivers" in section 7); for every other driver the RESTART comes
-from an operator. A driver whose plan holds a persistent retry does not end
+a RESTART, never a START no-op. The RESTART comes from an operator; the gateway
+decides none by itself. A driver whose plan holds a persistent retry does not end
 `FAILED` after a retryable failure.
 
 Cleanup runs within the same nonrenewable budget. Each cleanup attempt is
@@ -996,9 +994,11 @@ store write, a reconciler or a decision.
 exactly `{catalog_revision, driver}`. A driver object has exactly
 `driver_id`, `enabled`, `desired_state`, `desired_revision`,
 `observed_state`, `reason`, `safety_quarantined` and `revision`, in that
-order, projected from the cached `DriverStatus`, and one optional member,
-`recovery`, last, present only while `observed_state` is `BACKOFF` with a
-published schedule (see "Recovery member" below). List entries come from one
+order, projected from the cached `DriverStatus`, and at most one optional member,
+last: `recovery`, present only while `observed_state` is `BACKOFF` with a
+published schedule (see "Recovery member" below), or `failure`, present only
+while `observed_state` is `FAILED` with a described failure (see "Failure
+member" below). List entries come from one
 coherent view in bytewise `driver_id` order, each carrying the view's catalog
 revision, with `drivers: []` for an empty catalog; get uses its entry's
 revision as `catalog_revision`. Revisions are canonical decimal strings and
@@ -1027,6 +1027,18 @@ most 160 printable ASCII characters. A schedule whose failure the executor did
 not describe is published as `OTHER` with an empty cause. Accepted-mutation data
 and `REVISION_CONFLICT` data never carry it, and the member adds no tool,
 argument, error code or GraphQL field.
+
+**Failure member.** `DriverStatus.Failure` renders the optional `failure` object
+of the
+[MCP page](https://github.com/Project-Helianthus/helianthus-docs/blob/main/api/mcp.md)
+from the cached view, and the Portal driver row of the configuration API carries
+the same object. It exists only while the entry is in `FAILED` and the driver
+host named the class of the failure. Both members are required: `class` is one
+of `DIAL_FAILED`, `TIMEOUT`, `TRANSPORT_CLOSED` and `OTHER`, and `cause` is
+display text of at most 160 printable ASCII characters. The gateway replaces
+address-like text in the cause, after the host has done the same. A failure
+that the driver did not describe has no member. Like `recovery`, it is in no
+mutation data and adds no tool, argument, error code or GraphQL field.
 
 **Envelope and errors.** All five tools use the ordinary envelope:
 `meta.contract` `helianthus-ebus-mcp` 1.0, `meta.consistency` `LIVE` with no
@@ -2032,8 +2044,7 @@ may add a persistent phase after that budget: while the driver is desired
 `RUNNING`, a retryable failure series then continues with capped exponential
 backoff instead of ending `FAILED`/`RETRY_EXHAUSTED`. `ebus.primary` enables
 it (described under the shell integration below), and so does every managed
-Modbus driver (see "Automatic start retry of managed Modbus drivers" in
-section 7).
+Modbus driver (see "Start retry of managed Modbus drivers" in section 7).
 Modbus reconnect and request retry remain inside the current Modbus owner and
 its one total operation context.
 
@@ -2418,7 +2429,7 @@ operations through the scoped operations of that session. The gateway has no
 Matter projection, no feed and no route for it. The store directory belongs to
 the bridge, which keeps its fabrics there.
 
-### Automatic start retry of managed Modbus drivers
+### Start retry of managed Modbus drivers
 
 A failed START of a managed Modbus driver is retried without an operator. Every
 Modbus driver plans a persistent retry of its own START. While it waits, the
@@ -2426,99 +2437,29 @@ driver is `BACKOFF` with `RETRY_SCHEDULED`, the driver host makes the further
 attempts, and the desired revision does not change. The waits are the driver's:
 from 1 s up to 5 s, or from the backoff floor up to the backoff ceiling of a TCP
 endpoint whose pacing sets them (5 s and 5 min by default in the version 2
-endpoint configuration). A configuration that the driver refuses reports
-`CONFIG_INVALID` and is not retried.
+endpoint configuration). An endpoint that comes up late is therefore reached
+with no decision of the gateway. A configuration that the driver refuses reports
+`CONFIG_INVALID` and is not retried. The gateway runs no restart loop of its own:
+a driver that ends `FAILED` waits for an operator RESTART, and START stays a
+no-op (CTL-06).
 
-The gateway supervisor described below acts only on an instance whose START
-ends `FAILED`. Its retry is a transition of the service state machine and not of
-DriverManager. While it waits, the driver stays `FAILED` with its reason. The
-retry itself is an ordinary durable RESTART decision.
+**Start budget.** A driver reads its device once inside its start, at the request
+rhythm that device needs, which can take several minutes. The gateway gives a
+hosted start 30 minutes (`StartupBudget` of the driver host). A start that does
+not end in that time ends `FAILED`.
 
-| From | Condition | Transition |
-| --- | --- | --- |
-| `FAILED`, desired `RUNNING` | The START failed with `PROVIDER_UNAVAILABLE`, `DEPENDENCY_UNAVAILABLE`, `RUNTIME_NOT_READY`, `RETRY_EXHAUSTED` or `INTERNAL_ERROR`, and the driver is enabled and not quarantined | The supervisor schedules one retry after the backoff. |
-| `FAILED`, desired `RUNNING` | The scheduled retry falls due, and the failure still stands at the same desired revision | The supervisor decides `RESTART` with that revision as the expected revision. |
-| `FAILED`, desired `RUNNING` | Any other failure: `CONFIG_INVALID`, `CLOSE_UNCONFIRMED`, or a quarantine | No retry. The driver stays `FAILED` until an operator decision, and START stays a no-op (CTL-06). A quarantine also refuses START and RESTART until process restart. |
-| `FAILED` | The RESTART is accepted | Desired state stays `RUNNING` and the desired revision advances. The observation becomes `STARTING` with `START_REQUESTED` under a new epoch, then `RUNNING` or `FAILED` again. |
-
-`INTERNAL_ERROR` is the reason of a start that ends `FAILED` and for which no
-other reason is named.
-
-**Supervisor.** The gateway starts one supervisor after the service and the
-manager watch run. It watches the lifecycle catalog of the driver host. At
-start and after each catalog change it reads the status of every supervised
-driver. A START that failed before the supervisor started is therefore still
-found. The supervisor covers every configured Modbus TCP instance, of each
-endpoint family, and the Growatt BMS RS-485 driver. The charger instance and
-the instances of `-host-instances` are not supervised. `ebus.primary` and eeBUS
-keep their own policies. A driver that is disabled, that its driver refused, or
-that a Portal record withholds is never supervised.
-
-**Backoff.** For each driver the supervisor counts the retries of the current
-failure series from one. The wait before retry `n` is 5 s, doubled for each
-earlier retry, up to a cap of 5 min. The waits are 5 s, 10 s, 20 s, 40 s, 80 s
-and 160 s, and every later retry waits 5 min. The wait is counted from the
-moment the supervisor sees the failure. There is no attempt limit: while the
-driver is desired `RUNNING`, the series continues until the driver reaches
-`RUNNING` or `DEGRADED` or one of the conditions below ends it. An endpoint
-that comes up late is therefore still reached. The counter restarts at one
-after `RUNNING`, `DEGRADED` or a STOP.
-
-**Fencing.** Each retry is a `RESTART` whose expected revision is the desired
-revision of the failed observation. The service refuses it with
-`REVISION_CONFLICT` when the desired revision has moved. Every accepted retry
-opens a new desired revision, so the supervisor counts one failure once. The
-decision call is bounded at 10 s. When the service does not accept the
-decision with a retryable refusal or a transient error, the failure still
-stands, and the supervisor schedules another retry of the same failure with
-the same attempt count and delay. Only a failed START at a new desired revision
-advances the failure series and its backoff. A terminal refusal ends the
-scheduled retry.
-
-A stalled cleanup (`CLEANUP_STALLED`) also publishes `FAILED/RETRY_EXHAUSTED`,
-but describes unresolved semantic cleanup rather than exhausted start attempts.
-The supervisor does not read that diagnostic and schedules one retry. The host
-refuses its RESTART at row 7, which is a terminal refusal and ends the
-scheduled retry.
-
-**Observability.** The runtime-control view shows the driver as `FAILED` with
-its reason while the retry waits. An accepted retry appears as a
-`DESIRED_ACCEPTED` event and a new desired revision with desired state
-`RUNNING`, followed by the observation `STARTING`, then `RUNNING` or `FAILED`.
-The view does not distinguish a supervisor RESTART from an operator RESTART.
-The gateway logs one line for each scheduled retry:
+**Observability.** While a retry waits, the driver object carries `recovery`,
+and in `FAILED` it carries `failure`; the Portal driver row shows the same. The
+gateway logs one line for each change of a hosted driver's failure:
 
 ```
-Modbus driver start failed; retrying driver=<driver ID> reason=<reason code> attempt=<n> delay=<duration>
+driver failure driver=<driver ID> class=<class> cause="<cause>"
 ```
 
-`driver` is the driver ID. `reason` is the closed reason code of the failure.
-`attempt` is the number of the retry in the series, starting at 1. `delay` is
-the wait before the retry, for example `5s` or `5m0s`. The line carries no
-endpoint, address or native error text. A decision that the service does not
-accept because of a retryable refusal or a transient error logs the following
-line, with the `attempt` of the failed retry, and then schedules the next retry
-with its own line as above:
-
-```
-Modbus driver start retry not accepted; driver=<driver ID> attempt=<n>
-```
-
-**What ends a retry.**
-
-- A STOP. The desired state leaves `RUNNING`, the series ends and a retry that
-  falls due afterwards decides nothing.
-- A new desired revision, such as an operator RESTART. The scheduled retry
-  belongs to the older revision, so it decides nothing when it falls due, and
-  the expected revision would make the service refuse it. The result of the
-  new attempt decides what follows: a failure schedules a new retry.
-- A failure that is not retryable, a quarantine, or a driver that is no longer
-  enabled. Such a failure cancels the scheduled retry.
-- `RUNNING` or `DEGRADED`. The series ends and the counter restarts.
-- Process exit. Closing mutation admission first closes the supervisor and
-  joins a decision in flight, before the service closes. No retry is decided
-  afterwards, no STOP is synthesized, and the committed desired state stays as
-  it was.
+The line is logged again when the class or the cause changes, and after the
+driver was `RUNNING`, `DEGRADED`, `STOPPED` or `DISABLED`. Further attempts that
+fail the same way add no line. The line carries no endpoint or address. A
+failure that the driver did not describe adds none.
 
 **Succession after a failed START.** A managed sidecar executor admits a
 START under a new lifecycle key after a failed START only when the failed START
@@ -2536,8 +2477,8 @@ correlation does not clear this quarantine. Quarantine does not block bounded
 cleanup of the existing transition: failed cleanup charge or result commits
 are retried without another START, pending semantic cleanup retries after proven
 native closure, and a settled terminal slot is pruned. An unconfirmed cleanup
-close retains its obligation without automatic retry. Neither the service nor the
-supervisor retries an unconfirmed-close start error, even if marked retryable.
+close retains its obligation without automatic retry. The service does not
+retry an unconfirmed-close start error, even if marked retryable.
 The executor-level rule is in
 [managed sidecar composition](managed-sidecar-composition.md).
 

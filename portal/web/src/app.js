@@ -852,6 +852,15 @@ function configRecoveryText(recovery) {
   return `; Next attempt: ${escapeHtml(due)} (attempt ${attempt})${failure}`;
 }
 
+// configFailureText shows why a failed driver failed. It is empty for a driver
+// without a reported cause.
+function configFailureText(failure) {
+  const failureClass = failure?.class;
+  if (typeof failureClass !== "string" || failureClass === "") return "";
+  const cause = failure.cause;
+  return `; Failure: ${escapeHtml(failureClass)}${typeof cause === "string" && cause !== "" ? ` (${escapeHtml(cause)})` : ""}`;
+}
+
 function formatFixed(value, digits = 1) {
   const number = Number(value);
   if (!Number.isFinite(number)) {
@@ -1916,7 +1925,7 @@ class PortalShell extends HTMLElement {
       const state = option.state;
       const unavailable = this._configView?.historical || !state || state.status === "withheld" || state.status === "error" || state.reason === "evidence_unavailable";
       const effective = unavailable ? "Unavailable" : state.effective === true ? "Enabled" : state.effective === false ? "Disabled" : "Unknown";
-      return `<p><label><input type="checkbox" data-config-index="${index}" ${option.value ? "checked" : ""} ${this._configBusy ? "disabled" : ""}> ${escapeHtml(option.label)} desired selection</label><br><span>Saved desired: ${state?.desired === true ? "Selected" : state?.desired === false ? "Unselected" : "Unknown"}; Effective: ${effective}; Status: ${escapeHtml(state?.status || "unknown")}; Reason: ${escapeHtml(state?.reason || "unavailable")}${configRecoveryText(state?.recovery)}</span></p>`;
+      return `<p><label><input type="checkbox" data-config-index="${index}" ${option.value ? "checked" : ""} ${this._configBusy ? "disabled" : ""}> ${escapeHtml(option.label)} desired selection</label><br><span>Saved desired: ${state?.desired === true ? "Selected" : state?.desired === false ? "Unselected" : "Unknown"}; Effective: ${effective}; Status: ${escapeHtml(state?.status || "unknown")}; Reason: ${escapeHtml(state?.reason || "unavailable")}${configRecoveryText(state?.recovery)}${configFailureText(state?.failure)}</span></p>`;
     }).join("");
     fields.querySelectorAll("[data-config-index]").forEach((input) => {
       input.addEventListener("change", () => {

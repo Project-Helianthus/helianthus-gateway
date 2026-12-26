@@ -1,21 +1,30 @@
 package main
 
 import (
-	"bytes"
 	"context"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
-	"fmt"
-	"log"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/portalconfig"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol/contractcheck"
+	"github.com/Project-Helianthus/helianthus-gateway/mcp"
+	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
 const (
@@ -24,336 +33,410 @@ const (
 	issue1432Roof = issue1432ID + ".roof"
 )
 
-// issue1432Host is a synthetic host catalog: it holds one status per instance
-// and answers the RESTART decisions of the retry supervisor.
-type issue1432Host struct {
-	mu       sync.Mutex
-	statuses map[life.Ref]life.Status
-	changed  chan struct{}
-	decided  []string
-	refusal  error
-	onDecide func(*life.Status)
+// issue1444Lines lists the failure lines the log holds for one driver, each
+// from its class on.
+func issue1444Lines(text string, id runtimecontrol.DriverID) []string {
+	var lines []string
+	for _, line := range strings.Split(text, "\n") {
+		if _, rest, found := strings.Cut(line, "driver failure driver="+string(id)+" "); found {
+			lines = append(lines, rest)
+		}
+	}
+	return lines
 }
 
-func newIssue1432Host(ids ...runtimecontrol.DriverID) (*issue1432Host, *declaredInstanceSnapshots) {
-	h := &issue1432Host{statuses: map[life.Ref]life.Status{}, changed: make(chan struct{})}
-	refs := map[runtimecontrol.DriverID]life.Ref{}
-	for _, id := range ids {
-		ref := hostInstanceRef(gatewayHostInstance{Kind: managedHostKind(), Instance: string(id)})
-		refs[id] = ref
-		h.statuses[ref] = life.Status{Enabled: true, DesiredState: life.DesiredRunning, DesiredRevision: 1, ObservedState: life.ObservedFailed, Reason: life.ReasonProviderUnavailable}
+// issue1444Get reads one driver over helianthus_runtime_get, holds the driver
+// object to the contract's rule and returns it.
+func issue1444Get(t *testing.T, process *rctlProcess, id runtimecontrol.DriverID) map[string]any {
+	t.Helper()
+	result := process.tool(mcp.RuntimeControlGetTool, `{"DriverID":"`+string(id)+`"}`)
+	if result.isError {
+		t.Fatalf("get %s: %s %s", id, result.code, result.message)
 	}
-	return h, &declaredInstanceSnapshots{refs: refs,
-		snapshot: func(ref life.Ref) (life.Status, error) {
-			h.mu.Lock()
-			defer h.mu.Unlock()
-			status, ok := h.statuses[ref]
-			if !ok {
-				return life.Status{}, errors.New("unknown instance")
-			}
-			return status, nil
-		},
-		watch: func() (life.Catalog, <-chan struct{}) {
-			h.mu.Lock()
-			defer h.mu.Unlock()
-			return life.Catalog{}, h.changed
-		},
-		setDesired: func(_ context.Context, ref life.Ref, method life.Method, expected life.DesiredRevision) (life.DesiredView, error) {
-			h.mu.Lock()
-			defer h.mu.Unlock()
-			h.decided = append(h.decided, fmt.Sprintf("%s %s %d", ref.Instance, method, expected))
-			if h.refusal != nil {
-				return life.DesiredView{}, h.refusal
-			}
-			status := h.statuses[ref]
-			status.DesiredRevision++
-			if h.onDecide != nil {
-				h.onDecide(&status)
-			}
-			h.statuses[ref] = status
-			close(h.changed)
-			h.changed = make(chan struct{})
-			return life.DesiredView{DesiredState: status.DesiredState, DesiredRevision: status.DesiredRevision}, nil
-		},
-	}
-}
-
-func (h *issue1432Host) set(id runtimecontrol.DriverID, mutate func(*life.Status)) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	ref := hostInstanceRef(gatewayHostInstance{Kind: managedHostKind(), Instance: string(id)})
-	status := h.statuses[ref]
-	mutate(&status)
-	h.statuses[ref] = status
-}
-
-func (h *issue1432Host) decisions() []string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return slices.Clone(h.decided)
-}
-
-// issue1432Retry is a supervisor stepped by hand at an injected time.
-func issue1432Retry(declarations *declaredInstanceSnapshots, policy modbusStartRetryPolicy, now *time.Time) *modbusStartRetry {
-	retry := &modbusStartRetry{declarations: declarations, policy: policy, now: func() time.Time { return *now }, drivers: map[runtimecontrol.DriverID]*modbusStartRetryDriver{}}
-	for id := range declarations.refs {
-		retry.drivers[id] = &modbusStartRetryDriver{}
-	}
-	return retry
-}
-
-// A Modbus endpoint that comes up after the gateway is reached without an
-// operator: the host retries the failed start on the driver's times, the
-// gateway's supervisor decides nothing for it, so the desired revision stands,
-// and the instance that started at once is never restarted.
-func TestIssue1432FailedModbusStartRecoversAfterBackoff(t *testing.T) {
-	logs := captureIssue1367Logs(t)
-	original := gatewayModbusStartRetryPolicy
-	t.Cleanup(func() { gatewayModbusStartRetryPolicy = original })
-	gatewayModbusStartRetryPolicy = modbusStartRetryPolicy{Initial: 20 * time.Millisecond, Max: 40 * time.Millisecond}
-	h08FakeSiblings(t)
-	late, up := h08OfflineAddress(t), h08ServePeer(t, "127.0.0.1:0")
-	env := newRCtlEnv(t)
-	process := env.start(rctlProcessOptions{config: func(cfg *ebusgateway.Config) {
-		cfg.ModbusTCPConfig = h08V2(
-			ebusgateway.ModbusTCPEndpointConfig{Label: "default", Family: "sunspec", Endpoint: "tcp://" + late, Pacing: h08Pacing()},
-			ebusgateway.ModbusTCPEndpointConfig{Label: "roof", Family: "sunspec", Endpoint: up.endpoint(), Pacing: h08Pacing()},
-		)
-	}})
-	h08AwaitStates(t, process, map[runtimecontrol.DriverID]drivermanager.ObservedState{
-		issue1432ID: drivermanager.ObservedBackoff, issue1432Roof: drivermanager.ObservedRunning,
-	})
-	failed := h08Status(t, process, issue1432ID)
-	if failed.Reason != drivermanager.ReasonRetryScheduled {
-		t.Fatalf("waiting instance = %+v; want RETRY_SCHEDULED", failed)
-	}
-	h08ServePeer(t, late)
-	h08AwaitStates(t, process, map[runtimecontrol.DriverID]drivermanager.ObservedState{
-		issue1432ID: drivermanager.ObservedRunning, issue1432Roof: drivermanager.ObservedRunning,
-	})
-	running, sibling := h08Status(t, process, issue1432ID), h08Status(t, process, issue1432Roof)
-	if running.DesiredRevision != failed.DesiredRevision || running.DesiredState != runtimecontrol.DesiredRunning {
-		t.Fatalf("recovery changed the control view: %+v -> %+v", failed, running)
-	}
-	if up.accepted.Load() != 1 {
-		t.Fatalf("sibling restarted: %+v connections=%d", sibling, up.accepted.Load())
-	}
-	if strings.Contains(logs.text(), "Modbus driver start failed; retrying") {
-		t.Fatalf("the supervisor scheduled a retry beside the host:\n%s", logs.text())
-	}
-	process.stop()
-}
-
-// An operator STOP during the backoff cancels the scheduled retry.
-func TestIssue1432StopCancelsScheduledRetry(t *testing.T) {
-	host, declarations := newIssue1432Host(issue1432ID)
-	now := time.Unix(100, 0)
-	retry := issue1432Retry(declarations, modbusStartRetryPolicy{Initial: time.Second, Max: 8 * time.Second}, &now)
-	if next := retry.step(context.Background()); !next.Equal(now.Add(time.Second)) {
-		t.Fatalf("next = %v", next)
-	}
-	host.set(issue1432ID, func(s *life.Status) {
-		s.DesiredState, s.DesiredRevision, s.ObservedState = life.DesiredStopped, 2, life.ObservedStopped
-	})
-	now = now.Add(time.Hour)
-	if next := retry.step(context.Background()); !next.IsZero() || len(host.decisions()) != 0 || *retry.drivers[issue1432ID] != (modbusStartRetryDriver{}) {
-		t.Fatalf("retry after STOP: next=%v decisions=%v", next, host.decisions())
-	}
-}
-
-// Closing the supervisor joins it; no retry is decided afterwards.
-func TestIssue1432CloseEndsRetries(t *testing.T) {
-	host, declarations := newIssue1432Host(issue1432ID)
-	retry := startModbusStartRetry(declarations, []runtimecontrol.DriverID{issue1432ID}, modbusStartRetryPolicy{Initial: time.Millisecond, Max: time.Millisecond})
-	m06Wait(t, func() bool { return len(host.decisions()) >= 2 })
-	retry.Close()
-	select {
-	case <-retry.done:
-	default:
-		t.Fatal("supervisor still running after Close")
-	}
-	decided := len(host.decisions())
-	time.Sleep(20 * time.Millisecond)
-	if got := len(host.decisions()); got != decided {
-		t.Fatalf("decision after Close: %d -> %d", decided, got)
-	}
-}
-
-// Closing admission closes the supervisor of the composed process.
-func TestIssue1432CloseAdmissionEndsRetries(t *testing.T) {
-	h08FakeSiblings(t)
-	offline := h08OfflineAddress(t)
-	process := newRCtlEnv(t).start(rctlProcessOptions{config: func(cfg *ebusgateway.Config) {
-		cfg.ModbusTCPConfig = ebusgateway.ModbusTCPConfig{Enabled: true, Endpoint: "tcp://" + offline, DialTimeout: time.Second}
-	}})
-	h08AwaitStates(t, process, map[runtimecontrol.DriverID]drivermanager.ObservedState{issue1432ID: drivermanager.ObservedBackoff})
-	if process.control.modbusRetry == nil {
-		t.Fatal("no supervisor composed")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), rctlBound)
-	defer cancel()
-	if err := process.control.CloseAdmission(ctx); err != nil {
+	value, err := contractcheck.Decode(result.data)
+	if err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-process.control.modbusRetry.done:
-	default:
-		t.Fatal("supervisor still running after CloseAdmission")
+	object := value.(map[string]any)["driver"]
+	if !contractcheck.Driver(object) {
+		t.Fatalf("the contract refuses the driver object: %s", result.data)
+	}
+	t.Logf("helianthus_runtime_get data: %s", result.data)
+	return object.(map[string]any)
+}
+
+// issue1444Retried waits for a later scheduled attempt that failed with class.
+func issue1444Retried(t *testing.T, process *rctlProcess, id runtimecontrol.DriverID, class drivermanager.FailureClass, after int) int {
+	t.Helper()
+	var attempt int
+	m06Wait(t, func() bool {
+		status, err := process.lifecycle.Get(id)
+		attempt = status.NextAttempt
+		return err == nil && status.ObservedState == drivermanager.ObservedBackoff && status.LastFailureClass == class && attempt > after
+	})
+	return attempt
+}
+
+// An endpoint that refuses the connection is in BACKOFF with its cause, the
+// log states each cause once however often the host retries it, and the driver
+// runs without any decision of the gateway when the endpoint answers.
+func TestIssue1444UnreachableEndpointShowsItsCauseAndRecoversByItself(t *testing.T) {
+	h08FakeSiblings(t)
+	output := h08CaptureLog(t)
+	offline := h08OfflineAddress(t)
+	pacing := h08Pacing()
+	pacing.BackoffFloor, pacing.BackoffCeiling = time.Second, 5*time.Second
+	process := newRCtlEnv(t).start(rctlProcessOptions{mcp: true, config: func(cfg *ebusgateway.Config) {
+		cfg.ModbusTCPConfig = h08V2(ebusgateway.ModbusTCPEndpointConfig{Label: "default", Family: "sunspec", Endpoint: "tcp://" + offline, Pacing: pacing})
+	}})
+	h08AwaitStates(t, process, map[runtimecontrol.DriverID]drivermanager.ObservedState{issue1432ID: drivermanager.ObservedBackoff})
+	first := h08Status(t, process, issue1432ID)
+	attempt := issue1444Retried(t, process, issue1432ID, drivermanager.FailureDialFailed, 1)
+
+	recovery, _ := issue1444Get(t, process, issue1432ID)["recovery"].(map[string]any)
+	if recovery["last_failure_class"] != "DIAL_FAILED" || recovery["last_failure_cause"] != "the connection was refused" {
+		t.Fatalf("recovery = %v", recovery)
+	}
+	want := []string{`class=DIAL_FAILED cause="the connection was refused"`}
+	expect := func() {
+		t.Helper()
+		m06Wait(t, func() bool { return len(issue1444Lines(output(), issue1432ID)) >= len(want) })
+		if got := issue1444Lines(output(), issue1432ID); !slices.Equal(got, want) {
+			t.Fatalf("failure lines = %q; want %q", got, want)
+		}
+	}
+	expect()
+
+	// The endpoint now takes the connection and closes it: one new line.
+	listener, err := net.Listen("tcp4", offline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	attempt = issue1444Retried(t, process, issue1432ID, drivermanager.FailureTransportClosed, attempt)
+	want = append(want, `class=TRANSPORT_CLOSED cause="the device closed the connection"`)
+	expect()
+	attempt = issue1444Retried(t, process, issue1432ID, drivermanager.FailureTransportClosed, attempt)
+	expect()
+
+	// The first cause returns, which is a change again.
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	issue1444Retried(t, process, issue1432ID, drivermanager.FailureDialFailed, attempt)
+	want = append(want, want[0])
+	expect()
+
+	h08ServePeer(t, offline)
+	h08AwaitStates(t, process, map[runtimecontrol.DriverID]drivermanager.ObservedState{issue1432ID: drivermanager.ObservedRunning})
+	running := h08Status(t, process, issue1432ID)
+	if running.DesiredRevision != first.DesiredRevision || running.DesiredState != runtimecontrol.DesiredRunning {
+		t.Fatalf("recovery needed a decision: %+v -> %+v", first, running)
+	}
+	object := issue1444Get(t, process, issue1432ID)
+	if object["recovery"] != nil || object["failure"] != nil {
+		t.Fatalf("running driver = %v", object)
+	}
+	expect()
+	process.stop()
+	if strings.Contains(output(), offline) {
+		t.Fatalf("the endpoint reached the log:\n%s", output())
+	}
+}
+
+// issue1444Factory is a synthetic driver whose start fails for good.
+type issue1444Factory struct{ gatewayHostTestFactory }
+
+func (issue1444Factory) Construct(context.Context, driver.InstancePlan) (driver.Instance, error) {
+	return issue1444Instance{}, nil
+}
+
+type issue1444Instance struct{ gatewayHostTestInstance }
+
+func (issue1444Instance) Start(context.Context, driver.Session) error { return issue1444Failure{} }
+
+type issue1444Failure struct{}
+
+func (issue1444Failure) Error() string { return "synthetic start failure" }
+
+func (issue1444Failure) FailureDetail() driver.FailureDetail {
+	return driver.FailureDetail{Class: driver.FailureDialFailed, Cause: "the connection to 192.0.2.7:502 was refused"}
+}
+
+// A driver in FAILED shows class and cause in the runtime tools, in the Portal
+// driver row and in the log, without the address the driver named.
+func TestIssue1444FailedDriverShowsItsCause(t *testing.T) {
+	h08FakeSiblings(t)
+	output := h08CaptureLog(t)
+	previous := activeProfileDriver
+	t.Cleanup(func() { activeProfileDriver = previous })
+	instance := gatewayHostInstance{Kind: "synthetic", Instance: "primary", Enabled: true}
+	activeProfileDriver = &profileDriver{factory: issue1444Factory{gatewayHostTestFactory{kind: "synthetic"}}, instance: instance}
+	id := declaredHostStatusID(hostInstanceRef(instance))
+	process := newRCtlEnv(t).start(rctlProcessOptions{mcp: true})
+	h08AwaitStates(t, process, map[runtimecontrol.DriverID]drivermanager.ObservedState{id: drivermanager.ObservedFailed})
+
+	object := issue1444Get(t, process, id)
+	failure, _ := object["failure"].(map[string]any)
+	cause, _ := failure["cause"].(string)
+	if failure["class"] != "DIAL_FAILED" || cause != "the connection to <redacted> was refused" || object["recovery"] != nil {
+		t.Fatalf("driver = %v", object)
+	}
+	states := (&gatewayPortalConfigRuntime{}).driverStates(&portalconfig.Record{Drivers: []portalconfig.Driver{{ID: string(id), Enabled: true}}},
+		func(runtimecontrol.DriverID) (runtimecontrol.DriverStatus, bool) {
+			return h08Status(t, process, id), true
+		})
+	row, err := json.Marshal(states[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(row), `"failure":{"class":"DIAL_FAILED","cause":"the connection to \u003credacted\u003e was refused"}`) {
+		t.Fatalf("Portal driver row = %s", row)
+	}
+	want := []string{`class=DIAL_FAILED cause="the connection to <redacted> was refused"`}
+	m06Wait(t, func() bool { return len(issue1444Lines(output(), id)) > 0 })
+	if got := issue1444Lines(output(), id); !slices.Equal(got, want) {
+		t.Fatalf("failure lines = %q; want %q", got, want)
 	}
 	process.stop()
 }
 
-func TestIssue1432BackoffDoublesToBound(t *testing.T) {
-	policy := modbusStartRetryPolicy{Initial: 5 * time.Second, Max: 5 * time.Minute}
-	want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, 80 * time.Second, 160 * time.Second, 5 * time.Minute, 5 * time.Minute}
-	for i, w := range want {
-		if got := policy.delay(i + 1); got != w {
-			t.Fatalf("delay(%d)=%s, want %s", i+1, got, w)
+// The log follows one failure per driver: its class and its text. Each case
+// states what the next status adds to the log.
+func TestIssue1444FailureLogStatesEachChangeOnce(t *testing.T) {
+	output := h08CaptureLog(t)
+	follower := &driverFailureLog{logged: map[runtimecontrol.DriverID]runtimecontrol.FailureView{}}
+	status := func(id runtimecontrol.DriverID, state drivermanager.ObservedState, class drivermanager.FailureClass, cause string) runtimecontrol.DriverStatus {
+		s := runtimecontrol.DriverStatus{DriverID: id, ObservedState: state, LastFailureClass: class, LastFailureCause: cause}
+		if state == drivermanager.ObservedBackoff {
+			s.NextAttempt, s.NextAttemptUTC = 1, time.Unix(100, 0)
+		}
+		return s
+	}
+	const one, two = runtimecontrol.DriverID("one"), runtimecontrol.DriverID("two")
+	backoff := status(one, drivermanager.ObservedBackoff, drivermanager.FailureTimeout, "first")
+	step := func(name string, s runtimecontrol.DriverStatus, added int) {
+		t.Helper()
+		count := func() int { return strings.Count(output(), "driver failure ") }
+		before := count()
+		follower.observe(s)
+		if got := count() - before; got != added {
+			t.Fatalf("%s: added %d lines, want %d:\n%s", name, got, added, output())
 		}
 	}
-	if got := policy.delay(1 << 20); got != 5*time.Minute {
-		t.Fatalf("delay is unbounded: %s", got)
+	step("first failure", backoff, 1)
+	step("the same failure", backoff, 0)
+	step("another driver", status(two, drivermanager.ObservedBackoff, drivermanager.FailureTimeout, "first"), 1)
+	step("another class", status(one, drivermanager.ObservedBackoff, drivermanager.FailureOther, "first"), 1)
+	step("another cause", status(one, drivermanager.ObservedBackoff, drivermanager.FailureOther, "second"), 1)
+	step("starting between retries", status(one, drivermanager.ObservedStarting, "", ""), 0)
+	step("stopping", status(one, drivermanager.ObservedStopping, "", ""), 0)
+	step("the same cause in FAILED", status(one, drivermanager.ObservedFailed, drivermanager.FailureOther, "second"), 0)
+	for _, ended := range []drivermanager.ObservedState{
+		drivermanager.ObservedRunning, drivermanager.ObservedDegraded, drivermanager.ObservedStopped, drivermanager.ObservedDisabled,
+	} {
+		step("ended "+string(ended), status(one, ended, "", ""), 0)
+		step("back after "+string(ended), status(one, drivermanager.ObservedFailed, drivermanager.FailureOther, "second"), 1)
 	}
-	if gatewayModbusStartRetryPolicy != policy {
-		t.Fatalf("production policy changed: %+v", gatewayModbusStartRetryPolicy)
-	}
+	step("no detail in BACKOFF", status("three", drivermanager.ObservedBackoff, "", ""), 0)
+	step("no detail in FAILED", status("three", drivermanager.ObservedFailed, "", ""), 0)
 }
 
-// Every field of the status that the retry decision reads is varied alone
-// from a retryable status; each variation must stop the retry.
-func TestIssue1432RetryableStatusVariesEveryField(t *testing.T) {
-	base := runtimecontrol.DriverStatus{Enabled: true, DesiredState: runtimecontrol.DesiredRunning, ObservedState: drivermanager.ObservedFailed, Reason: drivermanager.ReasonProviderUnavailable}
-	if !modbusStartRetryable(base) {
-		t.Fatal("base status not retryable")
+// issue1444ServeReplies answers every request of the recorded set and any other
+// with the standard exception for an address outside the map.
+func issue1444ServeReplies(t *testing.T, replies map[string][]byte, requests *atomic.Int64) string {
+	t.Helper()
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, reason := range []drivermanager.ReasonCode{drivermanager.ReasonDependencyUnavailable, drivermanager.ReasonRuntimeNotReady, drivermanager.ReasonRetryExhausted, drivermanager.ReasonInternalError} {
-		s := base
-		s.Reason = reason
-		if !modbusStartRetryable(s) {
-			t.Fatalf("reason %s not retried", reason)
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				header := make([]byte, 7)
+				for {
+					if _, err := io.ReadFull(conn, header); err != nil {
+						return
+					}
+					request := make([]byte, int(binary.BigEndian.Uint16(header[4:6]))-1)
+					if _, err := io.ReadFull(conn, request); err != nil {
+						return
+					}
+					requests.Add(1)
+					response, known := replies[string(header[6:7])+string(request)]
+					if !known {
+						response = []byte{request[0] | 0x80, 2}
+					}
+					binary.BigEndian.PutUint16(header[4:6], uint16(1+len(response)))
+					if _, err := conn.Write(append(slices.Clone(header), response...)); err != nil {
+						return
+					}
+				}
+			}()
 		}
-	}
-	refused := map[string]func(*runtimecontrol.DriverStatus){
-		"disabled":         func(s *runtimecontrol.DriverStatus) { s.Enabled = false },
-		"desired stopped":  func(s *runtimecontrol.DriverStatus) { s.DesiredState = runtimecontrol.DesiredStopped },
-		"observed running": func(s *runtimecontrol.DriverStatus) { s.ObservedState = drivermanager.ObservedRunning },
-		"observed backoff": func(s *runtimecontrol.DriverStatus) { s.ObservedState = drivermanager.ObservedBackoff },
-		"quarantined":      func(s *runtimecontrol.DriverStatus) { s.SafetyQuarantined = true },
-		"config invalid":   func(s *runtimecontrol.DriverStatus) { s.Reason = drivermanager.ReasonConfigInvalid },
-		"close unconfirmed": func(s *runtimecontrol.DriverStatus) {
-			s.Reason = drivermanager.ReasonCloseUnconfirmed
-		},
-	}
-	for name, mutate := range refused {
-		s := base
-		mutate(&s)
-		if modbusStartRetryable(s) {
-			t.Fatalf("%s retried", name)
-		}
-	}
+	}()
+	return listener.Addr().String()
 }
 
-// The supervised set is the configured Modbus TCP records and the battery. The
-// charger is not in it, and a record the Portal selection disabled or withheld
-// is never supervised.
-func TestIssue1432SupervisesConfiguredEndpointsOnly(t *testing.T) {
+// One endpoint record that names only its label, family, address and units
+// publishes inverter, battery and meter values and the relation from the system
+// to the inverter in the shared graph.
+func TestIssue1444AddressAlonePublishesInverterBatteryAndMeter(t *testing.T) {
+	raw, err := os.ReadFile("testdata/address_only_replay.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Document struct {
+			Contract  string           `json:"contract"`
+			Endpoints []map[string]any `json:"endpoints"`
+		} `json:"document"`
+		Replies []struct {
+			Unit     byte   `json:"unit"`
+			Request  string `json:"request"`
+			Response string `json:"response"`
+		} `json:"replies"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	replies := map[string][]byte{}
+	for _, reply := range fixture.Replies {
+		request, requestErr := hex.DecodeString(reply.Request)
+		response, responseErr := hex.DecodeString(reply.Response)
+		if requestErr != nil || responseErr != nil {
+			t.Fatal(requestErr, responseErr)
+		}
+		replies[string([]byte{reply.Unit})+string(request)] = response
+	}
+	record := fixture.Document.Endpoints[0]
+	if len(fixture.Document.Endpoints) != 1 || len(record) != 4 || record["label"] == nil || record["family"] == nil || record["units"] == nil || record["endpoint"] != "ADDRESS" {
+		t.Fatalf("the record names more than label, family, address and units: %v", fixture.Document.Endpoints)
+	}
+	var requests atomic.Int64
+	record["endpoint"] = "tcp://" + issue1444ServeReplies(t, replies, &requests)
+	document, err := json.Marshal(fixture.Document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "endpoints.json")
+	if err := os.WriteFile(path, document, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg := ebusgateway.DefaultConfig()
-	cfg.ModbusTCPConfig = h08V2(
-		ebusgateway.ModbusTCPEndpointConfig{Label: "default", Family: "sunspec", Endpoint: h08EndpointA},
-		ebusgateway.ModbusTCPEndpointConfig{Label: "roof", Family: "sunspec", Endpoint: h08EndpointB},
-	)
-	cfg.ModbusTCPConfig = withSerialBlocks(cfg.ModbusTCPConfig)
-	sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), rctlGUID, nil, nil)
-	if ids := sidecars.lateStarts(); !slices.Equal(ids, []runtimecontrol.DriverID{issue1432ID, issue1432Roof, managedGrowattID}) {
-		t.Fatalf("supervised %v", ids)
+	if err := resolveModbusEndpointsDocument(&cfg.ModbusTCPConfig, path, false); err != nil {
+		t.Fatal(err)
 	}
-	for name, tc := range map[string]struct {
-		selected *gatewayPortalConfigRuntime
-		want     []runtimecontrol.DriverID
-	}{
-		"disabled": {&gatewayPortalConfigRuntime{adopted: true, applied: map[runtimecontrol.DriverID]portalConfigApplication{}, selected: map[runtimecontrol.DriverID]bool{issue1432ID: false, issue1432Roof: false}}, []runtimecontrol.DriverID{managedGrowattID}},
-		"withheld": {&gatewayPortalConfigRuntime{failClosed: true, applied: map[runtimecontrol.DriverID]portalConfigApplication{}}, nil},
-	} {
-		sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), rctlGUID, nil, tc.selected)
-		if ids := sidecars.lateStarts(); !slices.Equal(ids, tc.want) {
-			t.Fatalf("%s record: supervised %v", name, ids)
+
+	// The first read cycle runs inside the start, at the device's request
+	// rhythm: about 50 seconds here, past the host's default of 30.
+	ctx, cancel := context.WithTimeout(context.Background(), 18*rctlBound)
+	defer cancel()
+	open := func() *gatewayHost {
+		t.Helper()
+		sidecars := prepareManagedSidecars(ctx, cfg, newTestSemanticHub(t), rctlGUID, nil, nil)
+		host, err := openGatewayHost(ctx, t.TempDir()+"/runtime_state.json", h08HostRecords(sidecars), gatewayDriverFactories()...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := host.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return host
+	}
+
+	// Shutdown does not wait for a first read that is still running.
+	interrupted := open()
+	m06Wait(t, func() bool { return requests.Load() > 2 })
+	closing, done := context.WithTimeout(ctx, rctlBound)
+	defer done()
+	if err := interrupted.Close(closing); err != nil {
+		t.Fatalf("close during the first read: %v", err)
+	}
+
+	host := open()
+	t.Cleanup(func() {
+		if err := host.Close(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	tree := host.site.Tree()
+	// Keys name a component by the kind it belongs to and its slot.
+	want := map[string]string{
+		"inverter pv.ac.aggregate_active_power":   "51e2 unit.watt",
+		"battery_pack storage.state.soc":          "6e-1 unit.ratio",
+		"battery_pack storage.pack.voltage":       "512e0 unit.volt",
+		"meter/phase_a infrastructure.ac.voltage": "23001e-2 unit.volt",
+		"meter/phase_a infrastructure.ac.current": "114e-1 unit.ampere",
+	}
+	var values map[string]string
+	var relations []string
+	read := func() bool {
+		values, relations = map[string]string{}, nil
+		cut, err := tree.SemanticInput(driver.Filter{}).Capture(ctx, driver.Filter{})
+		if err != nil {
+			return false
+		}
+		for _, snapshot := range cut.Snapshots {
+			kinds, resources := map[semreg.ResourceID]string{}, map[semreg.ResourceID]string{}
+			for _, resource := range snapshot.Resources {
+				kinds[resource.ResourceID] = strings.TrimPrefix(string(resource.Kind), "resource.")
+			}
+			for _, resource := range snapshot.Resources {
+				resources[resource.ResourceID] = kinds[resource.ResourceID]
+				if parent, slot := resource.Anchor.Parent, resource.Anchor.Slot; parent != nil && slot != nil {
+					resources[resource.ResourceID] = kinds[*parent] + "/" + *slot
+				}
+			}
+			for _, fact := range snapshot.Facts {
+				if len(fact.Key.Dimensions) == 0 || fact.Key.Dimensions[0].Value.Text == nil {
+					continue
+				}
+				key := resources[semreg.ResourceID(*fact.Key.Dimensions[0].Value.Text)] + " " + string(fact.Key.FactID)
+				for _, candidate := range fact.Candidates {
+					if candidate.Value != nil && candidate.Value.Quantity != nil {
+						quantity := candidate.Value.Quantity
+						values[key] = quantity.Number.Coefficient + "e" + strconv.FormatInt(int64(quantity.Number.Exponent10), 10) + " " + string(quantity.Unit)
+					}
+				}
+			}
+			for _, relation := range snapshot.Relations {
+				relations = append(relations, string(relation.Definition.ID)+" "+resources[relation.From]+" > "+resources[relation.To])
+			}
+		}
+		for key := range want {
+			if values[key] == "" {
+				return false
+			}
+		}
+		return slices.Contains(relations, "pv.relation.system_inverter pv_system > inverter")
+	}
+	for !read() {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("values %v\nrelations %v", values, relations)
+		case <-time.After(100 * time.Millisecond):
 		}
 	}
-}
-
-// A scheduled retry that belongs to an older desired revision is replaced, so
-// the failure standing in the catalog is retried.
-func TestIssue1432StaleScheduledRevisionIsReplaced(t *testing.T) {
-	host, declarations := newIssue1432Host(issue1432ID)
-	now := time.Unix(100, 0)
-	retry := issue1432Retry(declarations, modbusStartRetryPolicy{Initial: time.Second, Max: 8 * time.Second}, &now)
-	retry.step(context.Background())
-	host.set(issue1432ID, func(s *life.Status) { s.DesiredRevision = 7 })
-	if next := retry.step(context.Background()); !next.Equal(now.Add(2 * time.Second)) {
-		t.Fatalf("next = %v; want the second delay", next)
-	}
-	now = now.Add(2 * time.Second)
-	retry.step(context.Background())
-	if want := []string{issue1432Name + " RESTART 7"}; !slices.Equal(host.decisions(), want) {
-		t.Fatalf("decisions = %v; want %v", host.decisions(), want)
-	}
-}
-
-// A failure a later attempt cannot cure cancels the scheduled retry.
-func TestIssue1432PermanentFailureCancelsScheduledRetry(t *testing.T) {
-	for name, mutate := range map[string]func(*life.Status){
-		"configuration": func(s *life.Status) { s.Reason = life.ReasonConfigInvalid },
-		"quarantine":    func(s *life.Status) { s.SafetyQuarantined = true },
-	} {
-		host, declarations := newIssue1432Host(issue1432ID)
-		now := time.Unix(100, 0)
-		retry := issue1432Retry(declarations, modbusStartRetryPolicy{Initial: time.Second, Max: 8 * time.Second}, &now)
-		retry.step(context.Background())
-		host.set(issue1432ID, mutate)
-		now = now.Add(time.Hour)
-		if next := retry.step(context.Background()); !next.IsZero() || len(host.decisions()) != 0 {
-			t.Fatalf("%s: next=%v decisions=%v", name, next, host.decisions())
+	for key, value := range want {
+		if value != "" && values[key] != value {
+			t.Errorf("%s = %q, want %q", key, values[key], value)
 		}
-	}
-}
-
-// A transient refusal retries the same failed START. It must not advance the
-// failure series or its backoff; a refusal that is final ends the series.
-func TestIssue1432BusyDecisionKeepsFailedStartCount(t *testing.T) {
-	ctx := context.Background()
-	host, declarations := newIssue1432Host(issue1432ID)
-	host.onDecide = func(s *life.Status) { s.ObservedState, s.Reason = life.ObservedRunning, "" }
-	host.refusal = &life.Refusal{Code: life.RefusalTransitionBusy, Row: 8, Reason: "terminal work slot is being pruned"}
-	now := time.Unix(100, 0)
-	retry := issue1432Retry(declarations, modbusStartRetryPolicy{Initial: time.Second, Max: 8 * time.Second}, &now)
-	next := retry.step(ctx)
-	state := retry.drivers[issue1432ID]
-	for i := 0; i < 2; i++ {
-		now = next
-		next = retry.step(ctx)
-		if state.attempts != 1 || state.revision != 1 || !next.Equal(now.Add(time.Second)) {
-			t.Fatalf("busy decision counted as another failed START: %+v next=%v", *state, next)
-		}
-	}
-	host.refusal = nil
-	now = next
-	if next := retry.step(ctx); !next.IsZero() {
-		t.Fatalf("accepted decision left a scheduled retry: %v", next)
-	}
-	if next := retry.step(ctx); !next.IsZero() || *state != (modbusStartRetryDriver{}) {
-		t.Fatalf("retry continued after RUNNING: %+v next=%v", *state, next)
-	}
-	restart := issue1432Name + " RESTART 1"
-	if want := []string{restart, restart, restart}; !slices.Equal(host.decisions(), want) {
-		t.Fatalf("decisions = %v; want %v", host.decisions(), want)
-	}
-
-	host, declarations = newIssue1432Host(issue1432ID)
-	host.refusal = &life.Refusal{Code: life.RefusalFailedPrecondition, Row: 7, Reason: "quarantine or unresolved recovery blocks admission"}
-	retry = issue1432Retry(declarations, modbusStartRetryPolicy{Initial: time.Second, Max: 8 * time.Second}, &now)
-	now = retry.step(ctx)
-	if next := retry.step(ctx); !next.IsZero() || len(host.decisions()) != 1 {
-		t.Fatalf("final refusal rescheduled: next=%v decisions=%v", next, host.decisions())
 	}
 }
 
@@ -453,31 +536,4 @@ func TestIssue1432FailedRetirementRefusesSuccessor(t *testing.T) {
 			}
 		})
 	}
-}
-
-// issue1367Logs captures the process log for ordered line assertions.
-type issue1367Logs struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func captureIssue1367Logs(t *testing.T) *issue1367Logs {
-	t.Helper()
-	logs := &issue1367Logs{}
-	previous := log.Writer()
-	log.SetOutput(logs)
-	t.Cleanup(func() { log.SetOutput(previous) })
-	return logs
-}
-
-func (logs *issue1367Logs) Write(p []byte) (int, error) {
-	logs.mu.Lock()
-	defer logs.mu.Unlock()
-	return logs.buf.Write(p)
-}
-
-func (logs *issue1367Logs) text() string {
-	logs.mu.Lock()
-	defer logs.mu.Unlock()
-	return logs.buf.String()
 }

@@ -1,12 +1,13 @@
 // Package contractcheck is a Go rendering of the driver-object rule that the
 // public MCP contract checker applies to the runtime tools' driver object and
-// its optional recovery member. It is written independently of the gateway's
+// its optional recovery and failure members. It is written independently of the gateway's
 // own redaction and rendering, and only tests import it, so a gateway output
 // can be held to the contract's rule without trusting the gateway's code.
 //
 // The rule is the contract's: the driver object has eight required members
-// and one optional member, recovery, which is allowed only while the observed
-// state is BACKOFF; recovery is closed with four required members.
+// and two optional members, recovery, which is allowed only while the observed
+// state is BACKOFF, and failure, which is allowed only while it is FAILED.
+// recovery is closed with four required members and failure with two.
 package contractcheck
 
 import (
@@ -182,9 +183,21 @@ func Recovery(v any) bool {
 		classOK && failureClasses[class] && causeOK && CauseValid(cause)
 }
 
+// Failure reports whether v is a valid failure object: closed, with the two
+// required members, each in range.
+func Failure(v any) bool {
+	object, ok := v.(map[string]any)
+	if !ok || !hasExactly(object, "class", "cause") {
+		return false
+	}
+	class, classOK := object["class"].(string)
+	cause, causeOK := object["cause"].(string)
+	return classOK && failureClasses[class] && causeOK && CauseValid(cause)
+}
+
 // Driver reports whether v is a valid driver object of the runtime tools: the
-// eight required members, at most the one optional recovery member, and that
-// member only while observed_state is BACKOFF.
+// eight required members and at most the two optional members, recovery only
+// while observed_state is BACKOFF and failure only while it is FAILED.
 func Driver(v any) bool {
 	object, ok := v.(map[string]any)
 	if !ok {
@@ -196,7 +209,8 @@ func Driver(v any) bool {
 		}
 	}
 	_, hasRecovery := object["recovery"]
-	if len(object) != len(driverMembers)+boolInt(hasRecovery) {
+	_, hasFailure := object["failure"]
+	if len(object) != len(driverMembers)+boolInt(hasRecovery)+boolInt(hasFailure) {
 		return false
 	}
 	id, idOK := object["driver_id"].(string)
@@ -212,7 +226,8 @@ func Driver(v any) bool {
 	if !membersValid {
 		return false
 	}
-	return !hasRecovery || (state == "BACKOFF" && Recovery(object["recovery"]))
+	return (!hasRecovery || (state == "BACKOFF" && Recovery(object["recovery"]))) &&
+		(!hasFailure || (state == "FAILED" && Failure(object["failure"])))
 }
 
 func boolInt(b bool) int {

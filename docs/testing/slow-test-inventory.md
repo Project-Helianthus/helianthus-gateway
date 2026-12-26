@@ -352,7 +352,6 @@ without it (the Huawei binding-capacity tests); they still run in short mode.
 | `./cmd/gateway` | `TestRecordBusAdmissionTransitionWithStabilityRefreshPublishesOneShotActive` | 1.10 | 1.10 | runs |
 | `./cmd/gateway` | `TestIssue1371DownAtBootBacksOffThenRunsWhenTheEndpointAppears` | 0.87 | 1.10 | runs |
 | `./internal/syncevidence` | `TestMSP065CanonicalFixturesPositiveReplayAndAllNegatives` | 0.07 | 1.09 | runs |
-| `./cmd/gateway` | `TestIssue1432StopCancelsScheduledRetry` | 1.06 | 1.09 | runs |
 | `./cmd/gateway` | `TestIssue1367ProxyClassTransportLossRecoversThroughSameLifecycleOwner` | 0.99 | 1.08 | runs |
 | `./internal/semanticmetrics` | `TestO21LoadIdentity` | 0.07 | 1.07 | runs |
 | `./internal/runtimecontrol` | `TestServiceTwoDriversStayResponsiveWhileOneBlocks` | 0.99 | 1.06 | runs |
