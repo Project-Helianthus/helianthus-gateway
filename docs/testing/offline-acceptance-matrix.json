@@ -374,8 +374,8 @@
       },
       "sunspec_inverter": {
         "native_mcp": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedSunSpecInverterReads",
           "reason": null,
           "issue": null
         },
@@ -1686,14 +1686,14 @@
           "issue": null
         },
         "degraded": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedSunSpecInverterLifecycle",
           "reason": null,
           "issue": null
         },
         "reset": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedSunSpecInverterLifecycle",
           "reason": null,
           "issue": null
         },
@@ -1704,16 +1704,16 @@
           "issue": null
         },
         "stale_generation": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedSunSpecInverterLifecycle",
           "reason": null,
           "issue": null
         },
         "identity_conflict": {
           "state": "not_run",
           "test": null,
-          "reason": null,
-          "issue": null
+          "reason": "Composed acquisition has yet to demonstrate refusal of a mismatched device identity and absence of conflicting or sibling-derived values.",
+          "issue": "helianthus-gateway#2019"
         },
         "unknown_capability": {
           "state": "not_run",
@@ -1722,8 +1722,8 @@
           "issue": null
         },
         "cleanup": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedSunSpecInverterLifecycle",
           "reason": null,
           "issue": null
         }
