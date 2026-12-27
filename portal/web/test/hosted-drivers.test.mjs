@@ -355,3 +355,69 @@ test("the error page stays with the driver instance that checked the target", as
   await shell._callNativeMethod("other_read", { target_address: 21 });
   assert.deepEqual(sent.slice(2), [`a/${targetMethod}`, "a/other_read"]);
 });
+
+// Two driver instances that serve one session method each. The one that checked
+// the target first issues the token.
+test("a session stays with the driver instance that issued its token", async () => {
+  const listed = new Set(["a"]);
+  const sent = [];
+  const monitor = source.match(/_callNativeMethod\("(\w+_live_monitor)", args\)/)[1];
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64");
+  const member = (namespace, local) => ({ descriptor: { withdrawn: false, key: { namespace, instance: "one", node: `${namespace}/node`, local } } });
+  const driver = { fetch: async (url, init) => {
+    const { query, variables } = JSON.parse(init.body);
+    const reply = (data) => ({ ok: true, status: 200, json: async () => ({ data }) });
+    const names = [...listed].sort();
+    if (query.startsWith("query NativeInstances")) {
+      return reply({ tree_list: { entries: names.map((name) => ({ node: { descriptor: { ref: `/${name}` } } })) } });
+    }
+    if (query.startsWith("query NativeMethods")) {
+      return reply(Object.fromEntries(names.map((name, i) => [`n${i}`, { entries: [
+        { attribute: member(name, "query.devices") },
+        ...[targetMethod, monitor, `${monitor}_session`].map((local) => ({ method: member(name, local) })),
+      ] }])));
+    }
+    const { namespace, local } = variables.key;
+    if (query.startsWith("query NativeRead")) {
+      return reply({ [`${namespace}_read`]: { value: { status: "OK", encoded: encode([{ address: 21 }]) } } });
+    }
+    const args = JSON.parse(Buffer.from(variables.input, "base64").toString("utf8"));
+    const call = local === targetMethod ? "check" : local === monitor ? args.action : "status";
+    sent.push(`${namespace}/${call}`);
+    const native = { check: {}, status: { state: "Active", owned: true }, enable: { issuer_token: `token-${namespace}` },
+      read: { raw_hex: "aa" }, disable: { disabled: true } }[call];
+    return reply({ [`${namespace}_call`]: { native: encode(native), error: null } });
+  } };
+  const { shell, sandbox } = page({ driver });
+  const method = (pattern) => Object.getOwnPropertyNames(sandbox.Shell.prototype).find((name) => pattern.test(name));
+  const qualify = method(/^refresh\w+Capability$/);
+  shell[qualify.replace(/^refresh(\w+)Capability$/, "render$1Pane")] = () => {};
+  const invoke = method(/^invoke\w+LiveMonitor$/);
+  shell[source.match(/this\.(_\w+TargetAddress)\b/)[1]] = 21;
+  await shell[qualify]();
+  await shell[invoke]("enable");
+  assert.ok(sent.includes("a/enable"), String(sent));
+
+  // Another instance takes over the check of the target.
+  listed.delete("a");
+  listed.add("b");
+  await shell._readDriverDevices();
+  await shell[qualify]();
+  assert.equal(sent.at(-1), "b/check");
+
+  // While the issuer is not listed, its token goes nowhere.
+  sent.length = 0;
+  await shell[method(/^handle\w+NavAway$/)]();
+  assert.deepEqual(sent, []);
+
+  listed.add("a");
+  await shell._readDriverDevices();
+  await shell[method(/^refresh\w+LiveMonitorSession$/)]();
+  await shell[invoke]("read");
+  assert.ok(sent.includes("a/status") && sent.includes("a/read"), String(sent));
+  assert.ok(!sent.some((call) => call === "b/status" || call === "b/read"), String(sent));
+  sent.length = 0;
+  await shell[method(/^handle\w+NavAway$/)]();
+  assert.equal(sent[0], "a/disable", String(sent));
+  assert.ok(!sent.includes("b/disable"), String(sent));
+});

@@ -1470,7 +1470,7 @@ func sanitizeFilename(value string) string {
 
 func buildSnapshotDiffEntries(fromPayload map[string]any, toPayload map[string]any) []SnapshotDiffEntry {
 	from, to := normalizePayload(fromPayload), normalizePayload(toPayload)
-	withoutOmittedAssets(from, to)
+	withoutUnknownEntries(from, to)
 	fromFlat := flattenSnapshotPayload(from)
 	toFlat := flattenSnapshotPayload(to)
 
@@ -1516,36 +1516,47 @@ func buildSnapshotDiffEntries(fromPayload map[string]any, toPayload map[string]a
 	return entries
 }
 
-// withoutOmittedAssets drops from two normalized snapshots the graph entries of
-// every asset that either of them does not include: such an asset is unknown
-// there, so its values have neither left nor appeared.
-func withoutOmittedAssets(snapshots ...map[string]any) {
-	omitted := map[string]bool{}
+// withoutUnknownEntries drops from two normalized snapshots the entries that
+// either of them cannot know: the graph entries of an asset that it does not
+// include, and the devices and projections of a driver instance whose device list
+// it could not read. Such entries have neither left nor appeared.
+func withoutUnknownEntries(snapshots ...map[string]any) {
+	omitted, unlisted := map[string]bool{}, map[string]bool{}
 	for _, snapshot := range snapshots {
 		semantic, _ := snapshot["semantic"].(map[string]any)
 		assets, _ := semantic["not_included"].(map[string]any)
 		for asset := range assets {
 			omitted[asset] = true
 		}
+		// The members hold a device list only when it could not be read.
+		members, _ := semantic["members"].(map[string]any)
+		for instance, item := range members {
+			documents, _ := item.(map[string]any)
+			if _, failed := documents[deviceListMember]; failed {
+				unlisted[instance] = true
+			}
+		}
 	}
-	if len(omitted) == 0 {
+	if len(omitted) == 0 && len(unlisted) == 0 {
 		return
 	}
 	// A driver device is not a graph entry, whatever its members are named.
-	ofOmitted := func(item any) bool {
+	unknown := func(item any) bool {
 		entry, _ := item.(map[string]any)
+		if driver, listed := entry["driver"]; listed {
+			return unlisted[fmt.Sprintf("%v/%v", driver, entry["instance"])]
+		}
 		asset, _ := entry["asset_id"].(string)
-		_, listed := entry["driver"]
-		return !listed && omitted[asset]
+		return omitted[asset]
 	}
 	for _, snapshot := range snapshots {
 		semantic, _ := snapshot["semantic"].(map[string]any)
 		resources, _ := semantic["resources"].(map[string]any)
-		maps.DeleteFunc(resources, func(_ string, item any) bool { return ofOmitted(item) })
+		maps.DeleteFunc(resources, func(_ string, item any) bool { return unknown(item) })
 		for _, name := range []string{"registry", "projection"} {
 			section, _ := snapshot[name].(map[string]any)
 			if items, ok := section["items"].([]any); ok {
-				items = slices.DeleteFunc(items, ofOmitted)
+				items = slices.DeleteFunc(items, unknown)
 				section["items"], section["count"] = items, len(items)
 			}
 		}
@@ -2222,7 +2233,14 @@ func searchInstallation(installation Installation, needle string, limit int) []S
 		walk = func(path string, value any) {
 			switch typed := value.(type) {
 			case map[string]any:
-				if matches(scalarText(typed)) {
+				found := matches(scalarText(typed))
+				// A field is also found by its name and its path in the member.
+				for key, item := range typed {
+					if _, nested := item.(map[string]any); !nested {
+						found = found || matches(strings.TrimPrefix(path+"."+key, "."))
+					}
+				}
+				if found {
 					appendResult(SearchResult{
 						Layer: "semantic", Kind: "entry", ID: id + path,
 						Title: title(typed, member.Name+path), Subtitle: subtitle + " " + member.Name,

@@ -5510,10 +5510,21 @@ class PortalShell extends HTMLElement {
   // Calls a native method and returns its JSON result as `data`, or its failure
   // as the first of `errors`.
   // A target is checked at one driver instance, and the later calls for it go to
-  // that instance or nowhere.
+  // that instance or nowhere. A session token is good only at the instance that
+  // issued it, so the calls about that session go there instead.
   async _callNativeMethod(local, args, options) {
-    const key = await this._nativeMethodKey(local, options);
-    if (options?.qualifiesTarget) {
+    let key = await this._nativeMethodKey(local, options);
+    const token = this._sessionToken(args, options);
+    const session = token ? this._sessionIssuers?.get(token) : undefined;
+    if (session) {
+      if (!sameDriverInstance(key, session.key)) {
+        key = this._nativeMethodList?.find((listed) => listed.local === local && sameDriverInstance(listed, session.key));
+      }
+      if (!key) {
+        this._nativeMethodKeys = undefined;
+        return { errors: [{ message: "The driver that holds this session is not listed." }] };
+      }
+    } else if (options?.qualifiesTarget) {
       this._qualifiedTargetKey = key;
     } else if (local !== TARGET_CHECK_METHOD && args && "target_address" in args
       && this._qualifiedTargetKey && !sameDriverInstance(key, this._qualifiedTargetKey)) {
@@ -5522,7 +5533,26 @@ class PortalShell extends HTMLElement {
     const reply = await this._invokeNativeMethod(key, args, options);
     if (reply.errors) return reply;
     const { data } = reply;
-    return data?.error ? { errors: [data.error] } : { data };
+    if (data?.error) return { errors: [data.error] };
+    if (args?.action === "enable" && typeof data?.issuer_token === "string" && data.issuer_token !== "") {
+      (this._sessionIssuers ??= new Map()).set(data.issuer_token, { key, target: args.target_address });
+    }
+    // An ended session no longer draws the reads of its target. Its token
+    // still goes to its issuer only.
+    if (session && (data?.disabled === true
+      || (options?.readsSession && data?.owned === false && (data.state === "Idle" || data.state === "Disabled")))) {
+      session.ended = true;
+    }
+    return { data };
+  }
+
+  // Returns the token of the session that a call is about: the one it carries,
+  // or the latest open one of its target when it reads that session.
+  _sessionToken(args, options) {
+    if (args?.issuer_token) return args.issuer_token;
+    if (args?.action !== "read" && !options?.readsSession) return undefined;
+    return [...(this._sessionIssuers ?? [])]
+      .findLast(([, session]) => !session.ended && session.target === args.target_address)?.[0];
   }
 
   // Sends one native call. `data` is the JSON result that the method returned and
@@ -6197,7 +6227,7 @@ class PortalShell extends HTMLElement {
 	Promise.resolve(this._callNativeMethod(
 	  "vaillant_live_monitor_session",
 	  { target_address: request.target },
-	  controller ? { signal: controller.signal } : undefined,
+	  { signal: controller?.signal, readsSession: true },
 	)).then(
 	  (env) => finish({ env }),
 	  (error) => finish({ error }),

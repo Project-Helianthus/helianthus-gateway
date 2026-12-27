@@ -101,6 +101,9 @@ func TestSearchFindsEveryDriver(t *testing.T) {
 		"wallbox":           "semantic/entry/fixtureb/two/partners[0]",
 		"level":             "semantic/member/fixtureb/two/level",
 		"service":           "projection/plane/proj:fixturea/one/10:service",
+		// A field of a document by its name and by its path.
+		"water_pressure":       "semantic/entry/fixturea/one/query.system.state",
+		"state.water_pressure": "semantic/entry/fixturea/one/query.system.state",
 	} {
 		found := portalJSON[struct{ Items []SearchResult }](t, h, "/api/v1/search?q="+query)
 		if !slices.ContainsFunc(found.Items, func(item SearchResult) bool { return item.Layer+"/"+item.Kind+"/"+item.ID == want }) {
@@ -262,6 +265,35 @@ func TestComparisonNamesUnreadableMembers(t *testing.T) {
 			return entry.Path == path && entry.Change == "added" && entry.To == `"unavailable"`
 		}) {
 			t.Errorf("comparison lacks %s: %+v", path, diff.Items)
+		}
+	}
+}
+
+// Mutations caught: the devices and projections of a driver whose list one
+// snapshot could not read shown as removed or added by a comparison.
+func TestComparisonDoesNotRemoveTheDevicesOfAnUnreadList(t *testing.T) {
+	complete := twoDriverInstallation()
+	unread := twoDriverInstallation()
+	unread.Members[0].Value, unread.Members[0].Unreadable = nil, "unavailable"
+	for name, order := range map[string][]Installation{
+		"unread later":   {complete, unread},
+		"unread earlier": {unread, complete},
+	} {
+		installation := order[0]
+		h := NewHandler(Options{ReadInstallation: func(context.Context) (Installation, error) { return installation, nil }})
+		portalGet(t, h, "/api/v1/snapshots/capture?label=first")
+		installation = order[1]
+		portalGet(t, h, "/api/v1/snapshots/capture?label=second")
+		diff := portalJSON[struct{ Items []SnapshotDiffEntry }](t, h, "/api/v1/snapshots/diff?limit=1000")
+		var named bool
+		for _, entry := range diff.Items {
+			named = named || strings.HasSuffix(entry.Path, `["`+deviceListMember+`"].read_status`)
+			if strings.HasPrefix(entry.Path, "$.registry") || strings.HasPrefix(entry.Path, "$.projection") {
+				t.Errorf("%s: comparison reports a device of the unread list: %+v", name, entry)
+			}
+		}
+		if !named {
+			t.Errorf("%s: comparison does not name the unread list: %+v", name, diff.Items)
 		}
 	}
 }
