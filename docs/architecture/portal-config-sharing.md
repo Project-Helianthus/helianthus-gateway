@@ -209,7 +209,7 @@ not rewritten. No discovery read is added.
   applies and the API reports the load error.
 - An edit saved while running applies at the next start.
 
-Each `state.drivers` row has `driver_id`, `desired` (null without a valid
+Each editable driver's `state.drivers` row has `driver_id`, `desired` (null without a valid
 record), `effective`, `status` and `reason`. `effective` is true only with a
 current runtime control readback that is enabled, `RUNNING` and not
 safety-quarantined; an unstarted, starting, stopped or failed driver is never
@@ -233,6 +233,13 @@ load error code as reason. Otherwise the first matching row applies:
 A configured-disabled driver with an enabled readback, or a configured-enabled
 driver with a disabled readback, reports `withheld`/`evidence_unavailable`.
 
+Each hosted driver outside the editable driver set with recovery or failure
+details appears in `state.drivers` as a read-only diagnostic row, including
+when the editable record is unavailable.
+Its `desired` is null, and its status and reason come from lifecycle readback.
+The Portal shows the diagnostic beside the editable selections. Only drivers
+in `desired.drivers` are sent in a configuration update.
+
 A row also carries an optional `recovery` object while the readback is a
 `BACKOFF` with a published schedule, and no `recovery` member in every other
 state (never `null`, never empty). Its members are the ones of the MCP runtime
@@ -244,7 +251,15 @@ tools' `recovery` member, projected from the same cached readback:
 with every address removed). The Portal shows when the next attempt is due, the
 attempt number and the last failure beside the row's status and reason; it
 parses none of the text. The member changes no status, reason or `effective`
-value. The public contract is the
+value.
+
+A row carries an optional `failure` object while the readback is `FAILED` with a
+described failure, and no `failure` member otherwise. It is the MCP runtime
+tools' `failure` member: `class` (one of the four classes above) and `cause`
+(display text of at most 160 printable ASCII characters with every address
+removed). The Portal shows both beside the row's status and reason. The member
+changes no status, reason or `effective` value. The public contract of both
+members is the
 [MCP page](https://github.com/Project-Helianthus/helianthus-docs/blob/main/api/mcp.md).
 
 ## Detached listener plan and API validation
