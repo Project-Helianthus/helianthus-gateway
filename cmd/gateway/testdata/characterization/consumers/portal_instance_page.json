@@ -1,0 +1,169 @@
+{
+  "driver_id": "modbus.huawei.smartlogger.plant",
+  "manifest_id": "portal.huawei.instance",
+  "manifest_version": "1.0.0",
+  "digest": "",
+  "descriptor_version": "helianthus.gateway.portal-descriptor/v1",
+  "groups": [
+    {
+      "id": "instance",
+      "label": {
+        "key": "portal.huawei.instance.group",
+        "default": "Instance"
+      },
+      "resource_context": "instance",
+      "order": 0
+    }
+  ],
+  "fields": [],
+  "views": [
+    {
+      "id": "portal.huawei.instance.routing",
+      "group": "instance",
+      "label": {
+        "key": "portal.huawei.instance.routing",
+        "default": "Routing"
+      },
+      "renderer": "evidence_table",
+      "slot": "native_diagnostics",
+      "field_ids": [],
+      "diagnostic_ids": [
+        "child_evidence",
+        "child_family",
+        "child_reason",
+        "child_refusal",
+        "child_resource",
+        "child_unit",
+        "disposition",
+        "gateway_family",
+        "gateway_qualified",
+        "loss",
+        "published_resources"
+      ],
+      "order": 0
+    }
+  ],
+  "diagnostics": [
+    {
+      "id": "gateway_family",
+      "group": "instance",
+      "label": {
+        "key": "portal.huawei.instance.gateway_family",
+        "default": "Gateway identity class"
+      },
+      "member_id": "family",
+      "kind": "field",
+      "order": 0
+    },
+    {
+      "id": "gateway_qualified",
+      "group": "instance",
+      "label": {
+        "key": "portal.huawei.instance.gateway_qualified",
+        "default": "Gateway identified"
+      },
+      "member_id": "qualified",
+      "kind": "field",
+      "order": 1
+    },
+    {
+      "id": "disposition",
+      "group": "instance",
+      "label": {
+        "key": "portal.huawei.instance.disposition",
+        "default": "Cycle disposition"
+      },
+      "member_id": "disposition",
+      "kind": "field",
+      "order": 2
+    },
+    {
+      "id": "child_unit",
+      "group": "instance",
+      "label": {
+        "key": "portal.huawei.instance.child_unit",
+        "default": "Routed unit"
+      },
+      "member_id": "children.unit",
+      "kind": "field",
+      "order": 3
+    },
+    {
+      "id": "child_family",
+      "group": "instance",
+      "label": {
+        "key": "portal.huawei.instance.child_family",
+        "default": "Child class"
+      },
+      "member_id": "children.family",
+      "kind": "field",
+      "order": 4
+    },
+    {
+      "id": "child_evidence",
+      "group": "instance",
+      "label": {
+        "key": "portal.huawei.instance.child_evidence",
+        "default": "Child freshness"
+      },
+      "member_id": "children.evidence",
+      "kind": "field",
+      "order": 5
+    },
+    {
+      "id": "child_reason",
+      "group": "instance",
+      "label": {
+        "key": "portal.huawei.instance.child_reason",
+        "default": "Child withheld reason"
+      },
+      "member_id": "children.reason",
+      "kind": "field",
+      "order": 6
+    },
+    {
+      "id": "child_refusal",
+      "group": "instance",
+      "label": {
+        "key": "portal.huawei.instance.child_refusal",
+        "default": "Publication refusal"
+      },
+      "member_id": "children.refusal",
+      "kind": "field",
+      "order": 7
+    },
+    {
+      "id": "child_resource",
+      "group": "instance",
+      "label": {
+        "key": "portal.huawei.instance.child_resource",
+        "default": "Child resource"
+      },
+      "member_id": "children.resource",
+      "kind": "field",
+      "order": 8
+    },
+    {
+      "id": "published_resources",
+      "group": "instance",
+      "label": {
+        "key": "portal.huawei.instance.published_resources",
+        "default": "Published resources"
+      },
+      "member_id": "published_resources",
+      "kind": "field",
+      "order": 9
+    },
+    {
+      "id": "loss",
+      "group": "instance",
+      "label": {
+        "key": "portal.huawei.instance.loss",
+        "default": "Withheld items"
+      },
+      "member_id": "loss",
+      "kind": "field",
+      "order": 10
+    }
+  ]
+}

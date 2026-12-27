@@ -255,7 +255,7 @@ func (shell *gatewayProcessShell) acquireDriverAndControl() error {
 	// Driver-local construction failure is retained as categorical state and
 	// never promoted to process failure.
 	shell.acquire("managed sidecars")
-	sidecars := prepareManagedSidecars(shell.ctx, *shell.cfg, shell.semanticHub, shell.runtimeStateMgr.State().Meta.InstanceGUID, shell.portalContributions, shell.portalConfig)
+	sidecars := prepareManagedSidecars(shell.ctx, *shell.cfg, shell.semanticHub, shell.runtimeStateMgr.State().Meta.InstanceGUID, shell.portalConfig)
 	shell.sidecars = sidecars
 	shell.bindings = &managedSidecarBindings{sidecars: sidecars}
 	manager, err := drivermanager.New(drivermanager.Config{Drivers: sidecars.driverConfigs()})

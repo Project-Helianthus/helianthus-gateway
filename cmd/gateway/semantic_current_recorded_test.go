@@ -133,7 +133,7 @@ func openRecordedDeviceHost(t *testing.T, flags []string, lines *recordedSerialL
 	if err != nil {
 		t.Fatal(err)
 	}
-	sidecars := prepareManagedSidecars(t.Context(), cfg, newTestSemanticHub(t), rctlGUID, contributions, nil)
+	sidecars := prepareManagedSidecars(t.Context(), cfg, newTestSemanticHub(t), rctlGUID, nil)
 	factories := gatewayDriverFactories()
 	registered := slices.IndexFunc(factories, func(factory driver.Factory) bool {
 		return slices.Contains(factory.Descriptor().Kinds, driver.DriverKind(managedHostKind()))
@@ -194,6 +194,14 @@ type recordedSerialLine struct {
 	pending []byte
 	arrived chan struct{}
 	unknown []string
+	written int
+}
+
+// requests is the number of frames the driver has sent on the line.
+func (s *recordedSerialLine) requests() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.written
 }
 
 func newRecordedSerialLines(t *testing.T, device recordedDeviceData) *recordedSerialLines {
@@ -336,6 +344,7 @@ func (s *recordedSerialLine) WriteRTU(_ context.Context, frame []byte) (int, err
 		s.unknown = append(s.unknown, hex.EncodeToString(frame))
 	}
 	s.pending = append(s.pending, reply...)
+	s.written++
 	s.mu.Unlock()
 	select {
 	case s.arrived <- struct{}{}:

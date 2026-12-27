@@ -379,7 +379,7 @@ func TestM06NoDuplicateEagerStarts(t *testing.T) {
 	}
 	cfg := ebusgateway.DefaultConfig()
 	hub := newTestSemanticHub(t)
-	sidecars := prepareManagedSidecars(context.Background(), cfg, hub, rctlGUID, nil, nil)
+	sidecars := prepareManagedSidecars(context.Background(), cfg, hub, rctlGUID, nil)
 	for _, s := range sidecars.entries {
 		if s.runtime != nil {
 			t.Fatalf("disabled %s constructed", s.descriptor.DriverID)
@@ -487,7 +487,7 @@ func TestM06RegistrationRefusalKeepsSiblingsRunning(t *testing.T) {
 					}
 					return d
 				}
-				sidecars := prepareManagedSidecars(context.Background(), ebusgateway.DefaultConfig(), nil, "", nil, nil)
+				sidecars := prepareManagedSidecars(context.Background(), ebusgateway.DefaultConfig(), nil, "", nil)
 				bindings := &managedSidecarBindings{sidecars: sidecars}
 				if bindings.entry(managedGrowattID).withheld == nil {
 					t.Fatal("bad source was admitted")
@@ -563,7 +563,7 @@ func TestM06FailedHostStartThenShutdownKeepsSiblingsRunning(t *testing.T) {
 // between the configured host instances and the retained sidecar registry.
 func TestManagedSidecarRegistersFieldbusContractNames(t *testing.T) {
 	cfg := useGatewayFlags(t, combinedFieldbusFlags(t, nil)...)
-	sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), "", nil, nil)
+	sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), "", nil)
 	for _, d := range sidecars.registry.List().Drivers {
 		if strings.HasPrefix(d.NativeContract.Contract, "CX") {
 			t.Errorf("%s registers a work-item contract name %q", d.DriverID, d.NativeContract.Contract)

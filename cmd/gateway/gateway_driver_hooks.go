@@ -1,11 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log"
 	"slices"
+	"strings"
 
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
@@ -117,13 +119,57 @@ type driverPageDescriber interface {
 
 // driverPage is the Portal page of one hosted instance. owner is nil while
 // nothing is published; epoch and generation name the instance generation that
-// was last handled.
+// was last handled. rank is the place of the instance among those that show a
+// value of one resource context.
 type driverPage struct {
 	describer  driverPageDescriber
+	kind       driver.DriverKind
 	key        driver.InstanceKey
+	rank       int
 	owner      *contributionv1.DriverGeneration
 	epoch      life.SourceEpoch
 	generation life.DriverGeneration
+}
+
+// driverPageRanks orders the configured instances: the order of the
+// configuration, in which the instances of the options come before the declared
+// ones. An instance whose key extends another one's by a label stands directly
+// behind that instance.
+func driverPageRanks(configured []life.Ref) map[life.Ref]int {
+	base := func(position int) (int, int) {
+		best, length := position, len(configured[position].Instance)
+		for i, other := range configured {
+			if len(other.Instance) < length && strings.HasPrefix(string(configured[position].Instance), string(other.Instance)+".") {
+				best, length = i, len(other.Instance)
+			}
+		}
+		return best, length
+	}
+	family := map[driver.InstanceKey]int{}
+	for i := range configured {
+		at, _ := base(i)
+		key := configured[at].Instance
+		if first, ok := family[key]; !ok || i < first {
+			family[key] = i
+		}
+	}
+	ordered := make([]int, len(configured))
+	for i := range ordered {
+		ordered[i] = i
+	}
+	slices.SortStableFunc(ordered, func(a, b int) int {
+		left, _ := base(a)
+		right, _ := base(b)
+		return cmp.Or(
+			cmp.Compare(family[configured[left].Instance], family[configured[right].Instance]),
+			cmp.Compare(len(configured[a].Instance), len(configured[b].Instance)),
+			cmp.Compare(a, b))
+	})
+	ranks := make(map[life.Ref]int, len(configured))
+	for rank, position := range ordered {
+		ranks[configured[position]] = rank
+	}
+	return ranks
 }
 
 // followDriverPages publishes the page description of every running instance
@@ -134,11 +180,12 @@ func (opened *gatewayHost) followDriverPages(ctx context.Context, contributions 
 	done := make(chan struct{})
 	pages := map[life.InstanceID]*driverPage{}
 	if contributions != nil {
+		ranks := driverPageRanks(opened.configured)
 		for _, instance := range opened.site.Runtime().Plan().Instances {
 			for _, factory := range factories {
 				describer, ok := factory.(driverPageDescriber)
 				if ok && slices.Contains(factory.Descriptor().Kinds, instance.Ref.Driver) {
-					pages[instance.Ref.ID()] = &driverPage{describer: describer, key: instance.Ref.Instance}
+					pages[instance.Ref.ID()] = &driverPage{describer: describer, kind: instance.Ref.Driver, key: instance.Ref.Instance, rank: ranks[instance.Ref]}
 					break
 				}
 			}
@@ -149,13 +196,16 @@ func (opened *gatewayHost) followDriverPages(ctx context.Context, contributions 
 		return done
 	}
 	contributions.bindHostTree(opened.site.Tree())
+	contributions.bindDrivers(factories)
 	surface := gatewayPortalSurface{contributions: contributions}
 	// The registry accepts only a later generation of one contributor, and the
 	// host's generation starts again with every new source epoch.
 	published := map[string]uint64{}
 	withdraw := func(page *driverPage) {
 		if page.owner != nil {
-			surface.Withdraw(*page.owner)
+			if surface.Withdraw(*page.owner) {
+				contributions.forgetDriverPage(page.owner.DriverID)
+			}
 			page.owner = nil
 		}
 	}
@@ -214,6 +264,8 @@ func publishDriverPage(surface gatewayPortalSurface, page *driverPage, published
 	id := manifest.Contributor.DriverID
 	owner := contributionv1.DriverGeneration{DriverID: id, Generation: max(published[id]+1, uint64(page.generation))}
 	published[id] = owner.Generation
+	// A catalog read that sees the manifest also sees its instance.
+	surface.contributions.rememberDriverPage(id, driverPageInstance{ref: life.Ref{Driver: page.kind, Instance: page.key}, rank: page.rank})
 	return owner, surface.Publish(owner, []contributionv1.Manifest{manifest})
 }
 
