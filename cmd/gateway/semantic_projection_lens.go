@@ -32,37 +32,81 @@ var projectionLenses = map[semreg.DefinitionID]semreg.DefinitionID{
 // The whole cut leaves out an asset that shares a resource identity with
 // another one, and one asset can fail the capture of all. All named assets are
 // then read again in one cut of their own, so that the snapshots of a read are
-// always of one cut. The lens of the whole cut serves those whose revision is
-// still the same.
+// of one cut. The whole cut still serves the lens when the host published
+// nothing around that second read; otherwise the read has no lens, because a
+// relation that the lens follows may be gone.
 func captureHostRead(ctx context.Context, input driver.SemanticInput, assets ...semreg.AssetID) ([]semreg.Snapshot, []graph.NotIncludedAsset, graph.CutRef, error) {
+	return captureHostGroups(ctx, input, assets)
+}
+
+// captureHostGroups is captureHostRead for assets that are admitted in separate
+// groups. An asset of one group does not withhold an asset of another: when no
+// cut holds all named assets, each group is read in a cut of its own.
+func captureHostGroups(ctx context.Context, input driver.SemanticInput, groups ...[]semreg.AssetID) ([]semreg.Snapshot, []graph.NotIncludedAsset, graph.CutRef, error) {
+	assets := slices.Concat(groups...)
 	if err := (driver.Filter{Assets: assets}).Validate(); err != nil {
 		return nil, nil, graph.CutRef{}, err
 	}
-	cut, err := input.Capture(ctx, driver.Filter{})
+	whole, err := input.Capture(ctx, driver.Filter{})
 	if len(assets) == 0 {
-		return cut.Snapshots, cut.Ref.NotIncluded, cut.Ref, err
+		return whole.Snapshots, whole.Ref.NotIncluded, whole.Ref, err
 	}
-	served := cut
-	if err != nil || slices.ContainsFunc(cut.Ref.NotIncluded, func(row graph.NotIncludedAsset) bool {
-		return row.Reason == graph.NotIncludedExcluded && slices.Contains(assets, row.AssetID)
-	}) {
-		if served, err = input.Capture(ctx, driver.Filter{Assets: assets}); err != nil {
+	served, lens := []driver.SemanticCut{whole}, whole.Ref
+	if err != nil || leavesOut(whole, assets) {
+		evaluated := err == nil
+		if served, err = captureNamedAssets(ctx, input, assets, groups); err != nil {
 			return nil, nil, graph.CutRef{}, err
+		}
+		lens = graph.CutRef{}
+		if evaluated {
+			// The identifier covers the revision of every asset of the host.
+			if after, err := input.Capture(ctx, driver.Filter{}); err == nil && after.Ref.CutID == whole.Ref.CutID {
+				lens = after.Ref
+			}
 		}
 	}
 	var snapshots []semreg.Snapshot
-	for _, snapshot := range served.Snapshots {
-		if slices.Contains(assets, snapshot.AssetID) {
-			snapshots = append(snapshots, snapshot)
-		}
-	}
 	var omitted []graph.NotIncludedAsset
-	for _, row := range served.Ref.NotIncluded {
-		if slices.Contains(assets, row.AssetID) {
-			omitted = append(omitted, row)
+	for _, cut := range served {
+		for _, snapshot := range cut.Snapshots {
+			if slices.Contains(assets, snapshot.AssetID) {
+				snapshots = append(snapshots, snapshot)
+			}
+		}
+		for _, row := range cut.Ref.NotIncluded {
+			if slices.Contains(assets, row.AssetID) {
+				omitted = append(omitted, row)
+			}
 		}
 	}
-	return snapshots, omitted, cut.Ref, nil
+	return snapshots, omitted, lens, nil
+}
+
+// captureNamedAssets reads the assets in one cut, or each group in its own cut
+// when that one fails or leaves an asset out.
+func captureNamedAssets(ctx context.Context, input driver.SemanticInput, assets []semreg.AssetID, groups [][]semreg.AssetID) ([]driver.SemanticCut, error) {
+	cut, err := input.Capture(ctx, driver.Filter{Assets: assets})
+	// An empty filter would select every asset of the host.
+	named := slices.DeleteFunc(slices.Clone(groups), func(group []semreg.AssetID) bool { return len(group) == 0 })
+	if len(named) < 2 || err == nil && !leavesOut(cut, assets) {
+		return []driver.SemanticCut{cut}, err
+	}
+	var cuts []driver.SemanticCut
+	for _, group := range named {
+		if cut, err = input.Capture(ctx, driver.Filter{Assets: group}); err != nil {
+			return nil, err
+		}
+		cuts = append(cuts, cut)
+	}
+	return cuts, nil
+}
+
+// leavesOut reports that the cut excludes one of the assets for a resource
+// identity that it shares with another member.
+func leavesOut(cut driver.SemanticCut, assets []semreg.AssetID) bool {
+	return slices.ContainsFunc(cut.Ref.NotIncluded, func(row graph.NotIncludedAsset) bool {
+		return row.Reason == graph.NotIncludedExcluded && slices.Contains(assets, row.AssetID)
+	})
 }
 
 // hostProjectionLens retrieves from the host the lens that the projection

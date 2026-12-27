@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticview"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
@@ -444,6 +445,10 @@ const (
 	feederSupply     driver.InstanceKey = "feeder.supply"
 	feederTwin       driver.InstanceKey = "feeder.twin"
 	feederNeighbour  driver.InstanceKey = "feeder.neighbour"
+	// The rival claims the station of the neighbour. The managed twin claims
+	// the same station as the twin and is a managed driver instance.
+	feederRival       driver.InstanceKey = "feeder.rival"
+	feederManagedTwin driver.InstanceKey = "feeder.managed-twin"
 
 	feederStationOne   semreg.ResourceID = "resource:feeder:station-1"
 	feederStationTwo   semreg.ResourceID = "resource:feeder:station-2"
@@ -467,11 +472,19 @@ type feederSession struct {
 }
 
 func (*feederDriver) Descriptor() driver.Descriptor {
-	return driver.Descriptor{Kinds: []driver.DriverKind{feederDriverKind}}
+	return driver.Descriptor{Kinds: []driver.DriverKind{feederDriverKind, driver.DriverKind(managedHostKind())}}
 }
 
 func (*feederDriver) Plan(config driver.Config) ([]driver.InstancePlan, error) {
-	return []driver.InstancePlan{{Driver: feederDriverKind, Instance: driver.InstanceKey(config.Instance)}}, nil
+	return []driver.InstancePlan{{Driver: feederKind(driver.InstanceKey(config.Instance)), Instance: driver.InstanceKey(config.Instance)}}, nil
+}
+
+// feederKind is the driver kind that the instance is configured with.
+func feederKind(instance driver.InstanceKey) driver.DriverKind {
+	if instance == feederManagedTwin {
+		return driver.DriverKind(managedHostKind())
+	}
+	return feederDriverKind
 }
 
 func (d *feederDriver) Construct(_ context.Context, plan driver.InstancePlan) (driver.Instance, error) {
@@ -503,7 +516,8 @@ func (*feederInstance) Stop(context.Context) driver.CloseReport {
 }
 
 func (i *feederInstance) publish(ctx context.Context, session driver.Session, started time.Time) error {
-	held := map[driver.InstanceKey][]semreg.ResourceID{feederStations: {feederStationOne, feederStationTwo}, feederSupply: {feederLine}, feederTwin: {feederStationOne}, feederNeighbour: {feederStationThree}}[i.key]
+	held := map[driver.InstanceKey][]semreg.ResourceID{feederStations: {feederStationOne, feederStationTwo}, feederSupply: {feederLine}, feederTwin: {feederStationOne}, feederNeighbour: {feederStationThree},
+		feederRival: {feederStationThree}, feederManagedTwin: {feederStationOne}}[i.key]
 	batch := semreg.PublicationBatch{SourceUpserts: []semreg.SourceDescriptor{{
 		ProtocolID: "protocol.test", ProfileID: "profile.test", ProfileVersion: "1", RegistryEvidence: surfaceEvidence("registry"),
 		StartedAt: surfaceTime(started), State: semreg.SourceCurrent, Revision: "1",
@@ -551,6 +565,16 @@ func (d *feederDriver) republish(ctx context.Context, instance driver.InstanceKe
 	return commitFeeder(ctx, session, semreg.PublicationBatch{ObservedAt: fact.Times.ReceivedAt, FactUpserts: []semreg.FactCandidate{fact}})
 }
 
+// unplug withdraws the supply of the second station, which the feeder owns.
+func (d *feederDriver) unplug(ctx context.Context) error {
+	d.mu.Lock()
+	session := d.sessions[feederSupply]
+	d.mu.Unlock()
+	return commitFeeder(ctx, session, semreg.PublicationBatch{RelationWithdrawals: []semreg.RelationKey{{
+		Definition: semreg.CoreElement("relation.electrical_supply", "1.0.0"), From: feederLine, To: feederStationTwo,
+	}}})
+}
+
 func commitFeeder(ctx context.Context, session driver.Session, batch semreg.PublicationBatch) error {
 	tx, err := session.Publisher().Begin(ctx)
 	if err != nil {
@@ -571,7 +595,7 @@ func openFeederHost(t *testing.T, instances ...driver.InstanceKey) (managedRepla
 	t.Cleanup(cancel)
 	var configured []gatewayHostInstance
 	for _, instance := range instances {
-		configured = append(configured, gatewayHostInstance{Kind: string(feederDriverKind), Instance: string(instance), Enabled: true})
+		configured = append(configured, gatewayHostInstance{Kind: string(feederKind(instance)), Instance: string(instance), Enabled: true, statusID: runtimecontrol.DriverID(instance)})
 	}
 	feeder := &feederDriver{}
 	host, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "runtime.json"), configured, feeder)
@@ -587,7 +611,7 @@ func openFeederHost(t *testing.T, instances ...driver.InstanceKey) (managedRepla
 		t.Fatal(err)
 	}
 	for _, instance := range instances {
-		if status := waitForGatewayHostSettled(t, ctx, host, life.Ref{Driver: feederDriverKind, Instance: instance}); status.ObservedState != life.ObservedRunning {
+		if status := waitForGatewayHostSettled(t, ctx, host, life.Ref{Driver: feederKind(instance), Instance: instance}); status.ObservedState != life.ObservedRunning {
 			feeder.mu.Lock()
 			defer feeder.mu.Unlock()
 			t.Fatalf("%s is %s: %v", instance, status.ObservedState, feeder.err)
@@ -595,7 +619,9 @@ func openFeederHost(t *testing.T, instances ...driver.InstanceKey) (managedRepla
 	}
 	bindGatewayComposedSurfaces(host, nil)
 	t.Cleanup(resetGatewayComposedSurfaces)
-	_, _, _, server, err := newHTTPControlPlaneSemanticHandlers(graphql.NewBuilder(nil, nil), graphql.NewBroadcastHub(nil), newGatewaySemanticSnapshotProvider(&gatewayRuntimeControl{}))
+	provider := &hubSemanticSnapshotProvider{hub: newTestSemanticHub(t), now: time.Now}
+	serveManagedInstanceAssets(provider, gatewayComposedSurfaceState.Load())
+	_, _, _, server, err := newHTTPControlPlaneSemanticHandlers(graphql.NewBuilder(nil, nil), graphql.NewBroadcastHub(nil), provider)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -683,6 +709,28 @@ func TestProjectionReadsServeValuesWithoutTheHostCut(t *testing.T) {
 			}
 		}
 	})
+	// The asset of a managed instance and a hosted asset are admitted apart. No
+	// cut holds both, and one request still serves both.
+	t.Run("shared identity with a managed instance", func(t *testing.T) {
+		surface, stations, _ := openFeederHost(t, feederStations, feederSupply, feederManagedTwin)
+		twin := gatewayInstanceAsset(feederKind(feederManagedTwin), feederManagedTwin)
+		for _, assets := range [][]semreg.AssetID{{stations, twin}, {twin, stations}} {
+			data, failed := surface.call(mcp.SemanticSnapshotTool, map[string]any{"asset_ids": assets})
+			var view semanticview.View
+			if err := json.Unmarshal(data, &view); err != nil || failed || len(view.Assets) != 2 {
+				t.Fatalf("snapshot read: %v %s", err, data)
+			}
+			for _, asset := range view.Assets {
+				if !slices.Contains(assets, asset.AssetID) || asset.Snapshot == nil || asset.Projection == nil {
+					t.Errorf("%s is withheld: %s", asset.AssetID, asset.UnavailableReason)
+					continue
+				}
+				if asset.Projection.Manifest.Lens != nil || slices.ContainsFunc(asset.Projection.Dispositions, func(row projection.ProjectionDisposition) bool { return row.Resources != nil }) {
+					t.Errorf("%s cites a lens of a cut that leaves it out", asset.AssetID)
+				}
+			}
+		}
+	})
 	t.Run("failed cut", func(t *testing.T) {
 		_, asset, _ := openFeederHost(t, feederStations, feederSupply)
 		input := unevaluableHost{gatewayComposedTree().SemanticInput(driver.Filter{})}
@@ -759,5 +807,44 @@ func TestProjectionReadServesOneCutOfTheNamedAssets(t *testing.T) {
 		if got[asset] != after[asset] {
 			t.Errorf("%s is served at %s; want %s, which was published with the other asset", asset, got[asset], after[asset])
 		}
+	}
+}
+
+// The rival makes the whole cut leave out the neighbour, so the named assets
+// are read again. The feeder withdraws the supply of one station before that
+// second read. The stations publish nothing, and their report does not cite the
+// station that was reached through the withdrawn relation.
+func TestProjectionReadCitesNoWithdrawnRelation(t *testing.T) {
+	_, stations, feeder := openFeederHost(t, feederStations, feederSupply, feederNeighbour, feederRival)
+	neighbour := gatewayInstanceAsset(feederDriverKind, feederNeighbour)
+	input := gatewayComposedTree().SemanticInput(driver.Filter{})
+	read := func(input driver.SemanticInput) (semreg.SnapshotID, projection.ProjectionReport) {
+		t.Helper()
+		snapshots, _, cut, err := captureHostRead(t.Context(), input, stations, neighbour)
+		at := slices.IndexFunc(snapshots, func(snapshot semreg.Snapshot) bool { return snapshot.AssetID == stations })
+		if err != nil || len(snapshots) != 2 || at < 0 {
+			t.Fatalf("%d snapshots: %v", len(snapshots), err)
+		}
+		lens := hostProjectionLens(t.Context(), input, cut, snapshots[at], semreg.DefinitionID(hostEVSEPack.ID))
+		report, err := hostFactProjection(snapshots[at], hostEVSEPack, lens)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return snapshots[at].SnapshotID, report
+	}
+	before, report := read(input)
+	if cited := feederEnergy(t, report).Resources; !slices.Equal(cited, []semreg.ResourceID{feederStationOne, feederStationTwo}) {
+		t.Fatalf("the quiet host cites %v", cited)
+	}
+	during, report := read(publishingHost{input, func() error { return feeder.unplug(t.Context()) }})
+	if cited := feederEnergy(t, report).Resources; report.Manifest.Lens != nil || cited != nil {
+		t.Errorf("the report names lens %v and cites %v after the supply was withdrawn", report.Manifest.Lens, cited)
+	}
+	after, report := read(input)
+	if cited := feederEnergy(t, report).Resources; !slices.Equal(cited, []semreg.ResourceID{feederStationOne}) {
+		t.Errorf("without the supply the report cites %v", cited)
+	}
+	if during != before || after != before {
+		t.Fatalf("the stations published: %s, %s, %s", before, during, after)
 	}
 }

@@ -60,11 +60,14 @@ subject. The lower resource identifier decides between equal resources.
 - the asset shares a resource identity with another asset, so the cut of the
   whole host leaves it out, or that cut cannot be read; all named assets are
   then read in one cut of their own;
-- the asset published a new revision between the cut of the whole host and that
-  second cut;
+- an asset of the host, named or not, published around that second read, so a
+  relation that the lens follows may be gone;
 - the host refuses the lens read, or answers for another cut, lens or entry.
 
-The values are served all the same. A lens result of another revision, asset or
+The values are served all the same. An asset of a managed driver instance and
+another hosted asset do not withhold each other: when they share a resource
+identity, no cut holds both, and a snapshot read takes each of the two groups
+from a cut of its own. A lens result of another revision, asset or
 selection is never cited: the report is refused or names no lens.
 
 `PortalTargetReportV1` accounts for the Portal's own presentation entries. It

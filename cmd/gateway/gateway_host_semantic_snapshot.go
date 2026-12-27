@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
@@ -38,9 +39,12 @@ func (p *hostSemanticSnapshotProvider) Capture(ctx context.Context, ids []semreg
 	}
 	managed, _ := p.hub.(*managedInstanceCapture)
 	// One cut of the whole host serves the request, so the lens that a report
-	// cites and the publication it accounts for are of the same revision.
+	// cites and the publication it accounts for are of the same revision. The
+	// managed instances and the other hosted assets do not withhold each other.
 	scope := hostTree.SemanticInput(driver.Filter{})
-	snapshots, notIncluded, cut, err := captureHostRead(ctx, scope, ids...)
+	hosted := slices.DeleteFunc(slices.Clone(ids), managed.serves)
+	instances := slices.DeleteFunc(slices.Clone(ids), func(id semreg.AssetID) bool { return !managed.serves(id) })
+	snapshots, notIncluded, cut, err := captureHostGroups(ctx, scope, hosted, instances)
 	if err != nil {
 		return nil, nil, err
 	}
