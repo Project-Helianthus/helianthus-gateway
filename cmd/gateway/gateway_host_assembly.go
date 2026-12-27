@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -282,13 +283,15 @@ func openGatewayHost(ctx context.Context, statePath string, instances []gatewayH
 	return openGatewayHostWithRestore(ctx, statePath, instances, nil, nil, factories...)
 }
 
-// hostPublicationGrants gives the heating source the home of its instance and
-// the configuration provider the homes the hub has admitted it to. Every other
-// source and home stays refused.
+// hostPublicationGrants gives the heating source and its subject source the home
+// of the heating instance, and the configuration provider the homes the hub has
+// admitted it to. Every other source and home stays refused.
 func hostPublicationGrants(heating semreg.SourceID, instances []gatewayHostInstance, operatorHomes []semreg.AssetID) []host.HostPublicationGrant {
 	var grants []host.HostPublicationGrant
 	if heating != "" && slices.ContainsFunc(instances, func(instance gatewayHostInstance) bool { return hostInstanceRef(instance) == heatingRef }) {
-		grants = append(grants, host.HostPublicationGrant{Source: heating, Assets: []semreg.AssetID{configuredInstanceAssets(instances).of(heatingRef)}})
+		home := configuredInstanceAssets(instances).of(heatingRef)
+		grants = append(grants, host.HostPublicationGrant{Source: heating, Assets: []semreg.AssetID{home}},
+			host.HostPublicationGrant{Source: heatingSubjectSource, Assets: []semreg.AssetID{home}})
 	}
 	if len(operatorHomes) != 0 {
 		grants = append(grants, host.HostPublicationGrant{Source: operatorRecordSource, Assets: operatorHomes})
@@ -339,6 +342,30 @@ func writeHostPublicationNote(stateDir string, held []host.HostPublicationGrant)
 		return err
 	}
 	return syncHeatingNoteDir(stateDir)
+}
+
+// openNotedGatewayHost opens the host with the grants of this start and those of
+// the note. The opened host holds the lock of the state directory, or it cannot
+// start. Another process can have changed the note before the lock was taken, so
+// the note is read again afterwards and a changed one opens the host again. It
+// returns the note that the grants cover, and writes nothing.
+func openNotedGatewayHost(ctx context.Context, stateDir string, granted []host.HostPublicationGrant, open func([]host.HostPublicationGrant) (*gatewayHost, error)) (*gatewayHost, []host.HostPublicationGrant, error) {
+	noted, err := readHostPublicationNote(stateDir)
+	logHostPublication(err)
+	for {
+		opened, err := open(withEarlierGrants(granted, noted))
+		if err != nil || opened == nil {
+			return opened, noted, err
+		}
+		now, err := readHostPublicationNote(stateDir)
+		if err != nil || reflect.DeepEqual(now, noted) {
+			return opened, noted, nil
+		}
+		if err := opened.Close(ctx); err != nil {
+			return nil, noted, err
+		}
+		noted = now
+	}
 }
 
 // grantedHomes are the homes that the grants give to one source.

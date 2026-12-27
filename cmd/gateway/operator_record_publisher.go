@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 )
 
@@ -181,7 +180,7 @@ type operatorRecordPublisher struct {
 	// host is nil until the driver host is bound. owned is nil when the host
 	// granted the provider no home or did not admit it.
 	host  *hostPublication
-	owned *runtime.OwnedPublication
+	owned *hostAuthority
 }
 
 // hostHomes are the homes the hub has admitted the provider to, in order: the
@@ -215,7 +214,7 @@ func (p *operatorRecordPublisher) bindHost(publication *hostPublication) error {
 	if len(publication.homes)+len(publication.earlier) == 0 {
 		return nil
 	}
-	owned, err := publication.site.OpenOwnedPublication(context.Background(), publication.source)
+	owned, err := publication.open()
 	if err != nil {
 		return err
 	}
@@ -573,8 +572,8 @@ func (p *operatorRecordPublisher) setLocked(id semreg.AssetID, records operatorR
 // The host refuses a resource that another home still holds, so the homes that
 // lose one go before the homes that receive it. Nothing is added here.
 //
-// A home whose own set cannot be published yet releases nothing and keeps its
-// last accepted records. It is returned with the reason, and so is each home
+// A home whose own set cannot be published releases nothing and keeps its last
+// accepted records. It is returned with the reason, and so is each home
 // that is to receive a resource such a home still holds in the host.
 func (p *operatorRecordPublisher) releaseMoved(sets map[semreg.AssetID]operatorAssetRecords) (map[semreg.AssetID]error, error) {
 	placed := map[semreg.ResourceID]semreg.AssetID{}
@@ -657,9 +656,9 @@ func (p *operatorRecordPublisher) holdReceiversLocked(sets map[semreg.AssetID]op
 	}
 }
 
-// resolveLocked applies the checks of setLocked that can refuse a set before
-// anything is submitted. A resource the provider is about to withdraw is no
-// starting end. p.mu must be held.
+// resolveLocked asks whether both stores would take the whole set, and changes
+// neither. A resource the provider is about to withdraw is no starting end.
+// p.mu must be held.
 func (p *operatorRecordPublisher) resolveLocked(set operatorAssetRecords) error {
 	if _, err := p.prepareLinksLocked(set.Asset, set.Records.Links, set.Audit); err != nil {
 		return err
@@ -676,7 +675,25 @@ func (p *operatorRecordPublisher) resolveLocked(set operatorAssetRecords) error 
 		_, own := p.desired[set.Asset].resources[resource.ResourceID]
 		return own
 	})
-	return resolveOperatorStartingEnds(set.Asset, set.Records, current)
+	if err := resolveOperatorStartingEnds(set.Asset, set.Records, current); err != nil {
+		return err
+	}
+	tx, err := p.hub.Begin(p.handle, set.Asset)
+	if err != nil {
+		return err
+	}
+	defer tx.Abort()
+	accepted, _ := tx.Current()
+	_, batch, changed, err := p.buildLocked(tx, p.desired[set.Asset], set.Records, set.Audit, accepted)
+	if err != nil || !changed {
+		return err
+	}
+	_, mono := p.now()
+	staged, _, err := tx.Apply(batch, mono)
+	if err != nil || p.owned == nil || set.Asset == installationHome {
+		return err
+	}
+	return p.host.foreignIdentity(set.Asset, staged)
 }
 
 // operatorLinkPlan is the identity-link declarations of one asset after they

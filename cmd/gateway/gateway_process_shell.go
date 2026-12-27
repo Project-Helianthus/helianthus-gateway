@@ -406,22 +406,11 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 		}
 		operatorHomes = operators.hostHomes()
 	}
-	// The sources and homes are noted before the host can hold a record of them.
-	// What the stored note does not name stays in the hub alone, because a later
-	// start could not withdraw it.
 	stateDir := gatewayRuntimeStateDir(shell.cfg.RuntimeStatePath)
 	granted := hostPublicationGrants(semreg.SourceID(source), instances, operatorHomes)
-	noted, err := readHostPublicationNote(stateDir)
-	logHostPublication(err)
-	published, grants := granted, withEarlierGrants(granted, noted)
-	if !reflect.DeepEqual(grants, noted) {
-		if err := writeHostPublicationNote(stateDir, grants); err != nil {
-			logHostPublication(fmt.Errorf("sources and homes that are not noted stay in the semantic hub: %w", err))
-			published = notedGrants(granted, noted)
-			grants = withEarlierGrants(published, noted)
-		}
-	}
-	assembly, err = shell.openSemRegHost(instances, grants, restore, factories)
+	assembly, noted, err := openNotedGatewayHost(shell.ctx, stateDir, granted, func(grants []host.HostPublicationGrant) (*gatewayHost, error) {
+		return shell.openSemRegHost(instances, grants, restore, factories)
+	})
 	if err != nil || assembly == nil {
 		return err
 	}
@@ -465,11 +454,6 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 	if err != nil {
 		return err
 	}
-	heatingHost := &hostPublication{site: assembly.site, hub: shell.semanticHub, source: semreg.SourceID(source)}
-	heatingHost.homes = grantedHomes(published, heatingHost.source)
-	if publication := shell.heatingPublication; publication != nil && len(heatingHost.homes) != 0 {
-		publication.bindHost(heatingHost)
-	}
 	if err := assembly.Start(startCtx); err != nil {
 		switch {
 		case assembly.controlStoreWithheld(err):
@@ -480,6 +464,25 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 		default:
 			return fmt.Errorf("semreg host: %w", err)
 		}
+	}
+	// Only a started host holds the lock of the state directory. The sources and
+	// homes are noted under that lock and before the host can hold a record of
+	// them. What the stored note does not name stays in the hub alone, because a
+	// later start could not withdraw it.
+	published, grants := granted, withEarlierGrants(granted, noted)
+	if !reflect.DeepEqual(grants, noted) {
+		if err := writeHostPublicationNote(stateDir, grants); err != nil {
+			logHostPublication(fmt.Errorf("sources and homes that are not noted stay in the semantic hub: %w", err))
+			published = notedGrants(granted, noted)
+			grants = withEarlierGrants(published, noted)
+		}
+	}
+	heatingHost := &hostPublication{site: assembly.site, hub: shell.semanticHub, source: semreg.SourceID(source), subjects: heatingSubjectSource}
+	if len(grantedHomes(published, heatingSubjectSource)) != 0 {
+		heatingHost.homes = grantedHomes(published, heatingHost.source)
+	}
+	if publication := shell.heatingPublication; publication != nil && len(heatingHost.homes) != 0 {
+		publication.bindHost(heatingHost)
 	}
 	// The samples of an earlier process leave whether or not the instance starts
 	// again and whatever source or home it had. The operator records are taken
@@ -492,15 +495,18 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 			site: assembly.site, hub: shell.semanticHub, source: operatorRecordSource, homes: homes, earlier: earlier, declarer: operatorRecordOwner,
 		}))
 	}
-	for _, grant := range grants {
-		if grant.Source == operatorRecordSource && operators != nil {
-			continue
+	// A subject leaves after the facts of every source that name it.
+	for _, subjects := range []bool{false, true} {
+		for _, grant := range grants {
+			if grant.Source == operatorRecordSource && operators != nil || (grant.Source == heatingSubjectSource) != subjects {
+				continue
+			}
+			publication := heatingHost
+			if grant.Source != heatingHost.source {
+				publication = &hostPublication{site: assembly.site, source: grant.Source}
+			}
+			cleared = append(cleared, publication.clear())
 		}
-		publication := heatingHost
-		if grant.Source != heatingHost.source {
-			publication = &hostPublication{site: assembly.site, source: grant.Source}
-		}
-		cleared = append(cleared, publication.clear())
 	}
 	if err := errors.Join(cleared...); err != nil {
 		logHostPublication(err)

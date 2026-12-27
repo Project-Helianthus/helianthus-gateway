@@ -14,7 +14,6 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
@@ -106,7 +105,7 @@ func logHeatingFailure(action string, err error) {
 type heatingTransaction struct {
 	*semhub.Tx
 	host  *hostPublication
-	owned *runtime.OwnedPublication
+	owned *hostAuthority
 }
 
 func (tx heatingTransaction) Apply(batch semreg.PublicationBatch, monotonic semreg.MonotonicPoint) error {

@@ -43,6 +43,11 @@ type ownedHeatingTestInstance struct {
 	reject      bool
 	unconfirmed bool
 	tx          driver.PublicationTransaction
+	// fenced runs before the host stops the instance. A test that breaks the
+	// host's store there expects reconciliation failures: they are logged.
+	fenced func()
+	// stateDir is the state directory of the host that runs the instance.
+	stateDir string
 }
 
 func (i *ownedHeatingTestInstance) Start(ctx context.Context, session driver.Session) error {
@@ -62,7 +67,11 @@ func (i *ownedHeatingTestInstance) Start(ctx context.Context, session driver.Ses
 	return nil
 }
 
-func (*ownedHeatingTestInstance) FenceWithdrawal() {}
+func (i *ownedHeatingTestInstance) FenceWithdrawal() {
+	if i.fenced != nil {
+		i.fenced()
+	}
+}
 
 func (i *ownedHeatingTestInstance) TerminalFailure() <-chan struct{} { return i.loss }
 
@@ -105,8 +114,12 @@ func startOwnedHeatingTestOnHub(t *testing.T, options semhub.Options, grants []h
 		instances:              make(chan *ownedHeatingTestInstance, len(instances)),
 	}
 	var unconfirmed bool
+	stateDir, report := t.TempDir(), func(err error) { t.Error(err) }
 	for _, instance := range instances {
-		instance.start, instance.loss = make(chan life.NativeStart, 1), make(chan struct{})
+		instance.start, instance.loss, instance.stateDir = make(chan life.NativeStart, 1), make(chan struct{}), stateDir
+		if instance.fenced != nil {
+			report = func(err error) { t.Log(err) }
+		}
 		if instance.hold || instance.reject {
 			instance.admit = lifetime.admit
 		}
@@ -114,7 +127,7 @@ func startOwnedHeatingTestOnHub(t *testing.T, options semhub.Options, grants []h
 		unconfirmed = unconfirmed || instance.unconfirmed
 	}
 	site, err := host.Open(ctx, host.Config{
-		StateDir: t.TempDir(), Instances: []host.InstanceConfig{{Kind: heatingRef.Driver, Instance: heatingRef.Instance, Enabled: true}},
+		StateDir: stateDir, Instances: []host.InstanceConfig{{Kind: heatingRef.Driver, Instance: heatingRef.Instance, Enabled: true}},
 		HostPublicationGrants: grants,
 	}, recoveryLogFactory{Factory: factory, lines: lines, publication: lifetime})
 	if err != nil {
@@ -135,7 +148,7 @@ func startOwnedHeatingTestOnHub(t *testing.T, options semhub.Options, grants []h
 	})
 	for _, grant := range grants {
 		if grant.Source == lifetime.source {
-			lifetime.bindHost(&hostPublication{site: site, hub: hub, source: grant.Source, homes: grant.Assets})
+			lifetime.bindHost(&hostPublication{site: site, hub: hub, source: grant.Source, homes: grant.Assets, subjects: heatingSubjectSource})
 		}
 	}
 	if err := site.Start(lines.context(ctx)); err != nil {
@@ -145,7 +158,7 @@ func startOwnedHeatingTestOnHub(t *testing.T, options semhub.Options, grants []h
 	followed := make(chan struct{})
 	go func() {
 		defer close(followed)
-		lifetime.follow(watchCtx, func(err error) { t.Error(err) })
+		lifetime.follow(watchCtx, report)
 	}()
 	t.Cleanup(func() {
 		stopWatch()
@@ -452,12 +465,12 @@ func TestOwnedHeatingQualifiedWithdrawalOrders(t *testing.T) {
 				wrapped := &qualifiedCloseObserver{Factory: recoveryLogFactory{
 					Factory: step, lines: lines, publication: lifetime,
 				}, reports: reports, lost: lost}
-				grants := []host.HostPublicationGrant{{Source: sourceID, Assets: []semreg.AssetID{asset}}}
+				grants := []host.HostPublicationGrant{{Source: sourceID, Assets: []semreg.AssetID{asset}}, {Source: heatingSubjectSource, Assets: []semreg.AssetID{asset}}}
 				host, err := openGatewayHostWithRestore(ctx, filepath.Join(t.TempDir(), "runtime.json"), []gatewayHostInstance{heatingHostInstance(cfg, true)}, grants, nil, wrapped)
 				if err != nil {
 					t.Fatal(err)
 				}
-				lifetime.bindHost(&hostPublication{site: host.site, hub: hub, source: sourceID, homes: grants[0].Assets})
+				lifetime.bindHost(&hostPublication{site: host.site, hub: hub, source: sourceID, homes: grants[0].Assets, subjects: heatingSubjectSource})
 				t.Cleanup(func() {
 					if err := host.Close(context.WithoutCancel(ctx)); err != nil {
 						t.Error(err)

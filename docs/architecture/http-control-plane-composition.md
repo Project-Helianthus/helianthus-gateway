@@ -61,6 +61,7 @@ do not change until the next start.
 | Source | Granted homes |
 | --- | --- |
 | the heating source | the asset of the heating instance: the configured one, or the host's own name for the instance |
+| `source:gateway-heating-subjects` | the same home, for the resources that name the subjects of the heating facts |
 | `source:gateway-configuration` | the homes the hub has admitted the configuration provider to: those declared for it and those it has published on |
 
 A source or a home outside the grants is refused. An operator record for a home
@@ -78,8 +79,8 @@ staged records and the host's records of that source and home.
 - A record keeps its source, identifier, value, times, quality, evidence and
   freshness policy. SemReg assigns the epoch, the generation and the sequence of
   the host. The revision of a record is higher than the one the host holds.
-- When the host refuses, the hub transaction is aborted. Neither store changes,
-  and the records of the other sources stay.
+- When the host refuses, the hub transaction is aborted. No current record of
+  either store changes, and the records of the other sources stay.
 - The binding, service and capability identifiers are checked against the hub's
   owners before the host receives them. An identifier of another driver is
   refused there, also when that driver publishes in the hub alone. A refused
@@ -95,30 +96,35 @@ staged records and the host's records of that source and home.
   batch names its subject only in the fact's resource dimension. The gateway adds
   the resource of that name, with the kind and the anchor class that the element
   catalog gives, and names it in the identity link.
+- That resource has a source of its own, `source:gateway-heating-subjects`. The
+  host keeps a resource name under the source that first published it, also after
+  a withdrawal, and the heating source changes with the instance identity. The
+  subject source stays the same, so an instance with another identity can publish
+  a subject of the same name in the same home. A subject is published before the
+  facts that name it and leaves after them.
 
 **Lifetime.**
 
 | Event | Host records |
 | --- | --- |
 | the heating instance is admitted | the source is opened anew and holds nothing of an earlier authority |
-| a fence, a stop, a lost connection or a replaced generation | the heating source is withdrawn; a transaction that is still open cannot publish afterwards |
-| a failed withdrawal | the authority is kept and the withdrawal is tried again before a successor is admitted |
+| a fence, a stop, a lost connection or a replaced generation | the heating source and then its subject source are withdrawn; a transaction that is still open cannot publish afterwards |
+| a failed withdrawal | the authority is kept and the withdrawal is tried again every second, also when no start follows, and always before a successor is admitted |
 | the host starts | heating samples that an interrupted process left are withdrawn, also when the instance now has another source or home; configured operator records are taken over, and those no longer configured are withdrawn, also in a home that is no longer configured |
-| a Portal replacement | the changed homes are published and the removed records withdrawn; a record that moves to another home leaves the first home before the second receives it. If the set of the first home has to wait, both homes keep their last accepted records and wait for the same reason |
-| the process stops | both sources are withdrawn before the host closes |
+| a Portal replacement | the changed homes are published and the removed records withdrawn; a record that moves to another home leaves the first home before the second receives it. If the set of the first home has to wait or is refused, for example for a resource of another driver, both homes keep their last accepted records and show the same reason |
+| the process stops | every source is withdrawn before the host closes |
 
 The start notes its sources and their homes in `host-publication.json` in the
-runtime-state directory before it opens the host. A later start grants the noted
-sources and homes once more, only to withdraw the records that it does not
-publish itself, and then forgets them. If the note cannot be written, the sources
-and homes that it does not name yet stay in the hub alone until the next start,
-because no later start could withdraw their records from the host. Portal changes
-to such an operator home wait with `home_not_admitted`.
-
-The host keeps a withdrawn resource under the source that first published it. A
-heating source with another identity therefore cannot publish a subject of the
-same name in the same home: the host refuses it, and the transaction is aborted
-in the hub too. Releasing that name needs a change in SemReg.
+runtime-state directory. It writes the note only once its host has started and so
+holds the lock of that directory, and before it publishes a record there. A
+process that does not get the lock leaves the note as it is. A note that another
+process changed before the lock was taken is read again, and the host is opened
+with it. A later start grants the noted sources and homes once more, only to
+withdraw the records that it does not publish itself, and then forgets them. If
+the note cannot be written, the sources and homes that it does not name yet stay
+in the hub alone until the next start, because no later start could withdraw
+their records from the host. Portal changes to such an operator home wait with
+`home_not_admitted`.
 
 The metric scrape and its slot assignment still read the hub. GraphQL and MCP read
 the host for a home that it holds. A read of either store starts no bus
