@@ -368,3 +368,48 @@ func TestTimestampPredicate(t *testing.T) {
 		t.Fatal("non-string timestamp accepted")
 	}
 }
+
+func failureText(state, failure string) string {
+	return strings.TrimSuffix(driverText(state, ""), "}") + `,"failure":` + failure + `}`
+}
+
+const goodFailure = `{"class":"DIAL_FAILED","cause":"dial: connection refused"}`
+
+func TestDriverObjectAdmitsFailureOnlyWhileFailed(t *testing.T) {
+	if !valid(t, failureText("FAILED", goodFailure)) || !valid(t, driverText("FAILED", "")) {
+		t.Fatal("a FAILED driver with or without failure is refused")
+	}
+	for _, state := range []string{"DISABLED", "STOPPED", "STARTING", "RUNNING", "DEGRADED", "BACKOFF", "STOPPING"} {
+		if valid(t, failureText(state, goodFailure)) {
+			t.Errorf("failure accepted in %s", state)
+		}
+	}
+	both := strings.TrimSuffix(failureText("FAILED", goodFailure), "}") + `,"recovery":` + goodRecovery().recovery() + `}`
+	if valid(t, both) {
+		t.Error("recovery accepted beside failure in FAILED")
+	}
+}
+
+func TestFailureObjectIsClosed(t *testing.T) {
+	for _, class := range []string{"DIAL_FAILED", "TIMEOUT", "TRANSPORT_CLOSED", "OTHER"} {
+		if !valid(t, failureText("FAILED", `{"class":"`+class+`","cause":""}`)) {
+			t.Errorf("class %s refused", class)
+		}
+	}
+	for _, value := range []string{
+		"null", "{}", "[]", `""`, "0", "[" + goodFailure + "]",
+		`{"class":"DIAL_FAILED"}`,
+		`{"cause":"x"}`,
+		`{"class":"DIAL_FAILED","cause":"x","attempt":1}`,
+		`{"class":"","cause":"x"}`,
+		`{"class":"dial_failed","cause":"x"}`,
+		`{"class":1,"cause":"x"}`,
+		`{"class":"OTHER","cause":null}`,
+		`{"class":"OTHER","cause":"dial 192.0.2.1:502"}`,
+		`{"class":"OTHER","cause":"` + strings.Repeat("a", CauseMaxChars+1) + `"}`,
+	} {
+		if valid(t, failureText("FAILED", value)) {
+			t.Errorf("failure %s accepted", value)
+		}
+	}
+}
