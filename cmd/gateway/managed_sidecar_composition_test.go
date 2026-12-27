@@ -587,8 +587,8 @@ func TestManagedSidecarRegistersFieldbusContractNames(t *testing.T) {
 }
 
 // A Wall Connector setting that arrives while the line is in use by a read waits
-// for it and is then written once. One whose time runs out while it waits is
-// never written.
+// for it, is then written once and is confirmed by its readback. One whose time
+// runs out while it waits is never written.
 func TestComposedWallConnectorSettingWaitsForARunningRead(t *testing.T) {
 	fixture, endpoint, frames := wallConnectorFixture(t)
 	for _, test := range []struct {
@@ -602,9 +602,16 @@ func TestComposedWallConnectorSettingWaitsForARunningRead(t *testing.T) {
 				time.Sleep(time.Second)
 				synctest.Wait()
 				stream := wire.opened(t, fixture.Primary.Path, 1)
+				// The write of 16 A for 900 seconds, which the device echoes, and
+				// the limit reply that reports it from then on.
+				const set = "10640e320cca01090a0708101084071800d20a"
+				echo := decodeWallConnectorFrame(t, set)
+				readback := decodeWallConnectorFrame(t, "10640e320ce201090a050810108407102035ab")
 				// Hold the reply of the next periodic vitals read.
 				read, reply := hex.EncodeToString(frames[3]), frames[4]
 				stream.mu.Lock()
+				stream.replies[set] = echo
+				stream.replies[hex.EncodeToString(frames[len(frames)-2])] = readback
 				stream.delayReplyTo = read
 				stream.mu.Unlock()
 				held := func() bool {
@@ -684,6 +691,9 @@ func TestComposedWallConnectorSettingWaitsForARunningRead(t *testing.T) {
 				if expired := test.writes == 0; returned() != expired || len(requests()) != before {
 					t.Fatalf("while the read holds the line: returned %v, %d requests after %d", returned(), len(requests()), before)
 				}
+				if got := writes(); got != 0 {
+					t.Fatalf("the device was written while the read held the line: %d", got)
+				}
 				stream.releaseHeldReply(t, reply)
 				time.Sleep(10 * time.Second)
 				synctest.Wait()
@@ -693,9 +703,28 @@ func TestComposedWallConnectorSettingWaitsForARunningRead(t *testing.T) {
 				if got := writes(); got != test.writes {
 					t.Fatalf("the device was written %d times, want %d: %+v, requests %v", got, test.writes, result, requests()[before:])
 				}
-				notSent := result.Delivery != nil && *result.Delivery == operation.DeliveryNotSent
-				if notSent != (test.writes == 0) {
-					t.Fatalf("delivery evidence does not match the wire: %+v", result)
+				sent := requests()[before:]
+				exact := 0
+				for _, request := range sent {
+					if request == set {
+						exact++
+					}
+				}
+				if exact != test.writes {
+					t.Fatalf("the 16 A write was sent %d times, want %d: %v", exact, test.writes, sent)
+				}
+				want := operation.DeliveryNotSent
+				if test.writes == 1 {
+					want = operation.DeliverySent
+					if result.ReadbackRelation == nil || *result.ReadbackRelation != operation.ReadbackConfirms ||
+						result.KernelOutcome == nil || *result.KernelOutcome != operation.OutcomeApplied {
+						d, _ := json.Marshal(result)
+						t.Fatalf("the write was not confirmed by its readback: %s", d)
+					}
+				}
+				if result.Delivery == nil || *result.Delivery != want {
+					d, _ := json.Marshal(result)
+					t.Fatalf("delivery evidence does not match the wire, want %s: %s", want, d)
 				}
 			})
 		})

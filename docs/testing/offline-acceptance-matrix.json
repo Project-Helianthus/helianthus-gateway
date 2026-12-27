@@ -1804,8 +1804,8 @@
           "issue": null
         },
         "stale_generation": {
-          "state": "pass",
-          "test": "cmd/gateway TestComposedInverterDongleLifecycle",
+          "state": "not_run",
+          "test": null,
           "reason": null,
           "issue": null
         },
