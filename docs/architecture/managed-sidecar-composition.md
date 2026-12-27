@@ -270,6 +270,13 @@ driver ID is the family base, plus a dot and the label unless the label is
 and the instance GUID as before. The Modbus TCP set registers as one batch:
 a duplicate or a source collision refuses only the set, with no factory call.
 
+An entry of any family, `sunspec` included, may name `units`: 1 to 32 different
+units from 1 to 247. The gateway refuses every other list as `INVALID_UNITS` and
+passes an accepted one to the driver as written; an entry without `units` gives
+the driver no list. A `sunspec` instance reads unit 1 without a list and
+otherwise each named unit over its one connection, and every unit publishes its
+own inverter.
+
 Each instance has its own connection, worker, unit, cycle, generation,
 durable record and retry budget, so a failure, STOP or RESTART of one instance
 leaves every other instance and eBUS, eeBUS, HTTP and MCP untouched. A v2

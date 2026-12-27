@@ -8,7 +8,7 @@ require (
 	github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261227023545-380c5d1019c4
 	github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261223124625-5899713c61af
 	github.com/Project-Helianthus/helianthus-matterreg v0.0.0-20261223131402-26a39dbaba28
-	github.com/Project-Helianthus/helianthus-modbusreg v0.6.8-0.20261223170759-d5fd89184f49
+	github.com/Project-Helianthus/helianthus-modbusreg v0.6.8-0.20261223202347-68a25a0cce6d
 	github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261226133259-38b7a750912f
 	github.com/gorilla/websocket v1.5.3
 	github.com/grandcat/zeroconf v1.0.0
@@ -19,7 +19,6 @@ require (
 	golang.org/x/mod v0.42.0
 	golang.org/x/sys v0.49.0
 	golang.org/x/text v0.43.0
-	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (
@@ -46,6 +45,7 @@ require (
 	github.com/rickb777/plural v1.4.2 // indirect
 	gitlab.com/c0b/go-ordered-json v0.0.0-20201030195603-febf46534d5a // indirect
 	golang.org/x/net v0.62.0 // indirect
+	gopkg.in/yaml.v3 v3.0.1 // indirect
 	modernc.org/libc v1.79.0 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect

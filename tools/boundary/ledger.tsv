@@ -1497,10 +1497,6 @@ cmd/gateway/modbus_endpoints_document.go	name	modbus	GG09
 cmd/gateway/modbus_endpoints_document.go	name	modbus	GG09
 cmd/gateway/modbus_endpoints_document.go	name	modbus	GG09
 cmd/gateway/modbus_endpoints_document.go	name	modbus	GG09
-cmd/gateway/modbus_endpoints_document.go	name	modbus	GG09
-cmd/gateway/modbus_endpoints_document.go	name	modbus	GG09
-cmd/gateway/modbus_endpoints_document.go	name	modbus	GG09
-cmd/gateway/modbus_endpoints_document.go	name	sunspec	GG09
 cmd/gateway/modbus_endpoints_document.go	name	sunspec	GG09
 cmd/gateway/modbus_managed_driver_test.go	name	fronius	GG09
 cmd/gateway/modbus_managed_driver_test.go	name	modbus	GG09
@@ -1557,7 +1553,6 @@ cmd/gateway/modbus_tcp_instances.go	name	huawei	GG09
 cmd/gateway/modbus_tcp_instances.go	name	huawei	GG09
 cmd/gateway/modbus_tcp_instances.go	name	huawei	GG09
 cmd/gateway/modbus_tcp_instances.go	name	huawei	GG09
-cmd/gateway/modbus_tcp_instances.go	name	modbus	GG09
 cmd/gateway/modbus_tcp_instances.go	name	modbus	GG09
 cmd/gateway/modbus_tcp_instances.go	name	modbus	GG09
 cmd/gateway/modbus_tcp_instances.go	name	modbus	GG09
