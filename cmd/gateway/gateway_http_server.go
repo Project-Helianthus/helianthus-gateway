@@ -29,10 +29,7 @@ func startHTTPServer(
 	semanticProvider graphql.SemanticProvider,
 	modbusProvider mcp.ModbusV1Provider,
 	portalCatalogSource catalogv1.SourceCapture,
-	scheduleWriter mcp.ScheduleWriter,
-	configWriter mcp.ConfigWriter,
 	busObservability *ebusgateway.BusObservabilityStore,
-	watchSummaryProvider mcp.WatchSummaryProvider,
 	serveOperator operatorServer,
 	peerStatus func() runtimecontrol.DriverStatus,
 	ebusProxyReadiness func() string,
@@ -77,7 +74,7 @@ func startHTTPServer(
 
 	providers, err := newHTTPControlPlaneProviders(
 		cfg, builder, hub, semanticProvider,
-		modbusProvider, busObservability, watchSummaryProvider, ebusSourceProvider,
+		modbusProvider, ebusSourceProvider,
 		buildInfo, daemonUpdatesAvailable, runtimeControl,
 	)
 	if err != nil {
@@ -87,10 +84,7 @@ func startHTTPServer(
 	queryHandler, snapshotHandler, subscriptionHandler := providers.queryHandler, providers.snapshotHandler, providers.subscriptionHandler
 	mcpServer, semanticMetrics := providers.mcpServer, providers.semanticMetrics
 
-	if err := installGatewayHTTPMCPSurface(gatewayHTTPMCPSurface{
-		server: mcpServer, builder: builder, cfg: &cfg,
-		scheduleWriter: scheduleWriter, configWriter: configWriter,
-	}); err != nil {
+	if err := attachGatewaySemanticGraph(mcpServer); err != nil {
 		return nil, nil, err
 	}
 

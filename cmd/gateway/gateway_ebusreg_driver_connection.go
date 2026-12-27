@@ -3,18 +3,16 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"time"
 
 	gatewaycore "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/m8sourcestate"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
@@ -28,6 +26,20 @@ func newOwnedHeatingObservability(cfg gatewaycore.Config, source gatewaycore.Own
 }
 
 var heatingRef = life.Ref{Driver: driver.DriverKind(heatingKind), Instance: heatingInstanceKey}
+
+func bindHeatingGraphQLMethod(runtime *tree.Tree, installation string) (graphql.TypedMethodBinding, error) {
+	segment, err := tree.NativeSegment(heatingKind, "invoke")
+	if err != nil {
+		return graphql.TypedMethodBinding{}, err
+	}
+	key := tree.Key{
+		Node:  tree.NodePath{Installation: installation, Driver: heatingRef.Driver, Instance: heatingRef.Instance},
+		Facet: tree.KeywordMethods, Domain: tree.KeywordNative, Segment: segment,
+	}
+	ref := tree.MethodRef(key.String())
+	binding, err := runtime.BindTypedMethod(ref, heatingKind, heatingKind+".invoke.typed")
+	return graphql.TypedMethodBinding{Ref: ref, Method: binding}, err
+}
 
 func (host *gatewayHost) hasHeatingDeclaration() bool {
 	if host == nil || host.declarations == nil {
@@ -115,107 +127,6 @@ func (tx heatingTransaction) Apply(batch semreg.PublicationBatch, monotonic semr
 
 func (tx heatingTransaction) Commit() error {
 	return tx.host.commit(tx.owned, tx.Tx)
-}
-
-type heatingWriter struct {
-	heatingCommandRouting
-	zone func(context.Context, int, int, []heatingProgramSlot) (*heatingProgramResult, error)
-	dhw  func(context.Context, int, []heatingProgramSlot) (*heatingProgramResult, error)
-}
-
-func newHeatingWriter(routing heatingCommandRouting) heatingWriter {
-	factory := heatingFactory()
-	return heatingWriter{
-		heatingCommandRouting: routing,
-		zone:                  bindHeatingZone(factory.SetZoneTimeProgram),
-		dhw:                   bindHeatingDay(factory.SetDhwTimeProgram),
-	}
-}
-
-func (heatingWriter) SetBoilerConfig(ctx context.Context, field, value string) heatingConfigResult {
-	result, err := heatingFactory().SetBoilerConfig(heatingInstanceKey, ctx, field, value)
-	if err != nil {
-		return heatingConfigResult{Error: err.Error()}
-	}
-	return heatingConfigResult{Success: result.Success, Error: result.Error}
-}
-
-func (heatingWriter) SetSystemConfig(ctx context.Context, field, value string) heatingConfigResult {
-	result, err := heatingFactory().SetSystemConfig(heatingInstanceKey, ctx, field, value)
-	if err != nil {
-		return heatingConfigResult{Error: err.Error()}
-	}
-	return heatingConfigResult{Success: result.Success, Error: result.Error}
-}
-
-type heatingMCPConfigWriter struct {
-	heatingCommandRouting
-	writer heatingWriter
-}
-
-type heatingCommandRouting func() (m8sourcestate.CommandRoutingFragment, error)
-
-func (read heatingCommandRouting) M8CommandRoutingState() (m8sourcestate.CommandRoutingFragment, error) {
-	return read()
-}
-
-func (w heatingMCPConfigWriter) SetBoilerConfig(ctx context.Context, field, value string) mcp.ConfigSetResult {
-	return mcpConfigSetResult(w.writer.SetBoilerConfig(ctx, field, value))
-}
-
-func (w heatingMCPConfigWriter) SetSystemConfig(ctx context.Context, field, value string) mcp.ConfigSetResult {
-	return mcpConfigSetResult(w.writer.SetSystemConfig(ctx, field, value))
-}
-
-func (writer heatingWriter) SetZoneTimeProgram(ctx context.Context, zone, weekday int, slots []heatingProgramSlot) (*heatingProgramResult, error) {
-	return writer.zone(ctx, zone, weekday, slots)
-}
-
-func (writer heatingWriter) SetDhwTimeProgram(ctx context.Context, weekday int, slots []heatingProgramSlot) (*heatingProgramResult, error) {
-	return writer.dhw(ctx, weekday, slots)
-}
-
-func bindHeatingZone[S, R any](call func(driver.InstanceKey, context.Context, int, int, []S) (R, error)) func(context.Context, int, int, []heatingProgramSlot) (*heatingProgramResult, error) {
-	return func(ctx context.Context, zone, day int, slots []heatingProgramSlot) (*heatingProgramResult, error) {
-		return callHeatingProgram(slots, func(converted []S) (R, error) {
-			return call(heatingInstanceKey, ctx, zone, day, converted)
-		})
-	}
-}
-
-func bindHeatingDay[S, R any](call func(driver.InstanceKey, context.Context, int, []S) (R, error)) func(context.Context, int, []heatingProgramSlot) (*heatingProgramResult, error) {
-	return func(ctx context.Context, day int, slots []heatingProgramSlot) (*heatingProgramResult, error) {
-		return callHeatingProgram(slots, func(converted []S) (R, error) {
-			return call(heatingInstanceKey, ctx, day, converted)
-		})
-	}
-}
-
-func callHeatingProgram[S, R any](slots []heatingProgramSlot, call func([]S) (R, error)) (*heatingProgramResult, error) {
-	var wireSlots []mcp.TimeProgramSlot
-	if slots != nil {
-		wireSlots = make([]mcp.TimeProgramSlot, len(slots))
-		for i, slot := range slots {
-			wireSlots[i] = mcp.TimeProgramSlot(slot)
-		}
-	}
-	input, err := convertHeatingValue[[]S](wireSlots)
-	if err != nil {
-		return nil, err
-	}
-	result, err := call(input)
-	wireResult, decodeErr := convertHeatingValue[*mcp.TimeProgramWriteResult](result)
-	if wireResult == nil || decodeErr != nil {
-		return nil, errors.Join(err, decodeErr)
-	}
-	out := &heatingProgramResult{Success: wireResult.Success, Error: wireResult.Error}
-	if wireResult.SlotResults != nil {
-		out.SlotResults = make([]heatingProgramSlotResult, len(wireResult.SlotResults))
-		for i, slot := range wireResult.SlotResults {
-			out.SlotResults[i] = heatingProgramSlotResult(slot)
-		}
-	}
-	return out, err
 }
 
 func convertHeatingValue[T any](value any) (T, error) {

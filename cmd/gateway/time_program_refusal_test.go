@@ -40,7 +40,7 @@ func TestMCPDriverMethodCallReturnsTheTimeProgramRefusal(t *testing.T) {
 		}
 		arguments := map[string]any{"weekday": 2, "slots": slots}
 		if strings.Contains(key.Local, "_zone_") {
-			arguments["zone"] = 1
+			arguments["kind"], arguments["zone"] = "heating", 1
 		}
 		input, err := json.Marshal(arguments)
 		if err != nil {
@@ -84,15 +84,20 @@ func TestMCPDriverMethodCallReturnsTheTimeProgramRefusal(t *testing.T) {
 	if len(methods) == 0 {
 		t.Fatal("no time program method is listed")
 	}
-	complete := func() map[string]any {
-		return map[string]any{"start_hour": 5, "start_minute": 30, "end_hour": 21, "end_minute": 10, "temperature_c": 21.5}
+	complete := func(local string) map[string]any {
+		slot := map[string]any{"start_hour": 5, "start_minute": 30, "end_hour": 21, "end_minute": 10, "temperature_c": 21.5}
+		// The circulation and silent mode programs hold no temperature.
+		if strings.Contains(local, "_circulation_") || strings.Contains(local, "_silent_") {
+			delete(slot, "temperature_c")
+		}
+		return slot
 	}
 	for at, key := range methods {
 		t.Run(fmt.Sprintf("%d/%s", at, key.Local), func(t *testing.T) {
 			// A method takes its slots either as JSON or as JSON text.
-			_, text := call(t, key, complete(), true)
+			_, text := call(t, key, complete(key.Local), true)
 			if !text {
-				if _, written := call(t, key, complete(), false); !written {
+				if _, written := call(t, key, complete(key.Local), false); !written {
 					t.Fatal("the complete program was not written")
 				}
 			}
@@ -107,7 +112,7 @@ func TestMCPDriverMethodCallReturnsTheTimeProgramRefusal(t *testing.T) {
 				{"end_minute", 60, "slot 0: end_minute 60 out of range 0-59"},
 				{"end_minute", nil, "end_minute"},
 			} {
-				slot := complete()
+				slot := complete(key.Local)
 				slot[tc.field] = tc.value
 				answer, written := call(t, key, slot, text)
 				if written || !strings.Contains(answer, tc.refusal) {

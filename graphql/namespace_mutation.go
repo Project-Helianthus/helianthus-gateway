@@ -11,6 +11,12 @@ import (
 	gql "github.com/graphql-go/graphql"
 )
 
+// TypedMethodBinding selects the bound contract for an existing GraphQL method key.
+type TypedMethodBinding struct {
+	Ref    tree.MethodRef
+	Method *tree.TypedMethod
+}
+
 type namespaceCalls struct {
 	runtime      *tree.Tree
 	cut          *tree.TreeCut
@@ -18,6 +24,7 @@ type namespaceCalls struct {
 	result       *gql.Object
 	fields       gql.Fields
 	semanticName string
+	typedMethods map[tree.MethodRef]*tree.TypedMethod
 }
 
 func newNamespaceCalls(runtime *tree.Tree, cut *tree.TreeCut, key *gql.InputObject, semantic *gql.Field) (namespaceCalls, error) {
@@ -89,6 +96,13 @@ func (c namespaceCalls) callNative(p gql.ResolveParams, namespace driver.Namespa
 	input, err := namespaceInput(p.Args["input"])
 	if err != nil {
 		return nil, err
+	}
+	if binding, bound := c.typedMethods[ref]; bound {
+		outcome, err := binding.Invoke(p.Context, c.cut, input.Encoded)
+		if err != nil {
+			return nil, namespaceErrorFrom(err)
+		}
+		return namespaceNativeValue(outcome), nil
 	}
 	return c.call(p.Context, ref, input)
 }
@@ -169,7 +183,11 @@ func (c namespaceCalls) call(ctx context.Context, ref tree.MethodRef, input tree
 	if outcome.Operation != nil {
 		return namespaceOperationValue(outcome.Operation), nil
 	}
-	return map[string]any{"native": namespaceBytes(outcome.Native), "error": compoundEvidenceValue(outcome.Error)}, nil
+	return namespaceNativeValue(outcome), nil
+}
+
+func namespaceNativeValue(outcome tree.Outcome) map[string]any {
+	return map[string]any{"native": namespaceBytes(outcome.Native), "error": compoundEvidenceValue(outcome.Error)}
 }
 
 func namespaceOperationValue(result *driver.OperationResult) map[string]any {

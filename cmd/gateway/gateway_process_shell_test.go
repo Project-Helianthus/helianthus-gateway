@@ -14,7 +14,6 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/releasecheck"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/mdns"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/catalogv1"
 )
@@ -83,7 +82,7 @@ var processShellAcquisitionOrder = []string{
 var apiCompositionAcquisitionOrder = []string{
 	"graphql builder",
 	"semantic runtime",
-	"late-bound writers",
+	"late-bound providers",
 	"graphql builder start",
 	"HTTP control plane",
 }
@@ -131,7 +130,7 @@ func TestGatewayProcessShellShutdownSequenceThroughLifecycle(t *testing.T) {
 		"register:transport watch",
 		"acquire:graphql builder",
 		"acquire:semantic runtime",
-		"acquire:late-bound writers",
+		"acquire:late-bound providers",
 		"acquire:graphql builder start",
 		"register:control-plane context",
 		"register:composed surfaces",
@@ -206,9 +205,9 @@ func TestGatewayProcessShellReleasesOnlyComposedAPIOnFailure(t *testing.T) {
 		var owned bool
 		result := runRCCLifecycle(t, rccLifecycleOptions{configure: func(*ebusgateway.Config) {
 			start := startHTTPServerFn
-			startHTTPServerFn = func(ctx context.Context, cfg ebusgateway.Config, builder *graphql.Builder, hub *graphql.BroadcastHub, provider graphql.SemanticProvider, schedule mcp.ScheduleWriter, config mcp.ConfigWriter, store *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
+			startHTTPServerFn = func(ctx context.Context, cfg ebusgateway.Config, builder *graphql.Builder, hub *graphql.BroadcastHub, provider graphql.SemanticProvider, store *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
 				owned = store != nil
-				return start(ctx, cfg, builder, hub, provider, schedule, config, store)
+				return start(ctx, cfg, builder, hub, provider, store)
 			}
 		}})
 		if !owned || result.runErr != nil {
@@ -219,7 +218,7 @@ func TestGatewayProcessShellReleasesOnlyComposedAPIOnFailure(t *testing.T) {
 	t.Run("HTTP control plane", func(t *testing.T) {
 		trace := observeProcessShellSteps(t)
 		result := runRCCLifecycle(t, rccLifecycleOptions{observability: true, configure: func(*ebusgateway.Config) {
-			startHTTPServerFn = func(context.Context, ebusgateway.Config, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
+			startHTTPServerFn = func(context.Context, ebusgateway.Config, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
 				return nil, nil, errors.New("synthetic control plane failure")
 			}
 		}})

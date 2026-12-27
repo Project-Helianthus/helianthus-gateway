@@ -120,17 +120,6 @@ func (bus *syntheticBus) retain(scope, family string, event observedTransaction)
 	}
 }
 
-// withdraw makes passive observation unavailable and keeps retained records.
-func (bus *syntheticBus) withdraw(reason string) {
-	bus.mu.Lock()
-	defer bus.mu.Unlock()
-	bus.status.Capability.PassiveAvailable = false
-	bus.status.Capability.PassiveState, bus.status.Capability.PassiveReason = "unavailable", reason
-	bus.status.Warmup.State = "unavailable"
-	bus.status.TimingQuality.Passive, bus.status.TimingQuality.Busy, bus.status.TimingQuality.Periodicity = "unavailable", "unavailable", "unavailable"
-	bus.status.Degraded = gatewaycore.BusObservabilityDegraded{Active: true, Reasons: []string{reason}}
-}
-
 // identify retains one directed identification exchange in address order.
 func (bus *syntheticBus) identify(at time.Time, source, target byte, response ...byte) {
 	bus.mu.Lock()

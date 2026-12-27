@@ -87,13 +87,12 @@ Owner: `gatewayAPIComposition` in
   the transport watch with the semantic metrics and adapter multiplexer
   providers; the GraphQL builder with the live admitted source; the semantic
   runtime with the eeBUS promoted semantic provider and the status provider;
-  and the late-bound writers and watch providers, after which the builder
-  starts. `serve` registers the control-plane context and the composed
+  and the late-bound watch summary provider, after which the
+  builder starts. `serve` registers the control-plane context and the composed
   surfaces, starts the HTTP control plane through `startHTTPServerFn` and registers the consumer shutdown.
 - Defaults: without bus observability no transport watch is registered and the
-  observability providers stay unset; the mutable eBUS surfaces (schedule,
-  configuration and GraphQL writers, watch providers) are late-bound and fail
-  closed until the driver instance admits a source; an empty HTTP address
+  observability providers stay unset; the GraphQL watch summary provider is late-bound and degraded
+  until the driver instance serves it; an empty HTTP address
   starts no listener, and the consumer shutdown then has no HTTP drain.
 - Failure isolation: the first failing step returns its error unchanged and the
   releases registered until then still run.
@@ -108,13 +107,11 @@ Owner: `retainedEBusConsumers` in
 the full contract is in
 [gateway consumer shutdown](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/architecture/gateway-consumer-shutdown.md#retained-ebus-consumers).
 
-- Collaborators: the eeBUS runtime adapter, the live admitted-source authority
-  and the five late-bound writers and watch providers are required.
+- Collaborators: the late-bound GraphQL watch summary provider is required.
 - Startup validation: `newRetainedEBusConsumers` rejects a missing collaborator
-  before the HTTP control plane starts. It binds the writers and watch
-  providers to the driver instance and starts nothing.
-- Defaults: the bindings stay in place while the driver instance is stopped and
-  refuse writes without an admitted source.
+  before the HTTP control plane starts. It binds the provider to the driver
+  instance and starts nothing.
+- Defaults: the binding stays in place while the driver instance is stopped.
 - Shutdown: the owner holds no resource and registers no release.
 
 ## Shutdown sequence

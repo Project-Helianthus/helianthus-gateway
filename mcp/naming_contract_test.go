@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -18,14 +19,17 @@ func TestNamingContractTools(t *testing.T) {
 			t.Errorf("duplicate %s", tool.Name)
 		}
 		seen[tool.Name] = true
+		if strings.HasPrefix(tool.Name, "ebus_v1_") {
+			t.Errorf("retired tool name registered %s", tool.Name)
+		}
 	}
 	for _, old := range []string{"ebus.invoke", "ebus.devices", "ebus.v1.rpc.invoke"} {
 		if seen[old] {
 			t.Errorf("old alias registered %s", old)
 		}
 	}
-	if !seen["ebus_v1_rpc_invoke"] {
-		t.Fatal("versioned invoke missing")
+	if !seen["helianthus_runtime_status_get"] {
+		t.Fatal("runtime status read missing")
 	}
 }
 
@@ -52,29 +56,5 @@ func TestNamingContractRejectedToolsNoDispatch(t *testing.T) {
 		if err := os.WriteFile(out, raw, 0600); err != nil {
 			t.Fatal(err)
 		}
-	}
-}
-
-func TestNamingContractZonePayload(t *testing.T) {
-	zero, humidity := 0.0, 42.5
-	b, e := json.Marshal(ZoneState{CurrentTempC: &zero, CurrentHumidityPct: &humidity})
-	if e != nil {
-		t.Fatal(e)
-	}
-	var data map[string]any
-	if e = json.Unmarshal(b, &data); e != nil {
-		t.Fatal(e)
-	}
-	if data["zone_room_temperature"] != float64(0) || data["zone_room_humidity"] != humidity {
-		t.Fatal("zone quantities changed")
-	}
-	for _, old := range []string{"current_temp_c", "current_humidity_pct"} {
-		if _, ok := data[old]; ok {
-			t.Fatal("old zone alias emitted")
-		}
-	}
-	b, e = json.Marshal(ZoneState{})
-	if e != nil || string(b) != "{}" {
-		t.Fatal("unknown zone quantities fabricated")
 	}
 }

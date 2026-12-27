@@ -31,11 +31,6 @@ type inventoryDocument struct {
 	Rows          []inventoryRow `json:"tools"`
 }
 
-type inventoryBus struct {
-	*testBusObservabilityProvider
-	testIdentificationEvidenceProvider
-}
-
 type inventorySemantic struct{}
 
 func (*inventorySemantic) Capture(context.Context, []semreg.AssetID) (*semreg.PackMetadataRegistry, []semanticview.Input, error) {
@@ -57,15 +52,6 @@ func inventoryProfiles() []inventoryProfile {
 		{name: "runtime_disabled", condition: "runtime service absent", source: "mcp/runtime_control.go", setup: func(t *testing.T, s *Server) { inventoryMust(t, RegisterRuntimeControlTools(s, nil)) }},
 		{name: "runtime_enabled", condition: "runtime service present", source: "mcp/runtime_control.go", setup: func(t *testing.T, s *Server) { inventoryMust(t, RegisterRuntimeControlTools(s, &rcFake{})) }},
 		{name: "semantic_disabled", condition: "shared semantic provider absent; discovery remains configured", source: "mcp/semantic_snapshot.go", setup: func(t *testing.T, s *Server) { inventoryMust(t, RegisterSemanticSnapshotTool(s, nil)) }},
-		{name: "b503_disabled", condition: "invalid B503 options; registration withheld", source: "mcp/vaillant_b503.go", setup: func(_ *testing.T, s *Server) { RegisterVaillantB503Tools(s, VaillantB503Options{}) }},
-		{name: "b503_enabled", condition: "B503 dispatcher and session manager present", source: "mcp/vaillant_b503.go", setup: func(_ *testing.T, s *Server) {
-			RegisterVaillantB503Tools(s, VaillantB503Options{Operations: LegacyB503Operations(&stubB503Dispatcher{}, newDefaultMgr())})
-		}},
-		{name: "bus_enabled", condition: "bus observability provider present", source: "mcp/server.go", setup: func(_ *testing.T, s *Server) { s.SetBusObservabilityProvider(&testBusObservabilityProvider{}) }},
-		{name: "identification_enabled", condition: "bus provider retains identification evidence", source: "mcp/identification_evidence.go", setup: func(_ *testing.T, s *Server) {
-			s.SetBusObservabilityProvider(&inventoryBus{testBusObservabilityProvider: &testBusObservabilityProvider{}})
-		}},
-		{name: "watch_enabled", condition: "watch summary provider present", source: "mcp/server.go", setup: func(_ *testing.T, s *Server) { s.SetWatchSummaryProvider(&testWatchSummaryProvider{}) }},
 	}
 	targets := []struct {
 		name, source string
@@ -89,9 +75,6 @@ func inventoryMust(t *testing.T, err error) {
 func inventoryComposed(t *testing.T, s *Server) {
 	inventoryMust(t, RegisterRuntimeControlTools(s, &rcFake{}))
 	inventoryMust(t, RegisterSemanticSnapshotTool(s, &inventorySemantic{}))
-	RegisterVaillantB503Tools(s, VaillantB503Options{Operations: LegacyB503Operations(&stubB503Dispatcher{}, newDefaultMgr())})
-	s.SetBusObservabilityProvider(&inventoryBus{testBusObservabilityProvider: &testBusObservabilityProvider{}})
-	s.SetWatchSummaryProvider(&testWatchSummaryProvider{})
 }
 
 func inventoryComposedGraph(t *testing.T, s *Server) {
@@ -126,35 +109,14 @@ func inventorySource(name string, p inventoryProfile, base map[string]string) st
 	if strings.HasPrefix(name, "helianthus_runtime_") {
 		return "mcp/runtime_control.go"
 	}
-	if strings.HasPrefix(name, "ebus_v1_vaillant_") {
-		return "mcp/vaillant_b503.go"
-	}
 	if name == SemanticSnapshotTool {
 		return "mcp/semantic_snapshot.go"
-	}
-	for _, tool := range identificationEvidenceTools() {
-		if tool.Name == name {
-			return "mcp/identification_evidence.go"
-		}
-	}
-	for _, tool := range busObservabilityTools() {
-		if tool.Name == name {
-			return "mcp/server.go"
-		}
-	}
-	for _, tool := range watchSummaryTools() {
-		if tool.Name == name {
-			return "mcp/server.go"
-		}
 	}
 	switch name {
 	case driverNamespacesListTool, driverMembersListTool, driverMemberGetTool, driverMethodCallTool:
 		return "mcp/driver_members.go"
 	case SemanticResourcesListTool, SemanticTraverseTool, SemanticLensGetTool, SemanticCatalogGetTool:
 		return "mcp/semantic_graph.go"
-	}
-	if p.name == "identification_enabled" && name != toolBusIdentificationEvidenceListName {
-		return "mcp/server.go"
 	}
 	return p.source
 }
@@ -237,7 +199,7 @@ func TestMCPToolInventory(t *testing.T) {
 	}
 	for _, tool := range inventoryTools(t, constructor) {
 		if base[tool.Name] == "" {
-			base[tool.Name] = "mcp/ebus_standard_wiring.go"
+			t.Fatalf("NewServer registers %q outside the default tools", tool.Name)
 		}
 	}
 	doc := inventoryDocument{SchemaVersion: 1}

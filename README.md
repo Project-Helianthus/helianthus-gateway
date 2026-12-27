@@ -236,17 +236,21 @@ not exist yet. Serial devices are supported on Linux and macOS.
 ### Unknown-device reports
 
 When the running gateway exposes bus observability, read the retained
-identification exchanges through its MCP endpoint:
+identification exchanges through its MCP endpoint. Use
+`driver_namespaces_list` to find the running instance, then
+`driver_members_list` to find `query.bus_identification_evidence`.
+Copy the member's `instance` and `node` into the request below.
 
 ```bash
 curl -fsS http://127.0.0.1:8080/mcp \
   -H 'content-type: application/json' \
-  --data '{"jsonrpc":"2.0","id":"device-report","method":"tools/call","params":{"name":"ebus_v1_bus_identification_evidence_list","arguments":{}}}'
+  --data '{"jsonrpc":"2.0","id":"device-report","method":"tools/call","params":{"name":"driver_member_get","arguments":{"key":{"namespace":"ebusreg","instance":"INSTANCE_FROM_LIST","node":"NODE_FROM_LIST","local":"query.bus_identification_evidence"}}}}'
 ```
 
-The JSON payload in `result.content[0].text` contains `data.items`. Find the
-device address there and save its `request_hex` and `response_hex` for the
-report. The call reads identification exchanges already held in memory.
+Parse `result.content[0].text` as JSON, then base64-decode
+`data.value.Encoded` to get the record. Find the device address in
+`items` and save its `request_hex` and `response_hex` for the report.
+The call reads identification exchanges already held in memory.
 Full device dump recording and upload are unavailable in this build.
 
 ## Validation Commands

@@ -201,8 +201,9 @@ heat source, which the documentation's qualification rule needs. No scan is
 triggered: the gateway sends these requests in its startup scan and its
 revalidation cycle and retains each exchange.
 
-1. The operator reads the retained exchanges with the MCP tool
-   `ebus_v1_bus_identification_evidence_list` (one read request).
+1. The operator reads the retained exchanges from the eBUS driver
+   member `query.bus_identification_evidence` with the MCP tool
+   `driver_member_get` (one read request).
 2. The operator saves the answer privately, unedited, with the site label and
    the candidate label.
 3. The operator marks which address is the controller and which the heat

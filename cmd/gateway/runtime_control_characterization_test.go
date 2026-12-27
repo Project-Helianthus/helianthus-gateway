@@ -176,17 +176,15 @@ func runRCCLifecycle(t *testing.T, options rccLifecycleOptions) rccLifecycleResu
 	startGatewayReleaseChecker = func(*releasecheck.Checker, context.Context) {
 		recorder.add("release_checker(runtime_state=%s)", rccFileState(statePath))
 	}
-	startHTTPServerFn = func(_ context.Context, _ rccConfig, builder *graphql.Builder, _ *graphql.BroadcastHub, _ graphql.SemanticProvider, schedule mcp.ScheduleWriter, _ mcp.ConfigWriter, _ *rccBusObservability) (*http.Server, mdns.Advertiser, error) {
+	startHTTPServerFn = func(_ context.Context, _ rccConfig, _ *graphql.Builder, _ *graphql.BroadcastHub, _ graphql.SemanticProvider, _ *rccBusObservability) (*http.Server, mdns.Advertiser, error) {
 		constructionStarted := false
 		select {
 		case <-initStarted:
 			constructionStarted = true
 		case <-ctx.Done():
 		}
-		_, admitted := builder.AdmittedMutationSource()
-		writeResult, _ := schedule.SetZoneTimeProgram(context.Background(), 0, 0, nil)
-		recorder.add("http_shell(runtime_state=%s construction_started=%v admitted=%v schedule_write=%s)",
-			rccFileState(statePath), constructionStarted, admitted, writeResult.Error)
+		recorder.add("http_shell(runtime_state=%s construction_started=%v)",
+			rccFileState(statePath), constructionStarted)
 		close(httpReady)
 		if options.dial != rccDialHealthyAfterRelease || options.cancelAt == "http" || !options.scanOnStart {
 			cancel()
@@ -276,7 +274,7 @@ func TestRuntimeControlCharacterizationLifecycleOrderingHealthy(t *testing.T) {
 			got:   result.events,
 			want: "release_checker(runtime_state=absent)" +
 				" -> owned_transport(runtime_state=present(guid=configured))" +
-				" -> http_shell(runtime_state=present(guid=configured) construction_started=true admitted=false schedule_write=source selection not active)" +
+				" -> http_shell(runtime_state=present(guid=configured) construction_started=true)" +
 				" -> owned_discovery_scan",
 			changesBy: "1a.2 registry seam or 1b durable control reorders sidecars, runtime-state load, driver start, HTTP shell or the WaitRunning-gated scan phase",
 		},
@@ -290,7 +288,7 @@ func TestRuntimeControlCharacterizationLifecycleOrderingHealthy(t *testing.T) {
 func TestRuntimeControlCharacterizationSlowAndFailingBootstrapShell(t *testing.T) {
 	const shellPrefix = "release_checker(runtime_state=absent)" +
 		" -> owned_transport(runtime_state=present(guid=configured))" +
-		" -> http_shell(runtime_state=present(guid=configured) construction_started=true admitted=false schedule_write=source selection not active)"
+		" -> http_shell(runtime_state=present(guid=configured) construction_started=true)"
 	cases := []struct {
 		name      string
 		options   rccLifecycleOptions
@@ -350,7 +348,7 @@ func TestRuntimeControlCharacterizationStatusSurfaces(t *testing.T) {
 		{
 			name:      "pre_admission_no_adapter_identity",
 			admitted:  func() (byte, bool) { return 0, false },
-			want:      `graphql={"adapter_status":{"firmware_version":"","initiator_address":"","status":"unknown","updates_available":false},"daemon_status":{"firmware_version":"0.0.0-char","initiator_address":"","status":"running","updates_available":false}} mcp={"adapter_status":{"firmware_version":"","status":"unknown","updates_available":false},"daemon_status":{"firmware_version":"0.0.0-char","initiator_address":"auto","status":"running","updates_available":false},"vaillant_regulator_capability":"UNKNOWN"}`,
+			want:      `graphql={"adapter_status":{"firmware_version":"","initiator_address":"","status":"unknown","updates_available":false},"daemon_status":{"firmware_version":"0.0.0-char","initiator_address":"","status":"running","updates_available":false}} mcp={"adapter_status":{"firmware_version":"","status":"unknown","updates_available":false},"daemon_status":{"firmware_version":"0.0.0-char","initiator_address":"auto","status":"running","updates_available":false}}`,
 			changesBy: "1b durable control unifies the pre-admission initiator projection (GraphQL empty vs MCP auto today) or adds driver state to status",
 		},
 		{
@@ -358,7 +356,7 @@ func TestRuntimeControlCharacterizationStatusSurfaces(t *testing.T) {
 			semantic:  semantic,
 			admitted:  func() (byte, bool) { return 0x1A, true },
 			updates:   func() bool { return true },
-			want:      `graphql={"adapter_status":{"firmware_version":"char-adapter-1","initiator_address":"","status":"running","updates_available":false},"daemon_status":{"firmware_version":"0.0.0-char","initiator_address":"0x1A","status":"running","updates_available":true}} mcp={"adapter_status":{"firmware_version":"char-adapter-1","status":"running","updates_available":false},"daemon_status":{"firmware_version":"0.0.0-char","initiator_address":"0x1A","status":"running","updates_available":true},"vaillant_regulator_capability":"UNKNOWN"}`,
+			want:      `graphql={"adapter_status":{"firmware_version":"char-adapter-1","initiator_address":"","status":"running","updates_available":false},"daemon_status":{"firmware_version":"0.0.0-char","initiator_address":"0x1A","status":"running","updates_available":true}} mcp={"adapter_status":{"firmware_version":"char-adapter-1","status":"running","updates_available":false},"daemon_status":{"firmware_version":"0.0.0-char","initiator_address":"0x1A","status":"running","updates_available":true}}`,
 			changesBy: "1b durable control or 1c bridge changes admitted status projection",
 		},
 	}
@@ -388,7 +386,7 @@ func TestRuntimeControlCharacterizationStatusSurfaces(t *testing.T) {
 				t.Fatalf("mcp.NewServer() error = %v", err)
 			}
 			server.SetStatusProvider(newMCPRuntimeStatusProviderForBuild(tc.semantic, tc.admitted, buildInfo, tc.updates))
-			envelope := mcpCallToolEnvelope(t, server.Handler(), "ebus_v1_runtime_status_get", `{}`)
+			envelope := mcpCallToolEnvelope(t, server.Handler(), "helianthus_runtime_status_get", `{}`)
 			mcpData, _ := json.Marshal(envelope["data"])
 			requireRCCPinned(t, []rccPinned{{
 				label:     "status surfaces",
