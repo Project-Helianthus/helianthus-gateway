@@ -1,0 +1,161 @@
+{
+  "primary": {
+    "kind": "canbusreg",
+    "instance": "growatt-bms-can-link",
+    "transport": {
+      "interface": "replay-link-a"
+    },
+    "options": {
+      "profile": "growatt-bms-can-link",
+      "cache_age": 4000000000,
+      "sources": [
+        {
+          "pcs_flavor": "pcs-standard",
+          "project_code": "QAAA",
+          "release": "0006",
+          "direction": "module-to-coordinator",
+          "scope": "local",
+          "bank": "ordinary",
+          "route_set": true,
+          "source": 2,
+          "destination": 244,
+          "endpoint": "02",
+          "group": "1",
+          "slot": "1",
+          "epoch": 6,
+          "choice": "legacy19"
+        }
+      ],
+      "context": [
+        {
+          "interface_index": 9,
+          "serial_slot": 1,
+          "serial_slot_valid": true,
+          "native_slot": 1,
+          "native_group": 1,
+          "slot_valid": true,
+          "group_valid": true,
+          "publisher_resolved": true,
+          "measurement_valid": true,
+          "temperature_valid": true,
+          "topology_associated": true,
+          "field_age": "0s",
+          "cells": {
+            "count": 8,
+            "count_valid": true,
+            "gates": [
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"}
+            ]
+          },
+          "sensors": {
+            "count": 4,
+            "count_valid": true,
+            "gates": [
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"}
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "peer": {
+    "kind": "canbusreg",
+    "instance": "battery-link-peer",
+    "transport": {
+      "interface": "replay-link-b"
+    },
+    "options": {
+      "profile": "growatt-bms-can-link",
+      "cache_age": 4000000000,
+      "sources": [
+        {
+          "pcs_flavor": "pcs-standard",
+          "project_code": "QAAA",
+          "release": "0006",
+          "direction": "module-to-coordinator",
+          "scope": "local",
+          "bank": "ordinary",
+          "route_set": true,
+          "source": 3,
+          "destination": 244,
+          "endpoint": "03",
+          "group": "1",
+          "slot": "1",
+          "epoch": 6,
+          "choice": "legacy19"
+        }
+      ],
+      "context": [
+        {
+          "interface_index": 11,
+          "serial_slot": 1,
+          "serial_slot_valid": true,
+          "native_slot": 1,
+          "native_group": 1,
+          "slot_valid": true,
+          "group_valid": true,
+          "publisher_resolved": true,
+          "measurement_valid": true,
+          "temperature_valid": true,
+          "topology_associated": true,
+          "field_age": "0s",
+          "cells": {
+            "count": 8,
+            "count_valid": true,
+            "gates": [
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"}
+            ]
+          },
+          "sensors": {
+            "count": 4,
+            "count_valid": true,
+            "gates": [
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"},
+              {"configured": true, "valid": true, "status": "", "age": "0s"}
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "initial": {
+    "identifier": "980bf402",
+    "payload": "d403190007095902",
+    "sequence": 10
+  },
+  "replacement": {
+    "identifier": "980bf402",
+    "payload": "d4031a0007096a02",
+    "sequence": 1
+  },
+  "late": {
+    "identifier": "980bf402",
+    "payload": "d4031b0007097b02",
+    "sequence": 11
+  },
+  "sibling": {
+    "identifier": "980bf403",
+    "payload": "d4031c0007094a02",
+    "sequence": 20
+  },
+  "sibling_next": {
+    "identifier": "980bf403",
+    "payload": "d4031d0007094b02",
+    "sequence": 21
+  },
+  "native_member": "growatt.bms.link.remaining_capacity",
+  "profile": "growatt-bms-can-link",
+  "primary_pack": "can/growatt-bms-can-link/pack.02",
+  "conflicting_interface": "replay-link-conflict"
+}

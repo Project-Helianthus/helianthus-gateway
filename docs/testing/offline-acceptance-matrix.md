@@ -113,11 +113,8 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 
 - `growatt_bms_rs485` x `semantic_mcp` and `cleanup`: the test publishes the values of this family through an
   injected factory, so the family's own acquisition does not run.
-- `growatt_bms_can` x `normal`, `growatt_bms_pcs_can` x `normal` and `degraded`, and `growatt_bms_link_can` x
-  `normal`, `degraded`, `stale_generation` and `cleanup`: the test replaces each constructed instance with a
-  synthetic one that opens no receiver and publishes a value of its own.
-- `growatt_bms_link_can` x `identity_conflict`: the test checks the planned instances of a configuration and starts
-  no gateway.
+- `growatt_bms_can` x `normal` and `growatt_bms_pcs_can` x `normal` and `degraded`: the test replaces each
+  constructed instance with a synthetic one that opens no receiver and publishes a value of its own.
 
 ## Generated tables
 
@@ -205,7 +202,7 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | `growatt_bms_rs485` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `growatt_bms_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `growatt_bms_pcs_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `growatt_bms_link_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `growatt_bms_link_can` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `tesla_wall_connector` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `outback_power` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` |
 | `gree_vrf_can` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
@@ -245,7 +242,7 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | `growatt_bms_rs485` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
 | `growatt_bms_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `growatt_bms_pcs_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `growatt_bms_link_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `growatt_bms_link_can` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
 | `tesla_wall_connector` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
 | `outback_power` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` |
 | `gree_vrf_can` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
@@ -287,6 +284,9 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_surface growatt_bms_rs485 x native_mcp | `pass` | cmd/gateway TestComposedBatterySerialReads |  |  |
 | family_surface growatt_bms_rs485 x semantic_mcp | `pass` | cmd/gateway TestComposedBatterySerialReads |  |  |
 | family_surface growatt_bms_rs485 x graphql | `pass` | cmd/gateway TestRecordedCurrentsAreTheDriverHostReplies |  |  |
+| family_surface growatt_bms_link_can x native_mcp | `pass` | cmd/gateway TestComposedBatteryLinkReads |  |  |
+| family_surface growatt_bms_link_can x semantic_mcp | `pass` | cmd/gateway TestComposedBatteryLinkReads |  |  |
+| family_surface growatt_bms_link_can x graphql | `pass` | cmd/gateway TestComposedBatteryLinkReads |  |  |
 | family_surface tesla_wall_connector x native_mcp | `pass` | cmd/gateway TestComposedWallConnectorReads |  |  |
 | family_surface tesla_wall_connector x semantic_mcp | `pass` | cmd/gateway TestComposedWallConnectorReads |  |  |
 | family_surface tesla_wall_connector x graphql | `pass` | cmd/gateway TestRecordedCurrentsAreTheDriverHostReplies |  |  |
@@ -338,6 +338,13 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_condition growatt_bms_rs485 x stale_generation | `pass` | cmd/gateway TestComposedBatterySerialLifecycle |  |  |
 | family_condition growatt_bms_rs485 x identity_conflict | `pass` | cmd/gateway TestComposedBatterySerialLifecycle |  |  |
 | family_condition growatt_bms_rs485 x cleanup | `pass` | cmd/gateway TestComposedBatterySerialLifecycle |  |  |
+| family_condition growatt_bms_link_can x normal | `pass` | cmd/gateway TestComposedBatteryLinkLifecycle |  |  |
+| family_condition growatt_bms_link_can x degraded | `pass` | cmd/gateway TestComposedBatteryLinkLifecycle |  |  |
+| family_condition growatt_bms_link_can x reset | `pass` | cmd/gateway TestComposedBatteryLinkLifecycle |  |  |
+| family_condition growatt_bms_link_can x partial_failure | `pass` | cmd/gateway TestComposedBatteryLinkLifecycle |  |  |
+| family_condition growatt_bms_link_can x stale_generation | `pass` | cmd/gateway TestComposedBatteryLinkLifecycle |  |  |
+| family_condition growatt_bms_link_can x identity_conflict | `pass` | cmd/gateway TestComposedBatteryLinkLifecycle |  |  |
+| family_condition growatt_bms_link_can x cleanup | `pass` | cmd/gateway TestComposedBatteryLinkLifecycle |  |  |
 | family_condition tesla_wall_connector x normal | `pass` | cmd/gateway TestRecordedCurrentsAreTheDriverHostReplies |  |  |
 | family_condition tesla_wall_connector x degraded | `pass` | cmd/gateway TestComposedWallConnectorLifecycle |  |  |
 | family_condition tesla_wall_connector x reset | `pass` | cmd/gateway TestComposedWallConnectorLifecycle |  |  |

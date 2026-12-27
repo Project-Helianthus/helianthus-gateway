@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -520,6 +521,23 @@ func TestM28CorruptStoreKeepsShellAndWithholdsRecordControlledDrivers(t *testing
 			rows := map[runtimecontrol.DriverID]m28Row{}
 			for _, id := range portalConfigDriverIDs {
 				rows[id] = m28Row{nil, false, "error", tc.code}
+			}
+			// The host-only instance is outside the record. Where its interface
+			// gives a failure cause, it also has one read-only diagnostic row.
+			// Whether it does depends on the platform and on the retry step.
+			diagnostics := 0
+			view.State.Drivers = slices.DeleteFunc(view.State.Drivers, func(row portal.ConfigDriverState) bool {
+				if row.DriverID != string(instance.statusID) {
+					return false
+				}
+				diagnostics++
+				if row.Desired != nil || row.Effective || (row.Recovery == nil && row.Failure == nil) {
+					t.Fatalf("host-only diagnostic row %+v; want read-only with a failure cause", row)
+				}
+				return true
+			})
+			if diagnostics > 1 {
+				t.Fatalf("host-only diagnostic rows = %d, want at most one", diagnostics)
 			}
 			m28RequireRows(t, view, rows)
 
