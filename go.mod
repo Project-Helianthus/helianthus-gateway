@@ -3,7 +3,7 @@ module github.com/Project-Helianthus/helianthus-gateway
 go 1.27.4
 
 require (
-	github.com/Project-Helianthus/helianthus-canbusreg v0.0.0-20261223141439-055c71fb34d8
+	github.com/Project-Helianthus/helianthus-canbusreg v0.0.0-20261226120737-d0cac5cbecd5
 	github.com/Project-Helianthus/helianthus-ebusgo v0.5.1-0.20261223082205-941d434a808e
 	github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261223172545-cbdeba3252de
 	github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261223124625-5899713c61af
