@@ -44,6 +44,67 @@ The caller retains the route plan and listener lifecycle and delegates the
 family-specific wiring, responder capability and schedule/config writers to the
 MCP surface above.
 
+## Records the gateway publishes through the driver host
+
+The heating transaction and the operator records publish into the driver host
+as well as the semantic hub. The host snapshot therefore holds the heating,
+infrastructure and operator records once each, and a reader needs no lookup in
+the hub. The code is in `cmd/gateway/owned_heating_publication.go`,
+`cmd/gateway/operator_record_publisher.go` and
+`cmd/gateway/gateway_host_assembly.go`.
+
+**Ownership.** The host accepts these records through its
+[host-owned publication](https://github.com/Project-Helianthus/helianthus-semreg/pull/366).
+Startup passes one grant for each source when it opens the host, and the grants
+do not change until the next start.
+
+| Source | Granted homes |
+| --- | --- |
+| the heating source | the asset of the heating instance: the configured one, or the host's own name for the instance |
+| `source:gateway-configuration` | the homes the hub has admitted the configuration provider to: those declared for it and those it has published on |
+
+A source or a home outside the grants is refused. An operator record for a home
+that the start did not admit waits with `home_not_declared` or
+`home_not_admitted`. The home `asset:installation` belongs to the host and is
+never granted. Configured infrastructure resources, such as a grid connection
+or a meter, are operator records. A driver instance publishes its own
+infrastructure records through its session.
+
+**One transaction.** The hub transaction stays the writer. After it accepts a
+batch and before it commits, the gateway publishes the difference between the
+staged records and the host's records of that source and home.
+
+- A record keeps its source, identifier, value, times, quality, evidence and
+  freshness policy. SemReg assigns the epoch, the generation and the sequence of
+  the host. The revision of a record is higher than the one the host holds.
+- When the host refuses, the hub transaction is aborted. Neither store changes,
+  and the records of the other sources stay.
+- When the hub refuses at its commit, the host is returned to the hub's records.
+- The host kernel requires a resource for the subject of each fact. The heating
+  batch names its subject only in the fact's resource dimension. The gateway adds
+  the resource of that name, with the kind and the anchor class that the element
+  catalog gives, and names it in the identity link.
+
+**Lifetime.**
+
+| Event | Host records |
+| --- | --- |
+| the heating instance is admitted | the source is opened anew and holds nothing of an earlier authority |
+| a fence, a stop, a lost connection or a replaced generation | the heating source is withdrawn; a transaction that is still open cannot publish afterwards |
+| a failed withdrawal | the authority is kept and the withdrawal is tried again before a successor is admitted |
+| the host starts | heating samples that an interrupted process left are withdrawn; configured operator records are taken over, and those no longer configured in a granted home are withdrawn |
+| a Portal replacement | the changed homes are published and the removed records withdrawn |
+| the process stops | both sources are withdrawn before the host closes |
+
+A home that an interrupted process published on and that the next start no longer
+configures has no grant, so its last operator records stay in the host. They
+carry no sample. Configuring the home again takes them over.
+
+The metric scrape and its slot assignment still read the hub. GraphQL and MCP read
+the host for a home that it holds. A read of either store starts no bus
+operation. While the host cannot open its state directory, the hub alone holds
+the operator records.
+
 ## Snapshots and operations of hosted drivers
 
 GraphQL `semantic_snapshot` and the MCP snapshot tool return the assets of every

@@ -271,12 +271,27 @@ func gatewayOperatorStatements(joins []portalconfig.TrustedCertifiedJoin) ([]run
 }
 
 func openGatewayHost(ctx context.Context, statePath string, instances []gatewayHostInstance, factories ...driver.Factory) (*gatewayHost, error) {
-	return openGatewayHostWithRestore(ctx, statePath, instances, nil, factories...)
+	return openGatewayHostWithRestore(ctx, statePath, instances, nil, nil, factories...)
 }
 
-func openGatewayHostWithRestore(ctx context.Context, statePath string, instances []gatewayHostInstance, restore func(context.Context) ([]life.Ref, error), factories ...driver.Factory) (*gatewayHost, error) {
+// hostPublicationGrants gives the heating source the home of its instance and
+// the configuration provider the homes the hub has admitted it to. Every other
+// source and home stays refused.
+func hostPublicationGrants(heating semreg.SourceID, instances []gatewayHostInstance, operatorHomes []semreg.AssetID) []host.HostPublicationGrant {
+	var grants []host.HostPublicationGrant
+	if heating != "" && slices.ContainsFunc(instances, func(instance gatewayHostInstance) bool { return hostInstanceRef(instance) == heatingRef }) {
+		grants = append(grants, host.HostPublicationGrant{Source: heating, Assets: []semreg.AssetID{configuredInstanceAssets(instances).of(heatingRef)}})
+	}
+	if len(operatorHomes) != 0 {
+		grants = append(grants, host.HostPublicationGrant{Source: operatorRecordSource, Assets: operatorHomes})
+	}
+	return grants
+}
+
+func openGatewayHostWithRestore(ctx context.Context, statePath string, instances []gatewayHostInstance, grants []host.HostPublicationGrant, restore func(context.Context) ([]life.Ref, error), factories ...driver.Factory) (*gatewayHost, error) {
 	cfg := gatewayHostConfig(statePath, instances)
 	cfg.RestoreBeforeStart = restore
+	cfg.HostPublicationGrants = grants
 	if err := gatewayTrustedHostConfig(&cfg); err != nil {
 		return nil, err
 	}

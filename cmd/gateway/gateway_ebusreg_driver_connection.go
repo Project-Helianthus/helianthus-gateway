@@ -14,6 +14,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
@@ -100,7 +101,13 @@ func logHeatingFailure(action string, err error) {
 	}
 }
 
-type heatingTransaction struct{ *semhub.Tx }
+// heatingTransaction is a hub transaction whose commit also reaches the driver
+// host under the authority its binding was given.
+type heatingTransaction struct {
+	*semhub.Tx
+	host  *hostPublication
+	owned *runtime.OwnedPublication
+}
 
 func (tx heatingTransaction) Apply(batch semreg.PublicationBatch, monotonic semreg.MonotonicPoint) error {
 	_, _, err := tx.Tx.Apply(batch, monotonic)
@@ -108,8 +115,7 @@ func (tx heatingTransaction) Apply(batch semreg.PublicationBatch, monotonic semr
 }
 
 func (tx heatingTransaction) Commit() error {
-	_, err := tx.Tx.Commit(nil)
-	return err
+	return tx.host.commit(tx.owned, tx.Tx)
 }
 
 type heatingWriter struct {

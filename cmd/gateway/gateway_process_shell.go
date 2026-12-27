@@ -15,6 +15,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/host"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
@@ -396,7 +397,16 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 			return refs, err
 		}
 	}
-	assembly, err = shell.openSemRegHost(instances, restore, factories)
+	var operators *operatorRecordPublisher
+	var operatorHomes []semreg.AssetID
+	if shell.semanticHub != nil {
+		if operators, err = operatorPublisherFor(shell.semanticHub); err != nil {
+			return err
+		}
+		operatorHomes = operators.hostHomes()
+	}
+	grants := hostPublicationGrants(semreg.SourceID(source), instances, operatorHomes)
+	assembly, err = shell.openSemRegHost(instances, grants, restore, factories)
 	if err != nil || assembly == nil {
 		return err
 	}
@@ -412,6 +422,13 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 		stopWatch()
 		if pagesFollowed != nil {
 			<-pagesFollowed
+		}
+		// A closing host refuses publications, so its records leave first.
+		if publication := shell.heatingPublication; publication != nil {
+			logHostPublication(publication.releaseHost())
+		}
+		if operators != nil {
+			logHostPublication(operators.releaseHost())
 		}
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -433,6 +450,15 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 	if err != nil {
 		return err
 	}
+	heatingHost := &hostPublication{site: assembly.site, hub: shell.semanticHub, source: semreg.SourceID(source)}
+	for _, grant := range grants {
+		if grant.Source == heatingHost.source {
+			heatingHost.homes = grant.Assets
+		}
+	}
+	if publication := shell.heatingPublication; publication != nil {
+		publication.bindHost(heatingHost)
+	}
 	if err := assembly.Start(startCtx); err != nil {
 		switch {
 		case assembly.controlStoreWithheld(err):
@@ -443,6 +469,17 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 		default:
 			return fmt.Errorf("semreg host: %w", err)
 		}
+	}
+	if len(heatingHost.homes) != 0 {
+		// The samples of an earlier process leave whether or not the instance
+		// starts again.
+		_, err := heatingHost.renew()
+		logHostPublication(err)
+	}
+	if operators != nil {
+		logHostPublication(operators.bindHost(&hostPublication{
+			site: assembly.site, hub: shell.semanticHub, source: operatorRecordSource, homes: operatorHomes, declarer: operatorRecordOwner,
+		}))
 	}
 	if !shell.cfg.HeatingAdapterUnset {
 		if err := startNeverStartedHeating(shell.ctx, assembly); err != nil {
@@ -468,7 +505,7 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 	return nil
 }
 
-func (shell *gatewayProcessShell) openSemRegHost(instances []gatewayHostInstance, restore func(context.Context) ([]life.Ref, error), factories []driver.Factory) (*gatewayHost, error) {
+func (shell *gatewayProcessShell) openSemRegHost(instances []gatewayHostInstance, grants []host.HostPublicationGrant, restore func(context.Context) ([]life.Ref, error), factories []driver.Factory) (*gatewayHost, error) {
 	stateDir := gatewayRuntimeStateDir(shell.cfg.RuntimeStatePath)
 	if shell.cfg.HeatingAdapterUnset {
 		if err := noteNeverStartedHeating(stateDir); err != nil {
@@ -479,7 +516,7 @@ func (shell *gatewayProcessShell) openSemRegHost(instances []gatewayHostInstance
 			return nil, nil
 		}
 	}
-	assembly, err := openGatewayHostWithRestore(shell.ctx, shell.cfg.RuntimeStatePath, instances, restore, factories...)
+	assembly, err := openGatewayHostWithRestore(shell.ctx, shell.cfg.RuntimeStatePath, instances, grants, restore, factories...)
 	if err == nil {
 		return assembly, nil
 	}

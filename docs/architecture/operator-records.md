@@ -51,6 +51,11 @@ It admits its source the first time it publishes. It publishes on its own key:
 its own source, epoch and generation. It never publishes inside a driver's
 batch sequence.
 
+The provider publishes each accepted set into the driver host too, under the same
+source and into the same home. See
+[records the gateway publishes through the driver host](http-control-plane-composition.md#records-the-gateway-publishes-through-the-driver-host)
+for the grants and the lifetime of these records.
+
 - **A record whose starting end is a driver's resource** is published on that
   driver's asset. Examples are a relation instance from an inverter to an
   array, or a meter role on a meter. The asset's owner names the provider as a

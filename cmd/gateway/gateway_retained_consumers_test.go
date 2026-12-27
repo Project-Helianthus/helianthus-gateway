@@ -773,7 +773,7 @@ func TestConnectedQualifiedBoilerFlowUsesAdmittedHub(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			return heatingTransaction{tx}, nil
+			return heatingTransaction{Tx: tx}, nil
 		}, hub.ReadAdmitted,
 		func(asset semreg.AssetID) (semreg.Snapshot, error) {
 			view, err := hub.Inspect(asset)

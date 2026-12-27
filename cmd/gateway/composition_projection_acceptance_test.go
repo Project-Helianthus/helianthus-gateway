@@ -188,6 +188,8 @@ type m57Publication struct {
 	capabilities []m57Capability
 	clockEpoch   semreg.ClockEpochID
 	start        time.Time
+	// commit replaces the plain hub commit of a staged publication.
+	commit func(*semhub.Tx) error
 }
 
 func (p *m57Publication) now() (semreg.TimePoint, semreg.MonotonicPoint) {
@@ -320,6 +322,9 @@ func (p *m57Publication) publish(hub *semhub.Hub, handle *semhub.Handle, facts [
 	}
 	if _, _, err := tx.Apply(batch, mono); err != nil {
 		return err
+	}
+	if p.commit != nil {
+		return p.commit(tx)
 	}
 	outcome, err := tx.Commit(nil)
 	if err == nil && outcome != semhub.Accepted {

@@ -5,13 +5,21 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log"
+	"reflect"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/host"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/graph"
 )
 
 // ownedHeatingPublication maps the host's exact native starts to the process
@@ -40,6 +48,10 @@ type ownedHeatingPublication struct {
 	issuedTo      life.NativeStart
 	retirePending bool
 	retired       bool
+	// host is nil until the driver host is bound. owned is the host authority
+	// of the handle in force; it ends when the handle's authority ends.
+	host  *hostPublication
+	owned *runtime.OwnedPublication
 }
 
 func newOwnedHeatingPublication(hub *semhub.Hub, source semreg.SourceID, driver string, ref life.Ref, journal *life.AdmissionObservation) *ownedHeatingPublication {
@@ -182,6 +194,21 @@ func (p *ownedHeatingPublication) reconcile() error {
 	if ready && p.issuedTo == p.start {
 		return nil
 	}
+	// Both ends of the authority are attempted, so a host that refuses the
+	// withdrawal cannot keep the hub handle live, nor the reverse.
+	err := errors.Join(p.endHubAuthority(ready), p.withdrawOwned())
+	if err != nil || !ready {
+		return err
+	}
+	if p.host != nil {
+		if p.owned, err = p.host.renew(); err != nil {
+			return fmt.Errorf("owned heating publication host admission: %w", err)
+		}
+	}
+	return p.admitHandle()
+}
+
+func (p *ownedHeatingPublication) endHubAuthority(ready bool) error {
 	if p.retirePending || (ready && p.handle != nil && p.start.Epoch != p.issuedTo.Epoch) {
 		if err := p.retire(); err != nil {
 			return err
@@ -198,9 +225,10 @@ func (p *ownedHeatingPublication) reconcile() error {
 			return fmt.Errorf("owned heating publication fence: %w", err)
 		}
 	}
-	if !ready {
-		return nil
-	}
+	return nil
+}
+
+func (p *ownedHeatingPublication) admitHandle() error {
 	var next *semhub.Handle
 	var err error
 	switch {
@@ -220,6 +248,37 @@ func (p *ownedHeatingPublication) reconcile() error {
 	return nil
 }
 
+// bindHost names the host publication before the host starts. No handle is
+// issued before that start completes.
+func (p *ownedHeatingPublication) bindHost(publication *hostPublication) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.host = publication
+}
+
+// releaseHost withdraws the host records while the host still accepts a
+// publication. A closing host refuses them, so nothing is tried again after it.
+func (p *ownedHeatingPublication) releaseHost() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	err := p.withdrawOwned()
+	p.host, p.owned = nil, nil
+	return err
+}
+
+// withdrawOwned ends the host authority. A failed withdrawal keeps it, so the
+// next reconciliation tries again.
+func (p *ownedHeatingPublication) withdrawOwned() error {
+	if p.owned == nil {
+		return nil
+	}
+	if err := p.owned.Withdraw(context.Background()); err != nil {
+		return fmt.Errorf("owned heating publication host withdrawal: %w", err)
+	}
+	p.owned = nil
+	return nil
+}
+
 func (p *ownedHeatingPublication) handleLive() bool {
 	info, ok := p.hub.Source(p.source)
 	return ok && info.Live && info.Driver == p.driver && info.Epoch == p.handle.Epoch() && info.Generation == p.handle.Generation()
@@ -230,12 +289,13 @@ func (p *ownedHeatingPublication) close() error {
 	defer p.mu.Unlock()
 	p.closed = true
 	p.clearStart()
+	err := p.withdrawOwned()
 	// A completed generation fence already revoked the last handle. A
 	// process close does not need to reserve a successor epoch.
 	if p.handle != nil && p.handleLive() {
-		return p.retire()
+		return errors.Join(err, p.retire())
 	}
-	return nil
+	return err
 }
 
 func (p *ownedHeatingPublication) retire() error {
@@ -277,6 +337,9 @@ func (p *ownedHeatingPublication) bindCurrent(start life.NativeStart, admission 
 	}
 	p.mu.Lock()
 	current := p.start == start && p.handle == handle && p.admission == admission
+	// The transactions of this binding keep the host authority it was bound
+	// with. A withdrawal fences it, so a late commit reaches neither store.
+	publication, owned := p.host, p.owned
 	p.mu.Unlock()
 	if !current {
 		return nil
@@ -291,7 +354,7 @@ func (p *ownedHeatingPublication) bindCurrent(start life.NativeStart, admission 
 			if err != nil {
 				return nil, err
 			}
-			return heatingTransaction{tx}, nil
+			return heatingTransaction{Tx: tx, host: publication, owned: owned}, nil
 		},
 		p.hub.ReadAdmitted,
 		func(asset semreg.AssetID) (semreg.Snapshot, error) {
@@ -321,5 +384,346 @@ func (p *ownedHeatingPublication) declarer(handle *semhub.Handle) func(semreg.As
 			return fenced(event.View.Snapshot)
 		})
 		return nil
+	}
+}
+
+// installationHome is the asset the host keeps for the installation root. It
+// grants that home to no other source.
+const installationHome semreg.AssetID = "asset:installation"
+
+// hostPublication carries the accepted records of one hub source into the
+// homes the driver host granted to that source. The hub transaction stays the
+// one writer of the records: the host receives what the transaction staged,
+// and no copy is kept here.
+type hostPublication struct {
+	site   *host.Site
+	hub    *semhub.Hub
+	source semreg.SourceID
+	homes  []semreg.AssetID
+	// declarer owns the evidence of the source's operator-origin records. A
+	// native record names its source itself.
+	declarer semreg.DefinitionID
+
+	mu sync.Mutex
+	// leaving is an earlier authority whose withdrawal has not completed. The
+	// host admits the source again only after that same authority is withdrawn.
+	leaving *runtime.OwnedPublication
+}
+
+func (p *hostPublication) grants(home semreg.AssetID) bool {
+	return slices.Contains(p.homes, home)
+}
+
+// renew opens the source without the records an earlier authority left, for
+// example the last samples of a process that ended without a withdrawal.
+func (p *hostPublication) renew() (*runtime.OwnedPublication, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ctx := context.Background()
+	if p.leaving == nil {
+		left, err := p.site.OpenOwnedPublication(ctx, p.source)
+		if err != nil {
+			return nil, err
+		}
+		p.leaving = left
+	}
+	if err := p.leaving.Withdraw(ctx); err != nil {
+		return nil, err
+	}
+	p.leaving = nil
+	return p.site.OpenOwnedPublication(ctx, p.source)
+}
+
+// commit publishes the staged records to the host and then commits the hub
+// transaction. A host refusal leaves both as they were. When the hub refuses
+// at its own commit point, the host is returned to the hub's records.
+func (p *hostPublication) commit(owned *runtime.OwnedPublication, tx *semhub.Tx) error {
+	if p == nil || owned == nil {
+		_, err := tx.Commit(nil)
+		return err
+	}
+	home := tx.Incarnation().Asset
+	staged, _ := tx.Current()
+	if err := p.publish(owned, home, staged); err != nil {
+		// The refusal is returned as it is, so its SemReg identifier stays
+		// readable for the publisher and the Portal.
+		tx.Abort()
+		return err
+	}
+	outcome, err := tx.Commit(nil)
+	if err == nil || outcome != "" {
+		return err
+	}
+	view, restoreErr := p.hub.Inspect(home)
+	if restoreErr == nil {
+		restoreErr = p.publish(owned, home, view.Snapshot)
+	}
+	if restoreErr != nil {
+		return errors.Join(err, restoreErr)
+	}
+	return err
+}
+
+// publish makes the source's records in one home equal to those of the hub
+// snapshot. It publishes the difference only, so it also completes an earlier
+// failed or interrupted publication, and equal records publish nothing.
+func (p *hostPublication) publish(owned *runtime.OwnedPublication, home semreg.AssetID, wanted semreg.Snapshot) error {
+	ctx := context.Background()
+	filter := driver.Filter{Assets: []semreg.AssetID{home}}
+	cut, err := p.site.Tree().SemanticInput(filter).Capture(ctx, filter)
+	if err != nil {
+		return err
+	}
+	var held semreg.Snapshot
+	for _, snapshot := range cut.Snapshots {
+		if snapshot.AssetID == home {
+			held = snapshot
+		}
+	}
+	batch, changed, err := p.difference(home, wanted, held)
+	if err != nil || !changed {
+		return err
+	}
+	return owned.Publish(ctx, batch)
+}
+
+// owns reports whether a graph record of a home belongs to this source. The
+// host home can also hold the records of a driver instance.
+func (p *hostPublication) owns(origin semreg.OriginRef) bool {
+	if origin.SourceID != nil {
+		return *origin.SourceID == p.source
+	}
+	return p.declarer != "" && len(origin.Evidence) != 0 && origin.Evidence[0].Owner == p.declarer
+}
+
+// hostRecords are the current records of one source in one snapshot, without
+// the lifecycle fields that each store assigns itself.
+type hostRecords struct {
+	sources      []semreg.SourceDescriptor
+	bindings     map[semreg.NativeBindingID]semreg.NativeBinding
+	links        map[semreg.NativeBindingID]semreg.IdentityLink
+	resources    map[semreg.ResourceID]semreg.Resource
+	relations    map[string]semreg.RelationInstance
+	facts        map[semreg.CandidateID]semreg.FactCandidate
+	services     map[semreg.ServiceInstanceID]semreg.ServiceInstance
+	capabilities map[semreg.CapabilityInstanceID]semreg.CapabilityInstance
+}
+
+func (p *hostPublication) records(snapshot semreg.Snapshot) hostRecords {
+	out := hostRecords{
+		bindings: map[semreg.NativeBindingID]semreg.NativeBinding{}, links: map[semreg.NativeBindingID]semreg.IdentityLink{},
+		resources: map[semreg.ResourceID]semreg.Resource{}, relations: map[string]semreg.RelationInstance{},
+		facts: map[semreg.CandidateID]semreg.FactCandidate{}, services: map[semreg.ServiceInstanceID]semreg.ServiceInstance{},
+		capabilities: map[semreg.CapabilityInstanceID]semreg.CapabilityInstance{},
+	}
+	for _, source := range snapshot.Sources {
+		if source.SourceID == p.source && source.State == semreg.SourceCurrent {
+			source.SourceEpochID = ""
+			out.sources = append(out.sources, source)
+		}
+	}
+	for _, binding := range snapshot.Bindings {
+		if binding.SourceID == p.source && binding.State == semreg.BindingCurrent {
+			binding.SourceEpochID, binding.DriverGeneration = "", ""
+			out.bindings[binding.BindingID] = binding
+		}
+	}
+	for _, link := range snapshot.IdentityLinks {
+		if _, ours := out.bindings[link.BindingID]; ours {
+			out.links[link.BindingID] = link
+		}
+	}
+	for _, resource := range snapshot.Resources {
+		if resource.State == semreg.ResourceCurrent && p.owns(resource.Origin) {
+			resource.Origin.SourceEpochID = nil
+			out.resources[resource.ResourceID] = resource
+		}
+	}
+	for _, relation := range snapshot.Relations {
+		if p.owns(relation.Origin) {
+			// A conflict is the kernel's own finding.
+			if relation.State == semreg.LinkConflict {
+				relation.State = semreg.LinkQualified
+			}
+			relation.Origin.SourceEpochID = nil
+			out.relations[publicationRelationKey(relationKeyOf(relation))] = relation
+		}
+	}
+	for _, envelope := range snapshot.Facts {
+		for _, fact := range envelope.Candidates {
+			if fact.BindingID == nil {
+				continue
+			}
+			if _, ours := out.bindings[*fact.BindingID]; ours {
+				fact.SourceEpochID, fact.DriverGeneration, fact.Origin.SourceEpochID = nil, nil, nil
+				out.facts[fact.CandidateID] = fact
+			}
+		}
+	}
+	for _, service := range snapshot.Services {
+		if _, ours := out.bindings[service.BindingID]; ours && service.Availability != semreg.AvailabilityWithdrawn {
+			service.SourceEpochID, service.DriverGeneration = "", ""
+			out.services[service.InstanceID] = service
+		}
+	}
+	for _, capability := range snapshot.Capabilities {
+		if _, ours := out.bindings[capability.BindingID]; ours && capability.Availability != semreg.AvailabilityWithdrawn {
+			capability.SourceEpochID, capability.DriverGeneration = "", ""
+			out.capabilities[capability.InstanceID] = capability
+		}
+	}
+	return out
+}
+
+func relationKeyOf(relation semreg.RelationInstance) semreg.RelationKey {
+	return semreg.RelationKey{Definition: relation.Definition, From: relation.From, To: relation.To}
+}
+
+// nameSubjects adds the graph records a host kernel requires and a hub asset
+// without graph enforcement does not carry. A fact already names its subject
+// in its resource dimension, and the element catalog states the kind of that
+// subject. The resource takes that name; no value or identity changes. A link
+// keeps the resource it already names in the host when its fact is withdrawn.
+func (r hostRecords) nameSubjects(source semreg.SourceID, held hostRecords) error {
+	catalog, err := graph.Embedded()
+	if err != nil {
+		return err
+	}
+	for _, fact := range r.facts {
+		link, linked := r.links[*fact.BindingID]
+		subject, known := catalog.FactSubject(semreg.PackRef{ID: fact.Key.PackID, Version: fact.Key.PackVersion}, fact.Key.FactID)
+		if !linked || link.Resource != nil || !known || !subject.Resolved || subject.Kind == "" {
+			continue
+		}
+		at := slices.IndexFunc(fact.Key.Dimensions, func(dimension semreg.Dimension) bool { return dimension.ID == subject.Dimension })
+		class, classed := catalog.ResourceKindClass(subject.Kind)
+		if at < 0 || fact.Key.Dimensions[at].Value.Text == nil || !classed {
+			continue
+		}
+		slot := *fact.Key.Dimensions[at].Value.Text
+		id := semreg.ResourceID(slot)
+		link.Resource = &id
+		r.links[link.BindingID] = link
+		if _, named := r.resources[id]; named {
+			continue
+		}
+		binding := r.bindings[link.BindingID]
+		evidence := []semreg.EvidenceRef{binding.NativeResource}
+		r.resources[id] = semreg.Resource{
+			ResourceID: id, Kind: subject.Kind, State: semreg.ResourceCurrent, Revision: "1",
+			Anchor: semreg.ResourceAnchor{Class: class, Basis: semreg.AnchorNativeSlot, Slot: &slot, Evidence: evidence},
+			Origin: semreg.OriginRef{OriginID: semreg.OriginID("origin:subject:" + operatorHash("subject", string(source), slot)),
+				Kind: semreg.OriginNativeObservation, SourceID: &source, BindingID: &binding.BindingID, Evidence: evidence},
+		}
+	}
+	for id, link := range r.links {
+		if before, ok := held.links[id]; ok && link.Resource == nil && before.Resource != nil {
+			link.Resource = before.Resource
+			r.links[id] = link
+			if resource, ok := held.resources[*before.Resource]; ok {
+				r.resources[*before.Resource] = resource
+			}
+		}
+	}
+	for id, service := range r.services {
+		if link, ok := r.links[service.BindingID]; ok && service.Resource == nil {
+			service.Resource = link.Resource
+			r.services[id] = service
+		}
+	}
+	return nil
+}
+
+// difference is the batch that turns the held records of the source into the
+// wanted ones. SemReg assigns its epoch, generation, sequence and digest.
+func (p *hostPublication) difference(home semreg.AssetID, wantedIn, heldIn semreg.Snapshot) (semreg.PublicationBatch, bool, error) {
+	wanted, held := p.records(wantedIn), p.records(heldIn)
+	if err := wanted.nameSubjects(p.source, held); err != nil {
+		return semreg.PublicationBatch{}, false, err
+	}
+	batch := semreg.PublicationBatch{AssetID: home, SourceID: p.source}
+	batch.BindingUpserts, _ = recordChanges(wanted.bindings, held.bindings, func(r *semreg.NativeBinding) *semreg.Uint64 { return &r.Revision })
+	batch.IdentityLinkUpserts, _ = recordChanges(wanted.links, held.links, func(r *semreg.IdentityLink) *semreg.Uint64 { return &r.Revision })
+	// A withdrawn resource keeps its record and its revisions in the host.
+	for _, resource := range heldIn.Resources {
+		if _, current := held.resources[resource.ResourceID]; !current && p.owns(resource.Origin) {
+			resource.Origin.SourceEpochID = nil
+			held.resources[resource.ResourceID] = resource
+		}
+	}
+	var gone []semreg.ResourceID
+	batch.ResourceUpserts, gone = recordChanges(wanted.resources, held.resources, func(r *semreg.Resource) *semreg.Uint64 { return &r.Revision })
+	for _, id := range gone {
+		if resource := held.resources[id]; resource.State == semreg.ResourceCurrent {
+			resource.State, resource.Revision = semreg.ResourceWithdrawn, laterRevision(resource.Revision, "1")
+			batch.ResourceUpserts = append(batch.ResourceUpserts, resource)
+		}
+	}
+	slices.SortFunc(batch.ResourceUpserts, func(a, b semreg.Resource) int { return strings.Compare(string(a.ResourceID), string(b.ResourceID)) })
+	var ended []string
+	batch.RelationUpserts, ended = recordChanges(wanted.relations, held.relations, func(r *semreg.RelationInstance) *semreg.Uint64 { return &r.Revision })
+	for _, key := range ended {
+		batch.RelationWithdrawals = append(batch.RelationWithdrawals, relationKeyOf(held.relations[key]))
+	}
+	batch.FactUpserts, batch.FactWithdrawals = recordChanges(wanted.facts, held.facts, func(r *semreg.FactCandidate) *semreg.Uint64 { return &r.Revision })
+	batch.ServiceUpserts, batch.ServiceWithdrawals = recordChanges(wanted.services, held.services, func(r *semreg.ServiceInstance) *semreg.Uint64 { return &r.Revision })
+	batch.CapabilityUpserts, batch.CapabilityWithdrawals = recordChanges(wanted.capabilities, held.capabilities, func(r *semreg.CapabilityInstance) *semreg.Uint64 { return &r.Revision })
+	changed := len(batch.BindingUpserts)+len(batch.IdentityLinkUpserts)+len(batch.ResourceUpserts)+len(batch.RelationUpserts)+len(batch.RelationWithdrawals)+
+		len(batch.FactUpserts)+len(batch.FactWithdrawals)+len(batch.ServiceUpserts)+len(batch.ServiceWithdrawals)+len(batch.CapabilityUpserts)+len(batch.CapabilityWithdrawals) != 0
+	if changed && len(held.sources) == 0 {
+		batch.SourceUpserts = wanted.sources
+	}
+	return batch, changed, nil
+}
+
+// recordChanges returns, in key order, the wanted records that differ from the
+// held ones with a revision above the held one, and the held keys that are not
+// wanted.
+func recordChanges[K ~string, R any](wanted, held map[K]R, revision func(*R) *semreg.Uint64) ([]R, []K) {
+	var upserts []R
+	var gone []K
+	keys := make([]K, 0, len(wanted)+len(held))
+	for key := range wanted {
+		keys = append(keys, key)
+	}
+	for key := range held {
+		if _, both := wanted[key]; !both {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
+		next, want := wanted[key]
+		before, had := held[key]
+		switch {
+		case !want:
+			gone = append(gone, key)
+			continue
+		case had:
+			own, theirs := *revision(&next), *revision(&before)
+			*revision(&before) = own
+			if reflect.DeepEqual(next, before) {
+				continue
+			}
+			*revision(&next) = laterRevision(theirs, own)
+		}
+		upserts = append(upserts, next)
+	}
+	return upserts, gone
+}
+
+// laterRevision is the publisher's own revision, or the one after the held
+// revision when that is higher.
+func laterRevision(held, own semreg.Uint64) semreg.Uint64 {
+	after, _ := strconv.ParseUint(string(held), 10, 64)
+	proposed, _ := strconv.ParseUint(string(own), 10, 64)
+	return semreg.Uint64(strconv.FormatUint(max(after+1, proposed), 10))
+}
+
+// logHostPublication reports a host publication that did not complete at
+// startup. The hub keeps its records and the next publication tries again.
+func logHostPublication(err error) {
+	if err != nil {
+		log.Printf("driver host publication: %v", err)
 	}
 }

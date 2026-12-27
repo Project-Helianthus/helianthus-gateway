@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 )
 
@@ -174,6 +175,72 @@ type operatorRecordPublisher struct {
 	// links holds the identity links declared to the hub, by asset and by
 	// the source whose binding observes their native resource.
 	links map[semreg.AssetID]map[semreg.SourceID][]semhub.OperatorLink
+	// declared holds the homes declared for the provider alone.
+	declared map[semreg.AssetID]bool
+	// host is nil until the driver host is bound. owned is nil when the host
+	// granted the provider no home or did not admit it.
+	host  *hostPublication
+	owned *runtime.OwnedPublication
+}
+
+// hostHomes are the homes the hub has admitted the provider to, in order: the
+// ones declared for it and the ones it has already published on. Startup
+// passes them to the host as the provider's grant. The home the host keeps for
+// the installation root is not granted to any other source.
+func (p *operatorRecordPublisher) hostHomes() []semreg.AssetID {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	homes := map[semreg.AssetID]bool{}
+	for id := range p.declared {
+		homes[id] = true
+	}
+	for id := range p.desired {
+		homes[id] = true
+	}
+	delete(homes, installationHome)
+	return portalOperatorHomes(homes)
+}
+
+// bindHost opens the provider's source on the started host and publishes what
+// startup composed before the host existed. Records of an earlier process are
+// taken over: an equal record stays as it is and one no longer configured is
+// withdrawn. A home that fails keeps the others published.
+func (p *operatorRecordPublisher) bindHost(publication *hostPublication) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.host, p.owned = publication, nil
+	if len(publication.homes) == 0 {
+		return nil
+	}
+	owned, err := publication.site.OpenOwnedPublication(context.Background(), publication.source)
+	if err != nil {
+		return err
+	}
+	p.owned = owned
+	var refused []error
+	for _, home := range publication.homes {
+		view, err := p.hub.Inspect(home)
+		if err == nil {
+			err = publication.publish(owned, home, view.Snapshot)
+		}
+		if err != nil {
+			refused = append(refused, fmt.Errorf("operator records of %s: %w", home, err))
+		}
+	}
+	return errors.Join(refused...)
+}
+
+// releaseHost withdraws the provider's records from the host while the host
+// still accepts a publication.
+func (p *operatorRecordPublisher) releaseHost() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	owned := p.owned
+	p.host, p.owned = nil, nil
+	if owned == nil {
+		return nil
+	}
+	return owned.Withdraw(context.Background())
 }
 
 // operatorPublishers keeps the one provider of each hub. Startup composition
@@ -240,7 +307,16 @@ func (p *operatorRecordPublisher) Contributor(validators ...semreg.PackValidator
 // graph-enforced.
 func (p *operatorRecordPublisher) DeclareHome(id semreg.AssetID, validators ...semreg.PackValidator) error {
 	_, err := p.hub.Declare(semhub.AssetSpec{AssetID: id, SourceID: operatorRecordSource, Driver: operatorRecordDriver, Validators: validators, Graph: true})
-	return err
+	if err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.declared == nil {
+		p.declared = make(map[semreg.AssetID]bool)
+	}
+	p.declared[id] = true
+	return nil
 }
 
 // Compose applies every configured record set in order. A set whose starting
@@ -589,6 +665,11 @@ func (p *operatorRecordPublisher) publishLocked(id semreg.AssetID, records opera
 	if err := resolveOperatorStartingEnds(id, records, view.Snapshot); err != nil {
 		return err
 	}
+	// The host's grants are fixed when it opens. A home admitted later waits
+	// for the next start, as a home declared without the provider does.
+	if p.host != nil && !p.host.grants(id) {
+		return fmt.Errorf("%w: the driver host has not granted home %s", semhub.ErrTransaction, id)
+	}
 	handle, admitted, err := p.handleLocked()
 	if err != nil {
 		return err
@@ -617,6 +698,13 @@ func (p *operatorRecordPublisher) publishLocked(id semreg.AssetID, records opera
 		return err
 	}
 	if !changed {
+		// The hub already holds the set. An earlier host publication of it may
+		// have failed.
+		if p.owned != nil {
+			if err := p.host.publish(p.owned, id, current); err != nil {
+				return err
+			}
+		}
 		committed = !admitted
 		p.desired[id] = next
 		return nil
@@ -625,7 +713,7 @@ func (p *operatorRecordPublisher) publishLocked(id semreg.AssetID, records opera
 	if _, _, err := tx.Apply(batch, mono); err != nil {
 		return err
 	}
-	if _, err := tx.Commit(nil); err != nil {
+	if err := p.host.commit(p.owned, tx); err != nil {
 		return err
 	}
 	committed = true
