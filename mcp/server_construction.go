@@ -15,15 +15,9 @@ func NewServer(reg Registry, invoker Invoker) (*Server, error) {
 		registry:       reg,
 		invoker:        invoker,
 		statusProvider: staticStatusProvider{},
-		watch:          staticWatchSummaryProvider{},
-		semantic:       staticSemanticProvider{},
-		idempotency:    make(map[string]idempotencyEntry),
-		snapshots:      make(map[string]snapshotState),
 		serverVersion:  "0.0.0",
 	}
 	server.tools = defaultServerTools()
-
-	RegisterEbusStandardTools(server)
 
 	return server, nil
 }

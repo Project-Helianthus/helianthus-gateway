@@ -48,8 +48,6 @@ func newHTTPControlPlaneProviders(
 	hub *graphql.BroadcastHub,
 	semanticProvider graphql.SemanticProvider,
 	modbusProvider mcp.ModbusV1Provider,
-	busObservability *ebusgateway.BusObservabilityStore,
-	watchSummaryProvider mcp.WatchSummaryProvider,
 	ebusSourceProvider func() (byte, bool),
 	buildInfo gatewayBuildInfo,
 	daemonUpdatesAvailable func() bool,
@@ -100,19 +98,11 @@ func newHTTPControlPlaneProviders(
 		return nil, fmt.Errorf("register runtime control MCP tools: %w", err)
 	}
 	mcp.RegisterModbusV1Tools(mcpServer, modbusProvider)
-	mcpServer.SetAdmittedRPCSourceProvider(ebusSourceProvider)
 	status := &adapterInstanceStatus{}
 	if surface := gatewayComposedSurfaceState.Load(); surface != nil && surface.adapterStatus != nil {
 		status = surface.adapterStatus
 	}
 	mcpServer.SetStatusProvider(newMCPRuntimeStatusProviderForControl(semanticProvider, ebusSourceProvider, buildInfo, daemonUpdatesAvailable, status.lifecycle, status.condition))
-	if busObservability != nil {
-		mcpServer.SetBusObservabilityProvider(newMCPBusObservabilityProvider(busObservability))
-	}
-	if watchSummaryProvider != nil {
-		mcpServer.SetWatchSummaryProvider(watchSummaryProvider)
-	}
-	mcpServer.SetSemanticProvider(newMCPSemanticProvider(semanticProvider))
 
 	return &httpControlPlaneProviders{
 		sharedSemanticProvider: sharedSemanticProvider,
@@ -130,6 +120,7 @@ func newHTTPControlPlaneProviders(
 // argument.
 type gatewayComposedSurface struct {
 	tree          *tree.Tree
+	installation  string
 	stateDir      string
 	declarations  *declaredInstanceSnapshots
 	adapterStatus *adapterInstanceStatus
@@ -192,6 +183,7 @@ func bindGatewayComposedSurfaces(opened *gatewayHost, source catalogv1.SourceCap
 		})
 	}
 	surface.tree, surface.stateDir, surface.declarations = graphTree, opened.stateDir, opened.declarations
+	surface.installation = opened.site.Runtime().Plan().Installation
 	gatewayComposedSurfaceState.Store(surface)
 }
 

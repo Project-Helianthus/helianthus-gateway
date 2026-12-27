@@ -360,7 +360,7 @@ func (scenario plantLoggerScenario) open(t *testing.T, addresses map[string]stri
 	t.Cleanup(resetGatewayComposedSurfaces)
 	bindGatewayComposedSurfaces(bindings.host, nil)
 	builder, broadcast := composedSurfaceHTTPParts()
-	providers, err := newHTTPControlPlaneProviders(cfg, builder, broadcast, nil, nil, nil, nil, nil,
+	providers, err := newHTTPControlPlaneProviders(cfg, builder, broadcast, nil, nil, nil,
 		gatewayBuildInfo{ReleaseVersion: "0.0.0-fixture"}, nil, &gatewayRuntimeControl{hub: newTestSemanticHub(t)})
 	if err != nil {
 		t.Fatal(err)

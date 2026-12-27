@@ -10,8 +10,7 @@
       "initiator_address": "auto",
       "status": "running",
       "updates_available": true
-    },
-    "vaillant_regulator_capability": "UNKNOWN"
+    }
   },
   "error": null,
   "meta": {
@@ -23,7 +22,7 @@
       "minor": 0,
       "name": "helianthus-ebus-mcp"
     },
-    "data_hash": "c7c819c9732585417ab480a19b08bb4628c1c156f1a178289ea10780c3decb22",
+    "data_hash": "\u003csha256 of data\u003e",
     "data_timestamp": "\u003cruntime\u003e"
   }
 }

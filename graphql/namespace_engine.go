@@ -31,7 +31,7 @@ type schemaNamespaces func(roots *gql.SchemaConfig, operation *gql.Field) error
 // hosted driver. The fields read one captured cut; the caller releases it after
 // the request. The error is unservedNamespaces when the schema serves the other
 // namespaces.
-func namespaceQuerySchema(ctx context.Context, runtime *tree.Tree, builder *Builder, registry InvokeRegistry, invoker Invoker) (gql.Schema, func(), error) {
+func namespaceQuerySchema(ctx context.Context, runtime *tree.Tree, builder *Builder, registry InvokeRegistry, invoker Invoker, typedMethods map[tree.MethodRef]*tree.TypedMethod) (gql.Schema, func(), error) {
 	cut, err := runtime.Capture(ctx, tree.CutOptions{})
 	if err != nil {
 		return gql.Schema{}, nil, err
@@ -43,7 +43,7 @@ func namespaceQuerySchema(ctx context.Context, runtime *tree.Tree, builder *Buil
 		if roots.Mutation != nil {
 			held = append(held, roots.Mutation)
 		}
-		query, mutation, err := NamespaceFields(ctx, runtime, cut, cut.InstallationRoot(), operation, held...)
+		query, mutation, err := namespaceFields(ctx, runtime, cut, cut.InstallationRoot(), operation, typedMethods, held)
 		if unserved = err; err != nil && !partlyServed(err) {
 			return err
 		}
@@ -162,6 +162,10 @@ func serveWithoutNamespaces(w http.ResponseWriter, r *http.Request, next http.Ha
 // a view may not take. Neither root schema nor host composition is changed here.
 // With an unservedNamespaces error the fields of the other namespaces are valid.
 func NamespaceFields(ctx context.Context, runtime *tree.Tree, cut *tree.TreeCut, root tree.NodeRef, semanticOperation *gql.Field, held ...*gql.Object) (query, mutation gql.Fields, err error) {
+	return namespaceFields(ctx, runtime, cut, root, semanticOperation, nil, held)
+}
+
+func namespaceFields(ctx context.Context, runtime *tree.Tree, cut *tree.TreeCut, root tree.NodeRef, semanticOperation *gql.Field, typedMethods map[tree.MethodRef]*tree.TypedMethod, held []*gql.Object) (query, mutation gql.Fields, err error) {
 	if runtime == nil || cut == nil {
 		return nil, nil, errors.New("namespace fields require a runtime and its cut")
 	}
@@ -178,6 +182,7 @@ func NamespaceFields(ctx context.Context, runtime *tree.Tree, cut *tree.TreeCut,
 	if err != nil {
 		return nil, nil, err
 	}
+	calls.typedMethods = typedMethods
 
 	entries, unserved := namespaceEntries(ctx, cut, root)
 	if unserved != nil && !partlyServed(unserved) {

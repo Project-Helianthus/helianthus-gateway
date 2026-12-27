@@ -247,7 +247,7 @@ func (env *rctlEnv) start(opts rctlProcessOptions) *rctlProcess {
 	var composed *gatewayRuntimeControl
 	shell := make(chan *graphql.Builder, 1)
 	startGatewayReleaseChecker = func(*releasecheck.Checker, context.Context) {}
-	startHTTPServerFn = func(ctx context.Context, cfg ebusgateway.Config, builder *graphql.Builder, hub *graphql.BroadcastHub, semanticProvider graphql.SemanticProvider, scheduleWriter mcp.ScheduleWriter, configWriter mcp.ConfigWriter, busObservability *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
+	startHTTPServerFn = func(ctx context.Context, cfg ebusgateway.Config, builder *graphql.Builder, hub *graphql.BroadcastHub, semanticProvider graphql.SemanticProvider, busObservability *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
 		env.event("http_shell")
 		if surface := gatewayComposedSurfaceState.Load(); surface != nil && surface.declarations != nil {
 			process.lifecycle = newRuntimeCatalogView(composed.Service(), surface.declarations)
@@ -260,7 +260,7 @@ func (env *rctlEnv) start(opts rctlProcessOptions) *rctlProcess {
 		cfg.HTTPAddr = "127.0.0.1:0"
 		cfg.MDNSAdvertise = false
 		server, advertiser, err := startHTTPServer(ctx, cfg, builder, hub, semanticProvider, nil, nil,
-			scheduleWriter, configWriter, busObservability, nil, nil, nil, nil, nil,
+			busObservability, nil, nil, nil, nil,
 			gatewayBuildInfo{ReleaseVersion: "0.0.0-rctl", BuildID: "rctl"}, func() bool { return false }, composed)
 		if err == nil {
 			process.mcpURL = "http://" + server.Addr + cfg.MCPPath
@@ -1357,14 +1357,14 @@ func rctlSameOutcome(t *testing.T, what string, got rctlToolResult, view runtime
 func (process *rctlProcess) mcpAdapterStatus() string {
 	t := process.env.t
 	t.Helper()
-	result := process.tool("ebus_v1_runtime_status_get", `{}`)
+	result := process.tool("helianthus_runtime_status_get", `{}`)
 	var data struct {
 		Adapter struct {
 			Status string `json:"status"`
 		} `json:"adapter_status"`
 	}
 	if result.isError || json.Unmarshal(result.data, &data) != nil {
-		t.Fatalf("ebus_v1_runtime_status_get = %s %s", result.code, result.data)
+		t.Fatalf("helianthus_runtime_status_get = %s %s", result.code, result.data)
 	}
 	return data.Adapter.Status
 }

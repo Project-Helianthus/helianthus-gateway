@@ -7,8 +7,6 @@ import (
 	"testing"
 
 	"github.com/Project-Helianthus/helianthus-ebusreg/registry"
-	"github.com/Project-Helianthus/helianthus-gateway/internal/vaillant/b503session"
-	estd "github.com/Project-Helianthus/helianthus-gateway/mcp/ebusstandard"
 )
 
 type toolClass string
@@ -22,41 +20,7 @@ const (
 
 func toolClassificationPolicy() map[string]toolClass {
 	return map[string]toolClass{
-		toolRuntimeStatusGetName:         toolClassCoreStable,
-		toolBusSummaryGetName:            toolClassReservedDraft,
-		toolBusMessagesListName:          toolClassReservedDraft,
-		toolBusPeriodicityListName:       toolClassReservedDraft,
-		toolBusProtocolSpecimensListName: toolClassReservedDraft,
-		toolWatchSummaryGetName:          toolClassReservedDraft,
-		// Raw 07 04 identification evidence (#1017); graduates to GraphQL
-		// (busIdentificationEvidence), so it must be core stable.
-		toolBusIdentificationEvidenceListName: toolClassCoreStable,
-		toolSemanticSystemGetName:             toolClassCoreStable,
-		toolSemanticBoilerSetConfigName:       toolClassCoreStable,
-		toolSemanticSnapshotName:              toolClassCoreStable,
-		toolSnapshotCaptureName:               toolClassCoreStable,
-		toolSnapshotDropName:                  toolClassCoreStable,
-		toolDevicesV1Name:                     toolClassCoreStable,
-		toolDeviceGetV1Name:                   toolClassCoreStable,
-		toolPlanesListV1Name:                  toolClassCoreStable,
-		toolMethodsListV1Name:                 toolClassCoreStable,
-		toolInvokeV1Name:                      toolClassCoreStable,
-
-		estd.ToolServicesList: toolClassCoreStable,
-		estd.ToolCommandsList: toolClassCoreStable,
-		estd.ToolCommandGet:   toolClassCoreStable,
-		estd.ToolDecode:       toolClassCoreStable,
-
-		// Vaillant B503 surface (M2a_GATEWAY_MCP / execution-plans#19).
-		// Provider-scoped namespace parallel to ebus_standard; tools surface
-		// a dedicated capability signal (meta.capabilities.vaillant_b503).
-		toolVaillantB503ErrorsGetName:         toolClassCoreStable,
-		toolVaillantB503ErrorsHistoryGetName:  toolClassCoreStable,
-		toolVaillantB503ErrorsHistoryListName: toolClassCoreStable,
-		toolVaillantB503ServiceCurrentGetName: toolClassCoreStable,
-		toolVaillantB503ServiceHistoryGetName: toolClassCoreStable,
-		toolVaillantB503LiveMonitorName:       toolClassCoreStable,
-		toolVaillantB503LiveSessionGetName:    toolClassCoreStable,
+		toolRuntimeStatusGetName: toolClassCoreStable,
 		// G5 runtime lifecycle host tools (#1227, D4): ordinary MCP, no
 		// experimental namespace. Classification is per-tool maturity and
 		// implies no GraphQL face; D4 adds no lifecycle GraphQL surface.
@@ -68,31 +32,6 @@ func toolClassificationPolicy() map[string]toolClass {
 	}
 }
 
-// testInstallB503ForClassification wires the Vaillant B503 tools onto
-// server using no-op stubs. Used by TestToolClassificationPolicy so the
-// production-wiring ebus.v1.vaillant.* tool names are checked against
-// toolClassificationPolicy() in CI.
-func testInstallB503ForClassification(server *Server) {
-	mgr := b503session.New(
-		b503session.TransportKey{AdapterInstanceID: "classification-test", TransportEpoch: 1},
-		0,
-		nil,
-	)
-	RegisterVaillantB503Tools(server, VaillantB503Options{
-		Operations:    LegacyB503Operations(&stubB503Dispatcher{}, mgr),
-		DefaultTarget: 0x08,
-	})
-}
-
-func isReservedDraftTool(name string) bool {
-	switch name {
-	case toolBusSummaryGetName, toolBusMessagesListName, toolBusPeriodicityListName, toolBusProtocolSpecimensListName, toolWatchSummaryGetName:
-		return true
-	default:
-		return false
-	}
-}
-
 func TestToolClassificationPolicy(t *testing.T) {
 	reg := &testRegistry{entries: make(map[byte]registry.DeviceEntry)}
 	server, err := NewServer(reg, &testInvoker{})
@@ -101,9 +40,6 @@ func TestToolClassificationPolicy(t *testing.T) {
 	}
 	// Install production-wired dynamic tools so the policy check covers the
 	// registered inventory, not only the default NewServer tools.
-	testInstallB503ForClassification(server)
-	server.SetBusObservabilityProvider(&testBusObservabilityProvider{snapshot: BusObservabilitySnapshot{}})
-	server.SetIdentificationEvidenceProvider(testIdentificationEvidenceProvider{})
 	if err := RegisterRuntimeControlTools(server, &rcFake{}); err != nil {
 		t.Fatalf("RegisterRuntimeControlTools error = %v", err)
 	}
@@ -121,21 +57,15 @@ func TestToolClassificationPolicy(t *testing.T) {
 		t.Fatalf("tools/list tools type = %T; want []any", resultMap["tools"])
 	}
 
-	busTools := []string{
-		toolBusSummaryGetName,
-		toolBusMessagesListName,
-		toolBusPeriodicityListName,
-		toolBusProtocolSpecimensListName,
-		toolBusIdentificationEvidenceListName,
-	}
-	for _, name := range busTools {
+	hostTools := []string{toolRuntimeStatusGetName, RuntimeControlListTool, RuntimeControlStartTool}
+	for _, name := range hostTools {
 		if !hasToolName(tools, name) {
-			t.Fatalf("classification inventory missing bus tool %q", name)
+			t.Fatalf("classification inventory missing host tool %q", name)
 		}
 	}
 
 	classification := toolClassificationPolicy()
-	for _, name := range busTools {
+	for _, name := range hostTools {
 		t.Run("missing classification/"+name, func(t *testing.T) {
 			policy := toolClassificationPolicy()
 			delete(policy, name)
@@ -153,8 +83,8 @@ func TestToolClassificationPolicy(t *testing.T) {
 	}
 	t.Run("unclassified tool", func(t *testing.T) {
 		inventory := append([]any(nil), tools...)
-		inventory = append(inventory, map[string]any{"name": "ebus.v1.bus.unclassified"})
-		if err := validateToolClassificationInventory(inventory, classification); err == nil || !strings.Contains(err.Error(), "ebus.v1.bus.unclassified missing classification") {
+		inventory = append(inventory, map[string]any{"name": "helianthus_runtime_unclassified"})
+		if err := validateToolClassificationInventory(inventory, classification); err == nil || !strings.Contains(err.Error(), "helianthus_runtime_unclassified missing classification") {
 			t.Fatalf("unclassified tool error = %v; want rejection", err)
 		}
 	})
@@ -163,8 +93,7 @@ func TestToolClassificationPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	experimentalCount := 0
-	runtimeControlCount := 0
+	hostCount := 0
 	for _, raw := range tools {
 		toolMap, ok := raw.(map[string]any)
 		if !ok {
@@ -175,32 +104,17 @@ func TestToolClassificationPolicy(t *testing.T) {
 		if !ok {
 			t.Fatalf("tool %q missing classification", name)
 		}
-		if isReservedDraftTool(name) && class != toolClassReservedDraft {
-			t.Fatalf("reserved draft tool %q classified as %q; want %q", name, class, toolClassReservedDraft)
-		}
-		if strings.HasPrefix(name, "ebus.v1.") && !isReservedDraftTool(name) && class != toolClassCoreStable {
-			t.Fatalf("tool %q is v1 but classified as %q", name, class)
-		}
-		if strings.HasPrefix(name, "ebus.experimental.") {
-			if class != toolClassExperimental {
-				t.Fatalf("experimental tool %q must be classified experimental, got %q", name, class)
-			}
-			experimentalCount++
-		}
 		if strings.HasPrefix(name, "helianthus_") {
 			if !strings.HasPrefix(name, "helianthus_runtime_") || class != toolClassCoreStable {
 				t.Fatalf("host tool %q classified %q; want a core stable helianthus.runtime tool", name, class)
 			}
-			runtimeControlCount++
+			hostCount++
 		}
 	}
 
-	if runtimeControlCount != len(runtimeControlToolNames) {
-		t.Fatalf("helianthus.runtime tool count = %d; want %d", runtimeControlCount, len(runtimeControlToolNames))
-	}
-
-	if experimentalCount != 0 {
-		t.Fatalf("experimental tool count = %d; want 0 in showroom surface", experimentalCount)
+	// The lifecycle tools and the status read share the host namespace.
+	if hostCount != len(runtimeControlToolNames)+1 {
+		t.Fatalf("helianthus.runtime tool count = %d; want %d", hostCount, len(runtimeControlToolNames)+1)
 	}
 }
 
@@ -227,57 +141,4 @@ func validateToolClassificationInventory(tools []any, classification map[string]
 		}
 	}
 	return errors.Join(failures...)
-}
-
-func TestBusObservabilityToolClassificationReservation(t *testing.T) {
-	reg := &testRegistry{entries: make(map[byte]registry.DeviceEntry)}
-	server, err := NewServer(reg, &testInvoker{})
-	if err != nil {
-		t.Fatalf("NewServer error = %v", err)
-	}
-	server.SetBusObservabilityProvider(&testBusObservabilityProvider{
-		snapshot: BusObservabilitySnapshot{
-			Summary: &BusSummary{
-				Status: &BusObservabilityStatus{
-					Capability: BusObservabilityCapability{PassiveState: "unavailable"},
-				},
-			},
-		},
-	})
-	server.SetWatchSummaryProvider(&testWatchSummaryProvider{
-		summary: WatchSummary{
-			Degraded: WatchSummaryDegraded{
-				ShadowingEnabled: true,
-			},
-		},
-	})
-
-	res := doRPC(t, server.Handler(), rpcRequest{JSONRPC: "2.0", ID: 1, Method: "tools/list", Params: nil})
-	if res.Error != nil {
-		t.Fatalf("tools/list error = %+v", res.Error)
-	}
-	resultMap, ok := res.Result.(map[string]any)
-	if !ok {
-		t.Fatalf("tools/list result type = %T; want map", res.Result)
-	}
-	tools, ok := resultMap["tools"].([]any)
-	if !ok {
-		t.Fatalf("tools/list tools type = %T; want []any", resultMap["tools"])
-	}
-
-	classification := toolClassificationPolicy()
-	for _, name := range []string{
-		toolBusSummaryGetName,
-		toolBusMessagesListName,
-		toolBusPeriodicityListName,
-		toolWatchSummaryGetName,
-		toolBusProtocolSpecimensListName,
-	} {
-		if !hasToolName(tools, name) {
-			t.Fatalf("tools list missing reserved draft tool %q", name)
-		}
-		if class := classification[name]; class != toolClassReservedDraft {
-			t.Fatalf("classification[%q] = %q; want %q", name, class, toolClassReservedDraft)
-		}
-	}
 }

@@ -106,8 +106,8 @@ remains a gateway facility. The accepted [S7 evidence-hook clause](https://githu
 reserves `evidence` and rejects its declaration; it does not provide a usable
 read-view or capture hook.
 
-B503 has a separate session owner and request-time history reads in
-[mcp/vaillant_b503.go](../../mcp/vaillant_b503.go); it is not an additional
+B503 has a separate session owner and request-time history reads in the
+`vaillant_*` methods of the eBUS driver namespace; it is not an additional
 generic retained raw ring. Native registry evidence, semantic caches and
 source-selection or runtime state are adjacent owners.
 

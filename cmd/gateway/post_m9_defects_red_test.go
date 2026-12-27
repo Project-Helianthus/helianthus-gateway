@@ -142,17 +142,3 @@ func TestPortalFM5Interpretation_LegacyOnlyProviderIsUnavailable(t *testing.T) {
 		t.Fatalf("Portal legacy-only interpretation = %#v; want unavailable zero tuple", got)
 	}
 }
-
-func TestMCPSemanticProviderAdapter_LegacyOnlyInterpretationIsUnavailable(t *testing.T) {
-	provider := graphql.NewLiveSemanticProvider()
-	provider.SetFM5SemanticMode(graphql.Fm5SemanticModeGPIOOnly)
-	legacy := legacyOnlySemanticProvider{SemanticProvider: provider}
-
-	if got := legacy.FM5SemanticMode(); got != graphql.Fm5SemanticModeGPIOOnly {
-		t.Fatalf("legacy FM5 scalar = %s; want stable GPIO_ONLY", got)
-	}
-	mcpVerdict := (mcpSemanticProviderAdapter{provider: legacy}).FM5Interpretation()
-	if mcpVerdict.Mode != "" || mcpVerdict.DegradedReason != nil || mcpVerdict.EvidenceRevision != "" {
-		t.Fatalf("MCP adapter legacy-only interpretation = %#v; want unavailable zero tuple", mcpVerdict)
-	}
-}

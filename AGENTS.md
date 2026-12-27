@@ -67,54 +67,28 @@ private network, Home Assistant instance, or physical bus.
 - Partial failures must not wholesale replace valid last-known fields.
 - Consumers use stable public contracts; Portal and Home Assistant do not define
   upstream protocol or semantic meaning.
-- Existing eBUS MCP namespaces are compatibility surfaces, not a universal
-  delivery rule for other protocol families.
+### Driver MCP and manual invoke safety
 
-### eBUS MCP compatibility (pre-1.0) and invoke safety
+Before 1.0, MCP tool names and schemas are pre-stable. Preserve deterministic
+ordering and snapshot hashes for identical inputs and state. Update the tool
+inventory, affected goldens and the public documentation companion for an
+intentional schema or behavior change.
 
-Until 1.0, `ebus.v1.*` and every other MCP namespace are pre-stable; the
-version in the name is historical, not a stability promise. This namespace
-compatibility status is separate from per-tool maturity classifications such as
-`core_stable` and `experimental`. A `core_stable` classification supports
-GraphQL graduation but does not promise namespace stability before 1.0:
+MCP discovers native eBUS members through the driver namespace and calls its
+manual `invoke` member through `driver_method_call`. The driver enforces the
+manual call contract:
 
-- Every tool returns the top-level `meta`, `data`, and `error` envelope. `meta`
-  contains `contract`, `consistency`, `data_timestamp`, and deterministic
-  `data_hash`; `error` is null or a structured error.
-- Keep list ordering and snapshot hashes deterministic for identical inputs and
-  state. Every tool schema and output has a golden snapshot. Update and review
-  those goldens whenever an intentional compatible output change occurs.
-- An intentional schema or behavior change before 1.0 updates its goldens and
-  its documentation companion and states the change in the pull request. It
-  needs no new namespace.
-- The major-namespace and experimental-namespace rules are decided after 1.0.
+- Calls require explicit `intent` (`READ_ONLY` or `MUTATE`) and an explicit
+  boolean `allow_dangerous`.
+- `READ_ONLY` permits only a known method classified as read-only.
+- `MUTATE` requires `allow_dangerous=true` and a non-empty `idempotency_key`.
+  Preserve replay behavior, including refusal to reuse a key for a different
+  mutation.
+- Missing or invalid safety fields fail closed.
 
-`ebus.v1.rpc.invoke` is an eBUS compatibility and safety surface:
-
-- Every call requires explicit `intent` (`READ_ONLY` or `MUTATE`) and an
-  `allow_dangerous` boolean.
-- `READ_ONLY` is allowed only for a known method classified as read-only;
-  mutating or unknown methods fail closed.
-- `MUTATE` requires `allow_dangerous=true` and a non-empty
-  `idempotency_key`.
-- Missing or unknown intent and missing safety fields fail closed. Preserve
-  replay/idempotency behavior when changing invoke request normalization.
-
-### eBUS MCP to GraphQL graduation and parity
-
-For eBUS capabilities, MCP remains the discovery and stabilization surface. A
-capability may graduate to GraphQL only when:
-
-1. it exists as an `ebus.v1.*` MCP capability classified as `core_stable`;
-2. its determinism, contract, classification, and golden-snapshot tests are
-   green; and
-3. executable MCP-to-GraphQL parity coverage for that capability is green.
-
-Parity drift between an existing eBUS MCP contract and its GraphQL exposure is a
-CI failure. Home Assistant, Portal, and other consumers adopt the capability only
-after the graduation checks above are green. Graduation before 1.0 does not
-imply a stability promise. These are eBUS compatibility rules for the current
-gateway; they do not impose MCP-first delivery on other protocol families.
+Preserve parity for native reads and operations shared by MCP and GraphQL.
+Exercise the existing typed operation through its registered binding when
+changing a driver or host contract used by GraphQL and Home Assistant.
 
 ### eBUS heat-source modeling boundary
 

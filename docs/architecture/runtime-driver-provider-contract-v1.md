@@ -1072,7 +1072,7 @@ reserved for the table's transient rows.
 **Boundaries.** There is no lifecycle principal, authority adapter or
 authorization check before 0.9, no separate listener or socket and no
 operator-boundary-only registration. The tools never route through
-`ebus_v1_rpc_invoke` and grant no native pairing or device-write authority;
+the eBUS driver method `invoke` and grant no native pairing or device-write authority;
 the eeBUS operator tools and every native-write safeguard are unchanged. The
 tools are classified `core_stable`, which implies no GraphQL face: no
 lifecycle GraphQL field, resolver, mutation or subscription exists, and the
@@ -2778,7 +2778,7 @@ code that is not connected to that composition stays unavailable.
 
 | Runtime/profile | Current reachable operations | Current boundary and INT-06 disposition |
 |---|---|---|
-| eBUS `ebus.primary` | Discovery, raw evidence, read, semantic projection, and write are declared on the one managed runtime. Stable MCP provides runtime/registry/semantic reads, guarded schedules/config writes, and registry-routed `ebus_v1_rpc_invoke`. B503 exposes seven stable operations: `ebus_v1_vaillant_errors_get`, `ebus_v1_vaillant_errors_history_get`, `ebus_v1_vaillant_errors_history_list`, `ebus_v1_vaillant_service_current_get`, `ebus_v1_vaillant_service_history_get`, `ebus_v1_vaillant_live_monitor_get`, and `ebus_v1_vaillant_live_monitor_session_get`. The evidence/history/session reads are non-mutating; `live_monitor.get` is the bounded session action surface. | Reuse current `DriverManager`, generation admission, selected-source intersection, and registry method mutability. A declared `WRITE` is not universal semantic write authority; the exact current registry method and a nonzero source still decide. An explicit valid nonzero RPC source overrides the startup-admitted source. |
+| eBUS `ebus.primary` | Discovery, raw evidence, read, semantic projection, and write are declared on the one managed runtime. The members of its `ebusreg` namespace provide the registry/semantic reads, guarded schedules/config writes, and the registry-routed method `invoke`, all through the `driver_*` MCP tools. B503 exposes seven of its methods: `vaillant_errors`, `vaillant_errors_history`, `vaillant_error_history`, `vaillant_service_current`, `vaillant_service_history`, `vaillant_live_monitor`, and `vaillant_live_monitor_session`. The evidence/history/session reads are non-mutating; `vaillant_live_monitor` is the bounded session action surface. | Reuse current `DriverManager`, generation admission, selected-source intersection, and registry method mutability. A declared `WRITE` is not universal semantic write authority; the exact current registry method and a nonzero source still decide. An explicit valid nonzero RPC source overrides the startup-admitted source. |
 | eeBUS SHIP/SPINE runtime | Public redacted runtime, service, session, topology, pairing, and snapshot reads. Owner-only raw feature and mutation-record reads exist. Raw feature set and rollback exist only through the owner boundary, exact write authorization, configured mutation-lab profile, and a runtime implementing the optional mutation interface. | Adapt the eeBUS runtime slot and command router. Missing mutation interface is `unsupported`, never success. No generic semantic eeBUS write is inferred. Exact normative use-case mappings remain a separate docs/registry dependency. |
 | Modbus TCP and qualified SunSpec/Fronius path | The registered `helianthus-modbusreg` driver owns the connection, acquisition and one `helianthus.pack.pv@1.0.0` SemReg publication. Its native namespace serves the bounded FC03/FC04 register read (`read-registers`) and the retained profile observation (`read-profile-observation`). | The gateway registers no Modbus read tool and opens no Modbus TCP connection. The namespace methods are called through `driver_method_call`. The driver owns scheduling, pacing, read quota, reconnect and provenance. |
 | Tesla HSC status | The namespace method `read-charger-status` of the charger instance returns the retained records. | The gateway registers no charger status tool. Without a configured charger there is no instance and no status. |
@@ -2791,10 +2791,11 @@ code that is not connected to that composition stays unavailable.
 The exact currently registered profile-facing operation names relevant to this
 contract are:
 
-- eBUS registry and generic route: `ebus_v1_registry_devices_list`,
-  `ebus_v1_registry_devices_get`, `ebus_v1_registry_planes_list`,
-  `ebus_v1_registry_methods_list`, and `ebus_v1_rpc_invoke`. Discover the
-  address, then plane, then method through those list operations before invoking.
+- eBUS registry and generic route: the members `query.devices` and
+  `query.device` (with `device.planes` and `plane.methods`) and the method
+  `invoke` of the `ebusreg` namespace, read and called through
+  `driver_members_list`, `driver_member_get` and `driver_method_call`. Discover
+  the address, then plane, then method through those reads before invoking.
   The invoke schema describes those canonical names; method-specific `params`
   remain native to the selected method. Omitting `params.source` uses the
   startup-admitted source, while an explicit nonzero byte source overrides it.
@@ -2805,9 +2806,8 @@ contract are:
 ### Address-table provenance labels
 
 For the current SemReg public-surface cutover, GraphQL
-`Device.verificationState` and MCP `verification_state` on
-`ebus_v1_registry_devices_list`, `ebus_v1_registry_devices_get`, and
-`ebus.devices` project native `VerificationStateCorroborated` as
+`Device.verificationState` and `verification_state` of the eBUS driver members
+`query.devices` and `query.device` project native `VerificationStateCorroborated` as
 `corroborated`. This is the exact normative lifecycle label in the public
 [Address Table Model](https://github.com/Project-Helianthus/helianthus-docs-ebus/blob/main/architecture/atr/01-address-table-model.md):
 `nil -> candidate -> corroborated -> identity_confirmed`.
@@ -2817,28 +2817,24 @@ gateway has no alternate spelling, fallback projection, or compatibility-only
 semantic namespace for this state. It does not change native verification
 state, discovery provenance, lifecycle transitions, or the separate runtime
 confidence model.
-- eBUS named semantic mutation surface:
-  `ebus_v1_semantic_boiler_status_set_config`. Its presence is not proof that
+- eBUS named semantic mutation surface: the method `set_boiler_config` of the
+  `ebusreg` namespace. Its presence is not proof that
   every configured device supplies the corresponding writer or native method.
-  The schedule and system writes are methods of the eBUS driver namespace.
-- eBUS standard catalog reads: `ebus_v1_ebus_standard_services_list`,
-  `ebus_v1_ebus_standard_commands_list`,
-  `ebus_v1_ebus_standard_command_get`, and
-  `ebus_v1_ebus_standard_decode`.
-- Vaillant B503 reads: `ebus_v1_vaillant_errors_get`,
-  `ebus_v1_vaillant_errors_history_get`,
-  `ebus_v1_vaillant_errors_history_list`,
-  `ebus_v1_vaillant_service_current_get`,
-  `ebus_v1_vaillant_service_history_get`, and
-  `ebus_v1_vaillant_live_monitor_session_get`. The bounded
-  `ebus_v1_vaillant_live_monitor_get` session action is separate; no B503
+  The schedule and system writes are methods of the same namespace.
+- eBUS standard catalog reads: the methods `standard_services`,
+  `standard_commands`, `standard_command`, and `standard_decode`.
+- Vaillant B503 reads: the methods `vaillant_errors`,
+  `vaillant_error_history`, `vaillant_errors_history`,
+  `vaillant_service_current`, `vaillant_service_history`, and
+  `vaillant_live_monitor_session`. The bounded
+  `vaillant_live_monitor` session action is separate; no B503
   install-write tool is present. GraphQL singular reads, the bounded
   `vaillantErrorsHistory`, `vaillantLiveMonitorSession`, and
   `vaillantCapabilities` use nullable roots with non-null returned child
   elements. The history root returns a typed `records` prefix plus nullable
   `failure { index, code, message }`: it stops at the first failed indexed
   read, preserves earlier verified rows, and neither fabricates nor probes
-  later indices. The same stable MCP list output is `{records, failure}`.
+  later indices. The method `vaillant_errors_history` returns the same `{records, failure}`.
   An unavailable session or invalid-target capability failure is field-local
   and preserves unrelated root fields in the same query.
   The stable gateway-owned live-monitor session state is one of `Idle`,
@@ -2950,10 +2946,9 @@ Exact public source anchors for these statements:
 - eBUS source/write admission and lifecycle readback:
   [`cmd/gateway/gateway_ebusreg_driver_connection.go`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/gateway_ebusreg_driver_connection.go) and
   [`cmd/gateway/gateway_ebusreg_instance_status.go`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/gateway_ebusreg_instance_status.go)
-- eBUS public tool inventory, invoke guard, and B503 read-only surface:
-  [`mcp/server_tools.go#L1-L369`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/mcp/server_tools.go#L1-L369),
-  [`mcp/server.go#L1932-L1989`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/mcp/server.go#L1932-L1989), and
-  [`mcp/vaillant_b503.go#L46-L152`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/mcp/vaillant_b503.go#L46-L152)
+- MCP tool list and the driver tools that call the eBUS methods:
+  [`mcp/server_tools.go`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/mcp/server_tools.go) and
+  [`mcp/driver_members.go`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/mcp/driver_members.go)
 - current manager lifecycle, late admission retirement, generation callback
   fencing, and admission:
   [`internal/drivermanager/manager.go#L93-L189`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/internal/drivermanager/manager.go#L93-L189),

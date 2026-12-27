@@ -38,11 +38,11 @@ func driverMemberTools() []Tool {
 			"required": []string{"namespace", "instance", "node", "page_size"},
 		}},
 		{Name: driverMemberGetTool, Description: "Read a driver's published attribute by its shared member key (OPERATOR items 6 and 13).", InputSchema: map[string]any{
-			"type": "object", "additionalProperties": false, "properties": map[string]any{"key": key}, "required": []string{"key"},
+			"type": "object", "additionalProperties": false, "properties": map[string]any{"key": key, "cut": text}, "required": []string{"key"},
 		}},
 		{Name: driverMethodCallTool, Description: "Call a driver method or a canonical SemReg operation (OPERATOR items 13 and 53).", InputSchema: map[string]any{
 			"type": "object", "additionalProperties": false,
-			"properties": map[string]any{"key": key, "input": map[string]any{"type": "string", "contentEncoding": "base64"}, "method": text, "request": map[string]any{"type": "object"}},
+			"properties": map[string]any{"key": key, "input": map[string]any{"type": "string", "contentEncoding": "base64"}, "method": text, "request": map[string]any{"type": "object"}, "cut": text},
 			"oneOf": []map[string]any{
 				{"required": []string{"key"}, "properties": map[string]any{"method": false, "request": false}},
 				{"required": []string{"method", "request"}, "properties": map[string]any{"key": false, "input": false}},
@@ -84,9 +84,20 @@ type driverNativeOutcome struct {
 
 func (driverNativeOutcome) Validate() error { return nil }
 
+// A caller-supplied cut is held by the listing that opened it.
+func (s *Server) driverCallCut(ctx context.Context, id tree.CutID) (*tree.TreeCut, func(), error) {
+	if id != "" {
+		cut, err := s.semanticGraph.CutByID(id)
+		return cut, func() {}, err
+	}
+	cut, err := s.semanticGraph.Capture(ctx, tree.CutOptions{})
+	return cut, func() { _ = cut.Close() }, err
+}
+
 func (s *Server) readDriverMember(ctx context.Context, call rawCallToolParams, duplicate bool) (semreg.Record, error) {
 	var args struct {
 		Key driver.MemberKey `json:"key"`
+		Cut tree.CutID       `json:"cut"`
 	}
 	if err := decodeTreeArguments(call.Arguments, duplicate, &args); err != nil {
 		return nil, err
@@ -95,11 +106,11 @@ func (s *Server) readDriverMember(ctx context.Context, call rawCallToolParams, d
 	if err != nil {
 		return nil, err
 	}
-	cut, err := s.semanticGraph.Capture(ctx, tree.CutOptions{})
+	cut, release, err := s.driverCallCut(ctx, args.Cut)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = cut.Close() }()
+	defer release()
 	descriptor, err := cut.Describe(ctx, ref)
 	if err != nil {
 		return nil, err
@@ -114,6 +125,7 @@ func (s *Server) callDriverMethod(ctx context.Context, call rawCallToolParams, d
 		Input   []byte                   `json:"input"`
 		Method  tree.MethodRef           `json:"method"`
 		Request *driver.OperationRequest `json:"request"`
+		Cut     tree.CutID               `json:"cut"`
 	}
 	if err := decodeTreeArguments(call.Arguments, duplicate, &args); err != nil {
 		return nil, err
@@ -145,11 +157,11 @@ func (s *Server) callDriverMethod(ctx context.Context, call rawCallToolParams, d
 		return nil, &semreg.Error{ID: semreg.InvalidValue, Detail: "supply a native key or a semantic method with its request"}
 	}
 	runtime := s.semanticGraph
-	cut, err := runtime.Capture(ctx, tree.CutOptions{})
+	cut, release, err := s.driverCallCut(ctx, args.Cut)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = cut.Close() }()
+	defer release()
 	if args.Request != nil {
 		if _, err := cut.Describe(ctx, ref); err != nil {
 			return nil, err

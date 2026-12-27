@@ -3,7 +3,6 @@ package main
 import (
 	"github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 )
 
 func mapGraphQLWatchSummary(summary ebusgateway.WatchSummary) graphql.WatchSummary {
@@ -35,35 +34,6 @@ func mapGraphQLWatchSummary(summary ebusgateway.WatchSummary) graphql.WatchSumma
 	}
 }
 
-func mapMCPWatchSummary(summary ebusgateway.WatchSummary) mcp.WatchSummary {
-	return mcp.WatchSummary{
-		LastUpdatedAt: cloneTimePtr(summary.LastUpdatedAt),
-		Inventory: mcp.WatchSummaryInventory{
-			TotalEntries:             summary.Inventory.TotalEntries,
-			PinnedEntries:            summary.Inventory.PinnedEntries,
-			EvictableEntries:         summary.Inventory.EvictableEntries,
-			StaticPinnedFootprint:    summary.Inventory.StaticPinnedFootprint,
-			WriteConfirmPinnedActive: summary.Inventory.WriteConfirmPinnedActive,
-			StateClasses:             mapMCPWatchSummaryClassCounts(summary.Inventory.StateClasses),
-			PinClasses:               mapMCPWatchSummaryClassCounts(summary.Inventory.PinClasses),
-		},
-		ActivationCounts: mcp.WatchSummaryActivationCounts{
-			CatalogDescriptors: summary.ActivationCounts.CatalogDescriptors,
-			ActiveKeys:         summary.ActivationCounts.ActiveKeys,
-			SourceClasses:      mapMCPWatchSummaryClassCounts(summary.ActivationCounts.SourceClasses),
-		},
-		FreshnessClasses:              mapMCPWatchSummaryClassCounts(summary.FreshnessClasses),
-		DirectApplyEligibilityClasses: mapMCPWatchSummaryClassCounts(summary.DirectApplyEligibilityClasses),
-		Degraded: mcp.WatchSummaryDegraded{
-			Active:               summary.Degraded.Active,
-			ShadowingEnabled:     summary.Degraded.ShadowingEnabled,
-			PinnedBudgetDegraded: summary.Degraded.PinnedBudgetDegraded,
-			CompactorDegraded:    summary.Degraded.CompactorDegraded,
-			Reasons:              append([]string(nil), summary.Degraded.Reasons...),
-		},
-	}
-}
-
 func mapGraphQLWatchSummaryClassCounts(items []ebusgateway.WatchSummaryClassCount) []graphql.WatchSummaryClassCount {
 	if len(items) == 0 {
 		return nil
@@ -71,20 +41,6 @@ func mapGraphQLWatchSummaryClassCounts(items []ebusgateway.WatchSummaryClassCoun
 	out := make([]graphql.WatchSummaryClassCount, len(items))
 	for i, item := range items {
 		out[i] = graphql.WatchSummaryClassCount{
-			Class: item.Class,
-			Count: item.Count,
-		}
-	}
-	return out
-}
-
-func mapMCPWatchSummaryClassCounts(items []ebusgateway.WatchSummaryClassCount) []mcp.WatchSummaryClassCount {
-	if len(items) == 0 {
-		return nil
-	}
-	out := make([]mcp.WatchSummaryClassCount, len(items))
-	for i, item := range items {
-		out[i] = mcp.WatchSummaryClassCount{
 			Class: item.Class,
 			Count: item.Count,
 		}
@@ -109,10 +65,4 @@ func heatingWatchSummary() ebusgateway.WatchSummary {
 
 func (heatingGraphQLWatchSummary) Snapshot() graphql.WatchSummary {
 	return mapGraphQLWatchSummary(heatingWatchSummary())
-}
-
-type heatingMCPWatchSummary struct{}
-
-func (heatingMCPWatchSummary) Snapshot() mcp.WatchSummary {
-	return mapMCPWatchSummary(heatingWatchSummary())
 }

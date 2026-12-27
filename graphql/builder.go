@@ -17,13 +17,6 @@ type Builder struct {
 	bus                    BusObservabilityProvider
 	identificationEvidence IdentificationEvidenceProvider
 	watch                  WatchSummaryProvider
-	boiler                 BoilerConfigWriter
-	system                 SystemConfigWriter
-	schedule               ScheduleWriter
-	vaillant_b503          VaillantB503Provider
-	mutationSource         byte
-	mutationSourceAdmitted bool
-	mutationSourceProvider func() (byte, bool)
 
 	mu       sync.RWMutex
 	schema   Schema
@@ -238,80 +231,6 @@ func (b *Builder) watchSummaryProvider() WatchSummaryProvider {
 		return staticWatchSummaryProvider{}
 	}
 	return provider
-}
-
-func (b *Builder) SetBoilerConfigWriter(writer BoilerConfigWriter) {
-	if b == nil {
-		return
-	}
-	b.mu.Lock()
-	b.boiler = writer
-	b.mu.Unlock()
-}
-
-func (b *Builder) SetSystemConfigWriter(writer SystemConfigWriter) {
-	if b == nil {
-		return
-	}
-	b.mu.Lock()
-	b.system = writer
-	b.mu.Unlock()
-}
-
-func (b *Builder) SetAdmittedMutationSource(source byte) {
-	if b == nil {
-		return
-	}
-	b.mu.Lock()
-	b.mutationSource = source
-	b.mutationSourceAdmitted = source != 0
-	b.mu.Unlock()
-}
-
-func (b *Builder) ClearAdmittedMutationSource() {
-	if b == nil {
-		return
-	}
-	b.mu.Lock()
-	b.mutationSource = 0
-	b.mutationSourceAdmitted = false
-	b.mu.Unlock()
-}
-
-// SetAdmittedMutationSourceProvider installs the live request-time authority
-// used by GraphQL mutations. The builder's selected source remains separate so
-// source-selection state can survive a temporary driver withdrawal.
-func (b *Builder) SetAdmittedMutationSourceProvider(provider func() (byte, bool)) {
-	if b == nil {
-		return
-	}
-	b.mu.Lock()
-	b.mutationSourceProvider = provider
-	b.mu.Unlock()
-}
-
-func (b *Builder) admittedMutationSource() (byte, bool) {
-	if b == nil {
-		return 0, false
-	}
-	b.mu.RLock()
-	source := b.mutationSource
-	admitted := b.mutationSourceAdmitted
-	b.mu.RUnlock()
-	return source, admitted
-}
-
-func (b *Builder) AdmittedMutationSource() (byte, bool) {
-	return b.admittedMutationSource()
-}
-
-func (b *Builder) SetScheduleWriter(writer ScheduleWriter) {
-	if b == nil {
-		return
-	}
-	b.mu.Lock()
-	b.schedule = writer
-	b.mu.Unlock()
 }
 
 // SetSemanticSnapshotProvider supplies coherent, already public-safe SemReg captures.

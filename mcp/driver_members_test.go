@@ -68,6 +68,50 @@ func TestDriverMemberReadAndNativeCall(t *testing.T) {
 	}
 }
 
+func TestDriverToolsUseOpenListingCut(t *testing.T) {
+	runtime, _ := newSemanticGraphFixtureWithPorts(t, driverFixtureLifecycle{}, struct{ tree.OperationPort }{})
+	inventoryMust(t, runtime.Registry.Reserve(driver.Namespace{Owner: "synthetic", Key: "fixture"}, []driver.InstanceKey{"one"}))
+	bind, err := runtime.Registry.Bind("fixture", "one", 1)
+	inventoryMust(t, err)
+	s := graphFixtureServer(t, runtime)
+	root := bind.Root()
+	inventoryMust(t, bind.ReadMember(root, driver.MemberSpec{Local: "sample", Schema: "sample-text", Mode: "read", Scope: "fixture"}, func(context.Context) ([]byte, error) {
+		return []byte("sample"), nil
+	}))
+	calls := 0
+	inventoryMust(t, bind.Method(root, driver.MethodSpec{Local: "update", Schema: "sample-text", Scope: "fixture"}, func(context.Context, []byte) ([]byte, error) {
+		calls++
+		return []byte("readback"), nil
+	}))
+	list := map[string]any{"namespace": "fixture", "instance": "one", "node": root.ID, "page_size": 1}
+	var page driverMemberPage
+	inventoryMust(t, json.Unmarshal(callSemanticGraph(t, s, "driver_members_list", mustJSON(list), ""), &page))
+	if page.Cut == "" || page.Next == "" {
+		t.Fatalf("listing did not retain a cut: %+v", page)
+	}
+	member := driver.MemberKey{Namespace: "fixture", Instance: "one", Node: driver.NodeID(root.ID), Local: "sample"}
+	read := mustJSON(map[string]any{"cut": page.Cut, "key": member})
+	member.Local = "update"
+	call := mustJSON(map[string]any{"cut": page.Cut, "key": member})
+	var got driverMemberValue
+	inventoryMust(t, json.Unmarshal(callSemanticGraph(t, s, "driver_member_get", read, ""), &got))
+	if got.Value.Cut != page.Cut || string(got.Value.Encoded) != "sample" {
+		t.Fatalf("read value = %+v, want sample on %s", got.Value, page.Cut)
+	}
+	var outcome driverNativeOutcome
+	inventoryMust(t, json.Unmarshal(callSemanticGraph(t, s, "driver_method_call", call, ""), &outcome))
+	if calls != 1 || string(outcome.Native) != "readback" || outcome.Error != "" {
+		t.Fatalf("call result = %+v, sends = %d", outcome, calls)
+	}
+	list["cut"], list["page_token"] = page.Cut, page.Next
+	callSemanticGraph(t, s, "driver_members_list", mustJSON(list), "")
+	callSemanticGraph(t, s, "driver_member_get", read, "dangling_reference")
+	callSemanticGraph(t, s, "driver_method_call", call, "dangling_reference")
+	if calls != 1 {
+		t.Fatalf("released cut still dispatched a method: %d calls", calls)
+	}
+}
+
 type driverCallFixture struct {
 	tree.OperationPort
 	t               *testing.T
