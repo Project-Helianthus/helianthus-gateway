@@ -38,14 +38,19 @@ type gatewayPortalCatalogContributions struct {
 type driverPageInstance struct {
 	ref  life.Ref
 	rank int
+	// option marks an instance of the options. The runtime list names it by
+	// its key; it names a declared instance by a digest.
+	option bool
 	// epoch is the source epoch the instance publishes in.
 	epoch semreg.SourceEpochID
 }
 
 // unlabelledSiblingOf reports that other's key extends this instance's key by a
-// label.
+// label, both being instances of the options. Declared instances are
+// independent, also where one key extends the other by a dot.
 func (i driverPageInstance) unlabelledSiblingOf(other driverPageInstance) bool {
-	return i.ref.Driver == other.ref.Driver && strings.HasPrefix(string(other.ref.Instance), string(i.ref.Instance)+".")
+	label, extends := strings.CutPrefix(string(other.ref.Instance), string(i.ref.Instance)+".")
+	return i.option && other.option && i.ref.Driver == other.ref.Driver && extends && !strings.Contains(label, ".")
 }
 
 // driverPanel is one admitted driver page that shows a value of its instance.

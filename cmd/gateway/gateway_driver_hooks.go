@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"unicode/utf8"
 
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
@@ -126,6 +127,8 @@ type driverPage struct {
 	kind      driver.DriverKind
 	key       driver.InstanceKey
 	rank      int
+	// option marks an instance of the options.
+	option bool
 	// contributor is set where an instance of another driver has the same key.
 	contributor string
 	owner       *contributionv1.DriverGeneration
@@ -145,7 +148,7 @@ func (opened *gatewayHost) followDriverPages(ctx context.Context, contributions 
 			for _, factory := range factories {
 				describer, ok := factory.(driverPageDescriber)
 				if ok && slices.Contains(factory.Descriptor().Kinds, instance.Ref.Driver) {
-					pages[instance.Ref.ID()] = &driverPage{describer: describer, kind: instance.Ref.Driver, key: instance.Ref.Instance, rank: slices.Index(opened.configured, instance.Ref)}
+					pages[instance.Ref.ID()] = &driverPage{describer: describer, kind: instance.Ref.Driver, key: instance.Ref.Instance, rank: slices.Index(opened.configured, instance.Ref), option: opened.optionInstance(instance.Ref)}
 					break
 				}
 			}
@@ -154,12 +157,16 @@ func (opened *gatewayHost) followDriverPages(ctx context.Context, contributions 
 	// The description names its instance key as the contributor, and the
 	// registry holds one generation per contributor. The drivers choose their
 	// keys apart from each other, so a later instance of a used key contributes
-	// under its whole reference.
+	// under its whole reference, or under the digest of that reference where it
+	// exceeds the length of a contributor identifier.
 	keys := map[driver.InstanceKey]bool{}
 	for _, ref := range opened.configured {
 		if page := pages[ref.ID()]; page != nil {
 			if keys[page.key] {
 				page.contributor = string(ref.ID())
+				if utf8.RuneCountInString(page.contributor) > 128 {
+					page.contributor = string(declaredHostStatusID(ref))
+				}
 			}
 			keys[page.key] = true
 		}
@@ -223,6 +230,11 @@ func (opened *gatewayHost) followDriverPages(ctx context.Context, contributions 
 	return done
 }
 
+// optionInstance reports that the runtime list names ref by its instance key.
+func (opened *gatewayHost) optionInstance(ref life.Ref) bool {
+	return opened.declarations != nil && opened.declarations.refs[runtimecontrol.DriverID(ref.Instance)] == ref
+}
+
 // publishDriverPage publishes the description of one running instance with the
 // generation of that instance.
 func publishDriverPage(surface gatewayPortalSurface, page *driverPage, published map[string]uint64) (contributionv1.DriverGeneration, error) {
@@ -241,7 +253,7 @@ func publishDriverPage(surface gatewayPortalSurface, page *driverPage, published
 	owner := contributionv1.DriverGeneration{DriverID: id, Generation: max(published[id]+1, uint64(page.generation))}
 	published[id] = owner.Generation
 	// A catalog read that sees the manifest also sees its instance.
-	surface.contributions.rememberDriverPage(id, driverPageInstance{ref: life.Ref{Driver: page.kind, Instance: page.key}, rank: page.rank, epoch: semreg.SourceEpochID(page.epoch)})
+	surface.contributions.rememberDriverPage(id, driverPageInstance{ref: life.Ref{Driver: page.kind, Instance: page.key}, rank: page.rank, option: page.option, epoch: semreg.SourceEpochID(page.epoch)})
 	return owner, surface.Publish(owner, []contributionv1.Manifest{manifest})
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/catalogv1"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
@@ -467,12 +468,16 @@ func TestPortalRowOfASharedResourceContext(t *testing.T) {
 		dropped    []runtimecontrol.DriverID
 		// silent are configured and have no page.
 		silent []runtimecontrol.DriverID
+		// declared instances are listed by a digest and not by their key.
+		declared bool
 	}{
 		"first configured":           {configured: []runtimecontrol.DriverID{west, east}, row: west, dropped: []runtimecontrol.DriverID{east}},
 		"other order":                {configured: []runtimecontrol.DriverID{east, west}, row: east, dropped: []runtimecontrol.DriverID{west}},
 		"unlabelled before labelled": {configured: []runtimecontrol.DriverID{east, managedChargerID}, row: managedChargerID, dropped: []runtimecontrol.DriverID{east}},
 		"labelled keep their order": {configured: []runtimecontrol.DriverID{managedChargerID, longer, shorter}, row: longer,
 			dropped: []runtimecontrol.DriverID{shorter}, silent: []runtimecontrol.DriverID{managedChargerID}},
+		"independent dotted keys keep their order": {configured: []runtimecontrol.DriverID{"inverter-a.east", "inverter-a"}, row: "inverter-a.east",
+			dropped: []runtimecontrol.DriverID{"inverter-a"}, declared: true},
 		"a sibling without a row lends no place": {configured: []runtimecontrol.DriverID{east, roof, managedChargerID, west}, row: roof,
 			dropped: []runtimecontrol.DriverID{west}, silent: []runtimecontrol.DriverID{east, managedChargerID}},
 	} {
@@ -485,7 +490,17 @@ func TestPortalRowOfASharedResourceContext(t *testing.T) {
 			for _, id := range tc.silent {
 				pages[driver.InstanceKey(id)] = describedPage{err: errors.New("this instance has no Portal description")}
 			}
-			contributions, stop := followedChargers(t, pages, tc.configured...)
+			var records []gatewayHostInstance
+			for _, id := range tc.configured {
+				record := gatewayHostInstance{Kind: managedHostKind(), Instance: string(id), Enabled: true, statusID: id}
+				if tc.declared {
+					record.statusID = declaredHostStatusID(hostInstanceRef(record))
+				}
+				records = append(records, record)
+			}
+			drivers := &scriptedDrivers{}
+			bindings := scriptedRecordBindings(t, drivers, records)
+			contributions, stop := followedPages(t, bindings.host, describingDrivers{drivers, pages})
 			source := newGatewayPortalCatalogSource(contributions).(*gatewayPortalCatalogSource)
 			var rows []catalogv1.Resource
 			m06Wait(t, func() bool {
@@ -584,9 +599,20 @@ func (secondKindDrivers) Plan(config driver.Config) ([]driver.InstancePlan, erro
 }
 
 // TestPortalPagesOfTwoDriversUnderOneKey: two drivers may use one instance key.
-// Both pages stay, the second under its driver and key together.
+// Both pages stay, the second under its driver and key together, or under their
+// digest where the two exceed the length of a contributor identifier.
 func TestPortalPagesOfTwoDriversUnderOneKey(t *testing.T) {
-	const key = runtimecontrol.DriverID("primary")
+	t.Run("short key", func(t *testing.T) {
+		testPortalPagesUnderOneKey(t, "primary", func(ref life.Ref) string { return string(ref.ID()) })
+	})
+	t.Run("longest key", func(t *testing.T) {
+		testPortalPagesUnderOneKey(t, runtimecontrol.DriverID(strings.Repeat("k", 128)),
+			func(ref life.Ref) string { return string(declaredHostStatusID(ref)) })
+	})
+}
+
+func testPortalPagesUnderOneKey(t *testing.T, key runtimecontrol.DriverID, qualified func(life.Ref) string) {
+	t.Helper()
 	page := contributedBy(t, recordedDriverPageDocument(t, managedChargerID), key)
 	pages := map[driver.InstanceKey]describedPage{driver.InstanceKey(key): {document: page}}
 	first, second := &scriptedDrivers{}, &scriptedDrivers{silent: map[runtimecontrol.DriverID]bool{key: true}}
@@ -602,7 +628,7 @@ func TestPortalPagesOfTwoDriversUnderOneKey(t *testing.T) {
 	}
 	logged := capturePageLog(t)
 	contributions, stop := followedPages(t, host, factories...)
-	want := []string{string(hostInstanceRef(records[1]).ID()), string(key)}
+	want := []string{qualified(hostInstanceRef(records[1])), string(key)}
 	slices.Sort(want)
 	contributors := func() []string {
 		var ids []string
