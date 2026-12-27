@@ -38,8 +38,6 @@ type managedSidecars struct {
 	hostInstances []gatewayHostInstance
 	// endpoints names the configured TCP records of the host.
 	endpoints []runtimecontrol.DriverID
-	// late names the host records whose failed start is retried.
-	late []runtimecontrol.DriverID
 }
 
 type managedSidecar struct {
@@ -107,9 +105,10 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 	descriptors := gatewayManagedSidecarDescriptorsFor(listed)
 	// Snapshot host enablement before the portal record narrows eligibility.
 	hostInstances := hostInstancesFromDescriptors(descriptors)
-	primaryApplication := portalConfig.application(primaryHeatingDriverID, true)
+	// Without an adapter address the host enables no heating instance.
+	primaryApplication := portalConfig.application(primaryHeatingDriverID, !cfg.HeatingAdapterUnset)
 	if heatingFactory() != nil {
-		_, _ = portalConfig.configure(primaryHeatingDriverID, true)
+		_, _ = portalConfig.configure(primaryHeatingDriverID, !cfg.HeatingAdapterUnset)
 		instance := heatingHostInstance(cfg, primaryApplication.enabled && !primaryApplication.withheld)
 		instance.withheld = primaryApplication.withheld
 		hostInstances = append(hostInstances, instance)
@@ -188,9 +187,6 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 		}
 		if slices.Contains(composed.endpoints, instance.statusID) {
 			result.endpoints = append(result.endpoints, instance.statusID)
-		}
-		if instance.statusID != managedChargerID {
-			result.late = append(result.late, instance.statusID)
 		}
 	}
 	// Register fixed identities before the refused ones. A refusal withholds
@@ -294,15 +290,6 @@ func (sidecars *managedSidecars) portalWithheld() map[runtimecontrol.DriverID]er
 		}
 	}
 	return withheld
-}
-
-// lateStarts names the host records whose failed start is retried: an endpoint
-// that comes up after the gateway is still reached.
-func (sidecars *managedSidecars) lateStarts() []runtimecontrol.DriverID {
-	if sidecars == nil {
-		return nil
-	}
-	return sidecars.late
 }
 
 func (sidecars *managedSidecars) driverConfigs() []drivermanager.DriverConfig {

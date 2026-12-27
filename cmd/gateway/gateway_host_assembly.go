@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/portalconfig"
@@ -40,6 +41,9 @@ type gatewayHostInstance struct {
 	// asset is the configured asset of an option block. The host publishes the
 	// instance under it.
 	asset string
+	// addressUnset marks an instance that is not enabled because no adapter
+	// address is set.
+	addressUnset bool
 }
 
 // gatewayHost is the process's SemReg host.
@@ -55,14 +59,16 @@ type gatewayHost struct {
 type transportMetricsSource interface{ TransportMetrics() string }
 
 type declaredInstanceSnapshots struct {
-	refs       map[runtimecontrol.DriverID]life.Ref
-	assets     instanceAssets
-	withheld   map[life.Ref]bool
-	snapshot   func(life.Ref) (life.Status, error)
-	watch      func() (life.Catalog, <-chan struct{})
-	setDesired func(context.Context, life.Ref, life.Method, life.DesiredRevision) (life.DesiredView, error)
-	unmatched  []string
-	primary    *driverInstanceView
+	refs     map[runtimecontrol.DriverID]life.Ref
+	assets   instanceAssets
+	withheld map[life.Ref]bool
+	// addressUnset names the instances without an adapter address.
+	addressUnset map[life.Ref]bool
+	snapshot     func(life.Ref) (life.Status, error)
+	watch        func() (life.Catalog, <-chan struct{})
+	setDesired   func(context.Context, life.Ref, life.Method, life.DesiredRevision) (life.DesiredView, error)
+	unmatched    []string
+	primary      *driverInstanceView
 	// transports are the factories that count native transport events.
 	transports []transportMetricsSource
 }
@@ -123,6 +129,11 @@ func (d *declaredInstanceSnapshots) projectStatus(id runtimecontrol.DriverID, re
 		out.ObservedState = drivermanager.ObservedFailed
 		out.Reason = drivermanager.ReasonConfigInvalid
 	}
+	// An instance without an address was never started, whatever else holds.
+	if d.addressUnset[ref] {
+		out.ObservedState = drivermanager.ObservedDisabled
+		out.Reason = reasonAddressNotSet
+	}
 	return out
 }
 
@@ -145,10 +156,16 @@ func hostInstancesFromDescriptors(descriptors []runtimecontrol.Descriptor) []gat
 	return instances
 }
 
+// gatewayStartupBudget is the time one start may take. A driver reads its device
+// once inside the start, at the request rhythm that device needs, and the
+// slowest supported rhythm takes about five minutes for each unit behind one
+// endpoint. The host default of 30 seconds ends such a start as failed.
+const gatewayStartupBudget = 30 * time.Minute
+
 func gatewayHostConfig(statePath string, instances []gatewayHostInstance) host.Config {
 	// 4096 is the largest retained reservation the semantic kernel contract
 	// admits for one asset, so the gateway adds no limit of its own.
-	cfg := host.Config{StateDir: gatewayRuntimeStateDir(statePath), RetainedObservationCapacity: 4096}
+	cfg := host.Config{StateDir: gatewayRuntimeStateDir(statePath), RetainedObservationCapacity: 4096, StartupBudget: gatewayStartupBudget}
 	for _, instance := range instances {
 		key := instance.Instance
 		if key == "" {
@@ -277,6 +294,7 @@ func openGatewayHostWithRestore(ctx context.Context, statePath string, instances
 	opened := &gatewayHost{site: site, stateDir: cfg.StateDir}
 	refs := make(map[runtimecontrol.DriverID]life.Ref)
 	withheld := make(map[life.Ref]bool)
+	addressUnset := make(map[life.Ref]bool)
 	for _, instance := range instances {
 		if instance.statusID != "" {
 			ref := hostInstanceRef(instance)
@@ -284,12 +302,16 @@ func openGatewayHostWithRestore(ctx context.Context, statePath string, instances
 			if instance.withheld {
 				withheld[ref] = true
 			}
+			if instance.addressUnset {
+				addressUnset[ref] = true
+			}
 		}
 	}
 	if len(refs) != 0 {
 		opened.declarations = &declaredInstanceSnapshots{
 			refs: refs, assets: configuredInstanceAssets(instances), withheld: withheld, snapshot: site.Snapshot, watch: site.WatchLifecycleCatalog,
-			setDesired: site.SetDesired, unmatched: site.Unmatched(),
+			addressUnset: addressUnset,
+			setDesired:   site.SetDesired, unmatched: site.Unmatched(),
 		}
 		for _, factory := range factories {
 			if source, ok := factory.(transportMetricsSource); ok {

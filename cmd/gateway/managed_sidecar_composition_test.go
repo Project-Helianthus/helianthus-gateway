@@ -544,7 +544,7 @@ func TestM06FailedHostStartThenShutdownKeepsSiblingsRunning(t *testing.T) {
 		cfg.ModbusTCPConfig = ebusgateway.ModbusTCPConfig{Enabled: true, Endpoint: "tcp://" + offline, DialTimeout: time.Second}
 	}})
 	h08AwaitStates(t, process, map[runtimecontrol.DriverID]drivermanager.ObservedState{
-		managedSunSpecID: drivermanager.ObservedFailed, managedGrowattID: drivermanager.ObservedRunning,
+		managedSunSpecID: drivermanager.ObservedBackoff, managedGrowattID: drivermanager.ObservedRunning,
 	})
 	for id, sibling := range siblings {
 		if !sibling.running.Load() || sibling.stops.Load() != 0 {

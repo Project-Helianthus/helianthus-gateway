@@ -62,8 +62,8 @@ and public-safe evidence references.
 | Pending prerequisite | Owner and reference | Result | Evidence grade |
 |---|---|---|---|
 | Frozen INT-16 candidate and complete M44 association | Add-on candidate owner; [M44][m44], [release Project][project] | Not run | Unknown |
-| INT-12 eeBUS output-binding acceptance; public contract page not found | Gateway integration owner with native eeBUS owners; [release Project][project], [participation owner][eebus-owner] must supply accepted criteria | Not run | Unknown |
-| INT-13 Matter output-binding acceptance | Gateway binding owner; [projection contract](../architecture/matter-output-binding-v1.md), [native binding owner][matter-owner] | Not run | Unknown |
+| INT-12 eeBUS output-binding acceptance | Gateway integration owner with native eeBUS owners; [installation-type steps][installation-types], [participation owner][eebus-owner] | Not run | Unknown |
+| INT-13 Matter output-binding acceptance | Gateway binding owner; [installation-type steps][installation-types], [native binding owner][matter-owner] | Not run | Unknown |
 | Explorer Pi operator procedure not found | Public procedure owner undefined; [Explorer repository][explorer-repo] / [offline card][explorer] require owner assignment | Not run | Unknown |
 | HA/Ingress physical checks and implementation procedure | Add-on and gateway Portal owners; [offline checklist][ha]; Portal scope in [#1099][issue-1099] and the [release Project][project] | Not run | Unknown |
 | ESERA passive capture remains pending | FOLLOWUP-01 owners; [K05 worksheet][k05] and its parent links | Not run | Unknown |
@@ -96,10 +96,11 @@ not prevent finishing this handoff; they remain visible for operator readiness.
    LEGACY P/N criteria and mux disposition; record each named row below. Reuse
    shared transport observations only with traceable scope, never by implication.
 5. **Consumers and outputs:** collect HA/Ingress, Explorer Pi and output-binding
-   evidence under their owners' accepted procedures. Cover normal and degraded
-   behavior, restart/reconnect, freshness, identity, indeterminate outcomes and
-   recovery for each claimed family/profile/firmware and operation. A missing
-   device remains an acceptance blocker.
+   evidence under their owners' accepted procedures. Use the
+   [installation-type run sheet][installation-types] for INT-12 and INT-13.
+   Cover normal and degraded behavior, restart/reconnect, freshness, identity,
+   indeterminate outcomes and recovery for each claimed family/profile/firmware
+   and operation. A missing device remains an acceptance blocker.
 6. **Exit review:** verify cleanup and restored intended state; reconcile every
    result to the same association, record omissions and stop reasons, and return
    unresolved work to #1099 and owning contracts. INT-21 remains pending until
@@ -241,8 +242,8 @@ positive/negative, live-observable and transport obligations without inventing I
 | HA/Ingress trust | [HA checklist][ha]: denied untrusted/direct access and spoofed headers; selective publication independently checked | Not run | Unknown | Unassessed | Unassessed |
 | HA/Ingress lifecycle and identity | [HA checklist][ha], [smoke runbook][smoke]: onboarding, restart/update, preserved configuration/instance identity, fresh defaults and consumer compatibility | Not run | Unknown | Unassessed | Unassessed |
 | Explorer Pi | [Offline card][explorer] is fixture/build evidence only; Pi procedure pending owner assignment | Not run | Unknown | Unassessed | Unassessed |
-| INT-12 eeBUS output binding | [Release Project][project] and [native participation owner][eebus-owner]; accepted contract/procedure pending | Not run | Unknown | Unassessed | Unassessed |
-| INT-13 Matter output binding | [Projection contract](../architecture/matter-output-binding-v1.md) plus [native binding owner][matter-owner]; projection alone supplies no runtime or fabric evidence | Not run | Unknown | Unassessed | Unassessed |
+| INT-12 eeBUS output binding | [Installation-type run sheet][installation-types] and [native participation owner][eebus-owner]; inspect each applicable peer or empty output | Not run | Unknown | Unassessed | Unassessed |
+| INT-13 Matter output binding | [Installation-type run sheet][installation-types] and [native binding owner][matter-owner]; inspect the running bridge and record mapping gaps | Not run | Unknown | Unassessed | Unassessed |
 | Prior RTU evidence applicability | [R01 upstream PR][rtu], [J19 gateway PR][rtu-pin]; historical evidence only, no repeated hardware session scheduled | Not run | Unknown | Unassessed | Unassessed |
 
 The Huawei Modbus TCP rows below cover each gateway family of the
@@ -627,3 +628,5 @@ gates are withheld-only, so no storage or meter fact is published, and the
 instance status names both explicit native losses. These fixtures establish
 this bounded software chain only, not family support, physical qualification or
 hardware acceptance. Every physical row above remains **Not run**.
+
+[installation-types]: installation-types-run-sheet.md

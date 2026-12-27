@@ -193,7 +193,7 @@ func TestDriversHostPlanRefusalsAndUnmatched(t *testing.T) {
 	refused := readHostDeclarations(t, "refused.json")
 	_, fs := parseGatewayFlagSet(t, "-host-instances="+string(refused))
 	declarations := declaredHostInstances(fs)
-	reasons := []string{"persistent current", "configuration object", "belongs to the transport operand", "select one configured"}
+	reasons := []string{"configuration object", "belongs to the transport operand", "select one configured"}
 	if len(declarations) != len(reasons) {
 		t.Fatalf("got %d declared refusals, want %d", len(declarations), len(reasons))
 	}

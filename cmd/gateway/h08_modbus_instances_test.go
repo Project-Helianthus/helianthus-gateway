@@ -167,7 +167,6 @@ func h08RenderComposition(t *testing.T, cfg ebusgateway.Config) string {
 	for _, record := range h08HostRecords(sidecars) {
 		fmt.Fprintf(&b, "host %s status=%s enabled=%t transport=%s options=%s\n", record.Instance, record.statusID, record.Enabled, record.Transport, record.Options)
 	}
-	fmt.Fprintf(&b, "retried %v\n", sidecars.lateStarts())
 	return strings.ReplaceAll(b.String(), rctlGUID, "<guid>")
 }
 
@@ -185,12 +184,10 @@ func TestH08V1CompositionIsGoldenEquivalent(t *testing.T) {
 		"enabled": {enabled, battery + `registered ebus.primary
 registered growatt.bms.rs485
 host modbus.sunspec status=modbus.sunspec enabled=true transport={"endpoint":"tcp://192.0.2.40:502","dial_timeout":3000000000} options={"label":"default","family":"sunspec"}
-retried [modbus.sunspec]
 `},
 		"disabled": {ebusgateway.DefaultConfig(), "descriptor modbus.sunspec southbound disabled sources=[modbus.sunspec:<guid>] native=" + listed + battery + `registered ebus.primary
 registered growatt.bms.rs485
 registered modbus.sunspec
-retried []
 `},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -316,13 +313,7 @@ func TestH08UnloadedPortalRecordWithholdsEveryInstance(t *testing.T) {
 				}
 			}
 			if !tc.withheld {
-				if ids := sidecars.lateStarts(); !slices.Equal(ids, []runtimecontrol.DriverID{issue1432ID, issue1432Roof, yard, battery}) {
-					t.Fatalf("retried %v", ids)
-				}
 				return
-			}
-			if ids := sidecars.lateStarts(); len(ids) != 0 {
-				t.Fatalf("withheld instances are retried: %v", ids)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), rctlBound)
 			defer cancel()
@@ -372,7 +363,7 @@ func TestH08DialFailureOnOneInstanceLeavesTheOtherRunning(t *testing.T) {
 		)
 	}})
 	h08AwaitStates(t, process, map[runtimecontrol.DriverID]drivermanager.ObservedState{
-		managedSunSpecID:       drivermanager.ObservedFailed,
+		managedSunSpecID:       drivermanager.ObservedBackoff,
 		"modbus.sunspec.roof":  drivermanager.ObservedRunning,
 		managedGrowattID:       drivermanager.ObservedRunning,
 		primaryHeatingDriverID: drivermanager.ObservedRunning,
@@ -397,7 +388,7 @@ func TestH08DialFailureOnOneInstanceLeavesTheOtherRunning(t *testing.T) {
 	for _, d := range wire.Drivers {
 		listed[d.DriverID] = d
 	}
-	if len(wire.Drivers) != 6 || listed["modbus.sunspec"].ObservedState != "FAILED" || listed["modbus.sunspec.roof"].ObservedState != "RUNNING" {
+	if len(wire.Drivers) != 6 || listed["modbus.sunspec"].ObservedState != "BACKOFF" || listed["modbus.sunspec.roof"].ObservedState != "RUNNING" {
 		t.Fatalf("MCP list = %+v", wire.Drivers)
 	}
 	process.stop()
@@ -491,14 +482,13 @@ func TestH08TransportStatusAggregatesEveryInstance(t *testing.T) {
 	if status := modbusRuntimeTransportStatus(cfg.ModbusTCPConfig, bindings.modbusTCPStarted()); status.State != ebusgateway.TransportRuntimeStateDegraded {
 		t.Fatalf("aggregate with a failed instance = %+v", status)
 	}
+	// The host retries the failed start of the driver on the driver's times.
 	h08ServePeer(t, second)
-	retry := startModbusStartRetry(bindings.declarations(), bindings.sidecars.lateStarts(), modbusStartRetryPolicy{Initial: 20 * time.Millisecond, Max: 40 * time.Millisecond})
-	defer retry.Close()
 	m06Wait(t, bindings.modbusTCPStarted)
 }
 
 // h08OpenBindings opens the composed host of cfg and waits until every record
-// reached its first outcome. mutate may add operands an installation declares.
+// reached its first outcome: running, failed, or waiting to retry a start. mutate may add operands an installation declares.
 func h08OpenBindings(t *testing.T, cfg ebusgateway.Config, mutate func(*gatewayHostInstance)) (*managedSidecarBindings, *gatewayPortalCatalogContributions) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 6*rctlBound)
@@ -531,7 +521,7 @@ func h08OpenBindings(t *testing.T, cfg ebusgateway.Config, mutate func(*gatewayH
 	m06Wait(t, func() bool {
 		for _, record := range records {
 			state := bindings.declarations().status(record.statusID, hostInstanceRef(record), 0).ObservedState
-			if state != drivermanager.ObservedRunning && state != drivermanager.ObservedFailed {
+			if state != drivermanager.ObservedRunning && state != drivermanager.ObservedFailed && state != drivermanager.ObservedBackoff {
 				return false
 			}
 		}

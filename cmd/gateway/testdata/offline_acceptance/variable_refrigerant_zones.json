@@ -1,0 +1,574 @@
+{
+  "cache_age_ns": 30000000000,
+  "namespace": "canbusreg",
+  "source": {
+    "protocol_id": "protocol.can",
+    "profile_id": "gree-vrf-can"
+  },
+  "frame_evidence_kind": "evidence.can.frame",
+  "primary": {
+    "kind": "canbusreg",
+    "instance": "zones-a",
+    "transport": {
+      "interface": "zones-a"
+    },
+    "options": {
+      "profile": "gree-vrf-can",
+      "cache_age": 30000000000,
+      "units": [
+        {
+          "anchor": "room-unit",
+          "unit": 32,
+          "zones": [
+            {
+              "zone": "supply-room",
+              "basis": "supply",
+              "priority": 1
+            }
+          ],
+          "wired_remote_humidity_zone": {
+            "zone": "remote-room",
+            "basis": "remote-mount",
+            "priority": 4
+          }
+        },
+        {
+          "anchor": "second-unit",
+          "unit": 33
+        },
+        {
+          "anchor": "module-a",
+          "unit": 8,
+          "refrigerant_circuit": {
+            "circuit": "declared-loop",
+            "basis": "installer",
+            "priority": 1
+          }
+        },
+        {
+          "anchor": "module-b",
+          "unit": 9
+        }
+      ]
+    }
+  },
+  "sibling": {
+    "kind": "canbusreg",
+    "instance": "zones-b",
+    "transport": {
+      "interface": "zones-b"
+    },
+    "options": {
+      "profile": "gree-vrf-can",
+      "cache_age": 30000000000,
+      "units": [
+        {
+          "anchor": "room-unit",
+          "unit": 32,
+          "zones": [
+            {
+              "zone": "supply-room",
+              "basis": "supply",
+              "priority": 1
+            }
+          ],
+          "wired_remote_humidity_zone": {
+            "zone": "remote-room",
+            "basis": "remote-mount",
+            "priority": 4
+          }
+        }
+      ]
+    }
+  },
+  "flag_held": {
+    "kind": "canbusreg",
+    "instance": "gree-vrf-can",
+    "transport": {
+      "interface": "zones-a"
+    },
+    "options": {
+      "profile": "gree-vrf-can",
+      "cache_age": 30000000000,
+      "units": [
+        {
+          "anchor": "room-unit",
+          "unit": 32,
+          "zones": [
+            {
+              "zone": "supply-room",
+              "basis": "supply",
+              "priority": 1
+            }
+          ],
+          "wired_remote_humidity_zone": {
+            "zone": "remote-room",
+            "basis": "remote-mount",
+            "priority": 4
+          }
+        },
+        {
+          "anchor": "second-unit",
+          "unit": 33
+        },
+        {
+          "anchor": "module-a",
+          "unit": 8,
+          "refrigerant_circuit": {
+            "circuit": "declared-loop",
+            "basis": "installer",
+            "priority": 1
+          }
+        },
+        {
+          "anchor": "module-b",
+          "unit": 9
+        }
+      ]
+    }
+  },
+  "duplicate": {
+    "kind": "canbusreg",
+    "instance": "gree-vrf-can",
+    "transport": {
+      "interface": "zones-dup"
+    },
+    "options": {
+      "profile": "gree-vrf-can",
+      "cache_age": 30000000000,
+      "units": [
+        {
+          "anchor": "room-unit",
+          "unit": 32,
+          "zones": [
+            {
+              "zone": "supply-room",
+              "basis": "supply",
+              "priority": 1
+            }
+          ],
+          "wired_remote_humidity_zone": {
+            "zone": "remote-room",
+            "basis": "remote-mount",
+            "priority": 4
+          }
+        }
+      ]
+    }
+  },
+  "coordinate_conflict": {
+    "kind": "canbusreg",
+    "instance": "zones-c",
+    "transport": {
+      "interface": "zones-clash"
+    },
+    "options": {
+      "profile": "gree-vrf-can",
+      "cache_age": 30000000000,
+      "units": [
+        {
+          "anchor": "room-unit",
+          "unit": 32,
+          "zones": [
+            {
+              "zone": "supply-room",
+              "basis": "supply",
+              "priority": 1
+            }
+          ],
+          "wired_remote_humidity_zone": {
+            "zone": "remote-room",
+            "basis": "remote-mount",
+            "priority": 4
+          }
+        },
+        {
+          "anchor": "other-unit",
+          "unit": 32
+        }
+      ]
+    }
+  },
+  "duplicate_refusal": "the kind and instance pair is already configured",
+  "coordinate_refusal": "claim the same coordinate",
+  "send_refusal": "command sends nothing",
+  "command_groups": [
+    "clock",
+    "property",
+    "setting",
+    "time"
+  ],
+  "records": {
+    "identity_room": "10d0ff9e030000000440600000000000",
+    "identity_second": "90d0ff9e030000000441600000000000",
+    "identity_module_a": "10c4ff9e030000000430600000000000",
+    "identity_module_b": "90c4ff9e030000000430600000000000",
+    "air": "20d0ff9e02000000007b000000000000",
+    "wired_humidity": "20d0ff9e020000001893000000000000",
+    "terminal_bits": "1fd0ff9e020000000011000000000000",
+    "mode": "21d0ff9e020000000001000000000000",
+    "terminal_fault": "1ed0ff9e020000000000000000000000",
+    "second_humidity": "a0d0ff9e0200000018b5000000000000",
+    "module_capacity": "31c4ff9e030000008501000000000000",
+    "module_a_pressure": "31c4ff9e0300000091c4090000000000",
+    "module_b_pressure": "b1c4ff9e0300000091280a0000000000",
+    "unconfigured_unit": "20d4ff9e0200000018aa000000000000",
+    "truncated": "010203",
+    "air_successor": "20d0ff9e02000000007d000000000000",
+    "wired_humidity_successor": "20d0ff9e0200000018a3000000000000",
+    "terminal_bits_successor": "1fd0ff9e020000000001000000000000",
+    "mode_successor": "21d0ff9e020000000002000000000000",
+    "module_a_pressure_successor": "31c4ff9e03000000918c0a0000000000",
+    "wired_humidity_late": "20d0ff9e0200000018aa000000000000",
+    "air_sibling": "20d0ff9e020000000077000000000000",
+    "wired_humidity_sibling": "20d0ff9e020000001887000000000000",
+    "air_sibling_next": "20d0ff9e020000000078000000000000"
+  },
+  "publication": [
+    "identity_room",
+    "identity_second",
+    "identity_module_a",
+    "identity_module_b",
+    "air",
+    "wired_humidity",
+    "terminal_bits",
+    "mode",
+    "terminal_fault",
+    "second_humidity",
+    "module_capacity",
+    "module_a_pressure",
+    "module_b_pressure",
+    "unconfigured_unit",
+    "truncated"
+  ],
+  "successor": [
+    "identity_room",
+    "identity_module_a",
+    "air_successor",
+    "wired_humidity_successor",
+    "terminal_bits_successor",
+    "mode_successor",
+    "terminal_fault",
+    "module_capacity",
+    "module_a_pressure_successor"
+  ],
+  "sibling_publication": [
+    "identity_room",
+    "air_sibling",
+    "wired_humidity_sibling"
+  ],
+  "sibling_next": "air_sibling_next",
+  "late": "wired_humidity_late",
+  "resources": [
+    {
+      "id": "can/zones-a/gree-equipment/module-a",
+      "kind": "resource.heat_generator",
+      "slot": "module-a"
+    },
+    {
+      "id": "can/zones-a/gree-equipment/module-b",
+      "kind": "resource.heat_generator",
+      "slot": "module-b"
+    },
+    {
+      "id": "can/zones-a/gree-equipment/room-unit",
+      "kind": "resource.terminal_unit",
+      "slot": "room-unit"
+    },
+    {
+      "id": "can/zones-a/gree-equipment/second-unit",
+      "kind": "resource.terminal_unit",
+      "slot": "second-unit"
+    },
+    {
+      "id": "can/zones-a/refrigerant-circuit/declared-loop",
+      "kind": "resource.refrigerant_circuit",
+      "slot": "declared-loop"
+    },
+    {
+      "id": "can/zones-a/thermal-system/remote-room",
+      "kind": "resource.zone",
+      "slot": "remote-room"
+    },
+    {
+      "id": "can/zones-a/thermal-system/supply-room",
+      "kind": "resource.zone",
+      "slot": "supply-room"
+    }
+  ],
+  "relations": [
+    {
+      "from": "can/zones-a/gree-equipment/room-unit",
+      "to": "can/zones-a/thermal-system/supply-room"
+    }
+  ],
+  "facts": [
+    {
+      "fact": "thermal.measurement.air_temperature",
+      "dimension": "thermal.dimension.zone",
+      "subject": "can/zones-a/thermal-system/supply-room",
+      "coefficient": "29615",
+      "exponent": -2,
+      "unit": "unit.kelvin",
+      "origin": "native_observation",
+      "record": "air"
+    },
+    {
+      "fact": "thermal.measurement.humidity",
+      "dimension": "thermal.dimension.zone",
+      "subject": "can/zones-a/thermal-system/remote-room",
+      "coefficient": "47",
+      "exponent": -2,
+      "unit": "unit.ratio",
+      "origin": "declared",
+      "record": "wired_humidity"
+    },
+    {
+      "fact": "thermal.mode.terminal_unit",
+      "dimension": "thermal.dimension.terminal_unit",
+      "subject": "can/zones-a/gree-equipment/room-unit",
+      "symbol": "thermal.mode.terminal_unit.cool",
+      "origin": "native_observation",
+      "record": "mode"
+    },
+    {
+      "fact": "thermal.status.terminal_unit_operation",
+      "dimension": "thermal.dimension.terminal_unit",
+      "subject": "can/zones-a/gree-equipment/room-unit",
+      "symbol": "thermal.status.terminal_unit_operation.active",
+      "origin": "native_observation",
+      "record": "terminal_bits"
+    },
+    {
+      "fact": "thermal.status.terminal_unit_fault",
+      "dimension": "thermal.dimension.terminal_unit",
+      "subject": "can/zones-a/gree-equipment/room-unit",
+      "symbol": "thermal.status.terminal_unit_fault.clear",
+      "origin": "native_observation",
+      "record": "terminal_fault"
+    },
+    {
+      "fact": "thermal.status.heat_generator_operation",
+      "dimension": "thermal.dimension.heat_generator",
+      "subject": "can/zones-a/gree-equipment/module-a",
+      "symbol": "thermal.status.heat_generator_operation.active",
+      "origin": "declared",
+      "record": "module_capacity"
+    },
+    {
+      "fact": "thermal.measurement.refrigerant_high_side_pressure",
+      "dimension": "thermal.dimension.refrigerant_circuit",
+      "subject": "can/zones-a/refrigerant-circuit/declared-loop",
+      "coefficient": "25",
+      "exponent": 5,
+      "unit": "unit.pascal",
+      "origin": "native_observation",
+      "record": "module_a_pressure"
+    }
+  ],
+  "successor_facts": [
+    {
+      "fact": "thermal.measurement.air_temperature",
+      "dimension": "thermal.dimension.zone",
+      "subject": "can/zones-a/thermal-system/supply-room",
+      "coefficient": "29815",
+      "exponent": -2,
+      "unit": "unit.kelvin",
+      "origin": "native_observation",
+      "record": "air_successor"
+    },
+    {
+      "fact": "thermal.measurement.humidity",
+      "dimension": "thermal.dimension.zone",
+      "subject": "can/zones-a/thermal-system/remote-room",
+      "coefficient": "63",
+      "exponent": -2,
+      "unit": "unit.ratio",
+      "origin": "declared",
+      "record": "wired_humidity_successor"
+    },
+    {
+      "fact": "thermal.mode.terminal_unit",
+      "dimension": "thermal.dimension.terminal_unit",
+      "subject": "can/zones-a/gree-equipment/room-unit",
+      "symbol": "thermal.mode.terminal_unit.dry",
+      "origin": "native_observation",
+      "record": "mode_successor"
+    },
+    {
+      "fact": "thermal.status.terminal_unit_operation",
+      "dimension": "thermal.dimension.terminal_unit",
+      "subject": "can/zones-a/gree-equipment/room-unit",
+      "symbol": "thermal.status.terminal_unit_operation.idle",
+      "origin": "native_observation",
+      "record": "terminal_bits_successor"
+    },
+    {
+      "fact": "thermal.status.terminal_unit_fault",
+      "dimension": "thermal.dimension.terminal_unit",
+      "subject": "can/zones-a/gree-equipment/room-unit",
+      "symbol": "thermal.status.terminal_unit_fault.clear",
+      "origin": "native_observation",
+      "record": "terminal_fault"
+    },
+    {
+      "fact": "thermal.status.heat_generator_operation",
+      "dimension": "thermal.dimension.heat_generator",
+      "subject": "can/zones-a/gree-equipment/module-a",
+      "symbol": "thermal.status.heat_generator_operation.active",
+      "origin": "declared",
+      "record": "module_capacity"
+    },
+    {
+      "fact": "thermal.measurement.refrigerant_high_side_pressure",
+      "dimension": "thermal.dimension.refrigerant_circuit",
+      "subject": "can/zones-a/refrigerant-circuit/declared-loop",
+      "coefficient": "27",
+      "exponent": 5,
+      "unit": "unit.pascal",
+      "origin": "native_observation",
+      "record": "module_a_pressure_successor"
+    }
+  ],
+  "sibling_facts": [
+    {
+      "fact": "thermal.measurement.air_temperature",
+      "dimension": "thermal.dimension.zone",
+      "subject": "can/zones-b/thermal-system/supply-room",
+      "coefficient": "29215",
+      "exponent": -2,
+      "unit": "unit.kelvin",
+      "origin": "native_observation",
+      "record": "air_sibling"
+    },
+    {
+      "fact": "thermal.measurement.humidity",
+      "dimension": "thermal.dimension.zone",
+      "subject": "can/zones-b/thermal-system/remote-room",
+      "coefficient": "35",
+      "exponent": -2,
+      "unit": "unit.ratio",
+      "origin": "declared",
+      "record": "wired_humidity_sibling"
+    }
+  ],
+  "sibling_next_facts": [
+    {
+      "fact": "thermal.measurement.air_temperature",
+      "dimension": "thermal.dimension.zone",
+      "subject": "can/zones-b/thermal-system/supply-room",
+      "coefficient": "29315",
+      "exponent": -2,
+      "unit": "unit.kelvin",
+      "origin": "native_observation",
+      "record": "air_sibling_next"
+    },
+    {
+      "fact": "thermal.measurement.humidity",
+      "dimension": "thermal.dimension.zone",
+      "subject": "can/zones-b/thermal-system/remote-room",
+      "coefficient": "35",
+      "exponent": -2,
+      "unit": "unit.ratio",
+      "origin": "declared",
+      "record": "wired_humidity_sibling"
+    }
+  ],
+  "points": [
+    {
+      "local": "point.data.20.20.0000.byte",
+      "device_class": "indoor",
+      "raw": [
+        123
+      ],
+      "value": "23",
+      "unit": "℃",
+      "enumeration": "",
+      "record": "air"
+    },
+    {
+      "local": "point.data.20.20.0018.byte",
+      "device_class": "indoor",
+      "raw": [
+        147
+      ],
+      "value": "47",
+      "unit": "%",
+      "enumeration": "",
+      "record": "wired_humidity"
+    },
+    {
+      "local": "point.data.20.21.0000.byte",
+      "device_class": "indoor",
+      "raw": [
+        1
+      ],
+      "value": "1",
+      "unit": "",
+      "enumeration": "Cooling",
+      "record": "mode"
+    },
+    {
+      "local": "point.data.21.20.0018.byte",
+      "device_class": "indoor",
+      "raw": [
+        181
+      ],
+      "value": "81",
+      "unit": "%",
+      "enumeration": "",
+      "record": "second_humidity"
+    },
+    {
+      "local": "point.data.08.31.0085.byte",
+      "device_class": "outdoor",
+      "raw": [
+        1,
+        0
+      ],
+      "value": "1",
+      "unit": "‰",
+      "enumeration": "",
+      "record": "module_capacity"
+    },
+    {
+      "local": "point.data.08.31.0091.byte",
+      "device_class": "outdoor",
+      "raw": [
+        196,
+        9
+      ],
+      "value": "2500",
+      "unit": "kPa",
+      "enumeration": "",
+      "record": "module_a_pressure"
+    },
+    {
+      "local": "point.data.09.31.0091.byte",
+      "device_class": "outdoor",
+      "raw": [
+        40,
+        10
+      ],
+      "value": "2600",
+      "unit": "kPa",
+      "enumeration": "",
+      "record": "module_b_pressure"
+    }
+  ],
+  "absent_point": "point.data.28.20.0018.byte",
+  "humidity_point": "point.data.20.20.0018.byte",
+  "diagnostics": {
+    "diagnostic.received": "14",
+    "diagnostic.skipped": "1",
+    "diagnostic.status": "rejected"
+  },
+  "units_seen_member": "diagnostic.units_seen",
+  "units_seen": [
+    8,
+    9,
+    32,
+    33,
+    40
+  ]
+}

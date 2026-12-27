@@ -35,7 +35,7 @@ After any stop, the as-found state is restored first and reported afterwards.
 | E2 | Offline acceptance ([offline acceptance matrix](offline-acceptance-matrix.md), [gateway #1449](https://github.com/Project-Helianthus/helianthus-gateway/issues/1449)) is closed on that record, graph axis included. | orchestrator |
 | E3 | The matrix tooling of `helianthus-ebusgo` is available for the candidate: the `adaptermux-v2` suite of the [matrix runner](https://github.com/Project-Helianthus/helianthus-ebusgo/tree/main/cmd/matrix-runner) `cmd/matrix-runner`, its smoke command [`scripts/adaptermux_v2_smoke.py`](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/scripts/adaptermux_v2_smoke.py), the AD10 comparison and the add-on target commands `scripts/adaptermux_v2_addon_*.sh`. The [runner README](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/cmd/matrix-runner/README.md) states their options and environment variables. No cell awaits re-specification. | orchestrator |
 | E4 | The private site profiles are filled in, the restore steps are written and dry-run, and the as-found snapshot of each site is taken at the start of its part. | orchestrator |
-| E5 | The operator's word for the session at each site names every changing step: add-on installs and restarts, option changes, adapter host-link switches, the class W adapter actions (including `UDP-DS01` and `TCP-DS01`), the compatibility compositions (the proxy listener is gone while they run), the optional native point export switch, VB-L2 while adapter-direct mux is still the running composition at the end of step 4 on the `ENS` setup, and separately each operator-only row of the last table. | operator |
+| E5 | The operator's word for the session at each site names every changing step: add-on installs and restarts, option changes, adapter host-link switches, the class W adapter actions (including `UDP-DS01` and `TCP-DS01`), the compatibility compositions (the proxy listener is gone while they run), VB-L2 while adapter-direct mux is still the running composition at the end of step 4 on the `ENS` setup, and separately each operator-only row of the last table. | operator |
 | E6 | A fix during the session invalidates the affected results as the handoff states; nothing from the earlier candidate is carried forward silently. | orchestrator |
 
 The runner declares its own matrix inventory version, which its
@@ -141,7 +141,7 @@ executable cell fails the row as well.
 | A-04 Explorer certification | A-02 or A-03 | step 7 | the explorer invocation's runner outcome is `pass`. That is the coexistence cell's pass criterion: the gateway smoke command and the client workload both pass, with no corrupted frame attributable to the mux and no starvation of either side. A finished scan with no guard refusal does not pass this row while the smoke command fails. The separate record names `vrc-explorer` as the northbound client. That record is not the session report's `CX01` verdict, which remains the smoke-checked ebusd result from step 3. An Explorer failure does not replace that verdict and is not the `CX01` outcome A-02 or A-03 reads | Not run |
 | A-05 Identification exchange record (operator) | the gateway has run its startup scan and at least one revalidation cycle | [identification exchange record](#identification-exchange-record) | both exchanges recorded and handed over, complete on the retained request and response bytes; acknowledge and checksum bytes are not required | Not run |
 | A-06 Graph axis, thermal | the family is in the graph in the candidate | [graph-axis checks](#graph-axis-checks), thermal block | every row of that block | Not run |
-| A-07 Native point export | the candidate carries the export | [native point export checks](#native-point-export-checks) | every row | Not run |
+| A-07 Native point export | the candidate is running | [native point export checks](#native-point-export-checks) | every row | Not run |
 | A-08 Home Assistant surface of the one write (operator, optional) | the integration matches the candidate, and the operator names Home Assistant as the surface of A-09 | no setpoint change of its own. The only optional live setpoint change is A-09; this row does not add one. When that one change uses Home Assistant, the write, the return and any doubt are the [one live setpoint write](#one-live-setpoint-write) | Not run unless A-09 is that one change on this surface; then A-09's criterion, including a hand restore and no further write on any doubtful readback or return | Not run |
 | A-09 One live setpoint write (operator, optional) | the operator present at the controller | [one live setpoint write](#one-live-setpoint-write). This is the only optional live setpoint change on the sheet | every step of that section. A doubtful readback or return stops for a hand restore and no further write | Not run |
 | A-10 B503 live re-verification | boiler-class heat source; the operator's word | [B503 rows](#b503-live-re-verification): read the records. VB-L1 and VB-L2 were taken at the end of step 4 on the `ENS` setup, while adapter-direct mux was still the running composition. VB-L3 and VB-L4 were taken from the ENH step 5 record. A-10 does not run the rows again, does not switch back to the mux composition, and does not open the ebusd-tcp composition | VB-L1 and VB-L2 are the records made while adapter-direct mux was still the running composition, or Not run with the B503 reason when that setup does not apply. VB-L3 and VB-L4 are the records made while ebusd-tcp was still the running composition, or Not run with the B503 reason when that setup does not apply | Not run |
@@ -165,7 +165,7 @@ recorded and never adjusted away.
 | B-02 ebusd add-on | the ebusd add-on's as-found `network_device` option, read in step 1 | if that option does not name the adapter of the session, the operator decides to connect the ebusd add-on for the session only, restored afterwards, or to keep the as-found value | the operator's decision recorded | Not run |
 | B-03 Bridge variant rows | B-01 running | the bridge variant rows of the reduced sheet | as that section defines | Not run |
 | B-04 Graph axis, reduced block | the family is in the graph in the candidate | [graph-axis checks](#graph-axis-checks), reduced block | every row of that block | Not run |
-| B-05 Native point export | the candidate carries the export | [native point export checks](#native-point-export-checks) | heat-source points only; no controller-class point | Not run |
+| B-05 Native point export | the candidate is running | [native point export checks](#native-point-export-checks) | heat-source points only; no controller-class point | Not run |
 | B-06 Restore and exit | all rows done or stopped | restore, final measurement, the operator looks at the appliance and the room-control app | as found, or the candidate left installed on the operator's word | Not run |
 
 Not at site B: A-04 (the Explorer scans a vendor controller), A-05 (the
@@ -220,14 +220,14 @@ the operator does not recognise.
 
 ## Native point export checks
 
-These rows run only when the candidate carries the native point export and
-the add-on its option; otherwise each stays **Not run** with the reason "the
-candidate carries no native point export". The operator agrees to switch the
-option on (one add-on restart) and off again at the end unless they keep it.
+The native point export is always composed on `/metrics`. See the
+[native family inventory](../observability/semantic-prometheus-coverage.md)
+for sample eligibility. Fresh documented numeric points in convertible
+units appear as value samples once observations are available.
 
 | ID | Check | Pass criterion | Result |
 |---|---|---|---|
-| M-01 Off by default | scrape before the option is switched on | no native point series | Not run |
+| M-01 Export available at startup | scrape the running candidate | the native family HELP and TYPE declarations and render-overflow sample are present | Not run |
 | M-02 Values present | scrape after two poll cycles | the points the export documents for the site's equipment are present, under the device class of their source | Not run |
 | M-03 Equal to the planes | compare with the GraphQL plane read at the same moment and, at site A, with the controller display | equal after unit conversion; the operator confirms two values on the display | Not run |
 | M-04 Nothing private | read every native series | no code, boolean, enumeration, name, address or serial appears as a value or as a label | Not run |
