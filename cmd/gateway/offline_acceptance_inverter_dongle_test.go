@@ -203,7 +203,13 @@ type inverterDonglePort struct {
 	hold     atomic.Bool
 	held     chan struct{}
 	release  chan struct{}
+	once     sync.Once
+	// late, when set, receives what the host answers to the held publication,
+	// which resumes once the host has asked the driver to stop.
+	late chan error
 }
+
+func (p *inverterDonglePort) unhold() { p.once.Do(func() { close(p.release) }) }
 
 func newInverterDonglePort() *inverterDonglePort {
 	return &inverterDonglePort{held: make(chan struct{}), release: make(chan struct{})}
@@ -232,6 +238,10 @@ func (i inverterDonglePortInstance) Start(ctx context.Context, session driver.Se
 }
 
 func (i inverterDonglePortInstance) Stop(ctx context.Context) driver.CloseReport {
+	// The host has fenced the generation when it asks for the stop.
+	if i.port.late != nil {
+		i.port.unhold()
+	}
 	report := i.Instance.Stop(ctx)
 	i.port.mu.Lock()
 	i.port.reports = append(i.port.reports, report)
@@ -258,6 +268,12 @@ func (p inverterDonglePublisher) Begin(ctx context.Context) (driver.PublicationT
 	if p.port.hold.CompareAndSwap(true, false) {
 		close(p.port.held)
 		<-p.port.release
+		if p.port.late != nil {
+			// The stop cancelled ctx; only the host's fence may refuse.
+			tx, err := p.Publisher.Begin(context.WithoutCancel(ctx))
+			p.port.late <- err
+			return tx, err
+		}
 	}
 	return p.Publisher.Begin(ctx)
 }
@@ -647,74 +663,20 @@ func TestComposedInverterDongleReads(t *testing.T) {
 		}
 	})
 
-	t.Run("identity_conflict", func(t *testing.T) {
-		const label = "barn"
-		conflict := scenario.Responses["identity_conflict"]
-		peer := scenario.serve(t, "127.0.0.1:0", func(frame plantLoggerFrame, reply []byte, _ <-chan struct{}) []byte {
-			if conflict.matches(frame) {
-				return conflict.Reply
-			}
-			return reply
-		})
-		h := scenario.open(t, map[string]string{label: peer.listener.Addr().String()}, scenario.acquisition())
-		h.await(t, label, life.ObservedRunning)
-		plantLoggerQuiet(t, peer, func() {
-			status := h.status(t, h.scenario.InstanceIDs[label])
-			if status.Qualified || status.Disposition != "INSUFFICIENT_EVIDENCE" || len(status.Children) != 0 {
-				t.Fatalf("identity conflict was admitted: %+v", status)
-			}
-			root := h.instanceNode(t, h.scenario.InstanceIDs[label])
-			node, err := root.Child(driver.NodeID("read-cycle"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var answer struct{ Value struct{ Encoded []byte } }
-			plantLoggerDecode(t, h.mcpCall(t, "driver_member_get", map[string]any{"key": driver.MemberKey{
-				Namespace: driver.NamespaceID(managedHostKind()), Instance: root.Instance,
-				Node: driver.NodeID(node.NodeID()), Local: "last-cycle",
-			}}), &answer)
-			var cycle struct {
-				Outcome, Reason string
-				Gateway         struct{ CardReason string }
-			}
-			if err := json.Unmarshal(answer.Value.Encoded, &cycle); err != nil {
-				t.Fatal(err)
-			}
-			if cycle.Outcome != "INSUFFICIENT_EVIDENCE" || cycle.Reason != "gateway_identity_mismatch" ||
-				cycle.Gateway.CardReason != "BASIC_IDENTITY_CONFLICT" {
-				t.Fatalf("refusal is not explicit: %+v", cycle)
-			}
-			for _, node := range []string{string(h.scenario.InstanceIDs[label]), label + "/1", label + "/1/meter"} {
-				if values := h.attributes(t, label, node); len(values) != 0 {
-					t.Fatalf("the refused instance serves native values on %q: %v", node, values)
-				}
-			}
-			for _, graph := range []bool{false, true} {
-				asset := h.semantic(t, label, graph).Assets[0]
-				if asset.Snapshot != nil || asset.Reason != "semantic.read.reason.snapshot_unavailable" {
-					t.Fatalf("the refused instance published: graph %v, reason %q", graph, asset.Reason)
-				}
-			}
-		})
-		// The refusal stops before any plant, unit or meter value read.
-		_, frames := peer.traffic()
-		keys := make([]plantLoggerWireKey, 0, len(frames))
-		for _, frame := range frames {
-			keys = append(keys, frame.key)
-		}
-		if !slices.Equal(keys, scenario.schedule()[:inverterDongleIdentification]) {
-			t.Fatalf("requests of the refused instance: %d, want the %d identification reads", len(keys), inverterDongleIdentification)
-		}
-	})
-
 	t.Run("acquisition", func(t *testing.T) {
-		const healthy, faulted = "roof", "shed"
-		degraded := scenario.Responses["degraded"]
+		const healthy, faulted, refused = "roof", "shed", "barn"
+		degraded, conflict := scenario.Responses["degraded"], scenario.Responses["identity_conflict"]
 		peers := map[string]*plantLoggerPeer{
 			healthy: scenario.serve(t, "127.0.0.1:0", nil),
 			faulted: scenario.serve(t, "127.0.0.1:0", func(frame plantLoggerFrame, reply []byte, _ <-chan struct{}) []byte {
 				if degraded.matches(frame) {
 					return degraded.Reply
+				}
+				return reply
+			}),
+			refused: scenario.serve(t, "127.0.0.1:0", func(frame plantLoggerFrame, reply []byte, _ <-chan struct{}) []byte {
+				if conflict.matches(frame) {
+					return conflict.Reply
 				}
 				return reply
 			}),
@@ -733,10 +695,62 @@ func TestComposedInverterDongleReads(t *testing.T) {
 		})
 		h := scenario.open(t, map[string]string{
 			healthy: peers[healthy].listener.Addr().String(), faulted: link.address,
+			refused: peers[refused].listener.Addr().String(),
 		}, 2*scenario.acquisition())
 		gatewayStartupBudget = budget
 		h.await(t, healthy, life.ObservedRunning)
 		h.await(t, faulted, life.ObservedRunning)
+		h.await(t, refused, life.ObservedRunning)
+
+		t.Run("identity_conflict", func(t *testing.T) {
+			plantLoggerQuiet(t, peers[refused], func() {
+				status := h.status(t, h.scenario.InstanceIDs[refused])
+				if status.Qualified || status.Disposition != "INSUFFICIENT_EVIDENCE" || len(status.Children) != 0 {
+					t.Fatalf("identity conflict was admitted: %+v", status)
+				}
+				root := h.instanceNode(t, h.scenario.InstanceIDs[refused])
+				node, err := root.Child(driver.NodeID("read-cycle"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var answer struct{ Value struct{ Encoded []byte } }
+				plantLoggerDecode(t, h.mcpCall(t, "driver_member_get", map[string]any{"key": driver.MemberKey{
+					Namespace: driver.NamespaceID(managedHostKind()), Instance: root.Instance,
+					Node: driver.NodeID(node.NodeID()), Local: "last-cycle",
+				}}), &answer)
+				var cycle struct {
+					Outcome, Reason string
+					Gateway         struct{ CardReason string }
+				}
+				if err := json.Unmarshal(answer.Value.Encoded, &cycle); err != nil {
+					t.Fatal(err)
+				}
+				if cycle.Outcome != "INSUFFICIENT_EVIDENCE" || cycle.Reason != "gateway_identity_mismatch" ||
+					cycle.Gateway.CardReason != "BASIC_IDENTITY_CONFLICT" {
+					t.Fatalf("refusal is not explicit: %+v", cycle)
+				}
+				for _, node := range []string{string(h.scenario.InstanceIDs[refused]), refused + "/1", refused + "/1/meter"} {
+					if values := h.attributes(t, refused, node); len(values) != 0 {
+						t.Fatalf("the refused instance serves native values on %q: %v", node, values)
+					}
+				}
+				for _, graph := range []bool{false, true} {
+					asset := h.semantic(t, refused, graph).Assets[0]
+					if asset.Snapshot != nil || asset.Reason != "semantic.read.reason.snapshot_unavailable" {
+						t.Fatalf("the refused instance published: graph %v, reason %q", graph, asset.Reason)
+					}
+				}
+			})
+			// The refusal stops before any plant, unit or meter value read.
+			_, frames := peers[refused].traffic()
+			keys := make([]plantLoggerWireKey, 0, len(frames))
+			for _, frame := range frames {
+				keys = append(keys, frame.key)
+			}
+			if !slices.Equal(keys, scenario.schedule()[:inverterDongleIdentification]) {
+				t.Fatalf("requests of the refused instance: %d, want the %d identification reads", len(keys), inverterDongleIdentification)
+			}
+		})
 
 		t.Run("startup_retry", func(t *testing.T) {
 			retry := scenario.requests("startup_retry")
@@ -941,6 +955,12 @@ func TestComposedInverterDongleLifecycle(t *testing.T) {
 		if frame.connection == 1 && successor.matches(frame) {
 			return successor.Reply
 		}
+		// The first connection refuses the battery groups with exception 3.
+		// The driver does not send a refused group again, so its periodic read
+		// reaches its publication soon after the retired reply.
+		if frame.connection == 0 && inverterDongleBattery(frame.key) {
+			return []byte{0x83, 0x03}
+		}
 		if frame.connection != 0 || !retired.matches(frame) || !arm.Load() {
 			return reply
 		}
@@ -993,9 +1013,11 @@ func TestComposedInverterDongleLifecycle(t *testing.T) {
 		}
 		return instance
 	})...)
-	// The held publication is released before the host closes.
-	release := sync.OnceFunc(func() { close(ports[silenced].release) })
+	// The held publications are released before the host closes.
+	release := ports[silenced].unhold
 	t.Cleanup(release)
+	ports[target].late = make(chan error, 1)
+	t.Cleanup(ports[target].unhold)
 	firstFailure := h.await(t, offline, life.ObservedBackoff)
 	if firstFailure.Reason != life.ReasonRetryScheduled {
 		t.Fatalf("offline instance did not schedule a retry: %+v", firstFailure)
@@ -1065,6 +1087,19 @@ func TestComposedInverterDongleLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The driver receives the retired reply while its generation is live,
+	// finishes the read and begins to publish it. That publication is held
+	// until the generation is replaced. The driver owns its endpoint until the
+	// read is joined, so it resumes at the stop and not after the successor.
+	ports[target].hold.Store(true)
+	close(releaseReply)
+	select {
+	case <-ports[target].held:
+	case <-h.ctx.Done():
+		t.Fatal("the read with the retired reply did not reach its publication")
+	}
+	_, oldTraffic = peer.traffic()
+
 	var fresh inverterDongleQuantity
 	if !t.Run("reset", func(t *testing.T) {
 		plantLoggerDecision(t, h.plantLoggerReads, target, life.MethodStop, life.ObservedStopped)
@@ -1084,8 +1119,16 @@ func TestComposedInverterDongleLifecycle(t *testing.T) {
 		return
 	}
 	t.Run("stale_generation", func(t *testing.T) {
-		close(releaseReply)
 		m06Wait(t, func() bool { return peer.joined(0) })
+		// The driver's own publication of the retired reply was refused.
+		select {
+		case err := <-ports[target].late:
+			if err == nil || !strings.Contains(err.Error(), "the generation is fenced") {
+				t.Errorf("the publication of the retired reply was not fenced: %v", err)
+			}
+		default:
+			t.Fatal("the held publication did not resume")
+		}
 		// A completion of the retired generation that reaches its publication
 		// port after the successor published is refused there.
 		late, err := predecessor.Publisher().Begin(h.ctx)
@@ -1222,6 +1265,15 @@ func TestComposedInverterDongleLifecycle(t *testing.T) {
 			t.Fatalf("a successor was started: %d sessions", len(sessions))
 		}
 	})
+}
+
+// inverterDongleBattery reports a holding register read of a battery group.
+func inverterDongleBattery(key plantLoggerWireKey) bool {
+	if len(key.pdu) != 5 || key.pdu[0] != 0x03 {
+		return false
+	}
+	offset := binary.BigEndian.Uint16([]byte(key.pdu[1:3]))
+	return offset >= 37000 && offset < 37100 || offset >= 37700 && offset < 38500
 }
 
 func wireKeys(frames []plantLoggerFrame) []plantLoggerWireKey {
