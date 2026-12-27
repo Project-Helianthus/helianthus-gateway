@@ -224,18 +224,35 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 	if countOwnedPassiveMessages(before.Messages) != 7 || before.Summary.SpecimenFamilies != 2 || before.Summary.SpecimenCount != 2 {
 		t.Fatalf("specimen summary = %+v", before.Summary)
 	}
+	// The host view holds the specimen counts; the instance serves the specimens.
+	type specimen struct {
+		Count       uint64 `json:"count"`
+		RequestHex  string `json:"request_hex"`
+		ResponseHex string `json:"response_hex"`
+	}
+	specimensOf := func(family string) (held []specimen) {
+		t.Helper()
+		document, err := factory.BusProtocolSpecimens(heatingInstanceKey, family)
+		if err == nil {
+			err = json.Unmarshal(document, &held)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	if all := specimensOf(""); len(all) != before.Summary.SpecimenCount {
+		t.Fatalf("instance serves %d specimens, summary counts %d", len(all), before.Summary.SpecimenCount)
+	}
 	for _, family := range []string{"B509", "B516", "B524", "B555", "absent"} {
-		if got := store.ProtocolSpecimens(family); len(got) != 0 {
+		if got := specimensOf(family); len(got) != 0 {
 			t.Fatalf("ineligible family %s retained %d specimens", family, len(got))
 		}
 	}
-	specimens := store.ProtocolSpecimens("0704")
+	specimens := specimensOf("0704")
 	if len(specimens) != 1 || specimens[0].Count != 2 || specimens[0].RequestHex != "01" || specimens[0].ResponseHex != "02" {
 		t.Fatalf("retained specimens = %+v", specimens)
 	}
-	expectOwnedBusDocument(t, "specimens", store.ProtocolSpecimens(""), func(string) ([]byte, error) {
-		return factory.BusProtocolSpecimens(heatingInstanceKey, "")
-	})
 	var repeated bool
 	for _, series := range before.Periodicity {
 		if series.Family == "0704" && series.SampleCount == 1 && series.LastInterval > 0 {

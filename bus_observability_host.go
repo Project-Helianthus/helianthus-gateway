@@ -7,8 +7,6 @@ type OwnedBusReadSource interface {
 	BusSnapshot(string) ([]byte, error)
 	BusSummary(string) ([]byte, error)
 	BusMessages(string) ([]byte, error)
-	BusPeriodicity(string) ([]byte, error)
-	BusProtocolSpecimens(string, string) ([]byte, error)
 	BusIdentificationEvidence(string) ([]byte, error)
 	BusMetrics(string) (string, error)
 }
@@ -37,10 +35,6 @@ func readBusDocument[T any](document []byte, err error) T {
 
 func (owned *ownedBusObservability) messages() []BusMessageRecord {
 	return readBusDocument[[]BusMessageRecord](owned.source.BusMessages(owned.key))
-}
-
-func (owned *ownedBusObservability) periodicity() []BusPeriodicityEntry {
-	return readBusDocument[[]BusPeriodicityEntry](owned.source.BusPeriodicity(owned.key))
 }
 
 func (owned *ownedBusObservability) summary() *BusObservabilitySummary {

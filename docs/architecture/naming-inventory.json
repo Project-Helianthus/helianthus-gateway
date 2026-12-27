@@ -30,7 +30,7 @@
       "The external file lists and exact-token matches do not establish consumer completeness.",
       "The complete custom metric renderer, owned GraphQL type/enum tokens and full context-qualified value map remain to be reconciled.",
       "The six set_boiler_config keys (B509 registers 0x0704, 0x0804, 0x0E04 with its fallback 0xA500, 0x0F04, 0x4904 and 0x8104) have no bounded declaration. Their names, provisional flags and open questions are recorded in docs/testing/config-setter-keys.json, where central_heating_pump_mode (0x4904) is the only provisional key.",
-      "The ten set_system_config setter rows record their final documentation names as unchanged rather than ready: scripts/check_naming_contract.py binds a ready setter row to its declaration in the source file of the row, and no served setter reads the declarations in internal/vaillant/systemconfig/write_specs.go."
+      "The ten set_system_config setter rows record their final documentation names as unchanged rather than ready: scripts/check_naming_contract.py binds a ready setter row to its declaration in the source file of the row, and the system setter declarations are in the eBUS driver module, not in this repository."
     ],
     "identity": "A native value requires opcode, group, register and all instance/selector context. Identical spellings in zone, DHW, circuit and system contexts are never global substitutions.",
     "inventory_is_runtime_input": false,
@@ -3554,7 +3554,7 @@
       "The external file lists and exact-token matches do not establish consumer completeness.",
       "The complete custom metric renderer, owned GraphQL type/enum tokens and full context-qualified value map remain to be reconciled.",
       "The six set_boiler_config keys (B509 registers 0x0704, 0x0804, 0x0E04 with its fallback 0xA500, 0x0F04, 0x4904 and 0x8104) have no bounded declaration. Their names, provisional flags and open questions are recorded in docs/testing/config-setter-keys.json, where central_heating_pump_mode (0x4904) is the only provisional key.",
-      "The ten set_system_config setter rows record their final documentation names as unchanged rather than ready: scripts/check_naming_contract.py binds a ready setter row to its declaration in graphql/mutations.go, and the system setter declarations are in internal/vaillant/systemconfig/write_specs.go.",
+      "The ten set_system_config setter rows record their final documentation names as unchanged rather than ready: scripts/check_naming_contract.py binds a ready setter row to its declaration in the source file of the row, and the system setter declarations are in the eBUS driver module, not in this repository.",
       "Merged library inventories and external source snapshots are not present in this worktree; no additional library meaning is asserted.",
       "Consumer matches are lexical candidates, not verified semantic bindings.",
       "Discovery identities identify source occurrences only; native_semantic_identity is not declared unless a bounded declaration supplies it."
