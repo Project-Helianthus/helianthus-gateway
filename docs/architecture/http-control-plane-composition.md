@@ -80,13 +80,17 @@ staged records and the host's records of that source and home.
   the host. The revision of a record is higher than the one the host holds.
 - When the host refuses, the hub transaction is aborted. Neither store changes,
   and the records of the other sources stay.
-- The binding, service and capability identifiers are claimed in the hub before
-  the host receives them. An identifier of another driver is refused there, also
-  when that driver publishes in the hub alone.
+- The binding, service and capability identifiers are checked against the hub's
+  owners before the host receives them. An identifier of another driver is
+  refused there, also when that driver publishes in the hub alone. A refused
+  publication claims none of its identifiers; the hub's commit claims those of an
+  accepted one.
 - When the host applied the records but could not store the outcome, it already
   serves them. The hub commits them too, and the host stores the outcome with its
   next publication.
 - When the hub refuses at its commit, the host is returned to the hub's records.
+  A new binding cannot leave the host by itself. In that case the heating source
+  is withdrawn, and the running instance continues under its next generation.
 - The host kernel requires a resource for the subject of each fact. The heating
   batch names its subject only in the fact's resource dimension. The gateway adds
   the resource of that name, with the kind and the anchor class that the element
@@ -99,23 +103,22 @@ staged records and the host's records of that source and home.
 | the heating instance is admitted | the source is opened anew and holds nothing of an earlier authority |
 | a fence, a stop, a lost connection or a replaced generation | the heating source is withdrawn; a transaction that is still open cannot publish afterwards |
 | a failed withdrawal | the authority is kept and the withdrawal is tried again before a successor is admitted |
-| the host starts | heating samples that an interrupted process left are withdrawn, also when the instance now has another source or home; configured operator records are taken over, and those no longer configured in a granted home are withdrawn |
-| a Portal replacement | the changed homes are published and the removed records withdrawn; a record that moves to another home leaves the first home before the second receives it |
+| the host starts | heating samples that an interrupted process left are withdrawn, also when the instance now has another source or home; configured operator records are taken over, and those no longer configured are withdrawn, also in a home that is no longer configured |
+| a Portal replacement | the changed homes are published and the removed records withdrawn; a record that moves to another home leaves the first home before the second receives it. If the set of the first home has to wait, both homes keep their last accepted records and wait for the same reason |
 | the process stops | both sources are withdrawn before the host closes |
 
-The start notes its heating source and home in `heating-host-publication.json` in
-the runtime-state directory before it opens the host. A later start grants the
-noted sources and homes once more, only to withdraw their records, and then
-forgets them.
+The start notes its sources and their homes in `host-publication.json` in the
+runtime-state directory before it opens the host. A later start grants the noted
+sources and homes once more, only to withdraw the records that it does not
+publish itself, and then forgets them. If the note cannot be written, the sources
+and homes that it does not name yet stay in the hub alone until the next start,
+because no later start could withdraw their records from the host. Portal changes
+to such an operator home wait with `home_not_admitted`.
 
 The host keeps a withdrawn resource under the source that first published it. A
 heating source with another identity therefore cannot publish a subject of the
 same name in the same home: the host refuses it, and the transaction is aborted
 in the hub too. Releasing that name needs a change in SemReg.
-
-A home that an interrupted process published on and that the next start no longer
-configures has no grant, so its last operator records stay in the host. They
-carry no sample. Configuring the home again takes them over.
 
 The metric scrape and its slot assignment still read the hub. GraphQL and MCP read
 the host for a home that it holds. A read of either store starts no bus

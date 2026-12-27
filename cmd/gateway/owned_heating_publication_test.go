@@ -83,9 +83,14 @@ func startOwnedHeatingTest(t *testing.T, instances ...*ownedHeatingTestInstance)
 // grants name its source.
 func startOwnedHeatingTestWithGrants(t *testing.T, grants []host.HostPublicationGrant, instances ...*ownedHeatingTestInstance) (context.Context, *host.Site, *ownedHeatingPublication) {
 	t.Helper()
+	return startOwnedHeatingTestOnHub(t, semhub.Options{}, grants, instances...)
+}
+
+func startOwnedHeatingTestOnHub(t *testing.T, options semhub.Options, grants []host.HostPublicationGrant, instances ...*ownedHeatingTestInstance) (context.Context, *host.Site, *ownedHeatingPublication) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
-	hub, err := semhub.New(semhub.Options{})
+	hub, err := semhub.New(options)
 	if err != nil {
 		t.Fatal(err)
 	}

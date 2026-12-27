@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -204,14 +205,14 @@ func (p *operatorRecordPublisher) hostHomes() []semreg.AssetID {
 // bindHost opens the provider's source on the started host and publishes what
 // startup composed before the host existed. Records of an earlier process are
 // taken over: an equal record stays as it is and one no longer configured is
-// withdrawn. Every home first gives up what it no longer holds, because the
-// host refuses a resource that another home still has. A home that fails keeps
-// the others published.
+// withdrawn, also in a home that this start no longer has. Every home first
+// gives up what it no longer holds, because the host refuses a resource that
+// another home still has. A home that fails keeps the others published.
 func (p *operatorRecordPublisher) bindHost(publication *hostPublication) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.host, p.owned = publication, nil
-	if len(publication.homes) == 0 {
+	if len(publication.homes)+len(publication.earlier) == 0 {
 		return nil
 	}
 	owned, err := publication.site.OpenOwnedPublication(context.Background(), publication.source)
@@ -219,13 +220,18 @@ func (p *operatorRecordPublisher) bindHost(publication *hostPublication) error {
 		return err
 	}
 	p.owned = owned
+	var refused []error
+	for _, home := range publication.earlier {
+		if err := publication.release(owned, home, semreg.Snapshot{}); err != nil {
+			refused = append(refused, fmt.Errorf("earlier operator records of %s: %w", home, err))
+		}
+	}
 	for _, home := range publication.homes {
 		// The full publication below reports a home that fails here.
 		if view, err := p.hub.Inspect(home); err == nil {
 			_ = publication.release(owned, home, view.Snapshot)
 		}
 	}
-	var refused []error
 	for _, home := range publication.homes {
 		view, err := p.hub.Inspect(home)
 		if err == nil {
@@ -566,7 +572,11 @@ func (p *operatorRecordPublisher) setLocked(id semreg.AssetID, records operatorR
 // the one it is published in, with the relations that no longer belong there.
 // The host refuses a resource that another home still holds, so the homes that
 // lose one go before the homes that receive it. Nothing is added here.
-func (p *operatorRecordPublisher) releaseMoved(sets map[semreg.AssetID]operatorAssetRecords) error {
+//
+// A home whose own set cannot be published yet releases nothing and keeps its
+// last accepted records. It is returned with the reason, and so is each home
+// that is to receive a resource such a home still holds in the host.
+func (p *operatorRecordPublisher) releaseMoved(sets map[semreg.AssetID]operatorAssetRecords) (map[semreg.AssetID]error, error) {
 	placed := map[semreg.ResourceID]semreg.AssetID{}
 	for home, set := range sets {
 		for _, resource := range set.Records.Resources {
@@ -575,19 +585,30 @@ func (p *operatorRecordPublisher) releaseMoved(sets map[semreg.AssetID]operatorA
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	var refused []error
+	losing, held := map[semreg.AssetID]bool{}, map[semreg.AssetID]error{}
 	for _, home := range portalOperatorHomes(sets) {
-		state, moved := p.desired[home], false
+		state := p.desired[home]
 		if state == nil {
 			continue
 		}
 		for id := range state.resources {
-			to, wanted := placed[id]
-			moved = moved || wanted && to != home
+			if to, wanted := placed[id]; wanted && to != home {
+				losing[home] = true
+			}
 		}
-		if !moved {
+		if losing[home] {
+			if err := p.resolveLocked(sets[home]); err != nil {
+				held[home] = err
+			}
+		}
+	}
+	p.holdReceiversLocked(sets, held)
+	var refused []error
+	for _, home := range portalOperatorHomes(losing) {
+		if held[home] != nil {
 			continue
 		}
+		state := p.desired[home]
 		var kept operatorRecords
 		for _, resource := range sets[home].Records.Resources {
 			if _, here := state.resources[resource.ID]; here {
@@ -603,7 +624,59 @@ func (p *operatorRecordPublisher) releaseMoved(sets map[semreg.AssetID]operatorA
 			refused = append(refused, fmt.Errorf("operator records of %s: %w", home, err))
 		}
 	}
-	return errors.Join(refused...)
+	return held, errors.Join(refused...)
+}
+
+// holdReceiversLocked adds to held each home that is to receive a resource
+// which a held home keeps in the host. A home added here keeps its own records
+// too, so the homes that wait for it are added in turn. The installation home
+// is in the hub alone and holds up no other. p.mu must be held.
+func (p *operatorRecordPublisher) holdReceiversLocked(sets map[semreg.AssetID]operatorAssetRecords, held map[semreg.AssetID]error) {
+	if p.owned == nil {
+		return
+	}
+	for before := -1; before != len(held); {
+		before = len(held)
+		for _, from := range portalOperatorHomes(held) {
+			state := p.desired[from]
+			if state == nil || from == installationHome {
+				continue
+			}
+			for _, to := range portalOperatorHomes(sets) {
+				if held[to] != nil || to == installationHome {
+					continue
+				}
+				for _, resource := range sets[to].Records.Resources {
+					if _, kept := state.resources[resource.ID]; kept {
+						held[to] = held[from]
+						break
+					}
+				}
+			}
+		}
+	}
+}
+
+// resolveLocked applies the checks of setLocked that can refuse a set before
+// anything is submitted. A resource the provider is about to withdraw is no
+// starting end. p.mu must be held.
+func (p *operatorRecordPublisher) resolveLocked(set operatorAssetRecords) error {
+	if _, err := p.prepareLinksLocked(set.Asset, set.Records.Links, set.Audit); err != nil {
+		return err
+	}
+	if err := validateOperatorRecords(set.Asset, set.Records, set.Audit); err != nil {
+		return err
+	}
+	view, err := p.hub.Inspect(set.Asset)
+	if err != nil {
+		return err
+	}
+	current := view.Snapshot
+	current.Resources = slices.DeleteFunc(slices.Clone(current.Resources), func(resource semreg.Resource) bool {
+		_, own := p.desired[set.Asset].resources[resource.ResourceID]
+		return own
+	})
+	return resolveOperatorStartingEnds(set.Asset, set.Records, current)
 }
 
 // operatorLinkPlan is the identity-link declarations of one asset after they

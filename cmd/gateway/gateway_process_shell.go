@@ -406,16 +406,21 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 		}
 		operatorHomes = operators.hostHomes()
 	}
-	// The heating sources are noted before the host can hold a record of them.
+	// The sources and homes are noted before the host can hold a record of them.
+	// What the stored note does not name stays in the hub alone, because a later
+	// start could not withdraw it.
 	stateDir := gatewayRuntimeStateDir(shell.cfg.RuntimeStatePath)
-	heatingNow := hostPublicationGrants(semreg.SourceID(source), instances, nil)
-	noted, err := readHeatingHostNote(stateDir)
+	granted := hostPublicationGrants(semreg.SourceID(source), instances, operatorHomes)
+	noted, err := readHostPublicationNote(stateDir)
 	logHostPublication(err)
-	heatingGrants := withEarlierHeating(heatingNow, noted)
-	if !reflect.DeepEqual(heatingGrants, noted) {
-		logHostPublication(writeHeatingHostNote(stateDir, heatingGrants))
+	published, grants := granted, withEarlierGrants(granted, noted)
+	if !reflect.DeepEqual(grants, noted) {
+		if err := writeHostPublicationNote(stateDir, grants); err != nil {
+			logHostPublication(fmt.Errorf("sources and homes that are not noted stay in the semantic hub: %w", err))
+			published = notedGrants(granted, noted)
+			grants = withEarlierGrants(published, noted)
+		}
 	}
-	grants := append(slices.Clone(heatingGrants), hostPublicationGrants("", nil, operatorHomes)...)
 	assembly, err = shell.openSemRegHost(instances, grants, restore, factories)
 	if err != nil || assembly == nil {
 		return err
@@ -461,10 +466,8 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 		return err
 	}
 	heatingHost := &hostPublication{site: assembly.site, hub: shell.semanticHub, source: semreg.SourceID(source)}
-	for _, grant := range heatingNow {
-		heatingHost.homes = grant.Assets
-	}
-	if publication := shell.heatingPublication; publication != nil {
+	heatingHost.homes = grantedHomes(published, heatingHost.source)
+	if publication := shell.heatingPublication; publication != nil && len(heatingHost.homes) != 0 {
 		publication.bindHost(heatingHost)
 	}
 	if err := assembly.Start(startCtx); err != nil {
@@ -479,9 +482,20 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 		}
 	}
 	// The samples of an earlier process leave whether or not the instance starts
-	// again and whatever source or home it had. The note keeps them until then.
+	// again and whatever source or home it had. The operator records are taken
+	// over instead. The note keeps the earlier names until then.
 	var cleared []error
-	for _, grant := range heatingGrants {
+	if operators != nil {
+		homes := grantedHomes(published, operatorRecordSource)
+		earlier := slices.DeleteFunc(slices.Clone(grantedHomes(grants, operatorRecordSource)), func(home semreg.AssetID) bool { return slices.Contains(homes, home) })
+		cleared = append(cleared, operators.bindHost(&hostPublication{
+			site: assembly.site, hub: shell.semanticHub, source: operatorRecordSource, homes: homes, earlier: earlier, declarer: operatorRecordOwner,
+		}))
+	}
+	for _, grant := range grants {
+		if grant.Source == operatorRecordSource && operators != nil {
+			continue
+		}
 		publication := heatingHost
 		if grant.Source != heatingHost.source {
 			publication = &hostPublication{site: assembly.site, source: grant.Source}
@@ -490,13 +504,8 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 	}
 	if err := errors.Join(cleared...); err != nil {
 		logHostPublication(err)
-	} else if !reflect.DeepEqual(heatingGrants, heatingNow) {
-		logHostPublication(writeHeatingHostNote(stateDir, heatingNow))
-	}
-	if operators != nil {
-		logHostPublication(operators.bindHost(&hostPublication{
-			site: assembly.site, hub: shell.semanticHub, source: operatorRecordSource, homes: operatorHomes, declarer: operatorRecordOwner,
-		}))
+	} else if !reflect.DeepEqual(grants, granted) {
+		logHostPublication(writeHostPublicationNote(stateDir, granted))
 	}
 	if !shell.cfg.HeatingAdapterUnset {
 		if err := startNeverStartedHeating(shell.ctx, assembly); err != nil {

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
@@ -53,6 +54,11 @@ type ownedHeatingPublication struct {
 	// of the handle in force; it ends when the handle's authority ends.
 	host  *hostPublication
 	owned *runtime.OwnedPublication
+	// expired is the host authority that a refused publication ended. The start
+	// that holds it is reissued under the next generation, because the host
+	// takes no binding identifier of an ended authority again.
+	expired atomic.Pointer[runtime.OwnedPublication]
+	reissue bool
 }
 
 func newOwnedHeatingPublication(hub *semhub.Hub, source semreg.SourceID, driver string, ref life.Ref, journal *life.AdmissionObservation) *ownedHeatingPublication {
@@ -192,7 +198,10 @@ func (p *ownedHeatingPublication) observe() <-chan struct{} {
 
 func (p *ownedHeatingPublication) reconcile() error {
 	ready := !p.closed && p.running && p.admitted
-	if ready && p.issuedTo == p.start {
+	if p.owned != nil && p.expired.Load() == p.owned {
+		p.reissue, p.bound = true, nil
+	}
+	if ready && p.issuedTo == p.start && !p.reissue {
 		return nil
 	}
 	// Both ends of the authority are attempted, so a host that refuses the
@@ -245,7 +254,7 @@ func (p *ownedHeatingPublication) admitHandle() error {
 	if err != nil {
 		return fmt.Errorf("owned heating publication admission: %w", err)
 	}
-	p.handle, p.issuedTo, p.retired = next, p.start, false
+	p.handle, p.issuedTo, p.retired, p.reissue = next, p.start, false, false
 	return nil
 }
 
@@ -254,7 +263,18 @@ func (p *ownedHeatingPublication) admitHandle() error {
 func (p *ownedHeatingPublication) bindHost(publication *hostPublication) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	publication.expire = p.expire
 	p.host = publication
+}
+
+// expire asks for a new authority in place of the ended one. A publication
+// calls it on its own goroutine, so it takes no lock that a fence can hold.
+func (p *ownedHeatingPublication) expire(owned *runtime.OwnedPublication) {
+	p.expired.Store(owned)
+	select {
+	case p.wake <- struct{}{}:
+	default:
+	}
 }
 
 // releaseHost withdraws the host records while the host still accepts a
@@ -404,6 +424,12 @@ type hostPublication struct {
 	// declarer owns the evidence of the source's operator-origin records. A
 	// native record names its source itself.
 	declarer semreg.DefinitionID
+	// earlier are the homes that only an earlier process published on. They are
+	// granted once more so that their records can leave.
+	earlier []semreg.AssetID
+	// expire replaces an authority that a refused publication ended. It is nil
+	// for a source that publishes no binding.
+	expire func(*runtime.OwnedPublication)
 
 	mu sync.Mutex
 	// leaving is an earlier authority whose withdrawal has not completed. The
@@ -453,7 +479,7 @@ func (p *hostPublication) commit(owned *runtime.OwnedPublication, tx *semhub.Tx)
 	}
 	home := tx.Incarnation().Asset
 	staged, _ := tx.Current()
-	if err := p.claim(staged); err != nil {
+	if err := p.available(staged); err != nil {
 		tx.Abort()
 		return err
 	}
@@ -467,37 +493,79 @@ func (p *hostPublication) commit(owned *runtime.OwnedPublication, tx *semhub.Tx)
 	if err == nil || outcome != "" {
 		return err
 	}
-	view, restoreErr := p.hub.Inspect(home)
-	if restoreErr == nil {
-		restoreErr = p.publish(owned, home, view.Snapshot)
-	}
-	if restoreErr != nil {
+	if restoreErr := p.restore(owned, home); restoreErr != nil {
 		return errors.Join(err, restoreErr)
 	}
 	return err
 }
 
-// claim takes the staged binding, service and capability identifiers for the
-// source's driver before the host sees them, as the hub's commit does. The host
-// does not know the identifiers of drivers that publish in the hub alone, and a
-// binding it has accepted leaves only with the whole source.
-func (p *hostPublication) claim(staged semreg.Snapshot) error {
+// restore returns the host's records in one home to those of the hub after the
+// hub refused a publication that the host had accepted. A binding and its
+// source leave the host only with the whole authority, so a binding that the
+// hub does not hold ends it.
+func (p *hostPublication) restore(owned *runtime.OwnedPublication, home semreg.AssetID) error {
+	view, err := p.hub.Inspect(home)
+	if err != nil {
+		return err
+	}
+	err = p.publish(owned, home, view.Snapshot)
+	if p.expire == nil {
+		return err
+	}
+	snapshot, heldErr := p.held(home)
+	if heldErr != nil {
+		return errors.Join(err, heldErr)
+	}
+	kept := p.records(view.Snapshot).bindings
+	for id := range p.records(snapshot).bindings {
+		if _, both := kept[id]; !both {
+			p.expire(owned)
+			return owned.Withdraw(context.Background())
+		}
+	}
+	return err
+}
+
+// available refuses a staged binding, service or capability identifier that
+// belongs to another driver before the host sees it. The host does not know the
+// identifiers of drivers that publish in the hub alone. Nothing is claimed
+// here: the hub's commit claims the identifiers of an accepted publication, so
+// a refused one leaves them free.
+func (p *hostPublication) available(staged semreg.Snapshot) error {
 	info, _ := p.hub.Source(p.source)
 	records := p.records(staged)
+	var ids []string
 	for id := range records.bindings {
-		if err := p.hub.Reserve(info.Driver, semhub.KindBinding, string(id)); err != nil {
-			return err
-		}
+		ids = append(ids, string(id))
 	}
 	for id := range records.services {
-		if err := p.hub.Reserve(info.Driver, semhub.KindService, string(id)); err != nil {
+		ids = append(ids, string(id))
+	}
+	for id := range records.capabilities {
+		ids = append(ids, string(id))
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		if err := p.heldByAnother(info.Driver, id); err != nil {
 			return err
 		}
 	}
-	for id := range records.capabilities {
-		if err := p.hub.Reserve(info.Driver, semhub.KindCapability, string(id)); err != nil {
-			return err
-		}
+	return nil
+}
+
+// heldByAnother returns the hub's collision when another driver holds the
+// identifier. The hub has no read of its identifier owners. A declaration
+// checks its identifier against them before it builds the kernel, and a kernel
+// refuses a pack that is named twice, so this one never declares or claims
+// anything.
+func (p *hostPublication) heldByAnother(driverID, id string) error {
+	pack := operatorRecordPacks()[0]
+	_, err := p.hub.Declare(semhub.AssetSpec{
+		AssetID: semreg.AssetID(id), SourceID: p.source, Driver: driverID, Validators: []semreg.PackValidator{pack, pack},
+	})
+	var collision *semhub.CollisionError
+	if errors.As(err, &collision) && collision.Drivers[1] != driverID {
+		return collision
 	}
 	return nil
 }

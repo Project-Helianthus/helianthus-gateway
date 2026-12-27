@@ -700,30 +700,51 @@ func (o *portalOperatorRecords) apply(set portalconfig.OperatorRecordSet) {
 	}
 	o.desired = next
 	o.outcomes = make(map[semreg.AssetID]portalOperatorOutcome, len(next))
-	if err := o.publisher.releaseMoved(next); err != nil {
+	held := o.releaseMovedLocked()
+	for _, home := range portalOperatorHomes(next) {
+		o.setLocked(home, held[home])
+	}
+}
+
+// releaseMovedLocked withdraws the moved records from their earlier homes and
+// returns the homes that cannot change yet, with the reason. o.mu must be held.
+func (o *portalOperatorRecords) releaseMovedLocked() map[semreg.AssetID]error {
+	held, err := o.publisher.releaseMoved(o.desired)
+	if err != nil {
 		log.Printf("portal configuration: a moved operator record was not withdrawn from its earlier home: %v", err)
 	}
-	for _, home := range portalOperatorHomes(next) {
-		o.setLocked(home)
-	}
+	return held
 }
 
 // retry applies again the homes whose wait a publication can end.
 func (o *portalOperatorRecords) retry() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	var waiting []semreg.AssetID
 	for _, home := range portalOperatorHomes(o.desired) {
 		if outcome := o.outcomes[home]; outcome.status == portalconfig.OperatorRecordWaiting && outcome.retry {
-			o.setLocked(home)
+			waiting = append(waiting, home)
 		}
+	}
+	if len(waiting) == 0 {
+		return
+	}
+	held := o.releaseMovedLocked()
+	for _, home := range waiting {
+		o.setLocked(home, held[home])
 	}
 }
 
-// setLocked publishes one home's desired set and records the outcome. A
-// withdrawal that completed is forgotten. o.mu must be held.
-func (o *portalOperatorRecords) setLocked(home semreg.AssetID) {
+// setLocked publishes one home's desired set and records the outcome. A home
+// that is held keeps its last accepted records, and the reason is its outcome.
+// A withdrawal that completed is forgotten. o.mu must be held.
+func (o *portalOperatorRecords) setLocked(home semreg.AssetID, held error) {
 	desired := o.desired[home]
-	outcome := portalOperatorClassify(o.publisher.Set(desired.Asset, desired.Records, desired.Audit))
+	err := held
+	if err == nil {
+		err = o.publisher.Set(desired.Asset, desired.Records, desired.Audit)
+	}
+	outcome := portalOperatorClassify(err)
 	if outcome.status == portalconfig.OperatorRecordRefused {
 		log.Printf("portal configuration: operator records of %s refused: %s", home, outcome.reason)
 	}

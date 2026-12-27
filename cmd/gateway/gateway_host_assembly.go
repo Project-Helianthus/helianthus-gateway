@@ -296,14 +296,15 @@ func hostPublicationGrants(heating semreg.SourceID, instances []gatewayHostInsta
 	return grants
 }
 
-// heatingHostNote, in the runtime-state directory, names the heating sources and
+// hostPublicationNote, in the runtime-state directory, names the sources and
 // homes whose records the host can still hold. A process that ended without a
 // withdrawal leaves them there, and the next start can have another source or
-// home. The host withdraws a record only under a grant for its own source.
-const heatingHostNote = "heating-host-publication.json"
+// home. The host withdraws a record only under a grant for its own source and
+// home.
+const hostPublicationNote = "host-publication.json"
 
-func readHeatingHostNote(stateDir string) ([]host.HostPublicationGrant, error) {
-	data, err := os.ReadFile(filepath.Join(stateDir, heatingHostNote))
+func readHostPublicationNote(stateDir string) ([]host.HostPublicationGrant, error) {
+	data, err := os.ReadFile(filepath.Join(stateDir, hostPublicationNote))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -312,12 +313,12 @@ func readHeatingHostNote(stateDir string) ([]host.HostPublicationGrant, error) {
 	}
 	var held []host.HostPublicationGrant
 	if err := json.Unmarshal(data, &held); err != nil {
-		return nil, fmt.Errorf("%s: %w", heatingHostNote, err)
+		return nil, fmt.Errorf("%s: %w", hostPublicationNote, err)
 	}
 	return held, nil
 }
 
-func writeHeatingHostNote(stateDir string, held []host.HostPublicationGrant) error {
+func writeHostPublicationNote(stateDir string, held []host.HostPublicationGrant) error {
 	data, err := json.Marshal(held)
 	if err != nil {
 		return err
@@ -325,13 +326,13 @@ func writeHeatingHostNote(stateDir string, held []host.HostPublicationGrant) err
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(stateDir, heatingHostNote+".*")
+	file, err := os.CreateTemp(stateDir, hostPublicationNote+".*")
 	if err != nil {
 		return err
 	}
 	_, err = file.Write(data)
 	if err = errors.Join(err, file.Sync(), file.Close()); err == nil {
-		err = os.Rename(file.Name(), filepath.Join(stateDir, heatingHostNote))
+		err = os.Rename(file.Name(), filepath.Join(stateDir, hostPublicationNote))
 	}
 	if err != nil {
 		_ = os.Remove(file.Name())
@@ -340,10 +341,33 @@ func writeHeatingHostNote(stateDir string, held []host.HostPublicationGrant) err
 	return syncHeatingNoteDir(stateDir)
 }
 
-// withEarlierHeating adds the noted sources and homes to the heating grants of
-// this start, so that their records can be withdrawn.
-func withEarlierHeating(heating, noted []host.HostPublicationGrant) []host.HostPublicationGrant {
-	out := slices.Clone(heating)
+// grantedHomes are the homes that the grants give to one source.
+func grantedHomes(grants []host.HostPublicationGrant, source semreg.SourceID) []semreg.AssetID {
+	for _, grant := range grants {
+		if grant.Source == source {
+			return grant.Assets
+		}
+	}
+	return nil
+}
+
+// notedGrants keeps the sources and homes that the stored note already names.
+func notedGrants(grants, noted []host.HostPublicationGrant) []host.HostPublicationGrant {
+	var out []host.HostPublicationGrant
+	for _, grant := range grants {
+		held := grantedHomes(noted, grant.Source)
+		homes := slices.DeleteFunc(slices.Clone(grant.Assets), func(home semreg.AssetID) bool { return !slices.Contains(held, home) })
+		if len(homes) != 0 {
+			out = append(out, host.HostPublicationGrant{Source: grant.Source, Assets: homes})
+		}
+	}
+	return out
+}
+
+// withEarlierGrants adds the noted sources and homes to the grants of this
+// start, so that their records can be withdrawn.
+func withEarlierGrants(now, noted []host.HostPublicationGrant) []host.HostPublicationGrant {
+	out := slices.Clone(now)
 	for _, held := range noted {
 		at := slices.IndexFunc(out, func(grant host.HostPublicationGrant) bool { return grant.Source == held.Source })
 		if at < 0 {

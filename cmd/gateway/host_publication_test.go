@@ -94,6 +94,12 @@ func (f *hostPublicationFixture) admit(t *testing.T, instance *ownedHeatingTestI
 	start := receiveOwnedHeatingStart(t, f.ctx, instance)
 	waitRecoveryFixtureState(t, f.ctx, f.site, heatingRef, life.ObservedRunning)
 	f.owner.admit(start)
+	f.useAuthority(t, start)
+}
+
+// useAuthority takes the handle and the host authority that the start has now.
+func (f *hostPublicationFixture) useAuthority(t *testing.T, start life.NativeStart) {
+	t.Helper()
 	f.handle = ownedHeatingHandle(t, f.owner, start)
 	if f.handle == nil {
 		t.Fatal("the running start has no publication authority")
@@ -115,6 +121,11 @@ func (f *hostPublicationFixture) publishHeating(token string) error {
 
 func newHostPublicationFixture(t *testing.T, instances ...*ownedHeatingTestInstance) *hostPublicationFixture {
 	t.Helper()
+	return newHostPublicationFixtureOnHub(t, semhub.Options{}, instances...)
+}
+
+func newHostPublicationFixtureOnHub(t *testing.T, options semhub.Options, instances ...*ownedHeatingTestInstance) *hostPublicationFixture {
+	t.Helper()
 	source, err := primaryHeatingSourceID(rctlGUID)
 	if err != nil {
 		t.Fatal(err)
@@ -125,7 +136,7 @@ func newHostPublicationFixture(t *testing.T, instances ...*ownedHeatingTestInsta
 	for source, home := range homes {
 		grants = append(grants, host.HostPublicationGrant{Source: source, Assets: []semreg.AssetID{home}})
 	}
-	f.ctx, f.site, f.owner = startOwnedHeatingTestWithGrants(t, grants, instances...)
+	f.ctx, f.site, f.owner = startOwnedHeatingTestOnHub(t, options, grants, instances...)
 	f.admit(t, instances[0])
 
 	handle, err := f.owner.hub.AdmitSource(semhub.Admission{Source: hostTestInfrastructureSource, Driver: f.infrastructure.driver})
@@ -771,6 +782,21 @@ func (c *failingOutcomeClock) Elapsed(anchor []byte, sample uint64) (uint64, err
 	return sample - from, nil
 }
 
+// openOperatorSite starts a host that grants the given homes to the operator
+// records.
+func openOperatorSite(t *testing.T, ctx context.Context, stateDir string, clock life.Clock, homes ...semreg.AssetID) *host.Site {
+	t.Helper()
+	site, err := host.Open(ctx, host.Config{StateDir: stateDir, Clock: clock, HostPublicationGrants: []host.HostPublicationGrant{{Source: operatorRecordSource, Assets: homes}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = site.Close(ctx) })
+	if err := site.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return site
+}
+
 // openOperatorHost opens a host without instances and an operator publisher
 // with the given homes declared.
 func openOperatorHost(t *testing.T, stateDir string, clock life.Clock, homes ...semreg.AssetID) (*host.Site, *operatorRecordPublisher, *hostPublication) {
@@ -780,14 +806,7 @@ func openOperatorHost(t *testing.T, stateDir string, clock life.Clock, homes ...
 	if err != nil {
 		t.Fatal(err)
 	}
-	site, err := host.Open(ctx, host.Config{StateDir: stateDir, Clock: clock, HostPublicationGrants: []host.HostPublicationGrant{{Source: operatorRecordSource, Assets: homes}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = site.Close(ctx) })
-	if err := site.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	site := openOperatorSite(t, ctx, stateDir, clock, homes...)
 	publisher, err := operatorPublisherFor(hub)
 	if err != nil {
 		t.Fatal(err)
@@ -866,17 +885,16 @@ func TestHostPublicationAppliedWithoutAStoredOutcomeIsAccepted(t *testing.T) {
 // An identifier that belongs to a driver which publishes in the hub alone is
 // refused before the host receives anything of the first publication.
 func TestHostPublicationHubOnlyCollisionLeavesTheHostUnchanged(t *testing.T) {
-	for name, claim := range map[string]func(*hostPublicationFixture) (semhub.Kind, string){
-		"binding": func(f *hostPublicationFixture) (semhub.Kind, string) {
-			return semhub.KindBinding, string(f.heating.binding(f.handle))
-		},
-		"service": func(f *hostPublicationFixture) (semhub.Kind, string) {
-			return semhub.KindService, string(f.heating.serviceID(f.handle, f.heating.services[0]))
-		},
-		"capability": func(f *hostPublicationFixture) (semhub.Kind, string) {
-			return semhub.KindCapability, string(f.heating.capabilityID(f.handle, f.heating.capabilities[0].definition))
-		},
-	} {
+	claimBinding := func(f *hostPublicationFixture) (semhub.Kind, string) {
+		return semhub.KindBinding, string(f.heating.binding(f.handle))
+	}
+	claimService := func(f *hostPublicationFixture) (semhub.Kind, string) {
+		return semhub.KindService, string(f.heating.serviceID(f.handle, f.heating.services[0]))
+	}
+	claimCapability := func(f *hostPublicationFixture) (semhub.Kind, string) {
+		return semhub.KindCapability, string(f.heating.capabilityID(f.handle, f.heating.capabilities[0].definition))
+	}
+	for name, claim := range map[string]func(*hostPublicationFixture) (semhub.Kind, string){"binding": claimBinding, "service": claimService, "capability": claimCapability} {
 		t.Run(name, func(t *testing.T) {
 			f := newHostPublicationFixture(t, &ownedHeatingTestInstance{})
 			kind, id := claim(f)
@@ -891,7 +909,90 @@ func TestHostPublicationHubOnlyCollisionLeavesTheHostUnchanged(t *testing.T) {
 			if after := hostHomeSnapshot(t, f.ctx, f.site, f.heating.asset); !reflect.DeepEqual(after, before) {
 				t.Fatalf("the refused publication left sources=%+v bindings=%+v links=%+v in the host", after.Sources, after.Bindings, after.IdentityLinks)
 			}
+			// The refused batch holds none of its other identifiers.
+			for other, claim := range map[string]func(*hostPublicationFixture) (semhub.Kind, string){"binding": claimBinding, "service": claimService, "capability": claimCapability} {
+				kind, id := claim(f)
+				if other == name {
+					continue
+				}
+				if err := f.owner.hub.Reserve("synthetic.later", kind, id); err != nil {
+					t.Errorf("the refused batch still holds its %s: %v", other, err)
+				}
+			}
 		})
+	}
+}
+
+// A first publication that the hub refuses after the host accepted it leaves
+// nothing current in the host, keeps the other owners, and the start publishes
+// again under its next authority.
+func TestHostPublicationHubRefusalAfterHostAcceptance(t *testing.T) {
+	var refuse func()
+	f := newHostPublicationFixtureOnHub(t, semhub.Options{Faults: func(stage string, _ semreg.AssetID) {
+		// The host has the records when the hub enters its commit.
+		if stage == "commit" && refuse != nil {
+			refuse()
+			refuse = nil
+		}
+	}}, &ownedHeatingTestInstance{})
+	f.infrastructure.publish(t, f.owner.hub, []string{"connection"}, nil)
+	if err := f.setOperators(hostTestOperatorMeter); err != nil {
+		t.Fatal(err)
+	}
+	others := []semreg.AssetID{f.infrastructure.asset(), hostTestOperatorHome}
+	before := map[semreg.AssetID]semreg.Snapshot{}
+	for _, home := range others {
+		before[home] = hostHomeSnapshot(t, f.ctx, f.site, home)
+	}
+	refused, accepted := f.handle, 0
+	refuse = func() {
+		accepted = len(hostFactCandidates(hostHomeSnapshot(t, f.ctx, f.site, f.heating.asset), m57ModeField))
+		if err := f.owner.hub.Reserve("synthetic.hub_only", semhub.KindService, string(f.heating.serviceID(refused, f.heating.services[0]))); err != nil {
+			t.Error(err)
+		}
+	}
+	var collision *semhub.CollisionError
+	if err := f.publishHeating("heat"); !errors.As(err, &collision) {
+		t.Fatalf("the hub did not refuse its commit: %v", err)
+	}
+	if accepted != 1 {
+		t.Fatal("the host had not accepted the publication; the case proves nothing")
+	}
+	served := hostHomeSnapshot(t, f.ctx, f.site, f.heating.asset)
+	left := f.owner.host.records(served)
+	if hostSourceIsCurrent(served, f.source) || len(served.Facts)+len(served.Retained) != 0 ||
+		len(left.bindings)+len(left.links)+len(left.resources)+len(left.services)+len(left.capabilities) != 0 {
+		t.Fatalf("the refused publication left sources=%+v and records=%+v current in the host", served.Sources, left)
+	}
+	for _, link := range served.IdentityLinks {
+		if link.State != semreg.LinkWithdrawn {
+			t.Errorf("the refused publication left link %+v", link)
+		}
+	}
+	for _, home := range others {
+		if now := hostHomeSnapshot(t, f.ctx, f.site, home); !reflect.DeepEqual(now, before[home]) {
+			t.Errorf("the refused publication changed the host records of %s", home)
+		}
+	}
+
+	f.owner.mu.Lock()
+	start := f.owner.start
+	f.owner.mu.Unlock()
+	f.useAuthority(t, start)
+	if f.handle.Epoch() != refused.Epoch() || f.handle.Generation() != refused.Generation()+1 {
+		t.Fatalf("the start publishes under %s/%d after %s/%d", f.handle.Epoch(), f.handle.Generation(), refused.Epoch(), refused.Generation())
+	}
+	if err := f.publishHeating("heat"); err != nil {
+		t.Fatal(err)
+	}
+	view, err := f.owner.hub.Inspect(f.heating.asset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for store, snapshot := range map[string]semreg.Snapshot{"hub": view.Snapshot, "host": hostHomeSnapshot(t, f.ctx, f.site, f.heating.asset)} {
+		if len(hostFactCandidates(snapshot, m57ModeField)) != 1 || !hostSourceIsCurrent(snapshot, f.source) {
+			t.Errorf("the next publication is not in the %s", store)
+		}
 	}
 }
 
@@ -1012,6 +1113,84 @@ func TestHostPublicationPortalMovesAResourceBetweenHomes(t *testing.T) {
 		opr27Await(t, callbacks, saved, slices.Repeat([]string{"published:"}, len(records)))
 		requireHostMove(t, site, publication.hub, step.what, step.first, step.last)
 	}
+
+	// The home that loses the resource also names a native resource that nothing
+	// observes. It waits with its last accepted records, and so does the home
+	// that is to receive the resource.
+	native := oprEvidence("oprtest.native-unobserved")
+	moved := hostMoveRecords("", hostMoveOneMeter)
+	waiting := append(slices.Clone(moved), portalconfig.OperatorRecord{Form: portalconfig.OperatorFormIdentityLink, Home: string(hostMoveFirstHome),
+		ResourceID: string(hostMoveOneMeter), BasisClass: string(semreg.RelationConfiguration), Native: &native})
+	before := map[semreg.AssetID]semreg.SnapshotID{}
+	for _, home := range publication.homes {
+		before[home] = hostHomeSnapshot(t, context.Background(), site, home).SnapshotID
+	}
+	if saved, err = callbacks.Replace(context.Background(), hostShellSection(saved.Revision, waiting...)); err != nil {
+		t.Fatal(err)
+	}
+	opr27Await(t, callbacks, saved, slices.Repeat([]string{"waiting:" + portalOperatorNativeUnobserved}, 2))
+	requireHostMove(t, site, publication.hub, "waiting move", hostMoveOneMeter, hostMoveOtherMeter)
+	for home, id := range before {
+		if now := hostHomeSnapshot(t, context.Background(), site, home).SnapshotID; now != id {
+			t.Errorf("the waiting home %s has another host snapshot", home)
+		}
+	}
+	if saved, err = callbacks.Replace(context.Background(), hostShellSection(saved.Revision, moved...)); err != nil {
+		t.Fatal(err)
+	}
+	opr27Await(t, callbacks, saved, []string{"published:"})
+	requireHostMove(t, site, publication.hub, "move without the link", "", hostMoveOneMeter)
+}
+
+// A move that waits for a driver's binding completes in both homes once the
+// driver publishes it, without another replacement.
+func TestHostPublicationWaitingMoveCompletesAfterTheDriverPublishes(t *testing.T) {
+	f := newOprFixture(t)
+	ctx := context.Background()
+	homes := []semreg.AssetID{oprDriverAsset, oprHomeAsset}
+	site := openOperatorSite(t, ctx, t.TempDir(), nil, homes...)
+	if err := f.publisher.bindHost(&hostPublication{site: site, hub: f.hub, source: operatorRecordSource, homes: homes, declarer: operatorRecordOwner}); err != nil {
+		t.Fatal(err)
+	}
+	operators := &portalOperatorRecords{publisher: f.publisher, desired: map[semreg.AssetID]operatorAssetRecords{}, outcomes: map[semreg.AssetID]portalOperatorOutcome{}}
+	require := func(what string, at, notAt semreg.AssetID) {
+		t.Helper()
+		for store, snapshot := range map[string]func(semreg.AssetID) semreg.Snapshot{
+			"hub": func(home semreg.AssetID) semreg.Snapshot {
+				view, err := f.hub.Inspect(home)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return view.Snapshot
+			},
+			"host": func(home semreg.AssetID) semreg.Snapshot { return hostHomeSnapshot(t, ctx, site, home) },
+		} {
+			if here, there := hostResourceState(snapshot(at), oprArray), hostResourceState(snapshot(notAt), oprArray); here != semreg.ResourceCurrent || there == semreg.ResourceCurrent {
+				t.Fatalf("%s: in the %s the array is %q at %s and %q at %s", what, store, here, at, there, notAt)
+			}
+		}
+	}
+	operators.apply(hostShellSection("1", hostShellAnchor(oprDriverAsset, oprArray, "resource.pv_array", "array-1")))
+	require("start", oprDriverAsset, oprHomeAsset)
+	native := oprEvidence("oprtest.native-late")
+	operators.apply(hostShellSection("2", hostShellAnchor(oprHomeAsset, oprArray, "resource.pv_array", "array-1"),
+		portalconfig.OperatorRecord{Form: portalconfig.OperatorFormIdentityLink, Home: string(oprDriverAsset), ResourceID: string(oprInverter), BasisClass: string(semreg.RelationConfiguration), Native: &native}))
+	operators.retry()
+	require("waiting move", oprDriverAsset, oprHomeAsset)
+	if err := f.publishDriver(t, func(batch *semreg.PublicationBatch, current semreg.Snapshot) {
+		late := current.Bindings[0]
+		late.BindingID, late.NativeResource, late.Revision = "binding:synthetic-late", native, "1"
+		link := current.IdentityLinks[0]
+		link.BindingID, link.Revision = late.BindingID, "1"
+		batch.BindingUpserts, batch.IdentityLinkUpserts = []semreg.NativeBinding{late}, []semreg.IdentityLink{link}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	operators.retry()
+	require("observed", oprHomeAsset, oprDriverAsset)
+	if outcome := operators.outcomes[oprHomeAsset]; outcome.status != portalconfig.OperatorRecordPublished {
+		t.Fatalf("the receiving home is %+v", outcome)
+	}
 }
 
 // A start that finds two resources exchanged since an interrupted process takes
@@ -1089,12 +1268,132 @@ func TestHostPublicationClearsTheSourceOfAnEarlierIdentity(t *testing.T) {
 	if len(served.Facts) != 0 || hostSourceIsCurrent(served, earlier) {
 		t.Fatalf("the earlier source is still live: facts=%+v sources=%+v", served.Facts, served.Sources)
 	}
-	noted, err := readHeatingHostNote(interrupted)
+	noted, err := readHostPublicationNote(interrupted)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []host.HostPublicationGrant{{Source: restarted.heatingPublication.source, Assets: []semreg.AssetID{heating.asset}}}; !reflect.DeepEqual(noted, want) {
 		t.Fatalf("noted=%+v, want %+v", noted, want)
+	}
+}
+
+// A process that ended without a withdrawal leaves its operator records in a
+// home that the next start no longer configures. That start withdraws them, and
+// a resource that moved is published in its new home.
+func TestHostPublicationReleasesAHomeNoLongerConfigured(t *testing.T) {
+	root, state := t.TempDir(), filepath.Join(t.TempDir(), "runtime_state.json")
+	store, err := portalconfig.Open(root, portalconfig.Record{Format: portalconfig.Format, Revision: "0", Drivers: []portalconfig.Driver{}}, portalconfig.Constraints{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	saved, err := store.ReplaceOperatorRecords(hostShellSection("0", hostMoveRecords(hostMoveOneMeter, "")...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := newScriptedEndpoint(t, false)
+	shell := startHostPublicationShell(t, state, root, endpoint)
+	if got := hostResourceState(hostHomeSnapshot(t, shell.ctx, shell.semregHost.site, hostMoveFirstHome), hostMoveOneMeter); got != semreg.ResourceCurrent {
+		t.Fatalf("the configured record is %q in the host", got)
+	}
+	// The files as they are now are those of an interrupted process.
+	interrupted := []string{t.TempDir(), t.TempDir()}
+	for _, dir := range interrupted {
+		if err := os.CopyFS(dir, os.DirFS(filepath.Dir(state))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop := func(shell *gatewayProcessShell) {
+		t.Helper()
+		if err := shell.runShutdown(nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := shell.runtimeStateMgr.Stop(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop(shell)
+	for i, step := range []struct {
+		what  string
+		last  semreg.ResourceID
+		state semreg.ResourceState
+		homes []semreg.AssetID
+	}{
+		{"moved", hostMoveOneMeter, semreg.ResourceCurrent, []semreg.AssetID{hostMoveLastHome}},
+		{"removed", "", "", nil},
+	} {
+		if saved, err = store.ReplaceOperatorRecords(hostShellSection(saved.Revision, hostMoveRecords("", step.last)...)); err != nil {
+			t.Fatal(err)
+		}
+		restarted := startHostPublicationShell(t, filepath.Join(interrupted[i], "runtime_state.json"), root, endpoint)
+		site := restarted.semregHost.site
+		if got := hostResourceState(hostHomeSnapshot(t, restarted.ctx, site, hostMoveFirstHome), hostMoveOneMeter); got != semreg.ResourceWithdrawn {
+			t.Errorf("%s: the record is %q in the home that is no longer configured", step.what, got)
+		}
+		if got := hostResourceState(hostHomeSnapshot(t, restarted.ctx, site, hostMoveLastHome), hostMoveOneMeter); got != step.state {
+			t.Errorf("%s: the record is %q in its new home, want %q", step.what, got, step.state)
+		}
+		noted, err := readHostPublicationNote(interrupted[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if homes := grantedHomes(noted, operatorRecordSource); !reflect.DeepEqual(homes, step.homes) {
+			t.Errorf("%s: noted homes=%v, want %v", step.what, homes, step.homes)
+		}
+		stop(restarted)
+	}
+}
+
+// While the note cannot be written, the host receives no record that a later
+// start could not withdraw. The hub serves the records, and a start under
+// another identity finds no sample of the earlier one.
+func TestHostPublicationWithoutANoteStaysInTheHub(t *testing.T) {
+	const otherGUID = "7b0e2f4c-5d61-4a3b-9c82-1f6e0d9a4b57"
+	root, state := t.TempDir(), filepath.Join(t.TempDir(), "runtime_state.json")
+	store, err := portalconfig.Open(root, portalconfig.Record{Format: portalconfig.Format, Revision: "0", Drivers: []portalconfig.Driver{}}, portalconfig.Constraints{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if _, err := store.ReplaceOperatorRecords(hostShellSection("0", hostMoveRecords(hostMoveOneMeter, "")...)); err != nil {
+		t.Fatal(err)
+	}
+	// A directory that is not empty takes the place of the note alone.
+	if err := os.MkdirAll(filepath.Join(filepath.Dir(state), hostPublicationNote, "blocked"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	endpoint := newScriptedEndpoint(t, false)
+	shell := startHostPublicationShell(t, state, root, endpoint)
+	heating := publishShellHeating(t, shell)
+	earlier := shell.heatingPublication.source
+	for home, inHub := range map[semreg.AssetID]func(semreg.Snapshot) bool{
+		heating.asset:     func(s semreg.Snapshot) bool { return len(hostFactCandidates(s, m57ModeField)) == 1 },
+		hostMoveFirstHome: func(s semreg.Snapshot) bool { return hostResourceState(s, hostMoveOneMeter) == semreg.ResourceCurrent },
+	} {
+		view, err := shell.semanticHub.Inspect(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !inHub(view.Snapshot) {
+			t.Errorf("the hub does not serve the records of %s", home)
+		}
+		if held := hostHomeSnapshot(t, shell.ctx, shell.semregHost.site, home); len(held.Sources)+len(held.Facts)+len(held.Resources) != 0 {
+			t.Errorf("the host received records of %s that no note names: %+v", home, held)
+		}
+	}
+	interrupted := t.TempDir()
+	if err := os.CopyFS(interrupted, os.DirFS(filepath.Dir(state))); err != nil {
+		t.Fatal(err)
+	}
+	if err := shell.runShutdown(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := shell.runtimeStateMgr.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	restarted := startHostPublicationShellAs(t, filepath.Join(interrupted, "runtime_state.json"), root, otherGUID, endpoint)
+	if served := hostHomeSnapshot(t, restarted.ctx, restarted.semregHost.site, heating.asset); len(served.Facts) != 0 || hostSourceIsCurrent(served, earlier) {
+		t.Fatalf("the earlier source is live after the restart: facts=%+v sources=%+v", served.Facts, served.Sources)
 	}
 }
 
@@ -1106,14 +1405,18 @@ func TestHostPublicationGrantsCoverEarlierHeating(t *testing.T) {
 	now := []host.HostPublicationGrant{grant("source:now", "asset:now")}
 	noted := []host.HostPublicationGrant{grant("source:earlier", "asset:now"), grant("source:now", "asset:earlier", "asset:now")}
 	want := []host.HostPublicationGrant{grant("source:now", "asset:now", "asset:earlier"), noted[0]}
-	if got := withEarlierHeating(now, noted); !reflect.DeepEqual(got, want) {
+	if got := withEarlierGrants(now, noted); !reflect.DeepEqual(got, want) {
 		t.Errorf("grants=%+v, want %+v", got, want)
 	}
 	if len(now[0].Assets) != 1 {
 		t.Errorf("the grant of this start changed: %+v", now)
 	}
-	if got := withEarlierHeating(nil, noted); !reflect.DeepEqual(got, noted) {
+	if got := withEarlierGrants(nil, noted); !reflect.DeepEqual(got, noted) {
 		t.Errorf("without a heating instance: %+v", got)
+	}
+	unnoted := grant("source:unnoted", "asset:now")
+	if got := notedGrants(append(slices.Clone(want), unnoted), noted); !reflect.DeepEqual(got, []host.HostPublicationGrant{want[0], noted[0]}) {
+		t.Errorf("noted grants=%+v", got)
 	}
 }
 
