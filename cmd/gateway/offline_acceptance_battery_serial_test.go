@@ -511,7 +511,7 @@ func requireBatterySerialPublication(t *testing.T, asset semanticview.Asset, soc
 func requireBatterySerialTime(t *testing.T, publication batterySerialPublication, start time.Time) {
 	t.Helper()
 	ns, err := strconv.ParseInt(string(publication.received.UnixNanoseconds), 10, 64)
-	if now := time.Now(); err != nil || publication.received.ClockID != "wall.utc" ||
+	if now := time.Now(); err != nil || publication.received.ClockID != "clock.utc" ||
 		ns < start.UnixNano() || ns > now.UnixNano() {
 		t.Fatalf("publication observation time %+v lies outside the acquisition interval [%v, %v]",
 			publication.received, start, now)
