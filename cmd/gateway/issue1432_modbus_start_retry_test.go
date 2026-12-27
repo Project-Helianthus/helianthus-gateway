@@ -239,11 +239,18 @@ func TestIssue1444UnreachableNamedEndpointShowsItsCauseInPortal(t *testing.T) {
 	h08FakeSiblings(t)
 	fixture := issue1444ReadFixture(t)
 	endpoint := "tcp://" + h08OfflineAddress(t)
+	var configured ebusgateway.Config
 	process := newRCtlEnv(t).start(rctlProcessOptions{mcp: true, config: func(cfg *ebusgateway.Config) {
 		fixture.configure(t, cfg, endpoint)
+		configured = *cfg
 	}})
-	record := fixture.Document.Endpoints[0]
-	id := runtimecontrol.DriverID(strings.Join([]string{managedHostKind(), record["family"].(string), record["label"].(string)}, "."))
+	// The gateway assigns the ID from its family table: read it from the record
+	// the same composition forms.
+	records := h08HostRecords(prepareManagedSidecars(context.Background(), configured, newTestSemanticHub(t), rctlGUID, nil, nil))
+	if len(records) != 1 {
+		t.Fatalf("configured endpoint records = %+v", records)
+	}
+	id := records[0].statusID
 	h08AwaitStates(t, process, map[runtimecontrol.DriverID]drivermanager.ObservedState{id: drivermanager.ObservedBackoff})
 
 	recovery, _ := issue1444Get(t, process, id)["recovery"].(map[string]any)
