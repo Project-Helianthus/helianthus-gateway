@@ -10,9 +10,11 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -20,6 +22,8 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
+	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
 type powerConversionData struct {
@@ -65,6 +69,164 @@ type powerConversionSetup struct {
 	conflict     bool
 	successor    bool
 	primaryIndex int
+	// publications, when set, records what the drivers publish through their
+	// own sessions.
+	publications *powerConversionPublications
+}
+
+// powerConversionPublications keeps the session of each start of an instance
+// and the last fact batch staged through it. It passes every call through.
+type powerConversionPublications struct {
+	mu     sync.Mutex
+	starts map[driver.InstanceKey][]*powerConversionSession
+}
+
+type powerConversionSession struct {
+	driver.Session
+	mu   sync.Mutex
+	last semreg.PublicationBatch
+}
+
+func (s *powerConversionSession) Publisher() driver.Publisher {
+	return powerConversionPublisher{inner: s.Session.Publisher(), session: s}
+}
+
+type powerConversionPublisher struct {
+	inner   driver.Publisher
+	session *powerConversionSession
+}
+
+func (p powerConversionPublisher) Begin(ctx context.Context) (driver.PublicationTransaction, error) {
+	tx, err := p.inner.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return powerConversionTransaction{PublicationTransaction: tx, session: p.session}, nil
+}
+
+type powerConversionTransaction struct {
+	driver.PublicationTransaction
+	session *powerConversionSession
+}
+
+func (tx powerConversionTransaction) Stage(batch semreg.PublicationBatch) error {
+	if len(batch.FactUpserts) != 0 {
+		tx.session.mu.Lock()
+		tx.session.last = batch
+		tx.session.mu.Unlock()
+	}
+	return tx.PublicationTransaction.Stage(batch)
+}
+
+type powerConversionFactory struct {
+	driver.Factory
+	publications *powerConversionPublications
+}
+
+func (f powerConversionFactory) Construct(ctx context.Context, plan driver.InstancePlan) (driver.Instance, error) {
+	instance, err := f.Factory.Construct(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	failures, ok := instance.(driver.TerminalFailureSource)
+	if !ok {
+		return nil, errors.New("recorded instance has no terminal failure signal")
+	}
+	return powerConversionInstance{Instance: instance, TerminalFailureSource: failures, key: plan.Instance, publications: f.publications}, nil
+}
+
+type powerConversionInstance struct {
+	driver.Instance
+	driver.TerminalFailureSource
+	key          driver.InstanceKey
+	publications *powerConversionPublications
+}
+
+func (i powerConversionInstance) Start(ctx context.Context, session driver.Session) error {
+	recorded := &powerConversionSession{Session: session}
+	i.publications.mu.Lock()
+	i.publications.starts[i.key] = append(i.publications.starts[i.key], recorded)
+	i.publications.mu.Unlock()
+	return i.Instance.Start(ctx, recorded)
+}
+
+// startPowerConversionHost is startRecordedFieldbusHost with the recording of
+// publications around the recorded factory.
+func startPowerConversionHost(t *testing.T, f *powerConversionFixture, publications *powerConversionPublications) *gatewayHost {
+	t.Helper()
+	factories := gatewayDriverFactories()
+	index := slices.IndexFunc(factories, func(factory driver.Factory) bool {
+		return slices.Contains(factory.Descriptor().Kinds, f.ref.Driver)
+	})
+	if index < 0 {
+		t.Fatalf("no registered factory for %s", f.ref.Driver)
+	}
+	factory, err := newRecordedFieldbusFactory(f.origin, f.sources.open)
+	if err != nil {
+		t.Fatal(err)
+	}
+	factories[index] = powerConversionFactory{Factory: factory, publications: publications}
+	host, err := openGatewayHost(t.Context(), filepath.Join(t.TempDir(), "runtime_state.json"), f.sidecars.hostInstances, factories...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), rctlBound)
+		defer cancel()
+		if err := host.Close(closeCtx); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := host.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := host.site.WaitInitial(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return host
+}
+
+// stageAgain opens a transaction on a recorded session and stages the facts of
+// its last batch at later revisions, after change altered them.
+func (s *powerConversionSession) stageAgain(t *testing.T, id string, change func(*semreg.FactCandidate)) driver.PublicationTransaction {
+	t.Helper()
+	s.mu.Lock()
+	last := s.last
+	s.mu.Unlock()
+	raw, err := json.Marshal(last.FactUpserts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var facts []semreg.FactCandidate
+	powerConversionDecode(t, raw, &facts)
+	if len(facts) == 0 {
+		t.Fatal("session staged no fact")
+	}
+	for i := range facts {
+		revision, err := strconv.ParseUint(string(facts[i].Revision), 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		facts[i].Revision = semreg.Uint64(strconv.FormatUint(revision+1, 10))
+		change(&facts[i])
+	}
+	batch, err := s.Prepare(func(batch *semreg.PublicationBatch) {
+		batch.Contract, batch.AssetID, batch.SourceID = last.Contract, last.AssetID, last.SourceID
+		batch.SourceEpochID, batch.ObservedAt = last.SourceEpochID, last.ObservedAt
+		batch.BatchID = semreg.BatchID(string(last.BatchID) + "-" + id)
+		batch.FactUpserts = facts
+	})
+	if err != nil {
+		t.Fatalf("prepare %s batch: %v", id, err)
+	}
+	tx, err := s.Publisher().Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin %s transaction: %v", id, err)
+	}
+	if err := tx.Stage(batch); err != nil {
+		t.Fatalf("stage %s batch: %v", id, err)
+	}
+	return tx
 }
 
 type powerConversionFixture struct {
@@ -138,7 +300,11 @@ func startPowerConversionFixture(t *testing.T, setup powerConversionSetup) *powe
 	f.sidecars = prepareManagedSidecars(t.Context(), cfg, hub, rctlGUID, nil, nil)
 	f.ref = hostInstanceRef(gatewayHostInstance{Kind: f.primary.Kind, Instance: f.primary.Instance})
 	f.peer = hostInstanceRef(gatewayHostInstance{Kind: f.sibling.Kind, Instance: f.sibling.Instance})
-	f.host = startRecordedFieldbusHost(t, t.Context(), f.sidecars.hostInstances, f.ref.Driver, f.origin, f.sources)
+	if setup.publications != nil {
+		f.host = startPowerConversionHost(t, f, setup.publications)
+	} else {
+		f.host = startRecordedFieldbusHost(t, t.Context(), f.sidecars.hostInstances, f.ref.Driver, f.origin, f.sources)
+	}
 
 	bindGatewayComposedSurfaces(f.host, nil)
 	t.Cleanup(resetGatewayComposedSurfaces)
@@ -758,15 +924,65 @@ func TestComposedPowerConversionLifecycle(t *testing.T) {
 
 	t.Run("stale_generation", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			f := startPowerConversionFixture(t, powerConversionSetup{successor: true})
+			publications := &powerConversionPublications{starts: map[driver.InstanceKey][]*powerConversionSession{}}
+			f := startPowerConversionFixture(t, powerConversionSetup{successor: true, publications: publications})
 			retired, sibling := f.acquire(t)
 			before := f.observed(t, f.mcpAsset(t, f.ref), "primary")
 			siblingEpoch := f.observed(t, f.mcpAsset(t, f.peer), "sibling")
+
+			// A result of this generation stays in flight across the restart.
+			// An altered publication of the same shape is served while the
+			// generation is current, so an accepted late one would be seen.
+			starts := publications.starts[f.ref.Instance]
+			if len(starts) != 1 {
+				t.Fatalf("primary started %d times, want one", len(starts))
+			}
+			old := starts[0]
+			altering := func(id, coefficient string) driver.PublicationTransaction {
+				altered := 0
+				tx := old.stageAgain(t, id, func(fact *semreg.FactCandidate) {
+					if fact.Value != nil && fact.Value.Quantity != nil {
+						fact.Value.Quantity.Number.Coefficient = coefficient
+						altered++
+					}
+				})
+				if altered == 0 {
+					t.Fatalf("%s publication alters no value", id)
+				}
+				return tx
+			}
+			if err := altering("current", "2").Commit(t.Context()); err != nil {
+				t.Fatalf("publication of the current generation: %v", err)
+			}
+			synctest.Wait()
+			served := 0
+			for _, fact := range f.mcpAsset(t, f.ref).Snapshot.Facts {
+				for _, candidate := range fact.Candidates {
+					if candidate.Value != nil && candidate.Value.Quantity != nil && candidate.Value.Quantity.Number.Coefficient == "2" {
+						served++
+					}
+				}
+			}
+			if served == 0 {
+				t.Fatal("altered publication of the current generation is not served")
+			}
+			inFlight := altering("late", "1")
+
 			f.decide(t, life.MethodRestart, life.ObservedRunning)
 			f.closed(t, retired)
 			successor := f.running(t, f.primary, 2)
 			f.deliver(t, successor, "successor_identity_family", "successor_measurement")
 			current := f.observed(t, f.mcpAsset(t, f.ref), "successor")
+
+			// The retired generation releases its result after the successor
+			// published, and cannot open another one.
+			if err := inFlight.Commit(t.Context()); err == nil || !strings.Contains(err.Error(), "stale_source_epoch") {
+				t.Fatalf("late result of the retired generation: %v", err)
+			}
+			if _, err := old.Publisher().Begin(t.Context()); err == nil || !strings.Contains(err.Error(), "stale_source_epoch") {
+				t.Fatalf("new publication of the retired generation: %v", err)
+			}
+			synctest.Wait()
 
 			// The old source is offered a late record after the new publication.
 			ctx, cancel := context.WithTimeout(t.Context(), rctlBound)
