@@ -257,6 +257,14 @@ func gatewayDriverFactories() []driver.Factory {
 	return factories
 }
 
+func newRecordedFieldbusFactory(origin time.Time, open func(string) (int, func(context.Context) ([]byte, uint64, time.Duration, error), func() error, error)) (driver.Factory, error) {
+	factory, err := fieldbus.NewFactoryWithRecordedSource(origin, open)
+	if err != nil {
+		return nil, err
+	}
+	return factory, nil
+}
+
 // managedHostKind is the driver kind of the records formed from the managed
 // driver options.
 func managedHostKind() string { return string(new(managed.Factory).Descriptor().Kinds[0]) }

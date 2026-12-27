@@ -124,6 +124,16 @@ func (scenario plantLoggerScenario) replay(t *testing.T) plantLoggerFixture {
 			}
 			image.replies[key] = step.Response
 			image.routes[key.unit] = append(image.routes[key.unit], key)
+			// The driver reads the admitted child's power ratings after its identity.
+			if step.Unit != 0 && slices.Equal(step.Request, []byte{3, 117, 83, 0, 15}) {
+				for _, rating := range []struct{ offset, watts uint16 }{{30075, 8800}, {30073, 8000}} {
+					request := []byte{3, byte(rating.offset >> 8), byte(rating.offset), 0, 2}
+					reply := []byte{3, 4, 0, 0, byte(rating.watts >> 8), byte(rating.watts)}
+					key := plantLoggerWireKey{step.Unit, string(request)}
+					image.replies[key] = reply
+					image.routes[key.unit] = append(image.routes[key.unit], key)
+				}
+			}
 		}
 	}
 	if len(image.replies) == 0 {
@@ -715,13 +725,14 @@ func plantLoggerDecision(t *testing.T, r plantLoggerReads, label string, method 
 	}
 }
 
-func plantLoggerRequireState(t *testing.T, r plantLoggerReads, label string, want life.ObservedState) {
+func plantLoggerRequireState(t *testing.T, r plantLoggerReads, label string, want life.ObservedState) life.Status {
 	t.Helper()
 	d := r.bindings.declarations()
 	state, err := d.snapshot(d.refs[r.scenario.InstanceIDs[label]])
 	if err != nil || state.ObservedState != want {
 		t.Fatalf("%s lifecycle: %+v, %v; want %s", label, state, err, want)
 	}
+	return state
 }
 
 func TestComposedPlantLoggerReads(t *testing.T) {
@@ -868,7 +879,10 @@ func TestComposedPlantLoggerLifecycle(t *testing.T) {
 	offline := h08OfflineAddress(t)
 	r := scenario.open(t, map[string]string{sibling: healthy.listener.Addr().String(), target: offline})
 	plantLoggerRequireState(t, r, sibling, life.ObservedRunning)
-	plantLoggerRequireState(t, r, target, life.ObservedFailed)
+	waiting := plantLoggerRequireState(t, r, target, life.ObservedBackoff)
+	if waiting.Reason != life.ReasonRetryScheduled {
+		t.Fatalf("offline instance did not schedule recovery: %+v", waiting)
+	}
 	var before plantLoggerObservation
 	t.Run("partial_failure", func(t *testing.T) {
 		plantLoggerQuiet(t, healthy, func() {
@@ -885,6 +899,7 @@ func TestComposedPlantLoggerLifecycle(t *testing.T) {
 	held := make(chan plantLoggerFrame, 1)
 	release := make(chan struct{})
 	arm := make(chan struct{})
+	plantLoggerDecision(t, r, target, life.MethodStop, life.ObservedStopped)
 	peer := scenario.serve(t, offline, func(frame plantLoggerFrame, reply []byte, done <-chan struct{}) []byte {
 		if frame.connection == 1 && successor.matches(frame) {
 			return successor.Reply
@@ -909,7 +924,6 @@ func TestComposedPlantLoggerLifecycle(t *testing.T) {
 			return nil
 		}
 	})
-	plantLoggerDecision(t, r, target, life.MethodStop, life.ObservedStopped)
 	startRequestedAt := plantLoggerDecision(t, r, target, life.MethodStart, life.ObservedRunning)
 	initial := r.semantic(t, target, true).energy(t, target, 1, "151200000000")
 	startupConnections, startupTraffic := peer.traffic()

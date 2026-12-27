@@ -580,10 +580,12 @@ unconfigured, so no socket is bound.
   source its driver registered and to that source's current hub admission.
   GraphQL `semantic_snapshot` and MCP `semantic_v1_snapshot_get` return the same
   publication, revisions, values and losses, including an explicitly withheld
-  value. Portal bootstrap advertises the same GraphQL read, and Portal driver
-  rows report the lifecycle the MCP list reports. The scrape route serves the
-  transport exposition first and withholds semantic samples while no durable
-  slot registry exists.
+  value. A projection disposition cites up to 32 source keys in canonical order
+  and reports provenance loss when additional keys remain in the full snapshot.
+  An otherwise exact disposition is then transformed. Portal bootstrap
+  advertises the same GraphQL read, and Portal driver rows report the lifecycle
+  the MCP list reports. The scrape route serves the transport exposition first
+  and withholds semantic samples while no durable slot registry exists.
 - The ordinary MCP lifecycle tools stop, start and restart composed drivers.
   The composition signals withdrawal before every native stop of an exposed
   generation. A stopped driver reads `source_unavailable` on both surfaces and
