@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -414,24 +415,32 @@ func (p *hostPublication) grants(home semreg.AssetID) bool {
 	return slices.Contains(p.homes, home)
 }
 
-// renew opens the source without the records an earlier authority left, for
+// clear withdraws the records an earlier authority of the source left, for
 // example the last samples of a process that ended without a withdrawal.
-func (p *hostPublication) renew() (*runtime.OwnedPublication, error) {
+func (p *hostPublication) clear() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	ctx := context.Background()
 	if p.leaving == nil {
 		left, err := p.site.OpenOwnedPublication(ctx, p.source)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		p.leaving = left
 	}
 	if err := p.leaving.Withdraw(ctx); err != nil {
-		return nil, err
+		return err
 	}
 	p.leaving = nil
-	return p.site.OpenOwnedPublication(ctx, p.source)
+	return nil
+}
+
+// renew opens the source without the records an earlier authority left.
+func (p *hostPublication) renew() (*runtime.OwnedPublication, error) {
+	if err := p.clear(); err != nil {
+		return nil, err
+	}
+	return p.site.OpenOwnedPublication(context.Background(), p.source)
 }
 
 // commit publishes the staged records to the host and then commits the hub
@@ -444,6 +453,10 @@ func (p *hostPublication) commit(owned *runtime.OwnedPublication, tx *semhub.Tx)
 	}
 	home := tx.Incarnation().Asset
 	staged, _ := tx.Current()
+	if err := p.claim(staged); err != nil {
+		tx.Abort()
+		return err
+	}
 	if err := p.publish(owned, home, staged); err != nil {
 		// The refusal is returned as it is, so its SemReg identifier stays
 		// readable for the publisher and the Portal.
@@ -464,27 +477,95 @@ func (p *hostPublication) commit(owned *runtime.OwnedPublication, tx *semhub.Tx)
 	return err
 }
 
+// claim takes the staged binding, service and capability identifiers for the
+// source's driver before the host sees them, as the hub's commit does. The host
+// does not know the identifiers of drivers that publish in the hub alone, and a
+// binding it has accepted leaves only with the whole source.
+func (p *hostPublication) claim(staged semreg.Snapshot) error {
+	info, _ := p.hub.Source(p.source)
+	records := p.records(staged)
+	for id := range records.bindings {
+		if err := p.hub.Reserve(info.Driver, semhub.KindBinding, string(id)); err != nil {
+			return err
+		}
+	}
+	for id := range records.services {
+		if err := p.hub.Reserve(info.Driver, semhub.KindService, string(id)); err != nil {
+			return err
+		}
+	}
+	for id := range records.capabilities {
+		if err := p.hub.Reserve(info.Driver, semhub.KindCapability, string(id)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // publish makes the source's records in one home equal to those of the hub
 // snapshot. It publishes the difference only, so it also completes an earlier
 // failed or interrupted publication, and equal records publish nothing.
 func (p *hostPublication) publish(owned *runtime.OwnedPublication, home semreg.AssetID, wanted semreg.Snapshot) error {
-	ctx := context.Background()
-	filter := driver.Filter{Assets: []semreg.AssetID{home}}
-	cut, err := p.site.Tree().SemanticInput(filter).Capture(ctx, filter)
-	if err != nil {
-		return err
-	}
-	var held semreg.Snapshot
-	for _, snapshot := range cut.Snapshots {
-		if snapshot.AssetID == home {
-			held = snapshot
-		}
-	}
-	batch, changed, err := p.difference(home, wanted, held)
+	batch, changed, err := p.outstanding(home, wanted)
 	if err != nil || !changed {
 		return err
 	}
-	return owned.Publish(ctx, batch)
+	refusal := owned.Publish(context.Background(), batch)
+	if refusal == nil {
+		return nil
+	}
+	// The host applies a batch before it stores the outcome. When only that
+	// write failed, the host already serves the records and stores the outcome
+	// with its next publication, so the records are accepted.
+	if _, changed, err := p.outstanding(home, wanted); err != nil || changed {
+		return refusal
+	}
+	logHostPublication(fmt.Errorf("records of %s are served, but their outcome is not stored yet: %w", home, refusal))
+	return nil
+}
+
+// outstanding is the difference between the host's records of the source in
+// one home and the wanted ones.
+func (p *hostPublication) outstanding(home semreg.AssetID, wanted semreg.Snapshot) (semreg.PublicationBatch, bool, error) {
+	held, err := p.held(home)
+	if err != nil {
+		return semreg.PublicationBatch{}, false, err
+	}
+	return p.difference(home, wanted, held)
+}
+
+// held is the host's current snapshot of one home.
+func (p *hostPublication) held(home semreg.AssetID) (semreg.Snapshot, error) {
+	filter := driver.Filter{Assets: []semreg.AssetID{home}}
+	cut, err := p.site.Tree().SemanticInput(filter).Capture(context.Background(), filter)
+	if err != nil {
+		return semreg.Snapshot{}, err
+	}
+	for _, snapshot := range cut.Snapshots {
+		if snapshot.AssetID == home {
+			return snapshot, nil
+		}
+	}
+	return semreg.Snapshot{}, nil
+}
+
+// release withdraws the resources and relations of the source in one home that
+// are not wanted there, and adds none.
+func (p *hostPublication) release(owned *runtime.OwnedPublication, home semreg.AssetID, wanted semreg.Snapshot) error {
+	snapshot, err := p.held(home)
+	if err != nil {
+		return err
+	}
+	held := p.records(snapshot)
+	wanted.Resources = slices.DeleteFunc(slices.Clone(wanted.Resources), func(resource semreg.Resource) bool {
+		_, here := held.resources[resource.ResourceID]
+		return !here
+	})
+	wanted.Relations = slices.DeleteFunc(slices.Clone(wanted.Relations), func(relation semreg.RelationInstance) bool {
+		_, here := held.relations[publicationRelationKey(relationKeyOf(relation))]
+		return !here
+	})
+	return p.publish(owned, home, wanted)
 }
 
 // owns reports whether a graph record of a home belongs to this source. The
@@ -584,12 +665,15 @@ func relationKeyOf(relation semreg.RelationInstance) semreg.RelationKey {
 // in its resource dimension, and the element catalog states the kind of that
 // subject. The resource takes that name; no value or identity changes. A link
 // keeps the resource it already names in the host when its fact is withdrawn.
+// The facts are read in key order, so equal records always give equal resources
+// and an accepted publication compares equal to the host's records.
 func (r hostRecords) nameSubjects(source semreg.SourceID, held hostRecords) error {
 	catalog, err := graph.Embedded()
 	if err != nil {
 		return err
 	}
-	for _, fact := range r.facts {
+	for _, id := range slices.Sorted(maps.Keys(r.facts)) {
+		fact := r.facts[id]
 		link, linked := r.links[*fact.BindingID]
 		subject, known := catalog.FactSubject(semreg.PackRef{ID: fact.Key.PackID, Version: fact.Key.PackVersion}, fact.Key.FactID)
 		if !linked || link.Resource != nil || !known || !subject.Resolved || subject.Kind == "" {

@@ -660,6 +660,9 @@ func (o *portalOperatorRecords) apply(set portalconfig.OperatorRecordSet) {
 	}
 	o.desired = next
 	o.outcomes = make(map[semreg.AssetID]portalOperatorOutcome, len(next))
+	if err := o.publisher.releaseMoved(next); err != nil {
+		log.Printf("portal configuration: a moved operator record was not withdrawn from its earlier home: %v", err)
+	}
 	for _, home := range portalOperatorHomes(next) {
 		o.setLocked(home)
 	}

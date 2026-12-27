@@ -66,8 +66,9 @@ do not change until the next start.
 A source or a home outside the grants is refused. An operator record for a home
 that the start did not admit waits with `home_not_declared` or
 `home_not_admitted`. The home `asset:installation` belongs to the host and is
-never granted. Configured infrastructure resources, such as a grid connection
-or a meter, are operator records. A driver instance publishes its own
+never granted. Operator records configured there are published, changed and
+withdrawn in the hub alone. Configured infrastructure resources, such as a grid
+connection or a meter, are operator records. A driver instance publishes its own
 infrastructure records through its session.
 
 **One transaction.** The hub transaction stays the writer. After it accepts a
@@ -79,6 +80,12 @@ staged records and the host's records of that source and home.
   the host. The revision of a record is higher than the one the host holds.
 - When the host refuses, the hub transaction is aborted. Neither store changes,
   and the records of the other sources stay.
+- The binding, service and capability identifiers are claimed in the hub before
+  the host receives them. An identifier of another driver is refused there, also
+  when that driver publishes in the hub alone.
+- When the host applied the records but could not store the outcome, it already
+  serves them. The hub commits them too, and the host stores the outcome with its
+  next publication.
 - When the hub refuses at its commit, the host is returned to the hub's records.
 - The host kernel requires a resource for the subject of each fact. The heating
   batch names its subject only in the fact's resource dimension. The gateway adds
@@ -92,9 +99,19 @@ staged records and the host's records of that source and home.
 | the heating instance is admitted | the source is opened anew and holds nothing of an earlier authority |
 | a fence, a stop, a lost connection or a replaced generation | the heating source is withdrawn; a transaction that is still open cannot publish afterwards |
 | a failed withdrawal | the authority is kept and the withdrawal is tried again before a successor is admitted |
-| the host starts | heating samples that an interrupted process left are withdrawn; configured operator records are taken over, and those no longer configured in a granted home are withdrawn |
-| a Portal replacement | the changed homes are published and the removed records withdrawn |
+| the host starts | heating samples that an interrupted process left are withdrawn, also when the instance now has another source or home; configured operator records are taken over, and those no longer configured in a granted home are withdrawn |
+| a Portal replacement | the changed homes are published and the removed records withdrawn; a record that moves to another home leaves the first home before the second receives it |
 | the process stops | both sources are withdrawn before the host closes |
+
+The start notes its heating source and home in `heating-host-publication.json` in
+the runtime-state directory before it opens the host. A later start grants the
+noted sources and homes once more, only to withdraw their records, and then
+forgets them.
+
+The host keeps a withdrawn resource under the source that first published it. A
+heating source with another identity therefore cannot publish a subject of the
+same name in the same home: the host refuses it, and the transaction is aborted
+in the hub too. Releasing that name needs a change in SemReg.
 
 A home that an interrupted process published on and that the next start no longer
 configures has no grant, so its last operator records stay in the host. They

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -286,6 +287,71 @@ func hostPublicationGrants(heating semreg.SourceID, instances []gatewayHostInsta
 		grants = append(grants, host.HostPublicationGrant{Source: operatorRecordSource, Assets: operatorHomes})
 	}
 	return grants
+}
+
+// heatingHostNote, in the runtime-state directory, names the heating sources and
+// homes whose records the host can still hold. A process that ended without a
+// withdrawal leaves them there, and the next start can have another source or
+// home. The host withdraws a record only under a grant for its own source.
+const heatingHostNote = "heating-host-publication.json"
+
+func readHeatingHostNote(stateDir string) ([]host.HostPublicationGrant, error) {
+	data, err := os.ReadFile(filepath.Join(stateDir, heatingHostNote))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var held []host.HostPublicationGrant
+	if err := json.Unmarshal(data, &held); err != nil {
+		return nil, fmt.Errorf("%s: %w", heatingHostNote, err)
+	}
+	return held, nil
+}
+
+func writeHeatingHostNote(stateDir string, held []host.HostPublicationGrant) error {
+	data, err := json.Marshal(held)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(stateDir, heatingHostNote+".*")
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(data)
+	if err = errors.Join(err, file.Sync(), file.Close()); err == nil {
+		err = os.Rename(file.Name(), filepath.Join(stateDir, heatingHostNote))
+	}
+	if err != nil {
+		_ = os.Remove(file.Name())
+		return err
+	}
+	return syncHeatingNoteDir(stateDir)
+}
+
+// withEarlierHeating adds the noted sources and homes to the heating grants of
+// this start, so that their records can be withdrawn.
+func withEarlierHeating(heating, noted []host.HostPublicationGrant) []host.HostPublicationGrant {
+	out := slices.Clone(heating)
+	for _, held := range noted {
+		at := slices.IndexFunc(out, func(grant host.HostPublicationGrant) bool { return grant.Source == held.Source })
+		if at < 0 {
+			out = append(out, held)
+			continue
+		}
+		homes := slices.Clone(out[at].Assets)
+		for _, home := range held.Assets {
+			if !slices.Contains(homes, home) {
+				homes = append(homes, home)
+			}
+		}
+		out[at].Assets = homes
+	}
+	return out
 }
 
 func openGatewayHostWithRestore(ctx context.Context, statePath string, instances []gatewayHostInstance, grants []host.HostPublicationGrant, restore func(context.Context) ([]life.Ref, error), factories ...driver.Factory) (*gatewayHost, error) {

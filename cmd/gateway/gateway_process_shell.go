@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"reflect"
 	"slices"
 	"time"
 
@@ -405,7 +406,16 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 		}
 		operatorHomes = operators.hostHomes()
 	}
-	grants := hostPublicationGrants(semreg.SourceID(source), instances, operatorHomes)
+	// The heating sources are noted before the host can hold a record of them.
+	stateDir := gatewayRuntimeStateDir(shell.cfg.RuntimeStatePath)
+	heatingNow := hostPublicationGrants(semreg.SourceID(source), instances, nil)
+	noted, err := readHeatingHostNote(stateDir)
+	logHostPublication(err)
+	heatingGrants := withEarlierHeating(heatingNow, noted)
+	if !reflect.DeepEqual(heatingGrants, noted) {
+		logHostPublication(writeHeatingHostNote(stateDir, heatingGrants))
+	}
+	grants := append(slices.Clone(heatingGrants), hostPublicationGrants("", nil, operatorHomes)...)
 	assembly, err = shell.openSemRegHost(instances, grants, restore, factories)
 	if err != nil || assembly == nil {
 		return err
@@ -451,10 +461,8 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 		return err
 	}
 	heatingHost := &hostPublication{site: assembly.site, hub: shell.semanticHub, source: semreg.SourceID(source)}
-	for _, grant := range grants {
-		if grant.Source == heatingHost.source {
-			heatingHost.homes = grant.Assets
-		}
+	for _, grant := range heatingNow {
+		heatingHost.homes = grant.Assets
 	}
 	if publication := shell.heatingPublication; publication != nil {
 		publication.bindHost(heatingHost)
@@ -470,11 +478,20 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 			return fmt.Errorf("semreg host: %w", err)
 		}
 	}
-	if len(heatingHost.homes) != 0 {
-		// The samples of an earlier process leave whether or not the instance
-		// starts again.
-		_, err := heatingHost.renew()
+	// The samples of an earlier process leave whether or not the instance starts
+	// again and whatever source or home it had. The note keeps them until then.
+	var cleared []error
+	for _, grant := range heatingGrants {
+		publication := heatingHost
+		if grant.Source != heatingHost.source {
+			publication = &hostPublication{site: assembly.site, source: grant.Source}
+		}
+		cleared = append(cleared, publication.clear())
+	}
+	if err := errors.Join(cleared...); err != nil {
 		logHostPublication(err)
+	} else if !reflect.DeepEqual(heatingGrants, heatingNow) {
+		logHostPublication(writeHeatingHostNote(stateDir, heatingNow))
 	}
 	if operators != nil {
 		logHostPublication(operators.bindHost(&hostPublication{
