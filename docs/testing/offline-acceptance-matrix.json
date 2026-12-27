@@ -710,20 +710,20 @@
       },
       "growatt_bms_can": {
         "native_mcp": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryModulesReads",
           "reason": null,
           "issue": null
         },
         "semantic_mcp": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryModulesReads",
           "reason": null,
           "issue": null
         },
         "graphql": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryModulesReads",
           "reason": null,
           "issue": null
         },
@@ -1980,38 +1980,38 @@
       },
       "growatt_bms_can": {
         "normal": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryModulesReads",
           "reason": null,
           "issue": null
         },
         "degraded": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryModulesLifecycle",
           "reason": null,
           "issue": null
         },
         "reset": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryModulesLifecycle",
           "reason": null,
           "issue": null
         },
         "partial_failure": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryModulesLifecycle",
           "reason": null,
           "issue": null
         },
         "stale_generation": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryModulesLifecycle",
           "reason": null,
           "issue": null
         },
         "identity_conflict": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryModulesLifecycle",
           "reason": null,
           "issue": null
         },
@@ -2022,8 +2022,8 @@
           "issue": null
         },
         "cleanup": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryModulesLifecycle",
           "reason": null,
           "issue": null
         }
