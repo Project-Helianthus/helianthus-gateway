@@ -551,15 +551,36 @@ func (h *zonesHost) requireTopology(view zonesView) {
 
 func requireZonesUnpublished(t *testing.T, view zonesView) {
 	t.Helper()
+	if err := zonesUnpublished(view); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// zonesUnpublished reports what of a publication the view still serves. A
+// snapshot may keep the configured resources and relations, but only under a
+// retired source and without any fact, evaluation or disposition.
+func zonesUnpublished(view zonesView) error {
 	if view.Snapshot == nil {
 		if view.Reason == "" {
-			t.Fatalf("%s is absent without a reason", view.ID)
+			return fmt.Errorf("%s is absent without a reason", view.ID)
 		}
-		return
+		return nil
+	}
+	for _, source := range view.Snapshot.Sources {
+		if source.State != "retired" {
+			return fmt.Errorf("%s still serves source %s as %q", view.ID, source.ID, source.State)
+		}
 	}
 	if len(view.Snapshot.Facts) != 0 {
-		t.Fatalf("%s still serves %d facts", view.ID, len(view.Snapshot.Facts))
+		return fmt.Errorf("%s still serves %d facts", view.ID, len(view.Snapshot.Facts))
 	}
+	if view.Evaluation != nil && len(view.Evaluation.Facts) != 0 {
+		return fmt.Errorf("%s still evaluates %d facts", view.ID, len(view.Evaluation.Facts))
+	}
+	if view.Projection != nil && len(view.Projection.Dispositions) != 0 {
+		return fmt.Errorf("%s still projects %d items", view.ID, len(view.Projection.Dispositions))
+	}
+	return nil
 }
 
 type zonesMembers struct {
@@ -985,6 +1006,15 @@ func TestComposedVariableRefrigerantZoneLifecycle(t *testing.T) {
 			h.requirePublication(h.view(false, fixture.Primary), fixture.Facts, delivered, "fresh", "available")
 			siblingSource := h.requirePublication(h.view(false, fixture.Sibling), fixture.SiblingFacts, siblingDelivered, "fresh", "available")
 			members, _ := h.members(fixture.Primary)
+
+			// Removing the facts alone does not retract a live publication.
+			for _, graph := range []bool{false, true} {
+				live := h.view(graph, fixture.Primary)
+				live.Snapshot.Facts, live.Evaluation, live.Projection = nil, nil, nil
+				if zonesUnpublished(live) == nil {
+					t.Fatal("a current source without facts counts as retracted")
+				}
+			}
 
 			h.decide(fixture.Primary, life.MethodStop)
 			waitRecordedFieldbusEvent(t, ctx, primary.canceled, "stopped receive cancellation")
