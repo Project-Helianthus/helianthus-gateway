@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -729,4 +730,95 @@ func TestComposedWallConnectorSettingWaitsForARunningRead(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A Wall Connector charging permission states its end on clock.utc. One that
+// states it on another clock is refused with that reason before anything is
+// sent; the same permission on clock.utc is written once.
+func TestComposedWallConnectorPermissionEndNeedsTheUTCClock(t *testing.T) {
+	fixture, endpoint, frames := wallConnectorFixture(t)
+	synctest.Test(t, func(t *testing.T) {
+		opened, _, surface, wire := startWallConnector(t, endpoint, fixture.flags(t, nil), map[string][][]byte{fixture.Primary.Path: frames}, "")
+		time.Sleep(time.Second)
+		synctest.Wait()
+		stream := wire.opened(t, fixture.Primary.Path, 1)
+		// The write of 16 A for 900 seconds, which the device echoes, and the
+		// limit reply that reports it from then on.
+		const set = "10640e320cca01090a0708101084071800d20a"
+		echo := decodeWallConnectorFrame(t, set)
+		readback := decodeWallConnectorFrame(t, "10640e320ce201090a050810108407102035ab")
+		stream.mu.Lock()
+		stream.replies[set] = echo
+		stream.replies[hex.EncodeToString(frames[len(frames)-2])] = readback
+		stream.mu.Unlock()
+		// The setting request is the only one that carries message field 25.
+		writes := func() (sent []string) {
+			stream.mu.Lock()
+			defer stream.mu.Unlock()
+			for _, request := range stream.requests {
+				if strings.Contains(request, "ca01") {
+					sent = append(sent, request)
+				}
+			}
+			return sent
+		}
+		for _, test := range []struct {
+			clock semreg.DefinitionID
+			want  []string
+		}{{"wall.utc", nil}, {"clock.utc", []string{set}}} {
+			snapshot := wallConnectorSnapshot(t, surface, fixture.Primary.Asset).Snapshot
+			index := slices.IndexFunc(snapshot.Capabilities, func(c semreg.CapabilityInstance) bool {
+				return c.Definition.ID == "evse.capability.set_supply"
+			})
+			if index < 0 {
+				t.Fatal("no supply setter is published")
+			}
+			capability := snapshot.Capabilities[index]
+			until := semreg.TimePoint{ClockID: test.clock, UncertaintyNS: "0",
+				UnixNanoseconds: semreg.Int64(strconv.FormatInt(time.Now().Add(time.Hour).UnixNano(), 10))}
+			result, err := (&hostSemanticOperationRouter{tree: opened.site.Tree}).Route(t.Context(), semanticoperations.Request{
+				AssetID: fixture.Primary.Asset, BindingID: capability.BindingID, CapabilityInstanceID: capability.InstanceID,
+				Operation: semreg.DefinitionRef{Pack: capability.Definition.Pack, ID: "evse.operation.set_supply", Version: "1.0.0"},
+				Arguments: []semreg.TypedField{
+					{ID: "evse.limit.allocated_current", Value: semreg.Value{Kind: semreg.ValueQuantity,
+						Quantity: &semreg.Quantity{Number: semreg.Decimal{Coefficient: "16"}, Unit: "unit.ampere"}}},
+					{ID: "evse.limit.charging_enabled_until", Value: semreg.Value{Kind: semreg.ValueTime, Time: &until}},
+					{ID: "evse.status.supply", Value: semreg.Value{Kind: semreg.ValueSymbol,
+						Symbol: &semreg.Symbol{Namespace: "evse.status.supply", Token: "charging_enabled", Known: true}}},
+				},
+				ExpectedSemanticRevision:           snapshot.Revisions.Semantic,
+				ExpectedCapabilityRevision:         snapshot.Revisions.Capabilities,
+				ExpectedCapabilityInstanceRevision: capability.Revision,
+				ExpectedSourceEpochID:              capability.SourceEpochID,
+				ExpectedDriverGeneration:           capability.DriverGeneration,
+				Preconditions:                      []operation.Precondition{},
+				Timeout:                            5 * time.Second,
+			})
+			if err != nil {
+				t.Fatalf("%s: %v", test.clock, err)
+			}
+			time.Sleep(10 * time.Second)
+			synctest.Wait()
+			answer, err := json.Marshal(result)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := writes(); !slices.Equal(got, test.want) {
+				t.Fatalf("%s: written %v, want %v: %s", test.clock, got, test.want, answer)
+			}
+			want := operation.DeliverySent
+			if test.want == nil {
+				want = operation.DeliveryNotSent
+				const reason = "evse.limit.charging_enabled_until is not a UTC time"
+				if result.Reason == nil || *result.Reason != "semantic.operation.reason.no_contact" ||
+					result.CompoundExecution == nil || len(result.CompoundExecution.Steps) != 1 ||
+					result.CompoundExecution.Steps[0].Attempted || result.CompoundExecution.Steps[0].Reason != reason {
+					t.Fatalf("%s: refused without its reason: %s", test.clock, answer)
+				}
+			}
+			if result.Delivery == nil || *result.Delivery != want {
+				t.Fatalf("%s: delivery evidence does not match the wire, want %s: %s", test.clock, want, answer)
+			}
+		}
+	})
 }

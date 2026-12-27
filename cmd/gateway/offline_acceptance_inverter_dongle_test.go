@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -193,6 +194,57 @@ func serveInverterDongleLink(t *testing.T, upstream string, withhold func(plantL
 	return link
 }
 
+// inverterDongleConn is one connection of a replay peer that also reports what
+// each write of the peer did on it.
+type inverterDongleConn struct {
+	net.Conn
+	number int
+	wrote  func(connection int, frame []byte, sent int, err error)
+}
+
+func (c inverterDongleConn) Write(frame []byte) (int, error) {
+	sent, err := c.Conn.Write(frame)
+	c.wrote(c.number, frame, sent, err)
+	return sent, err
+}
+
+// serveReporting is the replay peer of serve, with its writes reported.
+func (scenario inverterDongleScenario) serveReporting(t *testing.T, change plantLoggerReply, wrote func(int, []byte, int, error)) *plantLoggerPeer {
+	t.Helper()
+	fixture := scenario.replay(t)
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &plantLoggerPeer{listener: listener, done: make(chan struct{}), closed: make(map[int]bool)}
+	p.wg.Go(func() {
+		for number := 0; ; number++ {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			p.mu.Lock()
+			p.conns = append(p.conns, conn)
+			p.mu.Unlock()
+			p.wg.Go(func() { p.serve(inverterDongleConn{conn, number, wrote}, number, fixture.replies, change) })
+		}
+	})
+	t.Cleanup(func() {
+		close(p.done)
+		_ = listener.Close()
+		p.mu.Lock()
+		for _, conn := range p.conns {
+			_ = conn.Close()
+		}
+		p.mu.Unlock()
+		p.wg.Wait()
+		for _, key := range p.bad {
+			t.Errorf("unexpected request: unit %d PDU %x", key.unit, key.pdu)
+		}
+	})
+	return p
+}
+
 // inverterDonglePort stands between one configured instance and its host: it
 // keeps the session of every generation and the close report of the driver, and
 // it can hold the next publication of the driver below the driver's own stop.
@@ -240,7 +292,11 @@ func (i inverterDonglePortInstance) Start(ctx context.Context, session driver.Se
 func (i inverterDonglePortInstance) Stop(ctx context.Context) driver.CloseReport {
 	// The host has fenced the generation when it asks for the stop.
 	if i.port.late != nil {
-		i.port.unhold()
+		select {
+		case <-i.port.held:
+			i.port.unhold()
+		default:
+		}
 	}
 	report := i.Instance.Stop(ctx)
 	i.port.mu.Lock()
@@ -950,14 +1006,20 @@ func TestComposedInverterDongleLifecycle(t *testing.T) {
 	var arm atomic.Bool
 	held := make(chan plantLoggerFrame, 1)
 	releaseReply := make(chan struct{})
+	// The write of the retired reply on the connection that asked for it.
+	type peerWrite struct {
+		sent, length int
+		err          error
+	}
+	released := make(chan peerWrite, 1)
 	healthy := scenario.serve(t, "127.0.0.1:0", nil)
-	peer := scenario.serve(t, "127.0.0.1:0", func(frame plantLoggerFrame, reply []byte, done <-chan struct{}) []byte {
+	peer := scenario.serveReporting(t, func(frame plantLoggerFrame, reply []byte, done <-chan struct{}) []byte {
 		if frame.connection == 1 && successor.matches(frame) {
 			return successor.Reply
 		}
 		// The first connection refuses the battery groups with exception 3.
 		// The driver does not send a refused group again, so its periodic read
-		// reaches its publication soon after the retired reply.
+		// is the short replayed refresh.
 		if frame.connection == 0 && inverterDongleBattery(frame.key) {
 			return []byte{0x83, 0x03}
 		}
@@ -974,6 +1036,10 @@ func TestComposedInverterDongleLifecycle(t *testing.T) {
 			return retired.Reply
 		case <-done:
 			return nil
+		}
+	}, func(connection int, frame []byte, sent int, err error) {
+		if connection == 0 && len(frame) > 7 && bytes.Equal(frame[7:], retired.Reply) {
+			released <- peerWrite{sent, len(frame), err}
 		}
 	})
 	silent := scenario.unanswered(t, "child_timeout")
@@ -1087,19 +1153,8 @@ func TestComposedInverterDongleLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The driver receives the retired reply while its generation is live,
-	// finishes the read and begins to publish it. That publication is held
-	// until the generation is replaced. The driver owns its endpoint until the
-	// read is joined, so it resumes at the stop and not after the successor.
-	ports[target].hold.Store(true)
-	close(releaseReply)
-	select {
-	case <-ports[target].held:
-	case <-h.ctx.Done():
-		t.Fatal("the read with the retired reply did not reach its publication")
-	}
-	_, oldTraffic = peer.traffic()
-
+	// The peer keeps the reply to the held request until the successor has
+	// published, so the first generation is stopped with its read unanswered.
 	var fresh inverterDongleQuantity
 	if !t.Run("reset", func(t *testing.T) {
 		plantLoggerDecision(t, h.plantLoggerReads, target, life.MethodStop, life.ObservedStopped)
@@ -1119,16 +1174,38 @@ func TestComposedInverterDongleLifecycle(t *testing.T) {
 		return
 	}
 	t.Run("stale_generation", func(t *testing.T) {
-		m06Wait(t, func() bool { return peer.joined(0) })
-		// The driver's own publication of the retired reply was refused.
-		select {
-		case err := <-ports[target].late:
-			if err == nil || !strings.Contains(err.Error(), "the generation is fenced") {
-				t.Errorf("the publication of the retired reply was not fenced: %v", err)
-			}
-		default:
-			t.Fatal("the held publication did not resume")
+		// The stopped reader closed its connection while its reply was still
+		// with the peer: the peer reads its end, and nothing more, from it.
+		peer.mu.Lock()
+		original := peer.conns[0]
+		peer.mu.Unlock()
+		if err := original.SetReadDeadline(time.Now().Add(rctlBound)); err != nil {
+			t.Fatal(err)
 		}
+		var next [1]byte
+		if n, err := original.Read(next[:]); n != 0 || err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("the retired transport was still open after the successor published: %d bytes, %v", n, err)
+		}
+		if err := original.SetReadDeadline(time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case write := <-released:
+			t.Fatalf("the retired reply left the peer early: %+v", write)
+		default:
+		}
+		// Now the peer writes the old reply on that connection. Its reader is
+		// gone, so whatever the write returns, this shows no delivery to the
+		// retired driver: it shows that nothing retired is served or reopened
+		// once the peer has let the old reply go.
+		close(releaseReply)
+		select {
+		case write := <-released:
+			t.Logf("the peer wrote the retired reply on its original connection: %d of %d bytes, error %v", write.sent, write.length, write.err)
+		case <-h.ctx.Done():
+			t.Fatal("the peer did not send the retired reply")
+		}
+		m06Wait(t, func() bool { return peer.joined(0) })
 		// A completion of the retired generation that reaches its publication
 		// port after the successor published is refused there.
 		late, err := predecessor.Publisher().Begin(h.ctx)
@@ -1146,8 +1223,8 @@ func TestComposedInverterDongleLifecycle(t *testing.T) {
 					t.Fatalf("the retired reply changed the successor observation: %+v -> %+v", fresh, got[energy(target)])
 				}
 				for key, quantity := range got {
-					if quantity.value == "61200000000 unit.joule" {
-						t.Fatalf("a retired value was served: %+v", key)
+					if quantity.value == "61200000000 unit.joule" || quantity.epoch != fresh.epoch {
+						t.Fatalf("a retired value was served: %+v %+v", key, quantity)
 					}
 				}
 			}
@@ -1167,7 +1244,23 @@ func TestComposedInverterDongleLifecycle(t *testing.T) {
 		}
 	})
 	t.Run("cleanup", func(t *testing.T) {
+		// The stop finds a read of the successor on its way to publication. The
+		// driver resumes it once the host has fenced the generation.
+		ports[target].hold.Store(true)
+		select {
+		case <-ports[target].held:
+		case <-h.ctx.Done():
+			t.Fatal("no periodic read of the successor reached its publication")
+		}
 		plantLoggerDecision(t, h.plantLoggerReads, target, life.MethodStop, life.ObservedStopped)
+		select {
+		case err := <-ports[target].late:
+			if err == nil || !strings.Contains(err.Error(), "the generation is fenced") {
+				t.Errorf("the publication that the stop overtook was not fenced: %v", err)
+			}
+		default:
+			t.Fatal("the held publication did not resume")
+		}
 		m06Wait(t, func() bool { return peer.joined(1) })
 		plantLoggerQuiet(t, peer, func() {
 			for _, graph := range []bool{false, true} {

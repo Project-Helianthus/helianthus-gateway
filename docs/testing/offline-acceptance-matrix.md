@@ -123,9 +123,9 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 |---|---|---|---|---|---|
 | `family_surface` | 135 | 87 | 30 | 0 | 18 |
 | `family_graph` | 75 | 65 | 0 | 0 | 10 |
-| `family_condition` | 120 | 45 | 59 | 0 | 16 |
+| `family_condition` | 120 | 44 | 60 | 0 | 16 |
 | `graph_negative` | 7 | 7 | 0 | 0 | 0 |
-| total | 337 | 204 | 89 | 0 | 44 |
+| total | 337 | 203 | 90 | 0 | 44 |
 
 ### Families
 
@@ -233,7 +233,7 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | `eebus_energy_manager` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `sunspec_inverter` | `pass` | `not_run` | `not_run` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `huawei_smartlogger` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
-| `huawei_sdongle` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `pass` |
+| `huawei_sdongle` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
 | `huawei_energy_manager` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` |
 | `growatt_inverter_rtu` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `growatt_bms_rs485` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
@@ -333,6 +333,7 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_condition huawei_sdongle x degraded | `pass` | cmd/gateway TestComposedInverterDongleReads |  |  |
 | family_condition huawei_sdongle x reset | `pass` | cmd/gateway TestComposedInverterDongleLifecycle |  |  |
 | family_condition huawei_sdongle x partial_failure | `pass` | cmd/gateway TestComposedInverterDongleLifecycle |  |  |
+| family_condition huawei_sdongle x stale_generation | `pass` | cmd/gateway TestComposedInverterDongleLifecycle |  |  |
 | family_condition huawei_sdongle x identity_conflict | `pass` | cmd/gateway TestComposedInverterDongleReads |  |  |
 | family_condition huawei_sdongle x cleanup | `pass` | cmd/gateway TestComposedInverterDongleLifecycle |  |  |
 | family_condition huawei_energy_manager x normal | `not_in_0_7` |  | Acquisition of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits it; the composed instance is never dialled and publishes nothing, so the cell cannot be exercised in the release. | helianthus-modbusreg#199 |
