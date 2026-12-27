@@ -655,9 +655,21 @@ func (o *portalOperatorRecords) close() {
 // watch retries the waiting homes after every hub event of another source
 // until closed. The provider's own admissions, withdrawals and publications
 // end no wait, and retrying on them could admit and withdraw the provider
-// without end.
+// without end. A driver host that is settled again ends a wait too.
 func (o *portalOperatorRecords) watch(ctx context.Context, subscription *semhub.Subscription, done chan struct{}) {
 	defer close(done)
+	var settled sync.WaitGroup
+	settled.Go(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-o.publisher.settled:
+				o.retry()
+			}
+		}
+	})
+	defer settled.Wait()
 	defer subscription.Close()
 	for {
 		event, err := subscription.Next(ctx)
@@ -700,18 +712,18 @@ func (o *portalOperatorRecords) apply(set portalconfig.OperatorRecordSet) {
 	}
 	o.desired = next
 	o.outcomes = make(map[semreg.AssetID]portalOperatorOutcome, len(next))
-	held := o.releaseMovedLocked()
+	held := o.moveLocked()
 	for _, home := range portalOperatorHomes(next) {
 		o.setLocked(home, held[home])
 	}
 }
 
-// releaseMovedLocked withdraws the moved records from their earlier homes and
-// returns the homes that cannot change yet, with the reason. o.mu must be held.
-func (o *portalOperatorRecords) releaseMovedLocked() map[semreg.AssetID]error {
-	held, err := o.publisher.releaseMoved(o.desired)
+// moveLocked moves the records that change their home and returns the homes that
+// cannot change yet, with the reason. o.mu must be held.
+func (o *portalOperatorRecords) moveLocked() map[semreg.AssetID]error {
+	held, err := o.publisher.moveRecords(o.desired)
 	if err != nil {
-		log.Printf("portal configuration: a moved operator record was not withdrawn from its earlier home: %v", err)
+		log.Printf("portal configuration: operator records did not move to another home: %v", err)
 	}
 	return held
 }
@@ -729,7 +741,7 @@ func (o *portalOperatorRecords) retry() {
 	if len(waiting) == 0 {
 		return
 	}
-	held := o.releaseMovedLocked()
+	held := o.moveLocked()
 	for _, home := range waiting {
 		o.setLocked(home, held[home])
 	}
@@ -786,6 +798,8 @@ func portalOperatorClassify(err error) portalOperatorOutcome {
 		return portalOperatorOutcome{status: portalconfig.OperatorRecordRefused, reason: string(refusal.Reason)}
 	}
 	switch {
+	case errors.Is(err, errOperatorHostUnsettled):
+		return waiting(portalOperatorPublicationFailed, true)
 	case errors.Is(err, semhub.ErrUnknownAsset):
 		return waiting(portalOperatorHomeNotDeclared, true)
 	case errors.Is(err, semhub.ErrControlPending), errors.Is(err, semhub.ErrReprojectionPending):

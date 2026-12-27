@@ -92,6 +92,8 @@ staged records and the host's records of that source and home.
 - When the hub refuses at its commit, the host is returned to the hub's records.
   A new binding cannot leave the host by itself. In that case the heating source
   is withdrawn, and the running instance continues under its next generation.
+  When the store refuses this return, it is tried again every second, without
+  another publication.
 - The host kernel requires a resource for the subject of each fact. The heating
   batch names its subject only in the fact's resource dimension. The gateway adds
   the resource of that name, with the kind and the anchor class that the element
@@ -114,8 +116,8 @@ staged records and the host's records of that source and home.
 | the heating instance is admitted | the source is opened anew and holds nothing of an earlier authority |
 | a fence, a stop, a lost connection or a replaced generation | the heating source and then its subject source are withdrawn; a transaction that is still open cannot publish afterwards |
 | a failed withdrawal | the authority is kept and the withdrawal is tried again every second, also when no start follows, and always before a successor is admitted |
-| the host starts | heating samples that an interrupted process left are withdrawn, also when the instance now has another source or home. A withdrawal that the store refused is tried again every second. Configured operator records are taken over, and those no longer configured are withdrawn, also in a home that is no longer configured. A configured set that the host refuses, for example for a resource of another driver, is withdrawn from the hub too |
-| a Portal replacement | the changed homes are published and the removed records withdrawn; a record that moves to another home leaves the first home before the second receives it. If the set of either home has to wait or is refused, for example for a resource of another driver or for an anchor that a resource of another driver has in that home, both homes keep their last accepted records and show the same reason. A deletion that the host could not store is tried again with the next replacement |
+| the host starts | heating samples that an interrupted process left are withdrawn, also when the instance now has another source or home. A withdrawal that the store refused is tried again every second. Configured operator records are taken over, and those no longer configured are withdrawn, also in a home that is no longer configured. What the store refused is tried again every second in the same process, and an operator record that depends on it waits with `publication_failed` until then. A configured set that the host refuses, for example for a resource of another driver, is withdrawn from the hub too |
+| a Portal replacement | the changed homes are published and the removed records withdrawn; a record that moves to another home leaves the first home before the second receives it. If the set of either home has to wait or is refused, for example for a resource of another driver or for an anchor that a resource of another driver has in that home, both homes keep their last accepted records and show the same reason. The hub changes only after the host has the records of both homes. When the store fails in between, the hub keeps the records of both homes, and the host is returned to them. While the store refuses that too, the host can lack the moving record and the move waits with `publication_failed`; both are tried again every second. When the host was returned at once, the move is refused and tried again with the next replacement. A deletion that the host could not store is tried again with the next replacement |
 | the process stops | every source is withdrawn before the host closes |
 
 The start notes its sources and their homes in `host-publication.json` in the

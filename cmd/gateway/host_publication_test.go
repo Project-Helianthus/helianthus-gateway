@@ -1028,6 +1028,73 @@ func TestHostPublicationHubRefusalAfterHostAcceptance(t *testing.T) {
 	}
 }
 
+// An update that adds a capability to an accepted binding is refused at the hub's
+// commit, and the store refuses the return of the host. The host serves the
+// accepted value again once the store works, without another publication.
+func TestHostPublicationHubRefusalOfAnUpdateReturnsOnceTheStoreWorksAgain(t *testing.T) {
+	var refuse func()
+	// Reconciliation failures are expected, so they are logged.
+	instance := &ownedHeatingTestInstance{fenced: func() {}}
+	f := newHostPublicationFixtureOnHub(t, semhub.Options{Faults: func(stage string, _ semreg.AssetID) {
+		if stage == "commit" && refuse != nil {
+			refuse()
+			refuse = nil
+		}
+	}}, instance)
+	capabilities := f.heating.capabilities
+	f.heating.capabilities = nil
+	if err := f.publishHeating("heat"); err != nil {
+		t.Fatal(err)
+	}
+	f.heating.capabilities = capabilities
+	served := func() (string, int) {
+		t.Helper()
+		snapshot := hostHomeSnapshot(t, f.ctx, f.site, f.heating.asset)
+		facts := hostFactCandidates(snapshot, m57ModeField)
+		if len(facts) != 1 || !hostSourceIsCurrent(snapshot, f.source) {
+			t.Fatalf("the host serves facts=%+v sources=%+v", facts, snapshot.Sources)
+		}
+		value, err := json.Marshal(facts[0].Value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(value), len(f.owner.host.records(snapshot).capabilities)
+	}
+	accepted, _ := served()
+	var restore func() error
+	refuse = func() {
+		if err := f.owner.hub.Reserve("synthetic.hub_only", semhub.KindCapability, string(f.heating.capabilityID(f.handle, capabilities[0].definition))); err != nil {
+			t.Error(err)
+		}
+		var err error
+		if restore, err = blockHostStore(instance.stateDir); err != nil {
+			t.Error(err)
+		}
+	}
+	var collision *semhub.CollisionError
+	if err := f.publishHeating("off"); !errors.As(err, &collision) {
+		t.Fatalf("the hub did not refuse its commit: %v", err)
+	}
+	if value, held := served(); value == accepted || held != 1 {
+		t.Fatalf("the host does not serve the refused update; the case proves nothing: value=%s capabilities=%d", value, held)
+	}
+	if err := restore(); err != nil {
+		t.Fatal(err)
+	}
+	awaitConnectedCondition(t, f.ctx, "return of the accepted value", func() bool {
+		value, held := served()
+		return value == accepted && held == 0
+	})
+	// The same authority publishes the next value.
+	f.heating.capabilities = nil
+	if err := f.publishHeating("off"); err != nil {
+		t.Fatal(err)
+	}
+	if value, _ := served(); value == accepted {
+		t.Fatalf("the next value is not in the host: %s", value)
+	}
+}
+
 // Facts of several bindings on one subject give the subject's resource the same
 // origin every time, so an accepted publication compares equal to the host.
 func TestHostPublicationNamesOneSubjectAlike(t *testing.T) {
@@ -1172,6 +1239,110 @@ func TestHostPublicationPortalMovesAResourceBetweenHomes(t *testing.T) {
 	}
 	opr27Await(t, callbacks, saved, []string{"published:"})
 	requireHostMove(t, site, publication.hub, "move without the link", "", hostMoveOneMeter)
+}
+
+// requireHubMove checks the hub alone, for a host whose store is broken.
+func requireHubMove(t *testing.T, hub *semhub.Hub, what string, first, last semreg.ResourceID) {
+	t.Helper()
+	for home, want := range map[semreg.AssetID]semreg.ResourceID{hostMoveFirstHome: first, hostMoveLastHome: last} {
+		view, err := hub.Inspect(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []semreg.ResourceID{hostMoveOneMeter, hostMoveOtherMeter} {
+			if current := hostResourceState(view.Snapshot, id) == semreg.ResourceCurrent; current != (id == want) {
+				t.Errorf("%s: %s in %s of the hub is current=%v", what, id, home, current)
+			}
+		}
+	}
+}
+
+// A store that fails after the host applied the withdrawal of a move refuses the
+// destination. Both homes keep their records in the hub. Once the store works
+// the host has them again, and with the Portal runtime the move completes.
+func TestHostPublicationMoveWithAFailedDestinationKeepsBothHomes(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		first, last           semreg.ResourceID
+		movedFirst, movedLast semreg.ResourceID
+	}{
+		{"to the home that sorts last", hostMoveOneMeter, "", "", hostMoveOneMeter},
+		{"to the home that sorts first", "", hostMoveOneMeter, hostMoveOneMeter, ""},
+		{"exchange", hostMoveOneMeter, hostMoveOtherMeter, hostMoveOtherMeter, hostMoveOneMeter},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			start := func() (*failingOutcomeClock, string, *host.Site, *operatorRecordPublisher, *hostPublication) {
+				t.Helper()
+				clock, dir := &failingOutcomeClock{start: time.Now()}, t.TempDir()
+				site, publisher, publication := openOperatorHost(t, dir, clock, hostMoveFirstHome, hostMoveLastHome)
+				if err := publisher.bindHost(publication); err != nil {
+					t.Fatal(err)
+				}
+				return clock, dir, site, publisher, publication
+			}
+
+			t.Run("publisher", func(t *testing.T) {
+				clock, dir, site, publisher, publication := start()
+				section := func(first, last semreg.ResourceID) map[semreg.AssetID]operatorAssetRecords {
+					sets := map[semreg.AssetID]operatorAssetRecords{}
+					for _, home := range publication.homes {
+						sets[home] = operatorAssetRecords{Asset: home, Audit: portalOperatorAudit(home, nil)}
+					}
+					for _, set := range portalOperatorAssetRecords(hostShellSection("1", hostMoveRecords(first, last)...)) {
+						sets[set.Asset] = set
+					}
+					return sets
+				}
+				for home, set := range section(tc.first, tc.last) {
+					if err := publisher.Set(home, set.Records, set.Audit); err != nil {
+						t.Fatal(err)
+					}
+				}
+				clock.arm(t, dir)
+				held, err := publisher.moveRecords(section(tc.movedFirst, tc.movedLast))
+				if err == nil || len(held) != 2 {
+					t.Fatalf("held=%v err=%v", held, err)
+				}
+				requireHubMove(t, publication.hub, "failed move", tc.first, tc.last)
+				clock.restore(t)
+				select {
+				case <-publisher.settled:
+				case <-ctx.Done():
+					t.Fatal("the host was not settled again")
+				}
+				requireHostMove(t, site, publication.hub, "restored store", tc.first, tc.last)
+			})
+
+			t.Run("Portal", func(t *testing.T) {
+				clock, dir, site, _, publication := start()
+				store, err := portalconfig.Open(t.TempDir(), portalconfig.Record{Format: portalconfig.Format, Revision: "0", Drivers: []portalconfig.Driver{}}, portalconfig.Constraints{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = store.Close() })
+				saved, err := store.ReplaceOperatorRecords(hostShellSection("0", hostMoveRecords(tc.first, tc.last)...))
+				if err != nil {
+					t.Fatal(err)
+				}
+				portalRuntime := &gatewayPortalConfigRuntime{store: store}
+				callbacks := portalRuntime.callbacks(gatewaycore.DefaultConfig(), &gatewayRuntimeControl{hub: publication.hub}).OperatorRecords
+				t.Cleanup(func() { portalRuntime.operators.close() })
+				requireHostMove(t, site, publication.hub, "start", tc.first, tc.last)
+				moved := hostMoveRecords(tc.movedFirst, tc.movedLast)
+				clock.arm(t, dir)
+				if saved, err = callbacks.Replace(ctx, hostShellSection(saved.Revision, moved...)); err != nil {
+					t.Fatal(err)
+				}
+				opr27Await(t, callbacks, saved, slices.Repeat([]string{"waiting:" + portalOperatorPublicationFailed}, len(moved)))
+				requireHubMove(t, publication.hub, "failed move", tc.first, tc.last)
+				clock.restore(t)
+				opr27Await(t, callbacks, saved, slices.Repeat([]string{"published:"}, len(moved)))
+				requireHostMove(t, site, publication.hub, "restored store", tc.movedFirst, tc.movedLast)
+			})
+		})
+	}
 }
 
 // A move that waits for a driver's binding completes in both homes once the
@@ -2009,6 +2180,72 @@ func TestHostPublicationReleasesAHomeNoLongerConfigured(t *testing.T) {
 			t.Errorf("%s: noted homes=%v, want %v", step.what, homes, step.homes)
 		}
 		stop(restarted)
+	}
+}
+
+// A start that cannot withdraw a moved meter from the home that is no longer
+// configured tries again. The meter reaches its new home in the same process
+// once the store works, without another Portal submission.
+func TestHostPublicationReleasesAHomeNoLongerConfiguredOnceTheStoreWorksAgain(t *testing.T) {
+	root, state := t.TempDir(), filepath.Join(t.TempDir(), "runtime_state.json")
+	store, err := portalconfig.Open(root, portalconfig.Record{Format: portalconfig.Format, Revision: "0", Drivers: []portalconfig.Driver{}}, portalconfig.Constraints{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	saved, err := store.ReplaceOperatorRecords(hostShellSection("0", hostMoveRecords(hostMoveOneMeter, "")...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := newScriptedEndpoint(t, false)
+	shell := startHostPublicationShell(t, state, root, endpoint)
+	// The files as they are now are those of an interrupted process.
+	interrupted := t.TempDir()
+	if err := os.CopyFS(interrupted, os.DirFS(filepath.Dir(state))); err != nil {
+		t.Fatal(err)
+	}
+	if err := shell.runShutdown(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := shell.runtimeStateMgr.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err = store.ReplaceOperatorRecords(hostShellSection(saved.Revision, hostMoveRecords("", hostMoveOneMeter)...)); err != nil {
+		t.Fatal(err)
+	}
+	var restore func() error
+	restarted := startHostPublicationShellAs(t, filepath.Join(interrupted, "runtime_state.json"), root, rctlGUID, endpoint, func(shell *gatewayProcessShell) {
+		previous := gatewayProcessShellStepObserver
+		t.Cleanup(func() { gatewayProcessShellStepObserver = previous })
+		gatewayProcessShellStepObserver = func(step string) {
+			if step != "acquire:host publications" {
+				return
+			}
+			gatewayProcessShellStepObserver = previous
+			waitRecoveryFixtureState(t, shell.ctx, shell.semregHost.site, heatingRef, life.ObservedRunning)
+			var err error
+			if restore, err = blockHostStore(interrupted); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	if restore == nil {
+		t.Fatal("the store was not blocked; the case proves nothing")
+	}
+	portalRuntime := &gatewayPortalConfigRuntime{store: store}
+	callbacks := portalRuntime.callbacks(*restarted.cfg, &gatewayRuntimeControl{hub: restarted.semanticHub}).OperatorRecords
+	t.Cleanup(func() { portalRuntime.operators.close() })
+	opr27Await(t, callbacks, saved, []string{"waiting:" + portalOperatorPublicationFailed})
+	site := restarted.semregHost.site
+	if got := hostResourceState(hostHomeSnapshot(t, restarted.ctx, site, hostMoveFirstHome), hostMoveOneMeter); got != semreg.ResourceCurrent {
+		t.Fatalf("the earlier record is %q while the store is broken; the case proves nothing", got)
+	}
+	if err := restore(); err != nil {
+		t.Fatal(err)
+	}
+	opr27Await(t, callbacks, saved, []string{"published:"})
+	if was, now := hostResourceState(hostHomeSnapshot(t, restarted.ctx, site, hostMoveFirstHome), hostMoveOneMeter), hostResourceState(hostHomeSnapshot(t, restarted.ctx, site, hostMoveLastHome), hostMoveOneMeter); was != semreg.ResourceWithdrawn || now != semreg.ResourceCurrent {
+		t.Fatalf("after the recovery the meter is %q in its earlier home and %q in its new one", was, now)
 	}
 }
 

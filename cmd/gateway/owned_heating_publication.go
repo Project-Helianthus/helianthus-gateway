@@ -456,6 +456,9 @@ type hostAuthority struct {
 	// unsettled returns the subjects to those of the accepted facts. It is nil
 	// once that is done. One that failed is completed before the next publication.
 	unsettled func() error
+	// restoring returns the records to those of the hub after a refused hub
+	// commit whose return the host could not store. It is nil otherwise.
+	restoring func() error
 }
 
 // Withdraw ends the authority. A fact needs its subject, so the source leaves
@@ -470,15 +473,23 @@ func (a *hostAuthority) Withdraw(ctx context.Context) error {
 	return a.subjects.Withdraw(ctx)
 }
 
-// settle completes a return of the subjects that failed. The end of the
-// authority withdraws the subjects itself.
+// settle completes a return of the subjects or of the records that failed. The
+// end of the authority withdraws both itself.
 func (a *hostAuthority) settle() error {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if a.ended {
+		a.mu.Unlock()
 		return nil
 	}
-	return a.settleLocked()
+	err, restoring := a.settleLocked(), a.restoring
+	a.mu.Unlock()
+	if err != nil || restoring == nil {
+		return err
+	}
+	if err := restoring(); err != nil {
+		return fmt.Errorf("records of a refused publication: %w", err)
+	}
+	return nil
 }
 
 func (a *hostAuthority) settleLocked() error {
@@ -523,9 +534,12 @@ type hostPublication struct {
 	// expire replaces an authority that a refused publication ended. It is nil
 	// for a source that publishes no binding.
 	expire func(*hostAuthority)
-	// retry asks for another settle of an authority whose subjects did not
-	// return. It is nil for a source that publishes no subjects.
+	// retry asks the source's owner for another attempt when the subjects or the
+	// records of a refused publication did not return.
 	retry func()
+	// commits keeps a later return of the records out of a publication that is
+	// in the host and not yet in the hub.
+	commits sync.Mutex
 
 	mu sync.Mutex
 	// leaving is an earlier authority whose withdrawal has not completed. The
@@ -606,6 +620,8 @@ func (p *hostPublication) commit(owned *hostAuthority, tx *semhub.Tx) error {
 		_, err := tx.Commit(nil)
 		return err
 	}
+	p.commits.Lock()
+	defer p.commits.Unlock()
 	home := tx.Incarnation().Asset
 	staged, _ := tx.Current()
 	if err := p.available(staged); err != nil {
@@ -623,16 +639,36 @@ func (p *hostPublication) commit(owned *hostAuthority, tx *semhub.Tx) error {
 		return err
 	}
 	if restoreErr := p.restore(owned, home); restoreErr != nil {
+		// No later publication has to follow, so the source's owner tries again.
+		if p.retry != nil {
+			p.retry()
+		}
 		return errors.Join(err, restoreErr)
 	}
 	return err
 }
 
 // restore returns the host's records in one home to those of the hub after the
-// hub refused a publication that the host had accepted. A binding and its
-// source leave the host only with the whole authority, so a binding that the
-// hub does not hold ends it.
+// hub refused a publication that the host had accepted. A failed return stays
+// with the authority, whose settle repeats it. p.commits must be held.
 func (p *hostPublication) restore(owned *hostAuthority, home semreg.AssetID) error {
+	err := p.returnToHub(owned, home)
+	owned.mu.Lock()
+	defer owned.mu.Unlock()
+	owned.restoring = nil
+	if err != nil {
+		owned.restoring = func() error {
+			p.commits.Lock()
+			defer p.commits.Unlock()
+			return p.restore(owned, home)
+		}
+	}
+	return err
+}
+
+// returnToHub is one attempt of restore. A binding and its source leave the host
+// only with the whole authority, so a binding that the hub does not hold ends it.
+func (p *hostPublication) returnToHub(owned *hostAuthority, home semreg.AssetID) error {
 	view, err := p.hub.Inspect(home)
 	if err != nil {
 		return err
