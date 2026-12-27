@@ -29,13 +29,17 @@ the snapshot comparison. Review that difference, then deliberately replace this
 JSON block with the generated JSON. There is no automatic baseline update flag.
 The command and schema are the interface for the companion docs parity check.
 
-The constructor profile includes `defaultServerTools` and
-`RegisterEbusStandardTools`. Independent profiles cover B503, bus observation,
-identification evidence, watch summaries, shared semantic snapshots and runtime
+The constructor profile includes `defaultServerTools`, which is the one tool
+`helianthus_runtime_status_get`: the state of the gateway process and of its
+adapter link. Independent profiles cover shared semantic snapshots and runtime
 control, including absent providers. A combined profile checks for registration
 collisions across enabled surfaces. Both runtime profiles retain all five
-`helianthus.runtime` tools. The semantic snapshot helper is composed by the
-gateway's ordinary HTTP control plane.
+`helianthus.runtime` lifecycle tools. The semantic snapshot helper is composed
+by the gateway's ordinary HTTP control plane.
+
+The server presents itself as `helianthus-gateway`. It has no tool of its own
+for one protocol's values and calls: those are read and called through the
+`driver_` tools, or through the shared `semantic_v1_` tools.
 
 The gateway composes no provider for the `modbus_v1_` tools, so the ordinary
 production surface lists none of them. Modbus data is served by the driver's
@@ -71,661 +75,55 @@ comparator additionally rejects omission of runtime registration.
 {
   "schema_version": 1,
   "tools": [
-    {"name":"ebus_v1_ebus_standard_command_get","surface":"ordinary","registration_profile":"b503_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_commands_list","surface":"ordinary","registration_profile":"b503_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_decode","surface":"ordinary","registration_profile":"b503_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_services_list","surface":"ordinary","registration_profile":"b503_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_registry_devices_get","surface":"ordinary","registration_profile":"b503_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_devices_list","surface":"ordinary","registration_profile":"b503_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_methods_list","surface":"ordinary","registration_profile":"b503_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_planes_list","surface":"ordinary","registration_profile":"b503_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_rpc_invoke","surface":"ordinary","registration_profile":"b503_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_runtime_status_get","surface":"ordinary","registration_profile":"b503_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_boiler_status_set_config","surface":"ordinary","registration_profile":"b503_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_snapshot_get","surface":"ordinary","registration_profile":"b503_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_system_get","surface":"ordinary","registration_profile":"b503_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_snapshot_capture","surface":"ordinary","registration_profile":"b503_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_snapshot_drop","surface":"ordinary","registration_profile":"b503_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_ebus_standard_command_get","surface":"ordinary","registration_profile":"b503_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_commands_list","surface":"ordinary","registration_profile":"b503_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_decode","surface":"ordinary","registration_profile":"b503_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_services_list","surface":"ordinary","registration_profile":"b503_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_registry_devices_get","surface":"ordinary","registration_profile":"b503_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_devices_list","surface":"ordinary","registration_profile":"b503_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_methods_list","surface":"ordinary","registration_profile":"b503_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_planes_list","surface":"ordinary","registration_profile":"b503_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_rpc_invoke","surface":"ordinary","registration_profile":"b503_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_runtime_status_get","surface":"ordinary","registration_profile":"b503_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_boiler_status_set_config","surface":"ordinary","registration_profile":"b503_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_snapshot_get","surface":"ordinary","registration_profile":"b503_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_system_get","surface":"ordinary","registration_profile":"b503_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_snapshot_capture","surface":"ordinary","registration_profile":"b503_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_snapshot_drop","surface":"ordinary","registration_profile":"b503_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_vaillant_errors_get","surface":"ordinary","registration_profile":"b503_enabled","availability_condition":"B503 dispatcher and session manager present","implementation_source":"mcp/vaillant_b503.go"},
-    {"name":"ebus_v1_vaillant_errors_history_get","surface":"ordinary","registration_profile":"b503_enabled","availability_condition":"B503 dispatcher and session manager present","implementation_source":"mcp/vaillant_b503.go"},
-    {"name":"ebus_v1_vaillant_errors_history_list","surface":"ordinary","registration_profile":"b503_enabled","availability_condition":"B503 dispatcher and session manager present","implementation_source":"mcp/vaillant_b503.go"},
-    {"name":"ebus_v1_vaillant_live_monitor_get","surface":"ordinary","registration_profile":"b503_enabled","availability_condition":"B503 dispatcher and session manager present","implementation_source":"mcp/vaillant_b503.go"},
-    {"name":"ebus_v1_vaillant_live_monitor_session_get","surface":"ordinary","registration_profile":"b503_enabled","availability_condition":"B503 dispatcher and session manager present","implementation_source":"mcp/vaillant_b503.go"},
-    {"name":"ebus_v1_vaillant_service_current_get","surface":"ordinary","registration_profile":"b503_enabled","availability_condition":"B503 dispatcher and session manager present","implementation_source":"mcp/vaillant_b503.go"},
-    {"name":"ebus_v1_vaillant_service_history_get","surface":"ordinary","registration_profile":"b503_enabled","availability_condition":"B503 dispatcher and session manager present","implementation_source":"mcp/vaillant_b503.go"},
-    {"name":"ebus_v1_bus_messages_list","surface":"ordinary","registration_profile":"bus_enabled","availability_condition":"bus observability provider present","implementation_source":"mcp/server.go"},
-    {"name":"ebus_v1_bus_periodicity_list","surface":"ordinary","registration_profile":"bus_enabled","availability_condition":"bus observability provider present","implementation_source":"mcp/server.go"},
-    {"name":"ebus_v1_bus_protocol_specimens_list","surface":"ordinary","registration_profile":"bus_enabled","availability_condition":"bus observability provider present","implementation_source":"mcp/server.go"},
-    {"name":"ebus_v1_bus_summary_get","surface":"ordinary","registration_profile":"bus_enabled","availability_condition":"bus observability provider present","implementation_source":"mcp/server.go"},
-    {"name":"ebus_v1_ebus_standard_command_get","surface":"ordinary","registration_profile":"bus_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_commands_list","surface":"ordinary","registration_profile":"bus_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_decode","surface":"ordinary","registration_profile":"bus_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_services_list","surface":"ordinary","registration_profile":"bus_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_registry_devices_get","surface":"ordinary","registration_profile":"bus_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_devices_list","surface":"ordinary","registration_profile":"bus_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_methods_list","surface":"ordinary","registration_profile":"bus_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_planes_list","surface":"ordinary","registration_profile":"bus_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_rpc_invoke","surface":"ordinary","registration_profile":"bus_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_runtime_status_get","surface":"ordinary","registration_profile":"bus_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_boiler_status_set_config","surface":"ordinary","registration_profile":"bus_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_snapshot_get","surface":"ordinary","registration_profile":"bus_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_system_get","surface":"ordinary","registration_profile":"bus_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_snapshot_capture","surface":"ordinary","registration_profile":"bus_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_snapshot_drop","surface":"ordinary","registration_profile":"bus_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_ebus_standard_command_get","surface":"ordinary","registration_profile":"constructor","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_commands_list","surface":"ordinary","registration_profile":"constructor","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_decode","surface":"ordinary","registration_profile":"constructor","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_services_list","surface":"ordinary","registration_profile":"constructor","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_registry_devices_get","surface":"ordinary","registration_profile":"constructor","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_devices_list","surface":"ordinary","registration_profile":"constructor","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_methods_list","surface":"ordinary","registration_profile":"constructor","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_planes_list","surface":"ordinary","registration_profile":"constructor","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_rpc_invoke","surface":"ordinary","registration_profile":"constructor","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_runtime_status_get","surface":"ordinary","registration_profile":"constructor","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_boiler_status_set_config","surface":"ordinary","registration_profile":"constructor","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_snapshot_get","surface":"ordinary","registration_profile":"constructor","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_system_get","surface":"ordinary","registration_profile":"constructor","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_snapshot_capture","surface":"ordinary","registration_profile":"constructor","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_snapshot_drop","surface":"ordinary","registration_profile":"constructor","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_bus_identification_evidence_list","surface":"ordinary","registration_profile":"identification_enabled","availability_condition":"bus provider retains identification evidence","implementation_source":"mcp/identification_evidence.go"},
-    {"name":"ebus_v1_bus_messages_list","surface":"ordinary","registration_profile":"identification_enabled","availability_condition":"bus provider retains identification evidence","implementation_source":"mcp/server.go"},
-    {"name":"ebus_v1_bus_periodicity_list","surface":"ordinary","registration_profile":"identification_enabled","availability_condition":"bus provider retains identification evidence","implementation_source":"mcp/server.go"},
-    {"name":"ebus_v1_bus_protocol_specimens_list","surface":"ordinary","registration_profile":"identification_enabled","availability_condition":"bus provider retains identification evidence","implementation_source":"mcp/server.go"},
-    {"name":"ebus_v1_bus_summary_get","surface":"ordinary","registration_profile":"identification_enabled","availability_condition":"bus provider retains identification evidence","implementation_source":"mcp/server.go"},
-    {"name":"ebus_v1_ebus_standard_command_get","surface":"ordinary","registration_profile":"identification_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_commands_list","surface":"ordinary","registration_profile":"identification_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_decode","surface":"ordinary","registration_profile":"identification_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_services_list","surface":"ordinary","registration_profile":"identification_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_registry_devices_get","surface":"ordinary","registration_profile":"identification_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_devices_list","surface":"ordinary","registration_profile":"identification_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_methods_list","surface":"ordinary","registration_profile":"identification_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_planes_list","surface":"ordinary","registration_profile":"identification_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_rpc_invoke","surface":"ordinary","registration_profile":"identification_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_runtime_status_get","surface":"ordinary","registration_profile":"identification_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_boiler_status_set_config","surface":"ordinary","registration_profile":"identification_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_snapshot_get","surface":"ordinary","registration_profile":"identification_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_system_get","surface":"ordinary","registration_profile":"identification_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_snapshot_capture","surface":"ordinary","registration_profile":"identification_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_snapshot_drop","surface":"ordinary","registration_profile":"identification_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
+    {"name":"helianthus_runtime_status_get","surface":"ordinary","registration_profile":"constructor","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
     {"name":"driver_member_get","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"shared runtime tree present","implementation_source":"mcp/driver_members.go"},
     {"name":"driver_members_list","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"shared runtime tree present","implementation_source":"mcp/driver_members.go"},
     {"name":"driver_method_call","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"shared runtime tree present","implementation_source":"mcp/driver_members.go"},
     {"name":"driver_namespaces_list","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"shared runtime tree present","implementation_source":"mcp/driver_members.go"},
-    {"name":"ebus_v1_bus_identification_evidence_list","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"all composed ordinary optional providers present","implementation_source":"mcp/identification_evidence.go"},
-    {"name":"ebus_v1_bus_messages_list","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"all composed ordinary optional providers present","implementation_source":"mcp/server.go"},
-    {"name":"ebus_v1_bus_periodicity_list","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"all composed ordinary optional providers present","implementation_source":"mcp/server.go"},
-    {"name":"ebus_v1_bus_protocol_specimens_list","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"all composed ordinary optional providers present","implementation_source":"mcp/server.go"},
-    {"name":"ebus_v1_bus_summary_get","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"all composed ordinary optional providers present","implementation_source":"mcp/server.go"},
-    {"name":"ebus_v1_ebus_standard_command_get","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_commands_list","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_decode","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_services_list","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_registry_devices_get","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_devices_list","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_methods_list","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_planes_list","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_rpc_invoke","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_runtime_status_get","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_boiler_status_set_config","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_snapshot_get","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_system_get","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_snapshot_capture","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_snapshot_drop","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_vaillant_errors_get","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"all composed ordinary optional providers present","implementation_source":"mcp/vaillant_b503.go"},
-    {"name":"ebus_v1_vaillant_errors_history_get","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"all composed ordinary optional providers present","implementation_source":"mcp/vaillant_b503.go"},
-    {"name":"ebus_v1_vaillant_errors_history_list","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"all composed ordinary optional providers present","implementation_source":"mcp/vaillant_b503.go"},
-    {"name":"ebus_v1_vaillant_live_monitor_get","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"all composed ordinary optional providers present","implementation_source":"mcp/vaillant_b503.go"},
-    {"name":"ebus_v1_vaillant_live_monitor_session_get","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"all composed ordinary optional providers present","implementation_source":"mcp/vaillant_b503.go"},
-    {"name":"ebus_v1_vaillant_service_current_get","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"all composed ordinary optional providers present","implementation_source":"mcp/vaillant_b503.go"},
-    {"name":"ebus_v1_vaillant_service_history_get","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"all composed ordinary optional providers present","implementation_source":"mcp/vaillant_b503.go"},
-    {"name":"ebus_v1_watch_summary_get","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"all composed ordinary optional providers present","implementation_source":"mcp/server.go"},
     {"name":"helianthus_runtime_get","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"all composed ordinary optional providers present","implementation_source":"mcp/runtime_control.go"},
     {"name":"helianthus_runtime_list","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"all composed ordinary optional providers present","implementation_source":"mcp/runtime_control.go"},
     {"name":"helianthus_runtime_restart","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"all composed ordinary optional providers present","implementation_source":"mcp/runtime_control.go"},
     {"name":"helianthus_runtime_start","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"all composed ordinary optional providers present","implementation_source":"mcp/runtime_control.go"},
+    {"name":"helianthus_runtime_status_get","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
     {"name":"helianthus_runtime_stop","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"all composed ordinary optional providers present","implementation_source":"mcp/runtime_control.go"},
     {"name":"semantic_v1_catalog_get","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"shared runtime tree present","implementation_source":"mcp/semantic_graph.go"},
     {"name":"semantic_v1_lens_get","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"shared runtime tree present","implementation_source":"mcp/semantic_graph.go"},
     {"name":"semantic_v1_resources_list","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"shared runtime tree present","implementation_source":"mcp/semantic_graph.go"},
     {"name":"semantic_v1_snapshot_get","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"all composed ordinary optional providers present","implementation_source":"mcp/semantic_snapshot.go"},
     {"name":"semantic_v1_traverse","surface":"ordinary","registration_profile":"ordinary_composed","availability_condition":"shared runtime tree present","implementation_source":"mcp/semantic_graph.go"},
-    {"name":"ebus_v1_ebus_standard_command_get","surface":"ordinary","registration_profile":"runtime_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_commands_list","surface":"ordinary","registration_profile":"runtime_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_decode","surface":"ordinary","registration_profile":"runtime_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_services_list","surface":"ordinary","registration_profile":"runtime_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_registry_devices_get","surface":"ordinary","registration_profile":"runtime_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_devices_list","surface":"ordinary","registration_profile":"runtime_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_methods_list","surface":"ordinary","registration_profile":"runtime_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_planes_list","surface":"ordinary","registration_profile":"runtime_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_rpc_invoke","surface":"ordinary","registration_profile":"runtime_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_runtime_status_get","surface":"ordinary","registration_profile":"runtime_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_boiler_status_set_config","surface":"ordinary","registration_profile":"runtime_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_snapshot_get","surface":"ordinary","registration_profile":"runtime_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_system_get","surface":"ordinary","registration_profile":"runtime_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_snapshot_capture","surface":"ordinary","registration_profile":"runtime_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_snapshot_drop","surface":"ordinary","registration_profile":"runtime_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
     {"name":"helianthus_runtime_get","surface":"ordinary","registration_profile":"runtime_disabled","availability_condition":"runtime service absent","implementation_source":"mcp/runtime_control.go"},
     {"name":"helianthus_runtime_list","surface":"ordinary","registration_profile":"runtime_disabled","availability_condition":"runtime service absent","implementation_source":"mcp/runtime_control.go"},
     {"name":"helianthus_runtime_restart","surface":"ordinary","registration_profile":"runtime_disabled","availability_condition":"runtime service absent","implementation_source":"mcp/runtime_control.go"},
     {"name":"helianthus_runtime_start","surface":"ordinary","registration_profile":"runtime_disabled","availability_condition":"runtime service absent","implementation_source":"mcp/runtime_control.go"},
+    {"name":"helianthus_runtime_status_get","surface":"ordinary","registration_profile":"runtime_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
     {"name":"helianthus_runtime_stop","surface":"ordinary","registration_profile":"runtime_disabled","availability_condition":"runtime service absent","implementation_source":"mcp/runtime_control.go"},
-    {"name":"ebus_v1_ebus_standard_command_get","surface":"ordinary","registration_profile":"runtime_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_commands_list","surface":"ordinary","registration_profile":"runtime_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_decode","surface":"ordinary","registration_profile":"runtime_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_services_list","surface":"ordinary","registration_profile":"runtime_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_registry_devices_get","surface":"ordinary","registration_profile":"runtime_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_devices_list","surface":"ordinary","registration_profile":"runtime_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_methods_list","surface":"ordinary","registration_profile":"runtime_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_planes_list","surface":"ordinary","registration_profile":"runtime_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_rpc_invoke","surface":"ordinary","registration_profile":"runtime_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_runtime_status_get","surface":"ordinary","registration_profile":"runtime_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_boiler_status_set_config","surface":"ordinary","registration_profile":"runtime_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_snapshot_get","surface":"ordinary","registration_profile":"runtime_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_system_get","surface":"ordinary","registration_profile":"runtime_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_snapshot_capture","surface":"ordinary","registration_profile":"runtime_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_snapshot_drop","surface":"ordinary","registration_profile":"runtime_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
     {"name":"helianthus_runtime_get","surface":"ordinary","registration_profile":"runtime_enabled","availability_condition":"runtime service present","implementation_source":"mcp/runtime_control.go"},
     {"name":"helianthus_runtime_list","surface":"ordinary","registration_profile":"runtime_enabled","availability_condition":"runtime service present","implementation_source":"mcp/runtime_control.go"},
     {"name":"helianthus_runtime_restart","surface":"ordinary","registration_profile":"runtime_enabled","availability_condition":"runtime service present","implementation_source":"mcp/runtime_control.go"},
     {"name":"helianthus_runtime_start","surface":"ordinary","registration_profile":"runtime_enabled","availability_condition":"runtime service present","implementation_source":"mcp/runtime_control.go"},
+    {"name":"helianthus_runtime_status_get","surface":"ordinary","registration_profile":"runtime_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
     {"name":"helianthus_runtime_stop","surface":"ordinary","registration_profile":"runtime_enabled","availability_condition":"runtime service present","implementation_source":"mcp/runtime_control.go"},
-    {"name":"ebus_v1_ebus_standard_command_get","surface":"ordinary","registration_profile":"semantic_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_commands_list","surface":"ordinary","registration_profile":"semantic_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_decode","surface":"ordinary","registration_profile":"semantic_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_services_list","surface":"ordinary","registration_profile":"semantic_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_registry_devices_get","surface":"ordinary","registration_profile":"semantic_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_devices_list","surface":"ordinary","registration_profile":"semantic_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_methods_list","surface":"ordinary","registration_profile":"semantic_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_planes_list","surface":"ordinary","registration_profile":"semantic_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_rpc_invoke","surface":"ordinary","registration_profile":"semantic_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_runtime_status_get","surface":"ordinary","registration_profile":"semantic_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_boiler_status_set_config","surface":"ordinary","registration_profile":"semantic_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_snapshot_get","surface":"ordinary","registration_profile":"semantic_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_system_get","surface":"ordinary","registration_profile":"semantic_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_snapshot_capture","surface":"ordinary","registration_profile":"semantic_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_snapshot_drop","surface":"ordinary","registration_profile":"semantic_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
+    {"name":"helianthus_runtime_status_get","surface":"ordinary","registration_profile":"semantic_disabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
     {"name":"semantic_v1_snapshot_get","surface":"ordinary","registration_profile":"semantic_disabled","availability_condition":"shared semantic provider absent; discovery remains configured","implementation_source":"mcp/semantic_snapshot.go"},
-    {"name":"ebus_v1_ebus_standard_command_get","surface":"ordinary","registration_profile":"semantic_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_commands_list","surface":"ordinary","registration_profile":"semantic_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_decode","surface":"ordinary","registration_profile":"semantic_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_services_list","surface":"ordinary","registration_profile":"semantic_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_registry_devices_get","surface":"ordinary","registration_profile":"semantic_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_devices_list","surface":"ordinary","registration_profile":"semantic_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_methods_list","surface":"ordinary","registration_profile":"semantic_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_planes_list","surface":"ordinary","registration_profile":"semantic_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_rpc_invoke","surface":"ordinary","registration_profile":"semantic_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_runtime_status_get","surface":"ordinary","registration_profile":"semantic_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_boiler_status_set_config","surface":"ordinary","registration_profile":"semantic_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_snapshot_get","surface":"ordinary","registration_profile":"semantic_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_system_get","surface":"ordinary","registration_profile":"semantic_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_snapshot_capture","surface":"ordinary","registration_profile":"semantic_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_snapshot_drop","surface":"ordinary","registration_profile":"semantic_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
+    {"name":"helianthus_runtime_status_get","surface":"ordinary","registration_profile":"semantic_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
     {"name":"semantic_v1_snapshot_get","surface":"ordinary","registration_profile":"semantic_enabled","availability_condition":"shared semantic provider present","implementation_source":"mcp/semantic_snapshot.go"},
-    {"name":"ebus_v1_ebus_standard_command_get","surface":"ordinary","registration_profile":"target_outback","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_commands_list","surface":"ordinary","registration_profile":"target_outback","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_decode","surface":"ordinary","registration_profile":"target_outback","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_services_list","surface":"ordinary","registration_profile":"target_outback","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_registry_devices_get","surface":"ordinary","registration_profile":"target_outback","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_devices_list","surface":"ordinary","registration_profile":"target_outback","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_methods_list","surface":"ordinary","registration_profile":"target_outback","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_planes_list","surface":"ordinary","registration_profile":"target_outback","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_rpc_invoke","surface":"ordinary","registration_profile":"target_outback","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_runtime_status_get","surface":"ordinary","registration_profile":"target_outback","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_boiler_status_set_config","surface":"ordinary","registration_profile":"target_outback","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_snapshot_get","surface":"ordinary","registration_profile":"target_outback","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_system_get","surface":"ordinary","registration_profile":"target_outback","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_snapshot_capture","surface":"ordinary","registration_profile":"target_outback","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_snapshot_drop","surface":"ordinary","registration_profile":"target_outback","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"modbus_v1_outback_axs_status_get","surface":"ordinary","registration_profile":"target_outback","availability_condition":"target/uncomposed structural provider; not a production enablement claim","implementation_source":"mcp/outback_axs_v1.go"},
-    {"name":"ebus_v1_ebus_standard_command_get","surface":"ordinary","registration_profile":"watch_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_commands_list","surface":"ordinary","registration_profile":"watch_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_decode","surface":"ordinary","registration_profile":"watch_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_ebus_standard_services_list","surface":"ordinary","registration_profile":"watch_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/ebus_standard_wiring.go"},
-    {"name":"ebus_v1_registry_devices_get","surface":"ordinary","registration_profile":"watch_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_devices_list","surface":"ordinary","registration_profile":"watch_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_methods_list","surface":"ordinary","registration_profile":"watch_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_registry_planes_list","surface":"ordinary","registration_profile":"watch_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_rpc_invoke","surface":"ordinary","registration_profile":"watch_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_runtime_status_get","surface":"ordinary","registration_profile":"watch_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_boiler_status_set_config","surface":"ordinary","registration_profile":"watch_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_snapshot_get","surface":"ordinary","registration_profile":"watch_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_semantic_system_get","surface":"ordinary","registration_profile":"watch_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_snapshot_capture","surface":"ordinary","registration_profile":"watch_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_snapshot_drop","surface":"ordinary","registration_profile":"watch_enabled","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
-    {"name":"ebus_v1_watch_summary_get","surface":"ordinary","registration_profile":"watch_enabled","availability_condition":"watch summary provider present","implementation_source":"mcp/server.go"}
+    {"name":"helianthus_runtime_status_get","surface":"ordinary","registration_profile":"target_outback","availability_condition":"always: NewServer","implementation_source":"mcp/server_tools.go"},
+    {"name":"modbus_v1_outback_axs_status_get","surface":"ordinary","registration_profile":"target_outback","availability_condition":"target/uncomposed structural provider; not a production enablement claim","implementation_source":"mcp/outback_axs_v1.go"}
   ]
 }
 ```
 
 ## Current default registration contract
 
-This emitted snapshot covers default registration, including the standard eBUS service tools. Optional driver registrations retain their separately scoped contracts. Namespace token changes and the two explicit legacy removals preserve every remaining descriptor after name normalization.
+This emitted snapshot covers default registration. Optional driver registrations retain their separately scoped contracts.
 
 ```json
 [
   {
-    "name": "ebus_v1_runtime_status_get",
-    "description": "Get runtime daemon and adapter status.",
+    "name": "helianthus_runtime_status_get",
+    "description": "Get the status of the gateway process and of its adapter link.",
     "inputSchema": {
       "additionalProperties": false,
-      "properties": {
-        "consistency": {
-          "additionalProperties": false,
-          "properties": {
-            "mode": {
-              "enum": [
-                "LIVE",
-                "SNAPSHOT"
-              ],
-              "type": "string"
-            },
-            "snapshot_id": {
-              "type": "string"
-            }
-          },
-          "type": "object"
-        }
-      },
-      "type": "object"
-    }
-  },
-  {
-    "name": "ebus_v1_semantic_system_get",
-    "description": "Get semantic system status snapshot (outdoor temp, water pressure, flow temp, maintenance, config).",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {
-        "consistency": {
-          "additionalProperties": false,
-          "properties": {
-            "mode": {
-              "enum": [
-                "LIVE",
-                "SNAPSHOT"
-              ],
-              "type": "string"
-            },
-            "snapshot_id": {
-              "type": "string"
-            }
-          },
-          "type": "object"
-        }
-      },
-      "type": "object"
-    }
-  },
-  {
-    "name": "ebus_v1_semantic_boiler_status_set_config",
-    "description": "Write a boiler configuration field (B509 BAI00). Accepts the field names of the GraphQL set_boiler_config mutation.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {
-        "field": {
-          "description": "field name (e.g. installer_phone_number, maximum_heating_flow_temperature_setpoint)",
-          "type": "string"
-        },
-        "value": {
-          "description": "Value to write (string representation)",
-          "type": "string"
-        }
-      },
-      "required": [
-        "field",
-        "value"
-      ],
-      "type": "object"
-    }
-  },
-  {
-    "name": "ebus_v1_semantic_snapshot_get",
-    "description": "Get a consistent semantic snapshot across selected semantic planes.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {
-        "allow_partial": {
-          "type": "boolean"
-        },
-        "consistency": {
-          "additionalProperties": false,
-          "properties": {
-            "mode": {
-              "enum": [
-                "LIVE",
-                "SNAPSHOT"
-              ],
-              "type": "string"
-            },
-            "snapshot_id": {
-              "type": "string"
-            }
-          },
-          "type": "object"
-        },
-        "planes": {
-          "items": {
-            "enum": [
-              "runtime_status",
-              "zones",
-              "dhw",
-              "energy_totals",
-              "boiler_status",
-              "system",
-              "circuits",
-              "radio_devices",
-              "fm5_mode",
-              "solar",
-              "cylinders",
-              "schedules",
-              "adapter_info"
-            ],
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "timeout_ms": {
-          "minimum": 1,
-          "type": "integer"
-        }
-      },
-      "type": "object"
-    }
-  },
-  {
-    "name": "ebus_v1_snapshot_capture",
-    "description": "Capture a read snapshot for deterministic MCP reads.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "type": "object"
-    }
-  },
-  {
-    "name": "ebus_v1_snapshot_drop",
-    "description": "Drop a previously captured snapshot.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {
-        "snapshot_id": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "snapshot_id"
-      ],
-      "type": "object"
-    }
-  },
-  {
-    "name": "ebus_v1_registry_devices_list",
-    "description": "List devices discovered on the eBUS, including planes and methods.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {
-        "consistency": {
-          "additionalProperties": false,
-          "properties": {
-            "mode": {
-              "enum": [
-                "LIVE",
-                "SNAPSHOT"
-              ],
-              "type": "string"
-            },
-            "snapshot_id": {
-              "type": "string"
-            }
-          },
-          "type": "object"
-        }
-      },
-      "type": "object"
-    }
-  },
-  {
-    "name": "ebus_v1_registry_devices_get",
-    "description": "Get one device by address.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {
-        "address": {
-          "maximum": 255,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "consistency": {
-          "additionalProperties": false,
-          "properties": {
-            "mode": {
-              "enum": [
-                "LIVE",
-                "SNAPSHOT"
-              ],
-              "type": "string"
-            },
-            "snapshot_id": {
-              "type": "string"
-            }
-          },
-          "type": "object"
-        }
-      },
-      "required": [
-        "address"
-      ],
-      "type": "object"
-    }
-  },
-  {
-    "name": "ebus_v1_registry_planes_list",
-    "description": "List registry planes for one device address.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {
-        "address": {
-          "maximum": 255,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "consistency": {
-          "additionalProperties": false,
-          "properties": {
-            "mode": {
-              "enum": [
-                "LIVE",
-                "SNAPSHOT"
-              ],
-              "type": "string"
-            },
-            "snapshot_id": {
-              "type": "string"
-            }
-          },
-          "type": "object"
-        }
-      },
-      "required": [
-        "address"
-      ],
-      "type": "object"
-    }
-  },
-  {
-    "name": "ebus_v1_registry_methods_list",
-    "description": "List registry methods for a device address and plane.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {
-        "address": {
-          "maximum": 255,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "consistency": {
-          "additionalProperties": false,
-          "properties": {
-            "mode": {
-              "enum": [
-                "LIVE",
-                "SNAPSHOT"
-              ],
-              "type": "string"
-            },
-            "snapshot_id": {
-              "type": "string"
-            }
-          },
-          "type": "object"
-        },
-        "plane": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "address",
-        "plane"
-      ],
-      "type": "object"
-    }
-  },
-  {
-    "name": "ebus_v1_rpc_invoke",
-    "description": "Discover a device with ebus_v1_registry_devices_list, then select its plane with ebus_v1_registry_planes_list and method with ebus_v1_registry_methods_list before invoking it.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {
-        "address": {
-          "maximum": 255,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "allow_dangerous": {
-          "type": "boolean"
-        },
-        "idempotency_key": {
-          "type": "string"
-        },
-        "intent": {
-          "enum": [
-            "READ_ONLY",
-            "MUTATE"
-          ],
-          "type": "string"
-        },
-        "method": {
-          "description": "Method name returned by ebus_v1_registry_methods_list for this address and plane.",
-          "type": "string"
-        },
-        "params": {
-          "description": "Method-specific parameters. Omit source to use the startup-admitted source; an explicit source overrides it when supplied as a nonzero byte.",
-          "type": "object"
-        },
-        "plane": {
-          "description": "Plane name returned by ebus_v1_registry_planes_list for this address.",
-          "type": "string"
-        },
-        "timeout_ms": {
-          "minimum": 1,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "address",
-        "plane",
-        "method",
-        "intent",
-        "allow_dangerous"
-      ],
-      "type": "object"
-    }
-  },
-  {
-    "name": "ebus_v1_ebus_standard_services_list",
-    "description": "List ebus_standard L7 services from the catalog.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {},
-      "type": "object"
-    }
-  },
-  {
-    "name": "ebus_v1_ebus_standard_commands_list",
-    "description": "List ebus_standard commands, optionally filtered by PB.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {
-        "pb": {
-          "maximum": 255,
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "type": "object"
-    }
-  },
-  {
-    "name": "ebus_v1_ebus_standard_command_get",
-    "description": "Get an ebus_standard command by id with full 14-tuple identity.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {
-        "id": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "id"
-      ],
-      "type": "object"
-    }
-  },
-  {
-    "name": "ebus_v1_ebus_standard_decode",
-    "description": "Decode an observed eBUS payload against catalog identity (pb, sb, direction, frame_type, payload_hex).",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {
-        "direction": {
-          "type": "string"
-        },
-        "frame_type": {
-          "type": "string"
-        },
-        "payload_hex": {
-          "type": "string"
-        },
-        "pb": {
-          "maximum": 255,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "sb": {
-          "maximum": 255,
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "pb",
-        "sb",
-        "direction",
-        "frame_type",
-        "payload_hex"
-      ],
       "type": "object"
     }
   }

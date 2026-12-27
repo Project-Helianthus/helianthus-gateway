@@ -9,7 +9,6 @@ import (
 	ebuserrors "github.com/Project-Helianthus/helianthus-ebusgo/errors"
 	"github.com/Project-Helianthus/helianthus-ebusreg/registry"
 	"github.com/Project-Helianthus/helianthus-ebusreg/router"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	graphqlgo "github.com/graphql-go/graphql"
 	"github.com/graphql-go/handler"
@@ -21,29 +20,6 @@ type InvokeRegistry interface {
 
 type Invoker interface {
 	Invoke(ctx context.Context, plane router.Plane, methodName string, params map[string]any) (any, error)
-}
-
-type BoilerConfigMutationResult struct {
-	Success bool
-	Error   string
-}
-
-type BoilerConfigWriter interface {
-	SetBoilerConfig(ctx context.Context, fieldName string, rawValue string) BoilerConfigMutationResult
-}
-
-type SystemConfigWriter interface {
-	SetSystemConfig(ctx context.Context, fieldName string, rawValue string) ConfigMutationResult
-}
-
-type ScheduleWriter interface {
-	SetZoneTimeProgram(ctx context.Context, zone int, weekday int, slots []mcp.TimeProgramSlot) (*mcp.TimeProgramWriteResult, error)
-	SetDhwTimeProgram(ctx context.Context, weekday int, slots []mcp.TimeProgramSlot) (*mcp.TimeProgramWriteResult, error)
-}
-
-type ConfigMutationResult struct {
-	Success bool
-	Error   string
 }
 
 func NewSchema(builder *Builder, registry InvokeRegistry, invoker Invoker, hub *BroadcastHub) (graphqlgo.Schema, error) {
@@ -87,13 +63,17 @@ func buildSchema(builder *Builder, _ InvokeRegistry, _ Invoker, _ *BroadcastHub,
 	return schema, err
 }
 
-func NewInvokeHandler(builder *Builder, registry InvokeRegistry, invoker Invoker) (http.Handler, error) {
+func NewInvokeHandler(builder *Builder, registry InvokeRegistry, invoker Invoker, bindings ...TypedMethodBinding) (http.Handler, error) {
 	schema, err := NewSchema(builder, registry, invoker, nil)
 	if err != nil {
 		return nil, err
 	}
 
 	base := newInvokeHTTPHandler(builder, &schema)
+	typedMethods := make(map[tree.MethodRef]*tree.TypedMethod, len(bindings))
+	for _, binding := range bindings {
+		typedMethods[binding.Ref] = binding.Method
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		runtime, _ := ctx.Value(semanticGraphContextKey{}).(*tree.Tree)
@@ -101,7 +81,7 @@ func NewInvokeHandler(builder *Builder, registry InvokeRegistry, invoker Invoker
 			base.ServeHTTP(w, r)
 			return
 		}
-		composed, release, err := namespaceQuerySchema(ctx, runtime, builder, registry, invoker)
+		composed, release, err := namespaceQuerySchema(ctx, runtime, builder, registry, invoker, typedMethods)
 		if err != nil && !partlyServed(err) {
 			serveWithoutNamespaces(w, r, base, &schema, err)
 			return

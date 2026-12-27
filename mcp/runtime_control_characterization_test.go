@@ -2,11 +2,9 @@ package mcp
 
 // G5 PR 1a.1 characterization baseline (issue #1147).
 //
-// Pins the CURRENT MCP payloads that the G5 lifecycle work will touch:
-// ebus_v1_runtime_status_get (daemon/adapter status and regulator capability
-// projection), ebus_v1_bus_summary_get (bus admission and startup status) and
-// ebus_v1_bus_identification_evidence_list (raw identification evidence).
-// All inputs are synthetic and fixed. Each golden entry records, next to the
+// Pins the CURRENT MCP payload that the G5 lifecycle work will touch:
+// helianthus_runtime_status_get (daemon and adapter status). All inputs are
+// synthetic and fixed. Each golden entry records, next to the
 // envelope, the later production change that may legitimately alter it
 // ("changes_when"); a later G5 PR that changes an envelope must update the
 // golden and explain the difference in its PR body.
@@ -49,73 +47,6 @@ type ctlStatusProvider struct {
 func (provider ctlStatusProvider) DaemonStatus() ServiceStatus  { return provider.daemon }
 func (provider ctlStatusProvider) AdapterStatus() ServiceStatus { return provider.adapter }
 
-type ctlCapabilityStatusProvider struct {
-	ctlStatusProvider
-	capability string
-}
-
-func (provider ctlCapabilityStatusProvider) VaillantRegulatorCapability() string {
-	return provider.capability
-}
-
-type ctlBusProvider struct {
-	snapshot BusObservabilitySnapshot
-}
-
-func (provider ctlBusProvider) Snapshot() BusObservabilitySnapshot             { return provider.snapshot }
-func (provider ctlBusProvider) ProtocolSpecimens(string) []BusProtocolSpecimen { return nil }
-
-type ctlEvidenceProvider struct {
-	snapshot IdentificationEvidenceSnapshot
-}
-
-func (provider ctlEvidenceProvider) IdentificationEvidence() IdentificationEvidenceSnapshot {
-	return provider.snapshot
-}
-
-func ctlUint8(value uint8) *uint8 { return &value }
-
-func ctlBusSnapshot(admission *BusAdmissionSourceSelection, phase string) BusObservabilitySnapshot {
-	at := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
-	return BusObservabilitySnapshot{Summary: &BusSummary{
-		LastUpdatedAt: &at,
-		Status: &BusObservabilityStatus{
-			LastUpdatedAt:          &at,
-			TransportClass:         "synthetic",
-			PublisherCadenceSec:    5,
-			PublisherCadenceSource: "default",
-			Capability: BusObservabilityCapability{
-				ActiveSupported:  true,
-				PassiveSupported: true,
-				PassiveState:     "warming_up",
-				EndpointState:    "connected",
-			},
-			Warmup:        BusObservabilityWarmup{State: "warming_up", RequiredTransactions: 3},
-			TimingQuality: BusObservabilityTimingQuality{Active: "estimated", Passive: "unavailable", Busy: "unavailable", Periodicity: "unavailable"},
-			BusAdmission:  &BusAdmission{SourceSelection: admission},
-			Startup:       &BusObservabilityStartup{LastUpdatedAt: &at, Phase: phase, CacheEpoch: 1, LiveEpoch: 0},
-			FeatureFlags:  ObserveFirstFeatureFlagState{ObserveFirstEnabled: true, ExternalWritePolicy: "record_only"},
-		},
-		Messages:    BusBoundedListSummary{Count: 0, Capacity: 16},
-		Periodicity: BusBoundedListSummary{Count: 0, Capacity: 16},
-	}}
-}
-
-func ctlIdentificationEvidence() IdentificationEvidenceSnapshot {
-	at := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
-	const session = "observer-synthetic-session"
-	return IdentificationEvidenceSnapshot{
-		SessionID: session,
-		Exchanges: []IdentificationEvidenceExchange{
-			// Deliberately out of address order to pin the projection sort.
-			{Address: 0x3A, Sequence: 2, SessionID: session, CapturedAt: at.Add(time.Second),
-				Request: []byte{0x1A, 0x3A, 0x07, 0x04, 0x00}, Response: []byte{0x05, 0xEE, 'F', 'A', 'M', 'B'}},
-			{Address: 0x2A, Sequence: 1, SessionID: session, CapturedAt: at,
-				Request: []byte{0x1A, 0x2A, 0x07, 0x04, 0x00}, Response: []byte{0x05, 0xEE, 'F', 'A', 'M', 'A'}},
-		},
-	}
-}
-
 type ctlCase struct {
 	name        string
 	changesWhen string
@@ -156,7 +87,7 @@ func ctlCases() []ctlCase {
 			changesWhen: "a failed start-critical eBUS generation task stops being presented as a degraded adapter condition naming the task",
 			tool:        toolRuntimeStatusGetName, args: `{}`,
 			configure: func(server *Server) {
-				server.SetStatusProvider(ctlCapabilityStatusProvider{ctlStatusProvider: degradedTask, capability: "PRESENT"})
+				server.SetStatusProvider(degradedTask)
 			},
 		},
 		{
@@ -164,7 +95,7 @@ func ctlCases() []ctlCase {
 			changesWhen: "the adapter status vocabulary for a natively unadmitted adapter changes, or retained firmware stops being shown while stopped",
 			tool:        toolRuntimeStatusGetName, args: `{}`,
 			configure: func(server *Server) {
-				server.SetStatusProvider(ctlCapabilityStatusProvider{ctlStatusProvider: stoppedRetained, capability: "PRESENT"})
+				server.SetStatusProvider(stoppedRetained)
 			},
 		},
 		{
@@ -172,27 +103,7 @@ func ctlCases() []ctlCase {
 			changesWhen: "the adapter status vocabulary for a starting, backing-off or failed adapter changes",
 			tool:        toolRuntimeStatusGetName, args: `{}`,
 			configure: func(server *Server) {
-				server.SetStatusProvider(ctlCapabilityStatusProvider{ctlStatusProvider: unavailableRetained, capability: "PRESENT"})
-			},
-		},
-		{
-			name:        "bus_summary_retained_while_stopped",
-			changesWhen: "STOP starts clearing, moving or relabelling process-scoped bus observability (S7 forbids it); capture pauses and the last admission record keeps its provenance and age",
-			tool:        toolBusSummaryGetName, args: `{}`,
-			configure: func(server *Server) {
-				server.SetBusObservabilityProvider(ctlBusProvider{snapshot: ctlBusSnapshot(&BusAdmissionSourceSelection{
-					State: "active", Mode: "source_selection", Outcome: "active_probe_passed",
-					SelectedSource: ctlUint8(0x1A), CompanionTarget: ctlUint8(0x1F),
-					ActiveProbe: &BusAdmissionActiveProbe{Target: ctlUint8(0x2A), Opcode: "07 04", Status: "passed"},
-				}, "live")})
-			},
-		},
-		{
-			name:        "identification_evidence_retained_while_stopped",
-			changesWhen: "STOP starts clearing or re-stamping retained identification evidence (S7 forbids it); records keep native identity, session, sequence and capture time",
-			tool:        toolBusIdentificationEvidenceListName, args: `{}`,
-			configure: func(server *Server) {
-				server.SetIdentificationEvidenceProvider(ctlEvidenceProvider{snapshot: ctlIdentificationEvidence()})
+				server.SetStatusProvider(unavailableRetained)
 			},
 		},
 		{
@@ -206,7 +117,7 @@ func ctlCases() []ctlCase {
 			changesWhen: "1b durable control adds desired/observed driver state to runtime status or changes the pre-admission initiator projection",
 			tool:        toolRuntimeStatusGetName, args: `{}`,
 			configure: func(server *Server) {
-				server.SetStatusProvider(ctlCapabilityStatusProvider{ctlStatusProvider: pre, capability: "PRESENT"})
+				server.SetStatusProvider(pre)
 			},
 		},
 		{
@@ -214,78 +125,7 @@ func ctlCases() []ctlCase {
 			changesWhen: "1b durable control or 1c bridge changes daemon/adapter status fields after admission",
 			tool:        toolRuntimeStatusGetName, args: `{}`,
 			configure: func(server *Server) {
-				server.SetStatusProvider(ctlCapabilityStatusProvider{ctlStatusProvider: admitted, capability: "NONE"})
-			},
-		},
-		{
-			name:        "runtime_status_unrecognised_capability",
-			changesWhen: "a capability value outside NONE/PRESENT stops collapsing to UNKNOWN",
-			tool:        toolRuntimeStatusGetName, args: `{}`,
-			configure: func(server *Server) {
-				server.SetStatusProvider(ctlCapabilityStatusProvider{ctlStatusProvider: pre, capability: "MAYBE"})
-			},
-		},
-		{
-			name:        "runtime_status_without_capability_method",
-			changesWhen: "the capability probe stops being optional on the status provider",
-			tool:        toolRuntimeStatusGetName, args: `{}`,
-			configure: func(server *Server) {
 				server.SetStatusProvider(admitted)
-			},
-		},
-		{
-			name:        "bus_summary_admission_pending_warmup",
-			changesWhen: "1b durable control changes bus admission/startup projection while source selection is pending",
-			tool:        toolBusSummaryGetName, args: `{}`,
-			configure: func(server *Server) {
-				server.SetBusObservabilityProvider(ctlBusProvider{snapshot: ctlBusSnapshot(&BusAdmissionSourceSelection{
-					State: "pending", Reason: "source_selection_warmup_in_progress", Retryable: true,
-				}, "cache")})
-			},
-		},
-		{
-			name:        "bus_summary_admission_active",
-			changesWhen: "1b durable control or 1c bridge changes the admitted-source projection",
-			tool:        toolBusSummaryGetName, args: `{}`,
-			configure: func(server *Server) {
-				server.SetBusObservabilityProvider(ctlBusProvider{snapshot: ctlBusSnapshot(&BusAdmissionSourceSelection{
-					State: "active", Mode: "source_selection", Outcome: "active_probe_passed",
-					SelectedSource: ctlUint8(0x1A), CompanionTarget: ctlUint8(0x1F),
-					ActiveProbe: &BusAdmissionActiveProbe{Target: ctlUint8(0x2A), Opcode: "07 04", Status: "passed"},
-				}, "live")})
-			},
-		},
-		{
-			name:        "bus_summary_admission_degraded",
-			changesWhen: "1b durable control changes degraded admission retry projection",
-			tool:        toolBusSummaryGetName, args: `{}`,
-			configure: func(server *Server) {
-				server.SetBusObservabilityProvider(ctlBusProvider{snapshot: ctlBusSnapshot(&BusAdmissionSourceSelection{
-					State: "degraded", Reason: "active_probe_failed", FailedSource: ctlUint8(0x1A),
-					Retryable: true, NextAction: "retry", AutomaticRetryScheduled: false,
-				}, "cache")})
-			},
-		},
-		{
-			name:        "bus_summary_without_provider",
-			changesWhen: "1a.2 registry seam always installs a bus observability provider",
-			tool:        toolBusSummaryGetName, args: `{}`,
-			configure: func(*Server) {},
-		},
-		{
-			name:        "identification_evidence_list",
-			changesWhen: "identification evidence gains decoding/qualification or changes ordering (must stay raw, evidence grade separate from qualification)",
-			tool:        toolBusIdentificationEvidenceListName, args: `{}`,
-			configure: func(server *Server) {
-				server.SetIdentificationEvidenceProvider(ctlEvidenceProvider{snapshot: ctlIdentificationEvidence()})
-			},
-		},
-		{
-			name:        "identification_evidence_list_limit_one",
-			changesWhen: "limit stops keeping the newest sequence",
-			tool:        toolBusIdentificationEvidenceListName, args: `{"limit":1}`,
-			configure: func(server *Server) {
-				server.SetIdentificationEvidenceProvider(ctlEvidenceProvider{snapshot: ctlIdentificationEvidence()})
 			},
 		},
 	}
@@ -344,8 +184,8 @@ func ctlCallNormalized(t *testing.T, server *Server, tool, args string) map[stri
 	return envelope
 }
 
-// TestRuntimeControlCharacterizationMCPPayloads pins the MCP runtime status,
-// bus summary and identification evidence envelopes against one golden.
+// TestRuntimeControlCharacterizationMCPPayloads pins the MCP runtime status
+// envelopes against one golden.
 func TestRuntimeControlCharacterizationMCPPayloads(t *testing.T) {
 	observed := map[string]any{}
 	for _, tc := range ctlCases() {
@@ -410,34 +250,4 @@ func TestRuntimeControlCharacterizationMCPPayloads(t *testing.T) {
 		}
 	}
 	t.Errorf("golden mismatch; regenerate with -update-characterization after review")
-}
-
-// TestRuntimeControlCharacterizationS7RetainedEvidenceAcrossStop pins the S7
-// rule at the MCP surface: with capture paused (no admitted generation) the
-// retained bus summary and identification evidence project exactly as they
-// did while admitted, with the same shapes, classification, provenance and
-// capture times; STOP adds no lifecycle field and relabels nothing.
-func TestRuntimeControlCharacterizationS7RetainedEvidenceAcrossStop(t *testing.T) {
-	cases := map[string]ctlCase{}
-	for _, tc := range ctlCases() {
-		cases[tc.name] = tc
-	}
-	for retained, admitted := range map[string]string{
-		"bus_summary_retained_while_stopped":             "bus_summary_admission_active",
-		"identification_evidence_retained_while_stopped": "identification_evidence_list",
-	} {
-		envelopes := map[string][]byte{}
-		for _, name := range []string{retained, admitted} {
-			tc := cases[name]
-			server, err := NewServer(registry.NewDeviceRegistry(nil), &testInvoker{})
-			if err != nil {
-				t.Fatalf("NewServer() error = %v", err)
-			}
-			tc.configure(server)
-			envelopes[name], _ = json.Marshal(ctlCallNormalized(t, server, tc.tool, tc.args))
-		}
-		if string(envelopes[retained]) != string(envelopes[admitted]) {
-			t.Errorf("%s differs from %s:\n stopped: %s\nadmitted: %s", retained, admitted, envelopes[retained], envelopes[admitted])
-		}
-	}
 }

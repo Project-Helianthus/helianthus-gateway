@@ -18,7 +18,6 @@ import (
 
 	gatewaycore "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 )
 
@@ -179,7 +178,6 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 	// The synthetic bus is an independent reference for the same input.
 	reference, referenceBus := newSyntheticBusStore(cfg)
 	separateEvidence := identificationEvidenceFixture(t)
-	mcpProvider := newMCPBusObservabilityProvider(store)
 	graphProvider := newGraphQLBusObservabilityProvider(store)
 	identity := graphProvider.(graphql.IdentificationEvidenceProvider)
 	if empty := identity.IdentificationEvidence(); len(empty.Exchanges) != 0 || empty.SessionID == separateEvidence.SessionID {
@@ -205,8 +203,8 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 		!bytes.Equal(exchange.Response, append([]byte{byte(len(reply))}, reply...)) {
 		t.Fatalf("independent identification exchange = %+v", exchange)
 	}
-	if got := mcpProvider.(mcp.IdentificationEvidenceProvider).IdentificationEvidence(); got.SessionID != evidence.SessionID || len(got.Exchanges) != 1 {
-		t.Fatalf("MCP identification = %+v", got)
+	if got := identity.IdentificationEvidence(); got.SessionID != evidence.SessionID || len(got.Exchanges) != 1 {
+		t.Fatalf("GraphQL identification = %+v", got)
 	}
 
 	writePassive := func(command [2]byte) {
@@ -281,10 +279,10 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 	handler := newBusViewHandler(t, host, graphProvider)
 	data := queryBusView(t, ctx, handler, fmt.Sprintf(busSelections, "(limit: 1)", "(limit: 1)", "(limit: 1)"))
 	checkBusListCounts(t, data, 1, snapshot.Summary.Messages.Count, snapshot.Summary.Periodicity.Count, 1)
-	if got := mcpProvider.Snapshot(); len(got.Messages) != len(snapshot.Messages) || len(got.Periodicity) != len(snapshot.Periodicity) ||
+	if got := graphProvider.Snapshot(); len(got.Messages) != len(snapshot.Messages) || len(got.Periodicity) != len(snapshot.Periodicity) ||
 		got.Summary.Status.BusAdmission.SourceSelection == nil ||
 		got.Summary.Status.BusAdmission.SourceSelection.SelectedSource == nil || *got.Summary.Status.BusAdmission.SourceSelection.SelectedSource != 0x31 || got.Summary.Status.PublisherCadenceSec != 420 {
-		t.Fatalf("MCP did not read composed state: %+v", got)
+		t.Fatalf("GraphQL did not read composed state: %+v", got)
 	}
 
 	_, energyGateway := connectedEnergySite(t)

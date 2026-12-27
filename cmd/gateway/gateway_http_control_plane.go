@@ -25,8 +25,16 @@ func newHTTPControlPlaneGraphQLHandlers(
 	hub *graphql.BroadcastHub,
 	readers currentReaders,
 ) (http.Handler, http.Handler, http.Handler, error) {
+	var bindings []graphql.TypedMethodBinding
+	if surface := gatewayComposedSurfaceState.Load(); surface != nil && surface.tree != nil {
+		binding, err := bindHeatingGraphQLMethod(surface.tree, surface.installation)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("bind typed GraphQL method: %w", err)
+		}
+		bindings = append(bindings, binding)
+	}
 	query, err := newReaderHandler(readers, func(registry mcp.Registry, router mcp.Invoker) (http.Handler, error) {
-		return graphql.NewInvokeHandler(builder, registry, router)
+		return graphql.NewInvokeHandler(builder, registry, router, bindings...)
 	})
 	if err != nil {
 		return nil, nil, nil, err

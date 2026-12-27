@@ -417,8 +417,8 @@ another one. The gateway writes it (`internal/runtimestate/`,
 ### LEGACY-IDENTITY
 
 Static seeds are the `-enable-static-seed-table` option, off by default. Read
-`discovery_source` and `verification_state` of an address with
-`ebus_v1_registry_devices_get`. The passive address inserter (`ebusreg`
+`discovery_source` and `verification_state` of an address from the
+eBUS driver member `query.devices`. The passive address inserter (`ebusreg`
 `driver/ebus_address_table.go`) runs after source admission on a configuration
 with a passive lane.
 
@@ -465,7 +465,7 @@ with a passive lane.
 - **Today:** the source is selected, not fixed: the last admitted source is
   tried first, then the policy order, which starts `0xFF`, `0x7F` (`ebusgo`
   `protocol/source_address_selection.go`). `0x84` is the companion of `0x7F`.
-  Read `bus_admission` in `ebus_v1_bus_summary_get`. It reports
+  Read `bus_admission` in GraphQL `bus_summary { status }`. It reports
   `active_probe_passed` for any active state, even without a probe reason
   (`bus_observability_host.go`), and only the warmup method runs a probe
   (`ebusreg` `driver/ebus_admission_flow.go`), so the status alone does not show

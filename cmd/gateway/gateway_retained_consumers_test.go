@@ -10,7 +10,6 @@ import (
 	"io"
 	"math"
 	"net"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,7 +20,6 @@ import (
 	"github.com/Project-Helianthus/helianthus-ebusgo/transport"
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
@@ -31,133 +29,29 @@ const retainedTestSource = byte(0x31)
 
 // retainedTestOptions returns complete wiring.
 func retainedTestOptions() retainedEBusConsumerOptions {
-	return retainedEBusConsumerOptions{
-		AdmittedSource:     func() (byte, bool) { return 0, false },
-		ScheduleWriter:     &lateEBusScheduleWriter{},
-		ConfigWriter:       &lateEBusConfigWriter{},
-		WatchProvider:      &lateEBusWatchSummaryProvider{},
-		GraphQLWriter:      &lateEBusGraphQLWriter{},
-		GraphQLWatchSource: &lateEBusGraphQLWatchSummaryProvider{},
-	}
+	return retainedEBusConsumerOptions{GraphQLWatchSource: &lateEBusGraphQLWatchSummaryProvider{}}
 }
 
 func TestRetainedEBusConsumersRejectsMissingWiring(t *testing.T) {
-	cases := []struct {
-		name   string
-		remove func(*retainedEBusConsumerOptions)
-	}{
-		{name: "admitted source", remove: func(o *retainedEBusConsumerOptions) { o.AdmittedSource = nil }},
-		{name: "schedule writer", remove: func(o *retainedEBusConsumerOptions) { o.ScheduleWriter = nil }},
-		{name: "config writer", remove: func(o *retainedEBusConsumerOptions) { o.ConfigWriter = nil }},
-		{name: "watch provider", remove: func(o *retainedEBusConsumerOptions) { o.WatchProvider = nil }},
-		{name: "GraphQL writer", remove: func(o *retainedEBusConsumerOptions) { o.GraphQLWriter = nil }},
-		{name: "GraphQL watch provider", remove: func(o *retainedEBusConsumerOptions) { o.GraphQLWatchSource = nil }},
+	opts := retainedTestOptions()
+	opts.GraphQLWatchSource = nil
+	retained, err := newRetainedEBusConsumers(opts)
+	if !errors.Is(err, errRetainedEBusConsumersWiring) || !strings.HasSuffix(err.Error(), ": GraphQL watch provider") {
+		t.Fatalf("newRetainedEBusConsumers() error = %v; want missing GraphQL watch provider", err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			opts := retainedTestOptions()
-			tc.remove(&opts)
-			retained, err := newRetainedEBusConsumers(opts)
-			if !errors.Is(err, errRetainedEBusConsumersWiring) || !strings.HasSuffix(err.Error(), ": "+tc.name) {
-				t.Fatalf("newRetainedEBusConsumers() error = %v; want missing %s", err, tc.name)
-			}
-			if retained != nil {
-				t.Fatal("rejected wiring returned an owner")
-			}
-		})
+	if retained != nil {
+		t.Fatal("rejected wiring returned an owner")
 	}
 }
 
-// Complete wiring binds every late surface, and the bound writers refuse a
-// write while no source is admitted.
+// Complete wiring binds every late surface.
 func TestRetainedEBusConsumersBindsEverySurface(t *testing.T) {
 	opts := retainedTestOptions()
 	if _, err := newRetainedEBusConsumers(opts); err != nil {
 		t.Fatal(err)
 	}
-	if result := opts.ConfigWriter.SetSystemConfig(context.Background(), "field", "value"); result.Success || result.Error != semanticWriterSourceNotAdmittedError {
-		t.Fatalf("config write without an admitted source = %+v", result)
-	}
-	if result, err := opts.ScheduleWriter.SetZoneTimeProgram(context.Background(), 0, 0, nil); err != nil || result.Success || result.Error != semanticWriterSourceNotAdmittedError {
-		t.Fatalf("schedule write without an admitted source = %+v, %v", result, err)
-	}
-	for name, bound := range map[string]bool{
-		"MCP watch provider":     opts.WatchProvider.delegate != nil,
-		"GraphQL watch provider": opts.GraphQLWatchSource.delegate != nil,
-		"GraphQL writer":         opts.GraphQLWriter.delegate != nil,
-	} {
-		if !bound {
-			t.Errorf("%s is not bound", name)
-		}
-	}
-}
-
-// Each registered MCP write tool of the bound owner writers has one available
-// route, and each reported route names a registered tool.
-func TestCommandRoutingNamesRegisteredTools(t *testing.T) {
-	opts := retainedTestOptions()
-	opts.AdmittedSource = func() (byte, bool) { return retainedTestSource, true }
-	if _, err := newRetainedEBusConsumers(opts); err != nil {
-		t.Fatal(err)
-	}
-	checkRoutesFollowRegisteredTools(t, opts.ConfigWriter)
-	checkRoutesFollowRegisteredTools(t, opts.ScheduleWriter)
-	surface := httpSurfaceMCPFixture(t)
-	surface.scheduleWriter, surface.configWriter = opts.ScheduleWriter, opts.ConfigWriter
-	t.Cleanup(clearResponderCapability)
-	before := gatewayInventoryNames(t, surface.server)
-	if err := installGatewayHTTPMCPSurface(surface); err != nil {
-		t.Fatal(err)
-	}
-	reported := []string{}
-	for _, owner := range []m8CommandRoutingSnapshotter{opts.ConfigWriter, opts.ScheduleWriter} {
-		fragment, err := owner.M8CommandRoutingState()
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, route := range fragment.Routes {
-			if !route.Available {
-				t.Errorf("route %+v is not available with an admitted source", route)
-			}
-			reported = append(reported, strings.TrimPrefix(route.SemanticPath, "/mcp/"))
-		}
-	}
-	for _, name := range gatewayInventoryNames(t, surface.server) {
-		written := strings.HasSuffix(name, "_set_config") || strings.HasSuffix(name, "_time_program")
-		if written && !slices.Contains(before, name) && !slices.Contains(reported, name) {
-			t.Errorf("registered write tool %s has no route in %v", name, reported)
-		}
-		reported = slices.DeleteFunc(reported, func(route string) bool { return route == name })
-	}
-	if len(reported) != 0 {
-		t.Errorf("routes without a registered tool: %v", reported)
-	}
-}
-
-// checkRoutesFollowRegisteredTools requires that a writer reports no route
-// before a server is bound, and afterwards only the one whose tool is registered.
-func checkRoutesFollowRegisteredTools(t *testing.T, writer interface {
-	m8CommandRoutingSnapshotter
-	BindToolLookup(func(string) bool)
-}) {
-	t.Helper()
-	fragment, err := writer.M8CommandRoutingState()
-	if err != nil || len(fragment.Routes) != 0 {
-		t.Fatalf("routes without a server = %+v, %v", fragment.Routes, err)
-	}
-	candidates := []string{}
-	writer.BindToolLookup(func(tool string) bool {
-		candidates = append(candidates, tool)
-		return true
-	})
-	if _, err := writer.M8CommandRoutingState(); err != nil || len(candidates) < 2 {
-		t.Fatalf("candidate tools = %v, %v", candidates, err)
-	}
-	only := candidates[0]
-	writer.BindToolLookup(func(tool string) bool { return tool == only })
-	fragment, err = writer.M8CommandRoutingState()
-	if err != nil || len(fragment.Routes) != 1 || fragment.Routes[0].SemanticPath != "/mcp/"+only {
-		t.Fatalf("routes with only %s registered = %+v, %v", only, fragment.Routes, err)
+	if opts.GraphQLWatchSource.delegate == nil {
+		t.Error("GraphQL watch provider is not bound")
 	}
 }
 
@@ -403,11 +297,6 @@ func TestConnectedPassiveReadEfficiencyAndInvalidation(t *testing.T) {
 // connectedPressureRegister and connectedFlowRegister are heat source registers.
 var connectedPressureRegister, connectedFlowRegister uint16 = 0x0200, 0x1800
 
-type connectedWatchSummaries struct {
-	graphql graphql.WatchSummary
-	mcp     mcp.WatchSummary
-}
-
 func testConnectedPassiveRead(t *testing.T, policy ebusgateway.ObserveFirstExternalWritePolicy) {
 	t.Helper()
 	const phaseBudget = 9 * time.Second
@@ -445,10 +334,7 @@ func testConnectedPassiveRead(t *testing.T, policy ebusgateway.ObserveFirstExter
 
 	trafficCtx, finishTraffic := context.WithTimeout(ctx, phaseBudget)
 	defer finishTraffic()
-	snapshot := func() connectedWatchSummaries {
-		result := connectedWatchSummaries{graphql: heatingGraphQLWatchSummary{}.Snapshot(), mcp: heatingMCPWatchSummary{}.Snapshot()}
-		return result
-	}
+	snapshot := func() graphql.WatchSummary { return heatingGraphQLWatchSummary{}.Snapshot() }
 	run(trafficCtx, "discovery")
 	run(trafficCtx, "boiler_fast")
 	var request protocol.Frame
@@ -483,8 +369,8 @@ func testConnectedPassiveRead(t *testing.T, policy ebusgateway.ObserveFirstExter
 	}
 	waitForConnectedMetric(t, trafficCtx, store, "passive_hits_total", 1)
 	summary := snapshot()
-	if summary.graphql.Inventory.TotalEntries == 0 || summary.mcp.Inventory.TotalEntries == 0 {
-		t.Fatalf("watch inventory did not survive both adapters: %+v", summary)
+	if summary.Inventory.TotalEntries == 0 {
+		t.Fatalf("watch inventory did not survive the adapter: %+v", summary)
 	}
 	if policy == ebusgateway.ObserveFirstExternalWritePolicyInvalidateOnly {
 		request.Data = append([]byte{connectedSiteCommands.write}, selector[1:]...)

@@ -6,22 +6,17 @@ import (
 	"sort"
 	"strings"
 	"testing"
-
-	mcpstandard "github.com/Project-Helianthus/helianthus-gateway/mcp/ebusstandard"
 )
 
 // toolNamespacePlanPrefixes are the namespaces admitted by
 // docs/architecture/mcp-namespaces.md, one per owner.
 var toolNamespacePlanPrefixes = []string{
 	"driver_",
-	"ebus_v1_",
 	"modbus_v1_",
 	"semantic_v1_",
 	"helianthus_v1_",
 	"helianthus_runtime_",
 }
-
-const toolNamespacePlanDeferredTarget = "moves with the retrieval work of #1540"
 
 type toolNamespacePlanRow struct {
 	name, prefix, target string
@@ -64,33 +59,6 @@ func toolNamespacePlanDispatched() []string {
 		RuntimeControlStopTool,
 		RuntimeControlRestartTool,
 		toolRuntimeStatusGetName,
-		toolBusSummaryGetName,
-		toolBusMessagesListName,
-		toolBusIdentificationEvidenceListName,
-		toolBusPeriodicityListName,
-		toolBusProtocolSpecimensListName,
-		toolWatchSummaryGetName,
-		toolSemanticSystemGetName,
-		toolSemanticBoilerSetConfigName,
-		toolSemanticSnapshotName,
-		toolSnapshotCaptureName,
-		toolSnapshotDropName,
-		toolDevicesV1Name,
-		toolDeviceGetV1Name,
-		toolPlanesListV1Name,
-		toolMethodsListV1Name,
-		toolInvokeV1Name,
-		mcpstandard.ToolServicesList,
-		mcpstandard.ToolCommandsList,
-		mcpstandard.ToolCommandGet,
-		mcpstandard.ToolDecode,
-		toolVaillantB503ErrorsGetName,
-		toolVaillantB503ErrorsHistoryGetName,
-		toolVaillantB503ErrorsHistoryListName,
-		toolVaillantB503ServiceCurrentGetName,
-		toolVaillantB503ServiceHistoryGetName,
-		toolVaillantB503LiveMonitorName,
-		toolVaillantB503LiveSessionGetName,
 		OutBackAXSV1StatusGetTool,
 	}
 }
@@ -168,9 +136,6 @@ func toolNamespacePlanCheck(registered map[string]bool, dispatched []string, row
 			return fmt.Errorf("namespace plan puts %q in %q, want %q", row.name, row.prefix, prefix)
 		}
 		want := "`" + row.name + "`"
-		if strings.HasPrefix(row.name, "ebus_v1_semantic_") && strings.HasSuffix(row.name, "_get") {
-			want = toolNamespacePlanDeferredTarget
-		}
 		if row.target != want {
 			return fmt.Errorf("namespace plan target for %q is %q, want %q", row.name, row.target, want)
 		}
@@ -221,6 +186,11 @@ func TestToolNamespacePlanRejectsDeviations(t *testing.T) {
 			r["helianthus_tool_get"] = true
 			return r, dispatched, rows
 		},
+		"registered_retired_prefix": func() (map[string]bool, []string, []toolNamespacePlanRow) {
+			r := cloneRegistered()
+			r["ebus_v1_runtime_status_get"] = true
+			return r, dispatched, rows
+		},
 		"registered_bare_prefix": func() (map[string]bool, []string, []toolNamespacePlanRow) {
 			r := cloneRegistered()
 			r["semantic_v1_"] = true
@@ -265,16 +235,6 @@ func TestToolNamespacePlanRejectsDeviations(t *testing.T) {
 		"row_target_renamed": func() (map[string]bool, []string, []toolNamespacePlanRow) {
 			out := cloneRows()
 			out[rowIndex(SemanticSnapshotTool)].target = "`semantic_v1_other_get`"
-			return registered, dispatched, out
-		},
-		"row_target_deferred_dropped": func() (map[string]bool, []string, []toolNamespacePlanRow) {
-			out := cloneRows()
-			out[rowIndex(toolSemanticSystemGetName)].target = "`" + toolSemanticSystemGetName + "`"
-			return registered, dispatched, out
-		},
-		"row_write_marked_deferred": func() (map[string]bool, []string, []toolNamespacePlanRow) {
-			out := cloneRows()
-			out[rowIndex(toolSemanticBoilerSetConfigName)].target = toolNamespacePlanDeferredTarget
 			return registered, dispatched, out
 		},
 	}
