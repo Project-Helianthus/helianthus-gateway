@@ -83,10 +83,44 @@ type inverterDongleHost struct {
 	ctx context.Context
 }
 
-// inverterDongleDefaultBudget is a registered factory without its stated startup
-// requirement, so the host keeps its default budget. Everything the factory
-// builds is unchanged.
-type inverterDongleDefaultBudget struct{ driver.Factory }
+// inverterDongleFactory is a registered factory whose built instances are
+// wrapped. Its stated startup requirement and everything it builds are unchanged.
+type inverterDongleFactory struct {
+	driver.Factory
+	wrap func(driver.Instance) driver.Instance
+}
+
+func (f inverterDongleFactory) Construct(ctx context.Context, plan driver.InstancePlan) (driver.Instance, error) {
+	instance, err := f.Factory.Construct(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	return f.wrap(instance), nil
+}
+
+func (f inverterDongleFactory) StartupRequirement(config driver.Config, cleanup time.Duration) (time.Duration, error) {
+	if source, ok := f.Factory.(startupRequirementSource); ok {
+		return source.StartupRequirement(config, cleanup)
+	}
+	return 0, nil
+}
+
+func inverterDongleFactories(wrap func(driver.Instance) driver.Instance) []driver.Factory {
+	factories := gatewayDriverFactories()
+	for i := range factories {
+		factories[i] = inverterDongleFactory{factories[i], wrap}
+	}
+	return factories
+}
+
+// inverterDongleUnconfirmed closes its driver and reports that close as
+// unconfirmed: the synthetic failed close.
+type inverterDongleUnconfirmed struct{ driver.Instance }
+
+func (i inverterDongleUnconfirmed) Stop(ctx context.Context) driver.CloseReport {
+	i.Instance.Stop(ctx)
+	return driver.CloseReport{Err: errors.New("synthetic unconfirmed close")}
+}
 
 // open starts the configured instances through the gateway's host assembly and
 // binds the served MCP and GraphQL surfaces. bound limits the whole use of the
@@ -115,8 +149,16 @@ func (scenario inverterDongleScenario) open(t *testing.T, addresses map[string]s
 	t.Cleanup(func() {
 		closeCtx, end := context.WithTimeout(context.Background(), rctlBound)
 		defer end()
-		if err := host.Close(closeCtx); err != nil {
-			t.Error(err)
+		// A host that holds an unconfirmed close may say so when it closes; any
+		// other host closes cleanly.
+		quarantined := false
+		catalog, _ := host.site.WatchLifecycleCatalog()
+		for _, status := range catalog.Drivers {
+			quarantined = quarantined || status.SafetyQuarantined
+		}
+		err := host.Close(closeCtx)
+		if err != nil && (!quarantined || !strings.Contains(err.Error(), "native close is unproven")) {
+			t.Errorf("host close with quarantine %v: %v", quarantined, err)
 		}
 	})
 	if err := host.Start(ctx); err != nil {
@@ -363,8 +405,8 @@ const inverterDongleIdentification = 10
 func TestComposedInverterDongleReads(t *testing.T) {
 	scenario := loadInverterDongleScenario(t)
 
-	// The host keeps its 30 second default for an instance that states no
-	// requirement, which is shorter than the replayed start.
+	// An instance that states a requirement raises the startup budget, and no
+	// other instance changes it.
 	t.Run("configuration", func(t *testing.T) {
 		contributions, err := newGatewayPortalCatalogContributions()
 		if err != nil {
@@ -475,9 +517,16 @@ func TestComposedInverterDongleReads(t *testing.T) {
 				return reply
 			}),
 		}
+		// Without the gateway's own budget the host keeps its 30 second default,
+		// so these paced starts complete only if the host opened by the gateway
+		// received the requirement the driver states.
+		budget := gatewayStartupBudget
+		t.Cleanup(func() { gatewayStartupBudget = budget })
+		gatewayStartupBudget = 0
 		h := scenario.open(t, map[string]string{
 			healthy: peers[healthy].listener.Addr().String(), faulted: peers[faulted].listener.Addr().String(),
 		}, 2*scenario.acquisition())
+		gatewayStartupBudget = budget
 		h.await(t, healthy, life.ObservedRunning)
 		h.await(t, faulted, life.ObservedRunning)
 
@@ -612,22 +661,22 @@ func TestComposedInverterDongleLifecycle(t *testing.T) {
 		}
 	})
 
-	// A start that outlives the host budget is cancelled in mid acquisition. The
-	// host cannot confirm that close, so it admits no successor.
+	// A stop in mid acquisition whose close the driver cannot confirm leaves the
+	// instance quarantined, so the host admits no successor.
 	t.Run("unconfirmed_close", func(t *testing.T) {
 		const label = "barn"
-		factories := gatewayDriverFactories()
-		for i := range factories {
-			factories[i] = inverterDongleDefaultBudget{factories[i]}
-		}
 		peer := scenario.serve(t, "127.0.0.1:0", nil)
-		h := scenario.open(t, map[string]string{label: peer.listener.Addr().String()}, scenario.acquisition(), factories...)
+		h := scenario.open(t, map[string]string{label: peer.listener.Addr().String()}, scenario.acquisition(),
+			inverterDongleFactories(func(instance driver.Instance) driver.Instance {
+				return inverterDongleUnconfirmed{instance}
+			})...)
+		m06Wait(t, func() bool { _, frames := peer.traffic(); return len(frames) >= 2 })
+		plantLoggerDecision(t, h.plantLoggerReads, label, life.MethodStop, life.ObservedFailed)
 		failed := h.await(t, label, life.ObservedFailed)
 		if failed.Reason != life.ReasonCloseUnconfirmed || !failed.SafetyQuarantined || failed.Epoch == "" || failed.Generation != 1 {
-			t.Fatalf("cancelled start: %+v", failed)
+			t.Fatalf("unconfirmed close: %+v", failed)
 		}
 		m06Wait(t, func() bool { return peer.joined(0) })
-		plantLoggerDecision(t, h.plantLoggerReads, label, life.MethodStop, life.ObservedStopped)
 		declarations := h.bindings.declarations()
 		ref := declarations.refs[h.scenario.InstanceIDs[label]]
 		stopped, err := declarations.snapshot(ref)
@@ -649,19 +698,19 @@ func TestComposedInverterDongleLifecycle(t *testing.T) {
 		}
 		plantLoggerQuiet(t, peer, func() {
 			after, err := declarations.snapshot(ref)
-			if err != nil || after.ObservedState != life.ObservedStopped || !after.SafetyQuarantined ||
+			if err != nil || after.ObservedState != life.ObservedFailed || !after.SafetyQuarantined ||
 				after.Epoch != failed.Epoch || after.Generation != failed.Generation {
 				t.Fatalf("a successor generation followed an unconfirmed close: %+v after %+v, %v", after, failed, err)
 			}
 			for _, graph := range []bool{false, true} {
 				asset := h.semantic(t, label, graph).Assets[0]
 				if asset.Snapshot != nil || asset.Reason == "" {
-					t.Fatal("a cancelled start published")
+					t.Fatal("a stopped start published after its unconfirmed close")
 				}
 			}
 		})
 		if connections, frames := peer.traffic(); connections != 1 || len(frames) != len(sent) || len(frames) >= inverterDongleIdentification {
-			t.Fatalf("cancelled start: %d connections, %d requests after %d", connections, len(frames), len(sent))
+			t.Fatalf("unconfirmed close: %d connections, %d requests after %d", connections, len(frames), len(sent))
 		}
 	})
 

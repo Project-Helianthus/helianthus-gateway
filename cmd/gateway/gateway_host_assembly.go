@@ -167,7 +167,7 @@ func hostInstancesFromDescriptors(descriptors []runtimecontrol.Descriptor) []gat
 // once inside the start, at the request rhythm that device needs, and the
 // slowest supported rhythm takes about five minutes for each unit behind one
 // endpoint. The host default of 30 seconds ends such a start as failed.
-const gatewayStartupBudget = 30 * time.Minute
+var gatewayStartupBudget = 30 * time.Minute
 
 func gatewayHostConfig(statePath string, instances []gatewayHostInstance) host.Config {
 	// 4096 is the largest retained reservation the semantic kernel contract
