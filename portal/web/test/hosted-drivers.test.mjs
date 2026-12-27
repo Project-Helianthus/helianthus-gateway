@@ -20,7 +20,8 @@ const adapter = {
   firmware_version: "0x31", firmware_checksum: "0x1111", bootloader_version: "0x02", bootloader_checksum: "0x2222",
   hardware_id: "id-fixture", hardware_config: "config-fixture", is_wifi: true, is_ethernet: false, jumper_flags: ["boot", "wifi"],
   info_supported: true, version_response_len: 8, temperature_c: 41, supply_voltage_mv: 4900, bus_voltage_max_dv: 190,
-  bus_voltage_min_dv: 170, reset_cause: "power-on", restart_count: 3, wifi_rssi_dbm: -60,
+  bus_voltage_min_dv: 170, reset_cause: "power-on", reset_cause_code: 0, restart_count: 3, wifi_rssi_dbm: -60,
+  features: 1, jumpers: 171,
   last_identity_query: "2030-01-01T10:00:00Z", last_telemetry_query: "2030-01-01T10:00:01Z",
 };
 
@@ -142,6 +143,9 @@ test("the adapter page shows every row that the driver has a value for", async (
     "Hardware Config", "Connection Type", "Jumper Flags", "INFO Supported", "Version Response Length", "Temperature",
     "Supply Voltage", "Bus Voltage Max", "Bus Voltage Min", "Reset Cause", "Restart Count", "WiFi RSSI"]) {
     assert.match(rows, new RegExp(label), label);
+  }
+  for (const [label, value] of [["Features", "0x01"], ["Jumpers", "0xab"], ["Reset Cause Code", "0x00"]]) {
+    assert.match(rows, new RegExp(`${label}</strong></td><td>${value}<`), label);
   }
   assert.match(at("adapter-refresh-status").textContent, /identity: .*telemetry: /);
   assert.ok(!requests.some((url) => url.includes("semantic/snapshot")));
@@ -420,4 +424,81 @@ test("a session stays with the driver instance that issued its token", async () 
   await shell[method(/^handle\w+NavAway$/)]();
   assert.equal(sent[0], "a/disable", String(sent));
   assert.ok(!sent.includes("b/disable"), String(sent));
+});
+
+// One driver instance is replaced by another that lists a device at the same
+// address, after the error page has checked a target of the first.
+async function reusedAddressPage() {
+  const listed = new Set(["a"]);
+  const sent = [];
+  const monitor = source.match(/_callNativeMethod\("(\w+_live_monitor)", args\)/)[1];
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64");
+  const member = (namespace, local) => ({ descriptor: { withdrawn: false, key: { namespace, instance: "one", node: `${namespace}/node`, local } } });
+  const driver = { fetch: async (url, init) => {
+    const { query, variables } = JSON.parse(init.body);
+    const reply = (data) => ({ ok: true, status: 200, json: async () => ({ data }) });
+    const names = [...listed];
+    if (query.startsWith("query NativeInstances")) {
+      return reply({ tree_list: { entries: names.map((name) => ({ node: { descriptor: { ref: `/${name}` } } })) } });
+    }
+    if (query.startsWith("query NativeMethods")) {
+      return reply(Object.fromEntries(names.map((name, i) => [`n${i}`, { entries: [
+        { attribute: member(name, "query.devices") },
+        ...[targetMethod, monitor, `${monitor}_session`].map((local) => ({ method: member(name, local) })),
+      ] }])));
+    }
+    const { namespace, local } = variables.key;
+    if (query.startsWith("query NativeRead")) {
+      return reply({ [`${namespace}_read`]: { value: { status: "OK", encoded: encode([{ address: 21, display_name: `Device-${namespace}` }]) } } });
+    }
+    sent.push(`${namespace}/${local}`);
+    return reply({ [`${namespace}_call`]: { native: encode({}), error: null } });
+  } };
+  const opened = page({ driver });
+  const { shell, sandbox, at } = opened;
+  const method = (pattern) => Object.getOwnPropertyNames(sandbox.Shell.prototype).find((name) => pattern.test(name));
+  const qualify = method(/^refresh\w+Capability$/);
+  const target = source.match(/this\.(_\w+TargetAddress)\b/)[1];
+  shell[method(/^render\w+ProjectionCard$/)] = async () => {};
+  await shell.loadProjectionPreview(at("projection-list"));
+  shell[target] = 21;
+  await shell[qualify]();
+  assert.deepEqual(sent, [`a/${targetMethod}`]);
+  listed.delete("a");
+  listed.add("b");
+  sent.length = 0;
+  const picker = () => shell[method(/^_\w+TargetOptions$/)]();
+  const enable = () => shell[method(/^invoke\w+LiveMonitor$/)]("enable");
+  const select = async (value) => {
+    at(source.match(/data-role="(\w+-\w+-target)"/)[1]).value = value;
+    await shell[method(/^change\w+Target$/)]();
+  };
+  return { ...opened, sent, monitor, target, picker, enable, select, qualify: () => shell[qualify]() };
+}
+
+test("a registry refresh that finds another driver at the same address drops the selected target", async () => {
+  const { shell, at, sent, monitor, target, picker, enable, select } = await reusedAddressPage();
+  await shell.loadRegistryPreview(at("registry-list"));
+  assert.equal(shell[target], null);
+  assert.match(picker(), /Device-b \(0x15\)/);
+  assert.doesNotMatch(picker(), /Device-a|selected>Device/);
+  await enable();
+  assert.deepEqual(sent, []);
+  await select("21");
+  await enable();
+  assert.deepEqual(sent.slice(0, 2), [`b/${targetMethod}`, `b/${monitor}`]);
+});
+
+test("a check or an enable does not reach another driver while the picker shows the first", async () => {
+  for (const action of ["qualify", "enable"]) {
+    const fixture = await reusedAddressPage();
+    const { shell, sent, target, picker } = fixture;
+    // A failed call has the drivers listed again.
+    shell._nativeMethodKeys = undefined;
+    await fixture[action]();
+    assert.deepEqual(sent.filter((call) => call !== `b/${fixture.monitor}_session`), [], action);
+    assert.equal(shell[target], null, action);
+    assert.match(picker(), /Device-b \(0x15\)/, action);
+    assert.doesNotMatch(picker(), /Device-a/, action);
+  }
 });

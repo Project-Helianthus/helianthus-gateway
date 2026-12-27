@@ -269,6 +269,57 @@ func TestComparisonNamesUnreadableMembers(t *testing.T) {
 	}
 }
 
+// Mutations caught: the fields of a member that one snapshot could not read
+// shown as removed or added, and the changes of a readable sibling lost.
+func TestComparisonDoesNotRemoveTheFieldsOfAnUnreadMember(t *testing.T) {
+	complete := twoDriverInstallation()
+	unread := twoDriverInstallation()
+	for _, at := range []int{1, 2} { // query.zones and query.system
+		unread.Members[at].Value, unread.Members[at].Unreadable = nil, "unavailable"
+	}
+	unread.Members[5].Value = float64(8) // level
+	stale := twoDriverInstallation()
+	for _, at := range []int{1, 2} {
+		stale.Members[at].Value, stale.Members[at].Unreadable = nil, "stale"
+	}
+	stale.Members[5].Value = float64(8)
+
+	zones := `$.semantic.members.fixturea/one["query.zones"].read_status`
+	system := `$.semantic.members.fixturea/one["query.system"].read_status`
+	level := "$.semantic.members.fixtureb/two.level"
+	for name, test := range map[string]struct {
+		from, to Installation
+		change   string
+		paths    []string
+	}{
+		"unread later":   {complete, unread, "added", []string{zones, system, level}},
+		"unread earlier": {unread, complete, "removed", []string{zones, system, level}},
+		"unread twice":   {unread, stale, "changed", []string{zones, system}},
+	} {
+		installation := test.from
+		h := NewHandler(Options{ReadInstallation: func(context.Context) (Installation, error) { return installation, nil }})
+		portalGet(t, h, "/api/v1/snapshots/capture?label=first")
+		installation = test.to
+		portalGet(t, h, "/api/v1/snapshots/capture?label=second")
+		diff := portalJSON[struct{ Items []SnapshotDiffEntry }](t, h, "/api/v1/snapshots/diff?limit=1000")
+		var paths []string
+		for _, entry := range diff.Items {
+			if !strings.HasPrefix(entry.Path, "$.semantic.") {
+				continue
+			}
+			paths = append(paths, entry.Path)
+			if entry.Path != level && entry.Change != test.change {
+				t.Errorf("%s: entry = %+v, want %s", name, entry, test.change)
+			}
+		}
+		slices.Sort(paths)
+		slices.Sort(test.paths)
+		if !slices.Equal(paths, test.paths) {
+			t.Errorf("%s: paths = %v, want %v", name, paths, test.paths)
+		}
+	}
+}
+
 // Mutations caught: the devices and projections of a driver whose list one
 // snapshot could not read shown as removed or added by a comparison.
 func TestComparisonDoesNotRemoveTheDevicesOfAnUnreadList(t *testing.T) {

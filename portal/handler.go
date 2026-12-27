@@ -1470,9 +1470,12 @@ func sanitizeFilename(value string) string {
 
 func buildSnapshotDiffEntries(fromPayload map[string]any, toPayload map[string]any) []SnapshotDiffEntry {
 	from, to := normalizePayload(fromPayload), normalizePayload(toPayload)
+	fromUnread, toUnread := takeUnreadMembers(from), takeUnreadMembers(to)
 	withoutUnknownEntries(from, to)
 	fromFlat := flattenSnapshotPayload(from)
 	toFlat := flattenSnapshotPayload(to)
+	withoutUnreadMembers(fromFlat, fromUnread, toUnread)
+	withoutUnreadMembers(toFlat, toUnread, fromUnread)
 
 	pathsMap := make(map[string]struct{}, len(fromFlat)+len(toFlat))
 	for path := range fromFlat {
@@ -1563,6 +1566,39 @@ func withoutUnknownEntries(snapshots ...map[string]any) {
 	}
 }
 
+// unreadMembersKey is where the semantic section of a snapshot names the paths
+// of the members that could not be read. It is not compared itself.
+const unreadMembersKey = "unread"
+
+// takeUnreadMembers removes that list from a normalized snapshot and returns it.
+func takeUnreadMembers(snapshot map[string]any) map[string]bool {
+	semantic, _ := snapshot["semantic"].(map[string]any)
+	listed, _ := semantic[unreadMembersKey].([]any)
+	delete(semantic, unreadMembersKey)
+	paths := map[string]bool{}
+	for _, item := range listed {
+		if path, ok := item.(string); ok {
+			paths[path] = true
+		}
+	}
+	return paths
+}
+
+// withoutUnreadMembers drops from a flattened snapshot what it holds of the
+// members that only the other snapshot could not read: their fields have
+// neither left nor appeared.
+func withoutUnreadMembers(flat map[string]string, own, other map[string]bool) {
+	maps.DeleteFunc(flat, func(path, _ string) bool {
+		for member := range other {
+			rest, within := strings.CutPrefix(path, member)
+			if within && !own[member] && (rest == "" || rest[0] == '.' || rest[0] == '[') {
+				return true
+			}
+		}
+		return false
+	})
+}
+
 func flattenSnapshotPayload(payload map[string]any) map[string]string {
 	out := make(map[string]string)
 	flattenValue("$", payload, out)
@@ -1599,13 +1635,7 @@ func flattenValue(path string, value any, out map[string]string) {
 		}
 		slices.Sort(keys)
 		for _, key := range keys {
-			// A key that holds a path separator is quoted, so that it never
-			// names the same path as a nested member.
-			child := path + "." + key
-			if strings.ContainsAny(key, ".[") {
-				child = path + "[" + strconv.Quote(key) + "]"
-			}
-			flattenValue(child, typed[key], out)
+			flattenValue(childPath(path, key), typed[key], out)
 		}
 	case []any:
 		if len(typed) == 0 {
@@ -1623,6 +1653,15 @@ func flattenValue(path string, value any, out map[string]string) {
 		}
 		out[path] = string(encoded)
 	}
+}
+
+// childPath names one key of an object. A key that holds a path separator is
+// quoted, so that it never names the same path as a nested member.
+func childPath(path, key string) string {
+	if strings.ContainsAny(key, ".[") {
+		return path + "[" + strconv.Quote(key) + "]"
+	}
+	return path + "." + key
 }
 
 func (h *handler) buildSnapshotPayload(installation Installation) map[string]any {
@@ -2028,6 +2067,7 @@ func installationValues(installation Installation) map[string]any {
 		resources[graphEntryID(resource)] = map[string]any{"asset_id": resource.AssetID, "kind": resource.Kind, "facts": facts}
 	}
 	members := map[string]map[string]any{}
+	var unread []string
 	for _, member := range installationDocuments(installation) {
 		instance := member.Driver + "/" + member.Instance
 		if members[instance] == nil {
@@ -2036,9 +2076,13 @@ func installationValues(installation Installation) map[string]any {
 		members[instance][member.Name] = member.Value
 		if member.Unreadable != "" {
 			members[instance][member.Name] = map[string]any{"read_status": member.Unreadable}
+			unread = append(unread, childPath(childPath("$.semantic.members", instance), member.Name))
 		}
 	}
 	values := map[string]any{"resources": resources, "members": members}
+	if len(unread) > 0 {
+		values[unreadMembersKey] = unread
+	}
 	if len(installation.NotIncluded) > 0 {
 		omitted := map[string]any{}
 		for _, asset := range installation.NotIncluded {

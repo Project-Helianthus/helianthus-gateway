@@ -1419,6 +1419,10 @@ function formatAddress(value) {
   return `0x${number.toString(16).padStart(2, "0")}`;
 }
 
+function formatAdapterByte(value) {
+  return `0x${Number(value).toString(16).padStart(2, "0")}`;
+}
+
 function isValidHex(str, maxNibbles) {
   if (!str || str.length === 0 || str.length > maxNibbles) return false;
   return /^[0-9a-fA-F]+$/.test(str);
@@ -3398,6 +3402,12 @@ class PortalShell extends HTMLElement {
         if (info.jumper_flags && info.jumper_flags.length > 0) {
           rows.push(this.adapterRow("Jumper Flags", info.jumper_flags.join(", ")));
         }
+        if (info.features != null) {
+          rows.push(this.adapterRow("Features", formatAdapterByte(info.features)));
+        }
+        if (info.jumpers != null) {
+          rows.push(this.adapterRow("Jumpers", formatAdapterByte(info.jumpers)));
+        }
         rows.push(this.adapterRow("INFO Supported", info.info_supported ? "Yes" : "No"));
         if (info.version_response_len != null) {
           rows.push(this.adapterRow("Version Response Length", String(info.version_response_len)));
@@ -3420,6 +3430,9 @@ class PortalShell extends HTMLElement {
         }
         if (info.reset_cause != null) {
           rows.push(this.adapterRow("Reset Cause", escapeHtml(info.reset_cause)));
+        }
+        if (info.reset_cause_code != null) {
+          rows.push(this.adapterRow("Reset Cause Code", formatAdapterByte(info.reset_cause_code)));
         }
         if (info.restart_count != null) {
           rows.push(this.adapterRow("Restart Count", String(info.restart_count)));
@@ -5468,7 +5481,24 @@ class PortalShell extends HTMLElement {
       })));
     const failed = keys.filter((key, index) => reads[index].status === "rejected")
       .map((key) => `${key.namespace}/${key.instance}`);
+    if (checker && this._targetListLeft(checker)) this._replaceTargetDevices(devices);
     return { devices, failed };
+  }
+
+  // Whether the target picker lists the devices of an instance other than the
+  // one with this key.
+  _targetListLeft(key) {
+    const listed = this._targetDevices().find((device) => device.driver);
+    return Boolean(listed) && !sameDriverInstance(key, { namespace: listed.driver, instance: listed.instance });
+  }
+
+  // Another instance serves the error page now. Its devices replace the list,
+  // and neither the selected address nor a pending reply carries over to it.
+  _replaceTargetDevices(devices) {
+    this.projectionDevices = devices;
+    this.populateProjectionDeviceOptions();
+    this._beginTargetQualification(null, "TARGET_CHANGED");
+    void this.loadAllProjectionPlanes();
   }
 
   // Reads every current resource of the shared graph.
@@ -5524,6 +5554,11 @@ class PortalShell extends HTMLElement {
         this._nativeMethodKeys = undefined;
         return { errors: [{ message: "The driver that holds this session is not listed." }] };
       }
+    } else if (args && "target_address" in args && this._targetListLeft(key)) {
+      // The picker still shows another instance. Nothing is sent; reading the
+      // lists again replaces them and drops the selection.
+      await this._readDriverDevices().catch(() => {});
+      return { errors: [{ message: "Another driver instance serves this page now. Select the target again." }] };
     } else if (options?.qualifiesTarget) {
       this._qualifiedTargetKey = key;
     } else if (local !== TARGET_CHECK_METHOD && args && "target_address" in args
@@ -5637,6 +5672,11 @@ class PortalShell extends HTMLElement {
   }
 
   _beginVaillantB503TargetQualification(target) {
+    return this._beginTargetQualification(target);
+  }
+
+  // Drops what belongs to the earlier selection and shows the pane in `state`.
+  _beginTargetQualification(target, state = "PENDING") {
 	this._invalidateVaillantB503CapabilityRequests();
 	this._invalidateVaillantB503SessionStatusRequests();
     this._vaillantB503ConfirmedCleanupContext = undefined;
@@ -5645,8 +5685,8 @@ class PortalShell extends HTMLElement {
     // Publish the target-bound pending state before any cleanup/probe await so
     // old controls, including those hidden behind projection navigation, cannot
     // send an operation against the newly selected unqualified target.
-    this._vaillantB503CapabilityReason = "PENDING";
-    this.renderVaillantB503Pane("PENDING");
+    this._vaillantB503CapabilityReason = state;
+    this.renderVaillantB503Pane(state);
     return this._vaillantB503RequestContext();
   }
 
