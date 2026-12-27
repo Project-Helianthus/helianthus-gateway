@@ -58,8 +58,7 @@
               "Freshness": 60000000000,
               "Retention": 600000000000
             }
-          },
-          "ProvisionalReadbackQualified": true
+          }
         },
         "evse": "evse-a",
         "connector": "connector-a",
@@ -126,8 +125,7 @@
               "Freshness": 60000000000,
               "Retention": 600000000000
             }
-          },
-          "ProvisionalReadbackQualified": true
+          }
         },
         "evse": "evse-b",
         "connector": "connector-b",
@@ -194,8 +192,7 @@
               "Freshness": 60000000000,
               "Retention": 600000000000
             }
-          },
-          "ProvisionalReadbackQualified": true
+          }
         },
         "evse": "evse-b",
         "connector": "connector-b",
