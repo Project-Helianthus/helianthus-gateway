@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -130,5 +132,30 @@ func TestPortalFactsFollowResourceDimensionsOnly(t *testing.T) {
 				t.Errorf("%s: entry = %+v", dimension, entry)
 			}
 		}
+	}
+}
+
+// Mutations caught: a candidate renamed by a restart of its source, and the
+// candidates of two sources sharing one name.
+func TestPortalCandidateNameOutlivesTheSourceEpoch(t *testing.T) {
+	name := func(source semreg.SourceID, epoch semreg.SourceEpochID) string {
+		sum := sha256.Sum256([]byte(epoch))
+		fact := portalFixtureFact("fixture.level")
+		fact.Candidates = []semreg.FactCandidate{{
+			CandidateID:   semreg.CandidateID("candidate.level@" + hex.EncodeToString(sum[:4])),
+			SourceEpochID: &epoch, Origin: semreg.OriginRef{SourceID: &source},
+		}}
+		entries, err := portalSnapshotResources(semreg.Snapshot{AssetID: "asset:one", Facts: []semreg.FactEnvelope{fact}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return entries[0].Facts[0].Candidate
+	}
+	first := name("source:one", "epoch:first")
+	if again := name("source:one", "epoch:second"); again != first {
+		t.Errorf("name after a restart = %q, was %q", again, first)
+	}
+	if other := name("source:two", "epoch:first"); other == first {
+		t.Errorf("two sources share the name %q", other)
 	}
 }

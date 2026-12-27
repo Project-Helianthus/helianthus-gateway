@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"math/big"
@@ -159,7 +161,8 @@ func portalSnapshotResources(snapshot semreg.Snapshot, protocols map[semreg.Sour
 		for _, candidate := range envelope.Candidates {
 			fact := portal.GraphFact{
 				FactID: string(envelope.Key.FactID), Dimensions: dimensions, Origin: string(candidate.Origin.Kind),
-				Validity: string(candidate.Quality.Validity), Availability: string(candidate.Quality.Availability),
+				Candidate: portalCandidate(candidate),
+				Validity:  string(candidate.Quality.Validity), Availability: string(candidate.Quality.Availability),
 				Freshness: string(candidate.Quality.Freshness),
 			}
 			if candidate.SourceEpochID != nil {
@@ -176,6 +179,24 @@ func portalSnapshotResources(snapshot semreg.Snapshot, protocols map[semreg.Sour
 		}
 	}
 	return resources, nil
+}
+
+// portalCandidate names a candidate by a digest of its source and its ID. The
+// host ends the ID with a mark of the source epoch, which is left out so that a
+// restarted source keeps the name. The ID itself is not served, as it may hold
+// the name of the value that it carries.
+func portalCandidate(candidate semreg.FactCandidate) string {
+	id := string(candidate.CandidateID)
+	if candidate.SourceEpochID != nil {
+		sum := sha256.Sum256([]byte(*candidate.SourceEpochID))
+		id = strings.TrimSuffix(id, "@"+hex.EncodeToString(sum[:4]))
+	}
+	var source semreg.SourceID
+	if candidate.Origin.SourceID != nil {
+		source = *candidate.Origin.SourceID
+	}
+	sum := sha256.Sum256([]byte(string(source) + "\x00" + id))
+	return hex.EncodeToString(sum[:8])
 }
 
 // portalMemberValue decodes the JSON text of a driver member. A number that a

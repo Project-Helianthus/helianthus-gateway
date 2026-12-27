@@ -3635,7 +3635,12 @@ class PortalShell extends HTMLElement {
         if (kind === "device" || kind === "addr") continue;
         methods.push({ kind, name });
       }
-      if (methods.length === 0) return "";
+      // A plane whose nodes name no members is shown by its edges.
+      const labels = new Map(nodes.map((node) => [node.id, node.path || node.canonical_path || node.id]));
+      const relationsHtml = methods.length ? "" : (result.graph?.edges ?? [])
+        .map((edge) => `<li class="uml-method">${escapeHtml(`${labels.get(edge.from) ?? edge.from} \u2192 ${labels.get(edge.to) ?? edge.to}`)}</li>`)
+        .join("");
+      if (methods.length === 0 && !relationsHtml) return "";
       const methodsHtml = methods
         .map((m) => {
           const prefix = m.kind === "register"
@@ -3646,7 +3651,7 @@ class PortalShell extends HTMLElement {
         .join("");
       return `<div class="uml-box">
         <div class="uml-header">\u00AB${escapeHtml(result.plane)}\u00BB</div>
-        <ul class="uml-body">${methodsHtml}</ul>
+        <ul class="uml-body">${methodsHtml}${relationsHtml}</ul>
       </div>`;
     }).filter(Boolean).join("");
 
@@ -5457,16 +5462,18 @@ class PortalShell extends HTMLElement {
     const endpoint = this._semanticGraphqlEndpoint;
     if (!semanticEndpoint(endpoint)) throw new Error("semantic graph unavailable");
     const resources = [];
+    let partial = false;
     let cut;
     let next;
     do {
       const page = await readPortalGraph(endpoint, "semantic_resources", { page_size: PORTAL_GRAPH_PAGE_SIZE, ...(next ? { cut_id: cut, page_token: next } : {}) });
       if (!Array.isArray(page.resources)) throw new Error("inconsistent graph read");
       resources.push(...page.resources);
+      partial ||= graphPartial({ ...page, next_page: undefined });
       cut = page.cut_id;
       next = page.next_page;
     } while (next);
-    return resources;
+    return { resources, partial };
   }
 
   // Reads what the device and projection pages list. A side that cannot be read
@@ -5476,11 +5483,12 @@ class PortalShell extends HTMLElement {
     if (drivers.status === "rejected" && graph.status === "rejected") throw graph.reason;
     return {
       devices: drivers.status === "fulfilled" ? drivers.value.devices : [],
-      resources: graph.status === "fulfilled" ? graph.value : [],
+      resources: graph.status === "fulfilled" ? graph.value.resources : [],
       missing: [
         ...(drivers.status === "rejected" ? ["Driver device lists unavailable."]
           : drivers.value.failed.map((name) => `Driver device list unavailable: ${name}.`)),
-        ...(graph.status === "rejected" ? ["Shared graph resources unavailable."] : []),
+        ...(graph.status === "rejected" ? ["Shared graph resources unavailable."]
+          : graph.value.partial ? ["Partial — some shared graph resources are not shown."] : []),
       ],
     };
   }

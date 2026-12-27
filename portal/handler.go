@@ -177,7 +177,10 @@ type GraphRelation struct {
 
 // GraphFact is one candidate of a fact, with the source that the graph names.
 type GraphFact struct {
-	FactID       string          `json:"fact_id"`
+	FactID string `json:"fact_id"`
+	// Candidate tells the candidates of one fact apart and stays the same
+	// from one read to the next.
+	Candidate    string          `json:"candidate,omitempty"`
 	Dimensions   []string        `json:"dimensions,omitempty"`
 	Value        json.RawMessage `json:"value,omitempty"`
 	Source       string          `json:"source,omitempty"`
@@ -1912,10 +1915,13 @@ func installationDocuments(installation Installation) []DriverMember {
 func installationValues(installation Installation) map[string]any {
 	resources := map[string]any{}
 	for _, resource := range installation.Resources {
-		facts := map[string][]GraphFact{}
+		facts := map[string]map[string][]GraphFact{}
 		for _, fact := range resource.Facts {
 			key := strings.Join(append([]string{fact.FactID}, fact.Dimensions...), "/")
-			facts[key] = append(facts[key], fact)
+			if facts[key] == nil {
+				facts[key] = map[string][]GraphFact{}
+			}
+			facts[key][fact.Candidate] = append(facts[key][fact.Candidate], fact)
 		}
 		resources[graphEntryID(resource)] = map[string]any{"asset_id": resource.AssetID, "kind": resource.Kind, "facts": facts}
 	}

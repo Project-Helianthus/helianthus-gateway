@@ -238,3 +238,32 @@ func TestComparisonKeepsDottedNamesApart(t *testing.T) {
 		t.Fatalf("entries = %+v", entries)
 	}
 }
+
+// Mutations caught: the candidates of a fact paired by position, so that a new
+// candidate makes an unchanged reading look changed.
+func TestComparisonPairsCandidatesByName(t *testing.T) {
+	fact := func(candidate, value string) GraphFact {
+		return GraphFact{FactID: "fixture.level", Candidate: candidate, Value: json.RawMessage(value)}
+	}
+	installation := Installation{Resources: []GraphResource{
+		{AssetID: "asset:one", ResourceID: "resource:one", Facts: []GraphFact{fact("source/b", `"20"`)}},
+	}}
+	h := NewHandler(Options{ReadInstallation: func(context.Context) (Installation, error) { return installation, nil }})
+	portalGet(t, h, "/api/v1/snapshots/capture?label=first")
+	installation.Resources[0].Facts = []GraphFact{fact("source/a", `"10"`), fact("source/b", `"20"`)}
+	portalGet(t, h, "/api/v1/snapshots/capture?label=second")
+	diff := portalJSON[struct{ Items []SnapshotDiffEntry }](t, h, "/api/v1/snapshots/diff?limit=100")
+	added := false
+	for _, entry := range diff.Items {
+		if !strings.HasPrefix(entry.Path, "$.semantic.") {
+			continue
+		}
+		added = true
+		if entry.Change != "added" || !strings.Contains(entry.Path, "source/a") {
+			t.Errorf("entry = %+v", entry)
+		}
+	}
+	if !added {
+		t.Errorf("comparison lacks the new candidate: %+v", diff.Items)
+	}
+}

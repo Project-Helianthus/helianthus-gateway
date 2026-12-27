@@ -87,7 +87,7 @@ function page({ attributes = { "query.devices": devices, "query.adapter_hardware
   shell._semanticGraphqlEndpoint = "/graphql";
   shell.isActiveBootstrapLifecycle = () => true;
   shell.querySelector = (selector) => at(selector.match(/data-role="([^"]+)"/)[1]);
-  return { shell, at, requests, streams };
+  return { shell, at, requests, streams, sandbox, fetch };
 }
 
 test("the device page lists the devices of the drivers and the resources of the graph", async () => {
@@ -265,5 +265,32 @@ test("a driver whose device list cannot be read is named on the device and proje
   await shell.loadProjectionPreview(at("projection-list"));
   for (const role of ["registry-list", "projection-list"]) {
     assert.match(at(role).innerHTML, /First.*Driver device list unavailable: other\/one\./s, role);
+  }
+});
+
+test("a plane without named members shows its edges", async () => {
+  const projections = [{ plane: "Power", nodes: [{ id: "inverter" }, { id: "meter" }], edges: [{ id: "e", from: "inverter", to: "meter" }] }];
+  const { shell, at } = page({ attributes: { "query.devices": [{ address: 7, device_id: "INV", projections }] } });
+  shell.renderVaillantB503ProjectionCard = async () => {};
+  at("projection-device-select").value = "7";
+  await shell.loadProjectionPreview(at("projection-list"));
+  assert.match(at("projection-uml-grid").innerHTML, /Power.*inverter → meter/s);
+});
+
+test("a partial graph read is named on the device and projection pages", async () => {
+  for (const omitted of [{ completeness: "partial" }, { not_included: [{ asset_id: "asset:gone" }] }, { excluded: [{ asset_id: "asset:gone" }] }]) {
+    const given = page({ attributes: {} });
+    const shell = given.shell;
+    const { fetch } = given;
+    const reply = { cut_id: "cut", resources: [], ...omitted };
+    given.sandbox.fetch = async (url, init) => init?.body?.includes("semantic_resources")
+      ? { ok: true, status: 200, json: async () => ({ data: { semantic_resources: JSON.stringify(reply) } }) }
+      : fetch(url, init);
+    await shell.loadRegistryPreview(given.at("registry-list"));
+    await shell.loadProjectionPreview(given.at("projection-list"));
+    for (const role of ["registry-list", "projection-list"]) {
+      assert.match(given.at(role).innerHTML, /Partial — some shared graph resources are not shown/, role);
+      assert.doesNotMatch(given.at(role).innerHTML, /No devices discovered/, role);
+    }
   }
 });
