@@ -48,6 +48,9 @@ type ownedHeatingTestInstance struct {
 	fenced func()
 	// stateDir is the state directory of the host that runs the instance.
 	stateDir string
+	// clock is the clock of that host. A test that breaks the host's store
+	// through it expects reconciliation failures too.
+	clock life.Clock
 }
 
 func (i *ownedHeatingTestInstance) Start(ctx context.Context, session driver.Session) error {
@@ -114,10 +117,14 @@ func startOwnedHeatingTestOnHub(t *testing.T, options semhub.Options, grants []h
 		instances:              make(chan *ownedHeatingTestInstance, len(instances)),
 	}
 	var unconfirmed bool
+	var clock life.Clock
 	stateDir, report := t.TempDir(), func(err error) { t.Error(err) }
 	for _, instance := range instances {
 		instance.start, instance.loss, instance.stateDir = make(chan life.NativeStart, 1), make(chan struct{}), stateDir
-		if instance.fenced != nil {
+		if instance.clock != nil {
+			clock = instance.clock
+		}
+		if instance.fenced != nil || instance.clock != nil {
 			report = func(err error) { t.Log(err) }
 		}
 		if instance.hold || instance.reject {
@@ -128,7 +135,7 @@ func startOwnedHeatingTestOnHub(t *testing.T, options semhub.Options, grants []h
 	}
 	site, err := host.Open(ctx, host.Config{
 		StateDir: stateDir, Instances: []host.InstanceConfig{{Kind: heatingRef.Driver, Instance: heatingRef.Instance, Enabled: true}},
-		HostPublicationGrants: grants,
+		HostPublicationGrants: grants, Clock: clock,
 	}, recoveryLogFactory{Factory: factory, lines: lines, publication: lifetime})
 	if err != nil {
 		t.Fatal(err)

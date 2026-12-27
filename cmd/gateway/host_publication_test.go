@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -762,13 +763,44 @@ func TestHostPublicationTakesOverAnInterruptedProcess(t *testing.T) {
 // host samples its clock before each of the two.
 type failingOutcomeClock struct {
 	start  time.Time
+	mu     sync.Mutex
 	file   string
 	before []byte // the file when the fault was armed; nil while disarmed
 }
 
 func (c *failingOutcomeClock) Now() time.Time { return time.Now() }
 
+// arm breaks the outcome write of the next batch of the host in stateDir.
+func (c *failingOutcomeClock) arm(t *testing.T, stateDir string) {
+	t.Helper()
+	locks, err := filepath.Glob(filepath.Join(stateDir, "lifecycle", "*.lock"))
+	if err != nil || len(locks) != 1 {
+		t.Fatalf("lifecycle locks=%v err=%v", locks, err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.file = strings.TrimSuffix(locks[0], ".lock")
+	if c.before, err = os.ReadFile(c.file); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// restore makes the store work again. The fault must have been reached.
+func (c *failingOutcomeClock) restore(t *testing.T) {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.before != nil {
+		t.Fatal("the outcome write was not reached; the case proves nothing")
+	}
+	if err := os.RemoveAll(c.file + ".tmp"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (c *failingOutcomeClock) Sample() (uint64, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.before != nil {
 		if now, err := os.ReadFile(c.file); err == nil && !bytes.Equal(now, c.before) {
 			c.before = nil
@@ -843,14 +875,7 @@ func TestHostPublicationAppliedWithoutAStoredOutcomeIsAccepted(t *testing.T) {
 	if err := set(hostTestOperatorMeter); err != nil {
 		t.Fatal(err)
 	}
-	locks, err := filepath.Glob(filepath.Join(dir, "lifecycle", "*.lock"))
-	if err != nil || len(locks) != 1 {
-		t.Fatalf("lifecycle locks=%v err=%v", locks, err)
-	}
-	clock.file = strings.TrimSuffix(locks[0], ".lock")
-	if clock.before, err = os.ReadFile(clock.file); err != nil {
-		t.Fatal(err)
-	}
+	clock.arm(t, dir)
 	const second, third semreg.ResourceID = "resource:synthetic-second-meter", "resource:synthetic-third-meter"
 	both := func(what string, want ...semreg.ResourceID) {
 		t.Helper()
@@ -882,9 +907,7 @@ func TestHostPublicationAppliedWithoutAStoredOutcomeIsAccepted(t *testing.T) {
 	if state := hostResourceState(hostHomeSnapshot(t, ctx, site, hostTestOperatorHome), third); state != "" {
 		t.Fatalf("a refused record is %q in the host", state)
 	}
-	if err := os.RemoveAll(clock.file + ".tmp"); err != nil {
-		t.Fatal(err)
-	}
+	clock.restore(t)
 	if err := set(hostTestOperatorMeter, second, third); err != nil {
 		t.Fatal(err)
 	}
@@ -1394,22 +1417,8 @@ func TestHostPublicationRefusalTakesTheSubjectBack(t *testing.T) {
 	}
 
 	// A batch adds a fact of a second subject, read from another native resource.
-	const second = "m57-second-system"
-	withSecond := func(state semreg.LinkState) semreg.Snapshot {
-		out := view.Snapshot
-		binding, link, fact := out.Bindings[0], out.IdentityLinks[0], hostFactCandidates(out, m57ModeField)[0]
-		id, text, native := binding.BindingID+"-second", second, m57Evidence("second system")
-		binding.BindingID, binding.NativeResource = id, native
-		link.BindingID, link.State, link.Basis = id, state, []semreg.EvidenceRef{native}
-		fact.CandidateID += "-second"
-		fact.Key.Dimensions = []semreg.Dimension{{ID: fact.Key.Dimensions[0].ID, Value: semreg.Value{Kind: semreg.ValueText, Text: &text}}}
-		fact.BindingID, fact.Origin.BindingID, fact.Origin.OriginID = &id, &id, fact.Origin.OriginID+"-second"
-		fact.Evidence, fact.Origin.Evidence = link.Basis, link.Basis
-		out.Bindings = append(slices.Clone(out.Bindings), binding)
-		out.IdentityLinks = append(slices.Clone(out.IdentityLinks), link)
-		out.Facts = append(slices.Clone(out.Facts), semreg.FactEnvelope{Key: fact.Key, Candidates: []semreg.FactCandidate{fact}})
-		return out
-	}
+	const second = hostSecondSubject
+	withSecond := func(state semreg.LinkState) semreg.Snapshot { return withSecondSubject(view.Snapshot, state) }
 	subjects := &hostPublication{source: heatingSubjectSource}
 	before := subjects.records(served)
 	if len(before.bindings) == 0 || len(before.resources) != 1 {
@@ -1432,6 +1441,89 @@ func TestHostPublicationRefusalTakesTheSubjectBack(t *testing.T) {
 	served = hostHomeSnapshot(t, f.ctx, f.site, f.heating.asset)
 	if len(hostFactCandidates(served, m57ModeField)) != 2 || hostResourceState(served, subject) != semreg.ResourceCurrent || hostResourceState(served, second) != semreg.ResourceCurrent {
 		t.Fatalf("the accepted second subject gives facts=%+v resources=%+v", served.Facts, served.Resources)
+	}
+}
+
+const hostSecondSubject = "m57-second-system"
+
+// withSecondSubject adds a fact of a second subject, read from another native
+// resource through a link in the given state.
+func withSecondSubject(out semreg.Snapshot, state semreg.LinkState) semreg.Snapshot {
+	binding, link, fact := out.Bindings[0], out.IdentityLinks[0], hostFactCandidates(out, m57ModeField)[0]
+	id, text, native := binding.BindingID+"-second", hostSecondSubject, m57Evidence("second system")
+	binding.BindingID, binding.NativeResource = id, native
+	link.BindingID, link.State, link.Basis = id, state, []semreg.EvidenceRef{native}
+	fact.CandidateID += "-second"
+	fact.Key.Dimensions = []semreg.Dimension{{ID: fact.Key.Dimensions[0].ID, Value: semreg.Value{Kind: semreg.ValueText, Text: &text}}}
+	fact.BindingID, fact.Origin.BindingID, fact.Origin.OriginID = &id, &id, fact.Origin.OriginID+"-second"
+	fact.Evidence, fact.Origin.Evidence = link.Basis, link.Basis
+	out.Bindings = append(slices.Clone(out.Bindings), binding)
+	out.IdentityLinks = append(slices.Clone(out.IdentityLinks), link)
+	out.Facts = append(slices.Clone(out.Facts), semreg.FactEnvelope{Key: fact.Key, Candidates: []semreg.FactCandidate{fact}})
+	return out
+}
+
+// A store that fails after the host applied a new subject also refuses the fact
+// and the return of the subject. The subject leaves once the store works again,
+// without another publication or a stop.
+func TestHostPublicationRefusedSubjectLeavesOnceTheStoreWorksAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		accepted bool
+	}{{"first publication", false}, {"later publication", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := &failingOutcomeClock{start: time.Now()}
+			instance := &ownedHeatingTestInstance{clock: clock}
+			f := newHostPublicationFixture(t, instance)
+			f.owner.mu.Lock()
+			publication, owned := f.owner.host, f.owner.owned
+			f.owner.mu.Unlock()
+			commit := f.heating.commit
+			if !tc.accepted {
+				f.heating.commit = nil // the hub alone
+			}
+			if err := f.publishHeating("heat"); err != nil {
+				t.Fatal(err)
+			}
+			f.heating.commit = commit
+			view, err := f.owner.hub.Inspect(f.heating.asset)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wanted, refused := view.Snapshot, semreg.ResourceID(*hostFactCandidates(view.Snapshot, m57ModeField)[0].Key.Dimensions[0].Value.Text)
+			first, facts := refused, 0
+			if tc.accepted {
+				wanted, refused, facts = withSecondSubject(wanted, semreg.LinkQualified), hostSecondSubject, 1
+			}
+			clock.arm(t, instance.stateDir)
+			if err := publication.publish(owned, f.heating.asset, wanted); err == nil {
+				t.Fatal("the host accepted a fact while its store was broken")
+			}
+			served := hostHomeSnapshot(t, f.ctx, f.site, f.heating.asset)
+			if hostResourceState(served, refused) != semreg.ResourceCurrent || len(hostFactCandidates(served, m57ModeField)) != facts {
+				t.Fatalf("the host does not serve the refused subject alone; the case proves nothing: resources=%+v facts=%+v", served.Resources, served.Facts)
+			}
+			clock.restore(t)
+			awaitConnectedCondition(t, f.ctx, "return of the refused subject", func() bool {
+				served = hostHomeSnapshot(t, f.ctx, f.site, f.heating.asset)
+				return hostResourceState(served, refused) != semreg.ResourceCurrent
+			})
+			if tc.accepted {
+				if hostResourceState(served, first) != semreg.ResourceCurrent || len(hostFactCandidates(served, m57ModeField)) != 1 {
+					t.Fatalf("the accepted value did not stay: resources=%+v facts=%+v", served.Resources, served.Facts)
+				}
+			} else if hostSourceIsCurrent(served, heatingSubjectSource) {
+				t.Fatalf("a refused first subject left its source: %+v", served.Sources)
+			}
+			// The same authority publishes the refused records now.
+			if err := publication.publish(owned, f.heating.asset, wanted); err != nil {
+				t.Fatal(err)
+			}
+			served = hostHomeSnapshot(t, f.ctx, f.site, f.heating.asset)
+			if hostResourceState(served, refused) != semreg.ResourceCurrent || len(hostFactCandidates(served, m57ModeField)) != facts+1 {
+				t.Fatalf("the repeated publication gives resources=%+v facts=%+v", served.Resources, served.Facts)
+			}
+		})
 	}
 }
 
@@ -1501,7 +1593,11 @@ const hostForeignMeter semreg.ResourceID = "resource:synthetic-foreign-meter"
 // records and already holds a meter of another owner in a home of its own.
 func openSiteWithForeignMeter(t *testing.T, ctx context.Context, homes ...semreg.AssetID) *host.Site {
 	t.Helper()
-	const foreignHome semreg.AssetID = "asset:synthetic-foreign"
+	return openSiteWithForeignMeterIn(t, ctx, "asset:synthetic-foreign", homes...)
+}
+
+func openSiteWithForeignMeterIn(t *testing.T, ctx context.Context, foreignHome semreg.AssetID, homes ...semreg.AssetID) *host.Site {
+	t.Helper()
 	site, err := host.Open(ctx, host.Config{StateDir: t.TempDir(), HostPublicationGrants: []host.HostPublicationGrant{
 		{Source: operatorRecordSource, Assets: homes}, {Source: hostTestInfrastructureSource, Assets: []semreg.AssetID{foreignHome}},
 	}})
@@ -1634,6 +1730,63 @@ func TestHostPublicationRefusedMoveKeepsBothHomes(t *testing.T) {
 	}
 	opr27Await(t, callbacks, saved, []string{"published:"})
 	requireHostMove(t, site, hub, "move without the other driver's resource", "", hostMoveOneMeter)
+}
+
+// A meter does not move into a home where the host holds a different meter of
+// another owner with the same anchor. It stays in its home in both stores, and
+// it moves once its anchor is free.
+func TestHostPublicationMoveOntoATakenAnchorKeepsTheMeter(t *testing.T) {
+	ctx := context.Background()
+	homes := []semreg.AssetID{hostMoveFirstHome, hostMoveLastHome}
+	site := openSiteWithForeignMeterIn(t, ctx, hostMoveLastHome, homes...)
+	hub, err := semhub.New(semhub.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	publisher, err := operatorPublisherFor(hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, home := range homes {
+		if err := publisher.DeclareHome(home, operatorRecordPacks()...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := publisher.bindHost(&hostPublication{site: site, hub: hub, source: operatorRecordSource, homes: homes, declarer: operatorRecordOwner}); err != nil {
+		t.Fatal(err)
+	}
+	operators := &portalOperatorRecords{publisher: publisher, desired: map[semreg.AssetID]operatorAssetRecords{}, outcomes: map[semreg.AssetID]portalOperatorOutcome{}}
+	require := func(what string, first, last semreg.ResourceState) {
+		t.Helper()
+		for home, want := range map[semreg.AssetID]semreg.ResourceState{hostMoveFirstHome: first, hostMoveLastHome: last} {
+			view, err := hub.Inspect(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for store, snapshot := range map[string]semreg.Snapshot{"hub": view.Snapshot, "host": hostHomeSnapshot(t, ctx, site, home)} {
+				if state := hostResourceState(snapshot, hostMoveOneMeter); state != want {
+					t.Errorf("%s: the meter is %q in %s of the %s, want %q", what, state, home, store, want)
+				}
+			}
+		}
+		if state := hostResourceState(hostHomeSnapshot(t, ctx, site, hostMoveLastHome), hostForeignMeter); state != semreg.ResourceCurrent {
+			t.Errorf("%s: the other owner's meter is %q", what, state)
+		}
+	}
+	meter := func(home semreg.AssetID, slot string) portalconfig.OperatorRecord {
+		return hostShellAnchor(home, hostMoveOneMeter, "resource.meter", slot)
+	}
+	operators.apply(hostShellSection("1", meter(hostMoveFirstHome, "synthetic-foreign")))
+	require("start", semreg.ResourceCurrent, "")
+	operators.apply(hostShellSection("2", meter(hostMoveLastHome, "synthetic-foreign")))
+	require("move onto a taken anchor", semreg.ResourceCurrent, "")
+	for _, home := range homes {
+		if outcome := operators.outcomes[home]; outcome.status != portalconfig.OperatorRecordRefused || outcome.reason != string(semreg.DuplicateIdentity) {
+			t.Errorf("the outcome of %s is %+v", home, outcome)
+		}
+	}
+	operators.apply(hostShellSection("3", meter(hostMoveLastHome, "synthetic-free")))
+	require("move to a free anchor", semreg.ResourceWithdrawn, semreg.ResourceCurrent)
 }
 
 // A deletion that the host could not store leaves the record in both stores, and

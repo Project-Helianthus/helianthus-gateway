@@ -150,12 +150,15 @@ func (p *ownedHeatingPublication) follow(ctx context.Context, report func(error)
 	for {
 		p.mu.Lock()
 		changed, err := p.refresh()
-		start, admission := p.start, p.admission
+		start, admission, owned := p.start, p.admission, p.owned
 		bind := err == nil && p.running && p.admitted && admission != nil && admission != p.bound
 		if bind {
 			p.bound = admission
 		}
 		p.mu.Unlock()
+		if err == nil && owned != nil {
+			err = owned.settle()
+		}
 		var retry <-chan time.Time
 		if err != nil {
 			if err.Error() != reported {
@@ -278,7 +281,7 @@ func (p *ownedHeatingPublication) admitHandle() error {
 func (p *ownedHeatingPublication) bindHost(publication *hostPublication) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	publication.expire = p.expire
+	publication.expire, publication.retry = p.expire, p.notify
 	p.host = publication
 }
 
@@ -286,6 +289,11 @@ func (p *ownedHeatingPublication) bindHost(publication *hostPublication) {
 // calls it on its own goroutine, so it takes no lock that a fence can hold.
 func (p *ownedHeatingPublication) expire(owned *hostAuthority) {
 	p.expired.Store(owned)
+	p.notify()
+}
+
+// notify starts another reconciliation. It takes no lock.
+func (p *ownedHeatingPublication) notify() {
 	select {
 	case p.wake <- struct{}{}:
 	default:
@@ -443,10 +451,11 @@ type hostAuthority struct {
 	// nonce separates the bindings of the subject source from those of an ended
 	// one, because the host takes no retired binding again.
 	nonce string
-	// subjects is nil until a subject is published. A failed return to no
-	// subject source sets retracting, and the next publication completes it.
-	subjects   *runtime.OwnedPublication
-	retracting bool
+	// subjects is nil until a subject is published.
+	subjects *runtime.OwnedPublication
+	// unsettled returns the subjects to those of the accepted facts. It is nil
+	// once that is done. One that failed is completed before the next publication.
+	unsettled func() error
 }
 
 // Withdraw ends the authority. A fact needs its subject, so the source leaves
@@ -461,14 +470,35 @@ func (a *hostAuthority) Withdraw(ctx context.Context) error {
 	return a.subjects.Withdraw(ctx)
 }
 
+// settle completes a return of the subjects that failed. The end of the
+// authority withdraws the subjects itself.
+func (a *hostAuthority) settle() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.ended {
+		return nil
+	}
+	return a.settleLocked()
+}
+
+func (a *hostAuthority) settleLocked() error {
+	if a.unsettled == nil {
+		return nil
+	}
+	if err := a.unsettled(); err != nil {
+		return fmt.Errorf("heating subjects of a finished publication: %w", err)
+	}
+	a.unsettled = nil
+	return nil
+}
+
 // retractSubjects withdraws a subject source that no accepted fact uses. a.mu
 // must be held.
 func (a *hostAuthority) retractSubjects() error {
-	a.retracting = true
 	if err := a.subjects.Withdraw(context.Background()); err != nil {
 		return err
 	}
-	a.subjects, a.retracting, a.nonce = nil, false, newGatewayIncarnation()
+	a.subjects, a.nonce = nil, newGatewayIncarnation()
 	return nil
 }
 
@@ -493,6 +523,9 @@ type hostPublication struct {
 	// expire replaces an authority that a refused publication ended. It is nil
 	// for a source that publishes no binding.
 	expire func(*hostAuthority)
+	// retry asks for another settle of an authority whose subjects did not
+	// return. It is nil for a source that publishes no subjects.
+	retry func()
 
 	mu sync.Mutex
 	// leaving is an earlier authority whose withdrawal has not completed. The
@@ -668,9 +701,10 @@ func (p *hostPublication) heldByAnother(driverID, id string) error {
 
 // foreignIdentity returns the refusal the host gives to a resource or relation
 // of the staged records that another owner holds: in this home in any state, in
-// another home while it is current. The host has no read of its record owners. A
-// record of this source in another home is left to the caller, who withdraws it
-// there first.
+// another home while it is current. A resource of another name takes its anchor
+// key in this home while it is current. The host has no read of its record
+// owners. A record of this source in another home is left to the caller, who
+// withdraws it there first.
 func (p *hostPublication) foreignIdentity(home semreg.AssetID, staged semreg.Snapshot) error {
 	filter := driver.Filter{}
 	cut, err := p.site.Tree().SemanticInput(filter).Capture(context.Background(), filter)
@@ -678,11 +712,18 @@ func (p *hostPublication) foreignIdentity(home semreg.AssetID, staged semreg.Sna
 		return err
 	}
 	wanted := p.records(staged)
+	anchors := make(map[resourceAnchorKey]bool, len(wanted.resources))
+	for _, resource := range wanted.resources {
+		anchors[anchorKeyOf(resource)] = true
+	}
 	for _, snapshot := range cut.Snapshots {
 		for _, resource := range snapshot.Resources {
 			_, names := wanted.resources[resource.ResourceID]
 			if names && !p.owns(resource.Origin) && (snapshot.AssetID == home || resource.State != semreg.ResourceWithdrawn) {
 				return &semreg.Error{ID: semreg.DuplicateIdentity, Detail: fmt.Sprintf("resource %s belongs to another owner in %s", resource.ResourceID, snapshot.AssetID)}
+			}
+			if snapshot.AssetID == home && resource.State == semreg.ResourceCurrent && !p.owns(resource.Origin) && anchors[anchorKeyOf(resource)] {
+				return &semreg.Error{ID: semreg.DuplicateIdentity, Detail: fmt.Sprintf("resource %s of another owner has the same anchor in %s", resource.ResourceID, home)}
 			}
 		}
 		for _, relation := range snapshot.Relations {
@@ -692,6 +733,32 @@ func (p *hostPublication) foreignIdentity(home semreg.AssetID, staged semreg.Sna
 		}
 	}
 	return nil
+}
+
+// resourceAnchorKey is the anchor key that no two current resources of one home
+// share: the kind with the native key, or with the parent and the slot.
+type resourceAnchorKey struct {
+	kind         semreg.DefinitionID
+	native       bool
+	parent, name string
+}
+
+func anchorKeyOf(resource semreg.Resource) resourceAnchorKey {
+	anchor := resource.Anchor
+	key := resourceAnchorKey{kind: resource.Kind, native: anchor.Basis == semreg.AnchorNativeIdentity}
+	if key.native {
+		if anchor.Key != nil {
+			key.name = string(*anchor.Key)
+		}
+		return key
+	}
+	if anchor.Parent != nil {
+		key.parent = string(*anchor.Parent)
+	}
+	if anchor.Slot != nil {
+		key.name = *anchor.Slot
+	}
+	return key
 }
 
 // publish makes the source's records in one home equal to those of the hub
@@ -707,10 +774,8 @@ func (p *hostPublication) publish(owned *hostAuthority, home semreg.AssetID, wan
 		// The host refuses a fenced authority with its own identifier.
 		return p.send(owned.records, home, wanted)
 	}
-	if owned.retracting {
-		if err := owned.retractSubjects(); err != nil {
-			return err
-		}
+	if err := owned.settleLocked(); err != nil {
+		return err
 	}
 	before, err := p.held(home)
 	if err != nil {
@@ -741,14 +806,23 @@ func (p *hostPublication) publish(owned *hostAuthority, home semreg.AssetID, wan
 		}
 	}
 	refusal := p.send(owned.records, home, wanted)
+	if owned.subjects == nil {
+		return refusal
+	}
 	switch {
-	case owned.subjects == nil:
 	case refusal == nil:
-		logHostPublication(subjects.send(owned.subjects, home, named))
+		owned.unsettled = func() error { return subjects.send(owned.subjects, home, named) }
 	case len(held.sources) == 0:
-		logHostPublication(owned.retractSubjects())
+		owned.unsettled = owned.retractSubjects
 	default:
-		logHostPublication(subjects.send(owned.subjects, home, before))
+		owned.unsettled = func() error { return subjects.send(owned.subjects, home, before) }
+	}
+	// No later publication has to follow, so the source's owner tries again.
+	if err := owned.settleLocked(); err != nil {
+		logHostPublication(err)
+		if p.retry != nil {
+			p.retry()
+		}
 	}
 	return refusal
 }
