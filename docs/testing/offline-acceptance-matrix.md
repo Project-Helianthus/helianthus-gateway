@@ -205,7 +205,7 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | `growatt_bms_link_can` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `tesla_wall_connector` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `outback_power` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` |
-| `gree_vrf_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `gree_vrf_can` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 
 ### Family x graph
 
@@ -245,7 +245,7 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | `growatt_bms_link_can` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
 | `tesla_wall_connector` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
 | `outback_power` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` |
-| `gree_vrf_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `gree_vrf_can` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
 
 ### Graph negatives
 
@@ -302,6 +302,9 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_surface outback_power x prometheus_native | `not_in_0_7` |  | OutBack native metrics need native points from the 0.8 provider. | helianthus-gateway#1467 |
 | family_surface outback_power x eebus_output | `not_in_0_7` |  | An OutBack eeBUS binding needs qualified OutBack data from the 0.8 provider. | helianthus-gateway#1467 |
 | family_surface outback_power x matter_output | `not_in_0_7` |  | An OutBack Matter binding needs qualified OutBack data from the 0.8 provider. | helianthus-gateway#1467 |
+| family_surface gree_vrf_can x native_mcp | `pass` | cmd/gateway TestComposedVariableRefrigerantZoneReads |  |  |
+| family_surface gree_vrf_can x semantic_mcp | `pass` | cmd/gateway TestComposedVariableRefrigerantZoneReads |  |  |
+| family_surface gree_vrf_can x graphql | `pass` | cmd/gateway TestComposedVariableRefrigerantZoneReads |  |  |
 | family_graph huawei_energy_manager x resources | `not_in_0_7` |  | Semantic publication of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits acquisition; the composed instance publishes nothing. | helianthus-modbusreg#199 |
 | family_graph huawei_energy_manager x relations | `not_in_0_7` |  | Semantic publication of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits acquisition; the composed instance publishes nothing. | helianthus-modbusreg#199 |
 | family_graph huawei_energy_manager x plane_membership | `not_in_0_7` |  | Semantic publication of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits acquisition; the composed instance publishes nothing. | helianthus-modbusreg#199 |
@@ -367,4 +370,11 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_condition outback_power x identity_conflict | `not_in_0_7` |  | OutBack identity conflict handling needs the 0.8 provider's qualification path. | helianthus-gateway#1467 |
 | family_condition outback_power x unknown_capability | `not_in_0_7` |  | OutBack unknown capability handling needs the 0.8 provider's capability admission. | helianthus-gateway#1467 |
 | family_condition outback_power x cleanup | `not_in_0_7` |  | OutBack cleanup needs the 0.8 provider lifecycle. | helianthus-gateway#1467 |
+| family_condition gree_vrf_can x normal | `pass` | cmd/gateway TestComposedVariableRefrigerantZoneReads |  |  |
+| family_condition gree_vrf_can x degraded | `pass` | cmd/gateway TestComposedVariableRefrigerantZoneLifecycle |  |  |
+| family_condition gree_vrf_can x reset | `pass` | cmd/gateway TestComposedVariableRefrigerantZoneLifecycle |  |  |
+| family_condition gree_vrf_can x partial_failure | `pass` | cmd/gateway TestComposedVariableRefrigerantZoneLifecycle |  |  |
+| family_condition gree_vrf_can x stale_generation | `pass` | cmd/gateway TestComposedVariableRefrigerantZoneLifecycle |  |  |
+| family_condition gree_vrf_can x identity_conflict | `pass` | cmd/gateway TestComposedVariableRefrigerantZoneLifecycle |  |  |
+| family_condition gree_vrf_can x cleanup | `pass` | cmd/gateway TestComposedVariableRefrigerantZoneLifecycle |  |  |
 <!-- offline-acceptance-matrix:end -->
