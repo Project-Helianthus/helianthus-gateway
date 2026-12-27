@@ -498,6 +498,8 @@ type hostPublication struct {
 	// leaving is an earlier authority whose withdrawal has not completed. The
 	// host admits the source again only after that same authority is withdrawn.
 	leaving *hostAuthority
+	// cleared is set once the records of an earlier process have left.
+	cleared bool
 }
 
 func (p *hostPublication) grants(home semreg.AssetID) bool {
@@ -518,6 +520,10 @@ func (p *hostPublication) open() (*hostAuthority, error) {
 func (p *hostPublication) clear() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.clearLocked()
+}
+
+func (p *hostPublication) clearLocked() error {
 	if p.leaving == nil {
 		left, err := p.open()
 		if err != nil {
@@ -528,8 +534,27 @@ func (p *hostPublication) clear() error {
 	if err := p.leaving.Withdraw(context.Background()); err != nil {
 		return err
 	}
-	p.leaving = nil
+	p.leaving, p.cleared = nil, true
 	return nil
+}
+
+// clearAgain repeats the clear calls of a start that failed, until each is done
+// or the context ends, and reports whether all are done. A source that was
+// cleared meanwhile is left alone, because it can publish again by then.
+func clearAgain(ctx context.Context, failed []*hostPublication) bool {
+	for len(failed) != 0 {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(ownedHeatingRetryInterval):
+		}
+		failed = slices.DeleteFunc(failed, func(publication *hostPublication) bool {
+			publication.mu.Lock()
+			defer publication.mu.Unlock()
+			return publication.cleared || publication.clearLocked() == nil
+		})
+	}
+	return true
 }
 
 // renew opens the source without the records an earlier authority left.
@@ -967,8 +992,11 @@ func (p *hostPublication) named(wantedIn, heldIn semreg.Snapshot) (hostRecords, 
 }
 
 // subjectSnapshot is what the subject source publishes for the wanted records.
-// A native origin names a binding of its own source, so each subject has one,
-// on the native resource that its fact was read from.
+// A native origin names a binding of its own source. A binding leaves the host
+// only with its whole source, so all subjects share one, on the registry evidence
+// of the source that they are read from. A refused batch with a new subject then
+// leaves no binding behind. The evidence of each subject names its own native
+// resource.
 func (p *hostPublication) subjectSnapshot(nonce string, home semreg.AssetID, wantedIn, heldIn semreg.Snapshot) (semreg.Snapshot, error) {
 	wanted, subjects, err := p.named(wantedIn, heldIn)
 	if err != nil {
@@ -980,12 +1008,15 @@ func (p *hostPublication) subjectSnapshot(nonce string, home semreg.AssetID, wan
 		descriptor.SourceID = source
 		out.Sources = append(out.Sources, descriptor)
 	}
+	if len(subjects) == 0 || len(out.Sources) == 0 {
+		return out, nil
+	}
+	native := out.Sources[0].RegistryEvidence
+	binding := semreg.NativeBindingID("binding:subject:" + operatorHash("subject-binding", nonce, string(home), string(native.Digest)))
+	out.Bindings = []semreg.NativeBinding{{BindingID: binding, AssetID: home, SourceID: source, NativeResource: native, State: semreg.BindingCurrent, Revision: "1"}}
 	for _, resource := range subjects {
-		native := resource.Origin.Evidence[0]
-		binding := semreg.NativeBindingID("binding:subject:" + operatorHash("subject-binding", nonce, string(resource.ResourceID), string(native.Digest)))
 		resource.Origin.SourceID, resource.Origin.BindingID = &source, &binding
 		out.Resources = append(out.Resources, resource)
-		out.Bindings = append(out.Bindings, semreg.NativeBinding{BindingID: binding, AssetID: home, SourceID: source, NativeResource: native, State: semreg.BindingCurrent, Revision: "1"})
 	}
 	return out, nil
 }

@@ -54,7 +54,8 @@ Owner: `gatewayProcessShell` in
   registry, the runtime state, the Portal
   configuration, the stale eeBUS operator socket clean-up, the managed
   sidecars, the SemReg host with the eBUS driver instance and the startup
-  source selection, the runtime control and the retained EVSE owner.
+  source selection, the host publications, the runtime control and the retained
+  EVSE owner.
   `acquireEEBusSurfaces` then creates the eeBUS adapter and admin handler.
 - Defaults: an absent retained EVSE owner registers no release; an eBUS driver
   that is not running is logged and is not a process failure.

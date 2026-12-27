@@ -101,7 +101,9 @@ staged records and the host's records of that source and home.
   a withdrawal, and the heating source changes with the instance identity. The
   subject source stays the same, so an instance with another identity can publish
   a subject of the same name in the same home. A subject is published before the
-  facts that name it and leaves after them.
+  facts that name it and leaves after them. All subjects of a home share one
+  binding of that source, because a binding leaves the host only with its whole
+  source. A refused batch with a new subject therefore leaves no binding behind.
 
 **Lifetime.**
 
@@ -110,8 +112,8 @@ staged records and the host's records of that source and home.
 | the heating instance is admitted | the source is opened anew and holds nothing of an earlier authority |
 | a fence, a stop, a lost connection or a replaced generation | the heating source and then its subject source are withdrawn; a transaction that is still open cannot publish afterwards |
 | a failed withdrawal | the authority is kept and the withdrawal is tried again every second, also when no start follows, and always before a successor is admitted |
-| the host starts | heating samples that an interrupted process left are withdrawn, also when the instance now has another source or home; configured operator records are taken over, and those no longer configured are withdrawn, also in a home that is no longer configured |
-| a Portal replacement | the changed homes are published and the removed records withdrawn; a record that moves to another home leaves the first home before the second receives it. If the set of the first home has to wait or is refused, for example for a resource of another driver, both homes keep their last accepted records and show the same reason |
+| the host starts | heating samples that an interrupted process left are withdrawn, also when the instance now has another source or home. A withdrawal that the store refused is tried again every second. Configured operator records are taken over, and those no longer configured are withdrawn, also in a home that is no longer configured. A configured set that the host refuses, for example for a resource of another driver, is withdrawn from the hub too |
+| a Portal replacement | the changed homes are published and the removed records withdrawn; a record that moves to another home leaves the first home before the second receives it. If the set of either home has to wait or is refused, for example for a resource of another driver, both homes keep their last accepted records and show the same reason. A deletion that the host could not store is tried again with the next replacement |
 | the process stops | every source is withdrawn before the host closes |
 
 The start notes its sources and their homes in `host-publication.json` in the

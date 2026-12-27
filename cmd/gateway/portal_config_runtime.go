@@ -737,7 +737,8 @@ func (o *portalOperatorRecords) retry() {
 
 // setLocked publishes one home's desired set and records the outcome. A home
 // that is held keeps its last accepted records, and the reason is its outcome.
-// A withdrawal that completed is forgotten. o.mu must be held.
+// A withdrawal is forgotten once it completed. One that failed stays desired, so
+// the next replacement tries it again. o.mu must be held.
 func (o *portalOperatorRecords) setLocked(home semreg.AssetID, held error) {
 	desired := o.desired[home]
 	err := held
@@ -748,7 +749,7 @@ func (o *portalOperatorRecords) setLocked(home semreg.AssetID, held error) {
 	if outcome.status == portalconfig.OperatorRecordRefused {
 		log.Printf("portal configuration: operator records of %s refused: %s", home, outcome.reason)
 	}
-	if len(desired.Records.Resources) == 0 && len(desired.Records.Relations) == 0 && len(desired.Records.Links) == 0 && outcome.status != portalconfig.OperatorRecordWaiting {
+	if len(desired.Records.Resources) == 0 && len(desired.Records.Relations) == 0 && len(desired.Records.Links) == 0 && outcome.status == portalconfig.OperatorRecordPublished {
 		delete(o.desired, home)
 		delete(o.outcomes, home)
 		return

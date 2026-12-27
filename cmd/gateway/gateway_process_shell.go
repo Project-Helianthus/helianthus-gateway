@@ -92,9 +92,9 @@ func runGatewayShutdownSteps(steps []gatewayShutdownStep, result *error) {
 //     before any side effect.
 //   - Startup: acquireResources acquires, in this order, the run
 //     configuration, the semantic hub preflight, the release checker, the
-//     Portal contribution registry, the
-//     runtime state, the Portal configuration, the managed sidecars, the
-//     semreg host and the runtime control. The first failure stops the
+//     Portal contribution registry, the runtime state, the Portal
+//     configuration, the managed sidecars, the semreg host, the host
+//     publications and the runtime control. The first failure stops the
 //     acquisition and is returned with the same text as before; the releases
 //     registered until then still run.
 //   - Defaults: a driver that is not running is logged and is not a process
@@ -421,11 +421,15 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 	watchCtx, stopWatch := context.WithCancel(shell.ctx)
 	var followed chan struct{}
 	var publicationFollowed chan struct{}
+	var earlierCleared chan struct{}
 	var pagesFollowed <-chan struct{}
 	shell.onShutdown("semreg host", func(result error) error {
 		stopWatch()
 		if pagesFollowed != nil {
 			<-pagesFollowed
+		}
+		if earlierCleared != nil {
+			<-earlierCleared
 		}
 		// A closing host refuses publications, so its records leave first.
 		if publication := shell.heatingPublication; publication != nil {
@@ -487,15 +491,23 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 	// The samples of an earlier process leave whether or not the instance starts
 	// again and whatever source or home it had. The operator records are taken
 	// over instead. The note keeps the earlier names until then.
-	var cleared []error
+	shell.acquire("host publications")
+	var operatorsErr error
 	if operators != nil {
 		homes := grantedHomes(published, operatorRecordSource)
 		earlier := slices.DeleteFunc(slices.Clone(grantedHomes(grants, operatorRecordSource)), func(home semreg.AssetID) bool { return slices.Contains(homes, home) })
-		cleared = append(cleared, operators.bindHost(&hostPublication{
+		operatorsErr = operators.bindHost(&hostPublication{
 			site: assembly.site, hub: shell.semanticHub, source: operatorRecordSource, homes: homes, earlier: earlier, declarer: operatorRecordOwner,
-		}))
+		})
+		logHostPublication(operatorsErr)
+	}
+	forgetEarlier := func() {
+		if operatorsErr == nil && !reflect.DeepEqual(grants, granted) {
+			logHostPublication(writeHostPublicationNote(stateDir, granted))
+		}
 	}
 	// A subject leaves after the facts of every source that name it.
+	var failed []*hostPublication
 	for _, subjects := range []bool{false, true} {
 		for _, grant := range grants {
 			if grant.Source == operatorRecordSource && operators != nil || (grant.Source == heatingSubjectSource) != subjects {
@@ -505,13 +517,24 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 			if grant.Source != heatingHost.source {
 				publication = &hostPublication{site: assembly.site, source: grant.Source}
 			}
-			cleared = append(cleared, publication.clear())
+			if err := publication.clear(); err != nil {
+				logHostPublication(err)
+				failed = append(failed, publication)
+			}
 		}
 	}
-	if err := errors.Join(cleared...); err != nil {
-		logHostPublication(err)
-	} else if !reflect.DeepEqual(grants, granted) {
-		logHostPublication(writeHostPublicationNote(stateDir, granted))
+	if len(failed) == 0 {
+		forgetEarlier()
+	} else {
+		// No later start or notification has to follow, so the withdrawal is
+		// tried again here.
+		earlierCleared = make(chan struct{})
+		go func() {
+			defer close(earlierCleared)
+			if clearAgain(watchCtx, failed) {
+				forgetEarlier()
+			}
+		}()
 	}
 	if !shell.cfg.HeatingAdapterUnset {
 		if err := startNeverStartedHeating(shell.ctx, assembly); err != nil {
