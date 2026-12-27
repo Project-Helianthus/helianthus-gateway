@@ -124,11 +124,11 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 
 | Axis | Cells | `not_run` | `pass` | `not_applicable` | `not_in_0_7` |
 |---|---|---|---|---|---|
-| `family_surface` | 135 | 99 | 18 | 0 | 18 |
+| `family_surface` | 135 | 96 | 21 | 0 | 18 |
 | `family_graph` | 75 | 65 | 0 | 0 | 10 |
-| `family_condition` | 120 | 72 | 32 | 0 | 16 |
+| `family_condition` | 120 | 65 | 39 | 0 | 16 |
 | `graph_negative` | 7 | 7 | 0 | 0 | 0 |
-| total | 337 | 243 | 50 | 0 | 44 |
+| total | 337 | 233 | 60 | 0 | 44 |
 
 ### Families
 
