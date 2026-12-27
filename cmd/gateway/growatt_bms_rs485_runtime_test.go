@@ -507,8 +507,12 @@ func (c recordedCurrent) accepted() map[string]string {
 // compareRecordedCurrent requires every recorded entry in the served current.
 // The driver may publish more. An entry of accepted differs from the recording
 // in exactly the way it states; an empty text means that the entry is absent.
+// The recordings are older than the lens that a report names, so the expected
+// lens is the one that the graph package evaluates for the served snapshot.
 func compareRecordedCurrent(t *testing.T, name string, recorded, served recordedCurrent, want int, accepted map[string]string) {
 	t.Helper()
+	lens := requireOwnerCitations(t, name, served)
+	recorded.Projection.Manifest.Lens = &lens
 	before, now := recorded.entries(t), served.entries(t)
 	if len(before) != want {
 		t.Errorf("%s: %d recorded entries; want %d", name, len(before), want)

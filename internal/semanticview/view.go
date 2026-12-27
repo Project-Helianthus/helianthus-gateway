@@ -29,6 +29,11 @@ type Input struct {
 	// Lens is the lens result to read element availability from (TGT-6).
 	// Nil is the per-asset capture, which has no lens result.
 	Lens *graph.LensResult
+	// ReportLens is a lens result of the cut that holds Snapshot, for the
+	// projection report to cite. Its evaluation belongs to the instant of that
+	// cut, so availability is still read from Evaluation. The report of a read
+	// that has Lens cites Lens; an input with both is refused.
+	ReportLens *graph.LensResult
 }
 
 type View struct {
@@ -111,7 +116,14 @@ func Build(metadata *semreg.PackMetadataRegistry, inputs []Input) (View, error) 
 			}
 			lens = &detached
 		}
-		report, err := project(metadata, snapshot, evaluation, lens)
+		cited := input.ReportLens
+		if lens != nil {
+			if cited != nil {
+				return View{}, failure(semreg.InvalidValue)
+			}
+			cited = lens
+		}
+		report, err := project(metadata, snapshot, evaluation, lens, cited)
 		if err != nil {
 			return View{}, failure(semreg.ErrorIdentifier(err))
 		}
@@ -309,7 +321,7 @@ func PackSources() []semreg.PackMetadataSource {
 	return sources
 }
 
-func project(metadata *semreg.PackMetadataRegistry, s semreg.Snapshot, e semreg.EvaluationView, lens *graph.LensResult) (projection.ProjectionReport, error) {
+func project(metadata *semreg.PackMetadataRegistry, s semreg.Snapshot, e semreg.EvaluationView, lens, cited *graph.LensResult) (projection.ProjectionReport, error) {
 	applicable := map[semreg.PackRef]bool{}
 	items := map[projection.RequestedItem]bool{}
 	for _, f := range s.Facts {
@@ -524,7 +536,7 @@ func project(metadata *semreg.PackMetadataRegistry, s semreg.Snapshot, e semreg.
 		}
 		dispositions = append(dispositions, d)
 	}
-	return projection.Project(s, manifest, requested, dispositions, nil)
+	return ProjectWithLens(s, manifest, requested, dispositions, cited)
 }
 
 // openConflict reports whether the envelope carries an open value conflict.

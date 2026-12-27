@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"slices"
 	"time"
 
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
@@ -19,7 +18,8 @@ import (
 // snapshot reads use it. It reads the assets of hosted drivers from the host tree
 // and every other asset from the publication hub. The metrics and the Portal use
 // the same provider through its hub read alone. That read also covers the assets
-// of the managed driver instances, so these keep one answer on every surface.
+// of the managed driver instances; both reads admit these by the same rules, so
+// they keep one answer on every surface.
 type hostSemanticSnapshotProvider hubSemanticSnapshotProvider
 
 var _ graphql.SemanticSnapshotProvider = (*hostSemanticSnapshotProvider)(nil)
@@ -37,11 +37,10 @@ func (p *hostSemanticSnapshotProvider) Capture(ctx context.Context, ids []semreg
 		return nil, nil, &semreg.Error{ID: semreg.BoundsExceeded}
 	}
 	managed, _ := p.hub.(*managedInstanceCapture)
-	hosted := slices.DeleteFunc(slices.Clone(ids), managed.serves)
-	if len(hosted) == 0 {
-		return (*hubSemanticSnapshotProvider)(p).Capture(ctx, ids)
-	}
-	cut, err := hostTree.SemanticInput(driver.Filter{}).Capture(ctx, driver.Filter{Assets: hosted})
+	// One cut serves the whole request, so the lens that a report cites and the
+	// publication it accounts for are of the same revision.
+	scope := hostTree.SemanticInput(driver.Filter{})
+	cut, err := scope.Capture(ctx, driver.Filter{Assets: ids})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -57,7 +56,7 @@ func (p *hostSemanticSnapshotProvider) Capture(ctx context.Context, ids []semreg
 	}
 	var others []semreg.AssetID
 	for _, id := range ids {
-		if _, ok := held[id]; !ok && omitted[id] == "" {
+		if _, ok := held[id]; !ok && omitted[id] == "" && !managed.serves(id) {
 			others = append(others, id)
 		}
 	}
@@ -72,6 +71,8 @@ func (p *hostSemanticSnapshotProvider) Capture(ctx context.Context, ids []semreg
 		snapshot, ok := held[id]
 		switch {
 		case input.UnavailableReason != "":
+		case managed.serves(id):
+			input = metricInputs([]semhub.CapturedAsset{managedInstanceAssetAt(id, snapshot, ok, at)})[0]
 		case !ok:
 			input = rest[id]
 		default:
@@ -82,6 +83,9 @@ func (p *hostSemanticSnapshotProvider) Capture(ctx context.Context, ids []semreg
 				break
 			}
 			input.Snapshot, input.Evaluation = &snapshot, evaluation
+		}
+		if ok && input.Snapshot != nil {
+			input.ReportLens = hostProjectionLens(ctx, scope, cut.Ref, snapshot, snapshotPacks(snapshot)...)
 		}
 		inputs = append(inputs, input)
 	}
