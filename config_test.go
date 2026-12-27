@@ -142,20 +142,6 @@ func TestConfigPinsPortalPVURLToLoopbackDedicatedListenerPort(t *testing.T) {
 	}
 }
 
-func TestDefaultConfig_DisablesDumpUploadPath(t *testing.T) {
-	cfg := DefaultConfig()
-	if cfg.DumpUploadPath != "" {
-		t.Fatalf("expected DumpUploadPath empty by default, got %q", cfg.DumpUploadPath)
-	}
-}
-
-func TestApplyDefaults_DoesNotEnableDumpUploadPath(t *testing.T) {
-	cfg := applyDefaults(Config{})
-	if cfg.DumpUploadPath != "" {
-		t.Fatalf("expected DumpUploadPath empty after defaults, got %q", cfg.DumpUploadPath)
-	}
-}
-
 func TestDefaultConfig_SetsScanSource(t *testing.T) {
 	cfg := DefaultConfig()
 	if cfg.ScanSource != 0xF0 {
@@ -431,6 +417,24 @@ func TestM2MGraphQLConfig_RejectsDuplicateAllowedAssets(t *testing.T) {
 	for _, config := range []M2MGraphQLConfig{duplicate} {
 		if err := config.Validate(); err == nil {
 			t.Fatalf("invalid M2M GraphQL authority accepted: %+v", config)
+		}
+	}
+}
+
+// An unset adapter keeps its empty address. Without that choice an empty
+// address takes the default socket.
+func TestApplyDefaultsKeepsAnUnsetAdapterAddressEmpty(t *testing.T) {
+	for _, unset := range []bool{false, true} {
+		cfg := DefaultConfig()
+		cfg.TransportConfig.Address = ""
+		cfg.HeatingAdapterUnset = unset
+
+		want := DefaultConfig().TransportConfig.Address
+		if unset {
+			want = ""
+		}
+		if got := applyDefaults(cfg).TransportConfig.Address; got != want {
+			t.Errorf("unset = %v: address = %q, want %q", unset, got, want)
 		}
 	}
 }

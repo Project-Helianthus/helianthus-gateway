@@ -39,8 +39,7 @@ type startupSourceSelection struct {
 // special case so every classifier call site agrees on the dispatch.
 // Adapter-direct multiplexer mode always wraps a source-selection-capable
 // underlying transport (ENH/ENS), so the source-address selector runs through
-// the shared PassiveTransactionReconstructor regardless of multiplexer
-// presence.
+// the driver's passive observation regardless of multiplexer presence.
 func composeStartupSourceSelection(cfg gatewaycore.Config) (startupSourceSelection, error) {
 	var selection startupSourceSelection
 	admissionPath, _ := gatewaycore.ResolveAdmissionPath(cfg.TransportConfig.Protocol)

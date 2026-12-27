@@ -94,6 +94,9 @@ type responderCapabilityFactory interface {
 func installGatewayResponderCapability(cfg ebusgateway.Config, factory responderCapabilityFactory) {
 	provider, err := gatewayResponderProvider(factory)
 	ebusstandard.SetResponderCapabilityProvider(provider)
+	if cfg.HeatingAdapterUnset {
+		return // The one start message of an unset adapter covers it.
+	}
 	if err != nil {
 		log.Printf("warning: meta.capabilities.responder omitted: %v", err)
 	} else if provider == nil {

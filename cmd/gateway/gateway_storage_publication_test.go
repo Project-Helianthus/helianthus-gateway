@@ -679,7 +679,7 @@ func TestSemanticGraphComposedHostParity(t *testing.T) {
 	first := surfaceCaptureStable(t, opened, dir)
 	surfaceRequireResources(t, first)
 
-	_, builder, hub := composedSurfaceHTTPParts()
+	builder, hub := composedSurfaceHTTPParts()
 	cfg := ebusgateway.DefaultConfig()
 	cfg.HTTPAddr = "127.0.0.1:0"
 	cfg.MDNSAdvertise = false
@@ -765,7 +765,7 @@ func TestSemanticGraphReturnedPinAcrossSurfaces(t *testing.T) {
 	bindGatewayComposedSurfaces(opened, nil)
 	t.Cleanup(resetGatewayComposedSurfaces)
 
-	_, builder, hub := composedSurfaceHTTPParts()
+	builder, hub := composedSurfaceHTTPParts()
 	query, snapshot, subscription, server, err := newHTTPControlPlaneSemanticHandlers(builder, hub, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -776,7 +776,7 @@ func TestSemanticGraphReturnedPinAcrossSurfaces(t *testing.T) {
 	cfg := ebusgateway.DefaultConfig()
 	cfg.GraphQLPath, cfg.MCPPath = "/graphql", "/mcp"
 	mux := http.NewServeMux()
-	registerHTTPControlPlaneCoreRoutes(mux, newHTTPControlPlaneRoutePlan(cfg, false), cfg.DumpOutputDir,
+	registerHTTPControlPlaneCoreRoutes(mux, newHTTPControlPlaneRoutePlan(cfg, false),
 		nil, query, snapshot, subscription, server)
 	allowed := map[string]struct{}{"asset:installation": {}}
 	for _, instance := range surfaceHostInstances() {

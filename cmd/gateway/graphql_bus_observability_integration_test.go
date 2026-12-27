@@ -560,10 +560,18 @@ func parseGraphQLTime(t *testing.T, value string) time.Time {
 	return parsed
 }
 
-func testPassiveTransactionEvent(observedAt time.Time, source, target, primary, secondary byte) ebusgateway.PassiveClassifiedEvent {
-	return ebusgateway.PassiveClassifiedEvent{
-		Kind:      ebusgateway.PassiveClassifiedEventTransaction,
-		FrameType: protocol.FrameTypeInitiatorTarget,
+// observedTransaction is one completed transaction that a test hands to the
+// synthetic bus or writes to a synthetic connection.
+type observedTransaction struct {
+	Request     protocol.Frame
+	Response    protocol.Frame
+	HasResponse bool
+	Timing      struct{ RequestStart, Terminal time.Time }
+	ObservedAt  time.Time
+}
+
+func testPassiveTransactionEvent(observedAt time.Time, source, target, primary, secondary byte) observedTransaction {
+	event := observedTransaction{
 		Request: protocol.Frame{
 			Source:    source,
 			Target:    target,
@@ -578,17 +586,12 @@ func testPassiveTransactionEvent(observedAt time.Time, source, target, primary, 
 			Secondary: secondary,
 			Data:      []byte{0x02},
 		},
-		HasRequest:  true,
 		HasResponse: true,
-		Timing: ebusgateway.PassiveTimingMarkers{
-			RequestStart:  observedAt.Add(-50 * time.Millisecond),
-			RequestEnd:    observedAt.Add(-25 * time.Millisecond),
-			ResponseStart: observedAt.Add(-20 * time.Millisecond),
-			ResponseEnd:   observedAt.Add(-5 * time.Millisecond),
-			Terminal:      observedAt,
-		},
-		ObservedAt: observedAt,
+		ObservedAt:  observedAt,
 	}
+	event.Timing.RequestStart = observedAt.Add(-50 * time.Millisecond)
+	event.Timing.Terminal = observedAt
+	return event
 }
 
 func cloneUint8Ptr(value *uint8) *uint8 {

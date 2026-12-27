@@ -107,15 +107,19 @@ func TestM37BaudObservationReconnectResetAndTraffic(t *testing.T) {
 	store := NewOwnedBusObservabilityStore(cfg, reads, "fixture")
 	initial := source.BaudObservabilitySnapshot()
 
+	// Connection counters as the owned read source exposes them.
+	type connectionCounters struct {
+		ConnectAttemptCount, ConnectCount, ConnectFailureCount uint64
+	}
 	stages := []struct {
 		name   string
-		status PassiveTapStatus
+		status connectionCounters
 	}{
-		{"startup", PassiveTapStatus{}},
-		{"connected", PassiveTapStatus{Connected: true, ConnectAttemptCount: 1, ConnectCount: 1}},
-		{"disconnected", PassiveTapStatus{ConnectAttemptCount: 3, ConnectCount: 1, ConnectFailureCount: 2, DisconnectCount: 1}},
-		{"reconnected", PassiveTapStatus{Connected: true, ConnectAttemptCount: 4, ConnectCount: 2, ConnectFailureCount: 2, DisconnectCount: 1}},
-		{"adapter reset", PassiveTapStatus{Connected: true, ConnectAttemptCount: 4, ConnectCount: 2, ConnectFailureCount: 2, DisconnectCount: 1, ResetCount: 1}},
+		{"startup", connectionCounters{}},
+		{"connected", connectionCounters{ConnectAttemptCount: 1, ConnectCount: 1}},
+		{"disconnected", connectionCounters{ConnectAttemptCount: 3, ConnectCount: 1, ConnectFailureCount: 2}},
+		{"reconnected", connectionCounters{ConnectAttemptCount: 4, ConnectCount: 2, ConnectFailureCount: 2}},
+		{"adapter reset", connectionCounters{ConnectAttemptCount: 4, ConnectCount: 2, ConnectFailureCount: 2}},
 	}
 	for _, stage := range stages {
 		t.Run(stage.name, func(t *testing.T) {

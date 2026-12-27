@@ -10,7 +10,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -81,7 +80,6 @@ type httpControlPlaneRoutePlan struct {
 	snapshotPath     string
 	subscriptionPath string
 	mcpPath          string
-	dumpUploadPath   string
 	uiPath           string
 	portalPath       string
 }
@@ -95,12 +93,6 @@ func newHTTPControlPlaneRoutePlan(cfg ebusgateway.Config, hasBusObservability bo
 	}
 	if hasBusObservability {
 		plan.metricsPath = normalizeMountPath(cfg.MetricsPath, ebusgateway.DefaultMetricsPath)
-	}
-	if cfg.DumpUploadPath != "" {
-		plan.dumpUploadPath = cfg.DumpUploadPath
-		if !strings.HasPrefix(plan.dumpUploadPath, "/") {
-			plan.dumpUploadPath = "/" + plan.dumpUploadPath
-		}
 	}
 	if cfg.UIPath != "" {
 		plan.uiPath = normalizeMountPath(cfg.UIPath, "/ui")
@@ -125,9 +117,6 @@ func (plan httpControlPlaneRoutePlan) manifest() []string {
 		plan.mcpPath,
 		"/graphql/portal/v1",
 	)
-	if plan.dumpUploadPath != "" {
-		routes = append(routes, plan.dumpUploadPath)
-	}
 	if plan.uiPath != "" {
 		routes = append(routes, plan.uiPath+"/", plan.uiPath)
 	}
@@ -144,7 +133,6 @@ func httpControlPlaneRouteManifest(cfg ebusgateway.Config, hasBusObservability b
 func registerHTTPControlPlaneCoreRoutes(
 	mux *http.ServeMux,
 	plan httpControlPlaneRoutePlan,
-	dumpOutputDir string,
 	metricsHandler http.Handler,
 	queryHandler http.Handler,
 	snapshotHandler http.Handler,
@@ -162,9 +150,6 @@ func registerHTTPControlPlaneCoreRoutes(
 	mux.Handle(plan.snapshotPath, snapshotHandler)
 	mux.Handle(plan.subscriptionPath, subscriptionHandler)
 	mux.Handle(plan.mcpPath, mcpServer.Handler())
-	if plan.dumpUploadPath != "" {
-		mux.Handle(plan.dumpUploadPath, ebusgateway.NewRegisterDumpUploadHandler(dumpOutputDir))
-	}
 	if plan.uiPath != "" {
 		uiHandler := ui.NewHandler(plan.graphqlPath)
 		mux.Handle(plan.uiPath+"/", http.StripPrefix(plan.uiPath, uiHandler))

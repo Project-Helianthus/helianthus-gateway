@@ -50,7 +50,6 @@ func TestHTTPControlPlaneRouteManifestIsDeterministic(t *testing.T) {
 	cfg.SubscriptionPath = "/subscription"
 	cfg.MCPPath = "/mcp"
 	cfg.MetricsPath = "/metrics"
-	cfg.DumpUploadPath = "dump"
 	cfg.UIPath = "/ui"
 	cfg.PortalPath = "/portal"
 
@@ -63,7 +62,6 @@ func TestHTTPControlPlaneRouteManifestIsDeterministic(t *testing.T) {
 		"/subscription",
 		"/mcp",
 		"/graphql/portal/v1",
-		"/dump",
 		"/ui/",
 		"/ui",
 		"/portal/",
@@ -80,7 +78,6 @@ func TestHTTPControlPlaneRouteManifestOmitsDisabledOptionalRoutes(t *testing.T) 
 	cfg.SnapshotPath = "/snapshot"
 	cfg.SubscriptionPath = "/subscription"
 	cfg.MCPPath = "/mcp"
-	cfg.DumpUploadPath = ""
 	cfg.UIPath = ""
 	cfg.PortalPath = ""
 
@@ -110,7 +107,6 @@ func TestPortalCatalogRouteIsReservedAgainstConfigurableRoutes(t *testing.T) {
 	}
 	for _, set := range []func(*ebusgateway.Config){
 		func(c *ebusgateway.Config) { c.UIPath = "graphql/portal/v1" },
-		func(c *ebusgateway.Config) { c.DumpUploadPath = "graphql/portal/v1" },
 	} {
 		candidate := ebusgateway.DefaultConfig()
 		set(&candidate)

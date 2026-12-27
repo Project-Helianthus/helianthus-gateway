@@ -242,8 +242,14 @@ func (config M2MGraphQLConfig) Validate() error {
 	return nil
 }
 
-type WatchObserver interface {
-	Observe(key WatchKey) WatchObservation
+type LocalAddressSnapshot struct {
+	Address byte
+	Known   bool
+	Epoch   uint64
+}
+
+type LocalBusAddressSnapshotter interface {
+	LocalAddressSnapshot() LocalAddressSnapshot
 }
 
 // StartupSourceOverride configures opt-in static-source admission on
@@ -266,10 +272,14 @@ type StartupSourceOverride struct {
 type Config struct {
 	ebusConfigurationPresence *bool
 
-	Transport                transport.RawTransport
-	PassiveTransport         transport.RawTransport // pre-configured passive transport (adapter-direct mode)
-	ProxyListenAddr          string                 // TCP listen address for ENH proxy clients (empty disables)
-	TransportConfig          TransportConfig
+	Transport        transport.RawTransport
+	PassiveTransport transport.RawTransport // pre-configured passive transport (adapter-direct mode)
+	ProxyListenAddr  string                 // TCP listen address for ENH proxy clients (empty disables)
+	TransportConfig  TransportConfig
+	// HeatingAdapterUnset records that the operator gave an empty adapter
+	// address: the heating instance is listed and not started, and the empty
+	// address is kept.
+	HeatingAdapterUnset      bool
 	M2MGraphQL               M2MGraphQLConfig
 	PortalPV                 PortalPVConfig
 	PortalStorage            PortalStorageConfig
@@ -326,7 +336,6 @@ type Config struct {
 	PassiveDedupRecoveryEventThreshold     int
 	LocalAddressSnapshotter                LocalBusAddressSnapshotter
 	AdmittedSource                         func() byte
-	WatchObserver                          WatchObserver
 	HTTPAddr                               string
 	MetricsPath                            string
 	GraphQLPath                            string
@@ -348,10 +357,6 @@ type Config struct {
 	// RuntimeStatePath overrides /data/runtime_state.json for tests +
 	// alternate deployments. Empty uses the runtimestate package default.
 	RuntimeStatePath                        string
-	DumpOutputDir                           string
-	DumpUploadPath                          string
-	DumpUploadURL                           string
-	DumpIncludePII                          bool
 	ObserveFirstEnabled                     bool
 	PassiveStateDirectApply                 bool
 	PassiveConfigDirectApply                bool
@@ -473,7 +478,6 @@ func DefaultConfig() Config {
 		InstanceGUID:                            "",
 		InstanceGUIDSource:                      "",
 		RuntimeStatePath:                        "",
-		DumpOutputDir:                           "./dumps",
 		ObserveFirstEnabled:                     featureFlags.ObserveFirstEnabled(),
 		PassiveStateDirectApply:                 true,
 		PassiveConfigDirectApply:                featureFlags.PassiveConfigDirectApply(),
@@ -495,6 +499,89 @@ func DefaultConfig() Config {
 		// filtering, CSV (e.g. "0x71,0xFD") extends it.
 		PhantomInitiatorRejectBytes: "0x71",
 	}
+}
+
+// Timing units and defaults of the passive duplicate matching budgets.
+const (
+	dedupAttemptBudgetUnit            = 250 * time.Millisecond
+	dedupCollisionResyncBudgetUnit    = 125 * time.Millisecond
+	dedupPublicationSlack             = 250 * time.Millisecond
+	dedupPendingMatchSlack            = 250 * time.Millisecond
+	defaultDedupPassiveDeliveryBudget = 500 * time.Millisecond
+	defaultDedupPendingCapacity       = 256
+	dedupRecoveryHealthyWindow        = 5 * time.Second
+	dedupRecoveryMinimumEvents        = 10
+)
+
+type dedupTimingBudgets struct {
+	LogicalRequestEnvelope     time.Duration
+	ActivePublishBudget        time.Duration
+	PassiveDeliveryBudget      time.Duration
+	PendingGraceTimeout        time.Duration
+	ActiveFingerprintRetention time.Duration
+	PendingCapacity            int
+	RecoveryHysteresis         time.Duration
+	RecoveryEventThreshold     int
+}
+
+func deriveDedupTimingBudgets(envelope protocol.BusRetryEnvelope) (dedupTimingBudgets, error) {
+	logicalEnvelope := logicalRequestRetryEnvelope(envelope)
+	if logicalEnvelope <= 0 {
+		return dedupTimingBudgets{}, fmt.Errorf("dedup retry envelope invalid")
+	}
+	activePublish := logicalEnvelope + dedupPublicationSlack
+	pendingGrace := maxDuration(activePublish, defaultDedupPassiveDeliveryBudget) + dedupPendingMatchSlack
+	return dedupTimingBudgets{
+		LogicalRequestEnvelope:     logicalEnvelope,
+		ActivePublishBudget:        activePublish,
+		PassiveDeliveryBudget:      defaultDedupPassiveDeliveryBudget,
+		PendingGraceTimeout:        pendingGrace,
+		ActiveFingerprintRetention: pendingGrace + defaultDedupPassiveDeliveryBudget,
+		PendingCapacity:            defaultDedupPendingCapacity,
+		RecoveryHysteresis:         dedupRecoveryHealthyWindow,
+		RecoveryEventThreshold:     dedupRecoveryMinimumEvents,
+	}, nil
+}
+
+func defaultPassiveDedupBudgets(envelope protocol.BusRetryEnvelope) dedupTimingBudgets {
+	budgets, err := deriveDedupTimingBudgets(envelope)
+	if err != nil {
+		return dedupTimingBudgets{
+			PendingCapacity:        defaultDedupPendingCapacity,
+			RecoveryHysteresis:     dedupRecoveryHealthyWindow,
+			RecoveryEventThreshold: dedupRecoveryMinimumEvents,
+		}
+	}
+	return budgets
+}
+
+func logicalRequestRetryEnvelope(envelope protocol.BusRetryEnvelope) time.Duration {
+	policy := envelope.InitiatorTarget
+	if envelope.InitiatorInitiator.TimeoutRetries+envelope.InitiatorInitiator.NACKRetries >
+		envelope.InitiatorTarget.TimeoutRetries+envelope.InitiatorTarget.NACKRetries {
+		policy = envelope.InitiatorInitiator
+	}
+
+	timeoutRetries := maxInt(policy.TimeoutRetries, 0)
+	nackRetries := maxInt(policy.NACKRetries, 0)
+	collisionResync := maxInt(envelope.CollisionResyncSYNCount, 0)
+
+	return time.Duration(1+timeoutRetries+nackRetries)*dedupAttemptBudgetUnit +
+		time.Duration(collisionResync)*dedupCollisionResyncBudgetUnit
+}
+
+func maxDuration(left, right time.Duration) time.Duration {
+	if left >= right {
+		return left
+	}
+	return right
+}
+
+func maxInt(left, right int) int {
+	if left >= right {
+		return left
+	}
+	return right
 }
 
 // passiveCompanionCorroborationInterval returns the configured companion
@@ -621,7 +708,7 @@ func applyDefaults(cfg Config) Config {
 		if cfg.TransportConfig.Network == "" {
 			cfg.TransportConfig.Network = "unix"
 		}
-		if cfg.TransportConfig.Address == "" {
+		if cfg.TransportConfig.Address == "" && !cfg.HeatingAdapterUnset {
 			cfg.TransportConfig.Address = "/var/run/ebusd/ebusd.socket"
 		}
 		if cfg.TransportConfig.ReadTimeout == 0 {
@@ -662,9 +749,6 @@ func applyDefaults(cfg Config) Config {
 		cfg.MDNSInstance = "helianthus"
 	}
 	cfg.InstanceGUID = strings.TrimSpace(cfg.InstanceGUID)
-	if cfg.DumpOutputDir == "" {
-		cfg.DumpOutputDir = "./dumps"
-	}
 	if cfg.ObserveFirstRecentMessageCapacity <= 0 {
 		cfg.ObserveFirstRecentMessageCapacity = DefaultObserveFirstRecentMessageCapacity
 	}

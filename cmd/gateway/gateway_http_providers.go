@@ -167,6 +167,10 @@ func bindGatewayComposedSurfaces(opened *gatewayHost, source catalogv1.SourceCap
 		surface.adapterStatus = adapter[0]
 	}
 	if opened == nil || opened.site == nil || opened.site.Tree() == nil {
+		if opened != nil && opened.site == nil {
+			// The host that did not open still declares its instances.
+			surface.declarations = opened.declarations
+		}
 		gatewayComposedSurfaceState.Store(surface)
 		return
 	}

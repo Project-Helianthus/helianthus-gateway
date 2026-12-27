@@ -1,6 +1,9 @@
 package main
 
 import (
+	"encoding/json"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -8,6 +11,50 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 )
+
+func TestREADMEUnknownDeviceReport(t *testing.T) {
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, ok := strings.Cut(string(readme), "### Unknown-device reports\n")
+	if !ok {
+		t.Fatal("README lacks an unknown-device reporting procedure")
+	}
+	section, _, _ = strings.Cut(section, "\n## ")
+	_, request, ok := strings.Cut(section, "--data '")
+	if !ok {
+		t.Fatal("README lacks a callable reporting example")
+	}
+	request, _, _ = strings.Cut(request, "'")
+
+	store, bus := newSyntheticBusStore(ebusgateway.DefaultConfig())
+	bus.identify(time.Unix(100, 0).UTC(), 0x71, 0x15, 0xB5)
+	server, err := mcp.NewServer(emptyMCPRegistry{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.SetBusObservabilityProvider(newMCPBusObservabilityProvider(store))
+	response := mcpRPC(t, server.Handler(), request)
+	content, _ := response.Result["content"].([]any)
+	if response.Error != nil || len(content) != 1 {
+		t.Fatalf("documented request failed: %+v", response)
+	}
+	entry, _ := content[0].(map[string]any)
+	body, _ := entry["text"].(string)
+	var envelope struct {
+		Data  mcp.IdentificationEvidenceList
+		Error json.RawMessage
+	}
+	if err := json.Unmarshal([]byte(body), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	items := envelope.Data.Items
+	if string(envelope.Error) != "null" || len(items) != 1 ||
+		items[0].Address != 0x15 || items[0].RequestHex != "7115070400" || items[0].ResponseHex != "01b5" {
+		t.Fatalf("documented request did not return the raw exchange: %s", body)
+	}
+}
 
 func TestBusObservabilityAdaptersExposeIdentificationEvidence(t *testing.T) {
 	store, bus := newSyntheticBusStore(ebusgateway.DefaultConfig())

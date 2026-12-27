@@ -16,7 +16,6 @@ import (
 	"testing"
 
 	"github.com/Project-Helianthus/helianthus-ebusreg/registry"
-	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 )
@@ -110,8 +109,8 @@ func gatewayInventoryEqual(got, want []string) error {
 func TestMCPInventoryRegistrationCoverage(t *testing.T) {
 	profiles := gatewayInventoryProfiles(t)
 	t.Run("ordinary_composition_without_peer", func(t *testing.T) {
-		gw := &ebusgateway.Gateway{Registry: registry.NewDeviceRegistry(nil)}
-		_, _, _, server, err := newHTTPControlPlaneSemanticHandlers(graphql.NewBuilder(gw.Registry, nil), graphql.NewBroadcastHub(nil), newGatewaySemanticSnapshotProvider(nil))
+		reg := registry.NewDeviceRegistry(nil)
+		_, _, _, server, err := newHTTPControlPlaneSemanticHandlers(graphql.NewBuilder(reg, nil), graphql.NewBroadcastHub(nil), newGatewaySemanticSnapshotProvider(nil))
 		if err != nil {
 			t.Fatal(err)
 		}

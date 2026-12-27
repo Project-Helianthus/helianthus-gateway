@@ -161,12 +161,12 @@ func checkRoutesFollowRegisteredTools(t *testing.T, writer interface {
 	}
 }
 
-func publishConnectedEnergyFrame(t *testing.T, gateway *ebusgateway.Gateway, day time.Time) {
+func publishConnectedEnergyFrame(t *testing.T, site *siteRouting, day time.Time) {
 	t.Helper()
-	if gateway.RefreshRouterPlanes() == 0 {
+	if site.refreshPlanes() == 0 {
 		t.Fatal("synthetic registry produced no broadcast planes")
 	}
-	if errs := gateway.Router.HandleBroadcast(connectedEnergyFrame(day)); len(errs) != 0 {
+	if errs := site.Router.HandleBroadcast(connectedEnergyFrame(day)); len(errs) != 0 {
 		t.Fatal(errs)
 	}
 }
@@ -180,20 +180,15 @@ func connectedEnergyFrame(day time.Time) protocol.Frame {
 	return frame
 }
 
-func connectedEnergySite(t *testing.T, ctx context.Context) (ebusgateway.Config, *ebusgateway.Gateway) {
+func connectedEnergySite(t *testing.T) (ebusgateway.Config, *siteRouting) {
 	t.Helper()
 	cfg := connectedPublicationConfig()
 	cfg.SemanticCachePath = t.TempDir() + "/cache.json"
 	cfg.BroadcastListen = true
 	cfg.ScanSource = connectedSiteAddresses.initiator
-	gateway, err := ebusgateway.New(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = gateway.Close() })
-	gateway.Start(ctx)
-	registerConnectedDevices(t, gateway.Registry)
-	return cfg, gateway
+	site := newSiteRouting(cfg.Providers)
+	registerConnectedDevices(t, site.Registry)
+	return cfg, site
 }
 
 func connectedPublicationConfig() ebusgateway.Config {
@@ -601,7 +596,7 @@ func listenConnectedSite(t *testing.T) {
 		t.Fatal(err)
 	}
 	registerConnectedDevices(t, devices)
-	if (&ebusgateway.Gateway{Registry: devices, Router: routes}).RefreshRouterPlanes() == 0 {
+	if (&siteRouting{Registry: devices, Router: routes}).refreshPlanes() == 0 {
 		t.Fatal("no device plane receives broadcasts")
 	}
 }
@@ -708,7 +703,7 @@ func (session *scriptedSession) exchange(t *testing.T, ctx context.Context, requ
 
 func waitForConnectedMetric(t *testing.T, ctx context.Context, store *ebusgateway.BusObservabilityStore, metric string, value int) {
 	t.Helper()
-	family := ebusgateway.NewB509WatchKey(connectedSiteAddresses.heatSource, connectedPressureRegister).Family()
+	const family = "B509"
 	prefix := fmt.Sprintf("%s{family=%q,", metric, family)
 	awaitConnectedCondition(t, ctx, prefix, func() bool {
 		for _, line := range strings.Split(store.RenderPrometheus(), "\n") {
@@ -814,4 +809,33 @@ func TestConnectedQualifiedBoilerFlowUsesAdmittedHub(t *testing.T) {
 	if err != nil || len(view.Snapshot.Facts) != 0 || status == nil || status.State.FlowTemperatureC != nil || status.State.WaterPressureBar == nil || flowReads.Load() != 1 {
 		t.Fatalf("withdrawal facts %+v, status %+v, reads %d: %v", view.Snapshot.Facts, status, flowReads.Load(), err)
 	}
+}
+
+// startWireBus runs a bus over the adapter connection that cfg dials, as a test
+// of a synthetic wire needs it. It ends with the test.
+func startWireBus(t *testing.T, cfg ebusgateway.Config) *protocol.Bus {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), pf02PhaseTimeout)
+	config := cfg.TransportConfig
+	conn, err := config.Dial(ctx, config.Network, config.Address, config.DialTimeout)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	wire := transport.NewENHTransport(conn, config.ReadTimeout, config.WriteTimeout)
+	if _, err := wire.Init(0x01); err != nil {
+		cancel()
+		_ = conn.Close()
+		t.Fatal(err)
+	}
+	bus := protocol.NewBus(wire, cfg.BusConfig, cfg.QueueCapacity)
+	bus.Run(ctx)
+	t.Cleanup(func() {
+		cancel()
+		<-bus.Done()
+		if err := wire.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return bus
 }
