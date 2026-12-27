@@ -167,10 +167,12 @@ func hostInstancesFromDescriptors(descriptors []runtimecontrol.Descriptor) []gat
 // endpoint. The host default of 30 seconds ends such a start as failed.
 const gatewayStartupBudget = 30 * time.Minute
 
+// hostRetainedObservations is the largest retained reservation the semantic
+// kernel contract admits for one asset, so the gateway adds no limit of its own.
+const hostRetainedObservations = 4096
+
 func gatewayHostConfig(statePath string, instances []gatewayHostInstance) host.Config {
-	// 4096 is the largest retained reservation the semantic kernel contract
-	// admits for one asset, so the gateway adds no limit of its own.
-	cfg := host.Config{StateDir: gatewayRuntimeStateDir(statePath), RetainedObservationCapacity: 4096, StartupBudget: gatewayStartupBudget}
+	cfg := host.Config{StateDir: gatewayRuntimeStateDir(statePath), RetainedObservationCapacity: hostRetainedObservations, StartupBudget: gatewayStartupBudget}
 	for _, instance := range instances {
 		key := instance.Instance
 		if key == "" {
@@ -309,11 +311,10 @@ func hostPublicationGrants(heating semreg.SourceID, instances []gatewayHostInsta
 // home.
 const hostPublicationNote = "host-publication.json"
 
+// readHostPublicationNote returns an error for a missing note too, because the
+// host can hold records without it.
 func readHostPublicationNote(stateDir string) ([]host.HostPublicationGrant, error) {
 	data, err := os.ReadFile(filepath.Join(stateDir, hostPublicationNote))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -341,6 +342,19 @@ func readHostPublicationNote(stateDir string) ([]host.HostPublicationGrant, erro
 func hostOwnedSource(source semreg.SourceID) bool {
 	return source.Validate() == nil && source != "source:installation" &&
 		!strings.HasPrefix(string(source), "source:instance:") && !strings.HasPrefix(string(source), "source:observation:")
+}
+
+// hostJournalRestoresNothing reports that no record can come back from the host's
+// journal: there is none yet, or the host refuses to start from its content.
+func hostJournalRestoresNothing(stateDir string) bool {
+	store, err := life.OpenFileStore(filepath.Join(stateDir, "lifecycle"))
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	defer store.Release()
+	defer store.Close()
+	load, _ := store.ControlLoad()
+	return load == life.ControlLoadMissing || load == life.ControlLoadCorrupt || load == life.ControlLoadUnsupported
 }
 
 // recoveredHostPublications reads from the host's own recovery which host-owned
@@ -410,13 +424,17 @@ func writeHostPublicationNote(stateDir string, held []host.HostPublicationGrant)
 // the note. The opened host holds the lock of the state directory, or it cannot
 // start. Another process can have changed the note before the lock was taken, so
 // the note is read again afterwards and a changed one opens the host again. A note
-// that cannot be read names nothing, so the host's own recovery names the sources
-// and homes instead. When that fails too, no host opens, because it could serve a
-// record that nothing can withdraw. It returns what the grants cover beside those
-// of this start, and leaves the note as it is.
+// that is missing or cannot be read names nothing, so the host's own recovery names
+// the sources and homes instead. When that fails too, no host opens, because it
+// could serve a record that nothing can withdraw. A missing note needs no recovery
+// when the host's journal restores nothing, as at the first start. It returns what
+// the grants cover beside those of this start, and leaves the note as it is.
 func openNotedGatewayHost(ctx context.Context, stateDir string, granted []host.HostPublicationGrant, open func([]host.HostPublicationGrant) (*gatewayHost, error)) (*gatewayHost, []host.HostPublicationGrant, error) {
 	noted, err := readHostPublicationNote(stateDir)
-	logHostPublication(err)
+	nothing := errors.Is(err, os.ErrNotExist) && hostJournalRestoresNothing(stateDir)
+	if !nothing {
+		logHostPublication(err)
+	}
 	recovered := false
 	for {
 		opened, err := open(withEarlierGrants(granted, noted))
@@ -424,7 +442,7 @@ func openNotedGatewayHost(ctx context.Context, stateDir string, granted []host.H
 			return opened, noted, err
 		}
 		now, noteErr := readHostPublicationNote(stateDir)
-		if noteErr != nil && recovered || noteErr == nil && reflect.DeepEqual(now, noted) {
+		if noteErr != nil && (recovered || nothing && errors.Is(noteErr, os.ErrNotExist)) || noteErr == nil && reflect.DeepEqual(now, noted) {
 			return opened, noted, nil
 		}
 		if err := opened.Close(ctx); err != nil {

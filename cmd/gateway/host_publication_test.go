@@ -28,6 +28,7 @@ import (
 
 const (
 	hostTestInfrastructureSource semreg.SourceID   = "source:synthetic-infrastructure"
+	hostTestLaterSource          semreg.SourceID   = "source:synthetic-later-owner"
 	hostTestOperatorHome         semreg.AssetID    = "asset:synthetic-operator"
 	hostTestOperatorMeter        semreg.ResourceID = "resource:synthetic-operator-meter"
 )
@@ -134,7 +135,7 @@ func newHostPublicationFixtureOnHub(t *testing.T, options semhub.Options, instan
 		t.Fatal(err)
 	}
 	f := &hostPublicationFixture{source: semreg.SourceID(source), heating: m57ThermalPublication(), infrastructure: slotStartInfrastructure()}
-	homes := map[semreg.SourceID]semreg.AssetID{f.source: f.heating.asset, heatingSubjectSource: f.heating.asset, hostTestInfrastructureSource: f.infrastructure.asset(), operatorRecordSource: hostTestOperatorHome}
+	homes := map[semreg.SourceID]semreg.AssetID{f.source: f.heating.asset, heatingSubjectSource: f.heating.asset, hostTestInfrastructureSource: f.infrastructure.asset(), operatorRecordSource: hostTestOperatorHome, hostTestLaterSource: f.heating.asset}
 	var grants []host.HostPublicationGrant
 	for source, home := range homes {
 		grants = append(grants, host.HostPublicationGrant{Source: source, Assets: []semreg.AssetID{home}})
@@ -1738,14 +1739,19 @@ func TestHostPublicationClearsTheSourceOfAnEarlierIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A note that cannot be read names no source. The start finds the earlier one in
-	// the host's recovery, and names it before it withdraws the sample.
-	for what, content := range map[string]string{"no JSON": "{", "no grant": `[{"Source":"","Assets":null}]`} {
+	// A note that is missing or cannot be read names no source. The start finds the
+	// earlier one in the host's recovery, and names it before it withdraws the sample.
+	for what, content := range map[string]string{"missing": "", "no JSON": "{", "no grant": `[{"Source":"","Assets":null}]`} {
 		malformed := t.TempDir()
 		if err := os.CopyFS(malformed, os.DirFS(interrupted)); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(malformed, hostPublicationNote), []byte(content), 0o600); err != nil {
+		note := filepath.Join(malformed, hostPublicationNote)
+		damage := func() error { return os.WriteFile(note, []byte(content), 0o600) }
+		if content == "" {
+			damage = func() error { return os.Remove(note) }
+		}
+		if err := damage(); err != nil {
 			t.Fatal(err)
 		}
 		reached := false
@@ -1841,13 +1847,18 @@ func TestHostPublicationRefusalTakesTheSubjectBack(t *testing.T) {
 		}
 		return hostHomeSnapshot(t, f.ctx, f.site, f.heating.asset)
 	}
-	if served := refuse(); hostSourceIsCurrent(served, f.source) || hostSourceIsCurrent(served, heatingSubjectSource) || len(served.Facts) != 0 {
+	untouched := hostHomeSnapshot(t, f.ctx, f.site, f.heating.asset)
+	served := refuse()
+	if hostSourceIsCurrent(served, f.source) || hostSourceIsCurrent(served, heatingSubjectSource) || len(served.Facts) != 0 {
 		t.Fatalf("a refused first batch left sources=%+v facts=%+v", served.Sources, served.Facts)
+	}
+	if !reflect.DeepEqual(served, untouched) {
+		t.Fatalf("a refused first batch left sources=%+v resources=%+v", served.Sources, served.Resources)
 	}
 	if err := publication.publish(owned, f.heating.asset, view.Snapshot); err != nil {
 		t.Fatal(err)
 	}
-	served := refuse()
+	served = refuse()
 	facts := hostFactCandidates(served, m57ModeField)
 	if len(facts) != 1 {
 		t.Fatalf("a refused later batch left facts=%+v", served.Facts)
@@ -1868,7 +1879,10 @@ func TestHostPublicationRefusalTakesTheSubjectBack(t *testing.T) {
 	if err := publication.publish(owned, f.heating.asset, withSecond(semreg.LinkCandidate)); semreg.ErrorIdentifier(err) != semreg.IdentityNotQualified {
 		t.Fatalf("the host did not refuse the second subject: %v", err)
 	}
-	served = hostHomeSnapshot(t, f.ctx, f.site, f.heating.asset)
+	accepted := served
+	if served = hostHomeSnapshot(t, f.ctx, f.site, f.heating.asset); !reflect.DeepEqual(served, accepted) {
+		t.Fatalf("the refused second subject left resources=%+v, want %+v", served.Resources, accepted.Resources)
+	}
 	after := subjects.records(served)
 	if !reflect.DeepEqual(after.bindings, before.bindings) || !reflect.DeepEqual(slices.Collect(maps.Keys(after.resources)), []semreg.ResourceID{subject}) {
 		t.Fatalf("the refused second subject left bindings=%+v resources=%+v, want %+v and %s", after.bindings, after.resources, before.bindings, subject)
@@ -1882,6 +1896,70 @@ func TestHostPublicationRefusalTakesTheSubjectBack(t *testing.T) {
 	served = hostHomeSnapshot(t, f.ctx, f.site, f.heating.asset)
 	if len(hostFactCandidates(served, m57ModeField)) != 2 || hostResourceState(served, subject) != semreg.ResourceCurrent || hostResourceState(served, second) != semreg.ResourceCurrent {
 		t.Fatalf("the accepted second subject gives facts=%+v resources=%+v", served.Facts, served.Resources)
+	}
+}
+
+// A refused heating batch claims no name in its home: the host's snapshot stays as
+// it was, and another granted source publishes the subject's name afterwards.
+func TestHostPublicationRefusedSubjectClaimsNoName(t *testing.T) {
+	evidence := []semreg.EvidenceRef{m38Evidence()}
+	descriptor := semreg.SourceDescriptor{SourceID: hostTestLaterSource, ProtocolID: "synthetic.protocol", ProfileID: "synthetic.profile", ProfileVersion: "1",
+		RegistryEvidence: evidence[0], StartedAt: hostWallPoint(time.Now()), State: semreg.SourceCurrent, Revision: "1"}
+	for _, tc := range []struct {
+		name string
+		want semreg.ErrorID
+		// taken is a record of the other source that the host holds first.
+		taken bool
+	}{{"unqualified link", semreg.IdentityNotQualified, false}, {"binding of another source", semreg.DuplicateIdentity, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newHostPublicationFixture(t, &ownedHeatingTestInstance{})
+			f.owner.mu.Lock()
+			publication, owned := f.owner.host, f.owner.owned
+			f.owner.mu.Unlock()
+			f.heating.commit = nil // the hub alone
+			if err := f.publishHeating("heat"); err != nil {
+				t.Fatal(err)
+			}
+			view, err := f.owner.hub.Inspect(f.heating.asset)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wanted := view.Snapshot
+			later, err := f.site.OpenOwnedPublication(f.ctx, hostTestLaterSource)
+			if err != nil {
+				t.Fatal(err)
+			}
+			batch := semreg.PublicationBatch{AssetID: f.heating.asset, SourceID: hostTestLaterSource, SourceUpserts: []semreg.SourceDescriptor{descriptor}}
+			if tc.taken {
+				first := batch
+				first.BindingUpserts = []semreg.NativeBinding{{BindingID: wanted.Bindings[0].BindingID, AssetID: f.heating.asset, SourceID: hostTestLaterSource,
+					NativeResource: evidence[0], State: semreg.BindingCurrent, Revision: "1"}}
+				if err := later.Publish(f.ctx, first); err != nil {
+					t.Fatal(err)
+				}
+				batch.SourceUpserts = nil
+			} else {
+				wanted.IdentityLinks = slices.Clone(wanted.IdentityLinks)
+				for i := range wanted.IdentityLinks {
+					wanted.IdentityLinks[i].State = semreg.LinkCandidate // a promoted fact needs a qualified link
+				}
+			}
+			before := hostHomeSnapshot(t, f.ctx, f.site, f.heating.asset)
+			if err := publication.publish(owned, f.heating.asset, wanted); semreg.ErrorIdentifier(err) != tc.want {
+				t.Fatalf("the host did not refuse the batch: %v", err)
+			}
+			if after := hostHomeSnapshot(t, f.ctx, f.site, f.heating.asset); !reflect.DeepEqual(after, before) {
+				t.Errorf("the refused batch left sources=%+v resources=%+v, want %+v and %+v", after.Sources, after.Resources, before.Sources, before.Resources)
+			}
+			subject := semreg.ResourceID(*hostFactCandidates(wanted, m57ModeField)[0].Key.Dimensions[0].Value.Text)
+			slot := "synthetic-later"
+			batch.ResourceUpserts = []semreg.Resource{{ResourceID: subject, Kind: "resource.meter", State: semreg.ResourceCurrent, Revision: "1",
+				Anchor: semreg.ResourceAnchor{Class: semreg.AnchorEquipment, Basis: semreg.AnchorOperatorSlot, Slot: &slot, Evidence: evidence},
+				Origin: semreg.OriginRef{OriginID: "origin:synthetic-later", Kind: semreg.OriginOperator, Evidence: evidence}}}
+			if err := later.Publish(f.ctx, batch); err != nil {
+				t.Errorf("another source cannot publish the name of the refused subject: %v", err)
+			}
+		})
 	}
 }
 
@@ -2383,6 +2461,46 @@ func TestHostPublicationReadsTheNoteUnderTheLock(t *testing.T) {
 	}
 	if got := state(); got != semreg.ResourceWithdrawn {
 		t.Fatalf("the record of the ended process is %q", got)
+	}
+}
+
+// The first start has neither a note nor a journal, and opens its host once. A
+// missing note beside a journal is looked up in the host's recovery.
+func TestHostPublicationFirstStartOpensOnce(t *testing.T) {
+	ctx, dir := context.Background(), t.TempDir()
+	grants := []host.HostPublicationGrant{{Source: operatorRecordSource, Assets: []semreg.AssetID{hostMoveFirstHome}}}
+	for i, want := range []struct {
+		opens int
+		noted []host.HostPublicationGrant
+	}{{1, nil}, {2, grants}} {
+		opens := 0
+		opened, noted, err := openNotedGatewayHost(ctx, dir, nil, func(earlier []host.HostPublicationGrant) (*gatewayHost, error) {
+			opens++
+			return openGatewayHostWithRestore(ctx, filepath.Join(dir, "runtime_state.json"), nil, earlier, nil)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := opened.Close(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if opens != want.opens || !reflect.DeepEqual(noted, want.noted) {
+			t.Errorf("start %d: opened %d times with %+v, want %d times with %+v", i+1, opens, noted, want.opens, want.noted)
+		}
+		if i != 0 {
+			continue
+		}
+		// A process publishes a record and ends without a withdrawal. Its note is lost.
+		site, publisher, publication := openOperatorHost(t, dir, nil, hostMoveFirstHome)
+		if err := publisher.bindHost(publication); err != nil {
+			t.Fatal(err)
+		}
+		if err := publisher.Set(hostMoveFirstHome, hostTestMeters(hostMoveOneMeter), operatorAudit{Declaration: m38Evidence().Digest}); err != nil {
+			t.Fatal(err)
+		}
+		if err := site.Close(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

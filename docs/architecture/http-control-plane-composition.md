@@ -104,9 +104,15 @@ staged records and the host's records of that source and home.
   a subject of the same name in the same home. A subject is published before the
   facts that name it and leaves after them. All subjects of a home share one
   binding of that source, because a binding leaves the host only with its whole
-  source. A refused batch with a new subject therefore leaves no binding behind.
-  When the store also refuses the return to the accepted subjects, the heating
-  source tries it again every second and before its next publication.
+  source.
+- A withdrawn resource keeps its name in the host under its source. A batch that
+  needs a new subject is therefore rehearsed before the host receives the subject.
+  The gateway applies the subject and the batch to a kernel of its own that starts
+  from the host's snapshot of the home, and compares the identifiers with those of
+  the other owners. A batch that is refused there changes nothing in the host.
+- When the store fails between the subject and the facts, the subject is withdrawn
+  again and the subject source keeps its name. When the store refuses that too, the
+  heating source tries it again every second and before its next publication.
 
 **Lifetime.**
 
@@ -124,9 +130,11 @@ runtime-state directory. It writes the note only once its host has started and s
 holds the lock of that directory, and before it publishes a record there. A
 process that does not get the lock leaves the note as it is. A note that another
 process changed before the lock was taken is read again, and the host is opened
-with it. A note that cannot be read names nothing. The start then reads the
-sources and homes from the host's own recovery, before any instance starts, and
-opens the host with those. If that read fails too, the host does not open and the
+with it. A note that is missing or cannot be read names nothing. The start then
+reads the sources and homes from the host's own recovery, before any instance
+starts, and opens the host with those. A missing note needs no such read when the
+host's journal is missing too, as at the first start, or when the host refuses to
+start from it, because no record comes back then. If that read fails too, the host does not open and the
 note stays as it is, because the host could serve a sample that nothing can
 withdraw. A later start grants the noted sources and homes once more, only to
 withdraw the records that it does not publish itself, and then forgets them. If

@@ -735,12 +735,12 @@ func (p *hostPublication) heldByAnother(driverID, id string) error {
 	return nil
 }
 
-// foreignIdentity returns the refusal the host gives to a resource or relation
-// of the staged records that another owner holds: in this home in any state, in
-// another home while it is current. A resource of another name takes its anchor
-// key in this home while it is current. The host has no read of its record
-// owners. A record of this source in another home is left to the caller, who
-// withdraws it there first.
+// foreignIdentity returns the refusal the host gives to a staged record that
+// another owner holds: a resource in this home in any state and in another home
+// while it is current, and any other record in every home. A resource of another
+// name takes its anchor key in this home while it is current. The host has no read
+// of its record owners. A record of this source in another home is left to the
+// caller, who withdraws it there first.
 func (p *hostPublication) foreignIdentity(home semreg.AssetID, staged semreg.Snapshot) error {
 	filter := driver.Filter{}
 	cut, err := p.site.Tree().SemanticInput(filter).Capture(context.Background(), filter)
@@ -753,6 +753,9 @@ func (p *hostPublication) foreignIdentity(home semreg.AssetID, staged semreg.Sna
 		anchors[anchorKeyOf(resource)] = true
 	}
 	for _, snapshot := range cut.Snapshots {
+		if err := p.foreignBound(wanted, snapshot); err != nil {
+			return err
+		}
 		for _, resource := range snapshot.Resources {
 			_, names := wanted.resources[resource.ResourceID]
 			if names && !p.owns(resource.Origin) && (snapshot.AssetID == home || resource.State != semreg.ResourceWithdrawn) {
@@ -769,6 +772,153 @@ func (p *hostPublication) foreignIdentity(home semreg.AssetID, staged semreg.Sna
 		}
 	}
 	return nil
+}
+
+// foreignBound is foreignIdentity for the bindings of one home and the records
+// that name a binding.
+func (p *hostPublication) foreignBound(wanted hostRecords, snapshot semreg.Snapshot) error {
+	ours := map[semreg.NativeBindingID]bool{}
+	taken := func(id string) error {
+		return &semreg.Error{ID: semreg.DuplicateIdentity, Detail: fmt.Sprintf("%s belongs to another owner in %s", id, snapshot.AssetID)}
+	}
+	for _, binding := range snapshot.Bindings {
+		ours[binding.BindingID] = binding.SourceID == p.source
+		if _, names := wanted.bindings[binding.BindingID]; names && !ours[binding.BindingID] {
+			return taken(string(binding.BindingID))
+		}
+	}
+	for _, service := range snapshot.Services {
+		if _, names := wanted.services[service.InstanceID]; names && !ours[service.BindingID] {
+			return taken(string(service.InstanceID))
+		}
+	}
+	for _, capability := range snapshot.Capabilities {
+		if _, names := wanted.capabilities[capability.InstanceID]; names && !ours[capability.BindingID] {
+			return taken(string(capability.InstanceID))
+		}
+	}
+	var candidates []semreg.FactCandidate
+	for _, envelope := range snapshot.Facts {
+		candidates = append(candidates, envelope.Candidates...)
+	}
+	for _, retained := range snapshot.Retained {
+		candidates = append(candidates, retained.Candidate)
+	}
+	for _, candidate := range candidates {
+		if _, names := wanted.facts[candidate.CandidateID]; names && (candidate.BindingID == nil || !ours[*candidate.BindingID]) {
+			return taken(string(candidate.CandidateID))
+		}
+	}
+	return nil
+}
+
+// rehearse returns the refusal the host would give to the subjects or to the
+// records that need them, and changes neither store. The host commits each source
+// by itself and keeps the name of a withdrawn resource under its source, so a
+// subject must not reach it before a batch that it refuses. The rehearsal applies
+// both batches to a kernel that starts from the host's snapshot of the home.
+func (p *hostPublication) rehearse(subjects *hostPublication, home semreg.AssetID, before, needed, wanted semreg.Snapshot) error {
+	if err := p.foreignIdentity(home, wanted); err != nil {
+		return err
+	}
+	catalog, err := graph.Embedded()
+	if err != nil {
+		return err
+	}
+	kernel, err := semreg.NewPublicationKernelWithOptions(home, semreg.PublicationOptions{Catalog: catalog, RetainedObservationCapacity: hostRetainedObservations}, operatorRecordPacks()...)
+	if err != nil {
+		return err
+	}
+	at := semreg.MonotonicPoint{ClockEpochID: "clock:gateway-rehearsal", Nanoseconds: "0"}
+	if before.SnapshotID != "" {
+		at = before.EvaluateMonotonic
+		state := semreg.AcceptedState{Current: before}
+		for _, cursor := range before.Cursors {
+			state.Results = append(state.Results, semreg.AcceptedResult{SourceID: cursor.SourceID, SourceEpochID: cursor.SourceEpochID, DriverGeneration: cursor.DriverGeneration, Snapshot: before})
+		}
+		if err := kernel.RestoreState(state); err != nil {
+			return fmt.Errorf("rehearsal of %s: %w", home, err)
+		}
+	}
+	held := before
+	for _, step := range []struct {
+		publication *hostPublication
+		wanted      semreg.Snapshot
+	}{{subjects, needed}, {p, wanted}} {
+		batch, changed, err := step.publication.difference(home, step.wanted, held)
+		if err != nil {
+			return err
+		}
+		if !changed {
+			continue
+		}
+		if batch, err = sealRehearsal(batch, held); err != nil {
+			return err
+		}
+		if held, _, err = kernel.Apply(batch, at); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sealRehearsal adds the lifecycle fields that the host assigns to a batch of
+// difference: those of the source's current epoch, or of a new one.
+func sealRehearsal(batch semreg.PublicationBatch, held semreg.Snapshot) (semreg.PublicationBatch, error) {
+	epoch, generation, sequence := semreg.SourceEpochID("epoch.gateway-rehearsal"), semreg.Uint64("1"), semreg.Uint64("1")
+	for _, cursor := range held.Cursors {
+		if cursor.SourceID == batch.SourceID && !cursor.Fenced && operatorSourceDescribed(held, cursor.SourceID, cursor.SourceEpochID) {
+			epoch, generation, sequence = cursor.SourceEpochID, cursor.DriverGeneration, laterRevision(cursor.LastSequence, "1")
+		}
+	}
+	origin := func(ref *semreg.OriginRef) {
+		if ref.Kind == semreg.OriginNativeObservation {
+			ref.SourceID, ref.SourceEpochID = &batch.SourceID, &epoch
+		}
+	}
+	for i := range batch.SourceUpserts {
+		batch.SourceUpserts[i].SourceEpochID = epoch
+	}
+	for i := range batch.BindingUpserts {
+		batch.BindingUpserts[i].SourceEpochID, batch.BindingUpserts[i].DriverGeneration = epoch, generation
+	}
+	for i := range batch.ServiceUpserts {
+		batch.ServiceUpserts[i].SourceEpochID, batch.ServiceUpserts[i].DriverGeneration = epoch, generation
+	}
+	for i := range batch.CapabilityUpserts {
+		batch.CapabilityUpserts[i].SourceEpochID, batch.CapabilityUpserts[i].DriverGeneration = epoch, generation
+	}
+	for i := range batch.ResourceUpserts {
+		origin(&batch.ResourceUpserts[i].Origin)
+	}
+	for i := range batch.RelationUpserts {
+		origin(&batch.RelationUpserts[i].Origin)
+	}
+	for i := range batch.FactUpserts {
+		// The records of a source hold only facts with a binding.
+		batch.FactUpserts[i].SourceEpochID, batch.FactUpserts[i].DriverGeneration = &epoch, &generation
+		origin(&batch.FactUpserts[i].Origin)
+	}
+	batch.Contract, batch.BatchID = semreg.ContractKernelV1, "batch:gateway-rehearsal"
+	batch.SourceEpochID, batch.DriverGeneration, batch.Sequence = epoch, generation, sequence
+	batch.ExpectedSemanticRevision, batch.ObservedAt = "0", hostWallPoint(time.Now())
+	if held.SnapshotID != "" {
+		batch.ExpectedSemanticRevision = held.Revisions.Semantic
+	}
+	// The contract tells an empty collection from an absent one.
+	batch.SourceUpserts, batch.SourceRetirements = notNil(batch.SourceUpserts), notNil(batch.SourceRetirements)
+	batch.BindingUpserts, batch.IdentityLinkUpserts = notNil(batch.BindingUpserts), notNil(batch.IdentityLinkUpserts)
+	batch.FactUpserts, batch.FactWithdrawals = notNil(batch.FactUpserts), notNil(batch.FactWithdrawals)
+	batch.ServiceUpserts, batch.ServiceWithdrawals = notNil(batch.ServiceUpserts), notNil(batch.ServiceWithdrawals)
+	batch.CapabilityUpserts, batch.CapabilityWithdrawals = notNil(batch.CapabilityUpserts), notNil(batch.CapabilityWithdrawals)
+	batch.GenerationFences = notNil(batch.GenerationFences)
+	digest, err := batch.ComputedDigest()
+	batch.BatchDigest = digest
+	return batch, err
+}
+
+func notNil[R any](records []R) []R {
+	return append([]R{}, records...)
 }
 
 // resourceAnchorKey is the anchor key that no two current resources of one home
@@ -799,7 +949,9 @@ func anchorKeyOf(resource semreg.Resource) resourceAnchorKey {
 
 // publish makes the source's records in one home equal to those of the hub
 // snapshot. The subjects of its facts are there before the facts, and leave
-// after them. A refusal takes the subjects back.
+// after them. A batch that needs another subject is rehearsed first, so one that
+// the host refuses changes nothing there. When the store fails between the two, the
+// subjects are taken back.
 func (p *hostPublication) publish(owned *hostAuthority, home semreg.AssetID, wanted semreg.Snapshot) error {
 	if p.subjects == "" {
 		return p.send(owned.records, home, wanted)
@@ -824,17 +976,24 @@ func (p *hostPublication) publish(owned *hostAuthority, home semreg.AssetID, wan
 		return err
 	}
 	if len(named.Resources) != 0 || len(held.sources) != 0 {
-		if owned.subjects == nil {
-			if owned.subjects, err = p.site.OpenOwnedPublication(context.Background(), p.subjects); err != nil {
-				return err
-			}
-		}
 		// A subject no longer wanted stays until the facts that name it left.
 		needed := named
 		needed.Resources = slices.Clone(named.Resources)
 		for id, resource := range held.resources {
 			if !slices.ContainsFunc(named.Resources, func(next semreg.Resource) bool { return next.ResourceID == id }) {
 				needed.Resources = append(needed.Resources, resource)
+			}
+		}
+		_, changed, err := subjects.difference(home, needed, before)
+		if err == nil && changed {
+			err = p.rehearse(subjects, home, before, needed, wanted)
+		}
+		if err != nil {
+			return err
+		}
+		if owned.subjects == nil {
+			if owned.subjects, err = p.site.OpenOwnedPublication(context.Background(), p.subjects); err != nil {
+				return err
 			}
 		}
 		if err := subjects.send(owned.subjects, home, needed); err != nil {
