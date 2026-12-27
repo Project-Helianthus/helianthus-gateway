@@ -1,7 +1,6 @@
 package portal
 
 import (
-	"cmp"
 	"context"
 	"embed"
 	"encoding/json"
@@ -10,6 +9,7 @@ import (
 	"html/template"
 	"io/fs"
 	"log"
+	"maps"
 	"net/http"
 	"path"
 	"slices"
@@ -73,16 +73,15 @@ type Options struct {
 	MCPPath                   string
 	GatewayVersion            string
 	BuildID                   string
-	ListRegistry              func() []RegistryDevice
-	ListSemantic              func() SemanticSnapshot
-	GetBusObservability       func() any
-	ListProjections           func() []ProjectionDevice
-	GetProjection             func(address byte, plane string) (ProjectionGraph, bool)
-	SemanticPVEnabled         bool
-	SemanticStorageEnabled    bool
-	SemanticPV                func(context.Context) (ForwardedResponse, error)
-	SemanticStorage           func(context.Context) (ForwardedResponse, error)
-	Readiness                 func() RuntimeReadiness
+	// ReadInstallation reads the shared graph and the driver namespaces once.
+	// Search, stream, snapshots, comparison and the issue report read it.
+	ReadInstallation       func(context.Context) (Installation, error)
+	GetBusObservability    func() any
+	SemanticPVEnabled      bool
+	SemanticStorageEnabled bool
+	SemanticPV             func(context.Context) (ForwardedResponse, error)
+	SemanticStorage        func(context.Context) (ForwardedResponse, error)
+	Readiness              func() RuntimeReadiness
 }
 
 type RuntimeReadiness struct {
@@ -150,355 +149,38 @@ type handler struct {
 	sessions      *sessionStore
 }
 
-type RegistryDevice struct {
-	Address      int             `json:"address"`
-	Addresses    []int           `json:"addresses,omitempty"`
-	Manufacturer string          `json:"manufacturer"`
-	DeviceID     string          `json:"device_id"`
-	DisplayName  string          `json:"display_name,omitempty"`
-	Role         string          `json:"role,omitempty"`
-	SerialNumber string          `json:"serial_number,omitempty"`
-	Software     string          `json:"software_version"`
-	Hardware     string          `json:"hardware_version"`
-	Planes       []RegistryPlane `json:"planes,omitempty"`
+// Installation is one read of the shared graph and the driver namespaces.
+type Installation struct {
+	Resources []GraphResource `json:"resources"`
+	Members   []DriverMember  `json:"members"`
 }
 
-type RegistryPlane struct {
-	Name    string   `json:"name"`
-	Methods []string `json:"methods,omitempty"`
+// GraphResource is one current resource of the shared graph and its facts.
+type GraphResource struct {
+	AssetID    string      `json:"asset_id"`
+	ResourceID string      `json:"resource_id"`
+	Kind       string      `json:"kind"`
+	Facts      []GraphFact `json:"facts,omitempty"`
 }
 
-type SemanticSnapshot struct {
-	Zones               []SemanticZone        `json:"zones"`
-	DHW                 *SemanticDHW          `json:"dhw,omitempty"`
-	Energy              *SemanticEnergyTotals `json:"energy_totals,omitempty"`
-	BoilerStatus        *SemanticBoilerStatus `json:"boiler_status,omitempty"`
-	System              *SemanticSystemStatus `json:"system,omitempty"`
-	Circuits            []SemanticCircuit     `json:"circuits,omitempty"`
-	RadioDevices        []SemanticRadioDevice `json:"radio_devices,omitempty"`
-	FM5Mode             string                `json:"fm5_semantic_mode,omitempty"`
-	FM5DegradedReason   *string               `json:"fm5_semantic_degraded_reason,omitempty"`
-	FM5EvidenceRevision string                `json:"fm5_semantic_evidence_revision,omitempty"`
-	Solar               *SemanticSolarStatus  `json:"solar,omitempty"`
-	Cylinders           []SemanticCylinder    `json:"cylinders,omitempty"`
-	AdapterInfo         *SemanticAdapterInfo  `json:"adapter_info,omitempty"`
-	CapturedUTC         string                `json:"captured_utc"`
+// GraphFact is one candidate of a fact, with the source that the graph names.
+type GraphFact struct {
+	FactID       string          `json:"fact_id"`
+	Dimensions   []string        `json:"dimensions,omitempty"`
+	Value        json.RawMessage `json:"value,omitempty"`
+	Source       string          `json:"source,omitempty"`
+	Origin       string          `json:"origin,omitempty"`
+	Validity     string          `json:"validity"`
+	Availability string          `json:"availability"`
+	Freshness    string          `json:"freshness"`
 }
 
-func (snapshot SemanticSnapshot) MarshalJSON() ([]byte, error) {
-	type semanticSnapshotJSON SemanticSnapshot
-	if snapshot.FM5Mode == "" {
-		unavailable := snapshot
-		unavailable.FM5DegradedReason = nil
-		unavailable.FM5EvidenceRevision = ""
-		return json.Marshal(semanticSnapshotJSON(unavailable))
-	}
-	reason := snapshot.FM5DegradedReason
-	return json.Marshal(struct {
-		semanticSnapshotJSON
-		FM5Mode             string   `json:"fm5_semantic_mode"`
-		FM5DegradedReason   **string `json:"fm5_semantic_degraded_reason"`
-		FM5EvidenceRevision string   `json:"fm5_semantic_evidence_revision"`
-	}{
-		semanticSnapshotJSON: semanticSnapshotJSON(snapshot),
-		FM5Mode:              snapshot.FM5Mode,
-		FM5DegradedReason:    &reason,
-		FM5EvidenceRevision:  snapshot.FM5EvidenceRevision,
-	})
-}
-
-type SemanticAdapterInfo struct {
-	FirmwareVersion    string   `json:"firmware_version"`
-	FirmwareChecksum   string   `json:"firmware_checksum,omitempty"`
-	BootloaderVersion  string   `json:"bootloader_version,omitempty"`
-	BootloaderChecksum string   `json:"bootloader_checksum,omitempty"`
-	HardwareID         string   `json:"hardware_id,omitempty"`
-	HardwareConfig     string   `json:"hardware_config,omitempty"`
-	Features           byte     `json:"features"`
-	Jumpers            byte     `json:"jumpers"`
-	JumperFlags        []string `json:"jumper_flags,omitempty"`
-	IsWiFi             bool     `json:"is_wifi"`
-	IsEthernet         bool     `json:"is_ethernet"`
-	TemperatureC       *float64 `json:"temperature_c,omitempty"`
-	SupplyVoltageMV    *int     `json:"supply_voltage_mv,omitempty"`
-	BusVoltageMaxDV    *int     `json:"bus_voltage_max_dv,omitempty"`
-	BusVoltageMinDV    *int     `json:"bus_voltage_min_dv,omitempty"`
-	ResetCause         *string  `json:"reset_cause,omitempty"`
-	ResetCauseCode     *int     `json:"reset_cause_code,omitempty"`
-	RestartCount       *int     `json:"restart_count,omitempty"`
-	WiFiRSSIDBm        *int     `json:"wifi_rssi_dbm,omitempty"`
-	LastIdentityQuery  string   `json:"last_identity_query,omitempty"`
-	LastTelemetryQuery string   `json:"last_telemetry_query,omitempty"`
-	VersionResponseLen int      `json:"version_response_len"`
-	InfoSupported      bool     `json:"info_supported"`
-}
-
-type SemanticZoneState struct {
-	CurrentTempC       *float64 `json:"current_temp_c,omitempty"`
-	CurrentHumidityPct *float64 `json:"current_humidity_pct,omitempty"`
-	HvacAction         string   `json:"hvac_action,omitempty"`
-	SpecialFunction    string   `json:"zone_special_function_mode,omitempty"`
-	HeatingDemandPct   *float64 `json:"heating_demand_pct,omitempty"`
-	ValvePositionPct   *float64 `json:"zone_valve_position,omitempty"`
-}
-
-type SemanticZoneConfig struct {
-	OperatingMode              string   `json:"operating_mode,omitempty"`
-	OperationModeChangeable    *bool    `json:"operation_mode_changeable,omitempty"`
-	SourceLabel                *string  `json:"source_label,omitempty"`
-	Preset                     string   `json:"preset,omitempty"`
-	TargetTempC                *float64 `json:"target_temp_c,omitempty"`
-	AllowedModes               []string `json:"allowed_modes,omitempty"`
-	CircuitType                string   `json:"circuit_type,omitempty"`
-	AssociatedCircuit          *int     `json:"associated_circuit,omitempty"`
-	RoomTemperatureZoneMapping *int     `json:"room_temperature_zone_mapping,omitempty"`
-}
-
-type SemanticZone struct {
-	ID     string             `json:"id"`
-	Name   string             `json:"name"`
-	State  SemanticZoneState  `json:"state"`
-	Config SemanticZoneConfig `json:"config"`
-}
-
-type SemanticDhwState struct {
-	CurrentTempC     *float64 `json:"dhw_temperature,omitempty"`
-	OverrunActive    *bool    `json:"overrun_active,omitempty"`
-	SpecialFunction  string   `json:"dhw_special_function_mode,omitempty"`
-	HeatingDemandPct *float64 `json:"heating_demand_pct,omitempty"`
-}
-
-type SemanticDhwConfig struct {
-	OperatingMode           string   `json:"dhw_operating_mode,omitempty"`
-	OperationModeChangeable *bool    `json:"operation_mode_changeable,omitempty"`
-	Preset                  string   `json:"preset,omitempty"`
-	TargetTempC             *float64 `json:"dhw_temperature_setpoint,omitempty"`
-}
-
-type SemanticDHW struct {
-	State  SemanticDhwState  `json:"state"`
-	Config SemanticDhwConfig `json:"config"`
-}
-
-type SemanticEnergyTotals struct {
-	Gas      SemanticEnergyChannel `json:"gas"`
-	Electric SemanticEnergyChannel `json:"electric"`
-	Solar    SemanticEnergyChannel `json:"solar"`
-}
-
-type SemanticEnergyChannel struct {
-	DHW     SemanticEnergySeries `json:"dhw"`
-	Climate SemanticEnergySeries `json:"climate"`
-}
-
-type SemanticEnergySeries struct {
-	Today       float64                   `json:"today"`
-	Yearly      []float64                 `json:"yearly,omitempty"`
-	Monthly     []float64                 `json:"monthly,omitempty"`
-	TodayMeta   SemanticEnergyPointMeta   `json:"today_meta"`
-	YearlyMeta  []SemanticEnergyPointMeta `json:"yearly_meta,omitempty"`
-	MonthlyMeta []SemanticEnergyPointMeta `json:"monthly_meta,omitempty"`
-}
-
-type SemanticEnergyPointMeta struct {
-	FreshnessState  string  `json:"freshness_state"`
-	Provenance      string  `json:"provenance"`
-	LastObservedUTC string  `json:"last_observed_utc,omitempty"`
-	AgeSeconds      float64 `json:"age_seconds,omitempty"`
-	Stale           bool    `json:"stale"`
-}
-
-type SemanticBoilerState struct {
-	FlowTemperatureC         *float64 `json:"flow_temperature,omitempty"`
-	ReturnTemperatureC       *float64 `json:"return_temperature_c,omitempty"`
-	CentralHeatingPumpActive *bool    `json:"central_heating_pump_active,omitempty"`
-	WaterPressureBar         *float64 `json:"water_pressure,omitempty"`
-	ExternalPumpActive       *bool    `json:"external_pump_active,omitempty"`
-	CirculationPumpActive    *bool    `json:"circulation_pump_active,omitempty"`
-	GasValveActive           *bool    `json:"gas_valve_active,omitempty"`
-	FlameActive              *bool    `json:"flame_active,omitempty"`
-	DiverterValvePositionPct *float64 `json:"diverter_valve_position,omitempty"`
-	FanSpeedRpm              *int     `json:"fan_speed,omitempty"`
-	TargetFanSpeedRpm        *int     `json:"fan_speed_setpoint,omitempty"`
-	IonisationVoltageUa      *float64 `json:"flame_ionization_current,omitempty"`
-	DhwWaterFlowLpm          *float64 `json:"dhw_water_flow_rate,omitempty"`
-	DhwDemandActive          *bool    `json:"dhw_demand_active,omitempty"`
-	HeatingSwitchActive      *bool    `json:"heating_switch_active,omitempty"`
-	StorageLoadPumpPct       *float64 `json:"storage_loading_pump_level,omitempty"`
-	ModulationPct            *float64 `json:"modulation_setpoint,omitempty"`
-	PrimaryCircuitFlowLpm    *float64 `json:"primary_circuit_flow_rate,omitempty"`
-	FlowTempDesiredC         *float64 `json:"flow_temperature_setpoint,omitempty"`
-	DhwTempDesiredC          *float64 `json:"dhw_temperature_setpoint,omitempty"`
-	StateNumber              *int     `json:"boiler_state_code,omitempty"`
-	DhwTemperatureC          *float64 `json:"dhw_temperature_c,omitempty"`
-	DhwTargetTemperatureC    *float64 `json:"dhw_target_temperature_c,omitempty"`
-}
-
-type SemanticBoilerConfig struct {
-	DhwOperatingMode *string  `json:"dhw_operating_mode,omitempty"`
-	FlowsetHcMaxC    *float64 `json:"maximum_heating_flow_temperature_setpoint,omitempty"`
-	FlowsetHwcMaxC   *float64 `json:"maximum_dhw_flow_temperature_setpoint,omitempty"`
-	PartloadHcKW     *float64 `json:"heating_partial_load_power,omitempty"`
-	PartloadHwcKW    *float64 `json:"dhw_partial_load_power,omitempty"`
-}
-
-type SemanticBoilerDiagnostics struct {
-	HeatingStatusRaw         *int     `json:"heating_status_raw,omitempty"`
-	DhwStatusRaw             *int     `json:"dhw_status_raw,omitempty"`
-	CentralHeatingHours      *float64 `json:"central_heating_operating_time,omitempty"`
-	DhwHours                 *float64 `json:"dhw_operating_time,omitempty"`
-	CentralHeatingStarts     *int     `json:"central_heating_start_count,omitempty"`
-	DhwStarts                *int     `json:"dhw_start_count,omitempty"`
-	PumpHours                *float64 `json:"pump_operating_time,omitempty"`
-	FanHours                 *float64 `json:"fan_operating_time,omitempty"`
-	DeactivationsIFC         *int     `json:"fire_control_deactivation_count,omitempty"`
-	DeactivationsTemplimiter *int     `json:"temperature_limiter_deactivation_count,omitempty"`
-}
-
-type SemanticBoilerStatus struct {
-	State       SemanticBoilerState       `json:"state"`
-	Config      SemanticBoilerConfig      `json:"config"`
-	Diagnostics SemanticBoilerDiagnostics `json:"diagnostics"`
-}
-
-type SemanticSystemState struct {
-	SystemOff                    *bool    `json:"system_off,omitempty"`
-	SystemWaterPressure          *float64 `json:"water_pressure,omitempty"`
-	SystemFlowTemperature        *float64 `json:"flow_temperature,omitempty"`
-	OutdoorTemperature           *float64 `json:"outdoor_temperature,omitempty"`
-	OutdoorTemperatureAvg24h     *float64 `json:"outdoor_temperature_daily_average,omitempty"`
-	MaintenanceDue               *bool    `json:"maintenance_active,omitempty"`
-	HwcCylinderTemperatureTop    *float64 `json:"dhw_cylinder_top_temperature,omitempty"`
-	HwcCylinderTemperatureBottom *float64 `json:"dhw_cylinder_bottom_temperature,omitempty"`
-}
-
-type SemanticSystemConfig struct {
-	AdaptiveHeatingCurve         *bool    `json:"adaptive_heating_curve_enabled,omitempty"`
-	AlternativePoint             *float64 `json:"heating_outdoor_alternative_temperature_limit,omitempty"`
-	HeatingCircuitBivalencePoint *float64 `json:"heating_outdoor_bivalence_temperature_limit,omitempty"`
-	DhwBivalencePoint            *float64 `json:"dhw_outdoor_bivalence_temperature_limit,omitempty"`
-	HcEmergencyTemperature       *float64 `json:"heating_flow_temperature_setpoint_maximum_at_heat_pump_fault,omitempty"`
-	HwcMaxFlowTempDesired        *float64 `json:"dhw_flow_temperature_setpoint_maximum,omitempty"`
-	MaxRoomHumidity              *int     `json:"room_humidity_limit_maximum,omitempty"`
-}
-
-type SemanticSystemProperties struct {
-	SystemScheme            *int `json:"hydraulic_scheme_code,omitempty"`
-	ModuleConfigurationVR71 *int `json:"functional_module_configuration_code,omitempty"`
-}
-
-type SemanticSystemStatus struct {
-	State         SemanticSystemState      `json:"state"`
-	Config        SemanticSystemConfig     `json:"config"`
-	Properties    SemanticSystemProperties `json:"properties"`
-	GatewayBrand  *string                  `json:"gateway_brand,omitempty"`
-	GatewayVendor *string                  `json:"gateway_vendor,omitempty"`
-}
-
-type SemanticCircuitState struct {
-	PumpActive       *bool    `json:"circuit_pump_unknown_8,omitempty"`
-	MixerPositionPct *float64 `json:"circuit_mixer_position,omitempty"`
-	FlowTemperatureC *float64 `json:"circuit_flow_temperature,omitempty"`
-	FlowSetpointC    *float64 `json:"circuit_flow_temperature_setpoint,omitempty"`
-	CalcFlowTempC    *float64 `json:"calc_flow_temp_c,omitempty"`
-	CircuitState     string   `json:"circuit_state,omitempty"`
-	Humidity         *float64 `json:"circuit_room_humidity,omitempty"`
-	DewPoint         *float64 `json:"circuit_dew_point_temperature,omitempty"`
-	PumpHours        *float64 `json:"circuit_pump_operating_time_total,omitempty"`
-	PumpStarts       *int     `json:"circuit_pump_start_count_total,omitempty"`
-}
-
-type SemanticCircuitConfig struct {
-	HeatingCurve        *float64 `json:"circuit_heating_curve_factor,omitempty"`
-	FlowTempMaxC        *float64 `json:"heating_circuit_flow_temperature_setpoint_maximum,omitempty"`
-	FlowTempMinC        *float64 `json:"circuit_flow_temperature_setpoint_minimum,omitempty"`
-	SummerLimitC        *float64 `json:"heating_circuit_outdoor_temperature_limit_maximum,omitempty"`
-	SpecialFunctionMode *int     `json:"circuit_special_function_mode,omitempty"`
-	RoomTempControl     string   `json:"circuit_room_temperature_influence_mode,omitempty"`
-	CoolingEnabled      *bool    `json:"circuit_cooling_enabled,omitempty"`
-}
-
-type SemanticManagingDevice struct {
-	Role     string  `json:"role"`
-	DeviceID *string `json:"device_id,omitempty"`
-	Address  *int    `json:"address,omitempty"`
-}
-
-type SemanticCircuit struct {
-	Index          int                    `json:"index"`
-	CircuitType    string                 `json:"circuit_type,omitempty"`
-	HasMixer       bool                   `json:"has_mixer"`
-	State          SemanticCircuitState   `json:"state"`
-	Config         SemanticCircuitConfig  `json:"config"`
-	ManagingDevice SemanticManagingDevice `json:"managing_device"`
-}
-
-type SemanticRadioDevice struct {
-	Group                int      `json:"group"`
-	Instance             int      `json:"instance"`
-	SlotMode             string   `json:"slot_mode,omitempty"`
-	DeviceConnected      *bool    `json:"device_connected,omitempty"`
-	DeviceClassAddress   *int     `json:"device_class_address,omitempty"`
-	DeviceModel          string   `json:"device_model,omitempty"`
-	FirmwareVersion      *string  `json:"firmware_version,omitempty"`
-	HardwareIdentifier   *int     `json:"hardware_identifier,omitempty"`
-	RemoteControlAddress *int     `json:"remote_control_address,omitempty"`
-	DevicePaired         *bool    `json:"device_paired,omitempty"`
-	ReceptionStrength    *int     `json:"reception_strength,omitempty"`
-	ZoneAssignment       *int     `json:"zone_assignment,omitempty"`
-	RoomTemperatureC     *float64 `json:"room_temperature_c,omitempty"`
-	RoomHumidityPct      *float64 `json:"room_humidity_pct,omitempty"`
-}
-
-type SemanticSolarStatus struct {
-	CollectorTemperatureC *float64 `json:"collector_temperature_c,omitempty"`
-	ReturnTemperatureC    *float64 `json:"return_temperature_c,omitempty"`
-	PumpActive            *bool    `json:"pump_active,omitempty"`
-	CurrentYield          *float64 `json:"current_yield,omitempty"`
-	PumpHours             *float64 `json:"pump_hours,omitempty"`
-	SolarEnabled          *bool    `json:"solar_enabled,omitempty"`
-	FunctionMode          *bool    `json:"function_mode,omitempty"`
-}
-
-type SemanticCylinder struct {
-	Index             int      `json:"index"`
-	TemperatureC      *float64 `json:"temperature_c,omitempty"`
-	MaxSetpointC      *float64 `json:"max_setpoint_c,omitempty"`
-	ChargeHysteresisC *float64 `json:"charge_hysteresis_c,omitempty"`
-	ChargeOffsetC     *float64 `json:"charge_offset_c,omitempty"`
-}
-
-type ProjectionDevice struct {
-	Address      byte                `json:"address"`
-	DeviceID     string              `json:"device_id,omitempty"`
-	DisplayName  string              `json:"display_name,omitempty"`
-	Manufacturer string              `json:"manufacturer,omitempty"`
-	Projections  []ProjectionSummary `json:"projections"`
-}
-
-type ProjectionSummary struct {
-	Plane     string `json:"plane"`
-	NodeCount int    `json:"node_count"`
-	EdgeCount int    `json:"edge_count"`
-}
-
-type ProjectionGraph struct {
-	Address byte             `json:"address"`
-	Plane   string           `json:"plane"`
-	Nodes   []ProjectionNode `json:"nodes"`
-	Edges   []ProjectionEdge `json:"edges"`
-}
-
-type ProjectionNode struct {
-	ID            string `json:"id"`
-	Path          string `json:"path"`
-	CanonicalPath string `json:"canonical_path"`
-}
-
-type ProjectionEdge struct {
-	ID   string `json:"id"`
-	From string `json:"from"`
-	To   string `json:"to"`
+// DriverMember is one readable attribute of a driver namespace.
+type DriverMember struct {
+	Driver   string `json:"driver"`
+	Instance string `json:"instance"`
+	Name     string `json:"name"`
+	Value    any    `json:"value"`
 }
 
 type SearchResult struct {
@@ -1072,15 +754,15 @@ func (h *handler) handleAPI(w http.ResponseWriter, r *http.Request, path string)
 			return
 		}
 		base := urls.base
-		streamEnabled := h.opts.ListRegistry != nil || h.opts.ListSemantic != nil || h.opts.ListProjections != nil
+		streamEnabled := h.opts.ReadInstallation != nil
 		writeJSON(w, http.StatusOK, map[string]any{
 			"portal_read": h.portalRead(base),
 			"capabilities": map[string]bool{
-				"registry":          h.opts.ListRegistry != nil,
-				"semantic":          h.opts.ListSemantic != nil,
+				"registry":          streamEnabled,
+				"semantic":          streamEnabled,
 				"bus_observability": h.opts.GetBusObservability != nil,
-				"projection":        h.opts.ListProjections != nil && h.opts.GetProjection != nil,
-				"search":            h.opts.ListRegistry != nil || h.opts.ListSemantic != nil || h.opts.ListProjections != nil,
+				"projection":        streamEnabled,
+				"search":            streamEnabled,
 				"stream":            streamEnabled,
 				"timeline":          streamEnabled,
 				"provenance":        streamEnabled,
@@ -1123,16 +805,8 @@ func (h *handler) handleAPI(w http.ResponseWriter, r *http.Request, path string)
 			},
 			"ui_version": "m0",
 		})
-	case "registry/devices":
-		h.handleRegistryDevices(w, r)
-	case "semantic/snapshot":
-		h.handleSemanticSnapshot(w)
 	case "bus/observability":
 		h.handleBusObservability(w)
-	case "projection/devices":
-		h.handleProjectionDevices(w, r)
-	case "projection/graph":
-		h.handleProjectionGraph(w, r)
 	case "search":
 		h.handleSearch(w, r)
 	case "stream":
@@ -1257,18 +931,10 @@ func classifyRoute(path string) string {
 		return "api.health"
 	case strings.HasPrefix(path, "/api/v1/bootstrap"):
 		return "api.bootstrap"
-	case strings.HasPrefix(path, "/api/v1/registry/devices"):
-		return "api.registry.devices"
-	case strings.HasPrefix(path, "/api/v1/semantic/snapshot"):
-		return "api.semantic.snapshot"
 	case strings.HasPrefix(path, "/api/v1/semantic/pv/current"):
 		return "api.semantic.pv.current"
 	case strings.HasPrefix(path, "/api/v1/bus/observability"):
 		return "api.bus.observability"
-	case strings.HasPrefix(path, "/api/v1/projection/devices"):
-		return "api.projection.devices"
-	case strings.HasPrefix(path, "/api/v1/projection/graph"):
-		return "api.projection.graph"
 	case strings.HasPrefix(path, "/api/v1/search"):
 		return "api.search"
 	case strings.HasPrefix(path, "/api/v1/stream"):
@@ -1343,45 +1009,6 @@ func applyAssetETag(w http.ResponseWriter, r *http.Request, assetPath string) bo
 	return false
 }
 
-func (h *handler) handleRegistryDevices(w http.ResponseWriter, r *http.Request) {
-	if h.opts.ListRegistry == nil {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"count": 0,
-			"items": []RegistryDevice{},
-		})
-		return
-	}
-
-	devices := h.opts.ListRegistry()
-	needle := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("q")))
-	limit := parseQueryLimit(r.URL.Query().Get("limit"), 200)
-	if limit < 0 {
-		limit = 0
-	}
-
-	filtered := make([]RegistryDevice, 0, len(devices))
-	for _, device := range devices {
-		if needle != "" && !matchesDeviceFilter(device, needle) {
-			continue
-		}
-		filtered = append(filtered, device)
-	}
-
-	slices.SortFunc(filtered, func(a, b RegistryDevice) int {
-		return cmp.Compare(int(a.Address), int(b.Address))
-	})
-
-	total := len(filtered)
-	if limit > 0 && len(filtered) > limit {
-		filtered = filtered[:limit]
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"count": total,
-		"items": filtered,
-	})
-}
-
 func parseQueryLimit(raw string, fallback int) int {
 	if strings.TrimSpace(raw) == "" {
 		return fallback
@@ -1400,53 +1027,6 @@ func parseQueryLimit(raw string, fallback int) int {
 	}
 }
 
-func matchesDeviceFilter(device RegistryDevice, needle string) bool {
-	if needle == "" {
-		return true
-	}
-	candidate := strings.ToLower(strings.Join([]string{
-		device.Manufacturer,
-		device.DeviceID,
-		device.DisplayName,
-		device.Role,
-		device.SerialNumber,
-		device.Software,
-		device.Hardware,
-	}, " "))
-	if strings.Contains(candidate, needle) {
-		return true
-	}
-	for _, plane := range device.Planes {
-		if strings.Contains(strings.ToLower(plane.Name), needle) {
-			return true
-		}
-		for _, method := range plane.Methods {
-			if strings.Contains(strings.ToLower(method), needle) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func (h *handler) handleSemanticSnapshot(w http.ResponseWriter) {
-	if h.opts.ListSemantic == nil {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"zones":        []SemanticZone{},
-			"captured_utc": time.Now().UTC().Format(time.RFC3339),
-		})
-		return
-	}
-	snapshot := h.opts.ListSemantic()
-	if strings.TrimSpace(snapshot.CapturedUTC) == "" {
-		snapshot.CapturedUTC = time.Now().UTC().Format(time.RFC3339)
-	}
-	if snapshot.Zones == nil {
-		snapshot.Zones = []SemanticZone{}
-	}
-	writeJSON(w, http.StatusOK, snapshot)
-}
-
 func (h *handler) handleBusObservability(w http.ResponseWriter) {
 	if h.opts.GetBusObservability == nil {
 		http.Error(w, "bus observability unavailable", http.StatusServiceUnavailable)
@@ -1460,379 +1040,23 @@ func (h *handler) handleBusObservability(w http.ResponseWriter) {
 	writeJSON(w, http.StatusOK, payload)
 }
 
-func (h *handler) handleProjectionDevices(w http.ResponseWriter, r *http.Request) {
-	if h.opts.ListProjections == nil {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"count": 0,
-			"items": []ProjectionDevice{},
-		})
-		return
-	}
-	items := h.opts.ListProjections()
-	needle := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("q")))
-	limit := parseQueryLimit(r.URL.Query().Get("limit"), 200)
-
-	filtered := make([]ProjectionDevice, 0, len(items))
-	for _, item := range items {
-		if needle != "" && !matchesProjectionFilter(item, needle) {
-			continue
-		}
-		filtered = append(filtered, item)
-	}
-	slices.SortFunc(filtered, func(a, b ProjectionDevice) int {
-		return cmp.Compare(int(a.Address), int(b.Address))
-	})
-
-	total := len(filtered)
-	if limit > 0 && len(filtered) > limit {
-		filtered = filtered[:limit]
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"count": total,
-		"items": filtered,
-	})
-}
-
-func (h *handler) handleProjectionGraph(w http.ResponseWriter, r *http.Request) {
-	if h.opts.GetProjection == nil {
-		http.NotFound(w, r)
-		return
-	}
-	address, err := parseQueryAddress(r.URL.Query().Get("address"))
-	if err != nil {
-		http.Error(w, "invalid address", http.StatusBadRequest)
-		return
-	}
-	plane := strings.TrimSpace(r.URL.Query().Get("plane"))
-	if plane == "" {
-		http.Error(w, "missing plane", http.StatusBadRequest)
-		return
-	}
-	graph, ok := h.opts.GetProjection(address, plane)
-	if !ok {
-		http.NotFound(w, r)
-		return
-	}
-	writeJSON(w, http.StatusOK, graph)
-}
-
-func parseQueryAddress(raw string) (byte, error) {
-	parsed, err := strconv.ParseUint(strings.TrimSpace(raw), 0, 8)
-	if err != nil {
-		return 0, err
-	}
-	return byte(parsed), nil
-}
-
-func matchesProjectionFilter(item ProjectionDevice, needle string) bool {
-	text := strings.ToLower(strings.Join([]string{
-		item.DeviceID,
-		item.DisplayName,
-		item.Manufacturer,
-	}, " "))
-	if strings.Contains(text, needle) {
-		return true
-	}
-	for _, projection := range item.Projections {
-		if strings.Contains(strings.ToLower(projection.Plane), needle) {
-			return true
-		}
-	}
-	return false
-}
-
 func (h *handler) handleSearch(w http.ResponseWriter, r *http.Request) {
 	needle := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("q")))
 	limit := parseQueryLimit(r.URL.Query().Get("limit"), 25)
-	if needle == "" {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"query": needle,
-			"count": 0,
-			"items": []SearchResult{},
-		})
-		return
-	}
-
-	results := make([]SearchResult, 0, limit)
-	appendResult := func(item SearchResult) {
-		if limit > 0 && len(results) >= limit {
+	results := []SearchResult{}
+	if needle != "" && h.opts.ReadInstallation != nil {
+		installation, err := h.readInstallation(r.Context())
+		if err != nil {
+			http.Error(w, "search unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		results = append(results, item)
+		results = searchInstallation(installation, needle, limit)
 	}
-
-	if h.opts.ListRegistry != nil {
-		devices := h.opts.ListRegistry()
-		slices.SortFunc(devices, func(a, b RegistryDevice) int {
-			return cmp.Compare(int(a.Address), int(b.Address))
-		})
-		for _, device := range devices {
-			label := strings.TrimSpace(strings.Join([]string{device.Manufacturer, device.DeviceID}, " "))
-			if strings.Contains(strings.ToLower(strings.Join([]string{
-				device.Manufacturer,
-				device.DeviceID,
-				device.SerialNumber,
-				device.Software,
-				device.Hardware,
-			}, " ")), needle) {
-				address := device.Address
-				appendResult(SearchResult{
-					Layer:    "registry",
-					Kind:     "device",
-					ID:       fmt.Sprintf("reg:%02x", device.Address),
-					Title:    strings.TrimSpace(label),
-					Subtitle: fmt.Sprintf("addr=0x%02x", device.Address),
-					Address:  &address,
-				})
-			}
-			for _, plane := range device.Planes {
-				if strings.Contains(strings.ToLower(plane.Name), needle) {
-					address := device.Address
-					appendResult(SearchResult{
-						Layer:    "registry",
-						Kind:     "plane",
-						ID:       fmt.Sprintf("reg:%02x:%s", device.Address, strings.ToLower(plane.Name)),
-						Title:    fmt.Sprintf("%s plane", plane.Name),
-						Subtitle: fmt.Sprintf("addr=0x%02x", device.Address),
-						Address:  &address,
-					})
-				}
-				for _, method := range plane.Methods {
-					if strings.Contains(strings.ToLower(method), needle) {
-						address := device.Address
-						appendResult(SearchResult{
-							Layer:    "registry",
-							Kind:     "method",
-							ID:       fmt.Sprintf("reg:%02x:%s:%s", device.Address, strings.ToLower(plane.Name), strings.ToLower(method)),
-							Title:    method,
-							Subtitle: fmt.Sprintf("%s plane addr=0x%02x", plane.Name, device.Address),
-							Address:  &address,
-						})
-					}
-				}
-			}
-		}
-	}
-
-	if h.opts.ListSemantic != nil {
-		snapshot := h.opts.ListSemantic()
-		for _, zone := range snapshot.Zones {
-			if strings.Contains(strings.ToLower(strings.Join([]string{
-				zone.ID,
-				zone.Name,
-				zone.Config.OperatingMode,
-				zone.Config.Preset,
-			}, " ")), needle) {
-				appendResult(SearchResult{
-					Layer:    "semantic",
-					Kind:     "zone",
-					ID:       zone.ID,
-					Title:    zone.Name,
-					Subtitle: strings.TrimSpace(strings.Join([]string{zone.Config.OperatingMode, zone.Config.Preset}, " / ")),
-				})
-			}
-		}
-		if snapshot.DHW != nil && strings.Contains(strings.ToLower(strings.Join([]string{
-			"dhw",
-			"domestic hot water",
-			snapshot.DHW.Config.OperatingMode,
-			snapshot.DHW.Config.Preset,
-		}, " ")), needle) {
-			appendResult(SearchResult{
-				Layer:    "semantic",
-				Kind:     "dhw",
-				ID:       "dhw",
-				Title:    "Domestic Hot Water",
-				Subtitle: strings.TrimSpace(strings.Join([]string{snapshot.DHW.Config.OperatingMode, snapshot.DHW.Config.Preset}, " / ")),
-			})
-		}
-		if snapshot.Energy != nil && semanticSearchMatch(needle, "energy", "gas", "electric", "solar", "dhw", "climate") {
-			appendResult(SearchResult{
-				Layer:    "semantic",
-				Kind:     "energy",
-				ID:       "energy",
-				Title:    "Energy Totals",
-				Subtitle: "gas / electric / solar",
-			})
-		}
-		if snapshot.BoilerStatus != nil && semanticSearchMatch(needle, "boiler", derefString(snapshot.BoilerStatus.Config.DhwOperatingMode)) {
-			appendResult(SearchResult{
-				Layer:    "semantic",
-				Kind:     "boiler",
-				ID:       "boiler",
-				Title:    "Boiler",
-				Subtitle: strings.TrimSpace(strings.Join([]string{"dhw_mode=" + defaultText(derefString(snapshot.BoilerStatus.Config.DhwOperatingMode), "n/a")}, "")),
-			})
-		}
-		if snapshot.System != nil && semanticSearchMatch(needle, "system", semanticIntString(snapshot.System.Properties.SystemScheme), semanticIntString(snapshot.System.Properties.ModuleConfigurationVR71)) {
-			appendResult(SearchResult{
-				Layer:    "semantic",
-				Kind:     "system",
-				ID:       "system",
-				Title:    "System",
-				Subtitle: fmt.Sprintf("scheme=%s", defaultText(semanticIntString(snapshot.System.Properties.SystemScheme), "n/a")),
-			})
-		}
-		for _, circuit := range snapshot.Circuits {
-			if !semanticSearchMatch(needle, "circuit", semanticInt(circuit.Index), circuit.CircuitType, circuit.State.CircuitState, circuit.Config.RoomTempControl) {
-				continue
-			}
-			appendResult(SearchResult{
-				Layer:    "semantic",
-				Kind:     "circuit",
-				ID:       fmt.Sprintf("circuit:%d", circuit.Index),
-				Title:    fmt.Sprintf("Circuit %d", circuit.Index),
-				Subtitle: strings.TrimSpace(strings.Join([]string{circuit.CircuitType, circuit.State.CircuitState}, " / ")),
-			})
-		}
-		for _, device := range snapshot.RadioDevices {
-			fields := []string{
-				"radio",
-				device.DeviceModel,
-				device.SlotMode,
-				semanticIntString(device.ZoneAssignment),
-				derefString(device.FirmwareVersion),
-			}
-			if !semanticSearchMatch(needle, fields...) {
-				continue
-			}
-			title := strings.TrimSpace(device.DeviceModel)
-			if title == "" {
-				title = fmt.Sprintf("Radio %d/%d", device.Group, device.Instance)
-			} else {
-				title = "Radio " + title
-			}
-			appendResult(SearchResult{
-				Layer:    "semantic",
-				Kind:     "radio",
-				ID:       fmt.Sprintf("radio:%d:%d", device.Group, device.Instance),
-				Title:    title,
-				Subtitle: fmt.Sprintf("slot=%s zone=%s", defaultText(device.SlotMode, "n/a"), defaultText(semanticIntString(device.ZoneAssignment), "n/a")),
-			})
-		}
-		if semanticSearchMatch(needle, "fm5", snapshot.FM5Mode) {
-			appendResult(SearchResult{
-				Layer:    "semantic",
-				Kind:     "fm5",
-				ID:       "fm5",
-				Title:    "FM5",
-				Subtitle: defaultText(snapshot.FM5Mode, "n/a"),
-			})
-		}
-		if snapshot.Solar != nil && semanticSearchMatch(needle, "solar", semanticBoolString(snapshot.Solar.SolarEnabled), semanticBoolString(snapshot.Solar.PumpActive)) {
-			appendResult(SearchResult{
-				Layer:    "semantic",
-				Kind:     "solar",
-				ID:       "solar",
-				Title:    "Solar",
-				Subtitle: fmt.Sprintf("collector=%s", defaultText(semanticFloatString(snapshot.Solar.CollectorTemperatureC, 1), "n/a")),
-			})
-		}
-		for _, cylinder := range snapshot.Cylinders {
-			if !semanticSearchMatch(needle, "cylinder", semanticInt(cylinder.Index)) {
-				continue
-			}
-			appendResult(SearchResult{
-				Layer:    "semantic",
-				Kind:     "cylinder",
-				ID:       fmt.Sprintf("cylinder:%d", cylinder.Index),
-				Title:    fmt.Sprintf("Cylinder %d", cylinder.Index),
-				Subtitle: fmt.Sprintf("temp=%s", defaultText(semanticFloatString(cylinder.TemperatureC, 1), "n/a")),
-			})
-		}
-	}
-
-	if h.opts.ListProjections != nil {
-		items := h.opts.ListProjections()
-		slices.SortFunc(items, func(a, b ProjectionDevice) int {
-			return cmp.Compare(int(a.Address), int(b.Address))
-		})
-		for _, item := range items {
-			if strings.Contains(strings.ToLower(strings.Join([]string{
-				item.DeviceID,
-				item.DisplayName,
-				item.Manufacturer,
-			}, " ")), needle) {
-				title := strings.TrimSpace(item.DisplayName)
-				if title == "" {
-					title = strings.TrimSpace(item.DeviceID)
-				}
-				if title == "" {
-					title = fmt.Sprintf("Projection Device 0x%02x", item.Address)
-				}
-				projAddr := int(item.Address)
-				appendResult(SearchResult{
-					Layer:    "projection",
-					Kind:     "device",
-					ID:       fmt.Sprintf("proj:%02x", item.Address),
-					Title:    title,
-					Subtitle: fmt.Sprintf("addr=0x%02x", item.Address),
-					Address:  &projAddr,
-				})
-			}
-			for _, projection := range item.Projections {
-				if strings.Contains(strings.ToLower(projection.Plane), needle) {
-					planeAddr := int(item.Address)
-					appendResult(SearchResult{
-						Layer:    "projection",
-						Kind:     "plane",
-						ID:       fmt.Sprintf("proj:%02x:%s", item.Address, strings.ToLower(projection.Plane)),
-						Title:    projection.Plane,
-						Subtitle: fmt.Sprintf("addr=0x%02x nodes=%d edges=%d", item.Address, projection.NodeCount, projection.EdgeCount),
-						Address:  &planeAddr,
-					})
-				}
-			}
-		}
-	}
-
 	writeJSON(w, http.StatusOK, map[string]any{
 		"query": needle,
 		"count": len(results),
 		"items": results,
 	})
-}
-
-func semanticSearchMatch(needle string, fields ...string) bool {
-	if needle == "" {
-		return false
-	}
-	return strings.Contains(strings.ToLower(strings.Join(fields, " ")), needle)
-}
-
-func semanticInt(value int) string {
-	return strconv.Itoa(value)
-}
-
-func semanticIntString(value *int) string {
-	if value == nil {
-		return ""
-	}
-	return strconv.Itoa(*value)
-}
-
-func semanticFloatString(value *float64, digits int) string {
-	if value == nil {
-		return ""
-	}
-	return strconv.FormatFloat(*value, 'f', digits, 64)
-}
-
-func semanticBoolString(value *bool) string {
-	if value == nil {
-		return ""
-	}
-	if *value {
-		return "true"
-	}
-	return "false"
-}
-
-func derefString(value *string) string {
-	if value == nil {
-		return ""
-	}
-	return *value
 }
 
 func (h *handler) handleTimelineEvents(w http.ResponseWriter, r *http.Request) {
@@ -1933,12 +1157,17 @@ func (h *handler) handleSnapshotsCapture(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "snapshot store unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if h.opts.ListRegistry == nil && h.opts.ListSemantic == nil && h.opts.ListProjections == nil {
+	if h.opts.ReadInstallation == nil {
+		http.Error(w, "snapshot capture unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	installation, err := h.readInstallation(r.Context())
+	if err != nil {
 		http.Error(w, "snapshot capture unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	label := strings.TrimSpace(r.URL.Query().Get("label"))
-	snapshot := h.snapshots.capture(label, h.buildSnapshotPayload())
+	snapshot := h.snapshots.capture(label, h.buildSnapshotPayload(installation))
 	maxSnapshots, count := h.snapshots.config()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"snapshot":      snapshot,
@@ -2114,7 +1343,7 @@ func (h *handler) buildIssueDraft(r *http.Request) IssueDraft {
 	controller := defaultText(query.Get("controller"), "unknown-controller")
 	device := defaultText(query.Get("device"), "unknown-device")
 
-	evidence := h.collectIssueEvidence()
+	evidence := h.collectIssueEvidence(r.Context())
 	prettyEvidence, _ := json.MarshalIndent(evidence, "", "  ")
 	markdown := strings.Join([]string{
 		"# " + title,
@@ -2159,7 +1388,7 @@ func (h *handler) buildIssueDraft(r *http.Request) IssueDraft {
 	}
 }
 
-func (h *handler) collectIssueEvidence() map[string]any {
+func (h *handler) collectIssueEvidence(ctx context.Context) map[string]any {
 	evidence := map[string]any{
 		"captured_at": time.Now().UTC().Format(time.RFC3339Nano),
 	}
@@ -2175,8 +1404,10 @@ func (h *handler) collectIssueEvidence() map[string]any {
 		}
 		evidence["provenance"] = provenance
 	}
-	if h.opts.ListRegistry != nil {
-		evidence["registry_devices"] = h.opts.ListRegistry()
+	if h.opts.ReadInstallation != nil {
+		if installation, err := h.readInstallation(ctx); err == nil {
+			evidence["registry_devices"] = installationDevices(installation)
+		}
 	}
 	return evidence
 }
@@ -2312,27 +1543,20 @@ func flattenValue(path string, value any, out map[string]string) {
 	}
 }
 
-func (h *handler) buildSnapshotPayload() map[string]any {
+func (h *handler) buildSnapshotPayload(installation Installation) map[string]any {
+	devices := installationDevices(installation)
+	projections := installationProjections(installation)
 	payload := map[string]any{
 		"captured_at": time.Now().UTC().Format(time.RFC3339Nano),
-	}
-	if h.opts.ListRegistry != nil {
-		devices := h.opts.ListRegistry()
-		payload["registry"] = map[string]any{
+		"registry": map[string]any{
 			"count": len(devices),
 			"items": devices,
-		}
-	}
-	if h.opts.ListSemantic != nil {
-		semantic := h.opts.ListSemantic()
-		payload["semantic"] = semantic
-	}
-	if h.opts.ListProjections != nil {
-		projections := h.opts.ListProjections()
-		payload["projection"] = map[string]any{
+		},
+		"semantic": installationValues(installation),
+		"projection": map[string]any{
 			"count": len(projections),
 			"items": projections,
-		}
+		},
 	}
 	if h.timeline != nil {
 		events := h.timeline.query(20, "", "", time.Time{})
@@ -2377,7 +1601,7 @@ func toProvenanceRecord(event StreamEventEnvelope) ProvenanceRecord {
 }
 
 func (h *handler) handleStream(w http.ResponseWriter, r *http.Request) {
-	if h.opts.ListRegistry == nil && h.opts.ListSemantic == nil && h.opts.ListProjections == nil {
+	if h.opts.ReadInstallation == nil {
 		http.Error(w, "stream unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -2414,7 +1638,7 @@ func (h *handler) handleStream(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-produceTicker.C:
-			for _, event := range h.snapshotStreamEvents(selectedLayers, intervalMS) {
+			for _, event := range h.snapshotStreamEvents(r.Context(), selectedLayers, intervalMS) {
 				if pending != nil {
 					dropped++
 				}
@@ -2493,33 +1717,39 @@ func parseLayerSelection(raw string) map[string]bool {
 	return selected
 }
 
-func (h *handler) snapshotStreamEvents(layers map[string]bool, intervalMS int) []StreamEventEnvelope {
+func (h *handler) snapshotStreamEvents(ctx context.Context, layers map[string]bool, intervalMS int) []StreamEventEnvelope {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	payload := make(map[string]any, 3)
 
-	if layers["registry"] && h.opts.ListRegistry != nil {
-		devices := h.opts.ListRegistry()
+	installation, err := h.readInstallation(ctx)
+	if err != nil {
+		return nil
+	}
+
+	if layers["registry"] {
 		payload["registry"] = map[string]any{
-			"device_count": len(devices),
+			"device_count": len(installationDevices(installation)),
 		}
 	}
 
-	if layers["semantic"] && h.opts.ListSemantic != nil {
-		snapshot := h.opts.ListSemantic()
+	if layers["semantic"] {
+		values := 0
+		for _, resource := range installation.Resources {
+			values += len(resource.Facts)
+		}
 		payload["semantic"] = map[string]any{
-			"zones_count":   len(snapshot.Zones),
-			"has_dhw":       snapshot.DHW != nil,
-			"captured_utc":  snapshot.CapturedUTC,
-			"has_energy":    snapshot.Energy != nil,
-			"energy_series": snapshot.Energy != nil,
+			"resource_count": len(installation.Resources),
+			"value_count":    values,
+			"member_count":   len(installationDocuments(installation)),
 		}
 	}
 
-	if layers["projection"] && h.opts.ListProjections != nil {
-		items := h.opts.ListProjections()
+	if layers["projection"] {
+		items := installationProjections(installation)
 		projectionCount := 0
 		for _, item := range items {
-			projectionCount += len(item.Projections)
+			planes, _ := item["projections"].([]any)
+			projectionCount += len(planes)
 		}
 		payload["projection"] = map[string]any{
 			"device_count":     len(items),
@@ -2542,4 +1772,304 @@ func (h *handler) snapshotStreamEvents(layers map[string]bool, intervalMS int) [
 			Interval: intervalMS,
 		},
 	}}
+}
+
+// deviceListMember is the member in which a driver lists its devices.
+const deviceListMember = "query.devices"
+
+// graphOnlyValues are the values that the Portal takes from the shared graph
+// alone, so a driver member never supplies them.
+var graphOnlyValues = []string{"outdoor_temperature", "flow_temperature"}
+
+func (h *handler) readInstallation(ctx context.Context) (Installation, error) {
+	installation, err := h.opts.ReadInstallation(ctx)
+	if err != nil {
+		return Installation{}, err
+	}
+	members := make([]DriverMember, 0, len(installation.Members))
+	for _, member := range installation.Members {
+		name := member.Name[strings.LastIndexByte(member.Name, '.')+1:]
+		if slices.Contains(graphOnlyValues, name) {
+			continue
+		}
+		member.Value = withoutGraphValues(member.Value)
+		members = append(members, member)
+	}
+	installation.Members = members
+	return installation, nil
+}
+
+func withoutGraphValues(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		kept := make(map[string]any, len(typed))
+		for key, item := range typed {
+			if !slices.Contains(graphOnlyValues, key) {
+				kept[key] = withoutGraphValues(item)
+			}
+		}
+		return kept
+	case []any:
+		kept := make([]any, len(typed))
+		for i, item := range typed {
+			kept[i] = withoutGraphValues(item)
+		}
+		return kept
+	}
+	return value
+}
+
+// driverDevices returns the devices that the drivers list, each with the
+// driver instance that lists it.
+func driverDevices(installation Installation) []map[string]any {
+	var devices []map[string]any
+	for _, member := range installation.Members {
+		if member.Name != deviceListMember {
+			continue
+		}
+		listed, _ := member.Value.([]any)
+		for _, item := range listed {
+			entry, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			device := maps.Clone(entry)
+			device["driver"] = member.Driver
+			device["instance"] = member.Instance
+			devices = append(devices, device)
+		}
+	}
+	return devices
+}
+
+// installationDevices lists the devices that the drivers name, followed by the
+// resources of the shared graph.
+func installationDevices(installation Installation) []map[string]any {
+	devices := []map[string]any{}
+	for _, device := range driverDevices(installation) {
+		delete(device, "projections")
+		devices = append(devices, device)
+	}
+	for _, resource := range installation.Resources {
+		devices = append(devices, map[string]any{
+			"asset_id":    resource.AssetID,
+			"resource_id": resource.ResourceID,
+			"kind":        resource.Kind,
+		})
+	}
+	return devices
+}
+
+// installationDocuments returns the driver members other than the device lists,
+// which the registry and projection layers hold.
+func installationDocuments(installation Installation) []DriverMember {
+	members := []DriverMember{}
+	for _, member := range installation.Members {
+		if member.Name != deviceListMember {
+			members = append(members, member)
+		}
+	}
+	return members
+}
+
+// installationValues keys the graph values and the driver members by their
+// names, so that a comparison of two snapshots pairs the same value even when
+// another one has appeared or left.
+func installationValues(installation Installation) map[string]any {
+	resources := map[string]any{}
+	for _, resource := range installation.Resources {
+		facts := map[string][]GraphFact{}
+		for _, fact := range resource.Facts {
+			key := strings.Join(append([]string{fact.FactID}, fact.Dimensions...), "/")
+			facts[key] = append(facts[key], fact)
+		}
+		resources[resource.ResourceID] = map[string]any{"asset_id": resource.AssetID, "kind": resource.Kind, "facts": facts}
+	}
+	members := map[string]map[string]any{}
+	for _, member := range installationDocuments(installation) {
+		instance := member.Driver + "/" + member.Instance
+		if members[instance] == nil {
+			members[instance] = map[string]any{}
+		}
+		members[instance][member.Name] = member.Value
+	}
+	return map[string]any{"resources": resources, "members": members}
+}
+
+func installationProjections(installation Installation) []map[string]any {
+	items := []map[string]any{}
+	for _, device := range driverDevices(installation) {
+		if planes, _ := device["projections"].([]any); len(planes) == 0 {
+			continue
+		}
+		item := map[string]any{}
+		for _, key := range []string{"driver", "instance", "address", "device_id", "display_name", "manufacturer", "projections"} {
+			if value, ok := device[key]; ok {
+				item[key] = value
+			}
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+func textMember(object map[string]any, name string) string {
+	text, _ := object[name].(string)
+	return text
+}
+
+// scalarText joins the plain values of an object in the order of their names.
+func scalarText(object map[string]any) string {
+	var texts []string
+	for _, key := range slices.Sorted(maps.Keys(object)) {
+		switch value := object[key].(type) {
+		case string:
+			texts = append(texts, value)
+		case float64:
+			texts = append(texts, strconv.FormatFloat(value, 'f', -1, 64))
+		}
+	}
+	return strings.Join(texts, " ")
+}
+
+func searchInstallation(installation Installation, needle string, limit int) []SearchResult {
+	results := []SearchResult{}
+	appendResult := func(item SearchResult) {
+		if limit > 0 && len(results) >= limit {
+			return
+		}
+		results = append(results, item)
+	}
+	matches := func(fields ...string) bool {
+		return strings.Contains(strings.ToLower(strings.Join(fields, " ")), needle)
+	}
+	address := func(device map[string]any) (*int, string) {
+		number, ok := device["address"].(float64)
+		if !ok {
+			return nil, textMember(device, "driver")
+		}
+		value := int(number)
+		return &value, fmt.Sprintf("addr=0x%02x", value)
+	}
+	deviceID := func(device map[string]any) string {
+		key := textMember(device, "device_id")
+		if number, ok := device["address"].(float64); ok {
+			key = fmt.Sprintf("%02x", int(number))
+		}
+		return textMember(device, "driver") + "/" + textMember(device, "instance") + "/" + key
+	}
+	title := func(object map[string]any, fallback string) string {
+		for _, name := range []string{"display_name", "name", "device_model", "device_id", "id"} {
+			if text := strings.TrimSpace(textMember(object, name)); text != "" {
+				return text
+			}
+		}
+		return fallback
+	}
+
+	for _, device := range driverDevices(installation) {
+		at, subtitle := address(device)
+		summary := maps.Clone(device)
+		delete(summary, "driver")
+		delete(summary, "instance")
+		if matches(scalarText(summary)) {
+			appendResult(SearchResult{
+				Layer: "registry", Kind: "device", ID: "reg:" + deviceID(device), Address: at, Subtitle: subtitle,
+				Title: strings.TrimSpace(textMember(device, "manufacturer") + " " + textMember(device, "device_id")),
+			})
+		}
+		planes, _ := device["planes"].([]any)
+		for _, item := range planes {
+			plane, _ := item.(map[string]any)
+			name := textMember(plane, "name")
+			if matches(name) {
+				appendResult(SearchResult{
+					Layer: "registry", Kind: "plane", ID: "reg:" + deviceID(device) + ":" + strings.ToLower(name),
+					Title: name + " plane", Subtitle: subtitle, Address: at,
+				})
+			}
+			methods, _ := plane["methods"].([]any)
+			for _, item := range methods {
+				method, _ := item.(map[string]any)
+				methodName := textMember(method, "name")
+				if matches(methodName) {
+					appendResult(SearchResult{
+						Layer: "registry", Kind: "method", Address: at,
+						ID:    "reg:" + deviceID(device) + ":" + strings.ToLower(name) + ":" + strings.ToLower(methodName),
+						Title: methodName, Subtitle: name + " plane " + subtitle,
+					})
+				}
+			}
+		}
+	}
+	for _, resource := range installation.Resources {
+		if matches(resource.ResourceID, resource.Kind, resource.AssetID) {
+			appendResult(SearchResult{
+				Layer: "registry", Kind: "resource", ID: "graph:" + resource.ResourceID,
+				Title: resource.Kind, Subtitle: resource.AssetID,
+			})
+		}
+	}
+	for _, resource := range installation.Resources {
+		for _, fact := range resource.Facts {
+			if matches(fact.FactID, string(fact.Value), fact.Source) {
+				appendResult(SearchResult{
+					Layer: "semantic", Kind: "value", ID: "graph:" + resource.ResourceID + ":" + fact.FactID,
+					Title:    fact.FactID,
+					Subtitle: fmt.Sprintf("%s source=%s %s", resource.Kind, fact.Source, fact.Value),
+				})
+			}
+		}
+	}
+	for _, member := range installationDocuments(installation) {
+		id := member.Driver + "/" + member.Instance + "/" + member.Name
+		subtitle := member.Driver + " " + member.Instance
+		if matches(member.Name) {
+			appendResult(SearchResult{Layer: "semantic", Kind: "member", ID: id, Title: member.Name, Subtitle: subtitle})
+		}
+		var walk func(path string, value any)
+		walk = func(path string, value any) {
+			switch typed := value.(type) {
+			case map[string]any:
+				if matches(scalarText(typed)) {
+					appendResult(SearchResult{
+						Layer: "semantic", Kind: "entry", ID: id + path,
+						Title: title(typed, member.Name+path), Subtitle: subtitle + " " + member.Name,
+					})
+				}
+				for _, key := range slices.Sorted(maps.Keys(typed)) {
+					walk(path+"."+key, typed[key])
+				}
+			case []any:
+				for i, item := range typed {
+					walk(fmt.Sprintf("%s[%d]", path, i), item)
+				}
+			}
+		}
+		walk("", member.Value)
+	}
+	for _, item := range installationProjections(installation) {
+		at, subtitle := address(item)
+		if matches(textMember(item, "device_id"), textMember(item, "display_name"), textMember(item, "manufacturer")) {
+			appendResult(SearchResult{
+				Layer: "projection", Kind: "device", ID: "proj:" + deviceID(item), Address: at, Subtitle: subtitle,
+				Title: title(item, "Projection Device"),
+			})
+		}
+		planes, _ := item["projections"].([]any)
+		for _, entry := range planes {
+			plane, _ := entry.(map[string]any)
+			name := textMember(plane, "plane")
+			if !matches(name) {
+				continue
+			}
+			nodes, _ := plane["nodes"].([]any)
+			edges, _ := plane["edges"].([]any)
+			appendResult(SearchResult{
+				Layer: "projection", Kind: "plane", ID: "proj:" + deviceID(item) + ":" + strings.ToLower(name), Address: at,
+				Title: name, Subtitle: fmt.Sprintf("%s nodes=%d edges=%d", subtitle, len(nodes), len(edges)),
+			})
+		}
+	}
+	return results
 }

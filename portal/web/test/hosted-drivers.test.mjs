@@ -1,0 +1,198 @@
+// The Portal pages with two hosted drivers: one lists devices with planes and
+// projections and serves adapter information, the other publishes resources in
+// the shared graph only. All fixtures are synthetic.
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import vm from "node:vm";
+
+import { driverNamespace, nativeGlobals } from "./driver-namespace-fixture.mjs";
+
+const source = await readFile(new URL("../src/app.js", import.meta.url), "utf8");
+
+const devices = [{
+  address: 21, device_id: "REG", display_name: "Regulator", manufacturer: "Maker", software_version: "0101",
+  projections: [{ plane: "Service", nodes: [{ id: "a", path: "/service/device@REG/method@get_status" }], edges: [{ id: "e", from: "a", to: "a" }] }],
+}];
+const adapter = {
+  firmware_version: "0x31", firmware_checksum: "0x1111", bootloader_version: "0x02", bootloader_checksum: "0x2222",
+  hardware_id: "id-fixture", hardware_config: "config-fixture", is_wifi: true, is_ethernet: false, jumper_flags: ["boot", "wifi"],
+  info_supported: true, version_response_len: 8, temperature_c: 41, supply_voltage_mv: 4900, bus_voltage_max_dv: 190,
+  bus_voltage_min_dv: 170, reset_cause: "power-on", restart_count: 3, wifi_rssi_dbm: -60,
+  last_identity_query: "2030-01-01T10:00:00Z", last_telemetry_query: "2030-01-01T10:00:01Z",
+};
+
+const definition = { owner: { kind: "pack", pack: { id: "fixture.pack", version: "1.0.0" } }, id: "fixture.contains", version: "1.0.0" };
+const catalog = {
+  digest: "catalog", lenses: [], planes: [{ id: "fixture.power" }],
+  entries: [{ element_kind: "relation", ref: definition, planes: ["fixture.power"] }],
+};
+const resources = [{ asset_id: "asset:second", resource_id: "resource:battery", kind: "resource.battery", planes: ["fixture.power"] }];
+
+// The graph reads serve JSON text, as the gateway does.
+function fixtureFetch({ driver, routes = {}, graphFails = false } = {}) {
+  const requests = [];
+  const reply = (payload) => ({ ok: true, status: 200, json: async () => payload });
+  const served = (field, value) => reply({ data: { [field]: JSON.stringify(value) } });
+  const fetch = async (url, init) => {
+    requests.push(String(url));
+    if (!init?.body) {
+      const route = Object.keys(routes).find((prefix) => String(url).startsWith(prefix));
+      assert.ok(route, `unexpected request ${url}`);
+      return reply(routes[route]);
+    }
+    const { query } = JSON.parse(init.body);
+    if (!query.startsWith("query PortalGraph")) return driver.fetch(url, init);
+    if (graphFails) return reply({ errors: [{ message: "unavailable" }] });
+    if (query.includes("semantic_resources")) return served("semantic_resources", { cut_id: "cut", resources });
+    if (query.includes("semantic_element_catalog")) return served("semantic_element_catalog", catalog);
+    return served("semantic_traversal", {
+      cut: { cut_id: "cut", members: [] }, catalog: "catalog", resources: [{ resource_id: "resource:battery" }],
+      relations: [{ definition, from: "resource:battery", to: "resource:module" }],
+    });
+  };
+  return { fetch, requests };
+}
+
+const element = (extra = {}) => ({
+  value: "", textContent: "", innerHTML: "", disabled: false, hidden: false,
+  classList: { add() {}, remove() {}, toggle() {} }, querySelector: () => null, querySelectorAll: () => [], ...extra,
+});
+
+function page({ attributes = { "query.devices": devices, "query.adapter_hardware_info": adapter }, ...options } = {}) {
+  const driver = driverNamespace({ attributes });
+  const { fetch, requests } = fixtureFetch({ driver, ...options });
+  const elements = new Map();
+  const at = (role) => {
+    if (!elements.has(role)) elements.set(role, element());
+    return elements.get(role);
+  };
+  const streams = [];
+  const sandbox = {
+    console: { error() {}, log() {}, warn() {} }, HTMLElement: class {}, customElements: { define() {} },
+    document: { createElement: () => element({ setAttribute() {}, addEventListener() {} }) },
+    AbortController, URLSearchParams, setTimeout: () => 0, clearTimeout() {}, fetch, ...nativeGlobals,
+    EventSource: class {
+      constructor(url) { this.url = url; this.listeners = {}; streams.push(this); }
+      addEventListener(name, listener) { this.listeners[name] = listener; }
+      close() {}
+    },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(`${source}\nglobalThis.Shell = PortalShell;`, sandbox);
+  const shell = new sandbox.Shell();
+  shell._graphqlEndpoint = "/graphql";
+  shell._semanticGraphqlEndpoint = "/graphql";
+  shell.isActiveBootstrapLifecycle = () => true;
+  shell.querySelector = (selector) => at(selector.match(/data-role="([^"]+)"/)[1]);
+  return { shell, at, requests, streams };
+}
+
+test("the device page lists the devices of the drivers and the resources of the graph", async () => {
+  const { shell, at, requests } = page();
+  await shell.loadRegistryPreview(at("registry-list"));
+  assert.match(at("registry-list").innerHTML, /0x15.*Maker Regulator.*sw=0101/);
+  assert.match(at("registry-list").innerHTML, /resource\.battery.*resource:battery.*asset=asset:second/);
+  assert.ok(!requests.some((url) => url.includes("registry/devices")));
+});
+
+test("the device page keeps one side when the other cannot be read", async () => {
+  const failed = page({ graphFails: true });
+  await failed.shell.loadRegistryPreview(failed.at("registry-list"));
+  assert.match(failed.at("registry-list").innerHTML, /Regulator.*Shared graph resources unavailable/);
+  const graphOnly = page({ attributes: {} });
+  await graphOnly.shell.loadRegistryPreview(graphOnly.at("registry-list"));
+  assert.match(graphOnly.at("registry-list").innerHTML, /resource:battery/);
+  assert.doesNotMatch(graphOnly.at("registry-list").innerHTML, /unavailable/);
+});
+
+test("the projection page shows driver projections and graph relations, and the target picker the driver devices", async () => {
+  const { shell, at, requests } = page();
+  shell.renderVaillantB503ProjectionCard = async () => {};
+  at("projection-device-select").value = "21";
+  await shell.loadProjectionPreview(at("projection-list"));
+  assert.match(at("projection-list").innerHTML, /Regulator.*addr=0x15 planes=1 \(Service\)/);
+  assert.match(at("projection-list").innerHTML, /resource\.battery.*planes=1 \(fixture\.power\)/);
+  assert.match(at("projection-device-select").innerHTML, /value="21".*value="resource:battery"/);
+  assert.match(at("projection-uml-grid").innerHTML, /Service.*get_status/s);
+  assert.match(shell._vaillantB503TargetOptions(), /value="21">Regulator \(0x15\)/);
+  assert.doesNotMatch(shell._vaillantB503TargetOptions(), /battery/);
+  at("projection-device-select").value = "resource:battery";
+  await shell.loadAllProjectionPlanes();
+  assert.match(at("projection-uml-grid").innerHTML, /fixture\.power.*fixture\.contains: resource:battery → resource:module/s);
+  assert.ok(!requests.some((url) => url.includes("api/v1/projection")));
+});
+
+test("the adapter page shows every row that the driver has a value for", async () => {
+  const { shell, at, requests } = page();
+  await shell.refreshAdapterInfo();
+  const rows = `${at("adapter-identity-body").innerHTML}${at("adapter-telemetry-body").innerHTML}`;
+  for (const label of ["Firmware Version", "Firmware Checksum", "Bootloader Version", "Bootloader Checksum", "Hardware ID",
+    "Hardware Config", "Connection Type", "Jumper Flags", "INFO Supported", "Version Response Length", "Temperature",
+    "Supply Voltage", "Bus Voltage Max", "Bus Voltage Min", "Reset Cause", "Restart Count", "WiFi RSSI"]) {
+    assert.match(rows, new RegExp(label), label);
+  }
+  assert.match(at("adapter-refresh-status").textContent, /identity: .*telemetry: /);
+  assert.ok(!requests.some((url) => url.includes("semantic/snapshot")));
+  const none = page({ attributes: {} });
+  await none.shell.refreshAdapterInfo();
+  assert.match(none.at("adapter-identity-body").innerHTML, /Adapter info not available/);
+});
+
+// The tools render what the handler serves from the one read of both drivers.
+const items = [
+  { layer: "registry", title: "Maker REG", subtitle: "addr=0x15" },
+  { layer: "semantic", title: "storage.measurement.state_of_charge", subtitle: "resource.battery source=protocol.second" },
+];
+const event = { layer: "composite", correlation_id: "snap-1", at: "2030-01-01T00:00:00Z", payload: { registry: { device_count: 2 } } };
+
+test("search, stream, timeline and provenance show both drivers", async () => {
+  const { shell, at, streams } = page({ routes: {
+    "api/v1/search": { items },
+    "api/v1/timeline/events": { items: [event] },
+    "api/v1/provenance/events": { items: [{ correlation_id: "snap-1", source: "poll:composite", payload_keys: ["registry", "semantic"] }] },
+  } });
+  await shell.runSearch("re");
+  assert.match(at("search-list").innerHTML, /Maker REG.*state_of_charge.*source=protocol\.second/);
+  await shell.refreshTimeline();
+  assert.match(at("timeline-list").innerHTML, /composite.*snap-1.*device_count/s);
+  await shell.refreshProvenance();
+  assert.match(at("provenance-list").innerHTML, /keys=registry,semantic/);
+  shell.startStream();
+  let reloads = 0;
+  shell.loadRegistryPreview = () => { reloads += 1; };
+  shell.scheduleTimelineRefresh = shell.scheduleProvenanceRefresh = () => {};
+  shell.refreshBusObservability = shell.refreshSnapshots = () => {};
+  streams[0].listeners.update({ data: JSON.stringify(event) });
+  assert.match(at("stream-status").textContent, /Stream live: layer=composite/);
+  assert.equal(reloads, 1);
+});
+
+test("snapshot, comparison, session and issue report show what the handler serves", async () => {
+  const state = { search_query: "re", snapshot_from_id: "snap-1", snapshot_to_id: "snap-2" };
+  const { shell, at } = page({ routes: {
+    "api/v1/snapshots/capture": { snapshot: { id: "snap-2" } },
+    "api/v1/snapshots/diff": { items: [{ path: "$.semantic.resources.resource:battery", change: "added", to: "1" }] },
+    "api/v1/snapshots": { items: [{ id: "snap-2", label: "both" }] },
+    "api/v1/sessions/save": { session: { id: "session-1" } },
+    "api/v1/sessions/load": { session: { state } },
+    "api/v1/sessions": { items: [{ id: "session-1", name: "both" }] },
+    "api/v1/issues/draft": { markdown: "registry_devices: REG resource:battery" },
+    "api/v1/issues/export": { evidence: { registry_devices: [{ device_id: "REG" }, { resource_id: "resource:battery" }] } },
+  } });
+  await shell.captureSnapshot();
+  assert.match(at("snapshots-list").innerHTML, /snap-2.*both/);
+  await shell.runSnapshotDiff();
+  assert.match(at("snapshot-diff-list").innerHTML, /added.*resource:battery/);
+  await shell.saveSession();
+  assert.match(at("sessions-list").innerHTML, /session-1.*both/);
+  at("session-load-id").value = "session-1";
+  shell.runSnapshotDiff = () => {};
+  shell.scheduleSearch = () => {};
+  await shell.loadSession();
+  assert.equal(at("snapshot-diff-to").value, "snap-2");
+  await shell.generateIssueDraft();
+  assert.match(at("issue-preview").textContent, /REG resource:battery/);
+  await shell.generateIssueExport();
+  assert.match(at("issue-preview").textContent, /"resource_id": "resource:battery"/);
+});

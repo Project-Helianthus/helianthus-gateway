@@ -92,8 +92,8 @@ func TestPortalUnderIngressPrefixBuildsEveryRequestUnderPrefix(t *testing.T) {
 	mux.Handle("/graphql", stub)
 	registerHTTPPortalRoutes(mux, "/portal", portal.Options{
 		GraphQLPath: "/graphql", SnapshotPath: "/snapshot", SubscriptionPath: "/graphql/subscriptions",
-		MCPPath:      "/mcp",
-		ListRegistry: func() []portal.RegistryDevice { return nil },
+		MCPPath:          "/mcp",
+		ReadInstallation: gatewayPortalInstallation(gatewayComposedTree),
 	}, newGatewayPortalCatalogSource(contributions))
 
 	var escaped []string
@@ -175,7 +175,7 @@ func TestPortalUnderIngressPrefixBuildsEveryRequestUnderPrefix(t *testing.T) {
 		}
 	}
 	targets := portalRequestTargets(t, bundle)
-	if len(targets) < 30 {
+	if len(targets) < 26 {
 		t.Fatalf("found only %d request targets; the scan no longer matches the bundle", len(targets))
 	}
 	dynamic := map[string]bool{}

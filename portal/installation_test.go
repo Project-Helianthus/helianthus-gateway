@@ -1,0 +1,188 @@
+package portal
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func readFixture(installation Installation) func(context.Context) (Installation, error) {
+	return func(context.Context) (Installation, error) { return installation, nil }
+}
+
+// deviceInstallation has one driver that lists one device.
+func deviceInstallation(deviceID string) Installation {
+	return Installation{Members: []DriverMember{{
+		Driver: "fixturea", Instance: "one", Name: deviceListMember,
+		Value: []any{map[string]any{"address": float64(0x10), "device_id": deviceID, "manufacturer": "Fixture"}},
+	}}}
+}
+
+// twoDriverInstallation is a synthetic read of two hosted drivers. The first
+// lists devices with planes and projections and keeps documents. The second
+// publishes graph resources and members of its own.
+func twoDriverInstallation() Installation {
+	return Installation{
+		Resources: []GraphResource{
+			{AssetID: "asset:first", ResourceID: "resource:system", Kind: "resource.thermal_system", Facts: []GraphFact{
+				{FactID: "thermal.measurement.outdoor_air_temperature", Value: json.RawMessage(`{"kind":"quantity","quantity":{"number":"274.65"}}`), Source: "protocol.first", Validity: "good", Availability: "available", Freshness: "fresh"},
+				{FactID: "thermal.measurement.system_flow_temperature", Value: json.RawMessage(`{"kind":"quantity","quantity":{"number":"310.15"}}`), Source: "protocol.first", Validity: "good", Availability: "available", Freshness: "fresh"},
+			}},
+			{AssetID: "asset:second", ResourceID: "resource:battery", Kind: "resource.battery", Facts: []GraphFact{
+				{FactID: "storage.measurement.state_of_charge", Value: json.RawMessage(`{"kind":"quantity","quantity":{"number":"81"}}`), Source: "protocol.second", Validity: "good", Availability: "available", Freshness: "fresh"},
+			}},
+		},
+		Members: []DriverMember{
+			{Driver: "fixturea", Instance: "one", Name: deviceListMember, Value: []any{map[string]any{
+				"address": float64(0x10), "device_id": "regulator-fixture", "manufacturer": "Fixture", "software_version": "0101",
+				"planes": []any{map[string]any{"name": "Heating", "methods": []any{map[string]any{"name": "get_operational_data"}}}},
+				"projections": []any{map[string]any{"plane": "Service", "nodes": []any{map[string]any{"id": "n1"}, map[string]any{"id": "n2"}},
+					"edges": []any{map[string]any{"from": "n1", "to": "n2"}}}},
+			}}},
+			{Driver: "fixturea", Instance: "one", Name: "query.zones", Value: []any{map[string]any{"name": "Upstairs", "mode": "auto"}}},
+			{Driver: "fixturea", Instance: "one", Name: "query.system", Value: map[string]any{"state": map[string]any{
+				"outdoor_temperature": 77.5, "flow_temperature": 88.5, "water_pressure": 1.5,
+			}}},
+			{Driver: "fixturea", Instance: "one", Name: "system.outdoor_temperature", Value: 77.5},
+			{Driver: "fixturea", Instance: "one", Name: "system.flow_temperature", Value: 88.5},
+			{Driver: "fixtureb", Instance: "two", Name: "level", Value: float64(7)},
+			{Driver: "fixtureb", Instance: "two", Name: "partners", Value: []any{map[string]any{"name": "Wallbox", "state": "connected"}}},
+		},
+	}
+}
+
+func portalGet(t *testing.T, h http.Handler, target string) *httptest.ResponseRecorder {
+	t.Helper()
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))
+	return w
+}
+
+func portalJSON[T any](t *testing.T, h http.Handler, target string) T {
+	t.Helper()
+	w := portalGet(t, h, target)
+	var out T
+	if w.Code != http.StatusOK {
+		t.Fatalf("%s status=%d body=%s", target, w.Code, w.Body.String())
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatalf("%s: %v %s", target, err, w.Body.String())
+	}
+	return out
+}
+
+func TestDeviceValueAndProjectionRoutesAreGone(t *testing.T) {
+	h := NewHandler(Options{ReadInstallation: readFixture(twoDriverInstallation())})
+	for _, route := range []string{"registry/devices", "semantic/snapshot", "projection/devices", "projection/graph?address=0x10&plane=Service"} {
+		if w := portalGet(t, h, "/api/v1/"+route); w.Code != http.StatusNotFound {
+			t.Fatalf("%s status=%d", route, w.Code)
+		}
+	}
+}
+
+// Mutations caught: a list, the graph or the members of one driver left out of
+// the search.
+func TestSearchFindsEveryDriver(t *testing.T) {
+	h := NewHandler(Options{ReadInstallation: readFixture(twoDriverInstallation())})
+	for query, want := range map[string]string{
+		"regulator-fixture": "registry/device/reg:fixturea/one/10",
+		"heating":           "registry/plane/reg:fixturea/one/10:heating",
+		"operational":       "registry/method/reg:fixturea/one/10:heating:get_operational_data",
+		"resource.battery":  "registry/resource/graph:resource:battery",
+		"state_of_charge":   "semantic/value/graph:resource:battery:storage.measurement.state_of_charge",
+		"274.65":            "semantic/value/graph:resource:system:thermal.measurement.outdoor_air_temperature",
+		"protocol.second":   "semantic/value/graph:resource:battery:storage.measurement.state_of_charge",
+		"upstairs":          "semantic/entry/fixturea/one/query.zones[0]",
+		"wallbox":           "semantic/entry/fixtureb/two/partners[0]",
+		"level":             "semantic/member/fixtureb/two/level",
+		"service":           "projection/plane/proj:fixturea/one/10:service",
+	} {
+		found := portalJSON[struct{ Items []SearchResult }](t, h, "/api/v1/search?q="+query)
+		if !slices.ContainsFunc(found.Items, func(item SearchResult) bool { return item.Layer+"/"+item.Kind+"/"+item.ID == want }) {
+			t.Errorf("search %q = %+v, want %s", query, found.Items, want)
+		}
+	}
+	for _, query := range []string{"77.5", "88.5"} {
+		if found := portalJSON[struct{ Items []SearchResult }](t, h, "/api/v1/search?q="+query); len(found.Items) != 0 {
+			t.Errorf("search %q found the value of a driver member: %+v", query, found.Items)
+		}
+	}
+}
+
+// Mutations caught: a layer built from one driver only, and an outdoor or flow
+// temperature taken from a driver member instead of the graph.
+func TestSnapshotComparisonAndIssueReportReadEveryDriver(t *testing.T) {
+	installation := twoDriverInstallation()
+	h := NewHandler(Options{ReadInstallation: func(context.Context) (Installation, error) { return installation, nil }})
+
+	capture := portalGet(t, h, "/api/v1/snapshots/capture?label=first")
+	body := capture.Body.String()
+	for _, want := range []string{
+		"regulator-fixture", "resource:battery", "Upstairs", "Wallbox", `"water_pressure":1.5`, `"plane":"Service"`,
+		"274.65", "310.15", "protocol.first",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("snapshot lacks %s: %s", want, body)
+		}
+	}
+	for _, absent := range []string{"77.5", "88.5"} {
+		if strings.Contains(body, absent) {
+			t.Errorf("snapshot holds %s of a driver member: %s", absent, body)
+		}
+	}
+
+	installation = twoDriverInstallation()
+	installation.Resources[0].Facts[0].Value = json.RawMessage(`{"kind":"quantity","quantity":{"number":"275.15"}}`)
+	installation.Members[6].Value = []any{map[string]any{"name": "Wallbox", "state": "charging"}}
+	portalGet(t, h, "/api/v1/snapshots/capture?label=second")
+	diff := portalGet(t, h, "/api/v1/snapshots/diff").Body.String()
+	for _, want := range []string{"275.15", "charging"} {
+		if !strings.Contains(diff, want) {
+			t.Errorf("comparison lacks %s: %s", want, diff)
+		}
+	}
+
+	draft := portalJSON[IssueDraft](t, h, "/api/v1/issues/draft")
+	evidence, err := json.Marshal(draft.Evidence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"regulator-fixture", "resource:battery", "Wallbox", "275.15"} {
+		if !strings.Contains(string(evidence), want) {
+			t.Errorf("issue report lacks %s", want)
+		}
+	}
+}
+
+// Mutations caught: a stream count taken from one driver only.
+func TestStreamTimelineAndProvenanceCountEveryDriver(t *testing.T) {
+	h := NewHandler(Options{ReadInstallation: readFixture(twoDriverInstallation())})
+	stream := portalGet(t, h, "/api/v1/stream?interval_ms=200&max_events_per_second=30&max_events=1").Body.String()
+	for _, want := range []string{
+		`"registry":{"device_count":3}`, `"resource_count":2`, `"value_count":3`, `"member_count":4`,
+		`"projection":{"device_count":1,"projection_count":1}`,
+	} {
+		if !strings.Contains(stream, want) {
+			t.Errorf("stream lacks %s: %s", want, stream)
+		}
+	}
+	for _, route := range []string{"timeline/events", "provenance/events"} {
+		if got := portalJSON[struct{ Count int }](t, h, "/api/v1/"+route+"?layer=composite"); got.Count != 1 {
+			t.Errorf("%s count=%d", route, got.Count)
+		}
+	}
+}
+
+func TestToolsReportAnUnreadableInstallation(t *testing.T) {
+	h := NewHandler(Options{ReadInstallation: func(context.Context) (Installation, error) { return Installation{}, errors.New("closed") }})
+	for _, route := range []string{"search?q=a", "snapshots/capture"} {
+		if w := portalGet(t, h, "/api/v1/"+route); w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s status=%d", route, w.Code)
+		}
+	}
+}

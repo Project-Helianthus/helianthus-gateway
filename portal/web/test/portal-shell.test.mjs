@@ -268,37 +268,22 @@ test("PortalShell renders the gateway version in the topbar status", async () =>
 });
 
 test("PortalShell renders unsupported adapter info with an unsupported label", async () => {
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  const sourcePath = path.resolve(here, "../src/app.js");
-  const source = await readFile(sourcePath, "utf8");
-
-  const snapshot = createDeferredResponse({
-    adapter_info: {
-      firmware_version: "0x31",
-      info_supported: false,
-      is_wifi: false,
-      is_ethernet: false,
-    },
-  });
-
+  const driver = driverNamespace({ attributes: { "query.adapter_hardware_info": {
+    firmware_version: "0x31",
+    info_supported: false,
+    is_wifi: false,
+    is_ethernet: false,
+  } } });
+  const { shell } = await driverPageShell({ fetchImpl: driver.fetch });
   const elements = new Map([
     ["[data-role=\"adapter-identity-body\"]", { innerHTML: "" }],
     ["[data-role=\"adapter-telemetry-body\"]", { innerHTML: "" }],
     ["[data-role=\"adapter-refresh-status\"]", { textContent: "" }],
   ]);
+  shell.querySelector = (selector) => elements.get(selector) || null;
+  shell._graphqlEndpoint = "/graphql";
 
-  const { shell } = createPortalShellHarness({
-    source,
-    sourcePath,
-    elements,
-    fetchImpl() {
-      return snapshot.promise;
-    },
-  });
-
-  const refresh = shell.refreshAdapterInfo();
-  snapshot.resolve();
-  await refresh;
+  await shell.refreshAdapterInfo();
 
   const identityBody = elements.get("[data-role=\"adapter-identity-body\"]");
   assert.ok(identityBody.innerHTML.includes("Unsupported/Unknown"), "unsupported adapter info should show an unsupported label");

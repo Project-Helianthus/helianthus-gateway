@@ -1082,10 +1082,17 @@ function resourceRelationsByPlane(catalog, relations) {
   return grouped;
 }
 
+// The planes of a driver device that hold a graph.
+function projectionPlanes(device) {
+  return Array.isArray(device.projections) ? device.projections.filter((projection) => projection.edges?.length) : [];
+}
+
 function graphPartial(result) {
   const cut = result.cut ?? result;
   return cut.completeness === "partial" || Boolean(cut.not_included?.length || cut.excluded?.length || result.not_included?.length || result.frontier?.length || result.next_page);
 }
+
+const NO_HOSTED_DRIVER = "no hosted driver serves this request";
 
 // TRV-5 and TRV-7 bound graph pages. Continuations use the returned cut and token.
 const PORTAL_GRAPH_PAGE_SIZE = 4096;
@@ -1101,7 +1108,9 @@ async function readPortalGraph(endpoint, field, args, signal) {
   const query = `query PortalGraph { ${field}${input ? `(${input})` : ""} }`;
   const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, operationName: "PortalGraph" }), signal });
   const body = await response.json();
-  const result = body?.data?.[field];
+  // The graph reads serve canonical JSON text.
+  const served = body?.data?.[field];
+  const result = typeof served === "string" ? JSON.parse(served) : served;
   if (!response.ok || body.errors || !isPlainRecord(result)) throw new Error("semantic graph read failed");
   return result;
 }
@@ -3205,17 +3214,18 @@ class PortalShell extends HTMLElement {
   async loadRegistryPreview(listEl, lifecycleToken = this.bootstrapLifecycleToken, lifecycleAbort = this.bootstrapLifecycleAbort) {
     const isActive = () => this.isActiveBootstrapLifecycle(lifecycleToken, lifecycleAbort);
     try {
-      const response = await fetch("api/v1/registry/devices?limit=8");
-      const payload = await response.json();
+      const { devices, resources, missing } = await this._readPortalDevices();
       if (!isActive()) {
         return false;
       }
-      const items = Array.isArray(payload.items) ? payload.items : [];
-      if (items.length === 0) {
-        listEl.innerHTML = "<li>No devices discovered yet.</li>";
+      const notices = missing.map((text) => `<li>${escapeHtml(text)}</li>`).join("");
+      if (devices.length === 0 && resources.length === 0) {
+        listEl.innerHTML = notices || "<li>No devices discovered yet.</li>";
         return true;
       }
-      listEl.innerHTML = items
+      const resourceRows = resources.map((resource) =>
+        `<li><strong>${escapeHtml(resource.kind)}</strong> ${escapeHtml(resource.resource_id)}<span class="muted-inline"> asset=${escapeHtml(resource.asset_id)}</span></li>`);
+      listEl.innerHTML = devices
         .map((item) => {
           const addrs = (Array.isArray(item.addresses) && item.addresses.length > 0) ? item.addresses : [item.address];
           const sorted = addrs.map(Number).sort((a, b) => a - b);
@@ -3232,7 +3242,8 @@ class PortalShell extends HTMLElement {
           const hw = item.hardware_version ? ` hw=${escapeHtml(item.hardware_version)}` : "";
           return `<li><strong>${addrStr}</strong> ${vendor} ${label}<span class="muted-inline">${role}${sw}${hw}</span></li>`;
         })
-        .join("");
+        .concat(resourceRows)
+        .join("") + notices;
     } catch (err) {
       if (!isActive()) {
         return false;
@@ -3324,9 +3335,12 @@ class PortalShell extends HTMLElement {
     const telemetryBody = this.querySelector('[data-role="adapter-telemetry-body"]');
     const statusEl = this.querySelector('[data-role="adapter-refresh-status"]');
     try {
-      const response = await fetch("api/v1/semantic/snapshot");
-      const payload = await response.json();
-      const info = payload.adapter_info;
+      let info = null;
+      try {
+        info = await this._readNativeAttribute("query.adapter_hardware_info");
+      } catch (err) {
+        if (err.message !== NO_HOSTED_DRIVER) throw err;
+      }
       if (!info) {
         if (identityBody) {
           identityBody.innerHTML = `<tr><td colspan="2">Adapter info not available (INFO protocol not supported or adapter not connected).</td></tr>`;
@@ -3369,7 +3383,9 @@ class PortalShell extends HTMLElement {
           rows.push(this.adapterRow("Jumper Flags", info.jumper_flags.join(", ")));
         }
         rows.push(this.adapterRow("INFO Supported", info.info_supported ? "Yes" : "No"));
-        rows.push(this.adapterRow("Version Response Length", String(info.version_response_len)));
+        if (info.version_response_len != null) {
+          rows.push(this.adapterRow("Version Response Length", String(info.version_response_len)));
+        }
         identityBody.innerHTML = rows.join("");
       }
       if (telemetryBody) {
@@ -3427,13 +3443,13 @@ class PortalShell extends HTMLElement {
     const gridEl = this.querySelector('[data-role="projection-uml-grid"]');
     const controls = this.querySelector('[data-role="projection-controls"]');
     try {
-      const response = await fetch("api/v1/projection/devices?limit=30");
-      const payload = await response.json();
+      const { devices, resources, missing } = await this._readPortalDevices();
       if (!isActive()) {
         return false;
       }
-      const items = Array.isArray(payload.items) ? payload.items : [];
+      const items = devices;
       this.projectionDevices = items;
+      this.projectionResources = resources.filter((resource) => resource.planes?.length);
 	  // The B503 pane can be opened before projection discovery completes. Its
 	  // canonical capability result remains authoritative. Refresh only the
 	  // picker: replacing the pane would detach an active tab's result node
@@ -3441,8 +3457,9 @@ class PortalShell extends HTMLElement {
 	  if (this._activeSectionTarget === "section-vaillant-b503" && typeof this._vaillantB503CapabilityReason === "string") {
 		this._refreshVaillantB503TargetPicker();
 	  }
-      if (items.length === 0) {
-        listEl.innerHTML = "<li>No projection graphs available from current registry snapshot.</li>";
+      const notices = missing.map((text) => `<li>${escapeHtml(text)}</li>`).join("");
+      if (items.length === 0 && this.projectionResources.length === 0) {
+        listEl.innerHTML = notices || "<li>No projection graphs available from the hosted drivers.</li>";
         if (controls) {
           controls.classList.add("disabled");
         }
@@ -3453,14 +3470,14 @@ class PortalShell extends HTMLElement {
       }
       listEl.innerHTML = items
         .map((item) => {
-          const nonEmpty = Array.isArray(item.projections)
-            ? item.projections.filter((p) => (p.edge_count || 0) > 0)
-            : [];
+          const nonEmpty = projectionPlanes(item);
           const label = item.display_name || item.device_id || formatAddress(item.address);
           const planes = nonEmpty.map((p) => p.plane).filter(Boolean).join(", ");
           return `<li><strong>${escapeHtml(label)}</strong> <span class="muted-inline">addr=${escapeHtml(formatAddress(item.address))} planes=${nonEmpty.length}${planes ? ` (${escapeHtml(planes)})` : ""}</span></li>`;
         })
-        .join("");
+        .concat(this.projectionResources.map((resource) =>
+          `<li><strong>${escapeHtml(resource.kind)}</strong> ${escapeHtml(resource.resource_id)} <span class="muted-inline">planes=${resource.planes.length} (${escapeHtml(resource.planes.join(", "))})</span></li>`))
+        .join("") + notices;
       this.populateProjectionDeviceOptions();
       if (controls) {
         controls.classList.remove("disabled");
@@ -3487,7 +3504,8 @@ class PortalShell extends HTMLElement {
       return;
     }
     const items = Array.isArray(this.projectionDevices) ? this.projectionDevices : [];
-    if (items.length === 0) {
+    const resources = this.projectionResources ?? [];
+    if (items.length === 0 && resources.length === 0) {
       deviceSelect.innerHTML = "<option value=\"\">No devices</option>";
       deviceSelect.disabled = true;
       return;
@@ -3498,6 +3516,8 @@ class PortalShell extends HTMLElement {
         const label = item.display_name || item.device_id || formatAddress(item.address);
         return `<option value="${escapeHtml(String(item.address))}">${escapeHtml(`${label} (${formatAddress(item.address)})`)}</option>`;
       })
+      .concat(resources.map((resource) =>
+        `<option value="${escapeHtml(resource.resource_id)}">${escapeHtml(`${resource.kind} (${resource.resource_id})`)}</option>`))
       .join("");
   }
 
@@ -3521,13 +3541,15 @@ class PortalShell extends HTMLElement {
     }
     const items = Array.isArray(this.projectionDevices) ? this.projectionDevices : [];
     const device = items.find((item) => String(item.address) === addressRaw) || null;
+    const resource = (this.projectionResources ?? []).find((row) => row.resource_id === addressRaw);
+    if (!device && resource) {
+      return this.loadResourceProjection(gridEl, resource, isCurrent);
+    }
     if (!device) {
       gridEl.innerHTML = `<p class="projection-empty">Device not found.</p>`;
       return true;
     }
-    const nonEmpty = Array.isArray(device.projections)
-      ? device.projections.filter((p) => (p.edge_count || 0) > 0)
-      : [];
+    const nonEmpty = projectionPlanes(device);
     if (nonEmpty.length === 0) {
       gridEl.innerHTML = `<p class="projection-empty">No non-empty projection planes for this device.</p>`;
 	  // Capability cards are optional decoration. A stalled B503 probe must not
@@ -3535,31 +3557,39 @@ class PortalShell extends HTMLElement {
 	  void this.renderVaillantB503ProjectionCard(gridEl, Number(device.address), loadGeneration);
 	  return isCurrent();
     }
-    gridEl.innerHTML = `<p class="projection-empty">Loading ${nonEmpty.length} plane(s)...</p>`;
+    this.renderProjectionUML(gridEl, device, nonEmpty.map((p) => ({ plane: p.plane, graph: p })));
+    void this.renderVaillantB503ProjectionCard(gridEl, Number(device.address), loadGeneration);
+    return true;
+  }
+
+  // Shows the relations of one graph resource, one box for each of its planes.
+  async loadResourceProjection(gridEl, resource, isCurrent) {
+    const endpoint = this._semanticGraphqlEndpoint;
+    gridEl.innerHTML = `<p class="projection-empty">Loading ${resource.planes.length} plane(s)...</p>`;
     try {
-      const fetches = nonEmpty.map((p) => {
-        const query = new URLSearchParams();
-        query.set("address", addressRaw);
-        query.set("plane", p.plane);
-        return fetch(`api/v1/projection/graph?${query.toString()}`)
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null);
-      });
-      const graphs = await Promise.all(fetches);
+      const catalog = await readPortalGraph(endpoint, "semantic_element_catalog", {});
+      const read = (field, args) => readPortalGraph(endpoint, field, args);
+      const result = await readPortalGraphView(read, catalog, "resource", resource.resource_id);
       if (!isCurrent()) {
         return false;
       }
-      const results = nonEmpty
-        .map((p, i) => ({ plane: p.plane, graph: graphs[i] }))
-        .filter((r) => r.graph);
-      this.renderProjectionUML(gridEl, device, results);
-      void this.renderVaillantB503ProjectionCard(gridEl, Number(device.address), loadGeneration);
+      const boxes = [...resourceRelationsByPlane(catalog, result.relations)]
+        .filter(([, relations]) => relations.length)
+        .map(([plane, relations]) => `<div class="uml-box">
+        <div class="uml-header">\u00AB${escapeHtml(plane)}\u00BB</div>
+        <ul class="uml-body">${relations.map((relation) => `<li class="uml-method">${escapeHtml(`${relation.definition.id}: ${relation.from} \u2192 ${relation.to}`)}</li>`).join("")}</ul>
+      </div>`)
+        .join("");
+      gridEl.innerHTML = `<div class="projection-uml-meta">
+      <span class="pill">${escapeHtml(resource.kind)}</span>
+      <span class="muted-inline">${escapeHtml(resource.resource_id)}</span>
+    </div>${boxes ? `<div class="uml-grid">${boxes}</div>` : `<p class="projection-empty">No relations for this resource.</p>`}`;
     } catch (err) {
       if (!isCurrent()) {
         return false;
       }
       gridEl.innerHTML = `<p class="projection-empty">Projection graph request failed.</p>`;
-      console.error("projection planes failed", err);
+      console.error("resource projection failed", err);
     }
     return true;
   }
@@ -5327,6 +5357,7 @@ class PortalShell extends HTMLElement {
     const keys = new Map();
     const others = new Map();
     const list = [];
+    const attributes = new Map();
     if (refs.length) {
       const member = "descriptor { withdrawn key { namespace instance node local } }";
       const fields = refs.map((_, i) => `n${i}: tree_list(node: $n${i}) { entries { method { ${member} } attribute { ${member} } stream { ${member} } } }`);
@@ -5339,6 +5370,7 @@ class PortalShell extends HTMLElement {
           for (const entryKind of ["method", "attribute", "stream"]) {
             const found = entry[entryKind]?.descriptor;
             if (!found?.key || found.withdrawn) continue;
+            if (entryKind === "attribute") attributes.set(found.key.local, [...(attributes.get(found.key.local) ?? []), found.key]);
             if (entryKind === "method") {
               list.push(found.key);
               if (!keys.has(found.key.local)) keys.set(found.key.local, found.key);
@@ -5352,14 +5384,18 @@ class PortalShell extends HTMLElement {
     this._nativeMethodKeys = keys;
     this._nativeOtherKeys = others;
     this._nativeMethodList = list;
+    this._nativeAttributeKeys = attributes;
     const key = held();
-    if (!key) throw new Error("no hosted driver serves this request");
+    if (!key) throw new Error(NO_HOSTED_DRIVER);
     return key;
   }
 
   // Reads a native attribute and returns its JSON value.
   async _readNativeAttribute(local, options) {
-    const key = await this._nativeMethodKey(local, options, "attribute");
+    return this._readNativeKey(await this._nativeMethodKey(local, options, "attribute"), options);
+  }
+
+  async _readNativeKey(key, options) {
     if (!/^[a-z][a-z0-9_]*$/.test(key.namespace)) throw new Error("namespace has no GraphQL name");
     const field = `${key.namespace}_read`;
     const env = await this._gqlRequest(
@@ -5373,6 +5409,56 @@ class PortalShell extends HTMLElement {
       throw new Error(env?.errors?.[0]?.message || value?.status || "native attribute returned no value");
     }
     return decodeNativeJSON(value.encoded);
+  }
+
+  // Reads the device list of every hosted driver that serves one. The drivers
+  // are listed again, so that one that started later is found.
+  async _readDriverDevices() {
+    this._nativeMethodKeys = undefined;
+    try {
+      await this._nativeMethodKey("query.devices", undefined, "attribute");
+    } catch (err) {
+      if (err.message !== NO_HOSTED_DRIVER) throw err;
+      return [];
+    }
+    const keys = this._nativeAttributeKeys.get("query.devices");
+    const reads = await Promise.allSettled(keys.map((key) => this._readNativeKey(key)));
+    const served = reads.filter((read) => read.status === "fulfilled");
+    if (!served.length) throw reads[0].reason;
+    return reads.flatMap((read, index) => (Array.isArray(read.value) ? read.value : [])
+      .map((device) => ({ ...device, driver: keys[index].namespace, instance: keys[index].instance })));
+  }
+
+  // Reads every current resource of the shared graph.
+  async _readGraphResources() {
+    const endpoint = this._semanticGraphqlEndpoint;
+    if (!semanticEndpoint(endpoint)) throw new Error("semantic graph unavailable");
+    const resources = [];
+    let cut;
+    let next;
+    do {
+      const page = await readPortalGraph(endpoint, "semantic_resources", { page_size: PORTAL_GRAPH_PAGE_SIZE, ...(next ? { cut_id: cut, page_token: next } : {}) });
+      if (!Array.isArray(page.resources)) throw new Error("inconsistent graph read");
+      resources.push(...page.resources);
+      cut = page.cut_id;
+      next = page.next_page;
+    } while (next);
+    return resources;
+  }
+
+  // Reads what the device and projection pages list. A side that cannot be read
+  // is reported beside the other one.
+  async _readPortalDevices() {
+    const [drivers, graph] = await Promise.allSettled([this._readDriverDevices(), this._readGraphResources()]);
+    if (drivers.status === "rejected" && graph.status === "rejected") throw graph.reason;
+    return {
+      devices: drivers.status === "fulfilled" ? drivers.value : [],
+      resources: graph.status === "fulfilled" ? graph.value : [],
+      missing: [
+        ...(drivers.status === "rejected" ? ["Driver device lists unavailable."] : []),
+        ...(graph.status === "rejected" ? ["Shared graph resources unavailable."] : []),
+      ],
+    };
   }
 
   // Calls a native method and returns its JSON result as `data`, or its failure
