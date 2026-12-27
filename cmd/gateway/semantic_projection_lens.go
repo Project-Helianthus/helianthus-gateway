@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"slices"
 
@@ -41,7 +42,8 @@ func captureHostRead(ctx context.Context, input driver.SemanticInput, assets ...
 
 // captureHostGroups is captureHostRead for assets that are admitted in separate
 // groups. An asset of one group does not withhold an asset of another: when no
-// cut holds all named assets, each group is read in a cut of its own.
+// cut holds all named assets, each group is read in a cut of its own, at
+// revisions that the host held together.
 func captureHostGroups(ctx context.Context, input driver.SemanticInput, groups ...[]semreg.AssetID) ([]semreg.Snapshot, []graph.NotIncludedAsset, graph.CutRef, error) {
 	assets := slices.Concat(groups...)
 	if err := (driver.Filter{Assets: assets}).Validate(); err != nil {
@@ -83,22 +85,37 @@ func captureHostGroups(ctx context.Context, input driver.SemanticInput, groups .
 }
 
 // captureNamedAssets reads the assets in one cut, or each group in its own cut
-// when that one fails or leaves an asset out.
+// when that one leaves an asset out. The cut that leaves an asset out still
+// lists its revision, so the groups are served only at the revisions of that one
+// cut. When an asset published in between, the read is taken again, as the host
+// does for its own captures, until the context ends.
 func captureNamedAssets(ctx context.Context, input driver.SemanticInput, assets []semreg.AssetID, groups [][]semreg.AssetID) ([]driver.SemanticCut, error) {
-	cut, err := input.Capture(ctx, driver.Filter{Assets: assets})
 	// An empty filter would select every asset of the host.
 	named := slices.DeleteFunc(slices.Clone(groups), func(group []semreg.AssetID) bool { return len(group) == 0 })
-	if len(named) < 2 || err == nil && !leavesOut(cut, assets) {
-		return []driver.SemanticCut{cut}, err
-	}
-	var cuts []driver.SemanticCut
-	for _, group := range named {
-		if cut, err = input.Capture(ctx, driver.Filter{Assets: group}); err != nil {
+	for {
+		joint, err := input.Capture(ctx, driver.Filter{Assets: assets})
+		if err != nil {
 			return nil, err
 		}
-		cuts = append(cuts, cut)
+		if len(named) < 2 || !leavesOut(joint, assets) {
+			return []driver.SemanticCut{joint}, nil
+		}
+		var cuts []driver.SemanticCut
+		var members []graph.CutMember
+		for _, group := range named {
+			cut, err := input.Capture(ctx, driver.Filter{Assets: group})
+			if err != nil {
+				return nil, err
+			}
+			cuts = append(cuts, cut)
+			members = append(members, cut.Ref.Members...)
+		}
+		// The members of a cut are sorted by asset.
+		slices.SortFunc(members, func(a, b graph.CutMember) int { return cmp.Compare(a.AssetID, b.AssetID) })
+		if slices.Equal(members, joint.Ref.Members) {
+			return cuts, nil
+		}
 	}
-	return cuts, nil
 }
 
 // leavesOut reports that the cut excludes one of the assets for a resource

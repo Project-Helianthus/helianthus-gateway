@@ -712,7 +712,7 @@ func TestProjectionReadsServeValuesWithoutTheHostCut(t *testing.T) {
 	// The asset of a managed instance and a hosted asset are admitted apart. No
 	// cut holds both, and one request still serves both.
 	t.Run("shared identity with a managed instance", func(t *testing.T) {
-		surface, stations, _ := openFeederHost(t, feederStations, feederSupply, feederManagedTwin)
+		surface, stations, feeder := openFeederHost(t, feederStations, feederSupply, feederManagedTwin)
 		twin := gatewayInstanceAsset(feederKind(feederManagedTwin), feederManagedTwin)
 		for _, assets := range [][]semreg.AssetID{{stations, twin}, {twin, stations}} {
 			data, failed := surface.call(mcp.SemanticSnapshotTool, map[string]any{"asset_ids": assets})
@@ -730,6 +730,38 @@ func TestProjectionReadsServeValuesWithoutTheHostCut(t *testing.T) {
 				}
 			}
 		}
+		// The stations and then the twin publish after the group of the stations
+		// was read. The old revision of the stations and the new one of the twin
+		// never existed together.
+		input := gatewayComposedTree().SemanticInput(driver.Filter{})
+		read := func(input driver.SemanticInput) map[semreg.AssetID]semreg.SnapshotID {
+			t.Helper()
+			snapshots, omitted, _, err := captureHostGroups(t.Context(), input, []semreg.AssetID{stations}, []semreg.AssetID{twin})
+			if err != nil || len(snapshots) != 2 || len(omitted) != 0 {
+				t.Fatalf("%d snapshots, %v omitted: %v", len(snapshots), omitted, err)
+			}
+			revisions := map[semreg.AssetID]semreg.SnapshotID{}
+			for _, snapshot := range snapshots {
+				revisions[snapshot.AssetID] = snapshot.SnapshotID
+			}
+			return revisions
+		}
+		before := read(input)
+		got := read(&betweenGroups{SemanticInput: input, group: twin, publish: func() error {
+			if err := feeder.republish(t.Context(), feederStations, feederStationOne); err != nil {
+				return err
+			}
+			return feeder.republish(t.Context(), feederManagedTwin, feederStationOne)
+		}})
+		after := read(input)
+		for _, asset := range []semreg.AssetID{stations, twin} {
+			if before[asset] == after[asset] {
+				t.Fatalf("%s did not publish", asset)
+			}
+			if got[asset] != after[asset] {
+				t.Errorf("%s is served at %s; want %s, which was published with the other asset", asset, got[asset], after[asset])
+			}
+		}
 	})
 	t.Run("failed cut", func(t *testing.T) {
 		_, asset, _ := openFeederHost(t, feederStations, feederSupply)
@@ -742,6 +774,23 @@ func TestProjectionReadsServeValuesWithoutTheHostCut(t *testing.T) {
 			t.Fatalf("a lens of cut %s is cited", lens.Cut.CutID)
 		}
 	})
+}
+
+// betweenGroups publishes once, before the first read of one group alone.
+type betweenGroups struct {
+	driver.SemanticInput
+	group   semreg.AssetID
+	publish func() error
+}
+
+func (b *betweenGroups) Capture(ctx context.Context, filter driver.Filter) (driver.SemanticCut, error) {
+	if publish := b.publish; publish != nil && slices.Equal(filter.Assets, []semreg.AssetID{b.group}) {
+		b.publish = nil
+		if err := publish(); err != nil {
+			return driver.SemanticCut{}, err
+		}
+	}
+	return b.SemanticInput.Capture(ctx, filter)
 }
 
 // publishingHost publishes between the cut of the whole host and the next one.
