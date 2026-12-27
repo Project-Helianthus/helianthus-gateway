@@ -188,7 +188,7 @@ func TestManagedRecordedFieldbusLifecycle(t *testing.T) {
 	retired.deliver(t, ctx, recordedFieldbusRecord{raw: raw, sequence: 10, offset: 100 * time.Millisecond})
 	peer.deliver(t, ctx, recordedFieldbusRecord{raw: raw, sequence: 20, offset: 200 * time.Millisecond})
 
-	requestProfileTestState(t, ctx, host, firstRef, life.MethodRestart, before.DesiredRevision)
+	requireRecoveryFixtureDecision(t, ctx, host.site, firstRef, life.MethodRestart, before.DesiredRevision)
 	waitRecordedFieldbusEvent(t, ctx, retired.canceled, "retired receive cancellation")
 	waitRecordedFieldbusEvent(t, ctx, retired.closed, "retired input close")
 	waitRecordedFieldbusEvent(t, ctx, replacement.waiting, "replacement source receive")
