@@ -89,6 +89,22 @@
         }
       },
       {
+        "label": "attic",
+        "family": "huawei.sdongle",
+        "endpoint": "tcp://attic.example.invalid:502",
+        "dial_timeout": "1s",
+        "units": [
+          1
+        ],
+        "pacing": {
+          "gap_ms": 200,
+          "settle_ms": 1000,
+          "cycle_s": 60,
+          "backoff_floor_s": 60,
+          "backoff_ceiling_s": 60
+        }
+      },
+      {
         "label": "offline",
         "family": "huawei.sdongle",
         "endpoint": "tcp://offline.example.invalid:502",
@@ -112,6 +128,7 @@
     "barn": "modbus.huawei.sdongle.barn",
     "sibling": "modbus.huawei.sdongle.sibling",
     "recovery": "modbus.huawei.sdongle.recovery",
+    "attic": "modbus.huawei.sdongle.attic",
     "offline": "modbus.huawei.sdongle.offline"
   },
   "family": "huawei.sdongle",
@@ -181,6 +198,29 @@
     {"unit": 1, "request": [3, 144, 237, 0, 24], "response": [3, 48, 0, 0, 8, 253, 0, 0, 8, 254, 0, 0, 8, 255, 0, 0, 2, 0, 0, 0, 2, 1, 0, 0, 2, 2, 0, 0, 13, 72, 0, 0, 0, 0, 3, 219, 0, 0, 0, 1, 226, 64, 0, 0, 255, 152, 0, 0, 0, 0]},
     {"unit": 1, "request": [3, 145, 5, 0, 1], "response": [3, 2, 0, 1]},
     {"unit": 1, "request": [3, 145, 6, 0, 13], "response": [3, 26, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 76, 0, 0, 4, 126, 0, 0, 4, 126, 0, 0]}
+  ]},
+  {"name": "startup_retry", "steps": [
+    {"unit": 100, "request": [3, 146, 34, 0, 3], "response": []},
+    {"unit": 100, "request": [3, 146, 34, 0, 3], "response": [3, 6, 0, 4, 0, 0, 0, 7]}
+  ]},
+  {"name": "guard_held", "steps": [
+    {"unit": 100, "request": [3, 146, 34, 0, 3], "response": [3, 6, 0, 4, 0, 0, 0, 7]},
+    {"unit": 100, "request": [3, 146, 122, 0, 8], "response": [3, 16, 0, 0, 28, 82, 0, 0, 8, 52, 255, 255, 242, 184, 0, 0, 6, 214]},
+    {"unit": 100, "request": [3, 146, 140, 0, 2], "response": [3, 4, 0, 0, 26, 244]},
+    {"unit": 1, "request": [3, 125, 0, 0, 16], "response": [3, 32, 0, 6, 0, 2, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]},
+    {"unit": 1, "request": [3, 125, 16, 0, 24], "response": [3, 48, 25, 150, 0, 71, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]},
+    {"unit": 1, "request": [3, 125, 64, 0, 32], "response": [3, 64, 0, 0, 1, 230, 15, 161, 15, 170, 15, 195, 9, 14, 8, 253, 9, 30, 0, 0, 3, 210, 0, 0, 3, 211, 0, 0, 3, 208, 0, 0, 2, 155, 0, 0, 1, 210, 255, 255, 254, 73, 2, 216, 19, 132, 37, 101, 1, 147, 11, 184, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]},
+    {"unit": 1, "request": [3, 125, 106, 0, 14], "response": [3, 28, 0, 22, 227, 96, 0, 23, 90, 244, 0, 0, 0, 0, 0, 0, 0, 24, 0, 0, 0, 37, 0, 0, 0, 0, 0, 0, 0, 0]}
+  ]},
+  {"name": "child_timeout", "steps": [
+    {"unit": 100, "request": [3, 146, 34, 0, 3], "response": [3, 6, 0, 4, 0, 0, 0, 7]},
+    {"unit": 100, "request": [3, 146, 122, 0, 8], "response": [3, 16, 0, 0, 28, 82, 0, 0, 8, 52, 255, 255, 242, 184, 0, 0, 6, 214]},
+    {"unit": 100, "request": [3, 146, 140, 0, 2], "response": [3, 4, 0, 0, 26, 244]},
+    {"unit": 1, "request": [3, 125, 0, 0, 16], "response": [3, 32, 0, 6, 0, 2, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]},
+    {"unit": 1, "request": [3, 125, 16, 0, 24], "response": []},
+    {"unit": 1, "request": [3, 125, 16, 0, 24], "response": []},
+    {"unit": 1, "request": [3, 125, 16, 0, 24], "response": []},
+    {"unit": 1, "request": [3, 125, 16, 0, 24], "response": []}
   ]}],
   "responses": {
     "degraded": {"unit": 1, "request": [3, 125, 64, 0, 32], "reply": [131, 2]},

@@ -2,16 +2,20 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -29,6 +33,7 @@ type inverterDongleScenario struct {
 	Case   string
 	GapMS  int `json:"gap_ms"`
 	Cycles []struct {
+		Name  string
 		Steps []struct {
 			Unit              byte
 			Request, Response []byte
@@ -52,7 +57,7 @@ func loadInverterDongleScenario(t *testing.T) inverterDongleScenario {
 			continue
 		}
 		scenario.Replay = path
-		if len(scenario.Cycles) != 1 || len(scenario.Cycles[0].Steps) == 0 || scenario.GapMS <= 0 {
+		if len(scenario.Cycles) == 0 || scenario.Cycles[0].Name != "start_identification" || len(scenario.Cycles[0].Steps) == 0 || scenario.GapMS <= 0 {
 			t.Fatal("incomplete replay schedule")
 		}
 		return scenario
@@ -71,11 +76,190 @@ func (scenario inverterDongleScenario) acquisition() time.Duration {
 }
 
 func (scenario inverterDongleScenario) schedule() []plantLoggerWireKey {
-	keys := make([]plantLoggerWireKey, 0, len(scenario.Cycles[0].Steps))
-	for _, step := range scenario.Cycles[0].Steps {
-		keys = append(keys, plantLoggerWireKey{step.Unit, string(step.Request)})
+	return scenario.requests(scenario.Cycles[0].Name)
+}
+
+// requests lists the requests of one named cycle of the replay.
+func (scenario inverterDongleScenario) requests(name string) []plantLoggerWireKey {
+	var keys []plantLoggerWireKey
+	for _, cycle := range scenario.Cycles {
+		if cycle.Name != name {
+			continue
+		}
+		for _, step := range cycle.Steps {
+			keys = append(keys, plantLoggerWireKey{step.Unit, string(step.Request)})
+		}
 	}
 	return keys
+}
+
+// unanswered is the request that the named cycle of the replay leaves without a
+// reply.
+func (scenario inverterDongleScenario) unanswered(t *testing.T, name string) plantLoggerWireKey {
+	t.Helper()
+	for _, cycle := range scenario.Cycles {
+		if cycle.Name != name {
+			continue
+		}
+		for _, step := range cycle.Steps {
+			if len(step.Response) == 0 {
+				return plantLoggerWireKey{step.Unit, string(step.Request)}
+			}
+		}
+	}
+	t.Fatalf("cycle %s leaves no request unanswered", name)
+	return plantLoggerWireKey{}
+}
+
+// inverterDongleLink relays one peer and withholds chosen requests from it, so
+// the driver gets no reply to them on a connection that stays open.
+type inverterDongleLink struct {
+	address string
+	mu      sync.Mutex
+	seen    []plantLoggerWireKey
+}
+
+func (l *inverterDongleLink) traffic() []plantLoggerWireKey {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.seen)
+}
+
+func serveInverterDongleLink(t *testing.T, upstream string, withhold func(plantLoggerWireKey) bool) *inverterDongleLink {
+	t.Helper()
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := &inverterDongleLink{address: listener.Addr().String()}
+	var wg sync.WaitGroup
+	var conns []net.Conn
+	wg.Go(func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			peer, err := net.Dial("tcp4", upstream)
+			if err != nil {
+				_ = conn.Close()
+				return
+			}
+			link.mu.Lock()
+			conns = append(conns, conn, peer)
+			link.mu.Unlock()
+			wg.Go(func() {
+				_, _ = io.Copy(conn, peer)
+				_ = conn.Close()
+			})
+			wg.Go(func() {
+				defer func() { _ = peer.Close() }()
+				for {
+					var header [7]byte
+					if _, err := io.ReadFull(conn, header[:]); err != nil {
+						return
+					}
+					length := int(binary.BigEndian.Uint16(header[4:6]))
+					if length < 2 || length > 254 {
+						return
+					}
+					request := make([]byte, length-1)
+					if _, err := io.ReadFull(conn, request); err != nil {
+						return
+					}
+					key := plantLoggerWireKey{header[6], string(request)}
+					link.mu.Lock()
+					link.seen = append(link.seen, key)
+					link.mu.Unlock()
+					if withhold(key) {
+						continue
+					}
+					if _, err := peer.Write(append(header[:], request...)); err != nil {
+						return
+					}
+				}
+			})
+		}
+	})
+	t.Cleanup(func() {
+		_ = listener.Close()
+		link.mu.Lock()
+		for _, conn := range conns {
+			_ = conn.Close()
+		}
+		link.mu.Unlock()
+		wg.Wait()
+	})
+	return link
+}
+
+// inverterDonglePort stands between one configured instance and its host: it
+// keeps the session of every generation and the close report of the driver, and
+// it can hold the next publication of the driver below the driver's own stop.
+type inverterDonglePort struct {
+	mu       sync.Mutex
+	sessions []driver.ResourceIdentitySession
+	reports  []driver.CloseReport
+	hold     atomic.Bool
+	held     chan struct{}
+	release  chan struct{}
+}
+
+func newInverterDonglePort() *inverterDonglePort {
+	return &inverterDonglePort{held: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (p *inverterDonglePort) recorded() ([]driver.ResourceIdentitySession, []driver.CloseReport) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.sessions), slices.Clone(p.reports)
+}
+
+type inverterDonglePortInstance struct {
+	driver.Instance
+	port *inverterDonglePort
+}
+
+func (i inverterDonglePortInstance) Start(ctx context.Context, session driver.Session) error {
+	scoped, ok := session.(driver.ResourceIdentitySession)
+	if !ok {
+		return errors.New("the host session has no resource identity port")
+	}
+	i.port.mu.Lock()
+	i.port.sessions = append(i.port.sessions, scoped)
+	i.port.mu.Unlock()
+	return i.Instance.Start(ctx, inverterDongleSession{scoped, i.port})
+}
+
+func (i inverterDonglePortInstance) Stop(ctx context.Context) driver.CloseReport {
+	report := i.Instance.Stop(ctx)
+	i.port.mu.Lock()
+	i.port.reports = append(i.port.reports, report)
+	i.port.mu.Unlock()
+	return report
+}
+
+type inverterDongleSession struct {
+	driver.ResourceIdentitySession
+	port *inverterDonglePort
+}
+
+func (s inverterDongleSession) Publisher() driver.Publisher {
+	return inverterDonglePublisher{s.ResourceIdentitySession.Publisher(), s.port}
+}
+
+type inverterDonglePublisher struct {
+	driver.Publisher
+	port *inverterDonglePort
+}
+
+// Begin holds one armed publication without regard to its context.
+func (p inverterDonglePublisher) Begin(ctx context.Context) (driver.PublicationTransaction, error) {
+	if p.port.hold.CompareAndSwap(true, false) {
+		close(p.port.held)
+		<-p.port.release
+	}
+	return p.Publisher.Begin(ctx)
 }
 
 type inverterDongleHost struct {
@@ -87,7 +271,7 @@ type inverterDongleHost struct {
 // wrapped. Its stated startup requirement and everything it builds are unchanged.
 type inverterDongleFactory struct {
 	driver.Factory
-	wrap func(driver.Instance) driver.Instance
+	wrap func(driver.InstancePlan, driver.Instance) driver.Instance
 }
 
 func (f inverterDongleFactory) Construct(ctx context.Context, plan driver.InstancePlan) (driver.Instance, error) {
@@ -95,7 +279,7 @@ func (f inverterDongleFactory) Construct(ctx context.Context, plan driver.Instan
 	if err != nil {
 		return nil, err
 	}
-	return f.wrap(instance), nil
+	return f.wrap(plan, instance), nil
 }
 
 func (f inverterDongleFactory) StartupRequirement(config driver.Config, cleanup time.Duration) (time.Duration, error) {
@@ -105,7 +289,7 @@ func (f inverterDongleFactory) StartupRequirement(config driver.Config, cleanup 
 	return 0, nil
 }
 
-func inverterDongleFactories(wrap func(driver.Instance) driver.Instance) []driver.Factory {
+func inverterDongleFactories(wrap func(driver.InstancePlan, driver.Instance) driver.Instance) []driver.Factory {
 	factories := gatewayDriverFactories()
 	for i := range factories {
 		factories[i] = inverterDongleFactory{factories[i], wrap}
@@ -309,6 +493,24 @@ type inverterDongleQuantity struct {
 	value, resource, source, epoch string
 	generation                     uint64
 	received                       time.Time
+}
+
+// semantic reads the snapshot of one instance. It repeats an /mcp read that
+// timed out, which the surface marks as retriable: under the race detector one
+// read of this composition comes close to the read deadline of the surface.
+func (h inverterDongleHost) semantic(t *testing.T, label string, graph bool) plantLoggerSemantic {
+	t.Helper()
+	if graph {
+		return h.plantLoggerReads.semantic(t, label, graph)
+	}
+	arguments := map[string]any{"asset_ids": []string{string(h.bindings.instanceAsset(h.scenario.InstanceIDs[label]))}}
+	result := h.mcpCall(t, "semantic_v1_snapshot_get", arguments)
+	for result.isError && result.code == "DEADLINE_EXCEEDED" && h.ctx.Err() == nil {
+		result = h.mcpCall(t, "semantic_v1_snapshot_get", arguments)
+	}
+	var view plantLoggerSemantic
+	plantLoggerDecode(t, result, &view)
+	return view
 }
 
 // quantities returns every live numeric observation of the snapshot by fact and
@@ -523,12 +725,27 @@ func TestComposedInverterDongleReads(t *testing.T) {
 		budget := gatewayStartupBudget
 		t.Cleanup(func() { gatewayStartupBudget = budget })
 		gatewayStartupBudget = 0
+		// The faulted device also leaves the very first request unanswered.
+		silent := scenario.unanswered(t, "startup_retry")
+		var dropped atomic.Bool
+		link := serveInverterDongleLink(t, peers[faulted].listener.Addr().String(), func(key plantLoggerWireKey) bool {
+			return key == silent && dropped.CompareAndSwap(false, true)
+		})
 		h := scenario.open(t, map[string]string{
-			healthy: peers[healthy].listener.Addr().String(), faulted: peers[faulted].listener.Addr().String(),
+			healthy: peers[healthy].listener.Addr().String(), faulted: link.address,
 		}, 2*scenario.acquisition())
 		gatewayStartupBudget = budget
 		h.await(t, healthy, life.ObservedRunning)
 		h.await(t, faulted, life.ObservedRunning)
+
+		t.Run("startup_retry", func(t *testing.T) {
+			retry := scenario.requests("startup_retry")
+			sent := link.traffic()
+			connections, _ := peers[faulted].traffic()
+			if !dropped.Load() || len(sent) < len(retry) || !slices.Equal(sent[:len(retry)], retry) || connections != 1 {
+				t.Fatalf("the unanswered first request was not repeated on its connection: %d connections, %d requests", connections, len(sent))
+			}
+		})
 
 		t.Run("normal", func(t *testing.T) {
 			connections, frames := peers[healthy].traffic()
@@ -667,7 +884,7 @@ func TestComposedInverterDongleLifecycle(t *testing.T) {
 		const label = "barn"
 		peer := scenario.serve(t, "127.0.0.1:0", nil)
 		h := scenario.open(t, map[string]string{label: peer.listener.Addr().String()}, scenario.acquisition(),
-			inverterDongleFactories(func(instance driver.Instance) driver.Instance {
+			inverterDongleFactories(func(_ driver.InstancePlan, instance driver.Instance) driver.Instance {
 				return inverterDongleUnconfirmed{instance}
 			})...)
 		m06Wait(t, func() bool { _, frames := peer.traffic(); return len(frames) >= 2 })
@@ -714,11 +931,11 @@ func TestComposedInverterDongleLifecycle(t *testing.T) {
 		}
 	})
 
-	const target, sibling, offline = "recovery", "sibling", "offline"
+	const target, sibling, offline, silenced = "recovery", "sibling", "offline", "attic"
 	successor, retired := scenario.Responses["successor"], scenario.Responses["retired"]
 	var arm atomic.Bool
 	held := make(chan plantLoggerFrame, 1)
-	release := make(chan struct{})
+	releaseReply := make(chan struct{})
 	healthy := scenario.serve(t, "127.0.0.1:0", nil)
 	peer := scenario.serve(t, "127.0.0.1:0", func(frame plantLoggerFrame, reply []byte, done <-chan struct{}) []byte {
 		if frame.connection == 1 && successor.matches(frame) {
@@ -733,21 +950,62 @@ func TestComposedInverterDongleLifecycle(t *testing.T) {
 			return nil
 		}
 		select {
-		case <-release:
+		case <-releaseReply:
 			return retired.Reply
 		case <-done:
 			return nil
 		}
 	})
+	silent := scenario.unanswered(t, "child_timeout")
+	ports := map[string]*inverterDonglePort{target: newInverterDonglePort(), silenced: newInverterDonglePort()}
+	// The replayed read repeats its unanswered request this many times. The
+	// publication of the read that follows is held, so the status keeps
+	// describing the timed out read.
+	var attempts int32
+	for _, key := range scenario.requests("child_timeout") {
+		if key == silent {
+			attempts++
+		}
+	}
+	var withhold atomic.Bool
+	var withheld atomic.Int32
+	quiet := scenario.serve(t, "127.0.0.1:0", nil)
+	link := serveInverterDongleLink(t, quiet.listener.Addr().String(), func(key plantLoggerWireKey) bool {
+		if withheld.Load() == attempts {
+			ports[silenced].hold.Store(true)
+			withheld.Add(1)
+			return false
+		}
+		if withhold.Load() && withheld.Load() < attempts && key == silent {
+			withheld.Add(1)
+			return true
+		}
+		return false
+	})
 	h := scenario.open(t, map[string]string{
 		sibling: healthy.listener.Addr().String(), target: peer.listener.Addr().String(), offline: h08OfflineAddress(t),
-	}, 4*scenario.acquisition())
+		silenced: link.address,
+	}, 5*scenario.acquisition(), inverterDongleFactories(func(plan driver.InstancePlan, instance driver.Instance) driver.Instance {
+		for label, port := range ports {
+			if string(plan.Instance) == string(scenario.InstanceIDs[label]) {
+				return inverterDonglePortInstance{instance, port}
+			}
+		}
+		return instance
+	})...)
+	// The held publication is released before the host closes.
+	release := sync.OnceFunc(func() { close(ports[silenced].release) })
+	t.Cleanup(release)
 	firstFailure := h.await(t, offline, life.ObservedBackoff)
 	if firstFailure.Reason != life.ReasonRetryScheduled {
 		t.Fatalf("offline instance did not schedule a retry: %+v", firstFailure)
 	}
 	running := h.await(t, target, life.ObservedRunning)
 	h.await(t, sibling, life.ObservedRunning)
+	h.await(t, silenced, life.ObservedRunning)
+	// From here on one unit read of this instance gets no reply, beside the
+	// cases of the other instances.
+	withhold.Store(true)
 	energy := func(label string) inverterDongleKey {
 		return inverterDongleKey{"pv.energy.generated", "resource.pv_system", label + "/1"}
 	}
@@ -788,6 +1046,25 @@ func TestComposedInverterDongleLifecycle(t *testing.T) {
 		t.Fatalf("held refresh: %d connections, %d requests after %d", connections, len(oldTraffic), len(startup))
 	}
 
+	// The periodic read repeats the replayed refresh up to the held request.
+	if refresh := oldTraffic[len(startup):]; !slices.Equal(wireKeys(refresh), scenario.requests("guard_held")) {
+		t.Fatalf("periodic read: %d requests, want the %d of the replayed refresh", len(refresh), len(scenario.requests("guard_held")))
+	}
+	// The publication port of this generation admits a publication now, so its
+	// refusal after the successor starts comes from the fence alone.
+	sessions, _ := ports[target].recorded()
+	if len(sessions) != 1 {
+		t.Fatalf("%d sessions of the first generation", len(sessions))
+	}
+	predecessor := sessions[0]
+	open, err := predecessor.Publisher().Begin(h.ctx)
+	if err != nil {
+		t.Fatalf("the live generation was refused a publication: %v", err)
+	}
+	if err := open.Abort(h.ctx); err != nil {
+		t.Fatal(err)
+	}
+
 	var fresh inverterDongleQuantity
 	if !t.Run("reset", func(t *testing.T) {
 		plantLoggerDecision(t, h.plantLoggerReads, target, life.MethodStop, life.ObservedStopped)
@@ -807,8 +1084,18 @@ func TestComposedInverterDongleLifecycle(t *testing.T) {
 		return
 	}
 	t.Run("stale_generation", func(t *testing.T) {
-		close(release)
+		close(releaseReply)
 		m06Wait(t, func() bool { return peer.joined(0) })
+		// A completion of the retired generation that reaches its publication
+		// port after the successor published is refused there.
+		late, err := predecessor.Publisher().Begin(h.ctx)
+		if err == nil {
+			_ = late.Abort(h.ctx)
+			t.Fatal("the retired generation was admitted to publish after its successor")
+		}
+		if !strings.Contains(err.Error(), "the generation is fenced") {
+			t.Fatalf("the retired publication was refused for another reason: %v", err)
+		}
 		plantLoggerQuiet(t, peer, func() {
 			for _, graph := range []bool{false, true} {
 				got := h.quantities(t, target, graph)
@@ -865,4 +1152,82 @@ func TestComposedInverterDongleLifecycle(t *testing.T) {
 			t.Fatalf("healthy sibling opened %d connections", connections)
 		}
 	})
+
+	// A later read of one unit that gets no reply marks that unit, with a reason.
+	t.Run("child_timeout", func(t *testing.T) {
+		select {
+		case <-ports[silenced].held:
+		case <-h.ctx.Done():
+			t.Fatalf("no read followed the unanswered one: %d requests withheld", withheld.Load())
+		}
+		child := h.status(t, h.scenario.InstanceIDs[silenced]).child(t, 1)
+		if child.Evidence != "STALE" || child.Reason != "child_timeout" {
+			t.Fatalf("unanswered read: %+v", child)
+		}
+		// The withholding may begin inside a running read, so the replayed read is
+		// looked for as one unbroken run of requests.
+		want := scenario.requests("child_timeout")
+		sent := link.traffic()
+		found := false
+		for i := range len(sent) - len(want) + 1 {
+			found = found || slices.Equal(sent[i:i+len(want)], want)
+		}
+		if !found {
+			t.Fatalf("timed out read: %d requests, want the %d of the replay", len(sent), len(want))
+		}
+	})
+
+	// The driver's own stop cannot join a read whose publication does not
+	// return, so it reports the close as unconfirmed and no successor starts.
+	t.Run("driver_unconfirmed_close", func(t *testing.T) {
+		port := ports[silenced]
+		running, err := h.bindings.declarations().snapshot(h.bindings.declarations().refs[h.scenario.InstanceIDs[silenced]])
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-port.held:
+		default:
+			t.Fatal("no periodic publication is held")
+		}
+		plantLoggerDecision(t, h.plantLoggerReads, silenced, life.MethodStop, life.ObservedFailed)
+		failed := h.await(t, silenced, life.ObservedFailed)
+		if failed.Reason != life.ReasonCloseUnconfirmed || !failed.SafetyQuarantined ||
+			failed.Epoch != running.Epoch || failed.Generation != running.Generation {
+			t.Fatalf("unconfirmed close: %+v after %+v", failed, running)
+		}
+		m06Wait(t, func() bool { _, reports := port.recorded(); return len(reports) != 0 })
+		if _, reports := port.recorded(); reports[0].Confirmed || !errors.Is(reports[0].Err, context.DeadlineExceeded) {
+			t.Fatalf("the driver did not report its unconfirmed close: %+v", reports[0])
+		}
+		declarations := h.bindings.declarations()
+		ref := declarations.refs[h.scenario.InstanceIDs[silenced]]
+		stopped, err := declarations.snapshot(ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var refusal *life.Refusal
+		for {
+			_, err = declarations.setDesired(h.ctx, ref, life.MethodStart, stopped.DesiredRevision)
+			if !errors.As(err, &refusal) || refusal.Code != life.RefusalTransitionBusy || h.ctx.Err() != nil {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if !errors.As(err, &refusal) || refusal.Code != life.RefusalFailedPrecondition || refusal.Row != 7 {
+			t.Fatalf("a restart after an unconfirmed close was not refused: %v", err)
+		}
+		release()
+		if sessions, _ := port.recorded(); len(sessions) != 1 {
+			t.Fatalf("a successor was started: %d sessions", len(sessions))
+		}
+	})
+}
+
+func wireKeys(frames []plantLoggerFrame) []plantLoggerWireKey {
+	keys := make([]plantLoggerWireKey, 0, len(frames))
+	for _, frame := range frames {
+		keys = append(keys, frame.key)
+	}
+	return keys
 }
