@@ -300,6 +300,20 @@ func TestNativePointScrapeManagedDriverClasses(t *testing.T) {
 			}
 			started := time.Now()
 			ctx, client, wire, before := startManagedNativeGateway(t, scope.withController)
+			var want []managedNativePoint
+			add := func(device, index, point, family, value string) {
+				want = append(want, newManagedNativePoint(device, index, point, family, value))
+			}
+			add("boiler", "", "flow_temperature", "temperature", "313.15")
+			if scope.withController {
+				add("controller", "", "flow_temperature", "temperature", "315.65")
+				add("controller", "0", "zone_room_temperature", "temperature", "293.65")
+				add("controller", "1", "zone_room_temperature", "temperature", "294.65")
+				add("controller", "", "cylinder_loading_offset", "temperature_difference", "5")
+				add("controller", "", "cylinder_loading_start_hysteresis", "", "")
+			}
+			awaitManagedNativePublication(t, ctx, want)
+
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://pf02.invalid/metrics", nil)
 			if err != nil {
 				t.Fatal(err)
@@ -321,18 +335,6 @@ func TestNativePointScrapeManagedDriverClasses(t *testing.T) {
 				t.Fatalf("scrape changed transport activity from %+v to %+v", before, after)
 			}
 
-			var want []managedNativePoint
-			add := func(device, index, point, family, value string) {
-				want = append(want, newManagedNativePoint(device, index, point, family, value))
-			}
-			add("boiler", "", "flow_temperature", "temperature", "313.15")
-			if scope.withController {
-				add("controller", "", "flow_temperature", "temperature", "315.65")
-				add("controller", `index="0",`, "zone_room_temperature", "temperature", "293.65")
-				add("controller", `index="1",`, "zone_room_temperature", "temperature", "294.65")
-				add("controller", "", "cylinder_loading_offset", "temperature_difference", "5")
-				add("controller", "", "cylinder_loading_start_hysteresis", "", "")
-			}
 			maxAge := time.Since(started)
 			if scope.withController && window == 0 {
 				window = publishedNativeWindow(t, ctx, client)
@@ -348,6 +350,43 @@ func TestNativePointScrapeManagedDriverClasses(t *testing.T) {
 	})
 	t.Run("acquisition-expires-during-sweep", func(t *testing.T) {
 		testNativePointScrapeAcquisitionExpiresDuringSweep(t, published(t))
+	})
+}
+
+// The transport drain accounts for the closing symbol. The owner can still
+// be publishing retained receipts. Wait for one detached cut that holds all
+// of them before the first scrape, regardless of their freshness.
+func awaitManagedNativePublication(t *testing.T, ctx context.Context, want []managedNativePoint) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, pf02PhaseTimeout)
+	defer cancel()
+	metrics := gatewaySemanticMetrics{tree: gatewayComposedTree()}
+	var missing []string
+	var captureErr error
+	defer func() {
+		if t.Failed() {
+			t.Logf("last native cut: missing receipts for %v, capture error %v", missing, captureErr)
+		}
+	}()
+	awaitConnectedCondition(t, ctx, "managed native publication", func() bool {
+		points, err := metrics.namespaceObservations(ctx, time.Now())
+		captureErr = err
+		if err != nil {
+			return false
+		}
+		held := make(map[string]bool, len(want))
+		for _, point := range points {
+			if point.AgeSeconds != nil && point.Protocol == fixtureNativeProtocol && point.DriverInstance == heatingInstanceKey {
+				held[newManagedNativePoint(point.Device, point.Index, point.Point, "", "").ageSeries] = true
+			}
+		}
+		missing = missing[:0]
+		for _, point := range want {
+			if !held[point.ageSeries] {
+				missing = append(missing, point.ageSeries)
+			}
+		}
+		return len(missing) == 0
 	})
 }
 
@@ -478,7 +517,11 @@ type managedNativePoint struct {
 }
 
 func newManagedNativePoint(device, index, point, family, value string) managedNativePoint {
-	labels := fmt.Sprintf(`{device=%q,driver_instance="primary",%spoint=%q,protocol=%q,unit=`, device, index, point, fixtureNativeProtocol)
+	indexLabel := ""
+	if index != "" {
+		indexLabel = fmt.Sprintf(`index=%q,`, index)
+	}
+	labels := fmt.Sprintf(`{device=%q,driver_instance="primary",%spoint=%q,protocol=%q,unit=`, device, indexLabel, point, fixtureNativeProtocol)
 	return managedNativePoint{
 		ageSeries:   `helianthus_native_point_age` + labels + `"seconds"}`,
 		valueSeries: "helianthus_native_" + family + labels + `"kelvin"}`,
