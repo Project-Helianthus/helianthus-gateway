@@ -158,11 +158,13 @@ func driverPageRanks(configured []life.Ref) map[life.Ref]int {
 		ordered[i] = i
 	}
 	slices.SortStableFunc(ordered, func(a, b int) int {
-		left, _ := base(a)
-		right, _ := base(b)
+		left, leftLength := base(a)
+		right, rightLength := base(b)
 		return cmp.Or(
 			cmp.Compare(family[configured[left].Instance], family[configured[right].Instance]),
-			cmp.Compare(len(configured[a].Instance), len(configured[b].Instance)),
+			// The unlabelled instance has its own length as its base's; its
+			// labelled siblings keep the configured order.
+			cmp.Compare(min(len(configured[a].Instance)-leftLength, 1), min(len(configured[b].Instance)-rightLength, 1)),
 			cmp.Compare(a, b))
 	})
 	ranks := make(map[life.Ref]int, len(configured))

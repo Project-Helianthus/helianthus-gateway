@@ -448,20 +448,27 @@ func TestInstanceWithoutAnAdmittedPageLeavesTheOthers(t *testing.T) {
 // the other one. The row goes with the pages.
 func TestPortalRowOfASharedResourceContext(t *testing.T) {
 	const east, west = managedChargerID + ".east", managedChargerID + ".west"
+	const longer, shorter = managedChargerID + ".northfield", managedChargerID + ".s"
 	page := recordedDriverPageDocument(t, managedChargerID)
 	for name, tc := range map[string]struct {
 		configured   []runtimecontrol.DriverID
 		row, dropped runtimecontrol.DriverID
+		// silent is configured and has no page.
+		silent runtimecontrol.DriverID
 	}{
-		"first configured":           {[]runtimecontrol.DriverID{west, east}, west, east},
-		"other order":                {[]runtimecontrol.DriverID{east, west}, east, west},
-		"unlabelled before labelled": {[]runtimecontrol.DriverID{east, managedChargerID}, managedChargerID, east},
+		"first configured":           {[]runtimecontrol.DriverID{west, east}, west, east, ""},
+		"other order":                {[]runtimecontrol.DriverID{east, west}, east, west, ""},
+		"unlabelled before labelled": {[]runtimecontrol.DriverID{east, managedChargerID}, managedChargerID, east, ""},
+		"labelled keep their order":  {[]runtimecontrol.DriverID{managedChargerID, longer, shorter}, longer, shorter, managedChargerID},
 	} {
 		t.Run(name, func(t *testing.T) {
 			logged := capturePageLog(t)
 			pages := map[driver.InstanceKey]describedPage{}
 			for _, id := range tc.configured {
 				pages[driver.InstanceKey(id)] = describedPage{document: contributedBy(t, page, id)}
+			}
+			if tc.silent != "" {
+				pages[driver.InstanceKey(tc.silent)] = describedPage{err: errors.New("this instance has no Portal description")}
 			}
 			contributions, stop := followedChargers(t, pages, tc.configured...)
 			source := newGatewayPortalCatalogSource(contributions).(*gatewayPortalCatalogSource)
