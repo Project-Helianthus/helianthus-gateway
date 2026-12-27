@@ -56,7 +56,8 @@ requires `allow_dangerous=true` and a non-empty `idempotency_key`. An
 identical mutation under the same key replays the prior result without another
 dispatch. Reusing the key for a different mutation is refused.
 
-Use an open listing `cut` for reads that need the same captured state.
+No tool captures several `query.*` values as one snapshot. See
+[Driver members](#driver-members) for what a `cut` holds.
 `helianthus_runtime_status_get` reports the gateway process and adapter link.
 
 ## Semantic reads
@@ -102,6 +103,13 @@ operation, supply the canonical tree `method` key and its SemReg operation
 
 Both tools accept an open listing `cut`. Without it, each request captures
 its own cut. Finish the listing to release the shared cut.
+
+A shared cut holds a native value only when the driver reports a revision with
+it. The `ebusreg` `query.*` members report none: `driver_member_get` reads each
+from the driver at call time and answers with `pinned` false, also on a shared
+cut. Separate reads can therefore come from different polling cycles. The
+`status` `changed` says that the value differs from the one seen when the cut
+was opened.
 
 GraphQL serves the same members under names derived from each namespace; see
 [the control-plane composition](http-control-plane-composition.md#driver-namespaces-in-graphql).
