@@ -58,8 +58,10 @@ subject. The lower resource identifier decides between equal resources.
 - no current resource of the asset is the subject of a fact or a service;
 - the cut lists the asset as ungraphed;
 - the asset shares a resource identity with another asset, so the cut of the
-  whole host leaves it out, or that cut cannot be read; the named assets are
-  then read by themselves;
+  whole host leaves it out, or that cut cannot be read; all named assets are
+  then read in one cut of their own;
+- the asset published a new revision between the cut of the whole host and that
+  second cut;
 - the host refuses the lens read, or answers for another cut, lens or entry.
 
 The values are served all the same. A lens result of another revision, asset or

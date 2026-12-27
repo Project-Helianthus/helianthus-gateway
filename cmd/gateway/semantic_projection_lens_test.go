@@ -443,18 +443,27 @@ const (
 	feederStations   driver.InstanceKey = "feeder.stations"
 	feederSupply     driver.InstanceKey = "feeder.supply"
 	feederTwin       driver.InstanceKey = "feeder.twin"
+	feederNeighbour  driver.InstanceKey = "feeder.neighbour"
 
-	feederStationOne semreg.ResourceID = "resource:feeder:station-1"
-	feederStationTwo semreg.ResourceID = "resource:feeder:station-2"
-	feederLine       semreg.ResourceID = "resource:feeder:line"
+	feederStationOne   semreg.ResourceID = "resource:feeder:station-1"
+	feederStationTwo   semreg.ResourceID = "resource:feeder:station-2"
+	feederStationThree semreg.ResourceID = "resource:feeder:station-3"
+	feederLine         semreg.ResourceID = "resource:feeder:line"
 )
 
 // feederDriver publishes two charging stations on one asset and the feeder that
 // supplies both on another. The twin is a third asset that claims one of the
-// stations as its own.
+// stations as its own. The neighbour is an asset with a station of its own.
 type feederDriver struct {
-	mu  sync.Mutex
-	err error
+	mu       sync.Mutex
+	err      error
+	sessions map[driver.InstanceKey]feederSession
+}
+
+// feederSession is a running instance and the start of its clock.
+type feederSession struct {
+	driver.Session
+	started time.Time
 }
 
 func (*feederDriver) Descriptor() driver.Descriptor {
@@ -475,10 +484,15 @@ type feederInstance struct {
 }
 
 func (i *feederInstance) Start(ctx context.Context, session driver.Session) error {
-	err := i.publish(ctx, session)
+	started := time.Now().Add(-time.Second)
+	err := i.publish(ctx, session, started)
 	i.driver.mu.Lock()
 	defer i.driver.mu.Unlock()
 	i.driver.err = errors.Join(i.driver.err, err)
+	if i.driver.sessions == nil {
+		i.driver.sessions = map[driver.InstanceKey]feederSession{}
+	}
+	i.driver.sessions[i.key] = feederSession{session, started}
 	return err
 }
 
@@ -488,14 +502,12 @@ func (*feederInstance) Stop(context.Context) driver.CloseReport {
 	return driver.CloseReport{Confirmed: true}
 }
 
-func (i *feederInstance) publish(ctx context.Context, session driver.Session) error {
-	held := map[driver.InstanceKey][]semreg.ResourceID{feederStations: {feederStationOne, feederStationTwo}, feederSupply: {feederLine}, feederTwin: {feederStationOne}}[i.key]
-	started := time.Now().Add(-time.Second)
+func (i *feederInstance) publish(ctx context.Context, session driver.Session, started time.Time) error {
+	held := map[driver.InstanceKey][]semreg.ResourceID{feederStations: {feederStationOne, feederStationTwo}, feederSupply: {feederLine}, feederTwin: {feederStationOne}, feederNeighbour: {feederStationThree}}[i.key]
 	batch := semreg.PublicationBatch{SourceUpserts: []semreg.SourceDescriptor{{
 		ProtocolID: "protocol.test", ProfileID: "profile.test", ProfileVersion: "1", RegistryEvidence: surfaceEvidence("registry"),
 		StartedAt: surfaceTime(started), State: semreg.SourceCurrent, Revision: "1",
 	}}}
-	pack := semanticPack(hostEVSEPack)
 	for _, id := range held {
 		resource, slot := id, string(id)
 		kind, class := semreg.DefinitionID("resource.charging_station"), semreg.AnchorEquipment
@@ -516,11 +528,30 @@ func (i *feederInstance) publish(ctx context.Context, session driver.Session) er
 			}
 			continue
 		}
-		energy := semreg.Value{Kind: semreg.ValueQuantity, Quantity: &semreg.Quantity{Number: semreg.Decimal{Coefficient: "36", Exponent10: 5}, Unit: "unit.joule"}}
-		fact := (&settingsDriver{start: started}).candidate("evse.energy.station_lifetime_charged", "evse.dimension.asset", slot, energy, 1)
-		fact.CandidateID, fact.Key.PackID, fact.Key.PackVersion = semreg.CandidateID("candidate:"+slot), pack.ID, pack.Version
-		batch.FactUpserts = append(batch.FactUpserts, fact)
+		batch.FactUpserts = append(batch.FactUpserts, feederCounter(id, started, "36", 1))
 	}
+	return commitFeeder(ctx, session, batch)
+}
+
+// feederCounter is the charge counter of one station.
+func feederCounter(id semreg.ResourceID, started time.Time, coefficient string, revision int) semreg.FactCandidate {
+	pack := semanticPack(hostEVSEPack)
+	energy := semreg.Value{Kind: semreg.ValueQuantity, Quantity: &semreg.Quantity{Number: semreg.Decimal{Coefficient: coefficient, Exponent10: 5}, Unit: "unit.joule"}}
+	fact := (&settingsDriver{start: started}).candidate("evse.energy.station_lifetime_charged", "evse.dimension.asset", string(id), energy, revision)
+	fact.CandidateID, fact.Key.PackID, fact.Key.PackVersion = semreg.CandidateID("candidate:"+string(id)), pack.ID, pack.Version
+	return fact
+}
+
+// republish gives the counter of one station a second revision.
+func (d *feederDriver) republish(ctx context.Context, instance driver.InstanceKey, station semreg.ResourceID) error {
+	d.mu.Lock()
+	session := d.sessions[instance]
+	d.mu.Unlock()
+	fact := feederCounter(station, session.started, "72", 2)
+	return commitFeeder(ctx, session, semreg.PublicationBatch{ObservedAt: fact.Times.ReceivedAt, FactUpserts: []semreg.FactCandidate{fact}})
+}
+
+func commitFeeder(ctx context.Context, session driver.Session, batch semreg.PublicationBatch) error {
 	tx, err := session.Publisher().Begin(ctx)
 	if err != nil {
 		return err
@@ -534,7 +565,7 @@ func (i *feederInstance) publish(ctx context.Context, session driver.Session) er
 
 // openFeederHost opens the host behind the public surface and returns the asset
 // of the stations.
-func openFeederHost(t *testing.T, instances ...driver.InstanceKey) (managedReplaySurface, semreg.AssetID) {
+func openFeederHost(t *testing.T, instances ...driver.InstanceKey) (managedReplaySurface, semreg.AssetID, *feederDriver) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	t.Cleanup(cancel)
@@ -571,7 +602,7 @@ func openFeederHost(t *testing.T, instances ...driver.InstanceKey) (managedRepla
 	if err := mcp.RegisterSemanticGraphTools(server, gatewayComposedTree()); err != nil {
 		t.Fatal(err)
 	}
-	return managedReplaySurface{t: t, mux: server.Handler()}, gatewayInstanceAsset(feederDriverKind, feederStations)
+	return managedReplaySurface{t: t, mux: server.Handler()}, gatewayInstanceAsset(feederDriverKind, feederStations), feeder
 }
 
 // feederReports is the projection report of the stations in the snapshot read
@@ -610,7 +641,7 @@ func feederEnergy(t *testing.T, report projection.ProjectionReport) projection.P
 // their asset alone cites both, as the public lens of the same cut holds them,
 // and the public lens accepts a pin to that cut.
 func TestProjectionReportsCiteAcrossTheHostCut(t *testing.T) {
-	surface, asset := openFeederHost(t, feederStations, feederSupply)
+	surface, asset, _ := openFeederHost(t, feederStations, feederSupply)
 	for name, served := range feederReports(t, surface, asset) {
 		cited := requireLensReport(t, surface, served.Snapshot, served.Projection, nil, true)
 		if want := []semreg.ResourceID{feederStationOne, feederStationTwo}; !slices.Equal(cited, want) || !slices.Equal(feederEnergy(t, served.Projection).Resources, want) {
@@ -645,7 +676,7 @@ func (u unevaluableHost) Capture(ctx context.Context, filter driver.Filter) (dri
 // withhold the values of a read. Its report names no lens.
 func TestProjectionReadsServeValuesWithoutTheHostCut(t *testing.T) {
 	t.Run("shared identity", func(t *testing.T) {
-		surface, asset := openFeederHost(t, feederStations, feederSupply, feederTwin)
+		surface, asset, _ := openFeederHost(t, feederStations, feederSupply, feederTwin)
 		for name, served := range feederReports(t, surface, asset) {
 			if row := feederEnergy(t, served.Projection); served.Projection.Manifest.Lens != nil || row.Resources != nil || row.Outcome != projection.ProjectionExact {
 				t.Errorf("%s: lens %v, %+v", name, served.Projection.Manifest.Lens, row)
@@ -653,7 +684,7 @@ func TestProjectionReadsServeValuesWithoutTheHostCut(t *testing.T) {
 		}
 	})
 	t.Run("failed cut", func(t *testing.T) {
-		_, asset := openFeederHost(t, feederStations, feederSupply)
+		_, asset, _ := openFeederHost(t, feederStations, feederSupply)
 		input := unevaluableHost{gatewayComposedTree().SemanticInput(driver.Filter{})}
 		snapshots, _, cut, err := captureHostRead(t.Context(), input, asset)
 		if err != nil || len(snapshots) != 1 || snapshots[0].AssetID != asset {
@@ -663,4 +694,70 @@ func TestProjectionReadsServeValuesWithoutTheHostCut(t *testing.T) {
 			t.Fatalf("a lens of cut %s is cited", lens.Cut.CutID)
 		}
 	})
+}
+
+// publishingHost publishes between the cut of the whole host and the next one.
+type publishingHost struct {
+	driver.SemanticInput
+	publish func() error
+}
+
+func (p publishingHost) Capture(ctx context.Context, filter driver.Filter) (driver.SemanticCut, error) {
+	if len(filter.Assets) != 0 {
+		if err := p.publish(); err != nil {
+			return driver.SemanticCut{}, err
+		}
+	}
+	return p.SemanticInput.Capture(ctx, filter)
+}
+
+// The twin, which the read does not name, makes the whole cut leave out the
+// stations but not the neighbour. The neighbour and then the stations publish
+// before the named assets are read again: its old revision and their new one
+// never existed together, so the read serves the new revision of both.
+func TestProjectionReadServesOneCutOfTheNamedAssets(t *testing.T) {
+	_, stations, feeder := openFeederHost(t, feederStations, feederTwin, feederNeighbour)
+	neighbour := gatewayInstanceAsset(feederDriverKind, feederNeighbour)
+	input := gatewayComposedTree().SemanticInput(driver.Filter{})
+	pack := semreg.DefinitionID(hostEVSEPack.ID)
+	read := func(input driver.SemanticInput) (map[semreg.AssetID]semreg.SnapshotID, *graph.LensResult) {
+		t.Helper()
+		snapshots, omitted, cut, err := captureHostRead(t.Context(), input, neighbour, stations)
+		if err != nil || len(snapshots) != 2 || len(omitted) != 0 {
+			t.Fatalf("%d snapshots, %v omitted: %v", len(snapshots), omitted, err)
+		}
+		revisions, lens := map[semreg.AssetID]semreg.SnapshotID{}, (*graph.LensResult)(nil)
+		for _, snapshot := range snapshots {
+			revisions[snapshot.AssetID] = snapshot.SnapshotID
+			held := hostProjectionLens(t.Context(), input, cut, snapshot, pack)
+			if snapshot.AssetID == neighbour {
+				lens = held
+			} else if held != nil {
+				t.Errorf("the stations cite a lens of a cut that leaves them out")
+			}
+		}
+		return revisions, lens
+	}
+	before, lens := read(input)
+	if lens == nil {
+		t.Error("the unchanged neighbour names no lens")
+	}
+	got, lens := read(publishingHost{input, func() error {
+		if err := feeder.republish(t.Context(), feederNeighbour, feederStationThree); err != nil {
+			return err
+		}
+		return feeder.republish(t.Context(), feederStations, feederStationOne)
+	}})
+	if lens != nil {
+		t.Error("the neighbour names a lens of its old revision")
+	}
+	after, _ := read(input)
+	for _, asset := range []semreg.AssetID{neighbour, stations} {
+		if before[asset] == after[asset] {
+			t.Fatalf("%s did not publish", asset)
+		}
+		if got[asset] != after[asset] {
+			t.Errorf("%s is served at %s; want %s, which was published with the other asset", asset, got[asset], after[asset])
+		}
+	}
 }
