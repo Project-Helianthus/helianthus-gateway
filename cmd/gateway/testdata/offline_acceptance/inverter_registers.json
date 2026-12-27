@@ -1,0 +1,106 @@
+{
+  "instances": [
+    {
+      "kind": "modbusreg",
+      "instance": "inverter-a",
+      "transport": {
+        "serial_path": "/dev/synthetic-inverter-a",
+        "baud": 9600,
+        "parity": "none",
+        "stop_bits": 1,
+        "response_timeout": 1000000000,
+        "max_response_delay": 100000000,
+        "max_quiescence": 200000000
+      },
+      "options": {
+        "protocol_ii": {
+          "family": "MID",
+          "unit_id": 17,
+          "freshness": {
+            "policy_id": "pv.telemetry.fast.v1",
+            "version": "1.0.0",
+            "fresh_for_ns": "60000000000",
+            "retain_for_ns": "300000000000",
+            "max_wall_uncertainty_ns": "0"
+          }
+        }
+      }
+    },
+    {
+      "kind": "modbusreg",
+      "instance": "inverter-b",
+      "transport": {
+        "serial_path": "/dev/synthetic-inverter-b",
+        "baud": 9600,
+        "parity": "none",
+        "stop_bits": 1,
+        "response_timeout": 1000000000,
+        "max_response_delay": 100000000,
+        "max_quiescence": 200000000
+      },
+      "options": {
+        "protocol_ii": {
+          "family": "MID",
+          "unit_id": 18,
+          "freshness": {
+            "policy_id": "pv.telemetry.fast.v1",
+            "version": "1.0.0",
+            "fresh_for_ns": "60000000000",
+            "retain_for_ns": "300000000000",
+            "max_wall_uncertainty_ns": "0"
+          }
+        }
+      }
+    }
+  ],
+  "source": {"protocol_id": "modbus.rtu", "profile_id": "growatt.protocol-ii.fc04"},
+  "initial": {"0": 1, "2": 120, "3": 101, "4": 42, "6": 35, "36": 325, "56": 25, "93": 255, "94": 412, "104": 42, "125": 15, "200": 500},
+  "successor": {"0": 1, "2": 120, "3": 101, "4": 42, "6": 35, "36": 487, "56": 25, "93": 255, "94": 412, "104": 42, "125": 21, "200": 500},
+  "sibling": {"0": 1, "2": 120, "3": 101, "4": 42, "6": 35, "36": 619, "56": 25, "93": 255, "94": 412, "104": 42, "125": 33, "200": 600},
+  "wire": {
+    "/dev/synthetic-inverter-a": ["11040000007d", "1104007d007d"],
+    "/dev/synthetic-inverter-b": ["12040000007d", "1204007d007d"]
+  },
+  "points": {
+    "inverter-a": [
+      {"offset": 0, "width": 1, "name": "inverter_run_state", "code": "normal", "raw": 1, "validity": "valid"},
+      {"offset": 1, "width": 2, "name": "aggregate_pv_input_power", "unit": "W", "scale": 0.1, "value": 12, "validity": "valid"},
+      {"offset": 3, "width": 1, "name": "pv_input_voltage", "unit": "V", "scale": 0.1, "value": 10.1, "validity": "valid"},
+      {"offset": 4, "width": 1, "name": "pv_input_current", "unit": "A", "scale": 0.1, "value": 4.2, "validity": "valid"},
+      {"offset": 5, "width": 2, "name": "pv_input_power", "unit": "W", "scale": 0.1, "value": 3.5, "validity": "valid"},
+      {"offset": 35, "width": 2, "name": "aggregate_output_power", "unit": "W", "scale": 0.1, "value": 32.5, "validity": "valid"},
+      {"offset": 55, "width": 2, "name": "generated_energy_total", "unit": "kWh", "scale": 0.1, "value": 2.5, "validity": "valid"},
+      {"offset": 93, "width": 1, "name": "inverter_temperature", "unit": "C", "scale": 0.1, "value": 25.5, "validity": "valid"},
+      {"offset": 94, "width": 1, "name": "inverter_ipm_temperature", "raw": 412, "validity": "unknown"},
+      {"offset": 104, "width": 1, "name": "derating_code", "raw": 42, "validity": "invalid"},
+      {"offset": 125, "width": 1, "raw": 15, "validity": "absent"},
+      {"offset": 200, "width": 1, "name": "pv_isolation", "unit": "kilohm", "scale": 1, "value": 500, "validity": "valid"}
+    ],
+    "inverter-b": [
+      {"offset": 0, "width": 1, "name": "inverter_run_state", "code": "normal", "raw": 1, "validity": "valid"},
+      {"offset": 1, "width": 2, "name": "aggregate_pv_input_power", "unit": "W", "scale": 0.1, "value": 12, "validity": "valid"},
+      {"offset": 3, "width": 1, "name": "pv_input_voltage", "unit": "V", "scale": 0.1, "value": 10.1, "validity": "valid"},
+      {"offset": 4, "width": 1, "name": "pv_input_current", "unit": "A", "scale": 0.1, "value": 4.2, "validity": "valid"},
+      {"offset": 5, "width": 2, "name": "pv_input_power", "unit": "W", "scale": 0.1, "value": 3.5, "validity": "valid"},
+      {"offset": 35, "width": 2, "name": "aggregate_output_power", "unit": "W", "scale": 0.1, "value": 61.9, "validity": "valid"},
+      {"offset": 55, "width": 2, "name": "generated_energy_total", "unit": "kWh", "scale": 0.1, "value": 2.5, "validity": "valid"},
+      {"offset": 93, "width": 1, "name": "inverter_temperature", "unit": "C", "scale": 0.1, "value": 25.5, "validity": "valid"},
+      {"offset": 94, "width": 1, "name": "inverter_ipm_temperature", "raw": 412, "validity": "unknown"},
+      {"offset": 104, "width": 1, "name": "derating_code", "raw": 42, "validity": "invalid"},
+      {"offset": 125, "width": 1, "raw": 33, "validity": "absent"},
+      {"offset": 200, "width": 1, "name": "pv_isolation", "unit": "kilohm", "scale": 1, "value": 600, "validity": "valid"}
+    ]
+  },
+  "identity": {
+    "unit_id": 17,
+    "function": 3,
+    "profile": {"schema": "Protocol II v1.24 TL3-X", "family": "MAX", "device_type": 1, "model_build": [2, 3], "protocol_version": 4},
+    "slices": [
+      {"offset": 9, "words": [21337, 20052, 18501, 21577, 17197, 18007]},
+      {"offset": 23, "words": [21337, 20052, 18501, 21577, 17200]},
+      {"offset": 43, "words": [1]},
+      {"offset": 82, "words": [2, 3]},
+      {"offset": 88, "words": [4]}
+    ]
+  }
+}

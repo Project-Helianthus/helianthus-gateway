@@ -168,14 +168,6 @@ func (bus *syntheticBus) BusMessages(string) ([]byte, error) {
 	return json.Marshal(bus.snapshot().Messages)
 }
 
-func (bus *syntheticBus) BusPeriodicity(string) ([]byte, error) {
-	return json.Marshal(bus.snapshot().Periodicity)
-}
-
-func (bus *syntheticBus) BusProtocolSpecimens(string, string) ([]byte, error) {
-	return []byte("[]"), nil
-}
-
 func (bus *syntheticBus) BusIdentificationEvidence(string) ([]byte, error) {
 	bus.mu.Lock()
 	defer bus.mu.Unlock()

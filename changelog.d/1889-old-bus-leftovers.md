@@ -1,0 +1,3 @@
+## ZS63: The gateway drops the last eBUS code that only the removed typed fields used
+
+The gateway no longer contains its own copy of the system-setting write rules: the field table, the encoder, the read-back checks and the controller-profile bound. The eBUS driver holds these rules and applies them when `set_system_config` is called through `ebusreg_call`. The gateway keeps only the type of the bound that the driver publishes. The unused reads of protocol specimens and of the periodicity list alone leave the gateway's bus view; the driver serves the same data as `query.bus_protocol_specimens` and `query.bus_periodicity`. No GraphQL field, MCP tool, metric, flag or add-on option changes.
