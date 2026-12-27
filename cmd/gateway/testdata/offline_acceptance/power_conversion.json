@@ -1,0 +1,674 @@
+{
+  "description": "Synthetic records and hand-written expectations. Each record is one opaque 16-byte receive record.",
+  "primary": {
+    "kind": "canbusreg",
+    "instance": "conversion-primary",
+    "transport": {
+      "interface": "recorded-a"
+    },
+    "options": {
+      "profile": "growatt-bms-can-pcs",
+      "cache_age": 60000000000,
+      "pcs": {
+        "flavor": "pcs-standard",
+        "project_code": "QAAa",
+        "release": "9011",
+        "direction": "bms-to-pcs",
+        "scope": "local",
+        "bank": "ordinary",
+        "route_set": true,
+        "source": 1,
+        "destination": 244,
+        "endpoint": "coordinator",
+        "group": "1",
+        "slot": "1",
+        "epoch": 1,
+        "choice": "release11"
+      },
+      "context": [
+        {
+          "interface_index": 7,
+          "serial_slot": 1,
+          "serial_slot_valid": true,
+          "native_slot": 1,
+          "native_group": 1,
+          "slot_valid": true,
+          "group_valid": true,
+          "publisher_resolved": true,
+          "measurement_valid": true,
+          "temperature_valid": true,
+          "topology_associated": true,
+          "field_age": "0s",
+          "cells": {
+            "count": 8,
+            "count_valid": true,
+            "gates": [
+              {
+                "configured": true,
+                "valid": true,
+                "status": "",
+                "age": "0s"
+              },
+              {
+                "configured": true,
+                "valid": true,
+                "status": "",
+                "age": "0s"
+              },
+              {
+                "configured": true,
+                "valid": true,
+                "status": "",
+                "age": "0s"
+              },
+              {
+                "configured": true,
+                "valid": true,
+                "status": "",
+                "age": "0s"
+              }
+            ]
+          },
+          "sensors": {
+            "count": 4,
+            "count_valid": true,
+            "gates": [
+              {
+                "configured": true,
+                "valid": true,
+                "status": "",
+                "age": "0s"
+              },
+              {
+                "configured": true,
+                "valid": true,
+                "status": "",
+                "age": "0s"
+              },
+              {
+                "configured": true,
+                "valid": true,
+                "status": "",
+                "age": "0s"
+              },
+              {
+                "configured": true,
+                "valid": true,
+                "status": "",
+                "age": "0s"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "sibling": {
+    "kind": "canbusreg",
+    "instance": "conversion-sibling",
+    "transport": {
+      "interface": "recorded-b"
+    },
+    "options": {
+      "profile": "growatt-bms-can-pcs",
+      "cache_age": 60000000000,
+      "pcs": {
+        "flavor": "pcs-standard",
+        "project_code": "QAAA",
+        "release": "0006",
+        "direction": "bms-to-pcs",
+        "scope": "local",
+        "bank": "ordinary",
+        "route_set": true,
+        "source": 2,
+        "destination": 244,
+        "endpoint": "coordinator",
+        "group": "1",
+        "slot": "2",
+        "epoch": 2
+      },
+      "context": [
+        {
+          "interface_index": 11,
+          "serial_slot": 2,
+          "serial_slot_valid": true,
+          "native_slot": 2,
+          "native_group": 1,
+          "slot_valid": true,
+          "group_valid": true,
+          "publisher_resolved": true,
+          "measurement_valid": true,
+          "temperature_valid": true,
+          "topology_associated": true,
+          "field_age": "0s",
+          "cells": {
+            "count": 8,
+            "count_valid": true,
+            "gates": [
+              {
+                "configured": true,
+                "valid": true,
+                "status": "",
+                "age": "0s"
+              },
+              {
+                "configured": true,
+                "valid": true,
+                "status": "",
+                "age": "0s"
+              },
+              {
+                "configured": true,
+                "valid": true,
+                "status": "",
+                "age": "0s"
+              },
+              {
+                "configured": true,
+                "valid": true,
+                "status": "",
+                "age": "0s"
+              }
+            ]
+          },
+          "sensors": {
+            "count": 4,
+            "count_valid": true,
+            "gates": [
+              {
+                "configured": true,
+                "valid": true,
+                "status": "",
+                "age": "0s"
+              },
+              {
+                "configured": true,
+                "valid": true,
+                "status": "",
+                "age": "0s"
+              },
+              {
+                "configured": true,
+                "valid": true,
+                "status": "",
+                "age": "0s"
+              },
+              {
+                "configured": true,
+                "valid": true,
+                "status": "",
+                "age": "0s"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "conflict": {
+    "kind": "canbusreg",
+    "instance": "growatt-bms-can-pcs",
+    "transport": {
+      "interface": "recorded-c"
+    },
+    "options": {
+      "profile": "growatt-bms-can-pcs",
+      "cache_age": 60000000000,
+      "pcs": {
+        "flavor": "pcs-standard",
+        "project_code": "QAAA",
+        "release": "0006",
+        "direction": "bms-to-pcs",
+        "scope": "local",
+        "bank": "ordinary",
+        "route_set": true,
+        "source": 3,
+        "destination": 244,
+        "endpoint": "coordinator",
+        "group": "1",
+        "slot": "3",
+        "epoch": 3
+      },
+      "context": [
+        {
+          "interface_index": 13,
+          "serial_slot": 3,
+          "serial_slot_valid": true,
+          "native_slot": 3,
+          "native_group": 1,
+          "slot_valid": true,
+          "group_valid": true,
+          "publisher_resolved": true,
+          "measurement_valid": true,
+          "temperature_valid": true,
+          "topology_associated": true,
+          "field_age": "0s",
+          "cells": {
+            "count": 8,
+            "count_valid": true,
+            "gates": [
+              {
+                "configured": true,
+                "valid": true,
+                "status": "",
+                "age": "0s"
+              },
+              {
+                "configured": true,
+                "valid": true,
+                "status": "",
+                "age": "0s"
+              },
+              {
+                "configured": true,
+                "valid": true,
+                "status": "",
+                "age": "0s"
+              },
+              {
+                "configured": true,
+                "valid": true,
+                "status": "",
+                "age": "0s"
+              }
+            ]
+          },
+          "sensors": {
+            "count": 4,
+            "count_valid": true,
+            "gates": [
+              {
+                "configured": true,
+                "valid": true,
+                "status": "",
+                "age": "0s"
+              },
+              {
+                "configured": true,
+                "valid": true,
+                "status": "",
+                "age": "0s"
+              },
+              {
+                "configured": true,
+                "valid": true,
+                "status": "",
+                "age": "0s"
+              },
+              {
+                "configured": true,
+                "valid": true,
+                "status": "",
+                "age": "0s"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "records": {
+    "identity_codes": "20030000080000004142030201040300",
+    "identity_family": "21030000080000000053594e54000102",
+    "identity_family_invalid": "21030000080000000001020304000102",
+    "measurement": "130300000800000014befff600fa4b62",
+    "capacity": "140300000800000004d21388000f002a",
+    "successor_identity_family": "21030000080000000054455355000304",
+    "successor_measurement": "13030000080000001450000f012c4061",
+    "late_measurement": "130300000800000014befff600fa0b62",
+    "sibling_measurement": "130300000800000012c0001900c8295a",
+    "sibling_next_measurement": "130300000800000012c0001900c82a5a"
+  },
+  "source": {
+    "protocol_id": "protocol.can",
+    "profile_id": "growatt-bms-can-pcs"
+  },
+  "observations": {
+    "primary": {
+      "resource": "can/conversion-primary/pack",
+      "record": "measurement",
+      "facts": [
+        {
+          "id": "storage.pack.current",
+          "coefficient": "-1",
+          "exponent10": 0,
+          "unit": "unit.ampere"
+        },
+        {
+          "id": "storage.state.soc",
+          "coefficient": "75",
+          "exponent10": -2,
+          "unit": "unit.ratio"
+        },
+        {
+          "id": "storage.state.soh",
+          "coefficient": "98",
+          "exponent10": -2,
+          "unit": "unit.ratio"
+        },
+        {
+          "id": "storage.temperature.pack",
+          "coefficient": "29815",
+          "exponent10": -2,
+          "unit": "unit.kelvin"
+        }
+      ],
+      "native": [
+        {
+          "member": "growatt.bms.pcs.standard.320.product_0",
+          "record": "identity_codes",
+          "value": "65",
+          "unit": ""
+        },
+        {
+          "member": "growatt.bms.pcs.standard.320.product_1",
+          "record": "identity_codes",
+          "value": "66",
+          "unit": ""
+        },
+        {
+          "member": "growatt.bms.pcs.standard.320.hardware",
+          "record": "identity_codes",
+          "value": "3",
+          "unit": ""
+        },
+        {
+          "member": "growatt.bms.pcs.standard.320.version_3",
+          "record": "identity_codes",
+          "value": "258",
+          "unit": ""
+        },
+        {
+          "member": "growatt.bms.pcs.standard.320.version_5",
+          "record": "identity_codes",
+          "value": "772",
+          "unit": ""
+        },
+        {
+          "member": "growatt.bms.pcs.standard.321.family",
+          "record": "identity_family",
+          "value": "1398361684",
+          "unit": ""
+        },
+        {
+          "member": "growatt.bms.pcs.standard.321.tail",
+          "record": "identity_family",
+          "value": "258",
+          "unit": ""
+        },
+        {
+          "member": "growatt.bms.pcs.standard.313.release11.voltage",
+          "record": "measurement",
+          "value": "531e-1",
+          "unit": "V"
+        },
+        {
+          "member": "growatt.bms.pcs.standard.313.current",
+          "record": "measurement",
+          "value": "-1",
+          "unit": "A"
+        },
+        {
+          "member": "growatt.bms.pcs.standard.313.release11.temperature",
+          "record": "measurement",
+          "value": "25",
+          "unit": "C"
+        },
+        {
+          "member": "growatt.bms.pcs.standard.313.soc",
+          "record": "measurement",
+          "value": "75",
+          "unit": "percent"
+        },
+        {
+          "member": "growatt.bms.pcs.standard.313.soh",
+          "record": "measurement",
+          "value": "98",
+          "unit": "percent"
+        },
+        {
+          "member": "growatt.bms.pcs.standard.314.remaining_capacity",
+          "record": "capacity",
+          "value": "1234e-2",
+          "unit": "Ah"
+        },
+        {
+          "member": "growatt.bms.pcs.standard.314.full_capacity",
+          "record": "capacity",
+          "value": "5e1",
+          "unit": "Ah"
+        },
+        {
+          "member": "growatt.bms.pcs.standard.314.spread",
+          "record": "capacity",
+          "value": "15",
+          "unit": "mV"
+        },
+        {
+          "member": "growatt.bms.pcs.standard.314.cycles",
+          "record": "capacity",
+          "value": "42",
+          "unit": "cycles"
+        }
+      ]
+    },
+    "sibling": {
+      "resource": "can/conversion-sibling/pack",
+      "record": "sibling_measurement",
+      "facts": [
+        {
+          "id": "storage.pack.current",
+          "coefficient": "25",
+          "exponent10": -1,
+          "unit": "unit.ampere"
+        },
+        {
+          "id": "storage.pack.voltage",
+          "coefficient": "48",
+          "exponent10": 0,
+          "unit": "unit.volt"
+        },
+        {
+          "id": "storage.state.soc",
+          "coefficient": "41",
+          "exponent10": -2,
+          "unit": "unit.ratio"
+        },
+        {
+          "id": "storage.state.soh",
+          "coefficient": "9",
+          "exponent10": -1,
+          "unit": "unit.ratio"
+        }
+      ],
+      "native": [
+        {
+          "member": "growatt.bms.pcs.standard.313.legacy.voltage",
+          "record": "sibling_measurement",
+          "value": "48",
+          "unit": "V"
+        },
+        {
+          "member": "growatt.bms.pcs.standard.313.current",
+          "record": "sibling_measurement",
+          "value": "25e-1",
+          "unit": "A"
+        },
+        {
+          "member": "growatt.bms.pcs.standard.313.soc",
+          "record": "sibling_measurement",
+          "value": "41",
+          "unit": "percent"
+        },
+        {
+          "member": "growatt.bms.pcs.standard.313.soh",
+          "record": "sibling_measurement",
+          "value": "9e1",
+          "unit": "percent"
+        }
+      ]
+    },
+    "sibling_next": {
+      "resource": "can/conversion-sibling/pack",
+      "record": "sibling_next_measurement",
+      "facts": [
+        {
+          "id": "storage.pack.current",
+          "coefficient": "25",
+          "exponent10": -1,
+          "unit": "unit.ampere"
+        },
+        {
+          "id": "storage.pack.voltage",
+          "coefficient": "48",
+          "exponent10": 0,
+          "unit": "unit.volt"
+        },
+        {
+          "id": "storage.state.soc",
+          "coefficient": "42",
+          "exponent10": -2,
+          "unit": "unit.ratio"
+        },
+        {
+          "id": "storage.state.soh",
+          "coefficient": "9",
+          "exponent10": -1,
+          "unit": "unit.ratio"
+        }
+      ],
+      "native": [
+        {
+          "member": "growatt.bms.pcs.standard.313.soc",
+          "record": "sibling_next_measurement",
+          "value": "42",
+          "unit": "percent"
+        }
+      ]
+    },
+    "successor": {
+      "resource": "can/conversion-primary/pack",
+      "record": "successor_measurement",
+      "facts": [
+        {
+          "id": "storage.pack.current",
+          "coefficient": "15",
+          "exponent10": -1,
+          "unit": "unit.ampere"
+        },
+        {
+          "id": "storage.state.soc",
+          "coefficient": "64",
+          "exponent10": -2,
+          "unit": "unit.ratio"
+        },
+        {
+          "id": "storage.state.soh",
+          "coefficient": "97",
+          "exponent10": -2,
+          "unit": "unit.ratio"
+        },
+        {
+          "id": "storage.temperature.pack",
+          "coefficient": "30315",
+          "exponent10": -2,
+          "unit": "unit.kelvin"
+        }
+      ],
+      "native": [
+        {
+          "member": "growatt.bms.pcs.standard.321.family",
+          "record": "successor_identity_family",
+          "value": "1413829461",
+          "unit": ""
+        },
+        {
+          "member": "growatt.bms.pcs.standard.321.tail",
+          "record": "successor_identity_family",
+          "value": "772",
+          "unit": ""
+        },
+        {
+          "member": "growatt.bms.pcs.standard.313.soc",
+          "record": "successor_measurement",
+          "value": "64",
+          "unit": "percent"
+        },
+        {
+          "member": "growatt.bms.pcs.standard.313.current",
+          "record": "successor_measurement",
+          "value": "15e-1",
+          "unit": "A"
+        },
+        {
+          "member": "growatt.bms.pcs.standard.313.release11.temperature",
+          "record": "successor_measurement",
+          "value": "3e1",
+          "unit": "C"
+        }
+      ]
+    },
+    "primary_identity": {
+      "native": [
+        {
+          "member": "growatt.bms.pcs.standard.321.family",
+          "record": "identity_family",
+          "value": "1398361684",
+          "unit": ""
+        },
+        {
+          "member": "growatt.bms.pcs.standard.320.product_0",
+          "record": "identity_codes",
+          "value": "65",
+          "unit": ""
+        }
+      ]
+    },
+    "family": {
+      "resource": "can/growatt-bms-can-pcs/pack",
+      "record": "measurement",
+      "facts": [
+        {
+          "id": "storage.pack.current",
+          "coefficient": "-1",
+          "exponent10": 0,
+          "unit": "unit.ampere"
+        },
+        {
+          "id": "storage.state.soc",
+          "coefficient": "75",
+          "exponent10": -2,
+          "unit": "unit.ratio"
+        },
+        {
+          "id": "storage.state.soh",
+          "coefficient": "98",
+          "exponent10": -2,
+          "unit": "unit.ratio"
+        },
+        {
+          "id": "storage.temperature.pack",
+          "coefficient": "29815",
+          "exponent10": -2,
+          "unit": "unit.kelvin"
+        }
+      ],
+      "native": []
+    }
+  },
+  "family": {
+    "instance": "growatt-bms-can-pcs",
+    "flags": [
+      "-growatt-bms-pcs-can-enabled=true",
+      "-growatt-bms-pcs-can-interface=recorded-a",
+      "-growatt-bms-pcs-can-stale-after=60s",
+      "-growatt-bms-pcs-can-project-code=QAAa",
+      "-growatt-bms-pcs-can-release=9011",
+      "-growatt-bms-pcs-can-native-profile=standard",
+      "-growatt-bms-pcs-can-native-contract=release11",
+      "-growatt-bms-pcs-can-scope=local",
+      "-growatt-bms-pcs-can-bank=ordinary",
+      "-growatt-bms-pcs-can-context=[{\"source\":1,\"destination\":244,\"endpoint\":\"coordinator\",\"group\":\"1\",\"slot\":\"1\",\"epoch\":1,\"interface_index\":7,\"serial_slot\":1,\"serial_slot_valid\":true,\"native_slot\":1,\"native_group\":1,\"slot_valid\":true,\"group_valid\":true,\"publisher_resolved\":true,\"measurement_valid\":true,\"temperature_valid\":true,\"topology_associated\":true,\"field_age\":\"0s\",\"cells\":{\"count\":8,\"count_valid\":true,\"gates\":[{\"configured\":true,\"valid\":true,\"status\":\"\",\"age\":\"0s\"},{\"configured\":true,\"valid\":true,\"status\":\"\",\"age\":\"0s\"},{\"configured\":true,\"valid\":true,\"status\":\"\",\"age\":\"0s\"},{\"configured\":true,\"valid\":true,\"status\":\"\",\"age\":\"0s\"}]},\"sensors\":{\"count\":4,\"count_valid\":true,\"gates\":[{\"configured\":true,\"valid\":true,\"status\":\"\",\"age\":\"0s\"},{\"configured\":true,\"valid\":true,\"status\":\"\",\"age\":\"0s\"},{\"configured\":true,\"valid\":true,\"status\":\"\",\"age\":\"0s\"},{\"configured\":true,\"valid\":true,\"status\":\"\",\"age\":\"0s\"}]}}]"
+    ]
+  }
+}
