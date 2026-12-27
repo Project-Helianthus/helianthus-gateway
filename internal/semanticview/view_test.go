@@ -421,6 +421,75 @@ func TestM08OrderingAndUnavailable(t *testing.T) {
 	}
 }
 
+func TestSnapshotProjectionBoundsSourceKeys(t *testing.T) {
+	registry := m08Registry(t)
+	s := m08FixtureOf(t, []semreg.PackValidator{pv.New()}, func(t *testing.T, metadata semreg.PackMetadata) (semreg.FieldMetadata, semreg.CapabilityMetadata) {
+		return m08Pair(t, registry, metadata)
+	})
+	other, err := clone(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.AssetID = "asset:other"
+	other.Bindings[0].AssetID = other.AssetID
+	other.Facts[0].AssetID = other.AssetID
+	other.Services[0].AssetID = other.AssetID
+	other.Capabilities[0].AssetID = other.AssetID
+	m08Seal(t, &other)
+	otherEvaluation := m08Evaluate(t, other)
+	template := s.Facts[0]
+	s.Facts = nil
+	for i := range 48 {
+		label := fmt.Sprintf("source-%02d", i)
+		fact := template
+		fact.Key.Dimensions = append([]semreg.Dimension(nil), template.Key.Dimensions...)
+		fact.Key.Dimensions[0].Value.Text = &label
+		candidate := template.Candidates[0]
+		candidate.Key = fact.Key
+		candidate.CandidateID = semreg.CandidateID("candidate:" + label)
+		fact.Candidates = []semreg.FactCandidate{candidate}
+		s.Facts = append(s.Facts, fact)
+	}
+	m08Seal(t, &s)
+	e := m08Evaluate(t, s)
+	view, err := Build(registry, []Input{
+		{AssetID: s.AssetID, Snapshot: &s, Evaluation: &e},
+		{AssetID: other.AssetID, Snapshot: &other, Evaluation: &otherEvaluation},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Assets) != 2 || view.Assets[0].AssetID != "asset:other" ||
+		!bytes.Equal(m08JSON(t, view.Assets[0].Snapshot), m08JSON(t, &other)) || view.Assets[1].AssetID != s.AssetID {
+		t.Fatalf("unexpected asset coverage: %+v", view.Assets)
+	}
+	asset := view.Assets[1]
+	if !bytes.Equal(m08JSON(t, asset.Snapshot), m08JSON(t, &s)) {
+		t.Fatal("snapshot lost source facts")
+	}
+	if !bytes.Equal(m08JSON(t, asset.Evaluation), m08JSON(t, &e)) {
+		t.Fatal("evaluation lost source facts")
+	}
+	capability := projection.RequestedItem{Kind: projection.ItemCapability, ItemID: s.Capabilities[0].Definition.ID}
+	fact := projection.RequestedItem{Kind: projection.ItemFact, ItemID: template.Key.FactID}
+	dispositions := map[projection.RequestedItem]projection.ProjectionDisposition{}
+	for _, row := range asset.Projection.Dispositions {
+		dispositions[projection.RequestedItem{Kind: row.Kind, ItemID: row.ItemID}] = row
+	}
+	for _, item := range []projection.RequestedItem{capability, fact} {
+		row := dispositions[item]
+		if row.Outcome != projection.ProjectionTransformed || row.Reason != nil || len(row.SourceKeys) != 32 ||
+			len(row.Loss) != 1 || row.Loss[0].Kind != projection.LossProvenance {
+			t.Fatalf("unexpected bounded disposition for %s: %+v", item.ItemID, row)
+		}
+		for i, key := range row.SourceKeys {
+			if !reflect.DeepEqual(key, s.Facts[i].Key) {
+				t.Fatalf("source key %d for %s is out of canonical order: %+v", i, item.ItemID, key)
+			}
+		}
+	}
+}
+
 func TestM08FactKeyFields(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
