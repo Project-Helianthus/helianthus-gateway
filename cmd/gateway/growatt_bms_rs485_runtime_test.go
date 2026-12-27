@@ -13,6 +13,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -213,10 +215,31 @@ func batteryMethodGuard(t *testing.T) map[string]scriptedMethod {
 	return guard
 }
 
-// TestMachineSerialReadsAnswerFromTheHostCut: the typed storage and charger
+// TestBatteryReadsStayInTheTransportGate: the serial line part of the transport
+// gate selects the typed read tests by their names.
+func TestBatteryReadsStayInTheTransportGate(t *testing.T) {
+	script, err := os.ReadFile("../../scripts/transport_gate.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, gate, _ := strings.Cut(string(script), "_rtu_transport_gate() {")
+	found := regexp.MustCompile(`go test \./cmd/gateway \\\n\s*-run '([^']+)'`).FindStringSubmatch(gate)
+	if found == nil {
+		t.Fatal("the serial line gate has no test selector for cmd/gateway")
+	}
+	selector := regexp.MustCompile(found[1])
+	for _, test := range []func(*testing.T){TestBatteryReadsFollowTheDriverCycle, TestBatteryReadsAnswerFromTheHostCut} {
+		name := runtime.FuncForPC(reflect.ValueOf(test).Pointer()).Name()
+		if name = name[strings.LastIndex(name, ".")+1:]; !selector.MatchString(name) {
+			t.Errorf("the serial line gate selector %q leaves out %s", found[1], name)
+		}
+	}
+}
+
+// TestBatteryReadsAnswerFromTheHostCut: the typed storage and charger
 // reads of the machine interface return what each instance published, under its
 // own asset, and call no method of a driver.
-func TestMachineSerialReadsAnswerFromTheHostCut(t *testing.T) {
+func TestBatteryReadsAnswerFromTheHostCut(t *testing.T) {
 	batteries := []runtimecontrol.DriverID{managedGrowattID, managedGrowattID + ".second"}
 	chargers := []runtimecontrol.DriverID{managedChargerID, managedChargerID + ".second"}
 	drivers := &scriptedDrivers{silent: map[runtimecontrol.DriverID]bool{}, methods: map[runtimecontrol.DriverID]map[string]scriptedMethod{},

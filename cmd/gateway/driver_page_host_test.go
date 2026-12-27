@@ -271,11 +271,11 @@ func TestPortalCatalogComesFromTheDescriptionsOfTheDriver(t *testing.T) {
 	})
 }
 
-// TestMachineSerialReadsFollowTheDriverCycle: the typed storage and charger
+// TestBatteryReadsFollowTheDriverCycle: the typed storage and charger
 // reads of the machine interface send nothing to a device. They answer with the
 // values of the driver's last read cycle, and with the values of the next one
 // after the driver has read by itself.
-func TestMachineSerialReadsFollowTheDriverCycle(t *testing.T) {
+func TestBatteryReadsFollowTheDriverCycle(t *testing.T) {
 	var device recordedDeviceData
 	if err := json.Unmarshal(recordedFile(t, "m2m/device-data.json"), &device); err != nil {
 		t.Fatal(err)
