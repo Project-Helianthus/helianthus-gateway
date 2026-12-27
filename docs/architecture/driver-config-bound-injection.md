@@ -24,13 +24,12 @@ resolved result. Protocol-neutral promotion remains owned by SemReg.
 
 ## Resolution and application inputs
 
-The J18 native seam is
-`internal/vaillant/systemconfig.ResolveDHWBivalenceBound(ControllerIdentity)`.
-Its identity input contains `EID`, `SoftwareRaw`, `HardwareRaw`, `APIVersion`
-and `Revision`. The driver obtains identity from already-held atomic registry
-snapshots. `ControllerIdentityFromSnapshot` trims the raw software/hardware
-fields and trims and uppercases the EID; it does not supply API qualifiers.
-The existing poller likewise leaves API qualifiers absent. Resolution must
+The eBUS driver module resolves the bound; the gateway holds no resolver.
+The identity input of the resolution contains `EID`, `SoftwareRaw`,
+`HardwareRaw`, `APIVersion` and `Revision`. The driver obtains identity from
+already-held atomic registry snapshots, trims the raw software/hardware fields
+and trims and uppercases the EID; it does not supply API qualifiers.
+The poller of the driver likewise leaves API qualifiers absent. Resolution must
 never acquire or refresh identity on the bus, guess missing qualifiers, or
 substitute another controller family's profile.
 
@@ -72,28 +71,24 @@ without adding a public projection field.
 
 ## Sole regulator-address owner
 
-`internal/vaillant/systemconfig` is the sole application owner of the canonical
-regulator target priority used for registry-based identity selection and config
-routing. This priority does not replace the driver's discovered-controller
-selection described above.
+The eBUS driver module is the sole owner of the canonical regulator target
+priority used for registry-based identity selection and config routing. This
+priority does not replace the driver's discovered-controller selection
+described above.
 The current priority is `0x15`, `0x35`, `0x75`, `0xF5`, `0x76`, `0xF6`.
-Consumers must obtain this policy from that owner without a second literal
-list, independent reordering, or identifier-prefix scan. The owner must not
-expose mutable shared storage. Address selection does not qualify a controller
-or permit cross-domain register access.
+The gateway holds no copy of this list, reorders nothing and scans no
+identifier prefix. Address selection does not qualify a controller or permit
+cross-domain register access.
 
-`ControllerIdentityFromRegistry` consumes an object implementing
-`LookupEntrySnapshot(byte) (registry.DeviceEntrySnapshot, bool)` and takes the
-first snapshot in this priority order. No snapshot interface or no matching
-entry yields an empty identity and the native unmatched policy. This identity
-fallback must not be confused with the missing resolved-bound input described
-above. Native routing and admission checks still apply independently.
+The driver takes the first registry snapshot in this priority order. No
+matching entry yields an empty identity and the native unmatched policy. This
+identity fallback must not be confused with the missing resolved-bound input
+described above. Native routing and admission checks still apply independently.
 
 ## Value types
 
-GraphQL keeps no second representation of the native
-`systemconfig.ValueType` and no table of field specs. The specs and their
-encoding belong to `systemconfig` and the driver.
+The gateway keeps no value types, no table of field specs and no encoder for
+them. The specs and their encoding belong to the driver.
 
 ## Decision-D and compatibility invariants
 
@@ -136,8 +131,8 @@ is neither physical evidence nor an admission decision.
 
 ## Provisioned implementation boundary
 
-The query publication path carries a resolved bound, and the GraphQL package
-has no field specs, no regulator-address list and no native resolver call. It
-keeps `ConfigBound` as an alias of the native type for the system snapshot.
-`cmd/gateway` still composes GraphQL writers that no schema field reads; their
-removal is a separate change.
+The query publication path carries a resolved bound. The gateway has no field
+specs, no regulator-address list, no encoder and no native resolver call.
+`internal/vaillant/systemconfig` holds only the types of the resolved bound and
+of its registry identity; the GraphQL package names the first one `ConfigBound`
+in the system snapshot.

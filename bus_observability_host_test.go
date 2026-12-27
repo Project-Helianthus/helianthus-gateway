@@ -12,11 +12,11 @@ import (
 )
 
 type busReadFixture struct {
-	snapshot                                            []byte
-	summary, messages, periodicity, specimens, evidence []byte
-	metrics                                             string
-	err                                                 error
-	reads                                               []string
+	snapshot                    []byte
+	summary, messages, evidence []byte
+	metrics                     string
+	err                         error
+	reads                       []string
 }
 
 func (fixture *busReadFixture) BusSnapshot(key string) ([]byte, error) {
@@ -34,16 +34,6 @@ func (fixture *busReadFixture) BusMessages(key string) ([]byte, error) {
 	return fixture.messages, fixture.err
 }
 
-func (fixture *busReadFixture) BusPeriodicity(key string) ([]byte, error) {
-	fixture.reads = append(fixture.reads, "periodicity "+key)
-	return fixture.periodicity, fixture.err
-}
-
-func (fixture *busReadFixture) BusProtocolSpecimens(key, family string) ([]byte, error) {
-	fixture.reads = append(fixture.reads, "specimens "+key+" "+family)
-	return fixture.specimens, fixture.err
-}
-
 func (fixture *busReadFixture) BusIdentificationEvidence(key string) ([]byte, error) {
 	fixture.reads = append(fixture.reads, "identification "+key)
 	return fixture.evidence, fixture.err
@@ -59,13 +49,11 @@ func TestOwnedBusHostComposesAndReadsIndependentEvidence(t *testing.T) {
 	cfg.SemanticStateInterval = 7 * time.Minute
 	at := time.Unix(1, 0).UTC()
 	source := &busReadFixture{
-		snapshot:    []byte(`{"summary":{"status":{"capability":{"passive_state":"available"}},"messages":{"count":2,"capacity":8},"periodicity":{"count":1,"capacity":4}},"messages":[{"Family":"0704"},{"Family":"0705"}],"periodicity":[{"Family":"0704","SampleCount":1}]}`),
-		summary:     []byte(`{"status":{"capability":{"passive_state":"available"}},"messages":{"count":2,"capacity":8},"periodicity":{"count":1,"capacity":4}}`),
-		messages:    []byte(`[{"Family":"0704"},{"Family":"0705"}]`),
-		periodicity: []byte(`[{"Family":"0704","SampleCount":1}]`),
-		specimens:   []byte(`[{"family":"0705","count":1}]`),
-		evidence:    []byte(`{"SessionID":"fixture","exchanges":[{"address":8,"sequence":1,"request":"cQgHBAA=","response":"AgEA"}]}`),
-		metrics:     "# HELP fixture_bus_count Count of fixture observations.\n# TYPE fixture_bus_count counter\nfixture_bus_count 2\n",
+		snapshot: []byte(`{"summary":{"status":{"capability":{"passive_state":"available"}},"messages":{"count":2,"capacity":8},"periodicity":{"count":1,"capacity":4}},"messages":[{"Family":"0704"},{"Family":"0705"}],"periodicity":[{"Family":"0704","SampleCount":1}]}`),
+		summary:  []byte(`{"status":{"capability":{"passive_state":"available"}},"messages":{"count":2,"capacity":8},"periodicity":{"count":1,"capacity":4}}`),
+		messages: []byte(`[{"Family":"0704"},{"Family":"0705"}]`),
+		evidence: []byte(`{"SessionID":"fixture","exchanges":[{"address":8,"sequence":1,"request":"cQgHBAA=","response":"AgEA"}]}`),
+		metrics:  "# HELP fixture_bus_count Count of fixture observations.\n# TYPE fixture_bus_count counter\nfixture_bus_count 2\n",
 	}
 	store := NewOwnedBusObservabilityStore(cfg, source, "first")
 	store.now = func() time.Time { return at }
@@ -102,19 +90,6 @@ func TestOwnedBusHostComposesAndReadsIndependentEvidence(t *testing.T) {
 	}
 	if got := store.RecentMessages(1); len(got) != 1 || got[0].Family != "0705" {
 		t.Fatalf("limited messages = %+v", got)
-	}
-	if got := store.ProtocolSpecimens("0705"); len(got) != 1 || got[0].Family != "0705" ||
-		source.reads[len(source.reads)-1] != "specimens first 0705" {
-		t.Fatalf("filtered specimens = %+v from %v", got, source.reads)
-	}
-	for _, test := range []struct{ key, family, call string }{
-		{"second", "0705", "specimens second 0705"},
-		{"first", "0704", "specimens first 0704"},
-	} {
-		NewOwnedBusObservabilityStore(cfg, source, test.key).ProtocolSpecimens(test.family)
-		if source.reads[len(source.reads)-1] != test.call {
-			t.Fatalf("specimen read did not forward both arguments: %v", source.reads)
-		}
 	}
 
 	var refreshed bool
@@ -175,10 +150,9 @@ func TestOwnedBusHostUnavailableReads(t *testing.T) {
 
 func TestOwnedBusHostEmptyCaptureAndChangingStandaloneReads(t *testing.T) {
 	source := &busReadFixture{
-		snapshot:    []byte(`{"summary":{"messages":{"count":0},"periodicity":{"count":0}}}`),
-		summary:     []byte(`{"messages":{"count":0},"periodicity":{"count":0}}`),
-		messages:    []byte(`[{"Family":"0704"}]`),
-		periodicity: []byte(`[{"Family":"0704","SampleCount":1}]`),
+		snapshot: []byte(`{"summary":{"messages":{"count":0},"periodicity":{"count":0}}}`),
+		summary:  []byte(`{"messages":{"count":0},"periodicity":{"count":0}}`),
+		messages: []byte(`[{"Family":"0704"}]`),
 	}
 	store := NewOwnedBusObservabilityStore(DefaultConfig(), source, "second")
 	got, available := store.ReadSnapshot()
@@ -191,9 +165,6 @@ func TestOwnedBusHostEmptyCaptureAndChangingStandaloneReads(t *testing.T) {
 	}
 	if items := store.RecentMessages(0); len(items) != 1 || items[0].Family != "0704" {
 		t.Fatalf("standalone messages = %+v", items)
-	}
-	if items := store.PeriodicitySnapshot(); len(items) != 1 || items[0].SampleCount != 1 {
-		t.Fatalf("standalone periodicity = %+v", items)
 	}
 	for _, invalid := range []string{`{}`, `{"summary":null}`, `{"summary":[]}`} {
 		source.snapshot = []byte(invalid)
