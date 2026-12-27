@@ -79,7 +79,7 @@ type batterySerialLine struct {
 	requests  []string
 	pending   []byte
 	heldReply []byte
-	hold      bool
+	held      chan struct{}
 	fault     bool
 	closed    bool
 	cancelErr error
@@ -123,8 +123,10 @@ func (s *batterySerialLine) WriteRTU(_ context.Context, frame []byte) (int, erro
 		return 0, fmt.Errorf("unexpected request %x", frame)
 	}
 	switch {
-	case s.hold:
+	case s.held != nil:
 		s.heldReply = reply
+		close(s.held)
+		s.held = nil
 	case !s.fault:
 		s.pending = append(s.pending, reply...)
 		s.signal()
@@ -607,8 +609,27 @@ func TestComposedBatterySerialLifecycle(t *testing.T) {
 			primary := f.line(t, f.primaryPath, 1)
 			initial := f.snapshots(t, batterySerialPrimaryAsset)[0]
 			pub := requireBatterySerialPublication(t, initial, "75")
+			initialRequests := f.wireCount(t, f.primaryPath, primary)
+			if initialRequests != 7 {
+				t.Fatalf("initial acquisition sent %d requests, want a complete observation", initialRequests)
+			}
+			primary.mu.Lock()
+			primary.fault = true
+			primary.mu.Unlock()
+			readRetained := func() (semanticview.Asset, []string) {
+				primary.mu.Lock()
+				before := slices.Clone(primary.requests)
+				primary.mu.Unlock()
+				asset := f.snapshots(t, batterySerialPrimaryAsset)[0]
+				primary.mu.Lock()
+				defer primary.mu.Unlock()
+				if !slices.Equal(primary.requests, before) {
+					t.Fatalf("freshness read triggered serial traffic: %d to %d requests", len(before), len(primary.requests))
+				}
+				return asset, before
+			}
 			time.Sleep(60 * time.Second)
-			asset := f.snapshots(t, batterySerialPrimaryAsset)[0]
+			asset, _ := readRetained()
 			if asset.Snapshot == nil || asset.Evaluation == nil {
 				t.Fatalf("no retained snapshot at freshness threshold: %+v", asset)
 			}
@@ -624,7 +645,7 @@ func TestComposedBatterySerialLifecycle(t *testing.T) {
 			// The receipt remains available for audit after retention expires,
 			// but the public projection must withhold it and name the reason.
 			time.Sleep(240 * time.Second)
-			expired := f.snapshots(t, batterySerialPrimaryAsset)[0]
+			expired, requests := readRetained()
 			if expired.Snapshot == nil || expired.Projection == nil ||
 				!reflect.DeepEqual(initial.Snapshot.Facts, expired.Snapshot.Facts) {
 				t.Fatalf("expiration changed the audit facts or omitted disposition: %+v", expired)
@@ -638,8 +659,13 @@ func TestComposedBatterySerialLifecycle(t *testing.T) {
 			if !withheld {
 				t.Fatalf("expired charge was not withheld with its reason: %+v", expired.Projection.Dispositions)
 			}
-			if got := f.wireCount(t, f.primaryPath, primary); got != 7 {
-				t.Fatalf("freshness read triggered serial traffic: %d requests", got)
+			if len(requests) <= initialRequests {
+				t.Fatal("periodic refresh did not attempt to acquire new data")
+			}
+			for _, request := range requests[initialRequests:] {
+				if request != requests[0] {
+					t.Fatalf("failed refresh sent %x, want the first request %x", request, requests[0])
+				}
 			}
 		})
 	})
@@ -779,19 +805,21 @@ func TestComposedBatterySerialLifecycle(t *testing.T) {
 				var finished chan struct{}
 				if tc.hold {
 					key := f.method(t, f.primary)
+					held := make(chan struct{})
 					retired.mu.Lock()
-					retired.hold = true
+					retired.held = held
 					retired.mu.Unlock()
 					finished = make(chan struct{})
 					go func() {
 						defer close(finished)
 						f.surface.call("driver_method_call", map[string]any{"key": key, "input": []byte("{}")})
 					}()
-					synctest.Wait()
-					retired.mu.Lock()
-					held := len(retired.heldReply) != 0
-					retired.mu.Unlock()
-					if !held {
+					select {
+					case <-held:
+						synctest.Wait()
+					case <-finished:
+						t.Fatal("retired observation finished before its wire barrier")
+					case <-time.After(rctlBound):
 						t.Fatal("retired observation never reached its wire barrier")
 					}
 				}

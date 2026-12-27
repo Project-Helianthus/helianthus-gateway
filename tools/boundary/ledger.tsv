@@ -609,7 +609,6 @@ cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
-cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
@@ -877,8 +876,6 @@ cmd/gateway/h08_modbus_instances_test.go	name	growatt	GG09
 cmd/gateway/h08_modbus_instances_test.go	name	growatt	GG09
 cmd/gateway/h08_modbus_instances_test.go	name	huawei	GG09
 cmd/gateway/h08_modbus_instances_test.go	name	huawei	GG09
-cmd/gateway/h08_modbus_instances_test.go	name	modbus	GG09
-cmd/gateway/h08_modbus_instances_test.go	name	modbus	GG09
 cmd/gateway/h08_modbus_instances_test.go	name	modbus	GG09
 cmd/gateway/h08_modbus_instances_test.go	name	modbus	GG09
 cmd/gateway/h08_modbus_instances_test.go	name	modbus	GG09

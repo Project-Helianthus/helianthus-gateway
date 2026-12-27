@@ -507,6 +507,21 @@ func project(metadata *semreg.PackMetadataRegistry, s semreg.Snapshot, e semreg.
 			}
 			d.Reason = &reason
 		}
+		// SemReg projection dispositions can cite at most 32 source keys.
+		// Keep their canonical order and report omitted references as provenance loss.
+		const maxDispositionSourceKeys = 32
+		if len(d.SourceKeys) > maxDispositionSourceKeys {
+			d.SourceKeys = d.SourceKeys[:maxDispositionSourceKeys]
+			d.Loss = []projection.LossDetail{{
+				Kind:        projection.LossProvenance,
+				Description: "Additional source keys are in the snapshot.",
+				SourceItems: []semreg.DefinitionID{item.ItemID},
+				Reversible:  true,
+			}}
+			if d.Outcome == projection.ProjectionExact {
+				d.Outcome = projection.ProjectionTransformed
+			}
+		}
 		dispositions = append(dispositions, d)
 	}
 	return projection.Project(s, manifest, requested, dispositions, nil)
