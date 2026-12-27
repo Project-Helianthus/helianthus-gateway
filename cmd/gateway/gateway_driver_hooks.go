@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log"
@@ -158,7 +159,13 @@ func (opened *gatewayHost) followDriverPages(ctx context.Context, contributions 
 	// registry holds one generation per contributor. The drivers choose their
 	// keys apart from each other, so a later instance of a used key contributes
 	// under its whole reference, or under the digest of that reference where it
-	// exceeds the length of a contributor identifier.
+	// exceeds the length of a contributor identifier. Every instance key is
+	// taken before the first such name is chosen: a name that another instance
+	// holds as its key is replaced by its digest.
+	taken := map[string]bool{}
+	for _, page := range pages {
+		taken[string(page.key)] = true
+	}
 	keys := map[driver.InstanceKey]bool{}
 	for _, ref := range opened.configured {
 		if page := pages[ref.ID()]; page != nil {
@@ -167,6 +174,10 @@ func (opened *gatewayHost) followDriverPages(ctx context.Context, contributions 
 				if utf8.RuneCountInString(page.contributor) > 128 {
 					page.contributor = string(declaredHostStatusID(ref))
 				}
+				for taken[page.contributor] {
+					page.contributor = fmt.Sprintf("host.instance.%x", sha256.Sum256([]byte(page.contributor)))
+				}
+				taken[page.contributor] = true
 			}
 			keys[page.key] = true
 		}

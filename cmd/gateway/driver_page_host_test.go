@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"log"
 	"reflect"
 	"slices"
@@ -600,18 +602,26 @@ func (secondKindDrivers) Plan(config driver.Config) ([]driver.InstancePlan, erro
 
 // TestPortalPagesOfTwoDriversUnderOneKey: two drivers may use one instance key.
 // Both pages stay, the second under its driver and key together, or under their
-// digest where the two exceed the length of a contributor identifier.
+// digest where the two exceed the length of a contributor identifier. A third
+// instance whose key is that digest keeps its own page beside them.
 func TestPortalPagesOfTwoDriversUnderOneKey(t *testing.T) {
 	t.Run("short key", func(t *testing.T) {
-		testPortalPagesUnderOneKey(t, "primary", func(ref life.Ref) string { return string(ref.ID()) })
+		testPortalPagesUnderOneKey(t, "primary", func(ref life.Ref) string { return string(ref.ID()) }, "")
 	})
 	t.Run("longest key", func(t *testing.T) {
 		testPortalPagesUnderOneKey(t, runtimecontrol.DriverID(strings.Repeat("k", 128)),
-			func(ref life.Ref) string { return string(declaredHostStatusID(ref)) })
+			func(ref life.Ref) string { return string(declaredHostStatusID(ref)) }, "")
+	})
+	t.Run("a key that is the digest of another", func(t *testing.T) {
+		long := runtimecontrol.DriverID(strings.Repeat("k", 128))
+		digest := declaredHostStatusID(hostInstanceRef(gatewayHostInstance{Kind: string(secondDriverKind), Instance: string(long)}))
+		testPortalPagesUnderOneKey(t, long, func(life.Ref) string {
+			return fmt.Sprintf("host.instance.%x", sha256.Sum256([]byte(digest)))
+		}, digest)
 	})
 }
 
-func testPortalPagesUnderOneKey(t *testing.T, key runtimecontrol.DriverID, qualified func(life.Ref) string) {
+func testPortalPagesUnderOneKey(t *testing.T, key runtimecontrol.DriverID, qualified func(life.Ref) string, third runtimecontrol.DriverID) {
 	t.Helper()
 	page := contributedBy(t, recordedDriverPageDocument(t, managedChargerID), key)
 	pages := map[driver.InstanceKey]describedPage{driver.InstanceKey(key): {document: page}}
@@ -621,6 +631,13 @@ func testPortalPagesUnderOneKey(t *testing.T, key runtimecontrol.DriverID, quali
 		{Kind: managedHostKind(), Instance: string(key), Enabled: true},
 		{Kind: string(secondDriverKind), Instance: string(key), Enabled: true},
 	}
+	want := []string{qualified(hostInstanceRef(records[1])), string(key)}
+	if third != "" {
+		pages[driver.InstanceKey(third)] = describedPage{document: contributedBy(t, page, third)}
+		records = append(records, gatewayHostInstance{Kind: managedHostKind(), Instance: string(third), Enabled: true})
+		want = append(want, string(third))
+	}
+	slices.Sort(want)
 	factories := []driver.Factory{describingDrivers{first, pages}, secondKindDrivers{describingDrivers{second, pages}}}
 	host := openPlannedHostForTest(t, records, factories...)
 	if err := host.Start(context.Background()); err != nil {
@@ -628,8 +645,6 @@ func testPortalPagesUnderOneKey(t *testing.T, key runtimecontrol.DriverID, quali
 	}
 	logged := capturePageLog(t)
 	contributions, stop := followedPages(t, host, factories...)
-	want := []string{qualified(hostInstanceRef(records[1])), string(key)}
-	slices.Sort(want)
 	contributors := func() []string {
 		var ids []string
 		for _, accepted := range contributions.snapshot().Accepted {

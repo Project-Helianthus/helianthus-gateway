@@ -2,8 +2,8 @@
   "generatedBy": "portal/web/scripts/build.mjs",
   "assets": {
     "app.js": {
-      "bytes": 338458,
-      "sha256": "f948572aab2fefa0f760d26befeed847ed5c68a931052c9479f40ca973bd6a1f"
+      "bytes": 338852,
+      "sha256": "872b09b4633d050ce1c8a46671cf89b25a5ebf54f5eb2632d2119b4ea832f0bb"
     },
     "app.css": {
       "bytes": 12035,
