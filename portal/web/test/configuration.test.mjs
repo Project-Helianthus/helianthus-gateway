@@ -37,6 +37,42 @@ function harness(base = "/") {
 }
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
+test("configuration shows hosted driver failures without adding an editable choice", async () => {
+  const h = harness(), view = fixture();
+  view.state.drivers.push(
+    { driver_id: "fixture.family.east", desired: null, status: "pending", reason: "backoff",
+      recovery: { attempt: 2, next_attempt_at: "2026-01-01T00:00:00Z", last_failure_class: "DIAL_FAILED", last_failure_cause: "the connection was refused" } },
+    { driver_id: "fixture.family.west", desired: null, status: "error", reason: "failed",
+      failure: { class: "DIAL_FAILED", cause: "the connection to <redacted> was refused" } },
+  );
+  h.respond(view);
+  assert.equal(await h.shell.requestConfiguration(false), true);
+  const html = h.elements.get("config-fields").innerHTML;
+  assert.match(html, /Driver fixture\.family\.east[^<]*; Status: pending; Reason: backoff; Next attempt: .*; Last failure: DIAL_FAILED \(the connection was refused\)/);
+  assert.match(html, /Driver fixture\.family\.west[^<]*; Status: error; Reason: failed; Failure: DIAL_FAILED \(the connection to &lt;redacted&gt; was refused\)/);
+  assert.equal(h.shell.configurationOptions().length, 6);
+  h.respond(view);
+  assert.equal(await h.shell.requestConfiguration(true), true);
+  assert.deepEqual(JSON.parse(h.requests.at(-1).body), view.desired);
+});
+
+test("configuration shows hosted recovery when the editable record is unavailable", async () => {
+  const h = harness();
+  h.respond({
+    desired: null,
+    error: { code: "persistence_failed", next_step: "check local storage" },
+    state: { drivers: [
+      { driver_id: "fixture.family.east", desired: null, status: "pending", reason: "backoff",
+        recovery: { attempt: 2, next_attempt_at: "2026-01-01T00:00:00Z", last_failure_class: "DIAL_FAILED", last_failure_cause: "the connection was refused" } },
+    ] },
+  }, false);
+  assert.equal(await h.shell.requestConfiguration(false), false);
+  assert.match(h.elements.get("config-fields").innerHTML, /Driver fixture\.family\.east[^<]*Last failure: DIAL_FAILED \(the connection was refused\)/);
+  assert.match(h.elements.get("config-notice").textContent, /persistence_failed: check local storage/);
+  assert.equal(h.shell.configurationOptions().length, 0);
+  assert.equal(h.elements.get("config-save").disabled, true);
+});
+
 test("M27 controls cover exactly provisioned driver enablement and four sharing options", async () => {
   const h = harness(); h.respond(fixture());
   assert.equal(await h.shell.requestConfiguration(false), true);

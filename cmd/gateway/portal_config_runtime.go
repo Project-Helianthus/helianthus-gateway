@@ -8,9 +8,11 @@ import (
 	"errors"
 	"io/fs"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -342,10 +344,37 @@ func (r *gatewayPortalConfigRuntime) callbacks(cfg ebusgateway.Config, control *
 		return status, err == nil
 	}
 	callbacks.Drivers = func(_ context.Context, record *portalconfig.Record) []portal.ConfigDriverState {
-		return r.driverStates(record, readback)
+		states := r.driverStates(record, readback)
+		if r.primaryInstance != nil && r.primaryInstance.instances != nil {
+			states = r.appendHostedDiagnostics(states)
+		}
+		return states
 	}
 	r.bindProfileOutput(callbacks, readback)
 	return callbacks
+}
+
+// appendHostedDiagnostics exposes failures outside the editable record in
+// driver ID order. The primary instance already appears under its editable ID.
+func (r *gatewayPortalConfigRuntime) appendHostedDiagnostics(states []portal.ConfigDriverState) []portal.ConfigDriverState {
+	view := r.primaryInstance
+	instances := view.instances
+	for _, id := range slices.Sorted(maps.Keys(instances.refs)) {
+		ref := instances.refs[id]
+		if ref == view.ref || slices.ContainsFunc(states, func(state portal.ConfigDriverState) bool { return state.DriverID == string(id) }) {
+			continue
+		}
+		status := instances.status(id, ref, 0)
+		recovery, failure := portalConfigRecovery(status), portalConfigFailure(status)
+		if recovery == nil && failure == nil {
+			continue
+		}
+		state, reason := portalConfigReadbackStatus(status)
+		states = append(states, portal.ConfigDriverState{
+			DriverID: string(id), Status: state, Reason: reason, Recovery: recovery, Failure: failure,
+		})
+	}
+	return states
 }
 
 // driverStates reports each driver's desired selection, what startup applied

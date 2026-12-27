@@ -1922,12 +1922,16 @@ class PortalShell extends HTMLElement {
   renderConfiguration() {
     const fields = this.querySelector('[data-role="config-fields"]');
     if (!fields) return;
-    fields.innerHTML = this.configurationOptions().map((option, index) => {
+    const editable = this.configurationOptions().map((option, index) => {
       const state = option.state;
       const unavailable = this._configView?.historical || !state || state.status === "withheld" || state.status === "error" || state.reason === "evidence_unavailable";
       const effective = unavailable ? "Unavailable" : state.effective === true ? "Enabled" : state.effective === false ? "Disabled" : "Unknown";
       return `<p><label><input type="checkbox" data-config-index="${index}" ${option.value ? "checked" : ""} ${this._configBusy ? "disabled" : ""}> ${escapeHtml(option.label)} desired selection</label><br><span>Saved desired: ${state?.desired === true ? "Selected" : state?.desired === false ? "Unselected" : "Unknown"}; Effective: ${effective}; Status: ${escapeHtml(state?.status || "unknown")}; Reason: ${escapeHtml(state?.reason || "unavailable")}${configRecoveryText(state?.recovery)}${configFailureText(state?.failure)}</span></p>`;
-    }).join("");
+    });
+    const diagnostics = (this._configView?.state?.drivers || [])
+      .filter((state) => state.desired === null && (state.recovery || state.failure))
+      .map((state) => `<p>Driver ${escapeHtml(state.driver_id)}; Status: ${escapeHtml(state.status)}; Reason: ${escapeHtml(state.reason)}${configRecoveryText(state.recovery)}${configFailureText(state.failure)}</p>`);
+    fields.innerHTML = [...editable, ...diagnostics].join("");
     fields.querySelectorAll("[data-config-index]").forEach((input) => {
       input.addEventListener("change", () => {
         this.configurationOptions()[Number(input.getAttribute("data-config-index"))]?.set(input.checked);
@@ -1963,7 +1967,10 @@ class PortalShell extends HTMLElement {
         const code = typeof view.error?.code === "string" ? view.error.code : "request_failed";
         const step = typeof view.error?.next_step === "string" ? view.error.next_step : "retry or reload saved choices";
         problem = new Error(`${code}: ${step}`);
-        if (view.historical !== true) throw problem;
+        if (view.historical !== true) {
+          if (view.desired === null && Array.isArray(view.state?.drivers)) this._configView = view;
+          throw problem;
+        }
       }
       const record = view.desired;
       if (!record || record.format !== "helianthus.portal-config/v1" || typeof record.revision !== "string" ||

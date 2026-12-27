@@ -139,8 +139,9 @@ func (h *handler) handleOperatorRecords(w http.ResponseWriter, r *http.Request, 
 	writeJSON(w, http.StatusOK, operatorRecordsView(r.Context(), o, set))
 }
 
-// ConfigDriverState is one driver's desired selection (nil when no valid
-// record is available), owner-confirmed effective state and closed status.
+// ConfigDriverState is one driver's desired selection, owner-confirmed
+// effective state and closed status. Desired is nil for a read-only diagnostic
+// row or when no valid record is available.
 // Recovery is present only while the owner reports the driver in backoff with a
 // schedule, and Failure only while it reports the driver failed with a known
 // cause; each is absent, never null, in every other state.

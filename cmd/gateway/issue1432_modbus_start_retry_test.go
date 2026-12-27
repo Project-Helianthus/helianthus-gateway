@@ -8,6 +8,8 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,6 +25,8 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol/contractcheck"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
+	"github.com/Project-Helianthus/helianthus-gateway/portal"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
@@ -191,11 +195,12 @@ func TestIssue1444FailedDriverShowsItsCause(t *testing.T) {
 	if failure["class"] != "DIAL_FAILED" || cause != "the connection to <redacted> was refused" || object["recovery"] != nil {
 		t.Fatalf("driver = %v", object)
 	}
-	states := (&gatewayPortalConfigRuntime{}).driverStates(&portalconfig.Record{Drivers: []portalconfig.Driver{{ID: string(id), Enabled: true}}},
-		func(runtimecontrol.DriverID) (runtimecontrol.DriverStatus, bool) {
-			return h08Status(t, process, id), true
-		})
-	row, err := json.Marshal(states[0])
+	code, view := m28Config(t, process, http.MethodGet, nil)
+	if code != http.StatusOK {
+		t.Fatalf("Portal configuration GET = %d, %+v", code, view)
+	}
+	state := issue1444PortalRow(t, view, id)
+	row, err := json.Marshal(state)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,6 +213,124 @@ func TestIssue1444FailedDriverShowsItsCause(t *testing.T) {
 		t.Fatalf("failure lines = %q; want %q", got, want)
 	}
 	process.stop()
+}
+
+func issue1444PortalRow(t *testing.T, view m28View, id runtimecontrol.DriverID) portal.ConfigDriverState {
+	t.Helper()
+	if view.Desired == nil {
+		t.Fatalf("Portal configuration GET has no desired record: %+v", view)
+	}
+	if slices.ContainsFunc(view.Desired.Drivers, func(driver portalconfig.Driver) bool { return driver.ID == string(id) }) {
+		t.Fatalf("%s appeared in the editable driver record", id)
+	}
+	for _, row := range view.State.Drivers {
+		if row.DriverID == string(id) {
+			if row.Desired != nil || row.Effective {
+				t.Fatalf("Portal diagnostic row = %+v", row)
+			}
+			return row
+		}
+	}
+	t.Fatalf("Portal configuration GET has no row for %s: %+v", id, view.State.Drivers)
+	return portal.ConfigDriverState{}
+}
+
+func TestIssue1444UnreachableNamedEndpointShowsItsCauseInPortal(t *testing.T) {
+	h08FakeSiblings(t)
+	fixture := issue1444ReadFixture(t)
+	endpoint := "tcp://" + h08OfflineAddress(t)
+	process := newRCtlEnv(t).start(rctlProcessOptions{mcp: true, config: func(cfg *ebusgateway.Config) {
+		fixture.configure(t, cfg, endpoint)
+	}})
+	record := fixture.Document.Endpoints[0]
+	id := runtimecontrol.DriverID(strings.Join([]string{managedHostKind(), record["family"].(string), record["label"].(string)}, "."))
+	h08AwaitStates(t, process, map[runtimecontrol.DriverID]drivermanager.ObservedState{id: drivermanager.ObservedBackoff})
+
+	recovery, _ := issue1444Get(t, process, id)["recovery"].(map[string]any)
+	const wantClass, wantCause = "DIAL_FAILED", "the connection was refused"
+	if recovery["last_failure_class"] != wantClass || recovery["last_failure_cause"] != wantCause {
+		t.Fatalf("MCP recovery = %v", recovery)
+	}
+	code, view := m28Config(t, process, http.MethodGet, nil)
+	if code != http.StatusOK {
+		t.Fatalf("Portal configuration GET = %d, %+v", code, view)
+	}
+	row := issue1444PortalRow(t, view, id)
+	if row.Failure != nil || row.Recovery == nil ||
+		row.Recovery.LastFailureClass != wantClass || row.Recovery.LastFailureCause != wantCause ||
+		row.Recovery.Attempt < 1 || row.Recovery.NextAttemptAt == "" {
+		t.Fatalf("Portal diagnostic row = %+v, recovery = %+v", row, row.Recovery)
+	}
+	process.stop()
+}
+
+func TestIssue1444NamedEndpointShowsItsCauseInPortal(t *testing.T) {
+	cfg := ebusgateway.DefaultConfig()
+	cfg.PortalConfigRoot = t.TempDir()
+	fixture := issue1444ReadFixture(t)
+	fixture.configure(t, &cfg, "tcp://192.0.2.7:502")
+	ctx := context.Background()
+	runtime := openGatewayPortalConfigRuntime(cfg)
+	t.Cleanup(func() { _ = runtime.Close() })
+	sidecars := prepareManagedSidecars(ctx, cfg, newTestSemanticHub(t), rctlGUID, nil, runtime)
+	records := h08HostRecords(sidecars)
+	if len(records) != 1 {
+		t.Fatalf("configured endpoint records = %+v", records)
+	}
+	id := records[0].statusID
+	host, err := openGatewayHost(ctx, filepath.Join(cfg.PortalConfigRoot, "runtime_state.json"), records,
+		issue1444Factory{gatewayHostTestFactory{kind: driver.DriverKind(records[0].Kind)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = host.Close(ctx) })
+	if err := host.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ref := hostInstanceRef(records[0])
+	m06Wait(t, func() bool {
+		status, err := host.site.Snapshot(ref)
+		return err == nil && status.ObservedState == life.ObservedFailed
+	})
+
+	service := newRuntimeCatalogSidecar(t, primaryHeatingDriverID, false)
+	control := &gatewayRuntimeControl{service: service}
+	read := func(runtime *gatewayPortalConfigRuntime, cfg ebusgateway.Config, code int) m28View {
+		t.Helper()
+		runtime.primaryInstance = host.bindPrimaryInstanceView(primaryHeatingDriverID, heatingStatusID, service)
+		mux := http.NewServeMux()
+		registerHTTPPortalRoutes(mux, "/portal", portal.Options{Config: runtime.callbacks(cfg, control)}, nil)
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/portal/api/v1/config", nil))
+		var view m28View
+		if err := json.Unmarshal(response.Body.Bytes(), &view); err != nil || response.Code != code {
+			t.Fatalf("Portal configuration GET = %d, want %d, %s, %v", response.Code, code, response.Body, err)
+		}
+		return view
+	}
+	check := func(row portal.ConfigDriverState) {
+		t.Helper()
+		want := portal.ConfigDriverFailure{Class: "DIAL_FAILED", Cause: "the connection to <redacted> was refused"}
+		if row.Desired != nil || row.Effective || row.Status != "error" || row.Recovery != nil || row.Failure == nil || *row.Failure != want {
+			t.Fatalf("Portal diagnostic row = %+v, failure = %+v", row, row.Failure)
+		}
+	}
+	check(issue1444PortalRow(t, read(runtime, cfg, http.StatusOK), id))
+
+	cfg.PortalConfigRoot = filepath.Join(cfg.PortalConfigRoot, "unprovisioned")
+	unavailable := openGatewayPortalConfigRuntime(cfg)
+	t.Cleanup(func() { _ = unavailable.Close() })
+	view := read(unavailable, cfg, http.StatusServiceUnavailable)
+	if view.Desired != nil || view.Error == nil || view.Error.Code != "persistence_failed" {
+		t.Fatalf("unavailable Portal configuration = %+v", view)
+	}
+	for _, row := range view.State.Drivers {
+		if row.DriverID == string(id) {
+			check(row)
+			return
+		}
+	}
+	t.Fatalf("Portal configuration GET has no row for %s", id)
 }
 
 // The log follows one failure per driver: its class and its text. Each case
@@ -293,28 +416,59 @@ func issue1444ServeReplies(t *testing.T, replies map[string][]byte, requests *at
 	return listener.Addr().String()
 }
 
-// One endpoint record that names only its label, family, address and units
-// publishes inverter, battery and meter values and the relation from the system
-// to the inverter in the shared graph.
-func TestIssue1444AddressAlonePublishesInverterBatteryAndMeter(t *testing.T) {
+type issue1444Fixture struct {
+	Document struct {
+		Contract  string           `json:"contract"`
+		Endpoints []map[string]any `json:"endpoints"`
+	} `json:"document"`
+	Replies []struct {
+		Unit     byte   `json:"unit"`
+		Request  string `json:"request"`
+		Response string `json:"response"`
+	} `json:"replies"`
+}
+
+func issue1444ReadFixture(t *testing.T) issue1444Fixture {
+	t.Helper()
 	raw, err := os.ReadFile("testdata/address_only_replay.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var fixture struct {
-		Document struct {
-			Contract  string           `json:"contract"`
-			Endpoints []map[string]any `json:"endpoints"`
-		} `json:"document"`
-		Replies []struct {
-			Unit     byte   `json:"unit"`
-			Request  string `json:"request"`
-			Response string `json:"response"`
-		} `json:"replies"`
-	}
+	var fixture issue1444Fixture
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatal(err)
 	}
+	return fixture
+}
+
+func (fixture issue1444Fixture) configure(t *testing.T, cfg *ebusgateway.Config, endpoint string) {
+	t.Helper()
+	if len(fixture.Document.Endpoints) != 1 {
+		t.Fatalf("want one endpoint, got %v", fixture.Document.Endpoints)
+	}
+	record := fixture.Document.Endpoints[0]
+	if len(record) != 4 || record["label"] == nil || record["family"] == nil || record["units"] == nil || record["endpoint"] != "ADDRESS" {
+		t.Fatalf("the record names more than label, family, address and units: %v", fixture.Document.Endpoints)
+	}
+	record["endpoint"] = endpoint
+	document, err := json.Marshal(fixture.Document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "endpoints.json")
+	if err := os.WriteFile(path, document, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := resolveModbusEndpointsDocument(&cfg.ModbusTCPConfig, path, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// One endpoint record that names only its label, family, address and units
+// publishes inverter, battery and meter values and the relation from the system
+// to the inverter in the shared graph.
+func TestIssue1444AddressAlonePublishesInverterBatteryAndMeter(t *testing.T) {
+	fixture := issue1444ReadFixture(t)
 	replies := map[string][]byte{}
 	for _, reply := range fixture.Replies {
 		request, requestErr := hex.DecodeString(reply.Request)
@@ -324,24 +478,9 @@ func TestIssue1444AddressAlonePublishesInverterBatteryAndMeter(t *testing.T) {
 		}
 		replies[string([]byte{reply.Unit})+string(request)] = response
 	}
-	record := fixture.Document.Endpoints[0]
-	if len(fixture.Document.Endpoints) != 1 || len(record) != 4 || record["label"] == nil || record["family"] == nil || record["units"] == nil || record["endpoint"] != "ADDRESS" {
-		t.Fatalf("the record names more than label, family, address and units: %v", fixture.Document.Endpoints)
-	}
 	var requests atomic.Int64
-	record["endpoint"] = "tcp://" + issue1444ServeReplies(t, replies, &requests)
-	document, err := json.Marshal(fixture.Document)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "endpoints.json")
-	if err := os.WriteFile(path, document, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	cfg := ebusgateway.DefaultConfig()
-	if err := resolveModbusEndpointsDocument(&cfg.ModbusTCPConfig, path, false); err != nil {
-		t.Fatal(err)
-	}
+	fixture.configure(t, &cfg, "tcp://"+issue1444ServeReplies(t, replies, &requests))
 
 	// The first read cycle runs inside the start, at the device's request
 	// rhythm: about 50 seconds here, past the host's default of 30.

@@ -209,7 +209,7 @@ not rewritten. No discovery read is added.
   applies and the API reports the load error.
 - An edit saved while running applies at the next start.
 
-Each `state.drivers` row has `driver_id`, `desired` (null without a valid
+Each editable driver's `state.drivers` row has `driver_id`, `desired` (null without a valid
 record), `effective`, `status` and `reason`. `effective` is true only with a
 current runtime control readback that is enabled, `RUNNING` and not
 safety-quarantined; an unstarted, starting, stopped or failed driver is never
@@ -232,6 +232,13 @@ load error code as reason. Otherwise the first matching row applies:
 
 A configured-disabled driver with an enabled readback, or a configured-enabled
 driver with a disabled readback, reports `withheld`/`evidence_unavailable`.
+
+Each hosted driver outside the editable driver set with recovery or failure
+details appears in `state.drivers` as a read-only diagnostic row, including
+when the editable record is unavailable.
+Its `desired` is null, and its status and reason come from lifecycle readback.
+The Portal shows the diagnostic beside the editable selections. Only drivers
+in `desired.drivers` are sent in a configuration update.
 
 A row also carries an optional `recovery` object while the readback is a
 `BACKOFF` with a published schedule, and no `recovery` member in every other
