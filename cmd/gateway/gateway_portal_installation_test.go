@@ -1,15 +1,21 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Project-Helianthus/helianthus-gateway/portal"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
 // The Portal tools read a host with two drivers: the heating driver on a
@@ -138,5 +144,67 @@ func TestPortalToolsReadTheHostedDrivers(t *testing.T) {
 	}
 	if report := get("/api/v1/issues/export"); !strings.Contains(report, deviceID) {
 		t.Errorf("issue report lacks the device: %s", report)
+	}
+}
+
+// portalBrokenPeer is the second driver with two more members: one whose read
+// fails and one that has no value.
+type portalBrokenPeer struct{ namespacePeer }
+
+func (p portalBrokenPeer) Construct(context.Context, driver.InstancePlan) (driver.Instance, error) {
+	return p, nil
+}
+
+func (p portalBrokenPeer) Start(ctx context.Context, session driver.Session) error {
+	native := session.Native()
+	root := native.(interface{ Root() driver.NodeRef }).Root()
+	for local, read := range map[string]driver.NativeReader{
+		"broken": func(context.Context) ([]byte, error) { return nil, errors.New("read failed") },
+		"empty":  func(context.Context) ([]byte, error) { return nil, nil },
+	} {
+		if err := native.ReadMember(root, hookMemberSpec(local, "unit.count"), read); err != nil {
+			return err
+		}
+	}
+	return p.namespacePeer.Start(ctx, session)
+}
+
+// Mutations caught: a member whose read fails left out of the read, so that a
+// comparison shows it as removed only.
+func TestPortalNamesAMemberThatCannotBeRead(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	t.Cleanup(cancel)
+	host, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "runtime.json"), []gatewayHostInstance{
+		{Kind: string(namespacePeerKind), Instance: "peer.one", Enabled: true},
+	}, portalBrokenPeer{namespacePeer{ticks: make(chan string)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := host.Close(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := host.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitForGatewayHostState(t, ctx, host, life.Ref{Driver: namespacePeerKind, Instance: "peer.one"}, life.ObservedRunning)
+
+	installation, err := gatewayPortalInstallation(func() *tree.Tree { return host.site.Tree() })(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]portal.DriverMember{}
+	for _, member := range installation.Members {
+		found[member.Name] = member
+	}
+	if broken := found["broken"]; broken.Unreadable != string(tree.StatusUnavailable) || broken.Value != nil {
+		t.Errorf("broken = %+v", broken)
+	}
+	if level := found["level"]; level.Unreadable != "" || level.Value != float64(7) {
+		t.Errorf("level = %+v", level)
+	}
+	if empty, listed := found["empty"]; listed && empty.Unreadable != "" {
+		t.Errorf("empty = %+v", empty)
 	}
 }

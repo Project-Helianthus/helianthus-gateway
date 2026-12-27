@@ -227,6 +227,45 @@ func TestIssueReportWithholdsHardwareAddresses(t *testing.T) {
 	}
 }
 
+// Mutations caught: the key identifier of a peer in the evidence of an issue
+// report, under its own name or inside another text.
+func TestIssueReportWithholdsPeerKeys(t *testing.T) {
+	installation := Installation{Members: []DriverMember{
+		{Driver: "fixturea", Instance: "one", Name: "remotes", Value: []any{map[string]any{"ski": "private-first", "link_state": "connected"}}},
+		{Driver: "fixturea", Instance: "one", Name: "sources", Value: []any{map[string]any{"ski": "private-second", "path": "one/private-second/1"}}},
+		{Driver: "fixturea", Instance: "one", Name: "view", Value: map[string]any{"remotes": `[{"ski":"private-first"}]`, "remote_ski": "private-third", "local_ski": "private-fourth"}},
+	}}
+	h := NewHandler(Options{ReadInstallation: readFixture(installation)})
+	capture := portalGet(t, h, "/api/v1/snapshots/capture").Body.String()
+	report := portalGet(t, h, "/api/v1/issues/export").Body.String()
+	for _, body := range []string{capture, report} {
+		if !strings.Contains(body, "connected") || !strings.Contains(body, "one/withheld/1") || strings.Contains(body, "private-") {
+			t.Errorf("body = %s", body)
+		}
+	}
+}
+
+// Mutations caught: a failed read of a member shown as a removal only.
+func TestComparisonNamesUnreadableMembers(t *testing.T) {
+	installation := twoDriverInstallation()
+	h := NewHandler(Options{ReadInstallation: func(context.Context) (Installation, error) { return installation, nil }})
+	portalGet(t, h, "/api/v1/snapshots/capture?label=first")
+	installation = twoDriverInstallation()
+	for _, at := range []int{0, 1} { // the device list and query.zones
+		installation.Members[at].Value, installation.Members[at].Unreadable = nil, "unavailable"
+	}
+	portalGet(t, h, "/api/v1/snapshots/capture?label=second")
+	diff := portalJSON[struct{ Items []SnapshotDiffEntry }](t, h, "/api/v1/snapshots/diff?limit=1000")
+	for _, name := range []string{deviceListMember, "query.zones"} {
+		path := `$.semantic.members.fixturea/one["` + name + `"].read_status`
+		if !slices.ContainsFunc(diff.Items, func(entry SnapshotDiffEntry) bool {
+			return entry.Path == path && entry.Change == "added" && entry.To == `"unavailable"`
+		}) {
+			t.Errorf("comparison lacks %s: %+v", path, diff.Items)
+		}
+	}
+}
+
 // Mutations caught: a member whose name holds a dot sharing the path of a
 // nested member, so that a comparison loses one of them.
 func TestComparisonKeepsDottedNamesApart(t *testing.T) {

@@ -294,3 +294,17 @@ test("a partial graph read is named on the device and projection pages", async (
     }
   }
 });
+
+test("two devices of one driver instance at one address keep their own projections", async () => {
+  const listed = ["First", "Second"].map((name) => ({ driver: "d", address: 9, device_id: name,
+    projections: [{ plane: `Plane${name}`, nodes: [{ id: "a" }, { id: "b" }], edges: [{ id: "e", from: "a", to: "b" }] }] }));
+  const { shell, at } = page({ attributes: { "query.devices": listed } });
+  shell.renderVaillantB503ProjectionCard = async () => {};
+  await shell.loadProjectionPreview(at("projection-list"));
+  const values = [...at("projection-device-select").innerHTML.matchAll(/value="([^"]*)"/g)].map((match) => match[1]).filter((value) => value.includes("/9/"));
+  assert.equal(new Set(values).size, 2, at("projection-device-select").innerHTML);
+  at("projection-device-select").value = values[1];
+  await shell.loadAllProjectionPlanes();
+  assert.match(at("projection-uml-grid").innerHTML, /PlaneSecond/);
+  assert.doesNotMatch(at("projection-uml-grid").innerHTML, /PlaneFirst/);
+});

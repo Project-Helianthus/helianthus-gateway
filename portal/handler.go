@@ -196,6 +196,9 @@ type DriverMember struct {
 	Instance string `json:"instance"`
 	Name     string `json:"name"`
 	Value    any    `json:"value"`
+	// Unreadable is the read status of an attribute that could not be read;
+	// such a member has no value.
+	Unreadable string `json:"unreadable,omitempty"`
 }
 
 type SearchResult struct {
@@ -1809,10 +1812,39 @@ var graphOnlyValues = []string{"outdoor_temperature", "flow_temperature"}
 
 // withheldName reports a member name that the Portal does not take from a
 // driver: a graph-only value, or the private hardware address of a device,
-// which must not reach a snapshot or an issue report.
+// which must not reach a snapshot or an issue report. A peer's key identifier
+// is withheld for the same reason.
 func withheldName(name string) bool {
-	return slices.Contains(graphOnlyValues, name) ||
+	return slices.Contains(graphOnlyValues, name) || peerKeyName(name) ||
 		strings.EqualFold(strings.ReplaceAll(name, "_", ""), "macaddress")
+}
+
+// peerKeyName reports a name under which a driver gives the subject key
+// identifier of itself or of a peer.
+func peerKeyName(name string) bool {
+	switch strings.ToLower(strings.ReplaceAll(name, "_", "")) {
+	case "ski", "localski", "remoteski":
+		return true
+	}
+	return false
+}
+
+// appendPeerKeys collects the key identifiers that a document names.
+func appendPeerKeys(keys []string, value any) []string {
+	switch typed := value.(type) {
+	case map[string]any:
+		for name, item := range typed {
+			if text, ok := item.(string); ok && text != "" && peerKeyName(name) {
+				keys = append(keys, text)
+			}
+			keys = appendPeerKeys(keys, item)
+		}
+	case []any:
+		for _, item := range typed {
+			keys = appendPeerKeys(keys, item)
+		}
+	}
+	return keys
 }
 
 func (h *handler) readInstallation(ctx context.Context) (Installation, error) {
@@ -1820,35 +1852,48 @@ func (h *handler) readInstallation(ctx context.Context) (Installation, error) {
 	if err != nil {
 		return Installation{}, err
 	}
+	// A peer key can also be part of another text, such as a source path, so
+	// its value is collected from every document before any is filtered.
+	var keys []string
+	for _, member := range installation.Members {
+		keys = appendPeerKeys(keys, member.Value)
+	}
 	members := make([]DriverMember, 0, len(installation.Members))
 	for _, member := range installation.Members {
 		name := member.Name[strings.LastIndexByte(member.Name, '.')+1:]
 		if withheldName(name) {
 			continue
 		}
-		member.Value = withoutWithheldValues(member.Value)
+		member.Value = withoutWithheldValues(member.Value, keys)
 		members = append(members, member)
 	}
 	installation.Members = members
 	return installation, nil
 }
 
-func withoutWithheldValues(value any) any {
+// withoutWithheldValues drops the withheld members of a document and masks the
+// peer keys that are part of its texts.
+func withoutWithheldValues(value any, keys []string) any {
 	switch typed := value.(type) {
 	case map[string]any:
 		kept := make(map[string]any, len(typed))
 		for key, item := range typed {
 			if !withheldName(key) {
-				kept[key] = withoutWithheldValues(item)
+				kept[key] = withoutWithheldValues(item, keys)
 			}
 		}
 		return kept
 	case []any:
 		kept := make([]any, len(typed))
 		for i, item := range typed {
-			kept[i] = withoutWithheldValues(item)
+			kept[i] = withoutWithheldValues(item, keys)
 		}
 		return kept
+	case string:
+		for _, key := range keys {
+			typed = strings.ReplaceAll(typed, key, "withheld")
+		}
+		return typed
 	}
 	return value
 }
@@ -1898,11 +1943,12 @@ func installationDevices(installation Installation) []map[string]any {
 }
 
 // installationDocuments returns the driver members other than the device lists,
-// which the registry and projection layers hold.
+// which the registry and projection layers hold. A device list that could not be
+// read stays, so that the failed read shows.
 func installationDocuments(installation Installation) []DriverMember {
 	members := []DriverMember{}
 	for _, member := range installation.Members {
-		if member.Name != deviceListMember {
+		if member.Name != deviceListMember || member.Unreadable != "" {
 			members = append(members, member)
 		}
 	}
@@ -1932,6 +1978,9 @@ func installationValues(installation Installation) map[string]any {
 			members[instance] = map[string]any{}
 		}
 		members[instance][member.Name] = member.Value
+		if member.Unreadable != "" {
+			members[instance][member.Name] = map[string]any{"read_status": member.Unreadable}
+		}
 	}
 	return map[string]any{"resources": resources, "members": members}
 }

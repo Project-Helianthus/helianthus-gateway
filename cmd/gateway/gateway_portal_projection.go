@@ -240,7 +240,7 @@ func portalExactNumbers(value any) any {
 }
 
 // portalDriverMembers returns every attribute that a driver instance serves
-// with a readable value.
+// with a readable value, and names those that cannot be read now.
 func portalDriverMembers(ctx context.Context, runtime *tree.Tree) ([]portal.DriverMember, error) {
 	cut, err := runtime.Capture(ctx, tree.CutOptions{})
 	if err != nil {
@@ -266,15 +266,22 @@ func portalDriverMembers(ctx context.Context, runtime *tree.Tree) ([]portal.Driv
 			if entry.Kind != tree.EntryAttribute || entry.Instance.Driver == "" {
 				continue
 			}
-			// A member that cannot be read now is not part of the read.
-			value, err := cut.Read(ctx, entry.Ref, tree.ReadOptions{})
-			if err != nil || len(value.Encoded) == 0 {
-				continue
-			}
 			member := portal.DriverMember{
 				Driver: string(entry.Instance.Driver), Instance: string(entry.Instance.Instance), Name: string(entry.Local),
 			}
-			member.Value = portalMemberValue(value.Encoded)
+			// A failed or outdated read is named, so that it does not look
+			// like a member that has left. An absent value is left out.
+			value, err := cut.Read(ctx, entry.Ref, tree.ReadOptions{})
+			switch {
+			case err != nil:
+				member.Unreadable = string(tree.StatusUnavailable)
+			case value.Status == tree.StatusUnavailable || value.Status == tree.StatusStale:
+				member.Unreadable = string(value.Status)
+			case len(value.Encoded) == 0:
+				continue
+			default:
+				member.Value = portalMemberValue(value.Encoded)
+			}
 			members = append(members, member)
 		}
 	}

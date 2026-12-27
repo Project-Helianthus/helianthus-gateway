@@ -1105,10 +1105,13 @@ function graphArgument(value) {
 const TARGET_CHECK_METHOD = "vaillant_capabilities";
 
 // Two drivers may list the same address. Such a device is named by its driver
-// instance too.
+// instance too, and by its ID when that instance lists the address twice.
 function projectionDeviceKey(item, items) {
-  const shared = items.some((other) => other !== item && String(other.address) === String(item.address));
-  return shared ? `${item.driver}/${item.instance}/${item.address ?? item.device_id}` : String(item.address);
+  const shared = items.filter((other) => other !== item && String(other.address) === String(item.address));
+  if (!shared.length) return String(item.address);
+  const key = `${item.driver}/${item.instance}/${item.address ?? item.device_id}`;
+  const twice = item.address != null && shared.some((other) => other.driver === item.driver && other.instance === item.instance);
+  return twice ? `${key}/${item.device_id}` : key;
 }
 
 async function readPortalGraph(endpoint, field, args, signal) {
