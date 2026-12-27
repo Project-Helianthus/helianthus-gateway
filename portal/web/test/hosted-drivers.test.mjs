@@ -308,3 +308,50 @@ test("two devices of one driver instance at one address keep their own projectio
   assert.match(at("projection-uml-grid").innerHTML, /PlaneSecond/);
   assert.doesNotMatch(at("projection-uml-grid").innerHTML, /PlaneFirst/);
 });
+
+test("the error page stays with the driver instance that checked the target", async () => {
+  const listed = new Set(["b"]);
+  const sent = [];
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64");
+  const member = (namespace, local) => ({ descriptor: { withdrawn: false, key: { namespace, instance: "one", node: `${namespace}/node`, local } } });
+  const driver = { fetch: async (url, init) => {
+    const { query, variables } = JSON.parse(init.body);
+    const reply = (data) => ({ ok: true, status: 200, json: async () => ({ data }) });
+    const names = [...listed].sort();
+    if (query.startsWith("query NativeInstances")) {
+      return reply({ tree_list: { entries: names.map((name) => ({ node: { descriptor: { ref: `/${name}` } } })) } });
+    }
+    if (query.startsWith("query NativeMethods")) {
+      return reply(Object.fromEntries(names.map((name, i) => [`n${i}`, { entries: [
+        { attribute: member(name, "query.devices") },
+        { method: member(name, targetMethod) },
+        { method: member(name, "other_read") },
+      ] }])));
+    }
+    const { namespace, local } = variables.key;
+    if (query.startsWith("query NativeRead")) {
+      return reply({ [`${namespace}_read`]: { value: { status: "OK", encoded: encode([{ address: 21 }]) } } });
+    }
+    sent.push(`${namespace}/${local}`);
+    return reply({ [`${namespace}_call`]: { native: encode({}), error: null } });
+  } };
+  const { shell, sandbox } = page({ driver });
+  const qualify = Object.getOwnPropertyNames(sandbox.Shell.prototype).find((name) => /^refresh\w+Capability$/.test(name));
+  const render = qualify.replace(/^refresh(\w+)Capability$/, "render$1Pane");
+  shell[render] = () => {};
+  await shell._readDriverDevices();
+  await shell[qualify]();
+  listed.add("a");
+  await shell._readDriverDevices();
+  await shell._callNativeMethod("other_read", { target_address: 21 });
+  assert.deepEqual(sent, [`b/${targetMethod}`, "b/other_read"]);
+
+  listed.delete("b");
+  await shell._readDriverDevices();
+  const refused = await shell._callNativeMethod("other_read", { target_address: 21 });
+  assert.match(refused.errors[0].message, /Select the target again/);
+  assert.equal(sent.length, 2);
+  await shell[qualify]();
+  await shell._callNativeMethod("other_read", { target_address: 21 });
+  assert.deepEqual(sent.slice(2), [`a/${targetMethod}`, "a/other_read"]);
+});

@@ -12,6 +12,8 @@ import (
 
 	"github.com/Project-Helianthus/helianthus-gateway/portal"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/graph"
 )
 
 // portalFixtureFact is a fact with one candidate and the given dimensions.
@@ -157,5 +159,21 @@ func TestPortalCandidateNameOutlivesTheSourceEpoch(t *testing.T) {
 	}
 	if other := name("source:two", "epoch:first"); other == first {
 		t.Errorf("two sources share the name %q", other)
+	}
+}
+
+// Mutations caught: the assets that a partial cut does not include forgotten, so
+// that the Portal takes the cut for a complete one.
+func TestPortalGraphCutNamesTheAssetsItDoesNotInclude(t *testing.T) {
+	installation, err := portalGraphCut(driver.SemanticCut{Ref: graph.CutRef{
+		Completeness: graph.CutPartial,
+		NotIncluded:  []graph.NotIncludedAsset{{AssetID: "asset:gone", Reason: graph.NotIncludedSourceUnavailable}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []portal.OmittedAsset{{AssetID: "asset:gone", Reason: "source_unavailable"}}
+	if !slices.Equal(installation.NotIncluded, want) {
+		t.Fatalf("not included = %+v, want %+v", installation.NotIncluded, want)
 	}
 }

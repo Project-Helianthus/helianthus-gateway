@@ -155,6 +155,14 @@ type handler struct {
 type Installation struct {
 	Resources []GraphResource `json:"resources"`
 	Members   []DriverMember  `json:"members"`
+	// NotIncluded names the assets that the graph read does not include.
+	NotIncluded []OmittedAsset `json:"not_included,omitempty"`
+}
+
+// OmittedAsset is one asset that a graph read leaves out, and why.
+type OmittedAsset struct {
+	AssetID string `json:"asset_id"`
+	Reason  string `json:"reason"`
 }
 
 // GraphResource is one current resource of the shared graph and its facts.
@@ -1461,8 +1469,10 @@ func sanitizeFilename(value string) string {
 }
 
 func buildSnapshotDiffEntries(fromPayload map[string]any, toPayload map[string]any) []SnapshotDiffEntry {
-	fromFlat := flattenSnapshotPayload(fromPayload)
-	toFlat := flattenSnapshotPayload(toPayload)
+	from, to := normalizePayload(fromPayload), normalizePayload(toPayload)
+	withoutOmittedAssets(from, to)
+	fromFlat := flattenSnapshotPayload(from)
+	toFlat := flattenSnapshotPayload(to)
 
 	pathsMap := make(map[string]struct{}, len(fromFlat)+len(toFlat))
 	for path := range fromFlat {
@@ -1506,10 +1516,45 @@ func buildSnapshotDiffEntries(fromPayload map[string]any, toPayload map[string]a
 	return entries
 }
 
+// withoutOmittedAssets drops from two normalized snapshots the graph entries of
+// every asset that either of them does not include: such an asset is unknown
+// there, so its values have neither left nor appeared.
+func withoutOmittedAssets(snapshots ...map[string]any) {
+	omitted := map[string]bool{}
+	for _, snapshot := range snapshots {
+		semantic, _ := snapshot["semantic"].(map[string]any)
+		assets, _ := semantic["not_included"].(map[string]any)
+		for asset := range assets {
+			omitted[asset] = true
+		}
+	}
+	if len(omitted) == 0 {
+		return
+	}
+	// A driver device is not a graph entry, whatever its members are named.
+	ofOmitted := func(item any) bool {
+		entry, _ := item.(map[string]any)
+		asset, _ := entry["asset_id"].(string)
+		_, listed := entry["driver"]
+		return !listed && omitted[asset]
+	}
+	for _, snapshot := range snapshots {
+		semantic, _ := snapshot["semantic"].(map[string]any)
+		resources, _ := semantic["resources"].(map[string]any)
+		maps.DeleteFunc(resources, func(_ string, item any) bool { return ofOmitted(item) })
+		for _, name := range []string{"registry", "projection"} {
+			section, _ := snapshot[name].(map[string]any)
+			if items, ok := section["items"].([]any); ok {
+				items = slices.DeleteFunc(items, ofOmitted)
+				section["items"], section["count"] = items, len(items)
+			}
+		}
+	}
+}
+
 func flattenSnapshotPayload(payload map[string]any) map[string]string {
-	normalized := normalizePayload(payload)
 	out := make(map[string]string)
-	flattenValue("$", normalized, out)
+	flattenValue("$", payload, out)
 	return out
 }
 
@@ -1982,7 +2027,15 @@ func installationValues(installation Installation) map[string]any {
 			members[instance][member.Name] = map[string]any{"read_status": member.Unreadable}
 		}
 	}
-	return map[string]any{"resources": resources, "members": members}
+	values := map[string]any{"resources": resources, "members": members}
+	if len(installation.NotIncluded) > 0 {
+		omitted := map[string]any{}
+		for _, asset := range installation.NotIncluded {
+			omitted[asset.AssetID] = asset.Reason
+		}
+		values["not_included"] = omitted
+	}
+	return values
 }
 
 // graphEntryID names a graph entry: the resource, or the asset when the entry
@@ -2161,7 +2214,8 @@ func searchInstallation(installation Installation, needle string, limit int) []S
 	for _, member := range installationDocuments(installation) {
 		id := member.Driver + "/" + member.Instance + "/" + member.Name
 		subtitle := member.Driver + " " + member.Instance
-		if matches(member.Name) {
+		// A plain member has no entries to walk, so its value is matched here.
+		if matches(member.Name, scalarText(map[string]any{"value": member.Value})) {
 			appendResult(SearchResult{Layer: "semantic", Kind: "member", ID: id, Title: member.Name, Subtitle: subtitle})
 		}
 		var walk func(path string, value any)

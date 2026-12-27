@@ -306,3 +306,48 @@ func TestComparisonPairsCandidatesByName(t *testing.T) {
 		t.Errorf("comparison lacks the new candidate: %+v", diff.Items)
 	}
 }
+
+// Mutations caught: the value of a plain driver member left out of the search.
+func TestSearchFindsThePlainValueOfAMember(t *testing.T) {
+	h := NewHandler(Options{ReadInstallation: readFixture(Installation{Members: []DriverMember{
+		{Driver: "fixtureb", Instance: "two", Name: "level", Value: float64(7319)},
+		{Driver: "fixtureb", Instance: "two", Name: "mode", Value: "eco-fixture"},
+	}})})
+	for query, want := range map[string]string{"7319": "fixtureb/two/level", "eco-fixture": "fixtureb/two/mode"} {
+		found := portalJSON[struct{ Items []SearchResult }](t, h, "/api/v1/search?q="+query)
+		if len(found.Items) != 1 || found.Items[0].Kind != "member" || found.Items[0].ID != want {
+			t.Errorf("search %q = %+v, want member %s", query, found.Items, want)
+		}
+	}
+}
+
+// Mutations caught: the values of an asset that one snapshot does not include
+// shown as removed or added by a comparison.
+func TestComparisonDoesNotRemoveTheValuesOfAnOmittedAsset(t *testing.T) {
+	complete := twoDriverInstallation()
+	partial := twoDriverInstallation()
+	partial.Resources = partial.Resources[:1] // without asset:second
+	partial.NotIncluded = []OmittedAsset{{AssetID: "asset:second", Reason: "source_unavailable"}}
+	for name, order := range map[string][]Installation{
+		"omitted later":   {complete, partial},
+		"omitted earlier": {partial, complete},
+	} {
+		installation := order[0]
+		h := NewHandler(Options{ReadInstallation: func(context.Context) (Installation, error) { return installation, nil }})
+		portalGet(t, h, "/api/v1/snapshots/capture?label=first")
+		installation = order[1]
+		portalGet(t, h, "/api/v1/snapshots/capture?label=second")
+		diff := portalJSON[struct{ Items []SnapshotDiffEntry }](t, h, "/api/v1/snapshots/diff?limit=1000")
+		var named bool
+		for _, entry := range diff.Items {
+			named = named || entry.Path == `$.semantic.not_included.asset:second`
+			if strings.Contains(entry.Path, "resource:battery") || strings.HasPrefix(entry.Path, "$.registry") ||
+				strings.Contains(entry.From+entry.To, "resource:battery") {
+				t.Errorf("%s: comparison reports the omitted asset: %+v", name, entry)
+			}
+		}
+		if !named {
+			t.Errorf("%s: comparison does not name the omitted asset: %+v", name, diff.Items)
+		}
+	}
+}

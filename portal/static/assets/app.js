@@ -1105,6 +1105,10 @@ function graphArgument(value) {
 
 const TARGET_CHECK_METHOD = "vaillant_capabilities";
 
+function sameDriverInstance(a, b) {
+  return a.namespace === b.namespace && a.instance === b.instance;
+}
+
 // Two drivers may list the same address. Such a device is named by its driver
 // instance too, and by its ID when that instance lists the address twice.
 function projectionDeviceKey(item, items) {
@@ -5403,6 +5407,13 @@ class PortalShell extends HTMLElement {
         }
       }
     }
+    // A method stays with the instance that held it for as long as that instance
+    // lists it, so a driver that joins does not take over the calls.
+    for (const [name, prior] of this._nativeHeldKeys ?? []) {
+      const listed = list.find((key) => key.local === name && key.node === prior.node && sameDriverInstance(key, prior));
+      if (listed) keys.set(name, listed);
+    }
+    this._nativeHeldKeys = keys;
     this._nativeMethodKeys = keys;
     this._nativeOtherKeys = others;
     this._nativeMethodList = list;
@@ -5498,8 +5509,17 @@ class PortalShell extends HTMLElement {
 
   // Calls a native method and returns its JSON result as `data`, or its failure
   // as the first of `errors`.
+  // A target is checked at one driver instance, and the later calls for it go to
+  // that instance or nowhere.
   async _callNativeMethod(local, args, options) {
-    const reply = await this._invokeNativeMethod(await this._nativeMethodKey(local, options), args, options);
+    const key = await this._nativeMethodKey(local, options);
+    if (options?.qualifiesTarget) {
+      this._qualifiedTargetKey = key;
+    } else if (local !== TARGET_CHECK_METHOD && args && "target_address" in args
+      && this._qualifiedTargetKey && !sameDriverInstance(key, this._qualifiedTargetKey)) {
+      return { errors: [{ message: "The driver that checked this target is not listed. Select the target again." }] };
+    }
+    const reply = await this._invokeNativeMethod(key, args, options);
     if (reply.errors) return reply;
     const { data } = reply;
     return data?.error ? { errors: [data.error] } : { data };
@@ -5702,7 +5722,7 @@ class PortalShell extends HTMLElement {
 	Promise.resolve(this._callNativeMethod(
 	  "vaillant_capabilities",
 	  { target_address: context.target },
-	  controller ? { signal: controller.signal } : undefined,
+	  { signal: controller?.signal, qualifiesTarget: true },
 	)).then(
 	  (env) => finish({ env }),
 	  (error) => finish({ error }),

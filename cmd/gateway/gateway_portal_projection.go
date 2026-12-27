@@ -29,23 +29,25 @@ func gatewayPortalInstallation(current func() *tree.Tree) func(context.Context) 
 		if runtime == nil {
 			return portal.Installation{}, errPortalInstallationUnavailable
 		}
-		resources, err := portalGraphResources(ctx, runtime)
+		cut, err := runtime.SemanticInput(driver.Filter{}).Capture(ctx, driver.Filter{})
 		if err != nil {
 			return portal.Installation{}, err
 		}
-		members, err := portalDriverMembers(ctx, runtime)
+		installation, err := portalGraphCut(cut)
 		if err != nil {
 			return portal.Installation{}, err
 		}
-		return portal.Installation{Resources: resources, Members: members}, nil
+		installation.Members, err = portalDriverMembers(ctx, runtime)
+		if err != nil {
+			return portal.Installation{}, err
+		}
+		return installation, nil
 	}
 }
 
-func portalGraphResources(ctx context.Context, runtime *tree.Tree) ([]portal.GraphResource, error) {
-	cut, err := runtime.SemanticInput(driver.Filter{}).Capture(ctx, driver.Filter{})
-	if err != nil {
-		return nil, err
-	}
+// portalGraphCut returns the resources of a graph cut and names the assets that
+// the cut does not include.
+func portalGraphCut(cut driver.SemanticCut) (portal.Installation, error) {
 	var resources []portal.GraphResource
 	for _, snapshot := range cut.Snapshots {
 		protocols := map[semreg.SourceEpochID]string{}
@@ -54,27 +56,33 @@ func portalGraphResources(ctx context.Context, runtime *tree.Tree) ([]portal.Gra
 		}
 		placedResources, err := portalSnapshotResources(snapshot, protocols)
 		if err != nil {
-			return nil, err
+			return portal.Installation{}, err
 		}
 		resources = append(resources, placedResources...)
 	}
-	if err := portalRelations(cut.Snapshots, resources); err != nil {
-		return nil, err
+	if err := portalRelations(cut.Snapshots, cut.Ref.Completeness, resources); err != nil {
+		return portal.Installation{}, err
 	}
 	slices.SortStableFunc(resources, func(a, b portal.GraphResource) int {
 		return strings.Compare(a.AssetID+"\x00"+a.ResourceID, b.AssetID+"\x00"+b.ResourceID)
 	})
-	return resources, nil
+	installation := portal.Installation{Resources: resources}
+	for _, row := range cut.Ref.NotIncluded {
+		installation.NotIncluded = append(installation.NotIncluded, portal.OmittedAsset{
+			AssetID: string(row.AssetID), Reason: string(row.Reason),
+		})
+	}
+	return installation, nil
 }
 
 // portalRelations gives each resource the current relations that start or end
 // at it, which are the ones that the graph reads follow.
-func portalRelations(snapshots []semreg.Snapshot, resources []portal.GraphResource) error {
+func portalRelations(snapshots []semreg.Snapshot, completeness graph.Completeness, resources []portal.GraphResource) error {
 	catalog, err := graph.Embedded()
 	if err != nil {
 		return err
 	}
-	cut, err := graph.AssembleCut(snapshots, catalog, graph.CutComplete)
+	cut, err := graph.AssembleCut(snapshots, catalog, completeness)
 	if err != nil {
 		return err
 	}
