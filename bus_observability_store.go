@@ -129,14 +129,6 @@ func (store *BusObservabilityStore) RecentMessages(limit int) []BusMessageRecord
 	return items
 }
 
-func (store *BusObservabilityStore) PeriodicitySnapshot() []BusPeriodicityEntry {
-	if store == nil {
-		return nil
-	}
-
-	return store.owned.periodicity()
-}
-
 // V8RolloutSnapshot is the per-scrape view of the frame-atomic-visibility
 // v8 rollout counters. Three of the four payload_aa_* counters live on
 // helianthus-ebusgo's *protocol.Bus (entered/recovered/exhausted), the
