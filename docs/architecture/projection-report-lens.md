@@ -23,11 +23,15 @@ group; a snapshot read uses all groups the snapshot publishes.
 The equipment group describes the devices of every other group and has no lens
 of its own. Beside another group it is read through the lens of that group.
 
-The host evaluates the lens over the same cut the snapshot was read from. It
-enters the lens at the current resource of the asset that is the subject of the
-most facts and services, and follows it in both directions. The catalog names
-the dimension that holds the subject of a fact; a qualifier such as a preset is
-not a subject. The lower resource identifier decides between equal resources.
+The host evaluates the lens over the same cut the snapshot was read from. That
+cut holds every asset of the driver host, whichever assets the read names, and
+is the cut `semantic_lens` and `semantic_v1_lens_get` serve. Resources of one
+asset are therefore reached through the relations of another, such as two
+charging stations through their common feeder. The host enters the lens at the
+current resource of the asset that is the subject of the most facts and
+services, and follows it in both directions. The catalog names the dimension
+that holds the subject of a fact; a qualifier such as a preset is not a
+subject. The lower resource identifier decides between equal resources.
 
 ## What the report states
 
@@ -35,7 +39,8 @@ not a subject. The lower resource identifier decides between equal resources.
   the cut of the lens holds exactly this snapshot.
 - `resources` of a disposition are the resources under which the lens holds the
   same fact key at the same revision, or the same capability instance. They
-  belong to the asset of the report.
+  belong to the asset of the report. A fact is cited from its subject, never
+  from a resource that a qualifier of its key names.
 - A disposition without `resources` is not evidence from the graph. Its element
   is outside the lens planes, its resource is not reached from the entry, or
   nothing is published for it.
@@ -52,6 +57,9 @@ not a subject. The lower resource identifier decides between equal resources.
   is published;
 - no current resource of the asset is the subject of a fact or a service;
 - the cut lists the asset as ungraphed;
+- the asset shares a resource identity with another asset, so the cut of the
+  whole host leaves it out, or that cut cannot be read; the named assets are
+  then read by themselves;
 - the host refuses the lens read, or answers for another cut, lens or entry.
 
 The values are served all the same. A lens result of another revision, asset or

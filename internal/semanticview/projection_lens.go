@@ -21,6 +21,10 @@ func ProjectWithLens(snapshot semreg.Snapshot, manifest projection.ProjectionMan
 	if lens == nil || assetUngraphed(lens, snapshot.AssetID) {
 		return projection.Project(snapshot, manifest, requested, dispositions, nil)
 	}
+	catalog, err := graph.Embedded()
+	if err != nil {
+		return projection.ProjectionReport{}, err
+	}
 	held := map[semreg.ResourceID]bool{}
 	for _, resource := range snapshot.Resources {
 		held[resource.ResourceID] = resource.State == semreg.ResourceCurrent
@@ -41,7 +45,7 @@ func ProjectWithLens(snapshot semreg.Snapshot, manifest projection.ProjectionMan
 		if disposition.Kind == projection.ItemCapability {
 			resources = capabilityResources(snapshot, lens, disposition.ItemID)
 		} else {
-			resources = factResources(snapshot, lens, disposition.SourceKeys)
+			resources = factResources(catalog, snapshot, lens, disposition.SourceKeys)
 		}
 		resources = slices.DeleteFunc(resources, func(id semreg.ResourceID) bool { return !reached[id] })
 		slices.Sort(resources)
@@ -59,16 +63,32 @@ func ProjectWithLens(snapshot semreg.Snapshot, manifest projection.ProjectionMan
 	return projection.Project(snapshot, manifest, requested, cited, nil, lens)
 }
 
+// FactSubject is the resource that a fact key is about. The catalog names the
+// one dimension that holds it. The other dimensions qualify the fact, and
+// their text may equal a resource identifier.
+func FactSubject(catalog *graph.Catalog, key semreg.FactKey) (semreg.ResourceID, bool) {
+	subject, ok := catalog.FactSubject(semreg.PackRef{ID: key.PackID, Version: key.PackVersion}, key.FactID)
+	if !ok || !subject.Resolved {
+		return "", false
+	}
+	at := slices.IndexFunc(key.Dimensions, func(dimension semreg.Dimension) bool { return dimension.ID == subject.Dimension })
+	if at < 0 || key.Dimensions[at].Value.Text == nil {
+		return "", false
+	}
+	return semreg.ResourceID(*key.Dimensions[at].Value.Text), true
+}
+
 // factResources are the subjects of the lens facts that carry one of the keys
-// at the revision the snapshot has.
-func factResources(snapshot semreg.Snapshot, lens *graph.LensResult, keys []semreg.FactKey) []semreg.ResourceID {
+// at the revision the snapshot has. A row that names another subject than its
+// key is no evidence.
+func factResources(catalog *graph.Catalog, snapshot semreg.Snapshot, lens *graph.LensResult, keys []semreg.FactKey) []semreg.ResourceID {
 	var out []semreg.ResourceID
 	for _, fact := range lens.Facts {
 		same := func(key semreg.FactKey) bool { return factKeyEqual(key, fact.Key) }
-		if fact.AssetID != snapshot.AssetID || !slices.ContainsFunc(keys, same) ||
-			!slices.ContainsFunc(fact.Key.Dimensions, func(dimension semreg.Dimension) bool {
-				return dimension.Value.Text != nil && *dimension.Value.Text == string(fact.Subject)
-			}) {
+		if fact.AssetID != snapshot.AssetID || !slices.ContainsFunc(keys, same) {
+			continue
+		}
+		if subject, ok := FactSubject(catalog, fact.Key); !ok || subject != fact.Subject {
 			continue
 		}
 		if slices.ContainsFunc(snapshot.Facts, func(envelope semreg.FactEnvelope) bool {

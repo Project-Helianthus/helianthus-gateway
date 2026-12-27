@@ -4,14 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticview"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/graph"
@@ -431,4 +435,232 @@ func TestProjectionLensEntry(t *testing.T) {
 			t.Errorf("%s: entered at %q, %t; want %q", name, got, ok, tc.want)
 		}
 	}
+}
+
+// The instances that feederDriver runs and the resources they publish.
+const (
+	feederDriverKind driver.DriverKind  = "feederfixture"
+	feederStations   driver.InstanceKey = "feeder.stations"
+	feederSupply     driver.InstanceKey = "feeder.supply"
+	feederTwin       driver.InstanceKey = "feeder.twin"
+
+	feederStationOne semreg.ResourceID = "resource:feeder:station-1"
+	feederStationTwo semreg.ResourceID = "resource:feeder:station-2"
+	feederLine       semreg.ResourceID = "resource:feeder:line"
+)
+
+// feederDriver publishes two charging stations on one asset and the feeder that
+// supplies both on another. The twin is a third asset that claims one of the
+// stations as its own.
+type feederDriver struct {
+	mu  sync.Mutex
+	err error
+}
+
+func (*feederDriver) Descriptor() driver.Descriptor {
+	return driver.Descriptor{Kinds: []driver.DriverKind{feederDriverKind}}
+}
+
+func (*feederDriver) Plan(config driver.Config) ([]driver.InstancePlan, error) {
+	return []driver.InstancePlan{{Driver: feederDriverKind, Instance: driver.InstanceKey(config.Instance)}}, nil
+}
+
+func (d *feederDriver) Construct(_ context.Context, plan driver.InstancePlan) (driver.Instance, error) {
+	return &feederInstance{driver: d, key: plan.Instance}, nil
+}
+
+type feederInstance struct {
+	driver *feederDriver
+	key    driver.InstanceKey
+}
+
+func (i *feederInstance) Start(ctx context.Context, session driver.Session) error {
+	err := i.publish(ctx, session)
+	i.driver.mu.Lock()
+	defer i.driver.mu.Unlock()
+	i.driver.err = errors.Join(i.driver.err, err)
+	return err
+}
+
+func (*feederInstance) FenceWithdrawal() {}
+
+func (*feederInstance) Stop(context.Context) driver.CloseReport {
+	return driver.CloseReport{Confirmed: true}
+}
+
+func (i *feederInstance) publish(ctx context.Context, session driver.Session) error {
+	held := map[driver.InstanceKey][]semreg.ResourceID{feederStations: {feederStationOne, feederStationTwo}, feederSupply: {feederLine}, feederTwin: {feederStationOne}}[i.key]
+	started := time.Now().Add(-time.Second)
+	batch := semreg.PublicationBatch{SourceUpserts: []semreg.SourceDescriptor{{
+		ProtocolID: "protocol.test", ProfileID: "profile.test", ProfileVersion: "1", RegistryEvidence: surfaceEvidence("registry"),
+		StartedAt: surfaceTime(started), State: semreg.SourceCurrent, Revision: "1",
+	}}}
+	pack := semanticPack(hostEVSEPack)
+	for _, id := range held {
+		resource, slot := id, string(id)
+		kind, class := semreg.DefinitionID("resource.charging_station"), semreg.AnchorEquipment
+		if id == feederLine {
+			kind, class = "resource.feeder", semreg.AnchorFunction
+		}
+		evidence := []semreg.EvidenceRef{surfaceEvidence(slot)}
+		binding := semreg.NativeBindingID("binding:" + slot)
+		origin := semreg.OriginRef{OriginID: semreg.OriginID("origin:" + slot), Kind: semreg.OriginOperator, Evidence: evidence}
+		batch.ResourceUpserts = append(batch.ResourceUpserts, semreg.Resource{ResourceID: id, Kind: kind, State: semreg.ResourceCurrent, Revision: "1", Origin: origin,
+			Anchor: semreg.ResourceAnchor{Class: class, Basis: semreg.AnchorOperatorSlot, Slot: &slot, Evidence: evidence}})
+		batch.BindingUpserts = append(batch.BindingUpserts, semreg.NativeBinding{BindingID: binding, NativeResource: evidence[0], State: semreg.BindingCurrent, Revision: "1"})
+		batch.IdentityLinkUpserts = append(batch.IdentityLinkUpserts, semreg.IdentityLink{BindingID: binding, Resource: &resource, State: semreg.LinkQualified, Basis: evidence, Revision: "1"})
+		if id == feederLine {
+			for _, station := range []semreg.ResourceID{feederStationOne, feederStationTwo} {
+				batch.RelationUpserts = append(batch.RelationUpserts, semreg.RelationInstance{Definition: semreg.CoreElement("relation.electrical_supply", "1.0.0"),
+					From: feederLine, To: station, State: semreg.LinkQualified, BasisClass: semreg.RelationConfiguration, Basis: evidence, Origin: origin, Revision: "1"})
+			}
+			continue
+		}
+		energy := semreg.Value{Kind: semreg.ValueQuantity, Quantity: &semreg.Quantity{Number: semreg.Decimal{Coefficient: "36", Exponent10: 5}, Unit: "unit.joule"}}
+		fact := (&settingsDriver{start: started}).candidate("evse.energy.station_lifetime_charged", "evse.dimension.asset", slot, energy, 1)
+		fact.CandidateID, fact.Key.PackID, fact.Key.PackVersion = semreg.CandidateID("candidate:"+slot), pack.ID, pack.Version
+		batch.FactUpserts = append(batch.FactUpserts, fact)
+	}
+	tx, err := session.Publisher().Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Abort(ctx) }()
+	if err := tx.Stage(batch); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// openFeederHost opens the host behind the public surface and returns the asset
+// of the stations.
+func openFeederHost(t *testing.T, instances ...driver.InstanceKey) (managedReplaySurface, semreg.AssetID) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	t.Cleanup(cancel)
+	var configured []gatewayHostInstance
+	for _, instance := range instances {
+		configured = append(configured, gatewayHostInstance{Kind: string(feederDriverKind), Instance: string(instance), Enabled: true})
+	}
+	feeder := &feederDriver{}
+	host, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "runtime.json"), configured, feeder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := host.Close(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := host.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, instance := range instances {
+		if status := waitForGatewayHostSettled(t, ctx, host, life.Ref{Driver: feederDriverKind, Instance: instance}); status.ObservedState != life.ObservedRunning {
+			feeder.mu.Lock()
+			defer feeder.mu.Unlock()
+			t.Fatalf("%s is %s: %v", instance, status.ObservedState, feeder.err)
+		}
+	}
+	bindGatewayComposedSurfaces(host, nil)
+	t.Cleanup(resetGatewayComposedSurfaces)
+	_, _, _, server, err := newHTTPControlPlaneSemanticHandlers(graphql.NewBuilder(nil, nil), graphql.NewBroadcastHub(nil), newGatewaySemanticSnapshotProvider(&gatewayRuntimeControl{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mcp.RegisterSemanticGraphTools(server, gatewayComposedTree()); err != nil {
+		t.Fatal(err)
+	}
+	return managedReplaySurface{t: t, mux: server.Handler()}, gatewayInstanceAsset(feederDriverKind, feederStations)
+}
+
+// feederReports is the projection report of the stations in the snapshot read
+// and in the typed current read, each for that asset alone.
+func feederReports(t *testing.T, surface managedReplaySurface, asset semreg.AssetID) map[string]recordedCurrent {
+	t.Helper()
+	data, failed := surface.call(mcp.SemanticSnapshotTool, map[string]any{"asset_ids": []semreg.AssetID{asset}})
+	var view semanticview.View
+	if err := json.Unmarshal(data, &view); err != nil || failed || len(view.Assets) != 1 || view.Assets[0].Projection == nil {
+		t.Fatalf("snapshot read: %v %s", err, data)
+	}
+	raw, ok := hostSemanticCurrentRead(gatewayComposedTree, hostEVSEPack, time.Now)(t.Context(), string(asset))
+	var current recordedCurrent
+	if err := json.Unmarshal(raw, &current); err != nil || !ok {
+		t.Fatalf("typed read: %t %v", ok, err)
+	}
+	return map[string]recordedCurrent{
+		"snapshot read": {Snapshot: *view.Assets[0].Snapshot, Projection: *view.Assets[0].Projection},
+		"current read":  current,
+	}
+}
+
+// feederEnergy is the disposition of the charge counters of the stations.
+func feederEnergy(t *testing.T, report projection.ProjectionReport) projection.ProjectionDisposition {
+	t.Helper()
+	at := slices.IndexFunc(report.Dispositions, func(row projection.ProjectionDisposition) bool {
+		return row.Kind == projection.ItemFact && row.ItemID == "evse.energy.station_lifetime_charged"
+	})
+	if at < 0 || len(report.Dispositions[at].SourceKeys) != 2 {
+		t.Fatalf("the two counters are not accounted for: %+v", report.Dispositions)
+	}
+	return report.Dispositions[at]
+}
+
+// Two stations are related only through a feeder of another asset. A read of
+// their asset alone cites both, as the public lens of the same cut holds them,
+// and the public lens accepts a pin to that cut.
+func TestProjectionReportsCiteAcrossTheHostCut(t *testing.T) {
+	surface, asset := openFeederHost(t, feederStations, feederSupply)
+	for name, served := range feederReports(t, surface, asset) {
+		cited := requireLensReport(t, surface, served.Snapshot, served.Projection, nil, true)
+		if want := []semreg.ResourceID{feederStationOne, feederStationTwo}; !slices.Equal(cited, want) || !slices.Equal(feederEnergy(t, served.Projection).Resources, want) {
+			t.Errorf("%s: the report cites %v; the lens holds %v", name, cited, want)
+		}
+	}
+	snapshots, omitted, cut, err := captureHostRead(t.Context(), gatewayComposedTree().SemanticInput(driver.Filter{}), asset)
+	if err != nil || len(snapshots) != 1 || snapshots[0].AssetID != asset || len(omitted) != 0 {
+		t.Fatalf("%d snapshots, %v omitted: %v", len(snapshots), omitted, err)
+	}
+	data, failed := surface.call(mcp.SemanticLensGetTool, map[string]any{
+		"entry": map[string]any{"kind": graph.EntryResource, "resource": feederStationOne}, "lens": "lens.energy_flow",
+		"direction": graph.DirectionBoth, "depth": 16, "page_size": graph.MaxPageSize, "cut_id": cut.CutID,
+	})
+	var pinned graph.LensResult
+	if err := json.Unmarshal(data, &pinned); err != nil || failed || pinned.Cut.CutID != cut.CutID || len(pinned.Resources) != 3 {
+		t.Fatalf("lens pinned to the cut of the read: %v %s", err, data)
+	}
+}
+
+// unevaluableHost fails the capture of the whole host.
+type unevaluableHost struct{ driver.SemanticInput }
+
+func (u unevaluableHost) Capture(ctx context.Context, filter driver.Filter) (driver.SemanticCut, error) {
+	if len(filter.Assets) == 0 {
+		return driver.SemanticCut{}, errors.New("synthetic failure")
+	}
+	return u.SemanticInput.Capture(ctx, filter)
+}
+
+// An asset that the whole cut leaves out, or a whole cut that fails, does not
+// withhold the values of a read. Its report names no lens.
+func TestProjectionReadsServeValuesWithoutTheHostCut(t *testing.T) {
+	t.Run("shared identity", func(t *testing.T) {
+		surface, asset := openFeederHost(t, feederStations, feederSupply, feederTwin)
+		for name, served := range feederReports(t, surface, asset) {
+			if row := feederEnergy(t, served.Projection); served.Projection.Manifest.Lens != nil || row.Resources != nil || row.Outcome != projection.ProjectionExact {
+				t.Errorf("%s: lens %v, %+v", name, served.Projection.Manifest.Lens, row)
+			}
+		}
+	})
+	t.Run("failed cut", func(t *testing.T) {
+		_, asset := openFeederHost(t, feederStations, feederSupply)
+		input := unevaluableHost{gatewayComposedTree().SemanticInput(driver.Filter{})}
+		snapshots, _, cut, err := captureHostRead(t.Context(), input, asset)
+		if err != nil || len(snapshots) != 1 || snapshots[0].AssetID != asset {
+			t.Fatalf("%d snapshots: %v", len(snapshots), err)
+		}
+		if lens := hostProjectionLens(t.Context(), input, cut, snapshots[0], semreg.DefinitionID(hostEVSEPack.ID)); lens != nil {
+			t.Fatalf("a lens of cut %s is cited", lens.Cut.CutID)
+		}
+	})
 }

@@ -37,19 +37,19 @@ func (p *hostSemanticSnapshotProvider) Capture(ctx context.Context, ids []semreg
 		return nil, nil, &semreg.Error{ID: semreg.BoundsExceeded}
 	}
 	managed, _ := p.hub.(*managedInstanceCapture)
-	// One cut serves the whole request, so the lens that a report cites and the
-	// publication it accounts for are of the same revision.
+	// One cut of the whole host serves the request, so the lens that a report
+	// cites and the publication it accounts for are of the same revision.
 	scope := hostTree.SemanticInput(driver.Filter{})
-	cut, err := scope.Capture(ctx, driver.Filter{Assets: ids})
+	snapshots, notIncluded, cut, err := captureHostRead(ctx, scope, ids...)
 	if err != nil {
 		return nil, nil, err
 	}
-	held := make(map[semreg.AssetID]semreg.Snapshot, len(cut.Snapshots))
-	for _, snapshot := range cut.Snapshots {
+	held := make(map[semreg.AssetID]semreg.Snapshot, len(snapshots))
+	for _, snapshot := range snapshots {
 		held[snapshot.AssetID] = snapshot
 	}
-	omitted := make(map[semreg.AssetID]string, len(cut.Ref.NotIncluded))
-	for _, row := range cut.Ref.NotIncluded {
+	omitted := make(map[semreg.AssetID]string, len(notIncluded))
+	for _, row := range notIncluded {
 		if !managed.serves(row.AssetID) {
 			omitted[row.AssetID] = hostOmissionReason(row.Reason)
 		}
@@ -85,7 +85,7 @@ func (p *hostSemanticSnapshotProvider) Capture(ctx context.Context, ids []semreg
 			input.Snapshot, input.Evaluation = &snapshot, evaluation
 		}
 		if ok && input.Snapshot != nil {
-			input.ReportLens = hostProjectionLens(ctx, scope, cut.Ref, snapshot, snapshotPacks(snapshot)...)
+			input.ReportLens = hostProjectionLens(ctx, scope, cut, snapshot, snapshotPacks(snapshot)...)
 		}
 		inputs = append(inputs, input)
 	}

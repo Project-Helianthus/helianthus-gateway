@@ -90,16 +90,15 @@ func hostSemanticCurrents(ctx context.Context, graphTree *tree.Tree, pack contri
 	if graphTree == nil {
 		return nil, errHostSemanticUnavailable
 	}
-	filter := driver.Filter{Assets: assets}
-	input := graphTree.SemanticInput(filter)
-	cut, err := input.Capture(ctx, filter)
+	input := graphTree.SemanticInput(driver.Filter{})
+	snapshots, _, cut, err := captureHostRead(ctx, input, assets...)
 	if err != nil {
 		return nil, err
 	}
 	at := now()
 	var out []hostSemanticCurrent
 	var failures []error
-	for _, snapshot := range cut.Snapshots {
+	for _, snapshot := range snapshots {
 		if !slices.ContainsFunc(snapshot.Facts, func(envelope semreg.FactEnvelope) bool {
 			return string(envelope.Key.PackID) == pack.ID
 		}) && !slices.ContainsFunc(snapshot.Services, func(service semreg.ServiceInstance) bool {
@@ -107,7 +106,7 @@ func hostSemanticCurrents(ctx context.Context, graphTree *tree.Tree, pack contri
 		}) {
 			continue
 		}
-		lens := hostProjectionLens(ctx, input, cut.Ref, snapshot, semreg.DefinitionID(pack.ID))
+		lens := hostProjectionLens(ctx, input, cut, snapshot, semreg.DefinitionID(pack.ID))
 		current, err := hostSemanticCurrentAt(snapshot, pack, at, lens)
 		if err != nil {
 			failures = append(failures, &hostAssetFailure{asset: snapshot.AssetID, err: err})

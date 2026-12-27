@@ -10,6 +10,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/graph"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/evse"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/storage"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/thermal"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/projection"
 )
 
@@ -272,6 +273,52 @@ func TestReportCitesOnlyItsOwnRecords(t *testing.T) {
 					t.Fatalf("%s is %s from %v", id, row.Outcome, row.Resources)
 				}
 			})
+		}
+	}
+}
+
+// A preset is a qualifier of a zone's fact, and its handle may be the
+// identifier of another zone of the asset. The lens reaches both zones. The
+// report cites the zone the fact is about, and a lens row that names the other
+// zone as the subject is no evidence.
+func TestReportDoesNotCiteTheQualifierOfAFact(t *testing.T) {
+	family := lensFamily{thermal.New(), "thermal.preset.heating_setpoint", "thermal.capability.read.zone", "resource.zone"}
+	in := lensInput(t, family, "zone")
+	zone, preset, system := lensResourceID("zone"), lensResourceID("preset"), lensResourceID("system")
+	s := in.Snapshot
+	for id, kind := range map[semreg.ResourceID]semreg.DefinitionID{preset: "resource.zone", system: "resource.thermal_system"} {
+		resource, slot := s.Resources[0], string(id)
+		resource.ResourceID, resource.Kind, resource.Anchor.Slot = id, kind, &slot
+		s.Resources = append(s.Resources, resource)
+	}
+	slices.SortFunc(s.Resources, func(a, b semreg.Resource) int { return strings.Compare(string(a.ResourceID), string(b.ResourceID)) })
+	member := semreg.PackElement(semreg.DefinitionRef{Pack: family.validator.Pack(), ID: "thermal.relation.system_member", Version: "1.0.0"})
+	for _, to := range []semreg.ResourceID{preset, zone} {
+		s.Relations = append(s.Relations, semreg.RelationInstance{Definition: member, From: system, To: to, State: semreg.LinkQualified,
+			BasisClass: semreg.RelationConfiguration, Basis: s.Resources[0].Anchor.Evidence, Origin: s.Resources[0].Origin, Revision: "1"})
+	}
+	dimension := func(id semreg.DefinitionID, resource semreg.ResourceID) semreg.Dimension {
+		text := string(resource)
+		return semreg.Dimension{ID: id, Value: semreg.Value{Kind: semreg.ValueText, Text: &text}}
+	}
+	s.Facts[0].Key.Dimensions = []semreg.Dimension{dimension("thermal.dimension.preset", preset), dimension("thermal.dimension.zone", zone)}
+	s.Facts[0].Candidates[0].Key = s.Facts[0].Key
+	m08Seal(t, s)
+	evaluation := m08Evaluate(t, *s)
+	in.Evaluation = &evaluation
+	for _, tc := range []struct{ subject, want semreg.ResourceID }{{zone, zone}, {preset, ""}} {
+		lens := ownerLens(t, "lens.thermal", zone, in)
+		if len(lens.Resources) != 3 || len(lens.Facts) != 1 || lens.Facts[0].Subject != zone {
+			t.Fatalf("the lens reaches %d resources and holds %+v", len(lens.Resources), lens.Facts)
+		}
+		lens.Facts[0].Subject = tc.subject
+		in.ReportLens = &lens
+		var want []semreg.ResourceID
+		if tc.want != "" {
+			want = []semreg.ResourceID{tc.want}
+		}
+		if row := lensRow(t, *m08Build(t, in).Assets[0].Projection, projection.ItemFact, family.fact); row.Outcome != projection.ProjectionExact || !slices.Equal(row.Resources, want) {
+			t.Errorf("a row of %s: %s from %v; want %v", tc.subject, row.Outcome, row.Resources, want)
 		}
 	}
 }
