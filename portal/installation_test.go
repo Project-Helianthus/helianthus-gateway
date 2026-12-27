@@ -186,3 +186,55 @@ func TestToolsReportAnUnreadableInstallation(t *testing.T) {
 		}
 	}
 }
+
+// Mutations caught: the relations of the graph left out of the projection tools.
+func TestProjectionToolsReadGraphRelations(t *testing.T) {
+	relation := GraphRelation{Definition: "fixture.contains", From: "resource:battery", To: "resource:cell", Planes: []string{"fixture.power"}}
+	installation := Installation{Resources: []GraphResource{
+		{AssetID: "asset:second", ResourceID: "resource:battery", Kind: "resource.battery", Relations: []GraphRelation{relation}},
+	}}
+	h := NewHandler(Options{ReadInstallation: readFixture(installation)})
+	found := portalJSON[struct{ Items []SearchResult }](t, h, "/api/v1/search?q=fixture.power")
+	if !slices.ContainsFunc(found.Items, func(item SearchResult) bool {
+		return item.Layer == "projection" && item.ID == "proj:resource:battery:fixture.power"
+	}) {
+		t.Errorf("search = %+v", found.Items)
+	}
+	if body := portalGet(t, h, "/api/v1/snapshots/capture").Body.String(); !strings.Contains(body, `"definition":"fixture.contains"`) {
+		t.Errorf("snapshot lacks the relation: %s", body)
+	}
+	stream := portalGet(t, h, "/api/v1/stream?interval_ms=200&max_events_per_second=30&max_events=1").Body.String()
+	if !strings.Contains(stream, `"projection":{"device_count":1,"projection_count":1}`) {
+		t.Errorf("stream = %s", stream)
+	}
+}
+
+// Mutations caught: a private hardware address of a driver in the evidence of
+// an issue report.
+func TestIssueReportWithholdsHardwareAddresses(t *testing.T) {
+	installation := Installation{Members: []DriverMember{
+		{Driver: "fixturea", Instance: "one", Name: deviceListMember, Value: []any{map[string]any{
+			"address": float64(0x10), "device_id": "regulator-fixture", "mac_address": "private-first",
+		}}},
+		{Driver: "fixturea", Instance: "one", Name: "query.system", Value: map[string]any{"identity": map[string]any{"MacAddress": "private-second"}}},
+		{Driver: "fixturea", Instance: "one", Name: "device.mac_address", Value: "private-third"},
+	}}
+	h := NewHandler(Options{ReadInstallation: readFixture(installation)})
+	portalGet(t, h, "/api/v1/snapshots/capture")
+	report := portalGet(t, h, "/api/v1/issues/export").Body.String()
+	if !strings.Contains(report, "regulator-fixture") || strings.Contains(report, "private-") {
+		t.Errorf("issue report = %s", report)
+	}
+}
+
+// Mutations caught: a member whose name holds a dot sharing the path of a
+// nested member, so that a comparison loses one of them.
+func TestComparisonKeepsDottedNamesApart(t *testing.T) {
+	entries := buildSnapshotDiffEntries(
+		map[string]any{"meter": map[string]any{"power": 10}, "meter.power": 20},
+		map[string]any{"meter": map[string]any{"power": 11}, "meter.power": 20},
+	)
+	if len(entries) != 1 || entries[0].Path != "$.meter.power" || entries[0].To != "11" {
+		t.Fatalf("entries = %+v", entries)
+	}
+}

@@ -163,6 +163,16 @@ type GraphResource struct {
 	ResourceID string      `json:"resource_id"`
 	Kind       string      `json:"kind"`
 	Facts      []GraphFact `json:"facts,omitempty"`
+	// Relations are the current relations that start or end at the resource.
+	Relations []GraphRelation `json:"relations,omitempty"`
+}
+
+// GraphRelation is one current relation of the graph and the planes it is on.
+type GraphRelation struct {
+	Definition string   `json:"definition"`
+	From       string   `json:"from"`
+	To         string   `json:"to"`
+	Planes     []string `json:"planes,omitempty"`
 }
 
 // GraphFact is one candidate of a fact, with the source that the graph names.
@@ -1527,7 +1537,13 @@ func flattenValue(path string, value any, out map[string]string) {
 		}
 		slices.Sort(keys)
 		for _, key := range keys {
-			flattenValue(path+"."+key, typed[key], out)
+			// A key that holds a path separator is quoted, so that it never
+			// names the same path as a nested member.
+			child := path + "." + key
+			if strings.ContainsAny(key, ".[") {
+				child = path + "[" + strconv.Quote(key) + "]"
+			}
+			flattenValue(child, typed[key], out)
 		}
 	case []any:
 		if len(typed) == 0 {
@@ -1788,6 +1804,14 @@ const deviceListMember = "query.devices"
 // alone, so a driver member never supplies them.
 var graphOnlyValues = []string{"outdoor_temperature", "flow_temperature"}
 
+// withheldName reports a member name that the Portal does not take from a
+// driver: a graph-only value, or the private hardware address of a device,
+// which must not reach a snapshot or an issue report.
+func withheldName(name string) bool {
+	return slices.Contains(graphOnlyValues, name) ||
+		strings.EqualFold(strings.ReplaceAll(name, "_", ""), "macaddress")
+}
+
 func (h *handler) readInstallation(ctx context.Context) (Installation, error) {
 	installation, err := h.opts.ReadInstallation(ctx)
 	if err != nil {
@@ -1796,30 +1820,30 @@ func (h *handler) readInstallation(ctx context.Context) (Installation, error) {
 	members := make([]DriverMember, 0, len(installation.Members))
 	for _, member := range installation.Members {
 		name := member.Name[strings.LastIndexByte(member.Name, '.')+1:]
-		if slices.Contains(graphOnlyValues, name) {
+		if withheldName(name) {
 			continue
 		}
-		member.Value = withoutGraphValues(member.Value)
+		member.Value = withoutWithheldValues(member.Value)
 		members = append(members, member)
 	}
 	installation.Members = members
 	return installation, nil
 }
 
-func withoutGraphValues(value any) any {
+func withoutWithheldValues(value any) any {
 	switch typed := value.(type) {
 	case map[string]any:
 		kept := make(map[string]any, len(typed))
 		for key, item := range typed {
-			if !slices.Contains(graphOnlyValues, key) {
-				kept[key] = withoutGraphValues(item)
+			if !withheldName(key) {
+				kept[key] = withoutWithheldValues(item)
 			}
 		}
 		return kept
 	case []any:
 		kept := make([]any, len(typed))
 		for i, item := range typed {
-			kept[i] = withoutGraphValues(item)
+			kept[i] = withoutWithheldValues(item)
 		}
 		return kept
 	}
@@ -1926,7 +1950,44 @@ func installationProjections(installation Installation) []map[string]any {
 		}
 		items = append(items, item)
 	}
+	for _, resource := range installation.Resources {
+		if resource.ResourceID == "" || len(resource.Relations) == 0 {
+			continue
+		}
+		if planes := resourceProjections(resource.Relations); len(planes) > 0 {
+			items = append(items, map[string]any{
+				"asset_id": resource.AssetID, "resource_id": resource.ResourceID, "kind": resource.Kind, "projections": planes,
+			})
+		}
+	}
 	return items
+}
+
+// resourceProjections groups the relations of one graph resource by plane, in
+// the shape of the projections that a driver lists for a device.
+func resourceProjections(relations []GraphRelation) []any {
+	edges := map[string][]any{}
+	ends := map[string]map[string]bool{}
+	for _, relation := range relations {
+		for _, plane := range relation.Planes {
+			if ends[plane] == nil {
+				ends[plane] = map[string]bool{}
+			}
+			ends[plane][relation.From], ends[plane][relation.To] = true, true
+			edges[plane] = append(edges[plane], map[string]any{
+				"definition": relation.Definition, "from": relation.From, "to": relation.To,
+			})
+		}
+	}
+	var planes []any
+	for _, plane := range slices.Sorted(maps.Keys(edges)) {
+		var nodes []any
+		for _, id := range slices.Sorted(maps.Keys(ends[plane])) {
+			nodes = append(nodes, map[string]any{"id": id})
+		}
+		planes = append(planes, map[string]any{"plane": plane, "nodes": nodes, "edges": edges[plane]})
+	}
+	return planes
 }
 
 func textMember(object map[string]any, name string) string {
@@ -1970,6 +2031,9 @@ func searchInstallation(installation Installation, needle string, limit int) []S
 		return &value, fmt.Sprintf("addr=0x%02x", value)
 	}
 	deviceID := func(device map[string]any) string {
+		if resource := textMember(device, "resource_id"); resource != "" {
+			return resource
+		}
 		key := textMember(device, "device_id")
 		if number, ok := device["address"].(float64); ok {
 			key = fmt.Sprintf("%02x", int(number))
@@ -2068,6 +2132,9 @@ func searchInstallation(installation Installation, needle string, limit int) []S
 	}
 	for _, item := range installationProjections(installation) {
 		at, subtitle := address(item)
+		if resource := textMember(item, "resource_id"); resource != "" {
+			subtitle = textMember(item, "kind") + " " + resource
+		}
 		if matches(textMember(item, "device_id"), textMember(item, "display_name"), textMember(item, "manufacturer")) {
 			appendResult(SearchResult{
 				Layer: "projection", Kind: "device", ID: "proj:" + deviceID(item), Address: at, Subtitle: subtitle,

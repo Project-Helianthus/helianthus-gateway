@@ -32,7 +32,7 @@ const catalog = {
 const resources = [{ asset_id: "asset:second", resource_id: "resource:battery", kind: "resource.battery", planes: ["fixture.power"] }];
 
 // The graph reads serve JSON text, as the gateway does.
-function fixtureFetch({ driver, routes = {}, graphFails = false } = {}) {
+function fixtureFetch({ driver, routes = {}, graphFails = false, relations = [] } = {}) {
   const requests = [];
   const reply = (payload) => ({ ok: true, status: 200, json: async () => payload });
   const served = (field, value) => reply({ data: { [field]: JSON.stringify(value) } });
@@ -50,7 +50,7 @@ function fixtureFetch({ driver, routes = {}, graphFails = false } = {}) {
     if (query.includes("semantic_element_catalog")) return served("semantic_element_catalog", catalog);
     return served("semantic_traversal", {
       cut: { cut_id: "cut", members: [] }, catalog: "catalog", resources: [{ resource_id: "resource:battery" }],
-      relations: [{ definition, from: "resource:battery", to: "resource:module" }],
+      relations: [{ definition, from: "resource:battery", to: "resource:module" }, ...relations],
     });
   };
   return { fetch, requests };
@@ -125,6 +125,15 @@ test("the projection page shows driver projections and graph relations, and the 
   assert.ok(!requests.some((url) => url.includes("api/v1/projection")));
 });
 
+test("the projection of a resource leaves out the relations of other resources", async () => {
+  const { shell, at } = page({ relations: [{ definition, from: "resource:module", to: "resource:cell" }] });
+  shell.renderVaillantB503ProjectionCard = async () => {};
+  at("projection-device-select").value = "resource:battery";
+  await shell.loadProjectionPreview(at("projection-list"));
+  assert.match(at("projection-uml-grid").innerHTML, /resource:battery → resource:module/);
+  assert.doesNotMatch(at("projection-uml-grid").innerHTML, /resource:cell/);
+});
+
 test("the adapter page shows every row that the driver has a value for", async () => {
   const { shell, at, requests } = page();
   await shell.refreshAdapterInfo();
@@ -143,7 +152,7 @@ test("the adapter page shows every row that the driver has a value for", async (
 
 // Two driver instances that list a device at the same address. Only the first
 // serves the method that the error page calls.
-function sameAddressPage() {
+function sameAddressPage({ failing } = {}) {
   const key = (namespace, local) => ({ namespace, instance: "one", node: `${namespace}/node`, local });
   const member = (namespace, local) => ({ descriptor: { withdrawn: false, key: key(namespace, local) } });
   const listed = (name) => [{ address: 21, device_id: name, display_name: name,
@@ -162,6 +171,7 @@ function sameAddressPage() {
       });
     }
     const { namespace } = variables.key;
+    if (namespace === failing) return reply({ [`${namespace}_read`]: { value: { status: "UNAVAILABLE" } } });
     const encoded = Buffer.from(JSON.stringify(served[namespace])).toString("base64");
     return reply({ [`${namespace}_read`]: { value: { status: "OK", encoded } } });
   } };
@@ -246,4 +256,14 @@ test("snapshot, comparison, session and issue report show what the handler serve
   assert.match(at("issue-preview").textContent, /REG resource:battery/);
   await shell.generateIssueExport();
   assert.match(at("issue-preview").textContent, /"resource_id": "resource:battery"/);
+});
+
+test("a driver whose device list cannot be read is named on the device and projection pages", async () => {
+  const { shell, at } = sameAddressPage({ failing: "other" });
+  shell.renderVaillantB503ProjectionCard = async () => {};
+  await shell.loadRegistryPreview(at("registry-list"));
+  await shell.loadProjectionPreview(at("projection-list"));
+  for (const role of ["registry-list", "projection-list"]) {
+    assert.match(at(role).innerHTML, /First.*Driver device list unavailable: other\/one\./s, role);
+  }
 });

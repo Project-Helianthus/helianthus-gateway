@@ -3582,7 +3582,9 @@ class PortalShell extends HTMLElement {
       if (!isCurrent()) {
         return false;
       }
-      const boxes = [...resourceRelationsByPlane(catalog, result.relations)]
+      // The walk also returns relations between other resources.
+      const own = result.relations.filter((relation) => relation.from === resource.resource_id || relation.to === resource.resource_id);
+      const boxes = [...resourceRelationsByPlane(catalog, own)]
         .filter(([, relations]) => relations.length)
         .map(([plane, relations]) => `<div class="uml-box">
         <div class="uml-header">\u00AB${escapeHtml(plane)}\u00BB</div>
@@ -5431,7 +5433,7 @@ class PortalShell extends HTMLElement {
       await this._nativeMethodKey("query.devices", undefined, "attribute");
     } catch (err) {
       if (err.message !== NO_HOSTED_DRIVER) throw err;
-      return [];
+      return { devices: [], failed: [] };
     }
     const keys = this._nativeAttributeKeys.get("query.devices");
     // The error page sends its calls to one driver instance, so only the
@@ -5440,11 +5442,14 @@ class PortalShell extends HTMLElement {
     const reads = await Promise.allSettled(keys.map((key) => this._readNativeKey(key)));
     const served = reads.filter((read) => read.status === "fulfilled");
     if (!served.length) throw reads[0].reason;
-    return reads.flatMap((read, index) => (Array.isArray(read.value) ? read.value : [])
+    const devices = reads.flatMap((read, index) => (Array.isArray(read.value) ? read.value : [])
       .map((device) => ({
         ...device, driver: keys[index].namespace, instance: keys[index].instance,
         errorTarget: checker?.namespace === keys[index].namespace && checker.instance === keys[index].instance,
       })));
+    const failed = keys.filter((key, index) => reads[index].status === "rejected")
+      .map((key) => `${key.namespace}/${key.instance}`);
+    return { devices, failed };
   }
 
   // Reads every current resource of the shared graph.
@@ -5470,10 +5475,11 @@ class PortalShell extends HTMLElement {
     const [drivers, graph] = await Promise.allSettled([this._readDriverDevices(), this._readGraphResources()]);
     if (drivers.status === "rejected" && graph.status === "rejected") throw graph.reason;
     return {
-      devices: drivers.status === "fulfilled" ? drivers.value : [],
+      devices: drivers.status === "fulfilled" ? drivers.value.devices : [],
       resources: graph.status === "fulfilled" ? graph.value : [],
       missing: [
-        ...(drivers.status === "rejected" ? ["Driver device lists unavailable."] : []),
+        ...(drivers.status === "rejected" ? ["Driver device lists unavailable."]
+          : drivers.value.failed.map((name) => `Driver device list unavailable: ${name}.`)),
         ...(graph.status === "rejected" ? ["Shared graph resources unavailable."] : []),
       ],
     };

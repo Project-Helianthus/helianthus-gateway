@@ -99,3 +99,36 @@ func TestPortalComparisonSeesEveryDigitOfADriverNumber(t *testing.T) {
 		t.Fatalf("plain number = %#v", got)
 	}
 }
+
+// Mutations caught: a fact placed under a resource because a qualifier holds the
+// text of its ID.
+func TestPortalFactsFollowResourceDimensionsOnly(t *testing.T) {
+	text := "resource:one"
+	for dimension, want := range map[semreg.DefinitionID]string{
+		"storage.dimension.battery": "resource:one",
+		"energy.dimension.job":      "",
+	} {
+		pack, version := semreg.DefinitionID("helianthus.pack.storage"), semreg.SemanticVersion("1.1.0")
+		if want == "" {
+			pack, version = "helianthus.pack.energy_management", "1.0.0"
+		}
+		fact := portalFixtureFact("fixture.fact", semreg.Dimension{ID: dimension, Value: semreg.Value{Kind: semreg.ValueKind("text"), Text: &text}})
+		fact.Key.PackID, fact.Key.PackVersion = pack, version
+		entries, err := portalSnapshotResources(semreg.Snapshot{
+			AssetID:   "asset:one",
+			Resources: []semreg.Resource{{ResourceID: "resource:one", State: semreg.ResourceCurrent}},
+			Facts:     []semreg.FactEnvelope{fact},
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if len(entry.Facts) == 0 {
+				continue
+			}
+			if entry.ResourceID != want || (len(entry.Facts[0].Dimensions) == 0) != (want != "") {
+				t.Errorf("%s: entry = %+v", dimension, entry)
+			}
+		}
+	}
+}

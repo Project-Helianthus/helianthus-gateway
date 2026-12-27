@@ -14,6 +14,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/graph"
 )
 
 var errPortalInstallationUnavailable = errors.New("the shared graph is unavailable")
@@ -55,10 +56,51 @@ func portalGraphResources(ctx context.Context, runtime *tree.Tree) ([]portal.Gra
 		}
 		resources = append(resources, placedResources...)
 	}
+	if err := portalRelations(cut.Snapshots, resources); err != nil {
+		return nil, err
+	}
 	slices.SortStableFunc(resources, func(a, b portal.GraphResource) int {
 		return strings.Compare(a.AssetID+"\x00"+a.ResourceID, b.AssetID+"\x00"+b.ResourceID)
 	})
 	return resources, nil
+}
+
+// portalRelations gives each resource the current relations that start or end
+// at it, which are the ones that the graph reads follow.
+func portalRelations(snapshots []semreg.Snapshot, resources []portal.GraphResource) error {
+	catalog, err := graph.Embedded()
+	if err != nil {
+		return err
+	}
+	cut, err := graph.AssembleCut(snapshots, catalog, graph.CutComplete)
+	if err != nil {
+		return err
+	}
+	placed := map[string]int{}
+	for i, resource := range resources {
+		if resource.ResourceID != "" {
+			placed[resource.ResourceID] = i
+		}
+	}
+	for _, relation := range cut.Relations() {
+		if relation.State != semreg.LinkQualified || relation.Coherence != graph.CoherenceCoherent {
+			continue
+		}
+		served := portal.GraphRelation{
+			Definition: string(relation.Definition.ID), From: string(relation.From), To: string(relation.To),
+		}
+		planes, _ := catalog.PlanesOf(relation.Definition)
+		for _, plane := range planes {
+			served.Planes = append(served.Planes, string(plane))
+		}
+		ends := []string{served.From, served.To}
+		for _, end := range slices.Compact(ends) {
+			if at, ok := placed[end]; ok {
+				resources[at].Relations = append(resources[at].Relations, served)
+			}
+		}
+	}
+	return nil
 }
 
 // portalSnapshotResources returns the current resources of one asset with their
@@ -76,17 +118,25 @@ func portalSnapshotResources(snapshot semreg.Snapshot, protocols map[semreg.Sour
 			AssetID: string(snapshot.AssetID), ResourceID: string(resource.ResourceID), Kind: string(resource.Kind),
 		})
 	}
+	catalog, err := graph.Embedded()
+	if err != nil {
+		return nil, err
+	}
 	asset := -1
 	for _, envelope := range snapshot.Facts {
-		// A fact names its resource in a text dimension. Every other dimension
-		// is part of what tells the fact from its siblings.
+		// A fact names its resource in a text dimension that the catalog gives
+		// the resource role. Every other dimension is part of what tells the
+		// fact from its siblings.
+		pack := semreg.PackRef{ID: envelope.Key.PackID, Version: envelope.Key.PackVersion}
 		at := -1
 		var dimensions []string
 		for _, dimension := range envelope.Key.Dimensions {
 			var text string
 			if dimension.Value.Text != nil {
 				text = *dimension.Value.Text
-				if found, ok := placed[text]; ok && at < 0 {
+				element, known := catalog.PackEntry(semreg.DefinitionRef{Pack: pack, ID: dimension.ID, Version: pack.Version})
+				namesResource := known && element.Dimension != nil && element.Dimension.Role == graph.RoleResource
+				if found, ok := placed[text]; ok && namesResource && at < 0 {
 					at = found
 					continue
 				}

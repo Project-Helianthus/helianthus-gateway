@@ -40,6 +40,16 @@ func TestPortalToolsReadTheHostedDrivers(t *testing.T) {
 			t.Errorf("%s = %s source=%q freshness=%q, want %s with its source", fact, value.Value, value.Source, value.Freshness, kelvin)
 		}
 	}
+	var related int
+	for _, resource := range installation.Resources {
+		for _, relation := range resource.Relations {
+			if relation.Definition == "" || len(relation.Planes) == 0 || (relation.From != resource.ResourceID && relation.To != resource.ResourceID) {
+				t.Errorf("relation of %s = %+v", resource.ResourceID, relation)
+			}
+			related++
+		}
+	}
+	t.Logf("relations=%d", related)
 	var listed []any
 	var adapter, peerLevel bool
 	for _, member := range installation.Members {
