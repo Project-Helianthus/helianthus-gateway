@@ -519,7 +519,7 @@ func (shell *gatewayProcessShell) publishThroughHost(watchCtx context.Context, a
 	// them. What the stored note does not name stays in the hub alone, because a
 	// later start could not withdraw it.
 	published, grants := granted, withEarlierGrants(granted, noted)
-	if !reflect.DeepEqual(grants, noted) {
+	if stored, err := readHostPublicationNote(stateDir); err != nil || !reflect.DeepEqual(grants, stored) {
 		if err := writeHostPublicationNote(stateDir, grants); err != nil {
 			logHostPublication(fmt.Errorf("sources and homes that are not noted stay in the semantic hub: %w", err))
 			published = notedGrants(granted, noted)

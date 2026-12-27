@@ -147,8 +147,11 @@ type operatorDesired struct {
 
 // operatorAssetState holds the desired records of one asset. revisions keep
 // the latest revision of every record key the provider ever published on the
-// asset, so a withdrawn and re-added record continues its revisions.
+// asset, so a withdrawn and re-added record continues its revisions. records
+// and audit are the accepted set itself.
 type operatorAssetState struct {
+	records   operatorRecords
+	audit     operatorAudit
 	resources map[semreg.ResourceID]operatorDesiredResource
 	relations map[string]operatorDesiredRelation
 	revisions map[string]uint64
@@ -182,8 +185,12 @@ type operatorRecordPublisher struct {
 	// granted the provider no home or did not admit it.
 	host  *hostPublication
 	owned *hostAuthority
-	// settling is open while the host still has to be made equal to the hub.
-	// settled then tells the Portal runtime to try its waiting homes again.
+	// returning holds the homes of a failed move that the hub has not returned to
+	// their earlier records yet.
+	returning []operatorReturn
+	// settling is open while a home still has to return, or the host still has to
+	// be made equal to the hub. settled then tells the Portal runtime to try its
+	// waiting homes again.
 	settling chan struct{}
 	settled  chan struct{}
 }
@@ -206,9 +213,10 @@ func (p *operatorRecordPublisher) hostHomes() []semreg.AssetID {
 	return portalOperatorHomes(homes)
 }
 
-// errOperatorHostUnsettled marks a refusal that can come from records which the
-// host could not store yet. The attempt is repeated once the host is settled.
-var errOperatorHostUnsettled = errors.New("operator records: the driver host does not hold the hub's records yet")
+// errOperatorHostUnsettled marks a refusal that can come from records which one
+// of the stores could not take back yet. The attempt is repeated once both are
+// settled.
+var errOperatorHostUnsettled = errors.New("operator records: the driver host and the semantic hub do not hold the same records yet")
 
 // bindHost opens the provider's source on the started host and publishes what
 // startup composed before the host existed. Records of an earlier process are
@@ -230,16 +238,33 @@ func (p *operatorRecordPublisher) bindHost(publication *hostPublication) error {
 	return p.settleLocked()
 }
 
-// settleLocked makes the host's operator records equal to those of the hub.
-// Every home first gives up what it no longer holds, because the host refuses a
-// resource that another home still has. A home that fails keeps the others
-// published. A set that the host refuses leaves the hub too, so neither store
-// serves it. What a failing store left undone is tried again every second.
-// p.mu must be held.
+// settleLocked returns the homes of a failed move to their earlier records in the
+// hub and then makes the host's operator records equal to those of the hub. What
+// a failing store left undone is tried again every second. p.mu must be held.
 func (p *operatorRecordPublisher) settleLocked() error {
+	returnErr := p.returnMovesLocked()
+	settled, hostErr := p.settleHostLocked()
+	if returnErr != nil || !settled {
+		p.keepSettlingLocked()
+	} else if p.settling != nil {
+		p.stopSettlingLocked()
+		select {
+		case p.settled <- struct{}{}:
+		default:
+		}
+	}
+	return errors.Join(returnErr, hostErr)
+}
+
+// settleHostLocked reports whether the host now holds the wanted records of every
+// home. Every home first gives up what it no longer holds, because the host
+// refuses a resource that another home still has. A home that fails keeps the
+// others published. A set that the host refuses leaves the hub too, so neither
+// store serves it. p.mu must be held.
+func (p *operatorRecordPublisher) settleHostLocked() (bool, error) {
 	publication, owned := p.host, p.owned
 	if owned == nil {
-		return nil
+		return true, nil
 	}
 	var failed []error
 	publication.earlier = slices.DeleteFunc(slices.Clone(publication.earlier), func(home semreg.AssetID) bool {
@@ -252,24 +277,25 @@ func (p *operatorRecordPublisher) settleLocked() error {
 	released := len(failed) == 0
 	for _, home := range publication.homes {
 		// The full publication below reports a home that fails here.
-		if view, err := p.hub.Inspect(home); err == nil {
-			released = publication.release(owned, home, view.Snapshot) == nil && released
+		if wanted, _, err := p.wantedLocked(home); err == nil {
+			released = publication.release(owned, home, wanted) == nil && released
 		}
 	}
 	settled := released
 	for _, home := range publication.homes {
-		view, err := p.hub.Inspect(home)
+		wanted, returning, err := p.wantedLocked(home)
 		if err == nil {
-			err = publication.publish(owned, home, view.Snapshot)
+			err = publication.publish(owned, home, wanted)
 		}
 		if err == nil {
 			continue
 		}
 		failed = append(failed, fmt.Errorf("operator records of %s: %w", home, err))
 		// A store that fails, or a record that could not leave its earlier home,
-		// is no refusal of this set.
+		// is no refusal of this set. A home that still has to return keeps its
+		// earlier records wanted.
 		var refusal *semreg.Error
-		if !released || !errors.As(err, &refusal) {
+		if !released || returning || !errors.As(err, &refusal) {
 			settled = false
 			continue
 		}
@@ -277,16 +303,20 @@ func (p *operatorRecordPublisher) settleLocked() error {
 			failed, settled = append(failed, fmt.Errorf("refused operator records of %s stay in the semantic hub: %w", home, err)), false
 		}
 	}
-	if !settled {
-		p.keepSettlingLocked()
-	} else if p.settling != nil {
-		p.stopSettlingLocked()
-		select {
-		case p.settled <- struct{}{}:
-		default:
+	return settled, errors.Join(failed...)
+}
+
+// wantedLocked is what the host has to hold in one home: the earlier records of a
+// home that the hub has not returned yet, which it reports, and otherwise the
+// hub's own. p.mu must be held.
+func (p *operatorRecordPublisher) wantedLocked(home semreg.AssetID) (semreg.Snapshot, bool, error) {
+	for _, earlier := range p.returning {
+		if earlier.home == home {
+			return earlier.snapshot, true, nil
 		}
 	}
-	return errors.Join(failed...)
+	view, err := p.hub.Inspect(home)
+	return view.Snapshot, false, err
 }
 
 // keepSettlingLocked repeats settleLocked every second until it is done or the
@@ -327,7 +357,7 @@ func (p *operatorRecordPublisher) stopSettlingLocked() {
 	}
 }
 
-// unsettledLocked marks a failure that happened while the host is not settled.
+// unsettledLocked marks a failure that happened while a store is not settled.
 // p.mu must be held.
 func (p *operatorRecordPublisher) unsettledLocked(err error) error {
 	if err == nil || p.settling == nil {
@@ -508,6 +538,10 @@ func (p *operatorRecordPublisher) Retry() error {
 			p.mu.Unlock()
 			continue
 		}
+		if p.movingLocked(set) {
+			p.mu.Unlock()
+			continue
+		}
 		// Hold the publisher lock across the attempt so a Portal replacement
 		// cannot clear this set and then lose a publication of it.
 		err := p.setLocked(set.Asset, set.Records, set.Audit)
@@ -651,11 +685,20 @@ func (p *operatorRecordPublisher) Set(id semreg.AssetID, records operatorRecords
 // submitted, so a replacement cannot withdraw records that were already
 // published. p.mu must be held.
 func (p *operatorRecordPublisher) setLocked(id semreg.AssetID, records operatorRecords, audit operatorAudit) error {
+	if _, returning, _ := p.wantedLocked(id); returning {
+		return fmt.Errorf("%w: %s", errOperatorHostUnsettled, id)
+	}
+	return p.replaceLocked(id, records, audit, p.owned)
+}
+
+// replaceLocked publishes a set under the given host authority, or in the hub
+// alone without one. p.mu must be held.
+func (p *operatorRecordPublisher) replaceLocked(id semreg.AssetID, records operatorRecords, audit operatorAudit, owned *hostAuthority) error {
 	plan, err := p.prepareLinksLocked(id, records.Links, audit)
 	if err != nil {
 		return err
 	}
-	if err := p.publishLocked(id, records, audit); err != nil {
+	if err := p.publishLocked(id, records, audit, owned); err != nil {
 		return err
 	}
 	return p.applyLinksLocked(id, plan)
@@ -668,9 +711,9 @@ func (p *operatorRecordPublisher) setLocked(id semreg.AssetID, records operatorR
 // A move happens in both of its homes or in neither. A home whose own set cannot
 // be published keeps its last accepted records, and so does the home at the
 // other end of each of its moves. The hub changes only after the host has the
-// records of every home. When the host fails in between, the hub keeps all of
-// them and the host is returned to the hub's records. The homes that did not
-// change are returned with the reason.
+// records of every home. When either store fails in between, every home returns to
+// its earlier records in both. The homes that did not change are returned with the
+// reason.
 func (p *operatorRecordPublisher) moveRecords(sets map[semreg.AssetID]operatorAssetRecords) (map[semreg.AssetID]error, error) {
 	placed := map[semreg.ResourceID]semreg.AssetID{}
 	for home, set := range sets {
@@ -698,16 +741,22 @@ func (p *operatorRecordPublisher) moveRecords(sets map[semreg.AssetID]operatorAs
 			}
 		}
 	}
+	for _, earlier := range p.returning {
+		held[earlier.home] = fmt.Errorf("%w: %s", errOperatorHostUnsettled, earlier.home)
+	}
 	staged := map[semreg.AssetID]semreg.Snapshot{}
 	for _, home := range portalOperatorHomes(moving) {
+		if held[home] != nil {
+			continue
+		}
 		var err error
 		if staged[home], err = p.stageLocked(sets[home]); err != nil {
 			held[home] = err
 		}
 	}
-	p.holdMovesLocked(moves, held)
-	// A home that only receives commits first, so a hub refusal between two
-	// commits cannot leave a resource without a home.
+	holdOperatorMoves(moves, held)
+	// A home that only receives commits first, so a reader between two commits
+	// finds each resource of a plain move in a home.
 	var order []semreg.AssetID
 	for _, loses := range []bool{false, true} {
 		for _, home := range portalOperatorHomes(moving) {
@@ -716,22 +765,92 @@ func (p *operatorRecordPublisher) moveRecords(sets map[semreg.AssetID]operatorAs
 			}
 		}
 	}
-	unchanged, err := order, p.publishMovesLocked(order, staged)
-	for err == nil && len(unchanged) != 0 {
-		home := unchanged[0]
-		if err = p.setLocked(home, sets[home].Records, sets[home].Audit); err == nil {
-			unchanged = unchanged[1:]
+	err := p.publishMovesLocked(order, staged)
+	var earlier []operatorReturn
+	for _, home := range order {
+		if err != nil {
+			break
 		}
+		var last operatorReturn
+		if last, err = p.acceptedLocked(sets[home]); err != nil {
+			break
+		}
+		// The failed home is returned too: its links can fail after its records.
+		earlier = append(earlier, last)
+		// The host holds the staged records already.
+		err = p.replaceLocked(home, sets[home].Records, sets[home].Audit, nil)
 	}
 	if err == nil {
 		return held, nil
 	}
+	slices.Reverse(earlier)
+	p.returning = append(p.returning, earlier...)
 	settleErr := p.settleLocked()
 	err = p.unsettledLocked(err)
-	for _, home := range unchanged {
+	for _, home := range order {
 		held[home] = err
 	}
 	return held, errors.Join(err, settleErr)
+}
+
+// operatorReturn is what one home held before a move that failed.
+type operatorReturn struct {
+	home     semreg.AssetID
+	snapshot semreg.Snapshot
+	records  operatorRecords
+	audit    operatorAudit
+	links    map[semreg.SourceID][]semhub.OperatorLink
+}
+
+// acceptedLocked is what the home of the set holds now. A home without an
+// accepted set returns to none under the audit of the new one. p.mu must be held.
+func (p *operatorRecordPublisher) acceptedLocked(set operatorAssetRecords) (operatorReturn, error) {
+	view, err := p.hub.Inspect(set.Asset)
+	last := operatorReturn{home: set.Asset, snapshot: view.Snapshot, audit: set.Audit, links: maps.Clone(p.links[set.Asset])}
+	if state := p.desired[set.Asset]; state != nil {
+		last.records, last.audit = state.records, state.audit
+	}
+	return last, err
+}
+
+// returnMovesLocked returns the homes of a failed move to their earlier records in
+// the hub, and keeps those that fail. p.mu must be held.
+func (p *operatorRecordPublisher) returnMovesLocked() error {
+	var failed []error
+	p.returning = slices.DeleteFunc(p.returning, func(earlier operatorReturn) bool {
+		err := p.publishLocked(earlier.home, earlier.records, earlier.audit, nil)
+		if err == nil {
+			links := maps.Clone(p.links[earlier.home])
+			if links == nil {
+				links = map[semreg.SourceID][]semhub.OperatorLink{}
+			}
+			maps.Copy(links, earlier.links)
+			err = p.applyLinksLocked(earlier.home, operatorLinkPlan{next: earlier.links, changed: slices.Sorted(maps.Keys(links)), apply: true})
+		}
+		if err != nil {
+			failed = append(failed, fmt.Errorf("earlier operator records of %s: %w", earlier.home, err))
+		}
+		return err == nil
+	})
+	return errors.Join(failed...)
+}
+
+// movingLocked reports a startup-pending set that only a move can publish: another
+// home still holds one of its resources, or its own home still has to return.
+// p.mu must be held.
+func (p *operatorRecordPublisher) movingLocked(set operatorAssetRecords) bool {
+	if _, returning, _ := p.wantedLocked(set.Asset); returning {
+		return true
+	}
+	for home, state := range p.desired {
+		if home != set.Asset && slices.ContainsFunc(set.Records.Resources, func(resource operatorResource) bool {
+			_, held := state.resources[resource.ID]
+			return held
+		}) {
+			return true
+		}
+	}
+	return false
 }
 
 // publishMovesLocked gives the host the staged records of every home of the
@@ -756,20 +875,18 @@ func (p *operatorRecordPublisher) publishMovesLocked(homes []semreg.AssetID, sta
 // operatorMove is a resource that leaves one home for another.
 type operatorMove struct{ from, to semreg.AssetID }
 
-// holdMovesLocked adds to held each home that has to wait for a held one. The
-// earlier home of a resource keeps it while the receiving home is held. The
-// receiving home waits while the earlier one keeps the resource in the host. The
-// installation home is in the hub alone, so no other home waits for it to give
-// up a resource, and it waits for none. p.mu must be held.
-func (p *operatorRecordPublisher) holdMovesLocked(moves []operatorMove, held map[semreg.AssetID]error) {
+// holdOperatorMoves adds to held the other end of each move that has a held home,
+// so a resource neither leaves its earlier home without the later one nor is in
+// both. The installation home is no exception: its records are in the hub, where
+// they would be current twice.
+func holdOperatorMoves(moves []operatorMove, held map[semreg.AssetID]error) {
 	for before := -1; before != len(held); {
 		before = len(held)
 		for _, move := range moves {
 			if held[move.to] != nil && held[move.from] == nil {
 				held[move.from] = held[move.to]
 			}
-			inHost := p.owned != nil && move.from != installationHome && move.to != installationHome
-			if inHost && held[move.from] != nil && held[move.to] == nil {
+			if held[move.from] != nil && held[move.to] == nil {
 				held[move.to] = held[move.from]
 			}
 		}
@@ -916,9 +1033,9 @@ func (p *operatorRecordPublisher) applyLinksLocked(id semreg.AssetID, plan opera
 	return nil
 }
 
-// publishLocked publishes the resources and relations of one asset. p.mu
-// must be held.
-func (p *operatorRecordPublisher) publishLocked(id semreg.AssetID, records operatorRecords, audit operatorAudit) error {
+// publishLocked publishes the resources and relations of one asset, in the hub
+// alone without a host authority. p.mu must be held.
+func (p *operatorRecordPublisher) publishLocked(id semreg.AssetID, records operatorRecords, audit operatorAudit, owned *hostAuthority) error {
 	state := p.desired[id]
 	if state == nil && len(records.Resources) == 0 && len(records.Relations) == 0 {
 		return nil
@@ -939,9 +1056,9 @@ func (p *operatorRecordPublisher) publishLocked(id semreg.AssetID, records opera
 	if err := p.grantedLocked(id); err != nil {
 		return err
 	}
-	publication, owned := p.host, p.owned
+	publication := p.host
 	if id == installationHome {
-		publication, owned = nil, nil
+		owned = nil
 	}
 	handle, admitted, err := p.handleLocked()
 	if err != nil {
@@ -1070,7 +1187,7 @@ func resolveOperatorStartingEnds(id semreg.AssetID, records operatorRecords, cur
 // state and whether the batch changes anything. p.mu must be held.
 func (p *operatorRecordPublisher) buildLocked(tx *semhub.Tx, state *operatorAssetState, records operatorRecords, audit operatorAudit, current semreg.Snapshot) (*operatorAssetState, semreg.PublicationBatch, bool, error) {
 	inc := tx.Incarnation()
-	next := &operatorAssetState{resources: map[semreg.ResourceID]operatorDesiredResource{}, relations: map[string]operatorDesiredRelation{}, revisions: map[string]uint64{}}
+	next := &operatorAssetState{records: records, audit: audit, resources: map[semreg.ResourceID]operatorDesiredResource{}, relations: map[string]operatorDesiredRelation{}, revisions: map[string]uint64{}}
 	if state != nil {
 		for key, revision := range state.revisions {
 			next.revisions[key] = revision

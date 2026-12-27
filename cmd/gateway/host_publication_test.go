@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -1345,6 +1346,231 @@ func TestHostPublicationMoveWithAFailedDestinationKeepsBothHomes(t *testing.T) {
 	}
 }
 
+// A meter moves between the installation home, which the hub alone holds, and a
+// granted home. While the set of the home that gives it up waits, both homes keep
+// their records in either direction.
+func TestHostPublicationMoveOfTheInstallationHomeWaitsInBothHomes(t *testing.T) {
+	for name, homes := range map[string][2]semreg.AssetID{
+		"from the installation home": {installationHome, hostMoveFirstHome},
+		"to the installation home":   {hostMoveFirstHome, installationHome},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, from, to := context.Background(), homes[0], homes[1]
+			site, publisher, publication := openOperatorHost(t, t.TempDir(), nil, hostMoveFirstHome)
+			if err := publisher.DeclareHome(installationHome, operatorRecordPacks()...); err != nil {
+				t.Fatal(err)
+			}
+			if err := publisher.bindHost(publication); err != nil {
+				t.Fatal(err)
+			}
+			operators := &portalOperatorRecords{publisher: publisher, desired: map[semreg.AssetID]operatorAssetRecords{}, outcomes: map[semreg.AssetID]portalOperatorOutcome{}}
+			snapshots := func() map[string]semreg.Snapshot {
+				t.Helper()
+				out := map[string]semreg.Snapshot{"host": hostHomeSnapshot(t, ctx, site, hostMoveFirstHome)}
+				for _, home := range homes {
+					view, err := publication.hub.Inspect(home)
+					if err != nil {
+						t.Fatal(err)
+					}
+					out["hub "+string(home)] = view.Snapshot
+				}
+				return out
+			}
+			require := func(what string, at, notAt semreg.AssetID) {
+				t.Helper()
+				held := snapshots()
+				if here, there := hostResourceState(held["hub "+string(at)], hostMoveOneMeter), hostResourceState(held["hub "+string(notAt)], hostMoveOneMeter); here != semreg.ResourceCurrent || there == semreg.ResourceCurrent {
+					t.Errorf("%s: in the hub the meter is %q at %s and %q at %s", what, here, at, there, notAt)
+				}
+				if current := hostResourceState(held["host"], hostMoveOneMeter) == semreg.ResourceCurrent; current != (at == hostMoveFirstHome) {
+					t.Errorf("%s: in the host the meter is current=%v", what, current)
+				}
+			}
+			meter := func(home semreg.AssetID) portalconfig.OperatorRecord {
+				return hostShellAnchor(home, hostMoveOneMeter, "resource.meter", "synthetic-moving-one")
+			}
+			operators.apply(hostShellSection("1", meter(from)))
+			require("start", from, to)
+			before := snapshots()
+			native := oprEvidence("oprtest.native-unobserved")
+			operators.apply(hostShellSection("2", meter(to), portalconfig.OperatorRecord{Form: portalconfig.OperatorFormIdentityLink, Home: string(from),
+				ResourceID: string(hostMoveOneMeter), BasisClass: string(semreg.RelationConfiguration), Native: &native}))
+			operators.retry()
+			require("waiting move", from, to)
+			if after := snapshots(); !reflect.DeepEqual(after, before) {
+				t.Errorf("the waiting move changed a home: %+v, was %+v", after, before)
+			}
+			for _, home := range homes {
+				if outcome := operators.outcomes[home]; outcome.status != portalconfig.OperatorRecordWaiting || outcome.reason != portalOperatorNativeUnobserved {
+					t.Errorf("the outcome of %s is %+v", home, outcome)
+				}
+			}
+			operators.apply(hostShellSection("3", meter(to)))
+			require("move without the link", to, from)
+		})
+	}
+}
+
+// A home whose startup set still waits receives a meter in a replacement, while
+// the home that gives the meter up waits too. The startup watcher does not publish
+// the receiving home by itself.
+func TestHostPublicationStartupRetryDoesNotSplitAMove(t *testing.T) {
+	_, publisher, publication := openOperatorHost(t, t.TempDir(), nil, hostMoveFirstHome, hostMoveLastHome)
+	native := oprEvidence("oprtest.native-unobserved")
+	link := func(home semreg.AssetID) portalconfig.OperatorRecord {
+		return portalconfig.OperatorRecord{Form: portalconfig.OperatorFormIdentityLink, Home: string(home), ResourceID: string(hostMoveOneMeter), BasisClass: string(semreg.RelationConfiguration), Native: &native}
+	}
+	if err := publisher.Compose(portalOperatorAssetRecords(hostShellSection("1", append(hostMoveRecords("", hostMoveOneMeter), link(hostMoveFirstHome))...))); err != nil {
+		t.Fatal(err)
+	}
+	operators := &portalOperatorRecords{publisher: publisher, desired: map[semreg.AssetID]operatorAssetRecords{
+		hostMoveLastHome: {Asset: hostMoveLastHome},
+	}, outcomes: map[semreg.AssetID]portalOperatorOutcome{}}
+	operators.apply(hostShellSection("2", append(hostMoveRecords(hostMoveOneMeter, ""), link(hostMoveLastHome))...))
+	if err := publisher.Retry(); err != nil {
+		t.Fatal(err)
+	}
+	requireHubMove(t, publication.hub, "startup retry", "", hostMoveOneMeter)
+	if pending := publisher.Pending(); !reflect.DeepEqual(pending, []semreg.AssetID{hostMoveFirstHome}) {
+		t.Fatalf("pending=%v", pending)
+	}
+	operators.apply(hostShellSection("3", hostMoveRecords(hostMoveOneMeter, "")...))
+	requireHubMove(t, publication.hub, "move without the link", hostMoveOneMeter, "")
+	if pending := publisher.Pending(); len(pending) != 0 {
+		t.Fatalf("pending=%v after the move", pending)
+	}
+}
+
+// The second hub commit of a move fails after the host accepted both homes and the
+// hub committed the first. Both stores return to the original placement: at once
+// after a single failure, and otherwise once the hub accepts records again. The
+// host does not follow the hub's partial state meanwhile, also not over a restart.
+func TestHostPublicationFailedSecondHubCommitReturnsBothHomes(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		first, last           semreg.ResourceID
+		movedFirst, movedLast semreg.ResourceID
+	}{
+		{"to the home that sorts last", hostMoveOneMeter, "", "", hostMoveOneMeter},
+		{"to the home that sorts first", "", hostMoveOneMeter, hostMoveOneMeter, ""},
+		{"exchange", hostMoveOneMeter, hostMoveOtherMeter, hostMoveOtherMeter, hostMoveOneMeter},
+	} {
+		for _, lasting := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/lasting=%v", tc.name, lasting), func(t *testing.T) {
+				t.Parallel()
+				ctx, dir := context.Background(), t.TempDir()
+				homes := []semreg.AssetID{hostMoveFirstHome, hostMoveLastHome}
+				site, publisher, publication := openOperatorHost(t, dir, nil, homes...)
+				if err := publisher.bindHost(publication); err != nil {
+					t.Fatal(err)
+				}
+				section := func(first, last semreg.ResourceID) map[semreg.AssetID]operatorAssetRecords {
+					sets := map[semreg.AssetID]operatorAssetRecords{}
+					for _, home := range homes {
+						sets[home] = operatorAssetRecords{Asset: home, Audit: portalOperatorAudit(home, nil)}
+					}
+					for _, set := range portalOperatorAssetRecords(hostShellSection("1", hostMoveRecords(first, last)...)) {
+						sets[set.Asset] = set
+					}
+					return sets
+				}
+				if held, err := publisher.moveRecords(section(tc.first, tc.last)); err != nil || len(held) != 0 {
+					t.Fatalf("held=%v err=%v", held, err)
+				}
+				for home, set := range section(tc.first, tc.last) {
+					if err := publisher.Set(home, set.Records, set.Audit); err != nil {
+						t.Fatal(err)
+					}
+				}
+				current := func(snapshot semreg.Snapshot) semreg.ResourceID {
+					for _, id := range []semreg.ResourceID{hostMoveOneMeter, hostMoveOtherMeter} {
+						if hostResourceState(snapshot, id) == semreg.ResourceCurrent {
+							return id
+						}
+					}
+					return ""
+				}
+				placed := func() (hub, host [2]semreg.ResourceID) {
+					for i, home := range homes {
+						view, err := publication.hub.Inspect(home)
+						if err != nil {
+							t.Error(err)
+						}
+						hub[i], host[i] = current(view.Snapshot), current(hostHomeSnapshot(t, ctx, site, home))
+					}
+					return hub, host
+				}
+				original, moved := [2]semreg.ResourceID{tc.first, tc.last}, [2]semreg.ResourceID{tc.movedFirst, tc.movedLast}
+				// The provider's clock gives the second home's batch no time, so the hub
+				// refuses it.
+				var broken atomic.Bool
+				broken.Store(true)
+				refused, now := 0, publisher.now
+				publisher.mu.Lock()
+				publisher.now = func() (semreg.TimePoint, semreg.MonotonicPoint) {
+					wall, mono := now()
+					if !broken.Load() {
+						return wall, mono
+					}
+					hub, host := placed()
+					if refused == 0 && (hub == original || hub == moved || host != moved) {
+						return wall, mono
+					}
+					refused++
+					if !lasting {
+						broken.Store(false)
+					}
+					return semreg.TimePoint{}, mono
+				}
+				publisher.mu.Unlock()
+				held, err := publisher.moveRecords(section(tc.movedFirst, tc.movedLast))
+				if err == nil || len(held) != 2 {
+					t.Fatalf("held=%v err=%v", held, err)
+				}
+				publisher.mu.Lock()
+				attempts := refused
+				publisher.mu.Unlock()
+				if attempts == 0 {
+					t.Fatal("the hub did not refuse the second home; the case proves nothing")
+				}
+				if _, host := placed(); host != original {
+					t.Fatalf("after the failure the host has %v, want %v", host, original)
+				}
+				if lasting {
+					if hub, _ := placed(); hub == original {
+						t.Fatal("the hub could return; the case proves nothing")
+					}
+					// Nothing else changes a home that still has to return.
+					if held, _ := publisher.moveRecords(section(tc.movedFirst, tc.movedLast)); len(held) != 2 {
+						t.Errorf("a move over a home that has to return holds %v", held)
+					}
+					for home, set := range section(tc.movedFirst, tc.movedLast) {
+						if err := publisher.Set(home, set.Records, set.Audit); !errors.Is(err, errOperatorHostUnsettled) {
+							t.Errorf("a set of %s, which has to return: %v", home, err)
+						}
+					}
+					broken.Store(false)
+					select {
+					case <-publisher.settled:
+					case <-time.After(10 * time.Second):
+						t.Fatal("the homes did not return")
+					}
+				}
+				requireHostMove(t, site, publication.hub, "returned homes", tc.first, tc.last)
+
+				// The files as they are now are those of an interrupted process.
+				if err := site.Close(ctx); err != nil {
+					t.Fatal(err)
+				}
+				site = openOperatorSite(t, ctx, dir, nil, homes...)
+				if _, host := placed(); host != original {
+					t.Fatalf("after a restart the host has %v, want %v", host, original)
+				}
+			})
+		}
+	}
+}
+
 // A move that waits for a driver's binding completes in both homes once the
 // driver publishes it, without another replacement.
 func TestHostPublicationWaitingMoveCompletesAfterTheDriverPublishes(t *testing.T) {
@@ -1510,6 +1736,50 @@ func TestHostPublicationClearsTheSourceOfAnEarlierIdentity(t *testing.T) {
 	}
 	if err := recovered.runtimeStateMgr.Stop(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+
+	// A note that cannot be read names no source. The start finds the earlier one in
+	// the host's recovery, and names it before it withdraws the sample.
+	for what, content := range map[string]string{"no JSON": "{", "no grant": `[{"Source":"","Assets":null}]`} {
+		malformed := t.TempDir()
+		if err := os.CopyFS(malformed, os.DirFS(interrupted)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(malformed, hostPublicationNote), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		reached := false
+		next := startHostPublicationShellAs(t, filepath.Join(malformed, "runtime_state.json"), root, otherGUID, endpoint, func(shell *gatewayProcessShell) {
+			previous := gatewayProcessShellStepObserver
+			t.Cleanup(func() { gatewayProcessShellStepObserver = previous })
+			gatewayProcessShellStepObserver = func(step string) {
+				if step != "acquire:host publications" {
+					return
+				}
+				gatewayProcessShellStepObserver, reached = previous, true
+				if held := hostHomeSnapshot(t, context.Background(), shell.semregHost.site, heating.asset); len(held.Facts) != 1 || !hostSourceIsCurrent(held, earlier) {
+					t.Errorf("%s: the host recovered no sample; the case proves nothing: %+v", what, held.Sources)
+				}
+				if noted, err := readHostPublicationNote(malformed); err != nil || !slices.Contains(grantedHomes(noted, earlier), heating.asset) {
+					t.Errorf("%s: before the cleanup the note has %+v, err=%v", what, noted, err)
+				}
+			}
+		})
+		if !reached {
+			t.Fatalf("%s: the cleanup was not reached; the case proves nothing", what)
+		}
+		if held := hostHomeSnapshot(t, context.Background(), next.semregHost.site, heating.asset); len(held.Facts) != 0 || hostSourceIsCurrent(held, earlier) {
+			t.Errorf("%s: the earlier source is still live: facts=%+v sources=%+v", what, held.Facts, held.Sources)
+		}
+		if noted, err := readHostPublicationNote(malformed); err != nil || len(grantedHomes(noted, earlier)) != 0 || len(grantedHomes(noted, next.heatingPublication.source)) != 1 {
+			t.Errorf("%s: after the cleanup the note has %+v, err=%v", what, noted, err)
+		}
+		if err := next.runShutdown(nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := next.runtimeStateMgr.Stop(context.Background()); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	restarted := startHostPublicationShellAs(t, filepath.Join(interrupted, "runtime_state.json"), root, otherGUID, endpoint)
@@ -2113,6 +2383,26 @@ func TestHostPublicationReadsTheNoteUnderTheLock(t *testing.T) {
 	}
 	if got := state(); got != semreg.ResourceWithdrawn {
 		t.Fatalf("the record of the ended process is %q", got)
+	}
+}
+
+// When neither the note nor the host's recovery can be read, no host opens and the
+// note stays as it is. Here another process holds the recovery.
+func TestHostPublicationWithoutKnownSourcesOpensNoHost(t *testing.T) {
+	ctx, dir := context.Background(), t.TempDir()
+	openOperatorSite(t, ctx, dir, nil, hostMoveFirstHome)
+	path := filepath.Join(dir, hostPublicationNote)
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opened, _, err := openNotedGatewayHost(ctx, dir, nil, func(grants []host.HostPublicationGrant) (*gatewayHost, error) {
+		return openGatewayHostWithRestore(ctx, filepath.Join(dir, "runtime_state.json"), nil, grants, nil)
+	})
+	if err == nil || opened != nil {
+		t.Errorf("opened=%v err=%v", opened, err)
+	}
+	if content, err := os.ReadFile(path); err != nil || string(content) != "{" {
+		t.Errorf("the note is %q, err=%v", content, err)
 	}
 }
 

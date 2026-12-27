@@ -54,6 +54,9 @@ type gatewayHost struct {
 	site         *host.Site
 	stateDir     string
 	declarations *declaredInstanceSnapshots
+	// recovered names the host-owned sources whose records the closed host would
+	// recover. It starts no instance.
+	recovered func(context.Context) ([]host.HostPublicationGrant, error)
 }
 
 // transportMetricsSource is a driver factory that renders the transport event
@@ -318,6 +321,65 @@ func readHostPublicationNote(stateDir string) ([]host.HostPublicationGrant, erro
 	if err := json.Unmarshal(data, &held); err != nil {
 		return nil, fmt.Errorf("%s: %w", hostPublicationNote, err)
 	}
+	// The host does not open with an invalid grant.
+	named := map[semreg.SourceID]bool{}
+	for _, grant := range held {
+		homes := slices.Clone(grant.Assets)
+		slices.Sort(homes)
+		if named[grant.Source] || !hostOwnedSource(grant.Source) || len(homes) == 0 || len(slices.Compact(homes)) != len(grant.Assets) ||
+			slices.ContainsFunc(grant.Assets, func(home semreg.AssetID) bool { return home.Validate() != nil || home == installationHome }) {
+			return nil, fmt.Errorf("%s: the entry of source %q is not a publication grant", hostPublicationNote, grant.Source)
+		}
+		named[grant.Source] = true
+	}
+	return held, nil
+}
+
+// hostOwnedSource reports whether the host lets the gateway publish under the
+// source. The others are the host's own: the installation and the instances with
+// their observations.
+func hostOwnedSource(source semreg.SourceID) bool {
+	return source.Validate() == nil && source != "source:installation" &&
+		!strings.HasPrefix(string(source), "source:instance:") && !strings.HasPrefix(string(source), "source:observation:")
+}
+
+// recoveredHostPublications reads from the host's own recovery which host-owned
+// sources are current, and in which homes. The host calls its restore hook after
+// it recovered its records and before it starts an instance. The context ends
+// there, so this start opens nothing.
+func recoveredHostPublications(ctx context.Context, cfg host.Config, factories []driver.Factory) ([]host.HostPublicationGrant, error) {
+	startCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	var site *host.Site
+	var held []host.HostPublicationGrant
+	readErr := errors.New("the host did not recover its records")
+	cfg.RestoreBeforeStart = func(ctx context.Context) ([]life.Ref, error) {
+		defer stop()
+		filter := driver.Filter{}
+		cut, err := site.Tree().SemanticInput(filter).Capture(ctx, filter)
+		if readErr = err; err != nil {
+			return nil, err
+		}
+		for _, snapshot := range cut.Snapshots {
+			for _, source := range snapshot.Sources {
+				if snapshot.AssetID != installationHome && source.State == semreg.SourceCurrent && hostOwnedSource(source.SourceID) {
+					held = withEarlierGrants(held, []host.HostPublicationGrant{{Source: source.SourceID, Assets: []semreg.AssetID{snapshot.AssetID}}})
+				}
+			}
+		}
+		return nil, nil
+	}
+	site, err := host.Open(ctx, cfg, factories...)
+	if err != nil {
+		return nil, err
+	}
+	startErr := site.Start(startCtx)
+	if err := site.Close(ctx); err != nil {
+		return nil, err
+	}
+	if readErr != nil {
+		return nil, errors.Join(readErr, startErr)
+	}
 	return held, nil
 }
 
@@ -347,22 +409,31 @@ func writeHostPublicationNote(stateDir string, held []host.HostPublicationGrant)
 // openNotedGatewayHost opens the host with the grants of this start and those of
 // the note. The opened host holds the lock of the state directory, or it cannot
 // start. Another process can have changed the note before the lock was taken, so
-// the note is read again afterwards and a changed one opens the host again. It
-// returns the note that the grants cover, and writes nothing.
+// the note is read again afterwards and a changed one opens the host again. A note
+// that cannot be read names nothing, so the host's own recovery names the sources
+// and homes instead. When that fails too, no host opens, because it could serve a
+// record that nothing can withdraw. It returns what the grants cover beside those
+// of this start, and leaves the note as it is.
 func openNotedGatewayHost(ctx context.Context, stateDir string, granted []host.HostPublicationGrant, open func([]host.HostPublicationGrant) (*gatewayHost, error)) (*gatewayHost, []host.HostPublicationGrant, error) {
 	noted, err := readHostPublicationNote(stateDir)
 	logHostPublication(err)
+	recovered := false
 	for {
 		opened, err := open(withEarlierGrants(granted, noted))
 		if err != nil || opened == nil {
 			return opened, noted, err
 		}
-		now, err := readHostPublicationNote(stateDir)
-		if err != nil || reflect.DeepEqual(now, noted) {
+		now, noteErr := readHostPublicationNote(stateDir)
+		if noteErr != nil && recovered || noteErr == nil && reflect.DeepEqual(now, noted) {
 			return opened, noted, nil
 		}
 		if err := opened.Close(ctx); err != nil {
 			return nil, noted, err
+		}
+		if recovered = noteErr != nil; recovered {
+			if now, err = opened.recovered(ctx); err != nil {
+				return nil, noted, fmt.Errorf("semreg host: the sources to withdraw are unknown: %w", errors.Join(noteErr, err))
+			}
 		}
 		noted = now
 	}
@@ -423,7 +494,9 @@ func openGatewayHostWithRestore(ctx context.Context, statePath string, instances
 	if err != nil {
 		return nil, err
 	}
-	opened := &gatewayHost{site: site, stateDir: cfg.StateDir}
+	opened := &gatewayHost{site: site, stateDir: cfg.StateDir, recovered: func(ctx context.Context) ([]host.HostPublicationGrant, error) {
+		return recoveredHostPublications(ctx, cfg, factories)
+	}}
 	refs := make(map[runtimecontrol.DriverID]life.Ref)
 	withheld := make(map[life.Ref]bool)
 	addressUnset := make(map[life.Ref]bool)
