@@ -1,13 +1,11 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log"
 	"slices"
-	"strings"
 
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
@@ -15,6 +13,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
+	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
@@ -119,59 +118,19 @@ type driverPageDescriber interface {
 
 // driverPage is the Portal page of one hosted instance. owner is nil while
 // nothing is published; epoch and generation name the instance generation that
-// was last handled. rank is the place of the instance among those that show a
-// value of one resource context.
+// was last handled. rank is the place of the instance in the configuration, in
+// which the instances of the options come before the declared ones.
+// contributor, when set, replaces the contributor the driver names.
 type driverPage struct {
-	describer  driverPageDescriber
-	kind       driver.DriverKind
-	key        driver.InstanceKey
-	rank       int
-	owner      *contributionv1.DriverGeneration
-	epoch      life.SourceEpoch
-	generation life.DriverGeneration
-}
-
-// driverPageRanks orders the configured instances: the order of the
-// configuration, in which the instances of the options come before the declared
-// ones. An instance whose key extends another one's by a label stands directly
-// behind that instance.
-func driverPageRanks(configured []life.Ref) map[life.Ref]int {
-	base := func(position int) (int, int) {
-		best, length := position, len(configured[position].Instance)
-		for i, other := range configured {
-			if len(other.Instance) < length && strings.HasPrefix(string(configured[position].Instance), string(other.Instance)+".") {
-				best, length = i, len(other.Instance)
-			}
-		}
-		return best, length
-	}
-	family := map[driver.InstanceKey]int{}
-	for i := range configured {
-		at, _ := base(i)
-		key := configured[at].Instance
-		if first, ok := family[key]; !ok || i < first {
-			family[key] = i
-		}
-	}
-	ordered := make([]int, len(configured))
-	for i := range ordered {
-		ordered[i] = i
-	}
-	slices.SortStableFunc(ordered, func(a, b int) int {
-		left, leftLength := base(a)
-		right, rightLength := base(b)
-		return cmp.Or(
-			cmp.Compare(family[configured[left].Instance], family[configured[right].Instance]),
-			// The unlabelled instance has its own length as its base's; its
-			// labelled siblings keep the configured order.
-			cmp.Compare(min(len(configured[a].Instance)-leftLength, 1), min(len(configured[b].Instance)-rightLength, 1)),
-			cmp.Compare(a, b))
-	})
-	ranks := make(map[life.Ref]int, len(configured))
-	for rank, position := range ordered {
-		ranks[configured[position]] = rank
-	}
-	return ranks
+	describer driverPageDescriber
+	kind      driver.DriverKind
+	key       driver.InstanceKey
+	rank      int
+	// contributor is set where an instance of another driver has the same key.
+	contributor string
+	owner       *contributionv1.DriverGeneration
+	epoch       life.SourceEpoch
+	generation  life.DriverGeneration
 }
 
 // followDriverPages publishes the page description of every running instance
@@ -182,15 +141,27 @@ func (opened *gatewayHost) followDriverPages(ctx context.Context, contributions 
 	done := make(chan struct{})
 	pages := map[life.InstanceID]*driverPage{}
 	if contributions != nil {
-		ranks := driverPageRanks(opened.configured)
 		for _, instance := range opened.site.Runtime().Plan().Instances {
 			for _, factory := range factories {
 				describer, ok := factory.(driverPageDescriber)
 				if ok && slices.Contains(factory.Descriptor().Kinds, instance.Ref.Driver) {
-					pages[instance.Ref.ID()] = &driverPage{describer: describer, kind: instance.Ref.Driver, key: instance.Ref.Instance, rank: ranks[instance.Ref]}
+					pages[instance.Ref.ID()] = &driverPage{describer: describer, kind: instance.Ref.Driver, key: instance.Ref.Instance, rank: slices.Index(opened.configured, instance.Ref)}
 					break
 				}
 			}
+		}
+	}
+	// The description names its instance key as the contributor, and the
+	// registry holds one generation per contributor. The drivers choose their
+	// keys apart from each other, so a later instance of a used key contributes
+	// under its whole reference.
+	keys := map[driver.InstanceKey]bool{}
+	for _, ref := range opened.configured {
+		if page := pages[ref.ID()]; page != nil {
+			if keys[page.key] {
+				page.contributor = string(ref.ID())
+			}
+			keys[page.key] = true
 		}
 	}
 	if len(pages) == 0 {
@@ -263,11 +234,14 @@ func publishDriverPage(surface gatewayPortalSurface, page *driverPage, published
 	if err != nil {
 		return contributionv1.DriverGeneration{}, err
 	}
+	if page.contributor != "" {
+		manifest.Contributor.DriverID = page.contributor
+	}
 	id := manifest.Contributor.DriverID
 	owner := contributionv1.DriverGeneration{DriverID: id, Generation: max(published[id]+1, uint64(page.generation))}
 	published[id] = owner.Generation
 	// A catalog read that sees the manifest also sees its instance.
-	surface.contributions.rememberDriverPage(id, driverPageInstance{ref: life.Ref{Driver: page.kind, Instance: page.key}, rank: page.rank})
+	surface.contributions.rememberDriverPage(id, driverPageInstance{ref: life.Ref{Driver: page.kind, Instance: page.key}, rank: page.rank, epoch: semreg.SourceEpochID(page.epoch)})
 	return owner, surface.Publish(owner, []contributionv1.Manifest{manifest})
 }
 

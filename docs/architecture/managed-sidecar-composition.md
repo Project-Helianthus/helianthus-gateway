@@ -792,13 +792,16 @@ it (`PortalContribution`, by instance key). The gateway holds no page
 description and no member list of its own. It follows the pages the way it
 follows the page of the eBUS driver: the page of an instance is published while
 the instance is running or degraded, withdrawn when it is not, and published
-again with a later Portal generation. The contributor is the instance. A driver
+again with a later Portal generation. The contributor is the instance; where
+instances of two drivers have the same key, each one configured after the first
+contributes under its driver and key together. A driver
 that gives no description, or a description that the Portal contract refuses,
 leaves that instance without a page; the gateway logs the instance and the
 reason, and the other pages and the instance itself stay as they are.
 
 A photovoltaic, battery or charger page shows one value of the instance's own
-publication. The catalog holds one row for each resource context (`inverter`,
+publication, also where several instances name one configured asset. The catalog
+holds one row for each resource context (`inverter`,
 `pack`, `evse`). When several instances show the same one, the row is that of the
 instance configured first, an unlabelled instance stands before its labelled
 siblings, and every other instance is logged with `resource_context_held`. The

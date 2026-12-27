@@ -7,6 +7,7 @@ import (
 	"log"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
+	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
@@ -36,6 +38,14 @@ type gatewayPortalCatalogContributions struct {
 type driverPageInstance struct {
 	ref  life.Ref
 	rank int
+	// epoch is the source epoch the instance publishes in.
+	epoch semreg.SourceEpochID
+}
+
+// unlabelledSiblingOf reports that other's key extends this instance's key by a
+// label.
+func (i driverPageInstance) unlabelledSiblingOf(other driverPageInstance) bool {
+	return i.ref.Driver == other.ref.Driver && strings.HasPrefix(string(other.ref.Instance), string(i.ref.Instance)+".")
 }
 
 // driverPanel is one admitted driver page that shows a value of its instance.

@@ -799,6 +799,7 @@ func (s *gatewayPortalCatalogSource) CaptureDiagnostics(now func() time.Time) ([
 	attribution := s.attribution()
 	// A panel is the page of one instance, so its row comes from the asset of
 	// that instance and from no other publisher of the pack.
+	var rows []portalPanelRow
 	for _, panel := range s.contributions.driverPanels() {
 		descriptor := panel.descriptor
 		currents, err := hostSemanticCurrents(context.Background(), graphTree, descriptor.Requires.Packs[0], now,
@@ -810,9 +811,15 @@ func (s *gatewayPortalCatalogSource) CaptureDiagnostics(now func() time.Time) ([
 			return out.resources, out.fields, out.diagnostics, err
 		}
 		for _, current := range currents {
-			out.add(attribution, descriptor, current.Snapshot, current.Evaluation, current.Selections, current.Projection)
+			resource, reason := portalSnapshotResource(attribution.publishedIn(panel.instance.epoch), descriptor, current.Snapshot, current.Evaluation, current.Selections, current.Projection)
+			if reason != "" {
+				out.drop(descriptor, current.Snapshot.AssetID, reason)
+				continue
+			}
+			rows = append(rows, portalPanelRow{panel: panel, resource: resource})
 		}
 	}
+	out.addPanelRows(rows)
 	return out.resources, out.fields, out.diagnostics, nil
 }
 
@@ -880,6 +887,15 @@ type portalAttribution struct {
 	// and is attributed to the descriptor the publication contributes; a
 	// contributor admitted under the same driver is still a contributor.
 	owner semreg.SourceID
+	// epoch is the source epoch of the instance whose page asks. An asset that
+	// several instances name holds a path of each of them.
+	epoch semreg.SourceEpochID
+}
+
+// publishedIn names the source epoch of the instance behind the descriptor.
+func (a portalAttribution) publishedIn(epoch semreg.SourceEpochID) portalAttribution {
+	a.epoch = epoch
+	return a
 }
 
 // ownedBy names the owner's source of the publication a snapshot was read
@@ -901,11 +917,33 @@ func (c *portalCapture) add(attribution portalAttribution, descriptor contributi
 		c.drop(descriptor, snapshot.AssetID, reason)
 		return
 	}
-	if slices.ContainsFunc(c.resources, func(held catalogv1.Resource) bool { return held.ID == resource.ID }) {
-		c.drop(descriptor, snapshot.AssetID, portalDropResourceHeld)
-		return
-	}
 	c.resources = append(c.resources, resource)
+}
+
+// portalPanelRow is the row one driver page can show.
+type portalPanelRow struct {
+	panel    driverPanel
+	resource catalogv1.Resource
+}
+
+// addPanelRows keeps one row of each resource context: that of the instance
+// configured first among those that have one, or of its unlabelled instance
+// where that one has a row too. rows are in configured order.
+func (c *portalCapture) addPanelRows(rows []portalPanelRow) {
+	kept := map[string]int{}
+	for i, row := range rows {
+		at, held := kept[row.resource.ID]
+		if !held || row.panel.instance.unlabelledSiblingOf(rows[at].panel.instance) {
+			kept[row.resource.ID] = i
+		}
+	}
+	for i, row := range rows {
+		if kept[row.resource.ID] == i {
+			c.resources = append(c.resources, row.resource)
+			continue
+		}
+		c.drop(row.panel.descriptor, semreg.AssetID(row.resource.Source.AssetID), portalDropResourceHeld)
+	}
 }
 
 func (c *portalCapture) drop(descriptor contributionv1.Manifest, asset semreg.AssetID, reason string) {
@@ -1102,6 +1140,16 @@ func portalSourcePath(snapshot semreg.Snapshot, source semreg.SourceID, service 
 // is attributed to its own driver's admitted descriptor.
 func (a portalAttribution) choose(descriptor contributionv1.Manifest, resourceID string, snapshot semreg.Snapshot, paths []portalPath) (portalPath, portalContributor, string) {
 	owner := portalContributor{driver: descriptor.Contributor.DriverID, manifest: descriptor.ManifestID, version: descriptor.ManifestVersion}
+	if a.epoch != "" {
+		own := slices.DeleteFunc(slices.Clone(paths), func(path portalPath) bool { return path.capability.SourceEpochID != a.epoch })
+		switch len(own) {
+		case 0:
+			return portalPath{}, portalContributor{}, portalDropCapabilityUnbound
+		case 1:
+			return own[0], owner, ""
+		}
+		return portalPath{}, portalContributor{}, portalDropCapabilityAmbiguous
+	}
 	if a.drivers == nil || a.owner == "" {
 		// Without driver resolution or the owner's source only a
 		// single-source asset can be attributed: its one source is the

@@ -369,12 +369,22 @@ func followedChargers(t *testing.T, pages map[driver.InstanceKey]describedPage, 
 	t.Helper()
 	drivers := &scriptedDrivers{}
 	bindings := scriptedBindings(t, drivers, ids...)
+	return followedPages(t, bindings.host, describingDrivers{drivers, pages})
+}
+
+// followedPages follows the pages of a started host.
+func followedPages(t *testing.T, host *gatewayHost, factories ...driver.Factory) (*gatewayPortalCatalogContributions, func()) {
+	t.Helper()
 	contributions, err := newGatewayPortalCatalogContributions()
 	if err != nil {
 		t.Fatal(err)
 	}
+	contributions.bindInstanceAssets(configuredInstanceAssets(nil))
+	if host.declarations != nil {
+		contributions.bindInstanceAssets(host.declarations.assets)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	followed := bindings.host.followDriverPages(ctx, contributions, []driver.Factory{describingDrivers{drivers, pages}})
+	followed := host.followDriverPages(ctx, contributions, factories)
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
@@ -449,17 +459,22 @@ func TestInstanceWithoutAnAdmittedPageLeavesTheOthers(t *testing.T) {
 func TestPortalRowOfASharedResourceContext(t *testing.T) {
 	const east, west = managedChargerID + ".east", managedChargerID + ".west"
 	const longer, shorter = managedChargerID + ".northfield", managedChargerID + ".s"
+	const roof = runtimecontrol.DriverID("roof.charger")
 	page := recordedDriverPageDocument(t, managedChargerID)
 	for name, tc := range map[string]struct {
-		configured   []runtimecontrol.DriverID
-		row, dropped runtimecontrol.DriverID
-		// silent is configured and has no page.
-		silent runtimecontrol.DriverID
+		configured []runtimecontrol.DriverID
+		row        runtimecontrol.DriverID
+		dropped    []runtimecontrol.DriverID
+		// silent are configured and have no page.
+		silent []runtimecontrol.DriverID
 	}{
-		"first configured":           {[]runtimecontrol.DriverID{west, east}, west, east, ""},
-		"other order":                {[]runtimecontrol.DriverID{east, west}, east, west, ""},
-		"unlabelled before labelled": {[]runtimecontrol.DriverID{east, managedChargerID}, managedChargerID, east, ""},
-		"labelled keep their order":  {[]runtimecontrol.DriverID{managedChargerID, longer, shorter}, longer, shorter, managedChargerID},
+		"first configured":           {configured: []runtimecontrol.DriverID{west, east}, row: west, dropped: []runtimecontrol.DriverID{east}},
+		"other order":                {configured: []runtimecontrol.DriverID{east, west}, row: east, dropped: []runtimecontrol.DriverID{west}},
+		"unlabelled before labelled": {configured: []runtimecontrol.DriverID{east, managedChargerID}, row: managedChargerID, dropped: []runtimecontrol.DriverID{east}},
+		"labelled keep their order": {configured: []runtimecontrol.DriverID{managedChargerID, longer, shorter}, row: longer,
+			dropped: []runtimecontrol.DriverID{shorter}, silent: []runtimecontrol.DriverID{managedChargerID}},
+		"a sibling without a row lends no place": {configured: []runtimecontrol.DriverID{east, roof, managedChargerID, west}, row: roof,
+			dropped: []runtimecontrol.DriverID{west}, silent: []runtimecontrol.DriverID{east, managedChargerID}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			logged := capturePageLog(t)
@@ -467,8 +482,8 @@ func TestPortalRowOfASharedResourceContext(t *testing.T) {
 			for _, id := range tc.configured {
 				pages[driver.InstanceKey(id)] = describedPage{document: contributedBy(t, page, id)}
 			}
-			if tc.silent != "" {
-				pages[driver.InstanceKey(tc.silent)] = describedPage{err: errors.New("this instance has no Portal description")}
+			for _, id := range tc.silent {
+				pages[driver.InstanceKey(id)] = describedPage{err: errors.New("this instance has no Portal description")}
 			}
 			contributions, stop := followedChargers(t, pages, tc.configured...)
 			source := newGatewayPortalCatalogSource(contributions).(*gatewayPortalCatalogSource)
@@ -477,8 +492,15 @@ func TestPortalRowOfASharedResourceContext(t *testing.T) {
 				var diagnostics []gatewayPortalCatalogDiagnostic
 				var err error
 				rows, _, diagnostics, err = source.CaptureDiagnostics(time.Now)
-				return err == nil && len(rows) == 1 && len(diagnostics) == 1 &&
-					diagnostics[0].DriverID == string(tc.dropped) && diagnostics[0].Reason == portalDropResourceHeld
+				var dropped []runtimecontrol.DriverID
+				for _, diagnostic := range diagnostics {
+					if diagnostic.Reason != portalDropResourceHeld {
+						return false
+					}
+					dropped = append(dropped, runtimecontrol.DriverID(diagnostic.DriverID))
+				}
+				return err == nil && len(rows) == 1 && slices.Equal(dropped, tc.dropped) &&
+					len(contributions.snapshot().Accepted) == len(tc.configured)-len(tc.silent)
 			})
 			if rows[0].ContributionDriverID != string(tc.row) || rows[0].Source.AssetID != string(managedInstanceAsset(tc.row)) {
 				t.Fatalf("row of %s on %s", rows[0].ContributionDriverID, rows[0].Source.AssetID)
@@ -487,10 +509,10 @@ func TestPortalRowOfASharedResourceContext(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if catalog, err := composer.Catalog(); err != nil || len(catalog.Resources) != 1 || len(catalog.Descriptors) != 2 {
+			if catalog, err := composer.Catalog(); err != nil || len(catalog.Resources) != 1 || len(catalog.Descriptors) != len(tc.configured)-len(tc.silent) {
 				t.Fatalf("catalog = %+v, %v", catalog, err)
 			}
-			if !strings.Contains(logged.String(), portalDropResourceHeld) || !strings.Contains(logged.String(), string(tc.dropped)) {
+			if !strings.Contains(logged.String(), portalDropResourceHeld) || !strings.Contains(logged.String(), string(tc.dropped[0])) {
 				t.Fatalf("log:\n%s", logged.String())
 			}
 			stop()
@@ -498,5 +520,104 @@ func TestPortalRowOfASharedResourceContext(t *testing.T) {
 				t.Fatalf("after the pages are withdrawn: rows=%+v diagnostics=%+v err=%v", rows, diagnostics, err)
 			}
 		})
+	}
+}
+
+// TestPortalRowOfInstancesThatShareAnAsset: instances that name one configured
+// asset are separate sources of it. Each page reads the path of its own
+// instance, so the row of the first one stays.
+func TestPortalRowOfInstancesThatShareAnAsset(t *testing.T) {
+	const east, west = managedChargerID + ".east", managedChargerID + ".west"
+	const asset = "asset:charger:shared"
+	page := recordedDriverPageDocument(t, managedChargerID)
+	drivers := &scriptedDrivers{}
+	var records []gatewayHostInstance
+	pages := map[driver.InstanceKey]describedPage{}
+	for _, id := range []runtimecontrol.DriverID{west, east} {
+		records = append(records, gatewayHostInstance{Kind: managedHostKind(), Instance: string(id), Enabled: true, statusID: id, asset: asset})
+		pages[driver.InstanceKey(id)] = describedPage{document: contributedBy(t, page, id)}
+	}
+	bindings := scriptedRecordBindings(t, drivers, records)
+	contributions, _ := followedPages(t, bindings.host, describingDrivers{drivers, pages})
+	source := newGatewayPortalCatalogSource(contributions).(*gatewayPortalCatalogSource)
+	var rows []catalogv1.Resource
+	var diagnostics []gatewayPortalCatalogDiagnostic
+	var err error
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		rows, _, diagnostics, err = source.CaptureDiagnostics(time.Now)
+		if err == nil && len(rows) == 1 && len(diagnostics) == 1 && diagnostics[0].Reason == portalDropResourceHeld {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("rows=%+v diagnostics=%+v err=%v", rows, diagnostics, err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if rows[0].ContributionDriverID != string(west) || rows[0].Source.AssetID != asset || diagnostics[0].DriverID != string(east) {
+		t.Fatalf("row of %s on %s, held back %s", rows[0].ContributionDriverID, rows[0].Source.AssetID, diagnostics[0].DriverID)
+	}
+	var snapshot semreg.Snapshot
+	if err := json.Unmarshal(rows[0].Source.Snapshot, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if portalCurrentSources(snapshot) != 2 {
+		t.Fatalf("the asset holds %d sources", portalCurrentSources(snapshot))
+	}
+	status, err := bindings.host.site.Snapshot(hostInstanceRef(records[0]))
+	if err != nil || rows[0].Source.SourceEpoch != string(status.Epoch) {
+		t.Fatalf("row of epoch %s, instance %s, %v", rows[0].Source.SourceEpoch, status.Epoch, err)
+	}
+}
+
+// secondKindDrivers is the scripted driver under another driver kind.
+type secondKindDrivers struct{ describingDrivers }
+
+const secondDriverKind = driver.DriverKind("test.second")
+
+func (secondKindDrivers) Descriptor() driver.Descriptor {
+	return driver.Descriptor{Kinds: []driver.DriverKind{secondDriverKind}}
+}
+
+func (secondKindDrivers) Plan(config driver.Config) ([]driver.InstancePlan, error) {
+	return []driver.InstancePlan{{Driver: secondDriverKind, Instance: driver.InstanceKey(config.Instance)}}, nil
+}
+
+// TestPortalPagesOfTwoDriversUnderOneKey: two drivers may use one instance key.
+// Both pages stay, the second under its driver and key together.
+func TestPortalPagesOfTwoDriversUnderOneKey(t *testing.T) {
+	const key = runtimecontrol.DriverID("primary")
+	page := contributedBy(t, recordedDriverPageDocument(t, managedChargerID), key)
+	pages := map[driver.InstanceKey]describedPage{driver.InstanceKey(key): {document: page}}
+	first, second := &scriptedDrivers{}, &scriptedDrivers{silent: map[runtimecontrol.DriverID]bool{key: true}}
+	first.surfaceDriverFactory, second.surfaceDriverFactory = newSurfaceDriverFactory(false), newSurfaceDriverFactory(false)
+	records := []gatewayHostInstance{
+		{Kind: managedHostKind(), Instance: string(key), Enabled: true},
+		{Kind: string(secondDriverKind), Instance: string(key), Enabled: true},
+	}
+	factories := []driver.Factory{describingDrivers{first, pages}, secondKindDrivers{describingDrivers{second, pages}}}
+	host := openPlannedHostForTest(t, records, factories...)
+	if err := host.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	logged := capturePageLog(t)
+	contributions, stop := followedPages(t, host, factories...)
+	want := []string{string(hostInstanceRef(records[1]).ID()), string(key)}
+	slices.Sort(want)
+	contributors := func() []string {
+		var ids []string
+		for _, accepted := range contributions.snapshot().Accepted {
+			ids = append(ids, accepted.Key.DriverID)
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	m06Wait(t, func() bool { return slices.Equal(contributors(), want) })
+	if strings.Contains(logged.String(), "portal page not published") {
+		t.Fatalf("log:\n%s", logged.String())
+	}
+	stop()
+	if left := contributors(); len(left) != 0 {
+		t.Fatalf("pages after the stop = %v", left)
 	}
 }
