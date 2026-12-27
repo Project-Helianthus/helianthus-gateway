@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/releasecheck"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
@@ -277,7 +280,7 @@ func TestNativePointScrapeManagedDriverClasses(t *testing.T) {
 		t.Helper()
 		if window == 0 {
 			t.Run("published-window", func(t *testing.T) {
-				ctx, client, _, _ := startManagedNativeGateway(t, true)
+				ctx, client, _ := startManagedNativeGateway(t, true)
 				window = publishedNativeWindow(t, ctx, client)
 			})
 		}
@@ -299,7 +302,7 @@ func TestNativePointScrapeManagedDriverClasses(t *testing.T) {
 				published(t)
 			}
 			started := time.Now()
-			ctx, client, wire, before := startManagedNativeGateway(t, scope.withController)
+			ctx, client, wire := startManagedNativeGateway(t, scope.withController)
 			var want []managedNativePoint
 			add := func(device, index, point, family, value string) {
 				want = append(want, newManagedNativePoint(device, index, point, family, value))
@@ -312,7 +315,14 @@ func TestNativePointScrapeManagedDriverClasses(t *testing.T) {
 				add("controller", "", "cylinder_loading_offset", "temperature_difference", "5")
 				add("controller", "", "cylinder_loading_start_hysteresis", "", "")
 			}
+			// The producer is still admitted: one published cut has to hold every
+			// receipt. Only then withdraw it, finish the held read and join it, so
+			// the scrape runs while nothing else acquires.
 			awaitManagedNativePublication(t, ctx, want)
+			before, err := pf02WithdrawDuringSweep(ctx, wire)
+			if err != nil {
+				t.Fatal(err)
+			}
 
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://pf02.invalid/metrics", nil)
 			if err != nil {
@@ -353,9 +363,8 @@ func TestNativePointScrapeManagedDriverClasses(t *testing.T) {
 	})
 }
 
-// The transport drain accounts for the closing symbol. The owner can still
-// be publishing retained receipts. Wait for one detached cut that holds all
-// of them before the first scrape, regardless of their freshness.
+// The held sweep read can be ahead of the owner publishing what it read. Wait
+// for one detached cut that holds every expected receipt, fresh or stale.
 func awaitManagedNativePublication(t *testing.T, ctx context.Context, want []managedNativePoint) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, pf02PhaseTimeout)
@@ -390,22 +399,118 @@ func awaitManagedNativePublication(t *testing.T, ctx context.Context, want []man
 	})
 }
 
-func startManagedNativeGateway(t *testing.T, withController bool) (context.Context, *http.Client, *pf02Wire, pf02WireActivity) {
+// startManagedNativeGateway runs the managed gateway until the fixture holds a
+// sweep read that follows the retained points. The producer stays admitted and
+// the held exchange keeps the sweep from going on; the caller withdraws it.
+func startManagedNativeGateway(t *testing.T, withController bool) (context.Context, *http.Client, *pf02Wire) {
 	t.Helper()
 	wire := &pf02Wire{
 		connectedBarrierWire: connectedBarrierWire{connectedCountingWire: newConnectedPublicationWire()},
-		flight:               &pf02Flight{entered: make(chan struct{}), release: make(chan struct{})},
+		flight:               &pf02Flight{entered: make(chan struct{}), release: make(chan struct{}), drained: make(chan struct{})},
+		identities: map[byte]controllerlessDevice{
+			connectedSiteAddresses.heatSource: {
+				deviceID: "BAI00", serialRaw: controllerlessSerialRaw(controllerlessCatalogPart(t, "Boiler")),
+			},
+		},
 	}
+	targets := []byte{connectedSiteAddresses.heatSource}
 	if withController {
 		const cylinderLoadingOffset = 0x0029
 		const cylinderLoadingStartHysteresis = 0x0027
 		wire.site.local(0, 0, cylinderLoadingOffset, siteF32(5))
 		wire.site.local(0, 0, cylinderLoadingStartHysteresis, siteF32(math.NaN()))
+		// Slots after the two fixture circuits report that they are absent.
+		for instance := byte(2); instance <= 0x0A; instance++ {
+			wire.site.local(0x02, instance, 0x0002, siteU16(0))
+		}
+		targets = append(targets, connectedSiteAddresses.controller)
+		wire.identities[connectedSiteAddresses.controller] = controllerlessDevice{
+			deviceID: "CTLV2", serialRaw: controllerlessSerialRaw("0000000001"),
+		}
 	} else {
 		clear(wire.site.b524)
 	}
-	ctx, client, before := pf02StartGateway(t, wire, withController)
-	return ctx, client, wire, before
+
+	listener := newM57Listener()
+	listening := make(chan struct{})
+	originalListen := listenHTTPControlPlane
+	originalRelease := startGatewayReleaseChecker
+	t.Cleanup(func() {
+		listenHTTPControlPlane = originalListen
+		startGatewayReleaseChecker = originalRelease
+	})
+	listenHTTPControlPlane = func(string, string) (net.Listener, error) {
+		close(listening)
+		return listener, nil
+	}
+	startGatewayReleaseChecker = func(*releasecheck.Checker, context.Context) {}
+
+	runCtx, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	wire.flight.ctx = runCtx
+	cfg := rccOwnedConfig()
+	cfg.TransportConfig.Address = wire.listen(t)
+	cfg.StartupProbeTargets = targets
+	cfg.ScanOnStart = true
+	cfg.ScanInterval = time.Hour
+	// The wire answers or rejects every request at once, but a slow fixture can
+	// lose the serial response to a short bound. That leaves an identity without
+	// a serial, and the retained receipts are then dropped. The held read must
+	// not time out before the producer is withdrawn either.
+	cfg.ScanRequestTimeout = pf02PhaseTimeout
+	cfg.SemanticRequestTimeout = pf02PhaseTimeout
+	cfg.StartupSource.Source = &connectedSiteAddresses.initiator
+	cfg.EnableStaticSeedTable = false
+	cfg.BroadcastListen = false
+	cfg.ObserveFirstEnabled = false
+	cfg.HTTPAddr = ":0"
+	cfg.MDNSAdvertise = false
+	cfg.PortalPath = ""
+	cfg.PortalConfigRoot = t.TempDir()
+	cfg.SemanticCachePath = filepath.Join(cfg.PortalConfigRoot, "semantic.json")
+	cfg.BackgroundScanInterval = 0
+	cfg.ScanSource = connectedSiteAddresses.initiator
+	cfg.SemanticStateInterval = time.Hour
+	cfg.SemanticConfigInterval = time.Hour
+	cfg.SemanticDiscoveryInterval = time.Hour
+	cfg.SemanticEnergyInterval = time.Hour
+	cfg.SemanticRegulatorRecheckInterval = time.Hour
+	withRuntimeControlTestState(t, &cfg)
+
+	done := make(chan struct{})
+	var runErr error
+	go func() {
+		defer close(done)
+		runErr = run(runCtx, cfg)
+	}()
+	t.Cleanup(func() {
+		stop()
+		<-done
+		if runErr != nil {
+			t.Errorf("managed gateway: %v", runErr)
+		}
+	})
+	// A hang guard over startup and the whole sweep, which alone can take most of
+	// one phase under the race detector.
+	held, cancel := context.WithTimeout(runCtx, 4*pf02PhaseTimeout)
+	defer cancel()
+	for _, step := range []struct {
+		name  string
+		ready <-chan struct{}
+	}{{"its HTTP listener", listening}, {"the held sweep read", wire.flight.entered}} {
+		select {
+		case <-step.ready:
+		case <-done:
+			t.Fatalf("managed gateway exited before %s: %v", step.name, runErr)
+		case <-held.Done():
+			t.Fatalf("managed gateway did not reach %s: %v", step.name, held.Err())
+		}
+	}
+	client := &http.Client{
+		Transport: &http.Transport{DialContext: listener.dial, DisableKeepAlives: true},
+		Timeout:   pf02PhaseTimeout,
+	}
+	return runCtx, client, wire
 }
 
 // The published values are what a sweep longer than the window leaves behind:
