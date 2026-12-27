@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"go/token"
 	"net/http"
@@ -50,17 +52,20 @@ func TestRuntimeStatusProviderIncludesInitiatorAddress(t *testing.T) {
 	}
 }
 
-func TestRuntimeStatusProviderRequiresLiveGraphQLAdmission(t *testing.T) {
-	builder := graphql.NewBuilder(nil, nil)
-	provider := newRuntimeStatusProvider(nil, builder.AdmittedMutationSource)
+func TestRuntimeStatusProviderRequiresLiveAdmission(t *testing.T) {
+	var admitted atomic.Uint32
+	provider := newRuntimeStatusProvider(nil, func() (byte, bool) {
+		source := admitted.Load()
+		return byte(source), source != 0
+	})
 	if got := provider.DaemonStatus().InitiatorAddress; got != "" {
 		t.Fatalf("pre-admission daemon initiatorAddress = %q, want unavailable", got)
 	}
-	builder.SetAdmittedMutationSource(0x77)
+	admitted.Store(0x77)
 	if got := provider.DaemonStatus().InitiatorAddress; got != "0x77" {
 		t.Fatalf("admitted daemon initiatorAddress = %q, want 0x77", got)
 	}
-	builder.ClearAdmittedMutationSource()
+	admitted.Store(0)
 	if got := provider.DaemonStatus().InitiatorAddress; got != "" {
 		t.Fatalf("withdrawn daemon initiatorAddress = %q, want unavailable", got)
 	}
@@ -137,7 +142,7 @@ func TestIssue469MCPRuntimeStatusSerializesCachedDaemonReleaseGolden(t *testing.
 		func() bool { return true },
 	))
 
-	envelope := mcpCallToolEnvelope(t, server.Handler(), "ebus_v1_runtime_status_get", `{}`)
+	envelope := mcpCallToolEnvelope(t, server.Handler(), "helianthus_runtime_status_get", `{}`)
 	meta, ok := envelope["meta"].(map[string]any)
 	if !ok {
 		t.Fatalf("runtime status meta = %T; want object", envelope["meta"])
@@ -146,6 +151,12 @@ func TestIssue469MCPRuntimeStatusSerializesCachedDaemonReleaseGolden(t *testing.
 		t.Fatal("runtime status data_timestamp is empty")
 	}
 	meta["data_timestamp"] = "<runtime>"
+	// The digest covers the data bytes as served.
+	data := driverToolResult(t, server.Handler(), "helianthus_runtime_status_get", map[string]any{}).data
+	if sum := sha256.Sum256(data); meta["data_hash"] != hex.EncodeToString(sum[:]) {
+		t.Fatalf("runtime status data_hash = %v, want the digest of %s", meta["data_hash"], data)
+	}
+	meta["data_hash"] = "<sha256 of data>"
 
 	got, err := json.MarshalIndent(envelope, "", "  ")
 	if err != nil {
@@ -211,7 +222,7 @@ func TestIssue469GraphQLDaemonStatusMatchesMCPRuntimeStatus(t *testing.T) {
 		t.Fatalf("mcp.NewServer() error = %v", err)
 	}
 	mcpServer.SetStatusProvider(newMCPRuntimeStatusProviderForBuild(nil, nil, buildInfo, updatesAvailable))
-	mcpEnvelope := mcpCallToolEnvelope(t, mcpServer.Handler(), "ebus_v1_runtime_status_get", `{}`)
+	mcpEnvelope := mcpCallToolEnvelope(t, mcpServer.Handler(), "helianthus_runtime_status_get", `{}`)
 	mcpData, ok := mcpEnvelope["data"].(map[string]any)
 	if !ok {
 		t.Fatalf("MCP runtime data = %T; want object", mcpEnvelope["data"])
@@ -328,7 +339,7 @@ func TestAD24_DaemonInitiatorAddressDoesNotLeakCachedHint(t *testing.T) {
 	// gatewayIdentity has no source-address field today — the AD24 rule
 	// is partly enforced by the type itself. If a future PR adds a
 	// "currentInitiator" or "admittedSource" field to graphql.GatewayIdentity,
-	// this test should be expanded to verify the field reflects builder.AdmittedMutationSource(),
+	// this test should be expanded to verify the field reflects the live admission,
 	// NOT a runtimestate cached value.
 	if identity.InstanceGUID != cfg.InstanceGUID {
 		t.Errorf("gatewayIdentity GUID = %q; want %q (sanity)", identity.InstanceGUID, cfg.InstanceGUID)
@@ -337,11 +348,9 @@ func TestAD24_DaemonInitiatorAddressDoesNotLeakCachedHint(t *testing.T) {
 
 func TestAD24_DaemonInitiatorAddressReflectsValidatedSourcePostSelection(t *testing.T) {
 	// After validation succeeds (or an explicit source is admitted), GraphQL
-	// reports only the live builder authority. Runtime-state and copied config
+	// reports only the live admission authority. Runtime-state and copied config
 	// remain irrelevant to the transition.
-	builder := graphql.NewBuilder(nil, nil)
-	builder.SetAdmittedMutationSource(0x77)
-	provider := newRuntimeStatusProvider(nil, builder.AdmittedMutationSource)
+	provider := newRuntimeStatusProvider(nil, func() (byte, bool) { return 0x77, true })
 	daemon := provider.DaemonStatus()
 	if daemon.InitiatorAddress != "0x77" {
 		t.Errorf("post-selection daemon InitiatorAddress = %q; want \"0x77\"",
@@ -362,7 +371,7 @@ func TestMCPRuntimeStatusProviderReadsLiveAdmissionThroughEarlyHTTPHandler(t *te
 	server.SetStatusProvider(provider)
 
 	initiatorAddress := func() string {
-		envelope := mcpCallToolEnvelope(t, server.Handler(), "ebus_v1_runtime_status_get", `{}`)
+		envelope := mcpCallToolEnvelope(t, server.Handler(), "helianthus_runtime_status_get", `{}`)
 		data, ok := envelope["data"].(map[string]any)
 		if !ok {
 			t.Fatalf("runtime status data = %T, want object", envelope["data"])

@@ -13,14 +13,13 @@ import (
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/mdns"
 )
 
 var (
 	buildVersion        = "dev"
 	buildID             = "unknown"
-	startHTTPServerFn   func(context.Context, ebusgateway.Config, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error)
+	startHTTPServerFn   func(context.Context, ebusgateway.Config, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error)
 	instanceGUIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
 	// Expvar callbacks resolve the same counter reader as the metrics

@@ -15,7 +15,6 @@ import (
 
 	"github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 )
 
 type normalisedEvidence struct {
@@ -36,25 +35,11 @@ func identificationEvidenceFixture(t *testing.T) ebusgateway.IdentificationEvide
 	return bus.evidence
 }
 
-func mcpIdentificationEvidence(t *testing.T, store *ebusgateway.BusObservabilityStore, limitArg string) (*normalisedEvidence, bool) {
+// driverIdentificationEvidence reads the retained exchanges of the running
+// instance through the driver tools.
+func driverIdentificationEvidence(t *testing.T, tools http.Handler) *normalisedEvidence {
 	t.Helper()
-	server, err := mcp.NewServer(emptyMCPRegistry{}, nil)
-	if err != nil {
-		t.Fatalf("NewServer: %v", err)
-	}
-	server.SetBusObservabilityProvider(newMCPBusObservabilityProvider(store))
-	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ebus_v1_bus_identification_evidence_list","arguments":` + limitArg + `}}`
-	response := mcpRPC(t, server.Handler(), body)
-	content, _ := response.Result["content"].([]any)
-	if response.Error != nil || len(content) != 1 {
-		return nil, true
-	}
-	var envelope map[string]any
-	_ = json.Unmarshal([]byte(content[0].(map[string]any)["text"].(string)), &envelope)
-	if envelope["error"] != nil {
-		return nil, true
-	}
-	data := envelope["data"].(map[string]any)
+	data := driverDocument[map[string]any](t, driverAttribute(t, tools, "query.bus_identification_evidence"))
 	out := &normalisedEvidence{
 		Class: data["evidence_class"].(string), Qualification: data["qualification"].(string),
 		Notice: data["notice"].(string), SessionID: data["session_id"].(string),
@@ -64,10 +49,10 @@ func mcpIdentificationEvidence(t *testing.T, store *ebusgateway.BusObservability
 		item := raw.(map[string]any)
 		out.Items = append(out.Items, strings.Join([]string{
 			formatNum(item["address"]), formatNum(item["sequence"]), item["session_id"].(string),
-			item["captured_at"].(string), item["request_hex"].(string), item["response_hex"].(string),
+			busParityTime(item["captured_at"]).(string), item["request_hex"].(string), item["response_hex"].(string),
 		}, "|"))
 	}
-	return out, false
+	return out
 }
 
 func formatNum(v any) string { b, _ := json.Marshal(v); return string(b) }
@@ -116,16 +101,16 @@ func graphqlIdentificationEvidence(t *testing.T, handler http.Handler, limitArg 
 	}
 	for _, it := range e.Items {
 		n.Items = append(n.Items, strings.Join([]string{
-			formatNum(it.Address), formatNum(it.Sequence), it.SessionID, it.CapturedAt, it.RequestHex, it.ResponseHex,
+			formatNum(it.Address), formatNum(it.Sequence), it.SessionID, busParityTime(it.CapturedAt).(string), it.RequestHex, it.ResponseHex,
 		}, "|"))
 	}
 	return n, false
 }
 
-// TestIdentificationEvidenceMCPAndGraphQLAgreeOnSharedStore executes the MCP
-// tool and the view of the same running instance and requires identical
-// normalised payloads (ordering, timestamps, session identity, count, limit)
-// and identical accept/reject behaviour for invalid limits.
+// TestIdentificationEvidenceMCPAndGraphQLAgreeOnSharedStore reads the member of
+// the running instance through the driver tools and the view of the same
+// instance, requires identical normalised payloads (ordering, timestamps,
+// session identity, count) and checks the limit argument of the view.
 func TestIdentificationEvidenceMCPAndGraphQLAgreeOnSharedStore(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	t.Cleanup(cancel)
@@ -134,35 +119,37 @@ func TestIdentificationEvidenceMCPAndGraphQLAgreeOnSharedStore(t *testing.T) {
 		return []byte{1, 'F', 'I', 'X', 'T', 'R', target, 0, 1, 0}
 	}, 0x15, 0x08, 0x26, 0x04)
 	handler := newBusViewHandler(t, site.host, newGraphQLBusObservabilityProvider(site.store))
+	tools := driverTools(t)
 	cases := []struct {
-		name, mcpArgs, gqlLimit string
-		wantErr                 bool
-		wantItems               int
+		name, gqlLimit string
+		wantErr        bool
+		wantItems      int
 	}{
-		{"no_limit", `{}`, "", false, 4},
-		{"limit_1", `{"limit":1}`, "1", false, 1},
-		{"limit_3", `{"limit":3}`, "3", false, 3},
-		{"limit_above_count", `{"limit":99}`, "99", false, 4},
-		{"limit_zero", `{"limit":0}`, "0", true, 0},
-		{"limit_negative", `{"limit":-1}`, "-1", true, 0},
-		{"limit_string", `{"limit":"x"}`, `"x"`, true, 0},
-		{"unknown_argument", `{"limit":1,"unexpected":true}`, "1, unexpected: true", true, 0},
+		{"no_limit", "", false, 4},
+		{"limit_1", "1", false, 1},
+		{"limit_3", "3", false, 3},
+		{"limit_above_count", "99", false, 4},
+		{"limit_zero", "0", true, 0},
+		{"limit_negative", "-1", true, 0},
+		{"limit_string", `"x"`, true, 0},
+		{"unknown_argument", "1, unexpected: true", true, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			m, mErr := mcpIdentificationEvidence(t, site.store, tc.mcpArgs)
 			g, gErr := graphqlIdentificationEvidence(t, handler, tc.gqlLimit)
-			if mErr != tc.wantErr || gErr != tc.wantErr {
-				t.Fatalf("error mismatch: mcp=%v graphql=%v want=%v", mErr, gErr, tc.wantErr)
+			if gErr != tc.wantErr {
+				t.Fatalf("error mismatch: graphql=%v want=%v", gErr, tc.wantErr)
 			}
 			if tc.wantErr {
 				return
 			}
-			if len(m.Items) != tc.wantItems {
-				t.Fatalf("items = %d, want %d", len(m.Items), tc.wantItems)
+			if len(g.Items) != tc.wantItems {
+				t.Fatalf("items = %d, want %d", len(g.Items), tc.wantItems)
 			}
-			if !reflect.DeepEqual(m, g) {
-				t.Fatalf("surface drift\nmcp:     %+v\ngraphql: %+v", m, g)
+			if tc.gqlLimit == "" {
+				if m := driverIdentificationEvidence(t, tools); !reflect.DeepEqual(m, g) {
+					t.Fatalf("surface drift\nmcp:     %+v\ngraphql: %+v", m, g)
+				}
 			}
 		})
 	}
@@ -182,15 +169,28 @@ func (source identificationReadFixture) BusIdentificationEvidence(string) ([]byt
 	return source.evidence, source.evidenceErr
 }
 
-// The MCP tool and the provider that completes the GraphQL view read the same
-// evidence, and a failed read of the bus or of the evidence leaves the other.
-func TestOwnedIdentificationEvidenceSurfaceParityAcrossIndependentFailures(t *testing.T) {
+// The provider that completes the GraphQL view reads the owned evidence, and a
+// failed read of the bus or of the evidence leaves the other.
+func TestOwnedIdentificationEvidenceAcrossIndependentFailures(t *testing.T) {
 	cfg := ebusgateway.DefaultConfig()
-	reference, bus := newSyntheticBusStore(cfg)
 	evidence := identificationEvidenceFixture(t)
+	reference, bus := newSyntheticBusStore(cfg)
 	bus.setIdentification(evidence)
-	want, failed := mcpIdentificationEvidence(t, reference, `{}`)
-	if failed || want.Count != 4 || len(want.Items) != 4 || want.SessionID == "" {
+	held := func(store *ebusgateway.BusObservabilityStore) (string, []string) {
+		t.Helper()
+		snapshot := newGraphQLBusObservabilityProvider(store).(graphql.IdentificationEvidenceProvider).IdentificationEvidence()
+		var rows []string
+		for _, exchange := range snapshot.Exchanges {
+			rows = append(rows, strings.Join([]string{
+				formatNum(exchange.Address), formatNum(exchange.Sequence), exchange.SessionID,
+				exchange.CapturedAt.UTC().Format(time.RFC3339Nano), hex.EncodeToString(exchange.Request), hex.EncodeToString(exchange.Response),
+			}, "|"))
+		}
+		slices.Sort(rows)
+		return snapshot.SessionID, rows
+	}
+	wantSession, wantRows := held(reference)
+	if len(wantRows) != 4 || wantSession == "" {
 		t.Fatal("synthetic bus did not serve the reference evidence")
 	}
 	document, err := json.Marshal(evidence)
@@ -215,31 +215,13 @@ func TestOwnedIdentificationEvidenceSurfaceParityAcrossIndependentFailures(t *te
 				(available && snapshot.Summary.Messages.Count != 3) {
 				t.Fatal("availability or contents of the bus snapshot changed")
 			}
-			m, mErr := mcpIdentificationEvidence(t, owned, `{}`)
-			if mErr {
-				t.Fatal("the MCP tool failed")
-			}
-			held := newGraphQLBusObservabilityProvider(owned).(graphql.IdentificationEvidenceProvider).IdentificationEvidence()
-			var rows []string
-			for _, exchange := range held.Exchanges {
-				rows = append(rows, strings.Join([]string{
-					formatNum(exchange.Address), formatNum(exchange.Sequence), exchange.SessionID,
-					exchange.CapturedAt.UTC().Format(time.RFC3339Nano), hex.EncodeToString(exchange.Request), hex.EncodeToString(exchange.Response),
-				}, "|"))
-			}
-			slices.Sort(rows)
-			served := slices.Sorted(slices.Values(m.Items))
-			if held.SessionID != m.SessionID || !slices.Equal(rows, served) {
-				t.Fatalf("owned evidence differs between surfaces: MCP %v, GraphQL provider %v", served, rows)
-			}
+			session, rows := held(owned)
 			if tc.evidenceAvailable {
-				if !reflect.DeepEqual(m, want) {
+				if session != wantSession || !slices.Equal(rows, wantRows) {
 					t.Fatal("owned evidence disagrees with the synthetic reference")
 				}
-			} else if m.Count != 0 || len(m.Items) != 0 || m.SessionID != "" ||
-				m.Class != want.Class || m.Qualification != want.Qualification ||
-				m.Notice != want.Notice || m.Decoded != want.Decoded {
-				t.Fatal("failed owned read did not return the empty raw evidence envelope")
+			} else if session != "" || len(rows) != 0 {
+				t.Fatalf("failed owned read did not return the empty evidence: %q %v", session, rows)
 			}
 		})
 	}

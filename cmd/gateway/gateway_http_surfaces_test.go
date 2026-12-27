@@ -326,7 +326,6 @@ func httpSurfacePortalView(t *testing.T, opts portal.Options) map[string]any {
 
 func TestGatewayHTTPSurfacesPortalOptionsMatchInlineComposition(t *testing.T) {
 	fixture := newHTTPSurfaceFixture(t)
-	installStandardCatalog(fixture.surface.mcpServer, newOwningHeatingFactory())
 	// The second configuration takes every absent-collaborator branch.
 	sparse := fixture.surface
 	sparse.storageAvailable, sparse.busObservability, sparse.semanticProvider = false, nil, nil
@@ -411,65 +410,13 @@ func httpSurfaceOptionPresence(opts portal.Options) []bool {
 	return present
 }
 
-func httpSurfaceMCPFixture(t *testing.T) gatewayHTTPMCPSurface {
-	t.Helper()
-	reg := registry.NewDeviceRegistry(nil)
-	server, err := mcp.NewServer(reg, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg := ebusgateway.DefaultConfig()
-	installStandardCatalog(server, newOwningHeatingFactory())
-	// A protocol outside the published responder rows leaves the package-level
-	// responder capability untouched.
-	cfg.TransportConfig.Protocol = "fixture-unpublished"
-	return gatewayHTTPMCPSurface{server: server, builder: graphql.NewBuilder(reg, nil), cfg: &cfg}
-}
-
-func httpSurfaceVaillantTools(t *testing.T, server *mcp.Server) []string {
-	t.Helper()
-	tools := []string{}
-	for _, name := range gatewayInventoryNames(t, server) {
-		if strings.Contains(name, "vaillant") {
-			tools = append(tools, name)
-		}
-	}
-	return tools
-}
-
-func TestGatewayHTTPSurfacesRejectMissingMCPWiring(t *testing.T) {
-	for name, mutate := range map[string]func(*gatewayHTTPMCPSurface){
-		"mcp server":      func(s *gatewayHTTPMCPSurface) { s.server = nil },
-		"graphql builder": func(s *gatewayHTTPMCPSurface) { s.builder = nil },
-		"configuration":   func(s *gatewayHTTPMCPSurface) { s.cfg = nil },
-	} {
-		t.Run(name, func(t *testing.T) {
-			surface := httpSurfaceMCPFixture(t)
-			server := surface.server
-			mutate(&surface)
-			err := installGatewayHTTPMCPSurface(surface)
-			if err == nil || !strings.Contains(err.Error(), name+" missing for http mcp surface") {
-				t.Fatalf("err = %v; want missing %s", err, name)
-			}
-			if tools := httpSurfaceVaillantTools(t, server); len(tools) != 0 {
-				t.Fatalf("rejected MCP surface installed %v", tools)
-			}
-		})
-	}
-}
-
-func TestGatewayHTTPSurfacesInstallMCPSurface(t *testing.T) {
-	surface := httpSurfaceMCPFixture(t)
-	if tools := httpSurfaceVaillantTools(t, surface.server); len(tools) != 0 {
-		t.Fatalf("fixture server already lists %v", tools)
-	}
-	if err := installGatewayHTTPMCPSurface(surface); err != nil {
-		t.Fatal(err)
-	}
-	if tools := httpSurfaceVaillantTools(t, surface.server); len(tools) == 0 {
-		t.Fatal("installed MCP surface lists no Vaillant B503 tools")
-	}
-}
+// The members of the heating driver whose names carry its vendor.
+const (
+	driverErrorsMethod         = "vaillant_errors"
+	driverMonitorMethod        = "vaillant_live_monitor"
+	driverMonitorSessionMethod = "vaillant_live_monitor_session"
+	driverRegulatorAttribute   = "query.vaillant_regulator_capability"
+)
 
 func TestGatewayHTTPSurfacesServerRejectsMissingWiring(t *testing.T) {
 	reg := registry.NewDeviceRegistry(nil)
@@ -487,7 +434,7 @@ func TestGatewayHTTPSurfacesServerRejectsMissingWiring(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			server, advertiser, err := startHTTPServer(context.Background(), cfg, inputs.builder, inputs.hub,
-				nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, gatewayBuildInfo{}, nil, nil)
+				nil, nil, nil, nil, nil, nil, nil, nil, gatewayBuildInfo{}, nil, nil)
 			if server != nil || advertiser != nil || err == nil || err.Error() != inputs.want {
 				t.Fatalf("server=%v advertiser=%v err=%v; want %q", server, advertiser, err, inputs.want)
 			}

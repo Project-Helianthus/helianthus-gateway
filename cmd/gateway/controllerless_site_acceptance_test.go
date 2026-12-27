@@ -24,6 +24,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -36,7 +37,6 @@ import (
 	"github.com/Project-Helianthus/helianthus-ebusreg/vaillant/productids"
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 )
 
 const (
@@ -603,8 +603,13 @@ func TestControllerlessSiteStartupWithoutController(t *testing.T) {
 			boilerClass:  true, wantCapability: graphql.VaillantRegulatorCapabilityUnknown,
 		},
 		{
+			// A heat pump with a serial number roots the thermal graph itself.
 			name: "heat-pump-class heat source", heatSource: controllerlessIdentity(controllerlessHeatSource, "EHP00", heatPumpPart),
-			wantCapability: graphql.VaillantRegulatorCapabilityNone, wantReason: graphql.SemanticStartupReasonNoSupportedHeatSourcePath,
+			wantCapability: graphql.VaillantRegulatorCapabilityNone,
+		},
+		{
+			name: "heat-pump-class heat source without a serial number", heatSource: controllerlessIdentity(controllerlessHeatSource, "EHP00", ""),
+			wantCapability: "UNKNOWN", wantReason: graphql.SemanticStartupReasonNoSupportedHeatSourcePath,
 		},
 		{
 			// A heat source of unknown class is not treated as heat-pump class.
@@ -642,22 +647,23 @@ func TestControllerlessSiteStartupWithoutController(t *testing.T) {
 					t.Errorf("GraphQL solar.%s = %#v; want null", field, value)
 				}
 			}
-			if data, present := controllerlessMCPEnergy(t, owner.provider); !present || data != nil {
-				t.Errorf("MCP energy totals data = %#v (present %v); want null", data, present)
+			tools := driverTools(t)
+			if got := driverAttribute(t, tools, "query.energy_totals"); string(got) != "null" {
+				t.Errorf("driver energy totals = %s; want null", got)
 			}
 			if got := view["vaillant_regulator_capability"]; got != string(tc.wantCapability) {
 				t.Errorf("GraphQL regulator capability = %v; want %s", got, tc.wantCapability)
 			}
-			if got := controllerlessMCPCapability(t, owner.provider); got != string(tc.wantCapability) {
-				t.Errorf("MCP regulator capability = %v; want %s", got, tc.wantCapability)
+			if got := controllerlessDriverCapability(t, tools); got != string(tc.wantCapability) {
+				t.Errorf("driver regulator capability = %v; want %s", got, tc.wantCapability)
 			}
-			graphQLStartup, mcpStartup := controllerlessStartupBlocks(t, ctx, owner)
+			graphQLStartup := controllerlessStartupBlock(t, ctx, owner)
 			var wantGraphQLReason any
 			if tc.wantReason != "" {
 				wantGraphQLReason = tc.wantReason
 			}
-			if graphQLStartup["reason"] != wantGraphQLReason || mcpStartup["reason"] != wantGraphQLReason {
-				t.Errorf("startup reason GraphQL %#v, MCP %#v; want %#v", graphQLStartup["reason"], mcpStartup["reason"], wantGraphQLReason)
+			if graphQLStartup["reason"] != wantGraphQLReason {
+				t.Errorf("startup reason GraphQL %#v; want %#v", graphQLStartup["reason"], wantGraphQLReason)
 			}
 			reads := owner.requireReadOnly(t, controllerlessHeatSource)
 			if !tc.boilerClass {
@@ -698,7 +704,7 @@ func TestControllerlessSiteControllerAppearsAfterAbsent(t *testing.T) {
 		wantReason string
 	}{
 		{"boiler", controllerlessIdentity(controllerlessHeatSource, "BAI00", controllerlessCatalogPart(t, "Boiler")), ""},
-		{"heat pump", controllerlessIdentity(controllerlessHeatSource, "EHP00", controllerlessCatalogPart(t, "Heat Pump")), graphql.SemanticStartupReasonNoSupportedHeatSourcePath},
+		{"heat pump without a serial number", controllerlessIdentity(controllerlessHeatSource, "EHP00", ""), graphql.SemanticStartupReasonNoSupportedHeatSourcePath},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -709,8 +715,13 @@ func TestControllerlessSiteControllerAppearsAfterAbsent(t *testing.T) {
 			owner.devices.Register(tc.heatSource)
 			owner.admit(t)
 			owner.run(t, ctx, "regulator_capability", "discovery", "state")
-			if got := owner.provider.VaillantRegulatorCapability(); got != graphql.VaillantRegulatorCapabilityNone {
-				t.Fatalf("capability without a controller = %s; want NONE", got)
+			// A heat source without a serial number is unclassified.
+			wantCapability := graphql.VaillantRegulatorCapabilityNone
+			if tc.heatSource.SerialNumber == "" {
+				wantCapability = "UNKNOWN"
+			}
+			if got := owner.provider.VaillantRegulatorCapability(); got != wantCapability {
+				t.Fatalf("capability without a controller = %s; want %s", got, wantCapability)
 			}
 			if got := string(owner.provider.StartupReason()); got != tc.wantReason {
 				t.Fatalf("startup reason without a controller = %q; want %q", got, tc.wantReason)
@@ -731,9 +742,8 @@ func TestControllerlessSiteControllerAppearsAfterAbsent(t *testing.T) {
 			if view["system"] == nil {
 				t.Error("system stays null with a controller")
 			}
-			graphQLStartup, mcpStartup := controllerlessStartupBlocks(t, ctx, owner)
-			if _, present := mcpStartup["reason"]; graphQLStartup["reason"] != nil || present {
-				t.Errorf("startup reason with a controller: GraphQL %#v, MCP %#v; want none", graphQLStartup["reason"], mcpStartup["reason"])
+			if graphQLStartup := controllerlessStartupBlock(t, ctx, owner); graphQLStartup["reason"] != nil {
+				t.Errorf("startup reason with a controller: GraphQL %#v; want none", graphQLStartup["reason"])
 			}
 		})
 	}
@@ -762,34 +772,17 @@ func controllerlessView(t *testing.T, ctx context.Context, owner *controllerless
 	`)
 }
 
-func controllerlessMCPCapability(t *testing.T, provider *graphql.LiveSemanticProvider) any {
+// controllerlessDriverCapability reads the regulator capability attribute of
+// the running instance through the driver tools.
+func controllerlessDriverCapability(t *testing.T, tools http.Handler) string {
 	t.Helper()
-	server, err := mcp.NewServer(emptyMCPRegistry{}, nil)
-	if err != nil {
-		t.Fatalf("mcp.NewServer() error = %v", err)
-	}
-	server.SetStatusProvider(newMCPRuntimeStatusProvider(provider, nil))
-	return mcpCallToolEnvelope(t, server.Handler(), "ebus_v1_runtime_status_get", `{}`)["data"].(map[string]any)["vaillant_regulator_capability"]
+	return driverDocument[string](t, driverAttribute(t, tools, driverRegulatorAttribute))
 }
 
-// controllerlessMCPEnergy returns the energy totals plane of the MCP semantic
-// snapshot, served through the gateway's semantic adapter.
-func controllerlessMCPEnergy(t *testing.T, provider *graphql.LiveSemanticProvider) (any, bool) {
-	t.Helper()
-	server, err := mcp.NewServer(emptyMCPRegistry{}, nil)
-	if err != nil {
-		t.Fatalf("mcp.NewServer() error = %v", err)
-	}
-	server.SetSemanticProvider(newMCPSemanticProvider(provider))
-	data := mcpCallToolEnvelope(t, server.Handler(), "ebus_v1_semantic_snapshot_get", `{"planes":["energy_totals"]}`)["data"].(map[string]any)
-	energy, present := data["planes"].(map[string]any)["energy_totals"]
-	return energy, present
-}
-
-// controllerlessStartupBlocks returns the bus observability startup block as
-// the bus view and the MCP bus summary tool serve it, both fed by the gateway's
-// startup surface of the owner's provider.
-func controllerlessStartupBlocks(t *testing.T, ctx context.Context, owner *controllerlessOwner) (map[string]any, map[string]any) {
+// controllerlessStartupBlock returns the bus observability startup block as the
+// bus view serves it, fed by the gateway's startup surface of the owner's
+// provider.
+func controllerlessStartupBlock(t *testing.T, ctx context.Context, owner *controllerlessOwner) map[string]any {
 	t.Helper()
 	cfg := ebusgateway.DefaultConfig()
 	cfg.BroadcastListen = true
@@ -798,16 +791,8 @@ func controllerlessStartupBlocks(t *testing.T, ctx context.Context, owner *contr
 
 	handler := newBusViewHandler(t, owner.host, newGraphQLBusObservabilityProvider(store))
 	view := queryBusView(t, ctx, handler, `bus_summary { status { startup { phase cache_epoch live_epoch reason } } }`)
-	graphQLStartup, _ := controllerlessPath(view, "bus_summary", "status", "startup").(map[string]any)
-
-	server, err := mcp.NewServer(emptyMCPRegistry{}, nil)
-	if err != nil {
-		t.Fatalf("mcp.NewServer() error = %v", err)
-	}
-	server.SetBusObservabilityProvider(newMCPBusObservabilityProvider(store))
-	envelope := mcpCallToolEnvelope(t, server.Handler(), mcpToolBusSummaryGet, `{}`)
-	mcpStartup, _ := controllerlessPath(envelope, "data", "status", "startup").(map[string]any)
-	return graphQLStartup, mcpStartup
+	startup, _ := controllerlessPath(view, "bus_summary", "status", "startup").(map[string]any)
+	return startup
 }
 
 func controllerlessPath(data map[string]any, path ...string) any {

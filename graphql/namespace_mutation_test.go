@@ -61,11 +61,11 @@ func TestNamespaceNativeProcedures(t *testing.T) {
 
 // namespaceHTTP serves one request through the gateway's query handler with the
 // given tree, or without one.
-func namespaceHTTP(t *testing.T, runtime *tree.Tree, query string, vars map[string]any) string {
+func namespaceHTTP(t *testing.T, runtime *tree.Tree, query string, vars map[string]any, bindings ...TypedMethodBinding) string {
 	t.Helper()
 	builder := NewBuilder(emptyRegistry{}, nil)
 	namespaceMust(t, builder.Start(context.Background()))
-	handler, err := NewInvokeHandler(builder, m56Registry{}, m56Invoker{t: t})
+	handler, err := NewInvokeHandler(builder, m56Registry{}, m56Invoker{t: t}, bindings...)
 	namespaceMust(t, err)
 	body, err := json.Marshal(map[string]any{"query": query, "variables": vars})
 	namespaceMust(t, err)
@@ -82,6 +82,58 @@ func namespaceHTTP(t *testing.T, runtime *tree.Tree, query string, vars map[stri
 	var canonical bytes.Buffer
 	namespaceMust(t, json.Compact(&canonical, response.Body.Bytes()))
 	return canonical.String()
+}
+
+func TestNamespaceTypedCallUsesExactBinding(t *testing.T) {
+	const scope, schema = "operator", "schema.typed"
+	var manual, typed int
+	keys := map[string]map[string]any{}
+	f := newViewFixture(t, map[driver.NamespaceID][]driver.InstanceKey{"sample": {"one", "two"}, "aux": {"one"}}, func(_ *viewFixture, bind map[string]viewBinding) {
+		register := func(name string, b viewBinding, node driver.NodeRef, local driver.MemberID) {
+			keys[name] = namespaceKey(string(b.namespace), string(b.instance), "/"+string(node.ID), string(local))
+			spec := driver.MethodSpec{Local: local, Schema: "schema.manual", Scope: scope}
+			native := func(context.Context, []byte) ([]byte, error) {
+				manual++
+				return []byte("manual"), nil
+			}
+			selected := func(_ context.Context, input []byte) ([]byte, error) {
+				typed++
+				return input, nil
+			}
+			namespaceMust(t, b.reg.MethodWithTypedBinding(node, spec, native, driver.TypedCallBinding{Schema: schema, Call: selected}))
+		}
+		one := bind["sample/one"]
+		register("target", one, one.reg.Root(), "command")
+		register("local", one, one.reg.Root(), "other")
+		child, err := one.reg.Node(driver.NodeSpec{Local: "child", Kind: "node.transport", Contract: "contract.synthetic"})
+		namespaceMust(t, err)
+		register("node", one, child, "command")
+		two := bind["sample/two"]
+		register("instance", two, two.reg.Root(), "command")
+		aux := bind["aux/one"]
+		register("namespace", aux, aux.reg.Root(), "command")
+	})
+	ref, err := namespaceMemberRef(keys["target"], "sample", tree.KeywordMethods)
+	namespaceMust(t, err)
+	binding, err := f.runtime.BindTypedMethod(ref, scope, schema)
+	namespaceMust(t, err)
+	for _, name := range []string{"target", "local", "node", "instance", "namespace"} {
+		t.Run(name, func(t *testing.T) {
+			field := keys[name]["namespace"].(string) + "_call"
+			query := fmt.Sprintf(`mutation($key:member_key_input!,$input:String!) { %s(key:$key,input:$input) { native error } }`, field)
+			beforeManual, beforeTyped := manual, typed
+			vars := map[string]any{"key": keys[name], "input": base64.StdEncoding.EncodeToString([]byte("typed"))}
+			got := namespaceHTTP(t, f.runtime, query, vars, TypedMethodBinding{Ref: ref, Method: binding})
+			want, wantManual, wantTyped := "manual", 1, 0
+			if name == "target" {
+				want, wantManual, wantTyped = "typed", 0, 1
+			}
+			namespaceWantHTTP(t, got, fmt.Sprintf(`{"data":{"%s":{"native":%q,"error":null}}}`, field, base64.StdEncoding.EncodeToString([]byte(want))))
+			if manual-beforeManual != wantManual || typed-beforeTyped != wantTyped {
+				t.Fatalf("manual sends = %d, typed sends = %d, want %d/%d", manual-beforeManual, typed-beforeTyped, wantManual, wantTyped)
+			}
+		})
+	}
 }
 
 func namespaceWantHTTP(t *testing.T, got, want string) {

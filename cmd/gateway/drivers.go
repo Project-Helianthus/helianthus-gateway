@@ -40,12 +40,6 @@ func heatingFactory() *heating.Factory {
 	return activeHeatingFactory
 }
 
-type heatingResponderFactory struct{ *heating.Factory }
-
-func (factory heatingResponderFactory) responderCapability(key string) ([]byte, bool, error) {
-	return factory.StandardResponderCapability(driver.InstanceKey(key))
-}
-
 // peerStatusID is the driver id that saved Portal records and status readers
 // use for the peer instance configured from flags.
 const peerStatusID = runtimecontrol.DriverID(peer.PrimaryInstance)

@@ -310,7 +310,7 @@ func startPowerConversionFixture(t *testing.T, setup powerConversionSetup) *powe
 	t.Cleanup(resetGatewayComposedSurfaces)
 	builder, broadcast := composedSurfaceHTTPParts()
 	cfg.GraphQLPath, cfg.MCPPath = "/graphql", "/mcp"
-	providers, err := newHTTPControlPlaneProviders(cfg, builder, broadcast, nil, nil, nil, nil, nil,
+	providers, err := newHTTPControlPlaneProviders(cfg, builder, broadcast, nil, nil, nil,
 		gatewayBuildInfo{ReleaseVersion: "0.0.0-fixture"}, nil, &gatewayRuntimeControl{hub: hub})
 	if err != nil {
 		t.Fatal(err)

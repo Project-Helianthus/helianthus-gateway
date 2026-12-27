@@ -89,17 +89,8 @@ func TestCapturedBusAndEnergyProjections(t *testing.T) {
 	recorded := reference.Snapshot()
 	owned := gatewaycore.NewOwnedBusObservabilityStore(cfg, recordedBusDocuments{capture: recorded}, heatingInstanceKey)
 
-	for _, store := range []*gatewaycore.BusObservabilityStore{reference, owned} {
-		mcpSnapshot := newMCPBusObservabilityProvider(store).Snapshot()
-		graphSnapshot := graphQLSnapshotToMCPShape(t, newGraphQLBusObservabilityProvider(store).Snapshot())
-		if !reflect.DeepEqual(mcpSnapshot.Messages, graphSnapshot.Messages) ||
-			!reflect.DeepEqual(mcpSnapshot.Periodicity, graphSnapshot.Periodicity) ||
-			!reflect.DeepEqual(mcpSnapshot.Summary.Busy, graphSnapshot.Summary.Busy) {
-			t.Fatalf("bus projections disagree: MCP %+v, GraphQL %+v", mcpSnapshot, graphSnapshot)
-		}
-	}
-	base := newMCPBusObservabilityProvider(reference).Snapshot()
-	candidate := newMCPBusObservabilityProvider(owned).Snapshot()
+	base := newGraphQLBusObservabilityProvider(reference).Snapshot()
+	candidate := newGraphQLBusObservabilityProvider(owned).Snapshot()
 	if !reflect.DeepEqual(base.Messages, candidate.Messages) ||
 		!reflect.DeepEqual(base.Periodicity, candidate.Periodicity) ||
 		!reflect.DeepEqual(base.Summary.Busy, candidate.Summary.Busy) {
@@ -142,10 +133,9 @@ func TestCapturedBusAndEnergyProjections(t *testing.T) {
 	if !reflect.DeepEqual(legacyEnergy.EnergyTotals(), ownedEnergy.EnergyTotals()) {
 		t.Fatalf("GraphQL energy differs: base %+v, candidate %+v", legacyEnergy.EnergyTotals(), ownedEnergy.EnergyTotals())
 	}
-	want := newMCPSemanticProvider(legacyEnergy).EnergyTotals()
-	got := newMCPSemanticProvider(ownedEnergy).EnergyTotals()
-	if !reflect.DeepEqual(want, got) || got == nil || got.Gas.Climate.Today != 12.5 || got.Gas.Climate.TodayMeta.AgeSeconds != 15 {
-		t.Fatalf("MCP energy differs: base %+v, candidate %+v", want, got)
+	got := ownedEnergy.EnergyTotals()
+	if got == nil || got.Gas.Climate.Today != 12.5 || got.Gas.Climate.TodayMeta.AgeSeconds != 15 {
+		t.Fatalf("owned energy = %+v", got)
 	}
 }
 

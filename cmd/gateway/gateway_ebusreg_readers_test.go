@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -68,58 +67,8 @@ func TestEbusregReadersFollowRebuiltInstance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server.SetAdmittedRPCSourceProvider(shell.adapterStatus.admittedSource)
-	mcpHandler := server.Handler()
+	tools := driverTools(t)
 	portalList := gatewayPortalRegistryDevices(server.CurrentRegistry)
-	call := func(handler http.Handler, body any) map[string]json.RawMessage {
-		t.Helper()
-		payload, err := json.Marshal(body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		request := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(payload)).WithContext(ctx)
-		request.Header.Set("Content-Type", "application/json")
-		reply := httptest.NewRecorder()
-		handler.ServeHTTP(reply, request)
-		var message map[string]json.RawMessage
-		if err := json.Unmarshal(reply.Body.Bytes(), &message); err != nil || reply.Code != http.StatusOK || len(message["errors"]) > 0 || len(message["error"]) > 0 {
-			t.Fatalf("HTTP %d: %s (%v)", reply.Code, reply.Body, err)
-		}
-		return message
-	}
-	rpc := func(method string, args any) json.RawMessage {
-		t.Helper()
-		return call(mcpHandler, map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": args})["result"]
-	}
-	var tools struct{ Tools []struct{ Name string } }
-	if err := json.Unmarshal(rpc("tools/list", map[string]any{}), &tools); err != nil {
-		t.Fatal(err)
-	}
-	tool := func(suffix string) string {
-		t.Helper()
-		for _, candidate := range tools.Tools {
-			if strings.HasSuffix(candidate.Name, suffix) {
-				return candidate.Name
-			}
-		}
-		t.Fatalf("tool %q missing", suffix)
-		return ""
-	}
-	mcpCall := func(suffix string, args map[string]any) (json.RawMessage, bool) {
-		t.Helper()
-		var result struct {
-			Content []struct{ Text string }
-			IsError bool
-		}
-		if err := json.Unmarshal(rpc("tools/call", map[string]any{"name": tool(suffix), "arguments": args}), &result); err != nil || len(result.Content) != 1 {
-			t.Fatalf("tool %s envelope = %+v (%v)", suffix, result, err)
-		}
-		var envelope struct{ Data json.RawMessage }
-		if err := json.Unmarshal([]byte(result.Content[0].Text), &envelope); err != nil {
-			t.Fatal(err)
-		}
-		return envelope.Data, result.IsError
-	}
 	namespace := &namespaceHost{ctx: ctx, query: query}
 	view := string(heatingRef.Driver) + "_view_" + string(heatingRef.Driver) + "_query"
 	// unavailable requires that the driver refuses the request because its
@@ -194,10 +143,16 @@ func TestEbusregReadersFollowRebuiltInstance(t *testing.T) {
 				t.Fatalf("GraphQL inventory with %d devices = %+v", viewCount, served)
 			}
 		}
-		list, isError := mcpCall("_registry_devices_list", map[string]any{})
-		var devices []json.RawMessage
-		if err := json.Unmarshal(list, &devices); err != nil || isError || len(devices) != wantCount || len(portalList()) != wantCount {
-			t.Fatalf("inventory with %d devices: MCP %s, error flag %t (%v), Portal count %d", wantCount, list, isError, err, len(portalList()))
+		if count := len(portalList()); count != wantCount {
+			t.Fatalf("inventory with %d devices: Portal count %d", wantCount, count)
+		}
+		if running {
+			devices := driverDocument[[]json.RawMessage](t, driverAttribute(t, tools, "query.devices"))
+			if len(devices) != viewCount {
+				t.Fatalf("driver inventory with %d devices = %d", viewCount, len(devices))
+			}
+		} else if value := driverAttribute(t, tools, "query.devices"); len(value) != 0 {
+			t.Fatalf("a stopped instance serves %s", value)
 		}
 		params := map[string]any{"opcode": 2, "group": 0, "instance": 0, "addr": requestAddress}
 		args := map[string]any{"address": address, "plane": plane, "method": method, "params": params}
@@ -214,26 +169,44 @@ func TestEbusregReadersFollowRebuiltInstance(t *testing.T) {
 		} else if err := json.Unmarshal(namespace.call(t, key, input), &result); err != nil {
 			t.Fatal(err)
 		}
+		member := driverRootMember(t, tools, "invoke")
+		if !running {
+			if refused := driverToolResult(t, tools, "driver_method_call", map[string]any{"key": member, "input": input}); !refused.isError {
+				var outcome struct{ Error string }
+				if err := json.Unmarshal(refused.data, &outcome); err != nil || outcome.Error == "" {
+					t.Fatalf("a stopped instance invokes: %s", refused.data)
+				}
+			}
+			return
+		}
+		// The manual member asks for the intent of the call.
 		args["intent"], args["allow_dangerous"] = "READ_ONLY", false
-		native, isError := mcpCall("_rpc_invoke", args)
+		native := driverMethod(t, tools, "invoke", args)
+		var served struct {
+			OK     bool
+			Result json.RawMessage
+		}
+		if err := json.Unmarshal(native, &served); err != nil {
+			t.Fatalf("invoke through the driver tools: %v %s", err, native)
+		}
 		if marker == 0 {
-			if result.OK || !isError {
+			if result.OK || served.OK {
 				t.Fatalf("invoke succeeded with no admitted instance: GraphQL %+v, MCP %s", result, native)
 			}
 			return
 		}
 		var graphResponse struct{ Payload []byte }
-		var mcpResponse struct {
+		var toolResponse struct {
 			Payload struct {
 				Value []byte
 				Valid bool
 			}
 		}
 		graphErr := json.Unmarshal(result.Result, &graphResponse)
-		mcpErr := json.Unmarshal(native, &mcpResponse)
-		if !result.OK || isError || graphErr != nil || mcpErr != nil || !mcpResponse.Payload.Valid ||
+		toolErr := json.Unmarshal(served.Result, &toolResponse)
+		if !result.OK || !served.OK || graphErr != nil || toolErr != nil || !toolResponse.Payload.Valid ||
 			len(graphResponse.Payload) == 0 || graphResponse.Payload[len(graphResponse.Payload)-1] != marker ||
-			!bytes.Equal(graphResponse.Payload, mcpResponse.Payload.Value) {
+			!bytes.Equal(graphResponse.Payload, toolResponse.Payload.Value) {
 			t.Fatalf("invoke did not return simulated value %d: GraphQL %s, MCP %s", marker, result.Result, native)
 		}
 	}
