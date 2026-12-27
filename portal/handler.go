@@ -1,6 +1,8 @@
 package portal
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"embed"
 	"encoding/json"
@@ -1504,7 +1506,9 @@ func normalizePayload(payload map[string]any) map[string]any {
 		return cloneMap(payload)
 	}
 	var normalized map[string]any
-	if err := json.Unmarshal(raw, &normalized); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&normalized); err != nil {
 		return cloneMap(payload)
 	}
 	return normalized
@@ -1733,12 +1737,15 @@ func (h *handler) snapshotStreamEvents(ctx context.Context, layers map[string]bo
 	}
 
 	if layers["semantic"] {
-		values := 0
+		values, resources := 0, 0
 		for _, resource := range installation.Resources {
 			values += len(resource.Facts)
+			if resource.ResourceID != "" {
+				resources++
+			}
 		}
 		payload["semantic"] = map[string]any{
-			"resource_count": len(installation.Resources),
+			"resource_count": resources,
 			"value_count":    values,
 			"member_count":   len(installationDocuments(installation)),
 		}
@@ -1851,6 +1858,9 @@ func installationDevices(installation Installation) []map[string]any {
 		devices = append(devices, device)
 	}
 	for _, resource := range installation.Resources {
+		if resource.ResourceID == "" {
+			continue
+		}
 		devices = append(devices, map[string]any{
 			"asset_id":    resource.AssetID,
 			"resource_id": resource.ResourceID,
@@ -1883,7 +1893,7 @@ func installationValues(installation Installation) map[string]any {
 			key := strings.Join(append([]string{fact.FactID}, fact.Dimensions...), "/")
 			facts[key] = append(facts[key], fact)
 		}
-		resources[resource.ResourceID] = map[string]any{"asset_id": resource.AssetID, "kind": resource.Kind, "facts": facts}
+		resources[graphEntryID(resource)] = map[string]any{"asset_id": resource.AssetID, "kind": resource.Kind, "facts": facts}
 	}
 	members := map[string]map[string]any{}
 	for _, member := range installationDocuments(installation) {
@@ -1894,6 +1904,12 @@ func installationValues(installation Installation) map[string]any {
 		members[instance][member.Name] = member.Value
 	}
 	return map[string]any{"resources": resources, "members": members}
+}
+
+// graphEntryID names a graph entry: the resource, or the asset when the entry
+// holds the facts that belong to no resource.
+func graphEntryID(resource GraphResource) string {
+	return cmp.Or(resource.ResourceID, resource.AssetID)
 }
 
 func installationProjections(installation Installation) []map[string]any {
@@ -1927,6 +1943,8 @@ func scalarText(object map[string]any) string {
 			texts = append(texts, value)
 		case float64:
 			texts = append(texts, strconv.FormatFloat(value, 'f', -1, 64))
+		case json.Number:
+			texts = append(texts, value.String())
 		}
 	}
 	return strings.Join(texts, " ")
@@ -2003,7 +2021,7 @@ func searchInstallation(installation Installation, needle string, limit int) []S
 		}
 	}
 	for _, resource := range installation.Resources {
-		if matches(resource.ResourceID, resource.Kind, resource.AssetID) {
+		if resource.ResourceID != "" && matches(resource.ResourceID, resource.Kind, resource.AssetID) {
 			appendResult(SearchResult{
 				Layer: "registry", Kind: "resource", ID: "graph:" + resource.ResourceID,
 				Title: resource.Kind, Subtitle: resource.AssetID,
@@ -2014,7 +2032,7 @@ func searchInstallation(installation Installation, needle string, limit int) []S
 		for _, fact := range resource.Facts {
 			if matches(fact.FactID, string(fact.Value), fact.Source) {
 				appendResult(SearchResult{
-					Layer: "semantic", Kind: "value", ID: "graph:" + resource.ResourceID + ":" + fact.FactID,
+					Layer: "semantic", Kind: "value", ID: "graph:" + graphEntryID(resource) + ":" + fact.FactID,
 					Title:    fact.FactID,
 					Subtitle: fmt.Sprintf("%s source=%s %s", resource.Kind, fact.Source, fact.Value),
 				})

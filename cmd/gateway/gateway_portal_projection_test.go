@@ -1,0 +1,101 @@
+package main
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/Project-Helianthus/helianthus-gateway/portal"
+	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+)
+
+// portalFixtureFact is a fact with one candidate and the given dimensions.
+func portalFixtureFact(id string, dimensions ...semreg.Dimension) semreg.FactEnvelope {
+	return semreg.FactEnvelope{
+		Key:        semreg.FactKey{FactID: semreg.DefinitionID(id), Dimensions: dimensions},
+		Candidates: []semreg.FactCandidate{{}},
+	}
+}
+
+// Mutations caught: the facts of an asset without current resources dropped, and
+// a fact of the asset given to one of its resources.
+func TestPortalAssetFactsStayOnTheAsset(t *testing.T) {
+	for name, current := range map[string][]semreg.Resource{
+		"no resource":  nil,
+		"one resource": {{ResourceID: "resource:one", State: semreg.ResourceCurrent}},
+	} {
+		entries, err := portalSnapshotResources(semreg.Snapshot{
+			AssetID: "asset:one", Resources: current,
+			Facts: []semreg.FactEnvelope{portalFixtureFact("fixture.asset_wide")},
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != len(current)+1 {
+			t.Fatalf("%s: entries = %+v", name, entries)
+		}
+		for _, entry := range entries {
+			want := 0
+			if entry.ResourceID == "" {
+				want = 1
+			}
+			if entry.AssetID != "asset:one" || len(entry.Facts) != want {
+				t.Errorf("%s: entry = %+v", name, entry)
+			}
+		}
+	}
+}
+
+// Mutations caught: two facts that differ by a typed dimension sharing one name.
+func TestPortalTypedDimensionsTellFactsApart(t *testing.T) {
+	phase := func(code string) semreg.Dimension {
+		symbol := semreg.Symbol{Namespace: "fixture.phase", Token: code, Known: true}
+		return semreg.Dimension{ID: "fixture.phase", Value: semreg.Value{Kind: semreg.ValueKind("symbol"), Symbol: &symbol}}
+	}
+	entries, err := portalSnapshotResources(semreg.Snapshot{
+		AssetID: "asset:one",
+		Facts: []semreg.FactEnvelope{
+			portalFixtureFact("fixture.voltage", phase("fixture.first")),
+			portalFixtureFact("fixture.voltage", phase("fixture.second")),
+		},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts := entries[0].Facts
+	if len(facts) != 2 || slices.Equal(facts[0].Dimensions, facts[1].Dimensions) {
+		t.Fatalf("facts = %+v", facts)
+	}
+}
+
+// Mutations caught: a driver number rounded before two snapshots are compared.
+func TestPortalComparisonSeesEveryDigitOfADriverNumber(t *testing.T) {
+	counter := "9007199254740992"
+	served := portal.NewHandler(portal.Options{ReadInstallation: func(context.Context) (portal.Installation, error) {
+		return portal.Installation{Members: []portal.DriverMember{{
+			Driver: "fixture", Instance: "one", Name: "counter",
+			Value: portalMemberValue([]byte(`{"total":` + counter + `}`)),
+		}}}, nil
+	}})
+	get := func(target string) string {
+		t.Helper()
+		reply := httptest.NewRecorder()
+		served.ServeHTTP(reply, httptest.NewRequest(http.MethodGet, target, nil))
+		if reply.Code != http.StatusOK {
+			t.Fatalf("%s status=%d body=%s", target, reply.Code, reply.Body)
+		}
+		return reply.Body.String()
+	}
+	get("/api/v1/snapshots/capture?label=first")
+	counter = "9007199254740993"
+	get("/api/v1/snapshots/capture?label=second")
+	if diff := get("/api/v1/snapshots/diff?limit=100"); !strings.Contains(diff, "9007199254740993") {
+		t.Fatalf("comparison hides the change: %s", diff)
+	}
+	if got := portalMemberValue([]byte("7")); got != float64(7) {
+		t.Fatalf("plain number = %#v", got)
+	}
+}

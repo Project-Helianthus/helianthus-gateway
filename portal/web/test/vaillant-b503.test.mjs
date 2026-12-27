@@ -2691,6 +2691,9 @@ test("VaillantB503Pane_names_native_methods_and_no_graphql_field", async () => {
   // The Explorer and standard-service pages call their own methods.
   const called = [...source.matchAll(/_callNativeMethod\(\s*"([^"]+)"/g)].map((match) => match[1])
     .filter((name) => !/^(explorer|standard)_/.test(name));
+  // One name is a constant, because the device pages also look up who serves it.
+  called.push(source.match(/const TARGET_CHECK_METHOD = "([^"]+)";/)[1]);
+  assert.match(source, /_callNativeMethod\(TARGET_CHECK_METHOD, \{ target_address \}\)/);
   assert.deepEqual([...new Set(called)].sort(), [...wire.locals].sort());
   // A method name appears only as the argument of the call, never in a query.
   for (const local of wire.locals) {

@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"math/big"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/Project-Helianthus/helianthus-gateway/portal"
@@ -46,59 +49,123 @@ func portalGraphResources(ctx context.Context, runtime *tree.Tree) ([]portal.Gra
 		for _, source := range snapshot.Sources {
 			protocols[source.SourceEpochID] = string(source.ProtocolID)
 		}
-		first := len(resources)
-		placed := map[string]int{}
-		for _, resource := range snapshot.Resources {
-			if resource.State != semreg.ResourceCurrent {
-				continue
-			}
-			placed[string(resource.ResourceID)] = len(resources)
-			resources = append(resources, portal.GraphResource{
-				AssetID: string(snapshot.AssetID), ResourceID: string(resource.ResourceID), Kind: string(resource.Kind),
-			})
+		placedResources, err := portalSnapshotResources(snapshot, protocols)
+		if err != nil {
+			return nil, err
 		}
-		for _, envelope := range snapshot.Facts {
-			// A fact names its resource in a text dimension. One that names none
-			// belongs to the asset and goes to its first resource.
-			at := first
-			var dimensions []string
-			for _, dimension := range envelope.Key.Dimensions {
-				if dimension.Value.Text == nil {
-					continue
-				}
-				if found, ok := placed[*dimension.Value.Text]; ok {
-					at = found
-					continue
-				}
-				dimensions = append(dimensions, *dimension.Value.Text)
-			}
-			if at >= len(resources) {
-				continue
-			}
-			for _, candidate := range envelope.Candidates {
-				fact := portal.GraphFact{
-					FactID: string(envelope.Key.FactID), Dimensions: dimensions, Origin: string(candidate.Origin.Kind),
-					Validity: string(candidate.Quality.Validity), Availability: string(candidate.Quality.Availability),
-					Freshness: string(candidate.Quality.Freshness),
-				}
-				if candidate.SourceEpochID != nil {
-					fact.Source = protocols[*candidate.SourceEpochID]
-				}
-				if candidate.Value != nil {
-					raw, err := json.Marshal(candidate.Value)
-					if err != nil {
-						return nil, err
-					}
-					fact.Value = raw
-				}
-				resources[at].Facts = append(resources[at].Facts, fact)
-			}
-		}
+		resources = append(resources, placedResources...)
 	}
 	slices.SortStableFunc(resources, func(a, b portal.GraphResource) int {
 		return strings.Compare(a.AssetID+"\x00"+a.ResourceID, b.AssetID+"\x00"+b.ResourceID)
 	})
 	return resources, nil
+}
+
+// portalSnapshotResources returns the current resources of one asset with their
+// facts. The facts that name none of them go to an entry of the asset itself,
+// which has no resource ID.
+func portalSnapshotResources(snapshot semreg.Snapshot, protocols map[semreg.SourceEpochID]string) ([]portal.GraphResource, error) {
+	var resources []portal.GraphResource
+	placed := map[string]int{}
+	for _, resource := range snapshot.Resources {
+		if resource.State != semreg.ResourceCurrent {
+			continue
+		}
+		placed[string(resource.ResourceID)] = len(resources)
+		resources = append(resources, portal.GraphResource{
+			AssetID: string(snapshot.AssetID), ResourceID: string(resource.ResourceID), Kind: string(resource.Kind),
+		})
+	}
+	asset := -1
+	for _, envelope := range snapshot.Facts {
+		// A fact names its resource in a text dimension. Every other dimension
+		// is part of what tells the fact from its siblings.
+		at := -1
+		var dimensions []string
+		for _, dimension := range envelope.Key.Dimensions {
+			var text string
+			if dimension.Value.Text != nil {
+				text = *dimension.Value.Text
+				if found, ok := placed[text]; ok && at < 0 {
+					at = found
+					continue
+				}
+			} else {
+				raw, err := json.Marshal(dimension.Value)
+				if err != nil {
+					return nil, err
+				}
+				text = string(raw)
+			}
+			dimensions = append(dimensions, string(dimension.ID)+"="+text)
+		}
+		if at < 0 {
+			if asset < 0 {
+				asset = len(resources)
+				resources = append(resources, portal.GraphResource{AssetID: string(snapshot.AssetID), Kind: "asset"})
+			}
+			at = asset
+		}
+		for _, candidate := range envelope.Candidates {
+			fact := portal.GraphFact{
+				FactID: string(envelope.Key.FactID), Dimensions: dimensions, Origin: string(candidate.Origin.Kind),
+				Validity: string(candidate.Quality.Validity), Availability: string(candidate.Quality.Availability),
+				Freshness: string(candidate.Quality.Freshness),
+			}
+			if candidate.SourceEpochID != nil {
+				fact.Source = protocols[*candidate.SourceEpochID]
+			}
+			if candidate.Value != nil {
+				raw, err := json.Marshal(candidate.Value)
+				if err != nil {
+					return nil, err
+				}
+				fact.Value = raw
+			}
+			resources[at].Facts = append(resources[at].Facts, fact)
+		}
+	}
+	return resources, nil
+}
+
+// portalMemberValue decodes the JSON text of a driver member. A number that a
+// float64 would round stays as its own text, so a comparison sees its changes.
+// Anything that is not JSON is served as text.
+func portalMemberValue(encoded []byte) any {
+	if !json.Valid(encoded) {
+		return string(encoded)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(encoded))
+	decoder.UseNumber()
+	var value any
+	if decoder.Decode(&value) != nil {
+		return string(encoded)
+	}
+	return portalExactNumbers(value)
+}
+
+func portalExactNumbers(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		for key, item := range typed {
+			typed[key] = portalExactNumbers(item)
+		}
+	case []any:
+		for i, item := range typed {
+			typed[i] = portalExactNumbers(item)
+		}
+	case json.Number:
+		number, err := typed.Float64()
+		if err != nil {
+			return typed
+		}
+		exact, ok := new(big.Rat).SetString(typed.String())
+		shortest, _ := new(big.Rat).SetString(strconv.FormatFloat(number, 'g', -1, 64))
+		if ok && exact.Cmp(shortest) == 0 {
+			return number
+		}
+	}
+	return value
 }
 
 // portalDriverMembers returns every attribute that a driver instance serves
@@ -136,9 +203,7 @@ func portalDriverMembers(ctx context.Context, runtime *tree.Tree) ([]portal.Driv
 			member := portal.DriverMember{
 				Driver: string(entry.Instance.Driver), Instance: string(entry.Instance.Instance), Name: string(entry.Local),
 			}
-			if json.Unmarshal(value.Encoded, &member.Value) != nil {
-				member.Value = string(value.Encoded)
-			}
+			member.Value = portalMemberValue(value.Encoded)
 			members = append(members, member)
 		}
 	}

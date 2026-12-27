@@ -1102,6 +1102,15 @@ function graphArgument(value) {
   return JSON.stringify(value);
 }
 
+const TARGET_CHECK_METHOD = "vaillant_capabilities";
+
+// Two drivers may list the same address. Such a device is named by its driver
+// instance too.
+function projectionDeviceKey(item, items) {
+  const shared = items.some((other) => other !== item && String(other.address) === String(item.address));
+  return shared ? `${item.driver}/${item.instance}/${item.address ?? item.device_id}` : String(item.address);
+}
+
 async function readPortalGraph(endpoint, field, args, signal) {
   const input = Object.entries(args ?? {}).map(([key, value]) => `${key}:${graphArgument(value)}`).join(",");
   const query = `query PortalGraph { ${field}${input ? `(${input})` : ""} }`;
@@ -3513,7 +3522,7 @@ class PortalShell extends HTMLElement {
     deviceSelect.innerHTML = items
       .map((item) => {
         const label = item.display_name || item.device_id || formatAddress(item.address);
-        return `<option value="${escapeHtml(String(item.address))}">${escapeHtml(`${label} (${formatAddress(item.address)})`)}</option>`;
+        return `<option value="${escapeHtml(projectionDeviceKey(item, items))}">${escapeHtml(`${label} (${formatAddress(item.address)})`)}</option>`;
       })
       .concat(resources.map((resource) =>
         `<option value="${escapeHtml(resource.resource_id)}">${escapeHtml(`${resource.kind} (${resource.resource_id})`)}</option>`))
@@ -3539,7 +3548,7 @@ class PortalShell extends HTMLElement {
       return true;
     }
     const items = Array.isArray(this.projectionDevices) ? this.projectionDevices : [];
-    const device = items.find((item) => String(item.address) === addressRaw) || null;
+    const device = items.find((item) => projectionDeviceKey(item, items) === addressRaw) || null;
     const resource = (this.projectionResources ?? []).find((row) => row.resource_id === addressRaw);
     if (!device && resource) {
       return this.loadResourceProjection(gridEl, resource, isCurrent);
@@ -3553,11 +3562,11 @@ class PortalShell extends HTMLElement {
       gridEl.innerHTML = `<p class="projection-empty">No non-empty projection planes for this device.</p>`;
 	  // Capability cards are optional decoration. A stalled B503 probe must not
 	  // hold the projection preview or the broader bootstrap lifecycle hostage.
-	  void this.renderVaillantB503ProjectionCard(gridEl, Number(device.address), loadGeneration);
+	  if (device.errorTarget !== false) void this.renderVaillantB503ProjectionCard(gridEl, Number(device.address), loadGeneration);
 	  return isCurrent();
     }
     this.renderProjectionUML(gridEl, device, nonEmpty.map((p) => ({ plane: p.plane, graph: p })));
-    void this.renderVaillantB503ProjectionCard(gridEl, Number(device.address), loadGeneration);
+    if (device.errorTarget !== false) void this.renderVaillantB503ProjectionCard(gridEl, Number(device.address), loadGeneration);
     return true;
   }
 
@@ -3645,9 +3654,12 @@ class PortalShell extends HTMLElement {
     if (!gridEl || !Number.isInteger(target_address)) return;
     const epoch = this._vaillantB503Epoch || 0;
     try {
-      const env = await this._callNativeMethod("vaillant_capabilities", { target_address });
+      const env = await this._callNativeMethod(TARGET_CHECK_METHOD, { target_address });
       // Projection selection may have changed while this request was in flight.
-      const selected = Number(this.querySelector('[data-role="projection-device-select"]')?.value);
+      const value = this.querySelector('[data-role="projection-device-select"]')?.value;
+      const listed = this.projectionDevices ?? [];
+      const chosen = listed.find((item) => projectionDeviceKey(item, listed) === value);
+      const selected = Number(chosen ? chosen.address : value);
       if (loadGeneration !== (this._projectionLoadGeneration || 0) || epoch !== (this._vaillantB503Epoch || 0) || selected !== target_address || env?.data?.vaillant_b503?.reason !== "AVAILABLE") return;
       const card = document.createElement ? document.createElement("button") : null;
       if (!card) return;
@@ -5421,11 +5433,17 @@ class PortalShell extends HTMLElement {
       return [];
     }
     const keys = this._nativeAttributeKeys.get("query.devices");
+    // The error page sends its calls to one driver instance, so only the
+    // devices of that instance are targets there.
+    const checker = this._nativeMethodKeys?.get(TARGET_CHECK_METHOD);
     const reads = await Promise.allSettled(keys.map((key) => this._readNativeKey(key)));
     const served = reads.filter((read) => read.status === "fulfilled");
     if (!served.length) throw reads[0].reason;
     return reads.flatMap((read, index) => (Array.isArray(read.value) ? read.value : [])
-      .map((device) => ({ ...device, driver: keys[index].namespace, instance: keys[index].instance })));
+      .map((device) => ({
+        ...device, driver: keys[index].namespace, instance: keys[index].instance,
+        errorTarget: checker?.namespace === keys[index].namespace && checker.instance === keys[index].instance,
+      })));
   }
 
   // Reads every current resource of the shared graph.
@@ -5515,8 +5533,13 @@ class PortalShell extends HTMLElement {
     return Boolean(context) && context.epoch === (this._vaillantB503Epoch || 0) && context.target === this._vaillantB503Target();
   }
 
+  // The listed devices that the error page can address.
+  _targetDevices() {
+    return (Array.isArray(this.projectionDevices) ? this.projectionDevices : []).filter((device) => device.errorTarget !== false);
+  }
+
   _vaillantB503TargetOptions() {
-    const devices = Array.isArray(this.projectionDevices) ? this.projectionDevices : [];
+    const devices = this._targetDevices();
     const selected = this._vaillantB503Target();
     const defaultOption = selected === null ? '<option value="" selected>Configured default</option>' : '<option value="">Configured default</option>';
     const deviceOptions = devices.map((device) => {
@@ -5538,7 +5561,7 @@ class PortalShell extends HTMLElement {
   _refreshVaillantB503TargetPicker() {
     const picker = this.querySelector('[data-role="vaillant-b503-target"]');
     if (!picker) return;
-    const hasTargets = (Array.isArray(this.projectionDevices) ? this.projectionDevices : [])
+    const hasTargets = this._targetDevices()
       .some((device) => Number.isInteger(Number(device.address)) && Number(device.address) >= 0 && Number(device.address) <= 255);
     picker.innerHTML = this._vaillantB503TargetOptions();
     picker.disabled = !hasTargets && this._vaillantB503Target() === null;
@@ -5716,7 +5739,7 @@ class PortalShell extends HTMLElement {
     const body = bodyEl || this.querySelector('[data-role="vaillant-b503-body"]');
     if (!body) return;
     const sanitized = typeof reason === "string" ? reason : "UNKNOWN";
-    const hasTargets = (Array.isArray(this.projectionDevices) ? this.projectionDevices : [])
+    const hasTargets = this._targetDevices()
       .some((device) => Number.isInteger(Number(device.address)) && Number(device.address) >= 0 && Number(device.address) <= 255);
     const targetPicker = `<label class="muted-inline">Target <select class="select" data-role="vaillant-b503-target" aria-label="Vaillant B503 target"${hasTargets || this._vaillantB503Target() !== null ? "" : " disabled"}>${this._vaillantB503TargetOptions()}</select></label>`;
 	const liveTabSelected = (this._vaillantB503ActiveTab || "errors") === "live-monitor";

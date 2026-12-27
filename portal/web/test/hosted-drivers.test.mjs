@@ -10,6 +10,8 @@ import { driverNamespace, nativeGlobals } from "./driver-namespace-fixture.mjs";
 
 const source = await readFile(new URL("../src/app.js", import.meta.url), "utf8");
 
+const targetMethod = source.match(/TARGET_CHECK_METHOD = "([^"]+)"/)[1];
+
 const devices = [{
   address: 21, device_id: "REG", display_name: "Regulator", manufacturer: "Maker", software_version: "0101",
   projections: [{ plane: "Service", nodes: [{ id: "a", path: "/service/device@REG/method@get_status" }], edges: [{ id: "e", from: "a", to: "a" }] }],
@@ -59,8 +61,8 @@ const element = (extra = {}) => ({
   classList: { add() {}, remove() {}, toggle() {} }, querySelector: () => null, querySelectorAll: () => [], ...extra,
 });
 
-function page({ attributes = { "query.devices": devices, "query.adapter_hardware_info": adapter }, ...options } = {}) {
-  const driver = driverNamespace({ attributes });
+function page({ attributes = { "query.devices": devices, "query.adapter_hardware_info": adapter }, driver: given, ...options } = {}) {
+  const driver = given ?? driverNamespace({ attributes, methods: { [targetMethod]: () => ({}) } });
   const { fetch, requests } = fixtureFetch({ driver, ...options });
   const elements = new Map();
   const at = (role) => {
@@ -137,6 +139,55 @@ test("the adapter page shows every row that the driver has a value for", async (
   const none = page({ attributes: {} });
   await none.shell.refreshAdapterInfo();
   assert.match(none.at("adapter-identity-body").innerHTML, /Adapter info not available/);
+});
+
+// Two driver instances that list a device at the same address. Only the first
+// serves the method that the error page calls.
+function sameAddressPage() {
+  const key = (namespace, local) => ({ namespace, instance: "one", node: `${namespace}/node`, local });
+  const member = (namespace, local) => ({ descriptor: { withdrawn: false, key: key(namespace, local) } });
+  const listed = (name) => [{ address: 21, device_id: name, display_name: name,
+    projections: [{ plane: `Plane${name}`, nodes: [{ id: "a", path: `/p/method@read_${name}` }], edges: [{ id: "e", from: "a", to: "a" }] }] }];
+  const served = { first: listed("First"), other: listed("Other") };
+  const driver = { fetch: async (url, init) => {
+    const { query, variables } = JSON.parse(init.body);
+    const reply = (data) => ({ ok: true, status: 200, json: async () => ({ data }) });
+    if (query.startsWith("query NativeInstances")) {
+      return reply({ tree_list: { entries: Object.keys(served).map((name) => ({ node: { descriptor: { ref: `/${name}` } } })) } });
+    }
+    if (query.startsWith("query NativeMethods")) {
+      return reply({
+        n0: { entries: [{ attribute: member("first", "query.devices") }, { method: member("first", targetMethod) }] },
+        n1: { entries: [{ attribute: member("other", "query.devices") }] },
+      });
+    }
+    const { namespace } = variables.key;
+    const encoded = Buffer.from(JSON.stringify(served[namespace])).toString("base64");
+    return reply({ [`${namespace}_read`]: { value: { status: "OK", encoded } } });
+  } };
+  return page({ driver });
+}
+
+test("two drivers with one address keep their own projections and only the served one is a target", async () => {
+  const { shell, at } = sameAddressPage();
+  const cards = [];
+  shell.renderVaillantB503ProjectionCard = async (grid, address) => { cards.push(address); };
+  await shell.loadProjectionPreview(at("projection-list"));
+  const values = [...at("projection-device-select").innerHTML.matchAll(/value="([^"]+\/21)"/g)].map((match) => match[1]);
+  assert.deepEqual(values, ["first/one/21", "other/one/21"]);
+  at("projection-device-select").value = values[1];
+  cards.length = 0;
+  await shell.loadAllProjectionPlanes();
+  assert.match(at("projection-uml-grid").innerHTML, /PlaneOther.*read_Other/s);
+  assert.doesNotMatch(at("projection-uml-grid").innerHTML, /PlaneFirst/);
+  assert.deepEqual(cards, []);
+  at("projection-device-select").value = values[0];
+  await shell.loadAllProjectionPlanes();
+  assert.match(at("projection-uml-grid").innerHTML, /PlaneFirst/);
+  assert.deepEqual(cards, [21]);
+  const options = shell._vaillantB503TargetOptions();
+  assert.match(options, />First \(0x15\)/);
+  assert.doesNotMatch(options, /Other/);
 });
 
 // The tools render what the handler serves from the one read of both drivers.
