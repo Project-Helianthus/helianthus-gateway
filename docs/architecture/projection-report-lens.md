@@ -25,8 +25,9 @@ of its own. Beside another group it is read through the lens of that group.
 
 The host evaluates the lens over the same cut the snapshot was read from. It
 enters the lens at the current resource of the asset that is the subject of the
-most facts and services, and follows it in both directions. The lower resource
-identifier decides between equal resources.
+most facts and services, and follows it in both directions. The catalog names
+the dimension that holds the subject of a fact; a qualifier such as a preset is
+not a subject. The lower resource identifier decides between equal resources.
 
 ## What the report states
 

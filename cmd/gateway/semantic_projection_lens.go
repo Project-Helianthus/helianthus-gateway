@@ -79,13 +79,24 @@ func projectionLens(packs []semreg.DefinitionID) (graph.Lens, bool) {
 
 // projectionLensEntry is the current resource of the asset that is the subject
 // of the most facts and services; the lower identifier decides between equals.
-// The lens is followed from it in both directions, so everything the asset
-// relates to it is reached.
+// The catalog names the one dimension that holds the subject of a fact. The
+// other dimensions qualify the fact, and their text may equal a resource
+// identifier. The lens is followed from the entry in both directions, so
+// everything the asset relates to it is reached.
 func projectionLensEntry(snapshot semreg.Snapshot) (semreg.ResourceID, bool) {
+	catalog, err := graph.Embedded()
+	if err != nil {
+		return "", false
+	}
 	subjects := map[semreg.ResourceID]int{}
 	for _, envelope := range snapshot.Facts {
-		for _, dimension := range envelope.Key.Dimensions {
-			if dimension.Value.Text != nil {
+		key := envelope.Key
+		subject, ok := catalog.FactSubject(semreg.PackRef{ID: key.PackID, Version: key.PackVersion}, key.FactID)
+		if !ok || !subject.Resolved {
+			continue
+		}
+		for _, dimension := range key.Dimensions {
+			if dimension.ID == subject.Dimension && dimension.Value.Text != nil {
 				subjects[semreg.ResourceID(*dimension.Value.Text)]++
 			}
 		}

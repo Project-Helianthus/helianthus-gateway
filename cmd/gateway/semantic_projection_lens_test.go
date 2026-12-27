@@ -388,15 +388,32 @@ func TestProjectionLensOfEveryGroup(t *testing.T) {
 }
 
 // The lens is entered at the current resource with the most facts and
-// services, and the lower identifier decides between equals.
+// services, and the lower identifier decides between equals. A qualifier of a
+// fact is not its subject, even when its text is the identifier of a resource.
 func TestProjectionLensEntry(t *testing.T) {
 	resource := func(id semreg.ResourceID, state semreg.ResourceState) semreg.Resource {
 		return semreg.Resource{ResourceID: id, State: state}
 	}
-	fact := func(id string) semreg.FactEnvelope {
-		return semreg.FactEnvelope{Key: semreg.FactKey{Dimensions: []semreg.Dimension{{Value: semreg.Value{Kind: semreg.ValueText, Text: &id}}}}}
+	dimension := func(id semreg.DefinitionID, text string) semreg.Dimension {
+		return semreg.Dimension{ID: id, Value: semreg.Value{Kind: semreg.ValueText, Text: &text}}
+	}
+	thermal := func(id semreg.DefinitionID, dimensions ...semreg.Dimension) semreg.FactEnvelope {
+		return semreg.FactEnvelope{Key: semreg.FactKey{PackID: "helianthus.pack.thermal", PackVersion: "1.0.0", FactID: id, Dimensions: dimensions}}
+	}
+	fact := func(zone string) semreg.FactEnvelope {
+		return thermal("thermal.action.zone_state", dimension("thermal.dimension.zone", zone))
 	}
 	service := func(id semreg.ResourceID) semreg.ServiceInstance { return semreg.ServiceInstance{Resource: &id} }
+	// Each zone has three facts of a preset that is named like resource:a, and
+	// one fact without a preset: six qualifiers against four subjects.
+	var presets []semreg.FactEnvelope
+	for _, zone := range []string{"resource:b", "resource:c"} {
+		presets = append(presets, fact(zone))
+		for _, id := range []semreg.DefinitionID{"thermal.preset.built_in", "thermal.preset.heating_setpoint", "thermal.preset.name"} {
+			presets = append(presets, thermal(id, dimension("thermal.dimension.preset", "resource:a"), dimension("thermal.dimension.zone", zone)))
+		}
+	}
+	unrelated := []semreg.Resource{resource("resource:a", semreg.ResourceCurrent), resource("resource:b", semreg.ResourceCurrent), resource("resource:c", semreg.ResourceCurrent)}
 	resources := []semreg.Resource{resource("resource:c", semreg.ResourceCurrent), resource("resource:b", semreg.ResourceCurrent), resource("resource:a", semreg.ResourceWithdrawn)}
 	for name, tc := range map[string]struct {
 		snapshot semreg.Snapshot
@@ -407,6 +424,8 @@ func TestProjectionLensEntry(t *testing.T) {
 		"equal":          {semreg.Snapshot{Resources: resources, Facts: []semreg.FactEnvelope{fact("resource:c"), fact("resource:b")}}, "resource:b"},
 		"not current":    {semreg.Snapshot{Resources: resources, Facts: []semreg.FactEnvelope{fact("resource:a"), fact("resource:a"), fact("resource:b")}}, "resource:b"},
 		"no subject":     {semreg.Snapshot{Resources: resources, Facts: []semreg.FactEnvelope{fact("resource:other")}}, ""},
+		"qualifier":      {semreg.Snapshot{Resources: unrelated, Facts: presets}, "resource:b"},
+		"only qualifier": {semreg.Snapshot{Resources: unrelated[:1], Facts: presets}, ""},
 	} {
 		if got, ok := projectionLensEntry(tc.snapshot); got != tc.want || ok != (tc.want != "") {
 			t.Errorf("%s: entered at %q, %t; want %q", name, got, ok, tc.want)
