@@ -122,11 +122,11 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 
 | Axis | Cells | `not_run` | `pass` | `not_applicable` | `not_in_0_7` |
 |---|---|---|---|---|---|
-| `family_surface` | 135 | 87 | 30 | 0 | 18 |
+| `family_surface` | 135 | 83 | 34 | 0 | 18 |
 | `family_graph` | 75 | 65 | 0 | 0 | 10 |
-| `family_condition` | 120 | 44 | 60 | 0 | 16 |
+| `family_condition` | 120 | 32 | 72 | 0 | 16 |
 | `graph_negative` | 7 | 7 | 0 | 0 | 0 |
-| total | 337 | 203 | 90 | 0 | 44 |
+| total | 337 | 187 | 106 | 0 | 44 |
 
 ### Families
 
@@ -189,8 +189,8 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 
 | Family | `native_mcp` | `semantic_mcp` | `graphql` | `portal` | `home_assistant` | `prometheus_semantic` | `prometheus_native` | `eebus_output` | `matter_output` |
 |---|---|---|---|---|---|---|---|---|---|
-| `ebus_vaillant` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `pass` | `not_run` | `not_run` |
-| `ebus_heat_source_only` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `pass` | `not_run` | `not_run` |
+| `ebus_vaillant` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `pass` | `not_run` | `not_run` |
+| `ebus_heat_source_only` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `pass` | `not_run` | `not_run` |
 | `eebus_energy_manager` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `sunspec_inverter` | `not_run` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `huawei_smartlogger` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
@@ -229,8 +229,8 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 
 | Family | `normal` | `degraded` | `reset` | `partial_failure` | `stale_generation` | `identity_conflict` | `unknown_capability` | `cleanup` |
 |---|---|---|---|---|---|---|---|---|
-| `ebus_vaillant` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `ebus_heat_source_only` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `ebus_vaillant` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
+| `ebus_heat_source_only` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
 | `eebus_energy_manager` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `sunspec_inverter` | `pass` | `not_run` | `not_run` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `huawei_smartlogger` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
@@ -262,8 +262,12 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | Cell | State | Test | Reason | Owner issue |
 |---|---|---|---|---|
 | family_surface ebus_vaillant x native_mcp | `pass` | cmd/gateway TestPF02HostedRetainedRegisterReceipt |  |  |
+| family_surface ebus_vaillant x semantic_mcp | `pass` | cmd/gateway TestComposedHeatingReads |  |  |
+| family_surface ebus_vaillant x graphql | `pass` | cmd/gateway TestComposedHeatingReads |  |  |
 | family_surface ebus_vaillant x prometheus_native | `pass` | cmd/gateway TestNativePointScrapeManagedDriverClasses |  |  |
 | family_surface ebus_heat_source_only x native_mcp | `pass` | cmd/gateway TestPF02HostedRetainedRegisterReceipt |  |  |
+| family_surface ebus_heat_source_only x semantic_mcp | `pass` | cmd/gateway TestComposedHeatingReads |  |  |
+| family_surface ebus_heat_source_only x graphql | `pass` | cmd/gateway TestComposedHeatingReads |  |  |
 | family_surface ebus_heat_source_only x prometheus_native | `pass` | cmd/gateway TestNativePointScrapeManagedDriverClasses |  |  |
 | family_surface sunspec_inverter x semantic_mcp | `pass` | cmd/gateway TestHostPhotovoltaicReachesEveryConsumer |  |  |
 | family_surface sunspec_inverter x graphql | `pass` | cmd/gateway TestRecordedCurrentsAreTheDriverHostReplies |  |  |
@@ -320,7 +324,19 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_graph outback_power x lens_parity | `not_in_0_7` |  | OutBack lens parity needs the 0.8 provider's graph publication. | helianthus-gateway#1467 |
 | family_graph outback_power x target_reports | `not_in_0_7` |  | OutBack target reports need the 0.8 provider's lens data. | helianthus-gateway#1467 |
 | family_condition ebus_vaillant x normal | `pass` | cmd/gateway TestPF02HostedRetainedRegisterReceipt |  |  |
+| family_condition ebus_vaillant x degraded | `pass` | cmd/gateway TestComposedHeatingLifecycle |  |  |
+| family_condition ebus_vaillant x reset | `pass` | cmd/gateway TestComposedHeatingLifecycle |  |  |
+| family_condition ebus_vaillant x partial_failure | `pass` | cmd/gateway TestComposedHeatingLifecycle |  |  |
+| family_condition ebus_vaillant x stale_generation | `pass` | cmd/gateway TestComposedHeatingLifecycle |  |  |
+| family_condition ebus_vaillant x identity_conflict | `pass` | cmd/gateway TestComposedHeatingLifecycle |  |  |
+| family_condition ebus_vaillant x cleanup | `pass` | cmd/gateway TestComposedHeatingLifecycle |  |  |
 | family_condition ebus_heat_source_only x normal | `pass` | cmd/gateway TestPF02HostedRetainedRegisterReceipt |  |  |
+| family_condition ebus_heat_source_only x degraded | `pass` | cmd/gateway TestComposedHeatingLifecycle |  |  |
+| family_condition ebus_heat_source_only x reset | `pass` | cmd/gateway TestComposedHeatingLifecycle |  |  |
+| family_condition ebus_heat_source_only x partial_failure | `pass` | cmd/gateway TestComposedHeatingLifecycle |  |  |
+| family_condition ebus_heat_source_only x stale_generation | `pass` | cmd/gateway TestComposedHeatingLifecycle |  |  |
+| family_condition ebus_heat_source_only x identity_conflict | `pass` | cmd/gateway TestComposedHeatingLifecycle |  |  |
+| family_condition ebus_heat_source_only x cleanup | `pass` | cmd/gateway TestComposedHeatingLifecycle |  |  |
 | family_condition sunspec_inverter x normal | `pass` | cmd/gateway TestHostPhotovoltaicReachesEveryConsumer |  |  |
 | family_condition sunspec_inverter x partial_failure | `pass` | cmd/gateway TestH08DialFailureOnOneInstanceLeavesTheOtherRunning |  |  |
 | family_condition huawei_smartlogger x normal | `pass` | cmd/gateway TestComposedPlantLoggerReads |  |  |
