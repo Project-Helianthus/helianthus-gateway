@@ -74,6 +74,32 @@ tests.
 prints the count per axis. It is run once, by hand, against the frozen candidate when the release's offline
 acceptance is closed; it is not part of the local gate.
 
+## Recorded fieldbus tests
+
+The Gree VRF and Growatt battery management, PCS and LINK family rows share the
+managed host harness in [recorded_fieldbus_test.go](../../cmd/gateway/recorded_fieldbus_test.go).
+It exercises the registered driver through its receive-only recorded input.
+[Gateway #2017](https://github.com/Project-Helianthus/helianthus-gateway/issues/2017),
+[Gateway #2024](https://github.com/Project-Helianthus/helianthus-gateway/issues/2024),
+[Gateway #2025](https://github.com/Project-Helianthus/helianthus-gateway/issues/2025),
+[Gateway #2026](https://github.com/Project-Helianthus/helianthus-gateway/issues/2026)
+
+1. Prepare the ordinary instance configuration with `prepareManagedSidecars` and
+   pass its host instances to `startRecordedFieldbusHost`. Supply a nonzero clock
+   origin and the expected interface names with an input per open. Each input has
+   a configured interface index and holds opaque records with a per-open
+   sequence and a receipt offset from the origin.
+2. Wait for the first receive, then use `deliver` to queue a record and wait for
+   the next receive. Assert the family behavior through the surface or
+   lifecycle condition the matrix cell names.
+3. For a restart, arrange a second input on the same interface. Wait for
+   cancellation and close on the original input and for the replacement to run.
+   Use `enqueue` on the retired input to release a late record at that point.
+   Drive the replacement on its own input and check the served result.
+
+`TestManagedRecordedFieldbusLifecycle` covers the harness lifecycle. Family
+surface and condition results are recorded by their respective tests.
+
 ## OutBack release scope
 
 The existing SunSpec overlay is part of the 0.7 SunSpec path. Its composed acceptance evidence is tracked
