@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Project-Helianthus/helianthus-gateway/portal/catalogv1"
@@ -434,12 +435,57 @@ func TestPortalClaimIsStaleWhenAPublicationFollowsTheMethodLookup(t *testing.T) 
 		t.Fatalf("reached=%t body=%s err=%v native calls=%d", reached, body, err, factory.pairings.Load())
 	}
 
+	// The refusal left no execution behind, so the renewed claim runs under the
+	// same idempotency key. Its replay repeats that one execution.
 	catalog = portalReadServedFixture(t, mux)
 	action, digest = portalSurfaceActionFor(t, catalog, "resource:page:target")
-	claim = portalSurfaceClaim(catalog, action, digest, "renewed")
-	if native := portalInvokeNative(t, mux, "/graphql/portal/v1", claim); native != "page:" || factory.pairings.Load() != 1 {
-		t.Fatalf("renewed claim = %s, native calls=%d", native, factory.pairings.Load())
+	renewed := portalSurfaceClaim(catalog, action, digest, claim.IdempotencyKey)
+	if renewed.Revision == claim.Revision || gatewayNativeClaimKey(renewed) != gatewayNativeClaimKey(claim) {
+		t.Fatalf("renewed claim %+v does not reuse the key of %+v on a newer cut", renewed, claim)
 	}
+	for _, name := range []string{"renewed", "replayed"} {
+		if native := portalInvokeNative(t, mux, "/graphql/portal/v1", renewed); native != "page:" || factory.pairings.Load() != 1 {
+			t.Fatalf("%s claim = %s, native calls=%d", name, native, factory.pairings.Load())
+		}
+	}
+}
+
+// A claim that waits on another one with its key runs itself when that one is
+// refused before the native call. An execution that failed is not repeated.
+func TestPortalClaimMemoryKeepsOnlyExecutions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		memory, refuse, waited := &gatewayNativeCallMemory{}, make(chan struct{}), make(chan error)
+		failed := errors.New("native call failed")
+		refused, executed := make(chan error), 0
+		go func() {
+			_, err := memory.once("key", func(func()) (json.RawMessage, error) {
+				<-refuse
+				return nil, catalogv1.ErrStale
+			})
+			refused <- err
+		}()
+		synctest.Wait()
+		execute := func(dispatch func()) (json.RawMessage, error) {
+			dispatch()
+			executed++
+			return nil, failed
+		}
+		go func() {
+			_, err := memory.once("key", execute)
+			waited <- err
+		}()
+		synctest.Wait()
+		close(refuse)
+		if err := <-refused; !errors.Is(err, catalogv1.ErrStale) {
+			t.Errorf("refused claim: %v", err)
+		}
+		if err := <-waited; !errors.Is(err, failed) || executed != 1 {
+			t.Errorf("waiting claim: %v, executions=%d", err, executed)
+		}
+		if _, err := memory.once("key", execute); !errors.Is(err, failed) || executed != 1 {
+			t.Errorf("replayed claim: %v, executions=%d", err, executed)
+		}
+	})
 }
 
 // portalNewestCut is a cut source whose newest cut the test selects. A test can

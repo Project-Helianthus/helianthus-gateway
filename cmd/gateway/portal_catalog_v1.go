@@ -571,37 +571,52 @@ var errGatewaySemanticActionUnavailable = errors.New("portal semantic action una
 var gatewayNativeDispatchBarrier func()
 
 // gatewayNativeCallMemory remembers one native execution of a claim. The
-// idempotency key selects that execution. It is not the procedure argument.
+// idempotency key selects that execution. It is not the procedure argument. A
+// claim refused before its native call has no execution to remember.
 type gatewayNativeCallMemory struct {
 	mu    sync.Mutex
 	calls map[string]*gatewayNativeCall
 }
 
 type gatewayNativeCall struct {
-	wait chan struct{}
-	body json.RawMessage
-	err  error
+	wait       chan struct{}
+	dispatched bool
+	body       json.RawMessage
+	err        error
 }
 
-func (m *gatewayNativeCallMemory) once(key string, fn func() (json.RawMessage, error)) (json.RawMessage, error) {
+// once runs fn unless the key already has an execution. fn calls dispatch
+// immediately before the native call. Without it the key stays free, and a claim
+// that waited on the refused one runs its own fn.
+func (m *gatewayNativeCallMemory) once(key string, fn func(dispatch func()) (json.RawMessage, error)) (json.RawMessage, error) {
 	if m == nil {
-		return fn()
+		return fn(func() {})
 	}
-	m.mu.Lock()
-	if m.calls == nil {
-		m.calls = map[string]*gatewayNativeCall{}
-	}
-	if call, ok := m.calls[key]; ok {
+	for {
+		m.mu.Lock()
+		if m.calls == nil {
+			m.calls = map[string]*gatewayNativeCall{}
+		}
+		if call, ok := m.calls[key]; ok {
+			m.mu.Unlock()
+			<-call.wait
+			if !call.dispatched {
+				continue
+			}
+			return append(json.RawMessage(nil), call.body...), call.err
+		}
+		call := &gatewayNativeCall{wait: make(chan struct{})}
+		m.calls[key] = call
 		m.mu.Unlock()
-		<-call.wait
+		call.body, call.err = fn(func() { call.dispatched = true })
+		if !call.dispatched {
+			m.mu.Lock()
+			delete(m.calls, key)
+			m.mu.Unlock()
+		}
+		close(call.wait)
 		return append(json.RawMessage(nil), call.body...), call.err
 	}
-	call := &gatewayNativeCall{wait: make(chan struct{})}
-	m.calls[key] = call
-	m.mu.Unlock()
-	call.body, call.err = fn()
-	close(call.wait)
-	return append(json.RawMessage(nil), call.body...), call.err
 }
 
 func gatewayNativeClaimKey(claim catalogv1.Claims) string {
@@ -659,7 +674,7 @@ func (a gatewayHostActionAdmission) Invoke(action catalogv1.Action, claim catalo
 	if _, err := gatewayListClaimedPortalCut(ctx, a.tree.ListResources, claim.Revision); err != nil {
 		return nil, err
 	}
-	return a.calls.once(gatewayNativeClaimKey(claim), func() (json.RawMessage, error) {
+	return a.calls.once(gatewayNativeClaimKey(claim), func(dispatch func()) (json.RawMessage, error) {
 		cut, err := a.tree.Capture(ctx, tree.CutOptions{})
 		if err != nil {
 			return nil, err
@@ -693,6 +708,7 @@ func (a gatewayHostActionAdmission) Invoke(action catalogv1.Action, claim catalo
 		if !time.Now().Before(claim.Deadline) {
 			return nil, context.DeadlineExceeded
 		}
+		dispatch()
 		receipt, err := a.tree.Call(ctx, prepared, tree.CallOptions{})
 		if err != nil {
 			return nil, err

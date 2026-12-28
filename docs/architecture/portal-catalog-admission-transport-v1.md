@@ -53,7 +53,9 @@ that already ran is stale as well once its cut is superseded. Dispatch repeats
 the comparison after it has resolved and prepared the native method, immediately
 before the call. A publication that arrives before this last comparison makes the
 claim stale and the method does not run. One that arrives after it does not stop
-the call.
+the call. A claim refused before the call leaves its idempotency key free, so a
+renewed claim with the same key can run the method. Once the call starts, the key
+keeps its result, also when the call fails.
 
 An asset may hold several sources: the owner, the source the publication the
 catalog reads the descriptor's snapshot from declares the asset with, and
