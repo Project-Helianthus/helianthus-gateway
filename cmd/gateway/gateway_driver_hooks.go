@@ -128,6 +128,7 @@ type driverPage struct {
 	kind      driver.DriverKind
 	key       driver.InstanceKey
 	rank      int
+	lens      string
 	// option marks an instance of the options.
 	option bool
 	// contributor is set where an instance of another driver has the same key.
@@ -149,7 +150,7 @@ func (opened *gatewayHost) followDriverPages(ctx context.Context, contributions 
 			for _, factory := range factories {
 				describer, ok := factory.(driverPageDescriber)
 				if ok && slices.Contains(factory.Descriptor().Kinds, instance.Ref.Driver) {
-					pages[instance.Ref.ID()] = &driverPage{describer: describer, kind: instance.Ref.Driver, key: instance.Ref.Instance, rank: slices.Index(opened.configured, instance.Ref), option: opened.optionInstance(instance.Ref)}
+					pages[instance.Ref.ID()] = &driverPage{describer: describer, kind: instance.Ref.Driver, key: instance.Ref.Instance, rank: slices.Index(opened.configured, instance.Ref), option: opened.optionInstance(instance.Ref), lens: opened.portalLenses[instance.Ref]}
 					break
 				}
 			}
@@ -259,6 +260,13 @@ func publishDriverPage(surface gatewayPortalSurface, page *driverPage, published
 	}
 	if page.contributor != "" {
 		manifest.Contributor.DriverID = page.contributor
+	}
+	if page.lens != "" {
+		for i := range manifest.Views {
+			if view := &manifest.Views[i]; view.Slot == "lens" && view.Lens == "" {
+				view.Lens = page.lens
+			}
+		}
 	}
 	id := manifest.Contributor.DriverID
 	owner := contributionv1.DriverGeneration{DriverID: id, Generation: max(published[id]+1, uint64(page.generation))}

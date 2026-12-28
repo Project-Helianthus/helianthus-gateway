@@ -41,6 +41,8 @@ type gatewayHostInstance struct {
 	// asset is the configured asset of an option block. The host publishes the
 	// instance under it.
 	asset string
+	// portalLens selects the lens for the configured instance's summary.
+	portalLens string
 	// addressUnset marks an instance that is not enabled because no adapter
 	// address is set.
 	addressUnset bool
@@ -53,7 +55,8 @@ type gatewayHost struct {
 	stateDir     string
 	declarations *declaredInstanceSnapshots
 	// configured holds the instances in the order of the configuration.
-	configured []life.Ref
+	configured   []life.Ref
+	portalLenses map[life.Ref]string
 }
 
 // transportMetricsSource is a driver factory that renders the transport event
@@ -293,14 +296,17 @@ func openGatewayHostWithRestore(ctx context.Context, statePath string, instances
 	if err != nil {
 		return nil, err
 	}
-	opened := &gatewayHost{site: site, stateDir: cfg.StateDir}
+	opened := &gatewayHost{site: site, stateDir: cfg.StateDir, portalLenses: make(map[life.Ref]string)}
 	refs := make(map[runtimecontrol.DriverID]life.Ref)
 	withheld := make(map[life.Ref]bool)
 	addressUnset := make(map[life.Ref]bool)
 	for _, instance := range instances {
-		opened.configured = append(opened.configured, hostInstanceRef(instance))
+		ref := hostInstanceRef(instance)
+		opened.configured = append(opened.configured, ref)
+		if instance.portalLens != "" {
+			opened.portalLenses[ref] = instance.portalLens
+		}
 		if instance.statusID != "" {
-			ref := hostInstanceRef(instance)
 			refs[instance.statusID] = ref
 			if instance.withheld {
 				withheld[ref] = true

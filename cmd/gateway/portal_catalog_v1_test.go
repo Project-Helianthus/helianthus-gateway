@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1587,6 +1588,146 @@ func TestPortalCatalogWithholdsResourceWithoutPublishedCapability(t *testing.T) 
 	catalog := portalReadServedFixture(t, mux)
 	if len(catalog.Contributions) != 2 || len(catalog.Resources) != 0 || len(catalog.Actions) != 0 {
 		t.Fatalf("resource-only publication: contributions=%d resources=%d actions=%d", len(catalog.Contributions), len(catalog.Resources), len(catalog.Actions))
+	}
+}
+
+func TestPortalCatalogShowsBothInvertersOfTheDefaultSlot(t *testing.T) {
+	testPortalCatalogShowsBothInverters(t, "default", managedSunSpecID)
+}
+
+func TestPortalCatalogShowsBothInvertersOfALabelledEndpoint(t *testing.T) {
+	testPortalCatalogShowsBothInverters(t, "roof", managedSunSpecID+".roof")
+}
+
+func testPortalCatalogShowsBothInverters(t *testing.T, label string, instanceID runtimecontrol.DriverID) {
+	t.Helper()
+	const first, second = "resource:inverter:first", "resource:inverter:second"
+	evidence := surfaceEvidence("inverters")
+	field := driverPVPage(t).Fields[0]
+	const binding = semreg.NativeBindingID("binding:inverters")
+	drivers := &scriptedDrivers{starts: map[runtimecontrol.DriverID]func(context.Context, driver.Session) error{
+		instanceID: func(ctx context.Context, session driver.Session) error {
+			tx, err := session.Publisher().Begin(ctx)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = tx.Abort(ctx) }()
+			batch := semreg.PublicationBatch{
+				SourceUpserts: []semreg.SourceDescriptor{{
+					ProtocolID: "protocol.test", ProfileID: "profile.test", ProfileVersion: "1",
+					RegistryEvidence: evidence, StartedAt: surfaceTime(time.Now().Add(-time.Second)),
+					State: semreg.SourceCurrent, Revision: "1",
+				}},
+				BindingUpserts: []semreg.NativeBinding{{BindingID: binding, NativeResource: evidence, State: semreg.BindingCurrent, Revision: "1"}},
+			}
+			for _, id := range []semreg.ResourceID{first, second} {
+				slot := string(id)
+				batch.ResourceUpserts = append(batch.ResourceUpserts, semreg.Resource{
+					ResourceID: id, Kind: "resource.inverter", State: semreg.ResourceCurrent, Revision: "1",
+					Anchor: semreg.ResourceAnchor{Class: semreg.AnchorEquipment, Basis: semreg.AnchorOperatorSlot, Slot: &slot, Evidence: []semreg.EvidenceRef{evidence}},
+					Origin: semreg.OriginRef{Kind: semreg.OriginOperator, OriginID: semreg.OriginID("origin:" + slot), Evidence: []semreg.EvidenceRef{evidence}},
+				})
+				surfacePublishCapability(&batch, id, binding, field, evidence)
+			}
+			if err := tx.Stage(batch); err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
+		},
+	}}
+	contributions, err := newGatewayPortalCatalogContributions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := h08Entry(label, h08SunFamily, h08EndpointA)
+	entry["units"] = []int{1, 2}
+	cfg := h08Accept(t, h08Encode(t, h08Document(entry)))
+	sidecars := prepareManagedSidecars(context.Background(), *cfg, newTestSemanticHub(t), rctlGUID, nil)
+	bindings := scriptedRecordBindings(t, drivers, h08HostRecords(sidecars))
+	ref := bindings.declarations().refs[instanceID]
+	status, err := bindings.host.site.Snapshot(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := &driverPage{
+		describer: describedPage{document: recordedDriverPageDocument(t, managedSunSpecID)},
+		kind:      ref.Driver, key: ref.Instance, lens: bindings.host.portalLenses[ref],
+		epoch: status.Epoch, generation: status.Generation,
+	}
+	if instanceID != managedSunSpecID {
+		page.contributor = string(instanceID)
+	}
+	if _, err := publishDriverPage(gatewayPortalSurface{contributions: contributions}, page, map[string]uint64{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(resetGatewayComposedSurfaces)
+	source := newGatewayPortalCatalogSource(contributions).(*gatewayPortalCatalogSource)
+	bindGatewayComposedSurfaces(bindings.host, source)
+	mux := http.NewServeMux()
+	mux.Handle("/graphql/portal/v1", newPortalCatalogV1Handler(source))
+	catalog := portalReadServedFixture(t, mux)
+	if len(catalog.Resources) != 2 || catalog.Resources[0].ID != first || catalog.Resources[1].ID != second {
+		t.Fatalf("Portal PV resources = %+v, want %s and %s", catalog.Resources, first, second)
+	}
+	shared := newSharedInstanceReads(t, bindings).read(t, false)
+	for _, row := range catalog.Resources {
+		source := row.Source
+		asset := shared[semreg.AssetID(source.AssetID)]
+		var snapshot semreg.Snapshot
+		if err := json.Unmarshal(source.Snapshot, &snapshot); err != nil {
+			t.Fatalf("%s source snapshot: %v", row.ID, err)
+		}
+		// The Portal matches the catalog source against the shared semantic read
+		// by asset, snapshot, revision vector and current binding.
+		if asset.Snapshot == nil || snapshot.AssetID != asset.AssetID ||
+			source.SnapshotID != string(asset.Snapshot.SnapshotID) ||
+			snapshot.Revisions != asset.Snapshot.Revisions {
+			t.Fatalf("%s source does not match the shared snapshot: catalog revisions %+v, shared snapshot available %t", row.ID, snapshot.Revisions, asset.Snapshot != nil)
+		}
+		if !slices.ContainsFunc(asset.Snapshot.Bindings, func(binding semreg.NativeBinding) bool {
+			return binding.AssetID == asset.AssetID && binding.State == semreg.BindingCurrent &&
+				source.BindingID == string(binding.BindingID) && source.SourceEpoch == string(binding.SourceEpochID) &&
+				fmt.Sprint(source.DriverGeneration) == string(binding.DriverGeneration)
+		}) {
+			t.Fatalf("%s source binding does not match the shared snapshot", row.ID)
+		}
+		var current hostSemanticCurrent
+		for _, record := range []struct {
+			raw    json.RawMessage
+			target any
+		}{
+			{source.Evaluation, &current.Evaluation},
+			{source.Selections, &current.Selections},
+			{source.Projection, &current.Projection},
+		} {
+			if err := json.Unmarshal(record.raw, record.target); err != nil {
+				t.Fatalf("%s source envelope: %v", row.ID, err)
+			}
+		}
+		if snapshot.SnapshotID != asset.Snapshot.SnapshotID ||
+			current.Evaluation.SnapshotID != snapshot.SnapshotID || current.Evaluation.Revisions != snapshot.Revisions ||
+			current.Projection.SnapshotID != snapshot.SnapshotID || current.Projection.Revisions != snapshot.Revisions ||
+			current.Selections == nil {
+			t.Fatalf("%s source envelope does not describe the shared snapshot", row.ID)
+		}
+	}
+	captured, err := source.servedCapture(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(captured.Resources) != len(catalog.Resources) {
+		t.Fatalf("captured %d resources, served %d", len(captured.Resources), len(catalog.Resources))
+	}
+	for _, row := range captured.Resources {
+		// The catalog revision view strips volatile evaluation digests.
+		// Verify the full evaluation at the capture boundary.
+		var evaluation semreg.EvaluationView
+		if err := json.Unmarshal(row.Source.Evaluation, &evaluation); err != nil {
+			t.Fatalf("%s captured evaluation: %v", row.ID, err)
+		}
+		if evaluation.EvaluationDigest == "" || row.Source.EvaluationDigest != portalDigest(evaluation) {
+			t.Fatalf("%s captured evaluation has no matching digest", row.ID)
+		}
 	}
 }
 
