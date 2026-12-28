@@ -233,6 +233,25 @@ func TestPortalCatalogStopsACancelledRead(t *testing.T) {
 	if pages != 2 || !errors.Is(err, context.Canceled) || len(entries) != 0 {
 		t.Fatalf("%d pages, %d resources, err=%v", pages, len(entries), err)
 	}
+
+	// The last page can arrive complete after the cancellation.
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	var last tree.ListResult
+	pages = 0
+	entries, err = gatewayListCapturedPortalCut(ctx, func(ctx context.Context, request graph.ListRequest) (tree.ListResult, error) {
+		pages++
+		var err error
+		last, err = f.bindings.hostTree().ListResources(ctx, request)
+		cancel()
+		return last, err
+	}, f.newest().CutID)
+	if pages != 1 || len(last.Page.Resources) < 2 || last.Page.NextPage != "" {
+		t.Fatalf("%d pages, last page %+v", pages, last.Page)
+	}
+	if !errors.Is(err, context.Canceled) || len(entries) != 0 {
+		t.Fatalf("cancelled last page lists %d resources: %v", len(entries), err)
+	}
 }
 
 // A claim of a superseded cut stays stale while the host still retains that

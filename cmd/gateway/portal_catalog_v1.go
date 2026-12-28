@@ -770,7 +770,15 @@ func gatewayListCapturedPortalCut(ctx context.Context, list func(context.Context
 		request.CutID = &captured
 		return list(ctx, request)
 	}
-	return gatewayListPortalCut(ctx, pinned, string(captured))
+	entries, err := gatewayListPortalCut(ctx, pinned, string(captured))
+	if err == nil {
+		// SemReg can still return the last page after a cancellation.
+		err = ctx.Err()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return entries, nil
 }
 
 // gatewayListPortalCut reads the resource pages of the claimed cut. It does not
