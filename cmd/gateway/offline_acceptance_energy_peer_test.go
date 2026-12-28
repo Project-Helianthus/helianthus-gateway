@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -30,6 +32,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -73,18 +76,19 @@ type energyPeerLink struct {
 	measurements [2]atomic.Int32
 	identity     [32]byte
 	hold         atomic.Bool
+	retain       atomic.Bool // the peer's socket outlives the gateway's close
 	held         chan string
 }
 
 func startEnergyPeerWire(t *testing.T, fixture *energyPeerFixture, name string, initial, successor [2]int) *energyPeerWire {
 	t.Helper()
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	// Loopback where it carries multicast; stock Linux loopback does not.
+	iface, address := peerTestNetwork(t)
+	listener, err := net.Listen("tcp4", net.JoinHostPort(address.String(), "0"))
 	if err != nil {
-		t.Fatalf("synthetic peer loopback listener: %v", err)
+		t.Fatalf("synthetic peer listener: %v", err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	iface, err := net.InterfaceByName(peerLoopbackInterface(t))
-	energyPeerRequire(t, err)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	energyPeerRequire(t, err)
 	public, err := key.PublicKey.ECDH()
@@ -123,7 +127,11 @@ func startEnergyPeerWire(t *testing.T, fixture *energyPeerFixture, name string, 
 			generation := peer.connections.Add(1)
 			peer.mu.Unlock()
 			defer close(link.closed)
-			defer func() { _ = conn.Close() }()
+			defer func() {
+				if !link.retain.Load() {
+					_ = conn.Close()
+				}
+			}()
 			values := peer.initial
 			if generation > 1 {
 				values = peer.successor
@@ -148,7 +156,7 @@ func startEnergyPeerWire(t *testing.T, fixture *energyPeerFixture, name string, 
 	})
 	txt := append(slices.Clone(fixture.Advertisement), "id="+name, "ski="+peer.ski)
 	advertisement, err := zeroconf.RegisterProxy(name+"-"+peer.ski[:12], fixture.Service, fixture.Domain,
-		listener.Addr().(*net.TCPAddr).Port, name+"-"+peer.ski[:12], []string{"127.0.0.1"}, txt, []net.Interface{*iface})
+		listener.Addr().(*net.TCPAddr).Port, name+"-"+peer.ski[:12], []string{address.String()}, txt, []net.Interface{iface})
 	energyPeerRequire(t, err)
 	t.Cleanup(advertisement.Shutdown)
 	return peer
@@ -198,7 +206,9 @@ func (link *energyPeerLink) exchange(fixture *energyPeerFixture, name string, va
 			}
 		case payload[0] == 3:
 			send(3, fixture.Close)
-			return
+			if !link.retain.Load() {
+				return
+			}
 		case payload[0] == 2:
 			link.requests.Add(1)
 			counter++
@@ -356,7 +366,18 @@ func energyPeerNeedsOperatorSocket(t *testing.T) {
 
 func energyPeerOptions(t *testing.T, wire *energyPeerWire) []string {
 	t.Helper()
-	return peerOnLoopback(t, energyPeerDir(t), "discovery-enabled=true", "remote-ski-allowlist="+wire.ski)
+	iface, address := peerTestNetwork(t)
+	return peerOnLoopback(t, energyPeerDir(t), "discovery-enabled=true", "remote-ski-allowlist="+wire.ski,
+		"interfaces="+iface.Name, "subnets="+netip.PrefixFrom(address, 32).String())
+}
+
+// energyPeerAddress is the configured listener on the network of the peers.
+func energyPeerAddress(t *testing.T, options []string) string {
+	t.Helper()
+	_, port, err := net.SplitHostPort(peerAddress(t, options))
+	energyPeerRequire(t, err)
+	_, address := peerTestNetwork(t)
+	return net.JoinHostPort(address.String(), port)
 }
 
 func energyPeerDeclaration(t *testing.T, options []string, ref life.Ref) string {
@@ -434,7 +455,7 @@ func startComposedEnergyPeer(t *testing.T, scenario string) *composedEnergyPeer 
 	mux := http.NewServeMux()
 	registerHTTPControlPlaneCoreRoutes(mux, newHTTPControlPlaneRoutePlan(cfg, false), nil, query, snapshot, subscription, mcpServer)
 	h := &composedEnergyPeer{t: t, ctx: ctx, wire: wire, host: opened, sidecars: sidecars, ref: peerRef,
-		surface: managedReplaySurface{t: t, mux: mux}, address: peerAddress(t, options)}
+		surface: managedReplaySurface{t: t, mux: mux}, address: energyPeerAddress(t, options)}
 	if scenario == "native_mcp" || scenario == "stale_generation" {
 		serve := peerOperatorServer(sidecars.hostInstances)
 		if serve == nil {
@@ -462,7 +483,7 @@ func startComposedEnergyPeer(t *testing.T, scenario string) *composedEnergyPeer 
 	if extraWire != nil {
 		sibling := *h
 		sibling.wire, sibling.ref = extraWire, extraRef
-		sibling.address = peerAddress(t, extraOptions)
+		sibling.address = energyPeerAddress(t, extraOptions)
 		h.sibling = &sibling
 		if scenario != "identity_conflict" {
 			sibling.pair()
@@ -917,6 +938,7 @@ func (h *composedEnergyPeer) holdReply(link *energyPeerLink) (string, <-chan str
 	request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(rctlRPCBody("tools/call", string(args)))).WithContext(h.ctx)
 	request.Header.Set("Content-Type", "application/json")
 	done := make(chan struct{})
+	link.retain.Store(true)
 	link.hold.Store(true)
 	go func() {
 		defer close(done)
@@ -931,6 +953,32 @@ func (h *composedEnergyPeer) holdReply(link *energyPeerLink) (string, <-chan str
 		h.t.Fatal("the predecessor received no native read")
 	}
 	return "", done
+}
+
+// releaseHeld sends the held reply to the retired gateway end over the peer's
+// still-open socket. Writes keep succeeding while the gateway retains that end;
+// only its close resets them. The frame bypasses the WebSocket writer, which
+// refuses to send after the close handshake.
+func (link *energyPeerLink) releaseHeld(t *testing.T, reply string) {
+	t.Helper()
+	payload := append([]byte{2}, reply...)
+	if len(payload) > 0xffff {
+		t.Fatalf("held reply is too long: %d", len(payload))
+	}
+	frame := append(binary.BigEndian.AppendUint16([]byte{0x82, 126}, uint16(len(payload))), payload...)
+	conn := link.conn.UnderlyingConn()
+	deadline := time.Now().Add(5 * time.Second)
+	energyPeerRequire(t, conn.SetWriteDeadline(deadline))
+	for time.Now().Before(deadline) {
+		if _, err := conn.Write(frame); err != nil {
+			if !errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) {
+				t.Fatalf("delayed reply was not reset by the retired gateway end: %v", err)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the retired gateway end still accepts the delayed reply after successor publication")
 }
 
 func TestComposedEnergyPeerLifecycle(t *testing.T) {
@@ -968,9 +1016,7 @@ func TestComposedEnergyPeerLifecycle(t *testing.T) {
 					t.Fatal("reset changed the installation or resource identities")
 				}
 				if name == "stale_generation" {
-					if err := old.conn.WriteMessage(websocket.BinaryMessage, append([]byte{2}, held...)); err == nil {
-						t.Fatal("the predecessor accepted the delayed reply after successor publication")
-					}
+					old.releaseHeld(t, held)
 					select {
 					case <-done:
 					case <-h.ctx.Done():
