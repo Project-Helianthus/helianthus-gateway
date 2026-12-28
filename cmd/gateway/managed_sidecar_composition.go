@@ -10,6 +10,7 @@ import (
 	"log"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -930,7 +931,9 @@ func composeModbusHost(cfg ebusgateway.ModbusTCPConfig, declared []gatewayHostIn
 		endpoints = nil
 	}
 	for i, record := range endpoints {
-		if i < len(cfg.Endpoints) && record.statusID == managedSunSpecID && len(cfg.Endpoints[i].Units) > 1 {
+		isInverterEndpoint := record.statusID == managedSunSpecID ||
+			strings.HasPrefix(string(record.statusID), string(managedSunSpecID)+".")
+		if i < len(cfg.Endpoints) && isInverterEndpoint && len(cfg.Endpoints[i].Units) > 1 {
 			record.portalLens = portalInverterLens
 		}
 		out.endpoints = append(out.endpoints, record.statusID)

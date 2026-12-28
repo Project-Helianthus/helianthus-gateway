@@ -1592,12 +1592,21 @@ func TestPortalCatalogWithholdsResourceWithoutPublishedCapability(t *testing.T) 
 }
 
 func TestPortalCatalogShowsBothInvertersOfTheDefaultSlot(t *testing.T) {
+	testPortalCatalogShowsBothInverters(t, "default", managedSunSpecID)
+}
+
+func TestPortalCatalogShowsBothInvertersOfALabelledEndpoint(t *testing.T) {
+	testPortalCatalogShowsBothInverters(t, "roof", managedSunSpecID+".roof")
+}
+
+func testPortalCatalogShowsBothInverters(t *testing.T, label string, instanceID runtimecontrol.DriverID) {
+	t.Helper()
 	const first, second = "resource:inverter:first", "resource:inverter:second"
 	evidence := surfaceEvidence("inverters")
 	field := driverPVPage(t).Fields[0]
 	const binding = semreg.NativeBindingID("binding:inverters")
 	drivers := &scriptedDrivers{starts: map[runtimecontrol.DriverID]func(context.Context, driver.Session) error{
-		managedSunSpecID: func(ctx context.Context, session driver.Session) error {
+		instanceID: func(ctx context.Context, session driver.Session) error {
 			tx, err := session.Publisher().Begin(ctx)
 			if err != nil {
 				return err
@@ -1630,12 +1639,12 @@ func TestPortalCatalogShowsBothInvertersOfTheDefaultSlot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := h08Entry("default", h08SunFamily, h08EndpointA)
+	entry := h08Entry(label, h08SunFamily, h08EndpointA)
 	entry["units"] = []int{1, 2}
 	cfg := h08Accept(t, h08Encode(t, h08Document(entry)))
 	sidecars := prepareManagedSidecars(context.Background(), *cfg, newTestSemanticHub(t), rctlGUID, nil)
 	bindings := scriptedRecordBindings(t, drivers, h08HostRecords(sidecars))
-	ref := bindings.declarations().refs[managedSunSpecID]
+	ref := bindings.declarations().refs[instanceID]
 	status, err := bindings.host.site.Snapshot(ref)
 	if err != nil {
 		t.Fatal(err)
@@ -1644,6 +1653,9 @@ func TestPortalCatalogShowsBothInvertersOfTheDefaultSlot(t *testing.T) {
 		describer: describedPage{document: recordedDriverPageDocument(t, managedSunSpecID)},
 		kind:      ref.Driver, key: ref.Instance, lens: bindings.host.portalLenses[ref],
 		epoch: status.Epoch, generation: status.Generation,
+	}
+	if instanceID != managedSunSpecID {
+		page.contributor = string(instanceID)
 	}
 	if _, err := publishDriverPage(gatewayPortalSurface{contributions: contributions}, page, map[string]uint64{}); err != nil {
 		t.Fatal(err)
