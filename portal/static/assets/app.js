@@ -1283,8 +1283,11 @@ const GRAPH_RELATION = {
 };
 
 // A traversal page carries its cut members beside its rows, a lens page under cut.
-// A traversal page with a cut member would name two cuts and is refused.
-// Every resource belongs to a member of the cut, at a depth of 0 or more.
+// A traversal page with a cut member would name two cuts and is refused, and so
+// is a traversal relation with in_plane, which only a lens gives.
+// Every row belongs to a member that the cut holds, and a resource has a depth of
+// 0 or more. An excluded asset stays listed as a member and gives no row; a lens
+// page names it under not_included.
 // SemReg omits empty optional lists, so an absent one is valid. A lens page carries
 // the resource of every service and fact and the service of every capability.
 function decodeGraphPage(page, field, args) {
@@ -1294,18 +1297,20 @@ function decodeGraphPage(page, field, args) {
   const resourceID = (row) => lens ? row?.resource?.resource_id : row?.resource_id;
   const resourceIDs = new Set(Array.isArray(page.resources) ? page.resources.map(resourceID) : []);
   const serviceIDs = new Set(Array.isArray(page.services) ? page.services.map((service) => service?.instance_id) : []);
+  const held = (row) => cut.members.some((member) => member.asset_id === row.asset_id) &&
+    !cut.excluded?.includes(row.asset_id) && !cut.not_included?.some((omitted) => omitted.asset_id === row.asset_id);
   const valid = isPlainRecord(cut) && (lens || page.cut === undefined) && graphText(cut.cut_id) && ["complete", "partial"].includes(cut.completeness) &&
     graphRows(cut.members, (member) => graphText(member.asset_id) && graphText(member.snapshot_id)) &&
     optional(cut.not_included, (omitted) => graphText(omitted.asset_id) && graphText(omitted.reason)) &&
-    (cut.excluded === undefined || (Array.isArray(cut.excluded) && cut.excluded.every(graphText))) &&
+    (cut.excluded === undefined || (Array.isArray(cut.excluded) && cut.excluded.every((asset) => cut.members.some((member) => member.asset_id === asset)))) &&
     semanticKey(page.entry) === semanticKey(args.entry) && (!lens || page.lens === args.lens) &&
-    graphRows(page.resources, (row) => cut.members.some((member) => member.asset_id === row.asset_id) &&
+    graphRows(page.resources, (row) => held(row) &&
       Number.isInteger(row.depth) && row.depth >= 0 && graphText(resourceID(row))) &&
-    optional(page.relations, (relation) => graphReference(relation.definition) && graphText(relation.from) && graphText(relation.to) &&
-      GRAPH_RELATION.state.includes(relation.state) && GRAPH_RELATION.coherence.includes(relation.coherence) && (!lens || typeof relation.in_plane === "boolean")) &&
-    optional(page.services, (service) => graphText(service.instance_id) && resourceIDs.has(service.resource)) &&
-    optional(page.capabilities, (capability) => serviceIDs.has(capability.service_instance) && graphText(capability.definition?.id)) &&
-    optional(page.facts, (fact) => resourceIDs.has(fact.subject) && graphFactKey(fact.key) &&
+    optional(page.relations, (relation) => held(relation) && graphReference(relation.definition) && graphText(relation.from) && graphText(relation.to) &&
+      GRAPH_RELATION.state.includes(relation.state) && GRAPH_RELATION.coherence.includes(relation.coherence) && (lens ? typeof relation.in_plane === "boolean" : relation.in_plane === undefined)) &&
+    optional(page.services, (service) => held(service) && graphText(service.instance_id) && resourceIDs.has(service.resource)) &&
+    optional(page.capabilities, (capability) => held(capability) && serviceIDs.has(capability.service_instance) && graphText(capability.definition?.id)) &&
+    optional(page.facts, (fact) => held(fact) && resourceIDs.has(fact.subject) && graphFactKey(fact.key) &&
       graphRows(fact.candidates, (candidate) => graphCandidate(candidate) && semanticKey(candidate.key) === semanticKey(fact.key)) &&
       fact.candidates.length > 0 && graphRows(fact.conflicts, graphConflict)) &&
     optional(page.frontier, (row) => graphText(row.resource_id) && graphText(row.reason)) &&
@@ -1328,15 +1333,17 @@ async function readPortalGraph(endpoint, field, args, signal) {
 
 // A cut identifier digests the member snapshots, which also decide the excluded
 // assets, so every page of a view repeats both. Completeness and omissions are not
-// part of the identifier and may differ between captures of one cut.
+// part of the identifier and may differ between captures of one cut. Each
+// continuation moves on through the walk, so a repeated one never ends the read.
 async function readPortalGraphView(read, catalog, kind, id) {
   const { field, args } = portalGraphSelection(catalog, kind, id);
+  const continuations = new Set();
   let result, next, cut, snapshots;
   do {
     const page = await read(field, { ...args, page_size: PORTAL_GRAPH_PAGE_SIZE, ...(next ? { cut_id: cut, page_token: next } : {}) });
     const { cut_id: pageCut, members, excluded } = page.cut ?? page;
     const pageSnapshots = semanticKey([members, excluded]);
-    if (!pageCut || page.catalog !== catalog.digest || (cut && (pageCut !== cut || pageSnapshots !== snapshots)) || !Array.isArray(page.resources)) throw new Error("inconsistent graph read");
+    if (!pageCut || page.catalog !== catalog.digest || (cut && (pageCut !== cut || pageSnapshots !== snapshots)) || !Array.isArray(page.resources) || continuations.has(page.next_page)) throw new Error("inconsistent graph read");
     if (!result) result = { ...page, resources: [], relations: [], capabilities: [], services: [], facts: [], partial: false };
     result.resources.push(...page.resources);
     result.relations.push(...(page.relations ?? []));
@@ -1347,6 +1354,7 @@ async function readPortalGraphView(read, catalog, kind, id) {
     cut = pageCut;
     snapshots = pageSnapshots;
     next = page.next_page;
+    continuations.add(next);
   } while (next);
   return result;
 }

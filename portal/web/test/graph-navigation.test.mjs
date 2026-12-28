@@ -133,7 +133,7 @@ const catalogEdits = [["digest"], ["planes"], ["lenses"], ["entries"], ["planes.
 const cutEdits = (at) => [["cut_id"], ["completeness"], ["completeness", "whole"], ["members"], ["members.0.asset_id"], ["members.0.snapshot_id"],
   ["not_included", null], ["not_included.0.asset_id"], ["not_included.0.reason"], ["excluded", [1]]].map(([path, value]) => [at + path, value]);
 const pageEdits = [["catalog"], ["catalog", digest("other catalog")], ["entry"], ["entry.kind", "other"], ["entry_status", 1], ["next_page", 1], ["resources"], ["resources.0.asset_id"], ["resources.0.asset_id", "asset:outside"], ["resources.0.depth"], ["resources.0.depth", -1],
-  ["relations", null], ["relations.0.definition"], ["relations.0.definition.id"], ["relations.0.definition.version"], ["relations.0.definition.owner"], ["relations.0.definition.owner.kind"],
+  ["relations", null], ["relations.0.asset_id"], ["relations.0.definition"], ["relations.0.definition.id"], ["relations.0.definition.version"], ["relations.0.definition.owner"], ["relations.0.definition.owner.kind"],
   ["relations.0.definition.owner.pack"], ["relations.0.definition.owner.pack.id"], ["relations.0.definition.owner.pack.version"], ["relations.0.definition.owner", { kind: "core" }], ["relations.0.from"], ["relations.0.to"], ["relations.0.state"], ["relations.0.coherence"],
   ...["current", "other", 1].flatMap((value) => [["relations.0.state", value], ["relations.0.coherence", value]]), ["relations.0.state", "rejected", "relations.0.coherence", "current"]];
 const lensEdits = [["cut"], ...cutEdits("cut."), ...pageEdits, ["entry.lens", "lens.electrical"], ["lens"], ["lens", "lens.electrical"], ["resources.0.resource"], ["resources.0.resource.resource_id"],
@@ -198,9 +198,9 @@ const shownEdits = [
   ...[["0", 1], ["1", 19], ["1", -19], ["1", 0.5], ["10", 0], ["-150", 1], ["-0", 0]].map(([coefficient, exponent10]) => ["value.quantity.number", { coefficient, exponent10 }]),
 ].map(([path, value]) => [candidateAt + path, value]).concat([["facts.0.candidates", []],
   ...Object.keys(conflict()).map((member) => ["facts.0.conflicts", [edit(conflict(), member, undefined)]])]);
-const lensLastEdits = [...factEdits, ...pathEdits, ...shownEdits, ...derivationEdits, ...valueEdits, ...placeEdits, ...snapshotEdits("cut."), ["services", null], ["services.0.instance_id"], ["services.0.resource"], ["services.0.resource", 1], ["services"], ["capabilities", null], ["capabilities.0.service_instance"], ["capabilities.0.definition"], ["capabilities.0.definition.id"],
+const lensLastEdits = [["facts.0.asset_id"], ["services.0.asset_id"], ["capabilities.0.asset_id"], ...factEdits, ...pathEdits, ...shownEdits, ...derivationEdits, ...valueEdits, ...placeEdits, ...snapshotEdits("cut."), ["services", null], ["services.0.instance_id"], ["services.0.resource"], ["services.0.resource", 1], ["services"], ["capabilities", null], ["capabilities.0.service_instance"], ["capabilities.0.definition"], ["capabilities.0.definition.id"],
   ["cut.cut_id", digest("other cut")]];
-const traversalEdits = [...cutEdits(""), ...pageEdits, ["entry.resource", station], ["resources.0.resource_id"]];
+const traversalEdits = [...cutEdits(""), ...pageEdits, ["relations.0.in_plane", false], ["relations.0.in_plane", true], ["entry.resource", station], ["resources.0.resource_id"]];
 const traversalLastEdits = [...snapshotEdits(""), ["frontier", null], ["frontier.0.resource_id"], ["frontier.0.reason"], ["cut_id", digest("other cut")],
   ["cut", { cut_id: digest("cut") }], ["cut_id", digest("other cut"), "cut", { cut_id: digest("cut") }]];
 
@@ -334,6 +334,70 @@ test("served page nests a resource only under a qualified coherent relation and 
     assert.deepEqual(await open(state, coherence), { roots: 2, nested: false }, `${state} ${coherence}`);
     assert.equal(page.view.children[0], valid, `${state} ${coherence}`);
     assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.", `${state} ${coherence}`);
+  }
+
+  // Only a lens relation has in_plane. On a traversal it would unnest the charger.
+  await open("qualified", "coherent");
+  const nested = page.view.children[0];
+  row = ["relations.0.in_plane", false];
+  await page.open("Installation tree");
+  assert.equal(page.view.children[0], nested);
+  assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.");
+});
+
+test("served page follows new continuations to the end and stops at a repeated one", async () => {
+  // Every answer gives the next token of the list, and the read ends after the last.
+  let tokens, reads;
+  const third = "resource:surface:third";
+  const page = await openPage((field, query) => {
+    if (field === "semantic_element_catalog") return gateway(field, query);
+    const lens = field === "semantic_lens", at = reads++;
+    const [first, last] = lens ? servedLens() : servedTraversal({ kind: "sites" });
+    const record = [first, last][at] ?? edit(first, `resources.0.${lens ? "resource." : ""}resource_id`, third, "relations", undefined);
+    if (at > 0) assert.ok(query.includes(`cut_id:"${digest("cut")}",page_token:"${tokens[at - 1]}"`));
+    return reply(answer(field, edit(record, "next_page", tokens[at])));
+  });
+  for (const label of ["Installation tree", "lens.energy_flow"]) {
+    const open = async (...list) => { tokens = list; reads = 0; await page.open(label); };
+    await open("pt1.second", "pt1.third");
+    assert.equal(reads, 3, label);
+    assert.equal(page.notice.textContent, "", label);
+    for (const id of [station, charger, third]) assert.ok(page.view.text.includes(id), `${label} ${id}`);
+    const valid = page.view.children[0];
+    for (const list of [["pt1.second", "pt1.second"], ["pt1.second", "pt1.third", "pt1.third"], ["pt1.second", "pt1.third", "pt1.second"], ["pt1.second", "pt1.third", "pt1.fourth", "pt1.third"]]) {
+      await open(...list);
+      assert.equal(reads, list.length, `${label} ${list}`);
+      assert.equal(page.view.children[0], valid, `${label} ${list}`);
+      assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.", `${label} ${list}`);
+    }
+  }
+});
+
+test("served page shows no row of an asset that every page of the cut excludes", async () => {
+  let change = (record) => record;
+  const page = await openPage((field, query) => field === "semantic_element_catalog" ? gateway(field, query)
+    : reply(answer(field, change((field === "semantic_lens" ? servedLens() : servedTraversal({ kind: "sites" }))[secondPage(query)]))));
+  const asset = servedTraversal()[0].members[0].asset_id, other = "asset:twin";
+  const omitted = (id) => [{ asset_id: id, reason: "excluded" }];
+  for (const [label, at] of [["Installation tree", ""], ["lens.energy_flow", "cut."]]) {
+    // An excluded asset stays a member of the cut. The rows of the others are shown.
+    const members = [...servedTraversal()[0].members, { asset_id: other, snapshot_id: digest("twin") }];
+    const excluding = (id) => (record) => edit(record, `${at}members`, members, `${at}not_included`, omitted(id), ...(at ? [] : ["excluded", [id]]));
+    change = excluding(other);
+    await page.open(label);
+    assert.equal(page.notice.textContent, "", label);
+    assert.match(page.view.text, new RegExp(`Partial.* ${station} ${charger} .*\\(current\\)`), label);
+    const valid = page.view.children[0];
+    const refused = [["its own rows", excluding(asset)],
+      ["its relation", (record) => record.relations ? edit(excluding(other)(record), "relations.0.asset_id", other) : excluding(other)(record)],
+      ...(at ? ["facts", "services", "capabilities"].map((rows) => [`its ${rows}`, (record) => record[rows] ? edit(excluding(other)(record), `${rows}.0.asset_id`, other) : excluding(other)(record)])
+        : [["its own rows without an omission", (record) => edit(record, "excluded", [asset])], ["an asset outside the cut", (record) => edit(record, "excluded", [other])]])];
+    for (const [name, broken] of refused) {
+      change = broken;
+      await page.open(label);
+      assert.equal(page.view.children[0], valid, `${label}: ${name}`);
+      assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.", `${label}: ${name}`);
+    }
   }
 });
 

@@ -56,9 +56,11 @@ the member names `ID`, `MaxDepth`, `Ref`, `ElementKind` and `Planes`. An entry
 outside every plane has null `Planes`. A lens with `MaxDepth` 0 declares no depth
 and is read to the traversal bound of 32; a deeper lens is refused. The pages of one
 view keep the catalog, lens, entry and cut of the first page, with the same member
-snapshots. Each resource belongs to a member of the cut and has a depth of 0 or
-more. A lens page carries the resource of each service and fact. Driver generations
-and candidate revisions are positive integers. An API error, invalid JSON, a missing
+snapshots. A continuation token that a view has already received refuses the read.
+Each row belongs to a member of the cut, and a resource has a depth of 0 or more. An
+excluded asset stays a member of the cut and has no rows. Only a lens relation has
+`in_plane`. A lens page carries the resource of each service and fact. Driver
+generations and candidate revisions are positive integers. An API error, invalid JSON, a missing
 or invalid member or a page from another cut refuses the read, and the last valid
 view stays.
 
