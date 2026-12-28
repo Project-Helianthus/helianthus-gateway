@@ -105,6 +105,29 @@ func (fixture inverterFixture) configured(t *testing.T, name string, first, sibl
 	return *cfg
 }
 
+// declaredCycle is the poll cycle that the named endpoint document declares for
+// its first endpoint.
+func (fixture inverterFixture) declaredCycle(t *testing.T, name string) time.Duration {
+	t.Helper()
+	var document inverterEndpointDocument
+	if err := json.Unmarshal(fixture.Configurations[name], &document); err != nil {
+		t.Fatalf("endpoint document for %s: %v", name, err)
+	}
+	if len(document.Endpoints) == 0 {
+		t.Fatalf("endpoint document for %s declares no endpoint", name)
+	}
+	var pacing struct {
+		CycleSeconds int `json:"cycle_s"`
+	}
+	if err := json.Unmarshal(document.Endpoints[0]["pacing"], &pacing); err != nil {
+		t.Fatalf("pacing for %s: %v", name, err)
+	}
+	if pacing.CycleSeconds <= 0 {
+		t.Fatalf("pacing for %s declares no positive cycle_s", name)
+	}
+	return time.Duration(pacing.CycleSeconds) * time.Second
+}
+
 // inverterReadWire counts requests between the configured endpoint and its peer.
 // Each endpoint has its own history, including during MCP reads.
 type inverterReadWire struct {
@@ -521,7 +544,9 @@ func TestComposedSunSpecInverterLifecycle(t *testing.T) {
 		requireInverterMCPPoint(t, surface, firstKey, inverterMCPPoint{113, 2, "W", "W", "valid", "4321.5"})
 		requireInverterMCPPoint(t, surface, siblingKey, inverterMCPPoint{113, 2, "W", "W", "valid", "812.25"})
 		held := &inverterHeldReply{ready: make(chan struct{}), release: make(chan struct{}), sent: make(chan struct{})}
-		holdCtx, cancelHold := context.WithTimeout(t.Context(), h08Pacing().Cycle+rctlBound)
+		// The recovery cycle leaves room to finish the checks below before the
+		// successor's next scheduled poll adds wire requests of its own.
+		holdCtx, cancelHold := context.WithTimeout(t.Context(), fixture.declaredCycle(t, "recovery")+rctlBound)
 		defer cancelHold()
 		wire.mu.Lock()
 		wire.hold, wire.backend = held, next
@@ -533,7 +558,8 @@ func TestComposedSunSpecInverterLifecycle(t *testing.T) {
 		}
 		requireInverterLivePower(t, bindings, managedInstanceAsset(firstID), "4321.5")
 		start := len(wire.snapshot())
-		restartCtx, cancelRestart := context.WithTimeout(t.Context(), rctlBound)
+		// A restart ends in a composed start, which has the bound of the first one.
+		restartCtx, cancelRestart := context.WithTimeout(t.Context(), 6*rctlBound)
 		defer cancelRestart()
 		requireRecoveryFixtureDecision(t, restartCtx, host.site, ref, life.MethodRestart, firstState.DesiredRevision)
 		waitInverterConnection(t, restartCtx, wire.closed, 1)

@@ -99,7 +99,7 @@
           "family": "sunspec",
           "endpoint": "tcp://first.invalid:502",
           "pacing": {
-            "cycle_s": 15,
+            "cycle_s": 60,
             "gap_ms": 50,
             "settle_ms": 0
           }
