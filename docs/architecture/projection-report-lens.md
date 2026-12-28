@@ -38,7 +38,7 @@ report accounts for and the lens holds there:
 
 | Report | Counted |
 | --- | --- |
-| Snapshot read | Every fact of the snapshot, and every service with a capability |
+| Snapshot read | The facts that the report names as source keys, and every service with a capability |
 | Typed current read | The facts that the dispositions of the report name as source keys. This report accounts for no services |
 
 - A fact, service or capability counts only when the catalog lists its
@@ -50,6 +50,9 @@ report accounts for and the lens holds there:
 - A withdrawn service or capability does not count, because the lens does not
   hold it. An unavailable one does.
 - An expired fact counts, because the lens holds it with its evaluation.
+- A disposition of the snapshot report names at most 32 source keys, the first
+  ones in the order of the snapshot. A fact beyond them does not count, because
+  the report cites no resource for it.
 
 The resource with the highest count is the entry, and the lower resource
 identifier breaks ties. No relation is added to reach a resource. A resource

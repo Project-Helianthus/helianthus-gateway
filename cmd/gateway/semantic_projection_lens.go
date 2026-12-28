@@ -124,16 +124,29 @@ func leavesOut(cut driver.SemanticCut, assets []semreg.AssetID) bool {
 
 // hostProjectionLens retrieves from the host the lens that the snapshot report
 // of one asset cites, read from the cut of the whole host. That report accounts
-// for every fact and capability of the snapshot. It returns nil when no such
-// lens exists: the groups have no common lens, the lens can hold nothing of the
-// report at a current resource, the host refuses the read, or the answer is not
-// the one that was asked for. The report then names no lens.
+// for the facts of snapshotReportKeys and for every capability. It returns nil
+// when no such lens exists: the groups have no common lens, the lens can hold
+// nothing of the report at a current resource, the host refuses the read, or
+// the answer is not the one that was asked for. The report then names no lens.
 func hostProjectionLens(ctx context.Context, input driver.SemanticInput, cut graph.CutRef, snapshot semreg.Snapshot, packs ...semreg.DefinitionID) *graph.LensResult {
-	keys := make([]semreg.FactKey, 0, len(snapshot.Facts))
+	return retrieveReportLens(ctx, input, cut, snapshot, packs, snapshotReportKeys(snapshot), snapshot.Services)
+}
+
+// snapshotReportKeys is every fact key that the snapshot report names as a
+// source key. The report has one disposition for each fact definition, and
+// SemReg bounds the source keys of a disposition: the first ones in the order
+// of the snapshot are kept. The report cites no resource for the others.
+func snapshotReportKeys(snapshot semreg.Snapshot) []semreg.FactKey {
+	const maxDispositionSourceKeys = 32
+	named := map[semreg.DefinitionID]int{}
+	var keys []semreg.FactKey
 	for _, envelope := range snapshot.Facts {
-		keys = append(keys, envelope.Key)
+		if id := envelope.Key.FactID; named[id] < maxDispositionSourceKeys {
+			named[id]++
+			keys = append(keys, envelope.Key)
+		}
 	}
-	return retrieveReportLens(ctx, input, cut, snapshot, packs, keys, snapshot.Services)
+	return keys
 }
 
 // hostTargetLens is hostProjectionLens for the report of one value group. That

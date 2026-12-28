@@ -69,16 +69,20 @@ func withStorageHost(t *testing.T, run func(*testing.T, managedReplaySurface, []
 	})
 }
 
-// reportEntry is where the energy lens of a report is entered: the snapshot
-// report accounts for every fact and service, another one for its source keys.
+// reportEntry is where the energy lens of a report is entered: every report
+// accounts for the source keys of its facts, the snapshot report for the
+// services too.
 func reportEntry(t *testing.T, snapshot semreg.Snapshot, report projection.ProjectionReport) semreg.ResourceID {
 	t.Helper()
-	keys, services := dispositionKeys(report.Dispositions), []semreg.ServiceInstance(nil)
-	if report.Manifest.TargetID == "target:semantic-snapshot-read" {
-		keys, services = nil, snapshot.Services
-		for _, envelope := range snapshot.Facts {
-			keys = append(keys, envelope.Key)
+	var keys []semreg.FactKey
+	for _, row := range report.Dispositions {
+		if row.Kind == projection.ItemFact {
+			keys = append(keys, row.SourceKeys...)
 		}
+	}
+	var services []semreg.ServiceInstance
+	if report.Manifest.TargetID == "target:semantic-snapshot-read" {
+		services = snapshot.Services
 	}
 	lens, ok := projectionLens([]semreg.DefinitionID{"helianthus.pack.evse"})
 	if !ok {
@@ -591,11 +595,15 @@ const (
 	// the same station as the twin and is a managed driver instance.
 	feederRival       driver.InstanceKey = "feeder.rival"
 	feederManagedTwin driver.InstanceKey = "feeder.managed-twin"
+	// The zones are an asset with two heating zones that no relation connects.
+	feederZones driver.InstanceKey = "feeder.zones"
 
 	feederStationOne   semreg.ResourceID = "resource:feeder:station-1"
 	feederStationTwo   semreg.ResourceID = "resource:feeder:station-2"
 	feederStationThree semreg.ResourceID = "resource:feeder:station-3"
 	feederLine         semreg.ResourceID = "resource:feeder:line"
+	feederZoneOne      semreg.ResourceID = "resource:feeder:zone-1"
+	feederZoneTwo      semreg.ResourceID = "resource:feeder:zone-2"
 )
 
 // feederDriver publishes two charging stations on one asset and the feeder that
@@ -611,6 +619,8 @@ type feederDriver struct {
 	connector semreg.ResourceID
 	// expired gives the counters a retention that ends at once.
 	expired bool
+	// presets names the presets of each zone, which are its only facts.
+	presets map[semreg.ResourceID][]string
 }
 
 // feederSession is a running instance and the start of its clock.
@@ -665,7 +675,7 @@ func (*feederInstance) Stop(context.Context) driver.CloseReport {
 
 func (i *feederInstance) publish(ctx context.Context, session driver.Session, started time.Time) error {
 	held := map[driver.InstanceKey][]semreg.ResourceID{feederStations: {feederStationOne, feederStationTwo}, feederSupply: {feederLine}, feederTwin: {feederStationOne}, feederNeighbour: {feederStationThree},
-		feederRival: {feederStationThree}, feederManagedTwin: {feederStationOne}}[i.key]
+		feederRival: {feederStationThree}, feederManagedTwin: {feederStationOne}, feederZones: {feederZoneOne, feederZoneTwo}}[i.key]
 	if i.key == feederStations && i.driver.connector != "" {
 		held = append(held, i.driver.connector)
 	}
@@ -678,6 +688,9 @@ func (i *feederInstance) publish(ctx context.Context, session driver.Session, st
 		kind, class := semreg.DefinitionID("resource.charging_station"), semreg.AnchorEquipment
 		if id == feederLine {
 			kind, class = "resource.feeder", semreg.AnchorFunction
+		}
+		if i.key == feederZones {
+			kind, class = "resource.zone", semreg.AnchorFunction
 		}
 		anchor := semreg.ResourceAnchor{Class: class, Basis: semreg.AnchorOperatorSlot, Slot: &slot, Evidence: []semreg.EvidenceRef{surfaceEvidence(slot)}}
 		if id == i.driver.connector {
@@ -706,6 +719,12 @@ func (i *feederInstance) publish(ctx context.Context, session driver.Session, st
 				Qualification: semreg.QualificationQualified, Availability: semreg.AvailabilityAvailable, Revision: "1"})
 			continue
 		}
+		if i.key == feederZones {
+			for _, preset := range i.driver.presets[id] {
+				batch.FactUpserts = append(batch.FactUpserts, feederPreset(id, preset, started))
+			}
+			continue
+		}
 		counter := feederCounter(id, started, "36", 1)
 		if i.driver.expired {
 			counter.FreshnessPolicy.FreshForNS, counter.FreshnessPolicy.RetainForNS = "1", "2"
@@ -730,6 +749,15 @@ func feederFact(field, dimension semreg.DefinitionID, id semreg.ResourceID, star
 	pack := semanticPack(hostEVSEPack)
 	fact := (&settingsDriver{start: started}).candidate(field, dimension, string(id), value, revision)
 	fact.CandidateID, fact.Key.PackID, fact.Key.PackVersion = semreg.CandidateID("candidate:"+string(id)), pack.ID, pack.Version
+	return fact
+}
+
+// feederPreset is the name of one preset of a zone. The preset qualifies the
+// fact and comes before the zone in its key.
+func feederPreset(zone semreg.ResourceID, preset string, started time.Time) semreg.FactCandidate {
+	fact := (&settingsDriver{start: started}).candidate("thermal.preset.name", "thermal.dimension.zone", string(zone), semreg.Value{Kind: semreg.ValueText, Text: &preset}, 1)
+	fact.CandidateID = semreg.CandidateID("candidate:" + string(zone) + ":" + preset)
+	fact.Key.Dimensions = slices.Insert(fact.Key.Dimensions, 0, semreg.Dimension{ID: "thermal.dimension.preset", Value: semreg.Value{Kind: semreg.ValueText, Text: &preset}})
 	return fact
 }
 
@@ -908,6 +936,53 @@ func TestProjectionReportsCiteBesideADisconnectedConnector(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A disposition of the snapshot report names 32 source keys. The zone with 33
+// presets has the most facts, and the report still cites the zone whose keys are
+// named: the other one when all of its 32 presets sort first.
+func TestProjectionSnapshotEntersTheLensAtANamedSourceKey(t *testing.T) {
+	presets := func(prefix string, count int) []string {
+		var names []string
+		for i := range count {
+			names = append(names, prefix+strconv.Itoa(100+i))
+		}
+		return names
+	}
+	for name, tc := range map[string]struct {
+		presets map[semreg.ResourceID][]string
+		want    semreg.ResourceID
+	}{
+		"fewer facts sort first, lower identifier":  {map[semreg.ResourceID][]string{feederZoneOne: presets("a", 32), feederZoneTwo: presets("b", 33)}, feederZoneOne},
+		"fewer facts sort first, higher identifier": {map[semreg.ResourceID][]string{feederZoneOne: presets("b", 33), feederZoneTwo: presets("a", 32)}, feederZoneTwo},
+		"more facts sort first":                     {map[semreg.ResourceID][]string{feederZoneOne: presets("b", 32), feederZoneTwo: presets("a", 33)}, feederZoneTwo},
+	} {
+		t.Run(name, func(t *testing.T) {
+			surface, _ := openFeeder(t, &feederDriver{presets: tc.presets}, feederZones)
+			asset := gatewayInstanceAsset(feederDriverKind, feederZones)
+			data, failed := surface.call(mcp.SemanticSnapshotTool, map[string]any{"asset_ids": []semreg.AssetID{asset}})
+			var view semanticview.View
+			if err := json.Unmarshal(data, &view); err != nil || failed || len(view.Assets) != 1 || view.Assets[0].Snapshot == nil || view.Assets[0].Projection == nil {
+				t.Fatalf("snapshot read: %v %s", err, data)
+			}
+			if facts := len(view.Assets[0].Snapshot.Facts); facts != 65 {
+				t.Fatalf("the snapshot holds %d facts", facts)
+			}
+			report := *view.Assets[0].Projection
+			if report.Manifest.Lens == nil || *report.Manifest.Lens != "lens.thermal" {
+				t.Fatalf("the report names lens %v", report.Manifest.Lens)
+			}
+			at := slices.IndexFunc(report.Dispositions, func(row projection.ProjectionDisposition) bool {
+				return row.Kind == projection.ItemFact && row.ItemID == "thermal.preset.name"
+			})
+			if at < 0 || len(report.Dispositions[at].SourceKeys) != 32 {
+				t.Fatalf("the preset names are not accounted for with 32 source keys: %+v", report.Dispositions)
+			}
+			if cited := report.Dispositions[at].Resources; !slices.Equal(cited, []semreg.ResourceID{tc.want}) {
+				t.Errorf("the report cites %v; want %s", cited, tc.want)
+			}
+		})
 	}
 }
 
