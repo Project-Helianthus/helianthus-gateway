@@ -61,8 +61,10 @@ snapshots. A continuation token that a view has already received refuses the rea
 Each row belongs to a member of the cut, and a resource has a depth of 0 or more. An
 excluded asset stays a member of the cut and has no rows. A lens page gives its
 omissions only in the `not_included` list of its cut. Only a lens relation has
-`in_plane`. A lens page carries the resource of each service and fact. Driver
-generations and candidate revisions are positive integers.
+`in_plane`. A lens page carries the resource of each service and fact. Each capability
+has an `instance_id`. The candidates of one fact have distinct `candidate_id` values.
+Driver generations and candidate revisions are positive integers. The `not_followed`
+count of a frontier row is an integer of 1 or more, so a frontier always means a partial view.
 
 The Portal checks the closed vocabularies of the members that it shows or decides on
 against the SemReg definitions, together with the rules that tie them to other members:
@@ -72,7 +74,10 @@ against the SemReg definitions, together with the rules that tie them to other m
 - A symbol in a `native.` namespace has `known` false. Any other symbol has `known` true.
 - A fact has one `open` conflict of kind `value` that names its qualified, promoted
   candidates when their values differ, and no conflict otherwise.
-- `in_plane` is true for a qualified, coherent lens relation and false for any other.
+- A traversal relation is qualified and coherent, because a traversal gives only the
+  relations that it follows.
+- A lens also gives relations that it does not follow. `in_plane` is true for a qualified,
+  coherent lens relation and false for any other, which the Portal never shows as current.
 - An entry status belongs to a page without resources: `no_site` for the sites entry,
   `no_lens_root` for lens roots.
 - Restricted evidence is redacted, and only a declared origin has certification evidence.
@@ -95,7 +100,7 @@ It also checks the records of one view against each other, because each may be v
 - The depth of a resource is its smallest number of steps from a root along the current
   relations of the view. Sites are followed from `from` to `to`, a lens and a resource entry
   either way. A relation may lead more than one step deeper only from a resource with a
-  `fanout_limit` frontier row. A relation that is not current leads nowhere.
+  `fanout_limit` frontier row. A lens relation that is not current leads nowhere.
 - The pages of a lens repeat its omissions, because its page token binds them. The pages of a
   traversal repeat the assets with the reason `excluded`. Its other omissions may change when
   the gateway captures the same cut again. A new view may give other omissions than the last.

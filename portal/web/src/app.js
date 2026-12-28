@@ -1351,11 +1351,13 @@ function graphCandidate(candidate) {
     graphTimes(candidate.times) && graphEvidence(candidate.evidence) && (origin.kind === "declared" || !graphCertified(candidate.evidence));
 }
 
-// Only a lens gives in_plane, and it is true for a current edge alone.
+// A traversal gives only the relations that it follows, which are qualified and
+// coherent (TRV-1). A lens also shows others, and in_plane, which only a lens gives,
+// is false for them (LRS-2).
 function graphRelation(relation, lens) {
   const current = relation.state === "qualified" && relation.coherence === "coherent";
   return graphReference(relation.definition) && graphText(relation.from) && graphText(relation.to) &&
-    graphClosed(relation, "relation") && relation.in_plane === (lens ? current : undefined);
+    graphClosed(relation, "relation") && (lens ? relation.in_plane === current : current && relation.in_plane === undefined);
 }
 
 // A traversal page carries its cut members beside its rows, a lens page under cut.
@@ -1365,8 +1367,10 @@ function graphRelation(relation, lens) {
 // 0 or more. An excluded asset stays listed as a member and gives no row; a lens
 // page names it under cut.not_included, the only place where it gives omissions.
 // SemReg omits empty optional lists, so an absent one is valid. A lens page carries
-// the resource of every service and fact and the service of every capability. A
-// relation has at least one end on its page. An entry status says that the walk
+// the resource of every service and fact and the service of every capability. Each
+// capability has its own instance, and each candidate of a fact its own identifier. A
+// relation has at least one end on its page. A frontier row counts at least one
+// relation that the walk did not follow. An entry status says that the walk
 // found no root, so its page is the only one and has no rows. Any other page has a
 // resource.
 function decodeGraphPage(page, field, args) {
@@ -1388,11 +1392,11 @@ function decodeGraphPage(page, field, args) {
       Number.isInteger(row.depth) && row.depth >= 0 && graphText(resourceID(row))) &&
     optional(page.relations, (relation) => held(relation) && graphRelation(relation, lens) && (resourceIDs.has(relation.from) || resourceIDs.has(relation.to))) &&
     optional(page.services, (service) => held(service) && graphText(service.instance_id) && resourceIDs.has(service.resource)) &&
-    optional(page.capabilities, (capability) => held(capability) && serviceIDs.has(capability.service_instance) && graphText(capability.definition?.id)) &&
+    optional(page.capabilities, (capability) => held(capability) && graphText(capability.instance_id) && serviceIDs.has(capability.service_instance) && graphText(capability.definition?.id)) &&
     optional(page.facts, (fact) => held(fact) && resourceIDs.has(fact.subject) && graphFactKey(fact.key) &&
       graphRows(fact.candidates, (candidate) => graphCandidate(candidate) && semanticKey(candidate.key) === semanticKey(fact.key)) &&
-      fact.candidates.length > 0 && graphConflicts(fact)) &&
-    optional(page.frontier, (row) => resourceIDs.has(row.resource_id) && graphClosed(row, "frontier")) &&
+      fact.candidates.length > 0 && graphDistinct(fact.candidates, (candidate) => candidate.candidate_id) && graphConflicts(fact)) &&
+    optional(page.frontier, (row) => resourceIDs.has(row.resource_id) && graphClosed(row, "frontier") && Number.isInteger(row.not_followed) && row.not_followed > 0) &&
     (page.entry_status === undefined ? page.resources.length > 0 : page.resources.length === 0 && page.next_page === undefined && args.page_token === undefined &&
       page.entry_status === { sites: "no_site", lens_roots: "no_lens_root" }[args.entry.kind]) && (page.next_page === undefined || graphText(page.next_page));
   if (!valid) throw new Error("invalid graph page");

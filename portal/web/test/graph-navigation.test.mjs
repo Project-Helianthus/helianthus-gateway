@@ -210,6 +210,12 @@ const conflictEdits = [["facts.0.conflicts", [conflict()]], conflicting([]), con
   conflicting([conflict()], rival("value.quantity.number.coefficient", "0")), conflicting([conflict()], rival("quality.promotion", "unpromoted")),
   ...Object.keys(conflict()).map((member) => conflicting([edit(conflict(), member, undefined)])),
   ...[["state", "resolved"], ["state", "Open"], ["state", null], ["kind", "unit"], ["candidates", ["candidate:power"]], ["candidates", ["candidate:b", "candidate:power"]], ["evidence", []]].map((row) => conflicting([edit(conflict(), ...row)]))];
+// Within a fact each candidate has its own identifier, and each capability has its own instance.
+const twice = (...row) => ["facts.0.candidates", [servedLens()[1].facts[0].candidates[0], edit(servedLens()[1].facts[0].candidates[0], "revision", "1", ...row)]];
+const [capability] = servedLens()[1].capabilities;
+const identityEdits = [twice(), twice("revision", "2"), twice("binding_id", "binding:other@fixture", "origin.binding_id", "binding:other@fixture"),
+  ...[undefined, null, "", 1].flatMap((instance) => [["capabilities.0.instance_id", instance], ["capabilities", [capability, edit(capability, "instance_id", instance)]]]),
+  ["capabilities", [capability, capability]]];
 // The same symbol rule holds for a dimension, which has no time, set or record value.
 const dimensionEdits = [{ kind: "symbol", symbol: { namespace: "native.fixture", token: "a", known: true } }, { kind: "symbol", symbol: { namespace: "evse.mode", token: "a", known: false } },
   { kind: "time", time: { clock_id: "clock.utc", uncertainty_ns: "0", unix_nanoseconds: "1000" } }, { kind: "symbols", symbols: [] }, { kind: "records", records: [] }]
@@ -238,10 +244,10 @@ const shownEdits = [
     ...["binding_id", "source_epoch_id", "source_id"].filter((other) => other !== member).flatMap((other) => [other, undefined]))]),
   ...[["0", 1], ["1", 19], ["1", -19], ["1", 0.5], ["10", 0], ["-150", 1], ["-0", 0]].map(([coefficient, exponent10]) => ["value.quantity.number", { coefficient, exponent10 }]),
 ].map(([path, value]) => [candidateAt + path, value]).concat([["facts.0.candidates", []], ...conflictEdits, ...dimensionEdits, ...certification]);
-const lensLastEdits = [...omissionEdits, ["facts.0.asset_id"], ["services.0.asset_id"], ["capabilities.0.asset_id"], ...factEdits, ...pathEdits, ...shownEdits, ...derivationEdits, ...valueEdits, ...placeEdits, ...snapshotEdits("cut."), ["services", null], ["services.0.instance_id"], ["services.0.resource"], ["services.0.resource", 1], ["services"], ["capabilities", null], ["capabilities.0.service_instance"], ["capabilities.0.definition"], ["capabilities.0.definition.id"],
+const lensLastEdits = [...omissionEdits, ["facts.0.asset_id"], ["services.0.asset_id"], ["capabilities.0.asset_id"], ...factEdits, ...pathEdits, ...shownEdits, ...derivationEdits, ...valueEdits, ...identityEdits, ...placeEdits, ...snapshotEdits("cut."), ["services", null], ["services.0.instance_id"], ["services.0.resource"], ["services.0.resource", 1], ["services"], ["capabilities", null], ["capabilities.0.service_instance"], ["capabilities.0.definition"], ["capabilities.0.definition.id"],
   ["cut.cut_id", digest("other cut")]];
 const traversalEdits = [...cutEdits(""), ...pageEdits, ["relations.0.in_plane", false], ["relations.0.in_plane", true], ["entry.resource", station], ["resources.0.resource_id"]];
-const traversalLastEdits = [...snapshotEdits(""), ["frontier", null], ["frontier.0.resource_id"], ["frontier.0.reason"], ["frontier.0.reason", "depth"], ["cut_id", digest("other cut")],
+const traversalLastEdits = [...snapshotEdits(""), ["frontier", null], ["frontier.0.resource_id"], ["frontier.0.reason"], ["frontier.0.reason", "depth"], ["frontier.0.not_followed"], ["frontier.0.not_followed", 0], ["cut_id", digest("other cut")],
   ["cut", { cut_id: digest("cut") }], ["cut_id", digest("other cut"), "cut", { cut_id: digest("cut") }]];
 
 const name = ([path, value, ...rest]) => `${path}=${JSON.stringify(value)}${rest.length ? ` ${name(rest)}` : ""}`;
@@ -319,7 +325,8 @@ test("served page keeps a lens capability and value when a continuation breaks a
     ["cut.members.0.snapshot_id", digest("other snapshot")], [`${candidateAt}derivation`, 17],
     [`${candidateAt}origin.binding_id`, "binding:other@fixture"], [`${candidateAt}value.quantity.number.exponent10`, 19],
     ["resources.0.asset_id", "asset:outside"], [`${candidateAt}driver_generation`, "invalid"], [`${candidateAt}revision`, "invalid"],
-    [`${candidateAt}value`, { kind: "symbol", symbol: { namespace: "native.fixture", token: "a", known: true } }], conflicting([edit(conflict(), "state", "resolved")]), conflicting([])]) {
+    [`${candidateAt}value`, { kind: "symbol", symbol: { namespace: "native.fixture", token: "a", known: true } }], conflicting([edit(conflict(), "state", "resolved")]), conflicting([]),
+    ...identityEdits]) {
     assert.match(await open(...row), /Power: 0e0 unit.watt/, name(row));
     assert.match(page.view.text, new RegExp(`Capability tree ${charger} evse.capability.read.evse`), name(row));
     assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.", name(row));
@@ -330,6 +337,7 @@ test("served page keeps a lens capability and value when a continuation breaks a
   admitted = true;
   for (const [row, text] of [
     [["facts"], /Power: unknown/],
+    [["capabilities", [capability, edit(capability, "instance_id", "capability:other@fixture")]], /Power: 0e0 unit.watt/],
     [[`${candidateAt}value`, undefined, `${candidateAt}quality.qualification`, "unsupported"], /Power: withheld/],
     [[`${candidateAt}value`, undefined, `${candidateAt}quality.qualification`, "rejected"], /Power: withheld/],
     [[`${candidateAt}value`, undefined, `${candidateAt}quality.availability`, "withdrawn"], /Power: unknown/],
@@ -366,47 +374,90 @@ test("served page keeps a lens capability and value when a continuation breaks a
   }
 });
 
-test("served page nests a resource only under a qualified coherent relation and refuses any other relation text", async () => {
+const refusedView = "Semantic graph view unavailable. The last valid view is unchanged.";
+const states = ["candidate", "qualified", "rejected", "conflict"], coherences = ["coherent", "stale", "dangling", "outside_cut", "excluded", "conflict"];
+const nonCurrent = states.flatMap((state) => coherences.map((coherence) => [state, coherence])).filter(([state, coherence]) => state !== "qualified" || coherence !== "coherent");
+
+test("served page nests a resource only under a followed relation and refuses a traversal relation that is not current", async () => {
   let row, depth;
   const page = await openPage((field, query) => field === "semantic_traversal"
     ? reply(answer(field, edit(servedTraversal({ kind: "sites" })[secondPage(query)], ...(secondPage(query) ? ["resources.0.depth", depth] : row)))) : gateway(field, query));
-  // The station item holds its button and, below a current edge, the charger. Without
-  // that edge the charger is a second root.
-  const open = async (state, coherence, at = state === "qualified" && coherence === "coherent" ? 1 : 0) => {
-    row = ["relations.0.state", state, "relations.0.coherence", coherence];
-    depth = at;
-    await page.open("Installation tree");
-    const list = page.view.children[0].children.find((node) => node.tag === "ul");
-    return { roots: list.children.length, nested: list.children[0].children.some((node) => node.tag === "ul") };
-  };
-  for (const state of ["candidate", "qualified", "rejected", "conflict"]) {
-    for (const coherence of ["coherent", "stale", "dangling", "outside_cut", "excluded", "conflict"]) {
-      const current = state === "qualified" && coherence === "coherent";
-      assert.deepEqual(await open(state, coherence), { roots: current ? 1 : 2, nested: current }, `${state} ${coherence}`);
-      assert.equal(page.notice.textContent, "", `${state} ${coherence}`);
-      assert.equal(page.view.text.includes("(current)"), current, `${state} ${coherence}`);
-      if (current) continue;
-      const roots = page.view.children[0];
-      await open(state, coherence, 1);
-      assert.equal(page.view.children[0], roots, `${state} ${coherence} reaches no charger`);
-      assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.", `${state} ${coherence} reaches no charger`);
+  const open = async (at, ...next) => { row = next; depth = at; await page.open("Installation tree"); };
+  const tree = () => page.view.children[0].children.find((node) => node.tag === "ul");
+
+  // SemReg leaves an edge that is not current out of the walk, so the charger is a second root.
+  await open(0, "relations", undefined);
+  assert.equal(page.notice.textContent, "");
+  assert.equal(tree().children.length, 2);
+  assert.ok(tree().children.every((item) => item.children.every((node) => node.tag !== "ul")));
+  // The station item holds its button and, below the followed edge, the charger.
+  await open(1, "relations.0.state", "qualified");
+  assert.equal(page.notice.textContent, "");
+  assert.equal(tree().children.length, 1);
+  assert.ok(tree().children[0].children.some((node) => node.tag === "ul"));
+
+  // A traversal gives only the relations that it follows, whatever the depth of the other end.
+  const valid = page.view.children[0];
+  for (const [state, coherence] of [...nonCurrent, ["rejected", "current"], ["current", "coherent"], ["qualified", "current"]]) {
+    for (const at of [0, 1]) {
+      await open(at, "relations.0.state", state, "relations.0.coherence", coherence);
+      assert.equal(page.view.children[0], valid, `${state} ${coherence} at ${at}`);
+      assert.equal(page.notice.textContent, refusedView, `${state} ${coherence} at ${at}`);
     }
   }
-  await open("rejected", "coherent");
-  const valid = page.view.children[0];
-  for (const [state, coherence] of [["rejected", "current"], ["current", "coherent"], ["qualified", "current"]]) {
-    assert.deepEqual(await open(state, coherence), { roots: 2, nested: false }, `${state} ${coherence}`);
-    assert.equal(page.view.children[0], valid, `${state} ${coherence}`);
-    assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.", `${state} ${coherence}`);
-  }
-
   // Only a lens relation has in_plane. On a traversal it would unnest the charger.
-  await open("qualified", "coherent");
-  const nested = page.view.children[0];
-  row = ["relations.0.in_plane", false];
-  await page.open("Installation tree");
-  assert.equal(page.view.children[0], nested);
-  assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.");
+  await open(1, "relations.0.in_plane", false);
+  assert.equal(page.view.children[0], valid);
+  assert.equal(page.notice.textContent, refusedView);
+});
+
+test("served page shows a lens relation that is not current out of plane and never as current", async () => {
+  let row;
+  const page = await openPage((field, query) => field === "semantic_lens"
+    ? reply(answer(field, edit(servedLens()[secondPage(query)], ...(secondPage(query) ? ["resources.0.depth", 0] : row)))) : gateway(field, query));
+  for (const [state, coherence] of nonCurrent) {
+    row = ["relations.0.state", state, "relations.0.coherence", coherence, "relations.0.in_plane", false];
+    await page.open("lens.energy_flow");
+    assert.equal(page.notice.textContent, "", `${state} ${coherence}`);
+    assert.ok(page.view.text.includes(`${station} / ${charger} — evse.relation.asset_evse (`), `${state} ${coherence}`);
+    assert.doesNotMatch(page.view.text, /\(current\)/, `${state} ${coherence}`);
+    const valid = page.view.children[0];
+    row = edit(row, "5", true);
+    await page.open("lens.energy_flow");
+    assert.equal(page.view.children[0], valid, `${state} ${coherence} in plane`);
+    assert.equal(page.notice.textContent, refusedView, `${state} ${coherence} in plane`);
+  }
+});
+
+test("served page calls a view partial for a frontier only when it leaves a relation unfollowed", async () => {
+  let frontier;
+  const page = await openPage((field, query) => {
+    if (field === "semantic_element_catalog") return gateway(field, query);
+    const lens = field === "semantic_lens", at = lens ? "cut." : "";
+    const record = (lens ? servedLens() : servedTraversal({ kind: "sites" }))[secondPage(query)];
+    return reply(answer(field, edit(record, `${at}completeness`, "complete", `${at}not_included`, undefined, "frontier", secondPage(query) ? frontier : undefined)));
+  });
+  for (const label of ["Installation tree", "lens.energy_flow"]) {
+    frontier = undefined;
+    await page.open(label);
+    assert.equal(page.notice.textContent, "", label);
+    assert.doesNotMatch(page.view.text, /Partial/, label);
+    const valid = page.view.children[0];
+    for (const reason of ["depth_limit", "fanout_limit"]) {
+      for (const count of [0, undefined, null, -1, 0.5, "1"]) {
+        frontier = [{ not_followed: count, reason, resource_id: charger }];
+        await page.open(label);
+        assert.equal(page.view.children[0], valid, `${label} ${reason} ${count}`);
+        assert.equal(page.notice.textContent, refusedView, `${label} ${reason} ${count}`);
+      }
+    }
+    for (const reason of ["depth_limit", "fanout_limit"]) {
+      frontier = [{ not_followed: 1, reason, resource_id: charger }];
+      await page.open(label);
+      assert.equal(page.notice.textContent, "", `${label} ${reason}`);
+      assert.match(page.view.text, new RegExp(`^${label} Partial`), `${label} ${reason}`);
+    }
+  }
 });
 
 test("served page follows new continuations to the end and stops at a repeated one", async () => {
@@ -876,8 +927,9 @@ test("served page refuses a walk whose relations do not lead to an advertised de
   const legal = { "one root": { resources: [root], relations: [] }, "two roots": { resources: [root, ["b", 0]], relations: [["a", "b"]] },
     "a chain": { resources: chain, relations: [["a", "b"], ["b", "c"]] },
     "a diamond with a loop": { resources: [root, ["b", 1], ["c", 1], ["d", 2]], relations: [["a", "b"], ["a", "c"], ["b", "d"], ["c", "d"], ["b", "b"]] },
-    "a walk that a limit stopped": { resources: pair, relations: [["a", "b"]], frontier: [["b", "depth_limit"], ["a", "fanout_limit"]] },
-    "a candidate beside the walk": { resources: chain, relations: [["a", "b"], ["b", "c"]], candidates: [["a", "c"]] } };
+    "a walk that a limit stopped": { resources: pair, relations: [["a", "b"]], frontier: [["b", "depth_limit"], ["a", "fanout_limit"]] } };
+  // A lens shows a candidate that it does not follow. A traversal gives none.
+  const beside = { "a candidate beside the walk": { resources: chain, relations: [["a", "b"], ["b", "c"]], candidates: [["a", "c"]] } };
   const refused = { "no relation": { resources: pair, relations: [] }, "only a candidate": { resources: pair, relations: [], candidates: [["a", "b"]] },
     "a relation between other resources": { resources: [...pair, ["c", 1]], relations: [["a", "b"], ["b", "c"]] },
     "a relation from a resource of its own depth": { resources: [...pair, ["c", 1], ["d", 2]], relations: [["a", "b"], ["c", "d"]] },
@@ -892,14 +944,15 @@ test("served page refuses a walk whose relations do not lead to an advertised de
   const opener = page.view;
   for (const [label, both] of [["Installation tree", false], ["energy", false], ["lens.energy_flow", true], ["lens.electrical", true], [id("a"), true]]) {
     const open = async (next) => { walk = next; await page.open(label, label === id("a") ? opener : page.nav); };
-    for (const [name, next] of Object.entries({ ...legal, ...(both ? { "a relation read backward": backward, "a fan-out limit": limited } : { "a relation back to the root": { resources: chain, relations: [["a", "b"], ["b", "c"], ["c", "a"]] } }) })) {
+    const lens = label.startsWith("lens.");
+    for (const [name, next] of Object.entries({ ...legal, ...(lens ? beside : {}), ...(both ? { "a relation read backward": backward, "a fan-out limit": limited } : { "a relation back to the root": { resources: chain, relations: [["a", "b"], ["b", "c"], ["c", "a"]] } }) })) {
       if (label === id("a") && name === "two roots") continue;
       await open(next);
       assert.equal(page.notice.textContent, "", `${label}: ${name}`);
       for (const [resource] of next.resources) assert.ok(page.view.text.includes(id(resource)), `${label}: ${name} ${resource}`);
     }
     const valid = page.view.children[0];
-    for (const [name, next] of Object.entries({ ...refused, ...(both ? { "a shorter way backward": { ...limited, frontier: [] } } : { "a relation read backward": backward }) })) {
+    for (const [name, next] of Object.entries({ ...refused, ...(lens ? {} : beside), ...(both ? { "a shorter way backward": { ...limited, frontier: [] } } : { "a relation read backward": backward }) })) {
       await open(next);
       assert.equal(page.view.children[0], valid, `${label}: ${name}`);
       assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.", `${label}: ${name}`);
