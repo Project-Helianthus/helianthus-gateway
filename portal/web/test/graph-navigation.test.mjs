@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
-import { catalog, graphHarness, relation } from "./graph-fixture.mjs";
+import { catalog, charger, digest, graphHarness, relation, servedCatalog, servedGraphPage, servedLens, servedTraversal, station } from "./graph-fixture.mjs";
 
 test("catalog lists installation, lens and plane navigation and renders lens resources in served order", async () => {
   const { context, node } = graphHarness();
@@ -37,4 +38,156 @@ test("installation tree nests only qualified coherent reached resources", () => 
   assert.match(tree.children[0].text, /resource:site resource:extra/);
   assert.equal(tree.children[1].text, "resource:candidate");
   assert.match(out.text, /resource:site \/ resource:candidate.*candidate/);
+});
+
+const answer = (field, record) => ({ data: { [field]: JSON.stringify(record) } });
+const reply = (body, ok = true) => ({ ok, status: ok ? 200 : 503, json: async () => body });
+
+// The served page over a scripted gateway. `answers` returns the response of
+// one field and page; the page's own query text is recorded.
+async function openPage(answers) {
+  const queries = [];
+  const page = servedGraphPage(async (url, init) => {
+    assert.equal(url, "/graphql");
+    const { query, operationName } = JSON.parse(init.body);
+    assert.equal(operationName, "PortalGraph");
+    queries.push(query);
+    return answers(query.match(/^query PortalGraph \{ (\w+)/)[1], query);
+  });
+  const settle = async () => { while (page.view.attributes["aria-busy"] === "true") await new Promise(setImmediate); };
+  const find = (root, label) => root.tag === "button" && root.textContent === label ? root : root.children.map((child) => find(child, label)).find(Boolean);
+  await page.shell.refreshSemanticGraph();
+  return { ...page, queries, open: async (label, root = page.nav) => { find(root, label).click(); await settle(); } };
+}
+
+const secondPage = (query) => Number(query.includes('page_token:"pt1.second"'));
+const gateway = (field, query) => {
+  if (field === "semantic_element_catalog") return reply(answer(field, servedCatalog()));
+  if (field === "semantic_lens") return reply(answer(field, servedLens(query.match(/lens:"([^"]+)"/)[1])[secondPage(query)]));
+  const resource = query.match(/resource:"([^"]+)"/)?.[1];
+  return reply(answer(field, servedTraversal(resource ? { kind: "resource", resource } : { kind: "sites" })[secondPage(query)]));
+};
+
+test("served page navigates the canonical records of the gateway across pages of one cut", async () => {
+  const page = await openPage(gateway);
+  assert.equal(page.notice.textContent, "");
+  assert.deepEqual(page.nav.children.map((button) => button.textContent), ["Installation tree", "lens.energy_flow", "lens.electrical", "lens.equipment_composition", "physical", "energy", "provenance"]);
+  const pinned = `cut_id:"${digest("cut")}",page_token:"pt1.second"`;
+  const relationText = `${station} → ${charger} — evse.relation.asset_evse (current)`;
+
+  // A lens without a declared depth reads to the traversal bound.
+  for (const [lens, depth] of [["lens.energy_flow", 16], ["lens.electrical", 32]]) {
+    page.queries.length = 0;
+    await page.open(lens);
+    const request = `query PortalGraph { semantic_lens(lens:"${lens}",entry:{kind:"lens_roots",lens:"${lens}"},direction:"both",depth:${depth},page_size:4096`;
+    assert.deepEqual(page.queries, [`${request}) }`, `${request},${pinned}) }`]);
+    assert.equal(page.notice.textContent, "");
+    assert.equal(page.view.text, `${lens} Partial — available resources and relations are shown. Resource tree ${station} ${charger} Capability tree ${charger} evse.capability.read.evse Relations ${relationText}`);
+  }
+
+  page.queries.length = 0;
+  await page.open(charger, page.view);
+  const request = `query PortalGraph { semantic_traversal(planes:["physical","energy","provenance"],entry:{kind:"resource",resource:"${charger}"},direction:"both",depth:32,page_size:4096`;
+  assert.deepEqual(page.queries, [`${request}) }`, `${request},${pinned}) }`]);
+  assert.equal(page.view.text, `${charger} Partial — available resources and relations are shown. ${station} ${charger} physical ${relationText} energy ${relationText}`);
+
+  await page.open("Installation tree");
+  assert.match(page.view.text, new RegExp(`^Installation tree Partial.* ${station} ${charger} Relations `));
+  await page.open("energy");
+  assert.match(page.queries.at(-1), /planes:\["energy"\],entry:\{kind:"sites"\},direction:"outgoing"/);
+  assert.match(page.view.text, new RegExp(`^energy Partial.* ${station} ${charger} Relations `));
+});
+
+test("served page reads the graph records that the gateway vectors pin", async () => {
+  const data = new URL("../../../mcp/testdata/", import.meta.url);
+  const vectors = JSON.parse(readFileSync(new URL("semantic_graph_vectors.json", data), "utf8"));
+  const records = new Map(vectors.reads.map((read) => [read.graphql_field, read.data ?? JSON.parse(readFileSync(new URL(read.data_file, data), "utf8"))]));
+  const page = await openPage((field) => reply(answer(field, field === "semantic_element_catalog" ? { ...servedCatalog(), digest: "$catalog" } : records.get(field))));
+  await page.open("lens.equipment_composition");
+  assert.equal(page.notice.textContent, "");
+  assert.match(page.view.text, /^lens.equipment_composition Partial.* Resource tree resource:equipment:a resource:equipment:b /);
+  const traversal = records.get("semantic_traversal");
+  const view = await page.context.readPortalGraph("/graphql", "semantic_traversal", { entry: traversal.entry });
+  assert.equal(JSON.stringify(view), JSON.stringify(traversal));
+  records.set("semantic_traversal", { ...traversal, cut_id: 1 });
+  await assert.rejects(page.context.readPortalGraph("/graphql", "semantic_traversal", { entry: traversal.entry }), /invalid graph page/);
+});
+
+const edit = (source, path, value) => {
+  const record = structuredClone(source);
+  const keys = path.split("."), last = keys.pop();
+  const parent = keys.reduce((node, key) => node[key], record);
+  if (value === undefined) delete parent[last]; else parent[last] = value;
+  return record;
+};
+
+// Each row names one member and the value that replaces it; undefined removes it.
+const catalogEdits = [["digest"], ["planes"], ["lenses"], ["entries"], ["planes.0.ID"], ["lenses.0.ID"], ["lenses.0.MaxDepth"], ["lenses.0.MaxDepth", -1], ["lenses.0.MaxDepth", "16"],
+  ["entries.0.ElementKind"], ["entries.0.Ref"], ["entries.0.Ref.id"], ["entries.0.Ref.version"], ["entries.0.Ref.owner"], ["entries.0.Ref.owner.kind"], ["entries.0.Planes"], ["entries.0.Planes", [1]]];
+const cutEdits = (at) => [["cut_id"], ["completeness"], ["completeness", "whole"], ["members"], ["members.0.asset_id"], ["members.0.snapshot_id"],
+  ["not_included", null], ["not_included.0.asset_id"], ["not_included.0.reason"], ["excluded", [1]]].map(([path, value]) => [at + path, value]);
+const pageEdits = [["catalog"], ["catalog", digest("other catalog")], ["entry"], ["entry.kind", "other"], ["entry_status", 1], ["next_page", 1], ["resources"], ["resources.0.asset_id"], ["resources.0.depth"],
+  ["relations", null], ["relations.0.definition"], ["relations.0.definition.id"], ["relations.0.definition.version"], ["relations.0.definition.owner"], ["relations.0.definition.owner.kind"], ["relations.0.from"], ["relations.0.to"], ["relations.0.state"], ["relations.0.coherence"]];
+const lensEdits = [["cut"], ...cutEdits("cut."), ...pageEdits, ["entry.lens", "lens.electrical"], ["lens"], ["lens", "lens.electrical"], ["resources.0.resource"], ["resources.0.resource.resource_id"],
+  ["relations.0.in_plane"], ["facts", null]];
+const lensLastEdits = [["services", null], ["services.0.instance_id"], ["services.0.resource", 1], ["capabilities", null], ["capabilities.0.service_instance"], ["capabilities.0.definition"], ["capabilities.0.definition.id"],
+  ["cut.cut_id", digest("other cut")]];
+const traversalEdits = [...cutEdits(""), ...pageEdits, ["entry.resource", station], ["resources.0.resource_id"]];
+const traversalLastEdits = [["frontier", null], ["frontier.0.resource_id"], ["frontier.0.reason"], ["cut_id", digest("other cut")]];
+
+const name = ([path, value]) => `${path}=${JSON.stringify(value)}`;
+const brokenReplies = (field, record) => [
+  ["an object in place of the string", reply({ data: { [field]: record } })],
+  ["a list around the string", reply({ data: { [field]: [JSON.stringify(record)] } })],
+  ["invalid JSON", reply({ data: { [field]: JSON.stringify(record).slice(0, -1) } })],
+  ["a JSON list", reply(answer(field, [record]))],
+  ["a JSON null", reply(answer(field, null))],
+  ["a null field", reply({ data: { [field]: null } })],
+  ["no data", reply({})],
+  ["an API error", reply({ data: { [field]: null }, errors: [{ message: "revision conflict", extensions: { code: "revision_conflict" } }] })],
+  ["an API error beside a record", reply({ ...answer(field, record), errors: [{ message: "partial" }] })],
+  ["an HTTP failure", reply(answer(field, record), false)],
+];
+
+test("served page refuses a catalog that is not one complete canonical record and keeps the navigation", async () => {
+  let current = reply(answer("semantic_element_catalog", servedCatalog()));
+  const page = await openPage(() => current);
+  const buttons = page.nav.children;
+  const cases = [...brokenReplies("semantic_element_catalog", servedCatalog()),
+    ...catalogEdits.map((row) => [name(row), reply(answer("semantic_element_catalog", edit(servedCatalog(), ...row)))])];
+  for (const [label, broken] of cases) {
+    current = broken;
+    await page.shell.refreshSemanticGraph();
+    assert.equal(page.notice.textContent, "Semantic graph unavailable. The last valid view is unchanged.", label);
+    assert.equal(page.nav.children, buttons, label);
+  }
+});
+
+test("served page refuses a broken page or a page from another cut and keeps the last valid view", async () => {
+  let override;
+  const page = await openPage((field, query) => (field !== "semantic_element_catalog" && override?.(field, secondPage(query))) || gateway(field, query));
+  await page.open("lens.energy_flow");
+  const valid = page.view.children[0];
+  const reads = [
+    ["semantic_lens", () => servedLens(), [lensEdits, lensLastEdits], () => page.open("lens.energy_flow")],
+    ["semantic_traversal", () => servedTraversal({ kind: "resource", resource: charger }), [traversalEdits, traversalLastEdits], () => page.open(charger, page.view)],
+  ];
+  for (const [field, records, editsByPage, open] of reads) {
+    for (const at of [0, 1]) {
+      const cases = [...brokenReplies(field, records()[at]), ...editsByPage[at].map((row) => [name(row), reply(answer(field, edit(records()[at], ...row)))])];
+      for (const [label, broken] of cases) {
+        const message = `${field} page ${at + 1}: ${label}`;
+        let used = false;
+        override = (read, index) => { if (index !== at) return undefined; used = true; assert.equal(read, field); return broken; };
+        await open();
+        assert.ok(used, message);
+        assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.", message);
+        assert.equal(page.view.children[0], valid, message);
+      }
+    }
+  }
+  override = undefined;
+  await page.open(charger, page.view);
+  assert.equal(page.notice.textContent, "");
+  assert.notEqual(page.view.children[0], valid);
 });

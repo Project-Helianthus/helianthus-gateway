@@ -49,6 +49,15 @@ GraphQL/query text, JSONPath, formulas, register offsets, opcodes, decoders,
 routes, retry policy, authority or precondition results. There is no arbitrary
 component escape hatch.
 
+The Portal reads these records from the GraphQL fields `semantic_element_catalog`,
+`semantic_traversal` and `semantic_lens`. Each field is a string that holds one
+canonical SemReg JSON record. In the catalog, planes, lenses and entries carry
+the member names `ID`, `MaxDepth`, `Ref`, `ElementKind` and `Planes`. An entry
+outside every plane has null `Planes`. A lens with `MaxDepth` 0 declares no depth
+and is read to the traversal bound of 32. The pages of one view keep the catalog,
+lens, entry and cut of the first page. An API error, invalid JSON, a missing
+member or a page from another cut refuses the read, and the last valid view stays.
+
 The shell marks the selected navigation control with `aria-current="page"`
 and clears that state on other controls. Catalog refresh exposes `aria-busy`
 until the latest request completes, including failure. Replacing catalog

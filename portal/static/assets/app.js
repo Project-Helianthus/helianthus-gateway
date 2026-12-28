@@ -1072,7 +1072,7 @@ function portalGraphSelection(catalog, kind, id) {
   return { field: "semantic_traversal", args: {
     planes: kind === "plane" ? [id] : catalog.planes.map((plane) => plane.id),
     entry: kind === "resource" ? { kind: "resource", resource: id } : { kind: "sites" },
-    direction: kind === "resource" ? "both" : "outgoing", depth: 32,
+    direction: kind === "resource" ? "both" : "outgoing", depth: PORTAL_GRAPH_MAX_DEPTH,
   } };
 }
 
@@ -1097,6 +1097,7 @@ function graphPartial(result) {
 
 // TRV-5 and TRV-7 bound graph pages. Continuations use the returned cut and token.
 const PORTAL_GRAPH_PAGE_SIZE = 4096;
+const PORTAL_GRAPH_MAX_DEPTH = 32;
 
 function graphArgument(value) {
   if (Array.isArray(value)) return `[${value.map(graphArgument).join(",")}]`;
@@ -1104,14 +1105,68 @@ function graphArgument(value) {
   return JSON.stringify(value);
 }
 
+function graphText(value) {
+  return typeof value === "string" && value !== "";
+}
+
+function graphRows(value, valid) {
+  return Array.isArray(value) && value.every((row) => isPlainRecord(row) && valid(row));
+}
+
+function graphReference(ref) {
+  return graphText(ref?.id) && graphText(ref.version) && graphText(ref.owner?.kind);
+}
+
+// SemReg gives planes, lenses and entries no wire names, so the catalog carries
+// their declared member names. An entry outside every plane has null Planes, and
+// a lens without a declared depth has MaxDepth 0 and reads to the traversal bound.
+function decodeGraphCatalog(catalog) {
+  if (!graphText(catalog.digest) || !graphRows(catalog.planes, (plane) => graphText(plane.ID)) ||
+      !graphRows(catalog.lenses, (lens) => graphText(lens.ID) && Number.isInteger(lens.MaxDepth) && lens.MaxDepth >= 0) ||
+      !graphRows(catalog.entries, (entry) => graphText(entry.ElementKind) && graphReference(entry.Ref) &&
+        (entry.Planes === null || (Array.isArray(entry.Planes) && entry.Planes.every(graphText))))) throw new Error("invalid element catalog");
+  return {
+    digest: catalog.digest,
+    planes: catalog.planes.map((plane) => ({ id: plane.ID })),
+    lenses: catalog.lenses.map((lens) => ({ id: lens.ID, max_depth: lens.MaxDepth || PORTAL_GRAPH_MAX_DEPTH })),
+    entries: catalog.entries.map((entry) => ({ element_kind: entry.ElementKind, ref: entry.Ref, planes: entry.Planes })),
+  };
+}
+
+// A traversal page carries its cut members beside its rows, a lens page under cut.
+// SemReg omits empty optional lists, so an absent one is valid.
+function decodeGraphPage(page, field, args) {
+  const lens = field === "semantic_lens";
+  const cut = lens ? page.cut : page;
+  const optional = (value, valid) => value === undefined || graphRows(value, valid);
+  const valid = isPlainRecord(cut) && graphText(cut.cut_id) && ["complete", "partial"].includes(cut.completeness) &&
+    graphRows(cut.members, (member) => graphText(member.asset_id) && graphText(member.snapshot_id)) &&
+    optional(cut.not_included, (omitted) => graphText(omitted.asset_id) && graphText(omitted.reason)) &&
+    (cut.excluded === undefined || (Array.isArray(cut.excluded) && cut.excluded.every(graphText))) &&
+    semanticKey(page.entry) === semanticKey(args.entry) && (!lens || page.lens === args.lens) &&
+    graphRows(page.resources, (row) => graphText(row.asset_id) && Number.isInteger(row.depth) &&
+      graphText(lens ? row.resource?.resource_id : row.resource_id)) &&
+    optional(page.relations, (relation) => graphReference(relation.definition) && graphText(relation.from) && graphText(relation.to) &&
+      graphText(relation.state) && graphText(relation.coherence) && (!lens || typeof relation.in_plane === "boolean")) &&
+    optional(page.services, (service) => graphText(service.instance_id) && (service.resource === undefined || graphText(service.resource))) &&
+    optional(page.capabilities, (capability) => graphText(capability.service_instance) && graphText(capability.definition?.id)) &&
+    optional(page.facts, () => true) &&
+    optional(page.frontier, (row) => graphText(row.resource_id) && graphText(row.reason)) &&
+    (page.entry_status === undefined || graphText(page.entry_status)) && (page.next_page === undefined || graphText(page.next_page));
+  if (!valid) throw new Error("invalid graph page");
+  return page;
+}
+
+// Each graph field is a GraphQL String that holds one canonical SemReg record.
 async function readPortalGraph(endpoint, field, args, signal) {
   const input = Object.entries(args ?? {}).map(([key, value]) => `${key}:${graphArgument(value)}`).join(",");
   const query = `query PortalGraph { ${field}${input ? `(${input})` : ""} }`;
   const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, operationName: "PortalGraph" }), signal });
   const body = await response.json();
-  const result = body?.data?.[field];
-  if (!response.ok || body.errors || !isPlainRecord(result)) throw new Error("semantic graph read failed");
-  return result;
+  const encoded = body?.data?.[field];
+  if (!response.ok || body.errors || typeof encoded !== "string") throw new Error("semantic graph read failed");
+  const record = JSON.parse(encoded);
+  return field === "semantic_element_catalog" ? decodeGraphCatalog(record) : decodeGraphPage(record, field, args);
 }
 
 async function readPortalGraphView(read, catalog, kind, id) {
@@ -2418,7 +2473,6 @@ class PortalShell extends HTMLElement {
     try {
       const catalog = await readPortalGraph(endpoint, "semantic_element_catalog", {}, request.controller.signal);
       if (!current()) return;
-      if (![catalog.planes, catalog.lenses, catalog.entries].every(Array.isArray) || typeof catalog.digest !== "string") throw new Error("invalid element catalog");
       const readView = async (kind, id) => {
         this._semanticGraphViewRequest?.controller.abort();
         const active = beginPortalCatalogRequestAbort(this.bootstrapLifecycleAbort);
