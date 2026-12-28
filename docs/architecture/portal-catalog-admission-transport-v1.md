@@ -46,7 +46,8 @@ there does not stop it.
 
 A row on a superseded cut is a valid read and not an action authority. Native
 dispatch compares the claimed revision with the newest cut, so a claim that
-names a superseded cut is stale even while the host still retains that cut. The
+names a superseded cut is stale even while the host still retains that cut. This
+also applies when the publication arrives between two pages of the comparison. The
 comparison precedes the lookup of the idempotency key, so a replay of a claim
 that already ran is stale as well once its cut is superseded.
 

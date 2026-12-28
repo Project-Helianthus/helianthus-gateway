@@ -280,9 +280,10 @@ func portalPostUnder(ctx context.Context, mux *http.ServeMux, payload string) []
 	return res.Body.Bytes()
 }
 
-// A claim of a superseded cut stays stale while the host still retains that
-// cut. A catalog read can finish on such a cut; an action cannot start from it.
-func TestPortalClaimOfASupersededCutIsStale(t *testing.T) {
+// portalPageFixture serves the Portal catalog of the page driver, whose target
+// resource has the native pairing action.
+func portalPageFixture(t *testing.T) (*gatewayHost, *pageDriverFactory, *gatewayPortalCatalogContributions, *gatewayPortalCatalogSource, *http.ServeMux) {
+	t.Helper()
 	t.Cleanup(resetGatewayComposedSurfaces)
 	factory := &pageDriverFactory{}
 	opened, err := openGatewayHost(context.Background(), filepath.Join(t.TempDir(), "runtime_state.json"), pageHostInstances(), factory)
@@ -302,8 +303,7 @@ func TestPortalClaimOfASupersededCutIsStale(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const resourceID = "resource:page:target"
-	manifest := surfacePortalManifest("portal.page", resourceID)
+	manifest := surfacePortalManifest("portal.page", "resource:page:target")
 	manifest.Contributor.DriverID, manifest.Contributor.NativeContract.Owner = string(pageDriverKind), string(pageDriverKind)
 	source := newGatewayPortalCatalogSource(contributions).(*gatewayPortalCatalogSource)
 	bindGatewayComposedSurfaces(opened, source)
@@ -312,6 +312,14 @@ func TestPortalClaimOfASupersededCutIsStale(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/graphql/portal/v1", newPortalCatalogV1Handler(source))
+	return opened, factory, contributions, source, mux
+}
+
+// A claim of a superseded cut stays stale while the host still retains that
+// cut. A catalog read can finish on such a cut; an action cannot start from it.
+func TestPortalClaimOfASupersededCutIsStale(t *testing.T) {
+	const resourceID = "resource:page:target"
+	opened, factory, contributions, source, mux := portalPageFixture(t)
 	graphTree := opened.site.Tree()
 	newest := func() semreg.Digest {
 		listed, err := graphTree.ListResources(context.Background(), graph.ListRequest{PageSize: 1})
@@ -391,6 +399,103 @@ func TestPortalClaimOfASupersededCutIsStale(t *testing.T) {
 	}
 	if body != `{"errors":[{"message":"`+catalogv1.ErrStale.Error()+`"}]}`+"\n" {
 		t.Fatalf("replay of a superseded claim = %s", body)
+	}
+}
+
+// portalNewestCut is a cut source whose newest cut the test selects. A test can
+// replace that cut before one chosen capture and drop it from retention.
+type portalNewestCut struct {
+	newest        tree.CutView
+	captures      int
+	beforeCapture func(capture int)
+	dropped       bool
+}
+
+func (c *portalNewestCut) Capture(context.Context, driver.Filter) (tree.CutView, error) {
+	c.captures++
+	if c.beforeCapture != nil {
+		c.beforeCapture(c.captures)
+	}
+	return c.newest, nil
+}
+
+func (c *portalNewestCut) Lookup(_ context.Context, ref graph.CutRef) (tree.CutView, error) {
+	if c.dropped {
+		return tree.CutView{}, &tree.ExpiredError{CutID: ref.CutID, ExpiredAt: time.Now()}
+	}
+	return c.newest, nil
+}
+
+func (*portalNewestCut) Resume(context.Context, driver.Cursor, driver.Filter) (driver.Changes, error) {
+	return driver.Changes{}, nil
+}
+
+// A newer cut between two pages of the claim check, or a cut that the host drops
+// before native dispatch lists it, makes the claim stale. The native method does
+// not run.
+func TestPortalClaimIsStaleWhenItsCutIsSupersededBetweenPages(t *testing.T) {
+	opened, factory, contributions, _, mux := portalPageFixture(t)
+	embedded, err := graph.Embedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each view is a cut that the host published.
+	hostCut := func() tree.CutView {
+		captured, err := opened.site.Tree().SemanticInput(driver.Filter{}).Capture(context.Background(), driver.Filter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cut, err := graph.AssembleCut(captured.Snapshots, embedded, captured.Ref.Completeness)
+		if err != nil || cut.ID() != captured.Ref.CutID {
+			t.Fatalf("host cut %s not assembled: %v", captured.Ref.CutID, err)
+		}
+		return tree.CutView{Ref: captured.Ref, Cut: cut, Members: captured.Snapshots, Catalog: embedded}
+	}
+	onePage := hostCut()
+	catalog := portalReadServedFixture(t, mux)
+	action, digest := portalSurfaceActionFor(t, catalog, "resource:page:target")
+	if err := pagePublishFill(context.Background(), factory.fillSession()); err != nil {
+		t.Fatal(err)
+	}
+	twoPages := hostCut()
+
+	cuts := &portalNewestCut{}
+	paged, err := tree.New(tree.Config{
+		Registry: tree.RegistryConfig{Installation: "synthetic", Bridge: "bridge.synthetic", Incarnation: "synthetic", Lifecycle: setterCallLifecycle{}},
+		Cuts:     cuts, Operations: struct{ tree.OperationPort }{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paged.Registry.Close()
+	// The native method is the one that the host registered.
+	paged.Registry = opened.site.Tree().Registry
+	invoker, _ := contributions.actionAdmission()
+	admission := invoker.(gatewayHostActionAdmission)
+	admission.tree = paged
+	invoke := func(key string) (json.RawMessage, error) {
+		cuts.newest, cuts.captures = twoPages, 0
+		claim := portalSurfaceClaim(catalog, action, digest, key)
+		claim.Revision = string(twoPages.Ref.CutID)
+		return admission.Invoke(action, claim)
+	}
+
+	cuts.beforeCapture = func(capture int) {
+		if capture == 2 {
+			cuts.newest = onePage
+		}
+	}
+	if body, err := invoke("between pages"); !errors.Is(err, catalogv1.ErrStale) || body != nil || cuts.captures != 2 || factory.pairings.Load() != 0 {
+		t.Fatalf("superseded between pages = %s, %v; captures=%d native calls=%d", body, err, cuts.captures, factory.pairings.Load())
+	}
+	cuts.beforeCapture, cuts.dropped = nil, true
+	if body, err := invoke("dropped"); !errors.Is(err, catalogv1.ErrStale) || body != nil || cuts.captures != 3 || factory.pairings.Load() != 0 {
+		t.Fatalf("dropped cut = %s, %v; captures=%d native calls=%d", body, err, cuts.captures, factory.pairings.Load())
+	}
+	// The claim check reads two pages, then native dispatch captures its cut.
+	cuts.dropped = false
+	if body, err := invoke("current"); err != nil || string(body) != `{"native":"page:"}` || cuts.captures != 3 || factory.pairings.Load() != 1 {
+		t.Fatalf("current claim = %s, %v; captures=%d native calls=%d", body, err, cuts.captures, factory.pairings.Load())
 	}
 }
 

@@ -656,7 +656,7 @@ func (a gatewayHostActionAdmission) Invoke(action catalogv1.Action, claim catalo
 	defer cancel()
 	// A remembered result is no authority for a superseded cut, so the claim
 	// meets the newest cut before the call memory can answer.
-	if _, err := gatewayListPortalCut(ctx, a.tree.ListResources, claim.Revision); err != nil {
+	if _, err := gatewayListClaimedPortalCut(ctx, a.tree.ListResources, claim.Revision); err != nil {
 		return nil, err
 	}
 	return a.calls.once(gatewayNativeClaimKey(claim), func() (json.RawMessage, error) {
@@ -712,7 +712,7 @@ func gatewayNativeActionMethod(ctx context.Context, graphTree *tree.Tree, assets
 	if graphTree.Registry == nil || action.ResourceID == "" {
 		return "", ref, fmt.Errorf("native action %s is not registered", local)
 	}
-	entries, err := gatewayListPortalCut(ctx, cut.ListResources, claim.Revision)
+	entries, err := gatewayListClaimedPortalCut(ctx, cut.ListResources, claim.Revision)
 	if err != nil {
 		return "", ref, err
 	}
@@ -790,9 +790,20 @@ func gatewayListCapturedPortalCut(ctx context.Context, list func(context.Context
 	return entries, nil
 }
 
-// gatewayListPortalCut reads the resource pages of the claimed cut. It does not
+// gatewayListClaimedPortalCut lists the cut that an action claims. It does not
 // pin the claim: SemReg can still retain a superseded cut, and an action whose
-// claim names one is stale.
+// claim names one is stale. SemReg refuses the token of the next page, or a cut
+// it dropped, with a revision conflict, which is the same stale claim.
+func gatewayListClaimedPortalCut(ctx context.Context, list func(context.Context, graph.ListRequest) (tree.ListResult, error), claimed string) ([]graph.ResourceEntry, error) {
+	entries, err := gatewayListPortalCut(ctx, list, claimed)
+	if semreg.ErrorIdentifier(err) == semreg.RevisionConflict {
+		return nil, catalogv1.ErrStale
+	}
+	return entries, err
+}
+
+// gatewayListPortalCut reads every resource page and refuses a page of another
+// cut than the claimed one.
 func gatewayListPortalCut(ctx context.Context, list func(context.Context, graph.ListRequest) (tree.ListResult, error), claimed string) ([]graph.ResourceEntry, error) {
 	request := graph.ListRequest{PageSize: graph.MaxPageSize}
 	seen := map[string]bool{}

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1920,6 +1921,8 @@ type pageDriverFactory struct {
 	mu   sync.Mutex
 	err  error
 	fill driver.Session
+	// pairings counts the native calls of the pairing method.
+	pairings atomic.Int64
 }
 
 func (f *pageDriverFactory) Descriptor() driver.Descriptor {
@@ -1995,6 +1998,7 @@ func (i *pageInstance) start(ctx context.Context, session driver.Session) error 
 		return errors.New("native registry has no instance root")
 	}
 	return session.Native().Method(rooted.Root(), hookMethodSpec("pairing"), func(context.Context, []byte) ([]byte, error) {
+		i.factory.pairings.Add(1)
 		return []byte("page:"), nil
 	})
 }
