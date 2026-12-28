@@ -116,10 +116,13 @@ type driverPageDescriber interface {
 	PortalContribution(driver.InstanceKey) ([]byte, error)
 }
 
-// driverPage is the Portal page of one hosted instance. owner is nil while
-// nothing is published; epoch and generation name the instance generation that
-// was last handled. rank is the place of the instance in the configuration, in
-// which the instances of the options come before the declared ones.
+// driverPage is the Portal page of one hosted instance. owner is the generation
+// last offered to the registry, or nil once that is withdrawn, and accepted
+// reports that the registry took it. The registry can hold a refused generation
+// too, as a quarantine, so that one is withdrawn like any other. epoch and
+// generation name the instance generation that was last handled. rank is the
+// place of the instance in the configuration, in which the instances of the
+// options come before the declared ones.
 // contributor, when set, replaces the contributor the driver names. identities,
 // when set, assigns it at every publication. described is the contributor of the
 // last admissible description, digest the digest of that description, and
@@ -145,6 +148,7 @@ type driverPage struct {
 	// used holds every contributor under which the page was published.
 	used       map[string]bool
 	owner      *contributionv1.DriverGeneration
+	accepted   bool
 	epoch      life.SourceEpoch
 	generation life.DriverGeneration
 }
@@ -193,7 +197,7 @@ func (opened *gatewayHost) followDriverPages(ctx context.Context, contributions 
 			if surface.Withdraw(*page.owner) {
 				contributions.forgetDriverPage(page.owner.DriverID)
 			}
-			page.owner = nil
+			page.owner, page.accepted = nil, false
 		}
 	}
 	go func() {
@@ -225,22 +229,20 @@ func (opened *gatewayHost) followDriverPages(ctx context.Context, contributions 
 				withdraw(page)
 				page.epoch, page.generation = status.Epoch, status.Generation
 				owner, err := publishDriverPage(surface, page, published)
+				page.owner, page.accepted = &owner, err == nil
 				if err != nil {
 					log.Printf("portal page not published driver=%s: %v", status.InstanceID, err)
 					identities.refused(page)
-				} else {
-					page.owner = &owner
 				}
 				// A published page that inherits a name moves to it.
 				for _, next := range identities.moved() {
 					withdraw(next)
 					next.contributor = next.described
 					owner, err := next.publish(surface, next.current, published)
+					next.owner, next.accepted = &owner, err == nil
 					if err != nil {
 						log.Printf("portal page not published driver=%s: %v", next.ref().ID(), err)
-						continue
 					}
-					next.owner = &owner
 				}
 			}
 			if identities.retry() {

@@ -128,8 +128,9 @@ every driver:
    instead: a base 36 number of at most 12 digits that fits, counted up from the
    digest of the reference until it is free. If all of these are held, the number
    uses every visible ASCII character that takes one byte in the manifest, with
-   at most 9 digits. A page for which no name is free is not published until
-   another page gives one up.
+   at most 9 digits. If these are held as well, it also uses the space and the
+   delete character, which take one byte too. A page for which no name is free is
+   not published until another page gives one up.
 
 Only `contributor.driver_id` is replaced. The native contract, the manifest ID
 and version and the content stay as described, and the trusted digest covers the
@@ -168,7 +169,10 @@ instance holds it, and rule 3 applies otherwise.
 
 Publication and withdrawal use the assigned contributor. Each publication takes
 a later generation of that contributor, and a withdrawal removes only the exact
-generation that the same instance published. The start, stop or replacement of
+generation that the same instance published. This includes a generation whose
+manifest the registry quarantined: the quarantine ends when the instance stops or
+is replaced, or when the host stops following the pages, also if the replacement
+is published under another contributor. The start, stop or replacement of
 one instance therefore leaves the page, generation and values of every other
 instance unchanged, except where an instance passes on a name under which it was
 never published.

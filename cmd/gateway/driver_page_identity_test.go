@@ -206,15 +206,15 @@ func TestDriverPageIdentityOfAChangedDescription(t *testing.T) {
 
 // TestDriverPageIdentityOfFullManifests: a page whose manifest has the largest
 // size and that loses its name gets one that keeps the manifest admissible, also
-// where a single byte is left for it and there are more pages than letters and
-// digits of one case.
+// where a single byte is left for it and there are as many pages as characters
+// that take one byte in a manifest, the space and the delete character included.
 func TestDriverPageIdentityOfFullManifests(t *testing.T) {
 	for _, described := range []string{"s", "shared"} {
 		t.Run(described, func(t *testing.T) {
 			index := portalIndex(t)
 			full := fullDocument(t, contributedBy(t, recordedDriverPageDocument(t, managedChargerID), runtimecontrol.DriverID(described)))
 			followed := map[life.InstanceID]*driverPage{}
-			for rank := range 60 {
+			for rank := range 91 {
 				page := &driverPage{describer: describedPage{document: full}, kind: firstDriverKind, key: driver.InstanceKey(fmt.Sprintf("page-%d", rank)), rank: rank}
 				followed[page.ref().ID()] = page
 			}
@@ -247,7 +247,7 @@ func TestDriverPageIdentityOfFullManifests(t *testing.T) {
 // whichever page is refused and whether the page without a name was tried before
 // the refusal or not.
 func TestDriverPageIdentityOfFullManifestsAfterARefusal(t *testing.T) {
-	const described, count = "s", 90
+	const described, count = "s", 92
 	index := portalIndex(t)
 	full := fullDocument(t, contributedBy(t, recordedDriverPageDocument(t, managedChargerID), described))
 	for _, refused := range []int{0, 44} {
@@ -487,6 +487,20 @@ func (h *identityHost) decide(t *testing.T, place int, method life.Method) {
 	h.settled(t, place, life.ObservedRunning, func(status life.Status) bool {
 		return status.Epoch != before.Epoch || status.Generation != before.Generation
 	})
+}
+
+// manifest is the description that the driver gives for one instance now.
+func (h *identityHost) manifest(t *testing.T, place int) contributionv1.Manifest {
+	t.Helper()
+	document, err := h.drivers[h.pages[place].kind].PortalContribution(h.pages[place].ref().Instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := contributionv1.Decode(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return manifest
 }
 
 // published returns the accepted page of a contributor.
@@ -892,15 +906,50 @@ func TestHostedPageRefusedWhileAnotherIsStoppedPassesItsNameOn(t *testing.T) {
 		h.drivers[secondDriverKind].describe("north", changed)
 		h.decide(t, 1, life.MethodStart)
 		m06Wait(t, func() bool { return strings.Contains(logged.String(), "manifest digest conflicts") })
-		if accepted := h.contributions.snapshot().Accepted; len(accepted) != 0 {
-			t.Fatalf("%d pages are accepted", len(accepted))
+		quarantined := []contributionv1.DescriptorKey{{DriverID: north.qualifiedName(), ManifestID: h.manifest(t, 1).ManifestID, ManifestVersion: h.manifest(t, 1).ManifestVersion}}
+		if snapshot := h.contributions.snapshot(); len(snapshot.Accepted) != 0 || !slices.Equal(snapshot.Quarantined, quarantined) {
+			t.Fatalf("%d pages are accepted and %v are quarantined, want %v", len(snapshot.Accepted), snapshot.Quarantined, quarantined)
 		}
 		h.drivers[secondDriverKind].describe("north", changedDocument(t, changed, func(manifest *contributionv1.Manifest) {
 			manifest.ManifestVersion += "1"
 		}))
 		h.decide(t, 1, life.MethodRestart)
 		m06Wait(t, func() bool { return h.published("shared").Generation != 0 })
+		// The quarantine ends with the generation that was refused.
+		h.served(t, map[int]string{1: "shared"})
 	})
+}
+
+// TestHostedPageQuarantineEndsWithItsInstance: the quarantine of a refused
+// replacement lasts until the instance stops, or until the host stops following
+// the pages. The page of the other instance stays.
+func TestHostedPageQuarantineEndsWithItsInstance(t *testing.T) {
+	logged := capturePageLog(t)
+	h := openIdentityHost(t, identityPage{firstDriverKind, "south", "south"}, identityPage{secondDriverKind, "north", "north"})
+	h.follow(t)
+	h.served(t, map[int]string{0: "south", 1: "north"})
+	kept := h.published("south")
+	h.drivers[secondDriverKind].describe("north", changedDocument(t, identityDocument(t, 1, "north"), func(manifest *contributionv1.Manifest) {
+		manifest.Groups[0].Label.Default += " changed"
+	}))
+	conflicts := func(count int) {
+		t.Helper()
+		m06Wait(t, func() bool { return strings.Count(logged.String(), "manifest digest conflicts") == count })
+		if quarantined := h.contributions.snapshot().Quarantined; len(quarantined) != 1 || quarantined[0].DriverID != "north" {
+			t.Fatalf("%v are quarantined", quarantined)
+		}
+	}
+	h.decide(t, 1, life.MethodRestart)
+	conflicts(1)
+	h.decide(t, 1, life.MethodStop)
+	h.served(t, map[int]string{0: "south"})
+	if after := h.published("south"); after.Generation != kept.Generation || after.Digest != kept.Digest {
+		t.Errorf("the other page has generation %d, was %d", after.Generation, kept.Generation)
+	}
+	h.decide(t, 1, life.MethodStart)
+	conflicts(2)
+	h.stop()
+	h.served(t, nil)
 }
 
 // TestHostedPageWithoutANameIsPublishedAfterARefusal: all short names are held

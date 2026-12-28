@@ -195,7 +195,7 @@ func (i *driverPageIdentities) passOn(page *driverPage, name string) {
 
 // moved returns the published pages that a name passed to since the last call.
 func (i *driverPageIdentities) moved() []*driverPage {
-	heirs := slices.DeleteFunc(i.heirs, func(page *driverPage) bool { return page.owner == nil })
+	heirs := slices.DeleteFunc(i.heirs, func(page *driverPage) bool { return !page.accepted })
 	i.heirs = nil
 	return heirs
 }
@@ -207,15 +207,19 @@ func (i *driverPageIdentities) held(name string, page *driverPage) bool {
 
 // shortAlphabets are the digits of short names, each with the most digits a
 // uint64 always holds. The second one has every visible character that takes one
-// byte in a manifest, for the case that all names of the first one are held.
+// byte in a manifest, for the case that all names of the first one are held. The
+// last one adds the space and the delete character, which the contract admits as
+// well, so no page is left out while a name of one byte is free.
 var shortAlphabets = []struct {
 	characters string
 	digits     int
-}{{"0123456789abcdefghijklmnopqrstuvwxyz", 12}, {visibleCharacters(), 9}}
+}{{"0123456789abcdefghijklmnopqrstuvwxyz", 12}, {singleByteCharacters('!', '~'), 9}, {singleByteCharacters(0, utf8.RuneSelf-1), 9}}
 
-func visibleCharacters() string {
+// singleByteCharacters returns the characters from first to last that take one
+// byte in a manifest.
+func singleByteCharacters(first, last byte) string {
 	var characters []byte
-	for c := byte('!'); c <= '~'; c++ {
+	for c := first; c <= last; c++ {
 		if encodedLength(string(rune(c))) == 1 {
 			characters = append(characters, c)
 		}
