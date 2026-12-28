@@ -61,7 +61,22 @@ Each row belongs to a member of the cut, and a resource has a depth of 0 or more
 excluded asset stays a member of the cut and has no rows. A lens page gives its
 omissions only in the `not_included` list of its cut. Only a lens relation has
 `in_plane`. A lens page carries the resource of each service and fact. Driver
-generations and candidate revisions are positive integers. An API error, invalid JSON, a missing
+generations and candidate revisions are positive integers.
+
+The Portal checks the closed vocabularies of the members that it shows or decides on
+against the SemReg definitions, together with the rules that tie them to other members:
+
+- Only a `member` entry is in planes, only a `relation` entry has relation attributes,
+  and only a native owner uses the `native.` namespace.
+- A symbol in a `native.` namespace has `known` false. Any other symbol has `known` true.
+- A fact has one `open` conflict of kind `value` that names its qualified, promoted
+  candidates when their values differ, and no conflict otherwise.
+- `in_plane` is true for a qualified, coherent lens relation and false for any other.
+- An entry status belongs to a page without resources: `no_site` for the sites entry,
+  `no_lens_root` for lens roots.
+- Restricted evidence is redacted, and only a declared origin has certification evidence.
+
+An API error, invalid JSON, a missing
 or invalid member or a page from another cut refuses the read, and the last valid
 view stays.
 

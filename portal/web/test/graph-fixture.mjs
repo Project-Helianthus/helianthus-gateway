@@ -46,7 +46,7 @@ export const servedCatalog = () => ({
   digest: digest("catalog"),
   entries: [
     element({ ElementKind: "relation", Planes: ["physical", "energy"], Ref: feeds, Relation: { BasisClasses: ["configuration"], Cardinality: "one_to_many", CoreType: "contains" } }),
-    element({ ElementKind: "relation", Planes: ["provenance"], Ref: core("relation.relays") }),
+    element({ ElementKind: "relation", Planes: ["provenance"], Ref: core("relation.relays"), Relation: { BasisClasses: ["configuration"], Cardinality: "one_to_many", CoreType: "relays" } }),
     element({ Disposition: "unsupported", ElementKind: "presentation", Planes: null, Presentation: { Target: "projection_vocabulary" }, Reason: "catalog.reason.target_presentation", Ref: core("kernel.item_kind") }),
   ],
   field_metadata: [],

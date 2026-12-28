@@ -1112,11 +1112,54 @@ function graphRows(value, valid) {
   return Array.isArray(value) && value.every((row) => isPlainRecord(row) && valid(row));
 }
 
-// The owner kind selects the member that carries the owner's identity.
+// The closed vocabularies of SemReg for the members that the page shows or decides
+// on, by record. A value outside its set would drop a row or state a wrong fact.
+const GRAPH_VOCABULARY = {
+  plane: { ID: ["physical", "energy", "hydraulic", "control", "diagnostic", "provenance"] },
+  entry: {
+    ElementKind: ["resource_kind", "relation", "dimension", "service", "fact", "capability", "operation", "effect_rule", "evidence_state", "lifecycle_state", "presentation", "event"],
+    Disposition: ["member", "unsupported", "unknown"],
+  },
+  cut: { completeness: ["complete", "partial"] },
+  omission: { reason: ["source_unavailable", "publication_withheld", "excluded", "ungraphed"] },
+  frontier: { reason: ["depth_limit", "fanout_limit"] },
+  // Only a qualified, coherent relation is a current edge.
+  relation: {
+    state: ["candidate", "qualified", "rejected", "conflict"],
+    coherence: ["coherent", "stale", "dangling", "outside_cut", "excluded", "conflict"],
+  },
+  value: { kind: ["quantity", "boolean", "text", "symbol", "symbols", "time", "records"] },
+  dimension: { kind: ["quantity", "boolean", "text", "symbol"] },
+  quality: {
+    assertion: ["observed", "inferred"],
+    qualification: ["candidate", "qualified", "unsupported", "unknown", "rejected"],
+    promotion: ["unpromoted", "promoted"],
+    validity: ["good", "suspect", "bad", "unknown"],
+    availability: ["available", "degraded", "unavailable", "withdrawn"],
+    freshness: ["fresh", "stale", "expired", "unknown"],
+  },
+  origin: { kind: ["native_observation", "derived", "operator", "automation", "projection", "declared"] },
+  evidence: { access: ["public", "authorized", "restricted"], redaction: ["none", "redacted", "metadata_only"] },
+  // A conflict that no longer holds is absent, so no other state exists.
+  conflict: { kind: ["value"], state: ["open"] },
+};
+
+function graphClosed(record, name) {
+  return isPlainRecord(record) && Object.entries(GRAPH_VOCABULARY[name]).every(([member, values]) => values.includes(record[member]));
+}
+
+// SemReg keeps this namespace for what no pack declares.
+function graphNative(id) {
+  return id.startsWith("native.");
+}
+
+// The owner kind selects the only member that carries the owner's identity.
 function graphOwner(owner) {
+  const member = { pack: "pack", core: "contract", native: "repository" }[owner?.kind];
+  if (["pack", "contract", "repository"].some((other) => other !== member && owner?.[other] !== undefined)) return false;
   switch (owner?.kind) {
     case "pack": return graphText(owner.pack?.id) && graphText(owner.pack.version);
-    case "core": return graphText(owner.contract);
+    case "core": return owner.contract === "helianthus.semantic.kernel/v1";
     case "native": return graphText(owner.repository);
   }
   return false;
@@ -1130,11 +1173,19 @@ function graphReference(ref) {
 // their declared member names. An entry outside every plane has null Planes, and
 // a lens without a declared depth has MaxDepth 0 and reads to the traversal bound.
 // SemReg refuses a deeper lens and an entry in a plane that the catalog does not declare.
+// Only a member is in planes, only a relation has relation attributes, and only a
+// native owner uses the native namespace. The page groups relations by these members.
+function graphEntry(entry, planes) {
+  return graphClosed(entry, "entry") && graphReference(entry.Ref) && graphNative(entry.Ref.id) === (entry.Ref.owner.kind === "native") &&
+    (entry.ElementKind === "relation") === isPlainRecord(entry.Relation) &&
+    (entry.Planes === null || (Array.isArray(entry.Planes) && entry.Planes.every((id) => planes.some((plane) => plane.ID === id)))) &&
+    (entry.Disposition === "member") === Boolean(entry.Planes?.length);
+}
+
 function decodeGraphCatalog(catalog) {
-  if (!graphText(catalog.digest) || !graphRows(catalog.planes, (plane) => graphText(plane.ID)) ||
+  if (!graphText(catalog.digest) || !graphRows(catalog.planes, (plane) => graphClosed(plane, "plane")) ||
       !graphRows(catalog.lenses, (lens) => graphText(lens.ID) && Number.isInteger(lens.MaxDepth) && lens.MaxDepth >= 0 && lens.MaxDepth <= PORTAL_GRAPH_MAX_DEPTH) ||
-      !graphRows(catalog.entries, (entry) => graphText(entry.ElementKind) && graphReference(entry.Ref) &&
-        (entry.Planes === null || (Array.isArray(entry.Planes) && entry.Planes.every((id) => catalog.planes.some((plane) => plane.ID === id)))))) throw new Error("invalid element catalog");
+      !graphRows(catalog.entries, (entry) => graphEntry(entry, catalog.planes))) throw new Error("invalid element catalog");
   return {
     digest: catalog.digest,
     planes: catalog.planes.map((plane) => ({ id: plane.ID })),
@@ -1143,8 +1194,9 @@ function decodeGraphCatalog(catalog) {
   };
 }
 
+// A native symbol is never known, and a symbol of any other namespace always is.
 function graphSymbol(symbol) {
-  return graphText(symbol?.namespace) && graphText(symbol.token) && typeof symbol.known === "boolean";
+  return graphText(symbol?.namespace) && graphText(symbol.token) && symbol.known === !graphNative(symbol.namespace);
 }
 
 // A decimal has one form: its exponent lies in -18..18, its coefficient has no
@@ -1154,10 +1206,11 @@ function graphDecimal(number) {
     (number.coefficient === "0" ? number.exponent10 === 0 : !number.coefficient.endsWith("0"));
 }
 
-// The value kind selects the member that carries the payload.
+// The value kind selects the only member that carries a payload.
 function graphValue(value) {
-  const payload = value?.[value.kind];
-  switch (value?.kind) {
+  if (!graphClosed(value, "value") || GRAPH_VOCABULARY.value.kind.some((kind) => kind !== value.kind && value[kind] !== undefined)) return false;
+  const payload = value[value.kind];
+  switch (value.kind) {
     case "quantity": return graphDecimal(payload?.number) && graphText(payload.unit);
     case "boolean": return typeof payload === "boolean";
     case "text": return typeof payload === "string";
@@ -1171,18 +1224,8 @@ function graphValue(value) {
 
 function graphFactKey(key) {
   return graphText(key?.pack_id) && graphText(key.pack_version) && graphText(key.fact_id) &&
-    graphRows(key.dimensions, (dimension) => graphText(dimension.id) && graphValue(dimension.value));
+    graphRows(key.dimensions, (dimension) => graphText(dimension.id) && graphClosed(dimension.value, "dimension") && graphValue(dimension.value));
 }
-
-// SemReg closes each quality axis over these values.
-const GRAPH_QUALITY = {
-  assertion: ["observed", "inferred"],
-  qualification: ["candidate", "qualified", "unsupported", "unknown", "rejected"],
-  promotion: ["unpromoted", "promoted"],
-  validity: ["good", "suspect", "bad", "unknown"],
-  availability: ["available", "degraded", "unavailable", "withdrawn"],
-  freshness: ["fresh", "stale", "expired", "unknown"],
-};
 
 function graphInteger(value) {
   return typeof value === "string" && /^(0|-?[1-9][0-9]*)$/.test(value);
@@ -1213,8 +1256,14 @@ function graphTimes(times) {
     [times.phenomenon_at, times.source_at].every((point) => point === undefined || graphTimePoint(point));
 }
 
+// Restricted evidence is always redacted.
 function graphEvidenceRows(evidence) {
-  return graphRows(evidence, (row) => ["owner", "kind", "digest", "contract", "access", "redaction"].every((member) => graphText(row[member])));
+  return graphRows(evidence, (row) => ["owner", "kind", "digest", "contract"].every((member) => graphText(row[member])) &&
+    graphClosed(row, "evidence") && (row.access !== "restricted" || row.redaction !== "none"));
+}
+
+function graphCertified(evidence) {
+  return evidence.some((row) => row.kind === "certification");
 }
 
 function graphEvidence(evidence) {
@@ -1231,9 +1280,10 @@ function graphDerivation(derivation) {
 }
 
 // The origin of a native observation names its source path. No other origin has one.
+// Only a declared origin, and always, has certification evidence.
 function graphOrigin(origin) {
-  return ["native_observation", "derived", "operator", "automation", "projection", "declared"].includes(origin?.kind) &&
-    graphText(origin.origin_id) && graphEvidence(origin.evidence) &&
+  return graphClosed(origin, "origin") && graphText(origin.origin_id) && graphEvidence(origin.evidence) &&
+    graphCertified(origin.evidence) === (origin.kind === "declared") &&
     ["source_id", "source_epoch_id", "binding_id"].every((member) => origin.kind === "native_observation" ? graphText(origin[member]) : origin[member] === undefined);
 }
 
@@ -1244,9 +1294,14 @@ function graphCausal(causal) {
     Array.isArray(causal.path) && causal.path.every(graphText);
 }
 
-function graphConflict(conflict) {
-  return [conflict.conflict_id, conflict.kind, conflict.state].every(graphText) &&
-    Array.isArray(conflict.candidates) && conflict.candidates.every(graphText) && graphEvidence(conflict.evidence);
+// SemReg derives the conflicts of a fact: one open conflict that names every
+// qualified, promoted candidate when their values differ, and none otherwise.
+function graphConflicts(fact) {
+  const eligible = fact.candidates.filter(({ quality, value }) => value !== undefined && quality.qualification === "qualified" && quality.promotion === "promoted");
+  const differ = new Set(eligible.map((candidate) => semanticKey(candidate.value))).size > 1;
+  const named = semanticKey(eligible.map((candidate) => candidate.candidate_id).sort());
+  return graphRows(fact.conflicts, (conflict) => graphText(conflict.conflict_id) && graphClosed(conflict, "conflict") &&
+    semanticKey(conflict.candidates) === named && graphEvidence(conflict.evidence)) && fact.conflicts.length === Number(differ);
 }
 
 // The page matches a candidate, decides whether its value is shown and prints its
@@ -1263,7 +1318,7 @@ function graphCandidate(candidate) {
   const sourced = origin?.kind !== "declared" && quality?.assertion === "observed";
   const inferred = origin?.kind !== "declared" && quality?.assertion === "inferred";
   return graphText(candidate.candidate_id) && graphPositive(candidate.revision) && graphFactKey(candidate.key) &&
-    Object.entries(GRAPH_QUALITY).every(([axis, values]) => values.includes(quality?.[axis])) &&
+    graphClosed(quality, "quality") &&
     Array.isArray(quality.reasons) && quality.reasons.every(graphText) && graphOrigin(origin) &&
     (assertion === undefined || quality.assertion === assertion) &&
     (origin.kind !== "native_observation" || (origin.binding_id === candidate.binding_id && origin.source_epoch_id === candidate.source_epoch_id)) &&
@@ -1271,15 +1326,15 @@ function graphCandidate(candidate) {
     path.every((member) => sourced ? graphText(member) : member === undefined) && (!sourced || graphPositive(candidate.driver_generation)) &&
     (inferred ? graphDerivation(candidate.derivation) : candidate.derivation === undefined) &&
     (["unsupported", "rejected"].includes(quality.qualification) || quality.availability === "withdrawn" ? value === undefined : graphValue(value)) &&
-    graphTimes(candidate.times) && graphEvidence(candidate.evidence);
+    graphTimes(candidate.times) && graphEvidence(candidate.evidence) && (origin.kind === "declared" || !graphCertified(candidate.evidence));
 }
 
-// SemReg closes the state and the coherence of a relation over these values. The
-// page prints them, and only a qualified, coherent relation is a current edge.
-const GRAPH_RELATION = {
-  state: ["candidate", "qualified", "rejected", "conflict"],
-  coherence: ["coherent", "stale", "dangling", "outside_cut", "excluded", "conflict"],
-};
+// Only a lens gives in_plane, and it is true for a current edge alone.
+function graphRelation(relation, lens) {
+  const current = relation.state === "qualified" && relation.coherence === "coherent";
+  return graphReference(relation.definition) && graphText(relation.from) && graphText(relation.to) &&
+    graphClosed(relation, "relation") && relation.in_plane === (lens ? current : undefined);
+}
 
 // A traversal page carries its cut members beside its rows, a lens page under cut.
 // A traversal page with a cut member would name two cuts and is refused, and so
@@ -1288,7 +1343,8 @@ const GRAPH_RELATION = {
 // 0 or more. An excluded asset stays listed as a member and gives no row; a lens
 // page names it under cut.not_included, the only place where it gives omissions.
 // SemReg omits empty optional lists, so an absent one is valid. A lens page carries
-// the resource of every service and fact and the service of every capability.
+// the resource of every service and fact and the service of every capability. An
+// entry status says that the walk found no root, so its page has no resource.
 function decodeGraphPage(page, field, args) {
   const lens = field === "semantic_lens";
   const cut = lens ? page.cut : page;
@@ -1299,22 +1355,21 @@ function decodeGraphPage(page, field, args) {
   const held = (row) => cut.members.some((member) => member.asset_id === row.asset_id) &&
     !cut.excluded?.includes(row.asset_id) && !cut.not_included?.some((omitted) => omitted.asset_id === row.asset_id);
   const valid = isPlainRecord(cut) && (lens ? [page.not_included, page.excluded, cut.excluded].every((misplaced) => misplaced === undefined) : page.cut === undefined) &&
-    graphText(cut.cut_id) && ["complete", "partial"].includes(cut.completeness) &&
+    graphText(cut.cut_id) && graphClosed(cut, "cut") &&
     graphRows(cut.members, (member) => graphText(member.asset_id) && graphText(member.snapshot_id)) &&
-    optional(cut.not_included, (omitted) => graphText(omitted.asset_id) && graphText(omitted.reason)) &&
+    optional(cut.not_included, (omitted) => graphText(omitted.asset_id) && graphClosed(omitted, "omission")) &&
     (cut.excluded === undefined || (Array.isArray(cut.excluded) && cut.excluded.every((asset) => cut.members.some((member) => member.asset_id === asset)))) &&
     semanticKey(page.entry) === semanticKey(args.entry) && (!lens || page.lens === args.lens) &&
     graphRows(page.resources, (row) => held(row) &&
       Number.isInteger(row.depth) && row.depth >= 0 && graphText(resourceID(row))) &&
-    optional(page.relations, (relation) => held(relation) && graphReference(relation.definition) && graphText(relation.from) && graphText(relation.to) &&
-      GRAPH_RELATION.state.includes(relation.state) && GRAPH_RELATION.coherence.includes(relation.coherence) && (lens ? typeof relation.in_plane === "boolean" : relation.in_plane === undefined)) &&
+    optional(page.relations, (relation) => held(relation) && graphRelation(relation, lens)) &&
     optional(page.services, (service) => held(service) && graphText(service.instance_id) && resourceIDs.has(service.resource)) &&
     optional(page.capabilities, (capability) => held(capability) && serviceIDs.has(capability.service_instance) && graphText(capability.definition?.id)) &&
     optional(page.facts, (fact) => held(fact) && resourceIDs.has(fact.subject) && graphFactKey(fact.key) &&
       graphRows(fact.candidates, (candidate) => graphCandidate(candidate) && semanticKey(candidate.key) === semanticKey(fact.key)) &&
-      fact.candidates.length > 0 && graphRows(fact.conflicts, graphConflict)) &&
-    optional(page.frontier, (row) => graphText(row.resource_id) && graphText(row.reason)) &&
-    (page.entry_status === undefined || graphText(page.entry_status)) && (page.next_page === undefined || graphText(page.next_page));
+      fact.candidates.length > 0 && graphConflicts(fact)) &&
+    optional(page.frontier, (row) => graphText(row.resource_id) && graphClosed(row, "frontier")) &&
+    (page.entry_status === undefined || (page.resources.length === 0 && page.entry_status === { sites: "no_site", lens_roots: "no_lens_root" }[args.entry.kind])) && (page.next_page === undefined || graphText(page.next_page));
   if (!valid) throw new Error("invalid graph page");
   return page;
 }

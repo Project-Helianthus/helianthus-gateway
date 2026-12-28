@@ -130,10 +130,16 @@ const edit = (source, path, value, ...rest) => {
 const catalogEdits = [["digest"], ["planes"], ["lenses"], ["entries"], ["planes.0.ID"], ["lenses.0.ID"], ["lenses.0.MaxDepth"], ["lenses.0.MaxDepth", -1], ["lenses.0.MaxDepth", 33], ["lenses.0.MaxDepth", "16"],
   ["entries.0.ElementKind"], ["entries.0.Ref"], ["entries.0.Ref.id"], ["entries.0.Ref.version"], ["entries.0.Ref.owner"], ["entries.0.Ref.owner.kind"], ["entries.0.Ref.owner.kind", "other"],
   ["entries.0.Ref.owner.pack"], ["entries.0.Ref.owner.pack.id"], ["entries.0.Ref.owner.pack.version"], ["entries.1.Ref.owner.contract"], ["entries.0.Planes"], ["entries.0.Planes", [1]],
-  ["entries.0.Planes", ["undeclared"]], ["entries.0.Planes", ["physical", "undeclared"]]];
+  ["entries.0.Planes", ["undeclared"]], ["entries.0.Planes", ["physical", "undeclared"]],
+  // The closed members of an entry agree with its planes, attributes and owner.
+  ...["relatoin", "Relation", "fact", null].map((kind) => ["entries.0.ElementKind", kind]), ["entries.2.ElementKind", "relation"], ["entries.2.ElementKind", "presentatoin"], ["entries.2.Disposition", "other"], ["entries.0.Relation", null],
+  ...["other", "unsupported", null, undefined].map((disposition) => ["entries.0.Disposition", disposition]), ["entries.2.Disposition", "member"], ["entries.0.Planes", null], ["entries.0.Planes", []],
+  ["planes.2.ID", "provenence", "entries.1.Planes", ["provenence"]],
+  ["entries.0.Ref.owner.contract", "helianthus.semantic.kernel/v1"], ["entries.1.Ref.owner.contract", "helianthus.semantic.kernel/v2"], ["entries.0.Ref.id", "native.relation"],
+  ["entries.0.Ref.owner", { kind: "native", repository: "fixture" }]];
 const cutEdits = (at) => [["cut_id"], ["completeness"], ["completeness", "whole"], ["members"], ["members.0.asset_id"], ["members.0.snapshot_id"],
-  ["not_included", null], ["not_included.0.asset_id"], ["not_included.0.reason"], ["excluded", [1]]].map(([path, value]) => [at + path, value]);
-const pageEdits = [["catalog"], ["catalog", digest("other catalog")], ["entry"], ["entry.kind", "other"], ["entry_status", 1], ["next_page", 1], ["resources"], ["resources.0.asset_id"], ["resources.0.asset_id", "asset:outside"], ["resources.0.depth"], ["resources.0.depth", -1],
+  ["not_included", null], ["not_included.0.asset_id"], ["not_included.0.reason"], ["not_included.0.reason", "source_unavailible"], ["excluded", [1]]].map(([path, value]) => [at + path, value]);
+const pageEdits = [["catalog"], ["catalog", digest("other catalog")], ["entry"], ["entry.kind", "other"], ["entry_status", 1], ["entry_status", "no_site"], ["entry_status", "no_lens_root"], ["next_page", 1], ["resources"], ["resources.0.asset_id"], ["resources.0.asset_id", "asset:outside"], ["resources.0.depth"], ["resources.0.depth", -1],
   ["relations", null], ["relations.0.asset_id"], ["relations.0.definition"], ["relations.0.definition.id"], ["relations.0.definition.version"], ["relations.0.definition.owner"], ["relations.0.definition.owner.kind"],
   ["relations.0.definition.owner.pack"], ["relations.0.definition.owner.pack.id"], ["relations.0.definition.owner.pack.version"], ["relations.0.definition.owner", { kind: "core" }], ["relations.0.from"], ["relations.0.to"], ["relations.0.state"], ["relations.0.coherence"],
   ...["current", "other", 1].flatMap((value) => [["relations.0.state", value], ["relations.0.coherence", value]]), ["relations.0.state", "rejected", "relations.0.coherence", "current"]];
@@ -142,7 +148,7 @@ const omission = { asset_id: "asset:omitted", reason: "source_unavailable" };
 const omissionEdits = [...["omitted", "", null, {}, [], [1], [omission]].map((value) => ["not_included", value]), ["excluded", "omitted"], ["excluded", ["asset:instance:one"]],
   ["cut.excluded", []], ["cut.not_included", "omitted"], ["cut.not_included", [1]]];
 const lensEdits = [["cut"], ...cutEdits("cut."), ...omissionEdits, ...pageEdits, ["entry.lens", "lens.electrical"], ["lens"], ["lens", "lens.electrical"], ["resources.0.resource"], ["resources.0.resource.resource_id"],
-  ["relations.0.in_plane"], ["facts", null]];
+  ["relations.0.in_plane"], ["relations.0.in_plane", false], ["relations.0.state", "candidate"], ["relations.0.coherence", "stale"], ["facts", null]];
 const factEdits = [["subject"], ["subject", 1], ["key"], ["key.pack_id"], ["key.pack_version"], ["key.fact_id"], ["key.dimensions"], ["candidates"], ["candidates.0", 1], ["conflicts"],
   ...["candidate_id", "revision", "key", "key.pack_id", "key.pack_version", "key.fact_id", "key.dimensions", "key.dimensions.0.id", "key.dimensions.0.value", "key.dimensions.0.value.text", "quality", "quality.assertion", "quality.qualification", "quality.promotion", "quality.validity", "quality.availability",
     "binding_id", "source_epoch_id", "driver_generation", "value", "value.kind", "value.quantity", "value.quantity.number", "value.quantity.number.coefficient", "value.quantity.number.exponent10", "value.quantity.unit", "origin", "origin.kind", "times", "evidence"].map((member) => [`candidates.0.${member}`])]
@@ -151,13 +157,18 @@ const factEdits = [["subject"], ["subject", 1], ["key"], ["key.pack_id"], ["key.
     ...[{ kind: "other", other: 1 }, { kind: "boolean", boolean: "true" }, { kind: "text", text: 1 }, { kind: "symbol", symbol: { token: "a", known: true } }, { kind: "symbol", symbol: { namespace: "a", known: true } },
       { kind: "symbol", symbol: { namespace: "a", token: "a" } }, { kind: "symbols", symbols: {} }, { kind: "symbols", symbols: [{ namespace: "a", token: "a" }] },
       { kind: "time", time: { clock_id: "clock.utc", uncertainty_ns: "0" } }, { kind: "time", time: { unix_nanoseconds: "1", uncertainty_ns: "0" } },
-      { kind: "time", time: { unix_nanoseconds: "1", clock_id: "clock.utc" } }, { kind: "records", records: {} }].map((value) => ["candidates.0.value", value])])
+      { kind: "time", time: { unix_nanoseconds: "1", clock_id: "clock.utc" } }, { kind: "records", records: {} },
+      // A native symbol is never known, any other always is, and a value has one payload.
+      ...[["native.fixture", true], ["evse.mode", false]].flatMap(([namespace, known]) => [{ kind: "symbol", symbol: { namespace, token: "a", known } },
+        { kind: "symbols", symbols: [{ namespace: "evse.mode", token: "a", known: true }, { namespace, token: "b", known }] }]),
+      { kind: "text", text: "a", boolean: true }].map((value) => ["candidates.0.value", value])])
   .map(([path, value]) => [`facts.0.${path}`, value]);
 // The source path is whole for a native or observed candidate and absent for an inferred or declared one.
 const candidateAt = "facts.0.candidates.0.";
 const withoutPath = ["binding_id", "source_epoch_id", "driver_generation"].flatMap((member) => [candidateAt + member, undefined]);
 // Only a native origin names a source path.
-const originKind = (kind) => [`${candidateAt}origin.kind`, kind, ...["binding_id", "source_epoch_id", "source_id"].flatMap((member) => [`${candidateAt}origin.${member}`, undefined])];
+const originKind = (kind) => [`${candidateAt}origin.kind`, kind, ...["binding_id", "source_epoch_id", "source_id"].flatMap((member) => [`${candidateAt}origin.${member}`, undefined]),
+  ...(kind === "declared" ? [`${candidateAt}origin.evidence.0.kind`, "certification"] : [])];
 const inferred = [`${candidateAt}quality.assertion`, "inferred"];
 // A driver generation and a candidate revision are positive 64-bit integers in canonical decimal form.
 const notPositive = ["invalid", "0", "-1", "01", "18446744073709551616", 1];
@@ -175,7 +186,7 @@ const valueEdits = [["availability", "withdrawn"], ["qualification", "unsupporte
 // The rows of a page belong to its own resources, and its cut has the snapshots of the first page.
 const placeEdits = [["services.0.resource", station], ["facts.0.subject", station]];
 const snapshotEdits = (at) => [[`${at}members.0.snapshot_id`, digest("other snapshot")], [`${at}members.0.asset_id`, "asset:other"], [`${at}members`, []], [`${at}excluded`, ["asset:excluded"]]];
-const pathEdits = [withoutPath, [...withoutPath, ...inferred], [...withoutPath, ...originKind("operator")], [...withoutPath, ...originKind("operator"), `${candidateAt}quality.assertion`, "other"], originKind("declared"), [...originKind("derived"), ...inferred, `${candidateAt}derivation`, derivation()]];
+const pathEdits = [withoutPath, [...withoutPath, ...inferred], [...withoutPath, ...originKind("operator")], [...withoutPath, ...originKind("operator"), `${candidateAt}quality.assertion`, "other"], originKind("other"), originKind("declared"), [...originKind("derived"), ...inferred, `${candidateAt}derivation`, derivation()]];
 // The other members that the page decides on or prints: a closed set for each
 // quality axis, the four required times, whole evidence, origin, causal context
 // and conflicts, and at least one candidate, each with the key of its fact.
@@ -183,6 +194,22 @@ const evidenceMembers = ["owner", "kind", "digest", "contract", "access", "redac
 const causal = () => ({ origin: servedLens()[1].facts[0].candidates[0].origin, correlation_id: "correlation:fixture", hop_count: 1, max_hops: 2,
   first_seen_at: { clock_id: "clock.utc", uncertainty_ns: "0", unix_nanoseconds: "1000" }, expires_at: { clock_id: "clock.utc", uncertainty_ns: "0", unix_nanoseconds: "2000" }, path: ["target:fixture"] });
 const conflict = () => ({ conflict_id: digest("conflict"), kind: "value", state: "open", candidates: ["candidate:a", "candidate:power"], evidence: servedLens()[1].facts[0].candidates[0].evidence });
+// A fact whose two candidates differ, with the conflicts that SemReg derives from them.
+const rival = (...row) => edit(servedLens()[1].facts[0].candidates[0], "candidate_id", "candidate:a", "binding_id", "binding:other@fixture", "origin.binding_id", "binding:other@fixture",
+  "value.quantity.number.coefficient", "5", ...row);
+const conflicting = (conflicts = [conflict()], other = rival()) => ["facts.0.candidates", [other, servedLens()[1].facts[0].candidates[0]], "facts.0.conflicts", conflicts];
+const conflictEdits = [["facts.0.conflicts", [conflict()]], conflicting([]), conflicting([conflict(), conflict()]), conflicting([1]),
+  conflicting([conflict()], rival("value.quantity.number.coefficient", "0")), conflicting([conflict()], rival("quality.promotion", "unpromoted")),
+  ...Object.keys(conflict()).map((member) => conflicting([edit(conflict(), member, undefined)])),
+  ...[["state", "resolved"], ["state", "Open"], ["state", null], ["kind", "unit"], ["candidates", ["candidate:power"]], ["candidates", ["candidate:b", "candidate:power"]], ["evidence", []]].map((row) => conflicting([edit(conflict(), ...row)]))];
+// The same symbol rule holds for a dimension, which has no time, set or record value.
+const dimensionEdits = [{ kind: "symbol", symbol: { namespace: "native.fixture", token: "a", known: true } }, { kind: "symbol", symbol: { namespace: "evse.mode", token: "a", known: false } },
+  { kind: "time", time: { clock_id: "clock.utc", uncertainty_ns: "0", unix_nanoseconds: "1000" } }, { kind: "symbols", symbols: [] }, { kind: "records", records: [] }]
+  .map((value) => ["facts.0.key.dimensions.0.value", value, `${candidateAt}key.dimensions.0.value`, value]);
+const dimensionValues = [{ kind: "symbol", symbol: { namespace: "native.fixture", token: "a", known: false } }, { kind: "symbol", symbol: { namespace: "evse.mode", token: "a", known: true } }, { kind: "boolean", boolean: false },
+  { kind: "quantity", quantity: { number: { coefficient: "1", exponent10: 0 }, unit: "unit.watt" } }];
+const certification = [`${candidateAt}origin.evidence.0.kind`, `${candidateAt}evidence.0.kind`].map((path) => [path, "certification"])
+  .concat([[...withoutPath, ...originKind("declared"), `${candidateAt}origin.evidence.0.kind`, "evidence.synthetic"]]);
 const shownEdits = [
   ...["assertion", "qualification", "promotion", "validity", "availability", "freshness"].flatMap((axis) => [undefined, "other", 1].map((value) => [`quality.${axis}`, value])),
   ["quality.reasons"], ["quality.reasons", [1]],
@@ -193,6 +220,7 @@ const shownEdits = [
   ["times.phenomenon_at", null], ["times.source_at", { clock_id: "clock.utc" }],
   ...["evidence", "origin.evidence"].flatMap((at) => [[at], [at, []], ...evidenceMembers.map((member) => [`${at}.0.${member}`])]),
   ["origin.origin_id"], ["origin.kind", "other"], ["origin.source_id"], ["origin.source_epoch_id"], ["origin.binding_id"],
+  ...["evidence", "origin.evidence"].flatMap((at) => [[`${at}.0.access`, "secret"], [`${at}.0.redaction`, "partial"], [`${at}.0.access`, "restricted"]]),
   inferred.map((value) => value.replace(candidateAt, "")), ["origin.kind", "derived"], ["origin.kind", "projection"],
   ...Object.keys(causal()).map((member) => ["causal", edit(causal(), member, undefined)]), ["causal", null],
   ...[17, null, ""].map((value) => ["causal", edit(causal(), "parent_correlation_id", value)]),
@@ -201,12 +229,11 @@ const shownEdits = [
   ...["binding_id", "source_epoch_id", "source_id"].map((member) => ["origin", edit(servedLens()[1].facts[0].candidates[0].origin, "kind", "operator",
     ...["binding_id", "source_epoch_id", "source_id"].filter((other) => other !== member).flatMap((other) => [other, undefined]))]),
   ...[["0", 1], ["1", 19], ["1", -19], ["1", 0.5], ["10", 0], ["-150", 1], ["-0", 0]].map(([coefficient, exponent10]) => ["value.quantity.number", { coefficient, exponent10 }]),
-].map(([path, value]) => [candidateAt + path, value]).concat([["facts.0.candidates", []],
-  ...Object.keys(conflict()).map((member) => ["facts.0.conflicts", [edit(conflict(), member, undefined)]])]);
+].map(([path, value]) => [candidateAt + path, value]).concat([["facts.0.candidates", []], ...conflictEdits, ...dimensionEdits, ...certification]);
 const lensLastEdits = [...omissionEdits, ["facts.0.asset_id"], ["services.0.asset_id"], ["capabilities.0.asset_id"], ...factEdits, ...pathEdits, ...shownEdits, ...derivationEdits, ...valueEdits, ...placeEdits, ...snapshotEdits("cut."), ["services", null], ["services.0.instance_id"], ["services.0.resource"], ["services.0.resource", 1], ["services"], ["capabilities", null], ["capabilities.0.service_instance"], ["capabilities.0.definition"], ["capabilities.0.definition.id"],
   ["cut.cut_id", digest("other cut")]];
 const traversalEdits = [...cutEdits(""), ...pageEdits, ["relations.0.in_plane", false], ["relations.0.in_plane", true], ["entry.resource", station], ["resources.0.resource_id"]];
-const traversalLastEdits = [...snapshotEdits(""), ["frontier", null], ["frontier.0.resource_id"], ["frontier.0.reason"], ["cut_id", digest("other cut")],
+const traversalLastEdits = [...snapshotEdits(""), ["frontier", null], ["frontier.0.resource_id"], ["frontier.0.reason"], ["frontier.0.reason", "depth"], ["cut_id", digest("other cut")],
   ["cut", { cut_id: digest("cut") }], ["cut_id", digest("other cut"), "cut", { cut_id: digest("cut") }]];
 
 const name = ([path, value, ...rest]) => `${path}=${JSON.stringify(value)}${rest.length ? ` ${name(rest)}` : ""}`;
@@ -281,7 +308,8 @@ test("served page keeps a lens capability and value when a continuation breaks a
     [`${candidateAt}quality.availability`, "withdrawn", `${candidateAt}value.quantity.number.coefficient`, "5"], ["services.0.resource", station], ["facts.0.subject", station],
     ["cut.members.0.snapshot_id", digest("other snapshot")], [`${candidateAt}derivation`, 17],
     [`${candidateAt}origin.binding_id`, "binding:other@fixture"], [`${candidateAt}value.quantity.number.exponent10`, 19],
-    ["resources.0.asset_id", "asset:outside"], [`${candidateAt}driver_generation`, "invalid"], [`${candidateAt}revision`, "invalid"]]) {
+    ["resources.0.asset_id", "asset:outside"], [`${candidateAt}driver_generation`, "invalid"], [`${candidateAt}revision`, "invalid"],
+    [`${candidateAt}value`, { kind: "symbol", symbol: { namespace: "native.fixture", token: "a", known: true } }], conflicting([edit(conflict(), "state", "resolved")]), conflicting([])]) {
     assert.match(await open(...row), /Power: 0e0 unit.watt/, name(row));
     assert.match(page.view.text, new RegExp(`Capability tree ${charger} evse.capability.read.evse`), name(row));
     assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.", name(row));
@@ -302,10 +330,23 @@ test("served page keeps a lens capability and value when a continuation breaks a
     [[`${candidateAt}times.source_at`, { clock_id: "clock.utc", uncertainty_ns: "0", unix_nanoseconds: "-1" }], /Power: 0e0 unit.watt.*source_at/],
     [[...originKind("projection"), `${candidateAt}causal`, causal()], /Power: 0e0 unit.watt.*correlation:fixture/],
     [[`${candidateAt}driver_generation`, "18446744073709551615"], /Power: withheld/],
-    [["facts.0.conflicts", [conflict()]], /Power: 0e0 unit.watt.*Conflicts: \[\{.*candidate:a/],
+    [[...withoutPath, ...originKind("declared"), `${candidateAt}evidence.0.kind`, "certification"], /Power: withheld/],
+    [conflicting([], rival("value.quantity.number.coefficient", "0")), /Power: 0e0 unit.watt.*Conflicts: \[\]/],
+    [conflicting([], rival("quality.promotion", "unpromoted")), /Power: 0e0 unit.watt.*Conflicts: \[\]/],
+    ...[["quality.qualification", "candidate"], ["quality.qualification", "rejected", "value", undefined], ["quality.availability", "withdrawn", "value", undefined]]
+      .map((row) => [conflicting([], rival(...row)), /Power: 0e0 unit.watt.*Conflicts: \[\]/]),
+    // Every other value of a closed set is admitted where no rule ties it to another member.
+    ...Object.entries({ qualification: ["candidate", "unknown"], promotion: ["unpromoted"], validity: ["suspect", "bad", "unknown"], availability: ["degraded", "unavailable"], freshness: ["stale", "expired", "unknown"] })
+      .flatMap(([axis, values]) => values.map((value) => [[`${candidateAt}quality.${axis}`, value], new RegExp(`Quality: .*${axis}&quot;:&quot;${value}`)])),
+    ...[["public", "redacted"], ["authorized", "none"], ["restricted", "metadata_only"]].map(([access, redaction]) => [[`${candidateAt}evidence.0.access`, access, `${candidateAt}evidence.0.redaction`, redaction], new RegExp(`Evidence: .*${access}.*${redaction}`)]),
+    ...["publication_withheld", "excluded", "ungraphed"].map((reason) => [["cut.not_included.0.reason", reason], /Power: 0e0 unit.watt/]),
+    ...dimensionValues.map((value) => [["facts.0.key.dimensions.0.value", value, `${candidateAt}key.dimensions.0.value`, value], /key=/]),
+    [conflicting(), /Power: 0e0 unit.watt.*Conflicts: \[\{.*candidate:a/],
     ...[[{ kind: "quantity", quantity: { number: { coefficient: "-15", exponent10: 2 }, unit: "unit.watt" } }, /Power: -15e2 unit.watt/],
       ...[18, -18].map((exponent10) => [{ kind: "quantity", quantity: { number: { coefficient: "1", exponent10 }, unit: "unit.watt" } }, new RegExp(`Power: 1e${exponent10} unit.watt`)]), [{ kind: "boolean", boolean: false }, /Power: false/],
       [{ kind: "text", text: "" }, /Power: &lt;empty&gt;/], [{ kind: "symbol", symbol: { namespace: "native.fixture", token: "a", known: false } }, /Power: native.fixture:a \(known=false\)/],
+      [{ kind: "symbol", symbol: { namespace: "evse.mode", token: "a", known: true } }, /Power: evse.mode:a \(known=true\)/],
+      [{ kind: "symbols", symbols: [{ namespace: "evse.mode", token: "a", known: true }, { namespace: "native.fixture", token: "b", known: false }] }, /Power: evse.mode:a \(known=true\), native.fixture:b \(known=false\)/],
       [{ kind: "symbols", symbols: [] }, /Power: ;/], [{ kind: "time", time: { clock_id: "clock.utc", uncertainty_ns: "0", unix_nanoseconds: "1000" } }, /Power: 1000 \(clock.utc\)/],
       [{ kind: "records", records: [] }, /Power: unknown/]].map(([value, text]) => [[`${candidateAt}value`, value], text]),
   ]) {
@@ -451,6 +492,47 @@ test("served page keeps a relation in its declared planes when a refreshed catal
   planes = ["physical"];
   await page.shell.refreshSemanticGraph();
   assert.equal(page.notice.textContent, "");
+});
+
+test("served page keeps a relation in its planes when a refreshed catalog breaks its kind and admits every kind of SemReg", async () => {
+  let row = [];
+  const page = await openPage((field, query) => field === "semantic_element_catalog" ? reply(answer(field, row.length ? edit(servedCatalog(), ...row) : servedCatalog())) : gateway(field, query));
+  await page.open("lens.energy_flow");
+  await page.open(charger, page.view);
+  const shown = page.view.text;
+  assert.match(shown, / physical .*\(current\) energy .*\(current\)$/);
+  for (row of [["entries.0.ElementKind", "relatoin"], ["entries.0.ElementKind", "fact"], ["entries.0.Planes", null], ["entries.0.Ref.owner.repository", "fixture"]]) {
+    const valid = page.view.children[0];
+    await page.shell.refreshSemanticGraph();
+    assert.equal(page.notice.textContent, "Semantic graph unavailable. The last valid view is unchanged.", name(row));
+    assert.equal(page.view.children[0], valid, name(row));
+    await page.open(charger, page.view);
+    assert.equal(page.view.text, shown, name(row));
+  }
+  const native = { id: "native.fixture.extension", owner: { kind: "native", repository: "fixture" }, version: "1.0.0" };
+  for (row of [...["resource_kind", "dimension", "service", "fact", "capability", "operation", "effect_rule", "evidence_state", "lifecycle_state", "event"].map((kind) => ["entries.2.ElementKind", kind]),
+    ["entries.2.Disposition", "unknown", "entries.2.Ref", native], ["entries.2.Planes", []]]) {
+    await page.shell.refreshSemanticGraph();
+    assert.equal(page.notice.textContent, "", name(row));
+  }
+});
+
+test("served page shows the entry status of an empty walk and refuses one that SemReg does not give", async () => {
+  let status;
+  const page = await openPage((field, query) => field === "semantic_element_catalog" ? gateway(field, query)
+    : reply(answer(field, edit((field === "semantic_lens" ? servedLens() : servedTraversal({ kind: "sites" }))[0], "resources", [], "relations", undefined, "next_page", undefined, "entry_status", status))));
+  for (const [label, given, other] of [["Installation tree", "no_site", "no_lens_root"], ["lens.energy_flow", "no_lens_root", "no_site"]]) {
+    status = given;
+    await page.open(label);
+    assert.equal(page.notice.textContent, "", label);
+    assert.ok(page.view.text.includes(given), label);
+    const valid = page.view.children[0];
+    for (status of [other, `${given}s`, "", null]) {
+      await page.open(label);
+      assert.equal(page.view.children[0], valid, `${label} ${status}`);
+      assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.", `${label} ${status}`);
+    }
+  }
 });
 
 test("served page calls a lens partial only for an omission of its cut and refuses a misplaced one", async () => {
