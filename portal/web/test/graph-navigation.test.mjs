@@ -133,11 +133,22 @@ const pageEdits = [["catalog"], ["catalog", digest("other catalog")], ["entry"],
 const lensEdits = [["cut"], ...cutEdits("cut."), ...pageEdits, ["entry.lens", "lens.electrical"], ["lens"], ["lens", "lens.electrical"], ["resources.0.resource"], ["resources.0.resource.resource_id"],
   ["relations.0.in_plane"], ["facts", null]];
 const factEdits = [["subject"], ["subject", 1], ["key"], ["key.pack_id"], ["key.pack_version"], ["key.fact_id"], ["key.dimensions"], ["candidates"], ["candidates.0", 1], ["conflicts"],
-  ...["candidate_id", "revision", "key", "key.pack_id", "key.pack_version", "key.fact_id", "key.dimensions", "quality", "quality.qualification", "quality.promotion", "quality.validity", "quality.availability",
-    "binding_id", "source_epoch_id", "driver_generation", "value", "value.kind", "value.quantity", "origin", "times", "evidence"].map((member) => [`candidates.0.${member}`])]
-  .concat([["candidates.0.value", null], ["candidates.0.value.quantity", null]])
+  ...["candidate_id", "revision", "key", "key.pack_id", "key.pack_version", "key.fact_id", "key.dimensions", "key.dimensions.0.id", "key.dimensions.0.value", "key.dimensions.0.value.text", "quality", "quality.assertion", "quality.qualification", "quality.promotion", "quality.validity", "quality.availability",
+    "binding_id", "source_epoch_id", "driver_generation", "value", "value.kind", "value.quantity", "value.quantity.number", "value.quantity.number.coefficient", "value.quantity.number.exponent10", "value.quantity.unit", "origin", "origin.kind", "times", "evidence"].map((member) => [`candidates.0.${member}`])]
+  .concat([["candidates.0.value", null], ["candidates.0.value.quantity", null], ["candidates.0.value.quantity.number.coefficient", 0], ["candidates.0.value.quantity.number.coefficient", "1.5"],
+    ["candidates.0.value.quantity.number.exponent10", "0"], ["candidates.0.value.quantity.unit", 1], ["candidates.0.quality.assertion", "other"],
+    ...[{ kind: "other", other: 1 }, { kind: "boolean", boolean: "true" }, { kind: "text", text: 1 }, { kind: "symbol", symbol: { token: "a", known: true } }, { kind: "symbol", symbol: { namespace: "a", known: true } },
+      { kind: "symbol", symbol: { namespace: "a", token: "a" } }, { kind: "symbols", symbols: {} }, { kind: "symbols", symbols: [{ namespace: "a", token: "a" }] },
+      { kind: "time", time: { clock_id: "clock.utc", uncertainty_ns: "0" } }, { kind: "time", time: { unix_nanoseconds: "1", uncertainty_ns: "0" } },
+      { kind: "time", time: { unix_nanoseconds: "1", clock_id: "clock.utc" } }, { kind: "records", records: {} }].map((value) => ["candidates.0.value", value])])
   .map(([path, value]) => [`facts.0.${path}`, value]);
-const lensLastEdits = [...factEdits, ["services", null], ["services.0.instance_id"], ["services.0.resource"], ["services.0.resource", 1], ["services"], ["capabilities", null], ["capabilities.0.service_instance"], ["capabilities.0.definition"], ["capabilities.0.definition.id"],
+// The source path is whole for a native or observed candidate and absent for an inferred or declared one.
+const candidateAt = "facts.0.candidates.0.";
+const withoutPath = ["binding_id", "source_epoch_id", "driver_generation"].flatMap((member) => [candidateAt + member, undefined]);
+const originKind = (kind) => [`${candidateAt}origin.kind`, kind];
+const inferred = [`${candidateAt}quality.assertion`, "inferred"];
+const pathEdits = [withoutPath, [...withoutPath, ...inferred], [...withoutPath, ...originKind("operator")], originKind("declared"), [...originKind("derived"), ...inferred]];
+const lensLastEdits = [...factEdits, ...pathEdits, ["services", null], ["services.0.instance_id"], ["services.0.resource"], ["services.0.resource", 1], ["services"], ["capabilities", null], ["capabilities.0.service_instance"], ["capabilities.0.definition"], ["capabilities.0.definition.id"],
   ["cut.cut_id", digest("other cut")]];
 const traversalEdits = [...cutEdits(""), ...pageEdits, ["entry.resource", station], ["resources.0.resource_id"]];
 const traversalLastEdits = [["frontier", null], ["frontier.0.resource_id"], ["frontier.0.reason"], ["cut_id", digest("other cut")],
@@ -200,7 +211,7 @@ test("served page refuses a broken page or a page from another cut and keeps the
   assert.notEqual(page.view.children[0], valid);
 });
 
-test("served page keeps a lens capability and value when a continuation omits a member they need", async () => {
+test("served page keeps a lens capability and value when a continuation breaks a member they need", async () => {
   let last = servedLens()[1];
   const page = await openPage((field, query) => field === "semantic_lens" && secondPage(query) ? reply(answer(field, last)) : gateway(field, query));
   page.shell._admittedPortalCatalog = servedContribution();
@@ -210,20 +221,26 @@ test("served page keeps a lens capability and value when a continuation omits a 
     return page.view.children[0].children.at(-1).innerHTML;
   };
   assert.match(await open(), /Power: 0e0 unit.watt/);
-  for (const path of ["services.0.resource", "services", "facts.0.subject"]) {
-    assert.match(await open(path), /Power: 0e0 unit.watt/, path);
-    assert.match(page.view.text, new RegExp(`Capability tree ${charger} evse.capability.read.evse`), path);
-    assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.", path);
+  for (const row of [["services.0.resource"], ["services"], ["facts.0.subject"], [`${candidateAt}value.quantity.unit`], [`${candidateAt}value.quantity.number.coefficient`, 0], withoutPath]) {
+    assert.match(await open(...row), /Power: 0e0 unit.watt/, name(row));
+    assert.match(page.view.text, new RegExp(`Capability tree ${charger} evse.capability.read.evse`), name(row));
+    assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.", name(row));
   }
 
-  // Records that SemReg gives without a value, a source path or any fact stay readable.
-  const candidate = "facts.0.candidates.0.";
+  // Records that SemReg gives without a value, a source path or any fact stay
+  // readable, and so does a value of each kind.
   for (const [row, text] of [
     [["facts"], /Power: unknown/],
-    [[`${candidate}value`, undefined, `${candidate}quality.qualification`, "unsupported"], /Power: withheld/],
-    [[`${candidate}value`, undefined, `${candidate}quality.qualification`, "rejected"], /Power: withheld/],
-    [[`${candidate}value`, undefined, `${candidate}quality.availability`, "withdrawn"], /Power: unknown/],
-    [[`${candidate}binding_id`, undefined, `${candidate}source_epoch_id`, undefined, `${candidate}driver_generation`, undefined], /Power: withheld/],
+    [[`${candidateAt}value`, undefined, `${candidateAt}quality.qualification`, "unsupported"], /Power: withheld/],
+    [[`${candidateAt}value`, undefined, `${candidateAt}quality.qualification`, "rejected"], /Power: withheld/],
+    [[`${candidateAt}value`, undefined, `${candidateAt}quality.availability`, "withdrawn"], /Power: unknown/],
+    [[...withoutPath, ...originKind("derived"), ...inferred], /Power: withheld/],
+    [[...withoutPath, ...originKind("declared")], /Power: withheld/],
+    [originKind("operator"), /Power: 0e0 unit.watt/],
+    ...[[{ kind: "quantity", quantity: { number: { coefficient: "-15", exponent10: 2 }, unit: "unit.watt" } }, /Power: -15e2 unit.watt/], [{ kind: "boolean", boolean: false }, /Power: false/],
+      [{ kind: "text", text: "" }, /Power: &lt;empty&gt;/], [{ kind: "symbol", symbol: { namespace: "native.fixture", token: "a", known: false } }, /Power: native.fixture:a \(known=false\)/],
+      [{ kind: "symbols", symbols: [] }, /Power: ;/], [{ kind: "time", time: { clock_id: "clock.utc", uncertainty_ns: "0", unix_nanoseconds: "1000" } }, /Power: 1000 \(clock.utc\)/],
+      [{ kind: "records", records: [] }, /Power: unknown/]].map(([value, text]) => [[`${candidateAt}value`, value], text]),
   ]) {
     assert.match(await open(...row), text, name(row));
     assert.equal(page.notice.textContent, "", name(row));

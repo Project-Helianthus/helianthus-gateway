@@ -1142,22 +1142,46 @@ function decodeGraphCatalog(catalog) {
   };
 }
 
+function graphSymbol(symbol) {
+  return graphText(symbol?.namespace) && graphText(symbol.token) && typeof symbol.known === "boolean";
+}
+
+// The value kind selects the member that carries the payload.
+function graphValue(value) {
+  const payload = value?.[value.kind];
+  switch (value?.kind) {
+    case "quantity": return typeof payload?.number?.coefficient === "string" && /^(0|-?[1-9][0-9]*)$/.test(payload.number.coefficient) &&
+      Number.isInteger(payload.number.exponent10) && graphText(payload.unit);
+    case "boolean": return typeof payload === "boolean";
+    case "text": return typeof payload === "string";
+    case "symbol": return graphSymbol(payload);
+    case "symbols": return graphRows(payload, graphSymbol);
+    case "time": return graphText(payload?.unix_nanoseconds) && graphText(payload.clock_id) && graphText(payload.uncertainty_ns);
+    case "records": return Array.isArray(payload);
+  }
+  return false;
+}
+
 function graphFactKey(key) {
-  return graphText(key?.pack_id) && graphText(key.pack_version) && graphText(key.fact_id) && Array.isArray(key.dimensions);
+  return graphText(key?.pack_id) && graphText(key.pack_version) && graphText(key.fact_id) &&
+    graphRows(key.dimensions, (dimension) => graphText(dimension.id) && graphValue(dimension.value));
 }
 
 // The page matches a candidate and decides whether its value is shown from these
-// members, so without one a value would read as unknown or withheld. SemReg gives
-// the source path whole or not at all, and omits a value only for these qualities.
+// members, so without one a value would read as unknown or withheld. SemReg omits
+// a value only for these qualities. It gives the source path whole for a native
+// or observed candidate, and omits it for an inferred or declared one.
 function graphCandidate(candidate) {
-  const { quality, value } = candidate;
+  const { origin, quality, value } = candidate;
   const path = [candidate.binding_id, candidate.source_epoch_id, candidate.driver_generation];
+  const sourced = origin?.kind === "native_observation" || (origin?.kind !== "declared" && quality?.assertion === "observed");
   return graphText(candidate.candidate_id) && graphText(candidate.revision) && graphFactKey(candidate.key) &&
     ["qualification", "promotion", "validity", "availability"].every((member) => graphText(quality?.[member])) &&
-    (path.every(graphText) || path.every((member) => member === undefined)) &&
+    ["observed", "inferred"].includes(quality.assertion) && graphText(origin?.kind) &&
+    path.every((member) => sourced ? graphText(member) : member === undefined) &&
     (value === undefined ? ["unsupported", "rejected"].includes(quality.qualification) || quality.availability === "withdrawn" :
-      (value?.[value.kind] ?? null) !== null) &&
-    isPlainRecord(candidate.origin) && isPlainRecord(candidate.times) && graphRows(candidate.evidence, () => true);
+      graphValue(value)) &&
+    isPlainRecord(candidate.times) && graphRows(candidate.evidence, () => true);
 }
 
 // A traversal page carries its cut members beside its rows, a lens page under cut.
