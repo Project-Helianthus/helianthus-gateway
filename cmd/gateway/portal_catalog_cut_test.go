@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -254,6 +256,30 @@ func TestPortalCatalogStopsACancelledRead(t *testing.T) {
 	}
 }
 
+// The cancellation of a PortalCatalogV1 request reaches the read of the served
+// cut: the request gets no row of it and the log has the reason.
+func TestPortalCatalogRequestCancellationReachesTheServedCut(t *testing.T) {
+	f := newPortalCutFixture(t)
+	logged := capturePageLog(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ran := f.afterCapture(cancel)
+	catalog := portalDecodeCatalog(t, portalPostUnder(ctx, f.mux, `{"operationName":"PortalCatalogV1","variables":{}}`))
+	if !*ran || len(catalog.Resources) != 0 || len(catalog.Actions) != 0 {
+		t.Fatalf("ran=%t resources=%+v actions=%+v", *ran, catalog.Resources, catalog.Actions)
+	}
+	if want := "portal catalog: served cut not read: " + context.Canceled.Error(); !strings.Contains(logged.String(), want) {
+		t.Fatalf("log = %q, want %q", logged.String(), want)
+	}
+	f.requireBoth(portalReadServedFixture(t, f.mux).Resources, f.newest())
+}
+
+func portalPostUnder(ctx context.Context, mux *http.ServeMux, payload string) []byte {
+	res := httptest.NewRecorder()
+	mux.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/graphql/portal/v1", strings.NewReader(payload)).WithContext(ctx))
+	return res.Body.Bytes()
+}
+
 // A claim of a superseded cut stays stale while the host still retains that
 // cut. A catalog read can finish on such a cut; an action cannot start from it.
 func TestPortalClaimOfASupersededCutIsStale(t *testing.T) {
@@ -331,7 +357,18 @@ func TestPortalClaimOfASupersededCutIsStale(t *testing.T) {
 
 	catalog = portalReadServedFixture(t, mux)
 	action, digest = portalSurfaceActionFor(t, catalog, resourceID)
-	if native := portalInvokeNative(t, mux, "/graphql/portal/v1", portalSurfaceClaim(catalog, action, digest, "current")); native != "page:" {
+	claim = portalSurfaceClaim(catalog, action, digest, "current")
+	// A cancelled invocation reads no served row, so its claim matches nothing
+	// and the action does not run.
+	if raw, err = json.Marshal(map[string]any{"operationName": "PortalActionInvokeV1", "variables": map[string]any{"claim": claim}}); err != nil {
+		t.Fatal(err)
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if body := string(portalPostUnder(cancelled, mux, string(raw))); body != `{"errors":[{"message":"`+catalogv1.ErrStale.Error()+`"}]}`+"\n" {
+		t.Fatalf("cancelled invocation = %s", body)
+	}
+	if native := portalInvokeNative(t, mux, "/graphql/portal/v1", claim); native != "page:" {
 		t.Fatalf("current claim = %s", native)
 	}
 }

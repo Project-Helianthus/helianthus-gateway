@@ -38,6 +38,12 @@ cannot be read has no members, and a row that needs it is absent. The read does
 not list the newest cut in place of the captured one and does not repeat the
 capture.
 
+A request to `POST /graphql/portal/v1` carries its cancellation into this read.
+An action invocation there reads the catalog first, so one that is cancelled
+during that read finds no such row and is refused as stale. The adapter inside
+the Portal handler gives this read no request context, so a cancelled request
+there does not stop it.
+
 A row on a superseded cut is a valid read and not an action authority. Native
 dispatch compares the claimed revision with the newest cut, so a claim that
 names a superseded cut is stale even while the host still retains that cut.

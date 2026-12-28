@@ -45,7 +45,11 @@ func newPortalCatalogV1Handler(source catalogv1.SourceCapture) http.Handler {
 	}
 	contributions := owner.PortalCatalogContributions()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		composer, err := contributions.composer(source)
+		requested := source
+		if concrete, ok := source.(*gatewayPortalCatalogSource); ok {
+			requested = gatewayPortalRequestSource{source: concrete, ctx: r.Context()}
+		}
+		composer, err := contributions.composer(requested)
 		if err != nil {
 			http.Error(w, "portal descriptor registry unavailable", http.StatusServiceUnavailable)
 			return
@@ -818,6 +822,22 @@ func gatewayInstanceAsset(kind driver.DriverKind, instance driver.InstanceKey) s
 // Capture evaluates each row after its cut. The composer's instant precedes the
 // cut, so a publication between the two would be later than it.
 func (s *gatewayPortalCatalogSource) Capture(time.Time) (catalogv1.Capture, error) {
+	return s.captureFor(context.Background())
+}
+
+// gatewayPortalRequestSource is the catalog source of one HTTP request. The
+// composer gives a source no context, so the request brings its own.
+type gatewayPortalRequestSource struct {
+	source *gatewayPortalCatalogSource
+	ctx    context.Context
+}
+
+func (r gatewayPortalRequestSource) Capture(time.Time) (catalogv1.Capture, error) {
+	return r.source.captureFor(r.ctx)
+}
+
+// captureFor is Capture with the served cut read under ctx.
+func (s *gatewayPortalCatalogSource) captureFor(ctx context.Context) (catalogv1.Capture, error) {
 	now := time.Now
 	if s != nil && s.now != nil {
 		now = s.now
@@ -827,7 +847,7 @@ func (s *gatewayPortalCatalogSource) Capture(time.Time) (catalogv1.Capture, erro
 	// These packs are the domains this source serves. The composer does not
 	// invent them, and a capture may add another admitted domain beside them.
 	domains := registryPacks()
-	served, servedErr := s.servedCapture(context.Background())
+	served, servedErr := s.servedCapture(ctx)
 	if servedErr != nil {
 		log.Printf("portal catalog: served cut not read: %s", servedErr.Error())
 	}
