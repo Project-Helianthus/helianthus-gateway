@@ -11,10 +11,10 @@ func TestPortalContributionLifecycleWithholdsGenerationWithoutCatalogLens(t *tes
 	for _, lens := range []string{"lens.missing"} {
 		t.Run("lens="+lens, func(t *testing.T) {
 			registry := newPortalFixtureContributions(t)
-			valid := portalFixtureManifest(gatewayPortalPVDescriptor())
+			valid := portalFixtureManifest(driverPVPage(t))
 			previous := contributionv1.DriverGeneration{DriverID: valid.Contributor.DriverID, Generation: 1}
 			successor := contributionv1.DriverGeneration{DriverID: previous.DriverID, Generation: 2}
-			other := portalFixtureManifest(gatewayPortalPVDescriptor())
+			other := portalFixtureManifest(driverPVPage(t))
 			other.Contributor.DriverID = "fixture.sibling"
 			otherOwner := contributionv1.DriverGeneration{DriverID: other.Contributor.DriverID, Generation: successor.Generation}
 			if err := registry.PublishGeneration(otherOwner, []contributionv1.Manifest{other}); err != nil {
@@ -25,7 +25,7 @@ func TestPortalContributionLifecycleWithholdsGenerationWithoutCatalogLens(t *tes
 				t.Fatal(err)
 			}
 
-			bad := portalFixtureManifest(gatewayPortalPVDescriptor())
+			bad := portalFixtureManifest(driverPVPage(t))
 			bad.Views[0].Lens = lens
 			alsoValid := valid
 			alsoValid.ManifestID += ".extra"
@@ -66,7 +66,7 @@ func TestPortalContributionLifecycleWithholdsGenerationWithoutCatalogLens(t *tes
 
 func TestPortalContributionLifecycleStillPropagatesOtherAdmissionFailures(t *testing.T) {
 	registry := newPortalFixtureContributions(t)
-	manifest := portalFixtureManifest(gatewayPortalPVDescriptor())
+	manifest := portalFixtureManifest(driverPVPage(t))
 	owner := contributionv1.DriverGeneration{DriverID: manifest.Contributor.DriverID, Generation: 1}
 	manifest.Views[0].Renderer = "invalid"
 	revision := registry.revision()

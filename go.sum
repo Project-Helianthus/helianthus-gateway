@@ -6,8 +6,6 @@ github.com/Project-Helianthus/helianthus-canbusreg v0.0.0-20261226120737-d0cac5c
 github.com/Project-Helianthus/helianthus-canbusreg v0.0.0-20261226120737-d0cac5cbecd5/go.mod h1:9fTUhg2n6Ka1+84eTT6iURbGUgshDB6kUL+dQS6Wosw=
 github.com/Project-Helianthus/helianthus-ebusgo v0.5.1-0.20261223082205-941d434a808e h1:eCMy4HYeXYdVPSAymJpe9O89/EtZz/6FzaLaWUzrHEc=
 github.com/Project-Helianthus/helianthus-ebusgo v0.5.1-0.20261223082205-941d434a808e/go.mod h1:Qz5elrQ4VCJ+A/S63iYtu03l4CQHKMb18ZdyV09nfiw=
-github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261223172545-cbdeba3252de h1:cJGp1GhkMfYnSma5MpcdiJGItDv2AorubFLNBjhcu+I=
-github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261223172545-cbdeba3252de/go.mod h1:9VK5VEymahbhWapNXWR9RZMNvMXusUQcOxQzOIl2i1k=
 github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261227023545-380c5d1019c4 h1:VPrCOX+lonNx9QLq5pP0Y5t4RzZXkFQ0wHd/QhwXfas=
 github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261227023545-380c5d1019c4/go.mod h1:8B6SOFInHVIQQA8VVweU26QJ7DmJoPK/TZsm21jOSIk=
 github.com/Project-Helianthus/helianthus-eebus-go v0.7.1-helianthus.21.0.20261203081530-53f7a0275cd4 h1:YCTantfPJaELqQ4DTVYwXirWKa3Bs6EMNgCDKQln244=
@@ -20,8 +18,8 @@ github.com/Project-Helianthus/helianthus-modbus v0.3.1-0.20261223044838-d239c670
 github.com/Project-Helianthus/helianthus-modbus v0.3.1-0.20261223044838-d239c67095ad/go.mod h1:S+G2EijV7WCm9HBYUVhK5T0FsfU6qDFU3EKvrHMr/Ek=
 github.com/Project-Helianthus/helianthus-modbusreg v0.6.8-0.20261227140255-2a953f6dc238 h1:aO740vZeZs4I1qHjzqPrf5oTNBu2Ysft+tocsKs1oCE=
 github.com/Project-Helianthus/helianthus-modbusreg v0.6.8-0.20261227140255-2a953f6dc238/go.mod h1:lraxU7MvIukRLZU/vrfOAEx1XbmuutXK69VGq/HSCpc=
-github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261226133259-38b7a750912f h1:XUpSDALrkh2ydK5/WWKsdNIEOUsBfo12nyh3tcQveQs=
-github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261226133259-38b7a750912f/go.mod h1:Nk9VAXLA7iJBXbWPRL6s5+DWqc2OJkUzg8zdlDdUdes=
+github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261228031730-740e4c6eab6f h1:P3YD4B/pGTA6UVJ760Mvw9y5z+4yTbfG8KXzqirfvJs=
+github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261228031730-740e4c6eab6f/go.mod h1:Nk9VAXLA7iJBXbWPRL6s5+DWqc2OJkUzg8zdlDdUdes=
 github.com/Project-Helianthus/helianthus-ship-go v0.6.1-helianthus.19.0.20261207170400-182d1b2644c1 h1:eGASNVtT5+eAc+s/P/4SClYm6Fa7fnDQjH5E0QPvXXA=
 github.com/Project-Helianthus/helianthus-ship-go v0.6.1-helianthus.19.0.20261207170400-182d1b2644c1/go.mod h1:qPqQTDqmPjyOJCr0JMNjhSC1XW1k3h5P/EZqRGy80Vs=
 github.com/Project-Helianthus/helianthus-spine-go v0.7.1-helianthus.9.0.20261207140335-0aa4fbdcfae2 h1:3A3TKi+5/S7F3lINrf2gY0f8Gf6Z2dkLVp62TL3yjac=
@@ -91,8 +89,6 @@ go.uber.org/mock v0.4.0 h1:VcM4ZOtdbR4f6VXfiOpwpVJDL6lCReaZ6mw31wqh7KU=
 go.uber.org/mock v0.4.0/go.mod h1:a6FSlNadKUHUa9IP5Vyt1zh4fC7uAwxMutEAscFbkZc=
 golang.org/x/crypto v0.0.0-20190308221718-c2843e01d9a2/go.mod h1:djNgcEr1/C05ACkg1iLfiJU5Ep61QUkGW8qpdssI0+w=
 golang.org/x/crypto v0.0.0-20191011191535-87dc89f01550/go.mod h1:yigFU9vqHzYiE8UmvKecakEJjdnWj3jj499lnFckfCI=
-golang.org/x/crypto v0.58.0/go.mod h1:Xh+kl5A+M0gMiWDytH2Hhr5Z7WbNCpv/eB/EFgfSk+w=
-golang.org/x/exp v0.0.0-20261014143641-f0251eb4aa3e/go.mod h1:DBoxwWhjaW8DJJw/YeM4zpeOKMC1FMXSblsYy+1mFSw=
 golang.org/x/mod v0.1.1-0.20191105210325-c90efee705ee/go.mod h1:QqPTAvyqsEbceGzBzNggFXnrqF1CaUcvgkdR5Ot7KZg=
 golang.org/x/mod v0.42.0 h1:ICeL3t2L30ljSPHHxDnR4fqVcBt/zR2zJAb9juavmQg=
 golang.org/x/mod v0.42.0/go.mod h1:u5fzIrRInkL8MaO1cbRkUHT64v303YIT5KEqpNr7jRs=
@@ -110,7 +106,6 @@ golang.org/x/sys v0.0.0-20190412213103-97732733099d/go.mod h1:h1NjWce9XRLGQEsW7w
 golang.org/x/sys v0.0.0-20190924154521-2837fb4f24fe/go.mod h1:h1NjWce9XRLGQEsW7wpKNCjG9DtNlClVuFLEZdDNbEs=
 golang.org/x/sys v0.49.0 h1:XbzkgYJHdqh/8m2Uu0W/dQv8nktxx4BFHp1M0gROTXA=
 golang.org/x/sys v0.49.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
-golang.org/x/term v0.47.0/go.mod h1:efAfAuG6RKABvg1ArGebRkvX6LXul14SM67o2e4mUCY=
 golang.org/x/text v0.3.0/go.mod h1:NqM8EUOU14njkJ3fqMW+pc6Ldnwhi/IjpwHt7yyuwOQ=
 golang.org/x/text v0.43.0 h1:1QivrlhwAsnMOcqgOdl9my7s9OyZl8O5/UGUTJVXoWc=
 golang.org/x/text v0.43.0/go.mod h1:hbSIYA/amXcRXTFSZqh8tWHEoqRvvbKPJ2uz/KU+a+s=

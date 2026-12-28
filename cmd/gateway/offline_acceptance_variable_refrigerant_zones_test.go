@@ -176,7 +176,7 @@ func startZonesHost(t *testing.T, ctx context.Context, fixture zonesFixture, ope
 	h := &zonesHost{
 		t: t, ctx: ctx, fixture: fixture, origin: time.Now().Add(-time.Second),
 		inputs:   make(map[string][]*recordedFieldbusInput),
-		sidecars: prepareManagedSidecars(ctx, cfg, hub, rctlGUID, nil, nil),
+		sidecars: prepareManagedSidecars(ctx, cfg, hub, rctlGUID, nil),
 	}
 	index := 5
 	for _, name := range slices.Sorted(maps.Keys(opens)) {

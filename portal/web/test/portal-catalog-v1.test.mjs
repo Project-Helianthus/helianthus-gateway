@@ -850,6 +850,25 @@ test("Portal catalog keeps a maximum structural catalog visible with paged detai
   assert.ok(tags(body).length <= 512);
 });
 
+test("Portal catalog admits more contributions than it lists", async () => {
+  for (const count of [64, 65, 300]) {
+    const body = new FakeNode();
+    const catalog = validCatalog();
+    while (catalog.contributions.length < count) {
+      const index = catalog.contributions.length;
+      catalog.contributions.push({ driver_id: `instance-${index}`, manifest_id: `manifest-${index}`, manifest_version: "1.0.0", digest: `sha256:${"a".repeat(64)}` });
+    }
+    const { shell } = await harness(() => Promise.resolve(response({ data: { portalCatalogV1: catalog } })), new Map([["[data-role=\"portal-catalog-body\"]", body]]));
+    const token = shell.beginBootstrapLifecycle();
+    await shell.refreshPortalCatalog("/graphql/portal/v1", token, shell.bootstrapLifecycleAbort);
+    const rendered = text(body);
+    assert.match(rendered, /pv-1/, `${count} contributions`);
+    assert.equal((rendered.match(/Contribution digest:/g) || []).length, 64);
+    assert.equal(rendered.includes(`+${count - 64} contribution(s) omitted`), count > 64);
+    assert.ok(tags(body).length <= 512);
+  }
+});
+
 test("Portal catalog pages a formerly over-budget refresh without replacing valid cards", async () => {
   const body = new FakeNode();
   const notice = new FakeNode();

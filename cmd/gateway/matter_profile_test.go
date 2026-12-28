@@ -86,7 +86,7 @@ func TestMatterProfileFlagAndLifecycle(t *testing.T) {
 // profile registered. It creates no node, endpoint or store.
 func assertProfilePlan(t *testing.T, cfg ebusgateway.Config, portalRuntime *gatewayPortalConfigRuntime, registered, planned bool, store string) {
 	t.Helper()
-	sidecars := prepareManagedSidecars(t.Context(), cfg, newTestSemanticHub(t), "", nil, portalRuntime)
+	sidecars := prepareManagedSidecars(t.Context(), cfg, newTestSemanticHub(t), "", portalRuntime)
 	profile := activeProfileDriver
 	if got := profile != nil && profile.registered; got != registered {
 		t.Fatalf("profile driver registered = %v, want %v", got, registered)

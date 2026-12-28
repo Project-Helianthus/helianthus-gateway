@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rsa"
 	"crypto/x509"
@@ -12,10 +13,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -175,13 +176,6 @@ func scriptedRecordBindings(t *testing.T, drivers *scriptedDrivers, instances []
 	return bindings
 }
 
-// scriptedAnswer gives one method that returns the current value of answer.
-func scriptedAnswer(method string, answer *atomic.Value) map[string]scriptedMethod {
-	return map[string]scriptedMethod{method: func(context.Context, driver.Session, []byte) ([]byte, error) {
-		return []byte(answer.Load().(string)), nil
-	}}
-}
-
 // publishBatteryPack publishes one pack with its service and read capability.
 func publishBatteryPack(ctx context.Context, session driver.Session) error {
 	tx, err := session.Publisher().Begin(ctx)
@@ -200,110 +194,85 @@ func publishBatteryPack(ctx context.Context, session driver.Session) error {
 			Anchor: semreg.ResourceAnchor{Class: semreg.AnchorEquipment, Basis: semreg.AnchorOperatorSlot, Slot: &slot, Evidence: basis},
 			Origin: semreg.OriginRef{Kind: semreg.OriginOperator, OriginID: "origin:operator:pack", Evidence: basis}}},
 	}
-	surfacePublishCapability(&batch, pack, binding, gatewayPortalStorageDescriptor().Fields[0], basis[0])
+	surfacePublishCapability(&batch, pack, binding, portalBatteryDescriptor().Fields[0], basis[0])
 	if err := tx.Stage(batch); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
 }
 
-// batteryObservation is the driver's answer for one complete base read.
-func batteryObservation(qualified bool) string {
-	words := func(offset int, count int, set map[int]int) string {
-		values := make([]int, count)
-		for index, value := range set {
-			values[index] = value
+// batteryMethodGuard fails the test on every call of a method of a battery
+// driver. The driver of a battery reads it by itself, so the gateway calls
+// none.
+func batteryMethodGuard(t *testing.T) map[string]scriptedMethod {
+	guard := map[string]scriptedMethod{}
+	for _, name := range []string{"observe-growatt-storage", "read-growatt-storage"} {
+		guard[name] = func(context.Context, driver.Session, []byte) ([]byte, error) {
+			t.Errorf("the gateway called %s", name)
+			return nil, errors.New("not to be called")
 		}
-		encoded, _ := json.Marshal(map[string]any{"Offset": offset, "Words": values})
-		return string(encoded)
 	}
-	encoded, _ := json.Marshal(qualified)
-	return `{"Status":{"Revision":{"Family":"1xSxxP ESS","FileRevision":"Rev2.01","HeaderVersion":"V2.0","CumulativeRevision":"2.02"}},"UnitID":9,"Qualified":` + string(encoded) +
-		`,"Receipt":{"Wall":"2027-01-15T08:00:00.000000123Z"},"Slices":[` + strings.Join([]string{
-		words(0x0001, 7, map[int]int{0: 0x0102, 1: 0x0304}),
-		words(0x000d, 29, map[int]int{0: 0x0204, 1: 0x0301, 6: 2, 8: 75, 9: 5200, 10: 0xff9c, 11: 25, 13: 3200, 14: 5000, 17: 110}),
-		words(0x0100, 12, map[int]int{0: 100, 1: 123, 2: 3300, 4: 512, 5: 5, 6: 6}),
-		words(0x010d, 2, nil),
-	}, ",") + `]}`
+	return guard
 }
 
-// TestBatteryReadsObserveTheBatteryFirst: the driver reads the battery only on
-// request, so the machine read of the battery asset asks for one observation,
-// and returns nothing without one.
-func TestBatteryReadsObserveTheBatteryFirst(t *testing.T) {
-	var mu sync.Mutex
-	observed, published, answer, failure := 0, false, batteryObservation(true), error(nil)
-	drivers := &scriptedDrivers{silent: map[runtimecontrol.DriverID]bool{managedGrowattID: true}, methods: map[runtimecontrol.DriverID]map[string]scriptedMethod{managedGrowattID: {
-		"observe-growatt-storage": func(ctx context.Context, session driver.Session, input []byte) ([]byte, error) {
-			mu.Lock()
-			defer mu.Unlock()
-			observed++
-			if string(input) != "{}" {
-				return nil, errors.New("unexpected operand " + string(input))
-			}
-			if failure != nil {
-				return nil, failure
-			}
-			if !published {
-				if err := publishBatteryPack(ctx, session); err != nil {
-					return nil, err
-				}
-				published = true
-			}
-			return []byte(answer), nil
-		},
-	}}}
-	bindings := scriptedBindings(t, drivers, managedGrowattID)
-	expect := func(want int) {
-		t.Helper()
-		mu.Lock()
-		defer mu.Unlock()
-		if observed != want {
-			t.Fatalf("%d battery observations; want %d", observed, want)
+// TestBatteryReadsStayInTheTransportGate: the serial line part of the transport
+// gate selects the typed read tests by their names.
+func TestBatteryReadsStayInTheTransportGate(t *testing.T) {
+	script, err := os.ReadFile("../../scripts/transport_gate.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, gate, _ := strings.Cut(string(script), "_rtu_transport_gate() {")
+	found := regexp.MustCompile(`go test \./cmd/gateway \\\n\s*-run '([^']+)'`).FindStringSubmatch(gate)
+	if found == nil {
+		t.Fatal("the serial line gate has no test selector for cmd/gateway")
+	}
+	selector := regexp.MustCompile(found[1])
+	for _, test := range []func(*testing.T){TestBatteryReadsFollowTheDriverCycle, TestBatteryReadsAnswerFromTheHostCut} {
+		name := runtime.FuncForPC(reflect.ValueOf(test).Pointer()).Name()
+		if name = name[strings.LastIndex(name, ".")+1:]; !selector.MatchString(name) {
+			t.Errorf("the serial line gate selector %q leaves out %s", found[1], name)
 		}
 	}
+}
+
+// TestBatteryReadsAnswerFromTheHostCut: the typed storage and charger
+// reads of the machine interface return what each instance published, under its
+// own asset, and call no method of a driver.
+func TestBatteryReadsAnswerFromTheHostCut(t *testing.T) {
+	batteries := []runtimecontrol.DriverID{managedGrowattID, managedGrowattID + ".second"}
+	chargers := []runtimecontrol.DriverID{managedChargerID, managedChargerID + ".second"}
+	drivers := &scriptedDrivers{silent: map[runtimecontrol.DriverID]bool{}, methods: map[runtimecontrol.DriverID]map[string]scriptedMethod{},
+		starts: map[runtimecontrol.DriverID]func(context.Context, driver.Session) error{}}
+	for _, id := range batteries {
+		drivers.silent[id], drivers.methods[id], drivers.starts[id] = true, batteryMethodGuard(t), publishBatteryPack
+	}
+	bindings := scriptedBindings(t, drivers, append(slices.Clone(batteries), chargers...)...)
 	ctx := context.Background()
-	asset := string(managedInstanceAsset(managedGrowattID))
-
-	if raw, ok := bindings.batteryCurrentRead(ctx, asset); !ok || !strings.Contains(string(raw), asset) {
-		t.Fatalf("machine storage read = %s, %t", raw, ok)
-	}
-	expect(1)
-	if raw, ok := bindings.batteryCurrentRead(ctx, "asset:other"); ok {
-		t.Fatalf("another asset returned %s", raw)
-	}
-	expect(1)
-
-	for name, refuse := range map[string]func(){
-		"unqualified": func() { answer = batteryObservation(false) },
-		"failed":      func() { failure = errors.New("the battery did not answer") },
-	} {
-		mu.Lock()
-		answer, failure = batteryObservation(true), nil
-		refuse()
-		mu.Unlock()
-		if _, ok := bindings.batteryCurrentRead(ctx, asset); ok {
-			t.Errorf("%s: the machine read served an older value", name)
+	serve := func(read func(context.Context, string) (json.RawMessage, bool), ids []runtimecontrol.DriverID) {
+		t.Helper()
+		for _, id := range ids {
+			asset := string(managedInstanceAsset(id))
+			m06Wait(t, func() bool {
+				raw, ok := read(ctx, asset)
+				return ok && strings.Contains(string(raw), asset)
+			})
+		}
+		if raw, ok := read(ctx, "asset:other"); ok {
+			t.Fatalf("another asset returned %s", raw)
 		}
 	}
-	expect(3)
+	serve(bindings.batteryCurrentRead, batteries)
+	serve(bindings.chargerCurrentRead, chargers)
 }
 
 // TestPortalStorageConfigurationReachesTheBattery takes a Portal storage
 // configuration that names the configured battery asset from its validation to
 // the read of the Portal client. The configured asset names only the battery.
 func TestPortalStorageConfigurationReachesTheBattery(t *testing.T) {
-	var observed atomic.Int64
-	drivers := &scriptedDrivers{silent: map[runtimecontrol.DriverID]bool{managedGrowattID: true}, methods: map[runtimecontrol.DriverID]map[string]scriptedMethod{managedGrowattID: {
-		"observe-growatt-storage": func(ctx context.Context, session driver.Session, _ []byte) ([]byte, error) {
-			if observed.Add(1) == 1 {
-				if err := publishBatteryPack(ctx, session); err != nil {
-					return nil, err
-				}
-			}
-			return []byte(batteryObservation(true)), nil
-		},
-	}}}
+	drivers := &scriptedDrivers{silent: map[runtimecontrol.DriverID]bool{managedGrowattID: true},
+		methods: map[runtimecontrol.DriverID]map[string]scriptedMethod{managedGrowattID: batteryMethodGuard(t)},
+		starts:  map[runtimecontrol.DriverID]func(context.Context, driver.Session) error{managedGrowattID: publishBatteryPack}}
 	record, err := batteryHostInstance(growattProductionConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -348,9 +317,6 @@ func TestPortalStorageConfigurationReachesTheBattery(t *testing.T) {
 	response, err := read(context.Background())
 	if err != nil || strings.Contains(string(response.Body), `"errors"`) || !strings.Contains(string(response.Body), battery.AssetID) {
 		t.Fatalf("storage response = %s, %v", response.Body, err)
-	}
-	if got := observed.Load(); got != 1 {
-		t.Fatalf("%d battery observations; want 1", got)
 	}
 	for _, other := range []string{"asset:other", string(managedInstanceAsset(managedGrowattID))} {
 		if raw, ok := bindings.batteryCurrentRead(context.Background(), other); ok {
@@ -507,8 +473,12 @@ func (c recordedCurrent) accepted() map[string]string {
 // compareRecordedCurrent requires every recorded entry in the served current.
 // The driver may publish more. An entry of accepted differs from the recording
 // in exactly the way it states; an empty text means that the entry is absent.
+// The recordings are older than the lens that a report names, so the expected
+// lens is the one that the graph package evaluates for the served snapshot.
 func compareRecordedCurrent(t *testing.T, name string, recorded, served recordedCurrent, want int, accepted map[string]string) {
 	t.Helper()
+	lens := requireOwnerCitations(t, name, served)
+	recorded.Projection.Manifest.Lens = &lens
 	before, now := recorded.entries(t), served.entries(t)
 	if len(before) != want {
 		t.Errorf("%s: %d recorded entries; want %d", name, len(before), want)
@@ -655,14 +625,12 @@ func openRecordedHost(t *testing.T, battery, charger semreg.Snapshot) recordedHo
 	if len(composed.instances) != 3 || len(composed.refused) != 0 {
 		t.Fatalf("composition = %+v", composed)
 	}
-	var answer atomic.Value
-	answer.Store(batteryObservation(true))
 	factories := gatewayDriverFactories()
 	registered := slices.IndexFunc(factories, func(factory driver.Factory) bool {
 		return slices.Contains(factory.Descriptor().Kinds, driver.DriverKind(managedHostKind()))
 	})
 	drivers := recordedDrivers{registered: factories[registered], scriptedDrivers: &scriptedDrivers{surfaceDriverFactory: newSurfaceDriverFactory(false),
-		methods: map[runtimecontrol.DriverID]map[string]scriptedMethod{managedGrowattID: scriptedAnswer("observe-growatt-storage", &answer)},
+		methods: map[runtimecontrol.DriverID]map[string]scriptedMethod{managedGrowattID: batteryMethodGuard(t)},
 		starts:  map[runtimecontrol.DriverID]func(context.Context, driver.Session) error{managedGrowattID: recordedBattery(battery), managedChargerID: recordedCharger(charger)}}}
 	host := openPlannedHostForTest(t, composed.instances, drivers)
 	if err := host.Start(context.Background()); err != nil {
@@ -674,7 +642,9 @@ func openRecordedHost(t *testing.T, battery, charger semreg.Snapshot) recordedHo
 	}
 	contributions.bindInstanceAssets(host.declarations.assets)
 	contributions.bindHostTree(host.site.Tree())
-	publishHostPortalDescriptors(contributions, composed)
+	for _, key := range []runtimecontrol.DriverID{managedSunSpecID, managedGrowattID, managedChargerID} {
+		publishRecordedPage(t, contributions, key)
+	}
 	served := recordedHost{bindings: &managedSidecarBindings{host: host, sidecars: &managedSidecars{hostInstances: composed.instances}}, contributions: contributions, cfg: cfg}
 	// The photovoltaic asset publishes a battery of its own, so the storage
 	// domain waits for the asset beside it.
@@ -800,15 +770,23 @@ func TestScrapeKeepsTheRecordedSeries(t *testing.T) {
 	}
 }
 
+// recordedContributors names, for each contributor of the recorded catalog, the
+// instance whose driver gives the same page.
+var recordedContributors = map[string]string{
+	"pv.primary": string(managedSunSpecID), "storage.primary": string(managedGrowattID), "evse.primary": string(managedChargerID),
+}
+
 // TestPortalKeepsTheRecordedCatalog compares the recorded Portal capture and
-// catalog with those of the host.
+// catalog with those of the host. The pages come from the descriptions of the
+// driver: their groups, labels, fields and views are the recorded ones, and the
+// contributor is the instance.
 func TestPortalKeepsTheRecordedCatalog(t *testing.T) {
 	battery, charger := decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_storage.json")), decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_evse.json"))
 	host := openRecordedHost(t, battery.Snapshot, charger.Snapshot)
 	source := newGatewayPortalCatalogSource(host.contributions).(*gatewayPortalCatalogSource)
 	resources, fields, diagnostics, err := source.CaptureDiagnostics(time.Now)
 	// The recorded battery publication has no read capability, so it had no row.
-	if err != nil || len(diagnostics) != 1 || diagnostics[0].DriverID != "storage.primary" || diagnostics[0].Reason != "capability_unbound" {
+	if err != nil || len(diagnostics) != 1 || diagnostics[0].DriverID != recordedContributors["storage.primary"] || diagnostics[0].Reason != "capability_unbound" {
 		t.Fatalf("diagnostics = %+v, %v", diagnostics, err)
 	}
 	composer, err := host.contributions.composer(source)
@@ -828,6 +806,27 @@ func TestPortalKeepsTheRecordedCatalog(t *testing.T) {
 		if err := json.Unmarshal(recordedFile(t, "consumers/"+name), value); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// The digest covers the contributor, so it is left out of the comparison.
+	for i := range recorded.Contributions {
+		recorded.Contributions[i].DriverID, recorded.Contributions[i].Digest = recordedContributors[recorded.Contributions[i].DriverID], ""
+	}
+	for i := range recorded.Descriptors {
+		recorded.Descriptors[i].DriverID, recorded.Descriptors[i].Digest = recordedContributors[recorded.Descriptors[i].DriverID], ""
+	}
+	slices.SortFunc(recorded.Contributions, func(a, b catalogv1.Identity) int { return cmp.Compare(a.DriverID, b.DriverID) })
+	slices.SortFunc(recorded.Descriptors, func(a, b catalogv1.ReadDescriptor) int { return cmp.Compare(a.DriverID, b.DriverID) })
+	for i := range catalog.Contributions {
+		catalog.Contributions[i].Digest = ""
+	}
+	for i := range catalog.Descriptors {
+		catalog.Descriptors[i].Digest = ""
+	}
+	for i := range capture.Resources {
+		capture.Resources[i].ContributionDriverID = recordedContributors[capture.Resources[i].ContributionDriverID]
+	}
+	for i := range recorded.Resources {
+		recorded.Resources[i].ContributionDriverID = recordedContributors[recorded.Resources[i].ContributionDriverID]
 	}
 	// The recording holds its own domains. Each other group of the registry is
 	// listed beside them, with no source.
@@ -856,6 +855,11 @@ func TestPortalKeepsTheRecordedCatalog(t *testing.T) {
 		before, served := rows[0], rows[1]
 		if len(before) != 2 || len(served) != len(before) {
 			t.Fatalf("%s: %d rows; recorded %d", name, len(served), len(before))
+		}
+		// The catalog orders its rows by contributor, and a contributor is now
+		// an instance.
+		for _, list := range [][]catalogv1.Resource{before, served} {
+			slices.SortFunc(list, func(a, b catalogv1.Resource) int { return cmp.Compare(a.ID, b.ID) })
 		}
 		for i, old := range before {
 			row, was := served[i], current(old.Source)

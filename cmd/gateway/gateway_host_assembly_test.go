@@ -202,7 +202,7 @@ func TestGatewayHostRegistrationRepeatsTheSameAdmission(t *testing.T) {
 // fails the partition.
 func TestGatewayHostRegistrationAdmitsConfiguredInstances(t *testing.T) {
 	cfg := ebusgateway.Config{PortalConfigRoot: t.TempDir()}
-	sidecars := prepareManagedSidecars(context.Background(), cfg, nil, "fixture", nil, openGatewayPortalConfigRuntime(cfg))
+	sidecars := prepareManagedSidecars(context.Background(), cfg, nil, "fixture", openGatewayPortalConfigRuntime(cfg))
 	if len(sidecars.hostInstances) == 0 {
 		t.Fatal("configured driver options produced no host instances")
 	}
@@ -457,7 +457,7 @@ func testGatewayHostTerminalFailure(t *testing.T, family fieldbusFamily) {
 	t.Cleanup(cancel)
 	env, hub := newRCtlEnv(t), newTestSemanticHub(t)
 	cfg := useGatewayFlags(t, combinedFieldbusFlags(t, nil)...)
-	sidecars := prepareManagedSidecars(ctx, cfg, hub, env.guid, nil, nil)
+	sidecars := prepareManagedSidecars(ctx, cfg, hub, env.guid, nil)
 	instances, refused := configuredFieldbusInstances(declaredFieldbusInstances(flag.CommandLine))
 	if len(refused) != 0 || len(instances) != 3 {
 		t.Fatalf("host instances = %v, refusals = %v", instances, refused)
