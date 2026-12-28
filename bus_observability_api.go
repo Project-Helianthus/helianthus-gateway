@@ -173,21 +173,6 @@ type BusObservabilitySummary struct {
 	SpecimenCount    int                         `json:"specimen_count"`
 }
 
-type ProtocolSpecimenExport struct {
-	Family      string    `json:"family"`
-	Source      byte      `json:"source"`
-	Target      byte      `json:"target"`
-	FrameType   string    `json:"frame_type"`
-	RequestHex  string    `json:"request_hex"`
-	ResponseHex string    `json:"response_hex,omitempty"`
-	RequestLen  int       `json:"request_len"`
-	ResponseLen int       `json:"response_len"`
-	Outcome     string    `json:"outcome"`
-	FirstSeenAt time.Time `json:"first_seen_at"`
-	LastSeenAt  time.Time `json:"last_seen_at"`
-	Count       uint64    `json:"count"`
-}
-
 type BusObservabilitySnapshot struct {
 	Summary     BusObservabilitySummary `json:"summary"`
 	Messages    []BusMessageRecord      `json:"messages,omitempty"`
@@ -255,14 +240,6 @@ func cloneUint8Ptr(source *uint8) *uint8 {
 	}
 	value := *source
 	return &value
-}
-
-func (store *BusObservabilityStore) ProtocolSpecimens(family string) []ProtocolSpecimenExport {
-	if store == nil {
-		return nil
-	}
-
-	return readBusDocument[[]ProtocolSpecimenExport](store.owned.source.BusProtocolSpecimens(store.owned.key, family))
 }
 
 func cloneTimePtr(source *time.Time) *time.Time {
