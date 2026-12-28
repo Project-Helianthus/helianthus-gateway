@@ -21,7 +21,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
-	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -82,9 +81,8 @@ type energyPeerLink struct {
 
 func startEnergyPeerWire(t *testing.T, fixture *energyPeerFixture, name string, initial, successor [2]int) *energyPeerWire {
 	t.Helper()
-	// Loopback where it carries multicast; stock Linux loopback does not.
-	iface, address := peerTestNetwork(t)
-	listener, err := net.Listen("tcp4", net.JoinHostPort(address.String(), "0"))
+	iface := energyPeerLoopback(t)
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("synthetic peer listener: %v", err)
 	}
@@ -156,7 +154,7 @@ func startEnergyPeerWire(t *testing.T, fixture *energyPeerFixture, name string, 
 	})
 	txt := append(slices.Clone(fixture.Advertisement), "id="+name, "ski="+peer.ski)
 	advertisement, err := zeroconf.RegisterProxy(name+"-"+peer.ski[:12], fixture.Service, fixture.Domain,
-		listener.Addr().(*net.TCPAddr).Port, name+"-"+peer.ski[:12], []string{address.String()}, txt, []net.Interface{iface})
+		listener.Addr().(*net.TCPAddr).Port, name+"-"+peer.ski[:12], []string{"127.0.0.1"}, txt, []net.Interface{iface})
 	energyPeerRequire(t, err)
 	t.Cleanup(advertisement.Shutdown)
 	return peer
@@ -364,20 +362,22 @@ func energyPeerNeedsOperatorSocket(t *testing.T) {
 	}
 }
 
-func energyPeerOptions(t *testing.T, wire *energyPeerWire) []string {
+// energyPeerLoopback keeps the synthetic peers, their advertisements and the
+// configured host off external interfaces. Discovery needs multicast, which a
+// stock Linux loopback does not carry; such a host cannot run these tests.
+func energyPeerLoopback(t *testing.T) net.Interface {
 	t.Helper()
-	iface, address := peerTestNetwork(t)
-	return peerOnLoopback(t, energyPeerDir(t), "discovery-enabled=true", "remote-ski-allowlist="+wire.ski,
-		"interfaces="+iface.Name, "subnets="+netip.PrefixFrom(address, 32).String())
+	iface, err := net.InterfaceByName(peerLoopbackInterface(t))
+	energyPeerRequire(t, err)
+	if iface.Flags&net.FlagMulticast == 0 {
+		t.Skipf("synthetic discovery requires multicast on the loopback interface %s", iface.Name)
+	}
+	return *iface
 }
 
-// energyPeerAddress is the configured listener on the network of the peers.
-func energyPeerAddress(t *testing.T, options []string) string {
+func energyPeerOptions(t *testing.T, wire *energyPeerWire) []string {
 	t.Helper()
-	_, port, err := net.SplitHostPort(peerAddress(t, options))
-	energyPeerRequire(t, err)
-	_, address := peerTestNetwork(t)
-	return net.JoinHostPort(address.String(), port)
+	return peerOnLoopback(t, energyPeerDir(t), "discovery-enabled=true", "remote-ski-allowlist="+wire.ski)
 }
 
 func energyPeerDeclaration(t *testing.T, options []string, ref life.Ref) string {
@@ -455,7 +455,7 @@ func startComposedEnergyPeer(t *testing.T, scenario string) *composedEnergyPeer 
 	mux := http.NewServeMux()
 	registerHTTPControlPlaneCoreRoutes(mux, newHTTPControlPlaneRoutePlan(cfg, false), nil, query, snapshot, subscription, mcpServer)
 	h := &composedEnergyPeer{t: t, ctx: ctx, wire: wire, host: opened, sidecars: sidecars, ref: peerRef,
-		surface: managedReplaySurface{t: t, mux: mux}, address: energyPeerAddress(t, options)}
+		surface: managedReplaySurface{t: t, mux: mux}, address: peerAddress(t, options)}
 	if scenario == "native_mcp" || scenario == "stale_generation" {
 		serve := peerOperatorServer(sidecars.hostInstances)
 		if serve == nil {
@@ -483,7 +483,7 @@ func startComposedEnergyPeer(t *testing.T, scenario string) *composedEnergyPeer 
 	if extraWire != nil {
 		sibling := *h
 		sibling.wire, sibling.ref = extraWire, extraRef
-		sibling.address = energyPeerAddress(t, extraOptions)
+		sibling.address = peerAddress(t, extraOptions)
 		h.sibling = &sibling
 		if scenario != "identity_conflict" {
 			sibling.pair()
