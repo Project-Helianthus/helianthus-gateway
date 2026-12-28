@@ -30,20 +30,18 @@ var projectionLenses = map[semreg.DefinitionID]semreg.DefinitionID{
 // a lens from.
 //
 // The whole cut leaves out an asset that shares a resource identity with
-// another one, and one asset can fail the capture of all. All named assets are
-// then read again in one cut of their own, so that the snapshots of a read are
-// of one cut. The whole cut still serves the lens when the host published
-// nothing around that second read; otherwise the read has no lens, because a
-// relation that the lens follows may be gone.
-func captureHostRead(ctx context.Context, input driver.SemanticInput, assets ...semreg.AssetID) ([]semreg.Snapshot, []graph.NotIncludedAsset, graph.CutRef, error) {
+// another one, and one asset can fail the capture of all. The named assets are
+// then read in a cut of their own. The whole cut can still serve the lens if
+// its identifier is the same before and after the fallback.
+func captureHostRead(ctx context.Context, input driver.GroupedSemanticInput, assets ...semreg.AssetID) ([]semreg.Snapshot, []graph.NotIncludedAsset, graph.CutRef, error) {
 	return captureHostGroups(ctx, input, assets)
 }
 
 // captureHostGroups is captureHostRead for assets that are admitted in separate
 // groups. An asset of one group does not withhold an asset of another: when no
-// cut holds all named assets, each group is read in a cut of its own, at
-// revisions that the host held together.
-func captureHostGroups(ctx context.Context, input driver.SemanticInput, groups ...[]semreg.AssetID) ([]semreg.Snapshot, []graph.NotIncludedAsset, graph.CutRef, error) {
+// cut holds all named assets due to a shared resource identity, SemReg
+// assembles the group cuts independently from one frozen host view.
+func captureHostGroups(ctx context.Context, input driver.GroupedSemanticInput, groups ...[]semreg.AssetID) ([]semreg.Snapshot, []graph.NotIncludedAsset, graph.CutRef, error) {
 	assets := slices.Concat(groups...)
 	if err := (driver.Filter{Assets: assets}).Validate(); err != nil {
 		return nil, nil, graph.CutRef{}, err
@@ -84,38 +82,34 @@ func captureHostGroups(ctx context.Context, input driver.SemanticInput, groups .
 }
 
 // captureNamedAssets reads the assets in one cut, or each group in its own cut
-// when that one leaves an asset out. The groups are then read in turn until the
-// host is known to have held the served revisions together: a group that has the
-// same revisions in two reads held them at every read in between. One group may
-// therefore publish before each read while another one is unchanged. When every
-// group keeps publishing, the reads go on until the context ends.
-func captureNamedAssets(ctx context.Context, input driver.SemanticInput, assets []semreg.AssetID, groups [][]semreg.AssetID) ([]driver.SemanticCut, error) {
+// when that one excludes an asset over a shared resource identity.
+func captureNamedAssets(ctx context.Context, input driver.GroupedSemanticInput, assets []semreg.AssetID, groups [][]semreg.AssetID) ([]driver.SemanticCut, error) {
 	joint, err := input.Capture(ctx, driver.Filter{Assets: assets})
 	if err != nil {
 		return nil, err
 	}
-	// An empty filter would select every asset of the host.
-	named := slices.DeleteFunc(slices.Clone(groups), func(group []semreg.AssetID) bool { return len(group) == 0 })
-	if len(named) < 2 || !leavesOut(joint, assets) {
+	if !leavesOut(joint, assets) {
 		return []driver.SemanticCut{joint}, nil
 	}
-	cuts := make([]driver.SemanticCut, len(named))
-	// The first and the last read that found the revisions in cuts.
-	first, last := make([]int, len(named)), make([]int, len(named))
-	for read := 0; ; read++ {
-		at := read % len(named)
-		cut, err := input.Capture(ctx, driver.Filter{Assets: named[at]})
-		if err != nil {
-			return nil, err
-		}
-		if read < len(named) || !slices.Equal(cut.Ref.Members, cuts[at].Ref.Members) {
-			first[at] = read
-		}
-		cuts[at], last[at] = cut, read
-		if read >= len(named) && slices.Max(first) <= slices.Min(last) {
-			return cuts, nil
+	filters := make([]driver.Filter, 0, len(groups))
+	for _, group := range groups {
+		// An empty filter would select every asset of the host.
+		if len(group) != 0 {
+			filters = append(filters, driver.Filter{Assets: group})
 		}
 	}
+	if len(filters) < 2 {
+		return []driver.SemanticCut{joint}, nil
+	}
+	grouped, err := input.CaptureGroups(ctx, filters)
+	if err != nil {
+		return nil, err
+	}
+	cuts := make([]driver.SemanticCut, 0, len(grouped.Groups))
+	for _, group := range grouped.Groups {
+		cuts = append(cuts, group.SemanticCut)
+	}
+	return cuts, nil
 }
 
 // leavesOut reports that the cut excludes one of the assets for a resource

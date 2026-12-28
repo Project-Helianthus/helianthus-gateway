@@ -32,16 +32,19 @@ func (p *hostSemanticSnapshotProvider) Capture(ctx context.Context, ids []semreg
 	if hostTree == nil || p == nil {
 		return (*hubSemanticSnapshotProvider)(p).Capture(ctx, ids)
 	}
+	return p.captureHost(ctx, hostTree.SemanticInput(driver.Filter{}), ids)
+}
+
+func (p *hostSemanticSnapshotProvider) captureHost(ctx context.Context, scope driver.GroupedSemanticInput, ids []semreg.AssetID) (*semreg.PackMetadataRegistry, []semanticview.Input, error) {
 	// The hub refuses the same selections. An empty filter would select every
 	// hosted asset.
 	if len(ids) < 1 || len(ids) > 32 {
 		return nil, nil, &semreg.Error{ID: semreg.BoundsExceeded}
 	}
 	managed, _ := p.hub.(*managedInstanceCapture)
-	// One cut of the whole host serves the request, so the lens that a report
-	// cites and the publication it accounts for are of the same revision. The
-	// managed instances and the other hosted assets do not withhold each other.
-	scope := hostTree.SemanticInput(driver.Filter{})
+	// Try the whole-host cut first, so lenses can cite those same revisions.
+	// Managed instances and other hosted assets can use separate cuts from one
+	// frozen view when they share a resource identity.
 	hosted := slices.DeleteFunc(slices.Clone(ids), managed.serves)
 	instances := slices.DeleteFunc(slices.Clone(ids), func(id semreg.AssetID) bool { return !managed.serves(id) })
 	snapshots, notIncluded, cut, err := captureHostGroups(ctx, scope, hosted, instances)

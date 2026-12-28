@@ -696,13 +696,13 @@ func TestProjectionReportsCiteAcrossTheHostCut(t *testing.T) {
 }
 
 // unevaluableHost fails the capture of the whole host.
-type unevaluableHost struct{ driver.SemanticInput }
+type unevaluableHost struct{ driver.GroupedSemanticInput }
 
 func (u unevaluableHost) Capture(ctx context.Context, filter driver.Filter) (driver.SemanticCut, error) {
 	if len(filter.Assets) == 0 {
 		return driver.SemanticCut{}, errors.New("synthetic failure")
 	}
-	return u.SemanticInput.Capture(ctx, filter)
+	return u.GroupedSemanticInput.Capture(ctx, filter)
 }
 
 // An asset that the whole cut leaves out, or a whole cut that fails, does not
@@ -737,11 +737,11 @@ func TestProjectionReadsServeValuesWithoutTheHostCut(t *testing.T) {
 				}
 			}
 		}
-		// The stations and then the twin publish after the group of the stations
-		// was read. The old revision of the stations and the new one of the twin
-		// never existed together.
+		// The stations and then the twin publish before the grouped capture.
+		// Separate reads could see the old stations and the new twin, revisions
+		// that never existed together.
 		input := gatewayComposedTree().SemanticInput(driver.Filter{})
-		read := func(input driver.SemanticInput) map[semreg.AssetID]semreg.SnapshotID {
+		read := func(input driver.GroupedSemanticInput) map[semreg.AssetID]semreg.SnapshotID {
 			t.Helper()
 			snapshots, omitted, _, err := captureHostGroups(t.Context(), input, []semreg.AssetID{stations}, []semreg.AssetID{twin})
 			if err != nil || len(snapshots) != 2 || len(omitted) != 0 {
@@ -754,7 +754,7 @@ func TestProjectionReadsServeValuesWithoutTheHostCut(t *testing.T) {
 			return revisions
 		}
 		before := read(input)
-		got := read(&betweenGroups{SemanticInput: input, group: twin, publish: func() error {
+		got := read(&betweenGroups{GroupedSemanticInput: input, group: twin, publish: func() error {
 			if err := feeder.republish(t.Context(), feederStations, feederStationOne); err != nil {
 				return err
 			}
@@ -769,6 +769,50 @@ func TestProjectionReadsServeValuesWithoutTheHostCut(t *testing.T) {
 				t.Errorf("%s is served at %s; want %s, which was published with the other asset", asset, got[asset], after[asset])
 			}
 		}
+		t.Run("both groups publish", func(t *testing.T) {
+			revision := 2
+			busy := publishingHost{input, func() error {
+				revision++
+				if revision > 16 {
+					return errors.New("the read does not end while both groups publish")
+				}
+				if err := feeder.revise(t.Context(), feederStations, feederStationOne, revision); err != nil {
+					return err
+				}
+				return feeder.revise(t.Context(), feederManagedTwin, feederStationOne, revision)
+			}}
+			hub := &hubSemanticSnapshotProvider{hub: newTestSemanticHub(t), now: time.Now}
+			serveManagedInstanceAssets(hub, gatewayComposedSurfaceState.Load())
+			registry, invoker := heatingReaders(composedReaderStatus())()
+			server, err := mcp.NewServer(registry, invoker)
+			if err != nil {
+				t.Fatal(err)
+			}
+			provider := feederSnapshotProvider{(*hostSemanticSnapshotProvider)(hub), busy}
+			if err := mcp.RegisterSemanticSnapshotTool(server, provider); err != nil {
+				t.Fatal(err)
+			}
+			active := managedReplaySurface{t: t, mux: server.Handler()}
+			data, failed := active.call(mcp.SemanticSnapshotTool, map[string]any{"asset_ids": []semreg.AssetID{stations, twin}})
+			var view semanticview.View
+			if err := json.Unmarshal(data, &view); err != nil || failed || len(view.Assets) != 2 {
+				t.Fatalf("snapshot read while both groups publish: failed=%t, decode=%v, data=%s", failed, err, data)
+			}
+			want := read(input)
+			for _, asset := range view.Assets {
+				id := asset.AssetID
+				if want[id] == after[id] {
+					t.Fatalf("%s did not publish", id)
+				}
+				if want[id] == "" || asset.Snapshot == nil || asset.Snapshot.SnapshotID != want[id] || asset.Projection == nil {
+					t.Fatalf("want published snapshot and report for %s at %s, got %+v", id, want[id], asset)
+				}
+				delete(want, id)
+				if asset.Projection.Manifest.Lens != nil || slices.ContainsFunc(asset.Projection.Dispositions, func(row projection.ProjectionDisposition) bool { return row.Resources != nil }) {
+					t.Errorf("%s cites a lens while the whole cut changed", id)
+				}
+			}
+		})
 	})
 	// One of the two assets publishes before every read of a group. The other one
 	// is unchanged, so the host held it together with each of those revisions.
@@ -831,26 +875,52 @@ func TestProjectionReadsServeValuesWithoutTheHostCut(t *testing.T) {
 	})
 }
 
-// betweenGroups publishes once, before the first read of one group alone.
+// feederSnapshotProvider supplies the real host input with publication hooks
+// at capture boundaries to the same provider used on the ordinary MCP route.
+type feederSnapshotProvider struct {
+	provider *hostSemanticSnapshotProvider
+	input    driver.GroupedSemanticInput
+}
+
+func (p feederSnapshotProvider) Capture(ctx context.Context, ids []semreg.AssetID) (*semreg.PackMetadataRegistry, []semanticview.Input, error) {
+	return p.provider.captureHost(ctx, p.input, ids)
+}
+
+// betweenGroups publishes once, before the capture that reads the target
+// group, whether by itself or as part of a grouped capture.
 type betweenGroups struct {
-	driver.SemanticInput
+	driver.GroupedSemanticInput
 	group   semreg.AssetID
 	publish func() error
 }
 
 func (b *betweenGroups) Capture(ctx context.Context, filter driver.Filter) (driver.SemanticCut, error) {
-	if publish := b.publish; publish != nil && slices.Equal(filter.Assets, []semreg.AssetID{b.group}) {
-		b.publish = nil
-		if err := publish(); err != nil {
-			return driver.SemanticCut{}, err
+	if err := b.publishBefore(filter); err != nil {
+		return driver.SemanticCut{}, err
+	}
+	return b.GroupedSemanticInput.Capture(ctx, filter)
+}
+
+func (b *betweenGroups) CaptureGroups(ctx context.Context, filters []driver.Filter) (driver.GroupedCapture, error) {
+	for _, filter := range filters {
+		if err := b.publishBefore(filter); err != nil {
+			return driver.GroupedCapture{}, err
 		}
 	}
-	return b.SemanticInput.Capture(ctx, filter)
+	return b.GroupedSemanticInput.CaptureGroups(ctx, filters)
+}
+
+func (b *betweenGroups) publishBefore(filter driver.Filter) error {
+	if publish := b.publish; publish != nil && slices.Equal(filter.Assets, []semreg.AssetID{b.group}) {
+		b.publish = nil
+		return publish()
+	}
+	return nil
 }
 
 // publishingHost publishes between the cut of the whole host and the next one.
 type publishingHost struct {
-	driver.SemanticInput
+	driver.GroupedSemanticInput
 	publish func() error
 }
 
@@ -860,7 +930,14 @@ func (p publishingHost) Capture(ctx context.Context, filter driver.Filter) (driv
 			return driver.SemanticCut{}, err
 		}
 	}
-	return p.SemanticInput.Capture(ctx, filter)
+	return p.GroupedSemanticInput.Capture(ctx, filter)
+}
+
+func (p publishingHost) CaptureGroups(ctx context.Context, filters []driver.Filter) (driver.GroupedCapture, error) {
+	if err := p.publish(); err != nil {
+		return driver.GroupedCapture{}, err
+	}
+	return p.GroupedSemanticInput.CaptureGroups(ctx, filters)
 }
 
 // The twin, which the read does not name, makes the whole cut leave out the
@@ -872,7 +949,7 @@ func TestProjectionReadServesOneCutOfTheNamedAssets(t *testing.T) {
 	neighbour := gatewayInstanceAsset(feederDriverKind, feederNeighbour)
 	input := gatewayComposedTree().SemanticInput(driver.Filter{})
 	pack := semreg.DefinitionID(hostEVSEPack.ID)
-	read := func(input driver.SemanticInput) (map[semreg.AssetID]semreg.SnapshotID, *graph.LensResult) {
+	read := func(input driver.GroupedSemanticInput) (map[semreg.AssetID]semreg.SnapshotID, *graph.LensResult) {
 		t.Helper()
 		snapshots, omitted, cut, err := captureHostRead(t.Context(), input, neighbour, stations)
 		if err != nil || len(snapshots) != 2 || len(omitted) != 0 {
@@ -922,7 +999,7 @@ func TestProjectionReadCitesNoWithdrawnRelation(t *testing.T) {
 	_, stations, feeder := openFeederHost(t, feederStations, feederSupply, feederNeighbour, feederRival)
 	neighbour := gatewayInstanceAsset(feederDriverKind, feederNeighbour)
 	input := gatewayComposedTree().SemanticInput(driver.Filter{})
-	read := func(input driver.SemanticInput) (semreg.SnapshotID, projection.ProjectionReport) {
+	read := func(input driver.GroupedSemanticInput) (semreg.SnapshotID, projection.ProjectionReport) {
 		t.Helper()
 		snapshots, _, cut, err := captureHostRead(t.Context(), input, stations, neighbour)
 		at := slices.IndexFunc(snapshots, func(snapshot semreg.Snapshot) bool { return snapshot.AssetID == stations })

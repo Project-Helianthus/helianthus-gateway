@@ -23,15 +23,15 @@ group; a snapshot read uses all groups the snapshot publishes.
 The equipment group describes the devices of every other group and has no lens
 of its own. Beside another group it is read through the lens of that group.
 
-The host evaluates the lens over the same cut the snapshot was read from. That
-cut holds every asset of the driver host, whichever assets the read names, and
-is the cut `semantic_lens` and `semantic_v1_lens_get` serve. Resources of one
-asset are therefore reached through the relations of another, such as two
-charging stations through their common feeder. The host enters the lens at the
-current resource of the asset that is the subject of the most facts and
-services, and follows it in both directions. The catalog names the dimension
-that holds the subject of a fact; a qualifier such as a preset is not a
-subject. The lower resource identifier decides between equal resources.
+The host evaluates the lens over the whole-host cut, the same scope that
+`semantic_lens` and `semantic_v1_lens_get` serve regardless of which assets the
+read names. The cut must hold the exact revision of the reported snapshot.
+Resources of one asset are therefore reached through the relations of another,
+such as two charging stations through their common feeder. The host enters
+the lens at the current resource of the asset that is the subject of the most
+facts and services, and follows it in both directions. The catalog names the
+dimension that holds the subject of a fact. Qualifiers such as presets can
+also name resources. The lower resource identifier breaks ties in the count.
 
 ## What the report states
 
@@ -57,21 +57,19 @@ subject. The lower resource identifier decides between equal resources.
   is published;
 - no current resource of the asset is the subject of a fact or a service;
 - the cut lists the asset as ungraphed;
-- the asset shares a resource identity with another asset, so the cut of the
-  whole host leaves it out, or that cut cannot be read; all named assets are
-  then read in one cut of their own;
-- an asset of the host, named or not, published around that second read, so a
-  relation that the lens follows may be gone;
+- the whole-host cut leaves out the asset or cannot be read;
+- the whole-host cut identifier changes between the captures that surround a
+  fallback read, so a relation that the lens follows may have changed;
 - the host refuses the lens read, or answers for another cut, lens or entry.
 
-The values are served all the same. An asset of a managed driver instance and
-another hosted asset do not withhold each other: when they share a resource
-identity, no cut holds both, and a snapshot read takes each of the two groups
-from a cut of its own. The host held the revisions of both groups together: the
-groups are read in turn until one of them has the same revisions before and
-after the read of the other. One group can therefore publish all the time
-without withholding the read. A lens result of another revision, asset or
-selection is never cited: the report is refused or names no lens.
+If the whole-host capture fails or excludes a named asset over a shared
+resource identity, the gateway tries a cut of the named assets. If that cut
+still excludes a named asset over a shared identity and the request includes
+both managed-instance and other hosted assets, SemReg assembles a separate
+cut and omission list for each group from one frozen host view. Both groups
+are served at revisions that coexisted, even while both continue publishing.
+Reports can cite only a lens from the whole-host cut that holds their exact
+asset and revision, with the requested lens and entry.
 
 `PortalTargetReportV1` accounts for the Portal's own presentation entries. It
 names no lens, because those entries are not graph content.
