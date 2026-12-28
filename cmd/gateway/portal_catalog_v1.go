@@ -334,6 +334,10 @@ func (s *gatewayPortalCatalogSource) servedCapture(ctx context.Context) (catalog
 	return read(ctx)
 }
 
+// gatewayServedPortalCapture reads the resource identities, the values and the
+// lens members of the rows from one retained cut. A publication that follows
+// the capture is served by the next read. When SemReg no longer retains the
+// cut, there are no rows.
 func gatewayServedPortalCapture(ctx context.Context, graphTree *tree.Tree, contributions *gatewayPortalCatalogContributions, now func() time.Time) (catalogv1.Capture, error) {
 	if graphTree == nil || contributions == nil {
 		return catalogv1.Capture{}, nil
@@ -344,7 +348,7 @@ func gatewayServedPortalCapture(ctx context.Context, graphTree *tree.Tree, contr
 		return catalogv1.Capture{}, err
 	}
 	at := now()
-	entries, err := gatewayListPortalCut(ctx, graphTree.ListResources, string(cut.Ref.CutID))
+	entries, err := gatewayListCapturedPortalCut(ctx, graphTree.ListResources, cut.Ref.CutID)
 	if err != nil {
 		return catalogv1.Capture{}, err
 	}
@@ -758,7 +762,20 @@ func gatewayNativeActionMethod(ctx context.Context, graphTree *tree.Tree, assets
 	return "", ref, fmt.Errorf("native action %s matches more than one node", local)
 }
 
-// gatewayListPortalCut reads the resource pages of the same semantic cut.
+// gatewayListCapturedPortalCut lists the captured cut itself. An unpinned
+// listing answers from the newest cut, which a publication can replace after
+// the capture or between two pages.
+func gatewayListCapturedPortalCut(ctx context.Context, list func(context.Context, graph.ListRequest) (tree.ListResult, error), captured semreg.Digest) ([]graph.ResourceEntry, error) {
+	pinned := func(ctx context.Context, request graph.ListRequest) (tree.ListResult, error) {
+		request.CutID = &captured
+		return list(ctx, request)
+	}
+	return gatewayListPortalCut(ctx, pinned, string(captured))
+}
+
+// gatewayListPortalCut reads the resource pages of the claimed cut. It does not
+// pin the claim: SemReg can still retain a superseded cut, and an action whose
+// claim names one is stale.
 func gatewayListPortalCut(ctx context.Context, list func(context.Context, graph.ListRequest) (tree.ListResult, error), claimed string) ([]graph.ResourceEntry, error) {
 	request := graph.ListRequest{PageSize: graph.MaxPageSize}
 	seen := map[string]bool{}

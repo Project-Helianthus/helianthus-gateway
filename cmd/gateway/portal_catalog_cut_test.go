@@ -1,0 +1,348 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/Project-Helianthus/helianthus-gateway/portal/catalogv1"
+	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
+	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/graph"
+)
+
+// portalCutFixture is an instance with two inverters that publishes again only
+// when the test asks. Each publication renews both capabilities and adds one
+// inverter without a capability: it has no row, but the listing and the lens of
+// the new cut hold it.
+type portalCutFixture struct {
+	t        *testing.T
+	bindings *managedSidecarBindings
+	source   *gatewayPortalCatalogSource
+	mux      *http.ServeMux
+	refresh  int
+}
+
+func newPortalCutFixture(t *testing.T) *portalCutFixture {
+	t.Helper()
+	f := &portalCutFixture{t: t}
+	publish := func(ctx context.Context, session driver.Session, _ []byte) ([]byte, error) {
+		tx, err := session.Publisher().Begin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = tx.Abort(ctx) }()
+		var batch semreg.PublicationBatch
+		for _, id := range []semreg.ResourceID{portalFirstInverter, portalSecondInverter} {
+			surfacePublishCapability(&batch, id, "binding:inverters", driverPVPage(t).Fields[0], surfaceEvidence(fmt.Sprintf("activation %d", f.refresh)))
+		}
+		batch.ServiceUpserts = nil
+		for i := range batch.CapabilityUpserts {
+			batch.CapabilityUpserts[i].Revision = semreg.Uint64(fmt.Sprint(f.refresh + 1))
+		}
+		slot, evidence := fmt.Sprintf("added %d", f.refresh), []semreg.EvidenceRef{surfaceEvidence("added")}
+		batch.ResourceUpserts = []semreg.Resource{{
+			ResourceID: semreg.ResourceID(fmt.Sprintf("resource:inverter:added-%d", f.refresh)), Kind: "resource.inverter", State: semreg.ResourceCurrent, Revision: "1",
+			Anchor: semreg.ResourceAnchor{Class: semreg.AnchorEquipment, Basis: semreg.AnchorOperatorSlot, Slot: &slot, Evidence: evidence},
+			Origin: semreg.OriginRef{Kind: semreg.OriginOperator, OriginID: semreg.OriginID(fmt.Sprintf("origin:added-%d", f.refresh)), Evidence: evidence},
+		}}
+		if err := tx.Stage(batch); err != nil {
+			return nil, err
+		}
+		return []byte(`{}`), tx.Commit(ctx)
+	}
+	f.bindings, f.source, f.mux = portalInvertersFixture(t, "default", managedSunSpecID, map[string]scriptedMethod{"publish": publish})
+	return f
+}
+
+// publish commits one publication of both inverters and captures its cut, as
+// any other reader of the host does.
+func (f *portalCutFixture) publish() graph.CutRef {
+	f.t.Helper()
+	f.refresh++
+	if err := f.bindings.nativeRead(context.Background(), managedSunSpecID, "publish", struct{}{}, &struct{}{}); err != nil {
+		f.t.Fatal(err)
+	}
+	return f.newest()
+}
+
+func (f *portalCutFixture) newest() graph.CutRef {
+	f.t.Helper()
+	cut, err := f.bindings.hostTree().SemanticInput(driver.Filter{}).Capture(context.Background(), driver.Filter{})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return cut.Ref
+}
+
+// afterCapture runs do once in the next served read, after its capture and
+// before its resource listing: the read takes its instant between the two.
+func (f *portalCutFixture) afterCapture(do func()) (ran *bool) {
+	ran = new(bool)
+	f.source.now = func() time.Time {
+		if !*ran {
+			*ran = true
+			do()
+		}
+		return time.Now()
+	}
+	return ran
+}
+
+// requireBoth fails unless the rows are the two inverters of the one cut, with
+// the values of that cut.
+func (f *portalCutFixture) requireBoth(rows []catalogv1.Resource, cut graph.CutRef) {
+	f.t.Helper()
+	if len(rows) != 2 || rows[0].ID != portalFirstInverter || rows[1].ID != portalSecondInverter {
+		f.t.Fatalf("Portal resources = %+v, want both inverters", rows)
+	}
+	if rows[0].Source.Revision == "" || rows[0].Source.Revision != rows[1].Source.Revision {
+		f.t.Fatalf("revisions %s and %s", rows[0].Source.Revision, rows[1].Source.Revision)
+	}
+	for _, row := range rows {
+		var snapshot semreg.Snapshot
+		var evaluation semreg.EvaluationView
+		if err := errors.Join(json.Unmarshal(row.Source.Snapshot, &snapshot), json.Unmarshal(row.Source.Evaluation, &evaluation)); err != nil {
+			f.t.Fatal(err)
+		}
+		if !slices.Contains(cut.Members, graph.CutMember{AssetID: semreg.AssetID(row.Source.AssetID), SnapshotID: semreg.SnapshotID(row.Source.SnapshotID)}) ||
+			string(snapshot.SnapshotID) != row.Source.SnapshotID || evaluation.SnapshotID != snapshot.SnapshotID || evaluation.Revisions != snapshot.Revisions {
+			f.t.Fatalf("%s is at snapshot %s, not at the captured cut %+v", row.ID, row.Source.SnapshotID, cut.Members)
+		}
+	}
+}
+
+// A publication between the capture and the resource listing leaves the read on
+// its captured cut. The next read serves the publication.
+func TestPortalCatalogKeepsItsCutWhenAPublicationFollowsTheCapture(t *testing.T) {
+	f := newPortalCutFixture(t)
+	captured := f.newest()
+	var published graph.CutRef
+	ran := f.afterCapture(func() { published = f.publish() })
+	catalog := portalReadServedFixture(t, f.mux)
+	if !*ran || published.CutID == captured.CutID {
+		t.Fatalf("no publication followed the capture: ran=%t", *ran)
+	}
+	f.requireBoth(catalog.Resources, captured)
+	f.requireBoth(portalReadServedFixture(t, f.mux).Resources, published)
+
+	captured = published
+	quiet, err := f.source.servedCapture(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran = f.afterCapture(func() { published = f.publish() })
+	served, err := f.source.servedCapture(context.Background())
+	if err != nil || !*ran || published.CutID == captured.CutID {
+		t.Fatalf("served read: ran=%t err=%v", *ran, err)
+	}
+	f.requireBoth(served.Resources, captured)
+	members, want := served.LensMembers[portalInverterLens], quiet.LensMembers[portalInverterLens]
+	if len(want) == 0 || !slices.Equal(members, want) {
+		t.Fatalf("lens members = %+v, want those of the captured cut %+v", members, want)
+	}
+}
+
+// A cut that the host no longer retains has no rows. The read does not take
+// them from the newest cut.
+func TestPortalCatalogRefusesACutThatIsNoLongerRetained(t *testing.T) {
+	f := newPortalCutFixture(t)
+	supersede := func() {
+		for range graph.MaxRetainedCuts {
+			f.publish()
+		}
+	}
+	ran := f.afterCapture(supersede)
+	served, err := f.source.servedCapture(context.Background())
+	if !*ran || semreg.ErrorIdentifier(err) != semreg.RevisionConflict || len(served.Resources) != 0 || len(served.LensMembers) != 0 {
+		t.Fatalf("ran=%t capture=%+v err=%v", *ran, served, err)
+	}
+	ran = f.afterCapture(supersede)
+	catalog := portalReadServedFixture(t, f.mux)
+	if !*ran || len(catalog.Resources) != 0 || len(catalog.Actions) != 0 || len(catalog.Domains) != len(registryPacks()) {
+		t.Fatalf("ran=%t resources=%+v actions=%+v domains=%d", *ran, catalog.Resources, catalog.Actions, len(catalog.Domains))
+	}
+	f.requireBoth(portalReadServedFixture(t, f.mux).Resources, f.newest())
+}
+
+// Every page of a listing comes from the captured cut, also when a publication
+// arrives between two pages.
+func TestPortalCatalogListsEveryPageOfTheCapturedCut(t *testing.T) {
+	f := newPortalCutFixture(t)
+	graphTree := f.bindings.hostTree()
+	quiet, err := graphTree.ListResources(context.Background(), graph.ListRequest{PageSize: graph.MaxPageSize})
+	if err != nil || len(quiet.Page.Resources) < 2 {
+		t.Fatalf("captured cut lists %d resources: %v", len(quiet.Page.Resources), err)
+	}
+	captured, pages := quiet.Page.CutID, 0
+	entries, err := gatewayListCapturedPortalCut(context.Background(), func(ctx context.Context, request graph.ListRequest) (tree.ListResult, error) {
+		request.PageSize = 1
+		result, err := graphTree.ListResources(ctx, request)
+		if pages++; pages == 1 && f.publish().CutID == captured {
+			t.Fatal("the publication did not replace the cut")
+		}
+		return result, err
+	}, captured)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pages != len(quiet.Page.Resources) || !reflect.DeepEqual(entries, quiet.Page.Resources) {
+		t.Fatalf("%d pages list %+v, want %+v", pages, entries, quiet.Page.Resources)
+	}
+
+	// A listing that answers from another cut is refused.
+	entries, err = gatewayListCapturedPortalCut(context.Background(), func(ctx context.Context, request graph.ListRequest) (tree.ListResult, error) {
+		request.CutID = nil
+		return graphTree.ListResources(ctx, request)
+	}, captured)
+	if !errors.Is(err, catalogv1.ErrStale) || len(entries) != 0 {
+		t.Fatalf("another cut lists %d resources: %v", len(entries), err)
+	}
+}
+
+func TestPortalCatalogStopsACancelledRead(t *testing.T) {
+	f := newPortalCutFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ran := f.afterCapture(cancel)
+	served, err := f.source.servedCapture(ctx)
+	if !*ran || !errors.Is(err, context.Canceled) || len(served.Resources) != 0 {
+		t.Fatalf("ran=%t resources=%+v err=%v", *ran, served.Resources, err)
+	}
+
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	pages := 0
+	entries, err := gatewayListCapturedPortalCut(ctx, func(ctx context.Context, request graph.ListRequest) (tree.ListResult, error) {
+		pages++
+		request.PageSize = 1
+		result, err := f.bindings.hostTree().ListResources(ctx, request)
+		cancel()
+		return result, err
+	}, f.newest().CutID)
+	if pages != 2 || !errors.Is(err, context.Canceled) || len(entries) != 0 {
+		t.Fatalf("%d pages, %d resources, err=%v", pages, len(entries), err)
+	}
+}
+
+// A claim of a superseded cut stays stale while the host still retains that
+// cut. A catalog read can finish on such a cut; an action cannot start from it.
+func TestPortalClaimOfASupersededCutIsStale(t *testing.T) {
+	t.Cleanup(resetGatewayComposedSurfaces)
+	factory := &pageDriverFactory{}
+	opened, err := openGatewayHost(context.Background(), filepath.Join(t.TempDir(), "runtime_state.json"), pageHostInstances(), factory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = opened.Close(context.Background()) })
+	if err := opened.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	m06Wait(t, func() bool {
+		return !slices.ContainsFunc(pageHostInstances(), func(instance gatewayHostInstance) bool {
+			return hookObserved(opened, pageDriverKind, driver.InstanceKey(instance.Instance)) != string(life.ObservedRunning)
+		})
+	})
+	contributions, err := newGatewayPortalCatalogContributions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const resourceID = "resource:page:target"
+	manifest := surfacePortalManifest("portal.page", resourceID)
+	manifest.Contributor.DriverID, manifest.Contributor.NativeContract.Owner = string(pageDriverKind), string(pageDriverKind)
+	source := newGatewayPortalCatalogSource(contributions).(*gatewayPortalCatalogSource)
+	bindGatewayComposedSurfaces(opened, source)
+	if err := contributions.PublishGeneration(contributionv1.DriverGeneration{DriverID: string(pageDriverKind), Generation: 1}, []contributionv1.Manifest{manifest}); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/graphql/portal/v1", newPortalCatalogV1Handler(source))
+	graphTree := opened.site.Tree()
+	newest := func() semreg.Digest {
+		listed, err := graphTree.ListResources(context.Background(), graph.ListRequest{PageSize: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return listed.Page.CutID
+	}
+
+	// The publication arrives in the read, so the catalog itself shows the
+	// superseded cut and its action claims it.
+	captured, published := newest(), false
+	source.now = func() time.Time {
+		if !published {
+			published = true
+			portalPublishNeighbour(t, factory.fillSession())
+			newest()
+		}
+		return time.Now()
+	}
+	catalog := portalReadServedFixture(t, mux)
+	action, digest := portalSurfaceActionFor(t, catalog, resourceID)
+	claim := portalSurfaceClaim(catalog, action, digest, "superseded")
+	if !published || claim.Revision != string(captured) || newest() == captured {
+		t.Fatalf("published=%t claim revision %s, captured %s", published, claim.Revision, captured)
+	}
+	if _, err := graphTree.ListResources(context.Background(), graph.ListRequest{PageSize: 1, CutID: &captured}); err != nil {
+		t.Fatalf("the superseded cut is not retained: %v", err)
+	}
+	raw, err := json.Marshal(map[string]any{"operationName": "PortalActionInvokeV1", "variables": map[string]any{"claim": claim}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := string(portalMuxPost(t, mux, "/graphql/portal/v1", string(raw))); body != `{"errors":[{"message":"`+catalogv1.ErrStale.Error()+`"}]}`+"\n" {
+		t.Fatalf("invocation = %s", body)
+	}
+	// The host admission refuses it as well when the publication follows the
+	// check of the catalog.
+	invoker, _ := contributions.actionAdmission()
+	if body, err := invoker.Invoke(action, claim); !errors.Is(err, catalogv1.ErrStale) || body != nil {
+		t.Fatalf("host admission = %s, %v", body, err)
+	}
+
+	catalog = portalReadServedFixture(t, mux)
+	action, digest = portalSurfaceActionFor(t, catalog, resourceID)
+	if native := portalInvokeNative(t, mux, "/graphql/portal/v1", portalSurfaceClaim(catalog, action, digest, "current")); native != "page:" {
+		t.Fatalf("current claim = %s", native)
+	}
+}
+
+// portalPublishNeighbour commits one resource on the other instance of the
+// host. The asset of the action keeps its snapshot; only the cut changes.
+func portalPublishNeighbour(t *testing.T, session driver.Session) {
+	t.Helper()
+	kind, class, err := surfaceResourceKind()
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence, slot := surfaceEvidence("neighbour"), "neighbour"
+	ctx := context.Background()
+	tx, err := session.Publisher().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Abort(ctx) }()
+	if err := errors.Join(tx.Stage(semreg.PublicationBatch{
+		SourceUpserts: []semreg.SourceDescriptor{{
+			ProtocolID: "protocol.test", ProfileID: "profile.test", ProfileVersion: "1", RegistryEvidence: evidence,
+			StartedAt: surfaceTime(time.Unix(1_700_000_000, 0)), State: semreg.SourceCurrent, Revision: "1",
+		}},
+		ResourceUpserts: []semreg.Resource{{
+			ResourceID: "resource:page:neighbour", Kind: kind, State: semreg.ResourceCurrent, Revision: "1",
+			Anchor: semreg.ResourceAnchor{Class: class, Basis: semreg.AnchorOperatorSlot, Slot: &slot, Evidence: []semreg.EvidenceRef{evidence}},
+			Origin: semreg.OriginRef{Kind: semreg.OriginOperator, OriginID: "origin:operator:neighbour", Evidence: []semreg.EvidenceRef{evidence}},
+		}},
+	}), tx.Commit(ctx)); err != nil {
+		t.Fatal(err)
+	}
+}

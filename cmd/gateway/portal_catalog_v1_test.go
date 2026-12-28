@@ -1599,13 +1599,17 @@ func TestPortalCatalogShowsBothInvertersOfALabelledEndpoint(t *testing.T) {
 	testPortalCatalogShowsBothInverters(t, "roof", managedSunSpecID+".roof")
 }
 
-func testPortalCatalogShowsBothInverters(t *testing.T, label string, instanceID runtimecontrol.DriverID) {
+const portalFirstInverter, portalSecondInverter = "resource:inverter:first", "resource:inverter:second"
+
+// portalInvertersFixture serves the Portal catalog of one started instance that
+// published two inverters. methods are the native methods of that instance.
+func portalInvertersFixture(t *testing.T, label string, instanceID runtimecontrol.DriverID, methods map[string]scriptedMethod) (*managedSidecarBindings, *gatewayPortalCatalogSource, *http.ServeMux) {
 	t.Helper()
-	const first, second = "resource:inverter:first", "resource:inverter:second"
+	const first, second = portalFirstInverter, portalSecondInverter
 	evidence := surfaceEvidence("inverters")
 	field := driverPVPage(t).Fields[0]
 	const binding = semreg.NativeBindingID("binding:inverters")
-	drivers := &scriptedDrivers{starts: map[runtimecontrol.DriverID]func(context.Context, driver.Session) error{
+	drivers := &scriptedDrivers{methods: map[runtimecontrol.DriverID]map[string]scriptedMethod{instanceID: methods}, starts: map[runtimecontrol.DriverID]func(context.Context, driver.Session) error{
 		instanceID: func(ctx context.Context, session driver.Session) error {
 			tx, err := session.Publisher().Begin(ctx)
 			if err != nil {
@@ -1665,6 +1669,13 @@ func testPortalCatalogShowsBothInverters(t *testing.T, label string, instanceID 
 	bindGatewayComposedSurfaces(bindings.host, source)
 	mux := http.NewServeMux()
 	mux.Handle("/graphql/portal/v1", newPortalCatalogV1Handler(source))
+	return bindings, source, mux
+}
+
+func testPortalCatalogShowsBothInverters(t *testing.T, label string, instanceID runtimecontrol.DriverID) {
+	t.Helper()
+	const first, second = portalFirstInverter, portalSecondInverter
+	bindings, source, mux := portalInvertersFixture(t, label, instanceID, nil)
 	catalog := portalReadServedFixture(t, mux)
 	if len(catalog.Resources) != 2 || catalog.Resources[0].ID != first || catalog.Resources[1].ID != second {
 		t.Fatalf("Portal PV resources = %+v, want %s and %s", catalog.Resources, first, second)

@@ -25,6 +25,23 @@ produce a partial contribution set. A new valid driver uses this registry
 publication boundary and does not require a Portal handler or bootstrap switch
 edit.
 
+The lens members of the catalog, and every row except that of a page that shows
+one instance, come from one captured cut of the host. The row of such a page
+comes from a capture of its own. The read captures the shared cut once and names
+it on every page of the resource listing and of the lenses, so the resource
+identities, the values and the lens members have the same revision. A
+publication that arrives during the read does not change it: the rows stay on
+the captured cut, and the next read serves the publication. If the host no
+longer retains the captured cut at the listing, or the read is cancelled there,
+the read gives none of these rows and reports the reason in the log. A lens that
+cannot be read has no members, and a row that needs it is absent. The read does
+not list the newest cut in place of the captured one and does not repeat the
+capture.
+
+A row on a superseded cut is a valid read and not an action authority. Native
+dispatch compares the claimed revision with the newest cut, so a claim that
+names a superseded cut is stale even while the host still retains that cut.
+
 An asset may hold several sources: the owner, the source the publication the
 catalog reads the descriptor's snapshot from declares the asset with, and
 declared contributors. The owner is identified by that source, never by a
