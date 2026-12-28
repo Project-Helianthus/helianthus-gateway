@@ -276,6 +276,9 @@ func candidateEvaluation(e semreg.EvaluationView, lens *graph.LensResult, asset 
 }
 
 func factKeyEqual(a, b semreg.FactKey) bool {
+	if a.PackID != b.PackID || a.PackVersion != b.PackVersion || a.FactID != b.FactID {
+		return false
+	}
 	left, errA := semreg.CanonicalJSON(a)
 	right, errB := semreg.CanonicalJSON(b)
 	return errA == nil && errB == nil && bytes.Equal(left, right)

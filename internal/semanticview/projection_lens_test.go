@@ -110,6 +110,26 @@ func lensRow(t *testing.T, report projection.ProjectionReport, kind projection.I
 	return projection.ProjectionDisposition{}
 }
 
+func TestReportSkipsEncodingKeysOfOtherFacts(t *testing.T) {
+	in := lensInput(t, lensFamilies()["charging"], "one")
+	lens := ownerLens(t, reportLensID, lensResourceID("one"), in)
+	catalog, err := graph.Embedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := in.Snapshot.Facts[0].Key
+	key.FactID = "evse.energy.station_lifetime_charged"
+	keys := []semreg.FactKey{key}
+	allocations := testing.AllocsPerRun(5, func() {
+		if resources := factResources(catalog, *in.Snapshot, &lens, keys); len(resources) != 0 {
+			t.Fatalf("an unrelated fact cites %v", resources)
+		}
+	})
+	if allocations != 0 {
+		t.Errorf("comparing unrelated fact keys allocated %.0f times", allocations)
+	}
+}
+
 // Two assets of one family in one cut: each report names the lens and only the
 // resource of its own asset, and keeps every outcome, reason and loss.
 func TestReportCitesTheLensOfItsAsset(t *testing.T) {

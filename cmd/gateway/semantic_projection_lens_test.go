@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -221,7 +222,11 @@ func requireOwnerCitations(t *testing.T, name string, served recordedCurrent) se
 // resources are those the graph package gives for the recorded snapshot.
 func TestProjectionRecordingsCiteTheOwnerLens(t *testing.T) {
 	for _, file := range []string{"m2m/pv.json", "m2m/storage.json", "m2m/evse.json"} {
-		requireOwnerCitations(t, file, decodeRecordedCurrent(t, recordedFile(t, file)))
+		reply := recordedFile(t, file)
+		if !bytes.Equal(reply, bytes.TrimSpace(reply)) {
+			t.Errorf("%s has surrounding whitespace outside the response body", file)
+		}
+		requireOwnerCitations(t, file, decodeRecordedCurrent(t, reply))
 	}
 }
 

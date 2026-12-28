@@ -107,7 +107,7 @@ func hostSemanticCurrents(ctx context.Context, graphTree *tree.Tree, pack contri
 			continue
 		}
 		lens := hostProjectionLens(ctx, input, cut, snapshot, semreg.DefinitionID(pack.ID))
-		current, err := hostSemanticCurrentAt(snapshot, pack, at, lens)
+		current, err := hostSemanticCurrentWithLens(snapshot, pack, at, lens)
 		if err != nil {
 			failures = append(failures, &hostAssetFailure{asset: snapshot.AssetID, err: err})
 			continue
@@ -117,7 +117,11 @@ func hostSemanticCurrents(ctx context.Context, graphTree *tree.Tree, pack contri
 	return out, errors.Join(failures...)
 }
 
-func hostSemanticCurrentAt(snapshot semreg.Snapshot, pack contributionv1.PackRef, at time.Time, lens *graph.LensResult) (hostSemanticCurrent, error) {
+func hostSemanticCurrentAt(snapshot semreg.Snapshot, pack contributionv1.PackRef, at time.Time) (hostSemanticCurrent, error) {
+	return hostSemanticCurrentWithLens(snapshot, pack, at, nil)
+}
+
+func hostSemanticCurrentWithLens(snapshot semreg.Snapshot, pack contributionv1.PackRef, at time.Time, lens *graph.LensResult) (hostSemanticCurrent, error) {
 	evaluationContext, err := hostEvaluationContext(snapshot, at)
 	if err != nil {
 		return hostSemanticCurrent{}, err
