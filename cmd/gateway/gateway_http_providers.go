@@ -179,7 +179,7 @@ func bindGatewayComposedSurfaces(opened *gatewayHost, source catalogv1.SourceCap
 			contributions.bindActionAdmission(admission, admission)
 		}
 		concrete.bindServedCut(func(ctx context.Context) (catalogv1.Capture, error) {
-			return gatewayServedPortalCapture(ctx, graphTree, concrete.PortalCatalogContributions())
+			return gatewayServedPortalCapture(ctx, graphTree, concrete.PortalCatalogContributions(), concrete.now)
 		})
 	}
 	surface.tree, surface.stateDir, surface.declarations = graphTree, opened.stateDir, opened.declarations

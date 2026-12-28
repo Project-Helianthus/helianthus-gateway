@@ -32,7 +32,7 @@ func TestDeclaredInstanceRuntimeRecovery(t *testing.T) {
 	flag.CommandLine = flags
 	t.Cleanup(func() { flag.CommandLine = previous })
 	env, hub := newRCtlEnv(t), newTestSemanticHub(t)
-	sidecars := prepareManagedSidecars(ctx, cfg, hub, env.guid, nil, nil)
+	sidecars := prepareManagedSidecars(ctx, cfg, hub, env.guid, nil)
 	var startCount atomic.Int32
 	factories := gatewayDriverFactories()
 	factories[0] = declaredRecoveryFactory{Factory: factories[0], start: func() error {

@@ -151,7 +151,7 @@ func serveDeclaredInstanceTest(t *testing.T, unavailable []life.Ref, args ...str
 	flag.CommandLine = fs
 	t.Cleanup(func() { flag.CommandLine = previous })
 	env, hub := newRCtlEnv(t), newTestSemanticHub(t)
-	sidecars := prepareManagedSidecars(ctx, cfg, hub, env.guid, nil, nil)
+	sidecars := prepareManagedSidecars(ctx, cfg, hub, env.guid, nil)
 	factories := gatewayDriverFactories()
 	for i, factory := range factories {
 		factories[i] = declaredInstanceTestFactory{Factory: factory, unavailable: unavailable}

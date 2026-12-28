@@ -689,7 +689,7 @@ func TestAdapterAddressFlagPresence(t *testing.T) {
 			previous := activeHeatingFactory
 			activeHeatingFactory = newOwningHeatingFactory()
 			t.Cleanup(func() { activeHeatingFactory = previous })
-			sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), "", nil, nil)
+			sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), "", nil)
 			index := slices.IndexFunc(sidecars.hostInstances, func(instance gatewayHostInstance) bool {
 				return hostInstanceRef(instance) == heatingRef
 			})

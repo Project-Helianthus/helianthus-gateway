@@ -321,7 +321,7 @@ func (i *surfaceInstance) register(ctx context.Context, session driver.Session) 
 
 func (f *surfaceDriverFactory) publish(ctx context.Context, session driver.Session, state *surfaceInstanceState) error {
 	kind, class := semreg.DefinitionID("resource.evse"), semreg.AnchorComponent
-	field := gatewayPortalEVSEDescriptor().Fields[0]
+	field := portalChargerDescriptor().Fields[0]
 	if f.distinctGroups && state.key == "surface.two" {
 		kind = "resource.connector"
 		field = portalAllocationDescriptor("family.surface", "portal.surface", "1.0.0").Fields[0]
@@ -422,7 +422,7 @@ func (surfaceInstance) Stop(context.Context) driver.CloseReport {
 }
 
 func surfacePortalManifest(manifestID, resourceID string) contributionv1.Manifest {
-	manifest := gatewayPortalEVSEDescriptor()
+	manifest := portalChargerDescriptor()
 	manifest.ManifestID = manifestID
 	manifest.Contributor.DriverID = string(surfaceDriverKind)
 	manifest.Contributor.NativeContract = contributionv1.NativeContractRef{Owner: string(surfaceDriverKind), Contract: "schema.test", Version: "1.0.0"}
