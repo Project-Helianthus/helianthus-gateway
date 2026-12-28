@@ -291,6 +291,39 @@ func TestDriverPageIdentityOfFullManifestsAfterARefusal(t *testing.T) {
 	}
 }
 
+// TestDriverPageIdentityGivesUpAReservedKey: a page that reserved its key, had
+// it as a generated name and never published it gives it up once it describes
+// another name. It does not contribute under that key again while another page
+// holds it.
+func TestDriverPageIdentityGivesUpAReservedKey(t *testing.T) {
+	index := portalIndex(t)
+	document := contributedBy(t, recordedDriverPageDocument(t, managedChargerID), "s")
+	first := &driverPage{describer: describedPage{document: document}, kind: firstDriverKind, key: "first", rank: 0}
+	holder := &driverPage{describer: describedPage{err: errors.New("no description")}, kind: firstDriverKind, key: "k", rank: 1}
+	other := &driverPage{describer: describedPage{document: document}, kind: secondDriverKind, key: "other", rank: 2}
+	identities := newDriverPageIdentities(map[life.InstanceID]*driverPage{first.ref().ID(): first, holder.ref().ID(): holder, other.ref().ID(): other}, index)
+	describe := func(page *driverPage, described string, room int) string {
+		page.described = described
+		page.contributor = identities.contributor(page, described, room)
+		identities.changed(page)
+		return page.contributor
+	}
+	holder.generated = "k" // A short name can be the key that the page reserves.
+	if got := describe(holder, "s", 1); got != "k" {
+		t.Fatalf("the page contributes as %q before the change", got)
+	}
+	identities.refused(holder)
+	if got := describe(holder, "later", contributionv1.MaxManifestBytes); got != "later" {
+		t.Fatalf("the page contributes as %q", got)
+	}
+	if got := describe(other, "k", contributionv1.MaxManifestBytes); got != "k" {
+		t.Errorf("the key that was given up is not free: %q", got)
+	}
+	if got := describe(holder, "s", 1); got == "k" || encodedLength(got) != 1 {
+		t.Errorf("the page contributes as %q while another page holds its key", got)
+	}
+}
+
 // identityDriver is an ordinary driver of one kind whose instances each publish
 // a charge counter and describe a page.
 type identityDriver struct {
@@ -608,6 +641,54 @@ func TestHostedPageContributorIgnoresTheStartOrder(t *testing.T) {
 	})
 }
 
+// TestHostedPageThatDescribesItsGeneratedNameKeepsIt: an instance that is
+// first published after it describes the name the host had generated for it
+// holds that name. A third instance that describes it later gets another one.
+func TestHostedPageThatDescribesItsGeneratedNameKeepsIt(t *testing.T) {
+	south, north := identityPage{firstDriverKind, "south", "shared"}, identityPage{secondDriverKind, "north", "shared"}
+	third := identityPage{firstDriverKind, "third", "third"}
+	h := openIdentityHost(t, south, north, third)
+	h.decide(t, 1, life.MethodStop)
+	h.decide(t, 2, life.MethodStop)
+	h.follow(t)
+	h.served(t, map[int]string{0: "shared"})
+	h.drivers[north.kind].describe("north", identityDocument(t, 1, north.qualifiedName()))
+	h.decide(t, 1, life.MethodStart)
+	h.served(t, map[int]string{0: "shared", 1: north.qualifiedName()})
+	kept := h.published(north.qualifiedName())
+	h.drivers[third.kind].describe("third", identityDocument(t, 2, north.qualifiedName()))
+	h.decide(t, 2, life.MethodStart)
+	h.served(t, map[int]string{0: "shared", 1: north.qualifiedName(), 2: third.qualifiedName()})
+	if after := h.published(north.qualifiedName()); after.Generation != kept.Generation || after.Digest != kept.Digest {
+		t.Errorf("the page has generation %d, was %d", after.Generation, kept.Generation)
+	}
+}
+
+// TestHostedPageThatChangesItsDescriptionPassesItsNameOn: an instance that
+// describes another name at its first publication gives up the one it was
+// assigned, also where that is its key. The page that still describes the name
+// moves to it.
+func TestHostedPageThatChangesItsDescriptionPassesItsNameOn(t *testing.T) {
+	north := identityPage{secondDriverKind, "north", "shared"}
+	for name, holder := range map[string]identityPage{
+		"described name":            {firstDriverKind, "south", "shared"},
+		"key":                       {firstDriverKind, "shared", "shared"},
+		"key without a description": {firstDriverKind, "shared", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := openIdentityHost(t, holder, north)
+			h.decide(t, 0, life.MethodStop)
+			h.follow(t)
+			h.served(t, map[int]string{1: north.qualifiedName()})
+			h.drivers[holder.kind].describe(holder.ref().Instance, identityDocument(t, 0, "later"))
+			h.decide(t, 0, life.MethodStart)
+			h.served(t, map[int]string{0: "later", 1: "shared"})
+			h.decide(t, 0, life.MethodRestart)
+			h.served(t, map[int]string{0: "later", 1: "shared"})
+		})
+	}
+}
+
 // TestHostedPageWithAnInvalidContributorIsRefused: the host does not repair an
 // identifier the contract refuses, also where two instances describe it, and
 // the page of another instance stays.
@@ -863,6 +944,58 @@ func TestHostedPageWithoutANameIsPublishedAfterARefusal(t *testing.T) {
 			}
 			if slices.Contains(slices.Collect(maps.Keys(names)), refused) || len(names) != 3 {
 				t.Fatalf("the pages are published as %v", names)
+			}
+			h.served(t, names)
+		})
+	}
+}
+
+// TestHostedPageWithoutANameIsPublishedAfterAChange: all short names are held
+// when the last page is first tried. A stopped page that then describes another
+// name at its first publication makes room for it without a restart, whether it
+// held the described name, a generated one or its key.
+func TestHostedPageWithoutANameIsPublishedAfterAChange(t *testing.T) {
+	alphabets := shortAlphabets
+	t.Cleanup(func() { shortAlphabets = alphabets })
+	shortAlphabets = slices.Clone(alphabets[:1])
+	shortAlphabets[0].characters, shortAlphabets[0].digits = "ab", 1
+	for name, tc := range map[string]struct {
+		key     string
+		changed int
+	}{
+		"described name": {"page-0", 0},
+		"generated name": {"page-0", 1},
+		"key":            {"s", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logged := capturePageLog(t)
+			pages := []identityPage{{firstDriverKind, tc.key, "s"}}
+			for place := 1; place < 4; place++ {
+				pages = append(pages, identityPage{firstDriverKind, fmt.Sprintf("page-%d", place), "s"})
+			}
+			h := openIdentityHost(t, pages...)
+			drivers := h.drivers[firstDriverKind]
+			for place, page := range pages {
+				drivers.describe(page.ref().Instance, fullDocument(t, identityDocument(t, place, "s")))
+			}
+			h.decide(t, tc.changed, life.MethodStop)
+			h.follow(t)
+			m06Wait(t, func() bool {
+				return strings.Contains(logged.String(), "manifest exceeds") && len(h.contributions.snapshot().Accepted) == 2
+			})
+			drivers.describe(pages[tc.changed].ref().Instance, fullDocument(t, identityDocument(t, tc.changed, "z")))
+			h.decide(t, tc.changed, life.MethodStart)
+			m06Wait(t, func() bool { return len(h.contributions.snapshot().Accepted) == len(pages) })
+			names := map[int]string{}
+			for _, accepted := range h.contributions.snapshot().Accepted {
+				for place := range pages {
+					if accepted.Manifest.Groups[0].ResourceContext == identityContext(place) {
+						names[place] = accepted.Key.DriverID
+					}
+				}
+			}
+			if names[tc.changed] != "z" {
+				t.Errorf("the pages are published as %v", names)
 			}
 			h.served(t, names)
 		})

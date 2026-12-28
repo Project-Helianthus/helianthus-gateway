@@ -227,20 +227,21 @@ func (opened *gatewayHost) followDriverPages(ctx context.Context, contributions 
 				owner, err := publishDriverPage(surface, page, published)
 				if err != nil {
 					log.Printf("portal page not published driver=%s: %v", status.InstanceID, err)
-					// A published page that inherits the name moves to it.
-					next := identities.refused(page)
-					if next == nil || next.owner == nil {
-						continue
-					}
+					identities.refused(page)
+				} else {
+					page.owner = &owner
+				}
+				// A published page that inherits a name moves to it.
+				for _, next := range identities.moved() {
 					withdraw(next)
 					next.contributor = next.described
-					if owner, err = next.publish(surface, next.current, published); err != nil {
+					owner, err := next.publish(surface, next.current, published)
+					if err != nil {
 						log.Printf("portal page not published driver=%s: %v", next.ref().ID(), err)
 						continue
 					}
-					page = next
+					next.owner = &owner
 				}
-				page.owner = &owner
 			}
 			if identities.retry() {
 				continue
@@ -284,6 +285,7 @@ func publishDriverPage(surface gatewayPortalSurface, page *driverPage, published
 		} else {
 			page.contributor = page.identities.contributor(page, page.described, contributorRoom(manifest))
 		}
+		page.identities.changed(page)
 	}
 	return page.publish(surface, manifest, published)
 }

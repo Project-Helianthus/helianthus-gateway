@@ -149,6 +149,11 @@ publishes a running page for which no name was free as soon as it can have one.
 None of this applies to the configured key of the refused page, nor to a name
 under which the page was published before.
 
+An instance can also change its description before its first publication. It then
+gives up the name that it was assigned for the earlier description, or the key
+that it reserved without one, and that name passes on in the same way. This
+includes its configured key if it no longer describes that name.
+
 The host reads all descriptions once before it publishes the first page, and
 again at every publication. A contributor belongs to its instance until the host
 stops following the pages. Once it is published, a stop, a failure or a
@@ -165,7 +170,8 @@ Publication and withdrawal use the assigned contributor. Each publication takes
 a later generation of that contributor, and a withdrawal removes only the exact
 generation that the same instance published. The start, stop or replacement of
 one instance therefore leaves the page, generation and values of every other
-instance unchanged, except where a refused first publication passes a name on.
+instance unchanged, except where an instance passes on a name under which it was
+never published.
 
 ## Truth and actions
 

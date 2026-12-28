@@ -25,6 +25,8 @@ type driverPageIdentities struct {
 	owners map[string]*driverPage
 	// freed reports a name that was given up since the last retry.
 	freed bool
+	// heirs are the pages that a name passed to since the last call of moved.
+	heirs []*driverPage
 	// pages are all pages in the order of the configuration.
 	pages []*driverPage
 	// keys are the instance keys of all pages. No generated name takes one.
@@ -84,8 +86,9 @@ func newDriverPageIdentities(followed map[life.InstanceID]*driverPage, index *ga
 func (i *driverPageIdentities) contributor(page *driverPage, described string, room int) string {
 	page.unnamed = false
 	if i.available(described, page) {
-		i.owners[described] = page
+		// The described name can be the generated one, so the claim comes last.
 		i.release(page)
+		i.owners[described] = page
 		return described
 	}
 	name := string(page.ref().ID())
@@ -141,22 +144,41 @@ func (i *driverPageIdentities) retry() bool {
 
 // refused withdraws the claims of a page whose publication failed on the names
 // it never published. Whether an instance registers every native member it
-// describes is known only then. A generated name becomes free. A described name
-// goes to the next page of the configuration that describes it, whether or not
-// that page runs, but first to an unnamed one, which has no other name. The new
-// owner is returned. A page keeps its own instance key. An unnamed page has no
+// describes is known only then. A generated name becomes free and a described
+// name passes on. A page keeps its own instance key. An unnamed page has no
 // claim to withdraw and stays a candidate.
-func (i *driverPageIdentities) refused(page *driverPage) *driverPage {
+func (i *driverPageIdentities) refused(page *driverPage) {
 	if page.unnamed {
-		return nil
+		return
 	}
 	name := page.described
 	page.described = ""
 	i.release(page)
 	if name == "" || name == string(page.key) || i.owners[name] != page || page.used[name] {
-		return nil
+		return
 	}
+	i.passOn(page, name)
+}
+
+// changed gives up the names that a page held for an earlier description, or
+// for want of one, and under which it was never published. The page keeps the
+// name it describes now and the one it contributes under.
+func (i *driverPageIdentities) changed(page *driverPage) {
+	for name, owner := range i.owners {
+		if owner == page && name != page.described && name != page.contributor && !page.used[name] {
+			i.passOn(page, name)
+		}
+	}
+}
+
+// passOn gives a name that page gives up to the next page of the configuration
+// that describes it, whether or not that page runs, but first to an unnamed
+// one, which has no other name.
+func (i *driverPageIdentities) passOn(page *driverPage, name string) {
 	delete(i.owners, name)
+	if page.generated == name {
+		page.generated = ""
+	}
 	i.freed = true
 	var heir *driverPage
 	for _, next := range i.pages {
@@ -165,10 +187,17 @@ func (i *driverPageIdentities) refused(page *driverPage) *driverPage {
 		}
 	}
 	if heir != nil {
-		i.owners[name] = heir
 		i.release(heir)
+		i.owners[name] = heir
+		i.heirs = append(i.heirs, heir)
 	}
-	return heir
+}
+
+// moved returns the published pages that a name passed to since the last call.
+func (i *driverPageIdentities) moved() []*driverPage {
+	heirs := slices.DeleteFunc(i.heirs, func(page *driverPage) bool { return page.owner == nil })
+	i.heirs = nil
+	return heirs
 }
 
 // held reports that a generated name is not free for page.
