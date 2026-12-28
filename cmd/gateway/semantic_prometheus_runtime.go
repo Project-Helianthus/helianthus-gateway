@@ -106,7 +106,7 @@ func hostSemanticCurrents(ctx context.Context, graphTree *tree.Tree, pack contri
 		}) {
 			continue
 		}
-		lens := hostProjectionLens(ctx, input, cut, snapshot, semreg.DefinitionID(pack.ID))
+		lens := hostTargetLens(ctx, input, cut, snapshot, semreg.DefinitionID(pack.ID), hostPackDispositions(snapshot, pack))
 		current, err := hostSemanticCurrentWithLens(snapshot, pack, at, lens)
 		if err != nil {
 			failures = append(failures, &hostAssetFailure{asset: snapshot.AssetID, err: err})
@@ -381,21 +381,25 @@ func hostFactDispositions(snapshot semreg.Snapshot, domain string) []projection.
 	return dispositions
 }
 
-func hostFactProjection(snapshot semreg.Snapshot, pack contributionv1.PackRef, lens *graph.LensResult) (projection.ProjectionReport, error) {
-	domain := hostPackDomain(pack)
-	dispositions := hostFactDispositions(snapshot, domain)
+// hostPackDispositions accounts for the facts of the pack in one snapshot.
+func hostPackDispositions(snapshot semreg.Snapshot, pack contributionv1.PackRef) []projection.ProjectionDisposition {
 	switch pack {
 	case hostPVPack:
-		dispositions = hostPVDispositions(snapshot)
+		return hostPVDispositions(snapshot)
 	case hostStoragePack:
-		dispositions = hostBatteryDispositions(snapshot, dispositions)
+		return hostBatteryDispositions(snapshot, hostFactDispositions(snapshot, hostPackDomain(pack)))
 	}
+	return hostFactDispositions(snapshot, hostPackDomain(pack))
+}
+
+func hostFactProjection(snapshot semreg.Snapshot, pack contributionv1.PackRef, lens *graph.LensResult) (projection.ProjectionReport, error) {
+	dispositions := hostPackDispositions(snapshot, pack)
 	requested := make([]projection.RequestedItem, 0, len(dispositions))
 	for _, disposition := range dispositions {
 		requested = append(requested, projection.RequestedItem{Kind: disposition.Kind, ItemID: disposition.ItemID})
 	}
 	return semanticview.ProjectWithLens(snapshot, projection.ProjectionManifest{
-		TargetID: semreg.TargetID("target:gateway-semantic-" + domain), TargetVersion: "1.0.0", KernelVersion: semreg.ContractKernelV1,
+		TargetID: semreg.TargetID("target:gateway-semantic-" + hostPackDomain(pack)), TargetVersion: "1.0.0", KernelVersion: semreg.ContractKernelV1,
 		PackVersions: []semreg.PackRef{{ID: semreg.DefinitionID(pack.ID), Version: semreg.SemanticVersion(pack.Version)}}, MappingRevision: "1",
 	}, requested, dispositions, lens)
 }
