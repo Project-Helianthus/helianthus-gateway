@@ -129,14 +129,19 @@ const edit = (source, path, value, ...rest) => {
 // Each row pairs a member with the value that replaces it; undefined removes it.
 const catalogEdits = [["digest"], ["planes"], ["lenses"], ["entries"], ["planes.0.ID"], ["lenses.0.ID"], ["lenses.0.MaxDepth"], ["lenses.0.MaxDepth", -1], ["lenses.0.MaxDepth", 33], ["lenses.0.MaxDepth", "16"],
   ["entries.0.ElementKind"], ["entries.0.Ref"], ["entries.0.Ref.id"], ["entries.0.Ref.version"], ["entries.0.Ref.owner"], ["entries.0.Ref.owner.kind"], ["entries.0.Ref.owner.kind", "other"],
-  ["entries.0.Ref.owner.pack"], ["entries.0.Ref.owner.pack.id"], ["entries.0.Ref.owner.pack.version"], ["entries.1.Ref.owner.contract"], ["entries.0.Planes"], ["entries.0.Planes", [1]]];
+  ["entries.0.Ref.owner.pack"], ["entries.0.Ref.owner.pack.id"], ["entries.0.Ref.owner.pack.version"], ["entries.1.Ref.owner.contract"], ["entries.0.Planes"], ["entries.0.Planes", [1]],
+  ["entries.0.Planes", ["undeclared"]], ["entries.0.Planes", ["physical", "undeclared"]]];
 const cutEdits = (at) => [["cut_id"], ["completeness"], ["completeness", "whole"], ["members"], ["members.0.asset_id"], ["members.0.snapshot_id"],
   ["not_included", null], ["not_included.0.asset_id"], ["not_included.0.reason"], ["excluded", [1]]].map(([path, value]) => [at + path, value]);
 const pageEdits = [["catalog"], ["catalog", digest("other catalog")], ["entry"], ["entry.kind", "other"], ["entry_status", 1], ["next_page", 1], ["resources"], ["resources.0.asset_id"], ["resources.0.asset_id", "asset:outside"], ["resources.0.depth"], ["resources.0.depth", -1],
   ["relations", null], ["relations.0.asset_id"], ["relations.0.definition"], ["relations.0.definition.id"], ["relations.0.definition.version"], ["relations.0.definition.owner"], ["relations.0.definition.owner.kind"],
   ["relations.0.definition.owner.pack"], ["relations.0.definition.owner.pack.id"], ["relations.0.definition.owner.pack.version"], ["relations.0.definition.owner", { kind: "core" }], ["relations.0.from"], ["relations.0.to"], ["relations.0.state"], ["relations.0.coherence"],
   ...["current", "other", 1].flatMap((value) => [["relations.0.state", value], ["relations.0.coherence", value]]), ["relations.0.state", "rejected", "relations.0.coherence", "current"]];
-const lensEdits = [["cut"], ...cutEdits("cut."), ...pageEdits, ["entry.lens", "lens.electrical"], ["lens"], ["lens", "lens.electrical"], ["resources.0.resource"], ["resources.0.resource.resource_id"],
+// A lens gives its omissions only as rows of cut.not_included, and never an excluded list.
+const omission = { asset_id: "asset:omitted", reason: "source_unavailable" };
+const omissionEdits = [...["omitted", "", null, {}, [], [1], [omission]].map((value) => ["not_included", value]), ["excluded", "omitted"], ["excluded", ["asset:instance:one"]],
+  ["cut.excluded", []], ["cut.not_included", "omitted"], ["cut.not_included", [1]]];
+const lensEdits = [["cut"], ...cutEdits("cut."), ...omissionEdits, ...pageEdits, ["entry.lens", "lens.electrical"], ["lens"], ["lens", "lens.electrical"], ["resources.0.resource"], ["resources.0.resource.resource_id"],
   ["relations.0.in_plane"], ["facts", null]];
 const factEdits = [["subject"], ["subject", 1], ["key"], ["key.pack_id"], ["key.pack_version"], ["key.fact_id"], ["key.dimensions"], ["candidates"], ["candidates.0", 1], ["conflicts"],
   ...["candidate_id", "revision", "key", "key.pack_id", "key.pack_version", "key.fact_id", "key.dimensions", "key.dimensions.0.id", "key.dimensions.0.value", "key.dimensions.0.value.text", "quality", "quality.assertion", "quality.qualification", "quality.promotion", "quality.validity", "quality.availability",
@@ -198,7 +203,7 @@ const shownEdits = [
   ...[["0", 1], ["1", 19], ["1", -19], ["1", 0.5], ["10", 0], ["-150", 1], ["-0", 0]].map(([coefficient, exponent10]) => ["value.quantity.number", { coefficient, exponent10 }]),
 ].map(([path, value]) => [candidateAt + path, value]).concat([["facts.0.candidates", []],
   ...Object.keys(conflict()).map((member) => ["facts.0.conflicts", [edit(conflict(), member, undefined)]])]);
-const lensLastEdits = [["facts.0.asset_id"], ["services.0.asset_id"], ["capabilities.0.asset_id"], ...factEdits, ...pathEdits, ...shownEdits, ...derivationEdits, ...valueEdits, ...placeEdits, ...snapshotEdits("cut."), ["services", null], ["services.0.instance_id"], ["services.0.resource"], ["services.0.resource", 1], ["services"], ["capabilities", null], ["capabilities.0.service_instance"], ["capabilities.0.definition"], ["capabilities.0.definition.id"],
+const lensLastEdits = [...omissionEdits, ["facts.0.asset_id"], ["services.0.asset_id"], ["capabilities.0.asset_id"], ...factEdits, ...pathEdits, ...shownEdits, ...derivationEdits, ...valueEdits, ...placeEdits, ...snapshotEdits("cut."), ["services", null], ["services.0.instance_id"], ["services.0.resource"], ["services.0.resource", 1], ["services"], ["capabilities", null], ["capabilities.0.service_instance"], ["capabilities.0.definition"], ["capabilities.0.definition.id"],
   ["cut.cut_id", digest("other cut")]];
 const traversalEdits = [...cutEdits(""), ...pageEdits, ["relations.0.in_plane", false], ["relations.0.in_plane", true], ["entry.resource", station], ["resources.0.resource_id"]];
 const traversalLastEdits = [...snapshotEdits(""), ["frontier", null], ["frontier.0.resource_id"], ["frontier.0.reason"], ["cut_id", digest("other cut")],
@@ -424,6 +429,61 @@ test("served page refuses a catalog with a lens deeper than the traversal bound 
   await page.open("lens.energy_flow");
   assert.match(page.queries.at(-1), /depth:32,/);
   assert.equal(page.notice.textContent, "");
+});
+
+test("served page keeps a relation in its declared planes when a refreshed catalog names an undeclared plane", async () => {
+  let planes = ["physical", "energy"];
+  const page = await openPage((field, query) => field === "semantic_element_catalog" ? reply(answer(field, edit(servedCatalog(), "entries.0.Planes", planes))) : gateway(field, query));
+  await page.open("lens.energy_flow");
+  await page.open(charger, page.view);
+  const shown = page.view.text;
+  assert.match(shown, / physical .*\(current\) energy .*\(current\)$/);
+  for (planes of [["undeclared"], ["physical", "undeclared"]]) {
+    const valid = page.view.children[0];
+    await page.shell.refreshSemanticGraph();
+    assert.equal(page.notice.textContent, "Semantic graph unavailable. The last valid view is unchanged.", planes.join());
+    assert.equal(page.view.children[0], valid, planes.join());
+    await page.open(charger, page.view);
+    assert.equal(page.view.text, shown, planes.join());
+  }
+  // Declared planes are admitted again, beside the entry outside every plane.
+  assert.ok(servedCatalog().entries.some((entry) => entry.Planes === null));
+  planes = ["physical"];
+  await page.shell.refreshSemanticGraph();
+  assert.equal(page.notice.textContent, "");
+});
+
+test("served page calls a lens partial only for an omission of its cut and refuses a misplaced one", async () => {
+  let change = () => [];
+  const complete = ["cut.completeness", "complete", "cut.not_included", undefined];
+  const page = await openPage((field, query) => field === "semantic_lens"
+    ? reply(answer(field, edit(servedLens()[secondPage(query)], ...complete, ...change(secondPage(query))))) : gateway(field, query));
+  await page.open("lens.energy_flow");
+  assert.equal(page.notice.textContent, "");
+  assert.doesNotMatch(page.view.text, /Partial/);
+  const valid = page.view.children[0];
+  for (const at of [0, 1]) {
+    for (const row of omissionEdits) {
+      change = (index) => index === at ? row : [];
+      await page.open("lens.energy_flow");
+      assert.equal(page.view.children[0], valid, `page ${at + 1}: ${name(row)}`);
+      assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.", `page ${at + 1}: ${name(row)}`);
+    }
+  }
+  // The same excluded list on both pages agrees between them and is still misplaced.
+  const members = [...servedLens()[0].cut.members, { asset_id: "asset:twin", snapshot_id: digest("twin") }];
+  for (const [excluded, refused] of [[undefined, false], [["asset:twin"], true]]) {
+    const before = page.view.children[0];
+    change = () => ["cut.members", members, "cut.excluded", excluded];
+    await page.open("lens.energy_flow");
+    assert.equal(page.view.children[0] === before, refused);
+    assert.equal(page.notice.textContent, refused ? "Semantic graph view unavailable. The last valid view is unchanged." : "");
+    assert.doesNotMatch(page.view.text, /Partial/);
+  }
+  change = (index) => index ? ["cut.completeness", "partial", "cut.not_included", [omission]] : [];
+  await page.open("lens.energy_flow");
+  assert.equal(page.notice.textContent, "");
+  assert.match(page.view.text, /^lens.energy_flow Partial/);
 });
 
 test("served page shows an optional parent correlation and keeps the provenance when a continuation breaks it", async () => {

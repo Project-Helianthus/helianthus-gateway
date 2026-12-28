@@ -53,12 +53,13 @@ The Portal reads these records from the GraphQL fields `semantic_element_catalog
 `semantic_traversal` and `semantic_lens`. Each field is a string that holds one
 canonical SemReg JSON record. In the catalog, planes, lenses and entries carry
 the member names `ID`, `MaxDepth`, `Ref`, `ElementKind` and `Planes`. An entry
-outside every plane has null `Planes`. A lens with `MaxDepth` 0 declares no depth
-and is read to the traversal bound of 32; a deeper lens is refused. The pages of one
+outside every plane has null `Planes`; any other entry names only declared planes.
+A lens with `MaxDepth` 0 declares no depth and is read to the traversal bound of 32; a deeper lens is refused. The pages of one
 view keep the catalog, lens, entry and cut of the first page, with the same member
 snapshots. A continuation token that a view has already received refuses the read.
 Each row belongs to a member of the cut, and a resource has a depth of 0 or more. An
-excluded asset stays a member of the cut and has no rows. Only a lens relation has
+excluded asset stays a member of the cut and has no rows. A lens page gives its
+omissions only in the `not_included` list of its cut. Only a lens relation has
 `in_plane`. A lens page carries the resource of each service and fact. Driver
 generations and candidate revisions are positive integers. An API error, invalid JSON, a missing
 or invalid member or a page from another cut refuses the read, and the last valid

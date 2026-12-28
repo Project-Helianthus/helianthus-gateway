@@ -1129,12 +1129,12 @@ function graphReference(ref) {
 // SemReg gives planes, lenses and entries no wire names, so the catalog carries
 // their declared member names. An entry outside every plane has null Planes, and
 // a lens without a declared depth has MaxDepth 0 and reads to the traversal bound.
-// SemReg refuses a deeper lens.
+// SemReg refuses a deeper lens and an entry in a plane that the catalog does not declare.
 function decodeGraphCatalog(catalog) {
   if (!graphText(catalog.digest) || !graphRows(catalog.planes, (plane) => graphText(plane.ID)) ||
       !graphRows(catalog.lenses, (lens) => graphText(lens.ID) && Number.isInteger(lens.MaxDepth) && lens.MaxDepth >= 0 && lens.MaxDepth <= PORTAL_GRAPH_MAX_DEPTH) ||
       !graphRows(catalog.entries, (entry) => graphText(entry.ElementKind) && graphReference(entry.Ref) &&
-        (entry.Planes === null || (Array.isArray(entry.Planes) && entry.Planes.every(graphText))))) throw new Error("invalid element catalog");
+        (entry.Planes === null || (Array.isArray(entry.Planes) && entry.Planes.every((id) => catalog.planes.some((plane) => plane.ID === id)))))) throw new Error("invalid element catalog");
   return {
     digest: catalog.digest,
     planes: catalog.planes.map((plane) => ({ id: plane.ID })),
@@ -1286,7 +1286,7 @@ const GRAPH_RELATION = {
 // is a traversal relation with in_plane, which only a lens gives.
 // Every row belongs to a member that the cut holds, and a resource has a depth of
 // 0 or more. An excluded asset stays listed as a member and gives no row; a lens
-// page names it under not_included.
+// page names it under cut.not_included, the only place where it gives omissions.
 // SemReg omits empty optional lists, so an absent one is valid. A lens page carries
 // the resource of every service and fact and the service of every capability.
 function decodeGraphPage(page, field, args) {
@@ -1298,7 +1298,8 @@ function decodeGraphPage(page, field, args) {
   const serviceIDs = new Set(Array.isArray(page.services) ? page.services.map((service) => service?.instance_id) : []);
   const held = (row) => cut.members.some((member) => member.asset_id === row.asset_id) &&
     !cut.excluded?.includes(row.asset_id) && !cut.not_included?.some((omitted) => omitted.asset_id === row.asset_id);
-  const valid = isPlainRecord(cut) && (lens || page.cut === undefined) && graphText(cut.cut_id) && ["complete", "partial"].includes(cut.completeness) &&
+  const valid = isPlainRecord(cut) && (lens ? [page.not_included, page.excluded, cut.excluded].every((misplaced) => misplaced === undefined) : page.cut === undefined) &&
+    graphText(cut.cut_id) && ["complete", "partial"].includes(cut.completeness) &&
     graphRows(cut.members, (member) => graphText(member.asset_id) && graphText(member.snapshot_id)) &&
     optional(cut.not_included, (omitted) => graphText(omitted.asset_id) && graphText(omitted.reason)) &&
     (cut.excluded === undefined || (Array.isArray(cut.excluded) && cut.excluded.every((asset) => cut.members.some((member) => member.asset_id === asset)))) &&
