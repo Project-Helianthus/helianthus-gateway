@@ -723,7 +723,15 @@ func (a gatewayHostActionAdmission) Invoke(action catalogv1.Action, claim catalo
 		if !time.Now().Before(claim.Deadline) {
 			return nil, context.DeadlineExceeded
 		}
-		receipt, err := a.tree.Call(ctx, prepared, tree.CallOptions{})
+		// A publication can still follow that comparison. SemReg admits the call
+		// only while the claimed cut is the committed one, and otherwise refuses it
+		// before the native method. The claimed cut is a capture of every asset.
+		receipt, err := a.tree.Call(ctx, prepared, tree.CallOptions{ExpectedCut: &tree.CutCondition{
+			CutID: semreg.Digest(claim.Revision), Scope: driver.Filter{},
+		}})
+		if errors.Is(err, tree.ErrCutCondition) {
+			return nil, catalogv1.ErrStale
+		}
 		// SemReg answers unavailable only when it refuses a withdrawn or replaced
 		// registration before the native method. An error of the method itself is
 		// in the outcome. After any other answer the method may have run.

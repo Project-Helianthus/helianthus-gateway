@@ -56,15 +56,26 @@ that arrives during the wait makes the waiting claim stale. The claim that
 started the call still gets its outcome. If a renewed claim on a newer cut used
 the key first, the older claim is stale and does not get the result of the
 renewed one. Dispatch repeats
-the comparison after it has resolved and prepared the native method, immediately
-before the call. A publication that arrives before this last comparison makes the
-claim stale and the method does not run. One that arrives after it does not stop
-the call. A claim refused before the call leaves its idempotency key free, so a
-renewed claim with the same key can run the method. This includes a refusal by
-SemReg at the call itself, when the registration of the prepared method was
-withdrawn or replaced: the method did not run. Once the method starts, or when it
-is not certain that it did not, the key keeps the result, also when the call
-fails.
+the comparison after it has resolved and prepared the native method.
+
+The native call itself is conditional on the claimed cut. Dispatch gives SemReg
+the claimed revision as the expected
+[graph cut](https://github.com/Project-Helianthus/helianthus-docs-semantic/blob/main/api/v1/graph.md#113-graph-cut-and-coherence),
+with the scope of every asset that the cut was captured with. SemReg compares it
+with the committed snapshots and checks the registration of the method in one
+admission step, and no publication takes effect during that step. A publication
+that arrives before the admission makes the claim stale and the method does not
+run, also when it follows the last comparison and no read has captured it. When
+SemReg cannot verify the condition, the claim is stale as well. A publication
+that arrives after the admission does not stop the call. Dispatch does not repeat
+a refused call.
+
+A claim refused before the method runs leaves its idempotency key free, so a
+renewed claim with the same key can run the method. This includes both refusals
+by SemReg at the call itself: the claimed cut is not the committed one, or the
+registration of the prepared method was withdrawn or replaced. Once the method
+starts, or when it is not certain that it did not, the key keeps the result, also
+when the call fails.
 
 An asset may hold several sources: the owner, the source the publication the
 catalog reads the descriptor's snapshot from declares the asset with, and

@@ -605,13 +605,22 @@ func TestPortalClaimReplayIsStaleWhenAPublicationArrivesDuringItsWait(t *testing
 
 // portalNewestCut is a cut source whose newest cut the test selects. A test can
 // replace that cut before one chosen capture, act after a capture has its cut,
-// and drop the cut from retention.
+// and drop the cut from retention. holds are the conditions of the native calls.
 type portalNewestCut struct {
 	newest        tree.CutView
 	captures      int
 	beforeCapture func(capture int)
 	afterCapture  func(capture int)
 	dropped       bool
+	holds         []tree.CutCondition
+}
+
+func (c *portalNewestCut) HoldCut(expected tree.CutCondition) (func(), error) {
+	c.holds = append(c.holds, expected)
+	if expected.CutID != c.newest.Ref.CutID {
+		return nil, fmt.Errorf("cut %s is not the newest", expected.CutID)
+	}
+	return func() {}, nil
 }
 
 func (c *portalNewestCut) Capture(context.Context, driver.Filter) (tree.CutView, error) {
@@ -734,6 +743,57 @@ func TestPortalClaimIsStaleWhenItsCutIsSupersededBetweenPages(t *testing.T) {
 	}
 	if body, err := admission.Invoke(action, older); !ran || !errors.Is(err, catalogv1.ErrStale) || body != nil || factory.pairings.Load() != 2 {
 		t.Fatalf("ran=%t superseded claim = %s, %v; native calls=%d", ran, body, err, factory.pairings.Load())
+	}
+}
+
+// A publication can follow the last page of the last claim check, with no capture
+// between it and the native call. The call itself is conditional on the claimed
+// cut, so the claim is stale, the native method does not run and the key stays
+// free.
+func TestPortalClaimIsStaleWhenAPublicationFollowsTheLastPageOfItsLastCheck(t *testing.T) {
+	opened, factory, contributions, _, mux := portalPageFixture(t)
+	onePage := portalHostCut(t, opened)
+	catalog := portalReadServedFixture(t, mux)
+	action, digest := portalSurfaceActionFor(t, catalog, "resource:page:target")
+	if err := pagePublishFill(context.Background(), factory.fillSession()); err != nil {
+		t.Fatal(err)
+	}
+	twoPages := portalHostCut(t, opened)
+
+	cuts := &portalNewestCut{newest: twoPages}
+	admission := portalAdmissionOverCuts(t, opened, contributions, cuts)
+	claim := portalSurfaceClaim(catalog, action, digest, "after the last page")
+	claim.Revision = string(twoPages.Ref.CutID)
+	// The claim check reads two pages, native dispatch captures its cut, and the
+	// fifth capture is the last page of the check before the call.
+	cuts.afterCapture = func(capture int) {
+		if capture == 5 {
+			cuts.newest = onePage
+		}
+	}
+	body, err := admission.Invoke(action, claim)
+	if !errors.Is(err, catalogv1.ErrStale) || body != nil || factory.pairings.Load() != 0 {
+		t.Fatalf("superseded claim = %s, %v; native calls=%d", body, err, factory.pairings.Load())
+	}
+	want := []tree.CutCondition{{CutID: twoPages.Ref.CutID}}
+	if cuts.captures != 5 || cuts.newest.Ref.CutID != onePage.Ref.CutID || !reflect.DeepEqual(cuts.holds, want) {
+		t.Fatalf("captures=%d newest=%s conditions=%+v, want %+v", cuts.captures, cuts.newest.Ref.CutID, cuts.holds, want)
+	}
+	if len(admission.calls.calls) != 0 {
+		t.Fatalf("the refused claim left %d executions", len(admission.calls.calls))
+	}
+
+	// A renewed claim runs once under the same idempotency key.
+	cuts.afterCapture = nil
+	renewed := claim
+	renewed.Revision = string(onePage.Ref.CutID)
+	if gatewayNativeClaimKey(renewed) != gatewayNativeClaimKey(claim) {
+		t.Fatalf("claims %+v and %+v do not share a key", claim, renewed)
+	}
+	for _, name := range []string{"renewed", "replayed"} {
+		if body, err := admission.Invoke(action, renewed); err != nil || string(body) != `{"native":"page:"}` || factory.pairings.Load() != 1 {
+			t.Fatalf("%s claim = %s, %v; native calls=%d", name, body, err, factory.pairings.Load())
+		}
 	}
 }
 
