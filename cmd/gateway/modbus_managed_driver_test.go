@@ -28,6 +28,7 @@ import (
 type h08Peer struct {
 	address  string
 	image    []uint16
+	units    map[byte][]uint16 // when set, the chain of each unit instead of image; under mu
 	accepted atomic.Int32
 	writes   atomic.Int32
 	mu       sync.Mutex
@@ -116,9 +117,13 @@ func (p *h08Peer) serve(conn net.Conn) {
 		}
 		p.mu.Lock()
 		copy(p.last[:], request[6:])
+		image := p.image
+		if p.units != nil {
+			image = p.units[request[6]]
+		}
 		p.mu.Unlock()
 		offset, count := int(binary.BigEndian.Uint16(request[8:10]))-40000, int(binary.BigEndian.Uint16(request[10:12]))
-		if offset < 0 || count == 0 || offset+count > len(p.image) {
+		if offset < 0 || count == 0 || offset+count > len(image) {
 			// The standard exception answer for an address outside the map.
 			if _, err := conn.Write([]byte{request[0], request[1], 0, 0, 0, 3, request[6], request[7] | 0x80, 2}); err != nil {
 				return
@@ -129,7 +134,7 @@ func (p *h08Peer) serve(conn net.Conn) {
 		copy(response[:8], request[:8])
 		binary.BigEndian.PutUint16(response[4:6], uint16(3+2*count))
 		response[8] = byte(2 * count)
-		for index, word := range p.image[offset : offset+count] {
+		for index, word := range image[offset : offset+count] {
 			binary.BigEndian.PutUint16(response[9+2*index:], word)
 		}
 		if _, err := conn.Write(response); err != nil {

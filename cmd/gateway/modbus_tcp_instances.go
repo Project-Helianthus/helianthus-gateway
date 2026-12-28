@@ -106,7 +106,7 @@ func modbusTCPHostInstances(cfg ebusgateway.ModbusTCPConfig) ([]gatewayHostInsta
 		family := modbusTCPFamily(entry.Family)
 		id, ok := modbusTCPDriverID(family, entry.Label)
 		normalized, endpointErr := normalizeModbusTCPEndpoint(entry.Endpoint)
-		if !ok || endpointErr != nil || !validModbusTCPEntryBounds(family, entry) {
+		if !ok || endpointErr != nil || !validModbusTCPEntryBounds(entry) {
 			return nil, errModbusTCPInstanceSet
 		}
 		if labels[entry.Label] || endpoints[normalized] || ids[id] {
@@ -129,11 +129,11 @@ func modbusTCPHostInstances(cfg ebusgateway.ModbusTCPConfig) ([]gatewayHostInsta
 
 // validModbusTCPEntryBounds rechecks the resolved bounds of one entry so a
 // programmatic configuration cannot bypass the document validation.
-func validModbusTCPEntryBounds(family modbusTCPFamily, entry ebusgateway.ModbusTCPEndpointConfig) bool {
+func validModbusTCPEntryBounds(entry ebusgateway.ModbusTCPEndpointConfig) bool {
 	if entry.DialTimeout < minModbusTCPDialTimeout || entry.DialTimeout > maxModbusTCPDialTimeout {
 		return false
 	}
-	if !validModbusTCPUnits(family, entry.Units) {
+	if !validModbusTCPUnits(entry.Units) {
 		return false
 	}
 	return validModbusTCPPacing(entry.Pacing)
