@@ -539,6 +539,69 @@ func TestPortalClaimWaiterDoesNotTakeTheResultOfARenewedClaim(t *testing.T) {
 	})
 }
 
+// A publication can supersede a replay while it waits on the call in flight. The
+// replay is then stale, and the claim that started the call still gets its
+// outcome. A replay whose cut is still the newest gets that outcome as well.
+func TestPortalClaimReplayIsStaleWhenAPublicationArrivesDuringItsWait(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		published bool
+	}{{"current", false}, {"superseded", true}} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				newest, executed, checks := "A", 0, 0
+				current := func() error {
+					checks++
+					if newest != "A" {
+						return catalogv1.ErrStale
+					}
+					return nil
+				}
+				type result struct {
+					body json.RawMessage
+					err  error
+				}
+				memory, release := &gatewayNativeCallMemory{}, make(chan struct{})
+				original, replayed := make(chan result, 1), make(chan result, 1)
+				claim := func(got chan<- result) {
+					body, err := memory.once("key", current, func(dispatch func()) (json.RawMessage, error) {
+						dispatch()
+						executed++
+						<-release
+						return json.RawMessage(`"done"`), nil
+					})
+					got <- result{body, err}
+				}
+				go claim(original)
+				synctest.Wait()
+				go claim(replayed)
+				synctest.Wait()
+				// The replay passed its check and waits on the call in flight.
+				if checks != 1 || len(original) != 0 || len(replayed) != 0 {
+					t.Errorf("before the publication: checks=%d original=%d replayed=%d", checks, len(original), len(replayed))
+				}
+				if test.published {
+					newest = "B"
+				}
+				close(release)
+				if got := <-original; got.err != nil || string(got.body) != `"done"` {
+					t.Errorf("original claim = %s, %v", got.body, got.err)
+				}
+				got := <-replayed
+				if test.published && (!errors.Is(got.err, catalogv1.ErrStale) || got.body != nil) {
+					t.Errorf("superseded replay = %s, %v", got.body, got.err)
+				}
+				if !test.published && (got.err != nil || string(got.body) != `"done"`) {
+					t.Errorf("current replay = %s, %v", got.body, got.err)
+				}
+				if executed != 1 {
+					t.Errorf("executions=%d", executed)
+				}
+			})
+		})
+	}
+}
+
 // portalNewestCut is a cut source whose newest cut the test selects. A test can
 // replace that cut before one chosen capture, act after a capture has its cut,
 // and drop the cut from retention.

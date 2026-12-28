@@ -589,7 +589,8 @@ type gatewayNativeCall struct {
 // immediately before the native call. Without it the key stays free, and a claim
 // that waited on the refused one runs its own fn. The execution that a claim
 // finds can belong to a renewed claim on a newer cut, so current checks the
-// claim after each such lookup, before it can take the result.
+// claim after each such lookup, and again after the wait, before it takes the
+// result. The claim that ran fn gets its outcome without that check.
 func (m *gatewayNativeCallMemory) once(key string, current func() error, fn func(dispatch func()) (json.RawMessage, error)) (json.RawMessage, error) {
 	if m == nil {
 		return fn(func() {})
@@ -607,6 +608,10 @@ func (m *gatewayNativeCallMemory) once(key string, current func() error, fn func
 			<-call.wait
 			if !call.dispatched {
 				continue
+			}
+			// A publication can arrive during the wait.
+			if err := current(); err != nil {
+				return nil, err
 			}
 			return append(json.RawMessage(nil), call.body...), call.err
 		}
