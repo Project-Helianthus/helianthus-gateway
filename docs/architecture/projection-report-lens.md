@@ -27,11 +27,33 @@ The host evaluates the lens over the whole-host cut, the same scope that
 `semantic_lens` and `semantic_v1_lens_get` serve regardless of which assets the
 read names. The cut must hold the exact revision of the reported snapshot.
 Resources of one asset are therefore reached through the relations of another,
-such as two charging stations through their common feeder. The host enters
-the lens at the current resource of the asset that is the subject of the most
-facts and services, and follows it in both directions. The catalog names the
-dimension that holds the subject of a fact. Qualifiers such as presets can
-also name resources. The lower resource identifier breaks ties in the count.
+such as two charging stations through their common feeder.
+
+## Where the lens is entered
+
+The host enters the lens at one current resource of the asset and follows it in
+both directions. A lens always holds its entry, so the entry must be a resource
+that the report can cite. The host counts for each current resource what the
+report accounts for and the lens holds there:
+
+| Report | Counted |
+| --- | --- |
+| Snapshot read | Every fact of the snapshot, and every service with a capability |
+| Typed current read | The facts that the dispositions of the report name as source keys. This report accounts for no services |
+
+- A fact, service or capability counts only when the catalog lists its
+  definition as a member of a plane of the lens. The connection status of a
+  charging connector is on the diagnostic plane. It counts for `lens.thermal`,
+  which reads that plane, and not for `lens.energy_flow`.
+- The subject of a fact is the resource in the dimension that the catalog names
+  for it. Qualifiers such as presets can also name resources and do not count.
+- A withdrawn service or capability does not count, because the lens does not
+  hold it. An unavailable one does.
+- An expired fact counts, because the lens holds it with its evaluation.
+
+The resource with the highest count is the entry, and the lower resource
+identifier breaks ties. No relation is added to reach a resource. A resource
+that no relation connects to the entry is not cited.
 
 ## What the report states
 
@@ -47,6 +69,10 @@ also name resources. The lower resource identifier breaks ties in the count.
 - Outcome, loss and reason do not depend on the lens. Availability in a
   snapshot report comes from the evaluation served beside it, because the lens
   is evaluated at the instant of the cut.
+- The outcome of a typed current read states how faithfully the fact is mapped,
+  not whether it is available. An expired fact can be `exact` there, while the
+  `evaluation` beside the report states that it is unavailable. The snapshot
+  report withholds the same fact. Both cite its resource.
 
 ## Reads without a lens
 
@@ -55,7 +81,9 @@ also name resources. The lower resource identifier breaks ties in the count.
 - the asset belongs to the older publication hub, which serves no lens;
 - the groups of the snapshot have no common lens, or only the equipment group
   is published;
-- no current resource of the asset is the subject of a fact or a service;
+- the lens holds nothing that the report accounts for at a current resource of
+  the asset: it publishes nothing on the planes of the lens, or a typed current
+  read finds only services;
 - the cut lists the asset as ungraphed;
 - the whole-host cut leaves out the asset or cannot be read;
 - the whole-host cut identifier changes between the captures that surround a
