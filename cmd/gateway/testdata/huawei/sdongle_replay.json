@@ -119,6 +119,22 @@
           "backoff_floor_s": 60,
           "backoff_ceiling_s": 60
         }
+      },
+      {
+        "label": "yard",
+        "family": "huawei.sdongle",
+        "endpoint": "tcp://yard.example.invalid:502",
+        "dial_timeout": "1s",
+        "units": [
+          1
+        ],
+        "pacing": {
+          "gap_ms": 200,
+          "settle_ms": 1000,
+          "cycle_s": 60,
+          "backoff_floor_s": 60,
+          "backoff_ceiling_s": 60
+        }
       }
     ]
   },
@@ -129,7 +145,8 @@
     "sibling": "modbus.huawei.sdongle.sibling",
     "recovery": "modbus.huawei.sdongle.recovery",
     "attic": "modbus.huawei.sdongle.attic",
-    "offline": "modbus.huawei.sdongle.offline"
+    "offline": "modbus.huawei.sdongle.offline",
+    "yard": "modbus.huawei.sdongle.yard"
   },
   "family": "huawei.sdongle",
   "source_protocol": "modbus.huawei",
