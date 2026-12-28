@@ -9,11 +9,10 @@ Helianthus 1.0.
 
 ## Current source contract
 
-The source anchors are the public
-[Portal handler](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/portal/handler.go),
-[Explorer](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/portal/explorer.go),
-and [handler tests](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/portal/handler_test.go).
-The inventory below describes those sources, not a privacy guarantee.
+The [Portal handler](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/portal/handler.go)
+reads the shared graph and the hosted drivers' readable instance members.
+The [installation tests](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/portal/installation_test.go)
+exercise that source through the Portal tools.
 
 `handleIssueExport` calls `buildIssueDraft`, then emits the following envelope.
 `IssueDraft` itself contains only `title`, `markdown`, and `evidence`.
@@ -39,28 +38,37 @@ alone therefore leaves a second copy to inspect.
 | `evidence.timeline` | Up to twenty buffered events if the buffer exists; each has `at`, `type`, `layer`, `correlation_id`, `payload`, `provenance` |
 | `timeline[].provenance` | `source`, `dropped`, `interval_ms` |
 | `evidence.provenance` | Derived from those same events: `correlation_id`, `layer`, `at`, `source`, `dropped`, `interval_ms`, `decode_path`, `payload_keys`, `confidence` |
-| `evidence.registry_devices` | Callback result if present; device fields are `address`, optional `addresses`, `manufacturer`, `device_id`, optional `display_name`, optional `role`, optional `serial_number`, `software_version`, `hardware_version`, optional `planes`; plane fields are `name`, optional `methods` |
+| `evidence.registry_devices` | Included when the installation read succeeds. Hosted `query.devices` rows include their `driver` and `instance` and omit `projections`. Shared graph resource rows contain `asset_id`, `resource_id`, and `kind`. |
 
-`buildSnapshotPayload` adds `captured_at`; optional `registry` and `projection`
-objects each contain `count` and `items`; `semantic` contains a
-`SemanticSnapshot`; `timeline` and `provenance` each contain `count` and `items`
-when the timeline buffer exists. These nested copies need the same selection
-rules. Semantic snapshots include optional adapter and radio-device details,
-names, configuration, and timestamps; they are not inherently public-safe.
+`buildSnapshotPayload` adds `captured_at`. Each of `registry` and `projection`
+contains `count` and `items`. The `semantic.resources` map holds graph facts
+keyed by resource or asset, fact name and dimensions, and candidate. The
+`semantic.members` map holds driver documents keyed by driver instance and
+member name. Unreadable members carry `read_status` and omitted assets are
+listed under `semantic.not_included`. Outdoor and flow temperatures come from
+graph facts. Driver documents can include adapter telemetry and configuration.
+The `timeline` and `provenance` objects each contain `count` and `items` when
+the timeline buffer exists. The nested copies need the same public selection
+review.
 
-`snapshotStreamEvents` currently builds composite summaries. Its payload keys
-are `registry.device_count`, `semantic.zones_count`, `semantic.has_dhw`,
-`semantic.captured_utc`, `semantic.has_energy`, `semantic.energy_series`,
-`projection.device_count`, and `projection.projection_count`, according to
-available callbacks. Missing callbacks omit their section. Availability is not
-freshness. `toProvenanceRecord` sorts payload keys, constructs a decode path from
-the stream source/layer and Portal stages, and sets `confidence` to a fixed 0.7.
-This is Portal derivation metadata, not a measured protocol confidence or a
-source/receipt/evaluation chain.
+`snapshotStreamEvents` emits a composite summary with the requested layers.
+The registry layer has `device_count`, counting device and graph resource
+rows. The semantic layer has `resource_count`, `value_count`, and
+`member_count`, counting graph resources, graph fact candidates, and driver
+documents respectively. The projection layer has `device_count` and
+`projection_count`, counting projection rows and their planes.
+`toProvenanceRecord` sorts payload keys, derives a decode path from the stream
+source, layer, and Portal stages, and sets `confidence` to a fixed 0.7. This
+value describes a Portal derivation.
 
-Export gathers existing state; it does not invoke snapshot capture or Explorer
-scans. Separate callback reads and collection clocks do not establish an atomic
-snapshot. The present count limits do not bound payload bytes or text lengths.
+Search and stream capture read graph facts and native attributes. The
+peer-list attribute reports the driver's observed peer state. The driver's
+lifecycle and transport events handle peer node registration and pending
+source declarations.
+
+Export reads the installation and collects stored snapshots and buffered
+events. Collection clocks do not establish a common observation time. The
+present count limits do not bound payload bytes or text lengths.
 `TestIssueDraftAndExportEndpoints` checks successful draft/export responses,
 draft context/evidence, format discriminator, and a nonempty filename hint. It
 does not verify redaction, freshness, failure isolation, or lineage.
@@ -96,7 +104,7 @@ produce no public artifact. These bounds are proposed, not current limits.
 | `evidence.snapshots[].id`, timeline/provenance `correlation_id` | Bundle-local opaque aliases, consistently remapped where a relationship is known | Do not export original identifiers, time-derived identifiers, source hashes or stable cross-export fingerprints; aliases prove neither identity nor continuity |
 | Snapshot `label` | Generic reviewed label, or omit | Withhold original free text |
 | Snapshot `payload.registry`, `payload.projection`, and `registry_devices` | No native item arrays in the initial public allowlist | Withhold device fields, addresses, software/hardware fingerprints, plane/method inventories, graph IDs, paths and topology. Family-level context may be written in reviewed Markdown; omission does not mean zero devices |
-| Snapshot `payload.semantic` | None initially; summarize only allowlisted existing stream diagnostics below | Withhold full semantic snapshots, measurements, schedules, names, configuration, adapter/radio identity and telemetry. New semantic fields require explicit review; no recursive pass-through |
+| Snapshot `payload.semantic` | None initially. Summarize only allowlisted stream diagnostics below. | Withhold graph fact values and driver documents, including measurements, schedules, names, configuration, and adapter identity and telemetry. |
 | Timeline `type`, `layer` | Reviewed known category literals such as `snapshot`, `composite` | Unknown or free-form categories withheld; preserve uncertainty in Markdown |
 | Timeline `payload` | Only the exact summary paths listed below, when safe for the case | All other keys/values withheld, including nested copies and absolute times; count values can reveal installation structure and may also be withheld |
 | Timeline `provenance.source`; provenance `source`, `decode_path` | Reviewed category/stage literals only, e.g. `poll:composite`, `gateway.portal.stream` | Withhold unknown/free-form paths or sources, never turn a coordinate into a source label |
@@ -107,13 +115,11 @@ produce no public artifact. These bounds are proposed, not current limits.
 | Explorer `raw_hex`, `raw_len`, `default_float`, `groups`, `results`; ScanID `chunks`, `serial`, `target`, `source` | None | Withhold raw responses, derived native values, bus coordinates and identity-bearing results; even partial chunks or digests may fingerprint a device |
 | Errors, unknown extension keys, logs, sessions | Reviewed generic failure category in Markdown only | Withhold raw error strings, request parameters, session state, arbitrary logs and unreviewed fields; no recursive export of local state |
 
-The initial semantic diagnostic allowlist is exactly the existing composite
-stream's `semantic.zones_count`, `semantic.has_dhw`, `semantic.has_energy`, and
-`semantic.energy_series`. Optional structural diagnostics are
+The proposed semantic diagnostic allowlist is `semantic.resource_count`,
+`semantic.value_count`, and `semantic.member_count`. Optional structural diagnostics are
 `registry.device_count`, `projection.device_count`, and
-`projection.projection_count`. Preserve their existing meaning and type; for
-example, `energy_series` currently expresses energy-object presence, not a
-complete or validated series. Only existing observations may be selected. A
+`projection.projection_count`. Preserve their existing meanings and types.
+Only existing observations may be selected. A
 missing value stays unknown, never zero or false. No measurement or protocol
 decoding is inferred here. Further protocol facts require the public native
 owner's contract first; Portal does not supply one.
@@ -126,7 +132,7 @@ evidence. Record collection outcome separately from freshness and disclosure.
 Outcomes are collected, failed, unavailable, or unknown; freshness is fresh,
 stale, or unknown; disclosure is included, partial, or withheld. These are
 proposed narrative terms, not new JSON enum fields. An empty current array or
-absent callback does not by itself establish any of them. Freshness needs an
+omitted evidence field does not by itself establish any of them. Freshness needs an
 owner-provided criterion, trustworthy observation and a disclosed reference
 instant for that evaluation; otherwise write unknown. Since this public
 selection withholds all absolute times, freshness must be unknown throughout
@@ -187,10 +193,10 @@ contains private native evidence, a digest, or a capture time.
 {
   "format_version": "helianthus-issue-bundle/v1",
   "title": "Mixed component observations",
-  "markdown": "Synthetic. Timeline artifact-a: collected/unknown/partial. Snapshot artifact-b: collected/unknown/partial. Freshness unknown for both because the evaluation reference instant is withheld_time, even if a producer classified them differently locally. Source, receipt and evaluation links unknown: lineage_unknown. Registry: unknown/unknown/withheld. Absolute times withheld_time; snapshot payload unsafe_raw_evidence. Proven: retained summary reports energy-object presence. Hypothesis: components may have diverged. Unknown: native values, qualification and admission. This selection cannot prove wire behavior.",
+  "markdown": "Synthetic. Timeline artifact-a: collected/unknown/partial. Snapshot artifact-b: collected/unknown/partial. Freshness unknown for both because the evaluation reference instant is withheld_time. Source, receipt and evaluation links unknown: lineage_unknown. Registry: unknown/unknown/withheld. Absolute times withheld_time. Snapshot payload unsafe_raw_evidence. Proven: the stream summary counted two graph fact candidates. Hypothesis: components may have diverged. Unknown: native values, qualification and admission.",
   "evidence": {
     "snapshots": [{"id": "artifact-b", "payload": {}}],
-    "timeline": [{"type": "snapshot", "layer": "composite", "correlation_id": "artifact-a", "payload": {"semantic": {"has_energy": true, "energy_series": true}}, "provenance": {"source": "poll:composite", "dropped": 0, "interval_ms": 1000}}],
+    "timeline": [{"type": "snapshot", "layer": "composite", "correlation_id": "artifact-a", "payload": {"semantic": {"value_count": 2}}, "provenance": {"source": "poll:composite", "dropped": 0, "interval_ms": 1000}}],
     "provenance": [{"correlation_id": "artifact-a", "layer": "composite", "source": "poll:composite", "dropped": 0, "interval_ms": 1000, "decode_path": ["source:poll:composite", "layer:composite", "gateway.portal.stream", "gateway.portal.timeline"], "payload_keys": ["semantic"]}]
   },
   "filename_hint": "mixed-component-observations.json"
@@ -210,17 +216,16 @@ observed.
 {
   "format_version": "helianthus-issue-bundle/v1",
   "title": "Partial investigation",
-  "markdown": "Synthetic. Registry: failed/unknown/withheld, collection_failed; raw error withheld. Timeline artifact-a: collected/unknown/partial. Snapshots: unknown/unknown/withheld, not_collected in this scenario. Provenance: collected/unknown/withheld, unreviewed_field. Source, receipt, evaluation unknown: lineage_unknown. Times withheld_time. Proven: the retained summary reports presence only. Unknown: registry contents and freshness. Registry failure does not invalidate the independent retained timeline observation or qualify a device.",
+  "markdown": "Synthetic. Registry: failed/unknown/withheld, collection_failed. Raw error withheld. Timeline artifact-a: collected/unknown/partial. Snapshots: unknown/unknown/withheld, not_collected in this scenario. Provenance: collected/unknown/withheld, unreviewed_field. Source, receipt, evaluation unknown: lineage_unknown. Times withheld_time. Proven: the retained stream summary counted one device or graph resource row. Unknown: registry contents and freshness.",
   "evidence": {
-    "timeline": [{"type": "snapshot", "layer": "composite", "correlation_id": "artifact-a", "payload": {"semantic": {"has_dhw": true}}, "provenance": {"source": "poll:composite", "dropped": 1, "interval_ms": 1000}}]
+    "timeline": [{"type": "snapshot", "layer": "composite", "correlation_id": "artifact-a", "payload": {"registry": {"device_count": 1}}, "provenance": {"source": "poll:composite", "dropped": 1, "interval_ms": 1000}}]
   },
   "filename_hint": "partial-investigation.json"
 }
 ```
 
-The drop count limits continuity. The current registry callback returns a slice,
-not a structured error; this synthetic failure outcome needs future producer
-evidence and must not be inferred from an absent or empty `registry_devices`.
+The drop count limits continuity. Evidence of collection failure is needed to
+distinguish this case from an absent or empty `registry_devices` field.
 
 ### Source replacement without rebinding old evidence
 
@@ -255,20 +260,18 @@ Unavailable and failed scenarios require evidence beyond the current exporter.
 
 ## Local view, review boundaries and remaining evidence
 
-Explorer locally exposes native read results and ScanID identity material;
-`ExplorerRegisterResult`, `ExplorerScanState`, and `ExplorerScanIDResult` are
-not an issue-reporting allowlist. A locally useful raw view must not become a
-public attachment by default. Preserve native evidence at its driver/native
+Explorer locally exposes native read results and ScanID identity material.
+Public attachments require review of those fields. Preserve native evidence at its driver/native
 owner; withholding it from the public selection does not delete, rewrite or
 replace that evidence with a semantic summary. This page defines no protocol
 decoding facts and no eeBUS driver output binding.
 
 Manual source review covers envelope and nested inventory against
 `handleIssueExport`, `buildIssueDraft`, `collectIssueEvidence`,
-`buildSnapshotPayload`, the serialized structs and Explorer result types. The
+`buildSnapshotPayload` and the serialized structs. The
 selection table and four cases are proposals reviewed against those limits:
-mixed components have no disclosed freshness reference; component failure has no
-structured callback outcome; replacement has no generation lineage; unavailable
+mixed components have no disclosed freshness reference; collection failures can
+omit evidence; replacement has no generation lineage; unavailable
 evidence has no authoritative reason field. Opaque aliases, allowlisting,
 redaction of both evidence copies, byte limits and omission narratives all need
 future implementation and executable compatibility/privacy tests. No current

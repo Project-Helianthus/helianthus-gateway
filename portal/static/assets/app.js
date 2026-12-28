@@ -1929,7 +1929,9 @@ class PortalShell extends HTMLElement {
       // Target-selection paths publish PENDING synchronously and complete their
       // own ordered cleanup/probe sequence. Suppress only that same synchronous
       // activation; a later nav re-entry is a bounded retry for a stalled probe.
-      if (!this._vaillantB503QualificationStarting && typeof this.refreshVaillantB503Capability === "function") {
+      if (this._targetListUnavailable) {
+        void this._readDriverDevices().catch(() => {});
+      } else if (!this._vaillantB503QualificationStarting && typeof this.refreshVaillantB503Capability === "function") {
         this.refreshVaillantB503Capability();
       }
     }
@@ -3355,13 +3357,20 @@ class PortalShell extends HTMLElement {
     const telemetryBody = this.querySelector('[data-role="adapter-telemetry-body"]');
     const statusEl = this.querySelector('[data-role="adapter-refresh-status"]');
     try {
-      let info = null;
+      let keys = [];
       try {
-        info = await this._readNativeAttribute("query.adapter_hardware_info");
+        this._nativeMethodKeys = undefined;
+        await this._nativeMethodKey("query.adapter_hardware_info", undefined, "attribute");
+        keys = this._nativeAttributeKeys.get("query.adapter_hardware_info");
       } catch (err) {
         if (err.message !== NO_HOSTED_DRIVER) throw err;
       }
-      if (!info) {
+      const reads = await Promise.allSettled(keys.map((key) => this._readNativeKey(key)));
+      const records = reads.flatMap((read, i) => read.status === "fulfilled" && read.value
+        ? [{ driver: `${keys[i].namespace}/${keys[i].instance}`, info: read.value }] : []);
+      const failed = reads.find((read) => read.status === "rejected");
+      if (records.length === 0) {
+        if (failed) throw failed.reason;
         if (identityBody) {
           identityBody.innerHTML = `<tr><td colspan="2">Adapter info not available (INFO protocol not supported or adapter not connected).</td></tr>`;
         }
@@ -3373,7 +3382,9 @@ class PortalShell extends HTMLElement {
         }
         return;
       }
-      if (identityBody) {
+      const headings = records.length > 1;
+      const heading = (driver) => headings ? `<tr><th colspan="2">${escapeHtml(driver)}</th></tr>` : "";
+      if (identityBody) identityBody.innerHTML = records.map(({ driver, info }) => {
         const rows = [];
         rows.push(this.adapterRow("Firmware Version", info.firmware_version || "n/a"));
         if (info.firmware_checksum) {
@@ -3412,9 +3423,9 @@ class PortalShell extends HTMLElement {
         if (info.version_response_len != null) {
           rows.push(this.adapterRow("Version Response Length", String(info.version_response_len)));
         }
-        identityBody.innerHTML = rows.join("");
-      }
-      if (telemetryBody) {
+        return heading(driver) + rows.join("");
+      }).join("");
+      if (telemetryBody) telemetryBody.innerHTML = records.map(({ driver, info }) => {
         const rows = [];
         if (info.temperature_c != null) {
           rows.push(this.adapterRow("Temperature", formatTemperature(info.temperature_c)));
@@ -3443,16 +3454,17 @@ class PortalShell extends HTMLElement {
         if (rows.length === 0) {
           rows.push(`<tr><td colspan="2">No telemetry data available yet.</td></tr>`);
         }
-        telemetryBody.innerHTML = rows.join("");
-      }
+        return heading(driver) + rows.join("");
+      }).join("");
       if (statusEl) {
-        const parts = [];
-        if (info.last_identity_query) {
-          parts.push(`identity: ${new Date(info.last_identity_query).toLocaleTimeString()}`);
-        }
-        if (info.last_telemetry_query) {
-          parts.push(`telemetry: ${new Date(info.last_telemetry_query).toLocaleTimeString()}`);
-        }
+        const parts = records.flatMap(({ driver, info }) => {
+          const label = headings ? `${driver} ` : "";
+          const times = [];
+          if (info.last_identity_query) times.push(`${label}identity: ${new Date(info.last_identity_query).toLocaleTimeString()}`);
+          if (info.last_telemetry_query) times.push(`${label}telemetry: ${new Date(info.last_telemetry_query).toLocaleTimeString()}`);
+          return times;
+        });
+        if (failed) parts.push("Some adapter reads failed.");
         statusEl.textContent = `Last refresh: ${new Date().toLocaleTimeString()}${parts.length > 0 ? ` (${parts.join(", ")})` : ""}`;
       }
     } catch (err) {
@@ -3698,6 +3710,7 @@ class PortalShell extends HTMLElement {
       card.setAttribute("aria-label", "Open Vaillant B503 diagnostics");
       card.textContent = "Vaillant B503: errors, service-current, service-history, live-monitor";
       card.addEventListener("click", () => {
+        if (loadGeneration !== (this._projectionLoadGeneration || 0)) return;
         void this.openVaillantB503ProjectionTarget(target_address);
       });
       const grid = gridEl.querySelector?.(".uml-grid");
@@ -5460,18 +5473,27 @@ class PortalShell extends HTMLElement {
   // Reads the device list of every hosted driver that serves one. The drivers
   // are listed again, so that one that started later is found.
   async _readDriverDevices() {
+    const invalidation = this._targetListInvalidation;
     this._nativeMethodKeys = undefined;
     try {
       await this._nativeMethodKey("query.devices", undefined, "attribute");
     } catch (err) {
+      if (err.message !== NO_HOSTED_DRIVER || this._qualifiedTargetKey || this._targetDevices().some((device) => device.driver)) {
+        this._invalidateTargetDeviceList();
+      }
       if (err.message !== NO_HOSTED_DRIVER) throw err;
       return { devices: [], failed: [] };
     }
     const keys = this._nativeAttributeKeys.get("query.devices");
     // The error page sends its calls to one driver instance, so only the
     // devices of that instance are targets there.
-    const checker = this._nativeMethodKeys?.get(TARGET_CHECK_METHOD);
+    const checker = this._nativeHeldKeys.get(TARGET_CHECK_METHOD);
     const reads = await Promise.allSettled(keys.map((key) => this._readNativeKey(key)));
+    const targetListOK = checker && keys.some((key, index) => sameDriverInstance(key, checker)
+      && reads[index].status === "fulfilled" && Array.isArray(reads[index].value));
+    if (!targetListOK && (checker || this._qualifiedTargetKey || this._targetDevices().some((device) => device.driver))) {
+      this._invalidateTargetDeviceList();
+    }
     const served = reads.filter((read) => read.status === "fulfilled");
     if (!served.length) throw reads[0].reason;
     const devices = reads.flatMap((read, index) => (Array.isArray(read.value) ? read.value : [])
@@ -5481,7 +5503,13 @@ class PortalShell extends HTMLElement {
       })));
     const failed = keys.filter((key, index) => reads[index].status === "rejected")
       .map((key) => `${key.namespace}/${key.instance}`);
-    if (checker && this._targetListLeft(checker)) this._replaceTargetDevices(devices);
+    if (targetListOK && this._targetListUnavailable && invalidation === this._targetListInvalidation) {
+      this._targetListUnavailable = false;
+      this.projectionDevices = devices;
+      this._refreshVaillantB503TargetPicker();
+    } else if (targetListOK && this._targetListLeft(checker)) {
+      this._replaceTargetDevices(devices);
+    }
     return { devices, failed };
   }
 
@@ -5499,6 +5527,18 @@ class PortalShell extends HTMLElement {
     this.populateProjectionDeviceOptions();
     this._beginTargetQualification(null, "TARGET_CHANGED");
     void this.loadAllProjectionPlanes();
+  }
+
+  _invalidateTargetDeviceList() {
+    this._targetListUnavailable = true;
+    this._targetReselectionRequired = true;
+    this._targetListInvalidation = (this._targetListInvalidation || 0) + 1;
+    this._qualifiedTargetKey = undefined;
+    this._targetHistoryCache = undefined;
+    this._vaillantB503SessionState = undefined;
+    this._vaillantB503SessionOwned = undefined;
+    this._projectionLoadGeneration = (this._projectionLoadGeneration || 0) + 1;
+    this._beginTargetQualification(null, "TARGET_LIST_UNAVAILABLE");
   }
 
   // Reads every current resource of the shared graph.
@@ -5543,9 +5583,18 @@ class PortalShell extends HTMLElement {
   // that instance or nowhere. A session token is good only at the instance that
   // issued it, so the calls about that session go there instead.
   async _callNativeMethod(local, args, options) {
-    let key = await this._nativeMethodKey(local, options);
+    const targeted = args && "target_address" in args;
+    const invalidation = this._targetListInvalidation;
     const token = this._sessionToken(args, options);
     const session = token ? this._sessionIssuers?.get(token) : undefined;
+    const cleanup = session && args.target_address === session.target &&
+      ((args.action === "disable" && args.issuer_token) || options?.cleanupToken);
+    const needsReselection = () => targeted && !cleanup &&
+      (this._targetReselectionRequired || invalidation !== this._targetListInvalidation);
+    const targetChanged = { errors: [{ message: "Device selection is invalid. Select the target again." }] };
+    if (needsReselection()) return targetChanged;
+    let key = await this._nativeMethodKey(local, options);
+    if (needsReselection()) return targetChanged;
     if (session) {
       if (!sameDriverInstance(key, session.key)) {
         key = this._nativeMethodList?.find((listed) => listed.local === local && sameDriverInstance(listed, session.key));
@@ -5554,14 +5603,14 @@ class PortalShell extends HTMLElement {
         this._nativeMethodKeys = undefined;
         return { errors: [{ message: "The driver that holds this session is not listed." }] };
       }
-    } else if (args && "target_address" in args && this._targetListLeft(key)) {
+    } else if (targeted && this._targetListLeft(key)) {
       // The picker still shows another instance. Nothing is sent; reading the
       // lists again replaces them and drops the selection.
       await this._readDriverDevices().catch(() => {});
       return { errors: [{ message: "Another driver instance serves this page now. Select the target again." }] };
     } else if (options?.qualifiesTarget) {
       this._qualifiedTargetKey = key;
-    } else if (local !== TARGET_CHECK_METHOD && args && "target_address" in args
+    } else if (local !== TARGET_CHECK_METHOD && targeted
       && this._qualifiedTargetKey && !sameDriverInstance(key, this._qualifiedTargetKey)) {
       return { errors: [{ message: "The driver that checked this target is not listed. Select the target again." }] };
     }
@@ -5570,7 +5619,7 @@ class PortalShell extends HTMLElement {
     const { data } = reply;
     if (data?.error) return { errors: [data.error] };
     if (args?.action === "enable" && typeof data?.issuer_token === "string" && data.issuer_token !== "") {
-      (this._sessionIssuers ??= new Map()).set(data.issuer_token, { key, target: args.target_address });
+      (this._sessionIssuers ??= new Map()).set(data.issuer_token, { key, target: args.target_address, invalidation });
     }
     // An ended session no longer draws the reads of its target. Its token
     // still goes to its issuer only.
@@ -5585,9 +5634,11 @@ class PortalShell extends HTMLElement {
   // or the latest open one of its target when it reads that session.
   _sessionToken(args, options) {
     if (args?.issuer_token) return args.issuer_token;
+    if (options?.cleanupToken) return options.cleanupToken;
     if (args?.action !== "read" && !options?.readsSession) return undefined;
     return [...(this._sessionIssuers ?? [])]
-      .findLast(([, session]) => !session.ended && session.target === args.target_address)?.[0];
+      .findLast(([, session]) => !session.ended && session.target === args.target_address &&
+        session.invalidation === this._targetListInvalidation)?.[0];
   }
 
   // Sends one native call. `data` is the JSON result that the method returned and
@@ -5638,13 +5689,16 @@ class PortalShell extends HTMLElement {
 
   // The listed devices that the error page can address.
   _targetDevices() {
+    if (this._targetListUnavailable) return [];
     return (Array.isArray(this.projectionDevices) ? this.projectionDevices : []).filter((device) => device.errorTarget !== false);
   }
 
   _vaillantB503TargetOptions() {
     const devices = this._targetDevices();
     const selected = this._vaillantB503Target();
-    const defaultOption = selected === null ? '<option value="" selected>Configured default</option>' : '<option value="">Configured default</option>';
+    const defaultOption = this._targetReselectionRequired
+      ? '<option value="unselected" disabled selected>Select a target</option><option value="">Configured default</option>'
+      : selected === null ? '<option value="" selected>Configured default</option>' : '<option value="">Configured default</option>';
     const deviceOptions = devices.map((device) => {
       const address = Number(device.address);
       if (!Number.isInteger(address) || address < 0 || address > 255) return "";
@@ -5667,8 +5721,8 @@ class PortalShell extends HTMLElement {
     const hasTargets = this._targetDevices()
       .some((device) => Number.isInteger(Number(device.address)) && Number(device.address) >= 0 && Number(device.address) <= 255);
     picker.innerHTML = this._vaillantB503TargetOptions();
-    picker.disabled = !hasTargets && this._vaillantB503Target() === null;
-    picker.value = this._vaillantB503Target() === null ? "" : String(this._vaillantB503Target());
+    picker.disabled = this._targetReselectionRequired ? this._targetListUnavailable : !hasTargets && this._vaillantB503Target() === null;
+    picker.value = this._targetReselectionRequired ? "unselected" : this._vaillantB503Target() === null ? "" : String(this._vaillantB503Target());
   }
 
   _beginVaillantB503TargetQualification(target) {
@@ -5717,7 +5771,11 @@ class PortalShell extends HTMLElement {
     const raw = select ? String(select.value ?? "").trim() : "";
     const parsed = Number(raw);
     const next = raw !== "" && Number.isInteger(parsed) && parsed >= 0 && parsed <= 255 ? parsed : null;
-    if (next === previous) return;
+    if (this._targetReselectionRequired) {
+      if (this._targetListUnavailable || !select ||
+          (raw !== "" && (next === null || !this._targetDevices().some((device) => Number(device.address) === next)))) return;
+      this._targetReselectionRequired = false;
+    } else if (next === previous) return;
     const qualification = this._beginVaillantB503TargetQualification(next);
     // A target change invalidates every target-bound response before any new
     // request starts. If the old target completed enable concurrently, its
@@ -5738,6 +5796,10 @@ class PortalShell extends HTMLElement {
   }
 
   async openVaillantB503ProjectionTarget(target) {
+    if (this._targetReselectionRequired) {
+      if (!this._targetDevices().some((device) => Number(device.address) === target)) return;
+      this._targetReselectionRequired = false;
+    }
     const previous = this._vaillantB503Target();
     if (target === previous) {
       this.activateSection("section-vaillant-b503");
@@ -5759,6 +5821,7 @@ class PortalShell extends HTMLElement {
   }
 
   async refreshVaillantB503Capability(requestContext) {
+    if (this._targetReselectionRequired) return;
     const body = this.querySelector('[data-role="vaillant-b503-body"]');
     const context = requestContext || this._vaillantB503RequestContext();
 	const active = this._vaillantB503CapabilityInFlight;
@@ -5830,7 +5893,7 @@ class PortalShell extends HTMLElement {
 	}
 
   async _requalifyVaillantB503CapabilityAfterLifecycle(context, refreshSession) {
-	if (!this._isCurrentVaillantB503Context(context)) return false;
+	if (this._targetReselectionRequired || !this._isCurrentVaillantB503Context(context)) return false;
 	// A successful lifecycle operation or observed owner transition can make a
 	// cached AVAILABLE result stale immediately. Publish the conservative state
 	// before awaiting either follow-up query so general tabs and Enable cannot
@@ -5849,7 +5912,8 @@ class PortalShell extends HTMLElement {
     const sanitized = typeof reason === "string" ? reason : "UNKNOWN";
     const hasTargets = this._targetDevices()
       .some((device) => Number.isInteger(Number(device.address)) && Number(device.address) >= 0 && Number(device.address) <= 255);
-    const targetPicker = `<label class="muted-inline">Target <select class="select" data-role="vaillant-b503-target" aria-label="Vaillant B503 target"${hasTargets || this._vaillantB503Target() !== null ? "" : " disabled"}>${this._vaillantB503TargetOptions()}</select></label>`;
+    const pickerDisabled = this._targetReselectionRequired ? this._targetListUnavailable : !hasTargets && this._vaillantB503Target() === null;
+    const targetPicker = `<label class="muted-inline">Target <select class="select" data-role="vaillant-b503-target" aria-label="Vaillant B503 target"${pickerDisabled ? " disabled" : ""}>${this._vaillantB503TargetOptions()}</select></label>`;
 	const liveTabSelected = (this._vaillantB503ActiveTab || "errors") === "live-monitor";
 	const keepRefreshingSessionVisible = sanitized === "UNKNOWN" && liveTabSelected &&
 	  this._vaillantB503SessionState === "Refreshing" && this._vaillantB503SessionOwned === true;
@@ -5892,9 +5956,12 @@ class PortalShell extends HTMLElement {
     } else if (sanitized === "NOT_SUPPORTED") {
 	  if (!keepRefreshingSessionVisible) this._stopVaillantB503LiveMonitorSessionPolling();
       body.innerHTML = `${targetPicker}${keepRefreshingSessionVisible ? this._vaillantB503SessionStripMarkup() : ""}<div class="muted-inline" data-testid="b503-state-not-supported">Support limitation: this device family does not implement B503.</div>`;
-    } else if (sanitized === "PENDING") {
+    } else if (sanitized === "PENDING" || sanitized === "TARGET_LIST_UNAVAILABLE") {
 	  if (!keepRefreshingSessionVisible) this._stopVaillantB503LiveMonitorSessionPolling();
-	  body.innerHTML = `${targetPicker}${keepRefreshingSessionVisible ? this._vaillantB503SessionStripMarkup() : ""}<div class="muted-inline" data-testid="b503-state-pending" role="status" aria-live="polite">Checking B503 support for the selected target. Operations are unavailable until qualification completes.</div>`;
+      const notice = sanitized === "PENDING"
+        ? '<div class="muted-inline" data-testid="b503-state-pending" role="status" aria-live="polite">Checking B503 support for the selected target. Operations are unavailable until qualification completes.</div>'
+        : '<div class="muted-inline" role="status">Select a target to continue. Reopen this page to refresh the list.</div>';
+      body.innerHTML = `${targetPicker}${keepRefreshingSessionVisible ? this._vaillantB503SessionStripMarkup() : ""}${notice}`;
     } else {
 	  if (!keepRefreshingSessionVisible && !keepCurrentOwnerControls) this._stopVaillantB503LiveMonitorSessionPolling();
 	  const retainedLiveMonitor = keepCurrentOwnerControls
@@ -6103,14 +6170,17 @@ class PortalShell extends HTMLElement {
   async invokeVaillantLiveMonitor(action) {
     const status = this.querySelector('[data-role="vaillant-b503-live-status"]');
     const output = this.querySelector('[data-role="vaillant-b503-live-output"]');
+    if (this._targetReselectionRequired) return;
     if (this._vaillantB503CapabilityReason === "PENDING") {
       if (status) status.textContent = "Checking B503 support for the selected target.";
       return;
     }
     const context = this._vaillantB503RequestContext();
     const args = { action: String(action), target_address: context.target };
-    if (action === "disable" && this._vaillantB503LiveToken) {
-      args.issuer_token = this._vaillantB503LiveToken;
+    const heldToken = this._vaillantB503LiveToken;
+    if (action === "disable" && heldToken) {
+      const issuer = this._sessionIssuers?.get(heldToken);
+      if (!issuer || issuer.invalidation === this._targetListInvalidation) args.issuer_token = heldToken;
     }
     // Explicit disable, like nav-away cleanup, owns only the pair submitted
     // with this request. A same-target enable can replace that pair while the
@@ -6241,7 +6311,7 @@ class PortalShell extends HTMLElement {
 	this._vaillantB503QueuedSessionStatusRequest = undefined;
   }
 
-  async _requestVaillantB503SessionStatus(target) {
+  async _requestVaillantB503SessionStatus(target, cleanupToken) {
 	const request = { target, version: (this._vaillantB503SessionStatusRequestVersion || 0) + 1 };
 	this._vaillantB503SessionStatusRequestVersion = request.version;
 	while (this._vaillantB503SessionStatusInFlight) {
@@ -6267,7 +6337,7 @@ class PortalShell extends HTMLElement {
 	Promise.resolve(this._callNativeMethod(
 	  "vaillant_live_monitor_session",
 	  { target_address: request.target },
-	  { signal: controller?.signal, readsSession: true },
+	  { signal: controller?.signal, readsSession: true, cleanupToken },
 	)).then(
 	  (env) => finish({ env }),
 	  (error) => finish({ error }),
@@ -6341,7 +6411,7 @@ class PortalShell extends HTMLElement {
 	  return;
 	}
 	try {
-	  const result = await this._requestVaillantB503SessionStatus(deferred.target);
+	  const result = await this._requestVaillantB503SessionStatus(deferred.target, deferred.token);
 	  // The status read can have started before a component disconnect.  Do not
 	  // turn that late result into a hidden cleanup write; preserve the pair for
 	  // the reconnect path instead.
@@ -6527,7 +6597,7 @@ class PortalShell extends HTMLElement {
 	// observation starts bounded read-only recovery. A same-pair Refreshing
 	// transition may have settled to Active by the time this serialized read
 	// returns, so both states are safe inputs to the captured-token retry.
-	const result = await this._requestVaillantB503SessionStatus(target);
+	const result = await this._requestVaillantB503SessionStatus(target, token);
 	if (!result.current || result.error) return;
 	const session = this._vaillantB503LiveMonitorSessionFromEnvelope(result.env);
 	if (!session || !session.owned || (session.state !== "Refreshing" && session.state !== "Active")) return;
@@ -6570,7 +6640,7 @@ class PortalShell extends HTMLElement {
   }
 
   _vaillantB503HistoryRows(cacheKey) {
-	const cache = this._vaillantB503HistoryCache;
+	const cache = this._targetHistoryCache;
 	if (cache instanceof Map) return cache.get(cacheKey) || [];
 	// Compatibility with a pre-map in-memory value during a live component
 	// upgrade; no epoch-keyed state is retained going forward.
@@ -6578,8 +6648,8 @@ class PortalShell extends HTMLElement {
   }
 
   _storeVaillantB503HistoryRows(cacheKey, rows) {
-	if (!(this._vaillantB503HistoryCache instanceof Map)) this._vaillantB503HistoryCache = new Map();
-	this._vaillantB503HistoryCache.set(cacheKey, rows);
+	if (!(this._targetHistoryCache instanceof Map)) this._targetHistoryCache = new Map();
+	this._targetHistoryCache.set(cacheKey, rows);
   }
 
   _renderVaillantErrorsHistory(body, rows, failure) {
