@@ -68,7 +68,7 @@ function validatePortalCatalog(catalog) {
       catalog.contract !== PORTAL_CATALOG_CONTRACT ||
       !/^[a-f0-9]{64}$/.test(catalog.catalog_revision) || !/^[a-f0-9]{64}$/.test(catalog.catalog_digest) ||
       !Array.isArray(catalog.domains) ||
-      !Array.isArray(catalog.contributions) || catalog.contributions.length > PORTAL_CATALOG_MAX_CONTRIBUTIONS ||
+      !Array.isArray(catalog.contributions) ||
       !Array.isArray(catalog.resources) || catalog.resources.length > PORTAL_CATALOG_MAX_RESOURCES ||
       !Array.isArray(catalog.fields) || catalog.fields.length > PORTAL_CATALOG_MAX_FIELDS ||
       !Array.isArray(catalog.actions) || catalog.actions.length > PORTAL_CATALOG_MAX_ACTIONS ||
@@ -403,6 +403,12 @@ function portalCatalogMetadataSummaries(catalog) {
   ];
 }
 
+// Every instance has a contribution of its own, so the admitted number has no
+// limit; the page lists a window of them.
+function portalContributionWindow(catalog) {
+  return catalogRecordWindow(catalog, "contributions", PORTAL_CATALOG_MAX_CONTRIBUTIONS);
+}
+
 function portalContributionSummaries(contribution) {
   const identity = `${catalogBrief(contribution.driver_id, 96)}/${catalogBrief(contribution.manifest_id, 96)}@${catalogBrief(contribution.manifest_version, 48)}`;
   return [
@@ -709,7 +715,9 @@ function portalCatalogBaseNodeBudget(catalog) {
   nodes += catalog.domains.length * 3; // each domain section, heading and source state
   nodes += catalog.resources.length * 3; // compact resource article, identity and state
   nodes += 2 + portalCatalogMetadataSummaries(catalog).length;
-  nodes += 2 + catalog.contributions.reduce((count, contribution) => count + portalContributionSummaries(contribution).length, 0);
+  const contributions = portalContributionWindow(catalog);
+  nodes += 2 + contributions.records.reduce((count, contribution) => count + portalContributionSummaries(contribution).length, 0);
+  if (contributions.omitted > 0) nodes += 1;
   if (catalog.quarantines.length > 0) nodes += 2 + catalog.quarantines.length;
   if (catalog.resources.length > 0) nodes += 9; // selected detail section, heading/status and two three-node pagers
   return nodes;
@@ -1231,7 +1239,7 @@ function renderPortalGraphView(container, catalog, result, kind, id, portalCatal
 }
 
 function semanticContributionCards(catalog, assets, lensResult) {
-  if (!Array.isArray(catalog.descriptors) || catalog.descriptors.length > PORTAL_CATALOG_MAX_CONTRIBUTIONS) throw new Error("invalid descriptors");
+  if (!Array.isArray(catalog.descriptors)) throw new Error("invalid descriptors");
   const descriptors = new Map();
   for (const descriptor of catalog.descriptors) {
     const key = catalogContributionKey(descriptor);
@@ -2325,9 +2333,11 @@ class PortalShell extends HTMLElement {
     const contributions = append(root, "section", "", "portal-catalog-summary");
     if (!contributions) return false;
     append(contributions, "h3", "Admitted contributions");
-    for (const row of catalog.contributions) {
+    const admitted = portalContributionWindow(catalog);
+    for (const row of admitted.records) {
       for (const summary of portalContributionSummaries(row)) append(contributions, "p", summary);
     }
+    if (admitted.omitted > 0) append(contributions, "p", catalogOmitted(admitted.omitted, "contribution(s)"));
     if (catalog.quarantines.length > 0) {
       const quarantines = append(root, "section", "", "portal-catalog-summary");
       if (!quarantines) return false;

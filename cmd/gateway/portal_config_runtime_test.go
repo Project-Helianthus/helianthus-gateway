@@ -454,7 +454,7 @@ func TestM28CorruptStoreKeepsShellAndWithholdsRecordControlledDrivers(t *testing
 			cfg := useGatewayFlags(t, familyFlagArgs(t, "v104")...)
 			cfg.PortalConfigRoot = root
 			portalRuntime := openGatewayPortalConfigRuntime(cfg)
-			sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), env.guid, nil, portalRuntime)
+			sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), env.guid, portalRuntime)
 			_ = portalRuntime.Close()
 			instances, refused := configuredFieldbusInstances(declaredFieldbusInstances(flag.CommandLine))
 			if len(instances) != 1 || len(refused) != 0 {
@@ -769,7 +769,7 @@ func TestM28PortalDriverSetMatchesManagedComposition(t *testing.T) {
 		if enabled {
 			usePeerFlags(t, peerOnLoopback(t, peerDir(t))...)
 		}
-		sidecars := prepareManagedSidecars(context.Background(), cfg, nil, rctlGUID, nil, nil)
+		sidecars := prepareManagedSidecars(context.Background(), cfg, nil, rctlGUID, nil)
 		composed := []runtimecontrol.DriverID{primaryHeatingDriverID}
 		if !portalConfigHostEnabled(cfg, primaryHeatingDriverID) {
 			t.Fatal("ebus.primary seed must follow its always-enabled descriptor")
@@ -980,7 +980,7 @@ func TestM28RegistrationRefusalKeepsPortalWithholdMarker(t *testing.T) {
 	cfg.PortalConfigRoot = root
 	portalConfig := openGatewayPortalConfigRuntime(cfg)
 	defer func() { _ = portalConfig.Close() }()
-	sidecars := prepareManagedSidecars(context.Background(), cfg, nil, rctlGUID, nil, portalConfig)
+	sidecars := prepareManagedSidecars(context.Background(), cfg, nil, rctlGUID, portalConfig)
 	withheld := sidecars.portalWithheld()
 	if _, ok := withheld[managedGrowattID]; !ok {
 		t.Fatalf("withheld %v; want the refused Growatt registration to keep the Portal marker", withheld)

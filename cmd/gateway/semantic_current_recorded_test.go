@@ -133,7 +133,7 @@ func openRecordedDeviceHost(t *testing.T, flags []string, lines *recordedSerialL
 	if err != nil {
 		t.Fatal(err)
 	}
-	sidecars := prepareManagedSidecars(t.Context(), cfg, newTestSemanticHub(t), rctlGUID, contributions, nil)
+	sidecars := prepareManagedSidecars(t.Context(), cfg, newTestSemanticHub(t), rctlGUID, nil)
 	factories := gatewayDriverFactories()
 	registered := slices.IndexFunc(factories, func(factory driver.Factory) bool {
 		return slices.Contains(factory.Descriptor().Kinds, driver.DriverKind(managedHostKind()))
@@ -194,6 +194,18 @@ type recordedSerialLine struct {
 	pending []byte
 	arrived chan struct{}
 	unknown []string
+	written int
+	sent    [][]byte
+	// holding keeps back the reply of the next request until release.
+	holding bool
+	held    []byte
+}
+
+// requests is the number of frames the driver has sent on the line.
+func (s *recordedSerialLine) requests() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.written
 }
 
 func newRecordedSerialLines(t *testing.T, device recordedDeviceData) *recordedSerialLines {
@@ -335,13 +347,31 @@ func (s *recordedSerialLine) WriteRTU(_ context.Context, frame []byte) (int, err
 	if !known {
 		s.unknown = append(s.unknown, hex.EncodeToString(frame))
 	}
-	s.pending = append(s.pending, reply...)
+	if s.holding {
+		s.holding, s.held = false, reply
+	} else {
+		s.pending = append(s.pending, reply...)
+	}
+	s.written++
+	s.sent = append(s.sent, slices.Clone(frame))
 	s.mu.Unlock()
 	select {
 	case s.arrived <- struct{}{}:
 	default:
 	}
 	return len(frame), nil
+}
+
+// release delivers the reply that was held back.
+func (s *recordedSerialLine) release() {
+	s.mu.Lock()
+	s.pending = append(s.pending, s.held...)
+	s.held = nil
+	s.mu.Unlock()
+	select {
+	case s.arrived <- struct{}{}:
+	default:
+	}
 }
 
 func (s *recordedSerialLine) RTUOffset() time.Duration { return time.Since(s.started) }

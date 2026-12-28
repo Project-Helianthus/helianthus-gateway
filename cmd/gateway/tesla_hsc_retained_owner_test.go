@@ -128,7 +128,7 @@ func TestH08ChargerWithoutConnectionOperandsIsReportedWithTheDriverReason(t *tes
 	if len(refused) != 1 || refused[0].id != managedChargerID || !strings.Contains(refused[0].reason, "serial_path") {
 		t.Fatalf("driver refusal = %+v", refused)
 	}
-	sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), rctlGUID, nil, nil)
+	sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), rctlGUID, nil)
 	charger := (&managedSidecarBindings{sidecars: sidecars}).entry(managedChargerID)
 	if charger == nil || charger.runtime != nil || charger.withheld == nil || !strings.Contains(charger.withheld.Error(), refused[0].reason) || charger.descriptor.Disposition != runtimecontrol.DispositionEnabled {
 		t.Fatalf("charger entry = %+v", charger)

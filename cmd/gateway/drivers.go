@@ -259,6 +259,24 @@ func newRecordedFieldbusFactory(origin time.Time, open func(string) (int, func(c
 	return factory, nil
 }
 
+// driverReplyDeclares reports whether the reply includes the member and whether
+// a factory declares that reply. The declaration needs no started instance or call.
+func driverReplyDeclares(factories []driver.Factory, owner, schema, version, member string) (memberDeclared, replyDeclared bool) {
+	for _, factory := range factories {
+		declarer, ok := factory.(interface {
+			NativeReply(driver.DriverKind, driver.SchemaRef, string) (managed.NativeReply, bool)
+		})
+		if !ok {
+			continue
+		}
+		if reply, declared := declarer.NativeReply(driver.DriverKind(owner), driver.SchemaRef(schema), version); declared {
+			_, found := reply.Member(member)
+			return found, true
+		}
+	}
+	return false, false
+}
+
 // managedHostKind is the driver kind of the records formed from the managed
 // driver options.
 func managedHostKind() string { return string(new(managed.Factory).Descriptor().Kinds[0]) }

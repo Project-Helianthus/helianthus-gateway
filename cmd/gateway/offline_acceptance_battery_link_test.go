@@ -111,7 +111,7 @@ func startBatteryLink(t *testing.T, collide, failReplacement bool) *batteryLinkR
 	flag.CommandLine = fs
 	t.Cleanup(func() { flag.CommandLine = previous })
 	hub := newTestSemanticHub(t)
-	f.sidecars = prepareManagedSidecars(ctx, cfg, hub, rctlGUID, nil, nil)
+	f.sidecars = prepareManagedSidecars(ctx, cfg, hub, rctlGUID, nil)
 	replacementIndex := 9
 	if failReplacement {
 		replacementIndex = 99

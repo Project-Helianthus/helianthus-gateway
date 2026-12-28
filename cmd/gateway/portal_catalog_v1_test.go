@@ -59,9 +59,9 @@ func startPortalTestLease(t *testing.T, contributions *gatewayPortalCatalogContr
 func startPortalTestBaseline(t *testing.T, contributions *gatewayPortalCatalogContributions) []*gatewayPortalContributionLifecycle {
 	t.Helper()
 	return []*gatewayPortalContributionLifecycle{
-		startPortalTestLease(t, contributions, gatewayPortalPVDescriptor()),
-		startPortalTestLease(t, contributions, gatewayPortalStorageDescriptor()),
-		startPortalTestLease(t, contributions, gatewayPortalEVSEDescriptor()),
+		startPortalTestLease(t, contributions, driverPVPage(t)),
+		startPortalTestLease(t, contributions, driverStoragePage(t)),
+		startPortalTestLease(t, contributions, driverEVSEPage(t)),
 	}
 }
 
@@ -70,7 +70,7 @@ func TestPortalCatalogDescriptorsUseAcceptedSemRegMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifests := []contributionv1.Manifest{gatewayPortalPVDescriptor(), gatewayPortalStorageDescriptor(), gatewayPortalEVSEDescriptor()}
+	manifests := []contributionv1.Manifest{driverPVPage(t), driverStoragePage(t), driverEVSEPage(t)}
 	if len(manifests) != 3 {
 		t.Fatalf("descriptor count = %d; want PV, Storage and EVSE", len(manifests))
 	}
@@ -89,7 +89,7 @@ func TestPortalCatalogDescriptorsUseAcceptedSemRegMetadata(t *testing.T) {
 }
 
 func TestPortalCatalogProductionResourcesBindExactSemanticContext(t *testing.T) {
-	for _, descriptor := range []contributionv1.Manifest{gatewayPortalPVDescriptor(), gatewayPortalStorageDescriptor(), gatewayPortalEVSEDescriptor()} {
+	for _, descriptor := range []contributionv1.Manifest{driverPVPage(t), driverStoragePage(t), driverEVSEPage(t)} {
 		t.Run(descriptor.ManifestID, func(t *testing.T) {
 			serviceRef := semanticRef(descriptor.Fields[0].ServiceRef)
 			capabilityRef := semanticRef(descriptor.Fields[0].CapabilityRef)
@@ -135,7 +135,7 @@ func TestPortalCatalogAttributesProductionRuntimeDriversToTheirDescriptors(t *te
 	for _, family := range []struct {
 		descriptor contributionv1.Manifest
 		runtime    string
-	}{{gatewayPortalPVDescriptor(), "pv_sunspec"}, {gatewayPortalStorageDescriptor(), "growatt_storage"}, {gatewayPortalEVSEDescriptor(), "tesla_evse"}} {
+	}{{driverPVPage(t), "pv_sunspec"}, {driverStoragePage(t), "growatt_storage"}, {driverEVSEPage(t), "tesla_evse"}} {
 		t.Run(family.descriptor.ManifestID, func(t *testing.T) {
 			if family.runtime == family.descriptor.Contributor.DriverID {
 				t.Fatalf("runtime driver %q equals the contribution driver", family.runtime)
@@ -156,7 +156,7 @@ func TestPortalCatalogAttributesProductionRuntimeDriversToTheirDescriptors(t *te
 }
 
 func TestAppendPortalSnapshotUsesMatchedCurrentBindingAndEpochScalars(t *testing.T) {
-	descriptor := gatewayPortalPVDescriptor()
+	descriptor := driverPVPage(t)
 	serviceRef := semanticRef(descriptor.Fields[0].ServiceRef)
 	capabilityRef := semanticRef(descriptor.Fields[0].CapabilityRef)
 	const binding = semreg.NativeBindingID("binding:current")
@@ -629,9 +629,9 @@ func TestPortalCatalogSourceLifecycleWithdrawsOwnedGenerations(t *testing.T) {
 func TestPortalCatalogHandlerAdmitsAndWithdrawsDriverGeneration(t *testing.T) {
 	contributions := newPortalFixtureContributions(t)
 	leases := []*gatewayPortalContributionLifecycle{
-		startPortalTestLease(t, contributions, portalFixtureManifest(gatewayPortalPVDescriptor())),
-		startPortalTestLease(t, contributions, portalFixtureManifest(gatewayPortalStorageDescriptor())),
-		startPortalTestLease(t, contributions, portalFixtureManifest(gatewayPortalEVSEDescriptor())),
+		startPortalTestLease(t, contributions, portalFixtureManifest(driverPVPage(t))),
+		startPortalTestLease(t, contributions, portalFixtureManifest(driverStoragePage(t))),
+		startPortalTestLease(t, contributions, portalFixtureManifest(driverEVSEPage(t))),
 	}
 	defer func() {
 		for _, lease := range leases {
@@ -651,7 +651,7 @@ func TestPortalCatalogHandlerAdmitsAndWithdrawsDriverGeneration(t *testing.T) {
 		return res.Body.Bytes()
 	}
 
-	extra := portalFixtureManifest(gatewayPortalPVDescriptor())
+	extra := portalFixtureManifest(driverPVPage(t))
 	extra.ManifestID = "portal.pv.secondary"
 	extra.Contributor.DriverID = "pv.secondary"
 	extra.Groups[0].Label.Key = "portal.pv.secondary.group"
@@ -675,9 +675,9 @@ func TestPortalCatalogHandlerAdmitsAndWithdrawsDriverGeneration(t *testing.T) {
 func TestPortalCatalogHandlerSnapshotsCompleteGenerationDuringReplaceAndWithdraw(t *testing.T) {
 	contributions := newPortalFixtureContributions(t)
 	leases := []*gatewayPortalContributionLifecycle{
-		startPortalTestLease(t, contributions, portalFixtureManifest(gatewayPortalPVDescriptor())),
-		startPortalTestLease(t, contributions, portalFixtureManifest(gatewayPortalStorageDescriptor())),
-		startPortalTestLease(t, contributions, portalFixtureManifest(gatewayPortalEVSEDescriptor())),
+		startPortalTestLease(t, contributions, portalFixtureManifest(driverPVPage(t))),
+		startPortalTestLease(t, contributions, portalFixtureManifest(driverStoragePage(t))),
+		startPortalTestLease(t, contributions, portalFixtureManifest(driverEVSEPage(t))),
 	}
 	defer func() {
 		for _, lease := range leases {
@@ -686,10 +686,10 @@ func TestPortalCatalogHandlerSnapshotsCompleteGenerationDuringReplaceAndWithdraw
 	}()
 	source := newGatewayPortalCatalogSource(contributions)
 	h := newPortalCatalogV1Handler(source)
-	first := portalFixtureManifest(gatewayPortalPVDescriptor())
+	first := portalFixtureManifest(driverPVPage(t))
 	first.Contributor.DriverID, first.ManifestID = "fixture.driver", "portal.fixture.pv"
 	first.Groups[0].Label.Key, first.Views[0].ID, first.Views[0].Label.Key = "portal.fixture.pv.group", "portal.fixture.pv.summary", "portal.fixture.pv.summary"
-	second := portalFixtureManifest(gatewayPortalStorageDescriptor())
+	second := portalFixtureManifest(driverStoragePage(t))
 	second.Contributor.DriverID, second.ManifestID = "fixture.driver", "portal.fixture.storage"
 	second.Groups[0].Label.Key, second.Views[0].ID, second.Views[0].Label.Key = "portal.fixture.storage.group", "portal.fixture.storage.summary", "portal.fixture.storage.summary"
 	request := func() []byte {
@@ -764,7 +764,7 @@ func TestPortalCatalogHandlerSnapshotsCompleteGenerationDuringReplaceAndWithdraw
 
 func TestPortalCatalogHandlerRejectsRegistryChangeDuringCapture(t *testing.T) {
 	contributions := newPortalFixtureContributions(t)
-	manifest := portalFixtureManifest(gatewayPortalPVDescriptor())
+	manifest := portalFixtureManifest(driverPVPage(t))
 	owner := contributionv1.DriverGeneration{DriverID: manifest.Contributor.DriverID, Generation: 1}
 	if err := contributions.PublishGeneration(owner, []contributionv1.Manifest{manifest}); err != nil {
 		t.Fatal(err)
@@ -937,9 +937,9 @@ func TestHostStorageAndChargerValuesReachMCP(t *testing.T) {
 		kind      string
 		want      string
 	}{
-		"storage": {"storage.primary", gatewayPortalStorageDescriptor().Fields[0], "storage.dimension.pack",
+		"storage": {"storage.primary", driverStoragePage(t).Fields[0], "storage.dimension.pack",
 			semreg.Quantity{Number: semreg.Decimal{Coefficient: "75", Exponent10: -2}, Unit: "unit.ratio"}, "resource.battery_pack", "75e-2 unit.ratio good available"},
-		"charger": {managedChargerID, gatewayPortalEVSEDescriptor().Fields[0], "evse.dimension.evse",
+		"charger": {managedChargerID, driverEVSEPage(t).Fields[0], "evse.dimension.evse",
 			semreg.Quantity{Number: semreg.Decimal{Coefficient: "16"}, Unit: "unit.ampere"}, "resource.evse", "16e0 unit.ampere good available"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -980,8 +980,10 @@ func TestHostPhotovoltaicReachesEveryConsumer(t *testing.T) {
 	}
 
 	source := newGatewayPortalCatalogSource(contributions).(*gatewayPortalCatalogSource)
+	// The page of the instance follows its start.
+	m06Wait(t, func() bool { return len(contributions.driverPanels()) == 1 })
 	resources, _, diagnostics, err := source.CaptureDiagnostics(time.Now)
-	if err != nil || len(resources) != 1 || len(diagnostics) != 0 || resources[0].Source.AssetID != asset || resources[0].ContributionDriverID != "pv.primary" {
+	if err != nil || len(resources) != 1 || len(diagnostics) != 0 || resources[0].Source.AssetID != asset || resources[0].ContributionDriverID != string(managedSunSpecID) {
 		t.Fatalf("resources=%d diagnostics=%+v err=%v", len(resources), diagnostics, err)
 	}
 
@@ -1023,7 +1025,7 @@ func portalChargingSource(t *testing.T, bindings *managedSidecarBindings) *gatew
 		t.Fatal(err)
 	}
 	contributions.bindHostTree(bindings.hostTree())
-	publishHostPortalDescriptors(contributions, modbusHostComposition{instances: []gatewayHostInstance{{Enabled: true, statusID: managedChargerID}}})
+	publishRecordedPage(t, contributions, managedChargerID)
 	return newGatewayPortalCatalogSource(contributions).(*gatewayPortalCatalogSource)
 }
 
@@ -1044,7 +1046,7 @@ func TestHostPortalRowComesFromItsOwnInstance(t *testing.T) {
 		if tc.want == 0 {
 			continue
 		}
-		if got := resources[0]; got.Source.AssetID != string(managedInstanceAsset(managedChargerID)) || got.ContributionDriverID != "evse.primary" || got.Source.BindingID == "" || got.Source.DriverGeneration == 0 {
+		if got := resources[0]; got.Source.AssetID != string(managedInstanceAsset(managedChargerID)) || got.ContributionDriverID != string(managedChargerID) || got.Source.BindingID == "" || got.Source.DriverGeneration == 0 {
 			t.Fatalf("%s: resource = %+v driver=%s", name, got.Source, got.ContributionDriverID)
 		}
 	}
@@ -1085,11 +1087,30 @@ func portalAllocationDescriptor(driver, manifest, version string) contributionv1
 	ref := func(id string) contributionv1.DefinitionRef {
 		return contributionv1.DefinitionRef{Pack: pack, ID: id, Version: pack.Version}
 	}
-	descriptor := newGatewayPortalDescriptor(driver, manifest, "connector", "evse.limit.allocated_current", "evse.service.connector", "evse.capability.set_allocated_current", "unit.ampere", pack)
+	descriptor := portalValueDescriptor(driver, manifest, "connector", "evse.limit.allocated_current", "evse.service.connector", "evse.capability.set_allocated_current", "unit.ampere", pack)
 	descriptor.ManifestVersion = version
 	operation, argument, effect := ref("evse.operation.set_allocated_current"), ref("evse.limit.allocated_current"), ref("evse.effect.set_allocated_current")
 	descriptor.Actions = []contributionv1.Action{{ID: "allocate", Group: "connector", Label: contributionv1.Label{Key: manifest + ".allocate", Default: "Allocate"}, OperationRef: &operation, CapabilityRef: ref("evse.capability.set_allocated_current"), ServiceRef: ref("evse.service.connector"), ArgumentRef: &argument, EffectRef: &effect}}
 	return descriptor
+}
+
+// portalValueDescriptor is a page with one value of a published service, for a
+// test that needs a page of its own.
+func portalValueDescriptor(driver, id, group, field, service, capability, unit string, pack contributionv1.PackRef) contributionv1.Manifest {
+	ref := func(id string) contributionv1.DefinitionRef {
+		return contributionv1.DefinitionRef{Pack: pack, ID: id, Version: pack.Version}
+	}
+	return contributionv1.Manifest{Contract: contributionv1.Contract, ManifestID: id, ManifestVersion: "1.0.0", Contributor: contributionv1.Contributor{DriverID: driver, NativeContract: contributionv1.NativeContractRef{Owner: "helianthus", Contract: "portal-catalog", Version: "1.0.0"}}, Requires: contributionv1.Requirements{SemanticKernel: contributionv1.SemanticKernel, Packs: []contributionv1.PackRef{pack}}, Groups: []contributionv1.Group{{ID: group, Label: contributionv1.Label{Key: id + ".group", Default: group}, ResourceContext: group}}, Fields: []contributionv1.Field{{ID: field, Group: group, Label: contributionv1.Label{Key: id + ".field", Default: field}, Ref: ref(field), ServiceRef: ref(service), CapabilityRef: ref(capability), UnitRef: ref(unit)}}, Views: []contributionv1.View{{ID: id + ".summary", Group: group, Label: contributionv1.Label{Key: id + ".summary", Default: "Summary"}, Renderer: "summary", Slot: "lens", FieldIDs: []string{field}, DiagnosticIDs: []string{}}}, Actions: []contributionv1.Action{}, Diagnostics: []contributionv1.Diagnostic{}}
+}
+
+// portalChargerDescriptor is a page with the configured current of one charger.
+func portalChargerDescriptor() contributionv1.Manifest {
+	return portalValueDescriptor("fixture.charger", "portal.fixture.charger", "evse", "evse.limit.configured_current", "evse.service.evse", "evse.capability.read.evse", "unit.ampere", hostEVSEPack)
+}
+
+// portalBatteryDescriptor is a page with the state of charge of one pack.
+func portalBatteryDescriptor() contributionv1.Manifest {
+	return portalValueDescriptor("fixture.battery", "portal.fixture.battery", "pack", "storage.state.soc", "storage.service.pack", "storage.capability.read.pack", "unit.ratio", hostStoragePack)
 }
 
 // portalStaticCapture replays fixed resources to the catalog composer.
@@ -1947,7 +1968,7 @@ func pagePublishChunk(ctx context.Context, session driver.Session, kind semreg.D
 	}
 	batch := semreg.PublicationBatch{BindingUpserts: bindings, IdentityLinkUpserts: links, ResourceUpserts: resources}
 	surfaceAttachComponent(&batch, resources[0], "page-target")
-	surfacePublishCapability(&batch, resources[0].ResourceID, bindings[0].BindingID, gatewayPortalEVSEDescriptor().Fields[0], bindings[0].NativeResource)
+	surfacePublishCapability(&batch, resources[0].ResourceID, bindings[0].BindingID, portalChargerDescriptor().Fields[0], bindings[0].NativeResource)
 	if withSource {
 		batch.SourceUpserts = []semreg.SourceDescriptor{{
 			ProtocolID: "protocol.test", ProfileID: "profile.test", ProfileVersion: "1",
@@ -1994,7 +2015,7 @@ func newOverlapHost(t *testing.T, ids ...runtimecontrol.DriverID) *overlapHost {
 			}
 			defer func() { _ = tx.Abort(ctx) }()
 			var batch semreg.PublicationBatch
-			surfacePublishCapability(&batch, semreg.ResourceID(state.resourceID), "binding:surface", gatewayPortalEVSEDescriptor().Fields[0], surfaceEvidence(fmt.Sprintf("activation %d %s", published, id)))
+			surfacePublishCapability(&batch, semreg.ResourceID(state.resourceID), "binding:surface", driverEVSEPage(t).Fields[0], surfaceEvidence(fmt.Sprintf("activation %d %s", published, id)))
 			batch.ServiceUpserts, batch.CapabilityUpserts[0].Revision = nil, semreg.Uint64(fmt.Sprint(published))
 			if err := tx.Stage(batch); err != nil {
 				return nil, err

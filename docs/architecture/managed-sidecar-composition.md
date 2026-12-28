@@ -452,7 +452,7 @@ composition. Keep the current family-specific decoders and evidence paths.
 | Family | Existing inputs and returned surface | Required managed attachment |
 | --- | --- | --- |
 | SunSpec TCP | [Gateway driver registration](../../cmd/gateway/drivers.go) selects the registry's [Modbus driver](https://github.com/Project-Helianthus/helianthus-modbusreg/blob/main/driver) and passes configured host instances to SemReg. | The registered instance owns the connection, qualification, refresh and cleanup. The SemReg host owns admission, generation fencing and withdrawal. Reads use the driver's native namespace and SemReg publications. |
-| Growatt BMS RS-485 | [Gateway driver registration](../../cmd/gateway/drivers.go) selects the registry's [Modbus driver](https://github.com/Project-Helianthus/helianthus-modbusreg/blob/main/driver) and passes the configured battery instance to SemReg. | The registered instance owns the serial endpoint, the observation and cleanup. The SemReg host owns admission, generation fencing and withdrawal. Reads use the driver's native method `observe-growatt-storage` and SemReg publications. |
+| Growatt BMS RS-485 | [Gateway driver registration](../../cmd/gateway/drivers.go) selects the registry's [Modbus driver](https://github.com/Project-Helianthus/helianthus-modbusreg/blob/main/driver) and passes the configured battery instance to SemReg. | The registered instance owns the serial endpoint, the observation and cleanup. The SemReg host owns admission, generation fencing and withdrawal. The driver reads the battery by itself on its read cycle. Gateway reads use SemReg publications and call no method of the driver for them. |
 | Growatt BMS CAN | [Gateway driver registration](../../cmd/gateway/drivers.go) selects the [CAN Registry factory](https://github.com/Project-Helianthus/helianthus-canbusreg/blob/main/driver/can_factory.go) and passes configured host instances to SemReg. | The registered instance owns receive and cleanup. The SemReg host owns admission, generation fencing and withdrawal. Reads use the driver's native namespace and SemReg publications. |
 | eeBUS | [`startEEBusRuntime`](../../cmd/gateway/eebus_runtime_adapter.go) takes context, `EEBusConfig`, interface resolver and `eebusRuntimeFactory`; returns `*eebusRuntimeAdapter`. The operator variant returns adapter plus `AdminV1`. Native lifecycle is `Start(ctx)` / `Shutdown()`; adapter provides `Snapshot()` and once-only `Shutdown()`. | Construct and start inside managed ownership. Preserve incomplete-pair cleanup in `startEEBusOperatorRuntime`. Use the existing `eebusRuntimeSlot` reader drain/replace shape and command router; fence readers before draining. Its `Shutdown()` has no context, so prove bounded close/join or report unconfirmed close. Do not turn an eeBUS trust or native write decision into a generic lifecycle decision. |
 
@@ -794,29 +794,37 @@ quantity. The instance status names the explicit native losses
 exists, so every role-dependent dimension stays withheld. The existing Growatt
 storage outputs and machine-to-machine root are unchanged and are not reused.
 
-Each running Huawei instance contributes one Portal descriptor,
-`portal.huawei.instance`, under its own managed DriverID through the existing
-contribution registry. The descriptor carries native diagnostics only. Its
-members are fields of the typed native contract
-`helianthus-gateway/huawei-instance-status@2.0.0`, which is the answer of the
-driver method `read-instance-status`: gateway identity class, cycle disposition, child routing (routed unit and
-class), child freshness, child withheld reason and publication refusal, resource
-IDs and categorical losses. The Portal index admits exactly these members, as
-`field` diagnostics of that contract, and refuses every other native member. The
-descriptor declares no semantic field and renders no product resource. The PV
-assets stay SemReg assets, read through the generic semantic snapshot.
+The Portal page of every Modbus instance is the description its driver gives for
+it (`PortalContribution`, by instance key). The gateway holds no page
+description and no member list of its own. It follows the pages the way it
+follows the page of the eBUS driver: the page of an instance is published while
+the instance is running or degraded, withdrawn when it is not, and published
+again with a later Portal generation. The contributor is the instance; where
+instances of two drivers have the same key, each one configured after the first
+contributes under its driver and key together, or under a digest of the two
+where they exceed the length of a contributor identifier. A driver
+that gives no description, or a description that the Portal contract refuses,
+leaves that instance without a page; the gateway logs the instance and the
+reason, and the other pages and the instance itself stay as they are.
 
-The contribution is admitted when the work generation starts and only while its
-publication scope is active. STOP, the manager's withdrawal fence and a failed
-startup's retirement withdraw it through the managed attempt's contribution hook
-before the publication scope closes, so no catalog request sees a descriptor
-whose status and assets are already withdrawn; the semantic fence and native
-close withdraw it again as a no-op. A withdrawal before
-admission closes the lease, so a late start never reopens it. Every work
-generation of an instance uses a strictly later Portal generation, and the
-registry keeps the withdrawn generation fenced. A refused admission fails the
-START like any other startup failure. An instance that a Portal record withholds
-is never started and contributes nothing.
+A photovoltaic, battery or charger page shows one value of the instance's own
+publication, also where several instances name one configured asset. The catalog
+holds one row for each resource context (`inverter`,
+`pack`, `evse`). When several instances show the same one, the row is that of the
+instance configured first, the unsuffixed driver ID of a Modbus family stands
+before that ID with a label, and every other instance is logged with `resource_context_held`. The
+catalog orders its rows by contributor.
+
+A running Huawei instance has the page `portal.huawei.instance`, which carries
+native diagnostics only. Its members are fields of the reply that the driver
+declares for `read-instance-status`: gateway identity class, cycle disposition,
+child routing (routed unit and class), child freshness, child withheld reason and
+publication refusal, resource IDs and categorical losses. The Portal index admits
+a `field` diagnostic when a hosted driver declares that member in the reply of
+the page's native contract, and refuses every other member. No method is called
+for the admission. The page declares no semantic field and renders no product
+resource. The PV assets stay SemReg assets, read through the generic semantic
+snapshot.
 
 `TestH11ComposedHuaweiPathOffline` runs one composed fixture through
 `prepareManagedSidecars` and the managed lifecycle. The fixture has synthetic

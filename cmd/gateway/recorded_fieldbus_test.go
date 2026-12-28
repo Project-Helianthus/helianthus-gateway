@@ -171,7 +171,7 @@ func TestManagedRecordedFieldbusLifecycle(t *testing.T) {
 	previous := flag.CommandLine
 	flag.CommandLine = flags
 	t.Cleanup(func() { flag.CommandLine = previous })
-	sidecars := prepareManagedSidecars(ctx, cfg, newTestSemanticHub(t), rctlGUID, nil, nil)
+	sidecars := prepareManagedSidecars(ctx, cfg, newTestSemanticHub(t), rctlGUID, nil)
 	retired, peer, replacement := newRecordedFieldbusInput(7), newRecordedFieldbusInput(11), newRecordedFieldbusInput(7)
 	sources := &recordedFieldbusSources{
 		inputs: map[string][]*recordedFieldbusInput{"recorded-a": {retired, replacement}, "recorded-b": {peer}},
