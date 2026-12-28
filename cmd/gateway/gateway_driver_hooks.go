@@ -122,7 +122,9 @@ type driverPageDescriber interface {
 // which the instances of the options come before the declared ones.
 // contributor, when set, replaces the contributor the driver names. identities,
 // when set, assigns it at every publication. described is the contributor of the
-// last admissible description, and current that description as published.
+// last admissible description, digest the digest of that description, and
+// current the description as published. generated is the last name the host
+// generated for the page, and unnamed marks a page for which no name was free.
 type driverPage struct {
 	describer driverPageDescriber
 	kind      driver.DriverKind
@@ -134,9 +136,14 @@ type driverPage struct {
 	contributor string
 	identities  *driverPageIdentities
 	described   string
+	digest      string
 	current     contributionv1.Manifest
-	// names holds the contributor of every published manifest.
-	names      map[describedManifest]string
+	generated   string
+	unnamed     bool
+	// names holds the last publication of every manifest.
+	names map[describedManifest]namedManifest
+	// used holds every contributor under which the page was published.
+	used       map[string]bool
 	owner      *contributionv1.DriverGeneration
 	epoch      life.SourceEpoch
 	generation life.DriverGeneration
@@ -144,6 +151,10 @@ type driverPage struct {
 
 // describedManifest is a manifest as its driver names it.
 type describedManifest struct{ contributor, id, version string }
+
+// namedManifest is the contributor of a published manifest and the digest of
+// the manifest as its driver describes it.
+type namedManifest struct{ contributor, digest string }
 
 func describedManifestOf(manifest contributionv1.Manifest) describedManifest {
 	return describedManifest{manifest.Contributor.DriverID, manifest.ManifestID, manifest.ManifestVersion}
@@ -231,6 +242,9 @@ func (opened *gatewayHost) followDriverPages(ctx context.Context, contributions 
 				}
 				page.owner = &owner
 			}
+			if identities.retry() {
+				continue
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -249,23 +263,27 @@ func (opened *gatewayHost) optionInstance(ref life.Ref) bool {
 // publishDriverPage publishes the description of one running instance with the
 // generation of that instance.
 func publishDriverPage(surface gatewayPortalSurface, page *driverPage, published map[string]uint64) (contributionv1.DriverGeneration, error) {
+	page.unnamed = false
 	manifest, err := page.manifest()
 	if err != nil {
 		return contributionv1.DriverGeneration{}, err
 	}
 	if page.identities != nil {
 		// A description that is refused takes no contributor.
-		if _, err := contributionv1.CanonicalDigest(manifest, surface.contributions.index); err != nil {
+		digest, err := contributionv1.CanonicalDigest(manifest, surface.contributions.index)
+		if err != nil {
 			return contributionv1.DriverGeneration{}, err
 		}
-		page.described = manifest.Contributor.DriverID
+		page.described, page.digest = manifest.Contributor.DriverID, digest
 		// One version of a manifest stays under one contributor, whatever its
-		// size, so the registry finds a changed content.
-		name, kept := page.names[describedManifestOf(manifest)]
-		if !kept {
-			name = page.identities.contributor(page, page.described, contributorRoom(manifest))
+		// size, so the registry finds a changed content. Unchanged content moves
+		// to the described name once that has passed to the page.
+		before, kept := page.names[describedManifestOf(manifest)]
+		if kept && (before.digest != digest || !page.identities.available(page.described, page)) {
+			page.contributor = before.contributor
+		} else {
+			page.contributor = page.identities.contributor(page, page.described, contributorRoom(manifest))
 		}
-		page.contributor = name
 	}
 	return page.publish(surface, manifest, published)
 }
@@ -285,9 +303,9 @@ func (p *driverPage) publish(surface gatewayPortalSurface, described contributio
 		return owner, err
 	}
 	if p.names == nil {
-		p.names = map[describedManifest]string{}
+		p.names, p.used = map[describedManifest]namedManifest{}, map[string]bool{}
 	}
-	p.names[describedManifestOf(described)], p.current = id, described
+	p.names[describedManifestOf(described)], p.used[id], p.current = namedManifest{id, p.digest}, true, described
 	return owner, nil
 }
 

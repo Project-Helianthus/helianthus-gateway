@@ -241,6 +241,56 @@ func TestDriverPageIdentityOfFullManifests(t *testing.T) {
 	}
 }
 
+// TestDriverPageIdentityOfFullManifestsAfterARefusal: there are as many valid
+// pages as names of one byte, and one page more that is refused at its first
+// publication. Every valid page gets a name that keeps its manifest admissible,
+// whichever page is refused and whether the page without a name was tried before
+// the refusal or not.
+func TestDriverPageIdentityOfFullManifestsAfterARefusal(t *testing.T) {
+	const described, count = "s", 90
+	index := portalIndex(t)
+	full := fullDocument(t, contributedBy(t, recordedDriverPageDocument(t, managedChargerID), described))
+	for _, refused := range []int{0, 44} {
+		for _, tried := range []bool{false, true} {
+			t.Run(fmt.Sprintf("page %d, last page tried before %t", refused, tried), func(t *testing.T) {
+				followed := map[life.InstanceID]*driverPage{}
+				var pages []*driverPage
+				for rank := range count {
+					page := &driverPage{describer: describedPage{document: full}, kind: firstDriverKind, key: driver.InstanceKey(fmt.Sprintf("page-%d", rank)), rank: rank}
+					followed[page.ref().ID()], pages = page, append(pages, page)
+				}
+				identities := newDriverPageIdentities(followed, index)
+				manifest, err := pages[0].manifest()
+				if err != nil {
+					t.Fatal(err)
+				}
+				room, last := contributorRoom(manifest), pages[count-1]
+				if tried {
+					if name := identities.contributor(last, described, room); encodedLength(name) <= room {
+						t.Fatalf("the last page contributes as %q before the refusal", name)
+					}
+					identities.refused(last)
+				}
+				identities.refused(pages[refused])
+				if !identities.retry() || identities.retry() {
+					t.Error("the page without a name is not tried again exactly once")
+				}
+				names := map[string]bool{}
+				for rank, page := range pages {
+					if rank == refused {
+						continue
+					}
+					name := identities.contributor(page, described, room)
+					if encodedLength(name) > room || names[name] {
+						t.Errorf("%s contributes as %q", page.ref(), name)
+					}
+					names[name] = true
+				}
+			})
+		}
+	}
+}
+
 // identityDriver is an ordinary driver of one kind whose instances each publish
 // a charge counter and describe a page.
 type identityDriver struct {
@@ -712,6 +762,109 @@ func TestHostedPageOfOneVersionKeepsItsContributor(t *testing.T) {
 			}))
 			h.decide(t, 1, life.MethodRestart)
 			m06Wait(t, func() bool { return len(h.contributions.snapshot().Accepted) == 2 })
+		})
+	}
+}
+
+// TestHostedPageRefusedWhileAnotherIsStoppedPassesItsNameOn: the page that
+// inherits the described name was published under a generated one and is stopped
+// at the refusal. It takes the described name at its next start. Changed content
+// of the published version is still refused.
+func TestHostedPageRefusedWhileAnotherIsStoppedPassesItsNameOn(t *testing.T) {
+	south, north := identityPage{firstDriverKind, "south", "shared"}, identityPage{secondDriverKind, "north", "shared"}
+	open := func(t *testing.T) (*identityHost, *pageLog) {
+		logged := capturePageLog(t)
+		h := openIdentityHost(t, south, north)
+		h.drivers[firstDriverKind].describe("south", changedDocument(t, identityDocument(t, 0, "shared"), danglingMember))
+		h.decide(t, 0, life.MethodStop)
+		h.follow(t)
+		h.served(t, map[int]string{1: north.qualifiedName()})
+		h.decide(t, 1, life.MethodStop)
+		h.served(t, nil)
+		h.decide(t, 0, life.MethodStart)
+		m06Wait(t, func() bool { return strings.Contains(logged.String(), "dangling native diagnostic") })
+		return h, logged
+	}
+	t.Run("same content", func(t *testing.T) {
+		h, _ := open(t)
+		h.decide(t, 1, life.MethodStart)
+		h.served(t, map[int]string{1: "shared"})
+		h.decide(t, 1, life.MethodRestart)
+		h.served(t, map[int]string{1: "shared"})
+		h.drivers[firstDriverKind].describe("south", identityDocument(t, 0, "shared"))
+		h.decide(t, 0, life.MethodRestart)
+		h.served(t, map[int]string{0: south.qualifiedName(), 1: "shared"})
+	})
+	t.Run("the refused page returns first", func(t *testing.T) {
+		h, _ := open(t)
+		h.drivers[firstDriverKind].describe("south", identityDocument(t, 0, "shared"))
+		h.decide(t, 0, life.MethodRestart)
+		h.served(t, map[int]string{0: south.qualifiedName()})
+		h.decide(t, 1, life.MethodStart)
+		h.served(t, map[int]string{0: south.qualifiedName(), 1: "shared"})
+	})
+	t.Run("changed content", func(t *testing.T) {
+		h, logged := open(t)
+		changed := changedDocument(t, identityDocument(t, 1, "shared"), func(manifest *contributionv1.Manifest) {
+			manifest.Groups[0].Label.Default += " changed"
+		})
+		h.drivers[secondDriverKind].describe("north", changed)
+		h.decide(t, 1, life.MethodStart)
+		m06Wait(t, func() bool { return strings.Contains(logged.String(), "manifest digest conflicts") })
+		if accepted := h.contributions.snapshot().Accepted; len(accepted) != 0 {
+			t.Fatalf("%d pages are accepted", len(accepted))
+		}
+		h.drivers[secondDriverKind].describe("north", changedDocument(t, changed, func(manifest *contributionv1.Manifest) {
+			manifest.ManifestVersion += "1"
+		}))
+		h.decide(t, 1, life.MethodRestart)
+		m06Wait(t, func() bool { return h.published("shared").Generation != 0 })
+	})
+}
+
+// TestHostedPageWithoutANameIsPublishedAfterARefusal: all short names are held
+// when the last page is first tried. A page that is then refused at its first
+// publication, with the described name or with a generated one, makes room for
+// it without a restart.
+func TestHostedPageWithoutANameIsPublishedAfterARefusal(t *testing.T) {
+	alphabets := shortAlphabets
+	t.Cleanup(func() { shortAlphabets = alphabets })
+	shortAlphabets = slices.Clone(alphabets[:1])
+	shortAlphabets[0].characters, shortAlphabets[0].digits = "ab", 1
+	for _, refused := range []int{0, 1} {
+		t.Run(fmt.Sprintf("page %d", refused), func(t *testing.T) {
+			logged := capturePageLog(t)
+			var pages []identityPage
+			for place := range 4 {
+				pages = append(pages, identityPage{firstDriverKind, fmt.Sprintf("page-%d", place), "s"})
+			}
+			h := openIdentityHost(t, pages...)
+			for place, page := range pages {
+				document := identityDocument(t, place, "s")
+				if place == refused {
+					document = changedDocument(t, document, danglingMember)
+				}
+				h.drivers[page.kind].describe(page.ref().Instance, fullDocument(t, document))
+			}
+			h.decide(t, refused, life.MethodStop)
+			h.follow(t)
+			m06Wait(t, func() bool {
+				return strings.Contains(logged.String(), "manifest exceeds") && len(h.contributions.snapshot().Accepted) == 2
+			})
+			h.decide(t, refused, life.MethodStart)
+			m06Wait(t, func() bool { return len(h.contributions.snapshot().Accepted) == 3 })
+			names := map[int]string{}
+			for _, accepted := range h.contributions.snapshot().Accepted {
+				for place := range pages {
+					if accepted.Manifest.Groups[0].ResourceContext == identityContext(place) {
+						names[place] = accepted.Key.DriverID
+					}
+				}
+			}
+			if slices.Contains(slices.Collect(maps.Keys(names)), refused) || len(names) != 3 {
+				t.Fatalf("the pages are published as %v", names)
+			}
+			h.served(t, names)
 		})
 	}
 }

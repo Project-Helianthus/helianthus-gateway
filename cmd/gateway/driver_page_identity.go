@@ -19,10 +19,12 @@ import (
 // contributor of its description without knowing the other instances, so two
 // pages can name the same one. An assigned contributor belongs to its instance
 // for as long as the host follows the pages: a stop, a failure or a replacement
-// of the instance does not free it for another one. Only a described name whose
-// page is refused before it was ever published passes on.
+// of the instance does not free it for another one. Only a name under which the
+// page was never published passes on.
 type driverPageIdentities struct {
 	owners map[string]*driverPage
+	// freed reports a name that was given up since the last retry.
+	freed bool
 	// pages are all pages in the order of the configuration.
 	pages []*driverPage
 	// keys are the instance keys of all pages. No generated name takes one.
@@ -76,10 +78,14 @@ func newDriverPageIdentities(followed map[life.InstanceID]*driverPage, index *ga
 // instance holds that name. The page then contributes under its whole instance
 // reference, or under a digest of it where the reference is too long or held as
 // well. room is the encoded length the manifest leaves for the name. A name
-// that exceeds it is replaced by a short one.
+// that exceeds it is replaced by a short one. Where every short name is held
+// the page is unnamed, and the registry refuses the returned name for the size
+// of the manifest.
 func (i *driverPageIdentities) contributor(page *driverPage, described string, room int) string {
-	if owner := i.owners[described]; owner == nil || owner == page {
+	page.unnamed = false
+	if i.available(described, page) {
 		i.owners[described] = page
+		i.release(page)
 		return described
 	}
 	name := string(page.ref().ID())
@@ -90,33 +96,79 @@ func (i *driverPageIdentities) contributor(page *driverPage, described string, r
 		name = fmt.Sprintf("host.instance.%x", sha256.Sum256([]byte(name)))
 	}
 	if encodedLength(name) > room {
-		name = i.shortContributor(page, room, name)
+		short, found := i.shortContributor(page, room)
+		if !found {
+			i.release(page)
+			page.unnamed = true
+			return name
+		}
+		name = short
+	}
+	if name != page.generated {
+		i.release(page)
+		page.generated = name
 	}
 	i.owners[name] = page
 	return name
 }
 
-// refused withdraws the claim of a page whose publication failed on a described
-// name it never published. Whether an instance registers every native member it
-// describes is known only then, and the name goes where it would have gone had
-// the refusal been known before the first publication: to the next page of the
-// configuration that describes it. The new owner is returned. A page keeps its
-// own instance key. A page that published before and is not published now is
-// passed over, because it keeps the name of that publication.
+// available reports that page may publish under a name it describes.
+func (i *driverPageIdentities) available(described string, page *driverPage) bool {
+	return i.owners[described] == nil || i.owners[described] == page
+}
+
+// release gives up the generated name of a page that does not use it. A name
+// under which the page was published stays with it.
+func (i *driverPageIdentities) release(page *driverPage) {
+	if name := page.generated; name != "" && name != string(page.key) && !page.used[name] {
+		delete(i.owners, name)
+		page.generated, i.freed = "", true
+	}
+}
+
+// retry has the host handle the unnamed pages again if a name was given up
+// since the last call. It reports whether there are any.
+func (i *driverPageIdentities) retry() bool {
+	again := false
+	for _, page := range i.pages {
+		if i.freed && page.unnamed {
+			page.epoch, page.generation, again = "", 0, true
+		}
+	}
+	i.freed = false
+	return again
+}
+
+// refused withdraws the claims of a page whose publication failed on the names
+// it never published. Whether an instance registers every native member it
+// describes is known only then. A generated name becomes free. A described name
+// goes to the next page of the configuration that describes it, whether or not
+// that page runs, but first to an unnamed one, which has no other name. The new
+// owner is returned. A page keeps its own instance key. An unnamed page has no
+// claim to withdraw and stays a candidate.
 func (i *driverPageIdentities) refused(page *driverPage) *driverPage {
+	if page.unnamed {
+		return nil
+	}
 	name := page.described
 	page.described = ""
-	if name == "" || name == string(page.key) || i.owners[name] != page || slices.Contains(slices.Collect(maps.Values(page.names)), name) {
+	i.release(page)
+	if name == "" || name == string(page.key) || i.owners[name] != page || page.used[name] {
 		return nil
 	}
 	delete(i.owners, name)
+	i.freed = true
+	var heir *driverPage
 	for _, next := range i.pages {
-		if next.described == name && (next.owner != nil || len(next.names) == 0) {
-			i.owners[name] = next
-			return next
+		if next.described == name && (heir == nil || next.unnamed && !heir.unnamed) {
+			heir = next
 		}
 	}
-	return nil
+	if heir != nil {
+		i.owners[name] = heir
+		i.release(heir)
+	}
+	return heir
 }
 
 // held reports that a generated name is not free for page.
@@ -142,10 +194,14 @@ func visibleCharacters() string {
 	return string(characters)
 }
 
-// shortContributor returns the first free number that room holds, counted from
-// the digest of the instance reference. Where every number is held it returns
-// long, which the registry refuses for the size of the manifest.
-func (i *driverPageIdentities) shortContributor(page *driverPage, room int, long string) string {
+// shortContributor returns the generated name the page already has if room
+// holds it, and otherwise the first free number that room holds, counted from
+// the digest of the instance reference. It finds none where every number is
+// held.
+func (i *driverPageIdentities) shortContributor(page *driverPage, room int) (string, bool) {
+	if page.generated != "" && encodedLength(page.generated) <= room {
+		return page.generated, true
+	}
 	digest := sha256.Sum256([]byte(page.ref().ID()))
 	start := binary.BigEndian.Uint64(digest[:])
 	for _, alphabet := range shortAlphabets {
@@ -160,11 +216,11 @@ func (i *driverPageIdentities) shortContributor(page *driverPage, room int, long
 			}
 			slices.Reverse(name)
 			if !i.held(string(name), page) {
-				return string(name)
+				return string(name), true
 			}
 		}
 	}
-	return long
+	return "", false
 }
 
 // encodedLength is the length of a name in the JSON encoding of a manifest.

@@ -128,7 +128,8 @@ every driver:
    instead: a base 36 number of at most 12 digits that fits, counted up from the
    digest of the reference until it is free. If all of these are held, the number
    uses every visible ASCII character that takes one byte in the manifest, with
-   at most 9 digits. A page for which no name is free is not published.
+   at most 9 digits. A page for which no name is free is not published until
+   another page gives one up.
 
 Only `contributor.driver_id` is replaced. The native contract, the manifest ID
 and version and the content stay as described, and the trusted digest covers the
@@ -137,19 +138,24 @@ invalid name or an unsupported contract, is not published and takes no
 contributor. The other pages stay. A native member is not checked when the
 contributors are first assigned, unless its driver declares the reply that holds
 it, because an instance registers its members only when it starts. Publication
-checks every member. If the first publication of a page is refused, a described
-name that it was assigned passes to the next page in the configuration that
-describes it, as if the refusal had been known from the start. If that page is
-already published under a generated name, the host publishes it again under the
-described name. This does not apply to the configured key of the refused page, nor
-to a name that the page has published before.
+checks every member. If the first publication of a page is refused, the page
+gives up the names that it was assigned. A generated name becomes free. A
+described name passes to the next page in the configuration that describes it,
+whether or not that instance runs. A page for which no name was free goes before
+the others. If the next page is already published under a generated name, the host
+publishes it again under the described name. If it was published under a generated
+name and is stopped, it takes the described name at its next start. The host also
+publishes a running page for which no name was free as soon as it can have one.
+None of this applies to the configured key of the refused page, nor to a name
+under which the page was published before.
 
 The host reads all descriptions once before it publishes the first page, and
 again at every publication. A contributor belongs to its instance until the host
 stops following the pages. Once it is published, a stop, a failure or a
 replacement does not pass it to another instance. A manifest ID and version that
 an instance has published under a described name keeps its contributor, also if a
-replacement changes its size. Changed content therefore needs a new manifest
+replacement changes its size. Only unchanged content moves, when the described
+name passes to the instance. Changed content therefore needs a new manifest
 version: the registry refuses it as a digest conflict, or for its size if the
 contributor no longer fits. If a replacement describes a name that it did not describe
 before, the name is assigned at that moment: it is published as described if no
