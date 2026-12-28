@@ -19,7 +19,7 @@ export function graphHarness(bundle = "../src/app.js", globals = {}) {
 // The page of the served bundle, with its graph panel and the GraphQL endpoint
 // that the bootstrap would give it.
 export function servedGraphPage(fetch, endpoint = "/graphql") {
-  const { context, node } = graphHarness("../../static/assets/app.js", { fetch, AbortController, setTimeout, clearTimeout });
+  const { context, node } = graphHarness("../../static/assets/app.js", { fetch, AbortController, TextEncoder, setTimeout, clearTimeout });
   const [nav, view, notice] = [node(), node(), node()];
   const panel = { "semantic-graph-nav": nav, "semantic-graph-view": view, "semantic-graph-notice": notice };
   const shell = vm.runInContext("new PortalShell()", context);
@@ -67,6 +67,39 @@ const cut = () => ({ completeness: "partial", cut_id: digest("cut"), members: [{
   not_included: [{ asset_id: "asset:omitted", reason: "source_unavailable" }] });
 const stationCharger = { asset_id: asset, coherence: "coherent", definition: feeds, from: station, state: "qualified", to: charger };
 const published = { asset_id: asset, availability: "available", binding_id: "binding:surface@fixture", driver_generation: "1", qualification: "qualified", revision: "1", source_epoch_id: "incarnation.fixture.1" };
+const power = "evse.ac.total_active_power";
+const powerKey = () => ({ dimensions: [{ id: "evse.dimension.evse", value: { kind: "text", text: charger } }], fact_id: power, pack_id: pack.id, pack_version: pack.version });
+const evaluated = { candidate_id: "candidate:power", candidate_revision: "1", effective_availability: "available", freshness: "fresh" };
+const evidence = () => [{ access: "public", contract: "fixture.evidence/v1", digest: digest("evidence"), kind: "evidence.synthetic", owner: "fixture.owner", redaction: "none" }];
+const time = { clock_id: "clock.utc", uncertainty_ns: "0", unix_nanoseconds: "1000" }, monotonic = { clock_epoch_id: "epoch:clock", nanoseconds: "1000" };
+const path = { binding_id: published.binding_id, driver_generation: published.driver_generation, source_epoch_id: published.source_epoch_id };
+const powerFact = () => ({
+  aggregation: "aggregate", asset_id: asset,
+  candidates: [{ ...path, candidate_id: evaluated.candidate_id, evidence: evidence(), key: powerKey(),
+    freshness_policy: { fresh_for_ns: "1", max_wall_uncertainty_ns: "0", policy_id: "policy:fixture", retain_for_ns: "2", version: "1.0.0" },
+    origin: { binding_id: path.binding_id, evidence: evidence(), kind: "native_observation", origin_id: "origin:fixture", source_epoch_id: path.source_epoch_id, source_id: "source:fixture" },
+    quality: { assertion: "observed", availability: "available", freshness: "fresh", promotion: "promoted", qualification: "qualified", reasons: [], validity: "good" }, revision: "1",
+    times: { evaluate_monotonic: monotonic, evaluated_at: time, receipt_monotonic: monotonic, received_at: time },
+    value: { kind: "quantity", quantity: { number: { coefficient: "0", exponent10: 0 }, unit: "unit.watt" } } }],
+  conflicts: [], definition: { id: power, pack, version: "1.0.0" }, direction: "non_negative", evaluation: [evaluated], key: powerKey(), revision: "1", subject: charger,
+});
+
+// The admitted portal catalog of one contribution that shows the power of the
+// charger in the energy lens.
+export const servedContribution = () => {
+  const ref = (id) => ({ id, pack, version: "1.0.0" });
+  const identity = { driver_id: "fixture.driver", manifest_id: "portal.fixture", manifest_version: "1.0.0", digest: digest("descriptor") };
+  const field = { id: "power", group: "summary", label: { default: "Power" }, order: 0, ref: ref(power), service_ref: ref("evse.service.evse"), capability_ref: ref("evse.capability.read.evse") };
+  const view = { id: "summary", group: "summary", label: { default: "Readings" }, renderer: "summary", slot: "lens", lens: "lens.energy_flow", field_ids: [field.id], diagnostic_ids: [], order: 0 };
+  return {
+    contributions: [identity], actions: [], fields: [],
+    descriptors: [{ ...identity, descriptor_version: "helianthus.gateway.portal-descriptor/v1", groups: [{ id: "summary", order: 0 }], fields: [field], views: [view], diagnostics: [] }],
+    resources: [{ resource_id: charger, domain: pack.id, service_id: field.service_ref.id, capability_id: field.capability_ref.id, state: "CURRENT",
+      contribution_driver_id: identity.driver_id, contribution_manifest_id: identity.manifest_id, contribution_manifest_version: identity.manifest_version,
+      source: { asset_id: asset, snapshot_id: digest("snapshot"), binding_id: path.binding_id, source_epoch: path.source_epoch_id, driver_generation: path.driver_generation,
+        snapshot: { facts: [] }, evaluation: { facts: [evaluated] }, projection: { dispositions: [{ kind: "fact", item_id: power, outcome: "exact", source_keys: [powerKey()], loss: [] }] }, selections: [] } }],
+  };
+};
 
 export const servedLens = (lens = "lens.energy_flow") => {
   const page = (row) => ({ catalog: digest("catalog"), contract: "helianthus.semantic.lens-result/v1", cut: cut(), entry: { kind: "lens_roots", lens }, lens, ...row });
@@ -75,6 +108,7 @@ export const servedLens = (lens = "lens.energy_flow") => {
     page({ next_page: "pt1.second", relations: [{ ...stationCharger, core_type: "contains", in_plane: true, orientation: "as_core" }], resources: [row(0, station, "resource.charging_station")] }),
     page({
       capabilities: [{ ...published, activation_evidence: [], constraints: [], definition: { id: "evse.capability.read.evse", pack, version: "1.0.0" }, instance_id: "capability:resource:surface:one@fixture", service_instance: service }],
+      facts: [powerFact()],
       resources: [row(1, charger, "resource.evse")],
       services: [{ ...published, definition: { id: "evse.service.evse", pack, version: "1.0.0" }, instance_id: service, resource: charger }],
     }),

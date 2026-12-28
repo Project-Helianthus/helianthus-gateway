@@ -1143,13 +1143,33 @@ function decodeGraphCatalog(catalog) {
   };
 }
 
+function graphFactKey(key) {
+  return graphText(key?.pack_id) && graphText(key.pack_version) && graphText(key.fact_id) && Array.isArray(key.dimensions);
+}
+
+// The page matches a candidate and decides whether its value is shown from these
+// members, so without one a value would read as unknown or withheld. SemReg gives
+// the source path whole or not at all, and omits a value only for these qualities.
+function graphCandidate(candidate) {
+  const { quality, value } = candidate;
+  const path = [candidate.binding_id, candidate.source_epoch_id, candidate.driver_generation];
+  return graphText(candidate.candidate_id) && graphText(candidate.revision) && graphFactKey(candidate.key) &&
+    ["qualification", "promotion", "validity", "availability"].every((member) => graphText(quality?.[member])) &&
+    (path.every(graphText) || path.every((member) => member === undefined)) &&
+    (value === undefined ? ["unsupported", "rejected"].includes(quality.qualification) || quality.availability === "withdrawn" :
+      (value?.[value.kind] ?? null) !== null) &&
+    isPlainRecord(candidate.origin) && isPlainRecord(candidate.times) && graphRows(candidate.evidence, () => true);
+}
+
 // A traversal page carries its cut members beside its rows, a lens page under cut.
 // A traversal page with a cut member would name two cuts and is refused.
-// SemReg omits empty optional lists, so an absent one is valid.
+// SemReg omits empty optional lists, so an absent one is valid. A lens page names
+// the resource of every service and carries the service of every capability.
 function decodeGraphPage(page, field, args) {
   const lens = field === "semantic_lens";
   const cut = lens ? page.cut : page;
   const optional = (value, valid) => value === undefined || graphRows(value, valid);
+  const serviceIDs = new Set(Array.isArray(page.services) ? page.services.map((service) => service?.instance_id) : []);
   const valid = isPlainRecord(cut) && (lens || page.cut === undefined) && graphText(cut.cut_id) && ["complete", "partial"].includes(cut.completeness) &&
     graphRows(cut.members, (member) => graphText(member.asset_id) && graphText(member.snapshot_id)) &&
     optional(cut.not_included, (omitted) => graphText(omitted.asset_id) && graphText(omitted.reason)) &&
@@ -1159,9 +1179,10 @@ function decodeGraphPage(page, field, args) {
       graphText(lens ? row.resource?.resource_id : row.resource_id)) &&
     optional(page.relations, (relation) => graphReference(relation.definition) && graphText(relation.from) && graphText(relation.to) &&
       graphText(relation.state) && graphText(relation.coherence) && (!lens || typeof relation.in_plane === "boolean")) &&
-    optional(page.services, (service) => graphText(service.instance_id) && (service.resource === undefined || graphText(service.resource))) &&
-    optional(page.capabilities, (capability) => graphText(capability.service_instance) && graphText(capability.definition?.id)) &&
-    optional(page.facts, () => true) &&
+    optional(page.services, (service) => graphText(service.instance_id) && graphText(service.resource)) &&
+    optional(page.capabilities, (capability) => serviceIDs.has(capability.service_instance) && graphText(capability.definition?.id)) &&
+    optional(page.facts, (fact) => graphText(fact.subject) && graphFactKey(fact.key) &&
+      graphRows(fact.candidates, graphCandidate) && graphRows(fact.conflicts, () => true)) &&
     optional(page.frontier, (row) => graphText(row.resource_id) && graphText(row.reason)) &&
     (page.entry_status === undefined || graphText(page.entry_status)) && (page.next_page === undefined || graphText(page.next_page));
   if (!valid) throw new Error("invalid graph page");

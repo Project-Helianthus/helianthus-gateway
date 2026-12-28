@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { catalog, charger, digest, graphHarness, relation, servedCatalog, servedGraphPage, servedLens, servedTraversal, station } from "./graph-fixture.mjs";
+import { catalog, charger, digest, graphHarness, relation, servedCatalog, servedContribution, servedGraphPage, servedLens, servedTraversal, station } from "./graph-fixture.mjs";
 
 test("catalog lists installation, lens and plane navigation and renders lens resources in served order", async () => {
   const { context, node } = graphHarness();
@@ -132,7 +132,12 @@ const pageEdits = [["catalog"], ["catalog", digest("other catalog")], ["entry"],
   ["relations.0.definition.owner.pack"], ["relations.0.definition.owner.pack.id"], ["relations.0.definition.owner.pack.version"], ["relations.0.definition.owner", { kind: "core" }], ["relations.0.from"], ["relations.0.to"], ["relations.0.state"], ["relations.0.coherence"]];
 const lensEdits = [["cut"], ...cutEdits("cut."), ...pageEdits, ["entry.lens", "lens.electrical"], ["lens"], ["lens", "lens.electrical"], ["resources.0.resource"], ["resources.0.resource.resource_id"],
   ["relations.0.in_plane"], ["facts", null]];
-const lensLastEdits = [["services", null], ["services.0.instance_id"], ["services.0.resource", 1], ["capabilities", null], ["capabilities.0.service_instance"], ["capabilities.0.definition"], ["capabilities.0.definition.id"],
+const factEdits = [["subject"], ["subject", 1], ["key"], ["key.pack_id"], ["key.pack_version"], ["key.fact_id"], ["key.dimensions"], ["candidates"], ["candidates.0", 1], ["conflicts"],
+  ...["candidate_id", "revision", "key", "key.pack_id", "key.pack_version", "key.fact_id", "key.dimensions", "quality", "quality.qualification", "quality.promotion", "quality.validity", "quality.availability",
+    "binding_id", "source_epoch_id", "driver_generation", "value", "value.kind", "value.quantity", "origin", "times", "evidence"].map((member) => [`candidates.0.${member}`])]
+  .concat([["candidates.0.value", null], ["candidates.0.value.quantity", null]])
+  .map(([path, value]) => [`facts.0.${path}`, value]);
+const lensLastEdits = [...factEdits, ["services", null], ["services.0.instance_id"], ["services.0.resource"], ["services.0.resource", 1], ["services"], ["capabilities", null], ["capabilities.0.service_instance"], ["capabilities.0.definition"], ["capabilities.0.definition.id"],
   ["cut.cut_id", digest("other cut")]];
 const traversalEdits = [...cutEdits(""), ...pageEdits, ["entry.resource", station], ["resources.0.resource_id"]];
 const traversalLastEdits = [["frontier", null], ["frontier.0.resource_id"], ["frontier.0.reason"], ["cut_id", digest("other cut")],
@@ -193,4 +198,34 @@ test("served page refuses a broken page or a page from another cut and keeps the
   await page.open(charger, page.view);
   assert.equal(page.notice.textContent, "");
   assert.notEqual(page.view.children[0], valid);
+});
+
+test("served page keeps a lens capability and value when a continuation omits a member they need", async () => {
+  let last = servedLens()[1];
+  const page = await openPage((field, query) => field === "semantic_lens" && secondPage(query) ? reply(answer(field, last)) : gateway(field, query));
+  page.shell._admittedPortalCatalog = servedContribution();
+  const open = async (...row) => {
+    last = row.length ? edit(servedLens()[1], ...row) : servedLens()[1];
+    await page.open("lens.energy_flow");
+    return page.view.children[0].children.at(-1).innerHTML;
+  };
+  assert.match(await open(), /Power: 0e0 unit.watt/);
+  for (const path of ["services.0.resource", "services", "facts.0.subject"]) {
+    assert.match(await open(path), /Power: 0e0 unit.watt/, path);
+    assert.match(page.view.text, new RegExp(`Capability tree ${charger} evse.capability.read.evse`), path);
+    assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.", path);
+  }
+
+  // Records that SemReg gives without a value, a source path or any fact stay readable.
+  const candidate = "facts.0.candidates.0.";
+  for (const [row, text] of [
+    [["facts"], /Power: unknown/],
+    [[`${candidate}value`, undefined, `${candidate}quality.qualification`, "unsupported"], /Power: withheld/],
+    [[`${candidate}value`, undefined, `${candidate}quality.qualification`, "rejected"], /Power: withheld/],
+    [[`${candidate}value`, undefined, `${candidate}quality.availability`, "withdrawn"], /Power: unknown/],
+    [[`${candidate}binding_id`, undefined, `${candidate}source_epoch_id`, undefined, `${candidate}driver_generation`, undefined], /Power: withheld/],
+  ]) {
+    assert.match(await open(...row), text, name(row));
+    assert.equal(page.notice.textContent, "", name(row));
+  }
 });
