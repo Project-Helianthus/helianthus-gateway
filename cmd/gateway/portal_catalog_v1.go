@@ -204,14 +204,15 @@ func (i *gatewayPortalSemanticIndex) OperationMatches(o, c, s, a, e contribution
 	return i != nil && i.metadata != nil && i.metadata.OperationMatches(semanticRef(o), semanticRef(c), semanticRef(s), semanticRef(a), semanticRef(e))
 }
 
-// HasNativeMember admits a field of a reply that a driver declares for the
-// contract, and a live member of the namespace registry. The registry
-// descriptor does not carry the native contract version, so version is not a
-// predicate there. A live member matches when its local id and kind match and
-// either the namespace owner or the published schema equals the contract.
+// HasNativeMember checks fields against the declared reply when one exists.
+// Otherwise it checks the live namespace registry, whose descriptors carry no
+// native contract version. A live member matches by local id and kind, and by
+// namespace owner, schema, or contract.
 func (i *gatewayPortalSemanticIndex) HasNativeMember(contract contributionv1.NativeContractRef, kind, member string) bool {
-	if kind == "field" && driverReplyDeclares(i.driverFactories(), contract.Owner, contract.Contract, contract.Version, member) {
-		return true
+	if kind == "field" {
+		if found, declared := driverReplyDeclares(i.driverFactories(), contract.Owner, contract.Contract, contract.Version, member); declared {
+			return found
+		}
 	}
 	return i.namespaceHasMember(contract, kind, member)
 }

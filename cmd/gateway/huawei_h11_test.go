@@ -127,8 +127,8 @@ const dongleFamily = "huawei.sdongle"
 
 // TestInstancePortalPanelIsAdmittedFromTheDriverDeclaration: the page of an
 // instance is the driver's, under the instance's key, and the validator admits
-// its diagnostics from the reply the driver declares. No instance is started.
-// Without the driver's declaration the page is refused.
+// its diagnostics from the reply the driver declares. A live namespace member
+// cannot extend that reply.
 func TestInstancePortalPanelIsAdmittedFromTheDriverDeclaration(t *testing.T) {
 	records := h08HostRecords(prepareManagedSidecars(context.Background(), h08RoofConfig(dongleFamily), newTestSemanticHub(t), rctlGUID, nil))
 	if len(records) != 1 {
@@ -201,6 +201,32 @@ func TestInstancePortalPanelIsAdmittedFromTheDriverDeclaration(t *testing.T) {
 		if refused {
 			t.Errorf("another %s is a member", name)
 		}
+	}
+
+	hostTree, _, _ := membershipTree(t)
+	namespace := driver.Namespace{Owner: driver.DriverKind(contract.Owner), Key: driver.NamespaceID(contract.Owner)}
+	if err := hostTree.Registry.Reserve(namespace, []driver.InstanceKey{page.key}); err != nil {
+		t.Fatal(err)
+	}
+	instance, err := hostTree.Registry.Bind(namespace.Key, page.key, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lastCycle := driver.MemberSpec{Local: "last-cycle", Schema: "synthetic.cycle", Mode: "read", Scope: "instance"}
+	if err := instance.ReadMember(instance.Root(), lastCycle, func(context.Context) ([]byte, error) {
+		return []byte(`{}`), nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	index.bindHostTree(hostTree)
+	if !index.HasNativeMember(schema, "field", string(lastCycle.Local)) {
+		t.Fatal("an undeclared reply contract lost its live namespace member")
+	}
+	if index.HasNativeMember(contract, "field", string(lastCycle.Local)) {
+		t.Errorf("%+v: last-cycle was admitted through the live namespace", contract)
+	}
+	if !index.HasNativeMember(contract, "field", "family") {
+		t.Errorf("%+v: family is refused with a live namespace", contract)
 	}
 }
 
