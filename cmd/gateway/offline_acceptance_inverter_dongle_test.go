@@ -481,11 +481,7 @@ func (scenario inverterDongleScenario) open(t *testing.T, addresses map[string]s
 	cfg := scenario.configuration(t, addresses)
 	ctx, cancel := context.WithTimeout(t.Context(), bound)
 	t.Cleanup(cancel)
-	contributions, err := newGatewayPortalCatalogContributions()
-	if err != nil {
-		t.Fatal(err)
-	}
-	sidecars := prepareManagedSidecars(ctx, cfg, newTestSemanticHub(t), rctlGUID, contributions, nil)
+	sidecars := prepareManagedSidecars(ctx, cfg, newTestSemanticHub(t), rctlGUID, nil)
 	records := h08HostRecords(sidecars)
 	if len(records) != len(addresses) {
 		t.Fatalf("%d configured records for %d peers", len(records), len(addresses))
@@ -512,7 +508,6 @@ func (scenario inverterDongleScenario) open(t *testing.T, addresses map[string]s
 	if err := host.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	contributions.bindHostTree(host.site.Tree())
 	bindings := &managedSidecarBindings{sidecars: sidecars, host: host}
 	t.Cleanup(resetGatewayComposedSurfaces)
 	bindGatewayComposedSurfaces(bindings.host, nil)
@@ -766,12 +761,8 @@ func TestComposedInverterDongleReads(t *testing.T) {
 	// An instance that states a requirement raises the startup budget, and no
 	// other instance changes it.
 	t.Run("configuration", func(t *testing.T) {
-		contributions, err := newGatewayPortalCatalogContributions()
-		if err != nil {
-			t.Fatal(err)
-		}
 		cfg := scenario.configuration(t, map[string]string{"roof": h08OfflineAddress(t)})
-		records := h08HostRecords(prepareManagedSidecars(t.Context(), cfg, newTestSemanticHub(t), rctlGUID, contributions, nil))
+		records := h08HostRecords(prepareManagedSidecars(t.Context(), cfg, newTestSemanticHub(t), rctlGUID, nil))
 		if len(records) != 1 {
 			t.Fatalf("%d configured records", len(records))
 		}
