@@ -335,7 +335,7 @@ func composeHostDeclarations(t *testing.T, input string, args ...string) *manage
 	previous := flag.CommandLine
 	flag.CommandLine = fs
 	t.Cleanup(func() { flag.CommandLine = previous })
-	return prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), "", nil, nil)
+	return prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), "", nil)
 }
 
 func assertHostConfigurationRefusal(t *testing.T, sidecars *managedSidecars, kind, instance string) {
@@ -565,7 +565,7 @@ func TestDriversPlanDocumentedDeclaration(t *testing.T) {
 	flag.CommandLine = fs
 	t.Cleanup(func() { flag.CommandLine = previous })
 	ctx := context.Background()
-	sidecars := prepareManagedSidecars(ctx, cfg, newTestSemanticHub(t), "", nil, nil)
+	sidecars := prepareManagedSidecars(ctx, cfg, newTestSemanticHub(t), "", nil)
 	host, err := openGatewayHost(ctx, t.TempDir()+"/state.json", sidecars.hostInstances, gatewayDriverFactories()...)
 	if err != nil {
 		t.Fatal(err)
@@ -706,7 +706,7 @@ func TestDriversDeclaredRefusalsKeepValidSibling(t *testing.T) {
 	ctx := context.Background()
 	env := newRCtlEnv(t)
 	hub := newTestSemanticHub(t)
-	sidecars := prepareManagedSidecars(ctx, cfg, hub, env.guid, nil, nil)
+	sidecars := prepareManagedSidecars(ctx, cfg, hub, env.guid, nil)
 	if !slices.ContainsFunc(sidecars.hostInstances, func(instance gatewayHostInstance) bool {
 		return instance.Kind == known.Kind && instance.Instance == known.Instance && string(instance.Transport) == `{"interface":"test-a"}`
 	}) {
@@ -928,7 +928,7 @@ func TestDriversConfigurationRefusals(t *testing.T) {
 			cfg := useGatewayFlags(t, combinedFieldbusFlags(t, map[string]map[string]string{tc.document: tc.overrides})...)
 			id := fieldbusStatusIDs()[tc.family]
 			hub := newTestSemanticHub(t)
-			sidecars := prepareManagedSidecars(ctx, cfg, hub, env.guid, nil, nil)
+			sidecars := prepareManagedSidecars(ctx, cfg, hub, env.guid, nil)
 			entry := (&managedSidecarBindings{sidecars: sidecars}).entry(id)
 			if entry == nil || entry.runtime != nil {
 				t.Fatalf("refused family %s has missing status entry or a constructed runtime", id)

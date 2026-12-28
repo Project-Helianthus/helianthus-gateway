@@ -1,0 +1,46 @@
+{
+  "description": "One photovoltaic, one battery, one charger and one plant logger instance on recorded replies. The serial instances are those of m2m/device-data.json; the options below replace its single-endpoint options. No value was read from an installation.",
+  "replaced_options": [
+    "-modbus-tcp-"
+  ],
+  "options": [
+    "-modbus-tcp-endpoints-file"
+  ],
+  "document": {
+    "contract": "helianthus.modbus-tcp-endpoints.v2",
+    "endpoints": [
+      {
+        "label": "default",
+        "family": "sunspec",
+        "endpoint": "{photovoltaic}",
+        "dial_timeout": "1s"
+      },
+      {
+        "label": "plant",
+        "family": "huawei.smartlogger",
+        "endpoint": "{plant}",
+        "dial_timeout": "1s",
+        "units": [
+          1
+        ],
+        "pacing": {
+          "gap_ms": 850,
+          "cycle_s": 60,
+          "backoff_floor_s": 60,
+          "backoff_ceiling_s": 60
+        }
+      }
+    ]
+  },
+  "instances": {
+    "portal.pv": "modbus.sunspec",
+    "portal.storage": "growatt.bms.rs485",
+    "portal.evse": "tesla.gen3.hsc",
+    "portal.huawei.instance": "modbus.huawei.smartlogger.plant"
+  },
+  "rows": {
+    "inverter": "portal.pv",
+    "pack": "portal.storage",
+    "evse": "portal.evse"
+  }
+}

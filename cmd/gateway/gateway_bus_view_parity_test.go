@@ -70,10 +70,6 @@ func (docs recordedBusDocuments) BusMessages(string) ([]byte, error) {
 	return json.Marshal(docs.capture.Messages)
 }
 
-func (docs recordedBusDocuments) BusPeriodicity(string) ([]byte, error) {
-	return json.Marshal(docs.capture.Periodicity)
-}
-
 func TestCapturedBusAndEnergyProjections(t *testing.T) {
 	cfg := gatewaycore.DefaultConfig()
 	cfg.TransportConfig.Protocol = gatewaycore.TransportENS

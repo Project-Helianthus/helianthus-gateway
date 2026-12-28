@@ -1,15 +1,22 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"log"
+	"maps"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/Project-Helianthus/helianthus-gateway/portal/catalogv1"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
+	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
 // gatewayPortalCatalogContributions is the long-lived Gateway-owned admission
@@ -22,6 +29,34 @@ type gatewayPortalCatalogContributions struct {
 	admissionMu sync.RWMutex
 	invoker     catalogv1.Invoker
 	revalidator catalogv1.Revalidator
+	// pages names, by contributor, the instance that published a driver page.
+	pagesMu sync.RWMutex
+	pages   map[string]driverPageInstance
+}
+
+// driverPageInstance is the instance behind one driver page.
+type driverPageInstance struct {
+	ref  life.Ref
+	rank int
+	// option marks an instance of the options. The runtime list names it by
+	// its key; it names a declared instance by a digest.
+	option bool
+	// epoch is the source epoch the instance publishes in.
+	epoch semreg.SourceEpochID
+}
+
+// unlabelledSiblingOf reports that other's key extends this instance's key by a
+// label, both being instances of the options. Declared instances are
+// independent, also where one key extends the other by a dot.
+func (i driverPageInstance) unlabelledSiblingOf(other driverPageInstance) bool {
+	label, extends := strings.CutPrefix(string(other.ref.Instance), string(i.ref.Instance)+".")
+	return i.option && other.option && i.ref.Driver == other.ref.Driver && extends && !strings.Contains(label, ".")
+}
+
+// driverPanel is one admitted driver page that shows a value of its instance.
+type driverPanel struct {
+	descriptor contributionv1.Manifest
+	instance   driverPageInstance
 }
 
 func newGatewayPortalCatalogContributions() (*gatewayPortalCatalogContributions, error) {
@@ -71,6 +106,55 @@ func (c *gatewayPortalCatalogContributions) bindInstanceAssets(assets instanceAs
 		return
 	}
 	c.index.bindInstanceAssets(assets)
+}
+
+// bindDrivers supplies the factories whose declared replies the semantic index
+// reads.
+func (c *gatewayPortalCatalogContributions) bindDrivers(factories []driver.Factory) {
+	if c == nil || c.index == nil {
+		return
+	}
+	c.index.bindDrivers(factories)
+}
+
+func (c *gatewayPortalCatalogContributions) rememberDriverPage(contributor string, instance driverPageInstance) {
+	if c == nil {
+		return
+	}
+	c.pagesMu.Lock()
+	defer c.pagesMu.Unlock()
+	if c.pages == nil {
+		c.pages = map[string]driverPageInstance{}
+	}
+	c.pages[contributor] = instance
+}
+
+func (c *gatewayPortalCatalogContributions) forgetDriverPage(contributor string) {
+	if c == nil {
+		return
+	}
+	c.pagesMu.Lock()
+	defer c.pagesMu.Unlock()
+	delete(c.pages, contributor)
+}
+
+// driverPanels lists the admitted driver pages that have a field, in the order
+// of their instances. Without a published page it reads no registry.
+func (c *gatewayPortalCatalogContributions) driverPanels() []driverPanel {
+	c.pagesMu.RLock()
+	pages := maps.Clone(c.pages)
+	c.pagesMu.RUnlock()
+	if len(pages) == 0 {
+		return nil
+	}
+	var panels []driverPanel
+	for _, accepted := range c.snapshot().Accepted {
+		if instance, ok := pages[accepted.Key.DriverID]; ok && len(accepted.Manifest.Fields) != 0 {
+			panels = append(panels, driverPanel{descriptor: accepted.Manifest, instance: instance})
+		}
+	}
+	slices.SortStableFunc(panels, func(a, b driverPanel) int { return cmp.Compare(a.instance.rank, b.instance.rank) })
+	return panels
 }
 
 // bindActionAdmission installs the host invoker and revalidator both catalog

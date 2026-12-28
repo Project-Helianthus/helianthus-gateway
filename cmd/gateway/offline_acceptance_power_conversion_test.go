@@ -297,7 +297,7 @@ func startPowerConversionFixture(t *testing.T, setup powerConversionSetup) *powe
 	flag.CommandLine = flags
 	t.Cleanup(func() { flag.CommandLine = previous })
 	hub := newTestSemanticHub(t)
-	f.sidecars = prepareManagedSidecars(t.Context(), cfg, hub, rctlGUID, nil, nil)
+	f.sidecars = prepareManagedSidecars(t.Context(), cfg, hub, rctlGUID, nil)
 	f.ref = hostInstanceRef(gatewayHostInstance{Kind: f.primary.Kind, Instance: f.primary.Instance})
 	f.peer = hostInstanceRef(gatewayHostInstance{Kind: f.sibling.Kind, Instance: f.sibling.Instance})
 	if setup.publications != nil {

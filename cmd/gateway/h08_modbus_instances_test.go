@@ -155,7 +155,7 @@ func h08HostRecords(sidecars *managedSidecars) []gatewayHostInstance {
 // Native versions and the instance GUID are normalized.
 func h08RenderComposition(t *testing.T, cfg ebusgateway.Config) string {
 	t.Helper()
-	sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), rctlGUID, nil, nil)
+	sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), rctlGUID, nil)
 	var b strings.Builder
 	for _, s := range sidecars.entries {
 		d := s.descriptor
@@ -295,7 +295,7 @@ func TestH08UnloadedPortalRecordWithholdsEveryInstance(t *testing.T) {
 			}
 			portalConfig := openGatewayPortalConfigRuntime(cfg)
 			defer func() { _ = portalConfig.Close() }()
-			sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), rctlGUID, nil, portalConfig)
+			sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), rctlGUID, portalConfig)
 			records := h08HostRecords(sidecars)
 			var instances []string
 			for _, record := range records {
@@ -497,14 +497,15 @@ func h08OpenBindings(t *testing.T, cfg ebusgateway.Config, mutate func(*gatewayH
 	if err != nil {
 		t.Fatal(err)
 	}
-	sidecars := prepareManagedSidecars(ctx, cfg, newTestSemanticHub(t), rctlGUID, contributions, nil)
+	sidecars := prepareManagedSidecars(ctx, cfg, newTestSemanticHub(t), rctlGUID, nil)
 	records := h08HostRecords(sidecars)
 	if mutate != nil {
 		for i := range records {
 			mutate(&records[i])
 		}
 	}
-	host, err := openGatewayHost(ctx, t.TempDir()+"/runtime_state.json", records, gatewayDriverFactories()...)
+	factories := gatewayDriverFactories()
+	host, err := openGatewayHost(ctx, t.TempDir()+"/runtime_state.json", records, factories...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -517,6 +518,13 @@ func h08OpenBindings(t *testing.T, cfg ebusgateway.Config, mutate func(*gatewayH
 		t.Fatal(err)
 	}
 	contributions.bindHostTree(host.site.Tree())
+	// The pages of the running instances follow them, as in the process.
+	pagesContext, stopPages := context.WithCancel(context.Background())
+	followed := host.followDriverPages(pagesContext, contributions, factories)
+	t.Cleanup(func() {
+		stopPages()
+		<-followed
+	})
 	bindings := &managedSidecarBindings{sidecars: sidecars, host: host}
 	m06Wait(t, func() bool {
 		for _, record := range records {
