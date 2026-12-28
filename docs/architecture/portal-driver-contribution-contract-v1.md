@@ -54,10 +54,13 @@ The Portal reads these records from the GraphQL fields `semantic_element_catalog
 canonical SemReg JSON record. In the catalog, planes, lenses and entries carry
 the member names `ID`, `MaxDepth`, `Ref`, `ElementKind` and `Planes`. An entry
 outside every plane has null `Planes`. A lens with `MaxDepth` 0 declares no depth
-and is read to the traversal bound of 32. The pages of one view keep the catalog,
-lens, entry and cut of the first page, with the same member snapshots. A lens page
-carries the resource of each service and fact. An API error, invalid JSON, a missing
-member or a page from another cut refuses the read, and the last valid view stays.
+and is read to the traversal bound of 32; a deeper lens is refused. The pages of one
+view keep the catalog, lens, entry and cut of the first page, with the same member
+snapshots. Each resource belongs to a member of the cut and has a depth of 0 or
+more. A lens page carries the resource of each service and fact. Driver generations
+and candidate revisions are positive integers. An API error, invalid JSON, a missing
+or invalid member or a page from another cut refuses the read, and the last valid
+view stays.
 
 The shell marks the selected navigation control with `aria-current="page"`
 and clears that state on other controls. Catalog refresh exposes `aria-busy`

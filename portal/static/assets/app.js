@@ -1130,9 +1130,10 @@ function graphReference(ref) {
 // SemReg gives planes, lenses and entries no wire names, so the catalog carries
 // their declared member names. An entry outside every plane has null Planes, and
 // a lens without a declared depth has MaxDepth 0 and reads to the traversal bound.
+// SemReg refuses a deeper lens.
 function decodeGraphCatalog(catalog) {
   if (!graphText(catalog.digest) || !graphRows(catalog.planes, (plane) => graphText(plane.ID)) ||
-      !graphRows(catalog.lenses, (lens) => graphText(lens.ID) && Number.isInteger(lens.MaxDepth) && lens.MaxDepth >= 0) ||
+      !graphRows(catalog.lenses, (lens) => graphText(lens.ID) && Number.isInteger(lens.MaxDepth) && lens.MaxDepth >= 0 && lens.MaxDepth <= PORTAL_GRAPH_MAX_DEPTH) ||
       !graphRows(catalog.entries, (entry) => graphText(entry.ElementKind) && graphReference(entry.Ref) &&
         (entry.Planes === null || (Array.isArray(entry.Planes) && entry.Planes.every(graphText))))) throw new Error("invalid element catalog");
   return {
@@ -1192,6 +1193,11 @@ function graphNanoseconds(value) {
   return graphInteger(value) && !value.startsWith("-");
 }
 
+// Generations and revisions are positive 64-bit integers.
+function graphPositive(value) {
+  return graphNanoseconds(value) && value !== "0" && BigInt(value) <= 0xffffffffffffffffn;
+}
+
 function graphTimePoint(point) {
   return graphInteger(point?.unix_nanoseconds) && graphText(point.clock_id) && graphNanoseconds(point.uncertainty_ns);
 }
@@ -1220,8 +1226,8 @@ function graphEvidence(evidence) {
 // of a derivation may be empty.
 function graphDerivation(derivation) {
   return graphText(derivation?.algorithm) && graphText(derivation.version) && graphEvidenceRows(derivation.evidence) &&
-    graphRows(derivation.inputs, (input) => graphText(input.candidate_id) && graphText(input.candidate_revision) &&
-      graphRows(input.source_paths, (path) => ["binding_id", "source_id", "source_epoch_id", "driver_generation"].every((member) => graphText(path[member]))) &&
+    graphRows(derivation.inputs, (input) => graphText(input.candidate_id) && graphPositive(input.candidate_revision) &&
+      graphRows(input.source_paths, (path) => ["binding_id", "source_id", "source_epoch_id"].every((member) => graphText(path[member])) && graphPositive(path.driver_generation)) &&
       input.source_paths.length > 0) && derivation.inputs.length > 0;
 }
 
@@ -1257,13 +1263,13 @@ function graphCandidate(candidate) {
   const assertion = { native_observation: "observed", derived: "inferred" }[origin?.kind];
   const sourced = origin?.kind !== "declared" && quality?.assertion === "observed";
   const inferred = origin?.kind !== "declared" && quality?.assertion === "inferred";
-  return graphText(candidate.candidate_id) && graphText(candidate.revision) && graphFactKey(candidate.key) &&
+  return graphText(candidate.candidate_id) && graphPositive(candidate.revision) && graphFactKey(candidate.key) &&
     Object.entries(GRAPH_QUALITY).every(([axis, values]) => values.includes(quality?.[axis])) &&
     Array.isArray(quality.reasons) && quality.reasons.every(graphText) && graphOrigin(origin) &&
     (assertion === undefined || quality.assertion === assertion) &&
     (origin.kind !== "native_observation" || (origin.binding_id === candidate.binding_id && origin.source_epoch_id === candidate.source_epoch_id)) &&
     (candidate.causal === undefined ? origin.kind !== "projection" : graphCausal(candidate.causal)) &&
-    path.every((member) => sourced ? graphText(member) : member === undefined) &&
+    path.every((member) => sourced ? graphText(member) : member === undefined) && (!sourced || graphPositive(candidate.driver_generation)) &&
     (inferred ? graphDerivation(candidate.derivation) : candidate.derivation === undefined) &&
     (["unsupported", "rejected"].includes(quality.qualification) || quality.availability === "withdrawn" ? value === undefined : graphValue(value)) &&
     graphTimes(candidate.times) && graphEvidence(candidate.evidence);
@@ -1278,6 +1284,7 @@ const GRAPH_RELATION = {
 
 // A traversal page carries its cut members beside its rows, a lens page under cut.
 // A traversal page with a cut member would name two cuts and is refused.
+// Every resource belongs to a member of the cut, at a depth of 0 or more.
 // SemReg omits empty optional lists, so an absent one is valid. A lens page carries
 // the resource of every service and fact and the service of every capability.
 function decodeGraphPage(page, field, args) {
@@ -1292,7 +1299,8 @@ function decodeGraphPage(page, field, args) {
     optional(cut.not_included, (omitted) => graphText(omitted.asset_id) && graphText(omitted.reason)) &&
     (cut.excluded === undefined || (Array.isArray(cut.excluded) && cut.excluded.every(graphText))) &&
     semanticKey(page.entry) === semanticKey(args.entry) && (!lens || page.lens === args.lens) &&
-    graphRows(page.resources, (row) => graphText(row.asset_id) && Number.isInteger(row.depth) && graphText(resourceID(row))) &&
+    graphRows(page.resources, (row) => cut.members.some((member) => member.asset_id === row.asset_id) &&
+      Number.isInteger(row.depth) && row.depth >= 0 && graphText(resourceID(row))) &&
     optional(page.relations, (relation) => graphReference(relation.definition) && graphText(relation.from) && graphText(relation.to) &&
       GRAPH_RELATION.state.includes(relation.state) && GRAPH_RELATION.coherence.includes(relation.coherence) && (!lens || typeof relation.in_plane === "boolean")) &&
     optional(page.services, (service) => graphText(service.instance_id) && resourceIDs.has(service.resource)) &&

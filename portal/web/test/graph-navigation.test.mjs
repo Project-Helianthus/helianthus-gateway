@@ -127,12 +127,12 @@ const edit = (source, path, value, ...rest) => {
 };
 
 // Each row pairs a member with the value that replaces it; undefined removes it.
-const catalogEdits = [["digest"], ["planes"], ["lenses"], ["entries"], ["planes.0.ID"], ["lenses.0.ID"], ["lenses.0.MaxDepth"], ["lenses.0.MaxDepth", -1], ["lenses.0.MaxDepth", "16"],
+const catalogEdits = [["digest"], ["planes"], ["lenses"], ["entries"], ["planes.0.ID"], ["lenses.0.ID"], ["lenses.0.MaxDepth"], ["lenses.0.MaxDepth", -1], ["lenses.0.MaxDepth", 33], ["lenses.0.MaxDepth", "16"],
   ["entries.0.ElementKind"], ["entries.0.Ref"], ["entries.0.Ref.id"], ["entries.0.Ref.version"], ["entries.0.Ref.owner"], ["entries.0.Ref.owner.kind"], ["entries.0.Ref.owner.kind", "other"],
   ["entries.0.Ref.owner.pack"], ["entries.0.Ref.owner.pack.id"], ["entries.0.Ref.owner.pack.version"], ["entries.1.Ref.owner.contract"], ["entries.0.Planes"], ["entries.0.Planes", [1]]];
 const cutEdits = (at) => [["cut_id"], ["completeness"], ["completeness", "whole"], ["members"], ["members.0.asset_id"], ["members.0.snapshot_id"],
   ["not_included", null], ["not_included.0.asset_id"], ["not_included.0.reason"], ["excluded", [1]]].map(([path, value]) => [at + path, value]);
-const pageEdits = [["catalog"], ["catalog", digest("other catalog")], ["entry"], ["entry.kind", "other"], ["entry_status", 1], ["next_page", 1], ["resources"], ["resources.0.asset_id"], ["resources.0.depth"],
+const pageEdits = [["catalog"], ["catalog", digest("other catalog")], ["entry"], ["entry.kind", "other"], ["entry_status", 1], ["next_page", 1], ["resources"], ["resources.0.asset_id"], ["resources.0.asset_id", "asset:outside"], ["resources.0.depth"], ["resources.0.depth", -1],
   ["relations", null], ["relations.0.definition"], ["relations.0.definition.id"], ["relations.0.definition.version"], ["relations.0.definition.owner"], ["relations.0.definition.owner.kind"],
   ["relations.0.definition.owner.pack"], ["relations.0.definition.owner.pack.id"], ["relations.0.definition.owner.pack.version"], ["relations.0.definition.owner", { kind: "core" }], ["relations.0.from"], ["relations.0.to"], ["relations.0.state"], ["relations.0.coherence"],
   ...["current", "other", 1].flatMap((value) => [["relations.0.state", value], ["relations.0.coherence", value]]), ["relations.0.state", "rejected", "relations.0.coherence", "current"]];
@@ -154,6 +154,8 @@ const withoutPath = ["binding_id", "source_epoch_id", "driver_generation"].flatM
 // Only a native origin names a source path.
 const originKind = (kind) => [`${candidateAt}origin.kind`, kind, ...["binding_id", "source_epoch_id", "source_id"].flatMap((member) => [`${candidateAt}origin.${member}`, undefined])];
 const inferred = [`${candidateAt}quality.assertion`, "inferred"];
+// A driver generation and a candidate revision are positive 64-bit integers in canonical decimal form.
+const notPositive = ["invalid", "0", "-1", "01", "18446744073709551616", 1];
 const derivation = () => ({ algorithm: "fixture.sum", version: "1.0.0", evidence: [], inputs: [{ candidate_id: "candidate:input", candidate_revision: "1",
   source_paths: [{ binding_id: "binding:fixture", source_id: "source:fixture", source_epoch_id: "incarnation.fixture.1", driver_generation: "1" }] }] });
 const derived = [...withoutPath, ...originKind("derived"), ...inferred, `${candidateAt}derivation`];
@@ -161,7 +163,8 @@ const derived = [...withoutPath, ...originKind("derived"), ...inferred, `${candi
 const derivationEdits = [[`${candidateAt}derivation`, 17], [`${candidateAt}derivation`, derivation()], [...withoutPath, ...originKind("declared"), `${candidateAt}derivation`, derivation()],
   [...derived, undefined], [...derived, 17], [...derived, null], [...derived, edit(derivation(), "inputs", [])], [...derived, edit(derivation(), "inputs.0.source_paths", [])],
   ...["algorithm", "version", "evidence", "inputs", "inputs.0.candidate_id", "inputs.0.candidate_revision", "inputs.0.source_paths",
-    ...["binding_id", "source_id", "source_epoch_id", "driver_generation"].map((member) => `inputs.0.source_paths.0.${member}`)].map((member) => [...derived, edit(derivation(), member, undefined)])];
+    ...["binding_id", "source_id", "source_epoch_id", "driver_generation"].map((member) => `inputs.0.source_paths.0.${member}`)].map((member) => [...derived, edit(derivation(), member, undefined)]),
+  ...["inputs.0.candidate_revision", "inputs.0.source_paths.0.driver_generation"].flatMap((member) => notPositive.map((value) => [...derived, edit(derivation(), member, value)]))];
 // A value is forbidden for these qualities.
 const valueEdits = [["availability", "withdrawn"], ["qualification", "unsupported"], ["qualification", "rejected"]].map(([axis, value]) => [`${candidateAt}quality.${axis}`, value]);
 // The rows of a page belong to its own resources, and its cut has the snapshots of the first page.
@@ -178,6 +181,7 @@ const conflict = () => ({ conflict_id: digest("conflict"), kind: "value", state:
 const shownEdits = [
   ...["assertion", "qualification", "promotion", "validity", "availability", "freshness"].flatMap((axis) => [undefined, "other", 1].map((value) => [`quality.${axis}`, value])),
   ["quality.reasons"], ["quality.reasons", [1]],
+  ...["driver_generation", "revision"].flatMap((member) => notPositive.map((value) => [member, value])),
   ...["received_at", "evaluated_at"].flatMap((at) => [[`times.${at}`], [`times.${at}`, null], [`times.${at}.clock_id`], [`times.${at}.unix_nanoseconds`], [`times.${at}.unix_nanoseconds`, 1000], [`times.${at}.unix_nanoseconds`, "soon"],
     [`times.${at}.uncertainty_ns`], [`times.${at}.uncertainty_ns`, "-1"]]),
   ...["receipt_monotonic", "evaluate_monotonic"].flatMap((at) => [[`times.${at}`], [`times.${at}.clock_epoch_id`], [`times.${at}.nanoseconds`], [`times.${at}.nanoseconds`, "-1"]]),
@@ -271,7 +275,8 @@ test("served page keeps a lens capability and value when a continuation breaks a
     [`${candidateAt}quality.promotion`, "other"], [`${candidateAt}times.received_at`],
     [`${candidateAt}quality.availability`, "withdrawn", `${candidateAt}value.quantity.number.coefficient`, "5"], ["services.0.resource", station], ["facts.0.subject", station],
     ["cut.members.0.snapshot_id", digest("other snapshot")], [`${candidateAt}derivation`, 17],
-    [`${candidateAt}origin.binding_id`, "binding:other@fixture"], [`${candidateAt}value.quantity.number.exponent10`, 19]]) {
+    [`${candidateAt}origin.binding_id`, "binding:other@fixture"], [`${candidateAt}value.quantity.number.exponent10`, 19],
+    ["resources.0.asset_id", "asset:outside"], [`${candidateAt}driver_generation`, "invalid"], [`${candidateAt}revision`, "invalid"]]) {
     assert.match(await open(...row), /Power: 0e0 unit.watt/, name(row));
     assert.match(page.view.text, new RegExp(`Capability tree ${charger} evse.capability.read.evse`), name(row));
     assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.", name(row));
@@ -291,6 +296,7 @@ test("served page keeps a lens capability and value when a continuation breaks a
     [[`${candidateAt}quality.promotion`, "unpromoted"], /Power: withheld/],
     [[`${candidateAt}times.source_at`, { clock_id: "clock.utc", uncertainty_ns: "0", unix_nanoseconds: "-1" }], /Power: 0e0 unit.watt.*source_at/],
     [[...originKind("projection"), `${candidateAt}causal`, causal()], /Power: 0e0 unit.watt.*correlation:fixture/],
+    [[`${candidateAt}driver_generation`, "18446744073709551615"], /Power: withheld/],
     [["facts.0.conflicts", [conflict()]], /Power: 0e0 unit.watt.*Conflicts: \[\{.*candidate:a/],
     ...[[{ kind: "quantity", quantity: { number: { coefficient: "-15", exponent10: 2 }, unit: "unit.watt" } }, /Power: -15e2 unit.watt/],
       ...[18, -18].map((exponent10) => [{ kind: "quantity", quantity: { number: { coefficient: "1", exponent10 }, unit: "unit.watt" } }, new RegExp(`Power: 1e${exponent10} unit.watt`)]), [{ kind: "boolean", boolean: false }, /Power: false/],
@@ -329,6 +335,31 @@ test("served page nests a resource only under a qualified coherent relation and 
     assert.equal(page.view.children[0], valid, `${state} ${coherence}`);
     assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.", `${state} ${coherence}`);
   }
+});
+
+test("served page keeps the installation tree when a continuation gives a resource a negative depth", async () => {
+  let depth = 1;
+  const page = await openPage((field, query) => field === "semantic_traversal" && secondPage(query)
+    ? reply(answer(field, edit(servedTraversal({ kind: "sites" })[1], "resources.0.depth", depth))) : gateway(field, query));
+  await page.open("Installation tree");
+  const valid = page.view.children[0];
+  assert.equal(valid.children.find((node) => node.tag === "ul").children.length, 1);
+  depth = -1;
+  await page.open("Installation tree");
+  assert.equal(page.view.children[0], valid);
+  assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.");
+});
+
+test("served page refuses a catalog with a lens deeper than the traversal bound and reads the last valid depth", async () => {
+  let depth = 32;
+  const page = await openPage((field, query) => field === "semantic_element_catalog" ? reply(answer(field, edit(servedCatalog(), "lenses.0.MaxDepth", depth))) : gateway(field, query));
+  assert.equal(page.notice.textContent, "");
+  depth = 33;
+  await page.shell.refreshSemanticGraph();
+  assert.equal(page.notice.textContent, "Semantic graph unavailable. The last valid view is unchanged.");
+  await page.open("lens.energy_flow");
+  assert.match(page.queries.at(-1), /depth:32,/);
+  assert.equal(page.notice.textContent, "");
 });
 
 test("served page shows an optional parent correlation and keeps the provenance when a continuation breaks it", async () => {
