@@ -1193,16 +1193,26 @@ function graphEntry(entry, planes) {
     (entry.Disposition === "member") === Boolean(entry.Planes?.length);
 }
 
+// A lens follows the relations that it names, or every relation of its planes when it
+// names none (TRV-3). Each named relation is a catalog relation in a plane of the lens.
+function graphLens(lens, catalog) {
+  const relationInLens = (ref) => graphReference(ref) && catalog.entries.some((entry) => entry.ElementKind === "relation" &&
+    graphDefinitionKey(entry.Ref) === graphDefinitionKey(ref) && entry.Planes?.some((plane) => lens.Planes.includes(plane)));
+  return graphText(lens.ID) && Number.isInteger(lens.MaxDepth) && lens.MaxDepth >= 0 && lens.MaxDepth <= PORTAL_GRAPH_MAX_DEPTH &&
+    Array.isArray(lens.Planes) && lens.Planes.length > 0 && lens.Planes.every((id) => catalog.planes.some((plane) => plane.ID === id)) &&
+    (lens.Relations === null || (graphRows(lens.Relations, relationInLens) && lens.Relations.length > 0));
+}
+
 function decodeGraphCatalog(catalog) {
   if (!graphText(catalog.digest) || !graphRows(catalog.planes, (plane) => graphClosed(plane, "plane")) ||
-      !graphRows(catalog.lenses, (lens) => graphText(lens.ID) && Number.isInteger(lens.MaxDepth) && lens.MaxDepth >= 0 && lens.MaxDepth <= PORTAL_GRAPH_MAX_DEPTH) ||
       !graphRows(catalog.entries, (entry) => graphEntry(entry, catalog.planes)) ||
+      !graphRows(catalog.lenses, (lens) => graphLens(lens, catalog)) ||
       !graphDistinct(catalog.planes, (plane) => plane.ID) || !graphDistinct(catalog.lenses, (lens) => lens.ID) ||
       !graphDistinct(catalog.entries, (entry) => graphDefinitionKey(entry.Ref))) throw new Error("invalid element catalog");
   return {
     digest: catalog.digest,
     planes: catalog.planes.map((plane) => ({ id: plane.ID })),
-    lenses: catalog.lenses.map((lens) => ({ id: lens.ID, max_depth: lens.MaxDepth || PORTAL_GRAPH_MAX_DEPTH })),
+    lenses: catalog.lenses.map((lens) => ({ id: lens.ID, max_depth: lens.MaxDepth || PORTAL_GRAPH_MAX_DEPTH, planes: lens.Planes, relations: lens.Relations })),
     entries: catalog.entries.map((entry) => ({ element_kind: entry.ElementKind, ref: entry.Ref, planes: entry.Planes })),
   };
 }
@@ -1395,33 +1405,47 @@ function decodeGraphPage(page, field, args) {
 // requested depth. A resource entry is the only root of its walk; sites and lens
 // roots may give many. Each row occurs once, and both ends of a followed relation are
 // in the walk, on any of its pages. A traversal follows only relations that the
-// catalog has in the requested planes.
+// catalog has in the requested planes, and a lens only its own. A lens also shows
+// relations of any definition that it does not follow, with in_plane false.
 function graphWalk(catalog) {
   const planesByDefinition = graphRelationPlanes(catalog);
-  const resources = new Set(), rows = new Set(), followed = [];
+  const resources = new Map(), limited = new Set(), rows = new Set(), followed = [];
   let reached = -1;
   const first = (list, row, ...identity) => {
     const key = semanticKey([list, row.asset_id, ...identity]);
     return !rows.has(key) && Boolean(rows.add(key));
   };
+  // A depth is the smallest number of steps from a root along current relations in the
+  // requested direction (TRV-1, TRV-2, TRV-4). A relation leads more than one step deeper
+  // only from a resource whose frontier row says that the fan-out limit stopped it.
+  const reachable = (direction) => {
+    const steps = followed.filter((relation) => graphRelationState(relation) === "current")
+      .flatMap(({ from, to }) => direction === "both" ? [[from, to], [to, from]] : [[from, to]]);
+    const entered = new Set(steps.filter(([from, to]) => resources.get(to) === resources.get(from) + 1).map(([, to]) => to));
+    return steps.every(([from, to]) => resources.get(to) <= resources.get(from) + 1 || limited.has(from)) &&
+      [...resources].every(([id, depth]) => depth === 0 || entered.has(id));
+  };
   return (page, field, args) => {
-    const lens = field === "semantic_lens";
+    const lens = field === "semantic_lens" ? catalog.lenses.find((row) => row.id === args.lens) : undefined;
+    const follows = (definition) => lens?.relations ? lens.relations.some((ref) => graphDefinitionKey(ref) === definition)
+      : planesByDefinition.get(definition)?.some((plane) => (lens ?? args).planes.includes(plane));
+    for (const row of page.frontier ?? []) if (row.reason === "fanout_limit") limited.add(row.resource_id);
     const valid = page.resources.every((row) => {
       const id = lens ? row.resource.resource_id : row.resource_id;
       const next = (row.depth === reached || row.depth === reached + 1) && row.depth <= args.depth && !resources.has(id) &&
         (args.entry.kind !== "resource" || row.depth > 0 || id === args.entry.resource);
       reached = row.depth;
-      resources.add(id);
+      resources.set(id, row.depth);
       return next;
     }) && (page.relations ?? []).every((relation) => {
       const definition = graphDefinitionKey(relation.definition);
       if (!lens || relation.in_plane) followed.push(relation);
       return first("relation", relation, definition, relation.from, relation.to) &&
-        (lens || planesByDefinition.get(definition)?.some((plane) => args.planes.includes(plane)));
+        ((lens && !relation.in_plane) || follows(definition));
     }) && (page.services ?? []).every((service) => first("service", service, service.instance_id)) &&
       (page.capabilities ?? []).every((capability) => first("capability", capability, capability.instance_id)) &&
       (page.facts ?? []).every((fact) => first("fact", fact, fact.key)) &&
-      (page.next_page !== undefined || followed.every((relation) => resources.has(relation.from) && resources.has(relation.to)));
+      (page.next_page !== undefined || (followed.every((relation) => resources.has(relation.from) && resources.has(relation.to)) && reachable(args.direction)));
     if (!valid) throw new Error("inconsistent graph walk");
     return page;
   };
@@ -1440,8 +1464,10 @@ async function readPortalGraph(endpoint, field, args, signal) {
 }
 
 // A cut identifier digests the member snapshots, which also decide the excluded
-// assets, so every page of a view repeats both. Completeness and omissions are not
-// part of the identifier and may differ between captures of one cut. Each
+// assets, so every page of a view repeats both. The other omissions are not part of
+// the identifier and may differ between captures of one cut. A lens page token binds
+// all omissions of its capture, so every page of a lens repeats them. A traversal
+// token does not, so a later traversal page may come from another capture. Each
 // continuation moves on through the walk, so a repeated one never ends the read.
 async function readPortalGraphView(read, catalog, kind, id) {
   const { field, args } = portalGraphSelection(catalog, kind, id);
@@ -1449,8 +1475,8 @@ async function readPortalGraphView(read, catalog, kind, id) {
   let result, next, cut, snapshots;
   do {
     const page = await read(field, { ...args, page_size: PORTAL_GRAPH_PAGE_SIZE, ...(next ? { cut_id: cut, page_token: next } : {}) });
-    const { cut_id: pageCut, members, excluded } = page.cut ?? page;
-    const pageSnapshots = semanticKey([members, excluded]);
+    const { cut_id: pageCut, members, excluded, not_included: omitted = [] } = page.cut ?? page;
+    const pageSnapshots = semanticKey([members, excluded, kind === "lens" ? omitted : omitted.filter((row) => row.reason === "excluded")]);
     if (!pageCut || page.catalog !== catalog.digest || (cut && (pageCut !== cut || pageSnapshots !== snapshots)) || !Array.isArray(page.resources) || continuations.has(page.next_page)) throw new Error("inconsistent graph read");
     if (!result) result = { ...page, resources: [], relations: [], capabilities: [], services: [], facts: [], partial: false };
     result.resources.push(...page.resources);

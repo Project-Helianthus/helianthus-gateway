@@ -52,9 +52,10 @@ component escape hatch.
 The Portal reads these records from the GraphQL fields `semantic_element_catalog`,
 `semantic_traversal` and `semantic_lens`. Each field is a string that holds one
 canonical SemReg JSON record. In the catalog, planes, lenses and entries carry
-the member names `ID`, `MaxDepth`, `Ref`, `ElementKind` and `Planes`. An entry
+the member names `ID`, `MaxDepth`, `Relations`, `Ref`, `ElementKind` and `Planes`. An entry
 outside every plane has null `Planes`; any other entry names only declared planes.
-A lens with `MaxDepth` 0 declares no depth and is read to the traversal bound of 32; a deeper lens is refused. The pages of one
+A lens with `MaxDepth` 0 declares no depth and is read to the traversal bound of 32; a deeper lens is refused.
+A lens names declared planes. Its `Relations` are null, or name catalog relations in its planes. The pages of one
 view keep the catalog, lens, entry and cut of the first page, with the same member
 snapshots. A continuation token that a view has already received refuses the read.
 Each row belongs to a member of the cut, and a resource has a depth of 0 or more. An
@@ -88,7 +89,16 @@ It also checks the records of one view against each other, because each may be v
 - Each resource, relation, service, capability and fact occurs once in the view.
 - A relation has an end on its page. Its other end may be on another page. Both ends of a
   traversal relation, or of a lens relation with `in_plane` true, are in the view. A
-  traversal relation is one that the catalog has in the requested planes.
+  traversal relation is one that the catalog has in the requested planes. A lens relation
+  with `in_plane` true is one that the lens names, or one in the lens planes when the lens
+  names none. A lens relation with `in_plane` false may have any definition.
+- The depth of a resource is its smallest number of steps from a root along the current
+  relations of the view. Sites are followed from `from` to `to`, a lens and a resource entry
+  either way. A relation may lead more than one step deeper only from a resource with a
+  `fanout_limit` frontier row. A relation that is not current leads nowhere.
+- The pages of a lens repeat its omissions, because its page token binds them. The pages of a
+  traversal repeat the assets with the reason `excluded`. Its other omissions may change when
+  the gateway captures the same cut again. A new view may give other omissions than the last.
 
 SemReg gives no record that breaks these rules, so a break means a malformed response. The
 Portal checks only members that it reads. It does not check the kind of a root or the
