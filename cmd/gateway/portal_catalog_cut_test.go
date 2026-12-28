@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -636,49 +637,58 @@ func (*portalNewestCut) Resume(context.Context, driver.Cursor, driver.Filter) (d
 	return driver.Changes{}, nil
 }
 
-// A newer cut between two pages of the claim check, or a cut that the host drops
-// before native dispatch lists it, makes the claim stale. The native method does
-// not run.
-func TestPortalClaimIsStaleWhenItsCutIsSupersededBetweenPages(t *testing.T) {
-	opened, factory, contributions, _, mux := portalPageFixture(t)
+// portalHostCut is the newest cut that the host published.
+func portalHostCut(t *testing.T, opened *gatewayHost) tree.CutView {
+	t.Helper()
 	embedded, err := graph.Embedded()
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Each view is a cut that the host published.
-	hostCut := func() tree.CutView {
-		captured, err := opened.site.Tree().SemanticInput(driver.Filter{}).Capture(context.Background(), driver.Filter{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		cut, err := graph.AssembleCut(captured.Snapshots, embedded, captured.Ref.Completeness)
-		if err != nil || cut.ID() != captured.Ref.CutID {
-			t.Fatalf("host cut %s not assembled: %v", captured.Ref.CutID, err)
-		}
-		return tree.CutView{Ref: captured.Ref, Cut: cut, Members: captured.Snapshots, Catalog: embedded}
-	}
-	onePage := hostCut()
-	catalog := portalReadServedFixture(t, mux)
-	action, digest := portalSurfaceActionFor(t, catalog, "resource:page:target")
-	if err := pagePublishFill(context.Background(), factory.fillSession()); err != nil {
+	captured, err := opened.site.Tree().SemanticInput(driver.Filter{}).Capture(context.Background(), driver.Filter{})
+	if err != nil {
 		t.Fatal(err)
 	}
-	twoPages := hostCut()
+	cut, err := graph.AssembleCut(captured.Snapshots, embedded, captured.Ref.Completeness)
+	if err != nil || cut.ID() != captured.Ref.CutID {
+		t.Fatalf("host cut %s not assembled: %v", captured.Ref.CutID, err)
+	}
+	return tree.CutView{Ref: captured.Ref, Cut: cut, Members: captured.Snapshots, Catalog: embedded}
+}
 
-	cuts := &portalNewestCut{}
-	paged, err := tree.New(tree.Config{
+// portalAdmissionOverCuts is the action admission of the host over the given
+// cuts. The native methods are those that the host registered.
+func portalAdmissionOverCuts(t *testing.T, opened *gatewayHost, contributions *gatewayPortalCatalogContributions, cuts tree.CutSource) gatewayHostActionAdmission {
+	t.Helper()
+	over, err := tree.New(tree.Config{
 		Registry: tree.RegistryConfig{Installation: "synthetic", Bridge: "bridge.synthetic", Incarnation: "synthetic", Lifecycle: setterCallLifecycle{}},
 		Cuts:     cuts, Operations: struct{ tree.OperationPort }{},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	paged.Registry.Close()
-	// The native method is the one that the host registered.
-	paged.Registry = opened.site.Tree().Registry
+	over.Registry.Close()
+	over.Registry = opened.site.Tree().Registry
 	invoker, _ := contributions.actionAdmission()
 	admission := invoker.(gatewayHostActionAdmission)
-	admission.tree = paged
+	admission.tree = over
+	return admission
+}
+
+// A newer cut between two pages of the claim check, or a cut that the host drops
+// before native dispatch lists it, makes the claim stale. The native method does
+// not run.
+func TestPortalClaimIsStaleWhenItsCutIsSupersededBetweenPages(t *testing.T) {
+	opened, factory, contributions, _, mux := portalPageFixture(t)
+	onePage := portalHostCut(t, opened)
+	catalog := portalReadServedFixture(t, mux)
+	action, digest := portalSurfaceActionFor(t, catalog, "resource:page:target")
+	if err := pagePublishFill(context.Background(), factory.fillSession()); err != nil {
+		t.Fatal(err)
+	}
+	twoPages := portalHostCut(t, opened)
+
+	cuts := &portalNewestCut{}
+	admission := portalAdmissionOverCuts(t, opened, contributions, cuts)
 	invoke := func(key string) (json.RawMessage, error) {
 		cuts.newest, cuts.captures = twoPages, 0
 		claim := portalSurfaceClaim(catalog, action, digest, key)
@@ -724,6 +734,99 @@ func TestPortalClaimIsStaleWhenItsCutIsSupersededBetweenPages(t *testing.T) {
 	}
 	if body, err := admission.Invoke(action, older); !ran || !errors.Is(err, catalogv1.ErrStale) || body != nil || factory.pairings.Load() != 2 {
 		t.Fatalf("ran=%t superseded claim = %s, %v; native calls=%d", ran, body, err, factory.pairings.Load())
+	}
+}
+
+// SemReg refuses a prepared call when its registration is fenced before the
+// native method runs. That refusal is not an execution, so the same claim can
+// run once on the next registration. A replay during or after that execution
+// repeats its result, also when the method failed.
+func TestPortalClaimKeyIsFreeWhenTheRegistrationIsFencedAfterPreparation(t *testing.T) {
+	opened, factory, contributions, _, mux := portalPageFixture(t)
+	catalog := portalReadServedFixture(t, mux)
+	action, digest := portalSurfaceActionFor(t, catalog, "resource:page:target")
+	cuts := &portalNewestCut{newest: portalHostCut(t, opened)}
+	admission := portalAdmissionOverCuts(t, opened, contributions, cuts)
+	claim := portalSurfaceClaim(catalog, action, digest, "fenced")
+
+	// The host numbers its registrations by start attempt, which is lower.
+	const generation = 1000
+	// The third capture is the check between the preparation and the call.
+	registry, fenced := opened.site.Tree().Registry, false
+	cuts.beforeCapture = func(capture int) {
+		if capture == 3 {
+			fenced = true
+			registry.Fence(tree.Fence{Instance: tree.InstanceRef{Driver: pageDriverKind, Instance: "page.target"}, Generation: generation})
+		}
+	}
+	body, err := admission.Invoke(action, claim)
+	if !fenced || cuts.captures != 3 || !errors.Is(err, tree.ErrUnavailable) || body != nil || factory.pairings.Load() != 0 {
+		t.Fatalf("fenced=%t captures=%d body=%s err=%v native calls=%d", fenced, cuts.captures, body, err, factory.pairings.Load())
+	}
+	if len(admission.calls.calls) != 0 {
+		t.Fatalf("the refused claim left %d executions", len(admission.calls.calls))
+	}
+
+	// The next registration of the method blocks until the replay found the call.
+	next, err := registry.Bind(driver.NamespaceID(pageDriverKind), "page.target", generation+1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int64
+	var fails atomic.Bool
+	started, release := make(chan struct{}, 2), make(chan struct{})
+	if err := next.Method(next.Root(), hookMethodSpec("pairing"), func(context.Context, []byte) ([]byte, error) {
+		calls.Add(1)
+		if fails.Load() {
+			return nil, fmt.Errorf("device: %w", tree.ErrUnavailable)
+		}
+		started <- struct{}{}
+		<-release
+		return []byte("next:"), nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cuts.captures, cuts.beforeCapture = 0, nil
+	type result struct {
+		body json.RawMessage
+		err  error
+	}
+	original := make(chan result, 1)
+	go func() {
+		body, err := admission.Invoke(action, claim)
+		original <- result{body, err}
+	}()
+	select {
+	case <-started:
+	case got := <-original:
+		t.Fatalf("fresh claim ended before its native call: %s, %v", got.body, got.err)
+	}
+	// The replay checks its claim, finds the call in flight and checks again.
+	// Then it waits, and checks once more after the wait.
+	cuts.captures = 0
+	cuts.afterCapture = func(capture int) {
+		if capture == 2 {
+			close(release)
+		}
+	}
+	const want = `{"native":"next:"}`
+	if body, err := admission.Invoke(action, claim); err != nil || string(body) != want || cuts.captures != 3 {
+		t.Fatalf("concurrent replay = %s, %v; captures=%d", body, err, cuts.captures)
+	}
+	if got := <-original; got.err != nil || string(got.body) != want || calls.Load() != 1 {
+		t.Fatalf("fresh claim = %s, %v; native calls=%d", got.body, got.err, calls.Load())
+	}
+
+	// The method itself can fail with the same error. It ran, so its failure is
+	// the result of the key.
+	cuts.afterCapture = nil
+	fails.Store(true)
+	failing := portalSurfaceClaim(catalog, action, digest, "failing")
+	for _, name := range []string{"failed", "replayed"} {
+		body, err := admission.Invoke(action, failing)
+		if err == nil || !strings.Contains(err.Error(), "device: "+tree.ErrUnavailable.Error()) || body != nil || calls.Load() != 2 {
+			t.Fatalf("%s claim = %s, %v; native calls=%d", name, body, err, calls.Load())
+		}
 	}
 }
 

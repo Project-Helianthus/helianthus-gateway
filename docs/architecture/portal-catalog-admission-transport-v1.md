@@ -60,8 +60,11 @@ the comparison after it has resolved and prepared the native method, immediately
 before the call. A publication that arrives before this last comparison makes the
 claim stale and the method does not run. One that arrives after it does not stop
 the call. A claim refused before the call leaves its idempotency key free, so a
-renewed claim with the same key can run the method. Once the call starts, the key
-keeps its result, also when the call fails.
+renewed claim with the same key can run the method. This includes a refusal by
+SemReg at the call itself, when the registration of the prepared method was
+withdrawn or replaced: the method did not run. Once the method starts, or when it
+is not certain that it did not, the key keeps the result, also when the call
+fails.
 
 An asset may hold several sources: the owner, the source the publication the
 catalog reads the descriptor's snapshot from declares the asset with, and

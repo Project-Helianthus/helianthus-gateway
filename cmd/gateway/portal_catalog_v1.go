@@ -585,12 +585,13 @@ type gatewayNativeCall struct {
 	err        error
 }
 
-// once runs fn unless the key already has an execution. fn calls dispatch
-// immediately before the native call. Without it the key stays free, and a claim
-// that waited on the refused one runs its own fn. The execution that a claim
-// finds can belong to a renewed claim on a newer cut, so current checks the
-// claim after each such lookup, and again after the wait, before it takes the
-// result. The claim that ran fn gets its outcome without that check.
+// once runs fn unless the key already has an execution. fn calls dispatch before
+// it returns, unless the native method certainly did not run. Without it the key
+// is free after fn, and a claim that waited on the refused one runs its own fn.
+// The key is held while fn runs. The execution that a claim finds can belong to
+// a renewed claim on a newer cut, so current checks the claim after each such
+// lookup, and again after the wait, before it takes the result. The claim that
+// ran fn gets its outcome without that check.
 func (m *gatewayNativeCallMemory) once(key string, current func() error, fn func(dispatch func()) (json.RawMessage, error)) (json.RawMessage, error) {
 	if m == nil {
 		return fn(func() {})
@@ -722,8 +723,13 @@ func (a gatewayHostActionAdmission) Invoke(action catalogv1.Action, claim catalo
 		if !time.Now().Before(claim.Deadline) {
 			return nil, context.DeadlineExceeded
 		}
-		dispatch()
 		receipt, err := a.tree.Call(ctx, prepared, tree.CallOptions{})
+		// SemReg answers unavailable only when it refuses a withdrawn or replaced
+		// registration before the native method. An error of the method itself is
+		// in the outcome. After any other answer the method may have run.
+		if !errors.Is(err, tree.ErrUnavailable) {
+			dispatch()
+		}
 		if err != nil {
 			return nil, err
 		}
