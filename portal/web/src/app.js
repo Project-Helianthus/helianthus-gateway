@@ -1201,8 +1201,21 @@ function graphTimes(times) {
     [times.phenomenon_at, times.source_at].every((point) => point === undefined || graphTimePoint(point));
 }
 
+function graphEvidenceRows(evidence) {
+  return graphRows(evidence, (row) => ["owner", "kind", "digest", "contract", "access", "redaction"].every((member) => graphText(row[member])));
+}
+
 function graphEvidence(evidence) {
-  return graphRows(evidence, (row) => ["owner", "kind", "digest", "contract", "access", "redaction"].every((member) => graphText(row[member]))) && evidence.length > 0;
+  return graphEvidenceRows(evidence) && evidence.length > 0;
+}
+
+// Each input names a candidate and every source path it depends on. The evidence
+// of a derivation may be empty.
+function graphDerivation(derivation) {
+  return graphText(derivation?.algorithm) && graphText(derivation.version) && graphEvidenceRows(derivation.evidence) &&
+    graphRows(derivation.inputs, (input) => graphText(input.candidate_id) && graphText(input.candidate_revision) &&
+      graphRows(input.source_paths, (path) => ["binding_id", "source_id", "source_epoch_id", "driver_generation"].every((member) => graphText(path[member]))) &&
+      input.source_paths.length > 0) && derivation.inputs.length > 0;
 }
 
 // The origin of a native observation names its source path.
@@ -1225,47 +1238,50 @@ function graphConflict(conflict) {
 
 // The page matches a candidate, decides whether its value is shown and prints its
 // quality, provenance and evidence from these members, so a broken one would read
-// as unknown, withheld or incomplete. SemReg omits a value only for these
-// qualities. It gives the source path whole for an observed candidate, and omits
-// it for an inferred or declared one. A native origin is observed, a derived one
-// is inferred, and a projection carries its causal context.
+// as unknown, withheld or incomplete. SemReg forbids a value for these qualities
+// and requires one for all others. It gives the source path whole for an observed
+// candidate, a derivation for an inferred one, and neither for a declared one. A
+// native origin is observed, a derived one is inferred, and a projection carries
+// its causal context.
 function graphCandidate(candidate) {
   const { origin, quality, value } = candidate;
   const path = [candidate.binding_id, candidate.source_epoch_id, candidate.driver_generation];
   const assertion = { native_observation: "observed", derived: "inferred" }[origin?.kind];
   const sourced = origin?.kind !== "declared" && quality?.assertion === "observed";
+  const inferred = origin?.kind !== "declared" && quality?.assertion === "inferred";
   return graphText(candidate.candidate_id) && graphText(candidate.revision) && graphFactKey(candidate.key) &&
     Object.entries(GRAPH_QUALITY).every(([axis, values]) => values.includes(quality?.[axis])) &&
     Array.isArray(quality.reasons) && quality.reasons.every(graphText) && graphOrigin(origin) &&
     (assertion === undefined || quality.assertion === assertion) &&
     (candidate.causal === undefined ? origin.kind !== "projection" : graphCausal(candidate.causal)) &&
     path.every((member) => sourced ? graphText(member) : member === undefined) &&
-    (value === undefined ? ["unsupported", "rejected"].includes(quality.qualification) || quality.availability === "withdrawn" :
-      graphValue(value)) &&
+    (inferred ? graphDerivation(candidate.derivation) : candidate.derivation === undefined) &&
+    (["unsupported", "rejected"].includes(quality.qualification) || quality.availability === "withdrawn" ? value === undefined : graphValue(value)) &&
     graphTimes(candidate.times) && graphEvidence(candidate.evidence);
 }
 
 // A traversal page carries its cut members beside its rows, a lens page under cut.
 // A traversal page with a cut member would name two cuts and is refused.
-// SemReg omits empty optional lists, so an absent one is valid. A lens page names
-// the resource of every service and carries the service of every capability.
+// SemReg omits empty optional lists, so an absent one is valid. A lens page carries
+// the resource of every service and fact and the service of every capability.
 function decodeGraphPage(page, field, args) {
   const lens = field === "semantic_lens";
   const cut = lens ? page.cut : page;
   const optional = (value, valid) => value === undefined || graphRows(value, valid);
+  const resourceID = (row) => lens ? row?.resource?.resource_id : row?.resource_id;
+  const resourceIDs = new Set(Array.isArray(page.resources) ? page.resources.map(resourceID) : []);
   const serviceIDs = new Set(Array.isArray(page.services) ? page.services.map((service) => service?.instance_id) : []);
   const valid = isPlainRecord(cut) && (lens || page.cut === undefined) && graphText(cut.cut_id) && ["complete", "partial"].includes(cut.completeness) &&
     graphRows(cut.members, (member) => graphText(member.asset_id) && graphText(member.snapshot_id)) &&
     optional(cut.not_included, (omitted) => graphText(omitted.asset_id) && graphText(omitted.reason)) &&
     (cut.excluded === undefined || (Array.isArray(cut.excluded) && cut.excluded.every(graphText))) &&
     semanticKey(page.entry) === semanticKey(args.entry) && (!lens || page.lens === args.lens) &&
-    graphRows(page.resources, (row) => graphText(row.asset_id) && Number.isInteger(row.depth) &&
-      graphText(lens ? row.resource?.resource_id : row.resource_id)) &&
+    graphRows(page.resources, (row) => graphText(row.asset_id) && Number.isInteger(row.depth) && graphText(resourceID(row))) &&
     optional(page.relations, (relation) => graphReference(relation.definition) && graphText(relation.from) && graphText(relation.to) &&
       graphText(relation.state) && graphText(relation.coherence) && (!lens || typeof relation.in_plane === "boolean")) &&
-    optional(page.services, (service) => graphText(service.instance_id) && graphText(service.resource)) &&
+    optional(page.services, (service) => graphText(service.instance_id) && resourceIDs.has(service.resource)) &&
     optional(page.capabilities, (capability) => serviceIDs.has(capability.service_instance) && graphText(capability.definition?.id)) &&
-    optional(page.facts, (fact) => graphText(fact.subject) && graphFactKey(fact.key) &&
+    optional(page.facts, (fact) => resourceIDs.has(fact.subject) && graphFactKey(fact.key) &&
       graphRows(fact.candidates, (candidate) => graphCandidate(candidate) && semanticKey(candidate.key) === semanticKey(fact.key)) &&
       fact.candidates.length > 0 && graphRows(fact.conflicts, graphConflict)) &&
     optional(page.frontier, (row) => graphText(row.resource_id) && graphText(row.reason)) &&
@@ -1286,13 +1302,17 @@ async function readPortalGraph(endpoint, field, args, signal) {
   return field === "semantic_element_catalog" ? decodeGraphCatalog(record) : decodeGraphPage(record, field, args);
 }
 
+// A cut identifier digests the member snapshots, which also decide the excluded
+// assets, so every page of a view repeats both. Completeness and omissions are not
+// part of the identifier and may differ between captures of one cut.
 async function readPortalGraphView(read, catalog, kind, id) {
   const { field, args } = portalGraphSelection(catalog, kind, id);
-  let result, next, cut;
+  let result, next, cut, snapshots;
   do {
     const page = await read(field, { ...args, page_size: PORTAL_GRAPH_PAGE_SIZE, ...(next ? { cut_id: cut, page_token: next } : {}) });
-    const pageCut = page.cut?.cut_id ?? page.cut_id;
-    if (!pageCut || page.catalog !== catalog.digest || (cut && pageCut !== cut) || !Array.isArray(page.resources)) throw new Error("inconsistent graph read");
+    const { cut_id: pageCut, members, excluded } = page.cut ?? page;
+    const pageSnapshots = semanticKey([members, excluded]);
+    if (!pageCut || page.catalog !== catalog.digest || (cut && (pageCut !== cut || pageSnapshots !== snapshots)) || !Array.isArray(page.resources)) throw new Error("inconsistent graph read");
     if (!result) result = { ...page, resources: [], relations: [], capabilities: [], services: [], facts: [], partial: false };
     result.resources.push(...page.resources);
     result.relations.push(...(page.relations ?? []));
@@ -1301,6 +1321,7 @@ async function readPortalGraphView(read, catalog, kind, id) {
     result.facts.push(...(page.facts ?? []));
     result.partial ||= graphPartial({ ...page, next_page: undefined });
     cut = pageCut;
+    snapshots = pageSnapshots;
     next = page.next_page;
   } while (next);
   return result;

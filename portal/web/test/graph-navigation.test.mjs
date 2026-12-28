@@ -147,7 +147,20 @@ const candidateAt = "facts.0.candidates.0.";
 const withoutPath = ["binding_id", "source_epoch_id", "driver_generation"].flatMap((member) => [candidateAt + member, undefined]);
 const originKind = (kind) => [`${candidateAt}origin.kind`, kind];
 const inferred = [`${candidateAt}quality.assertion`, "inferred"];
-const pathEdits = [withoutPath, [...withoutPath, ...inferred], [...withoutPath, ...originKind("operator")], [...withoutPath, ...originKind("operator"), `${candidateAt}quality.assertion`, "other"], originKind("declared"), [...originKind("derived"), ...inferred]];
+const derivation = () => ({ algorithm: "fixture.sum", version: "1.0.0", evidence: [], inputs: [{ candidate_id: "candidate:input", candidate_revision: "1",
+  source_paths: [{ binding_id: "binding:fixture", source_id: "source:fixture", source_epoch_id: "incarnation.fixture.1", driver_generation: "1" }] }] });
+const derived = [...withoutPath, ...originKind("derived"), ...inferred, `${candidateAt}derivation`];
+// An inferred candidate carries a whole derivation; an observed or declared one carries none.
+const derivationEdits = [[`${candidateAt}derivation`, 17], [`${candidateAt}derivation`, derivation()], [...withoutPath, ...originKind("declared"), `${candidateAt}derivation`, derivation()],
+  [...derived, undefined], [...derived, 17], [...derived, null], [...derived, edit(derivation(), "inputs", [])], [...derived, edit(derivation(), "inputs.0.source_paths", [])],
+  ...["algorithm", "version", "evidence", "inputs", "inputs.0.candidate_id", "inputs.0.candidate_revision", "inputs.0.source_paths",
+    ...["binding_id", "source_id", "source_epoch_id", "driver_generation"].map((member) => `inputs.0.source_paths.0.${member}`)].map((member) => [...derived, edit(derivation(), member, undefined)])];
+// A value is forbidden for these qualities.
+const valueEdits = [["availability", "withdrawn"], ["qualification", "unsupported"], ["qualification", "rejected"]].map(([axis, value]) => [`${candidateAt}quality.${axis}`, value]);
+// The rows of a page belong to its own resources, and its cut has the snapshots of the first page.
+const placeEdits = [["services.0.resource", station], ["facts.0.subject", station]];
+const snapshotEdits = (at) => [[`${at}members.0.snapshot_id`, digest("other snapshot")], [`${at}members.0.asset_id`, "asset:other"], [`${at}members`, []], [`${at}excluded`, ["asset:excluded"]]];
+const pathEdits = [withoutPath, [...withoutPath, ...inferred], [...withoutPath, ...originKind("operator")], [...withoutPath, ...originKind("operator"), `${candidateAt}quality.assertion`, "other"], originKind("declared"), [...originKind("derived"), ...inferred, `${candidateAt}derivation`, derivation()]];
 // The other members that the page decides on or prints: a closed set for each
 // quality axis, the four required times, whole evidence, origin, causal context
 // and conflicts, and at least one candidate, each with the key of its fact.
@@ -169,10 +182,10 @@ const shownEdits = [
   ["key.fact_id", "evse.other"],
 ].map(([path, value]) => [candidateAt + path, value]).concat([["facts.0.candidates", []],
   ...Object.keys(conflict()).map((member) => ["facts.0.conflicts", [edit(conflict(), member, undefined)]])]);
-const lensLastEdits = [...factEdits, ...pathEdits, ...shownEdits, ["services", null], ["services.0.instance_id"], ["services.0.resource"], ["services.0.resource", 1], ["services"], ["capabilities", null], ["capabilities.0.service_instance"], ["capabilities.0.definition"], ["capabilities.0.definition.id"],
+const lensLastEdits = [...factEdits, ...pathEdits, ...shownEdits, ...derivationEdits, ...valueEdits, ...placeEdits, ...snapshotEdits("cut."), ["services", null], ["services.0.instance_id"], ["services.0.resource"], ["services.0.resource", 1], ["services"], ["capabilities", null], ["capabilities.0.service_instance"], ["capabilities.0.definition"], ["capabilities.0.definition.id"],
   ["cut.cut_id", digest("other cut")]];
 const traversalEdits = [...cutEdits(""), ...pageEdits, ["entry.resource", station], ["resources.0.resource_id"]];
-const traversalLastEdits = [["frontier", null], ["frontier.0.resource_id"], ["frontier.0.reason"], ["cut_id", digest("other cut")],
+const traversalLastEdits = [...snapshotEdits(""), ["frontier", null], ["frontier.0.resource_id"], ["frontier.0.reason"], ["cut_id", digest("other cut")],
   ["cut", { cut_id: digest("cut") }], ["cut_id", digest("other cut"), "cut", { cut_id: digest("cut") }]];
 
 const name = ([path, value, ...rest]) => `${path}=${JSON.stringify(value)}${rest.length ? ` ${name(rest)}` : ""}`;
@@ -243,7 +256,9 @@ test("served page keeps a lens capability and value when a continuation breaks a
   };
   assert.match(await open(), /Power: 0e0 unit.watt/);
   for (const row of [["services.0.resource"], ["services"], ["facts.0.subject"], [`${candidateAt}value.quantity.unit`], [`${candidateAt}value.quantity.number.coefficient`, 0], withoutPath,
-    [`${candidateAt}quality.promotion`, "other"], [`${candidateAt}times.received_at`]]) {
+    [`${candidateAt}quality.promotion`, "other"], [`${candidateAt}times.received_at`],
+    [`${candidateAt}quality.availability`, "withdrawn", `${candidateAt}value.quantity.number.coefficient`, "5"], ["services.0.resource", station], ["facts.0.subject", station],
+    ["cut.members.0.snapshot_id", digest("other snapshot")], [`${candidateAt}derivation`, 17]]) {
     assert.match(await open(...row), /Power: 0e0 unit.watt/, name(row));
     assert.match(page.view.text, new RegExp(`Capability tree ${charger} evse.capability.read.evse`), name(row));
     assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.", name(row));
@@ -256,7 +271,8 @@ test("served page keeps a lens capability and value when a continuation breaks a
     [[`${candidateAt}value`, undefined, `${candidateAt}quality.qualification`, "unsupported"], /Power: withheld/],
     [[`${candidateAt}value`, undefined, `${candidateAt}quality.qualification`, "rejected"], /Power: withheld/],
     [[`${candidateAt}value`, undefined, `${candidateAt}quality.availability`, "withdrawn"], /Power: unknown/],
-    [[...withoutPath, ...originKind("derived"), ...inferred], /Power: withheld/],
+    [[...derived, derivation()], /Power: withheld/],
+    [["cut.completeness", "complete", "cut.not_included", undefined], /Power: 0e0 unit.watt/],
     [[...withoutPath, ...originKind("declared")], /Power: withheld/],
     [originKind("operator"), /Power: 0e0 unit.watt/],
     [[`${candidateAt}quality.promotion`, "unpromoted"], /Power: withheld/],
