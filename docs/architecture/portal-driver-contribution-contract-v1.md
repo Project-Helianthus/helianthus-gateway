@@ -76,8 +76,26 @@ against the SemReg definitions, together with the rules that tie them to other m
   `no_lens_root` for lens roots.
 - Restricted evidence is redacted, and only a declared origin has certification evidence.
 
+It also checks the records of one view against each other, because each may be valid alone:
+
+- The catalog has one definition of each plane, lens and entry. An entry is identified by
+  its owner, identifier and version, and names a plane once.
+- The pages of a view are one walk. Its resources start at depth 0 and go on without a gap
+  or a lower depth, up to the requested depth. A resource entry is the only root of its
+  walk. Sites and lens roots may give many roots.
+- An entry status stands on the only page of a walk, which then has no rows. Any other page
+  has a resource.
+- Each resource, relation, service, capability and fact occurs once in the view.
+- A relation has an end on its page. Its other end may be on another page. Both ends of a
+  traversal relation, or of a lens relation with `in_plane` true, are in the view. A
+  traversal relation is one that the catalog has in the requested planes.
+
+SemReg gives no record that breaks these rules, so a break means a malformed response. The
+Portal checks only members that it reads. It does not check the kind of a root or the
+order of resources at one depth, and it sets no size limit.
+
 An API error, invalid JSON, a missing
-or invalid member or a page from another cut refuses the read, and the last valid
+or invalid member, a page from another cut or a break between records refuses the read, and the last valid
 view stays.
 
 The shell marks the selected navigation control with `aria-current="page"`

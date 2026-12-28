@@ -1075,13 +1075,18 @@ function portalGraphSelection(catalog, kind, id) {
   } };
 }
 
-function graphDefinitionKey(ref) {
-  return semanticKey([ref.owner, ref.id, ref.version]);
+// SemReg identifies an element by these members alone.
+function graphDefinitionKey({ owner, id, version }) {
+  return semanticKey([owner.kind, owner.pack?.id, owner.pack?.version, owner.contract, owner.repository, id, version]);
+}
+
+function graphRelationPlanes(catalog) {
+  return new Map(catalog.entries.filter((entry) => entry.element_kind === "relation")
+    .map((entry) => [graphDefinitionKey(entry.ref), entry.planes]));
 }
 
 function resourceRelationsByPlane(catalog, relations) {
-  const planesByDefinition = new Map(catalog.entries.filter((entry) => entry.element_kind === "relation")
-    .map((entry) => [graphDefinitionKey(entry.ref), entry.planes]));
+  const planesByDefinition = graphRelationPlanes(catalog);
   const grouped = new Map(catalog.planes.map((plane) => [plane.id, []]));
   for (const relation of relations) {
     for (const plane of planesByDefinition.get(graphDefinitionKey(relation.definition)) ?? []) grouped.get(plane)?.push(relation);
@@ -1110,6 +1115,10 @@ function graphText(value) {
 
 function graphRows(value, valid) {
   return Array.isArray(value) && value.every((row) => isPlainRecord(row) && valid(row));
+}
+
+function graphDistinct(rows, key) {
+  return new Set(rows.map(key)).size === rows.length;
 }
 
 // The closed vocabularies of SemReg for the members that the page shows or decides
@@ -1175,17 +1184,20 @@ function graphReference(ref) {
 // SemReg refuses a deeper lens and an entry in a plane that the catalog does not declare.
 // Only a member is in planes, only a relation has relation attributes, and only a
 // native owner uses the native namespace. The page groups relations by these members.
+// Planes, lenses and entries are looked up by identity, so each identity occurs once.
 function graphEntry(entry, planes) {
   return graphClosed(entry, "entry") && graphReference(entry.Ref) && graphNative(entry.Ref.id) === (entry.Ref.owner.kind === "native") &&
     (entry.ElementKind === "relation") === isPlainRecord(entry.Relation) &&
-    (entry.Planes === null || (Array.isArray(entry.Planes) && entry.Planes.every((id) => planes.some((plane) => plane.ID === id)))) &&
+    (entry.Planes === null || (Array.isArray(entry.Planes) && entry.Planes.every((id) => planes.some((plane) => plane.ID === id)) && graphDistinct(entry.Planes, (id) => id))) &&
     (entry.Disposition === "member") === Boolean(entry.Planes?.length);
 }
 
 function decodeGraphCatalog(catalog) {
   if (!graphText(catalog.digest) || !graphRows(catalog.planes, (plane) => graphClosed(plane, "plane")) ||
       !graphRows(catalog.lenses, (lens) => graphText(lens.ID) && Number.isInteger(lens.MaxDepth) && lens.MaxDepth >= 0 && lens.MaxDepth <= PORTAL_GRAPH_MAX_DEPTH) ||
-      !graphRows(catalog.entries, (entry) => graphEntry(entry, catalog.planes))) throw new Error("invalid element catalog");
+      !graphRows(catalog.entries, (entry) => graphEntry(entry, catalog.planes)) ||
+      !graphDistinct(catalog.planes, (plane) => plane.ID) || !graphDistinct(catalog.lenses, (lens) => lens.ID) ||
+      !graphDistinct(catalog.entries, (entry) => graphDefinitionKey(entry.Ref))) throw new Error("invalid element catalog");
   return {
     digest: catalog.digest,
     planes: catalog.planes.map((plane) => ({ id: plane.ID })),
@@ -1343,8 +1355,10 @@ function graphRelation(relation, lens) {
 // 0 or more. An excluded asset stays listed as a member and gives no row; a lens
 // page names it under cut.not_included, the only place where it gives omissions.
 // SemReg omits empty optional lists, so an absent one is valid. A lens page carries
-// the resource of every service and fact and the service of every capability. An
-// entry status says that the walk found no root, so its page has no resource.
+// the resource of every service and fact and the service of every capability. A
+// relation has at least one end on its page. An entry status says that the walk
+// found no root, so its page is the only one and has no rows. Any other page has a
+// resource.
 function decodeGraphPage(page, field, args) {
   const lens = field === "semantic_lens";
   const cut = lens ? page.cut : page;
@@ -1356,22 +1370,60 @@ function decodeGraphPage(page, field, args) {
     !cut.excluded?.includes(row.asset_id) && !cut.not_included?.some((omitted) => omitted.asset_id === row.asset_id);
   const valid = isPlainRecord(cut) && (lens ? [page.not_included, page.excluded, cut.excluded].every((misplaced) => misplaced === undefined) : page.cut === undefined) &&
     graphText(cut.cut_id) && graphClosed(cut, "cut") &&
-    graphRows(cut.members, (member) => graphText(member.asset_id) && graphText(member.snapshot_id)) &&
+    graphRows(cut.members, (member) => graphText(member.asset_id) && graphText(member.snapshot_id)) && graphDistinct(cut.members, (member) => member.asset_id) &&
     optional(cut.not_included, (omitted) => graphText(omitted.asset_id) && graphClosed(omitted, "omission")) &&
     (cut.excluded === undefined || (Array.isArray(cut.excluded) && cut.excluded.every((asset) => cut.members.some((member) => member.asset_id === asset)))) &&
     semanticKey(page.entry) === semanticKey(args.entry) && (!lens || page.lens === args.lens) &&
     graphRows(page.resources, (row) => held(row) &&
       Number.isInteger(row.depth) && row.depth >= 0 && graphText(resourceID(row))) &&
-    optional(page.relations, (relation) => held(relation) && graphRelation(relation, lens)) &&
+    optional(page.relations, (relation) => held(relation) && graphRelation(relation, lens) && (resourceIDs.has(relation.from) || resourceIDs.has(relation.to))) &&
     optional(page.services, (service) => held(service) && graphText(service.instance_id) && resourceIDs.has(service.resource)) &&
     optional(page.capabilities, (capability) => held(capability) && serviceIDs.has(capability.service_instance) && graphText(capability.definition?.id)) &&
     optional(page.facts, (fact) => held(fact) && resourceIDs.has(fact.subject) && graphFactKey(fact.key) &&
       graphRows(fact.candidates, (candidate) => graphCandidate(candidate) && semanticKey(candidate.key) === semanticKey(fact.key)) &&
       fact.candidates.length > 0 && graphConflicts(fact)) &&
-    optional(page.frontier, (row) => graphText(row.resource_id) && graphClosed(row, "frontier")) &&
-    (page.entry_status === undefined || (page.resources.length === 0 && page.entry_status === { sites: "no_site", lens_roots: "no_lens_root" }[args.entry.kind])) && (page.next_page === undefined || graphText(page.next_page));
+    optional(page.frontier, (row) => resourceIDs.has(row.resource_id) && graphClosed(row, "frontier")) &&
+    (page.entry_status === undefined ? page.resources.length > 0 : page.resources.length === 0 && page.next_page === undefined && args.page_token === undefined &&
+      page.entry_status === { sites: "no_site", lens_roots: "no_lens_root" }[args.entry.kind]) && (page.next_page === undefined || graphText(page.next_page));
   if (!valid) throw new Error("invalid graph page");
   return page;
+}
+
+// The pages of one view are one walk, and one page alone cannot show a break in it.
+// SemReg lists the resources by depth from the entry, without a gap and within the
+// requested depth. A resource entry is the only root of its walk; sites and lens
+// roots may give many. Each row occurs once, and both ends of a followed relation are
+// in the walk, on any of its pages. A traversal follows only relations that the
+// catalog has in the requested planes.
+function graphWalk(catalog) {
+  const planesByDefinition = graphRelationPlanes(catalog);
+  const resources = new Set(), rows = new Set(), followed = [];
+  let reached = -1;
+  const first = (list, row, ...identity) => {
+    const key = semanticKey([list, row.asset_id, ...identity]);
+    return !rows.has(key) && Boolean(rows.add(key));
+  };
+  return (page, field, args) => {
+    const lens = field === "semantic_lens";
+    const valid = page.resources.every((row) => {
+      const id = lens ? row.resource.resource_id : row.resource_id;
+      const next = (row.depth === reached || row.depth === reached + 1) && row.depth <= args.depth && !resources.has(id) &&
+        (args.entry.kind !== "resource" || row.depth > 0 || id === args.entry.resource);
+      reached = row.depth;
+      resources.add(id);
+      return next;
+    }) && (page.relations ?? []).every((relation) => {
+      const definition = graphDefinitionKey(relation.definition);
+      if (!lens || relation.in_plane) followed.push(relation);
+      return first("relation", relation, definition, relation.from, relation.to) &&
+        (lens || planesByDefinition.get(definition)?.some((plane) => args.planes.includes(plane)));
+    }) && (page.services ?? []).every((service) => first("service", service, service.instance_id)) &&
+      (page.capabilities ?? []).every((capability) => first("capability", capability, capability.instance_id)) &&
+      (page.facts ?? []).every((fact) => first("fact", fact, fact.key)) &&
+      (page.next_page !== undefined || followed.every((relation) => resources.has(relation.from) && resources.has(relation.to)));
+    if (!valid) throw new Error("inconsistent graph walk");
+    return page;
+  };
 }
 
 // Each graph field is a GraphQL String that holds one canonical SemReg record.
@@ -2713,7 +2765,8 @@ class PortalShell extends HTMLElement {
         const active = beginPortalCatalogRequestAbort(this.bootstrapLifecycleAbort);
         this._semanticGraphViewRequest = active;
         const fresh = () => this._semanticGraphViewRequest === active;
-        const read = (field, args) => readPortalGraph(endpoint, field, args, active.controller.signal);
+        const walk = graphWalk(catalog);
+        const read = async (field, args) => walk(await readPortalGraph(endpoint, field, args, active.controller.signal), field, args);
         output.setAttribute("aria-busy", "true");
         notice.textContent = "Loading semantic graph view.";
         try {

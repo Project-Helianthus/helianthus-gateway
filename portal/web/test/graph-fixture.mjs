@@ -115,11 +115,14 @@ export const servedLens = (lens = "lens.energy_flow") => {
   ];
 };
 
+// A walk from a resource starts at that resource. A walk from the sites starts at
+// the station here, because the page does not read the kind of a root.
 export const servedTraversal = (entry) => {
   const page = (row) => ({ catalog: digest("catalog"), ...cut(), entry, ...row });
-  const row = (depth, id, kind) => ({ asset_id: asset, depth, kind, planes: ["physical", "energy"], resource_id: id });
+  const row = (depth, id) => ({ asset_id: asset, depth, kind: id === station ? "resource.charging_station" : "resource.evse", planes: ["physical", "energy"], resource_id: id });
+  const [root, reached] = entry?.resource === charger ? [charger, station] : [station, charger];
   return [
-    page({ next_page: "pt1.second", relations: [stationCharger], resources: [row(0, station, "resource.charging_station")] }),
-    page({ frontier: [{ not_followed: 1, reason: "depth_limit", resource_id: charger }], resources: [row(1, charger, "resource.evse")] }),
+    page({ next_page: "pt1.second", relations: [stationCharger], resources: [row(0, root)] }),
+    page({ frontier: [{ not_followed: 1, reason: "depth_limit", resource_id: reached }], resources: [row(1, reached)] }),
   ];
 };
