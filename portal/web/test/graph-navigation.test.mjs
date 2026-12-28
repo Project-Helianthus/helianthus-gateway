@@ -113,29 +113,32 @@ test("served page reads the graph records that the gateway vectors pin", async (
   await assert.rejects(page.context.readPortalGraph("/graphql", "semantic_traversal", { entry: traversal.entry }), /invalid graph page/);
 });
 
-const edit = (source, path, value) => {
+const edit = (source, path, value, ...rest) => {
   const record = structuredClone(source);
   const keys = path.split("."), last = keys.pop();
   const parent = keys.reduce((node, key) => node[key], record);
   if (value === undefined) delete parent[last]; else parent[last] = value;
-  return record;
+  return rest.length ? edit(record, ...rest) : record;
 };
 
-// Each row names one member and the value that replaces it; undefined removes it.
+// Each row pairs a member with the value that replaces it; undefined removes it.
 const catalogEdits = [["digest"], ["planes"], ["lenses"], ["entries"], ["planes.0.ID"], ["lenses.0.ID"], ["lenses.0.MaxDepth"], ["lenses.0.MaxDepth", -1], ["lenses.0.MaxDepth", "16"],
-  ["entries.0.ElementKind"], ["entries.0.Ref"], ["entries.0.Ref.id"], ["entries.0.Ref.version"], ["entries.0.Ref.owner"], ["entries.0.Ref.owner.kind"], ["entries.0.Planes"], ["entries.0.Planes", [1]]];
+  ["entries.0.ElementKind"], ["entries.0.Ref"], ["entries.0.Ref.id"], ["entries.0.Ref.version"], ["entries.0.Ref.owner"], ["entries.0.Ref.owner.kind"], ["entries.0.Ref.owner.kind", "other"],
+  ["entries.0.Ref.owner.pack"], ["entries.0.Ref.owner.pack.id"], ["entries.0.Ref.owner.pack.version"], ["entries.1.Ref.owner.contract"], ["entries.0.Planes"], ["entries.0.Planes", [1]]];
 const cutEdits = (at) => [["cut_id"], ["completeness"], ["completeness", "whole"], ["members"], ["members.0.asset_id"], ["members.0.snapshot_id"],
   ["not_included", null], ["not_included.0.asset_id"], ["not_included.0.reason"], ["excluded", [1]]].map(([path, value]) => [at + path, value]);
 const pageEdits = [["catalog"], ["catalog", digest("other catalog")], ["entry"], ["entry.kind", "other"], ["entry_status", 1], ["next_page", 1], ["resources"], ["resources.0.asset_id"], ["resources.0.depth"],
-  ["relations", null], ["relations.0.definition"], ["relations.0.definition.id"], ["relations.0.definition.version"], ["relations.0.definition.owner"], ["relations.0.definition.owner.kind"], ["relations.0.from"], ["relations.0.to"], ["relations.0.state"], ["relations.0.coherence"]];
+  ["relations", null], ["relations.0.definition"], ["relations.0.definition.id"], ["relations.0.definition.version"], ["relations.0.definition.owner"], ["relations.0.definition.owner.kind"],
+  ["relations.0.definition.owner.pack"], ["relations.0.definition.owner.pack.id"], ["relations.0.definition.owner.pack.version"], ["relations.0.definition.owner", { kind: "core" }], ["relations.0.from"], ["relations.0.to"], ["relations.0.state"], ["relations.0.coherence"]];
 const lensEdits = [["cut"], ...cutEdits("cut."), ...pageEdits, ["entry.lens", "lens.electrical"], ["lens"], ["lens", "lens.electrical"], ["resources.0.resource"], ["resources.0.resource.resource_id"],
   ["relations.0.in_plane"], ["facts", null]];
 const lensLastEdits = [["services", null], ["services.0.instance_id"], ["services.0.resource", 1], ["capabilities", null], ["capabilities.0.service_instance"], ["capabilities.0.definition"], ["capabilities.0.definition.id"],
   ["cut.cut_id", digest("other cut")]];
 const traversalEdits = [...cutEdits(""), ...pageEdits, ["entry.resource", station], ["resources.0.resource_id"]];
-const traversalLastEdits = [["frontier", null], ["frontier.0.resource_id"], ["frontier.0.reason"], ["cut_id", digest("other cut")]];
+const traversalLastEdits = [["frontier", null], ["frontier.0.resource_id"], ["frontier.0.reason"], ["cut_id", digest("other cut")],
+  ["cut", { cut_id: digest("cut") }], ["cut_id", digest("other cut"), "cut", { cut_id: digest("cut") }]];
 
-const name = ([path, value]) => `${path}=${JSON.stringify(value)}`;
+const name = ([path, value, ...rest]) => `${path}=${JSON.stringify(value)}${rest.length ? ` ${name(rest)}` : ""}`;
 const brokenReplies = (field, record) => [
   ["an object in place of the string", reply({ data: { [field]: record } })],
   ["a list around the string", reply({ data: { [field]: [JSON.stringify(record)] } })],

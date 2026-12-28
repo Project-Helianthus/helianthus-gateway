@@ -1112,8 +1112,18 @@ function graphRows(value, valid) {
   return Array.isArray(value) && value.every((row) => isPlainRecord(row) && valid(row));
 }
 
+// The owner kind selects the member that carries the owner's identity.
+function graphOwner(owner) {
+  switch (owner?.kind) {
+    case "pack": return graphText(owner.pack?.id) && graphText(owner.pack.version);
+    case "core": return graphText(owner.contract);
+    case "native": return graphText(owner.repository);
+  }
+  return false;
+}
+
 function graphReference(ref) {
-  return graphText(ref?.id) && graphText(ref.version) && graphText(ref.owner?.kind);
+  return graphText(ref?.id) && graphText(ref.version) && graphOwner(ref.owner);
 }
 
 // SemReg gives planes, lenses and entries no wire names, so the catalog carries
@@ -1133,12 +1143,13 @@ function decodeGraphCatalog(catalog) {
 }
 
 // A traversal page carries its cut members beside its rows, a lens page under cut.
+// A traversal page with a cut member would name two cuts and is refused.
 // SemReg omits empty optional lists, so an absent one is valid.
 function decodeGraphPage(page, field, args) {
   const lens = field === "semantic_lens";
   const cut = lens ? page.cut : page;
   const optional = (value, valid) => value === undefined || graphRows(value, valid);
-  const valid = isPlainRecord(cut) && graphText(cut.cut_id) && ["complete", "partial"].includes(cut.completeness) &&
+  const valid = isPlainRecord(cut) && (lens || page.cut === undefined) && graphText(cut.cut_id) && ["complete", "partial"].includes(cut.completeness) &&
     graphRows(cut.members, (member) => graphText(member.asset_id) && graphText(member.snapshot_id)) &&
     optional(cut.not_included, (omitted) => graphText(omitted.asset_id) && graphText(omitted.reason)) &&
     (cut.excluded === undefined || (Array.isArray(cut.excluded) && cut.excluded.every(graphText))) &&
