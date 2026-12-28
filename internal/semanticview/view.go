@@ -90,12 +90,18 @@ func Build(metadata *semreg.PackMetadataRegistry, inputs []Input) (View, error) 
 		if input.Snapshot == nil || input.Evaluation == nil {
 			return View{}, failure(semreg.MissingMember)
 		}
-		snapshot, err := clone(*input.Snapshot)
+		snapshot, err := detachSnapshot(*input.Snapshot)
 		if err != nil {
 			return View{}, failure(semreg.InvalidValue)
 		}
 		evaluation, err := clone(*input.Evaluation)
 		if err != nil {
+			return View{}, failure(semreg.InvalidValue)
+		}
+		// The kernel validates the whole captured snapshot before it evaluates
+		// it. An invalid snapshot is refused as such, ahead of any mismatch.
+		expected, evaluateErr := semreg.EvaluateSnapshot(*input.Snapshot, evaluation.Context)
+		if evaluateErr != nil && input.Snapshot.Validate() != nil {
 			return View{}, failure(semreg.InvalidValue)
 		}
 		if snapshot.AssetID != input.AssetID {
@@ -105,7 +111,7 @@ func Build(metadata *semreg.PackMetadataRegistry, inputs []Input) (View, error) 
 			return View{}, failure(semreg.RevisionConflict)
 		}
 		evaluatedAt = &evaluation.Context.EvaluatedAt
-		if err := evaluationMatches(snapshot, evaluation); err != nil {
+		if err := evaluationMatches(snapshot, evaluation, expected, evaluateErr); err != nil {
 			return View{}, failure(semreg.ErrorIdentifier(err))
 		}
 		var lens *graph.LensResult
@@ -170,20 +176,33 @@ func clone[T semreg.Record](value T) (T, error) {
 	}
 	return semreg.Decode[T](raw)
 }
+
+// detachSnapshot copies a snapshot without validating it. The caller validates
+// the source: clone would do so once to encode it and once more to decode it.
+func detachSnapshot(in semreg.Snapshot) (semreg.Snapshot, error) {
+	var out semreg.Snapshot
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return out, err
+	}
+	err = json.Unmarshal(raw, &out)
+	return out, err
+}
+
 func selectionKey(s semreg.Selection) string {
 	key, _ := semreg.CanonicalJSON(s.Key)
 	return string(key) + "\x00" + string(s.PolicyID) + "\x00" + string(s.PolicyVersion)
 }
 
 // evaluationMatches requires the supplied view to be the kernel evaluation of
-// this snapshot. A mismatched view is not served.
-func evaluationMatches(snapshot semreg.Snapshot, supplied semreg.EvaluationView) error {
+// this snapshot, given as expected and evaluateErr. A mismatched view is not
+// served.
+func evaluationMatches(snapshot semreg.Snapshot, supplied, expected semreg.EvaluationView, evaluateErr error) error {
 	if snapshot.SnapshotID != supplied.SnapshotID || snapshot.Revisions != supplied.Revisions {
 		return &semreg.Error{ID: semreg.RevisionConflict, Detail: "semantic snapshot read"}
 	}
-	expected, err := semreg.EvaluateSnapshot(snapshot, supplied.Context)
-	if err != nil {
-		return err
+	if evaluateErr != nil {
+		return evaluateErr
 	}
 	facts := map[semreg.CandidateID]semreg.EvaluatedFact{}
 	for _, fact := range expected.Facts {
