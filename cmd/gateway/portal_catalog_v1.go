@@ -685,6 +685,11 @@ func (a gatewayHostActionAdmission) Invoke(action catalogv1.Action, claim catalo
 		if err != nil {
 			return nil, err
 		}
+		// The dispatch cut is frozen and does not show a publication that
+		// followed it, so the claim meets the newest cut again before the call.
+		if _, err := gatewayListClaimedPortalCut(ctx, a.tree.ListResources, claim.Revision); err != nil {
+			return nil, err
+		}
 		if !time.Now().Before(claim.Deadline) {
 			return nil, context.DeadlineExceeded
 		}

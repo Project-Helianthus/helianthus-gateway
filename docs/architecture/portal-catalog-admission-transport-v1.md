@@ -49,7 +49,11 @@ dispatch compares the claimed revision with the newest cut, so a claim that
 names a superseded cut is stale even while the host still retains that cut. This
 also applies when the publication arrives between two pages of the comparison. The
 comparison precedes the lookup of the idempotency key, so a replay of a claim
-that already ran is stale as well once its cut is superseded.
+that already ran is stale as well once its cut is superseded. Dispatch repeats
+the comparison after it has resolved and prepared the native method, immediately
+before the call. A publication that arrives before this last comparison makes the
+claim stale and the method does not run. One that arrives after it does not stop
+the call.
 
 An asset may hold several sources: the owner, the source the publication the
 catalog reads the descriptor's snapshot from declares the asset with, and

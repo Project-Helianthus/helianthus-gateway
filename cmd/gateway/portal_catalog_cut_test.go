@@ -402,6 +402,46 @@ func TestPortalClaimOfASupersededCutIsStale(t *testing.T) {
 	}
 }
 
+// A publication that arrives after native dispatch resolved the method on its
+// frozen cut makes the claim stale. The native method does not run.
+func TestPortalClaimIsStaleWhenAPublicationFollowsTheMethodLookup(t *testing.T) {
+	opened, factory, contributions, _, mux := portalPageFixture(t)
+	t.Cleanup(func() { gatewayNativeDispatchBarrier = nil })
+	newest := func() semreg.Digest {
+		listed, err := opened.site.Tree().ListResources(context.Background(), graph.ListRequest{PageSize: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return listed.Page.CutID
+	}
+	catalog := portalReadServedFixture(t, mux)
+	action, digest := portalSurfaceActionFor(t, catalog, "resource:page:target")
+	claim := portalSurfaceClaim(catalog, action, digest, "superseded at dispatch")
+	reached := false
+	gatewayNativeDispatchBarrier = func() {
+		gatewayNativeDispatchBarrier = nil
+		reached = true
+		if claim.Revision != string(newest()) {
+			t.Fatal("the claim was superseded before the method lookup")
+		}
+		portalPublishNeighbour(t, factory.fillSession(), "neighbour")
+		if claim.Revision == string(newest()) {
+			t.Fatal("the publication did not replace the cut")
+		}
+	}
+	invoker, _ := contributions.actionAdmission()
+	if body, err := invoker.Invoke(action, claim); !reached || !errors.Is(err, catalogv1.ErrStale) || body != nil || factory.pairings.Load() != 0 {
+		t.Fatalf("reached=%t body=%s err=%v native calls=%d", reached, body, err, factory.pairings.Load())
+	}
+
+	catalog = portalReadServedFixture(t, mux)
+	action, digest = portalSurfaceActionFor(t, catalog, "resource:page:target")
+	claim = portalSurfaceClaim(catalog, action, digest, "renewed")
+	if native := portalInvokeNative(t, mux, "/graphql/portal/v1", claim); native != "page:" || factory.pairings.Load() != 1 {
+		t.Fatalf("renewed claim = %s, native calls=%d", native, factory.pairings.Load())
+	}
+}
+
 // portalNewestCut is a cut source whose newest cut the test selects. A test can
 // replace that cut before one chosen capture and drop it from retention.
 type portalNewestCut struct {
@@ -492,9 +532,10 @@ func TestPortalClaimIsStaleWhenItsCutIsSupersededBetweenPages(t *testing.T) {
 	if body, err := invoke("dropped"); !errors.Is(err, catalogv1.ErrStale) || body != nil || cuts.captures != 3 || factory.pairings.Load() != 0 {
 		t.Fatalf("dropped cut = %s, %v; captures=%d native calls=%d", body, err, cuts.captures, factory.pairings.Load())
 	}
-	// The claim check reads two pages, then native dispatch captures its cut.
+	// The claim check reads two pages, native dispatch captures its cut, and the
+	// check before the call reads two pages again.
 	cuts.dropped = false
-	if body, err := invoke("current"); err != nil || string(body) != `{"native":"page:"}` || cuts.captures != 3 || factory.pairings.Load() != 1 {
+	if body, err := invoke("current"); err != nil || string(body) != `{"native":"page:"}` || cuts.captures != 5 || factory.pairings.Load() != 1 {
 		t.Fatalf("current claim = %s, %v; captures=%d native calls=%d", body, err, cuts.captures, factory.pairings.Load())
 	}
 }
