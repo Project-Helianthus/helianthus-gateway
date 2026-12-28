@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"unicode/utf8"
 
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
@@ -20,9 +19,12 @@ import (
 // contributor of its description without knowing the other instances, so two
 // pages can name the same one. An assigned contributor belongs to its instance
 // for as long as the host follows the pages: a stop, a failure or a replacement
-// of the instance does not free it for another one.
+// of the instance does not free it for another one. Only a described name whose
+// page is refused before it was ever published passes on.
 type driverPageIdentities struct {
 	owners map[string]*driverPage
+	// pages are all pages in the order of the configuration.
+	pages []*driverPage
 	// keys are the instance keys of all pages. No generated name takes one.
 	keys map[string]bool
 }
@@ -35,14 +37,14 @@ type driverPageIdentities struct {
 // instance that gives no description yet, or one that the contract refuses,
 // reserves its key and no other name.
 func newDriverPageIdentities(followed map[life.InstanceID]*driverPage, index *gatewayPortalSemanticIndex) *driverPageIdentities {
-	identities := &driverPageIdentities{owners: map[string]*driverPage{}, keys: map[string]bool{}}
 	pages := slices.SortedFunc(maps.Values(followed), func(a, b *driverPage) int {
 		// An instance outside the configured list has rank -1 and goes last.
 		return cmp.Or(cmp.Compare(uint(a.rank), uint(b.rank)), cmp.Compare(a.ref().ID(), b.ref().ID()))
 	})
-	described, room := map[*driverPage]string{}, map[*driverPage]int{}
+	identities := &driverPageIdentities{owners: map[string]*driverPage{}, pages: pages, keys: map[string]bool{}}
+	room := map[*driverPage]int{}
 	for _, page := range pages {
-		described[page], room[page] = page.describedContributor(index)
+		page.described, room[page] = page.describedContributor(index)
 		identities.keys[string(page.key)] = true
 	}
 	claim := func(name string, page *driverPage) {
@@ -51,18 +53,18 @@ func newDriverPageIdentities(followed map[life.InstanceID]*driverPage, index *ga
 		}
 	}
 	for _, page := range pages {
-		if name := described[page]; name == "" || name == string(page.key) {
+		if name := page.described; name == "" || name == string(page.key) {
 			claim(string(page.key), page)
 		}
 	}
 	for _, page := range pages {
-		if name := described[page]; name != "" {
+		if name := page.described; name != "" {
 			claim(name, page)
 		}
 	}
 	// The described names are all held now, so no generated name takes one.
 	for _, page := range pages {
-		if name := described[page]; name != "" {
+		if name := page.described; name != "" {
 			identities.contributor(page, name, room[page])
 		}
 	}
@@ -94,25 +96,72 @@ func (i *driverPageIdentities) contributor(page *driverPage, described string, r
 	return name
 }
 
+// refused withdraws the claim of a page whose publication failed on a described
+// name it never published. Whether an instance registers every native member it
+// describes is known only then, and the name goes where it would have gone had
+// the refusal been known before the first publication: to the next page of the
+// configuration that describes it. The new owner is returned. A page keeps its
+// own instance key. A page that published before and is not published now is
+// passed over, because it keeps the name of that publication.
+func (i *driverPageIdentities) refused(page *driverPage) *driverPage {
+	name := page.described
+	page.described = ""
+	if name == "" || name == string(page.key) || i.owners[name] != page || slices.Contains(slices.Collect(maps.Values(page.names)), name) {
+		return nil
+	}
+	delete(i.owners, name)
+	for _, next := range i.pages {
+		if next.described == name && (next.owner != nil || len(next.names) == 0) {
+			i.owners[name] = next
+			return next
+		}
+	}
+	return nil
+}
+
 // held reports that a generated name is not free for page.
 func (i *driverPageIdentities) held(name string, page *driverPage) bool {
 	return i.owners[name] != page && (i.owners[name] != nil || i.keys[name])
 }
 
-// shortContributor returns the first free base 36 number of at most room
-// digits, counted from the digest of the instance reference. Twelve digits are
-// the most that a uint64 always holds. Where every number is held it returns
+// shortAlphabets are the digits of short names, each with the most digits a
+// uint64 always holds. The second one has every visible character that takes one
+// byte in a manifest, for the case that all names of the first one are held.
+var shortAlphabets = []struct {
+	characters string
+	digits     int
+}{{"0123456789abcdefghijklmnopqrstuvwxyz", 12}, {visibleCharacters(), 9}}
+
+func visibleCharacters() string {
+	var characters []byte
+	for c := byte('!'); c <= '~'; c++ {
+		if encodedLength(string(rune(c))) == 1 {
+			characters = append(characters, c)
+		}
+	}
+	return string(characters)
+}
+
+// shortContributor returns the first free number that room holds, counted from
+// the digest of the instance reference. Where every number is held it returns
 // long, which the registry refuses for the size of the manifest.
 func (i *driverPageIdentities) shortContributor(page *driverPage, room int, long string) string {
-	numbers := uint64(1)
-	for range min(room, 12) {
-		numbers *= 36
-	}
 	digest := sha256.Sum256([]byte(page.ref().ID()))
-	first := binary.BigEndian.Uint64(digest[:]) % numbers
-	for n := range numbers {
-		if name := strconv.FormatUint((first+n)%numbers, 36); !i.held(name, page) {
-			return name
+	start := binary.BigEndian.Uint64(digest[:])
+	for _, alphabet := range shortAlphabets {
+		base, numbers := uint64(len(alphabet.characters)), uint64(1)
+		for range min(room, alphabet.digits) {
+			numbers *= base
+		}
+		for n := range numbers {
+			var name []byte
+			for number := (start%numbers + n) % numbers; number != 0 || len(name) == 0; number /= base {
+				name = append(name, alphabet.characters[number%base])
+			}
+			slices.Reverse(name)
+			if !i.held(string(name), page) {
+				return string(name)
+			}
 		}
 	}
 	return long

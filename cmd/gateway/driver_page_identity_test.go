@@ -206,14 +206,15 @@ func TestDriverPageIdentityOfAChangedDescription(t *testing.T) {
 
 // TestDriverPageIdentityOfFullManifests: a page whose manifest has the largest
 // size and that loses its name gets one that keeps the manifest admissible, also
-// where a single byte is left for it and generated names collide.
+// where a single byte is left for it and there are more pages than letters and
+// digits of one case.
 func TestDriverPageIdentityOfFullManifests(t *testing.T) {
 	for _, described := range []string{"s", "shared"} {
 		t.Run(described, func(t *testing.T) {
 			index := portalIndex(t)
 			full := fullDocument(t, contributedBy(t, recordedDriverPageDocument(t, managedChargerID), runtimecontrol.DriverID(described)))
 			followed := map[life.InstanceID]*driverPage{}
-			for rank := range 20 {
+			for rank := range 60 {
 				page := &driverPage{describer: describedPage{document: full}, kind: firstDriverKind, key: driver.InstanceKey(fmt.Sprintf("page-%d", rank)), rank: rank}
 				followed[page.ref().ID()] = page
 			}
@@ -615,4 +616,102 @@ func TestHostedPagesOfTheLargestSizeShareAContributor(t *testing.T) {
 	h.served(t, map[int]string{1: names[1]})
 	h.decide(t, 0, life.MethodStart)
 	h.served(t, names)
+}
+
+// danglingMember adds a diagnostic of a native member that no instance
+// registers. This is known only once the instance runs.
+func danglingMember(manifest *contributionv1.Manifest) {
+	manifest.Diagnostics = append(manifest.Diagnostics, contributionv1.Diagnostic{ID: "absent", Group: manifest.Groups[0].ID,
+		Label: contributionv1.Label{Key: "absent", Default: "Absent"}, MemberID: "absent", Kind: "field", Order: contributionv1.MaxOrder})
+}
+
+// TestHostedPageRefusedAtPublicationPassesItsNameOn: a page that is refused for
+// a member its running instance does not register does not keep the described
+// name from the page that can be admitted, in either order of the starts.
+func TestHostedPageRefusedAtPublicationPassesItsNameOn(t *testing.T) {
+	south, north := identityPage{firstDriverKind, "south", "shared"}, identityPage{secondDriverKind, "north", "shared"}
+	for _, late := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refused page starts late %t", late), func(t *testing.T) {
+			logged := capturePageLog(t)
+			h := openIdentityHost(t, south, north)
+			first := h.drivers[firstDriverKind]
+			first.describe("south", changedDocument(t, identityDocument(t, 0, "shared"), danglingMember))
+			if late {
+				h.decide(t, 0, life.MethodStop)
+			}
+			h.follow(t)
+			if late {
+				h.served(t, map[int]string{1: north.qualifiedName()})
+				h.decide(t, 0, life.MethodStart)
+			}
+			m06Wait(t, func() bool { return strings.Contains(logged.String(), "dangling native diagnostic") })
+			h.served(t, map[int]string{1: "shared"})
+
+			// The name now belongs to the page that published it.
+			kept := h.published("shared")
+			first.describe("south", identityDocument(t, 0, "shared"))
+			h.decide(t, 0, life.MethodRestart)
+			h.served(t, map[int]string{0: south.qualifiedName(), 1: "shared"})
+			if after := h.published("shared"); after.Generation != kept.Generation || after.Digest != kept.Digest {
+				t.Errorf("the other page has generation %d, was %d", after.Generation, kept.Generation)
+			}
+		})
+	}
+}
+
+// TestHostedPageRefusedAsAReplacementKeepsItsName: a name that was published
+// does not pass on when a replacement is refused.
+func TestHostedPageRefusedAsAReplacementKeepsItsName(t *testing.T) {
+	logged := capturePageLog(t)
+	south, north := identityPage{firstDriverKind, "south", "shared"}, identityPage{secondDriverKind, "north", "shared"}
+	h := openIdentityHost(t, south, north)
+	h.follow(t)
+	h.served(t, map[int]string{0: "shared", 1: north.qualifiedName()})
+	first := h.drivers[firstDriverKind]
+	first.describe("south", changedDocument(t, identityDocument(t, 0, "shared"), danglingMember))
+	h.decide(t, 0, life.MethodRestart)
+	m06Wait(t, func() bool { return strings.Contains(logged.String(), "dangling native diagnostic") })
+	h.served(t, map[int]string{1: north.qualifiedName()})
+	first.describe("south", identityDocument(t, 0, "shared"))
+	h.decide(t, 0, life.MethodRestart)
+	h.served(t, map[int]string{0: "shared", 1: north.qualifiedName()})
+}
+
+// TestHostedPageOfOneVersionKeepsItsContributor: a replacement that changes the
+// content but not the version is not admitted under another generated name, also
+// where its size asks for a shorter name or allows a longer one. A new version
+// is admitted.
+func TestHostedPageOfOneVersionKeepsItsContributor(t *testing.T) {
+	south, north := identityPage{firstDriverKind, "south", "shared"}, identityPage{secondDriverKind, "north", "shared"}
+	small := identityDocument(t, 1, "shared")
+	full := fullDocument(t, small)
+	for name, tc := range map[string]struct {
+		before, after []byte
+		refusal       string
+	}{
+		"larger":  {small, full, "manifest exceeds"},
+		"smaller": {full, small, "manifest digest conflicts"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logged := capturePageLog(t)
+			h := openIdentityHost(t, south, north)
+			second := h.drivers[secondDriverKind]
+			second.describe("north", tc.before)
+			h.follow(t)
+			m06Wait(t, func() bool { return len(h.contributions.snapshot().Accepted) == 2 })
+			second.describe("north", tc.after)
+			h.decide(t, 1, life.MethodRestart)
+			m06Wait(t, func() bool { return strings.Contains(logged.String(), tc.refusal) })
+			if accepted := h.contributions.snapshot().Accepted; len(accepted) != 1 || accepted[0].Key.DriverID != "shared" {
+				t.Fatalf("%d pages are accepted beside the refused one", len(accepted)-1)
+			}
+			// The version keeps its length, and so does the document.
+			second.describe("north", changedDocument(t, tc.after, func(manifest *contributionv1.Manifest) {
+				last := len(manifest.ManifestVersion) - 1
+				manifest.ManifestVersion = manifest.ManifestVersion[:last] + string(manifest.ManifestVersion[last]+1)
+			}))
+			h.decide(t, 1, life.MethodRestart)
+			m06Wait(t, func() bool { return len(h.contributions.snapshot().Accepted) == 2 })
+		})
+	}
 }

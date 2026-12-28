@@ -121,7 +121,8 @@ type driverPageDescriber interface {
 // was last handled. rank is the place of the instance in the configuration, in
 // which the instances of the options come before the declared ones.
 // contributor, when set, replaces the contributor the driver names. identities,
-// when set, assigns it at every publication.
+// when set, assigns it at every publication. described is the contributor of the
+// last admissible description, and current that description as published.
 type driverPage struct {
 	describer driverPageDescriber
 	kind      driver.DriverKind
@@ -132,9 +133,20 @@ type driverPage struct {
 	option      bool
 	contributor string
 	identities  *driverPageIdentities
-	owner       *contributionv1.DriverGeneration
-	epoch       life.SourceEpoch
-	generation  life.DriverGeneration
+	described   string
+	current     contributionv1.Manifest
+	// names holds the contributor of every published manifest.
+	names      map[describedManifest]string
+	owner      *contributionv1.DriverGeneration
+	epoch      life.SourceEpoch
+	generation life.DriverGeneration
+}
+
+// describedManifest is a manifest as its driver names it.
+type describedManifest struct{ contributor, id, version string }
+
+func describedManifestOf(manifest contributionv1.Manifest) describedManifest {
+	return describedManifest{manifest.Contributor.DriverID, manifest.ManifestID, manifest.ManifestVersion}
 }
 
 // followDriverPages publishes the page description of every running instance
@@ -204,7 +216,18 @@ func (opened *gatewayHost) followDriverPages(ctx context.Context, contributions 
 				owner, err := publishDriverPage(surface, page, published)
 				if err != nil {
 					log.Printf("portal page not published driver=%s: %v", status.InstanceID, err)
-					continue
+					// A published page that inherits the name moves to it.
+					next := identities.refused(page)
+					if next == nil || next.owner == nil {
+						continue
+					}
+					withdraw(next)
+					next.contributor = next.described
+					if owner, err = next.publish(surface, next.current, published); err != nil {
+						log.Printf("portal page not published driver=%s: %v", next.ref().ID(), err)
+						continue
+					}
+					page = next
 				}
 				page.owner = &owner
 			}
@@ -235,17 +258,37 @@ func publishDriverPage(surface gatewayPortalSurface, page *driverPage, published
 		if _, err := contributionv1.CanonicalDigest(manifest, surface.contributions.index); err != nil {
 			return contributionv1.DriverGeneration{}, err
 		}
-		page.contributor = page.identities.contributor(page, manifest.Contributor.DriverID, contributorRoom(manifest))
+		page.described = manifest.Contributor.DriverID
+		// One version of a manifest stays under one contributor, whatever its
+		// size, so the registry finds a changed content.
+		name, kept := page.names[describedManifestOf(manifest)]
+		if !kept {
+			name = page.identities.contributor(page, page.described, contributorRoom(manifest))
+		}
+		page.contributor = name
 	}
-	if page.contributor != "" {
-		manifest.Contributor.DriverID = page.contributor
+	return page.publish(surface, manifest, published)
+}
+
+// publish publishes an admissible description under the contributor of the page.
+func (p *driverPage) publish(surface gatewayPortalSurface, described contributionv1.Manifest, published map[string]uint64) (contributionv1.DriverGeneration, error) {
+	manifest := described
+	if p.contributor != "" {
+		manifest.Contributor.DriverID = p.contributor
 	}
 	id := manifest.Contributor.DriverID
-	owner := contributionv1.DriverGeneration{DriverID: id, Generation: max(published[id]+1, uint64(page.generation))}
+	owner := contributionv1.DriverGeneration{DriverID: id, Generation: max(published[id]+1, uint64(p.generation))}
 	published[id] = owner.Generation
 	// A catalog read that sees the manifest also sees its instance.
-	surface.contributions.rememberDriverPage(id, driverPageInstance{ref: page.ref(), rank: page.rank, option: page.option, epoch: semreg.SourceEpochID(page.epoch)})
-	return owner, surface.Publish(owner, []contributionv1.Manifest{manifest})
+	surface.contributions.rememberDriverPage(id, driverPageInstance{ref: p.ref(), rank: p.rank, option: p.option, epoch: semreg.SourceEpochID(p.epoch)})
+	if err := surface.Publish(owner, []contributionv1.Manifest{manifest}); err != nil {
+		return owner, err
+	}
+	if p.names == nil {
+		p.names = map[describedManifest]string{}
+	}
+	p.names[describedManifestOf(described)], p.current = id, described
+	return owner, nil
 }
 
 // gatewaySetupSurface calls a native procedure on an instance or transport

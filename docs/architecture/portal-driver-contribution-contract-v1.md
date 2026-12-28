@@ -126,7 +126,9 @@ every driver:
    digest of that name, until it is free. If the resulting name would take the
    canonical manifest past 256 KiB, the page contributes under a short name
    instead: a base 36 number of at most 12 digits that fits, counted up from the
-   digest of the reference until it is free.
+   digest of the reference until it is free. If all of these are held, the number
+   uses every visible ASCII character that takes one byte in the manifest, with
+   at most 9 digits. A page for which no name is free is not published.
 
 Only `contributor.driver_id` is replaced. The native contract, the manifest ID
 and version and the content stay as described, and the trusted digest covers the
@@ -135,12 +137,21 @@ invalid name or an unsupported contract, is not published and takes no
 contributor. The other pages stay. A native member is not checked when the
 contributors are first assigned, unless its driver declares the reply that holds
 it, because an instance registers its members only when it starts. Publication
-checks every member.
+checks every member. If the first publication of a page is refused, a described
+name that it was assigned passes to the next page in the configuration that
+describes it, as if the refusal had been known from the start. If that page is
+already published under a generated name, the host publishes it again under the
+described name. This does not apply to the configured key of the refused page, nor
+to a name that the page has published before.
 
 The host reads all descriptions once before it publishes the first page, and
 again at every publication. A contributor belongs to its instance until the host
-stops following the pages. A stop, a failure or a replacement does not pass it to
-another instance. If a replacement describes a name that it did not describe
+stops following the pages. Once it is published, a stop, a failure or a
+replacement does not pass it to another instance. A manifest ID and version that
+an instance has published under a described name keeps its contributor, also if a
+replacement changes its size. Changed content therefore needs a new manifest
+version: the registry refuses it as a digest conflict, or for its size if the
+contributor no longer fits. If a replacement describes a name that it did not describe
 before, the name is assigned at that moment: it is published as described if no
 instance holds it, and rule 3 applies otherwise.
 
@@ -148,7 +159,7 @@ Publication and withdrawal use the assigned contributor. Each publication takes
 a later generation of that contributor, and a withdrawal removes only the exact
 generation that the same instance published. The start, stop or replacement of
 one instance therefore leaves the page, generation and values of every other
-instance unchanged.
+instance unchanged, except where a refused first publication passes a name on.
 
 ## Truth and actions
 
