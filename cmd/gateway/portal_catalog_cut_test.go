@@ -327,7 +327,7 @@ func TestPortalClaimOfASupersededCutIsStale(t *testing.T) {
 	source.now = func() time.Time {
 		if !published {
 			published = true
-			portalPublishNeighbour(t, factory.fillSession())
+			portalPublishNeighbour(t, factory.fillSession(), "neighbour")
 			newest()
 		}
 		return time.Now()
@@ -371,17 +371,38 @@ func TestPortalClaimOfASupersededCutIsStale(t *testing.T) {
 	if native := portalInvokeNative(t, mux, "/graphql/portal/v1", claim); native != "page:" {
 		t.Fatalf("current claim = %s", native)
 	}
+
+	// A replay of the claim that ran repeats its result while its cut is the
+	// newest. It is stale when a publication arrives in the read of the replay.
+	if native := portalInvokeNative(t, mux, "/graphql/portal/v1", claim); native != "page:" {
+		t.Fatalf("replayed claim = %s", native)
+	}
+	captured, published = newest(), false
+	source.now = func() time.Time {
+		if !published {
+			published = true
+			portalPublishNeighbour(t, factory.fillSession(), "later")
+		}
+		return time.Now()
+	}
+	body := string(portalMuxPost(t, mux, "/graphql/portal/v1", string(raw)))
+	if !published || claim.Revision != string(captured) || newest() == captured {
+		t.Fatalf("published=%t claim revision %s, captured %s", published, claim.Revision, captured)
+	}
+	if body != `{"errors":[{"message":"`+catalogv1.ErrStale.Error()+`"}]}`+"\n" {
+		t.Fatalf("replay of a superseded claim = %s", body)
+	}
 }
 
-// portalPublishNeighbour commits one resource on the other instance of the
+// portalPublishNeighbour commits one resource with the given name on the other instance of the
 // host. The asset of the action keeps its snapshot; only the cut changes.
-func portalPublishNeighbour(t *testing.T, session driver.Session) {
+func portalPublishNeighbour(t *testing.T, session driver.Session, name string) {
 	t.Helper()
 	kind, class, err := surfaceResourceKind()
 	if err != nil {
 		t.Fatal(err)
 	}
-	evidence, slot := surfaceEvidence("neighbour"), "neighbour"
+	evidence, slot := surfaceEvidence("neighbour"), name
 	ctx := context.Background()
 	tx, err := session.Publisher().Begin(ctx)
 	if err != nil {
@@ -394,9 +415,9 @@ func portalPublishNeighbour(t *testing.T, session driver.Session) {
 			StartedAt: surfaceTime(time.Unix(1_700_000_000, 0)), State: semreg.SourceCurrent, Revision: "1",
 		}},
 		ResourceUpserts: []semreg.Resource{{
-			ResourceID: "resource:page:neighbour", Kind: kind, State: semreg.ResourceCurrent, Revision: "1",
+			ResourceID: semreg.ResourceID("resource:page:" + name), Kind: kind, State: semreg.ResourceCurrent, Revision: "1",
 			Anchor: semreg.ResourceAnchor{Class: class, Basis: semreg.AnchorOperatorSlot, Slot: &slot, Evidence: []semreg.EvidenceRef{evidence}},
-			Origin: semreg.OriginRef{Kind: semreg.OriginOperator, OriginID: "origin:operator:neighbour", Evidence: []semreg.EvidenceRef{evidence}},
+			Origin: semreg.OriginRef{Kind: semreg.OriginOperator, OriginID: semreg.OriginID("origin:operator:" + name), Evidence: []semreg.EvidenceRef{evidence}},
 		}},
 	}), tx.Commit(ctx)); err != nil {
 		t.Fatal(err)

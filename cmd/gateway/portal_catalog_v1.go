@@ -652,9 +652,14 @@ func (a gatewayHostActionAdmission) Invoke(action catalogv1.Action, claim catalo
 	if a.tree == nil {
 		return nil, fmt.Errorf("portal action %s has no host tree", action.ID)
 	}
+	ctx, cancel := context.WithDeadline(context.Background(), claim.Deadline)
+	defer cancel()
+	// A remembered result is no authority for a superseded cut, so the claim
+	// meets the newest cut before the call memory can answer.
+	if _, err := gatewayListPortalCut(ctx, a.tree.ListResources, claim.Revision); err != nil {
+		return nil, err
+	}
 	return a.calls.once(gatewayNativeClaimKey(claim), func() (json.RawMessage, error) {
-		ctx, cancel := context.WithDeadline(context.Background(), claim.Deadline)
-		defer cancel()
 		cut, err := a.tree.Capture(ctx, tree.CutOptions{})
 		if err != nil {
 			return nil, err

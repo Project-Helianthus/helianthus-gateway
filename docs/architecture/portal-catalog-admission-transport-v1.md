@@ -46,7 +46,9 @@ there does not stop it.
 
 A row on a superseded cut is a valid read and not an action authority. Native
 dispatch compares the claimed revision with the newest cut, so a claim that
-names a superseded cut is stale even while the host still retains that cut.
+names a superseded cut is stale even while the host still retains that cut. The
+comparison precedes the lookup of the idempotency key, so a replay of a claim
+that already ran is stale as well once its cut is superseded.
 
 An asset may hold several sources: the owner, the source the publication the
 catalog reads the descriptor's snapshot from declares the asset with, and
