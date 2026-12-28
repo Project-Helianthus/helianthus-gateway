@@ -147,8 +147,29 @@ const candidateAt = "facts.0.candidates.0.";
 const withoutPath = ["binding_id", "source_epoch_id", "driver_generation"].flatMap((member) => [candidateAt + member, undefined]);
 const originKind = (kind) => [`${candidateAt}origin.kind`, kind];
 const inferred = [`${candidateAt}quality.assertion`, "inferred"];
-const pathEdits = [withoutPath, [...withoutPath, ...inferred], [...withoutPath, ...originKind("operator")], originKind("declared"), [...originKind("derived"), ...inferred]];
-const lensLastEdits = [...factEdits, ...pathEdits, ["services", null], ["services.0.instance_id"], ["services.0.resource"], ["services.0.resource", 1], ["services"], ["capabilities", null], ["capabilities.0.service_instance"], ["capabilities.0.definition"], ["capabilities.0.definition.id"],
+const pathEdits = [withoutPath, [...withoutPath, ...inferred], [...withoutPath, ...originKind("operator")], [...withoutPath, ...originKind("operator"), `${candidateAt}quality.assertion`, "other"], originKind("declared"), [...originKind("derived"), ...inferred]];
+// The other members that the page decides on or prints: a closed set for each
+// quality axis, the four required times, whole evidence, origin, causal context
+// and conflicts, and at least one candidate, each with the key of its fact.
+const evidenceMembers = ["owner", "kind", "digest", "contract", "access", "redaction"];
+const causal = () => ({ origin: servedLens()[1].facts[0].candidates[0].origin, correlation_id: "correlation:fixture", hop_count: 1, max_hops: 2,
+  first_seen_at: { clock_id: "clock.utc", uncertainty_ns: "0", unix_nanoseconds: "1000" }, expires_at: { clock_id: "clock.utc", uncertainty_ns: "0", unix_nanoseconds: "2000" }, path: ["target:fixture"] });
+const conflict = () => ({ conflict_id: digest("conflict"), kind: "value", state: "open", candidates: ["candidate:a", "candidate:power"], evidence: servedLens()[1].facts[0].candidates[0].evidence });
+const shownEdits = [
+  ...["assertion", "qualification", "promotion", "validity", "availability", "freshness"].flatMap((axis) => [undefined, "other", 1].map((value) => [`quality.${axis}`, value])),
+  ["quality.reasons"], ["quality.reasons", [1]],
+  ...["received_at", "evaluated_at"].flatMap((at) => [[`times.${at}`], [`times.${at}`, null], [`times.${at}.clock_id`], [`times.${at}.unix_nanoseconds`], [`times.${at}.unix_nanoseconds`, 1000], [`times.${at}.unix_nanoseconds`, "soon"],
+    [`times.${at}.uncertainty_ns`], [`times.${at}.uncertainty_ns`, "-1"]]),
+  ...["receipt_monotonic", "evaluate_monotonic"].flatMap((at) => [[`times.${at}`], [`times.${at}.clock_epoch_id`], [`times.${at}.nanoseconds`], [`times.${at}.nanoseconds`, "-1"]]),
+  ["times.phenomenon_at", null], ["times.source_at", { clock_id: "clock.utc" }],
+  ...["evidence", "origin.evidence"].flatMap((at) => [[at], [at, []], ...evidenceMembers.map((member) => [`${at}.0.${member}`])]),
+  ["origin.origin_id"], ["origin.kind", "other"], ["origin.source_id"], ["origin.source_epoch_id"], ["origin.binding_id"],
+  inferred.map((value) => value.replace(candidateAt, "")), ["origin.kind", "derived"], ["origin.kind", "projection"],
+  ...Object.keys(causal()).map((member) => ["causal", edit(causal(), member, undefined)]), ["causal", null],
+  ["key.fact_id", "evse.other"],
+].map(([path, value]) => [candidateAt + path, value]).concat([["facts.0.candidates", []],
+  ...Object.keys(conflict()).map((member) => ["facts.0.conflicts", [edit(conflict(), member, undefined)]])]);
+const lensLastEdits = [...factEdits, ...pathEdits, ...shownEdits, ["services", null], ["services.0.instance_id"], ["services.0.resource"], ["services.0.resource", 1], ["services"], ["capabilities", null], ["capabilities.0.service_instance"], ["capabilities.0.definition"], ["capabilities.0.definition.id"],
   ["cut.cut_id", digest("other cut")]];
 const traversalEdits = [...cutEdits(""), ...pageEdits, ["entry.resource", station], ["resources.0.resource_id"]];
 const traversalLastEdits = [["frontier", null], ["frontier.0.resource_id"], ["frontier.0.reason"], ["cut_id", digest("other cut")],
@@ -221,7 +242,8 @@ test("served page keeps a lens capability and value when a continuation breaks a
     return page.view.children[0].children.at(-1).innerHTML;
   };
   assert.match(await open(), /Power: 0e0 unit.watt/);
-  for (const row of [["services.0.resource"], ["services"], ["facts.0.subject"], [`${candidateAt}value.quantity.unit`], [`${candidateAt}value.quantity.number.coefficient`, 0], withoutPath]) {
+  for (const row of [["services.0.resource"], ["services"], ["facts.0.subject"], [`${candidateAt}value.quantity.unit`], [`${candidateAt}value.quantity.number.coefficient`, 0], withoutPath,
+    [`${candidateAt}quality.promotion`, "other"], [`${candidateAt}times.received_at`]]) {
     assert.match(await open(...row), /Power: 0e0 unit.watt/, name(row));
     assert.match(page.view.text, new RegExp(`Capability tree ${charger} evse.capability.read.evse`), name(row));
     assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.", name(row));
@@ -237,6 +259,10 @@ test("served page keeps a lens capability and value when a continuation breaks a
     [[...withoutPath, ...originKind("derived"), ...inferred], /Power: withheld/],
     [[...withoutPath, ...originKind("declared")], /Power: withheld/],
     [originKind("operator"), /Power: 0e0 unit.watt/],
+    [[`${candidateAt}quality.promotion`, "unpromoted"], /Power: withheld/],
+    [[`${candidateAt}times.source_at`, { clock_id: "clock.utc", uncertainty_ns: "0", unix_nanoseconds: "-1" }], /Power: 0e0 unit.watt.*source_at/],
+    [[...originKind("projection"), `${candidateAt}causal`, causal()], /Power: 0e0 unit.watt.*correlation:fixture/],
+    [["facts.0.conflicts", [conflict()]], /Power: 0e0 unit.watt.*Conflicts: \[\{.*candidate:a/],
     ...[[{ kind: "quantity", quantity: { number: { coefficient: "-15", exponent10: 2 }, unit: "unit.watt" } }, /Power: -15e2 unit.watt/], [{ kind: "boolean", boolean: false }, /Power: false/],
       [{ kind: "text", text: "" }, /Power: &lt;empty&gt;/], [{ kind: "symbol", symbol: { namespace: "native.fixture", token: "a", known: false } }, /Power: native.fixture:a \(known=false\)/],
       [{ kind: "symbols", symbols: [] }, /Power: ;/], [{ kind: "time", time: { clock_id: "clock.utc", uncertainty_ns: "0", unix_nanoseconds: "1000" } }, /Power: 1000 \(clock.utc\)/],

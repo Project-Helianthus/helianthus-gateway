@@ -1150,13 +1150,13 @@ function graphSymbol(symbol) {
 function graphValue(value) {
   const payload = value?.[value.kind];
   switch (value?.kind) {
-    case "quantity": return typeof payload?.number?.coefficient === "string" && /^(0|-?[1-9][0-9]*)$/.test(payload.number.coefficient) &&
+    case "quantity": return graphInteger(payload?.number?.coefficient) &&
       Number.isInteger(payload.number.exponent10) && graphText(payload.unit);
     case "boolean": return typeof payload === "boolean";
     case "text": return typeof payload === "string";
     case "symbol": return graphSymbol(payload);
     case "symbols": return graphRows(payload, graphSymbol);
-    case "time": return graphText(payload?.unix_nanoseconds) && graphText(payload.clock_id) && graphText(payload.uncertainty_ns);
+    case "time": return graphTimePoint(payload);
     case "records": return Array.isArray(payload);
   }
   return false;
@@ -1167,21 +1167,82 @@ function graphFactKey(key) {
     graphRows(key.dimensions, (dimension) => graphText(dimension.id) && graphValue(dimension.value));
 }
 
-// The page matches a candidate and decides whether its value is shown from these
-// members, so without one a value would read as unknown or withheld. SemReg omits
-// a value only for these qualities. It gives the source path whole for a native
-// or observed candidate, and omits it for an inferred or declared one.
+// SemReg closes each quality axis over these values.
+const GRAPH_QUALITY = {
+  assertion: ["observed", "inferred"],
+  qualification: ["candidate", "qualified", "unsupported", "unknown", "rejected"],
+  promotion: ["unpromoted", "promoted"],
+  validity: ["good", "suspect", "bad", "unknown"],
+  availability: ["available", "degraded", "unavailable", "withdrawn"],
+  freshness: ["fresh", "stale", "expired", "unknown"],
+};
+
+function graphInteger(value) {
+  return typeof value === "string" && /^(0|-?[1-9][0-9]*)$/.test(value);
+}
+
+function graphNanoseconds(value) {
+  return graphInteger(value) && !value.startsWith("-");
+}
+
+function graphTimePoint(point) {
+  return graphInteger(point?.unix_nanoseconds) && graphText(point.clock_id) && graphNanoseconds(point.uncertainty_ns);
+}
+
+function graphMonotonicPoint(point) {
+  return graphText(point?.clock_epoch_id) && graphNanoseconds(point.nanoseconds);
+}
+
+// Receipt and evaluation times are required. SemReg omits an unknown source or
+// phenomenon time.
+function graphTimes(times) {
+  return [times?.received_at, times?.evaluated_at].every(graphTimePoint) &&
+    [times.receipt_monotonic, times.evaluate_monotonic].every(graphMonotonicPoint) &&
+    [times.phenomenon_at, times.source_at].every((point) => point === undefined || graphTimePoint(point));
+}
+
+function graphEvidence(evidence) {
+  return graphRows(evidence, (row) => ["owner", "kind", "digest", "contract", "access", "redaction"].every((member) => graphText(row[member]))) && evidence.length > 0;
+}
+
+// The origin of a native observation names its source path.
+function graphOrigin(origin) {
+  return ["native_observation", "derived", "operator", "automation", "projection", "declared"].includes(origin?.kind) &&
+    graphText(origin.origin_id) && graphEvidence(origin.evidence) &&
+    (origin.kind !== "native_observation" || ["source_id", "source_epoch_id", "binding_id"].every((member) => graphText(origin[member])));
+}
+
+function graphCausal(causal) {
+  return graphOrigin(causal?.origin) && graphText(causal.correlation_id) &&
+    [causal.hop_count, causal.max_hops].every(Number.isInteger) && [causal.first_seen_at, causal.expires_at].every(graphTimePoint) &&
+    Array.isArray(causal.path) && causal.path.every(graphText);
+}
+
+function graphConflict(conflict) {
+  return [conflict.conflict_id, conflict.kind, conflict.state].every(graphText) &&
+    Array.isArray(conflict.candidates) && conflict.candidates.every(graphText) && graphEvidence(conflict.evidence);
+}
+
+// The page matches a candidate, decides whether its value is shown and prints its
+// quality, provenance and evidence from these members, so a broken one would read
+// as unknown, withheld or incomplete. SemReg omits a value only for these
+// qualities. It gives the source path whole for an observed candidate, and omits
+// it for an inferred or declared one. A native origin is observed, a derived one
+// is inferred, and a projection carries its causal context.
 function graphCandidate(candidate) {
   const { origin, quality, value } = candidate;
   const path = [candidate.binding_id, candidate.source_epoch_id, candidate.driver_generation];
-  const sourced = origin?.kind === "native_observation" || (origin?.kind !== "declared" && quality?.assertion === "observed");
+  const assertion = { native_observation: "observed", derived: "inferred" }[origin?.kind];
+  const sourced = origin?.kind !== "declared" && quality?.assertion === "observed";
   return graphText(candidate.candidate_id) && graphText(candidate.revision) && graphFactKey(candidate.key) &&
-    ["qualification", "promotion", "validity", "availability"].every((member) => graphText(quality?.[member])) &&
-    ["observed", "inferred"].includes(quality.assertion) && graphText(origin?.kind) &&
+    Object.entries(GRAPH_QUALITY).every(([axis, values]) => values.includes(quality?.[axis])) &&
+    Array.isArray(quality.reasons) && quality.reasons.every(graphText) && graphOrigin(origin) &&
+    (assertion === undefined || quality.assertion === assertion) &&
+    (candidate.causal === undefined ? origin.kind !== "projection" : graphCausal(candidate.causal)) &&
     path.every((member) => sourced ? graphText(member) : member === undefined) &&
     (value === undefined ? ["unsupported", "rejected"].includes(quality.qualification) || quality.availability === "withdrawn" :
       graphValue(value)) &&
-    isPlainRecord(candidate.times) && graphRows(candidate.evidence, () => true);
+    graphTimes(candidate.times) && graphEvidence(candidate.evidence);
 }
 
 // A traversal page carries its cut members beside its rows, a lens page under cut.
@@ -1205,7 +1266,8 @@ function decodeGraphPage(page, field, args) {
     optional(page.services, (service) => graphText(service.instance_id) && graphText(service.resource)) &&
     optional(page.capabilities, (capability) => serviceIDs.has(capability.service_instance) && graphText(capability.definition?.id)) &&
     optional(page.facts, (fact) => graphText(fact.subject) && graphFactKey(fact.key) &&
-      graphRows(fact.candidates, graphCandidate) && graphRows(fact.conflicts, () => true)) &&
+      graphRows(fact.candidates, (candidate) => graphCandidate(candidate) && semanticKey(candidate.key) === semanticKey(fact.key)) &&
+      fact.candidates.length > 0 && graphRows(fact.conflicts, graphConflict)) &&
     optional(page.frontier, (row) => graphText(row.resource_id) && graphText(row.reason)) &&
     (page.entry_status === undefined || graphText(page.entry_status)) && (page.next_page === undefined || graphText(page.next_page));
   if (!valid) throw new Error("invalid graph page");
