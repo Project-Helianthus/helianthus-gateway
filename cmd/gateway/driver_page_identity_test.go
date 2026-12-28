@@ -1,0 +1,493 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
+	"github.com/Project-Helianthus/helianthus-gateway/portal/catalogv1"
+	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
+	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
+)
+
+// identityPage is one configured instance and the contributor its driver
+// describes. Without a contributor the driver gives no description.
+type identityPage struct {
+	kind        driver.DriverKind
+	key         string
+	contributor string
+}
+
+func (p identityPage) ref() life.Ref {
+	return life.Ref{Driver: p.kind, Instance: driver.InstanceKey(p.key)}
+}
+
+// qualifiedName is the instance reference as a contributor.
+func (p identityPage) qualifiedName() string { return string(p.ref().ID()) }
+
+func digestName(name string) string {
+	return fmt.Sprintf("host.instance.%x", sha256.Sum256([]byte(name)))
+}
+
+// shortenedKey is a bounded name a driver can derive from a long key.
+func shortenedKey(key string) string {
+	return fmt.Sprintf("family.%x", sha256.Sum256([]byte(key)))
+}
+
+const firstDriverKind = driver.DriverKind("test.first")
+
+// TestDriverPageIdentityAssignment: every page has a contributor of its own,
+// which follows the configuration. A valid name that no other page needs stays
+// as the driver describes it.
+func TestDriverPageIdentityAssignment(t *testing.T) {
+	document := recordedDriverPageDocument(t, managedChargerID)
+	const first, second = firstDriverKind, secondDriverKind
+	long := strings.Repeat("k", 200)
+	loser := identityPage{second, "north", "shared"}
+	for name, tc := range map[string]struct {
+		pages []identityPage
+		want  []string
+	}{
+		"apart": {
+			[]identityPage{{first, "east", "east"}, {second, "west", "west"}, {second, long, shortenedKey(long)}},
+			[]string{"east", "west", shortenedKey(long)}},
+		"one derived name, two drivers": {
+			[]identityPage{{first, "south", "shared"}, loser},
+			[]string{"shared", loser.qualifiedName()}},
+		"one derived name, two drivers, other order": {
+			[]identityPage{loser, {first, "south", "shared"}},
+			[]string{"shared", identityPage{kind: first, key: "south"}.qualifiedName()}},
+		"one derived name, two instances of a driver": {
+			[]identityPage{{second, "south", "shared"}, loser},
+			[]string{"shared", loser.qualifiedName()}},
+		"derived name before the literal key": {
+			[]identityPage{{first, "south", "shared"}, {second, "shared", "shared"}},
+			[]string{identityPage{kind: first, key: "south"}.qualifiedName(), "shared"}},
+		"derived name after the literal key": {
+			[]identityPage{{second, "shared", "shared"}, {first, "south", "shared"}},
+			[]string{"shared", identityPage{kind: first, key: "south"}.qualifiedName()}},
+		"one key, two drivers": {
+			[]identityPage{{first, "primary", "primary"}, {second, "primary", "primary"}},
+			[]string{"primary", identityPage{kind: second, key: "primary"}.qualifiedName()}},
+		"one key, two drivers, other order": {
+			[]identityPage{{second, "primary", "primary"}, {first, "primary", "primary"}},
+			[]string{"primary", identityPage{kind: first, key: "primary"}.qualifiedName()}},
+		"one key, names apart": {
+			[]identityPage{{first, "primary", "first.primary"}, {second, "primary", "second.primary"}},
+			[]string{"first.primary", "second.primary"}},
+		"a long key loses its derived name": {
+			[]identityPage{{first, long, shortenedKey(long)}, {second, shortenedKey(long), shortenedKey(long)}},
+			[]string{string(declaredHostStatusID(identityPage{kind: first, key: long}.ref())), shortenedKey(long)}},
+		"another page describes the generated name": {
+			[]identityPage{{first, "south", "shared"}, loser, {first, "third", loser.qualifiedName()}},
+			[]string{"shared", digestName(loser.qualifiedName()), loser.qualifiedName()}},
+		"other pages describe both generated names": {
+			[]identityPage{{first, "south", "shared"}, loser, {first, "third", loser.qualifiedName()}, {first, "fourth", digestName(loser.qualifiedName())}},
+			[]string{"shared", digestName(digestName(loser.qualifiedName())), loser.qualifiedName(), digestName(loser.qualifiedName())}},
+		"the generated name is the key of another page": {
+			[]identityPage{{first, "south", "shared"}, loser, {first, loser.qualifiedName(), "third"}},
+			[]string{"shared", digestName(loser.qualifiedName()), "third"}},
+		"a key that its own page does not describe": {
+			[]identityPage{{first, "shared", "elsewhere"}, loser},
+			[]string{"elsewhere", "shared"}},
+		"an instance without a description keeps its key": {
+			[]identityPage{loser, {first, "shared", ""}},
+			[]string{loser.qualifiedName(), "shared"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			followed := map[life.InstanceID]*driverPage{}
+			var pages []*driverPage
+			for rank, instance := range tc.pages {
+				description := describedPage{err: errors.New("no description")}
+				if instance.contributor != "" {
+					description = describedPage{document: contributedBy(t, document, runtimecontrol.DriverID(instance.contributor))}
+				}
+				page := &driverPage{describer: description, kind: instance.kind, key: driver.InstanceKey(instance.key), rank: rank}
+				followed[instance.ref().ID()], pages = page, append(pages, page)
+			}
+			identities := newDriverPageIdentities(followed)
+			// The last instance publishes first, and each one twice.
+			for range 2 {
+				for i := len(pages) - 1; i >= 0; i-- {
+					described := tc.pages[i].contributor
+					if described == "" {
+						described = tc.pages[i].key
+					}
+					if got := identities.contributor(pages[i], described); got != tc.want[i] {
+						t.Errorf("%s contributes as %q, want %q", pages[i].ref(), got, tc.want[i])
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestDriverPageIdentityOfAChangedDescription: a replacement may describe
+// another contributor. It takes none that belongs to another instance, and the
+// one it leaves is not given away.
+func TestDriverPageIdentityOfAChangedDescription(t *testing.T) {
+	document := recordedDriverPageDocument(t, managedChargerID)
+	page := func(key string, rank int) *driverPage {
+		return &driverPage{describer: describedPage{document: contributedBy(t, document, runtimecontrol.DriverID(key))}, kind: firstDriverKind, key: driver.InstanceKey(key), rank: rank}
+	}
+	east, west := page("east", 0), page("west", 1)
+	identities := newDriverPageIdentities(map[life.InstanceID]*driverPage{east.ref().ID(): east, west.ref().ID(): west})
+	for _, step := range []struct {
+		page            *driverPage
+		described, want string
+	}{
+		{west, "east", string(west.ref().ID())},
+		{east, "west", string(east.ref().ID())},
+		{east, "roof", "roof"},
+		{west, "roof", string(west.ref().ID())},
+		{west, "west", "west"},
+		{east, "east", "east"},
+	} {
+		if got := identities.contributor(step.page, step.described); got != step.want {
+			t.Errorf("%s describes %q and contributes as %q, want %q", step.page.ref(), step.described, got, step.want)
+		}
+	}
+}
+
+// identityDriver is an ordinary driver of one kind whose instances each publish
+// a charge counter and describe a page.
+type identityDriver struct {
+	*scriptedDrivers
+	kind      driver.DriverKind
+	mu        sync.Mutex
+	documents map[driver.InstanceKey][]byte
+}
+
+func (d *identityDriver) Descriptor() driver.Descriptor {
+	return driver.Descriptor{Kinds: []driver.DriverKind{d.kind}}
+}
+
+func (d *identityDriver) Plan(config driver.Config) ([]driver.InstancePlan, error) {
+	return []driver.InstancePlan{{Driver: d.kind, Instance: driver.InstanceKey(config.Instance)}}, nil
+}
+
+func (d *identityDriver) PortalContribution(key driver.InstanceKey) ([]byte, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if document := d.documents[key]; document != nil {
+		return document, nil
+	}
+	return nil, errors.New("this instance has no Portal description")
+}
+
+func (d *identityDriver) describe(key driver.InstanceKey, document []byte) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.documents[key] = document
+}
+
+// identityHost is a started host with one driver for each kind.
+type identityHost struct {
+	host          *gatewayHost
+	pages         []identityPage
+	drivers       map[driver.DriverKind]*identityDriver
+	contributions *gatewayPortalCatalogContributions
+	catalog       http.Handler
+	stop          func()
+}
+
+// identityContext and identityJoules are the resource context and the counter
+// of the page at one place of the configuration.
+func identityContext(place int) string { return fmt.Sprintf("page.%d", place) }
+func identityJoules(place int) string  { return fmt.Sprintf("%d1", place+3) }
+
+func identityDocument(t *testing.T, place int, contributor string) []byte {
+	t.Helper()
+	var manifest contributionv1.Manifest
+	if err := json.Unmarshal(contributedBy(t, recordedDriverPageDocument(t, managedChargerID), runtimecontrol.DriverID(contributor)), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	for i := range manifest.Groups {
+		manifest.Groups[i].ResourceContext = identityContext(place)
+	}
+	document, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return document
+}
+
+func openIdentityHost(t *testing.T, pages ...identityPage) *identityHost {
+	t.Helper()
+	h := &identityHost{pages: pages, drivers: map[driver.DriverKind]*identityDriver{}}
+	var records []gatewayHostInstance
+	for place, page := range pages {
+		drivers := h.drivers[page.kind]
+		if drivers == nil {
+			drivers = &identityDriver{kind: page.kind, documents: map[driver.InstanceKey][]byte{}, scriptedDrivers: &scriptedDrivers{
+				surfaceDriverFactory: newSurfaceDriverFactory(false), starts: map[runtimecontrol.DriverID]func(context.Context, driver.Session) error{}}}
+			h.drivers[page.kind] = drivers
+		}
+		if page.contributor != "" {
+			drivers.documents[page.ref().Instance] = identityDocument(t, place, page.contributor)
+		}
+		drivers.starts[runtimecontrol.DriverID(page.key)] = func(ctx context.Context, session driver.Session) (err error) {
+			defer func() {
+				if err != nil {
+					drivers.fail(err)
+				}
+			}()
+			resource := "resource:" + identityContext(place)
+			if err := drivers.publish(ctx, session, &surfaceInstanceState{key: driver.InstanceKey(identityContext(place)), resourceID: resource}); err != nil {
+				return err
+			}
+			station := semreg.ResourceID("resource:surface:station:" + identityContext(place))
+			fact, evidence := feederCounter(station, time.Now().Add(-time.Second), identityJoules(place), 1), []semreg.EvidenceRef{surfaceEvidence(string(station))}
+			return commitFeeder(ctx, session, semreg.PublicationBatch{ObservedAt: fact.Times.ReceivedAt, FactUpserts: []semreg.FactCandidate{fact},
+				BindingUpserts:      []semreg.NativeBinding{{BindingID: *fact.BindingID, NativeResource: evidence[0], State: semreg.BindingCurrent, Revision: "1"}},
+				IdentityLinkUpserts: []semreg.IdentityLink{{BindingID: *fact.BindingID, Resource: &station, State: semreg.LinkQualified, Basis: evidence, Revision: "1"}}})
+		}
+		records = append(records, gatewayHostInstance{Kind: string(page.kind), Instance: page.key, Enabled: true, statusID: declaredHostStatusID(page.ref())})
+	}
+	h.host = openPlannedHostForTest(t, records, h.factories()...)
+	if err := h.host.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for place := range pages {
+		h.settled(t, place, life.ObservedRunning, nil)
+	}
+	return h
+}
+
+func (h *identityHost) factories() []driver.Factory {
+	var factories []driver.Factory
+	for _, kind := range slices.Sorted(maps.Keys(h.drivers)) {
+		factories = append(factories, h.drivers[kind])
+	}
+	return factories
+}
+
+func (h *identityHost) follow(t *testing.T) {
+	t.Helper()
+	h.contributions, h.stop = followedPages(t, h.host, h.factories()...)
+	source := newGatewayPortalCatalogSource(h.contributions)
+	t.Cleanup(resetGatewayComposedSurfaces)
+	bindGatewayComposedSurfaces(h.host, source)
+	h.catalog = newPortalCatalogV1Handler(source)
+}
+
+// settled waits until one instance is in a state and reached holds for it.
+func (h *identityHost) settled(t *testing.T, place int, state life.ObservedState, reached func(life.Status) bool) {
+	t.Helper()
+	page := h.pages[place]
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {
+		status, err := h.host.site.Snapshot(page.ref())
+		if err == nil && status.ObservedState == state && (reached == nil || reached(status)) {
+			return
+		}
+		if failure := h.drivers[page.kind].failure(); failure != nil || time.Now().After(deadline) {
+			t.Fatalf("%s is not %s: %+v, %v, %v", page.ref(), state, status, err, failure)
+		}
+	}
+}
+
+// decide changes one instance and waits until the host has done so.
+func (h *identityHost) decide(t *testing.T, place int, method life.Method) {
+	t.Helper()
+	ref := h.pages[place].ref()
+	before, err := h.host.site.Snapshot(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m06Wait(t, func() bool {
+		_, err := h.host.site.SetDesired(t.Context(), ref, method, before.DesiredRevision)
+		// The previous change can still be settling.
+		if refusal := new(life.Refusal); errors.As(err, &refusal) && refusal.Code == life.RefusalTransitionBusy {
+			return false
+		}
+		if err != nil {
+			t.Fatalf("%s of %s: %v", method, ref, err)
+		}
+		return true
+	})
+	if method == life.MethodStop {
+		h.settled(t, place, life.ObservedStopped, nil)
+		return
+	}
+	h.settled(t, place, life.ObservedRunning, func(status life.Status) bool {
+		return status.Epoch != before.Epoch || status.Generation != before.Generation
+	})
+}
+
+// published returns the accepted page of a contributor.
+func (h *identityHost) published(contributor string) contributionv1.AcceptedDescriptor {
+	for _, accepted := range h.contributions.snapshot().Accepted {
+		if accepted.Key.DriverID == contributor {
+			return accepted
+		}
+	}
+	return contributionv1.AcceptedDescriptor{}
+}
+
+// served waits until the catalog holds exactly the wanted pages, by place in
+// the configuration, and each has the row and the value of its own instance in
+// the current epoch of that instance.
+func (h *identityHost) served(t *testing.T, want map[int]string) {
+	t.Helper()
+	var problem string
+	deadline := time.Now().Add(time.Minute)
+	for {
+		if problem = h.differs(t, want); problem == "" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(problem)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func (h *identityHost) differs(t *testing.T, want map[int]string) string {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	h.catalog.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/graphql/portal/v1", strings.NewReader(`{"operationName":"PortalCatalogV1","variables":{}}`)))
+	var reply struct {
+		Data struct {
+			Catalog *catalogv1.Catalog `json:"portalCatalogV1"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &reply); err != nil || reply.Data.Catalog == nil {
+		return fmt.Sprintf("catalog: status %d, body %s, %v", recorder.Code, recorder.Body, err)
+	}
+	catalog := reply.Data.Catalog
+	var contributors []string
+	for _, descriptor := range catalog.Descriptors {
+		contributors = append(contributors, descriptor.DriverID)
+	}
+	slices.Sort(contributors)
+	if wanted := slices.Sorted(maps.Values(want)); !slices.Equal(contributors, wanted) || len(catalog.Resources) != len(want) || len(catalog.Quarantines) != 0 {
+		return fmt.Sprintf("the catalog serves %q with %d rows and %d quarantines, want %q", contributors, len(catalog.Resources), len(catalog.Quarantines), wanted)
+	}
+	for place, contributor := range want {
+		at := slices.IndexFunc(catalog.Resources, func(row catalogv1.Resource) bool { return row.ID == identityContext(place) })
+		if at < 0 {
+			return fmt.Sprintf("no row of page %d", place)
+		}
+		row, ref := catalog.Resources[at], h.pages[place].ref()
+		status, err := h.host.site.Snapshot(ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var snapshot semreg.Snapshot
+		if err := json.Unmarshal(row.Source.Snapshot, &snapshot); err != nil {
+			t.Fatal(err)
+		}
+		value := factValues(t, snapshot)["evse.energy.station_lifetime_charged"]
+		if row.ContributionDriverID != contributor || row.Source.AssetID != string(h.host.declarations.assets.of(ref)) ||
+			row.Source.SourceEpoch != string(status.Epoch) || !strings.Contains(value, `"coefficient":"`+identityJoules(place)+`"`) {
+			return fmt.Sprintf("page %d: row of %q on %s in %s with value %s", place, row.ContributionDriverID, row.Source.AssetID, row.Source.SourceEpoch, value)
+		}
+	}
+	return ""
+}
+
+// TestHostedPagesThatDescribeOneContributor: two instances describe one
+// contributor. The catalog serves both pages with their values in both orders
+// of the configuration. A stop, a start or a replacement of either instance
+// leaves the publication of the other as it was, and every page keeps its
+// contributor.
+func TestHostedPagesThatDescribeOneContributor(t *testing.T) {
+	long := strings.Repeat("k", 200)
+	derived, literal := identityPage{firstDriverKind, long, shortenedKey(long)}, identityPage{secondDriverKind, shortenedKey(long), shortenedKey(long)}
+	fallback := string(declaredHostStatusID(derived.ref()))
+	one, other := identityPage{firstDriverKind, "south", "shared"}, identityPage{secondDriverKind, "north", "shared"}
+	equal, twin := identityPage{firstDriverKind, "primary", "primary"}, identityPage{secondDriverKind, "primary", "primary"}
+	for name, tc := range map[string]struct {
+		pages []identityPage
+		want  []string
+		// changed instances are stopped, started and replaced.
+		changed []int
+	}{
+		"distinct keys":             {[]identityPage{one, other}, []string{"shared", other.qualifiedName()}, []int{0, 1}},
+		"distinct keys, reversed":   {[]identityPage{other, one}, []string{"shared", one.qualifiedName()}, nil},
+		"derived before literal":    {[]identityPage{derived, literal}, []string{fallback, literal.key}, []int{0, 1}},
+		"literal before derived":    {[]identityPage{literal, derived}, []string{literal.key, fallback}, nil},
+		"equal keys":                {[]identityPage{equal, twin}, []string{"primary", twin.qualifiedName()}, []int{0, 1}},
+		"equal keys, reversed":      {[]identityPage{twin, equal}, []string{"primary", equal.qualifiedName()}, nil},
+		"names that do not collide": {[]identityPage{{firstDriverKind, long, shortenedKey(long)}, {secondDriverKind, "north", "north"}}, []string{shortenedKey(long), "north"}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logged := capturePageLog(t)
+			h := openIdentityHost(t, tc.pages...)
+			h.follow(t)
+			both := map[int]string{0: tc.want[0], 1: tc.want[1]}
+			h.served(t, both)
+			for _, changed := range tc.changed {
+				kept := 1 - changed
+				before := h.published(tc.want[kept])
+				generation := h.published(tc.want[changed]).Generation
+				h.decide(t, changed, life.MethodStop)
+				h.served(t, map[int]string{kept: tc.want[kept]})
+				h.decide(t, changed, life.MethodStart)
+				h.served(t, both)
+				h.decide(t, changed, life.MethodRestart)
+				h.served(t, both)
+				if after := h.published(tc.want[changed]).Generation; after <= generation {
+					t.Errorf("the replaced page has generation %d after %d", after, generation)
+				}
+				if after := h.published(tc.want[kept]); after.Generation != before.Generation || after.Digest != before.Digest {
+					t.Errorf("page of %q: generation %d, was %d", tc.want[kept], after.Generation, before.Generation)
+				}
+			}
+			if strings.Contains(logged.String(), "portal page not published") {
+				t.Errorf("log:\n%s", logged.String())
+			}
+			h.stop()
+			h.served(t, nil)
+		})
+	}
+}
+
+// TestHostedPageContributorIgnoresTheStartOrder: an instance that is stopped,
+// or that gives no description yet, when the pages are first published keeps
+// the contributor the configuration gives it.
+func TestHostedPageContributorIgnoresTheStartOrder(t *testing.T) {
+	other := identityPage{secondDriverKind, "north", "shared"}
+	t.Run("stopped", func(t *testing.T) {
+		h := openIdentityHost(t, identityPage{firstDriverKind, "south", "shared"}, other)
+		h.decide(t, 0, life.MethodStop)
+		h.follow(t)
+		h.served(t, map[int]string{1: other.qualifiedName()})
+		h.decide(t, 0, life.MethodStart)
+		h.served(t, map[int]string{0: "shared", 1: other.qualifiedName()})
+	})
+	t.Run("without a description", func(t *testing.T) {
+		h := openIdentityHost(t, identityPage{firstDriverKind, "shared", ""}, other)
+		h.follow(t)
+		h.served(t, map[int]string{1: other.qualifiedName()})
+		h.drivers[firstDriverKind].describe("shared", identityDocument(t, 0, "shared"))
+		h.decide(t, 0, life.MethodRestart)
+		h.served(t, map[int]string{0: "shared", 1: other.qualifiedName()})
+	})
+}
+
+// TestHostedPageWithAnInvalidContributorIsRefused: the host does not repair an
+// identifier the contract refuses, also where two instances describe it, and
+// the page of another instance stays.
+func TestHostedPageWithAnInvalidContributorIsRefused(t *testing.T) {
+	logged := capturePageLog(t)
+	invalid := strings.Repeat("k", 129)
+	h := openIdentityHost(t, identityPage{firstDriverKind, invalid, invalid}, identityPage{secondDriverKind, invalid, invalid}, identityPage{secondDriverKind, "north", "north"})
+	h.follow(t)
+	h.served(t, map[int]string{2: "north"})
+	m06Wait(t, func() bool { return strings.Count(logged.String(), "invalid contributor.driver_id") == 2 })
+	h.served(t, map[int]string{2: "north"})
+}

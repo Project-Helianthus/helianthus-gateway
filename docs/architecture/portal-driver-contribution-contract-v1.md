@@ -102,6 +102,47 @@ typed add methods for each pack, definition, unit, service-capability, field,
 operation and native-member relation and catalog lens; its zero value initializes safely on the
 first add.
 
+## Contributor of a hosted page
+
+A driver that describes a page for each of its instances names the contributor
+in `contributor.driver_id`. The registry holds one generation per contributor,
+and a driver does not know the instances of other drivers. The host therefore
+gives every followed instance a contributor of its own. The rule is the same for
+every driver:
+
+1. A valid name that no other page needs is published as described. This is the
+   normal case, and the name does not depend on the start order.
+2. Where several instances describe one name, the instance whose configured key
+   is that name keeps it. If several drivers use that key, the first of these in
+   the configuration keeps it. If no instance has that key, the first one in the
+   configuration that describes the name keeps it. An instance that gives no
+   valid description when the host begins to follow the pages reserves its key
+   as if it described it.
+3. Every other instance contributes under its whole reference, the JSON array
+   `["<driver kind>","<instance key>"]`. If the reference exceeds 128 code
+   points, the name is `host.instance.` and the hexadecimal SHA-256 digest of the
+   reference. A generated name that another page holds, or that is the
+   configured key of another page, is replaced by `host.instance.` and the
+   digest of that name, until it is free.
+
+Only `contributor.driver_id` is replaced. The native contract, the manifest ID
+and version and the content stay as described, and the trusted digest covers the
+published contributor. An invalid name is not replaced: the registry refuses
+that page, and the other pages stay.
+
+The host reads all descriptions once before it publishes the first page, and
+again at every publication. A contributor belongs to its instance until the host
+stops following the pages. A stop, a failure or a replacement does not pass it to
+another instance. If a replacement describes a name that it did not describe
+before, the name is assigned at that moment: it is published as described if no
+instance holds it, and rule 3 applies otherwise.
+
+Publication and withdrawal use the assigned contributor. Each publication takes
+a later generation of that contributor, and a withdrawal removes only the exact
+generation that the same instance published. The start, stop or replacement of
+one instance therefore leaves the page, generation and values of every other
+instance unchanged.
+
 ## Truth and actions
 
 Semantic availability, freshness, validity, qualification, promotion, conflict,
