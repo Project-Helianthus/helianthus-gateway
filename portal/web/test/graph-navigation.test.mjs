@@ -129,7 +129,8 @@ const cutEdits = (at) => [["cut_id"], ["completeness"], ["completeness", "whole"
   ["not_included", null], ["not_included.0.asset_id"], ["not_included.0.reason"], ["excluded", [1]]].map(([path, value]) => [at + path, value]);
 const pageEdits = [["catalog"], ["catalog", digest("other catalog")], ["entry"], ["entry.kind", "other"], ["entry_status", 1], ["next_page", 1], ["resources"], ["resources.0.asset_id"], ["resources.0.depth"],
   ["relations", null], ["relations.0.definition"], ["relations.0.definition.id"], ["relations.0.definition.version"], ["relations.0.definition.owner"], ["relations.0.definition.owner.kind"],
-  ["relations.0.definition.owner.pack"], ["relations.0.definition.owner.pack.id"], ["relations.0.definition.owner.pack.version"], ["relations.0.definition.owner", { kind: "core" }], ["relations.0.from"], ["relations.0.to"], ["relations.0.state"], ["relations.0.coherence"]];
+  ["relations.0.definition.owner.pack"], ["relations.0.definition.owner.pack.id"], ["relations.0.definition.owner.pack.version"], ["relations.0.definition.owner", { kind: "core" }], ["relations.0.from"], ["relations.0.to"], ["relations.0.state"], ["relations.0.coherence"],
+  ...["current", "other", 1].flatMap((value) => [["relations.0.state", value], ["relations.0.coherence", value]]), ["relations.0.state", "rejected", "relations.0.coherence", "current"]];
 const lensEdits = [["cut"], ...cutEdits("cut."), ...pageEdits, ["entry.lens", "lens.electrical"], ["lens"], ["lens", "lens.electrical"], ["resources.0.resource"], ["resources.0.resource.resource_id"],
   ["relations.0.in_plane"], ["facts", null]];
 const factEdits = [["subject"], ["subject", 1], ["key"], ["key.pack_id"], ["key.pack_version"], ["key.fact_id"], ["key.dimensions"], ["candidates"], ["candidates.0", 1], ["conflicts"],
@@ -179,6 +180,7 @@ const shownEdits = [
   ["origin.origin_id"], ["origin.kind", "other"], ["origin.source_id"], ["origin.source_epoch_id"], ["origin.binding_id"],
   inferred.map((value) => value.replace(candidateAt, "")), ["origin.kind", "derived"], ["origin.kind", "projection"],
   ...Object.keys(causal()).map((member) => ["causal", edit(causal(), member, undefined)]), ["causal", null],
+  ...[17, null, ""].map((value) => ["causal", edit(causal(), "parent_correlation_id", value)]),
   ["key.fact_id", "evse.other"],
 ].map(([path, value]) => [candidateAt + path, value]).concat([["facts.0.candidates", []],
   ...Object.keys(conflict()).map((member) => ["facts.0.conflicts", [edit(conflict(), member, undefined)]])]);
@@ -286,5 +288,55 @@ test("served page keeps a lens capability and value when a continuation breaks a
   ]) {
     assert.match(await open(...row), text, name(row));
     assert.equal(page.notice.textContent, "", name(row));
+  }
+});
+
+test("served page nests a resource only under a qualified coherent relation and refuses any other relation text", async () => {
+  let row;
+  const page = await openPage((field, query) => field === "semantic_traversal" && !secondPage(query)
+    ? reply(answer(field, edit(servedTraversal({ kind: "sites" })[0], ...row))) : gateway(field, query));
+  // The station item holds its button and, below a current edge, the charger.
+  const open = async (state, coherence) => {
+    row = ["relations.0.state", state, "relations.0.coherence", coherence];
+    await page.open("Installation tree");
+    const list = page.view.children[0].children.find((node) => node.tag === "ul");
+    return { roots: list.children.length, nested: list.children[0].children.some((node) => node.tag === "ul") };
+  };
+  for (const state of ["candidate", "qualified", "rejected", "conflict"]) {
+    for (const coherence of ["coherent", "stale", "dangling", "outside_cut", "excluded", "conflict"]) {
+      const current = state === "qualified" && coherence === "coherent";
+      assert.deepEqual(await open(state, coherence), { roots: current ? 1 : 2, nested: current }, `${state} ${coherence}`);
+      assert.equal(page.notice.textContent, "", `${state} ${coherence}`);
+      assert.equal(page.view.text.includes("(current)"), current, `${state} ${coherence}`);
+    }
+  }
+  await open("rejected", "coherent");
+  const valid = page.view.children[0];
+  for (const [state, coherence] of [["rejected", "current"], ["current", "coherent"], ["qualified", "current"]]) {
+    assert.deepEqual(await open(state, coherence), { roots: 2, nested: false }, `${state} ${coherence}`);
+    assert.equal(page.view.children[0], valid, `${state} ${coherence}`);
+    assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.", `${state} ${coherence}`);
+  }
+});
+
+test("served page shows an optional parent correlation and keeps the provenance when a continuation breaks it", async () => {
+  let last;
+  const page = await openPage((field, query) => field === "semantic_lens" && secondPage(query) ? reply(answer(field, last)) : gateway(field, query));
+  page.shell._admittedPortalCatalog = servedContribution();
+  const open = async (parent) => {
+    last = edit(servedLens()[1], `${candidateAt}causal`, edit(causal(), "parent_correlation_id", parent));
+    await page.open("lens.energy_flow");
+    return page.view.children[0].children.at(-1).innerHTML;
+  };
+  assert.match(await open(undefined), /correlation:fixture/);
+  assert.equal(page.notice.textContent, "");
+  const shown = await open("correlation:parent");
+  assert.match(shown, /correlation:parent/);
+  assert.equal(page.notice.textContent, "");
+  const valid = page.view.children[0];
+  for (const parent of [17, null, ""]) {
+    assert.equal(await open(parent), shown, JSON.stringify(parent));
+    assert.equal(page.view.children[0], valid, JSON.stringify(parent));
+    assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.", JSON.stringify(parent));
   }
 });

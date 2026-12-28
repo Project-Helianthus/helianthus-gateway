@@ -1228,6 +1228,7 @@ function graphOrigin(origin) {
 
 function graphCausal(causal) {
   return graphOrigin(causal?.origin) && graphText(causal.correlation_id) &&
+    (causal.parent_correlation_id === undefined || graphText(causal.parent_correlation_id)) &&
     [causal.hop_count, causal.max_hops].every(Number.isInteger) && [causal.first_seen_at, causal.expires_at].every(graphTimePoint) &&
     Array.isArray(causal.path) && causal.path.every(graphText);
 }
@@ -1261,6 +1262,13 @@ function graphCandidate(candidate) {
     graphTimes(candidate.times) && graphEvidence(candidate.evidence);
 }
 
+// SemReg closes the state and the coherence of a relation over these values. The
+// page prints them, and only a qualified, coherent relation is a current edge.
+const GRAPH_RELATION = {
+  state: ["candidate", "qualified", "rejected", "conflict"],
+  coherence: ["coherent", "stale", "dangling", "outside_cut", "excluded", "conflict"],
+};
+
 // A traversal page carries its cut members beside its rows, a lens page under cut.
 // A traversal page with a cut member would name two cuts and is refused.
 // SemReg omits empty optional lists, so an absent one is valid. A lens page carries
@@ -1279,7 +1287,7 @@ function decodeGraphPage(page, field, args) {
     semanticKey(page.entry) === semanticKey(args.entry) && (!lens || page.lens === args.lens) &&
     graphRows(page.resources, (row) => graphText(row.asset_id) && Number.isInteger(row.depth) && graphText(resourceID(row))) &&
     optional(page.relations, (relation) => graphReference(relation.definition) && graphText(relation.from) && graphText(relation.to) &&
-      graphText(relation.state) && graphText(relation.coherence) && (!lens || typeof relation.in_plane === "boolean")) &&
+      GRAPH_RELATION.state.includes(relation.state) && GRAPH_RELATION.coherence.includes(relation.coherence) && (!lens || typeof relation.in_plane === "boolean")) &&
     optional(page.services, (service) => graphText(service.instance_id) && resourceIDs.has(service.resource)) &&
     optional(page.capabilities, (capability) => serviceIDs.has(capability.service_instance) && graphText(capability.definition?.id)) &&
     optional(page.facts, (fact) => resourceIDs.has(fact.subject) && graphFactKey(fact.key) &&
