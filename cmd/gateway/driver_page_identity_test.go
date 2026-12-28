@@ -47,6 +47,48 @@ func shortenedKey(key string) string {
 	return fmt.Sprintf("family.%x", sha256.Sum256([]byte(key)))
 }
 
+func portalIndex(t *testing.T) *gatewayPortalSemanticIndex {
+	t.Helper()
+	index, err := newGatewayPortalSemanticIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return index
+}
+
+// changedDocument is a page description after a change of its manifest.
+func changedDocument(t *testing.T, document []byte, change func(*contributionv1.Manifest)) []byte {
+	t.Helper()
+	var manifest contributionv1.Manifest
+	if err := json.Unmarshal(document, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	change(&manifest)
+	encoded, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}
+
+func unsupportedContract(manifest *contributionv1.Manifest) { manifest.Contract = "unsupported" }
+
+// fullDocument is a page description of exactly the largest manifest size.
+func fullDocument(t *testing.T, document []byte) []byte {
+	t.Helper()
+	full := changedDocument(t, document, func(manifest *contributionv1.Manifest) {
+		encoded, err := json.Marshal(manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		manifest.Groups[0].Label.Default += strings.Repeat("x", contributionv1.MaxManifestBytes-len(encoded))
+	})
+	if len(full) != contributionv1.MaxManifestBytes {
+		t.Fatalf("the document has %d bytes", len(full))
+	}
+	return full
+}
+
 const firstDriverKind = driver.DriverKind("test.first")
 
 // TestDriverPageIdentityAssignment: every page has a contributor of its own,
@@ -118,7 +160,7 @@ func TestDriverPageIdentityAssignment(t *testing.T) {
 				page := &driverPage{describer: description, kind: instance.kind, key: driver.InstanceKey(instance.key), rank: rank}
 				followed[instance.ref().ID()], pages = page, append(pages, page)
 			}
-			identities := newDriverPageIdentities(followed)
+			identities := newDriverPageIdentities(followed, portalIndex(t))
 			// The last instance publishes first, and each one twice.
 			for range 2 {
 				for i := len(pages) - 1; i >= 0; i-- {
@@ -126,7 +168,7 @@ func TestDriverPageIdentityAssignment(t *testing.T) {
 					if described == "" {
 						described = tc.pages[i].key
 					}
-					if got := identities.contributor(pages[i], described); got != tc.want[i] {
+					if got := identities.contributor(pages[i], described, contributionv1.MaxManifestBytes); got != tc.want[i] {
 						t.Errorf("%s contributes as %q, want %q", pages[i].ref(), got, tc.want[i])
 					}
 				}
@@ -144,7 +186,7 @@ func TestDriverPageIdentityOfAChangedDescription(t *testing.T) {
 		return &driverPage{describer: describedPage{document: contributedBy(t, document, runtimecontrol.DriverID(key))}, kind: firstDriverKind, key: driver.InstanceKey(key), rank: rank}
 	}
 	east, west := page("east", 0), page("west", 1)
-	identities := newDriverPageIdentities(map[life.InstanceID]*driverPage{east.ref().ID(): east, west.ref().ID(): west})
+	identities := newDriverPageIdentities(map[life.InstanceID]*driverPage{east.ref().ID(): east, west.ref().ID(): west}, portalIndex(t))
 	for _, step := range []struct {
 		page            *driverPage
 		described, want string
@@ -156,9 +198,45 @@ func TestDriverPageIdentityOfAChangedDescription(t *testing.T) {
 		{west, "west", "west"},
 		{east, "east", "east"},
 	} {
-		if got := identities.contributor(step.page, step.described); got != step.want {
+		if got := identities.contributor(step.page, step.described, contributionv1.MaxManifestBytes); got != step.want {
 			t.Errorf("%s describes %q and contributes as %q, want %q", step.page.ref(), step.described, got, step.want)
 		}
+	}
+}
+
+// TestDriverPageIdentityOfFullManifests: a page whose manifest has the largest
+// size and that loses its name gets one that keeps the manifest admissible, also
+// where a single byte is left for it and generated names collide.
+func TestDriverPageIdentityOfFullManifests(t *testing.T) {
+	for _, described := range []string{"s", "shared"} {
+		t.Run(described, func(t *testing.T) {
+			index := portalIndex(t)
+			full := fullDocument(t, contributedBy(t, recordedDriverPageDocument(t, managedChargerID), runtimecontrol.DriverID(described)))
+			followed := map[life.InstanceID]*driverPage{}
+			for rank := range 20 {
+				page := &driverPage{describer: describedPage{document: full}, kind: firstDriverKind, key: driver.InstanceKey(fmt.Sprintf("page-%d", rank)), rank: rank}
+				followed[page.ref().ID()] = page
+			}
+			identities, names := newDriverPageIdentities(followed, index), map[string]bool{}
+			for _, page := range followed {
+				manifest, err := page.manifest()
+				if err != nil {
+					t.Fatal(err)
+				}
+				name := identities.contributor(page, described, contributorRoom(manifest))
+				if again := identities.contributor(page, described, contributorRoom(manifest)); again != name {
+					t.Errorf("%s contributes as %q and then as %q", page.ref(), name, again)
+				}
+				if (name == described) != (page.rank == 0) || names[name] {
+					t.Errorf("%s contributes as %q", page.ref(), name)
+				}
+				names[name] = true
+				manifest.Contributor.DriverID = name
+				if _, err := contributionv1.CanonicalDigest(manifest, describedIndex{index}); err != nil {
+					t.Errorf("%s as %q: %v", page.ref(), name, err)
+				}
+			}
+		})
 	}
 }
 
@@ -490,4 +568,51 @@ func TestHostedPageWithAnInvalidContributorIsRefused(t *testing.T) {
 	h.served(t, map[int]string{2: "north"})
 	m06Wait(t, func() bool { return strings.Count(logged.String(), "invalid contributor.driver_id") == 2 })
 	h.served(t, map[int]string{2: "north"})
+}
+
+// TestHostedPageWithARefusedDescriptionTakesNoContributor: a manifest the
+// contract refuses gives its instance no name that another page describes,
+// neither before the first publication nor as a replacement.
+func TestHostedPageWithARefusedDescriptionTakesNoContributor(t *testing.T) {
+	logged := capturePageLog(t)
+	south, north := identityPage{firstDriverKind, "south", "shared"}, identityPage{secondDriverKind, "north", "shared"}
+	h := openIdentityHost(t, south, north)
+	first, second := h.drivers[firstDriverKind], h.drivers[secondDriverKind]
+	first.describe("south", changedDocument(t, identityDocument(t, 0, "shared"), unsupportedContract))
+	h.follow(t)
+	h.served(t, map[int]string{1: "shared"})
+	m06Wait(t, func() bool { return strings.Contains(logged.String(), "unsupported contract") })
+
+	first.describe("south", changedDocument(t, identityDocument(t, 0, "later"), unsupportedContract))
+	h.decide(t, 0, life.MethodRestart)
+	m06Wait(t, func() bool { return strings.Count(logged.String(), "unsupported contract") == 2 })
+	second.describe("north", identityDocument(t, 1, "later"))
+	h.decide(t, 1, life.MethodRestart)
+	h.served(t, map[int]string{1: "later"})
+
+	first.describe("south", identityDocument(t, 0, "later"))
+	h.decide(t, 0, life.MethodRestart)
+	h.served(t, map[int]string{0: south.qualifiedName(), 1: "later"})
+}
+
+// TestHostedPagesOfTheLargestSizeShareAContributor: a collision does not cost
+// a page of the largest admitted size its publication.
+func TestHostedPagesOfTheLargestSizeShareAContributor(t *testing.T) {
+	h := openIdentityHost(t, identityPage{firstDriverKind, "south", "shared"}, identityPage{secondDriverKind, "north", "shared"})
+	for place, page := range h.pages {
+		h.drivers[page.kind].describe(page.ref().Instance, fullDocument(t, identityDocument(t, place, "shared")))
+	}
+	h.follow(t)
+	m06Wait(t, func() bool { return len(h.contributions.snapshot().Accepted) == 2 })
+	names := map[int]string{0: "shared"}
+	for _, accepted := range h.contributions.snapshot().Accepted {
+		if accepted.Key.DriverID != "shared" {
+			names[1] = accepted.Key.DriverID
+		}
+	}
+	h.served(t, names)
+	h.decide(t, 0, life.MethodStop)
+	h.served(t, map[int]string{1: names[1]})
+	h.decide(t, 0, life.MethodStart)
+	h.served(t, names)
 }

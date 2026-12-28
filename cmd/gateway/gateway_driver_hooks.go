@@ -180,7 +180,7 @@ func (opened *gatewayHost) followDriverPages(ctx context.Context, contributions 
 				withdraw(page)
 			}
 		}()
-		identities := newDriverPageIdentities(pages)
+		identities := newDriverPageIdentities(pages, contributions.index)
 		for _, page := range pages {
 			page.identities = identities
 		}
@@ -226,26 +226,19 @@ func (opened *gatewayHost) optionInstance(ref life.Ref) bool {
 // publishDriverPage publishes the description of one running instance with the
 // generation of that instance.
 func publishDriverPage(surface gatewayPortalSurface, page *driverPage, published map[string]uint64) (contributionv1.DriverGeneration, error) {
-	document, err := page.describer.PortalContribution(page.key)
-	if err != nil {
-		return contributionv1.DriverGeneration{}, err
-	}
-	manifest, err := contributionv1.Decode(document)
+	manifest, err := page.manifest()
 	if err != nil {
 		return contributionv1.DriverGeneration{}, err
 	}
 	if page.identities != nil {
-		page.contributor = page.identities.contributor(page, manifest.Contributor.DriverID)
+		// A description that is refused takes no contributor.
+		if _, err := contributionv1.CanonicalDigest(manifest, surface.contributions.index); err != nil {
+			return contributionv1.DriverGeneration{}, err
+		}
+		page.contributor = page.identities.contributor(page, manifest.Contributor.DriverID, contributorRoom(manifest))
 	}
 	if page.contributor != "" {
 		manifest.Contributor.DriverID = page.contributor
-	}
-	if page.lens != "" {
-		for i := range manifest.Views {
-			if view := &manifest.Views[i]; view.Slot == "lens" && view.Lens == "" {
-				view.Lens = page.lens
-			}
-		}
 	}
 	id := manifest.Contributor.DriverID
 	owner := contributionv1.DriverGeneration{DriverID: id, Generation: max(published[id]+1, uint64(page.generation))}

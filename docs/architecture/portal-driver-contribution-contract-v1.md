@@ -116,19 +116,26 @@ every driver:
    is that name keeps it. If several drivers use that key, the first of these in
    the configuration keeps it. If no instance has that key, the first one in the
    configuration that describes the name keeps it. An instance that gives no
-   valid description when the host begins to follow the pages reserves its key
-   as if it described it.
+   admissible description when the host begins to follow the pages takes no
+   described name. It reserves its key as if it described it.
 3. Every other instance contributes under its whole reference, the JSON array
    `["<driver kind>","<instance key>"]`. If the reference exceeds 128 code
    points, the name is `host.instance.` and the hexadecimal SHA-256 digest of the
    reference. A generated name that another page holds, or that is the
    configured key of another page, is replaced by `host.instance.` and the
-   digest of that name, until it is free.
+   digest of that name, until it is free. If the resulting name would take the
+   canonical manifest past 256 KiB, the page contributes under a short name
+   instead: a base 36 number of at most 12 digits that fits, counted up from the
+   digest of the reference until it is free.
 
 Only `contributor.driver_id` is replaced. The native contract, the manifest ID
 and version and the content stay as described, and the trusted digest covers the
-published contributor. An invalid name is not replaced: the registry refuses
-that page, and the other pages stay.
+published contributor. A page that the contract refuses, for example for an
+invalid name or an unsupported contract, is not published and takes no
+contributor. The other pages stay. A native member is not checked when the
+contributors are first assigned, unless its driver declares the reply that holds
+it, because an instance registers its members only when it starts. Publication
+checks every member.
 
 The host reads all descriptions once before it publishes the first page, and
 again at every publication. A contributor belongs to its instance until the host
