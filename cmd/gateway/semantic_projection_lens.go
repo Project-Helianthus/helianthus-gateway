@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"slices"
 
@@ -85,34 +84,35 @@ func captureHostGroups(ctx context.Context, input driver.SemanticInput, groups .
 }
 
 // captureNamedAssets reads the assets in one cut, or each group in its own cut
-// when that one leaves an asset out. The cut that leaves an asset out still
-// lists its revision, so the groups are served only at the revisions of that one
-// cut. When an asset published in between, the read is taken again, as the host
-// does for its own captures, until the context ends.
+// when that one leaves an asset out. The groups are then read in turn until the
+// host is known to have held the served revisions together: a group that has the
+// same revisions in two reads held them at every read in between. One group may
+// therefore publish before each read while another one is unchanged. When every
+// group keeps publishing, the reads go on until the context ends.
 func captureNamedAssets(ctx context.Context, input driver.SemanticInput, assets []semreg.AssetID, groups [][]semreg.AssetID) ([]driver.SemanticCut, error) {
+	joint, err := input.Capture(ctx, driver.Filter{Assets: assets})
+	if err != nil {
+		return nil, err
+	}
 	// An empty filter would select every asset of the host.
 	named := slices.DeleteFunc(slices.Clone(groups), func(group []semreg.AssetID) bool { return len(group) == 0 })
-	for {
-		joint, err := input.Capture(ctx, driver.Filter{Assets: assets})
+	if len(named) < 2 || !leavesOut(joint, assets) {
+		return []driver.SemanticCut{joint}, nil
+	}
+	cuts := make([]driver.SemanticCut, len(named))
+	// The first and the last read that found the revisions in cuts.
+	first, last := make([]int, len(named)), make([]int, len(named))
+	for read := 0; ; read++ {
+		at := read % len(named)
+		cut, err := input.Capture(ctx, driver.Filter{Assets: named[at]})
 		if err != nil {
 			return nil, err
 		}
-		if len(named) < 2 || !leavesOut(joint, assets) {
-			return []driver.SemanticCut{joint}, nil
+		if read < len(named) || !slices.Equal(cut.Ref.Members, cuts[at].Ref.Members) {
+			first[at] = read
 		}
-		var cuts []driver.SemanticCut
-		var members []graph.CutMember
-		for _, group := range named {
-			cut, err := input.Capture(ctx, driver.Filter{Assets: group})
-			if err != nil {
-				return nil, err
-			}
-			cuts = append(cuts, cut)
-			members = append(members, cut.Ref.Members...)
-		}
-		// The members of a cut are sorted by asset.
-		slices.SortFunc(members, func(a, b graph.CutMember) int { return cmp.Compare(a.AssetID, b.AssetID) })
-		if slices.Equal(members, joint.Ref.Members) {
+		cuts[at], last[at] = cut, read
+		if read >= len(named) && slices.Max(first) <= slices.Min(last) {
 			return cuts, nil
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -558,10 +559,16 @@ func feederCounter(id semreg.ResourceID, started time.Time, coefficient string, 
 
 // republish gives the counter of one station a second revision.
 func (d *feederDriver) republish(ctx context.Context, instance driver.InstanceKey, station semreg.ResourceID) error {
+	return d.revise(ctx, instance, station, 2)
+}
+
+// revise gives the counter of one station the revision and a value of its own.
+// A canonical coefficient does not end in zero.
+func (d *feederDriver) revise(ctx context.Context, instance driver.InstanceKey, station semreg.ResourceID, revision int) error {
 	d.mu.Lock()
 	session := d.sessions[instance]
 	d.mu.Unlock()
-	fact := feederCounter(station, session.started, "72", 2)
+	fact := feederCounter(station, session.started, strconv.Itoa(26+10*revision), revision)
 	return commitFeeder(ctx, session, semreg.PublicationBatch{ObservedAt: fact.Times.ReceivedAt, FactUpserts: []semreg.FactCandidate{fact}})
 }
 
@@ -763,6 +770,54 @@ func TestProjectionReadsServeValuesWithoutTheHostCut(t *testing.T) {
 			}
 		}
 	})
+	// One of the two assets publishes before every read of a group. The other one
+	// is unchanged, so the host held it together with each of those revisions.
+	for name, busy := range map[string]driver.InstanceKey{"busy managed instance": feederManagedTwin, "busy hosted asset": feederStations} {
+		t.Run(name, func(t *testing.T) {
+			_, stations, feeder := openFeederHost(t, feederStations, feederManagedTwin)
+			twin := gatewayInstanceAsset(feederKind(feederManagedTwin), feederManagedTwin)
+			publishing, quiet := twin, stations
+			if busy == feederStations {
+				publishing, quiet = stations, twin
+			}
+			input := gatewayComposedTree().SemanticInput(driver.Filter{})
+			current := func(asset semreg.AssetID) semreg.SnapshotID {
+				t.Helper()
+				cut, err := input.Capture(t.Context(), driver.Filter{Assets: []semreg.AssetID{asset}})
+				if err != nil || len(cut.Snapshots) != 1 {
+					t.Fatalf("%d snapshots of %s: %v", len(cut.Snapshots), asset, err)
+				}
+				return cut.Snapshots[0].SnapshotID
+			}
+			fixed, revision := current(quiet), 1
+			held := []semreg.SnapshotID{current(publishing)}
+			for _, groups := range [][][]semreg.AssetID{{{stations}, {twin}}, {{twin}, {stations}}} {
+				reads := 0
+				snapshots, omitted, _, err := captureHostGroups(t.Context(), publishingHost{input, func() error {
+					if reads++; reads > 16 {
+						return errors.New("the read does not end while one asset publishes")
+					}
+					revision++
+					if err := feeder.revise(t.Context(), busy, feederStationOne, revision); err != nil {
+						return err
+					}
+					held = append(held, current(publishing))
+					return nil
+				}}, groups...)
+				if err != nil || len(snapshots) != 2 || len(omitted) != 0 {
+					t.Fatalf("%d snapshots, %v omitted: %v", len(snapshots), omitted, err)
+				}
+				for _, snapshot := range snapshots {
+					if snapshot.AssetID == quiet && snapshot.SnapshotID != fixed || snapshot.AssetID == publishing && !slices.Contains(held, snapshot.SnapshotID) {
+						t.Errorf("%s is served at %s, which the host did not hold", snapshot.AssetID, snapshot.SnapshotID)
+					}
+				}
+			}
+			if slices.Sort(held); len(slices.Compact(held)) != revision {
+				t.Fatalf("%d publications gave %d revisions", revision, len(slices.Compact(held)))
+			}
+		})
+	}
 	t.Run("failed cut", func(t *testing.T) {
 		_, asset, _ := openFeederHost(t, feederStations, feederSupply)
 		input := unevaluableHost{gatewayComposedTree().SemanticInput(driver.Filter{})}
