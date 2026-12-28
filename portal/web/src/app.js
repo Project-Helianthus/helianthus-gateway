@@ -1202,9 +1202,14 @@ function graphLens(lens, catalog) {
     (lens.Relations === null || (graphRows(lens.Relations, relationInLens) && lens.Relations.length > 0));
 }
 
+// SemReg refuses a catalog without all its planes, and the installation tree reads every
+// plane. Its packs always give relations, and a walk follows only catalog relations.
+// It sets no minimum for lenses, so a catalog without one still has the other views.
 function decodeGraphCatalog(catalog) {
   if (!graphText(catalog.digest) || !graphRows(catalog.planes, (plane) => graphClosed(plane, "plane")) ||
+      !GRAPH_VOCABULARY.plane.ID.every((id) => catalog.planes.some((plane) => plane.ID === id)) ||
       !graphRows(catalog.entries, (entry) => graphEntry(entry, catalog.planes)) ||
+      !catalog.entries.some((entry) => entry.ElementKind === "relation" && entry.Planes?.length) ||
       !graphRows(catalog.lenses, (lens) => graphLens(lens, catalog)) ||
       !graphDistinct(catalog.planes, (plane) => plane.ID) || !graphDistinct(catalog.lenses, (lens) => lens.ID) ||
       !graphDistinct(catalog.entries, (entry) => graphDefinitionKey(entry.Ref))) throw new Error("invalid element catalog");
@@ -1367,18 +1372,20 @@ function graphRelation(relation, lens) {
 // 0 or more. An excluded asset stays listed as a member and gives no row; a lens
 // page names it under cut.not_included, the only place where it gives omissions.
 // SemReg omits empty optional lists, so an absent one is valid. A lens page carries
-// the resource of every service and fact and the service of every capability. Each
+// the resource of every service and fact and the service of every capability. A fact
+// belongs to the asset that holds its subject (RES-5). Each
 // capability has its own instance, and each candidate of a fact its own identifier. A
 // relation has at least one end on its page. A frontier row counts at least one
-// relation that the walk did not follow. An entry status says that the walk
-// found no root, so its page is the only one and has no rows. Any other page has a
-// resource.
+// relation that the walk did not follow. The depth limit stops a walk only at the
+// requested depth, and the fan-out limit only before it (TRV-6). An entry status says
+// that the walk found no root, so its page is the only one and has no rows. Any other
+// page has a resource.
 function decodeGraphPage(page, field, args) {
   const lens = field === "semantic_lens";
   const cut = lens ? page.cut : page;
   const optional = (value, valid) => value === undefined || graphRows(value, valid);
   const resourceID = (row) => lens ? row?.resource?.resource_id : row?.resource_id;
-  const resourceIDs = new Set(Array.isArray(page.resources) ? page.resources.map(resourceID) : []);
+  const resources = new Map(Array.isArray(page.resources) ? page.resources.map((row) => [resourceID(row), row]) : []);
   const serviceIDs = new Set(Array.isArray(page.services) ? page.services.map((service) => service?.instance_id) : []);
   const held = (row) => cut.members.some((member) => member.asset_id === row.asset_id) &&
     !cut.excluded?.includes(row.asset_id) && !cut.not_included?.some((omitted) => omitted.asset_id === row.asset_id);
@@ -1390,13 +1397,14 @@ function decodeGraphPage(page, field, args) {
     semanticKey(page.entry) === semanticKey(args.entry) && (!lens || page.lens === args.lens) &&
     graphRows(page.resources, (row) => held(row) &&
       Number.isInteger(row.depth) && row.depth >= 0 && graphText(resourceID(row))) &&
-    optional(page.relations, (relation) => held(relation) && graphRelation(relation, lens) && (resourceIDs.has(relation.from) || resourceIDs.has(relation.to))) &&
-    optional(page.services, (service) => held(service) && graphText(service.instance_id) && resourceIDs.has(service.resource)) &&
+    optional(page.relations, (relation) => held(relation) && graphRelation(relation, lens) && (resources.has(relation.from) || resources.has(relation.to))) &&
+    optional(page.services, (service) => held(service) && graphText(service.instance_id) && resources.has(service.resource)) &&
     optional(page.capabilities, (capability) => held(capability) && graphText(capability.instance_id) && serviceIDs.has(capability.service_instance) && graphText(capability.definition?.id)) &&
-    optional(page.facts, (fact) => held(fact) && resourceIDs.has(fact.subject) && graphFactKey(fact.key) &&
+    optional(page.facts, (fact) => held(fact) && resources.get(fact.subject)?.asset_id === fact.asset_id && graphFactKey(fact.key) &&
       graphRows(fact.candidates, (candidate) => graphCandidate(candidate) && semanticKey(candidate.key) === semanticKey(fact.key)) &&
       fact.candidates.length > 0 && graphDistinct(fact.candidates, (candidate) => candidate.candidate_id) && graphConflicts(fact)) &&
-    optional(page.frontier, (row) => resourceIDs.has(row.resource_id) && graphClosed(row, "frontier") && Number.isInteger(row.not_followed) && row.not_followed > 0) &&
+    optional(page.frontier, (row) => resources.has(row.resource_id) && graphClosed(row, "frontier") &&
+      (row.reason === "depth_limit") === (resources.get(row.resource_id).depth === args.depth) && Number.isInteger(row.not_followed) && row.not_followed > 0) &&
     (page.entry_status === undefined ? page.resources.length > 0 : page.resources.length === 0 && page.next_page === undefined && args.page_token === undefined &&
       page.entry_status === { sites: "no_site", lens_roots: "no_lens_root" }[args.entry.kind]) && (page.next_page === undefined || graphText(page.next_page));
   if (!valid) throw new Error("invalid graph page");

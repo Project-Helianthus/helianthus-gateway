@@ -76,7 +76,7 @@ const gateway = (field, query) => {
 test("served page navigates the canonical records of the gateway across pages of one cut", async () => {
   const page = await openPage(gateway);
   assert.equal(page.notice.textContent, "");
-  assert.deepEqual(page.nav.children.map((button) => button.textContent), ["Installation tree", "lens.energy_flow", "lens.electrical", "lens.equipment_composition", "physical", "energy", "provenance"]);
+  assert.deepEqual(page.nav.children.map((button) => button.textContent), ["Installation tree", "lens.energy_flow", "lens.electrical", "lens.equipment_composition", "physical", "energy", "hydraulic", "control", "diagnostic", "provenance"]);
   const pinned = `cut_id:"${digest("cut")}",page_token:"pt1.second"`;
   const relationText = `${station} → ${charger} — evse.relation.asset_evse (current)`;
 
@@ -92,7 +92,7 @@ test("served page navigates the canonical records of the gateway across pages of
 
   page.queries.length = 0;
   await page.open(charger, page.view);
-  const request = `query PortalGraph { semantic_traversal(planes:["physical","energy","provenance"],entry:{kind:"resource",resource:"${charger}"},direction:"both",depth:32,page_size:4096`;
+  const request = `query PortalGraph { semantic_traversal(planes:["physical","energy","hydraulic","control","diagnostic","provenance"],entry:{kind:"resource",resource:"${charger}"},direction:"both",depth:32,page_size:4096`;
   assert.deepEqual(page.queries, [`${request}) }`, `${request},${pinned}) }`]);
   assert.equal(page.view.text, `${charger} Partial — available resources and relations are shown. ${charger} ${station} physical ${relationText} energy ${relationText}`);
 
@@ -138,7 +138,10 @@ const catalogEdits = [["digest"], ["planes"], ["lenses"], ["entries"], ["planes.
   // The closed members of an entry agree with its planes, attributes and owner.
   ...["relatoin", "Relation", "fact", null].map((kind) => ["entries.0.ElementKind", kind]), ["entries.2.ElementKind", "relation"], ["entries.2.ElementKind", "presentatoin"], ["entries.2.Disposition", "other"], ["entries.0.Relation", null],
   ...["other", "unsupported", null, undefined].map((disposition) => ["entries.0.Disposition", disposition]), ["entries.2.Disposition", "member"], ["entries.0.Planes", null], ["entries.0.Planes", []],
-  ["planes.2.ID", "provenence", "entries.1.Planes", ["provenence"]],
+  ["planes.5.ID", "provenence", "entries.1.Planes", ["provenence"]],
+  // SemReg gives all six planes and at least one relation in them.
+  ["planes", [], "lenses", [], "entries", []], ["planes", [], "lenses", [], "entries", [servedCatalog().entries[2]]], ["entries", [], "lenses.1.Relations", null], ["entries", [servedCatalog().entries[2]], "lenses.1.Relations", null],
+  ...[2, 3, 4].map((at) => ["planes", servedCatalog().planes.filter((_, index) => index !== at)]), ["planes", [...servedCatalog().planes, servedCatalog().planes[2]]],
   ["entries.0.Ref.owner.contract", "helianthus.semantic.kernel/v1"], ["entries.1.Ref.owner.contract", "helianthus.semantic.kernel/v2"], ["entries.0.Ref.id", "native.relation"],
   ["entries.0.Ref.owner", { kind: "native", repository: "fixture" }],
   // A plane, a lens and an entry each have one definition, whatever else a copy says.
@@ -430,14 +433,15 @@ test("served page shows a lens relation that is not current out of plane and nev
 });
 
 test("served page calls a view partial for a frontier only when it leaves a relation unfollowed", async () => {
+  // The charger is at the requested depth of this lens, and before that of the tree.
   let frontier;
   const page = await openPage((field, query) => {
-    if (field === "semantic_element_catalog") return gateway(field, query);
+    if (field === "semantic_element_catalog") return reply(answer(field, edit(servedCatalog(), "lenses.0.MaxDepth", 1)));
     const lens = field === "semantic_lens", at = lens ? "cut." : "";
     const record = (lens ? servedLens() : servedTraversal({ kind: "sites" }))[secondPage(query)];
     return reply(answer(field, edit(record, `${at}completeness`, "complete", `${at}not_included`, undefined, "frontier", secondPage(query) ? frontier : undefined)));
   });
-  for (const label of ["Installation tree", "lens.energy_flow"]) {
+  for (const [label, given, other] of [["Installation tree", "fanout_limit", "depth_limit"], ["lens.energy_flow", "depth_limit", "fanout_limit"]]) {
     frontier = undefined;
     await page.open(label);
     assert.equal(page.notice.textContent, "", label);
@@ -451,12 +455,14 @@ test("served page calls a view partial for a frontier only when it leaves a rela
         assert.equal(page.notice.textContent, refusedView, `${label} ${reason} ${count}`);
       }
     }
-    for (const reason of ["depth_limit", "fanout_limit"]) {
-      frontier = [{ not_followed: 1, reason, resource_id: charger }];
-      await page.open(label);
-      assert.equal(page.notice.textContent, "", `${label} ${reason}`);
-      assert.match(page.view.text, new RegExp(`^${label} Partial`), `${label} ${reason}`);
-    }
+    frontier = [{ not_followed: 1, reason: other, resource_id: charger }];
+    await page.open(label);
+    assert.equal(page.view.children[0], valid, `${label} ${other}`);
+    assert.equal(page.notice.textContent, refusedView, `${label} ${other}`);
+    frontier = [{ not_followed: 1, reason: given, resource_id: charger }];
+    await page.open(label);
+    assert.equal(page.notice.textContent, "", `${label} ${given}`);
+    assert.match(page.view.text, new RegExp(`^${label} Partial`), `${label} ${given}`);
   }
 });
 
@@ -674,6 +680,93 @@ test("served page reads a walk to the requested depth and refuses a deeper one",
     assert.equal(page.view.children[0], valid, label);
     assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.", label);
   }
+});
+
+test("served page takes a depth limit only at the requested depth and a fan-out limit only before it", async () => {
+  // A chain with one resource on each page. The frontier row is on the page of its resource.
+  const id = (at) => `resource:chain:${at}`;
+  let last, limit;
+  const page = await openPage((field, query) => {
+    if (field === "semantic_element_catalog") return gateway(field, query);
+    const lens = query.match(/lens:"([^"]+)"/)?.[1], resource = query.match(/resource:"([^"]+)"/)?.[1], at = Number(query.match(/page_token:"pt1\.(\d+)"/)?.[1] ?? 0);
+    const [record] = lens ? servedLens(lens) : servedTraversal(resource ? { kind: "resource", resource } : { kind: "sites" }), cut = lens ? "cut." : "";
+    return reply(answer(field, edit(record, `${cut}completeness`, "complete", `${cut}not_included`, undefined, `resources.0.${lens ? "resource." : ""}resource_id`, id(at), "resources.0.depth", at,
+      "relations", at < last ? [edit(record.relations[0], "from", id(at), "to", id(at + 1))] : undefined, "next_page", at < last ? `pt1.${at + 1}` : undefined,
+      "frontier", limit?.[1] === at ? [{ not_followed: 1, reason: limit[0], resource_id: id(at) }] : undefined)));
+  });
+  for (const [label, bound, root] of [["lens.energy_flow", 16, () => page.nav], ["lens.electrical", 32, () => page.nav], ["Installation tree", 32, () => page.nav], [id(0), 32, () => page.view]]) {
+    const open = async (depth, ...row) => { last = depth; limit = row.length ? row : undefined; await page.open(label, root()); };
+    await open(bound);
+    assert.equal(page.notice.textContent, "", label);
+    assert.doesNotMatch(page.view.text, /Partial/, label);
+    const valid = page.view.children[0];
+    for (const row of [[bound, "depth_limit", 0], [bound, "depth_limit", 1], [bound, "depth_limit", bound - 1], [1, "depth_limit", 1], [bound - 1, "depth_limit", bound - 1], [bound, "fanout_limit", bound]]) {
+      await open(...row);
+      assert.equal(page.view.children[0], valid, `${label} ${row}`);
+      assert.equal(page.notice.textContent, refusedView, `${label} ${row}`);
+    }
+    for (const row of [[bound, "depth_limit", bound], [bound, "fanout_limit", 0], [bound, "fanout_limit", bound - 1], [1, "fanout_limit", 1]]) {
+      await open(...row);
+      assert.equal(page.notice.textContent, "", `${label} ${row}`);
+      assert.match(page.view.text, new RegExp(`^${label} Partial.*${id(row[0])}`), `${label} ${row}`);
+    }
+  }
+});
+
+test("served page gives a power fact only to a resource of its own asset on every page", async () => {
+  // Two assets of one cut each hold a charger, on the second and on the third page.
+  const twin = "resource:surface:two", member = { asset_id: "asset:instance:two", snapshot_id: digest("twin") };
+  let change = {};
+  const page = await openPage((field, query) => {
+    if (field !== "semantic_lens") return gateway(field, query);
+    const [first, second] = servedLens(), at = Number(query.match(/page_token:"pt1\.(\d+)"/)?.[1] ?? 0);
+    const power = edit(second.facts[0], "asset_id", member.asset_id, "subject", twin, "key.dimensions.0.value.text", twin, "candidates.0.key.dimensions.0.value.text", twin, "candidates.0.value.quantity.number.coefficient", "7");
+    const record = [edit(first, "relations", [first.relations[0], edit(first.relations[0], "to", twin)], "next_page", "pt1.1"), edit(second, "next_page", "pt1.2"),
+      edit(second, "resources.0.asset_id", member.asset_id, "resources.0.resource.resource_id", twin, "facts", [power],
+        ...["services", "capabilities"].flatMap((rows) => [`${rows}.0.asset_id`, member.asset_id, `${rows}.0.instance_id`, `${rows}:two`]), "services.0.resource", twin, "capabilities.0.service_instance", "services:two")][at];
+    return reply(answer(field, edit(record, "cut.members", [...first.cut.members, member], ...(change[at] ?? []))));
+  });
+  const portal = servedContribution(), [resource] = portal.resources;
+  portal.resources.push(edit(resource, "resource_id", twin, "source.asset_id", member.asset_id, "source.snapshot_id", member.snapshot_id, "source.projection.dispositions.0.source_keys.0.dimensions.0.value.text", twin));
+  page.shell._admittedPortalCatalog = portal;
+  const cards = () => page.view.children[0].children.at(-1).innerHTML;
+  await page.open("lens.energy_flow");
+  assert.equal(page.notice.textContent, "");
+  const valid = page.view.children[0], shown = cards();
+  assert.match(shown, new RegExp(`— ${charger}<.*Power: 0e0 unit.watt.*— ${twin}<.*Power: 7e0 unit.watt`));
+  const held = servedLens()[0].cut.members[0].asset_id;
+  for (change of [{ 1: ["facts.0.asset_id", member.asset_id] }, { 2: ["facts.0.asset_id", held] }, { 2: ["facts.0.subject", charger] }, { 2: ["facts.0.subject", charger, "facts.0.asset_id", held] },
+    { 1: ["facts.0.asset_id", member.asset_id, "facts.0.candidates.0.value.quantity.number.coefficient", "5"] }]) {
+    await page.open("lens.energy_flow");
+    assert.equal(page.view.children[0], valid, JSON.stringify(change));
+    assert.equal(cards(), shown, JSON.stringify(change));
+    assert.equal(page.notice.textContent, refusedView, JSON.stringify(change));
+  }
+});
+
+test("served page keeps the working navigation when a refreshed catalog cannot give the installation tree", async () => {
+  let row = [];
+  const page = await openPage((field, query) => field === "semantic_element_catalog" ? reply(answer(field, row.length ? edit(servedCatalog(), ...row) : servedCatalog())) : gateway(field, query));
+  const buttons = page.nav.children, all = 'planes:["physical","energy","hydraulic","control","diagnostic","provenance"]';
+  for (row of [["planes", [], "lenses", [], "entries", []], ["planes", servedCatalog().planes.filter(({ ID }) => ID !== "hydraulic")], ["entries", [], "lenses", []], ["entries", [servedCatalog().entries[2]], "lenses", []]]) {
+    await page.shell.refreshSemanticGraph();
+    assert.equal(page.notice.textContent, "Semantic graph unavailable. The last valid view is unchanged.", name(row));
+    assert.equal(page.nav.children, buttons, name(row));
+    for (const label of ["Installation tree", "lens.energy_flow", "energy"]) {
+      await page.open(label);
+      assert.equal(page.notice.textContent, "", `${name(row)} ${label}`);
+      assert.match(page.view.text, new RegExp(`^${label} .*${charger}`), `${name(row)} ${label}`);
+      if (label === "Installation tree") assert.ok(page.queries.at(-1).includes(all), name(row));
+    }
+  }
+  // SemReg sets no minimum for lenses. Without one the tree and the planes stay.
+  row = ["lenses", []];
+  await page.shell.refreshSemanticGraph();
+  assert.equal(page.notice.textContent, "");
+  assert.deepEqual(page.nav.children.map((button) => button.textContent), ["Installation tree", ...servedCatalog().planes.map(({ ID }) => ID)]);
+  await page.open("Installation tree");
+  assert.equal(page.notice.textContent, "");
+  assert.ok(page.queries.at(-1).includes(all));
 });
 
 test("served page keeps a relation in its planes when a refreshed catalog breaks its kind and admits every kind of SemReg", async () => {
@@ -927,7 +1020,7 @@ test("served page refuses a walk whose relations do not lead to an advertised de
   const legal = { "one root": { resources: [root], relations: [] }, "two roots": { resources: [root, ["b", 0]], relations: [["a", "b"]] },
     "a chain": { resources: chain, relations: [["a", "b"], ["b", "c"]] },
     "a diamond with a loop": { resources: [root, ["b", 1], ["c", 1], ["d", 2]], relations: [["a", "b"], ["a", "c"], ["b", "d"], ["c", "d"], ["b", "b"]] },
-    "a walk that a limit stopped": { resources: pair, relations: [["a", "b"]], frontier: [["b", "depth_limit"], ["a", "fanout_limit"]] } };
+    "a walk that a limit stopped": { resources: pair, relations: [["a", "b"]], frontier: [["b", "fanout_limit"], ["a", "fanout_limit"]] } };
   // A lens shows a candidate that it does not follow. A traversal gives none.
   const beside = { "a candidate beside the walk": { resources: chain, relations: [["a", "b"], ["b", "c"]], candidates: [["a", "c"]] } };
   const refused = { "no relation": { resources: pair, relations: [] }, "only a candidate": { resources: pair, relations: [], candidates: [["a", "b"]] },

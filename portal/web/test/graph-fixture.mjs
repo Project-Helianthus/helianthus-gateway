@@ -55,7 +55,7 @@ export const servedCatalog = () => ({
     { ID: "lens.electrical", MaxDepth: 0, Planes: ["energy"], Question: "What is connected?", Relations: [feeds], RootKinds: ["resource.charging_station"] },
     { ID: "lens.equipment_composition", MaxDepth: 8, Planes: ["physical"], Question: "What is part of what?", Relations: null, RootKinds: ["resource.equipment"] },
   ],
-  planes: ["physical", "energy", "provenance"].map((ID) => ({ Admission: admission, ID, Question: "What exists?" })),
+  planes: ["physical", "energy", "hydraulic", "control", "diagnostic", "provenance"].map((ID) => ({ Admission: admission, ID, Question: "What exists?" })),
   status: "accepted",
 });
 
@@ -123,6 +123,6 @@ export const servedTraversal = (entry) => {
   const [root, reached] = entry?.resource === charger ? [charger, station] : [station, charger];
   return [
     page({ next_page: "pt1.second", relations: [stationCharger], resources: [row(0, root)] }),
-    page({ frontier: [{ not_followed: 1, reason: "depth_limit", resource_id: reached }], resources: [row(1, reached)] }),
+    page({ frontier: [{ not_followed: 1, reason: "fanout_limit", resource_id: reached }], resources: [row(1, reached)] }),
   ];
 };

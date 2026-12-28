@@ -86,12 +86,20 @@ It also checks the records of one view against each other, because each may be v
 
 - The catalog has one definition of each plane, lens and entry. An entry is identified by
   its owner, identifier and version, and names a plane once.
+- The catalog has all six planes and at least one relation in them, because the installation
+  tree reads every plane. SemReg sets no minimum for lenses. A catalog with an empty `lenses`
+  list is valid, and the navigation then shows the installation tree and the planes.
 - The pages of a view are one walk. Its resources start at depth 0 and go on without a gap
   or a lower depth, up to the requested depth. A resource entry is the only root of its
   walk. Sites and lens roots may give many roots.
 - An entry status stands on the only page of a walk, which then has no rows. Any other page
   has a resource.
 - Each resource, relation, service, capability and fact occurs once in the view.
+- A fact has the asset of its subject, because an asset publishes facts only about its own
+  resources. Another member of the cut is refused, on any page.
+- A `depth_limit` frontier row names a resource at the requested depth. A `fanout_limit` row
+  names a resource before that depth. A walk that ends before the requested depth has no
+  `depth_limit` row.
 - A relation has an end on its page. Its other end may be on another page. Both ends of a
   traversal relation, or of a lens relation with `in_plane` true, are in the view. A
   traversal relation is one that the catalog has in the requested planes. A lens relation
