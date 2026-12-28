@@ -16,6 +16,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/graph"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/projection"
 )
 
@@ -89,15 +90,15 @@ func hostSemanticCurrents(ctx context.Context, graphTree *tree.Tree, pack contri
 	if graphTree == nil {
 		return nil, errHostSemanticUnavailable
 	}
-	filter := driver.Filter{Assets: assets}
-	cut, err := graphTree.SemanticInput(filter).Capture(ctx, filter)
+	input := graphTree.SemanticInput(driver.Filter{})
+	snapshots, _, cut, err := captureHostRead(ctx, input, assets...)
 	if err != nil {
 		return nil, err
 	}
 	at := now()
 	var out []hostSemanticCurrent
 	var failures []error
-	for _, snapshot := range cut.Snapshots {
+	for _, snapshot := range snapshots {
 		if !slices.ContainsFunc(snapshot.Facts, func(envelope semreg.FactEnvelope) bool {
 			return string(envelope.Key.PackID) == pack.ID
 		}) && !slices.ContainsFunc(snapshot.Services, func(service semreg.ServiceInstance) bool {
@@ -105,7 +106,8 @@ func hostSemanticCurrents(ctx context.Context, graphTree *tree.Tree, pack contri
 		}) {
 			continue
 		}
-		current, err := hostSemanticCurrentAt(snapshot, pack, at)
+		lens := hostProjectionLens(ctx, input, cut, snapshot, semreg.DefinitionID(pack.ID))
+		current, err := hostSemanticCurrentWithLens(snapshot, pack, at, lens)
 		if err != nil {
 			failures = append(failures, &hostAssetFailure{asset: snapshot.AssetID, err: err})
 			continue
@@ -116,6 +118,10 @@ func hostSemanticCurrents(ctx context.Context, graphTree *tree.Tree, pack contri
 }
 
 func hostSemanticCurrentAt(snapshot semreg.Snapshot, pack contributionv1.PackRef, at time.Time) (hostSemanticCurrent, error) {
+	return hostSemanticCurrentWithLens(snapshot, pack, at, nil)
+}
+
+func hostSemanticCurrentWithLens(snapshot semreg.Snapshot, pack contributionv1.PackRef, at time.Time, lens *graph.LensResult) (hostSemanticCurrent, error) {
 	evaluationContext, err := hostEvaluationContext(snapshot, at)
 	if err != nil {
 		return hostSemanticCurrent{}, err
@@ -124,7 +130,7 @@ func hostSemanticCurrentAt(snapshot semreg.Snapshot, pack contributionv1.PackRef
 	if err != nil {
 		return hostSemanticCurrent{}, err
 	}
-	report, err := hostFactProjection(snapshot, pack)
+	report, err := hostFactProjection(snapshot, pack, lens)
 	if err != nil {
 		return hostSemanticCurrent{}, err
 	}
@@ -375,7 +381,7 @@ func hostFactDispositions(snapshot semreg.Snapshot, domain string) []projection.
 	return dispositions
 }
 
-func hostFactProjection(snapshot semreg.Snapshot, pack contributionv1.PackRef) (projection.ProjectionReport, error) {
+func hostFactProjection(snapshot semreg.Snapshot, pack contributionv1.PackRef, lens *graph.LensResult) (projection.ProjectionReport, error) {
 	domain := hostPackDomain(pack)
 	dispositions := hostFactDispositions(snapshot, domain)
 	switch pack {
@@ -388,10 +394,10 @@ func hostFactProjection(snapshot semreg.Snapshot, pack contributionv1.PackRef) (
 	for _, disposition := range dispositions {
 		requested = append(requested, projection.RequestedItem{Kind: disposition.Kind, ItemID: disposition.ItemID})
 	}
-	return projection.Project(snapshot, projection.ProjectionManifest{
+	return semanticview.ProjectWithLens(snapshot, projection.ProjectionManifest{
 		TargetID: semreg.TargetID("target:gateway-semantic-" + domain), TargetVersion: "1.0.0", KernelVersion: semreg.ContractKernelV1,
 		PackVersions: []semreg.PackRef{{ID: semreg.DefinitionID(pack.ID), Version: semreg.SemanticVersion(pack.Version)}}, MappingRevision: "1",
-	}, requested, dispositions, nil)
+	}, requested, dispositions, lens)
 }
 
 // hostSemanticCurrentRead is the typed current read of one pack: the asset the
