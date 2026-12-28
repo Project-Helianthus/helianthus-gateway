@@ -334,7 +334,7 @@ func (s *gatewayPortalCatalogSource) servedCapture(ctx context.Context) (catalog
 	return read(ctx)
 }
 
-func gatewayServedPortalCapture(ctx context.Context, graphTree *tree.Tree, contributions *gatewayPortalCatalogContributions) (catalogv1.Capture, error) {
+func gatewayServedPortalCapture(ctx context.Context, graphTree *tree.Tree, contributions *gatewayPortalCatalogContributions, now func() time.Time) (catalogv1.Capture, error) {
 	if graphTree == nil || contributions == nil {
 		return catalogv1.Capture{}, nil
 	}
@@ -343,6 +343,7 @@ func gatewayServedPortalCapture(ctx context.Context, graphTree *tree.Tree, contr
 	if err != nil {
 		return catalogv1.Capture{}, err
 	}
+	at := now()
 	entries, err := gatewayListPortalCut(ctx, graphTree.ListResources, string(cut.Ref.CutID))
 	if err != nil {
 		return catalogv1.Capture{}, err
@@ -363,14 +364,40 @@ func gatewayServedPortalCapture(ctx context.Context, graphTree *tree.Tree, contr
 		}
 	}
 	assets := contributions.index.instanceAssets()
+	envelopes := make(map[semreg.AssetID]catalogv1.Source)
 	for _, entry := range entries {
 		descriptor, resourceContext, ok := gatewayDescriptorForResource(accepted, entry, panels, assets)
 		if !ok || !gatewayPortalResourceInLens(descriptor.Manifest, entry.ResourceID, entry.AssetID, members) {
 			continue
 		}
-		if row, ok := gatewayResourceFromCut(descriptor, resourceContext, snapshots[entry.AssetID], entry, cut.Ref.CutID, panels[descriptor.Key].epoch); ok {
-			out.Resources = append(out.Resources, row)
+		instance, multiInverter := panels[descriptor.Key]
+		snapshot := snapshots[entry.AssetID]
+		row, ok := gatewayResourceFromCut(descriptor, resourceContext, snapshot, entry, cut.Ref.CutID, instance.epoch)
+		if !ok {
+			continue
 		}
+		if multiInverter {
+			// Inverters on the same asset have individual bindings to the
+			// complete semantic envelope of the same cut.
+			source, captured := envelopes[entry.AssetID]
+			if !captured {
+				current, err := hostSemanticCurrentAt(snapshot, descriptor.Manifest.Requires.Packs[0], at)
+				if err != nil {
+					log.Printf("portal catalog: asset %q not evaluated: %s", entry.AssetID, err)
+				} else {
+					source = portalSourceEnvelope(current.Snapshot, current.Evaluation, current.Selections, current.Projection)
+				}
+				envelopes[entry.AssetID] = source
+			}
+			if source.SnapshotID == "" {
+				continue
+			}
+			source.BindingID = row.Source.BindingID
+			source.SourceEpoch = row.Source.SourceEpoch
+			source.DriverGeneration = row.Source.DriverGeneration
+			row.Source = source
+		}
+		out.Resources = append(out.Resources, row)
 	}
 	return out, nil
 }
@@ -1032,18 +1059,28 @@ func portalSnapshotResource(attribution portalAttribution, descriptor contributi
 	if reason != "" {
 		return catalogv1.Resource{}, reason
 	}
+	source := portalSourceEnvelope(snapshot, evaluation, selections, projection)
+	if source.SnapshotID == "" {
+		return catalogv1.Resource{}, portalDropSourceIncomplete
+	}
+	source.BindingID = string(path.capability.BindingID)
+	source.SourceEpoch = string(path.capability.SourceEpochID)
+	source.DriverGeneration = path.generation
+	return catalogv1.Resource{ID: resourceID, Domain: descriptor.Requires.Packs[0].ID, ServiceID: string(path.service.Definition.ID), CapabilityID: string(path.capability.Definition.ID), State: "CURRENT", Source: source, ContributionDriverID: contributor.driver, ContributionManifestID: contributor.manifest, ContributionManifestVersion: contributor.version}, ""
+}
+
+func portalSourceEnvelope(snapshot semreg.Snapshot, evaluation any, selections any, projection any) catalogv1.Source {
 	snap, _ := rawPortal(snapshot)
 	eval, evalText := rawPortal(evaluation)
 	sels, _ := rawPortal(selections)
 	proj, _ := rawPortal(projection)
 	revisions, revisionText := rawPortal(snapshot.Revisions)
 	if len(revisions) == 0 || len(evalText) == 0 {
-		return catalogv1.Resource{}, portalDropSourceIncomplete
+		return catalogv1.Source{}
 	}
-	source := catalogv1.Source{AssetID: string(snapshot.AssetID), SnapshotID: string(snapshot.SnapshotID), Revision: revisionText, EvaluationDigest: portalDigest(evaluation), BindingID: string(path.capability.BindingID), SourceEpoch: string(path.capability.SourceEpochID), DriverGeneration: path.generation, Snapshot: snap, Evaluation: eval, Selections: sels, Projection: proj}
 	// A source snapshot is the complete fact/projection envelope.  Do not make
 	// a second, lossy field table with null values or reconstructed quality.
-	return catalogv1.Resource{ID: resourceID, Domain: descriptor.Requires.Packs[0].ID, ServiceID: string(path.service.Definition.ID), CapabilityID: string(path.capability.Definition.ID), State: "CURRENT", Source: source, ContributionDriverID: contributor.driver, ContributionManifestID: contributor.manifest, ContributionManifestVersion: contributor.version}, ""
+	return catalogv1.Source{AssetID: string(snapshot.AssetID), SnapshotID: string(snapshot.SnapshotID), Revision: revisionText, EvaluationDigest: portalDigest(evaluation), Snapshot: snap, Evaluation: eval, Selections: sels, Projection: proj}
 }
 
 // portalPath is one source's complete current service and capability path.
