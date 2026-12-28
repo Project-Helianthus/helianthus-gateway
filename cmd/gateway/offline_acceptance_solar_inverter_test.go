@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"flag"
 	"io"
 	"math/big"
 	"net"
@@ -44,6 +46,7 @@ type inverterFixture struct {
 	ScanBlocks           []inverterRegisterBlock    `json:"scan_blocks"`
 	MeasurementBlock     inverterRegisterBlock      `json:"measurement_block"`
 	Configurations       map[string]json.RawMessage `json:"configurations"`
+	IdentityConflictHost json.RawMessage            `json:"identity_conflict_host"`
 	Images               map[string]struct {
 		Measurements  map[int]float32 `json:"measurements"`
 		WordOverrides map[int]uint16  `json:"word_overrides"`
@@ -103,7 +106,7 @@ func (fixture inverterFixture) configured(t *testing.T, name string, first, sibl
 }
 
 // inverterReadWire counts requests between the configured endpoint and its peer.
-// The two endpoints have independent histories, including during MCP reads.
+// Each endpoint has its own history, including during MCP reads.
 type inverterReadWire struct {
 	endpoint string
 	mu       sync.Mutex
@@ -122,6 +125,16 @@ type inverterHeldReply struct {
 }
 
 func observeInverterWire(t *testing.T, peer *h08Peer, measurement inverterRegisterBlock) *inverterReadWire {
+	t.Helper()
+	return observeInverterWireReplies(t, peer, measurement, nil)
+}
+
+type inverterRelayRead struct {
+	frame [12]byte
+	hold  *inverterHeldReply
+}
+
+func observeInverterWireReplies(t *testing.T, peer *h08Peer, measurement inverterRegisterBlock, reply func([12]byte, []byte) func()) *inverterReadWire {
 	t.Helper()
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -160,11 +173,12 @@ func observeInverterWire(t *testing.T, peer *h08Peer, measurement inverterRegist
 				})
 				defer stop()
 				done := make(chan struct{})
-				requests := make(chan *inverterHeldReply, 1)
+				requests := make(chan inverterRelayRead, 1)
 				go func() {
 					defer close(done)
 					defer func() { _ = client.Close() }()
-					for hold := range requests {
+					for request := range requests {
+						hold := request.hold
 						var header [6]byte
 						if _, err := io.ReadFull(upstream, header[:]); err != nil {
 							return
@@ -181,7 +195,14 @@ func observeInverterWire(t *testing.T, peer *h08Peer, measurement inverterRegist
 								return
 							}
 						}
-						_, err := client.Write(response)
+						var sent func()
+						if reply != nil {
+							sent = reply(request.frame, response)
+						}
+						n, err := client.Write(response)
+						if err == nil && n == len(response) && sent != nil {
+							sent()
+						}
 						if hold != nil {
 							close(hold.sent)
 						}
@@ -219,7 +240,7 @@ func observeInverterWire(t *testing.T, peer *h08Peer, measurement inverterRegist
 						return
 					}
 					select {
-					case requests <- hold:
+					case requests <- inverterRelayRead{frame: request, hold: hold}:
 					case <-done:
 						return
 					}
@@ -469,6 +490,15 @@ func TestComposedSunSpecInverterLifecycle(t *testing.T) {
 		}
 	})
 
+	t.Run("identity_conflict", func(t *testing.T) {
+		t.Run("matching_unit", func(t *testing.T) {
+			testSunSpecReturnedUnitAdmission(t, fixture, 1, "")
+		})
+		t.Run("different_returned_unit", func(t *testing.T) {
+			testSunSpecReturnedUnitAdmission(t, fixture, 2, "unit_conflict")
+		})
+	})
+
 	t.Run("reset_stale_generation_and_cleanup", func(t *testing.T) {
 		first, next, sibling := h08ServePeer(t, "127.0.0.1:0"), h08ServePeer(t, "127.0.0.1:0"), h08ServePeer(t, "127.0.0.1:0")
 		setInverterImage(first, recordedPVImage())
@@ -557,6 +587,158 @@ func TestComposedSunSpecInverterLifecycle(t *testing.T) {
 	})
 }
 
+func testSunSpecReturnedUnitAdmission(t *testing.T, fixture inverterFixture, returnedUnit byte, failure string) {
+	t.Helper()
+	const instance = "solar-shared"
+	var declared []struct {
+		Options struct {
+			Family string `json:"family"`
+		} `json:"options"`
+	}
+	if err := json.Unmarshal(fixture.IdentityConflictHost, &declared); err != nil {
+		t.Fatalf("decode fixture host declaration: %v", err)
+	}
+	if len(declared) != 1 || declared[0].Options.Family == "" {
+		t.Fatal("fixture must declare one host instance with a family")
+	}
+	wantFamily := declared[0].Options.Family
+
+	peer := h08ServePeer(t, "127.0.0.1:0")
+	setInverterImage(peer, recordedPVImage())
+	siblingImage := fixture.image(t, "sibling")
+	type exchange struct {
+		request            [12]byte
+		original, returned []byte
+	}
+	sent := make(chan exchange, 1)
+	var capture sync.Once
+	wire := observeInverterWireReplies(t, peer, fixture.MeasurementBlock, func(request [12]byte, response []byte) func() {
+		offset := int(binary.BigEndian.Uint16(request[8:10]))
+		count := int(binary.BigEndian.Uint16(request[10:12]))
+		if len(response) != 9+2*count || response[7] != request[7] {
+			return nil
+		}
+		if request[6] == 3 {
+			start := offset - 40000
+			for index, word := range siblingImage[start : start+count] {
+				binary.BigEndian.PutUint16(response[9+2*index:], word)
+			}
+			return nil
+		}
+		powerOffset := fixture.MeasurementBlock.Offset
+		if request[6] != 1 || offset > powerOffset || offset+count < powerOffset+2 {
+			return nil
+		}
+		original := slices.Clone(response)
+		response[6] = returnedUnit
+		reply := exchange{request, original, slices.Clone(response)}
+		return func() { capture.Do(func() { sent <- reply }) }
+	})
+
+	// The host declaration carries the unit list through the registered factory.
+	input := bytes.ReplaceAll(fixture.IdentityConflictHost, []byte(fixture.EndpointPlaceholders[0]), []byte(wire.endpoint))
+	cfg, flags := parseGatewayFlagSet(t, "-host-instances="+string(input))
+	previous := flag.CommandLine
+	flag.CommandLine = flags
+	t.Cleanup(func() { flag.CommandLine = previous })
+	bindings, _ := h08OpenBindings(t, cfg, nil)
+	host := bindings.host
+	ctx, cancel := context.WithTimeout(t.Context(), rctlBound)
+	defer cancel()
+	ref := life.Ref{Driver: driver.DriverKind(managedHostKind()), Instance: instance}
+	waitForGatewayHostState(t, ctx, host, ref, life.ObservedRunning)
+
+	var reply exchange
+	select {
+	case reply = <-sent:
+	case <-ctx.Done():
+		t.Fatal("no complete power reply was sent for unit 1")
+	}
+	offset := int(binary.BigEndian.Uint16(reply.request[8:10]))
+	power := 9 + 2*(fixture.MeasurementBlock.Offset-offset)
+	if reply.request[6] != 1 || reply.original[6] != 1 || reply.returned[6] != returnedUnit ||
+		reply.request[7] != 3 || !bytes.Equal(reply.request[:4], reply.returned[:4]) ||
+		!bytes.Equal(reply.original[:6], reply.returned[:6]) || !bytes.Equal(reply.original[7:], reply.returned[7:]) ||
+		binary.BigEndian.Uint32(reply.returned[power:power+4]) != 0x45870c00 {
+		t.Fatalf("unexpected power exchange: request=%x original=%x returned=%x", reply.request, reply.original, reply.returned)
+	}
+	before := wire.snapshot()
+	for _, unit := range []byte{1, 3} {
+		requests := slices.DeleteFunc(slices.Clone(before), func(request [6]byte) bool { return request[0] != unit })
+		fixture.assertAcquired(t, requests)
+	}
+
+	surface := newManagedReplaySurface(t, host)
+	statusKey, found := surface.find(managedHostKind(), instance, "read-instance-status", 0)
+	if !found {
+		t.Fatal("no native unit status for the shared endpoint")
+	}
+	type unitStatus struct {
+		Unit    byte   `json:"unit"`
+		Failure string `json:"failure"`
+	}
+	var status struct {
+		Family string       `json:"family"`
+		Units  []unitStatus `json:"units"`
+	}
+	raw := surface.callNative("driver_method_call", statusKey)
+	if err := json.Unmarshal(raw, &status); err != nil || status.Family != wantFamily ||
+		!slices.Equal(status.Units, []unitStatus{{1, failure}, {3, ""}}) {
+		t.Fatalf("unit status = %s, want family %q, unit 1 failure %q and unit 3 healthy", raw, wantFamily, failure)
+	}
+
+	sibling := fixture
+	sibling.Segment = "unit-3.segment-1"
+	keys := sibling.mcpKeys(t, surface, instance, sibling.PowerKey, sibling.FrequencyKey)
+	requireInverterMCPPoint(t, surface, keys[sibling.PowerKey], inverterMCPPoint{113, 2, "W", "W", "valid", "812.25"})
+	requireInverterMCPPoint(t, surface, keys[sibling.FrequencyKey], inverterMCPPoint{113, 2, "Hz", "Hz", "valid", "59.5"})
+	asset := managedInstanceAsset(instance)
+	if failure == "" {
+		keys := fixture.mcpKeys(t, surface, instance, fixture.PowerKey, fixture.FrequencyKey)
+		requireInverterMCPPoint(t, surface, keys[fixture.PowerKey], inverterMCPPoint{113, 2, "W", "W", "valid", "4321.5"})
+		requireInverterMCPPoint(t, surface, keys[fixture.FrequencyKey], inverterMCPPoint{113, 2, "Hz", "Hz", "valid", "50"})
+		requireInverterLivePowers(t, bindings, asset, "4321.5", "812.25")
+	} else {
+		root, err := tree.ParseNodePath("/" + statusKey.Node)
+		if err != nil {
+			t.Fatal(err)
+		}
+		members, ok := surface.list(fixture.Namespace, instance, statusKey.Node)
+		if !ok {
+			t.Fatal("cannot list native members for the shared endpoint")
+		}
+		for _, segment := range []driver.NodeID{"unit-1.segment-1", "unit-2.segment-1"} {
+			node, err := root.Child(segment)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if slices.ContainsFunc(members, func(member managedReplayMember) bool {
+				return member.Kind == string(tree.EntryNode) && member.Node == string(node.NodeID())
+			}) {
+				t.Errorf("refused segment %s was published", segment)
+			}
+			for _, local := range []string{fixture.PowerKey, fixture.FrequencyKey} {
+				key := managedReplayMemberKey{fixture.Namespace, instance, string(node.NodeID()), local}
+				data, failed := surface.call("driver_member_get", map[string]any{"key": key})
+				if !failed || (len(data) != 0 && !bytes.Equal(data, []byte("null"))) {
+					t.Errorf("refused segment %s returned %s for %s (failed=%v)", segment, data, local, failed)
+				}
+			}
+		}
+		requireInverterLivePowers(t, bindings, asset, "812.25")
+	}
+	if after := wire.snapshot(); !slices.Equal(before, after) {
+		t.Fatal("retained MCP reads changed acquisition traffic")
+	}
+	wire.mu.Lock()
+	connections := wire.accepted
+	wire.mu.Unlock()
+	if connections != 1 || peer.accepted.Load() != 1 || peer.writes.Load() != 0 {
+		t.Fatalf("expected one read-only connection for both units: relay=%d peer=%d writes=%d",
+			connections, peer.accepted.Load(), peer.writes.Load())
+	}
+}
+
 func waitInverterSuccessor(t *testing.T, ctx context.Context, host *gatewayHost, ref life.Ref, retired life.Status) life.Status {
 	t.Helper()
 	for {
@@ -579,6 +761,15 @@ func waitInverterSuccessor(t *testing.T, ctx context.Context, host *gatewayHost,
 // Check the current host cut for exactly the expected live candidate. A
 // retained historical record is not a live publication.
 func requireInverterLivePower(t *testing.T, bindings *managedSidecarBindings, asset semreg.AssetID, want string) {
+	t.Helper()
+	if want == "" {
+		requireInverterLivePowers(t, bindings, asset)
+		return
+	}
+	requireInverterLivePowers(t, bindings, asset, want)
+}
+
+func requireInverterLivePowers(t *testing.T, bindings *managedSidecarBindings, asset semreg.AssetID, want ...string) {
 	t.Helper()
 	currents, err := hostSemanticCurrents(t.Context(), bindings.hostTree(), hostPVPack, time.Now, asset)
 	if err != nil {
@@ -606,14 +797,17 @@ func requireInverterLivePower(t *testing.T, bindings *managedSidecarBindings, as
 			}
 		}
 	}
-	if want == "" {
-		if len(values) != 0 {
-			t.Fatalf("%s still has live power: %v", asset, values)
+	expected := make([]string, 0, len(want))
+	for _, power := range want {
+		number, ok := new(big.Rat).SetString(power)
+		if !ok {
+			t.Fatalf("invalid expected power %q", power)
 		}
-		return
+		expected = append(expected, number.RatString())
 	}
-	expected, ok := new(big.Rat).SetString(want)
-	if !ok || !slices.Equal(values, []string{expected.RatString()}) {
-		t.Fatalf("%s live power = %v, want %s W", asset, values, want)
+	slices.Sort(expected)
+	slices.Sort(values)
+	if !slices.Equal(values, expected) {
+		t.Fatalf("%s live power = %v, want %v W", asset, values, want)
 	}
 }

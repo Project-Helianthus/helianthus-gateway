@@ -14,10 +14,10 @@ github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261223124625-58997
 github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261223124625-5899713c61af/go.mod h1:IArmGPEMArTbNa1W9JzFmw78KsfZbOaB51U97hbZOqA=
 github.com/Project-Helianthus/helianthus-matterreg v0.0.0-20261223131402-26a39dbaba28 h1:GSO/UIGrFXD3YZIM0/qloIzeUP6h0EvmI1PvgwrH2ac=
 github.com/Project-Helianthus/helianthus-matterreg v0.0.0-20261223131402-26a39dbaba28/go.mod h1:yjzgJbZGy4ib1gBxqKUFWearWh0bmFKaYp5n3D6FZ+M=
-github.com/Project-Helianthus/helianthus-modbus v0.3.1-0.20261223044838-d239c67095ad h1:hTkiSIOvgsVt0vpnR3IXcVGqnPmbt5/rsvHWcq+dh4w=
-github.com/Project-Helianthus/helianthus-modbus v0.3.1-0.20261223044838-d239c67095ad/go.mod h1:S+G2EijV7WCm9HBYUVhK5T0FsfU6qDFU3EKvrHMr/Ek=
-github.com/Project-Helianthus/helianthus-modbusreg v0.6.8-0.20261227140255-2a953f6dc238 h1:aO740vZeZs4I1qHjzqPrf5oTNBu2Ysft+tocsKs1oCE=
-github.com/Project-Helianthus/helianthus-modbusreg v0.6.8-0.20261227140255-2a953f6dc238/go.mod h1:lraxU7MvIukRLZU/vrfOAEx1XbmuutXK69VGq/HSCpc=
+github.com/Project-Helianthus/helianthus-modbus v0.3.1-0.20261227075924-805e402e631c h1:7aM9wc9mluvwlZ9WmCVZHBRWOeuWTymaKZxm2DCb9Rk=
+github.com/Project-Helianthus/helianthus-modbus v0.3.1-0.20261227075924-805e402e631c/go.mod h1:S+G2EijV7WCm9HBYUVhK5T0FsfU6qDFU3EKvrHMr/Ek=
+github.com/Project-Helianthus/helianthus-modbusreg v0.6.8-0.20261228021943-fa05f68cc2f0 h1:k8go5GA7rVwM+FAXZBOfjJ+caK+vO0/FA8/4x2zeAuE=
+github.com/Project-Helianthus/helianthus-modbusreg v0.6.8-0.20261228021943-fa05f68cc2f0/go.mod h1:4lhukww/xpEgTnbvxyRA5i4cyaUq9mKLScVxHMmJoak=
 github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261226133259-38b7a750912f h1:XUpSDALrkh2ydK5/WWKsdNIEOUsBfo12nyh3tcQveQs=
 github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261226133259-38b7a750912f/go.mod h1:Nk9VAXLA7iJBXbWPRL6s5+DWqc2OJkUzg8zdlDdUdes=
 github.com/Project-Helianthus/helianthus-ship-go v0.6.1-helianthus.19.0.20261207170400-182d1b2644c1 h1:eGASNVtT5+eAc+s/P/4SClYm6Fa7fnDQjH5E0QPvXXA=

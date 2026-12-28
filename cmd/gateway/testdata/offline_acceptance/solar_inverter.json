@@ -29,6 +29,27 @@
     "offset": 40091,
     "count": 4
   },
+  "identity_conflict_host": [
+    {
+      "kind": "modbusreg",
+      "instance": "solar-shared",
+      "transport": {
+        "endpoint": "tcp://first.invalid:502",
+        "dial_timeout": 1000000000
+      },
+      "options": {
+        "label": "shared",
+        "family": "sunspec",
+        "units": [1, 3],
+        "pacing": {
+          "cycle": 3600000000000,
+          "gap": 50000000,
+          "backoff_floor": 1000000000,
+          "backoff_ceiling": 30000000000
+        }
+      }
+    }
+  ],
   "configurations": {
     "native_mcp": {
       "contract": "helianthus.modbus-tcp-endpoints.v2",

@@ -124,9 +124,9 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 |---|---|---|---|---|---|
 | `family_surface` | 135 | 82 | 35 | 0 | 18 |
 | `family_graph` | 75 | 65 | 0 | 0 | 10 |
-| `family_condition` | 120 | 28 | 76 | 0 | 16 |
+| `family_condition` | 120 | 27 | 77 | 0 | 16 |
 | `graph_negative` | 7 | 7 | 0 | 0 | 0 |
-| total | 337 | 182 | 111 | 0 | 44 |
+| total | 337 | 181 | 112 | 0 | 44 |
 
 ### Families
 
@@ -232,7 +232,7 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | `ebus_vaillant` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
 | `ebus_heat_source_only` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
 | `eebus_energy_manager` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `sunspec_inverter` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `pass` |
+| `sunspec_inverter` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
 | `huawei_smartlogger` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
 | `huawei_sdongle` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `huawei_energy_manager` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` |
@@ -343,7 +343,7 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_condition sunspec_inverter x reset | `pass` | cmd/gateway TestComposedSunSpecInverterLifecycle |  |  |
 | family_condition sunspec_inverter x partial_failure | `pass` | cmd/gateway TestH08DialFailureOnOneInstanceLeavesTheOtherRunning |  |  |
 | family_condition sunspec_inverter x stale_generation | `pass` | cmd/gateway TestComposedSunSpecInverterLifecycle |  |  |
-| family_condition sunspec_inverter x identity_conflict | `not_run` |  | Composed acquisition has yet to demonstrate refusal of a mismatched device identity and absence of conflicting or sibling-derived values. | helianthus-gateway#2019 |
+| family_condition sunspec_inverter x identity_conflict | `pass` | cmd/gateway TestComposedSunSpecInverterLifecycle |  |  |
 | family_condition sunspec_inverter x cleanup | `pass` | cmd/gateway TestComposedSunSpecInverterLifecycle |  |  |
 | family_condition huawei_smartlogger x normal | `pass` | cmd/gateway TestComposedPlantLoggerReads |  |  |
 | family_condition huawei_smartlogger x degraded | `pass` | cmd/gateway TestComposedPlantLoggerReads |  |  |
