@@ -247,7 +247,7 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 
 // publishHostPortalDescriptors admits the Portal descriptor of each configured
 // record. The rows themselves come from the host cut. The photovoltaic panel
-// belongs to the single-endpoint slot; a Huawei instance contributes its own
+// belongs to the default endpoint slot; a Huawei instance contributes its own
 // diagnostics.
 func publishHostPortalDescriptors(contributions *gatewayPortalCatalogContributions, composed modbusHostComposition) {
 	if contributions == nil {
@@ -261,6 +261,9 @@ func publishHostPortalDescriptors(contributions *gatewayPortalCatalogContributio
 		switch {
 		case record.statusID == managedSunSpecID:
 			manifest = gatewayPortalPVDescriptor()
+			if composed.multiInverterPanel {
+				manifest.Views[0].Lens = portalInverterLens
+			}
 		case record.statusID == managedGrowattID:
 			manifest = gatewayPortalStorageDescriptor()
 		case record.statusID == managedChargerID:
@@ -977,6 +980,8 @@ type modbusHostComposition struct {
 	endpoints []runtimecontrol.DriverID
 	// huawei names the TCP records of the Huawei families.
 	huawei []runtimecontrol.DriverID
+	// multiInverterPanel selects resource rows for the default endpoint.
+	multiInverterPanel bool
 }
 
 // composeModbusHost forms one record per configured endpoint. A refused TCP
@@ -1007,10 +1012,12 @@ func composeModbusHost(cfg ebusgateway.ModbusTCPConfig, declared []gatewayHostIn
 				if id, ok := modbusTCPDriverID(family, entry.Label); ok {
 					out.huawei = append(out.huawei, id)
 				}
+			} else if entry.Label == modbusTCPDefaultLabel {
+				out.multiInverterPanel = len(entry.Units) > 1
 			}
 		}
 	}
-	if !modbusTCPConfigurationV2(cfg) && !cfg.Enabled {
+	if !cfg.Enabled && len(cfg.Endpoints) == 0 {
 		out.disabled = append(out.disabled, managedSunSpecID)
 	}
 	if cfg.GrowattBMSRS485.Enabled {

@@ -1569,6 +1569,61 @@ func TestPortalCatalogWithholdsResourceWithoutPublishedCapability(t *testing.T) 
 	}
 }
 
+func TestPortalCatalogShowsBothInvertersOfTheDefaultSlot(t *testing.T) {
+	const first, second = "resource:inverter:first", "resource:inverter:second"
+	evidence := surfaceEvidence("inverters")
+	const binding = semreg.NativeBindingID("binding:inverters")
+	drivers := &scriptedDrivers{starts: map[runtimecontrol.DriverID]func(context.Context, driver.Session) error{
+		managedSunSpecID: func(ctx context.Context, session driver.Session) error {
+			tx, err := session.Publisher().Begin(ctx)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = tx.Abort(ctx) }()
+			batch := semreg.PublicationBatch{
+				SourceUpserts: []semreg.SourceDescriptor{{
+					ProtocolID: "protocol.test", ProfileID: "profile.test", ProfileVersion: "1",
+					RegistryEvidence: evidence, StartedAt: surfaceTime(time.Now().Add(-time.Second)),
+					State: semreg.SourceCurrent, Revision: "1",
+				}},
+				BindingUpserts: []semreg.NativeBinding{{BindingID: binding, NativeResource: evidence, State: semreg.BindingCurrent, Revision: "1"}},
+			}
+			field := gatewayPortalPVDescriptor().Fields[0]
+			for _, id := range []semreg.ResourceID{first, second} {
+				slot := string(id)
+				batch.ResourceUpserts = append(batch.ResourceUpserts, semreg.Resource{
+					ResourceID: id, Kind: "resource.inverter", State: semreg.ResourceCurrent, Revision: "1",
+					Anchor: semreg.ResourceAnchor{Class: semreg.AnchorEquipment, Basis: semreg.AnchorOperatorSlot, Slot: &slot, Evidence: []semreg.EvidenceRef{evidence}},
+					Origin: semreg.OriginRef{Kind: semreg.OriginOperator, OriginID: semreg.OriginID("origin:" + slot), Evidence: []semreg.EvidenceRef{evidence}},
+				})
+				surfacePublishCapability(&batch, id, binding, field, evidence)
+			}
+			if err := tx.Stage(batch); err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
+		},
+	}}
+	bindings := scriptedBindings(t, drivers, managedSunSpecID)
+	contributions, err := newGatewayPortalCatalogContributions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := h08Entry("default", h08SunFamily, h08EndpointA)
+	entry["units"] = []int{1, 2}
+	cfg := h08Accept(t, h08Encode(t, h08Document(entry)))
+	prepareManagedSidecars(context.Background(), *cfg, newTestSemanticHub(t), rctlGUID, contributions, nil)
+	t.Cleanup(resetGatewayComposedSurfaces)
+	source := newGatewayPortalCatalogSource(contributions)
+	bindGatewayComposedSurfaces(bindings.host, source)
+	mux := http.NewServeMux()
+	mux.Handle("/graphql/portal/v1", newPortalCatalogV1Handler(source))
+	catalog := portalReadServedFixture(t, mux)
+	if len(catalog.Resources) != 2 || catalog.Resources[0].ID != first || catalog.Resources[1].ID != second {
+		t.Fatalf("Portal PV resources = %+v, want %s and %s", catalog.Resources, first, second)
+	}
+}
+
 func TestPortalCatalogAdmitsNamedLensMember(t *testing.T) {
 	mux, contributions := portalServedFixture(t, newSurfaceDriverFactory(false))
 	const member = "resource:surface:surface.one"

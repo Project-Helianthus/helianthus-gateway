@@ -264,6 +264,8 @@ func (i *gatewayPortalSemanticIndex) treeMembers(graphTree *tree.Tree) map[gatew
 	return members
 }
 
+const portalInverterLens = "lens.equipment_composition"
+
 func gatewayPortalPVDescriptor() contributionv1.Manifest {
 	return newGatewayPortalDescriptor("pv.primary", "portal.pv", "inverter", "pv.ac.frequency", "pv.service.inverter", "pv.capability.read.inverter", "unit.hertz", hostPVPack)
 }
@@ -352,12 +354,14 @@ func gatewayServedPortalCapture(ctx context.Context, graphTree *tree.Tree, contr
 	for _, snapshot := range cut.Snapshots {
 		snapshots[snapshot.AssetID] = snapshot
 	}
+	defaultPVAsset := contributions.index.instanceAssets().of(life.Ref{Driver: driver.DriverKind(managedHostKind()), Instance: driver.InstanceKey(managedSunSpecID)})
 	for _, entry := range entries {
-		descriptor, ok := gatewayDescriptorForResource(accepted, string(entry.ResourceID))
+		defaultInverter := entry.AssetID == defaultPVAsset && entry.Kind == "resource.inverter"
+		descriptor, resourceContext, ok := gatewayDescriptorForResource(accepted, string(entry.ResourceID), defaultInverter)
 		if !ok || !gatewayPortalResourceInLens(descriptor.Manifest, entry.ResourceID, entry.AssetID, members) {
 			continue
 		}
-		if row, ok := gatewayResourceFromCut(descriptor, snapshots[entry.AssetID], entry, cut.Ref.CutID); ok {
+		if row, ok := gatewayResourceFromCut(descriptor, resourceContext, snapshots[entry.AssetID], entry, cut.Ref.CutID); ok {
 			out.Resources = append(out.Resources, row)
 		}
 	}
@@ -417,15 +421,26 @@ func gatewayPortalResourceInLens(manifest contributionv1.Manifest, resource semr
 	return !named
 }
 
-func gatewayDescriptorForResource(accepted []contributionv1.AcceptedDescriptor, resourceID string) (contributionv1.AcceptedDescriptor, bool) {
+func gatewayDescriptorForResource(accepted []contributionv1.AcceptedDescriptor, resourceID string, defaultInverter bool) (contributionv1.AcceptedDescriptor, string, bool) {
 	for _, descriptor := range accepted {
+		if isMultiInverterPanel(descriptor.Manifest) {
+			if defaultInverter {
+				return descriptor, portalResourceContext(descriptor.Manifest), true
+			}
+			continue
+		}
 		for _, group := range descriptor.Manifest.Groups {
 			if group.ResourceContext == resourceID {
-				return descriptor, true
+				return descriptor, resourceID, true
 			}
 		}
 	}
-	return contributionv1.AcceptedDescriptor{}, false
+	return contributionv1.AcceptedDescriptor{}, "", false
+}
+
+func isMultiInverterPanel(manifest contributionv1.Manifest) bool {
+	return manifest.Contributor.DriverID == "pv.primary" && manifest.ManifestID == "portal.pv" &&
+		len(manifest.Views) == 1 && manifest.Views[0].Lens == portalInverterLens
 }
 
 // gatewayResourceRefs selects the service and capability of the group whose
@@ -451,11 +466,11 @@ func gatewayResourceRefs(manifest contributionv1.Manifest, resourceID string) (c
 	return contributionv1.DefinitionRef{}, contributionv1.DefinitionRef{}, false
 }
 
-func gatewayResourceFromCut(descriptor contributionv1.AcceptedDescriptor, snapshot semreg.Snapshot, entry graph.ResourceEntry, cut semreg.Digest) (catalogv1.Resource, bool) {
+func gatewayResourceFromCut(descriptor contributionv1.AcceptedDescriptor, resourceContext string, snapshot semreg.Snapshot, entry graph.ResourceEntry, cut semreg.Digest) (catalogv1.Resource, bool) {
 	if len(descriptor.Manifest.Requires.Packs) != 1 {
 		return catalogv1.Resource{}, false
 	}
-	service, capability, ok := gatewayResourceRefs(descriptor.Manifest, string(entry.ResourceID))
+	service, capability, ok := gatewayResourceRefs(descriptor.Manifest, resourceContext)
 	if !ok {
 		return catalogv1.Resource{}, false
 	}
@@ -815,7 +830,8 @@ func (s *gatewayPortalCatalogSource) CaptureDiagnostics(now func() time.Time) ([
 		currents, err := hostSemanticCurrents(context.Background(), graphTree, descriptor.Requires.Packs[0], now,
 			s.contributions.index.instanceAssets().of(life.Ref{Driver: driver.DriverKind(managedHostKind()), Instance: driver.InstanceKey(panel.instance)}))
 		if err == nil && len(currents) == 0 || !slices.ContainsFunc(accepted(), func(admitted contributionv1.AcceptedDescriptor) bool {
-			return admitted.Key.DriverID == descriptor.Contributor.DriverID && admitted.Key.ManifestID == descriptor.ManifestID
+			return admitted.Key.DriverID == descriptor.Contributor.DriverID && admitted.Key.ManifestID == descriptor.ManifestID &&
+				!isMultiInverterPanel(admitted.Manifest)
 		}) {
 			continue
 		}

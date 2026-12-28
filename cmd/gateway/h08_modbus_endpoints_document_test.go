@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"math/big"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -395,7 +396,7 @@ func TestH08UnitsBehindOneAddressPublishTheirInverters(t *testing.T) {
 			entry := h08Entry("default", h08SunFamily, peer.endpoint())
 			entry["units"] = tc.units
 			entry["pacing"] = map[string]any{"gap_ms": 50, "settle_ms": 0}
-			bindings, _ := h08OpenBindings(t, *h08Accept(t, h08Encode(t, h08Document(entry))), nil)
+			bindings, contributions := h08OpenBindings(t, *h08Accept(t, h08Encode(t, h08Document(entry))), nil)
 			var inverters, powers []string
 			m06Wait(t, func() bool {
 				currents, err := hostSemanticCurrents(context.Background(), bindings.hostTree(), hostPVPack, time.Now)
@@ -429,6 +430,26 @@ func TestH08UnitsBehindOneAddressPublishTheirInverters(t *testing.T) {
 			})
 			if len(inverters) != len(tc.want) {
 				t.Fatalf("inverters %v, want %d", inverters, len(tc.want))
+			}
+			t.Cleanup(resetGatewayComposedSurfaces)
+			source := newGatewayPortalCatalogSource(contributions)
+			bindGatewayComposedSurfaces(bindings.host, source)
+			mux := http.NewServeMux()
+			mux.Handle("/graphql/portal/v1", newPortalCatalogV1Handler(source))
+			catalog := portalReadServedFixture(t, mux)
+			var shown []string
+			for _, row := range catalog.Resources {
+				if row.Domain == hostPVPack.ID {
+					shown = append(shown, row.ID)
+				}
+			}
+			wantShown := inverters
+			if len(tc.units) == 1 {
+				wantShown = []string{"inverter"}
+			}
+			slices.Sort(shown)
+			if !slices.Equal(shown, wantShown) {
+				t.Fatalf("Portal PV resources = %v, want %v", shown, wantShown)
 			}
 		})
 	}
