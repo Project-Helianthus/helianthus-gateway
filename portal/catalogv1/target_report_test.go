@@ -1,9 +1,11 @@
 package catalogv1
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"reflect"
+	"slices"
 	"testing"
 
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
@@ -45,5 +47,27 @@ func TestPortalTargetReportAccountsForUnsupportedPresentation(t *testing.T) {
 	}
 	if len(actual.Descriptors) < 32 {
 		t.Fatalf("target report omitted catalog presentation: %d", len(actual.Descriptors))
+	}
+	// Presentation entries are no graph evidence: the report names no lens, no
+	// cut and no resource.
+	encoded, err := json.Marshal(actual)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document struct {
+		TargetID    json.RawMessage              `json:"target_id"`
+		Descriptors []map[string]json.RawMessage `json:"descriptors"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(encoded))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&document); err != nil {
+		t.Fatalf("target report has a further member: %v", err)
+	}
+	for _, descriptor := range document.Descriptors {
+		for name := range descriptor {
+			if !slices.Contains([]string{"pack", "id", "version", "disposition", "reason"}, name) {
+				t.Fatalf("target presentation states %q", name)
+			}
+		}
 	}
 }

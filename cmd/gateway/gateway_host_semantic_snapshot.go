@@ -19,7 +19,8 @@ import (
 // snapshot reads use it. It reads the assets of hosted drivers from the host tree
 // and every other asset from the publication hub. The metrics and the Portal use
 // the same provider through its hub read alone. That read also covers the assets
-// of the managed driver instances, so these keep one answer on every surface.
+// of the managed driver instances; both reads admit these by the same rules, so
+// they keep one answer on every surface.
 type hostSemanticSnapshotProvider hubSemanticSnapshotProvider
 
 var _ graphql.SemanticSnapshotProvider = (*hostSemanticSnapshotProvider)(nil)
@@ -31,33 +32,38 @@ func (p *hostSemanticSnapshotProvider) Capture(ctx context.Context, ids []semreg
 	if hostTree == nil || p == nil {
 		return (*hubSemanticSnapshotProvider)(p).Capture(ctx, ids)
 	}
+	return p.captureHost(ctx, hostTree.SemanticInput(driver.Filter{}), ids)
+}
+
+func (p *hostSemanticSnapshotProvider) captureHost(ctx context.Context, scope driver.GroupedSemanticInput, ids []semreg.AssetID) (*semreg.PackMetadataRegistry, []semanticview.Input, error) {
 	// The hub refuses the same selections. An empty filter would select every
 	// hosted asset.
 	if len(ids) < 1 || len(ids) > 32 {
 		return nil, nil, &semreg.Error{ID: semreg.BoundsExceeded}
 	}
 	managed, _ := p.hub.(*managedInstanceCapture)
+	// Try the whole-host cut first, so lenses can cite those same revisions.
+	// Managed instances and other hosted assets can use separate cuts from one
+	// frozen view when they share a resource identity.
 	hosted := slices.DeleteFunc(slices.Clone(ids), managed.serves)
-	if len(hosted) == 0 {
-		return (*hubSemanticSnapshotProvider)(p).Capture(ctx, ids)
-	}
-	cut, err := hostTree.SemanticInput(driver.Filter{}).Capture(ctx, driver.Filter{Assets: hosted})
+	instances := slices.DeleteFunc(slices.Clone(ids), func(id semreg.AssetID) bool { return !managed.serves(id) })
+	snapshots, notIncluded, cut, err := captureHostGroups(ctx, scope, hosted, instances)
 	if err != nil {
 		return nil, nil, err
 	}
-	held := make(map[semreg.AssetID]semreg.Snapshot, len(cut.Snapshots))
-	for _, snapshot := range cut.Snapshots {
+	held := make(map[semreg.AssetID]semreg.Snapshot, len(snapshots))
+	for _, snapshot := range snapshots {
 		held[snapshot.AssetID] = snapshot
 	}
-	omitted := make(map[semreg.AssetID]string, len(cut.Ref.NotIncluded))
-	for _, row := range cut.Ref.NotIncluded {
+	omitted := make(map[semreg.AssetID]string, len(notIncluded))
+	for _, row := range notIncluded {
 		if !managed.serves(row.AssetID) {
 			omitted[row.AssetID] = hostOmissionReason(row.Reason)
 		}
 	}
 	var others []semreg.AssetID
 	for _, id := range ids {
-		if _, ok := held[id]; !ok && omitted[id] == "" {
+		if _, ok := held[id]; !ok && omitted[id] == "" && !managed.serves(id) {
 			others = append(others, id)
 		}
 	}
@@ -72,6 +78,8 @@ func (p *hostSemanticSnapshotProvider) Capture(ctx context.Context, ids []semreg
 		snapshot, ok := held[id]
 		switch {
 		case input.UnavailableReason != "":
+		case managed.serves(id):
+			input = metricInputs([]semhub.CapturedAsset{managedInstanceAssetAt(id, snapshot, ok, at)})[0]
 		case !ok:
 			input = rest[id]
 		default:
@@ -82,6 +90,9 @@ func (p *hostSemanticSnapshotProvider) Capture(ctx context.Context, ids []semreg
 				break
 			}
 			input.Snapshot, input.Evaluation = &snapshot, evaluation
+		}
+		if ok && input.Snapshot != nil {
+			input.ReportLens = hostProjectionLens(ctx, scope, cut, snapshot, snapshotPacks(snapshot)...)
 		}
 		inputs = append(inputs, input)
 	}
