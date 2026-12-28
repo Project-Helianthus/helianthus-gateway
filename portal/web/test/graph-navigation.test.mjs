@@ -54,7 +54,12 @@ async function openPage(answers) {
     queries.push(query);
     return answers(query.match(/^query PortalGraph \{ (\w+)/)[1], query);
   });
-  const settle = async () => { while (page.view.attributes["aria-busy"] === "true") await new Promise(setImmediate); };
+  const settle = async () => {
+    for (let turn = 0; page.view.attributes["aria-busy"] === "true"; turn += 1) {
+      assert.ok(turn < 1000, "the graph view stays busy");
+      await new Promise(setImmediate);
+    }
+  };
   const find = (root, label) => root.tag === "button" && root.textContent === label ? root : root.children.map((child) => find(child, label)).find(Boolean);
   await page.shell.refreshSemanticGraph();
   return { ...page, queries, open: async (label, root = page.nav) => { find(root, label).click(); await settle(); } };
@@ -146,7 +151,8 @@ const factEdits = [["subject"], ["subject", 1], ["key"], ["key.pack_id"], ["key.
 // The source path is whole for a native or observed candidate and absent for an inferred or declared one.
 const candidateAt = "facts.0.candidates.0.";
 const withoutPath = ["binding_id", "source_epoch_id", "driver_generation"].flatMap((member) => [candidateAt + member, undefined]);
-const originKind = (kind) => [`${candidateAt}origin.kind`, kind];
+// Only a native origin names a source path.
+const originKind = (kind) => [`${candidateAt}origin.kind`, kind, ...["binding_id", "source_epoch_id", "source_id"].flatMap((member) => [`${candidateAt}origin.${member}`, undefined])];
 const inferred = [`${candidateAt}quality.assertion`, "inferred"];
 const derivation = () => ({ algorithm: "fixture.sum", version: "1.0.0", evidence: [], inputs: [{ candidate_id: "candidate:input", candidate_revision: "1",
   source_paths: [{ binding_id: "binding:fixture", source_id: "source:fixture", source_epoch_id: "incarnation.fixture.1", driver_generation: "1" }] }] });
@@ -182,6 +188,10 @@ const shownEdits = [
   ...Object.keys(causal()).map((member) => ["causal", edit(causal(), member, undefined)]), ["causal", null],
   ...[17, null, ""].map((value) => ["causal", edit(causal(), "parent_correlation_id", value)]),
   ["key.fact_id", "evse.other"],
+  ["origin.binding_id", "binding:other@fixture"], ["origin.source_epoch_id", "incarnation.fixture.2"], ["origin.kind", "operator"],
+  ...["binding_id", "source_epoch_id", "source_id"].map((member) => ["origin", edit(servedLens()[1].facts[0].candidates[0].origin, "kind", "operator",
+    ...["binding_id", "source_epoch_id", "source_id"].filter((other) => other !== member).flatMap((other) => [other, undefined]))]),
+  ...[["0", 1], ["1", 19], ["1", -19], ["1", 0.5], ["10", 0], ["-150", 1], ["-0", 0]].map(([coefficient, exponent10]) => ["value.quantity.number", { coefficient, exponent10 }]),
 ].map(([path, value]) => [candidateAt + path, value]).concat([["facts.0.candidates", []],
   ...Object.keys(conflict()).map((member) => ["facts.0.conflicts", [edit(conflict(), member, undefined)]])]);
 const lensLastEdits = [...factEdits, ...pathEdits, ...shownEdits, ...derivationEdits, ...valueEdits, ...placeEdits, ...snapshotEdits("cut."), ["services", null], ["services.0.instance_id"], ["services.0.resource"], ["services.0.resource", 1], ["services"], ["capabilities", null], ["capabilities.0.service_instance"], ["capabilities.0.definition"], ["capabilities.0.definition.id"],
@@ -260,7 +270,8 @@ test("served page keeps a lens capability and value when a continuation breaks a
   for (const row of [["services.0.resource"], ["services"], ["facts.0.subject"], [`${candidateAt}value.quantity.unit`], [`${candidateAt}value.quantity.number.coefficient`, 0], withoutPath,
     [`${candidateAt}quality.promotion`, "other"], [`${candidateAt}times.received_at`],
     [`${candidateAt}quality.availability`, "withdrawn", `${candidateAt}value.quantity.number.coefficient`, "5"], ["services.0.resource", station], ["facts.0.subject", station],
-    ["cut.members.0.snapshot_id", digest("other snapshot")], [`${candidateAt}derivation`, 17]]) {
+    ["cut.members.0.snapshot_id", digest("other snapshot")], [`${candidateAt}derivation`, 17],
+    [`${candidateAt}origin.binding_id`, "binding:other@fixture"], [`${candidateAt}value.quantity.number.exponent10`, 19]]) {
     assert.match(await open(...row), /Power: 0e0 unit.watt/, name(row));
     assert.match(page.view.text, new RegExp(`Capability tree ${charger} evse.capability.read.evse`), name(row));
     assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.", name(row));
@@ -281,7 +292,8 @@ test("served page keeps a lens capability and value when a continuation breaks a
     [[`${candidateAt}times.source_at`, { clock_id: "clock.utc", uncertainty_ns: "0", unix_nanoseconds: "-1" }], /Power: 0e0 unit.watt.*source_at/],
     [[...originKind("projection"), `${candidateAt}causal`, causal()], /Power: 0e0 unit.watt.*correlation:fixture/],
     [["facts.0.conflicts", [conflict()]], /Power: 0e0 unit.watt.*Conflicts: \[\{.*candidate:a/],
-    ...[[{ kind: "quantity", quantity: { number: { coefficient: "-15", exponent10: 2 }, unit: "unit.watt" } }, /Power: -15e2 unit.watt/], [{ kind: "boolean", boolean: false }, /Power: false/],
+    ...[[{ kind: "quantity", quantity: { number: { coefficient: "-15", exponent10: 2 }, unit: "unit.watt" } }, /Power: -15e2 unit.watt/],
+      ...[18, -18].map((exponent10) => [{ kind: "quantity", quantity: { number: { coefficient: "1", exponent10 }, unit: "unit.watt" } }, new RegExp(`Power: 1e${exponent10} unit.watt`)]), [{ kind: "boolean", boolean: false }, /Power: false/],
       [{ kind: "text", text: "" }, /Power: &lt;empty&gt;/], [{ kind: "symbol", symbol: { namespace: "native.fixture", token: "a", known: false } }, /Power: native.fixture:a \(known=false\)/],
       [{ kind: "symbols", symbols: [] }, /Power: ;/], [{ kind: "time", time: { clock_id: "clock.utc", uncertainty_ns: "0", unix_nanoseconds: "1000" } }, /Power: 1000 \(clock.utc\)/],
       [{ kind: "records", records: [] }, /Power: unknown/]].map(([value, text]) => [[`${candidateAt}value`, value], text]),
@@ -339,4 +351,69 @@ test("served page shows an optional parent correlation and keeps the provenance 
     assert.equal(page.view.children[0], valid, JSON.stringify(parent));
     assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.", JSON.stringify(parent));
   }
+});
+
+test("served page navigates with the last admitted catalog after and during a refresh", async () => {
+  let refresh;
+  const page = await openPage((field, query) => (field === "semantic_element_catalog" && refresh?.()) || gateway(field, query));
+  const shown = async (label, root) => {
+    await page.open(label, root);
+    assert.equal(page.notice.textContent, "", label);
+    assert.equal(page.view.attributes["aria-busy"], "false", label);
+    assert.match(page.view.text, new RegExp(`^${label} `));
+  };
+  await shown("lens.energy_flow");
+  const retained = page.view.children[0];
+
+  // A refused refresh keeps the navigation and the view, and both still work.
+  refresh = () => reply({});
+  await page.shell.refreshSemanticGraph();
+  assert.equal(page.notice.textContent, "Semantic graph unavailable. The last valid view is unchanged.");
+  assert.equal(page.view.children[0], retained);
+  await shown("lens.electrical");
+  await shown(charger, page.view);
+
+  // A view opened while a refresh is pending is shown, whatever the refresh gives.
+  for (const outcome of [reply({}), undefined]) {
+    let settle;
+    refresh = () => new Promise((resolve) => { settle = resolve; });
+    const pending = page.shell.refreshSemanticGraph();
+    await shown("lens.energy_flow");
+    settle(outcome ?? reply(answer("semantic_element_catalog", servedCatalog())));
+    await pending;
+    assert.equal(page.view.attributes["aria-busy"], "false");
+    assert.match(page.view.text, /^lens.energy_flow /);
+    await shown("lens.electrical");
+  }
+
+  // The buttons of the retained view read with the refreshed catalog.
+  const other = digest("other catalog");
+  refresh = () => reply(answer("semantic_element_catalog", { ...servedCatalog(), digest: other }));
+  const traversal = servedTraversal({ kind: "resource", resource: charger }).map((record) => ({ ...record, catalog: other }));
+  await page.shell.refreshSemanticGraph();
+  const context = page.context, read = context.fetch;
+  context.fetch = async (url, init) => /semantic_traversal/.test(init.body) ? reply(answer("semantic_traversal", traversal[secondPage(JSON.parse(init.body).query)])) : read(url, init);
+  await shown(charger, page.view);
+});
+
+test("served page drops a view that is still loading when a refreshed catalog is admitted", async () => {
+  let held, hold = false;
+  const page = await openPage((field, query) => hold ? new Promise((resolve) => { held.set(field, () => resolve(gateway(field, query))); }) : gateway(field, query));
+  await page.open("lens.energy_flow");
+  const valid = page.view.children[0];
+  held = new Map(); hold = true;
+  const pending = page.shell.refreshSemanticGraph();
+  page.nav.children[0].click();
+  assert.equal(page.view.attributes["aria-busy"], "true");
+  held.get("semantic_element_catalog")();
+  await pending;
+  assert.equal(page.view.attributes["aria-busy"], "false");
+  assert.equal(page.notice.textContent, "");
+  hold = false;
+  held.get("semantic_traversal")();
+  await new Promise(setImmediate);
+  assert.equal(page.view.children[0], valid);
+  assert.equal(page.notice.textContent, "");
+  await page.open("Installation tree");
+  assert.match(page.view.text, /^Installation tree /);
 });

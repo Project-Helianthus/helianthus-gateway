@@ -1146,12 +1146,18 @@ function graphSymbol(symbol) {
   return graphText(symbol?.namespace) && graphText(symbol.token) && typeof symbol.known === "boolean";
 }
 
+// A decimal has one form: its exponent lies in -18..18, its coefficient has no
+// trailing zero, and zero has exponent 0.
+function graphDecimal(number) {
+  return graphInteger(number?.coefficient) && Number.isInteger(number.exponent10) && Math.abs(number.exponent10) <= 18 &&
+    (number.coefficient === "0" ? number.exponent10 === 0 : !number.coefficient.endsWith("0"));
+}
+
 // The value kind selects the member that carries the payload.
 function graphValue(value) {
   const payload = value?.[value.kind];
   switch (value?.kind) {
-    case "quantity": return graphInteger(payload?.number?.coefficient) &&
-      Number.isInteger(payload.number.exponent10) && graphText(payload.unit);
+    case "quantity": return graphDecimal(payload?.number) && graphText(payload.unit);
     case "boolean": return typeof payload === "boolean";
     case "text": return typeof payload === "string";
     case "symbol": return graphSymbol(payload);
@@ -1218,11 +1224,11 @@ function graphDerivation(derivation) {
       input.source_paths.length > 0) && derivation.inputs.length > 0;
 }
 
-// The origin of a native observation names its source path.
+// The origin of a native observation names its source path. No other origin has one.
 function graphOrigin(origin) {
   return ["native_observation", "derived", "operator", "automation", "projection", "declared"].includes(origin?.kind) &&
     graphText(origin.origin_id) && graphEvidence(origin.evidence) &&
-    (origin.kind !== "native_observation" || ["source_id", "source_epoch_id", "binding_id"].every((member) => graphText(origin[member])));
+    ["source_id", "source_epoch_id", "binding_id"].every((member) => origin.kind === "native_observation" ? graphText(origin[member]) : origin[member] === undefined);
 }
 
 function graphCausal(causal) {
@@ -1242,8 +1248,8 @@ function graphConflict(conflict) {
 // as unknown, withheld or incomplete. SemReg forbids a value for these qualities
 // and requires one for all others. It gives the source path whole for an observed
 // candidate, a derivation for an inferred one, and neither for a declared one. A
-// native origin is observed, a derived one is inferred, and a projection carries
-// its causal context.
+// native origin is observed and names the binding and epoch of its candidate, a
+// derived one is inferred, and a projection carries its causal context.
 function graphCandidate(candidate) {
   const { origin, quality, value } = candidate;
   const path = [candidate.binding_id, candidate.source_epoch_id, candidate.driver_generation];
@@ -1254,6 +1260,7 @@ function graphCandidate(candidate) {
     Object.entries(GRAPH_QUALITY).every(([axis, values]) => values.includes(quality?.[axis])) &&
     Array.isArray(quality.reasons) && quality.reasons.every(graphText) && graphOrigin(origin) &&
     (assertion === undefined || quality.assertion === assertion) &&
+    (origin.kind !== "native_observation" || (origin.binding_id === candidate.binding_id && origin.source_epoch_id === candidate.source_epoch_id)) &&
     (candidate.causal === undefined ? origin.kind !== "projection" : graphCausal(candidate.causal)) &&
     path.every((member) => sourced ? graphText(member) : member === undefined) &&
     (inferred ? graphDerivation(candidate.derivation) : candidate.derivation === undefined) &&
@@ -2611,20 +2618,29 @@ class PortalShell extends HTMLElement {
     if (!nav || !output || !notice) return;
     if (!semanticEndpoint(endpoint)) { notice.textContent = "Semantic graph unavailable."; return; }
     this._semanticGraphRequest?.controller.abort();
-    this._semanticGraphViewRequest?.controller.abort();
-    output.setAttribute("aria-busy", "false");
+    // A refresh drops the pending view, but not the last valid view.
+    const dropPendingView = () => {
+      this._semanticGraphViewRequest?.controller.abort();
+      this._semanticGraphViewRequest = undefined;
+      output.setAttribute("aria-busy", "false");
+    };
+    dropPendingView();
     const request = beginPortalCatalogRequestAbort(this.bootstrapLifecycleAbort);
     this._semanticGraphRequest = request;
     const current = () => this._semanticGraphRequest === request && !request.controller.signal.aborted;
     try {
-      const catalog = await readPortalGraph(endpoint, "semantic_element_catalog", {}, request.controller.signal);
+      const admitted = await readPortalGraph(endpoint, "semantic_element_catalog", {}, request.controller.signal);
       if (!current()) return;
+      dropPendingView();
+      this._semanticGraphCatalog = admitted;
+      // The navigation and the view outlive a refused refresh, so their buttons
+      // read with the last admitted catalog and depend on no refresh.
       const readView = async (kind, id) => {
+        const catalog = this._semanticGraphCatalog;
         this._semanticGraphViewRequest?.controller.abort();
         const active = beginPortalCatalogRequestAbort(this.bootstrapLifecycleAbort);
         this._semanticGraphViewRequest = active;
-        // A refreshed catalog invalidates pending views, but not the last valid view.
-        const fresh = () => this._semanticGraphRequest === request && this._semanticGraphViewRequest === active;
+        const fresh = () => this._semanticGraphViewRequest === active;
         const read = (field, args) => readPortalGraph(endpoint, field, args, active.controller.signal);
         output.setAttribute("aria-busy", "true");
         notice.textContent = "Loading semantic graph view.";
@@ -2640,7 +2656,7 @@ class PortalShell extends HTMLElement {
           if (fresh()) output.setAttribute("aria-busy", "false");
         }
       };
-      renderPortalGraphNavigation(nav, catalog, (kind, id) => void readView(kind, id));
+      renderPortalGraphNavigation(nav, admitted, (kind, id) => void readView(kind, id));
       notice.textContent = "";
     } catch {
       if (this._semanticGraphRequest === request) notice.textContent = "Semantic graph unavailable. The last valid view is unchanged.";
