@@ -1,13 +1,18 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"math/big"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -190,7 +195,6 @@ func TestH08RejectionTableCategories(t *testing.T) {
 		{"timeout wrong type", with("dial_timeout", 5), modbusEndpointsInvalidTimeout, 1},
 		{"units zero", with("units", []int{0}), modbusEndpointsInvalidUnits, 1},
 		{"units repeated", h08Encode(t, h08Document(h08Entry("default", "sunspec", h08EndpointA), map[string]any{"label": "emma", "family": "huawei.emma", "endpoint": h08EndpointB, "units": []int{2, 2}})), modbusEndpointsInvalidUnits, 1},
-		{"units 2 for sunspec", with("units", []int{2}), modbusEndpointsInvalidUnits, 1},
 		{"units empty", with("units", []int{}), modbusEndpointsInvalidUnits, 1},
 		{"units wrong type", with("units", "1"), modbusEndpointsInvalidUnits, 1},
 		{"pacing below bound", with("pacing", map[string]any{"gap_ms": 10}), modbusEndpointsInvalidPacing, 1},
@@ -312,6 +316,142 @@ func TestH08FirstFailingCheckDecidesTheCategory(t *testing.T) {
 	}
 	if rejection := h08Reject(t, h08Encode(t, h08Document(many...))); rejection.Category != modbusEndpointsTooManyEntries {
 		t.Fatalf("rejection = %+v", rejection)
+	}
+}
+
+const h08SunFamily = "sunspec"
+
+// h08Accept resolves a document through the flags of the process and returns
+// the configuration it selects.
+func h08Accept(t *testing.T, content []byte) *ebusgateway.Config {
+	t.Helper()
+	cfg, inputs := h08ParseFlags(t, "-"+modbusEndpointsFlag, h08WriteDocument(t, content, 0o600))
+	if err := h08Resolve(cfg, inputs); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+// TestH08EveryFamilyTakesTheSameUnitList: a list of 1 to 32 different units
+// from 1 to 247 is accepted and reaches the driver as written, and every other
+// list has one category, whatever the family.
+func TestH08EveryFamilyTakesTheSameUnitList(t *testing.T) {
+	full := make([]int, 32)
+	for i := range full {
+		full[i] = i + 1
+	}
+	for _, family := range []string{h08SunFamily, dongleFamily} {
+		document := func(units []int) []byte {
+			entry := h08Entry("roof", family, h08EndpointB)
+			entry["units"] = units
+			return h08Encode(t, h08Document(entry))
+		}
+		for _, units := range [][]int{{1}, {2}, {247}, {1, 2}, {2, 1}, full} {
+			want := fmt.Sprintf(`options={"label":"roof","family":%q,"units":%s,"pacing":`, family, h08Encode(t, units))
+			if got := h08RenderComposition(t, *h08Accept(t, document(units))); !strings.Contains(got, want) {
+				t.Fatalf("composition:\n%s\nwant %s", got, want)
+			}
+		}
+		for name, units := range map[string][]int{
+			"zero": {0}, "zero after a unit": {1, 0}, "248": {248}, "257 is not unit 1": {257},
+			"repeated": {2, 2}, "repeated apart": {1, 2, 1}, "empty": {}, "33 units": append(append([]int{}, full...), 33),
+		} {
+			t.Run(family+" "+name, func(t *testing.T) {
+				if rejection := h08Reject(t, document(units)); string(rejection.Category) != "INVALID_UNITS" || rejection.Entry != 0 {
+					t.Fatalf("rejection = %+v", rejection)
+				}
+			})
+		}
+	}
+}
+
+// TestH08EntryWithoutUnitsKeepsItsInstanceOptions: the driver receives no unit
+// list for an entry that names none.
+func TestH08EntryWithoutUnitsKeepsItsInstanceOptions(t *testing.T) {
+	content := h08Encode(t, h08Document(h08Entry("roof", h08SunFamily, h08EndpointB)))
+	want := `options={"label":"roof","family":"` + h08SunFamily + `","pacing":{"gap":200000000,"settle":1000000000,"cycle":15000000000,"backoff_floor":5000000000,"backoff_ceiling":300000000000}}` + "\n"
+	if got := h08RenderComposition(t, *h08Accept(t, content)); !strings.Contains(got, want) {
+		t.Fatalf("composition:\n%s\nwant %s", got, want)
+	}
+}
+
+// TestH08UnitsBehindOneAddressPublishTheirInverters reads one endpoint whose
+// units 1 and 2 serve their own synthetic chains: the shared graph holds one
+// inverter with its own power for each unit the document names.
+func TestH08UnitsBehindOneAddressPublishTheirInverters(t *testing.T) {
+	for name, tc := range map[string]struct {
+		units []int
+		want  []string
+	}{
+		"both units": {[]int{1, 2}, []string{"2469/2", "8643/2"}},
+		"unit 2":     {[]int{2}, []string{"8643/2"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			second := recordedPVImage()
+			second[52] = 'u'<<8 | '2' // its own serial number
+			peer := h08ServePeer(t, "127.0.0.1:0")
+			peer.mu.Lock()
+			peer.units = map[byte][]uint16{1: h08Image(), 2: second}
+			peer.mu.Unlock()
+			entry := h08Entry("default", h08SunFamily, peer.endpoint())
+			entry["units"] = tc.units
+			entry["pacing"] = map[string]any{"gap_ms": 50, "settle_ms": 0}
+			bindings, contributions := h08OpenBindings(t, *h08Accept(t, h08Encode(t, h08Document(entry))), nil)
+			var inverters, powers []string
+			m06Wait(t, func() bool {
+				currents, err := hostSemanticCurrents(context.Background(), bindings.hostTree(), hostPVPack, time.Now)
+				if err != nil {
+					return false
+				}
+				inverters, powers = nil, nil
+				for _, current := range currents {
+					for _, resource := range current.Snapshot.Resources {
+						if resource.Kind == "resource.inverter" {
+							inverters = append(inverters, string(resource.ResourceID))
+						}
+					}
+					for _, fact := range current.Snapshot.Facts {
+						if fact.Key.FactID != "pv.ac.aggregate_active_power" {
+							continue
+						}
+						for _, candidate := range fact.Candidates {
+							if candidate.Value != nil && candidate.Value.Quantity != nil {
+								number, ok := new(big.Rat).SetString(string(candidate.Value.Quantity.Number.Coefficient) + "e" + strconv.Itoa(int(candidate.Value.Quantity.Number.Exponent10)))
+								if ok {
+									powers = append(powers, number.RatString())
+								}
+							}
+						}
+					}
+				}
+				slices.Sort(inverters)
+				slices.Sort(powers)
+				return len(slices.Compact(slices.Clone(inverters))) == len(tc.want) && slices.Equal(powers, tc.want)
+			})
+			if len(inverters) != len(tc.want) {
+				t.Fatalf("inverters %v, want %d", inverters, len(tc.want))
+			}
+			t.Cleanup(resetGatewayComposedSurfaces)
+			source := newGatewayPortalCatalogSource(contributions)
+			bindGatewayComposedSurfaces(bindings.host, source)
+			mux := http.NewServeMux()
+			mux.Handle("/graphql/portal/v1", newPortalCatalogV1Handler(source))
+			catalog := portalReadServedFixture(t, mux)
+			var shown []string
+			for _, row := range catalog.Resources {
+				if row.Domain == hostPVPack.ID {
+					shown = append(shown, row.ID)
+				}
+			}
+			wantShown := inverters
+			if len(tc.units) == 1 {
+				wantShown = []string{"inverter"}
+			}
+			slices.Sort(shown)
+			if !slices.Equal(shown, wantShown) {
+				t.Fatalf("Portal PV resources = %v, want %v", shown, wantShown)
+			}
+		})
 	}
 }
 

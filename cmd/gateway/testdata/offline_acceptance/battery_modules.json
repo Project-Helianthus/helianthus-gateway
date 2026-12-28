@@ -1,0 +1,15 @@
+{
+  "primary": "synthetic-v104",
+  "peer": "module-peer",
+  "conflict": "module-refused",
+  "native_temperature": "growatt.bms.low_voltage.can.v1_04.maximum_cell_temperature",
+  "native_soc": "growatt.bms.low_voltage.can.v1_04.soc",
+  "resource_prefix": "can/",
+  "evidence_kind": "evidence.can.frame",
+  "samples": {
+    "initial": {"identifier": 787, "payload": "1388ff8300fb50df", "native": "80", "ratio": "4/5", "sequence": 21, "offset_ms": 100},
+    "peer": {"identifier": 787, "payload": "1388ff8300fb29df", "native": "41", "ratio": "41/100", "sequence": 47, "offset_ms": 150},
+    "successor": {"identifier": 787, "payload": "1388ff8300fb40df", "native": "64", "ratio": "16/25", "sequence": 1, "offset_ms": 250},
+    "late": {"identifier": 787, "payload": "1388ff8300fb0cdf", "native": "12", "ratio": "3/25", "sequence": 22, "offset_ms": 300}
+  }
+}

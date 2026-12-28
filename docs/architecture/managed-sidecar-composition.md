@@ -37,13 +37,12 @@ A sidecar START whose manager attempt does not reach `RUNNING` returns a
 closed executor error carrying the manager's reason, so the lifecycle view
 reports `PROVIDER_UNAVAILABLE` (or `CONFIG_INVALID` for an eeBUS
 configuration category) rather than `INTERNAL_ERROR`. The error carries no
-native text. SunSpec and Growatt BMS RS-485 keep non-retryable start errors
-and the service policy. The gateway re-issues a failed Modbus START as an
-ordinary RESTART decision (see "Modbus start retry and failed-start succession"
-below). The Modbus instances run in the driver host, which reports their
-reasons. A configuration that the driver refuses reports `CONFIG_INVALID`. A
-start failure for which the driver names no reason, such as an endpoint that
-does not answer, reports `INTERNAL_ERROR`.
+native text. The Modbus instances run in the driver host, which reports their
+reasons. A configuration that the driver refuses reports `CONFIG_INVALID`. Any
+other failed Modbus START, such as an endpoint that does not answer, is
+retried by the driver's own plan: the instance is `BACKOFF` with
+`RETRY_SCHEDULED` (see "Modbus start retry and failed-start succession"
+below). The gateway logs the failure's class and cause once for each change.
 
 eeBUS classifies a native start error with the construction categories, so
 a protected-credentials failure reports `LOCAL_IDENTITY_UNAVAILABLE` and only
@@ -271,6 +270,13 @@ driver ID is the family base, plus a dot and the label unless the label is
 and the instance GUID as before. The Modbus TCP set registers as one batch:
 a duplicate or a source collision refuses only the set, with no factory call.
 
+An entry of any family, `sunspec` included, may name `units`: 1 to 32 different
+units from 1 to 247. The gateway refuses every other list as `INVALID_UNITS` and
+passes an accepted one to the driver as written; an entry without `units` gives
+the driver no list. A `sunspec` instance reads unit 1 without a list and
+otherwise each named unit over its one connection, and every unit publishes its
+own inverter.
+
 Each instance has its own connection, worker, unit, cycle, generation,
 durable record and retry budget, so a failure, STOP or RESTART of one instance
 leaves every other instance and eBUS, eeBUS, HTTP and MCP untouched. A v2
@@ -287,28 +293,14 @@ fixtures in `cmd/gateway` cover this offline; they qualify no installation.
 
 ### Modbus start retry and failed-start succession
 
-A supervisor in the gateway shell re-issues the failed START of a managed
-Modbus driver. It supervises every composed Modbus TCP instance (the v1
-`modbus.sunspec` instance and each v2 instance, of every endpoint family) and
-`growatt.bms.rs485`. The charger and the instances of `-host-instances` are not
-supervised. eeBUS keeps its own service policy. A disabled instance, an
-instance that the driver refused and an instance that a Portal record withholds
-are not supervised.
-
-A failed START of a supervised driver that is desired `RUNNING` schedules one
-retry when its reason is `PROVIDER_UNAVAILABLE`, `DEPENDENCY_UNAVAILABLE`,
-`RUNTIME_NOT_READY`, `RETRY_EXHAUSTED` or `INTERNAL_ERROR` and the driver is not
-quarantined. The host reports an endpoint that does not answer as
-`INTERNAL_ERROR`. The retry is an ordinary durable `RESTART` decision against the failed desired
-revision, fenced by that expected revision. The sidecar's start errors stay
-non-retryable at the service, so each retry is one START attempt under a new
-decision with its own budget. The backoff, the fencing, what ends a retry,
-the runtime-control view and the log line are defined in the
-[runtime/provider contract](runtime-driver-provider-contract-v1.md#automatic-start-retry-of-managed-modbus-drivers).
-`CONFIG_INVALID`, `CLOSE_UNCONFIRMED` and a quarantine are never retried. A
-`CLEANUP_STALLED` diagnostic does not stop the scheduling. Unresolved semantic
-cleanup blocks recovery admission, so the host refuses that RESTART. A terminal
-decision refusal ends the scheduled retry rather than starting another backoff.
+A Modbus driver retries its own failed START in the driver host (see the
+[runtime/provider contract](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/architecture/runtime-driver-provider-contract-v1.md#start-retry-of-managed-modbus-drivers)).
+This covers every composed Modbus TCP instance (the v1 `modbus.sunspec`
+instance and each v2 instance, of every endpoint family) and
+`growatt.bms.rs485`. The gateway runs no restart loop of its own. eeBUS keeps
+its own service policy. A configuration that the driver refuses reports
+`CONFIG_INVALID` and is not retried, and a driver that ends `FAILED` waits for
+an operator RESTART.
 
 **Failed-start succession.** The executor records the lifecycle key of its
 START. A START under a different key succeeds a failed START only when all of
@@ -318,7 +310,7 @@ the following hold:
 - the driver and the source are the same;
 - the new key is a later generation of the same epoch (a service retry, which
   keeps its decision sequence), or it belongs to a different epoch with a later
-  decision sequence (a RESTART, including the supervisor's).
+  decision sequence (a RESTART).
 
 Every other key is refused as stale. A key of the same epoch with a different
 decision sequence is also stale.
@@ -331,7 +323,7 @@ a native attempt even when no endpoint opened.
 | Retirement | Result |
 | --- | --- |
 | Proven: the stop returns no error and the native runtime is not safety-quarantined | The predecessor's generation is recorded as retired, so a START under it is refused as stale and a STOP for it reports the close as done. The failed START record is cleared. The successor binds its lifecycle and starts. |
-| Unproven: the stop returns an error, or the native runtime reports the safety quarantine | The START fails with a non-retryable start error that names `CLOSE_UNCONFIRMED` and carries no native text. The lifecycle is not rebound. The recorded key and the failed START record stay as they were, the predecessor is not recorded as retired, the native runtime is not started and no successor is admitted. The supervisor does not retry it. |
+| Unproven: the stop returns an error, or the native runtime reports the safety quarantine | The START fails with a non-retryable start error that names `CLOSE_UNCONFIRMED` and carries no native text. The lifecycle is not rebound. The recorded key and the failed START record stay as they were, the predecessor is not recorded as retired, the native runtime is not started and no successor is admitted. |
 
 The control service preserves this start-error reason and publishes
 `FAILED/CLOSE_UNCONFIRMED` with `SafetyQuarantined` set. It refuses subsequent
@@ -343,8 +335,7 @@ cleanup and persistence retries. Proven closure of its own correlation permits
 semantic cleanup retries and terminal slot pruning without clearing quarantine;
 an unconfirmed cleanup close retains its obligation without automatic retry.
 
-Offline fixtures in `cmd/gateway` cover the backoff, the retryable reasons,
-the supervised set, the cancellation conditions, the succession keys and the
+Offline fixtures in `cmd/gateway` cover the retry, the succession keys and the
 refused succession; they qualify no installation.
 
 ## Contract precedence and evidence
@@ -354,8 +345,8 @@ owns G5 decisions D1, D2, D3 and D5. They are reused unchanged. The local
 [runtime/provider contract](runtime-driver-provider-contract-v1.md) records the
 implemented seams; its S1/D3 amendment supersedes historical receipt and
 idempotency-record passages. The
-[bidirectional registration proposal](bidirectional-driver-registration.md)
-does not make reserved hooks available.
+[bidirectional registration page](bidirectional-driver-registration.md)
+describes the reserved hooks.
 
 Native protocol meaning remains with the public
 [Modbus registry](https://github.com/Project-Helianthus/helianthus-modbusreg),
@@ -388,14 +379,14 @@ The compiled registry lives in
 | `Registry.List`, `Get`, `Binding` | Detached coherent reads; list order is bytewise by driver ID. `Binding` returns the stored adapter and frozen construction material without opening anything. |
 | `Construction` | Exactly `DriverID`, `Direction`, `NativeContract`, `Sources`. It contains no epoch, generation, endpoint configuration or authority. |
 | `LifecycleAdapter.Construct(ctx, construction)` | Returns `drivermanager.Runtime` or error. `NewAdapter[R]` wraps a typed factory and rejects a nil runtime, including typed nil. |
-| `Hooks`, `ResolveHook` | All reserved hooks are unimplemented; unknown hooks also fail. Leave hooks empty. Existing MCP/Portal/semantic wiring is explicit application composition. |
+| `Hooks`, `ResolveHook` | A descriptor may declare the reserved hooks; unknown hooks fail. The sidecar descriptors declare none: their MCP/Portal/semantic wiring is explicit application composition. See the [registration page](bidirectional-driver-registration.md). |
 
 The existing production example is `prepareManagedSidecars` in
 [`managed_sidecar_composition.go`](../../cmd/gateway/managed_sidecar_composition.go).
 Its typed factories return the prepared native runtime wrappers; registry
 acceptance alone does not connect the service to a family. The gateway
-explicitly composes the family bindings described above; reserved hooks remain
-unavailable.
+explicitly composes the family bindings described above; it declares no
+reserved hook for them.
 
 ## Adapter inputs, outputs and ownership
 
@@ -461,7 +452,7 @@ composition. Keep the current family-specific decoders and evidence paths.
 | Family | Existing inputs and returned surface | Required managed attachment |
 | --- | --- | --- |
 | SunSpec TCP | [Gateway driver registration](../../cmd/gateway/drivers.go) selects the registry's [Modbus driver](https://github.com/Project-Helianthus/helianthus-modbusreg/blob/main/driver) and passes configured host instances to SemReg. | The registered instance owns the connection, qualification, refresh and cleanup. The SemReg host owns admission, generation fencing and withdrawal. Reads use the driver's native namespace and SemReg publications. |
-| Growatt BMS RS-485 | [Gateway driver registration](../../cmd/gateway/drivers.go) selects the registry's [Modbus driver](https://github.com/Project-Helianthus/helianthus-modbusreg/blob/main/driver) and passes the configured battery instance to SemReg. | The registered instance owns the serial endpoint, the observation and cleanup. The SemReg host owns admission, generation fencing and withdrawal. Reads use the driver's native method `observe-growatt-storage` and SemReg publications. |
+| Growatt BMS RS-485 | [Gateway driver registration](../../cmd/gateway/drivers.go) selects the registry's [Modbus driver](https://github.com/Project-Helianthus/helianthus-modbusreg/blob/main/driver) and passes the configured battery instance to SemReg. | The registered instance owns the serial endpoint, the observation and cleanup. The SemReg host owns admission, generation fencing and withdrawal. The driver reads the battery by itself on its read cycle. Gateway reads use SemReg publications and call no method of the driver for them. |
 | Growatt BMS CAN | [Gateway driver registration](../../cmd/gateway/drivers.go) selects the [CAN Registry factory](https://github.com/Project-Helianthus/helianthus-canbusreg/blob/main/driver/can_factory.go) and passes configured host instances to SemReg. | The registered instance owns receive and cleanup. The SemReg host owns admission, generation fencing and withdrawal. Reads use the driver's native namespace and SemReg publications. |
 | eeBUS | [`startEEBusRuntime`](../../cmd/gateway/eebus_runtime_adapter.go) takes context, `EEBusConfig`, interface resolver and `eebusRuntimeFactory`; returns `*eebusRuntimeAdapter`. The operator variant returns adapter plus `AdminV1`. Native lifecycle is `Start(ctx)` / `Shutdown()`; adapter provides `Snapshot()` and once-only `Shutdown()`. | Construct and start inside managed ownership. Preserve incomplete-pair cleanup in `startEEBusOperatorRuntime`. Use the existing `eebusRuntimeSlot` reader drain/replace shape and command router; fence readers before draining. Its `Shutdown()` has no context, so prove bounded close/join or report unconfirmed close. Do not turn an eeBUS trust or native write decision into a generic lifecycle decision. |
 
@@ -596,10 +587,12 @@ unconfigured, so no socket is bound.
   source its driver registered and to that source's current hub admission.
   GraphQL `semantic_snapshot` and MCP `semantic_v1_snapshot_get` return the same
   publication, revisions, values and losses, including an explicitly withheld
-  value. Portal bootstrap advertises the same GraphQL read, and Portal driver
-  rows report the lifecycle the MCP list reports. The scrape route serves the
-  transport exposition first and withholds semantic samples while no durable
-  slot registry exists.
+  value. A projection disposition cites up to 32 source keys in canonical order
+  and reports provenance loss when additional keys remain in the full snapshot.
+  An otherwise exact disposition is then transformed. Portal bootstrap
+  advertises the same GraphQL read, and Portal driver rows report the lifecycle
+  the MCP list reports. The scrape route serves the transport exposition first
+  and withholds semantic samples while no durable slot registry exists.
 - The ordinary MCP lifecycle tools stop, start and restart composed drivers.
   The composition signals withdrawal before every native stop of an exposed
   generation. A stopped driver reads `source_unavailable` on both surfaces and
@@ -685,8 +678,10 @@ generation's retained observations through the registry's fact-withdrawal
 path and the instance status lists each withdrawal (asset, source epoch,
 generation, count, reason `capacity`). The per-asset retained reservation is
 never raised and nothing is removed implicitly.
-A retired epoch keeps its source descriptor on every asset it published, and
-the semantic kernel bounds an asset at 32 source descriptors. A START whose
+The semantic kernel removes an ended source epoch, with its source descriptor,
+bindings and identity links, once no current record and no observation within
+its retention refers to it. It bounds an asset at 32 source descriptors after
+that removal. A START whose
 new epoch could no longer publish on an asset of the instance source fails
 before any epoch is admitted, so the instance never runs without publication.
 Each re-admission of a child whose identity was lost adds a binding
@@ -733,13 +728,13 @@ per hour.
 | The same four reasons reported withheld | +1 binding, +1 identity link | none | 127 | 4 h 14 min | 127 h |
 | Absent from one complete listing | +1 binding, +1 identity link | none | 127 | 4 h 14 min | 127 h |
 | Absent from an incomplete listing | none | none | never | never | never |
-| Operator restart (STOP and START) | +1 source descriptor, +1 cursor, +1 binding, +1 identity link; the previous epoch's binding and link stay in the snapshot | the same | 31 (source descriptors) | 31 min | 31 h |
 
 No cause adds a generation fence, and only a restart adds a publication cursor.
 Every bound is reached as stated and then refused explicitly: the 128th
 re-admission of the affected child is refused with `binding_capacity` while the
-sibling keeps publishing, and the 32nd restart (the 33rd START) fails with the
-source-descriptor capacity error. An automatic restart after publication is not
+sibling keeps publishing. A restart is not in the table: the kernel removes the
+ended epoch once nothing refers to it, so restarts alone reach no bound. An
+automatic restart after publication is not
 reachable offline: a running managed generation reports no failure to the
 manager, whose automatic retry follows only a failed START, and a failed START
 publishes nothing. On one published child of each fixture the pinned kernel
@@ -756,12 +751,13 @@ so absence needs hysteresis: a child is withdrawn for absence only after three
 consecutive complete listings. A genuine identity change reaches the binding
 and identity-link bounds after 127 events without operator action, inside 168
 events at one per hour, and neither gateway remedy prevents that growth.
-Kernel compaction of withdrawn incarnations is therefore needed as well.
-Because compaction is needed, the gateway does not yet change its publication:
+Kernel compaction of withdrawn incarnations is therefore needed as well, and
+the kernel now removes those that nothing refers to any more. The gateway has
+not changed its publication:
 the withdrawal and the new incarnation on re-admission described above stay in
 force for every cause in the table. The instance status reports each child's
 link state and binding incarnations, so identity-loss growth is visible while
-the instance runs. It does not show the growth that restarts add.
+the instance runs.
 
 Each instance serves the native method `read-instance-status`. It exposes
 family, routing, evidence state, published resource IDs and categorical losses.
@@ -798,29 +794,37 @@ quantity. The instance status names the explicit native losses
 exists, so every role-dependent dimension stays withheld. The existing Growatt
 storage outputs and machine-to-machine root are unchanged and are not reused.
 
-Each running Huawei instance contributes one Portal descriptor,
-`portal.huawei.instance`, under its own managed DriverID through the existing
-contribution registry. The descriptor carries native diagnostics only. Its
-members are fields of the typed native contract
-`helianthus-gateway/huawei-instance-status@2.0.0`, which is the answer of the
-driver method `read-instance-status`: gateway identity class, cycle disposition, child routing (routed unit and
-class), child freshness, child withheld reason and publication refusal, resource
-IDs and categorical losses. The Portal index admits exactly these members, as
-`field` diagnostics of that contract, and refuses every other native member. The
-descriptor declares no semantic field and renders no product resource. The PV
-assets stay SemReg assets, read through the generic semantic snapshot.
+The Portal page of every Modbus instance is the description its driver gives for
+it (`PortalContribution`, by instance key). The gateway holds no page
+description and no member list of its own. It follows the pages the way it
+follows the page of the eBUS driver: the page of an instance is published while
+the instance is running or degraded, withdrawn when it is not, and published
+again with a later Portal generation. The contributor is the instance; where
+instances of two drivers have the same key, each one configured after the first
+contributes under its driver and key together, or under a digest of the two
+where they exceed the length of a contributor identifier. A driver
+that gives no description, or a description that the Portal contract refuses,
+leaves that instance without a page; the gateway logs the instance and the
+reason, and the other pages and the instance itself stay as they are.
 
-The contribution is admitted when the work generation starts and only while its
-publication scope is active. STOP, the manager's withdrawal fence and a failed
-startup's retirement withdraw it through the managed attempt's contribution hook
-before the publication scope closes, so no catalog request sees a descriptor
-whose status and assets are already withdrawn; the semantic fence and native
-close withdraw it again as a no-op. A withdrawal before
-admission closes the lease, so a late start never reopens it. Every work
-generation of an instance uses a strictly later Portal generation, and the
-registry keeps the withdrawn generation fenced. A refused admission fails the
-START like any other startup failure. An instance that a Portal record withholds
-is never started and contributes nothing.
+A photovoltaic, battery or charger page shows one value of the instance's own
+publication, also where several instances name one configured asset. The catalog
+holds one row for each resource context (`inverter`,
+`pack`, `evse`). When several instances show the same one, the row is that of the
+instance configured first, the unsuffixed driver ID of a Modbus family stands
+before that ID with a label, and every other instance is logged with `resource_context_held`. The
+catalog orders its rows by contributor.
+
+A running Huawei instance has the page `portal.huawei.instance`, which carries
+native diagnostics only. Its members are fields of the reply that the driver
+declares for `read-instance-status`: gateway identity class, cycle disposition,
+child routing (routed unit and class), child freshness, child withheld reason and
+publication refusal, resource IDs and categorical losses. The Portal index admits
+a `field` diagnostic when a hosted driver declares that member in the reply of
+the page's native contract, and refuses every other member. No method is called
+for the admission. The page declares no semantic field and renders no product
+resource. The PV assets stay SemReg assets, read through the generic semantic
+snapshot.
 
 `TestH11ComposedHuaweiPathOffline` runs one composed fixture through
 `prepareManagedSidecars` and the managed lifecycle. The fixture has synthetic

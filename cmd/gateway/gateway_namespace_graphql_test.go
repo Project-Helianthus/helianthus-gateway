@@ -94,6 +94,9 @@ type namespaceSite struct {
 	snapshot           func() []any
 	restore            func([]any)
 	setZoneTemperature func(float64)
+	registerWrites     func() int
+	// diagnostics returns the diagnostic requests heard since its last call.
+	diagnostics func() []string
 }
 
 func newNamespaceSite(wire namespaceWire) namespaceSite {
@@ -105,6 +108,18 @@ func newNamespaceSite(wire namespaceWire) namespaceSite {
 		site.serialChunks[0x24+byte(at)] = append([]byte{0}, text...)
 	}
 	return namespaceSite{
+		registerWrites: func() int {
+			wire.mu.Lock()
+			defer wire.mu.Unlock()
+			return programs.registerWrites
+		},
+		diagnostics: func() []string {
+			site.mu.Lock()
+			defer site.mu.Unlock()
+			heard := programs.diagnostics
+			programs.diagnostics = nil
+			return heard
+		},
 		snapshot: func() []any {
 			site.mu.Lock()
 			defer site.mu.Unlock()
@@ -145,11 +160,28 @@ func restoreValues[K comparable](values map[K][]byte, held any) {
 type namespacePrograms struct {
 	counts map[[2]byte][]byte // slots of each weekday
 	slots  map[[4]byte][]byte // by program, weekday and slot
+	// diagnostics lists the diagnostic requests heard, as target and payload.
+	diagnostics    []string
+	registerWrites int
+}
+
+// diagnose records a diagnostic request and answers the active error read with
+// one held slot and the live read with two bytes.
+func (programs *namespacePrograms) diagnose(target byte, payload []byte) []byte {
+	programs.diagnostics = append(programs.diagnostics, fmt.Sprintf("%d:%x", target, payload))
+	switch fmt.Sprintf("%x", payload) {
+	case "0001":
+		return []byte{0xff, 0xff, 1, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
+	case "0003":
+		return []byte{0xab, 0x01}
+	}
+	return nil
 }
 
 func newNamespacePrograms() *namespacePrograms {
 	programs := &namespacePrograms{counts: map[[2]byte][]byte{}, slots: map[[4]byte][]byte{}}
-	for _, program := range [][2]byte{{0, 0}, {1, 0}, {0xFF, 2}} {
+	// Zone heating, hot water, circulation and silent mode.
+	for _, program := range [][2]byte{{0, 0}, {1, 0}, {0xFF, 2}, {0xFF, 3}, {0xFF, 4}} {
 		programs.counts[program] = []byte{1, 1, 1, 1, 1, 1, 1, 0}
 		temperature := siteU16(200)
 		if program[1] != 0 {
@@ -206,9 +238,23 @@ func (wire namespaceWire) Write(payload []byte) (int, error) {
 	wire.mu.Lock()
 	for _, symbol := range payload {
 		wire.pending = append(wire.pending, symbol)
-		echoed := len(wire.pending)
+		echoed, heard := len(wire.pending), len(wire.telegram)
 		wire.feed(symbol)
 		telegram := wire.telegram
+		// A completed diagnostic request is recorded and answered once.
+		if len(telegram) > heard && len(telegram) > 7 && len(telegram) == 6+int(telegram[4]) &&
+			telegram[2] == 0xB5 && telegram[3] == 0x24 && telegram[6] == 1 {
+			wire.programs.registerWrites++
+		}
+		if len(telegram) > heard && len(telegram) > 5 && len(telegram) == 6+int(telegram[4]) && telegram[2] == 0xB5 && telegram[3] == 0x03 {
+			wire.site.mu.Lock()
+			reply := wire.programs.diagnose(telegram[1], telegram[5:len(telegram)-1])
+			wire.site.mu.Unlock()
+			if reply != nil {
+				wire.pending = append(wire.pending[:echoed], connectedResponseSymbols(reply)...)
+			}
+			continue
+		}
 		if len(wire.pending) == echoed || telegram[2] != 0xB5 {
 			continue
 		}
@@ -318,9 +364,10 @@ func newNamespaceHost(t *testing.T) *namespaceHost {
 		stepped: make(chan connectedRefresh, 1), peer: namespacePeer{ticks: make(chan string)},
 	}
 	// Each read of the driver's clock is a second later, so that a step reads the
-	// installation again.
+	// installation again. The clock starts in the past: the semantic tools refuse
+	// a fact that is dated after the time at which they evaluate it.
 	var ticks atomic.Int64
-	started := time.Now()
+	started := time.Now().Add(-time.Hour)
 	now := func() time.Time { return started.Add(time.Duration(ticks.Add(1)) * time.Second) }
 	host, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "runtime.json"), []gatewayHostInstance{
 		heatingHostInstance(cfg, true), {Kind: string(namespacePeerKind), Instance: "peer.one", Enabled: true},
@@ -517,8 +564,8 @@ func TestNamespaceGraphQLWritesTheInstallation(t *testing.T) {
 		{"system refused", "set_system_config", map[string]any{"field": "no_such_field", "value": "55"}, nil},
 		{"boiler", "set_boiler_config", map[string]any{"field": "maximum_heating_flow_temperature_setpoint", "value": "65"}, []string{"heat source 3588=1004"}},
 		{"boiler refused", "set_boiler_config", map[string]any{"field": "maximum_heating_flow_temperature_setpoint", "value": "650"}, nil},
-		{"zone program", "set_zone_time_program", map[string]any{"zone": 1, "weekday": 2, "slots": slots}, []string{"slot [1 0 2 0]=051e1500d700"}},
-		{"zone program refused", "set_zone_time_program", map[string]any{"zone": 1, "weekday": 2, "slots": waterSlots}, nil},
+		{"zone program", "set_zone_time_program", map[string]any{"kind": "heating", "zone": 1, "weekday": 2, "slots": slots}, []string{"slot [1 0 2 0]=051e1500d700"}},
+		{"zone program refused", "set_zone_time_program", map[string]any{"kind": "heating", "zone": 1, "weekday": 2, "slots": waterSlots}, nil},
 		{"water program", "set_dhw_time_program", map[string]any{"weekday": 3, "slots": waterSlots}, []string{"slot [255 2 3 0]=0400141effff"}},
 		{"water program refused", "set_dhw_time_program", map[string]any{"weekday": 3, "slots": `[{"start_hour":4}]`}, nil},
 		{"invoke", "invoke", map[string]any{"address": address, "plane": "system", "method": "set_ext_register", "params": register}, []string{"grouped {2 2 1 15}=0000a03f"}},
@@ -530,6 +577,7 @@ func TestNamespaceGraphQLWritesTheInstallation(t *testing.T) {
 				t.Fatalf("%s is not listed in %v", tc.method, members)
 			}
 			before := h.site.snapshot()
+			writes := h.site.registerWrites()
 			defer h.site.restore(before)
 			input, err := json.Marshal(tc.arguments)
 			if err != nil {
@@ -538,6 +586,15 @@ func TestNamespaceGraphQLWritesTheInstallation(t *testing.T) {
 			var result map[string]any
 			if err := json.Unmarshal(h.call(t, key, input), &result); err != nil {
 				t.Fatal(err)
+			}
+			if tc.method == "invoke" {
+				want := 0
+				if tc.changed != nil {
+					want = 1
+				}
+				if got := h.site.registerWrites() - writes; got != want {
+					t.Errorf("sent %d register writes, want %d", got, want)
+				}
 			}
 			if changed := h.site.changes(before); !slices.Equal(changed, tc.changed) {
 				t.Fatalf("the write changed %q, want %q (result %v)", changed, tc.changed, result)
@@ -604,6 +661,10 @@ func TestNamespaceGraphQLRefusesTimeProgramsWithoutTimes(t *testing.T) {
 		t.Helper()
 		slot := map[string]any{"start_hour": 5, "start_minute": 30, "end_hour": 21, "end_minute": 10, "temperature_c": 21.5}
 		delete(slot, omitted)
+		// The circulation and silent mode programs hold no temperature.
+		if strings.Contains(key.Local, "_circulation_") || strings.Contains(key.Local, "_silent_") {
+			delete(slot, "temperature_c")
+		}
 		var slots any = []any{slot}
 		if text {
 			encoded, err := json.Marshal(slots)
@@ -614,7 +675,7 @@ func TestNamespaceGraphQLRefusesTimeProgramsWithoutTimes(t *testing.T) {
 		}
 		arguments := map[string]any{"weekday": 2, "slots": slots}
 		if strings.Contains(key.Local, "_zone_") {
-			arguments["zone"] = 1
+			arguments["kind"], arguments["zone"] = "heating", 1
 		}
 		input, err := json.Marshal(arguments)
 		if err != nil {

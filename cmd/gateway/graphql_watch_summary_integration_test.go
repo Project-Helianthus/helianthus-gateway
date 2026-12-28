@@ -7,13 +7,12 @@ import (
 
 	"github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 )
 
-func TestGraphQLWatchSummaryProviderAdapter_ParityWithMCPAdapter(t *testing.T) {
+func TestGraphQLWatchSummaryProviderAdapter_ServesEveryField(t *testing.T) {
 	now := time.Date(2026, time.March, 13, 9, 0, 0, 0, time.UTC)
 	// Every field holds a distinct value, so a swapped or dropped field differs.
-	summary := ebusgateway.WatchSummary{
+	got := mapGraphQLWatchSummary(ebusgateway.WatchSummary{
 		LastUpdatedAt: &now,
 		Inventory: ebusgateway.WatchSummaryInventory{
 			TotalEntries: 1, PinnedEntries: 2, EvictableEntries: 3, StaticPinnedFootprint: 4, WriteConfirmPinnedActive: 5,
@@ -28,59 +27,36 @@ func TestGraphQLWatchSummaryProviderAdapter_ParityWithMCPAdapter(t *testing.T) {
 		Degraded: ebusgateway.WatchSummaryDegraded{
 			Active: true, PinnedBudgetDegraded: true, Reasons: []string{"pinned_budget"},
 		},
+	})
+	want := graphql.WatchSummary{
+		LastUpdatedAt: &now,
+		Inventory: graphql.WatchSummaryInventory{
+			TotalEntries: 1, PinnedEntries: 2, EvictableEntries: 3, StaticPinnedFootprint: 4, WriteConfirmPinnedActive: 5,
+			StateClasses: []graphql.WatchSummaryClassCount{{Class: "present", Count: 6}, {Class: "tombstone", Count: 7}},
+			PinClasses:   []graphql.WatchSummaryClassCount{{Class: "static", Count: 8}, {Class: "evictable", Count: 9}},
+		},
+		ActivationCounts: graphql.WatchSummaryActivationCounts{
+			CatalogDescriptors: 10, ActiveKeys: 11,
+			SourceClasses: []graphql.WatchSummaryClassCount{{Class: "poller", Count: 12}},
+		},
+		FreshnessClasses: []graphql.WatchSummaryClassCount{{Class: "state_fast", Count: 13}, {Class: "config", Count: 14}},
+		DirectApplyEligibilityClasses: []graphql.WatchSummaryClassCount{
+			{Class: "state_eligible", Count: 15}, {Class: "config_eligible", Count: 16},
+		},
+		Degraded: graphql.WatchSummaryDegraded{
+			Active: true, PinnedBudgetDegraded: true, Reasons: []string{"pinned_budget"},
+		},
 	}
-	got := graphQLWatchSummaryToMCPShape(mapGraphQLWatchSummary(summary))
-	want := mapMCPWatchSummary(summary)
-	if want.Inventory.TotalEntries != 1 || want.Inventory.PinnedEntries != 2 || want.Inventory.EvictableEntries != 3 ||
-		want.Inventory.StaticPinnedFootprint != 4 || want.Inventory.WriteConfirmPinnedActive != 5 ||
-		want.ActivationCounts.CatalogDescriptors != 10 || want.ActivationCounts.ActiveKeys != 11 {
-		t.Fatalf("MCP watch summary counts = %+v", want)
-	}
-
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("GraphQL/MCP watch summary parity mismatch\nwant: %#v\ngot:  %#v", want, got)
+		t.Fatalf("GraphQL watch summary mismatch\nwant: %#v\ngot:  %#v", want, got)
 	}
 }
 
-func graphQLWatchSummaryToMCPShape(summary graphql.WatchSummary) mcp.WatchSummary {
-	return mcp.WatchSummary{
-		LastUpdatedAt: cloneTimePtr(summary.LastUpdatedAt),
-		Inventory: mcp.WatchSummaryInventory{
-			TotalEntries:             summary.Inventory.TotalEntries,
-			PinnedEntries:            summary.Inventory.PinnedEntries,
-			EvictableEntries:         summary.Inventory.EvictableEntries,
-			StaticPinnedFootprint:    summary.Inventory.StaticPinnedFootprint,
-			WriteConfirmPinnedActive: summary.Inventory.WriteConfirmPinnedActive,
-			StateClasses:             graphQLWatchClassCountsToMCP(summary.Inventory.StateClasses),
-			PinClasses:               graphQLWatchClassCountsToMCP(summary.Inventory.PinClasses),
-		},
-		ActivationCounts: mcp.WatchSummaryActivationCounts{
-			CatalogDescriptors: summary.ActivationCounts.CatalogDescriptors,
-			ActiveKeys:         summary.ActivationCounts.ActiveKeys,
-			SourceClasses:      graphQLWatchClassCountsToMCP(summary.ActivationCounts.SourceClasses),
-		},
-		FreshnessClasses:              graphQLWatchClassCountsToMCP(summary.FreshnessClasses),
-		DirectApplyEligibilityClasses: graphQLWatchClassCountsToMCP(summary.DirectApplyEligibilityClasses),
-		Degraded: mcp.WatchSummaryDegraded{
-			Active:               summary.Degraded.Active,
-			ShadowingEnabled:     summary.Degraded.ShadowingEnabled,
-			PinnedBudgetDegraded: summary.Degraded.PinnedBudgetDegraded,
-			CompactorDegraded:    summary.Degraded.CompactorDegraded,
-			Reasons:              append([]string(nil), summary.Degraded.Reasons...),
-		},
+// watchClassCounts builds an ordered class list from class and count pairs.
+func watchClassCounts(pairs ...any) []ebusgateway.WatchSummaryClassCount {
+	counts := make([]ebusgateway.WatchSummaryClassCount, 0, len(pairs)/2)
+	for i := 0; i < len(pairs); i += 2 {
+		counts = append(counts, ebusgateway.WatchSummaryClassCount{Class: pairs[i].(string), Count: pairs[i+1].(int)})
 	}
-}
-
-func graphQLWatchClassCountsToMCP(items []graphql.WatchSummaryClassCount) []mcp.WatchSummaryClassCount {
-	if len(items) == 0 {
-		return nil
-	}
-	out := make([]mcp.WatchSummaryClassCount, len(items))
-	for i, item := range items {
-		out[i] = mcp.WatchSummaryClassCount{
-			Class: item.Class,
-			Count: item.Count,
-		}
-	}
-	return out
+	return counts
 }

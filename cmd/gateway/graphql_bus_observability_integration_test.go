@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"reflect"
 	"testing"
 	"time"
 
@@ -20,7 +19,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/mdns"
 )
 
-func TestGraphQLBusObservabilityProviderAdapter_ParityWithMCPAdapter(t *testing.T) {
+func TestGraphQLBusObservabilityProviderAdapter_ServesTheStartupReason(t *testing.T) {
 	cfg := ebusgateway.DefaultConfig()
 	cfg.BroadcastListen = true
 	cfg.TransportConfig.Protocol = ebusgateway.TransportENS
@@ -44,14 +43,19 @@ func TestGraphQLBusObservabilityProviderAdapter_ParityWithMCPAdapter(t *testing.
 	bus.observe(testPassiveTransactionEvent(base.Add(10*time.Second), 0x10, 0x08, 0xB5, 0x24))
 	bus.observe(testPassiveTransactionEvent(base.Add(20*time.Second), 0x10, 0x08, 0xB5, 0x24))
 
-	got := graphQLSnapshotToMCPShape(t, newGraphQLBusObservabilityProvider(store).Snapshot())
-	want := newMCPBusObservabilityProvider(store).Snapshot()
-
-	if !reflect.DeepEqual(normalizeMCPBusSnapshot(got), normalizeMCPBusSnapshot(want)) {
-		t.Fatalf("GraphQL/MCP bus observability parity mismatch\nwant: %#v\ngot:  %#v", want, got)
+	startup := func() *graphql.BusObservabilityStartup {
+		t.Helper()
+		summary := newGraphQLBusObservabilityProvider(store).Snapshot().Summary
+		if summary == nil || summary.Status == nil || summary.Status.Startup == nil {
+			t.Fatalf("GraphQL summary without a startup block: %#v", summary)
+		}
+		return summary.Status.Startup
+	}
+	if got := startup(); got.Reason != "" || got.Phase != string(graphql.SemanticStartupPhaseLiveReady) {
+		t.Fatalf("GraphQL startup block = %#v; want no reason", got)
 	}
 
-	// Issue #1526: the startup reason reaches both surfaces unchanged.
+	// Issue #1526: the startup reason reaches the served surface unchanged.
 	store.SetStartupSurfaceProvider(func() *ebusgateway.BusObservabilityStartup {
 		return &ebusgateway.BusObservabilityStartup{
 			LastUpdatedAt: &startupAt,
@@ -61,14 +65,8 @@ func TestGraphQLBusObservabilityProviderAdapter_ParityWithMCPAdapter(t *testing.
 			Reason:        graphql.SemanticStartupReasonNoSupportedHeatSourcePath,
 		}
 	})
-	got = graphQLSnapshotToMCPShape(t, newGraphQLBusObservabilityProvider(store).Snapshot())
-	want = newMCPBusObservabilityProvider(store).Snapshot()
-	if !reflect.DeepEqual(normalizeMCPBusSnapshot(got), normalizeMCPBusSnapshot(want)) {
-		t.Fatalf("GraphQL/MCP bus observability parity mismatch with a startup reason\nwant: %#v\ngot:  %#v", want, got)
-	}
-	if want.Summary == nil || want.Summary.Status == nil || want.Summary.Status.Startup == nil ||
-		want.Summary.Status.Startup.Reason != graphql.SemanticStartupReasonNoSupportedHeatSourcePath {
-		t.Fatalf("MCP startup block = %#v; want reason %s", want.Summary, graphql.SemanticStartupReasonNoSupportedHeatSourcePath)
+	if got := startup(); got.Reason != graphql.SemanticStartupReasonNoSupportedHeatSourcePath {
+		t.Fatalf("GraphQL startup block = %#v; want reason %s", got, graphql.SemanticStartupReasonNoSupportedHeatSourcePath)
 	}
 }
 
@@ -91,7 +89,7 @@ func TestRun_WiresBusObservabilityIntoGraphQLQueries(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	startHTTPServerFn = func(_ context.Context, cfg ebusgateway.Config, builder *graphql.Builder, hub *graphql.BroadcastHub, semanticProvider graphql.SemanticProvider, scheduleWriter mcp.ScheduleWriter, _ mcp.ConfigWriter, busObservability *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
+	startHTTPServerFn = func(_ context.Context, cfg ebusgateway.Config, builder *graphql.Builder, hub *graphql.BroadcastHub, semanticProvider graphql.SemanticProvider, busObservability *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
 		if busObservability == nil {
 			t.Fatal("control plane did not receive the instance-owned collector")
 		}
@@ -325,241 +323,6 @@ func TestRun_WiresBusObservabilityIntoGraphQLQueries(t *testing.T) {
 	}
 }
 
-func graphQLSnapshotToMCPShape(t *testing.T, snapshot graphql.BusObservabilitySnapshot) mcp.BusObservabilitySnapshot {
-	t.Helper()
-
-	out := mcp.BusObservabilitySnapshot{
-		Summary: graphQLSummaryToMCP(snapshot.Summary),
-	}
-	if len(snapshot.Messages) > 0 {
-		out.Messages = make([]mcp.BusMessage, len(snapshot.Messages))
-		for i, item := range snapshot.Messages {
-			out.Messages[i] = mcp.BusMessage{
-				Scope:         item.Scope,
-				Family:        item.Family,
-				FrameType:     item.FrameType,
-				Outcome:       item.Outcome,
-				ObservedAt:    parseGraphQLTime(t, item.ObservedAt),
-				SourceAddress: item.SourceAddress,
-				TargetAddress: item.TargetAddress,
-				RequestLen:    item.RequestLen,
-				ResponseLen:   item.ResponseLen,
-			}
-		}
-	}
-	if len(snapshot.Periodicity) > 0 {
-		out.Periodicity = make([]mcp.BusPeriodicityEntry, len(snapshot.Periodicity))
-		for i, item := range snapshot.Periodicity {
-			out.Periodicity[i] = mcp.BusPeriodicityEntry{
-				SourceBucket: item.SourceBucket,
-				TargetBucket: item.TargetBucket,
-				Primary:      item.Primary,
-				Secondary:    item.Secondary,
-				Family:       item.Family,
-				State:        item.State,
-				LastSeen:     parseGraphQLTime(t, item.LastSeen),
-				SampleCount:  item.SampleCount,
-				LastInterval: item.LastInterval,
-				MeanInterval: item.MeanInterval,
-				MinInterval:  item.MinInterval,
-				MaxInterval:  item.MaxInterval,
-			}
-		}
-	}
-	return out
-}
-
-func graphQLSummaryToMCP(summary *graphql.BusSummary) *mcp.BusSummary {
-	if summary == nil {
-		return nil
-	}
-	out := &mcp.BusSummary{
-		LastUpdatedAt: cloneTimePtr(summary.LastUpdatedAt),
-		Status:        graphQLStatusToMCP(summary.Status),
-		Messages: mcp.BusBoundedListSummary{
-			Count:    summary.Messages.Count,
-			Capacity: summary.Messages.Capacity,
-		},
-		Periodicity: mcp.BusBoundedListSummary{
-			Count:    summary.Periodicity.Count,
-			Capacity: summary.Periodicity.Capacity,
-		},
-		Counters: mcp.BusObservabilityCounters{
-			SeriesBudgetOverflowTotal:      summary.Counters.SeriesBudgetOverflowTotal,
-			PeriodicityBudgetOverflowTotal: summary.Counters.PeriodicityBudgetOverflowTotal,
-		},
-	}
-	if len(summary.Errors) > 0 {
-		out.Errors = make([]mcp.BusErrorAggregate, len(summary.Errors))
-		for i, e := range summary.Errors {
-			out.Errors[i] = mcp.BusErrorAggregate{Scope: e.Scope, Class: e.Class, Phase: e.Phase, Count: e.Count}
-		}
-	}
-	if len(summary.Frames) > 0 {
-		out.Frames = make([]mcp.BusFrameAggregate, len(summary.Frames))
-		for i, f := range summary.Frames {
-			out.Frames[i] = mcp.BusFrameAggregate{Scope: f.Scope, Source: f.Source, Target: f.Target, Family: f.Family, FrameType: f.FrameType, Count: f.Count}
-		}
-	}
-	if summary.Busy != nil {
-		busy := &mcp.BusBusyAggregate{TotalSeconds: summary.Busy.TotalSeconds}
-		for _, w := range summary.Busy.Windows {
-			busy.Windows = append(busy.Windows, mcp.BusBusyWindow{Window: w.Window, Ratio: w.Ratio})
-		}
-		out.Busy = busy
-	}
-	if summary.Reconstructor != nil {
-		recon := &mcp.BusReconstructorAggregate{}
-		for _, r := range summary.Reconstructor.Recoveries {
-			recon.Recoveries = append(recon.Recoveries, mcp.BusReconstructorRecovery{Reason: r.Reason, Count: r.Count})
-		}
-		out.Reconstructor = recon
-	}
-	return out
-}
-
-func normalizeMCPBusSnapshot(snapshot mcp.BusObservabilitySnapshot) mcp.BusObservabilitySnapshot {
-	if snapshot.Summary != nil {
-		normalized := *snapshot.Summary
-		normalized.LastUpdatedAt = cloneTimePtr(normalized.LastUpdatedAt)
-		if snapshot.Summary.Status != nil {
-			status := *snapshot.Summary.Status
-			status.LastUpdatedAt = cloneTimePtr(status.LastUpdatedAt)
-			if status.Startup != nil {
-				status.Startup.LastUpdatedAt = cloneTimePtr(status.Startup.LastUpdatedAt)
-			}
-			status.Degraded.Reasons = append([]string(nil), snapshot.Summary.Status.Degraded.Reasons...)
-			status.FeatureFlags.LastUpdatedAt = cloneTimePtr(status.FeatureFlags.LastUpdatedAt)
-			status.FeatureFlags.Normalizations = append([]string(nil), snapshot.Summary.Status.FeatureFlags.Normalizations...)
-			normalized.Status = &status
-		}
-		snapshot.Summary = &normalized
-	}
-	for i := range snapshot.Messages {
-		snapshot.Messages[i].ObservedAt = snapshot.Messages[i].ObservedAt.UTC()
-	}
-	for i := range snapshot.Periodicity {
-		snapshot.Periodicity[i].LastSeen = snapshot.Periodicity[i].LastSeen.UTC()
-	}
-	return snapshot
-}
-
-func graphQLStatusToMCP(status *graphql.BusObservabilityStatus) *mcp.BusObservabilityStatus {
-	if status == nil {
-		return nil
-	}
-	var startup *mcp.BusObservabilityStartup
-	if status.Startup != nil {
-		startup = &mcp.BusObservabilityStartup{
-			LastUpdatedAt: cloneTimePtr(status.Startup.LastUpdatedAt),
-			Phase:         status.Startup.Phase,
-			CacheEpoch:    status.Startup.CacheEpoch,
-			LiveEpoch:     status.Startup.LiveEpoch,
-			Reason:        status.Startup.Reason,
-		}
-	}
-	var admission *mcp.BusAdmission
-	if status.BusAdmission != nil {
-		admission = &mcp.BusAdmission{
-			SourceSelection: graphQLAdmissionSourceSelectionToMCP(status.BusAdmission.SourceSelection),
-		}
-	}
-	return &mcp.BusObservabilityStatus{
-		LastUpdatedAt:          cloneTimePtr(status.LastUpdatedAt),
-		TransportClass:         status.TransportClass,
-		PublisherCadenceSec:    status.PublisherCadenceSec,
-		PublisherCadenceSource: status.PublisherCadenceSource,
-		Capability: mcp.BusObservabilityCapability{
-			ActiveSupported:    status.Capability.ActiveSupported,
-			PassiveSupported:   status.Capability.PassiveSupported,
-			BroadcastSupported: status.Capability.BroadcastSupported,
-			PassiveAvailable:   status.Capability.PassiveAvailable,
-			PassiveState:       status.Capability.PassiveState,
-			PassiveReason:      status.Capability.PassiveReason,
-			EndpointState:      status.Capability.EndpointState,
-			TapConnected:       status.Capability.TapConnected,
-		},
-		Warmup: mcp.BusObservabilityWarmup{
-			State:                 status.Warmup.State,
-			Blocker:               status.Warmup.Blocker,
-			ElapsedSeconds:        status.Warmup.ElapsedSeconds,
-			CompletedTransactions: status.Warmup.CompletedTransactions,
-			RequiredTransactions:  status.Warmup.RequiredTransactions,
-			CompletionMode:        status.Warmup.CompletionMode,
-		},
-		TimingQuality: mcp.BusObservabilityTimingQuality{
-			Active:      status.TimingQuality.Active,
-			Passive:     status.TimingQuality.Passive,
-			Busy:        status.TimingQuality.Busy,
-			Periodicity: status.TimingQuality.Periodicity,
-		},
-		Degraded: mcp.BusObservabilityDegraded{
-			Active:  status.Degraded.Active,
-			Reasons: append([]string(nil), status.Degraded.Reasons...),
-		},
-		BusAdmission: admission,
-		Startup:      startup,
-		FeatureFlags: mcp.ObserveFirstFeatureFlagState{
-			ObserveFirstEnabled:      status.FeatureFlags.ObserveFirstEnabled,
-			PassiveStateDirectApply:  status.FeatureFlags.PassiveStateDirectApply,
-			PassiveConfigDirectApply: status.FeatureFlags.PassiveConfigDirectApply,
-			ExternalWritePolicy:      status.FeatureFlags.ExternalWritePolicy,
-			LastUpdatedAt:            cloneTimePtr(status.FeatureFlags.LastUpdatedAt),
-			Normalizations:           append([]string(nil), status.FeatureFlags.Normalizations...),
-		},
-	}
-}
-
-func graphQLAdmissionSourceSelectionToMCP(selection *graphql.BusAdmissionSourceSelection) *mcp.BusAdmissionSourceSelection {
-	if selection == nil {
-		return nil
-	}
-	out := &mcp.BusAdmissionSourceSelection{
-		State:                   selection.State,
-		Mode:                    selection.Mode,
-		Outcome:                 selection.Outcome,
-		Reason:                  selection.Reason,
-		SelectedSource:          cloneUint8Ptr(selection.SelectedSource),
-		FailedSource:            cloneUint8Ptr(selection.FailedSource),
-		CompanionTarget:         cloneUint8Ptr(selection.CompanionTarget),
-		Retryable:               selection.Retryable,
-		NextAction:              selection.NextAction,
-		LastSuccessfulSource:    cloneUint8Ptr(selection.LastSuccessfulSource),
-		AutomaticRetryScheduled: selection.AutomaticRetryScheduled,
-	}
-	if selection.ActiveProbe != nil {
-		out.ActiveProbe = &mcp.BusAdmissionActiveProbe{
-			Target: cloneUint8Ptr(selection.ActiveProbe.Target),
-			Opcode: selection.ActiveProbe.Opcode,
-			Status: selection.ActiveProbe.Status,
-		}
-	}
-	if len(selection.RejectedCandidates) > 0 {
-		out.RejectedCandidates = make([]mcp.BusAdmissionRejectedCandidate, 0, len(selection.RejectedCandidates))
-		for _, candidate := range selection.RejectedCandidates {
-			out.RejectedCandidates = append(out.RejectedCandidates, mcp.BusAdmissionRejectedCandidate{
-				Source:             candidate.Source,
-				Reason:             candidate.Reason,
-				OccupancyState:     candidate.OccupancyState,
-				EvidenceProvenance: candidate.EvidenceProvenance,
-			})
-		}
-	}
-	return out
-}
-
-func parseGraphQLTime(t *testing.T, value string) time.Time {
-	t.Helper()
-	if value == "" {
-		return time.Time{}
-	}
-	parsed, err := time.Parse(time.RFC3339Nano, value)
-	if err != nil {
-		t.Fatalf("time.Parse(%q): %v", value, err)
-	}
-	return parsed
-}
-
 // observedTransaction is one completed transaction that a test hands to the
 // synthetic bus or writes to a synthetic connection.
 type observedTransaction struct {
@@ -592,12 +355,4 @@ func testPassiveTransactionEvent(observedAt time.Time, source, target, primary, 
 	event.Timing.RequestStart = observedAt.Add(-50 * time.Millisecond)
 	event.Timing.Terminal = observedAt
 	return event
-}
-
-func cloneUint8Ptr(value *uint8) *uint8 {
-	if value == nil {
-		return nil
-	}
-	copyValue := *value
-	return &copyValue
 }

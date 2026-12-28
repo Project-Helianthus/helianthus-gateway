@@ -42,3 +42,21 @@ func (s DriverStatus) Recovery() (RecoveryView, bool) {
 		FailureCause:  sanitizeFailureCause(s.LastFailureCause),
 	}, true
 }
+
+// FailureView is the cause of a failed driver as the MCP runtime tools and the
+// Portal runtime view publish it: the closed class of the last failure and its
+// display text, bounded to MaxFailureCauseChars and free of addresses.
+type FailureView struct {
+	FailureClass drivermanager.FailureClass
+	FailureCause string
+}
+
+// Failure reports the entry's failure view, and whether it has one. A view
+// exists only while the entry is in FAILED and its owner named the class of the
+// last failure; an entry without that detail has none.
+func (s DriverStatus) Failure() (FailureView, bool) {
+	if s.ObservedState != drivermanager.ObservedFailed || !s.LastFailureClass.Valid() {
+		return FailureView{}, false
+	}
+	return FailureView{FailureClass: s.LastFailureClass, FailureCause: sanitizeFailureCause(s.LastFailureCause)}, true
+}

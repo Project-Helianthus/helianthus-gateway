@@ -239,7 +239,7 @@ func TestPortalRecordNotLoadedShowsConfigInvalid(t *testing.T) {
 		}
 	})
 	env := newRCtlEnv(t)
-	sidecars := prepareManagedSidecars(ctx, cfg, newTestSemanticHub(t), env.guid, nil, portalRuntime)
+	sidecars := prepareManagedSidecars(ctx, cfg, newTestSemanticHub(t), env.guid, portalRuntime)
 	i := slices.IndexFunc(sidecars.hostInstances, func(instance gatewayHostInstance) bool { return instance.statusID == heatingStatusID })
 	if i < 0 || sidecars.hostInstances[i].Enabled {
 		t.Fatalf("want a disabled host declaration, got %+v", sidecars.hostInstances)

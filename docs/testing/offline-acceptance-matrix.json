@@ -212,14 +212,14 @@
           "issue": null
         },
         "semantic_mcp": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHeatingReads",
           "reason": null,
           "issue": null
         },
         "graphql": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHeatingReads",
           "reason": null,
           "issue": null
         },
@@ -268,14 +268,14 @@
           "issue": null
         },
         "semantic_mcp": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHeatingReads",
           "reason": null,
           "issue": null
         },
         "graphql": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHeatingReads",
           "reason": null,
           "issue": null
         },
@@ -430,20 +430,20 @@
       },
       "huawei_smartlogger": {
         "native_mcp": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPlantLoggerReads",
           "reason": null,
           "issue": null
         },
         "semantic_mcp": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPlantLoggerReads",
           "reason": null,
           "issue": null
         },
         "graphql": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPlantLoggerReads",
           "reason": null,
           "issue": null
         },
@@ -598,20 +598,20 @@
       },
       "growatt_inverter_rtu": {
         "native_mcp": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedInverterRegisterReads",
           "reason": null,
           "issue": null
         },
         "semantic_mcp": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedInverterRegisterReads",
           "reason": null,
           "issue": null
         },
         "graphql": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedInverterRegisterReads",
           "reason": null,
           "issue": null
         },
@@ -654,14 +654,14 @@
       },
       "growatt_bms_rs485": {
         "native_mcp": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatterySerialReads",
           "reason": null,
           "issue": null
         },
         "semantic_mcp": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatterySerialReads",
           "reason": null,
           "issue": null
         },
@@ -710,20 +710,20 @@
       },
       "growatt_bms_can": {
         "native_mcp": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryModulesReads",
           "reason": null,
           "issue": null
         },
         "semantic_mcp": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryModulesReads",
           "reason": null,
           "issue": null
         },
         "graphql": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryModulesReads",
           "reason": null,
           "issue": null
         },
@@ -766,20 +766,20 @@
       },
       "growatt_bms_pcs_can": {
         "native_mcp": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPowerConversionReads",
           "reason": null,
           "issue": null
         },
         "semantic_mcp": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPowerConversionReads",
           "reason": null,
           "issue": null
         },
         "graphql": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPowerConversionReads",
           "reason": null,
           "issue": null
         },
@@ -822,20 +822,20 @@
       },
       "growatt_bms_link_can": {
         "native_mcp": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryLinkReads",
           "reason": null,
           "issue": null
         },
         "semantic_mcp": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryLinkReads",
           "reason": null,
           "issue": null
         },
         "graphql": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryLinkReads",
           "reason": null,
           "issue": null
         },
@@ -878,14 +878,14 @@
       },
       "tesla_wall_connector": {
         "native_mcp": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedWallConnectorReads",
           "reason": null,
           "issue": null
         },
         "semantic_mcp": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedWallConnectorReads",
           "reason": null,
           "issue": null
         },
@@ -990,20 +990,20 @@
       },
       "gree_vrf_can": {
         "native_mcp": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedVariableRefrigerantZoneReads",
           "reason": null,
           "issue": null
         },
         "semantic_mcp": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedVariableRefrigerantZoneReads",
           "reason": null,
           "issue": null
         },
         "graphql": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedVariableRefrigerantZoneReads",
           "reason": null,
           "issue": null
         },
@@ -1536,32 +1536,32 @@
           "issue": null
         },
         "degraded": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHeatingLifecycle",
           "reason": null,
           "issue": null
         },
         "reset": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHeatingLifecycle",
           "reason": null,
           "issue": null
         },
         "partial_failure": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHeatingLifecycle",
           "reason": null,
           "issue": null
         },
         "stale_generation": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHeatingLifecycle",
           "reason": null,
           "issue": null
         },
         "identity_conflict": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHeatingLifecycle",
           "reason": null,
           "issue": null
         },
@@ -1572,8 +1572,8 @@
           "issue": null
         },
         "cleanup": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHeatingLifecycle",
           "reason": null,
           "issue": null
         }
@@ -1586,32 +1586,32 @@
           "issue": null
         },
         "degraded": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHeatingLifecycle",
           "reason": null,
           "issue": null
         },
         "reset": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHeatingLifecycle",
           "reason": null,
           "issue": null
         },
         "partial_failure": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHeatingLifecycle",
           "reason": null,
           "issue": null
         },
         "stale_generation": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHeatingLifecycle",
           "reason": null,
           "issue": null
         },
         "identity_conflict": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHeatingLifecycle",
           "reason": null,
           "issue": null
         },
@@ -1622,8 +1622,8 @@
           "issue": null
         },
         "cleanup": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHeatingLifecycle",
           "reason": null,
           "issue": null
         }
@@ -1730,38 +1730,38 @@
       },
       "huawei_smartlogger": {
         "normal": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPlantLoggerReads",
           "reason": null,
           "issue": null
         },
         "degraded": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPlantLoggerReads",
           "reason": null,
           "issue": null
         },
         "reset": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPlantLoggerLifecycle",
           "reason": null,
           "issue": null
         },
         "partial_failure": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPlantLoggerLifecycle",
           "reason": null,
           "issue": null
         },
         "stale_generation": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPlantLoggerLifecycle",
           "reason": null,
           "issue": null
         },
         "identity_conflict": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPlantLoggerReads",
           "reason": null,
           "issue": null
         },
@@ -1772,8 +1772,8 @@
           "issue": null
         },
         "cleanup": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPlantLoggerLifecycle",
           "reason": null,
           "issue": null
         }
@@ -1880,38 +1880,38 @@
       },
       "growatt_inverter_rtu": {
         "normal": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedInverterRegisterLifecycle",
           "reason": null,
           "issue": null
         },
         "degraded": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedInverterRegisterLifecycle",
           "reason": null,
           "issue": null
         },
         "reset": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedInverterRegisterLifecycle",
           "reason": null,
           "issue": null
         },
         "partial_failure": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedInverterRegisterLifecycle",
           "reason": null,
           "issue": null
         },
         "stale_generation": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedInverterRegisterLifecycle",
           "reason": null,
           "issue": null
         },
         "identity_conflict": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedInverterRegisterLifecycle",
           "reason": null,
           "issue": null
         },
@@ -1922,8 +1922,8 @@
           "issue": null
         },
         "cleanup": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedInverterRegisterLifecycle",
           "reason": null,
           "issue": null
         }
@@ -1936,32 +1936,32 @@
           "issue": null
         },
         "degraded": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatterySerialLifecycle",
           "reason": null,
           "issue": null
         },
         "reset": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatterySerialLifecycle",
           "reason": null,
           "issue": null
         },
         "partial_failure": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatterySerialLifecycle",
           "reason": null,
           "issue": null
         },
         "stale_generation": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatterySerialLifecycle",
           "reason": null,
           "issue": null
         },
         "identity_conflict": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatterySerialLifecycle",
           "reason": null,
           "issue": null
         },
@@ -1972,46 +1972,46 @@
           "issue": null
         },
         "cleanup": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatterySerialLifecycle",
           "reason": null,
           "issue": null
         }
       },
       "growatt_bms_can": {
         "normal": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryModulesReads",
           "reason": null,
           "issue": null
         },
         "degraded": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryModulesLifecycle",
           "reason": null,
           "issue": null
         },
         "reset": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryModulesLifecycle",
           "reason": null,
           "issue": null
         },
         "partial_failure": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryModulesLifecycle",
           "reason": null,
           "issue": null
         },
         "stale_generation": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryModulesLifecycle",
           "reason": null,
           "issue": null
         },
         "identity_conflict": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryModulesLifecycle",
           "reason": null,
           "issue": null
         },
@@ -2022,46 +2022,46 @@
           "issue": null
         },
         "cleanup": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryModulesLifecycle",
           "reason": null,
           "issue": null
         }
       },
       "growatt_bms_pcs_can": {
         "normal": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPowerConversionLifecycle",
           "reason": null,
           "issue": null
         },
         "degraded": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPowerConversionLifecycle",
           "reason": null,
           "issue": null
         },
         "reset": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPowerConversionLifecycle",
           "reason": null,
           "issue": null
         },
         "partial_failure": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPowerConversionLifecycle",
           "reason": null,
           "issue": null
         },
         "stale_generation": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPowerConversionLifecycle",
           "reason": null,
           "issue": null
         },
         "identity_conflict": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPowerConversionLifecycle",
           "reason": null,
           "issue": null
         },
@@ -2072,46 +2072,46 @@
           "issue": null
         },
         "cleanup": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPowerConversionLifecycle",
           "reason": null,
           "issue": null
         }
       },
       "growatt_bms_link_can": {
         "normal": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryLinkLifecycle",
           "reason": null,
           "issue": null
         },
         "degraded": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryLinkLifecycle",
           "reason": null,
           "issue": null
         },
         "reset": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryLinkLifecycle",
           "reason": null,
           "issue": null
         },
         "partial_failure": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryLinkLifecycle",
           "reason": null,
           "issue": null
         },
         "stale_generation": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryLinkLifecycle",
           "reason": null,
           "issue": null
         },
         "identity_conflict": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryLinkLifecycle",
           "reason": null,
           "issue": null
         },
@@ -2122,8 +2122,8 @@
           "issue": null
         },
         "cleanup": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryLinkLifecycle",
           "reason": null,
           "issue": null
         }
@@ -2136,32 +2136,32 @@
           "issue": null
         },
         "degraded": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedWallConnectorLifecycle",
           "reason": null,
           "issue": null
         },
         "reset": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedWallConnectorLifecycle",
           "reason": null,
           "issue": null
         },
         "partial_failure": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedWallConnectorLifecycle",
           "reason": null,
           "issue": null
         },
         "stale_generation": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedWallConnectorLifecycle",
           "reason": null,
           "issue": null
         },
         "identity_conflict": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedWallConnectorLifecycle",
           "reason": null,
           "issue": null
         },
@@ -2172,8 +2172,8 @@
           "issue": null
         },
         "cleanup": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedWallConnectorLifecycle",
           "reason": null,
           "issue": null
         }
@@ -2230,38 +2230,38 @@
       },
       "gree_vrf_can": {
         "normal": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedVariableRefrigerantZoneReads",
           "reason": null,
           "issue": null
         },
         "degraded": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedVariableRefrigerantZoneLifecycle",
           "reason": null,
           "issue": null
         },
         "reset": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedVariableRefrigerantZoneLifecycle",
           "reason": null,
           "issue": null
         },
         "partial_failure": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedVariableRefrigerantZoneLifecycle",
           "reason": null,
           "issue": null
         },
         "stale_generation": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedVariableRefrigerantZoneLifecycle",
           "reason": null,
           "issue": null
         },
         "identity_conflict": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedVariableRefrigerantZoneLifecycle",
           "reason": null,
           "issue": null
         },
@@ -2272,8 +2272,8 @@
           "issue": null
         },
         "cleanup": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedVariableRefrigerantZoneLifecycle",
           "reason": null,
           "issue": null
         }

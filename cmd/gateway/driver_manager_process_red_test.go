@@ -15,7 +15,6 @@ import (
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/mdns"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/graph"
 )
@@ -116,7 +115,7 @@ func TestIssue851RunKeepsHTTPShellAliveWhenEBusConstructionFails(t *testing.T) {
 	var surfaceErr error
 	endpoint := newScriptedEndpoint(t, false)
 	endpoint.rejectInit.Store(true)
-	startHTTPServerFn = func(_ context.Context, _ ebusgateway.Config, _ *graphql.Builder, _ *graphql.BroadcastHub, _ graphql.SemanticProvider, _ mcp.ScheduleWriter, _ mcp.ConfigWriter, _ *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
+	startHTTPServerFn = func(_ context.Context, _ ebusgateway.Config, _ *graphql.Builder, _ *graphql.BroadcastHub, _ graphql.SemanticProvider, _ *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
 		waitOwnedBusRead(t, "failed adapter handshake", func() bool {
 			return endpoint.requestCount(1, scriptRequestInit) > 0
 		})
@@ -171,7 +170,7 @@ func TestIssue851HTTPShellStartsWhileEBusConstructionIsBlocked(t *testing.T) {
 	initRelease := make(chan struct{})
 	releaseInit := sync.OnceFunc(func() { close(initRelease) })
 	httpStarted := make(chan struct{}, 1)
-	startHTTPServerFn = func(context.Context, ebusgateway.Config, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
+	startHTTPServerFn = func(context.Context, ebusgateway.Config, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
 		httpStarted <- struct{}{}
 		return nil, nil, nil
 	}
@@ -236,7 +235,7 @@ func TestIssue851DelayedHealthyDriverWakesOneImmediateStartupScan(t *testing.T) 
 	initRelease := make(chan struct{})
 	releaseInit := sync.OnceFunc(func() { close(initRelease) })
 	httpStarted := make(chan struct{}, 1)
-	startHTTPServerFn = func(context.Context, ebusgateway.Config, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, mcp.ScheduleWriter, mcp.ConfigWriter, *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
+	startHTTPServerFn = func(context.Context, ebusgateway.Config, *graphql.Builder, *graphql.BroadcastHub, graphql.SemanticProvider, *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
 		httpStarted <- struct{}{}
 		return nil, nil, nil
 	}
@@ -341,15 +340,9 @@ func TestIssue851HTTPShellStartsBeforeENHSourceSelectionWarmup(t *testing.T) {
 	releaseInit := sync.OnceFunc(func() { close(initRelease) })
 	httpStarted := make(chan struct{}, 1)
 	var surfaceErr error
-	startHTTPServerFn = func(_ context.Context, _ ebusgateway.Config, builder *graphql.Builder, _ *graphql.BroadcastHub, _ graphql.SemanticProvider, schedule mcp.ScheduleWriter, config mcp.ConfigWriter, _ *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
-		if builder == nil || schedule == nil || config == nil {
+	startHTTPServerFn = func(_ context.Context, _ ebusgateway.Config, builder *graphql.Builder, _ *graphql.BroadcastHub, _ graphql.SemanticProvider, _ *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
+		if builder == nil {
 			surfaceErr = errors.New("early HTTP shell received nil runtime binding")
-		} else if _, admitted := builder.AdmittedMutationSource(); admitted {
-			surfaceErr = errors.New("early HTTP shell exposed an admitted write source")
-		} else if result, err := schedule.SetZoneTimeProgram(context.Background(), 0, 0, nil); err != nil || result.Success || result.Error != semanticWriterSourceNotAdmittedError {
-			surfaceErr = errors.New("early HTTP schedule binding did not fail closed")
-		} else if result := config.SetSystemConfig(context.Background(), "field", "value"); result.Success || result.Error != semanticWriterSourceNotAdmittedError {
-			surfaceErr = errors.New("early HTTP config binding did not fail closed")
 		}
 		httpStarted <- struct{}{}
 		return nil, nil, nil
@@ -430,17 +423,14 @@ func TestIssue851RunCanonicalizesURIOverrideForAllRuntimePolicies(t *testing.T) 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			type runtimeObservation struct {
-				cfg      ebusgateway.Config
-				admitted bool
-				source   byte
+				cfg ebusgateway.Config
 			}
 			httpObserved := make(chan runtimeObservation, 1)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 
-			startHTTPServerFn = func(_ context.Context, cfg ebusgateway.Config, builder *graphql.Builder, _ *graphql.BroadcastHub, _ graphql.SemanticProvider, _ mcp.ScheduleWriter, _ mcp.ConfigWriter, _ *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
-				source, admitted := builder.AdmittedMutationSource()
-				httpObserved <- runtimeObservation{cfg: cfg, admitted: admitted, source: source}
+			startHTTPServerFn = func(_ context.Context, cfg ebusgateway.Config, _ *graphql.Builder, _ *graphql.BroadcastHub, _ graphql.SemanticProvider, _ *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
+				httpObserved <- runtimeObservation{cfg: cfg}
 				return nil, nil, nil
 			}
 
@@ -495,9 +485,6 @@ func TestIssue851RunCanonicalizesURIOverrideForAllRuntimePolicies(t *testing.T) 
 				t.Fatalf("owner transport document = %+v", instanceTransport)
 			}
 			cancel()
-			if httpResult.admitted || httpResult.source != 0 {
-				t.Fatalf("early HTTP admitted source = 0x%02X admitted=%v, want fail-closed 0x00/false", httpResult.source, httpResult.admitted)
-			}
 			exited, err := process.exitedWithin(3 * time.Second)
 			if !exited {
 				t.Fatal("run() did not stop after discovery observation")

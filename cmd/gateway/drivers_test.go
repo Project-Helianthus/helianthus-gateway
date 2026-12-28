@@ -28,7 +28,6 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
@@ -193,7 +192,7 @@ func TestDriversHostPlanRefusalsAndUnmatched(t *testing.T) {
 	refused := readHostDeclarations(t, "refused.json")
 	_, fs := parseGatewayFlagSet(t, "-host-instances="+string(refused))
 	declarations := declaredHostInstances(fs)
-	reasons := []string{"persistent current", "configuration object", "belongs to the transport operand", "select one configured"}
+	reasons := []string{"configuration object", "belongs to the transport operand", "select one configured"}
 	if len(declarations) != len(reasons) {
 		t.Fatalf("got %d declared refusals, want %d", len(declarations), len(reasons))
 	}
@@ -336,7 +335,7 @@ func composeHostDeclarations(t *testing.T, input string, args ...string) *manage
 	previous := flag.CommandLine
 	flag.CommandLine = fs
 	t.Cleanup(func() { flag.CommandLine = previous })
-	return prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), "", nil, nil)
+	return prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), "", nil)
 }
 
 func assertHostConfigurationRefusal(t *testing.T, sidecars *managedSidecars, kind, instance string) {
@@ -566,7 +565,7 @@ func TestDriversPlanDocumentedDeclaration(t *testing.T) {
 	flag.CommandLine = fs
 	t.Cleanup(func() { flag.CommandLine = previous })
 	ctx := context.Background()
-	sidecars := prepareManagedSidecars(ctx, cfg, newTestSemanticHub(t), "", nil, nil)
+	sidecars := prepareManagedSidecars(ctx, cfg, newTestSemanticHub(t), "", nil)
 	host, err := openGatewayHost(ctx, t.TempDir()+"/state.json", sidecars.hostInstances, gatewayDriverFactories()...)
 	if err != nil {
 		t.Fatal(err)
@@ -707,7 +706,7 @@ func TestDriversDeclaredRefusalsKeepValidSibling(t *testing.T) {
 	ctx := context.Background()
 	env := newRCtlEnv(t)
 	hub := newTestSemanticHub(t)
-	sidecars := prepareManagedSidecars(ctx, cfg, hub, env.guid, nil, nil)
+	sidecars := prepareManagedSidecars(ctx, cfg, hub, env.guid, nil)
 	if !slices.ContainsFunc(sidecars.hostInstances, func(instance gatewayHostInstance) bool {
 		return instance.Kind == known.Kind && instance.Instance == known.Instance && string(instance.Transport) == `{"interface":"test-a"}`
 	}) {
@@ -929,7 +928,7 @@ func TestDriversConfigurationRefusals(t *testing.T) {
 			cfg := useGatewayFlags(t, combinedFieldbusFlags(t, map[string]map[string]string{tc.document: tc.overrides})...)
 			id := fieldbusStatusIDs()[tc.family]
 			hub := newTestSemanticHub(t)
-			sidecars := prepareManagedSidecars(ctx, cfg, hub, env.guid, nil, nil)
+			sidecars := prepareManagedSidecars(ctx, cfg, hub, env.guid, nil)
 			entry := (&managedSidecarBindings{sidecars: sidecars}).entry(id)
 			if entry == nil || entry.runtime != nil {
 				t.Fatalf("refused family %s has missing status entry or a constructed runtime", id)
@@ -1106,7 +1105,7 @@ func testDriversConnectedEnergy(t *testing.T, register bool) {
 	const channel = `{ dhw ` + series + ` climate ` + series + ` }`
 	const fields = `{ gas ` + channel + ` electric ` + channel + ` solar ` + channel + ` }`
 	const view = "ebusreg_view_ebusreg_query"
-	queryEnergy := func(t *testing.T) *mcp.EnergyTotals {
+	queryEnergy := func(t *testing.T) *connectedEnergyTotals {
 		t.Helper()
 		body, err := json.Marshal(map[string]string{"query": `{ ` + view + `(instance:"primary") { energy_totals ` + fields + ` } }`})
 		if err != nil {
@@ -1118,7 +1117,7 @@ func testDriversConnectedEnergy(t *testing.T, register bool) {
 		handler.ServeHTTP(res, req)
 		var result struct {
 			Data map[string]struct {
-				Totals *mcp.EnergyTotals `json:"energy_totals"`
+				Totals *connectedEnergyTotals `json:"energy_totals"`
 			}
 			Errors []json.RawMessage
 		}
@@ -1127,7 +1126,7 @@ func testDriversConnectedEnergy(t *testing.T, register bool) {
 		}
 		return result.Data[view].Totals
 	}
-	readEnergy := func(t *testing.T) mcp.EnergySeries {
+	readEnergy := func(t *testing.T) connectedEnergySeries {
 		t.Helper()
 		totals := queryEnergy(t)
 		if totals == nil {
@@ -1151,10 +1150,12 @@ func testDriversConnectedEnergy(t *testing.T, register bool) {
 			}
 			t.Logf("shared register values: lifetime %g kWh, current month %g kWh", climate.Yearly[1], climate.Monthly[1])
 		})
-		t.Run("MCP", func(t *testing.T) { testConnectedEnergyMCP(t, server.Handler(), semantic.Provider(), now(), 0) })
+		t.Run("MCP", func(t *testing.T) {
+			testConnectedEnergyMCP(t, server.Handler(), semantic.Provider(), now(), 0, queryEnergy)
+		})
 		return
 	}
-	checkBroadcast := func(t *testing.T, climate mcp.EnergySeries) {
+	checkBroadcast := func(t *testing.T, climate connectedEnergySeries) {
 		t.Helper()
 		if climate.Today != 12.5 || climate.TodayMeta.Provenance != "broadcast" ||
 			climate.TodayMeta.AgeSeconds <= 0 || climate.TodayMeta.LastObservedUTC == "" {
@@ -1169,7 +1170,9 @@ func testDriversConnectedEnergy(t *testing.T, register bool) {
 			})
 		}
 	})
-	t.Run("MCP", func(t *testing.T) { testConnectedEnergyMCP(t, server.Handler(), semantic.Provider(), now(), 12.5) })
+	t.Run("MCP", func(t *testing.T) {
+		testConnectedEnergyMCP(t, server.Handler(), semantic.Provider(), now(), 12.5, queryEnergy)
+	})
 	semantic.Provider().SetEnergyClock(now)
 	t.Run("GraphQL/unavailable", func(t *testing.T) {
 		// Losing the owner's passive connection withdraws its view. The host's
@@ -1178,49 +1181,36 @@ func testDriversConnectedEnergy(t *testing.T, register bool) {
 		awaitConnectedCondition(t, ctx, "withdrawn energy view", func() bool {
 			return queryEnergy(t) == nil
 		})
-		checkBroadcast(t, newMCPSemanticProvider(semantic.Provider()).EnergyTotals().Gas.Climate)
+		held := semantic.Provider().EnergyTotals().Gas.Climate
+		checkBroadcast(t, connectedEnergySeries{Today: held.Today, TodayMeta: connectedEnergyMeta{
+			AgeSeconds: float64(held.TodayMeta.AgeSeconds), LastObservedUTC: held.TodayMeta.LastObservedUTC, Provenance: string(held.TodayMeta.Provenance),
+		}})
 	})
 }
 
-func testConnectedEnergyMCP(t *testing.T, handler http.Handler, provider *graphql.LiveSemanticProvider, reference time.Time, today float64) {
+// testConnectedEnergyMCP reads the energy record through driver_member_get and
+// compares it with the record of the view at the same read instant.
+func testConnectedEnergyMCP(t *testing.T, handler http.Handler, provider *graphql.LiveSemanticProvider, reference time.Time, today float64,
+	view func(*testing.T) *connectedEnergyTotals) {
 	t.Helper()
 	provider.SetEnergyClock(func() time.Time { return reference })
-	call := func(tool, args string) rctlToolResult {
-		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(rctlRPCBody("tools/call", rctlCallParams(tool, args))))
-		req = req.WithContext(graphql.WithEnergyReadReference(req.Context(), reference))
-		req.Header.Set("Content-Type", "application/json")
-		res := httptest.NewRecorder()
-		handler.ServeHTTP(res, req)
-		result, rpcErr := rctlDecodeRPC(t, res.Body.Bytes())
-		if rpcErr != nil {
-			t.Fatalf("%s: %+v", tool, rpcErr)
-		}
-		return rctlDecodeTool(t, result)
-	}
-	var namespaces struct {
-		Root driver.NodeID `json:"root"`
-	}
-	list := call("driver_namespaces_list", "{}")
-	if list.isError {
-		t.Fatalf("driver_namespaces_list: %s %s", list.code, list.message)
-	}
-	if err := json.Unmarshal(list.data, &namespaces); err != nil {
-		t.Fatal(err)
-	}
-	instance, err := tree.ParseNodePath("/" + string(namespaces.Root))
-	if err != nil {
-		t.Fatal(err)
-	}
-	instance.Driver, instance.Instance = heatingRef.Driver, heatingRef.Instance
-	key := driver.MemberKey{Namespace: heatingKind, Instance: heatingRef.Instance, Node: driver.NodeID(strings.TrimPrefix(instance.String(), "/")), Local: "query.energy_totals"}
+	key := driverRootMember(t, handler, "query.energy_totals")
 	readMember := func(key driver.MemberKey) rctlToolResult {
 		t.Helper()
 		args, err := json.Marshal(map[string]driver.MemberKey{"key": key})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return call("driver_member_get", string(args))
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(rctlRPCBody("tools/call", rctlCallParams("driver_member_get", string(args)))))
+		req = req.WithContext(graphql.WithEnergyReadReference(req.Context(), reference))
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		result, rpcErr := rctlDecodeRPC(t, res.Body.Bytes())
+		if rpcErr != nil {
+			t.Fatalf("driver_member_get: %+v", rpcErr)
+		}
+		return rctlDecodeTool(t, result)
 	}
 	var member struct {
 		Descriptor tree.Descriptor `json:"descriptor"`
@@ -1238,38 +1228,32 @@ func testConnectedEnergyMCP(t *testing.T, handler http.Handler, provider *graphq
 		member.Descriptor.Local != string(key.Local) || member.Value.Ref != member.Descriptor.Ref {
 		t.Fatalf("driver member identity: %+v", member)
 	}
-	legacy, present := controllerlessMCPEnergy(t, provider)
-	if !present {
-		t.Fatal("typed MCP energy is missing")
+	served := view(t)
+	if served == nil {
+		t.Fatal("the view has no energy totals")
 	}
-	raw, err := json.Marshal(legacy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var typed, namespaced mcp.EnergyTotals
-	if err := json.Unmarshal(raw, &typed); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(member.Value.Encoded, &namespaced); err != nil {
-		t.Fatal(err)
-	}
-	for _, totals := range []*mcp.EnergyTotals{&typed, &namespaced} {
-		for _, channel := range []*mcp.EnergyChannel{&totals.Gas, &totals.Electric, &totals.Solar} {
-			for _, series := range []*mcp.EnergySeries{&channel.DHW, &channel.Climate} {
-				// The typed tool can omit an empty list that the view emits as [].
+	namespaced := driverDocument[*connectedEnergyTotals](t, member.Value.Encoded)
+	for _, totals := range []*connectedEnergyTotals{served, namespaced} {
+		for _, channel := range []*connectedEnergyChannel{&totals.Gas, &totals.Electric, &totals.Solar} {
+			for _, series := range []*connectedEnergySeries{&channel.DHW, &channel.Climate} {
+				// The member can omit an empty list that the view emits as [].
 				if len(series.Monthly) == 0 {
-					series.Monthly = nil
+					series.Monthly, series.MonthlyMeta = nil, nil
 				}
 				if len(series.Yearly) == 0 {
-					series.Yearly = nil
+					series.Yearly, series.YearlyMeta = nil, nil
 				}
 			}
 		}
 	}
-	if typed.Gas.Climate.Today != today || !reflect.DeepEqual(typed, namespaced) {
-		t.Fatalf("typed %s, namespaced %s", raw, member.Value.Encoded)
+	if namespaced.Gas.Climate.Today != today || !reflect.DeepEqual(served, namespaced) {
+		t.Fatalf("view %+v, namespaced %s", served, member.Value.Encoded)
 	}
-	otherNode, err := instance.Child("unknown")
+	node, err := tree.ParseNodePath("/" + string(key.Node))
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherNode, err := node.Child("unknown")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1288,7 +1272,36 @@ func testConnectedEnergyMCP(t *testing.T, handler http.Handler, provider *graphq
 			t.Errorf("driver_member_get accepted a changed %s: %s", invalid.field, receipt.data)
 		}
 	}
-	t.Logf("MCP typed and driver energy records agree at one read instant for %s", key.Local)
+	t.Logf("view and driver energy records agree at one read instant for %s", key.Local)
+}
+
+// The energy record as the view and the driver member spell it.
+type connectedEnergyMeta struct {
+	AgeSeconds      float64 `json:"age_seconds"`
+	LastObservedUTC string  `json:"last_observed_utc"`
+	FreshnessState  string  `json:"freshness_state"`
+	Provenance      string  `json:"provenance"`
+	Stale           bool    `json:"stale"`
+}
+
+type connectedEnergySeries struct {
+	Today       float64               `json:"today"`
+	Yearly      []float64             `json:"yearly"`
+	Monthly     []float64             `json:"monthly"`
+	TodayMeta   connectedEnergyMeta   `json:"today_meta"`
+	YearlyMeta  []connectedEnergyMeta `json:"yearly_meta"`
+	MonthlyMeta []connectedEnergyMeta `json:"monthly_meta"`
+}
+
+type connectedEnergyChannel struct {
+	DHW     connectedEnergySeries `json:"dhw"`
+	Climate connectedEnergySeries `json:"climate"`
+}
+
+type connectedEnergyTotals struct {
+	Gas      connectedEnergyChannel `json:"gas"`
+	Electric connectedEnergyChannel `json:"electric"`
+	Solar    connectedEnergyChannel `json:"solar"`
 }
 
 const (

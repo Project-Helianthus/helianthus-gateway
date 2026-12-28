@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -453,7 +454,7 @@ func TestM28CorruptStoreKeepsShellAndWithholdsRecordControlledDrivers(t *testing
 			cfg := useGatewayFlags(t, familyFlagArgs(t, "v104")...)
 			cfg.PortalConfigRoot = root
 			portalRuntime := openGatewayPortalConfigRuntime(cfg)
-			sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), env.guid, nil, portalRuntime)
+			sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), env.guid, portalRuntime)
 			_ = portalRuntime.Close()
 			instances, refused := configuredFieldbusInstances(declaredFieldbusInstances(flag.CommandLine))
 			if len(instances) != 1 || len(refused) != 0 {
@@ -520,6 +521,23 @@ func TestM28CorruptStoreKeepsShellAndWithholdsRecordControlledDrivers(t *testing
 			rows := map[runtimecontrol.DriverID]m28Row{}
 			for _, id := range portalConfigDriverIDs {
 				rows[id] = m28Row{nil, false, "error", tc.code}
+			}
+			// The host-only instance is outside the record. Where its interface
+			// gives a failure cause, it also has one read-only diagnostic row.
+			// Whether it does depends on the platform and on the retry step.
+			diagnostics := 0
+			view.State.Drivers = slices.DeleteFunc(view.State.Drivers, func(row portal.ConfigDriverState) bool {
+				if row.DriverID != string(instance.statusID) {
+					return false
+				}
+				diagnostics++
+				if row.Desired != nil || row.Effective || (row.Recovery == nil && row.Failure == nil) {
+					t.Fatalf("host-only diagnostic row %+v; want read-only with a failure cause", row)
+				}
+				return true
+			})
+			if diagnostics > 1 {
+				t.Fatalf("host-only diagnostic rows = %d, want at most one", diagnostics)
 			}
 			m28RequireRows(t, view, rows)
 
@@ -751,7 +769,7 @@ func TestM28PortalDriverSetMatchesManagedComposition(t *testing.T) {
 		if enabled {
 			usePeerFlags(t, peerOnLoopback(t, peerDir(t))...)
 		}
-		sidecars := prepareManagedSidecars(context.Background(), cfg, nil, rctlGUID, nil, nil)
+		sidecars := prepareManagedSidecars(context.Background(), cfg, nil, rctlGUID, nil)
 		composed := []runtimecontrol.DriverID{primaryHeatingDriverID}
 		if !portalConfigHostEnabled(cfg, primaryHeatingDriverID) {
 			t.Fatal("ebus.primary seed must follow its always-enabled descriptor")
@@ -962,7 +980,7 @@ func TestM28RegistrationRefusalKeepsPortalWithholdMarker(t *testing.T) {
 	cfg.PortalConfigRoot = root
 	portalConfig := openGatewayPortalConfigRuntime(cfg)
 	defer func() { _ = portalConfig.Close() }()
-	sidecars := prepareManagedSidecars(context.Background(), cfg, nil, rctlGUID, nil, portalConfig)
+	sidecars := prepareManagedSidecars(context.Background(), cfg, nil, rctlGUID, portalConfig)
 	withheld := sidecars.portalWithheld()
 	if _, ok := withheld[managedGrowattID]; !ok {
 		t.Fatalf("withheld %v; want the refused Growatt registration to keep the Portal marker", withheld)

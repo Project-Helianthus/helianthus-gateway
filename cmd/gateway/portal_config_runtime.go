@@ -8,9 +8,11 @@ import (
 	"errors"
 	"io/fs"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -55,6 +57,8 @@ type gatewayPortalConfigRuntime struct {
 	selected map[runtimecontrol.DriverID]bool
 	// savedOutput is the output selection of the loaded record.
 	savedOutput bool
+	// adapterAddressUnset reports that no adapter address is set.
+	adapterAddressUnset bool
 
 	primaryInstance *driverInstanceView
 	// peerInstance reads the peer instance, which the host owns.
@@ -84,7 +88,7 @@ func openGatewayPortalConfigRuntime(cfg ebusgateway.Config) *gatewayPortalConfig
 	for _, id := range portalConfigDriverIDs {
 		seed = append(seed, portalconfig.Driver{ID: string(id), Enabled: portalConfigHostEnabled(cfg, id)})
 	}
-	runtime := &gatewayPortalConfigRuntime{applied: map[runtimecontrol.DriverID]portalConfigApplication{}}
+	runtime := &gatewayPortalConfigRuntime{applied: map[runtimecontrol.DriverID]portalConfigApplication{}, adapterAddressUnset: cfg.HeatingAdapterUnset}
 	runtime.store, runtime.loadErr = openGatewayPortalConfigDrivers(cfg, seed)
 	if runtime.loadErr == nil {
 		record, err := runtime.store.Read()
@@ -342,10 +346,37 @@ func (r *gatewayPortalConfigRuntime) callbacks(cfg ebusgateway.Config, control *
 		return status, err == nil
 	}
 	callbacks.Drivers = func(_ context.Context, record *portalconfig.Record) []portal.ConfigDriverState {
-		return r.driverStates(record, readback)
+		states := r.driverStates(record, readback)
+		if r.primaryInstance != nil && r.primaryInstance.instances != nil {
+			states = r.appendHostedDiagnostics(states)
+		}
+		return states
 	}
 	r.bindProfileOutput(callbacks, readback)
 	return callbacks
+}
+
+// appendHostedDiagnostics exposes failures outside the editable record in
+// driver ID order. The primary instance already appears under its editable ID.
+func (r *gatewayPortalConfigRuntime) appendHostedDiagnostics(states []portal.ConfigDriverState) []portal.ConfigDriverState {
+	view := r.primaryInstance
+	instances := view.instances
+	for _, id := range slices.Sorted(maps.Keys(instances.refs)) {
+		ref := instances.refs[id]
+		if ref == view.ref || slices.ContainsFunc(states, func(state portal.ConfigDriverState) bool { return state.DriverID == string(id) }) {
+			continue
+		}
+		status := instances.status(id, ref, 0)
+		recovery, failure := portalConfigRecovery(status), portalConfigFailure(status)
+		if recovery == nil && failure == nil {
+			continue
+		}
+		state, reason := portalConfigReadbackStatus(status)
+		states = append(states, portal.ConfigDriverState{
+			DriverID: string(id), Status: state, Reason: reason, Recovery: recovery, Failure: failure,
+		})
+	}
+	return states
 }
 
 // driverStates reports each driver's desired selection, what startup applied
@@ -368,6 +399,7 @@ func (r *gatewayPortalConfigRuntime) driverStates(record *portalconfig.Record, r
 		}
 		if observed {
 			state.Recovery = portalConfigRecovery(status)
+			state.Failure = portalConfigFailure(status)
 		}
 		if record == nil {
 			state.Status, state.Reason = "error", r.errorCode()
@@ -375,6 +407,10 @@ func (r *gatewayPortalConfigRuntime) driverStates(record *portalconfig.Record, r
 			desired := record.Drivers[i].Enabled
 			state.Desired = &desired
 			state.Status, state.Reason = r.selectionStatus(id, desired, record.Revision != "0", status, observed)
+		}
+		// The saved selection stays as it is; no address means no start.
+		if id == primaryHeatingDriverID && r.adapterAddressUnset {
+			state.Status, state.Reason = "disabled", portalReasonAddressNotSet
 		}
 		states = append(states, state)
 	}
@@ -433,6 +469,16 @@ func portalConfigRecovery(status runtimecontrol.DriverStatus) *portal.ConfigDriv
 		LastFailureClass: string(recovery.FailureClass),
 		LastFailureCause: recovery.FailureCause,
 	}
+}
+
+// portalConfigFailure is the cause of a driver the owner reports failed, and
+// nil in every other state.
+func portalConfigFailure(status runtimecontrol.DriverStatus) *portal.ConfigDriverFailure {
+	failure, ok := status.Failure()
+	if !ok {
+		return nil
+	}
+	return &portal.ConfigDriverFailure{Class: string(failure.FailureClass), Cause: failure.FailureCause}
 }
 
 // portalConfigReadbackStatus maps the service view of a configured-enabled

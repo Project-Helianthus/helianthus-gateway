@@ -74,6 +74,32 @@ tests.
 prints the count per axis. It is run once, by hand, against the frozen candidate when the release's offline
 acceptance is closed; it is not part of the local gate.
 
+## Recorded fieldbus tests
+
+The Gree VRF and Growatt battery management, PCS and LINK family rows share the
+managed host harness in [recorded_fieldbus_test.go](../../cmd/gateway/recorded_fieldbus_test.go).
+It exercises the registered driver through its receive-only recorded input.
+[Gateway #2017](https://github.com/Project-Helianthus/helianthus-gateway/issues/2017),
+[Gateway #2024](https://github.com/Project-Helianthus/helianthus-gateway/issues/2024),
+[Gateway #2025](https://github.com/Project-Helianthus/helianthus-gateway/issues/2025),
+[Gateway #2026](https://github.com/Project-Helianthus/helianthus-gateway/issues/2026)
+
+1. Prepare the ordinary instance configuration with `prepareManagedSidecars` and
+   pass its host instances to `startRecordedFieldbusHost`. Supply a nonzero clock
+   origin and the expected interface names with an input per open. Each input has
+   a configured interface index and holds opaque records with a per-open
+   sequence and a receipt offset from the origin.
+2. Wait for the first receive, then use `deliver` to queue a record and wait for
+   the next receive. Assert the family behavior through the surface or
+   lifecycle condition the matrix cell names.
+3. For a restart, arrange a second input on the same interface. Wait for
+   cancellation and close on the original input and for the replacement to run.
+   Use `enqueue` on the retired input to release a late record at that point.
+   Drive the replacement on its own input and check the served result.
+
+`TestManagedRecordedFieldbusLifecycle` covers the harness lifecycle. Family
+surface and condition results are recorded by their respective tests.
+
 ## OutBack release scope
 
 The existing SunSpec overlay is part of the 0.7 SunSpec path. Its composed acceptance evidence is tracked
@@ -87,11 +113,6 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 
 - `growatt_bms_rs485` x `semantic_mcp` and `cleanup`: the test publishes the values of this family through an
   injected factory, so the family's own acquisition does not run.
-- `growatt_bms_can` x `normal`, `growatt_bms_pcs_can` x `normal` and `degraded`, and `growatt_bms_link_can` x
-  `normal`, `degraded`, `stale_generation` and `cleanup`: the test replaces each constructed instance with a
-  synthetic one that opens no receiver and publishes a value of its own.
-- `growatt_bms_link_can` x `identity_conflict`: the test checks the planned instances of a configuration and starts
-  no gateway.
 
 ## Generated tables
 
@@ -101,11 +122,11 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 
 | Axis | Cells | `not_run` | `pass` | `not_applicable` | `not_in_0_7` |
 |---|---|---|---|---|---|
-| `family_surface` | 135 | 108 | 9 | 0 | 18 |
+| `family_surface` | 135 | 82 | 35 | 0 | 18 |
 | `family_graph` | 75 | 65 | 0 | 0 | 10 |
-| `family_condition` | 120 | 94 | 10 | 0 | 16 |
+| `family_condition` | 120 | 28 | 76 | 0 | 16 |
 | `graph_negative` | 7 | 7 | 0 | 0 | 0 |
-| total | 337 | 274 | 19 | 0 | 44 |
+| total | 337 | 182 | 111 | 0 | 44 |
 
 ### Families
 
@@ -168,21 +189,21 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 
 | Family | `native_mcp` | `semantic_mcp` | `graphql` | `portal` | `home_assistant` | `prometheus_semantic` | `prometheus_native` | `eebus_output` | `matter_output` |
 |---|---|---|---|---|---|---|---|---|---|
-| `ebus_vaillant` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `pass` | `not_run` | `not_run` |
-| `ebus_heat_source_only` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `pass` | `not_run` | `not_run` |
+| `ebus_vaillant` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `pass` | `not_run` | `not_run` |
+| `ebus_heat_source_only` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `pass` | `not_run` | `not_run` |
 | `eebus_energy_manager` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `sunspec_inverter` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `huawei_smartlogger` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `huawei_smartlogger` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `huawei_sdongle` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `huawei_energy_manager` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` |
-| `growatt_inverter_rtu` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `growatt_bms_rs485` | `not_run` | `not_run` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `growatt_bms_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `growatt_bms_pcs_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `growatt_bms_link_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `tesla_wall_connector` | `not_run` | `not_run` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `growatt_inverter_rtu` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `growatt_bms_rs485` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `growatt_bms_can` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `growatt_bms_pcs_can` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `growatt_bms_link_can` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `tesla_wall_connector` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `outback_power` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` |
-| `gree_vrf_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `gree_vrf_can` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 
 ### Family x graph
 
@@ -208,21 +229,21 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 
 | Family | `normal` | `degraded` | `reset` | `partial_failure` | `stale_generation` | `identity_conflict` | `unknown_capability` | `cleanup` |
 |---|---|---|---|---|---|---|---|---|
-| `ebus_vaillant` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `ebus_heat_source_only` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `ebus_vaillant` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
+| `ebus_heat_source_only` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
 | `eebus_energy_manager` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `sunspec_inverter` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `pass` |
-| `huawei_smartlogger` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `huawei_smartlogger` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
 | `huawei_sdongle` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `huawei_energy_manager` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` |
-| `growatt_inverter_rtu` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `growatt_bms_rs485` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `growatt_bms_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `growatt_bms_pcs_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `growatt_bms_link_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `tesla_wall_connector` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `growatt_inverter_rtu` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
+| `growatt_bms_rs485` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
+| `growatt_bms_can` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
+| `growatt_bms_pcs_can` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
+| `growatt_bms_link_can` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
+| `tesla_wall_connector` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
 | `outback_power` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` |
-| `gree_vrf_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `gree_vrf_can` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
 
 ### Graph negatives
 
@@ -241,12 +262,19 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | Cell | State | Test | Reason | Owner issue |
 |---|---|---|---|---|
 | family_surface ebus_vaillant x native_mcp | `pass` | cmd/gateway TestPF02HostedRetainedRegisterReceipt |  |  |
+| family_surface ebus_vaillant x semantic_mcp | `pass` | cmd/gateway TestComposedHeatingReads |  |  |
+| family_surface ebus_vaillant x graphql | `pass` | cmd/gateway TestComposedHeatingReads |  |  |
 | family_surface ebus_vaillant x prometheus_native | `pass` | cmd/gateway TestNativePointScrapeManagedDriverClasses |  |  |
 | family_surface ebus_heat_source_only x native_mcp | `pass` | cmd/gateway TestPF02HostedRetainedRegisterReceipt |  |  |
+| family_surface ebus_heat_source_only x semantic_mcp | `pass` | cmd/gateway TestComposedHeatingReads |  |  |
+| family_surface ebus_heat_source_only x graphql | `pass` | cmd/gateway TestComposedHeatingReads |  |  |
 | family_surface ebus_heat_source_only x prometheus_native | `pass` | cmd/gateway TestNativePointScrapeManagedDriverClasses |  |  |
 | family_surface sunspec_inverter x native_mcp | `pass` | cmd/gateway TestComposedSunSpecInverterReads |  |  |
 | family_surface sunspec_inverter x semantic_mcp | `pass` | cmd/gateway TestHostPhotovoltaicReachesEveryConsumer |  |  |
 | family_surface sunspec_inverter x graphql | `pass` | cmd/gateway TestRecordedCurrentsAreTheDriverHostReplies |  |  |
+| family_surface huawei_smartlogger x native_mcp | `pass` | cmd/gateway TestComposedPlantLoggerReads |  |  |
+| family_surface huawei_smartlogger x semantic_mcp | `pass` | cmd/gateway TestComposedPlantLoggerReads |  |  |
+| family_surface huawei_smartlogger x graphql | `pass` | cmd/gateway TestComposedPlantLoggerReads |  |  |
 | family_surface huawei_energy_manager x native_mcp | `not_in_0_7` |  | Acquisition of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits it; the composed instance is never dialled and publishes nothing, so the cell cannot be exercised in the release. | helianthus-modbusreg#199 |
 | family_surface huawei_energy_manager x semantic_mcp | `not_in_0_7` |  | Semantic publication of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits acquisition; the composed instance publishes nothing. | helianthus-modbusreg#199 |
 | family_surface huawei_energy_manager x graphql | `not_in_0_7` |  | Acquisition of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits it; the composed instance is never dialled and publishes nothing, so the cell cannot be exercised in the release. | helianthus-modbusreg#199 |
@@ -256,7 +284,23 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_surface huawei_energy_manager x prometheus_native | `not_in_0_7` |  | Acquisition of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits it; the composed instance is never dialled and publishes nothing, so the cell cannot be exercised in the release. | helianthus-modbusreg#199 |
 | family_surface huawei_energy_manager x eebus_output | `not_in_0_7` |  | Acquisition of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits it; the composed instance is never dialled and publishes nothing, so the cell cannot be exercised in the release. | helianthus-modbusreg#199 |
 | family_surface huawei_energy_manager x matter_output | `not_in_0_7` |  | Acquisition of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits it; the composed instance is never dialled and publishes nothing, so the cell cannot be exercised in the release. | helianthus-modbusreg#199 |
+| family_surface growatt_inverter_rtu x native_mcp | `pass` | cmd/gateway TestComposedInverterRegisterReads |  |  |
+| family_surface growatt_inverter_rtu x semantic_mcp | `pass` | cmd/gateway TestComposedInverterRegisterReads |  |  |
+| family_surface growatt_inverter_rtu x graphql | `pass` | cmd/gateway TestComposedInverterRegisterReads |  |  |
+| family_surface growatt_bms_rs485 x native_mcp | `pass` | cmd/gateway TestComposedBatterySerialReads |  |  |
+| family_surface growatt_bms_rs485 x semantic_mcp | `pass` | cmd/gateway TestComposedBatterySerialReads |  |  |
 | family_surface growatt_bms_rs485 x graphql | `pass` | cmd/gateway TestRecordedCurrentsAreTheDriverHostReplies |  |  |
+| family_surface growatt_bms_can x native_mcp | `pass` | cmd/gateway TestComposedBatteryModulesReads |  |  |
+| family_surface growatt_bms_can x semantic_mcp | `pass` | cmd/gateway TestComposedBatteryModulesReads |  |  |
+| family_surface growatt_bms_can x graphql | `pass` | cmd/gateway TestComposedBatteryModulesReads |  |  |
+| family_surface growatt_bms_pcs_can x native_mcp | `pass` | cmd/gateway TestComposedPowerConversionReads |  |  |
+| family_surface growatt_bms_pcs_can x semantic_mcp | `pass` | cmd/gateway TestComposedPowerConversionReads |  |  |
+| family_surface growatt_bms_pcs_can x graphql | `pass` | cmd/gateway TestComposedPowerConversionReads |  |  |
+| family_surface growatt_bms_link_can x native_mcp | `pass` | cmd/gateway TestComposedBatteryLinkReads |  |  |
+| family_surface growatt_bms_link_can x semantic_mcp | `pass` | cmd/gateway TestComposedBatteryLinkReads |  |  |
+| family_surface growatt_bms_link_can x graphql | `pass` | cmd/gateway TestComposedBatteryLinkReads |  |  |
+| family_surface tesla_wall_connector x native_mcp | `pass` | cmd/gateway TestComposedWallConnectorReads |  |  |
+| family_surface tesla_wall_connector x semantic_mcp | `pass` | cmd/gateway TestComposedWallConnectorReads |  |  |
 | family_surface tesla_wall_connector x graphql | `pass` | cmd/gateway TestRecordedCurrentsAreTheDriverHostReplies |  |  |
 | family_surface outback_power x native_mcp | `not_in_0_7` |  | Dedicated native MCP needs the 0.8 provider. The retained status tool has fixture coverage only. | helianthus-gateway#1467 |
 | family_surface outback_power x semantic_mcp | `not_in_0_7` |  | OutBack semantic MCP needs the 0.8 provider's qualified publication. | helianthus-gateway#1467 |
@@ -267,6 +311,9 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_surface outback_power x prometheus_native | `not_in_0_7` |  | OutBack native metrics need native points from the 0.8 provider. | helianthus-gateway#1467 |
 | family_surface outback_power x eebus_output | `not_in_0_7` |  | An OutBack eeBUS binding needs qualified OutBack data from the 0.8 provider. | helianthus-gateway#1467 |
 | family_surface outback_power x matter_output | `not_in_0_7` |  | An OutBack Matter binding needs qualified OutBack data from the 0.8 provider. | helianthus-gateway#1467 |
+| family_surface gree_vrf_can x native_mcp | `pass` | cmd/gateway TestComposedVariableRefrigerantZoneReads |  |  |
+| family_surface gree_vrf_can x semantic_mcp | `pass` | cmd/gateway TestComposedVariableRefrigerantZoneReads |  |  |
+| family_surface gree_vrf_can x graphql | `pass` | cmd/gateway TestComposedVariableRefrigerantZoneReads |  |  |
 | family_graph huawei_energy_manager x resources | `not_in_0_7` |  | Semantic publication of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits acquisition; the composed instance publishes nothing. | helianthus-modbusreg#199 |
 | family_graph huawei_energy_manager x relations | `not_in_0_7` |  | Semantic publication of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits acquisition; the composed instance publishes nothing. | helianthus-modbusreg#199 |
 | family_graph huawei_energy_manager x plane_membership | `not_in_0_7` |  | Semantic publication of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits acquisition; the composed instance publishes nothing. | helianthus-modbusreg#199 |
@@ -278,7 +325,19 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_graph outback_power x lens_parity | `not_in_0_7` |  | OutBack lens parity needs the 0.8 provider's graph publication. | helianthus-gateway#1467 |
 | family_graph outback_power x target_reports | `not_in_0_7` |  | OutBack target reports need the 0.8 provider's lens data. | helianthus-gateway#1467 |
 | family_condition ebus_vaillant x normal | `pass` | cmd/gateway TestPF02HostedRetainedRegisterReceipt |  |  |
+| family_condition ebus_vaillant x degraded | `pass` | cmd/gateway TestComposedHeatingLifecycle |  |  |
+| family_condition ebus_vaillant x reset | `pass` | cmd/gateway TestComposedHeatingLifecycle |  |  |
+| family_condition ebus_vaillant x partial_failure | `pass` | cmd/gateway TestComposedHeatingLifecycle |  |  |
+| family_condition ebus_vaillant x stale_generation | `pass` | cmd/gateway TestComposedHeatingLifecycle |  |  |
+| family_condition ebus_vaillant x identity_conflict | `pass` | cmd/gateway TestComposedHeatingLifecycle |  |  |
+| family_condition ebus_vaillant x cleanup | `pass` | cmd/gateway TestComposedHeatingLifecycle |  |  |
 | family_condition ebus_heat_source_only x normal | `pass` | cmd/gateway TestPF02HostedRetainedRegisterReceipt |  |  |
+| family_condition ebus_heat_source_only x degraded | `pass` | cmd/gateway TestComposedHeatingLifecycle |  |  |
+| family_condition ebus_heat_source_only x reset | `pass` | cmd/gateway TestComposedHeatingLifecycle |  |  |
+| family_condition ebus_heat_source_only x partial_failure | `pass` | cmd/gateway TestComposedHeatingLifecycle |  |  |
+| family_condition ebus_heat_source_only x stale_generation | `pass` | cmd/gateway TestComposedHeatingLifecycle |  |  |
+| family_condition ebus_heat_source_only x identity_conflict | `pass` | cmd/gateway TestComposedHeatingLifecycle |  |  |
+| family_condition ebus_heat_source_only x cleanup | `pass` | cmd/gateway TestComposedHeatingLifecycle |  |  |
 | family_condition sunspec_inverter x normal | `pass` | cmd/gateway TestHostPhotovoltaicReachesEveryConsumer |  |  |
 | family_condition sunspec_inverter x degraded | `pass` | cmd/gateway TestComposedSunSpecInverterLifecycle |  |  |
 | family_condition sunspec_inverter x reset | `pass` | cmd/gateway TestComposedSunSpecInverterLifecycle |  |  |
@@ -286,6 +345,13 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_condition sunspec_inverter x stale_generation | `pass` | cmd/gateway TestComposedSunSpecInverterLifecycle |  |  |
 | family_condition sunspec_inverter x identity_conflict | `not_run` |  | Composed acquisition has yet to demonstrate refusal of a mismatched device identity and absence of conflicting or sibling-derived values. | helianthus-gateway#2019 |
 | family_condition sunspec_inverter x cleanup | `pass` | cmd/gateway TestComposedSunSpecInverterLifecycle |  |  |
+| family_condition huawei_smartlogger x normal | `pass` | cmd/gateway TestComposedPlantLoggerReads |  |  |
+| family_condition huawei_smartlogger x degraded | `pass` | cmd/gateway TestComposedPlantLoggerReads |  |  |
+| family_condition huawei_smartlogger x reset | `pass` | cmd/gateway TestComposedPlantLoggerLifecycle |  |  |
+| family_condition huawei_smartlogger x partial_failure | `pass` | cmd/gateway TestComposedPlantLoggerLifecycle |  |  |
+| family_condition huawei_smartlogger x stale_generation | `pass` | cmd/gateway TestComposedPlantLoggerLifecycle |  |  |
+| family_condition huawei_smartlogger x identity_conflict | `pass` | cmd/gateway TestComposedPlantLoggerReads |  |  |
+| family_condition huawei_smartlogger x cleanup | `pass` | cmd/gateway TestComposedPlantLoggerLifecycle |  |  |
 | family_condition huawei_energy_manager x normal | `not_in_0_7` |  | Acquisition of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits it; the composed instance is never dialled and publishes nothing, so the cell cannot be exercised in the release. | helianthus-modbusreg#199 |
 | family_condition huawei_energy_manager x degraded | `not_in_0_7` |  | Acquisition of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits it; the composed instance is never dialled and publishes nothing, so the cell cannot be exercised in the release. | helianthus-modbusreg#199 |
 | family_condition huawei_energy_manager x reset | `not_in_0_7` |  | Acquisition of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits it; the composed instance is never dialled and publishes nothing, so the cell cannot be exercised in the release. | helianthus-modbusreg#199 |
@@ -294,8 +360,48 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_condition huawei_energy_manager x identity_conflict | `not_in_0_7` |  | Acquisition of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits it; the composed instance is never dialled and publishes nothing, so the cell cannot be exercised in the release. | helianthus-modbusreg#199 |
 | family_condition huawei_energy_manager x unknown_capability | `not_in_0_7` |  | Acquisition of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits it; the composed instance is never dialled and publishes nothing, so the cell cannot be exercised in the release. | helianthus-modbusreg#199 |
 | family_condition huawei_energy_manager x cleanup | `not_in_0_7` |  | Acquisition of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits it; the composed instance is never dialled and publishes nothing, so the cell cannot be exercised in the release. | helianthus-modbusreg#199 |
+| family_condition growatt_inverter_rtu x normal | `pass` | cmd/gateway TestComposedInverterRegisterLifecycle |  |  |
+| family_condition growatt_inverter_rtu x degraded | `pass` | cmd/gateway TestComposedInverterRegisterLifecycle |  |  |
+| family_condition growatt_inverter_rtu x reset | `pass` | cmd/gateway TestComposedInverterRegisterLifecycle |  |  |
+| family_condition growatt_inverter_rtu x partial_failure | `pass` | cmd/gateway TestComposedInverterRegisterLifecycle |  |  |
+| family_condition growatt_inverter_rtu x stale_generation | `pass` | cmd/gateway TestComposedInverterRegisterLifecycle |  |  |
+| family_condition growatt_inverter_rtu x identity_conflict | `pass` | cmd/gateway TestComposedInverterRegisterLifecycle |  |  |
+| family_condition growatt_inverter_rtu x cleanup | `pass` | cmd/gateway TestComposedInverterRegisterLifecycle |  |  |
 | family_condition growatt_bms_rs485 x normal | `pass` | cmd/gateway TestRecordedCurrentsAreTheDriverHostReplies |  |  |
+| family_condition growatt_bms_rs485 x degraded | `pass` | cmd/gateway TestComposedBatterySerialLifecycle |  |  |
+| family_condition growatt_bms_rs485 x reset | `pass` | cmd/gateway TestComposedBatterySerialLifecycle |  |  |
+| family_condition growatt_bms_rs485 x partial_failure | `pass` | cmd/gateway TestComposedBatterySerialLifecycle |  |  |
+| family_condition growatt_bms_rs485 x stale_generation | `pass` | cmd/gateway TestComposedBatterySerialLifecycle |  |  |
+| family_condition growatt_bms_rs485 x identity_conflict | `pass` | cmd/gateway TestComposedBatterySerialLifecycle |  |  |
+| family_condition growatt_bms_rs485 x cleanup | `pass` | cmd/gateway TestComposedBatterySerialLifecycle |  |  |
+| family_condition growatt_bms_can x normal | `pass` | cmd/gateway TestComposedBatteryModulesReads |  |  |
+| family_condition growatt_bms_can x degraded | `pass` | cmd/gateway TestComposedBatteryModulesLifecycle |  |  |
+| family_condition growatt_bms_can x reset | `pass` | cmd/gateway TestComposedBatteryModulesLifecycle |  |  |
+| family_condition growatt_bms_can x partial_failure | `pass` | cmd/gateway TestComposedBatteryModulesLifecycle |  |  |
+| family_condition growatt_bms_can x stale_generation | `pass` | cmd/gateway TestComposedBatteryModulesLifecycle |  |  |
+| family_condition growatt_bms_can x identity_conflict | `pass` | cmd/gateway TestComposedBatteryModulesLifecycle |  |  |
+| family_condition growatt_bms_can x cleanup | `pass` | cmd/gateway TestComposedBatteryModulesLifecycle |  |  |
+| family_condition growatt_bms_pcs_can x normal | `pass` | cmd/gateway TestComposedPowerConversionLifecycle |  |  |
+| family_condition growatt_bms_pcs_can x degraded | `pass` | cmd/gateway TestComposedPowerConversionLifecycle |  |  |
+| family_condition growatt_bms_pcs_can x reset | `pass` | cmd/gateway TestComposedPowerConversionLifecycle |  |  |
+| family_condition growatt_bms_pcs_can x partial_failure | `pass` | cmd/gateway TestComposedPowerConversionLifecycle |  |  |
+| family_condition growatt_bms_pcs_can x stale_generation | `pass` | cmd/gateway TestComposedPowerConversionLifecycle |  |  |
+| family_condition growatt_bms_pcs_can x identity_conflict | `pass` | cmd/gateway TestComposedPowerConversionLifecycle |  |  |
+| family_condition growatt_bms_pcs_can x cleanup | `pass` | cmd/gateway TestComposedPowerConversionLifecycle |  |  |
+| family_condition growatt_bms_link_can x normal | `pass` | cmd/gateway TestComposedBatteryLinkLifecycle |  |  |
+| family_condition growatt_bms_link_can x degraded | `pass` | cmd/gateway TestComposedBatteryLinkLifecycle |  |  |
+| family_condition growatt_bms_link_can x reset | `pass` | cmd/gateway TestComposedBatteryLinkLifecycle |  |  |
+| family_condition growatt_bms_link_can x partial_failure | `pass` | cmd/gateway TestComposedBatteryLinkLifecycle |  |  |
+| family_condition growatt_bms_link_can x stale_generation | `pass` | cmd/gateway TestComposedBatteryLinkLifecycle |  |  |
+| family_condition growatt_bms_link_can x identity_conflict | `pass` | cmd/gateway TestComposedBatteryLinkLifecycle |  |  |
+| family_condition growatt_bms_link_can x cleanup | `pass` | cmd/gateway TestComposedBatteryLinkLifecycle |  |  |
 | family_condition tesla_wall_connector x normal | `pass` | cmd/gateway TestRecordedCurrentsAreTheDriverHostReplies |  |  |
+| family_condition tesla_wall_connector x degraded | `pass` | cmd/gateway TestComposedWallConnectorLifecycle |  |  |
+| family_condition tesla_wall_connector x reset | `pass` | cmd/gateway TestComposedWallConnectorLifecycle |  |  |
+| family_condition tesla_wall_connector x partial_failure | `pass` | cmd/gateway TestComposedWallConnectorLifecycle |  |  |
+| family_condition tesla_wall_connector x stale_generation | `pass` | cmd/gateway TestComposedWallConnectorLifecycle |  |  |
+| family_condition tesla_wall_connector x identity_conflict | `pass` | cmd/gateway TestComposedWallConnectorLifecycle |  |  |
+| family_condition tesla_wall_connector x cleanup | `pass` | cmd/gateway TestComposedWallConnectorLifecycle |  |  |
 | family_condition outback_power x normal | `not_in_0_7` |  | Normal OutBack acquisition needs the 0.8 provider. SunSpec coverage is tracked under sunspec_inverter. | helianthus-gateway#1467 |
 | family_condition outback_power x degraded | `not_in_0_7` |  | OutBack degraded acquisition needs the 0.8 provider. | helianthus-gateway#1467 |
 | family_condition outback_power x reset | `not_in_0_7` |  | OutBack reset behavior needs the 0.8 provider lifecycle. | helianthus-gateway#1467 |
@@ -304,5 +410,12 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_condition outback_power x identity_conflict | `not_in_0_7` |  | OutBack identity conflict handling needs the 0.8 provider's qualification path. | helianthus-gateway#1467 |
 | family_condition outback_power x unknown_capability | `not_in_0_7` |  | OutBack unknown capability handling needs the 0.8 provider's capability admission. | helianthus-gateway#1467 |
 | family_condition outback_power x cleanup | `not_in_0_7` |  | OutBack cleanup needs the 0.8 provider lifecycle. | helianthus-gateway#1467 |
+| family_condition gree_vrf_can x normal | `pass` | cmd/gateway TestComposedVariableRefrigerantZoneReads |  |  |
+| family_condition gree_vrf_can x degraded | `pass` | cmd/gateway TestComposedVariableRefrigerantZoneLifecycle |  |  |
+| family_condition gree_vrf_can x reset | `pass` | cmd/gateway TestComposedVariableRefrigerantZoneLifecycle |  |  |
+| family_condition gree_vrf_can x partial_failure | `pass` | cmd/gateway TestComposedVariableRefrigerantZoneLifecycle |  |  |
+| family_condition gree_vrf_can x stale_generation | `pass` | cmd/gateway TestComposedVariableRefrigerantZoneLifecycle |  |  |
+| family_condition gree_vrf_can x identity_conflict | `pass` | cmd/gateway TestComposedVariableRefrigerantZoneLifecycle |  |  |
+| family_condition gree_vrf_can x cleanup | `pass` | cmd/gateway TestComposedVariableRefrigerantZoneLifecycle |  |  |
 
 <!-- offline-acceptance-matrix:end -->

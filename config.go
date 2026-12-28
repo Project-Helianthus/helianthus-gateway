@@ -272,10 +272,14 @@ type StartupSourceOverride struct {
 type Config struct {
 	ebusConfigurationPresence *bool
 
-	Transport                transport.RawTransport
-	PassiveTransport         transport.RawTransport // pre-configured passive transport (adapter-direct mode)
-	ProxyListenAddr          string                 // TCP listen address for ENH proxy clients (empty disables)
-	TransportConfig          TransportConfig
+	Transport        transport.RawTransport
+	PassiveTransport transport.RawTransport // pre-configured passive transport (adapter-direct mode)
+	ProxyListenAddr  string                 // TCP listen address for ENH proxy clients (empty disables)
+	TransportConfig  TransportConfig
+	// HeatingAdapterUnset records that the operator gave an empty adapter
+	// address: the heating instance is listed and not started, and the empty
+	// address is kept.
+	HeatingAdapterUnset      bool
 	M2MGraphQL               M2MGraphQLConfig
 	PortalPV                 PortalPVConfig
 	PortalStorage            PortalStorageConfig
@@ -704,7 +708,7 @@ func applyDefaults(cfg Config) Config {
 		if cfg.TransportConfig.Network == "" {
 			cfg.TransportConfig.Network = "unix"
 		}
-		if cfg.TransportConfig.Address == "" {
+		if cfg.TransportConfig.Address == "" && !cfg.HeatingAdapterUnset {
 			cfg.TransportConfig.Address = "/var/run/ebusd/ebusd.socket"
 		}
 		if cfg.TransportConfig.ReadTimeout == 0 {

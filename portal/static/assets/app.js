@@ -68,7 +68,7 @@ function validatePortalCatalog(catalog) {
       catalog.contract !== PORTAL_CATALOG_CONTRACT ||
       !/^[a-f0-9]{64}$/.test(catalog.catalog_revision) || !/^[a-f0-9]{64}$/.test(catalog.catalog_digest) ||
       !Array.isArray(catalog.domains) ||
-      !Array.isArray(catalog.contributions) || catalog.contributions.length > PORTAL_CATALOG_MAX_CONTRIBUTIONS ||
+      !Array.isArray(catalog.contributions) ||
       !Array.isArray(catalog.resources) || catalog.resources.length > PORTAL_CATALOG_MAX_RESOURCES ||
       !Array.isArray(catalog.fields) || catalog.fields.length > PORTAL_CATALOG_MAX_FIELDS ||
       !Array.isArray(catalog.actions) || catalog.actions.length > PORTAL_CATALOG_MAX_ACTIONS ||
@@ -403,6 +403,12 @@ function portalCatalogMetadataSummaries(catalog) {
   ];
 }
 
+// Every instance has a contribution of its own, so the admitted number has no
+// limit; the page lists a window of them.
+function portalContributionWindow(catalog) {
+  return catalogRecordWindow(catalog, "contributions", PORTAL_CATALOG_MAX_CONTRIBUTIONS);
+}
+
 function portalContributionSummaries(contribution) {
   const identity = `${catalogBrief(contribution.driver_id, 96)}/${catalogBrief(contribution.manifest_id, 96)}@${catalogBrief(contribution.manifest_version, 48)}`;
   return [
@@ -709,7 +715,9 @@ function portalCatalogBaseNodeBudget(catalog) {
   nodes += catalog.domains.length * 3; // each domain section, heading and source state
   nodes += catalog.resources.length * 3; // compact resource article, identity and state
   nodes += 2 + portalCatalogMetadataSummaries(catalog).length;
-  nodes += 2 + catalog.contributions.reduce((count, contribution) => count + portalContributionSummaries(contribution).length, 0);
+  const contributions = portalContributionWindow(catalog);
+  nodes += 2 + contributions.records.reduce((count, contribution) => count + portalContributionSummaries(contribution).length, 0);
+  if (contributions.omitted > 0) nodes += 1;
   if (catalog.quarantines.length > 0) nodes += 2 + catalog.quarantines.length;
   if (catalog.resources.length > 0) nodes += 9; // selected detail section, heading/status and two three-node pagers
   return nodes;
@@ -851,6 +859,15 @@ function configRecoveryText(recovery) {
     ? `; Last failure: ${escapeHtml(failureClass)}${typeof cause === "string" && cause !== "" ? ` (${escapeHtml(cause)})` : ""}`
     : "";
   return `; Next attempt: ${escapeHtml(due)} (attempt ${attempt})${failure}`;
+}
+
+// configFailureText shows why a failed driver failed. It is empty for a driver
+// without a reported cause.
+function configFailureText(failure) {
+  const failureClass = failure?.class;
+  if (typeof failureClass !== "string" || failureClass === "") return "";
+  const cause = failure.cause;
+  return `; Failure: ${escapeHtml(failureClass)}${typeof cause === "string" && cause !== "" ? ` (${escapeHtml(cause)})` : ""}`;
 }
 
 function formatFixed(value, digits = 1) {
@@ -1222,7 +1239,7 @@ function renderPortalGraphView(container, catalog, result, kind, id, portalCatal
 }
 
 function semanticContributionCards(catalog, assets, lensResult) {
-  if (!Array.isArray(catalog.descriptors) || catalog.descriptors.length > PORTAL_CATALOG_MAX_CONTRIBUTIONS) throw new Error("invalid descriptors");
+  if (!Array.isArray(catalog.descriptors)) throw new Error("invalid descriptors");
   const descriptors = new Map();
   for (const descriptor of catalog.descriptors) {
     const key = catalogContributionKey(descriptor);
@@ -1913,12 +1930,16 @@ class PortalShell extends HTMLElement {
   renderConfiguration() {
     const fields = this.querySelector('[data-role="config-fields"]');
     if (!fields) return;
-    fields.innerHTML = this.configurationOptions().map((option, index) => {
+    const editable = this.configurationOptions().map((option, index) => {
       const state = option.state;
       const unavailable = this._configView?.historical || !state || state.status === "withheld" || state.status === "error" || state.reason === "evidence_unavailable";
       const effective = unavailable ? "Unavailable" : state.effective === true ? "Enabled" : state.effective === false ? "Disabled" : "Unknown";
-      return `<p><label><input type="checkbox" data-config-index="${index}" ${option.value ? "checked" : ""} ${this._configBusy ? "disabled" : ""}> ${escapeHtml(option.label)} desired selection</label><br><span>Saved desired: ${state?.desired === true ? "Selected" : state?.desired === false ? "Unselected" : "Unknown"}; Effective: ${effective}; Status: ${escapeHtml(state?.status || "unknown")}; Reason: ${escapeHtml(state?.reason || "unavailable")}${configRecoveryText(state?.recovery)}</span></p>`;
-    }).join("");
+      return `<p><label><input type="checkbox" data-config-index="${index}" ${option.value ? "checked" : ""} ${this._configBusy ? "disabled" : ""}> ${escapeHtml(option.label)} desired selection</label><br><span>Saved desired: ${state?.desired === true ? "Selected" : state?.desired === false ? "Unselected" : "Unknown"}; Effective: ${effective}; Status: ${escapeHtml(state?.status || "unknown")}; Reason: ${escapeHtml(state?.reason || "unavailable")}${configRecoveryText(state?.recovery)}${configFailureText(state?.failure)}</span></p>`;
+    });
+    const diagnostics = (this._configView?.state?.drivers || [])
+      .filter((state) => state.desired === null && (state.recovery || state.failure))
+      .map((state) => `<p>Driver ${escapeHtml(state.driver_id)}; Status: ${escapeHtml(state.status)}; Reason: ${escapeHtml(state.reason)}${configRecoveryText(state.recovery)}${configFailureText(state.failure)}</p>`);
+    fields.innerHTML = [...editable, ...diagnostics].join("");
     fields.querySelectorAll("[data-config-index]").forEach((input) => {
       input.addEventListener("change", () => {
         this.configurationOptions()[Number(input.getAttribute("data-config-index"))]?.set(input.checked);
@@ -1954,7 +1975,10 @@ class PortalShell extends HTMLElement {
         const code = typeof view.error?.code === "string" ? view.error.code : "request_failed";
         const step = typeof view.error?.next_step === "string" ? view.error.next_step : "retry or reload saved choices";
         problem = new Error(`${code}: ${step}`);
-        if (view.historical !== true) throw problem;
+        if (view.historical !== true) {
+          if (view.desired === null && Array.isArray(view.state?.drivers)) this._configView = view;
+          throw problem;
+        }
       }
       const record = view.desired;
       if (!record || record.format !== "helianthus.portal-config/v1" || typeof record.revision !== "string" ||
@@ -2309,9 +2333,11 @@ class PortalShell extends HTMLElement {
     const contributions = append(root, "section", "", "portal-catalog-summary");
     if (!contributions) return false;
     append(contributions, "h3", "Admitted contributions");
-    for (const row of catalog.contributions) {
+    const admitted = portalContributionWindow(catalog);
+    for (const row of admitted.records) {
       for (const summary of portalContributionSummaries(row)) append(contributions, "p", summary);
     }
+    if (admitted.omitted > 0) append(contributions, "p", catalogOmitted(admitted.omitted, "contribution(s)"));
     if (catalog.quarantines.length > 0) {
       const quarantines = append(root, "section", "", "portal-catalog-summary");
       if (!quarantines) return false;

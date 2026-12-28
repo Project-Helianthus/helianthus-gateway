@@ -21,7 +21,7 @@ import (
 
 // gatewayAPIComposition owns the API composition of the gateway: the startup
 // source selection and the observability providers that the API reads, the
-// GraphQL builder, the semantic runtime, the late-bound eBUS writers, the HTTP
+// GraphQL builder, the semantic runtime, the late-bound eBUS providers, the HTTP
 // control plane and the registration of the consumer shutdown.
 //
 // Contract:
@@ -33,14 +33,14 @@ import (
 //   - Startup: compose builds, in this order, the bus observability of the
 //     owning instance with the transport watch and the semantic metrics and
 //     adapter multiplexer providers, its v8 rollout observability, the GraphQL
-//     builder with the live admitted source, the semantic runtime, and the
-//     late-bound writers, then starts the builder. serve, called after the
+//     builder, the semantic runtime, and the late-bound providers, then starts
+//     the builder. serve, called after the
 //     caller has created the retained eBUS consumers, starts the HTTP control
 //     plane through startHTTPServerFn on the control-plane context and
 //     registers the consumer shutdown. Neither waits for the driver.
 //   - Defaults: without bus observability no transport watch is registered
-//     and the observability providers stay unset; the mutable eBUS surfaces
-//     are late-bound and fail closed until the driver admits a source; an
+//     and the observability providers stay unset; the watch summary is
+//     late-bound and degraded until the driver instance serves it; an
 //     empty HTTP address starts no listener and registers a consumer shutdown
 //     without an HTTP drain.
 //   - Failure isolation: the first failing step returns its error unchanged
@@ -64,10 +64,6 @@ type gatewayAPIComposition struct {
 	semanticRuntime        *graphql.SemanticRuntime
 	portalSemanticProvider graphql.SemanticProvider
 
-	lateScheduleWriter       *lateEBusScheduleWriter
-	lateConfigWriter         *lateEBusConfigWriter
-	lateWatchProvider        *lateEBusWatchSummaryProvider
-	lateGraphQLWriter        *lateEBusGraphQLWriter
 	lateGraphQLWatchProvider *lateEBusGraphQLWatchSummaryProvider
 }
 
@@ -102,7 +98,7 @@ func (api *gatewayAPIComposition) compose() error {
 	wireV8RolloutObservability(api.busObservability, api.shell.adapterStatus.key)
 	api.composeGraphQLBuilder()
 	api.composeSemanticRuntime()
-	return api.composeLateBoundWriters()
+	return api.composeLateBoundProviders()
 }
 
 // composeStartupObservability takes the startup source selection and the bus
@@ -133,15 +129,14 @@ func (api *gatewayAPIComposition) composeStartupObservability() {
 	}
 }
 
-// composeGraphQLBuilder creates the GraphQL builder with the live admitted
-// source.
+// composeGraphQLBuilder creates the GraphQL builder and takes the live admitted
+// source of the status providers.
 func (api *gatewayAPIComposition) composeGraphQLBuilder() {
 	cfg, shell := api.cfg, api.shell
 	shell.acquire("graphql builder")
 	readers := heatingReaders(&shell.adapterStatus)
 	builder := graphql.NewBuilder(readerSnapshots(readers.registry, mcp.Registry.IterateSnapshots), nil)
 	liveAdmittedEBusSource := shell.adapterStatus.admittedSource
-	builder.SetAdmittedMutationSourceProvider(liveAdmittedEBusSource)
 	api.builder, api.liveAdmittedEBusSource = builder, liveAdmittedEBusSource
 	if api.busObservability != nil {
 		builder.SetBusObservabilityProvider(newGraphQLBusObservabilityProvider(api.busObservability))
@@ -168,24 +163,16 @@ func (api *gatewayAPIComposition) composeSemanticRuntime() {
 	wireSemanticStartupObservability(api.busObservability, semanticRuntime)
 }
 
-// composeLateBoundWriters installs the late-bound eBUS writers and watch
-// providers on the builder and starts the builder.
-func (api *gatewayAPIComposition) composeLateBoundWriters() error {
+// composeLateBoundProviders installs the late-bound eBUS providers on the
+// builder and starts the builder.
+func (api *gatewayAPIComposition) composeLateBoundProviders() error {
 	// The control plane is process-owned, not eBUS-owned. It starts before
 	// passive source-selection warmup so a slow or unavailable provider cannot
-	// delay the stable HTTP/API shell. Mutable eBUS surfaces use late bindings:
-	// they fail closed before source admission and delegate without rebuilding
-	// the server once the healthy semantic poller is ready.
-	api.shell.acquire("late-bound writers")
-	api.lateScheduleWriter = &lateEBusScheduleWriter{}
-	api.lateConfigWriter = &lateEBusConfigWriter{}
-	api.lateWatchProvider = &lateEBusWatchSummaryProvider{}
-	api.lateGraphQLWriter = &lateEBusGraphQLWriter{}
+	// delay the stable HTTP/API shell. The eBUS surfaces use late bindings and
+	// delegate without rebuilding the server once the instance serves them.
+	api.shell.acquire("late-bound providers")
 	api.lateGraphQLWatchProvider = &lateEBusGraphQLWatchSummaryProvider{}
 	builder := api.builder
-	builder.SetBoilerConfigWriter(api.lateGraphQLWriter)
-	builder.SetSystemConfigWriter(api.lateGraphQLWriter)
-	builder.SetScheduleWriter(api.lateGraphQLWriter)
 	builder.SetWatchSummaryProvider(api.lateGraphQLWatchProvider)
 	api.shell.acquire("graphql builder start")
 	return builder.Start(api.ctx)
@@ -194,14 +181,7 @@ func (api *gatewayAPIComposition) composeLateBoundWriters() error {
 // retainedConsumerOptions returns the collaborators of the retained eBUS
 // consumers that the composition holds.
 func (api *gatewayAPIComposition) retainedConsumerOptions() retainedEBusConsumerOptions {
-	return retainedEBusConsumerOptions{
-		AdmittedSource:     api.liveAdmittedEBusSource,
-		ScheduleWriter:     api.lateScheduleWriter,
-		ConfigWriter:       api.lateConfigWriter,
-		WatchProvider:      api.lateWatchProvider,
-		GraphQLWriter:      api.lateGraphQLWriter,
-		GraphQLWatchSource: api.lateGraphQLWatchProvider,
-	}
+	return retainedEBusConsumerOptions{GraphQLWatchSource: api.lateGraphQLWatchProvider}
 }
 
 // serve starts the HTTP control plane and registers the consumer shutdown
@@ -242,7 +222,7 @@ func (api *gatewayAPIComposition) startControlPlane() (*http.Server, mdns.Advert
 	builder, hub, busObservability := api.builder, api.hub, api.busObservability
 	control := shell.control
 	resolvedBuildInfo, daemonReleaseChecker := shell.buildInfo, shell.releaseChecker
-	lateWatchProvider, liveAdmittedEBusSource := api.lateWatchProvider, api.liveAdmittedEBusSource
+	liveAdmittedEBusSource := api.liveAdmittedEBusSource
 	startHTTPServerOverride := startHTTPServerFn
 	startHTTPServerFn := func(
 		ctx context.Context,
@@ -252,19 +232,14 @@ func (api *gatewayAPIComposition) startControlPlane() (*http.Server, mdns.Advert
 		semanticProvider graphql.SemanticProvider,
 		modbusProvider mcp.ModbusV1Provider,
 		portalCatalogSource catalogv1.SourceCapture,
-		scheduleWriter mcp.ScheduleWriter,
-		configWriter mcp.ConfigWriter,
 		busObservability *ebusgateway.BusObservabilityStore,
 	) (*http.Server, mdns.Advertiser, error) {
 		if startHTTPServerOverride != nil {
-			return startHTTPServerOverride(
-				ctx, cfg, builder, hub, semanticProvider, scheduleWriter,
-				configWriter, busObservability,
-			)
+			return startHTTPServerOverride(ctx, cfg, builder, hub, semanticProvider, busObservability)
 		}
 		return startHTTPServer(
 			ctx, cfg, builder, hub, semanticProvider,
-			modbusProvider, portalCatalogSource, scheduleWriter, configWriter, busObservability, lateWatchProvider, peerOperatorServer(shell.sidecars.hostInstances), shell.peerStatus, shell.adapterStatus.proxyReadiness, liveAdmittedEBusSource, resolvedBuildInfo, daemonReleaseChecker.UpdatesAvailable, control,
+			modbusProvider, portalCatalogSource, busObservability, peerOperatorServer(shell.sidecars.hostInstances), shell.peerStatus, shell.adapterStatus.proxyReadiness, liveAdmittedEBusSource, resolvedBuildInfo, daemonReleaseChecker.UpdatesAvailable, control,
 		)
 	}
 	// Keep the control plane alive through final transport retirement. The main
@@ -286,8 +261,6 @@ func (api *gatewayAPIComposition) startControlPlane() (*http.Server, mdns.Advert
 		api.portalSemanticProvider,
 		nil, // no Modbus tool provider is composed; the driver namespace serves the data
 		api.portalCatalogSource,
-		api.lateScheduleWriter,
-		api.lateConfigWriter,
 		busObservability,
 	)
 }

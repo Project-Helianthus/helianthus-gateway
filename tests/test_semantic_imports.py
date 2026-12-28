@@ -523,7 +523,7 @@ class SemanticImportsTest(unittest.TestCase):
 
 BOUNDARY = ROOT / "tools/boundary"
 SNIPPETS = BOUNDARY / "testdata/snippets"
-# Copies of two scanned files and their ledger lines, so the cases below do not depend on the files staying in the tree.
+# Copies of scanned files, one of them an excerpt, and their ledger lines, so the cases below do not depend on the files staying in the tree.
 FROZEN = BOUNDARY / "testdata/frozen"
 BOUNDARY_FILES = ("check.py", "vocabulary.json", "exceptions.json", "guard_operands.json")
 REGISTRY = "internal/promotioncapture/contracts/leaf-promotion-captured-multi-leaf-registry-v1.json"
@@ -615,6 +615,9 @@ class BoundaryCheckTest(unittest.TestCase):
 
     def rows_for(self, paths):
         return [row for row in REAL_LEDGER if row[0] in paths]
+
+    def frozen_rows_for(self, path):
+        return [row for row in FROZEN_LEDGER if row[0] == path]
 
     def registers_tree(self):
         """A tree that holds only the register file, with a ledger that matches it."""
@@ -950,7 +953,7 @@ class BoundaryCheckTest(unittest.TestCase):
         self.assertEqual(["system_flow_temperature=uint16(0x004B)", "OpcodeLocal=byte(0x02)",
                           "fixtureTyped=byte(0x07)"], found)
         path = "internal/vaillant/systemconfig/write_specs.go"
-        text = (ROOT / path).read_text(encoding="utf-8")
+        text = (FROZEN / "write_specs.go.txt").read_text(encoding="utf-8")
         items = self.register_items(path, text)
         self.assertIn("OpcodeLocal=byte(0x02)", items)
         self.assertIn("Instance=byte(0x00)", items)
@@ -1077,8 +1080,8 @@ class BoundaryCheckTest(unittest.TestCase):
         found = [i for i in self.at("internal/fixture/m.go", probe) if i["kind"] == "register_table"]
         self.assertEqual(1, len(found))
         path = "internal/vaillant/systemconfig/write_specs.go"
-        text = (ROOT / path).read_text(encoding="utf-8")
-        root = self.install(self.tree({path: text}), self.rows_for({path}))
+        text = (FROZEN / "write_specs.go.txt").read_text(encoding="utf-8")
+        root = self.install(self.tree({path: text}), self.frozen_rows_for(path))
         self.assertEqual(0, self.cli(root).returncode)
         (root / path).write_text(text.replace("RegisterAddr: 0x0014", "RegisterAddr: 0x0015", 1), encoding="utf-8")
         result = self.cli(root)
@@ -1092,12 +1095,12 @@ class BoundaryCheckTest(unittest.TestCase):
 
     def test_explicitly_typed_register_entries_are_register_table_findings(self):
         path = "internal/vaillant/systemconfig/write_specs.go"
-        text = (ROOT / path).read_text(encoding="utf-8")
+        text = (FROZEN / "write_specs.go.txt").read_text(encoding="utf-8")
         anchor = "var systemConfigFieldSpecs = map[string]ConfigFieldSpec{\n"
         self.assertEqual(1, text.count(anchor))
         typed = text.replace(anchor, anchor + '\t"fixture_temperature": ConfigFieldSpec{RegisterGroup: 0x00, '
                              'RegisterAddr: 0x0099, ValueType: ValueFloat32},\n', 1)
-        root = self.install(self.tree({path: text}), self.rows_for({path}))
+        root = self.install(self.tree({path: text}), self.frozen_rows_for(path))
         self.assertEqual(0, self.cli(root).returncode)
         (root / path).write_text(typed, encoding="utf-8")
         result = self.cli(root)
@@ -1132,9 +1135,9 @@ class BoundaryCheckTest(unittest.TestCase):
             if path == REGISTERS:
                 text, root = REGISTERS_TEXT, self.registers_tree()
             else:
-                text = synthetic.get(path) or (ROOT / path).read_text(encoding="utf-8")
+                text = synthetic.get(path) or (FROZEN / "write_specs.go.txt").read_text(encoding="utf-8")
                 rows = ([(path, item["kind"], item["item"], "GG11") for item in self.at(path, text)]
-                        if path in synthetic else self.rows_for({path}))
+                        if path in synthetic else self.frozen_rows_for(path))
                 self.assertIn("register_table", {row[1] for row in rows}, path)
                 root = self.install(self.tree({path: text}), rows)
                 self.assertEqual(0, self.cli(root).returncode, path)

@@ -273,7 +273,7 @@ func parseModbusEndpointsEntry(item *endpointsValue) (ebusgateway.ModbusTCPEndpo
 	}
 	if units := item.members["units"]; units != nil {
 		parsed, ok := parseModbusTCPUnits(units)
-		if !ok || !validModbusTCPUnits(modbusTCPFamily(entry.Family), parsed) {
+		if !ok || !validModbusTCPUnits(parsed) {
 			return entry, modbusEndpointsInvalidUnits
 		}
 		entry.Units = parsed
@@ -494,9 +494,9 @@ func parseModbusTCPUnits(value *endpointsValue) ([]byte, bool) {
 	return units, true
 }
 
-// validModbusTCPUnits checks an allowlist: 1 to 32 distinct units from 1 to
-// 247, and for sunspec absent or exactly [1].
-func validModbusTCPUnits(family modbusTCPFamily, units []byte) bool {
+// validModbusTCPUnits checks an allowlist: absent, or 1 to 32 distinct units
+// from 1 to 247.
+func validModbusTCPUnits(units []byte) bool {
 	if units == nil {
 		return true
 	}
@@ -510,7 +510,7 @@ func validModbusTCPUnits(family modbusTCPFamily, units []byte) bool {
 		}
 		seen[unit] = true
 	}
-	return family != modbusTCPFamilySunSpec || (len(units) == 1 && units[0] == 1)
+	return true
 }
 
 // modbusTCPPacingBound is one pacing member: its bound in its own unit and the

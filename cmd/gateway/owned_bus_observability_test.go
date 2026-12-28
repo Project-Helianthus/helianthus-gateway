@@ -18,7 +18,6 @@ import (
 
 	gatewaycore "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 )
 
@@ -179,7 +178,6 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 	// The synthetic bus is an independent reference for the same input.
 	reference, referenceBus := newSyntheticBusStore(cfg)
 	separateEvidence := identificationEvidenceFixture(t)
-	mcpProvider := newMCPBusObservabilityProvider(store)
 	graphProvider := newGraphQLBusObservabilityProvider(store)
 	identity := graphProvider.(graphql.IdentificationEvidenceProvider)
 	if empty := identity.IdentificationEvidence(); len(empty.Exchanges) != 0 || empty.SessionID == separateEvidence.SessionID {
@@ -205,8 +203,8 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 		!bytes.Equal(exchange.Response, append([]byte{byte(len(reply))}, reply...)) {
 		t.Fatalf("independent identification exchange = %+v", exchange)
 	}
-	if got := mcpProvider.(mcp.IdentificationEvidenceProvider).IdentificationEvidence(); got.SessionID != evidence.SessionID || len(got.Exchanges) != 1 {
-		t.Fatalf("MCP identification = %+v", got)
+	if got := identity.IdentificationEvidence(); got.SessionID != evidence.SessionID || len(got.Exchanges) != 1 {
+		t.Fatalf("GraphQL identification = %+v", got)
 	}
 
 	writePassive := func(command [2]byte) {
@@ -226,18 +224,35 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 	if countOwnedPassiveMessages(before.Messages) != 7 || before.Summary.SpecimenFamilies != 2 || before.Summary.SpecimenCount != 2 {
 		t.Fatalf("specimen summary = %+v", before.Summary)
 	}
+	// The host view holds the specimen counts; the instance serves the specimens.
+	type specimen struct {
+		Count       uint64 `json:"count"`
+		RequestHex  string `json:"request_hex"`
+		ResponseHex string `json:"response_hex"`
+	}
+	specimensOf := func(family string) (held []specimen) {
+		t.Helper()
+		document, err := factory.BusProtocolSpecimens(heatingInstanceKey, family)
+		if err == nil {
+			err = json.Unmarshal(document, &held)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	if all := specimensOf(""); len(all) != before.Summary.SpecimenCount {
+		t.Fatalf("instance serves %d specimens, summary counts %d", len(all), before.Summary.SpecimenCount)
+	}
 	for _, family := range []string{"B509", "B516", "B524", "B555", "absent"} {
-		if got := store.ProtocolSpecimens(family); len(got) != 0 {
+		if got := specimensOf(family); len(got) != 0 {
 			t.Fatalf("ineligible family %s retained %d specimens", family, len(got))
 		}
 	}
-	specimens := store.ProtocolSpecimens("0704")
+	specimens := specimensOf("0704")
 	if len(specimens) != 1 || specimens[0].Count != 2 || specimens[0].RequestHex != "01" || specimens[0].ResponseHex != "02" {
 		t.Fatalf("retained specimens = %+v", specimens)
 	}
-	expectOwnedBusDocument(t, "specimens", store.ProtocolSpecimens(""), func(string) ([]byte, error) {
-		return factory.BusProtocolSpecimens(heatingInstanceKey, "")
-	})
 	var repeated bool
 	for _, series := range before.Periodicity {
 		if series.Family == "0704" && series.SampleCount == 1 && series.LastInterval > 0 {
@@ -281,10 +296,10 @@ func TestGatewayOwnedBusObservability(t *testing.T) {
 	handler := newBusViewHandler(t, host, graphProvider)
 	data := queryBusView(t, ctx, handler, fmt.Sprintf(busSelections, "(limit: 1)", "(limit: 1)", "(limit: 1)"))
 	checkBusListCounts(t, data, 1, snapshot.Summary.Messages.Count, snapshot.Summary.Periodicity.Count, 1)
-	if got := mcpProvider.Snapshot(); len(got.Messages) != len(snapshot.Messages) || len(got.Periodicity) != len(snapshot.Periodicity) ||
+	if got := graphProvider.Snapshot(); len(got.Messages) != len(snapshot.Messages) || len(got.Periodicity) != len(snapshot.Periodicity) ||
 		got.Summary.Status.BusAdmission.SourceSelection == nil ||
 		got.Summary.Status.BusAdmission.SourceSelection.SelectedSource == nil || *got.Summary.Status.BusAdmission.SourceSelection.SelectedSource != 0x31 || got.Summary.Status.PublisherCadenceSec != 420 {
-		t.Fatalf("MCP did not read composed state: %+v", got)
+		t.Fatalf("GraphQL did not read composed state: %+v", got)
 	}
 
 	_, energyGateway := connectedEnergySite(t)

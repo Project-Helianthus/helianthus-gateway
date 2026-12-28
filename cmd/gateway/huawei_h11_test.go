@@ -20,6 +20,7 @@ import (
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
 // TestH08RecordCarriesEveryEndpointOption varies every field of one endpoint
@@ -111,46 +112,121 @@ func TestH08EveryFamilyReachesTheDriver(t *testing.T) {
 	if len(planned) != 4 || len(refused) != 0 {
 		t.Fatalf("planned %d records, refused %+v", len(planned), refused)
 	}
-	sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), rctlGUID, nil, nil)
+	sidecars := prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), rctlGUID, nil)
 	var ids []runtimecontrol.DriverID
 	for _, record := range h08HostRecords(sidecars) {
 		ids = append(ids, record.statusID)
 	}
 	want := []runtimecontrol.DriverID{managedSunSpecID, "modbus.huawei.smartlogger.site-a", "modbus.huawei.sdongle.site-b", "modbus.huawei.emma.site-c"}
-	if !slices.Equal(ids, want) || !slices.Equal(sidecars.lateStarts(), want) || !slices.Equal(sidecars.endpoints, want) {
-		t.Fatalf("host records = %v retried = %v endpoints = %v; want %v", ids, sidecars.lateStarts(), sidecars.endpoints, want)
+	if !slices.Equal(ids, want) || !slices.Equal(sidecars.endpoints, want) {
+		t.Fatalf("host records = %v endpoints = %v; want %v", ids, sidecars.endpoints, want)
 	}
 }
 
 const dongleFamily = "huawei.sdongle"
 
-// TestInstancePortalPanelIsPublishedForItsInstance: a configured instance has
-// its diagnostics panel under its own identifier, and only the closed member
-// set of the status contract is a member of it.
-func TestInstancePortalPanelIsPublishedForItsInstance(t *testing.T) {
-	contributions, err := newGatewayPortalCatalogContributions()
+// TestInstancePortalPanelIsAdmittedFromTheDriverDeclaration: the page of an
+// instance is the driver's, under the instance's key, and the validator admits
+// its diagnostics from the reply the driver declares. A live namespace member
+// cannot extend that reply.
+func TestInstancePortalPanelIsAdmittedFromTheDriverDeclaration(t *testing.T) {
+	records := h08HostRecords(prepareManagedSidecars(context.Background(), h08RoofConfig(dongleFamily), newTestSemanticHub(t), rctlGUID, nil))
+	if len(records) != 1 {
+		t.Fatalf("host records = %+v", records)
+	}
+	factory := registeredInstanceFactory(t)
+	describer, ok := factory.(driverPageDescriber)
+	if !ok {
+		t.Fatalf("%T describes no page", factory)
+	}
+	if _, err := factory.Plan(driver.Config{Instance: records[0].Instance, Enabled: true, Transport: records[0].Transport, Options: records[0].Options}); err != nil {
+		t.Fatal(err)
+	}
+	page := &driverPage{describer: describer, kind: driver.DriverKind(managedHostKind()), key: driver.InstanceKey(records[0].Instance), generation: 1}
+	admit := func(factories ...driver.Factory) ([]contributionv1.AcceptedDescriptor, error) {
+		t.Helper()
+		contributions, err := newGatewayPortalCatalogContributions()
+		if err != nil {
+			t.Fatal(err)
+		}
+		contributions.bindDrivers(factories)
+		_, err = publishDriverPage(gatewayPortalSurface{contributions: contributions}, page, map[string]uint64{})
+		return contributions.snapshot().Accepted, err
+	}
+	if accepted, err := admit(); err == nil || len(accepted) != 0 {
+		t.Fatalf("without the driver: accepted = %+v, %v", accepted, err)
+	}
+	accepted, err := admit(factory)
+	if err != nil || len(accepted) != 1 {
+		t.Fatalf("accepted = %+v, %v", accepted, err)
+	}
+	manifest := accepted[0].Manifest
+	if manifest.Contributor.DriverID != string(h08Roof(dongleFamily)) || manifest.ManifestID != "portal.huawei.instance" || len(manifest.Fields) != 0 {
+		t.Fatalf("manifest = %+v", manifest)
+	}
+	var shown []string
+	for _, diagnostic := range manifest.Diagnostics {
+		shown = append(shown, diagnostic.MemberID+"="+diagnostic.Label.Default)
+	}
+	var recorded contributionv1.Manifest
+	if err := json.Unmarshal(recordedFile(t, "consumers/portal_instance_page.json"), &recorded); err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for _, diagnostic := range recorded.Diagnostics {
+		want = append(want, diagnostic.MemberID+"="+diagnostic.Label.Default)
+	}
+	slices.Sort(shown)
+	slices.Sort(want)
+	if len(want) != 11 || !slices.Equal(shown, want) {
+		t.Fatalf("diagnostics = %v, recorded %v", shown, want)
+	}
+
+	index, err := newGatewayPortalSemanticIndex()
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepareManagedSidecars(context.Background(), h08RoofConfig(dongleFamily), newTestSemanticHub(t), rctlGUID, contributions, nil)
-	accepted := contributions.snapshot().Accepted
-	if len(accepted) != 1 || accepted[0].Manifest.Contributor.DriverID != string(h08Roof(dongleFamily)) || accepted[0].Manifest.ManifestID != huaweiPortalManifestID || len(accepted[0].Manifest.Diagnostics) != len(huaweiPortalDiagnostics) {
-		t.Fatalf("accepted = %+v", accepted)
+	index.bindDrivers([]driver.Factory{factory})
+	contract := manifest.Contributor.NativeContract
+	if !index.HasNativeMember(contract, "field", "family") {
+		t.Fatalf("%+v: family is refused", contract)
 	}
-	for _, diagnostic := range huaweiPortalDiagnostics {
-		if !huaweiPortalNativeMember(huaweiPortalNativeContract, "field", diagnostic.member) {
-			t.Errorf("%s is refused", diagnostic.member)
-		}
-	}
-	other := huaweiPortalNativeContract
-	other.Version = "1.0.0"
+	owner, schema, version := contract, contract, contract
+	owner.Owner, schema.Contract, version.Version = "other", strings.TrimSuffix(contract.Contract, "/v1")+"/v2", "2.0.0"
 	for name, refused := range map[string]bool{
-		"contract": huaweiPortalNativeMember(other, "field", "family"), "empty contract": huaweiPortalNativeMember(contributionv1.NativeContractRef{}, "field", "family"),
-		"kind": huaweiPortalNativeMember(huaweiPortalNativeContract, "method", "family"), "member": huaweiPortalNativeMember(huaweiPortalNativeContract, "field", "register"),
+		"owner": index.HasNativeMember(owner, "field", "family"), "contract": index.HasNativeMember(schema, "field", "family"),
+		"version": index.HasNativeMember(version, "field", "family"), "kind": index.HasNativeMember(contract, "method", "family"),
+		"member": index.HasNativeMember(contract, "field", "register"),
 	} {
 		if refused {
 			t.Errorf("another %s is a member", name)
 		}
+	}
+
+	hostTree, _, _ := membershipTree(t)
+	namespace := driver.Namespace{Owner: driver.DriverKind(contract.Owner), Key: driver.NamespaceID(contract.Owner)}
+	if err := hostTree.Registry.Reserve(namespace, []driver.InstanceKey{page.key}); err != nil {
+		t.Fatal(err)
+	}
+	instance, err := hostTree.Registry.Bind(namespace.Key, page.key, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lastCycle := driver.MemberSpec{Local: "last-cycle", Schema: "synthetic.cycle", Mode: "read", Scope: "instance"}
+	if err := instance.ReadMember(instance.Root(), lastCycle, func(context.Context) ([]byte, error) {
+		return []byte(`{}`), nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	index.bindHostTree(hostTree)
+	if !index.HasNativeMember(schema, "field", string(lastCycle.Local)) {
+		t.Fatal("an undeclared reply contract lost its live namespace member")
+	}
+	if index.HasNativeMember(contract, "field", string(lastCycle.Local)) {
+		t.Errorf("%+v: last-cycle was admitted through the live namespace", contract)
+	}
+	if !index.HasNativeMember(contract, "field", "family") {
+		t.Errorf("%+v: family is refused with a live namespace", contract)
 	}
 }
 

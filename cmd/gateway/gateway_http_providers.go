@@ -48,8 +48,6 @@ func newHTTPControlPlaneProviders(
 	hub *graphql.BroadcastHub,
 	semanticProvider graphql.SemanticProvider,
 	modbusProvider mcp.ModbusV1Provider,
-	busObservability *ebusgateway.BusObservabilityStore,
-	watchSummaryProvider mcp.WatchSummaryProvider,
 	ebusSourceProvider func() (byte, bool),
 	buildInfo gatewayBuildInfo,
 	daemonUpdatesAvailable func() bool,
@@ -100,19 +98,11 @@ func newHTTPControlPlaneProviders(
 		return nil, fmt.Errorf("register runtime control MCP tools: %w", err)
 	}
 	mcp.RegisterModbusV1Tools(mcpServer, modbusProvider)
-	mcpServer.SetAdmittedRPCSourceProvider(ebusSourceProvider)
 	status := &adapterInstanceStatus{}
 	if surface := gatewayComposedSurfaceState.Load(); surface != nil && surface.adapterStatus != nil {
 		status = surface.adapterStatus
 	}
 	mcpServer.SetStatusProvider(newMCPRuntimeStatusProviderForControl(semanticProvider, ebusSourceProvider, buildInfo, daemonUpdatesAvailable, status.lifecycle, status.condition))
-	if busObservability != nil {
-		mcpServer.SetBusObservabilityProvider(newMCPBusObservabilityProvider(busObservability))
-	}
-	if watchSummaryProvider != nil {
-		mcpServer.SetWatchSummaryProvider(watchSummaryProvider)
-	}
-	mcpServer.SetSemanticProvider(newMCPSemanticProvider(semanticProvider))
 
 	return &httpControlPlaneProviders{
 		sharedSemanticProvider: sharedSemanticProvider,
@@ -130,6 +120,7 @@ func newHTTPControlPlaneProviders(
 // argument.
 type gatewayComposedSurface struct {
 	tree          *tree.Tree
+	installation  string
 	stateDir      string
 	declarations  *declaredInstanceSnapshots
 	adapterStatus *adapterInstanceStatus
@@ -167,6 +158,10 @@ func bindGatewayComposedSurfaces(opened *gatewayHost, source catalogv1.SourceCap
 		surface.adapterStatus = adapter[0]
 	}
 	if opened == nil || opened.site == nil || opened.site.Tree() == nil {
+		if opened != nil && opened.site == nil {
+			// The host that did not open still declares its instances.
+			surface.declarations = opened.declarations
+		}
 		gatewayComposedSurfaceState.Store(surface)
 		return
 	}
@@ -184,10 +179,11 @@ func bindGatewayComposedSurfaces(opened *gatewayHost, source catalogv1.SourceCap
 			contributions.bindActionAdmission(admission, admission)
 		}
 		concrete.bindServedCut(func(ctx context.Context) (catalogv1.Capture, error) {
-			return gatewayServedPortalCapture(ctx, graphTree, concrete.PortalCatalogContributions())
+			return gatewayServedPortalCapture(ctx, graphTree, concrete.PortalCatalogContributions(), concrete.now)
 		})
 	}
 	surface.tree, surface.stateDir, surface.declarations = graphTree, opened.stateDir, opened.declarations
+	surface.installation = opened.site.Runtime().Plan().Installation
 	gatewayComposedSurfaceState.Store(surface)
 }
 

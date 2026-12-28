@@ -40,12 +40,6 @@ func heatingFactory() *heating.Factory {
 	return activeHeatingFactory
 }
 
-type heatingResponderFactory struct{ *heating.Factory }
-
-func (factory heatingResponderFactory) responderCapability(key string) ([]byte, bool, error) {
-	return factory.StandardResponderCapability(driver.InstanceKey(key))
-}
-
 // peerStatusID is the driver id that saved Portal records and status readers
 // use for the peer instance configured from flags.
 const peerStatusID = runtimecontrol.DriverID(peer.PrimaryInstance)
@@ -255,6 +249,32 @@ func gatewayDriverFactories() []driver.Factory {
 		factories = append(factories, profile.factory)
 	}
 	return factories
+}
+
+func newRecordedFieldbusFactory(origin time.Time, open func(string) (int, func(context.Context) ([]byte, uint64, time.Duration, error), func() error, error)) (driver.Factory, error) {
+	factory, err := fieldbus.NewFactoryWithRecordedSource(origin, open)
+	if err != nil {
+		return nil, err
+	}
+	return factory, nil
+}
+
+// driverReplyDeclares reports whether the reply includes the member and whether
+// a factory declares that reply. The declaration needs no started instance or call.
+func driverReplyDeclares(factories []driver.Factory, owner, schema, version, member string) (memberDeclared, replyDeclared bool) {
+	for _, factory := range factories {
+		declarer, ok := factory.(interface {
+			NativeReply(driver.DriverKind, driver.SchemaRef, string) (managed.NativeReply, bool)
+		})
+		if !ok {
+			continue
+		}
+		if reply, declared := declarer.NativeReply(driver.DriverKind(owner), driver.SchemaRef(schema), version); declared {
+			_, found := reply.Member(member)
+			return found, true
+		}
+	}
+	return false, false
 }
 
 // managedHostKind is the driver kind of the records formed from the managed

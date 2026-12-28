@@ -121,10 +121,9 @@ func TestMCPInventoryRegistrationCoverage(t *testing.T) {
 		if err := registerRuntimeControlMCPTools(server, nil); err != nil {
 			t.Fatal(err)
 		}
-		mcp.RegisterVaillantB503Tools(server, newB503GraphQLProvider().toolOptions())
 		names := gatewayInventoryNames(t, server)
 		wantSet := map[string]bool{}
-		for _, profile := range []string{"semantic_disabled", "runtime_disabled", "b503_enabled"} {
+		for _, profile := range []string{"semantic_disabled", "runtime_disabled"} {
 			for _, name := range profiles[profile] {
 				wantSet[name] = true
 			}
@@ -163,13 +162,13 @@ func inventoryRegistrationCallCoverage(t *testing.T) {
 	httpProviderCompositionOwner(t)
 	matrix := map[string]map[string][]string{
 		"gateway_http_server.go": {
-			"startHTTPServer":                {"newHTTPControlPlaneProviders", "installGatewayHTTPMCPSurface"},
+			"startHTTPServer":                {"newHTTPControlPlaneProviders", "attachGatewaySemanticGraph"},
 			"registerRuntimeControlMCPTools": {"RegisterRuntimeControlTools"},
 		},
-		"gateway_http_mcp_surface.go":      {"installGatewayHTTPMCPSurface": {"RegisterVaillantB503Tools"}},
-		"gateway_http_providers.go":        {"newHTTPControlPlaneProviders": {"newHTTPControlPlaneSemanticHandlers", "registerRuntimeControlMCPTools", "RegisterModbusV1Tools", "SetBusObservabilityProvider", "SetWatchSummaryProvider"}},
+		"gateway_http_mcp_surface.go":      {"attachGatewaySemanticGraph": {"RegisterSemanticGraphTools"}},
+		"gateway_http_providers.go":        {"newHTTPControlPlaneProviders": {"newHTTPControlPlaneSemanticHandlers", "registerRuntimeControlMCPTools", "RegisterModbusV1Tools"}},
 		"semantic_snapshot_provider.go":    {"newHTTPControlPlaneSemanticHandlers": {"NewServer", "RegisterSemanticSnapshotTool"}},
-		"../../mcp/server_construction.go": {"NewServer": {"defaultServerTools", "RegisterEbusStandardTools"}},
+		"../../mcp/server_construction.go": {"NewServer": {"defaultServerTools"}},
 		"../../mcp/modbus_v1.go":           {"RegisterModbusV1Tools": {"registerOutBackAXSV1Tool"}},
 	}
 	for file, functions := range matrix {
@@ -201,7 +200,7 @@ func inventoryRegistrationCallCoverage(t *testing.T) {
 				case *ast.SelectorExpr:
 					name = fun.Sel.Name
 				}
-				selected := strings.HasPrefix(name, "Register") || strings.HasPrefix(name, "register") && strings.HasSuffix(name, "Tool") || strings.HasSuffix(name, "Tools") || name == "NewServer" || name == "newHTTPControlPlaneProviders" || name == "newHTTPControlPlaneSemanticHandlers" || name == "installGatewayHTTPMCPSurface" || name == "SetBusObservabilityProvider" || name == "SetWatchSummaryProvider"
+				selected := strings.HasPrefix(name, "Register") || strings.HasPrefix(name, "register") && strings.HasSuffix(name, "Tool") || strings.HasSuffix(name, "Tools") || name == "NewServer" || name == "newHTTPControlPlaneProviders" || name == "newHTTPControlPlaneSemanticHandlers" || name == "attachGatewaySemanticGraph"
 				if selected {
 					got = append(got, name)
 				}

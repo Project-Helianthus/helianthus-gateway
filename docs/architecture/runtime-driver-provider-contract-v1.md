@@ -784,10 +784,9 @@ obligations are durably cleared. An unconfirmed native close publishes
 blocks admission until process restart. RESTART withdraws the admitted
 generation, then starts one replacement under a new epoch. A START that
 exhausts its budget ends `FAILED` with desired `RUNNING` unchanged; recovery is
-a RESTART, never a START no-op. For a managed Modbus driver the gateway issues
-that RESTART itself after a bounded backoff (see "Automatic start retry of
-managed Modbus drivers" in section 7); for every other driver the RESTART comes
-from an operator.
+a RESTART, never a START no-op. The RESTART comes from an operator; the gateway
+decides none by itself. A driver whose plan holds a persistent retry does not end
+`FAILED` after a retryable failure.
 
 Cleanup runs within the same nonrenewable budget. Each cleanup attempt is
 charged durably in the slot before the executor's `Stop` is invoked, so
@@ -995,9 +994,11 @@ store write, a reconciler or a decision.
 exactly `{catalog_revision, driver}`. A driver object has exactly
 `driver_id`, `enabled`, `desired_state`, `desired_revision`,
 `observed_state`, `reason`, `safety_quarantined` and `revision`, in that
-order, projected from the cached `DriverStatus`, and one optional member,
-`recovery`, last, present only while `observed_state` is `BACKOFF` with a
-published schedule (see "Recovery member" below). List entries come from one
+order, projected from the cached `DriverStatus`, and at most one optional member,
+last: `recovery`, present only while `observed_state` is `BACKOFF` with a
+published schedule (see "Recovery member" below), or `failure`, present only
+while `observed_state` is `FAILED` with a described failure (see "Failure
+member" below). List entries come from one
 coherent view in bytewise `driver_id` order, each carrying the view's catalog
 revision, with `drivers: []` for an empty catalog; get uses its entry's
 revision as `catalog_revision`. Revisions are canonical decimal strings and
@@ -1026,6 +1027,18 @@ most 160 printable ASCII characters. A schedule whose failure the executor did
 not describe is published as `OTHER` with an empty cause. Accepted-mutation data
 and `REVISION_CONFLICT` data never carry it, and the member adds no tool,
 argument, error code or GraphQL field.
+
+**Failure member.** `DriverStatus.Failure` renders the optional `failure` object
+of the
+[MCP page](https://github.com/Project-Helianthus/helianthus-docs/blob/main/api/mcp.md)
+from the cached view, and the Portal driver row of the configuration API carries
+the same object. It exists only while the entry is in `FAILED` and the driver
+host named the class of the failure. Both members are required: `class` is one
+of `DIAL_FAILED`, `TIMEOUT`, `TRANSPORT_CLOSED` and `OTHER`, and `cause` is
+display text of at most 160 printable ASCII characters. The gateway replaces
+address-like text in the cause, after the host has done the same. A failure
+that the driver did not describe has no member. Like `recovery`, it is in no
+mutation data and adds no tool, argument, error code or GraphQL field.
 
 **Envelope and errors.** All five tools use the ordinary envelope:
 `meta.contract` `helianthus-ebus-mcp` 1.0, `meta.consistency` `LIVE` with no
@@ -1059,7 +1072,7 @@ reserved for the table's transient rows.
 **Boundaries.** There is no lifecycle principal, authority adapter or
 authorization check before 0.9, no separate listener or socket and no
 operator-boundary-only registration. The tools never route through
-`ebus_v1_rpc_invoke` and grant no native pairing or device-write authority;
+the eBUS driver method `invoke` and grant no native pairing or device-write authority;
 the eeBUS operator tools and every native-write safeguard are unchanged. The
 tools are classified `core_stable`, which implies no GraphQL face: no
 lifecycle GraphQL field, resolver, mutation or subscription exists, and the
@@ -2029,11 +2042,9 @@ An adapter may report a retry classification and owner-authorized earliest time;
 the manager consumes it within one configured lifecycle budget. A driver policy
 may add a persistent phase after that budget: while the driver is desired
 `RUNNING`, a retryable failure series then continues with capped exponential
-backoff instead of ending `FAILED`/`RETRY_EXHAUSTED`. Only `ebus.primary`
-enables it (described under the shell integration below); every other driver
-keeps the bounded budget. A managed Modbus driver does not use the persistent
-phase either: its failed START is re-issued by the service-level supervisor
-described under "Automatic start retry of managed Modbus drivers" in section 7.
+backoff instead of ending `FAILED`/`RETRY_EXHAUSTED`. `ebus.primary` enables
+it (described under the shell integration below), and so does every managed
+Modbus driver (see "Start retry of managed Modbus drivers" in section 7).
 Modbus reconnect and request retry remain inside the current Modbus owner and
 its one total operation context.
 
@@ -2418,100 +2429,59 @@ operations through the scoped operations of that session. The gateway has no
 Matter projection, no feed and no route for it. The store directory belongs to
 the bridge, which keeps its fabrics there.
 
-### Automatic start retry of managed Modbus drivers
+### eBUS instance without an adapter address
 
-A failed START of a managed Modbus driver is retried without an operator. The
-retry is a transition of the service state machine and not of DriverManager.
-While the retry waits, the driver stays `FAILED` with its reason. The retry
-itself is an ordinary durable RESTART decision.
+An `-address` flag that is given and empty means that no eBUS adapter is set.
+Without the flag the default address applies.
 
-| From | Condition | Transition |
-| --- | --- | --- |
-| `FAILED`, desired `RUNNING` | The START failed with `PROVIDER_UNAVAILABLE`, `DEPENDENCY_UNAVAILABLE`, `RUNTIME_NOT_READY`, `RETRY_EXHAUSTED` or `INTERNAL_ERROR`, and the driver is enabled and not quarantined | The supervisor schedules one retry after the backoff. |
-| `FAILED`, desired `RUNNING` | The scheduled retry falls due, and the failure still stands at the same desired revision | The supervisor decides `RESTART` with that revision as the expected revision. |
-| `FAILED`, desired `RUNNING` | Any other failure: `CONFIG_INVALID`, `CLOSE_UNCONFIRMED`, or a quarantine | No retry. The driver stays `FAILED` until an operator decision, and START stays a no-op (CTL-06). A quarantine also refuses START and RESTART until process restart. |
-| `FAILED` | The RESTART is accepted | Desired state stays `RUNNING` and the desired revision advances. The observation becomes `STARTING` with `START_REQUESTED` under a new epoch, then `RUNNING` or `FAILED` again. |
+- The gateway declares the eBUS instance disabled. It constructs no instance,
+  so it opens no adapter connection, proxy listener, passive observer or startup
+  scan. It logs one line at start, and every other instance starts as usual.
+- The runtime list and get tools show `ebus.primary` and `ebusreg.primary` as
+  not enabled, observed `DISABLED`, with reason `ADDRESS_NOT_SET`. The Portal
+  configuration row of `ebus.primary` shows `disabled` / `address_not_set`.
+- A host that starts without a lifecycle record gives a disabled instance
+  desired state `STOPPED`. The gateway records why before creating the first
+  lifecycle record. When an address is set, the gateway ties the note to the
+  desired-state revision before sending START and removes it after acceptance.
+  A later operator STOP has a newer revision and stays even if the note remains.
+  An existing lifecycle record keeps its desired state while the address is empty.
+- If neither note location can be written on the first no-address boot, the
+  gateway serves the disabled row with the lifecycle host unopened. If a
+  configured boot cannot bind a pending note to its revision, startup returns
+  the persistence error before exposing lifecycle commands.
 
-`INTERNAL_ERROR` is retried because the driver names no reason for an endpoint
-that does not answer, and the driver host reports such a start with that
-reason. A start that fails for another internal cause has the same reason and
-is retried too.
+### Start retry of managed Modbus drivers
 
-**Supervisor.** The gateway starts one supervisor after the service and the
-manager watch run. It watches the lifecycle catalog of the driver host. At
-start and after each catalog change it reads the status of every supervised
-driver. A START that failed before the supervisor started is therefore still
-found. The supervisor covers every configured Modbus TCP instance, of each
-endpoint family, and the Growatt BMS RS-485 driver. The charger instance and
-the instances of `-host-instances` are not supervised. `ebus.primary` and eeBUS
-keep their own policies. A driver that is disabled, that its driver refused, or
-that a Portal record withholds is never supervised.
+A failed START of a managed Modbus driver is retried without an operator. Every
+Modbus driver plans a persistent retry of its own START. While it waits, the
+driver is `BACKOFF` with `RETRY_SCHEDULED`, the driver host makes the further
+attempts, and the desired revision does not change. The waits are the driver's:
+from 1 s up to 5 s, or from the backoff floor up to the backoff ceiling of a TCP
+endpoint whose pacing sets them (5 s and 5 min by default in the version 2
+endpoint configuration). An endpoint that comes up late is therefore reached
+with no decision of the gateway. A configuration that the driver refuses reports
+`CONFIG_INVALID` and is not retried. The gateway runs no restart loop of its own:
+a driver that ends `FAILED` waits for an operator RESTART, and START stays a
+no-op (CTL-06).
 
-**Backoff.** For each driver the supervisor counts the retries of the current
-failure series from one. The wait before retry `n` is 5 s, doubled for each
-earlier retry, up to a cap of 5 min. The waits are 5 s, 10 s, 20 s, 40 s, 80 s
-and 160 s, and every later retry waits 5 min. The wait is counted from the
-moment the supervisor sees the failure. There is no attempt limit: while the
-driver is desired `RUNNING`, the series continues until the driver reaches
-`RUNNING` or `DEGRADED` or one of the conditions below ends it. An endpoint
-that comes up late is therefore still reached. The counter restarts at one
-after `RUNNING`, `DEGRADED` or a STOP.
+**Start budget.** A driver reads its device once inside its start, at the request
+rhythm that device needs, which can take several minutes. The gateway gives a
+hosted start 30 minutes (`StartupBudget` of the driver host). A start that does
+not end in that time ends `FAILED`.
 
-**Fencing.** Each retry is a `RESTART` whose expected revision is the desired
-revision of the failed observation. The service refuses it with
-`REVISION_CONFLICT` when the desired revision has moved. Every accepted retry
-opens a new desired revision, so the supervisor counts one failure once. The
-decision call is bounded at 10 s. When the service does not accept the
-decision with a retryable refusal or a transient error, the failure still
-stands, and the supervisor schedules another retry of the same failure with
-the same attempt count and delay. Only a failed START at a new desired revision
-advances the failure series and its backoff. A terminal refusal ends the
-scheduled retry.
-
-A stalled cleanup (`CLEANUP_STALLED`) also publishes `FAILED/RETRY_EXHAUSTED`,
-but describes unresolved semantic cleanup rather than exhausted start attempts.
-The supervisor does not read that diagnostic and schedules one retry. The host
-refuses its RESTART at row 7, which is a terminal refusal and ends the
-scheduled retry.
-
-**Observability.** The runtime-control view shows the driver as `FAILED` with
-its reason while the retry waits. An accepted retry appears as a
-`DESIRED_ACCEPTED` event and a new desired revision with desired state
-`RUNNING`, followed by the observation `STARTING`, then `RUNNING` or `FAILED`.
-The view does not distinguish a supervisor RESTART from an operator RESTART.
-The gateway logs one line for each scheduled retry:
+**Observability.** While a retry waits, the driver object carries `recovery`,
+and in `FAILED` it carries `failure`; the Portal driver row shows the same. The
+gateway logs one line for each change of a hosted driver's failure:
 
 ```
-Modbus driver start failed; retrying driver=<driver ID> reason=<reason code> attempt=<n> delay=<duration>
+driver failure driver=<driver ID> class=<class> cause="<cause>"
 ```
 
-`driver` is the driver ID. `reason` is the closed reason code of the failure.
-`attempt` is the number of the retry in the series, starting at 1. `delay` is
-the wait before the retry, for example `5s` or `5m0s`. The line carries no
-endpoint, address or native error text. A decision that the service does not
-accept because of a retryable refusal or a transient error logs the following
-line, with the `attempt` of the failed retry, and then schedules the next retry
-with its own line as above:
-
-```
-Modbus driver start retry not accepted; driver=<driver ID> attempt=<n>
-```
-
-**What ends a retry.**
-
-- A STOP. The desired state leaves `RUNNING`, the series ends and a retry that
-  falls due afterwards decides nothing.
-- A new desired revision, such as an operator RESTART. The scheduled retry
-  belongs to the older revision, so it decides nothing when it falls due, and
-  the expected revision would make the service refuse it. The result of the
-  new attempt decides what follows: a failure schedules a new retry.
-- A failure that is not retryable, a quarantine, or a driver that is no longer
-  enabled. Such a failure cancels the scheduled retry.
-- `RUNNING` or `DEGRADED`. The series ends and the counter restarts.
-- Process exit. Closing mutation admission first closes the supervisor and
-  joins a decision in flight, before the service closes. No retry is decided
-  afterwards, no STOP is synthesized, and the committed desired state stays as
-  it was.
+The line is logged again when the class or the cause changes, and after the
+driver was `RUNNING`, `DEGRADED`, `STOPPED` or `DISABLED`. Further attempts that
+fail the same way add no line. The line carries no endpoint or address. A
+failure that the driver did not describe adds none.
 
 **Succession after a failed START.** A managed sidecar executor admits a
 START under a new lifecycle key after a failed START only when the failed START
@@ -2529,8 +2499,8 @@ correlation does not clear this quarantine. Quarantine does not block bounded
 cleanup of the existing transition: failed cleanup charge or result commits
 are retried without another START, pending semantic cleanup retries after proven
 native closure, and a settled terminal slot is pruned. An unconfirmed cleanup
-close retains its obligation without automatic retry. Neither the service nor the
-supervisor retries an unconfirmed-close start error, even if marked retryable.
+close retains its obligation without automatic retry. The service does not
+retry an unconfirmed-close start error, even if marked retryable.
 The executor-level rule is in
 [managed sidecar composition](managed-sidecar-composition.md).
 
@@ -2808,12 +2778,12 @@ code that is not connected to that composition stays unavailable.
 
 | Runtime/profile | Current reachable operations | Current boundary and INT-06 disposition |
 |---|---|---|
-| eBUS `ebus.primary` | Discovery, raw evidence, read, semantic projection, and write are declared on the one managed runtime. Stable MCP provides runtime/registry/semantic reads, guarded schedules/config writes, and registry-routed `ebus_v1_rpc_invoke`. B503 exposes seven stable operations: `ebus_v1_vaillant_errors_get`, `ebus_v1_vaillant_errors_history_get`, `ebus_v1_vaillant_errors_history_list`, `ebus_v1_vaillant_service_current_get`, `ebus_v1_vaillant_service_history_get`, `ebus_v1_vaillant_live_monitor_get`, and `ebus_v1_vaillant_live_monitor_session_get`. The evidence/history/session reads are non-mutating; `live_monitor.get` is the bounded session action surface. | Reuse current `DriverManager`, generation admission, selected-source intersection, and registry method mutability. A declared `WRITE` is not universal semantic write authority; the exact current registry method and a nonzero source still decide. An explicit valid nonzero RPC source overrides the startup-admitted source. |
+| eBUS `ebus.primary` | Discovery, raw evidence, read, semantic projection, and write are declared on the one managed runtime. The members of its `ebusreg` namespace provide the registry/semantic reads, guarded schedules/config writes, and the registry-routed method `invoke`, all through the `driver_*` MCP tools. B503 exposes seven of its methods: `vaillant_errors`, `vaillant_errors_history`, `vaillant_error_history`, `vaillant_service_current`, `vaillant_service_history`, `vaillant_live_monitor`, and `vaillant_live_monitor_session`. The evidence/history/session reads are non-mutating; `vaillant_live_monitor` is the bounded session action surface. | Reuse current `DriverManager`, generation admission, selected-source intersection, and registry method mutability. A declared `WRITE` is not universal semantic write authority; the exact current registry method and a nonzero source still decide. An explicit valid nonzero RPC source overrides the startup-admitted source. |
 | eeBUS SHIP/SPINE runtime | Public redacted runtime, service, session, topology, pairing, and snapshot reads. Owner-only raw feature and mutation-record reads exist. Raw feature set and rollback exist only through the owner boundary, exact write authorization, configured mutation-lab profile, and a runtime implementing the optional mutation interface. | Adapt the eeBUS runtime slot and command router. Missing mutation interface is `unsupported`, never success. No generic semantic eeBUS write is inferred. Exact normative use-case mappings remain a separate docs/registry dependency. |
 | Modbus TCP and qualified SunSpec/Fronius path | The registered `helianthus-modbusreg` driver owns the connection, acquisition and one `helianthus.pack.pv@1.0.0` SemReg publication. Its native namespace serves the bounded FC03/FC04 register read (`read-registers`) and the retained profile observation (`read-profile-observation`). | The gateway registers no Modbus read tool and opens no Modbus TCP connection. The namespace methods are called through `driver_method_call`. The driver owns scheduling, pacing, read quota, reconnect and provenance. |
 | Tesla HSC status | The namespace method `read-charger-status` of the charger instance returns the retained records. | The gateway registers no charger status tool. Without a configured charger there is no instance and no status. |
 | Tesla Gen3 WC3 24.44.3 current-limit SemReg projection | Explicit disabled-by-default `tesla-gen3-hsc-*` gateway configuration composes one retained-record owner. After exact completed outcomes are ingested, it exposes the evidence-only namespace method `read-current-limits`, the EVSE publication in `semantic_v1_lens_get`, mTLS `SemanticEVSECurrent`, and the detached EVSE domain on the configured semantic Prometheus listener. `evse.limit.configured_current` is published only from valid persistent terminal evidence. `evse.limit.allocated_current` is published only from correlated provisional set/ACK/readback evidence with a finite 1..86399 second timeout and `InhibitCharging=false`. | Evidence digests serialize the version, decoded values, every native payload, and captured lifecycle coordinates. The first accepted sequence is `1`; later distinct input must advance by exactly one. An identical accepted `(generation, sequence, input digest)` retry is a no-op; a distinct input at the same sequence and every gap are rejected without mutation. Qualified available read capabilities carry the accepted immutable persistent record evidence and, only when valid, the bounded provisional record evidence; source identity alone never activates them. Freshness and allocation expiry use the injected independent monotonic clock; provisional lifetime starts at the set/ACK receipt while readback advances evaluation. Native receipt/evaluation admission remains independent of consumer reads; a buffered later-correlated outcome keeps its native axes while the aggregate public evaluation clamps to the read high-water. A newer accepted bundle that cannot promote allocation withdraws the prior allocated candidate from SemReg while retaining configured current; its stable candidate revision high-water is retained so later reactivation advances rather than reuses history. Missing, malformed, expired, inhibited, zero-timeout, or correlation-mismatched provisional evidence withholds only allocated current with an explicit projection loss; valid configured current remains. The owner creates no serial listener, acquisition, request, write, operation capability, Portal view, alias, fallback, shadow, or dual publication. |
-| Growatt BMS RS-485 1xSxxP ESS V2.02 | When every `growatt-bms-rs485-*` configuration value is explicit and valid, the namespace method `observe-growatt-storage` reads the battery once and publishes the accepted Storage projection. The same detached SemReg report is available through mTLS GraphQL `SemanticStorageCurrent` and the Portal Storage endpoint when those surfaces are configured. | The endpoint owns serial opening, FC03 correlation, framing, immutable request/response ADU receipts, recovery, transport generation, and close. Gateway owns exact tuple/unit admission, stable asset/source/driver identity, serialized publication, and public routing; `helianthus-modbusreg` owns the four-slice observer and decoder. The semantic path is read-only, performs no Ah-to-kWh conversion, withholds `soft_starting`, and records explicit current, operating-state, and counter-continuity loss. No TCP dependency, scan, broadcast, retry loop, write, or control is introduced. |
+| Growatt BMS RS-485 1xSxxP ESS V2.02 | When every `growatt-bms-rs485-*` configuration value is explicit and valid, the driver reads the battery by itself on its read cycle and publishes the accepted Storage projection. The same detached SemReg report is available through mTLS GraphQL `SemanticStorageCurrent` and the Portal Storage endpoint when those surfaces are configured; these reads call no method of the driver. The namespace method `observe-growatt-storage` reads the battery once on an explicit call. | The endpoint owns serial opening, FC03 correlation, framing, immutable request/response ADU receipts, recovery, transport generation, and close. Gateway owns exact tuple/unit admission, stable asset/source/driver identity, serialized publication, and public routing; `helianthus-modbusreg` owns the four-slice observer and decoder. The semantic path is read-only, performs no Ah-to-kWh conversion, withholds `soft_starting`, and records explicit current, operating-state, and counter-continuity loss. No TCP dependency, scan, broadcast, retry loop, write, or control is introduced. |
 | OutBack AXS status tool | The typed read and its injected-provider contract exist in `mcp`. No production provider implements it. | `uncomposed`. The tool is not registered by the gateway. No write is inferred from a decoder or fixture. |
 | Gree CAN and Growatt CAN | No production provider is composed by this gateway baseline. | `unavailable` here. Receive-only registry readiness remains native evidence, not a gateway operation or transmit grant. |
 | Matter output | The default build registers the bridge of `helianthus-matterreg` with the SemReg host when the saved Portal choice is on, or, without a saved choice, when `-matter-library-enabled` is set. The bridge serves the target mappings of that module and is off by default. The `nomatter` build has no such driver. | The host owns its lifecycle, see [Driver of the build profile](#driver-of-the-build-profile). The saved operator output binding applies at the next start. The bridge uses development attestation: no certification or conformance claim. |
@@ -2821,10 +2791,11 @@ code that is not connected to that composition stays unavailable.
 The exact currently registered profile-facing operation names relevant to this
 contract are:
 
-- eBUS registry and generic route: `ebus_v1_registry_devices_list`,
-  `ebus_v1_registry_devices_get`, `ebus_v1_registry_planes_list`,
-  `ebus_v1_registry_methods_list`, and `ebus_v1_rpc_invoke`. Discover the
-  address, then plane, then method through those list operations before invoking.
+- eBUS registry and generic route: the members `query.devices` and
+  `query.device` (with `device.planes` and `plane.methods`) and the method
+  `invoke` of the `ebusreg` namespace, read and called through
+  `driver_members_list`, `driver_member_get` and `driver_method_call`. Discover
+  the address, then plane, then method through those reads before invoking.
   The invoke schema describes those canonical names; method-specific `params`
   remain native to the selected method. Omitting `params.source` uses the
   startup-admitted source, while an explicit nonzero byte source overrides it.
@@ -2835,9 +2806,8 @@ contract are:
 ### Address-table provenance labels
 
 For the current SemReg public-surface cutover, GraphQL
-`Device.verificationState` and MCP `verification_state` on
-`ebus_v1_registry_devices_list`, `ebus_v1_registry_devices_get`, and
-`ebus.devices` project native `VerificationStateCorroborated` as
+`Device.verificationState` and `verification_state` of the eBUS driver members
+`query.devices` and `query.device` project native `VerificationStateCorroborated` as
 `corroborated`. This is the exact normative lifecycle label in the public
 [Address Table Model](https://github.com/Project-Helianthus/helianthus-docs-ebus/blob/main/architecture/atr/01-address-table-model.md):
 `nil -> candidate -> corroborated -> identity_confirmed`.
@@ -2847,28 +2817,24 @@ gateway has no alternate spelling, fallback projection, or compatibility-only
 semantic namespace for this state. It does not change native verification
 state, discovery provenance, lifecycle transitions, or the separate runtime
 confidence model.
-- eBUS named semantic mutation surface:
-  `ebus_v1_semantic_boiler_status_set_config`. Its presence is not proof that
+- eBUS named semantic mutation surface: the method `set_boiler_config` of the
+  `ebusreg` namespace. Its presence is not proof that
   every configured device supplies the corresponding writer or native method.
-  The schedule and system writes are methods of the eBUS driver namespace.
-- eBUS standard catalog reads: `ebus_v1_ebus_standard_services_list`,
-  `ebus_v1_ebus_standard_commands_list`,
-  `ebus_v1_ebus_standard_command_get`, and
-  `ebus_v1_ebus_standard_decode`.
-- Vaillant B503 reads: `ebus_v1_vaillant_errors_get`,
-  `ebus_v1_vaillant_errors_history_get`,
-  `ebus_v1_vaillant_errors_history_list`,
-  `ebus_v1_vaillant_service_current_get`,
-  `ebus_v1_vaillant_service_history_get`, and
-  `ebus_v1_vaillant_live_monitor_session_get`. The bounded
-  `ebus_v1_vaillant_live_monitor_get` session action is separate; no B503
+  The schedule and system writes are methods of the same namespace.
+- eBUS standard catalog reads: the methods `standard_services`,
+  `standard_commands`, `standard_command`, and `standard_decode`.
+- Vaillant B503 reads: the methods `vaillant_errors`,
+  `vaillant_error_history`, `vaillant_errors_history`,
+  `vaillant_service_current`, `vaillant_service_history`, and
+  `vaillant_live_monitor_session`. The bounded
+  `vaillant_live_monitor` session action is separate; no B503
   install-write tool is present. GraphQL singular reads, the bounded
   `vaillantErrorsHistory`, `vaillantLiveMonitorSession`, and
   `vaillantCapabilities` use nullable roots with non-null returned child
   elements. The history root returns a typed `records` prefix plus nullable
   `failure { index, code, message }`: it stops at the first failed indexed
   read, preserves earlier verified rows, and neither fabricates nor probes
-  later indices. The same stable MCP list output is `{records, failure}`.
+  later indices. The method `vaillant_errors_history` returns the same `{records, failure}`.
   An unavailable session or invalid-target capability failure is field-local
   and preserves unrelated root fields in the same query.
   The stable gateway-owned live-monitor session state is one of `Idle`,
@@ -2980,10 +2946,9 @@ Exact public source anchors for these statements:
 - eBUS source/write admission and lifecycle readback:
   [`cmd/gateway/gateway_ebusreg_driver_connection.go`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/gateway_ebusreg_driver_connection.go) and
   [`cmd/gateway/gateway_ebusreg_instance_status.go`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/gateway_ebusreg_instance_status.go)
-- eBUS public tool inventory, invoke guard, and B503 read-only surface:
-  [`mcp/server_tools.go#L1-L369`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/mcp/server_tools.go#L1-L369),
-  [`mcp/server.go#L1932-L1989`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/mcp/server.go#L1932-L1989), and
-  [`mcp/vaillant_b503.go#L46-L152`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/mcp/vaillant_b503.go#L46-L152)
+- MCP tool list and the driver tools that call the eBUS methods:
+  [`mcp/server_tools.go`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/mcp/server_tools.go) and
+  [`mcp/driver_members.go`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/mcp/driver_members.go)
 - current manager lifecycle, late admission retirement, generation callback
   fencing, and admission:
   [`internal/drivermanager/manager.go#L93-L189`](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/internal/drivermanager/manager.go#L93-L189),

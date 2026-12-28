@@ -321,7 +321,7 @@ func (i *surfaceInstance) register(ctx context.Context, session driver.Session) 
 
 func (f *surfaceDriverFactory) publish(ctx context.Context, session driver.Session, state *surfaceInstanceState) error {
 	kind, class := semreg.DefinitionID("resource.evse"), semreg.AnchorComponent
-	field := gatewayPortalEVSEDescriptor().Fields[0]
+	field := portalChargerDescriptor().Fields[0]
 	if f.distinctGroups && state.key == "surface.two" {
 		kind = "resource.connector"
 		field = portalAllocationDescriptor("family.surface", "portal.surface", "1.0.0").Fields[0]
@@ -422,7 +422,7 @@ func (surfaceInstance) Stop(context.Context) driver.CloseReport {
 }
 
 func surfacePortalManifest(manifestID, resourceID string) contributionv1.Manifest {
-	manifest := gatewayPortalEVSEDescriptor()
+	manifest := portalChargerDescriptor()
 	manifest.ManifestID = manifestID
 	manifest.Contributor.DriverID = string(surfaceDriverKind)
 	manifest.Contributor.NativeContract = contributionv1.NativeContractRef{Owner: string(surfaceDriverKind), Contract: "schema.test", Version: "1.0.0"}
@@ -690,7 +690,7 @@ func TestSemanticGraphComposedHostParity(t *testing.T) {
 	cfg.MCPPath = "/mcp"
 	cfg.MetricsPath = "/metrics"
 	server, advertiser, err := startHTTPServer(context.Background(), cfg, builder, hub,
-		nil, nil, source, nil, nil, newSyntheticHostStore(cfg), nil, nil, nil, nil, nil, gatewayBuildInfo{ReleaseVersion: "0.0.0-fixture"}, nil, nil)
+		nil, nil, source, newSyntheticHostStore(cfg), nil, nil, nil, nil, gatewayBuildInfo{ReleaseVersion: "0.0.0-fixture"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1080,8 +1080,8 @@ func assertCatalogMatchesRuntime(t *testing.T, graphTree *tree.Tree, body []byte
 func assertCatalogFieldEndpoints(t *testing.T, fields []graph.CatalogFieldMetadata) {
 	t.Helper()
 	unknownUnit := semreg.DefinitionRef{
-		Pack: semreg.PackRef{ID: "helianthus.pack.evse", Version: "1.0.0"},
-		ID:   "evse.vehicle.approximate_efficiency", Version: "1.0.0",
+		Pack: semreg.PackRef{ID: "helianthus.pack.energy_management", Version: "1.0.0"},
+		ID:   "energy.tariff.component_threshold", Version: "1.0.0",
 	}
 	index := slices.IndexFunc(fields, func(field graph.CatalogFieldMetadata) bool { return field.Definition == unknownUnit })
 	if index < 0 || fields[index].Unit != (graph.CatalogFieldUnit{State: graph.FieldMetadataUnknown}) {

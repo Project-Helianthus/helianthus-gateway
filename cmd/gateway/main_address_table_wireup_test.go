@@ -11,7 +11,6 @@ import (
 	"github.com/Project-Helianthus/helianthus-ebusreg/registry"
 	"github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/mdns"
 )
 
@@ -30,7 +29,7 @@ func TestRun_AddressTableInserterWiresThroughPassiveReconstructor(t *testing.T) 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	startHTTPServerFn = func(_ context.Context, _ ebusgateway.Config, _ *graphql.Builder, _ *graphql.BroadcastHub, _ graphql.SemanticProvider, _ mcp.ScheduleWriter, _ mcp.ConfigWriter, store *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
+	startHTTPServerFn = func(_ context.Context, _ ebusgateway.Config, _ *graphql.Builder, _ *graphql.BroadcastHub, _ graphql.SemanticProvider, store *ebusgateway.BusObservabilityStore) (*http.Server, mdns.Advertiser, error) {
 		if store == nil {
 			t.Fatal("HTTP did not receive the instance-owned passive view")
 		}

@@ -247,24 +247,36 @@ func TestHostedDriverPageFollowsTheInstance(t *testing.T) {
 		t.Fatalf("identification: %+v", identification)
 	}
 
-	// The standard-service methods give the documents of the MCP tools.
-	toolName := func(suffix string) string { return strings.TrimSuffix(standardServicesTool, "services_list") + suffix }
-	reference := httpSurfaceMCPFixture(t).server
-	for _, tc := range []struct{ local, tool, args string }{
-		{"standard_services", standardServicesTool, `{}`},
-		{"standard_commands", toolName("commands_list"), `{"pb":3}`},
-		{"standard_command", toolName("command_get"), `{"id":"` + standardNamespace + `.service_data.start_counts"}`},
-		{"standard_decode", toolName("decode"), `{"pb":3,"sb":4,"direction":"request","frame_type":"addressed","payload_hex":"0102"}`},
+	// The standard-service methods give the documents of the factory catalogue.
+	catalogue := heatingFactory()
+	namespaceName, _ := catalogue.StandardServicesList()["namespace"].(string)
+	commandID := namespaceName + ".service_data.start_counts"
+	requestedBlock := uint8(3)
+	for _, tc := range []struct {
+		local, args string
+		want        func() (map[string]any, error)
+	}{
+		{"standard_services", `{}`, func() (map[string]any, error) { return catalogue.StandardServicesList(), nil }},
+		{"standard_commands", `{"pb":3}`, func() (map[string]any, error) { return catalogue.StandardCommandsList(&requestedBlock) }},
+		{"standard_command", `{"id":"` + commandID + `"}`, func() (map[string]any, error) { return catalogue.StandardCommandGet(commandID) }},
+		{"standard_decode", `{"pb":3,"sb":4,"direction":"request","frame_type":"addressed","payload_hex":"0102"}`,
+			func() (map[string]any, error) { return catalogue.StandardDecode(3, 4, "request", "addressed", "0102") }},
 	} {
-		var method, tool struct {
-			Data any `json:"data"`
-		}
-		call(tc.local, tc.args, &method.Data)
-		if err := json.Unmarshal(standardToolEnvelope(t, reference.Handler(), tc.tool, tc.args), &tool); err != nil {
+		var method, want any
+		call(tc.local, tc.args, &method)
+		document, err := tc.want()
+		if err != nil {
 			t.Fatal(err)
 		}
-		if tool.Data == nil || !reflect.DeepEqual(method.Data, tool.Data) {
-			t.Fatalf("%s = %v\ntool = %v", tc.local, method.Data, tool.Data)
+		raw, err := json.Marshal(document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &want); err != nil {
+			t.Fatal(err)
+		}
+		if namespaceName == "" || want == nil || !reflect.DeepEqual(method, want) {
+			t.Fatalf("%s = %v\nwant = %v", tc.local, method, want)
 		}
 	}
 	var capability map[string]json.RawMessage
@@ -447,7 +459,11 @@ func TestPortalServesNoRouteForDriverPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	served := portal.NewHandler(options)
-	standard := "/api/v1/" + strings.ReplaceAll(standardNamespace, "_", "-") + "/"
+	namespaceName, _ := heatingFactory().StandardServicesList()["namespace"].(string)
+	if namespaceName == "" {
+		t.Fatal("the catalogue names no namespace")
+	}
+	standard := "/api/v1/" + strings.ReplaceAll(namespaceName, "_", "-") + "/"
 	for _, path := range []string{
 		"/api/v1/explorer/scans", "/api/v1/explorer/scans/current", "/api/v1/explorer/scans/current/results",
 		"/api/v1/explorer/scans/current/stream", "/api/v1/explorer/read/b524", "/api/v1/explorer/read/b509", "/api/v1/explorer/read/scanid",
