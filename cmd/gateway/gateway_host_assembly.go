@@ -295,8 +295,7 @@ func hostPublicationGrants(heating semreg.SourceID, instances []gatewayHostInsta
 	var grants []host.HostPublicationGrant
 	if heating != "" && slices.ContainsFunc(instances, func(instance gatewayHostInstance) bool { return hostInstanceRef(instance) == heatingRef }) {
 		home := configuredInstanceAssets(instances).of(heatingRef)
-		grants = append(grants, host.HostPublicationGrant{Source: heating, Assets: []semreg.AssetID{home}},
-			host.HostPublicationGrant{Source: heatingSubjectSource, Assets: []semreg.AssetID{home}})
+		grants = append(grants, host.HostPublicationGrant{Source: heating, Assets: []semreg.AssetID{home}})
 	}
 	if len(operatorHomes) != 0 {
 		grants = append(grants, host.HostPublicationGrant{Source: operatorRecordSource, Assets: operatorHomes})

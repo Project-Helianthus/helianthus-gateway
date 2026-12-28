@@ -379,21 +379,14 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 		return err
 	}
 	shell.semregHost = assembly
-	if shell.bindings != nil {
-		shell.bindings.host = assembly
-	}
 	watchCtx, stopWatch := context.WithCancel(shell.ctx)
 	var followed chan struct{}
 	var publicationFollowed chan struct{}
-	var earlierCleared chan struct{}
 	var pagesFollowed <-chan struct{}
 	shell.onShutdown("semreg host", func(result error) error {
 		stopWatch()
 		if pagesFollowed != nil {
 			<-pagesFollowed
-		}
-		if earlierCleared != nil {
-			<-earlierCleared
 		}
 		// A closing host refuses publications, so its records leave first.
 		if publication := shell.heatingPublication; publication != nil {
@@ -425,6 +418,10 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 	if err := assembly.Start(startCtx); err != nil {
 		switch {
 		case assembly.controlStoreWithheld(err):
+			// This refusal occurs before SemReg restores any records.
+			if shell.bindings != nil {
+				shell.bindings.host = assembly
+			}
 			log.Printf("semreg host: %v", err)
 			return nil
 		case assembly.applicationRecoveryWithheld(err, appRestoreErr):
@@ -433,7 +430,13 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 			return fmt.Errorf("semreg host: %w", err)
 		}
 	}
-	earlierCleared = shell.publishThroughHost(watchCtx, assembly, operators, semreg.SourceID(source), granted, noted)
+	if err := shell.publishThroughHost(assembly, operators, semreg.SourceID(source), granted, noted); err != nil {
+		shell.semregHost = nil
+		return err
+	}
+	if shell.bindings != nil {
+		shell.bindings.host = assembly
+	}
 	if !shell.cfg.HeatingAdapterUnset {
 		if err := startNeverStartedHeating(shell.ctx, assembly); err != nil {
 			return err
@@ -512,7 +515,7 @@ func (shell *gatewayProcessShell) composeHeatingRecovery(factories []driver.Fact
 // publishThroughHost binds the heating and operator publications to the started
 // host and withdraws what an earlier process left there. The returned channel
 // closes when the withdrawals that failed are done; it is nil without one.
-func (shell *gatewayProcessShell) publishThroughHost(watchCtx context.Context, assembly *gatewayHost, operators *operatorRecordPublisher, source semreg.SourceID, granted, noted []host.HostPublicationGrant) chan struct{} {
+func (shell *gatewayProcessShell) publishThroughHost(assembly *gatewayHost, operators *operatorRecordPublisher, source semreg.SourceID, granted, noted []host.HostPublicationGrant) error {
 	stateDir := gatewayRuntimeStateDir(shell.cfg.RuntimeStatePath)
 	// Only a started host holds the lock of the state directory. The sources and
 	// homes are noted under that lock and before the host can hold a record of
@@ -526,17 +529,27 @@ func (shell *gatewayProcessShell) publishThroughHost(watchCtx context.Context, a
 			grants = withEarlierGrants(published, noted)
 		}
 	}
-	heatingHost := &hostPublication{site: assembly.site, hub: shell.semanticHub, source: source, subjects: heatingSubjectSource}
-	if len(grantedHomes(published, heatingSubjectSource)) != 0 {
-		heatingHost.homes = grantedHomes(published, heatingHost.source)
+	heatingHost := &hostPublication{site: assembly.site, hub: shell.semanticHub, source: source, homes: grantedHomes(published, source)}
+	shell.acquire("host publications")
+	// Earlier heating samples must leave before the host is attached to any
+	// serving surface. A legacy subject source leaves after the facts.
+	for _, subjects := range []bool{false, true} {
+		for _, grant := range grants {
+			if (grant.Source == operatorRecordSource && operators != nil) || (grant.Source == heatingSubjectSource) != subjects {
+				continue
+			}
+			publication := heatingHost
+			if grant.Source != source {
+				publication = &hostPublication{site: assembly.site, source: grant.Source}
+			}
+			if err := publication.clear(); err != nil {
+				return fmt.Errorf("semreg host: withdraw recovered publication of %s: %w", grant.Source, err)
+			}
+		}
 	}
 	if publication := shell.heatingPublication; publication != nil && len(heatingHost.homes) != 0 {
 		publication.bindHost(heatingHost)
 	}
-	// The samples of an earlier process leave whether or not the instance starts
-	// again and whatever source or home it had. The operator records are taken
-	// over instead. The note keeps the earlier names until then.
-	shell.acquire("host publications")
 	var operatorsErr error
 	if operators != nil {
 		homes := grantedHomes(published, operatorRecordSource)
@@ -546,42 +559,10 @@ func (shell *gatewayProcessShell) publishThroughHost(watchCtx context.Context, a
 		})
 		logHostPublication(operatorsErr)
 	}
-	forgetEarlier := func() {
-		if operatorsErr == nil && !reflect.DeepEqual(grants, granted) {
-			logHostPublication(writeHostPublicationNote(stateDir, granted))
-		}
+	if operatorsErr == nil && !reflect.DeepEqual(grants, granted) {
+		logHostPublication(writeHostPublicationNote(stateDir, granted))
 	}
-	// A subject leaves after the facts of every source that name it.
-	var failed []*hostPublication
-	for _, subjects := range []bool{false, true} {
-		for _, grant := range grants {
-			if grant.Source == operatorRecordSource && operators != nil || (grant.Source == heatingSubjectSource) != subjects {
-				continue
-			}
-			publication := heatingHost
-			if grant.Source != heatingHost.source {
-				publication = &hostPublication{site: assembly.site, source: grant.Source}
-			}
-			if err := publication.clear(); err != nil {
-				logHostPublication(err)
-				failed = append(failed, publication)
-			}
-		}
-	}
-	if len(failed) == 0 {
-		forgetEarlier()
-		return nil
-	}
-	// No later start or notification has to follow, so the withdrawal is
-	// tried again here.
-	earlierCleared := make(chan struct{})
-	go func() {
-		defer close(earlierCleared)
-		if clearAgain(watchCtx, failed) {
-			forgetEarlier()
-		}
-	}()
-	return earlierCleared
+	return nil
 }
 
 func (shell *gatewayProcessShell) openSemRegHost(instances []gatewayHostInstance, grants []host.HostPublicationGrant, restore func(context.Context) ([]life.Ref, error), factories []driver.Factory) (*gatewayHost, error) {

@@ -155,7 +155,7 @@ func startOwnedHeatingTestOnHub(t *testing.T, options semhub.Options, grants []h
 	})
 	for _, grant := range grants {
 		if grant.Source == lifetime.source {
-			lifetime.bindHost(&hostPublication{site: site, hub: hub, source: grant.Source, homes: grant.Assets, subjects: heatingSubjectSource})
+			lifetime.bindHost(&hostPublication{site: site, hub: hub, source: grant.Source, homes: grant.Assets})
 		}
 	}
 	if err := site.Start(lines.context(ctx)); err != nil {
@@ -477,7 +477,7 @@ func TestOwnedHeatingQualifiedWithdrawalOrders(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				lifetime.bindHost(&hostPublication{site: host.site, hub: hub, source: sourceID, homes: grants[0].Assets, subjects: heatingSubjectSource})
+				lifetime.bindHost(&hostPublication{site: host.site, hub: hub, source: sourceID, homes: grants[0].Assets})
 				t.Cleanup(func() {
 					if err := host.Close(context.WithoutCancel(ctx)); err != nil {
 						t.Error(err)

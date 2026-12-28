@@ -190,7 +190,8 @@ type m57Publication struct {
 	clockEpoch   semreg.ClockEpochID
 	start        time.Time
 	// commit replaces the plain hub commit of a staged publication.
-	commit func(*semhub.Tx) error
+	commit      func(*semhub.Tx) error
+	changeBatch func(*semreg.PublicationBatch)
 }
 
 func (p *m57Publication) now() (semreg.TimePoint, semreg.MonotonicPoint) {
@@ -322,6 +323,9 @@ func (p *m57Publication) publish(hub *semhub.Hub, handle *semhub.Handle, facts [
 	sort.Slice(batch.CapabilityUpserts, func(i, j int) bool {
 		return batch.CapabilityUpserts[i].InstanceID < batch.CapabilityUpserts[j].InstanceID
 	})
+	if p.changeBatch != nil {
+		p.changeBatch(&batch)
+	}
 	if batch.BatchDigest, err = batch.ComputedDigest(); err != nil {
 		return err
 	}

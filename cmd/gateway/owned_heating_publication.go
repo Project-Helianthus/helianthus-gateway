@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
@@ -54,11 +53,6 @@ type ownedHeatingPublication struct {
 	// of the handle in force; it ends when the handle's authority ends.
 	host  *hostPublication
 	owned *hostAuthority
-	// expired is the host authority that a refused publication ended. The start
-	// that holds it is reissued under the next generation, because the host
-	// takes no binding identifier of an ended authority again.
-	expired atomic.Pointer[hostAuthority]
-	reissue bool
 }
 
 func newOwnedHeatingPublication(hub *semhub.Hub, source semreg.SourceID, driver string, ref life.Ref, journal *life.AdmissionObservation) *ownedHeatingPublication {
@@ -150,15 +144,12 @@ func (p *ownedHeatingPublication) follow(ctx context.Context, report func(error)
 	for {
 		p.mu.Lock()
 		changed, err := p.refresh()
-		start, admission, owned := p.start, p.admission, p.owned
+		start, admission := p.start, p.admission
 		bind := err == nil && p.running && p.admitted && admission != nil && admission != p.bound
 		if bind {
 			p.bound = admission
 		}
 		p.mu.Unlock()
-		if err == nil && owned != nil {
-			err = owned.settle()
-		}
 		var retry <-chan time.Time
 		if err != nil {
 			if err.Error() != reported {
@@ -217,10 +208,7 @@ func (p *ownedHeatingPublication) observe() <-chan struct{} {
 
 func (p *ownedHeatingPublication) reconcile() error {
 	ready := !p.closed && p.running && p.admitted
-	if p.owned != nil && p.expired.Load() == p.owned {
-		p.reissue, p.bound = true, nil
-	}
-	if ready && p.issuedTo == p.start && !p.reissue {
+	if ready && p.issuedTo == p.start {
 		return nil
 	}
 	// Both ends of the authority are attempted, so a host that refuses the
@@ -273,7 +261,7 @@ func (p *ownedHeatingPublication) admitHandle() error {
 	if err != nil {
 		return fmt.Errorf("owned heating publication admission: %w", err)
 	}
-	p.handle, p.issuedTo, p.retired, p.reissue = next, p.start, false, false
+	p.handle, p.issuedTo, p.retired = next, p.start, false
 	return nil
 }
 
@@ -281,23 +269,7 @@ func (p *ownedHeatingPublication) admitHandle() error {
 func (p *ownedHeatingPublication) bindHost(publication *hostPublication) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	publication.expire, publication.retry = p.expire, p.notify
 	p.host = publication
-}
-
-// expire asks for a new authority in place of the ended one. A publication
-// calls it on its own goroutine, so it takes no lock that a fence can hold.
-func (p *ownedHeatingPublication) expire(owned *hostAuthority) {
-	p.expired.Store(owned)
-	p.notify()
-}
-
-// notify starts another reconciliation. It takes no lock.
-func (p *ownedHeatingPublication) notify() {
-	select {
-	case p.wake <- struct{}{}:
-	default:
-	}
 }
 
 // releaseHost withdraws the host records while the host still accepts a
@@ -435,82 +407,16 @@ func (p *ownedHeatingPublication) declarer(handle *semhub.Handle) func(semreg.As
 // grants that home to no other source.
 const installationHome semreg.AssetID = "asset:installation"
 
-// heatingSubjectSource publishes the resources that name the subjects of the
-// heating facts. The host never gives a resource name to another source, and
-// the heating source changes with the instance identity, so these names belong
-// to a source that stays the same.
+// heatingSubjectSource identifies previously stored standalone subject records.
 const heatingSubjectSource semreg.SourceID = "source:gateway-heating-subjects"
 
-// hostAuthority is one opened source in the host. A source with its own subject
-// source opens that one with its first publication.
+// hostAuthority is one opened source in the host.
 type hostAuthority struct {
 	records *runtime.OwnedPublication
-
-	mu    sync.Mutex
-	ended bool
-	// nonce separates the bindings of the subject source from those of an ended
-	// one, because the host takes no retired binding again.
-	nonce string
-	// subjects is nil until a subject is published.
-	subjects *runtime.OwnedPublication
-	// unsettled returns the subjects to those of the accepted facts. It is nil
-	// once that is done. One that failed is completed before the next publication.
-	unsettled func() error
-	// restoring returns the records to those of the hub after a refused hub
-	// commit whose return the host could not store. It is nil otherwise.
-	restoring func() error
 }
 
-// Withdraw ends the authority. A fact needs its subject, so the source leaves
-// before its subject source. A failed withdrawal can be repeated.
 func (a *hostAuthority) Withdraw(ctx context.Context) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.ended = true
-	if err := a.records.Withdraw(ctx); err != nil || a.subjects == nil {
-		return err
-	}
-	return a.subjects.Withdraw(ctx)
-}
-
-// settle completes a return of the subjects or of the records that failed. The
-// end of the authority withdraws both itself.
-func (a *hostAuthority) settle() error {
-	a.mu.Lock()
-	if a.ended {
-		a.mu.Unlock()
-		return nil
-	}
-	err, restoring := a.settleLocked(), a.restoring
-	a.mu.Unlock()
-	if err != nil || restoring == nil {
-		return err
-	}
-	if err := restoring(); err != nil {
-		return fmt.Errorf("records of a refused publication: %w", err)
-	}
-	return nil
-}
-
-func (a *hostAuthority) settleLocked() error {
-	if a.unsettled == nil {
-		return nil
-	}
-	if err := a.unsettled(); err != nil {
-		return fmt.Errorf("heating subjects of a finished publication: %w", err)
-	}
-	a.unsettled = nil
-	return nil
-}
-
-// retractSubjects withdraws a subject source that no accepted fact uses. a.mu
-// must be held.
-func (a *hostAuthority) retractSubjects() error {
-	if err := a.subjects.Withdraw(context.Background()); err != nil {
-		return err
-	}
-	a.subjects, a.nonce = nil, newGatewayIncarnation()
-	return nil
+	return a.records.Withdraw(ctx)
 }
 
 // hostPublication carries the accepted records of one hub source into the
@@ -522,31 +428,16 @@ type hostPublication struct {
 	hub    *semhub.Hub
 	source semreg.SourceID
 	homes  []semreg.AssetID
-	// subjects is the source of the resources that name the subjects of the
-	// facts. When it is empty the source publishes them itself.
-	subjects semreg.SourceID
 	// declarer owns the evidence of the source's operator-origin records. A
 	// native record names its source itself.
 	declarer semreg.DefinitionID
 	// earlier are the homes that only an earlier process published on. They are
 	// granted once more so that their records can leave.
 	earlier []semreg.AssetID
-	// expire replaces an authority that a refused publication ended. It is nil
-	// for a source that publishes no binding.
-	expire func(*hostAuthority)
-	// retry asks the source's owner for another attempt when the subjects or the
-	// records of a refused publication did not return.
-	retry func()
-	// commits keeps a later return of the records out of a publication that is
-	// in the host and not yet in the hub.
-	commits sync.Mutex
-
-	mu sync.Mutex
+	mu      sync.Mutex
 	// leaving is an earlier authority whose withdrawal has not completed. The
 	// host admits the source again only after that same authority is withdrawn.
 	leaving *hostAuthority
-	// cleared is set once the records of an earlier process have left.
-	cleared bool
 }
 
 func (p *hostPublication) grants(home semreg.AssetID) bool {
@@ -559,7 +450,7 @@ func (p *hostPublication) open() (*hostAuthority, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &hostAuthority{records: records, nonce: newGatewayIncarnation()}, nil
+	return &hostAuthority{records: records}, nil
 }
 
 // clear withdraws the records an earlier authority of the source left, for
@@ -581,27 +472,8 @@ func (p *hostPublication) clearLocked() error {
 	if err := p.leaving.Withdraw(context.Background()); err != nil {
 		return err
 	}
-	p.leaving, p.cleared = nil, true
+	p.leaving = nil
 	return nil
-}
-
-// clearAgain repeats the clear calls of a start that failed, until each is done
-// or the context ends, and reports whether all are done. A source that was
-// cleared meanwhile is left alone, because it can publish again by then.
-func clearAgain(ctx context.Context, failed []*hostPublication) bool {
-	for len(failed) != 0 {
-		select {
-		case <-ctx.Done():
-			return false
-		case <-time.After(ownedHeatingRetryInterval):
-		}
-		failed = slices.DeleteFunc(failed, func(publication *hostPublication) bool {
-			publication.mu.Lock()
-			defer publication.mu.Unlock()
-			return publication.cleared || publication.clearLocked() == nil
-		})
-	}
-	return true
 }
 
 // renew opens the source without the records an earlier authority left.
@@ -612,147 +484,49 @@ func (p *hostPublication) renew() (*hostAuthority, error) {
 	return p.open()
 }
 
-// commit publishes the staged records to the host and then commits the hub
-// transaction. A host refusal leaves both as they were. When the hub refuses
-// at its own commit point, the host is returned to the hub's records.
+// commit stages the host update privately. The hub validates its transaction
+// before the host makes the batch durable, so either refusal keeps the old cut.
 func (p *hostPublication) commit(owned *hostAuthority, tx *semhub.Tx) error {
 	if p == nil || owned == nil {
 		_, err := tx.Commit(nil)
 		return err
 	}
-	p.commits.Lock()
-	defer p.commits.Unlock()
+	defer tx.Abort()
 	home := tx.Incarnation().Asset
-	staged, _ := tx.Current()
-	if err := p.available(staged); err != nil {
-		tx.Abort()
-		return err
-	}
-	if err := p.publish(owned, home, staged); err != nil {
-		// The refusal is returned as it is, so its SemReg identifier stays
-		// readable for the publisher and the Portal.
-		tx.Abort()
-		return err
-	}
-	outcome, err := tx.Commit(nil)
-	if err == nil || outcome != "" {
-		return err
-	}
-	if restoreErr := p.restore(owned, home); restoreErr != nil {
-		// No later publication has to follow, so the source's owner tries again.
-		if p.retry != nil {
-			p.retry()
-		}
-		return errors.Join(err, restoreErr)
-	}
-	return err
-}
-
-// restore returns the host's records in one home to those of the hub after the
-// hub refused a publication that the host had accepted. A failed return stays
-// with the authority, whose settle repeats it. p.commits must be held.
-func (p *hostPublication) restore(owned *hostAuthority, home semreg.AssetID) error {
-	err := p.returnToHub(owned, home)
-	owned.mu.Lock()
-	defer owned.mu.Unlock()
-	owned.restoring = nil
-	if err != nil {
-		owned.restoring = func() error {
-			p.commits.Lock()
-			defer p.commits.Unlock()
-			return p.restore(owned, home)
-		}
-	}
-	return err
-}
-
-// returnToHub is one attempt of restore. A binding and its source leave the host
-// only with the whole authority, so a binding that the hub does not hold ends it.
-func (p *hostPublication) returnToHub(owned *hostAuthority, home semreg.AssetID) error {
-	view, err := p.hub.Inspect(home)
+	wanted, _ := tx.Current()
+	staged, err := p.stage(owned, map[semreg.AssetID]semreg.Snapshot{home: wanted})
 	if err != nil {
 		return err
 	}
-	err = p.publish(owned, home, view.Snapshot)
-	if p.expire == nil {
+	if staged == nil {
+		_, err := tx.Commit(nil)
 		return err
 	}
-	snapshot, heldErr := p.held(home)
-	if heldErr != nil {
-		return errors.Join(err, heldErr)
-	}
-	kept := p.records(view.Snapshot).bindings
-	for id := range p.records(snapshot).bindings {
-		if _, both := kept[id]; !both {
-			p.expire(owned)
-			return owned.Withdraw(context.Background())
-		}
-	}
+	_, err = tx.CommitWithPublication(func() error { return staged.Commit(context.Background()) })
 	return err
-}
-
-// available refuses a staged binding, service or capability identifier that
-// belongs to another driver before the host sees it. The host does not know the
-// identifiers of drivers that publish in the hub alone. Nothing is claimed
-// here: the hub's commit claims the identifiers of an accepted publication, so
-// a refused one leaves them free.
-func (p *hostPublication) available(staged semreg.Snapshot) error {
-	info, _ := p.hub.Source(p.source)
-	records := p.records(staged)
-	var ids []string
-	for id := range records.bindings {
-		ids = append(ids, string(id))
-	}
-	for id := range records.services {
-		ids = append(ids, string(id))
-	}
-	for id := range records.capabilities {
-		ids = append(ids, string(id))
-	}
-	slices.Sort(ids)
-	for _, id := range ids {
-		if err := p.heldByAnother(info.Driver, id); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// heldByAnother returns the hub's collision when another driver holds the
-// identifier. The hub has no read of its identifier owners. A declaration
-// checks its identifier against them before it builds the kernel, and a kernel
-// refuses a pack that is named twice, so this one never declares or claims
-// anything.
-func (p *hostPublication) heldByAnother(driverID, id string) error {
-	pack := operatorRecordPacks()[0]
-	_, err := p.hub.Declare(semhub.AssetSpec{
-		AssetID: semreg.AssetID(id), SourceID: p.source, Driver: driverID, Validators: []semreg.PackValidator{pack, pack},
-	})
-	var collision *semhub.CollisionError
-	if errors.As(err, &collision) && collision.Drivers[1] != driverID {
-		return collision
-	}
-	return nil
 }
 
 // foreignIdentity returns the refusal the host gives to a staged record that
 // another owner holds: a resource in this home in any state and in another home
 // while it is current, and any other record in every home. A resource of another
 // name takes its anchor key in this home while it is current. The host has no read
-// of its record owners. A record of this source in another home is left to the
-// caller, who withdraws it there first.
+// of its record owners. SemReg checks the final placement of records that
+// move between homes of this source.
 func (p *hostPublication) foreignIdentity(home semreg.AssetID, staged semreg.Snapshot) error {
-	filter := driver.Filter{}
-	cut, err := p.site.Tree().SemanticInput(filter).Capture(context.Background(), filter)
+	held, err := p.capture(driver.Filter{})
 	if err != nil {
 		return err
 	}
+	return p.foreignIdentityIn(home, staged, held)
+}
+
+func (p *hostPublication) foreignIdentityIn(home semreg.AssetID, staged semreg.Snapshot, held []semreg.Snapshot) error {
 	wanted := p.records(staged)
 	anchors := make(map[resourceAnchorKey]bool, len(wanted.resources))
 	for _, resource := range wanted.resources {
 		anchors[anchorKeyOf(resource)] = true
 	}
-	for _, snapshot := range cut.Snapshots {
+	for _, snapshot := range held {
 		if err := p.foreignBound(wanted, snapshot); err != nil {
 			return err
 		}
@@ -812,115 +586,6 @@ func (p *hostPublication) foreignBound(wanted hostRecords, snapshot semreg.Snaps
 	return nil
 }
 
-// rehearse returns the refusal the host would give to the subjects or to the
-// records that need them, and changes neither store. The host commits each source
-// by itself and keeps the name of a withdrawn resource under its source, so a
-// subject must not reach it before a batch that it refuses. The rehearsal applies
-// both batches to a kernel that starts from the host's snapshot of the home.
-func (p *hostPublication) rehearse(subjects *hostPublication, home semreg.AssetID, before, needed, wanted semreg.Snapshot) error {
-	if err := p.foreignIdentity(home, wanted); err != nil {
-		return err
-	}
-	catalog, err := graph.Embedded()
-	if err != nil {
-		return err
-	}
-	kernel, err := semreg.NewPublicationKernelWithOptions(home, semreg.PublicationOptions{Catalog: catalog, RetainedObservationCapacity: hostRetainedObservations}, operatorRecordPacks()...)
-	if err != nil {
-		return err
-	}
-	at := semreg.MonotonicPoint{ClockEpochID: "clock:gateway-rehearsal", Nanoseconds: "0"}
-	if before.SnapshotID != "" {
-		at = before.EvaluateMonotonic
-		state := semreg.AcceptedState{Current: before}
-		for _, cursor := range before.Cursors {
-			state.Results = append(state.Results, semreg.AcceptedResult{SourceID: cursor.SourceID, SourceEpochID: cursor.SourceEpochID, DriverGeneration: cursor.DriverGeneration, Snapshot: before})
-		}
-		if err := kernel.RestoreState(state); err != nil {
-			return fmt.Errorf("rehearsal of %s: %w", home, err)
-		}
-	}
-	held := before
-	for _, step := range []struct {
-		publication *hostPublication
-		wanted      semreg.Snapshot
-	}{{subjects, needed}, {p, wanted}} {
-		batch, changed, err := step.publication.difference(home, step.wanted, held)
-		if err != nil {
-			return err
-		}
-		if !changed {
-			continue
-		}
-		if batch, err = sealRehearsal(batch, held); err != nil {
-			return err
-		}
-		if held, _, err = kernel.Apply(batch, at); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// sealRehearsal adds the lifecycle fields that the host assigns to a batch of
-// difference: those of the source's current epoch, or of a new one.
-func sealRehearsal(batch semreg.PublicationBatch, held semreg.Snapshot) (semreg.PublicationBatch, error) {
-	epoch, generation, sequence := semreg.SourceEpochID("epoch.gateway-rehearsal"), semreg.Uint64("1"), semreg.Uint64("1")
-	for _, cursor := range held.Cursors {
-		if cursor.SourceID == batch.SourceID && !cursor.Fenced && operatorSourceDescribed(held, cursor.SourceID, cursor.SourceEpochID) {
-			epoch, generation, sequence = cursor.SourceEpochID, cursor.DriverGeneration, laterRevision(cursor.LastSequence, "1")
-		}
-	}
-	origin := func(ref *semreg.OriginRef) {
-		if ref.Kind == semreg.OriginNativeObservation {
-			ref.SourceID, ref.SourceEpochID = &batch.SourceID, &epoch
-		}
-	}
-	for i := range batch.SourceUpserts {
-		batch.SourceUpserts[i].SourceEpochID = epoch
-	}
-	for i := range batch.BindingUpserts {
-		batch.BindingUpserts[i].SourceEpochID, batch.BindingUpserts[i].DriverGeneration = epoch, generation
-	}
-	for i := range batch.ServiceUpserts {
-		batch.ServiceUpserts[i].SourceEpochID, batch.ServiceUpserts[i].DriverGeneration = epoch, generation
-	}
-	for i := range batch.CapabilityUpserts {
-		batch.CapabilityUpserts[i].SourceEpochID, batch.CapabilityUpserts[i].DriverGeneration = epoch, generation
-	}
-	for i := range batch.ResourceUpserts {
-		origin(&batch.ResourceUpserts[i].Origin)
-	}
-	for i := range batch.RelationUpserts {
-		origin(&batch.RelationUpserts[i].Origin)
-	}
-	for i := range batch.FactUpserts {
-		// The records of a source hold only facts with a binding.
-		batch.FactUpserts[i].SourceEpochID, batch.FactUpserts[i].DriverGeneration = &epoch, &generation
-		origin(&batch.FactUpserts[i].Origin)
-	}
-	batch.Contract, batch.BatchID = semreg.ContractKernelV1, "batch:gateway-rehearsal"
-	batch.SourceEpochID, batch.DriverGeneration, batch.Sequence = epoch, generation, sequence
-	batch.ExpectedSemanticRevision, batch.ObservedAt = "0", hostWallPoint(time.Now())
-	if held.SnapshotID != "" {
-		batch.ExpectedSemanticRevision = held.Revisions.Semantic
-	}
-	// The contract tells an empty collection from an absent one.
-	batch.SourceUpserts, batch.SourceRetirements = notNil(batch.SourceUpserts), notNil(batch.SourceRetirements)
-	batch.BindingUpserts, batch.IdentityLinkUpserts = notNil(batch.BindingUpserts), notNil(batch.IdentityLinkUpserts)
-	batch.FactUpserts, batch.FactWithdrawals = notNil(batch.FactUpserts), notNil(batch.FactWithdrawals)
-	batch.ServiceUpserts, batch.ServiceWithdrawals = notNil(batch.ServiceUpserts), notNil(batch.ServiceWithdrawals)
-	batch.CapabilityUpserts, batch.CapabilityWithdrawals = notNil(batch.CapabilityUpserts), notNil(batch.CapabilityWithdrawals)
-	batch.GenerationFences = notNil(batch.GenerationFences)
-	digest, err := batch.ComputedDigest()
-	batch.BatchDigest = digest
-	return batch, err
-}
-
-func notNil[R any](records []R) []R {
-	return append([]R{}, records...)
-}
-
 // resourceAnchorKey is the anchor key that no two current resources of one home
 // share: the kind with the native key, or with the parent and the slot.
 type resourceAnchorKey struct {
@@ -947,145 +612,52 @@ func anchorKeyOf(resource semreg.Resource) resourceAnchorKey {
 	return key
 }
 
-// publish makes the source's records in one home equal to those of the hub
-// snapshot. The subjects of its facts are there before the facts, and leave
-// after them. A batch that needs another subject is rehearsed first, so one that
-// the host refuses changes nothing there. When the store fails between the two, the
-// subjects are taken back.
-func (p *hostPublication) publish(owned *hostAuthority, home semreg.AssetID, wanted semreg.Snapshot) error {
-	if p.subjects == "" {
-		return p.send(owned.records, home, wanted)
+// stage gives SemReg the differences from one consistent host cut. Subjects
+// and their facts share a batch, and moves share a commit across their homes.
+func (p *hostPublication) stage(owned *hostAuthority, wanted map[semreg.AssetID]semreg.Snapshot) (*runtime.OwnedCommit, error) {
+	if len(wanted) == 0 {
+		return nil, nil
 	}
-	owned.mu.Lock()
-	defer owned.mu.Unlock()
-	if owned.ended {
-		// The host refuses a fenced authority with its own identifier.
-		return p.send(owned.records, home, wanted)
-	}
-	if err := owned.settleLocked(); err != nil {
-		return err
-	}
-	before, err := p.held(home)
+	homes := slices.Sorted(maps.Keys(wanted))
+	snapshots, err := p.capture(driver.Filter{Assets: homes})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	subjects := &hostPublication{site: p.site, source: p.subjects}
-	held := subjects.records(before)
-	named, err := p.subjectSnapshot(owned.nonce, home, wanted, before)
-	if err != nil {
-		return err
+	return p.stageFromCut(owned, wanted, snapshots)
+}
+
+func (p *hostPublication) stageFromCut(owned *hostAuthority, wanted map[semreg.AssetID]semreg.Snapshot, snapshots []semreg.Snapshot) (*runtime.OwnedCommit, error) {
+	held := make(map[semreg.AssetID]semreg.Snapshot, len(snapshots))
+	for _, snapshot := range snapshots {
+		held[snapshot.AssetID] = snapshot
 	}
-	if len(named.Resources) != 0 || len(held.sources) != 0 {
-		// A subject no longer wanted stays until the facts that name it left.
-		needed := named
-		needed.Resources = slices.Clone(named.Resources)
-		for id, resource := range held.resources {
-			if !slices.ContainsFunc(named.Resources, func(next semreg.Resource) bool { return next.ResourceID == id }) {
-				needed.Resources = append(needed.Resources, resource)
-			}
-		}
-		_, changed, err := subjects.difference(home, needed, before)
-		if err == nil && changed {
-			err = p.rehearse(subjects, home, before, needed, wanted)
-		}
+	var batches []semreg.PublicationBatch
+	for _, home := range slices.Sorted(maps.Keys(wanted)) {
+		batch, changed, err := p.difference(home, wanted[home], held[home])
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if owned.subjects == nil {
-			if owned.subjects, err = p.site.OpenOwnedPublication(context.Background(), p.subjects); err != nil {
-				return err
-			}
-		}
-		if err := subjects.send(owned.subjects, home, needed); err != nil {
-			return err
+		if changed {
+			batches = append(batches, batch)
 		}
 	}
-	refusal := p.send(owned.records, home, wanted)
-	if owned.subjects == nil {
-		return refusal
+	if len(batches) == 0 {
+		return nil, nil
 	}
-	switch {
-	case refusal == nil:
-		owned.unsettled = func() error { return subjects.send(owned.subjects, home, named) }
-	case len(held.sources) == 0:
-		owned.unsettled = owned.retractSubjects
-	default:
-		owned.unsettled = func() error { return subjects.send(owned.subjects, home, before) }
-	}
-	// No later publication has to follow, so the source's owner tries again.
-	if err := owned.settleLocked(); err != nil {
-		logHostPublication(err)
-		if p.retry != nil {
-			p.retry()
-		}
-	}
-	return refusal
+	return owned.records.Stage(context.Background(), batches...)
 }
 
-// send publishes the difference between the host's records of the source and the
-// wanted ones only, so it also completes an earlier failed or interrupted
-// publication, and equal records publish nothing.
-func (p *hostPublication) send(owned *runtime.OwnedPublication, home semreg.AssetID, wanted semreg.Snapshot) error {
-	batch, changed, err := p.outstanding(home, wanted)
-	if err != nil || !changed {
+func (p *hostPublication) publish(owned *hostAuthority, home semreg.AssetID, wanted semreg.Snapshot) error {
+	staged, err := p.stage(owned, map[semreg.AssetID]semreg.Snapshot{home: wanted})
+	if err != nil || staged == nil {
 		return err
 	}
-	refusal := owned.Publish(context.Background(), batch)
-	if refusal == nil {
-		return nil
-	}
-	// The host applies a batch before it stores the outcome. When only that
-	// write failed, the host already serves the records and stores the outcome
-	// with its next publication, so the records are accepted.
-	if _, changed, err := p.outstanding(home, wanted); err != nil || changed {
-		return refusal
-	}
-	logHostPublication(fmt.Errorf("records of %s are served, but their outcome is not stored yet: %w", home, refusal))
-	return nil
+	return staged.Commit(context.Background())
 }
 
-// outstanding is the difference between the host's records of the source in
-// one home and the wanted ones.
-func (p *hostPublication) outstanding(home semreg.AssetID, wanted semreg.Snapshot) (semreg.PublicationBatch, bool, error) {
-	held, err := p.held(home)
-	if err != nil {
-		return semreg.PublicationBatch{}, false, err
-	}
-	return p.difference(home, wanted, held)
-}
-
-// held is the host's current snapshot of one home.
-func (p *hostPublication) held(home semreg.AssetID) (semreg.Snapshot, error) {
-	filter := driver.Filter{Assets: []semreg.AssetID{home}}
+func (p *hostPublication) capture(filter driver.Filter) ([]semreg.Snapshot, error) {
 	cut, err := p.site.Tree().SemanticInput(filter).Capture(context.Background(), filter)
-	if err != nil {
-		return semreg.Snapshot{}, err
-	}
-	for _, snapshot := range cut.Snapshots {
-		if snapshot.AssetID == home {
-			return snapshot, nil
-		}
-	}
-	return semreg.Snapshot{}, nil
-}
-
-// release withdraws the resources and relations of the source in one home that
-// are not wanted there, and adds none.
-func (p *hostPublication) release(owned *hostAuthority, home semreg.AssetID, wanted semreg.Snapshot) error {
-	snapshot, err := p.held(home)
-	if err != nil {
-		return err
-	}
-	held := p.records(snapshot)
-	wanted.Resources = slices.DeleteFunc(slices.Clone(wanted.Resources), func(resource semreg.Resource) bool {
-		_, here := held.resources[resource.ResourceID]
-		return !here
-	})
-	wanted.Relations = slices.DeleteFunc(slices.Clone(wanted.Relations), func(relation semreg.RelationInstance) bool {
-		_, here := held.relations[publicationRelationKey(relationKeyOf(relation))]
-		return !here
-	})
-	return p.publish(owned, home, wanted)
+	return cut.Snapshots, err
 }
 
 // owns reports whether a graph record of a home belongs to this source. The
@@ -1238,64 +810,12 @@ func (r hostRecords) nameSubjects(source semreg.SourceID, held hostRecords) erro
 	return nil
 }
 
-// named returns the wanted records of the source with their subjects named, and
-// apart from them the subject resources that its subject source publishes.
-func (p *hostPublication) named(wantedIn, heldIn semreg.Snapshot) (hostRecords, []semreg.Resource, error) {
-	wanted, held := p.records(wantedIn), p.records(heldIn)
-	if p.subjects == "" {
-		return wanted, nil, wanted.nameSubjects(p.source, held)
-	}
-	own := maps.Clone(wanted.resources)
-	maps.Copy(held.resources, (&hostPublication{source: p.subjects}).records(heldIn).resources)
-	if err := wanted.nameSubjects(p.source, held); err != nil {
-		return hostRecords{}, nil, err
-	}
-	var subjects []semreg.Resource
-	for _, id := range slices.Sorted(maps.Keys(wanted.resources)) {
-		if _, mine := own[id]; !mine {
-			subjects = append(subjects, wanted.resources[id])
-		}
-	}
-	wanted.resources = own
-	return wanted, subjects, nil
-}
-
-// subjectSnapshot is what the subject source publishes for the wanted records.
-// A native origin names a binding of its own source. A binding leaves the host
-// only with its whole source, so all subjects share one, on the registry evidence
-// of the source that they are read from. A refused batch with a new subject then
-// leaves no binding behind. The evidence of each subject names its own native
-// resource.
-func (p *hostPublication) subjectSnapshot(nonce string, home semreg.AssetID, wantedIn, heldIn semreg.Snapshot) (semreg.Snapshot, error) {
-	wanted, subjects, err := p.named(wantedIn, heldIn)
-	if err != nil {
-		return semreg.Snapshot{}, err
-	}
-	source := p.subjects
-	out := semreg.Snapshot{AssetID: home}
-	for _, descriptor := range wanted.sources {
-		descriptor.SourceID = source
-		out.Sources = append(out.Sources, descriptor)
-	}
-	if len(subjects) == 0 || len(out.Sources) == 0 {
-		return out, nil
-	}
-	native := out.Sources[0].RegistryEvidence
-	binding := semreg.NativeBindingID("binding:subject:" + operatorHash("subject-binding", nonce, string(home), string(native.Digest)))
-	out.Bindings = []semreg.NativeBinding{{BindingID: binding, AssetID: home, SourceID: source, NativeResource: native, State: semreg.BindingCurrent, Revision: "1"}}
-	for _, resource := range subjects {
-		resource.Origin.SourceID, resource.Origin.BindingID = &source, &binding
-		out.Resources = append(out.Resources, resource)
-	}
-	return out, nil
-}
-
 // difference is the batch that turns the held records of the source into the
 // wanted ones. SemReg assigns its epoch, generation, sequence and digest.
 func (p *hostPublication) difference(home semreg.AssetID, wantedIn, heldIn semreg.Snapshot) (semreg.PublicationBatch, bool, error) {
 	held := p.records(heldIn)
-	wanted, _, err := p.named(wantedIn, heldIn)
-	if err != nil {
+	wanted := p.records(wantedIn)
+	if err := wanted.nameSubjects(p.source, held); err != nil {
 		return semreg.PublicationBatch{}, false, err
 	}
 	batch := semreg.PublicationBatch{AssetID: home, SourceID: p.source}

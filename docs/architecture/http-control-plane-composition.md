@@ -53,14 +53,13 @@ the hub. The code is in `cmd/gateway/owned_heating_publication.go`,
 `cmd/gateway/gateway_host_assembly.go`.
 
 **Ownership.** The host accepts these records through its
-[host-owned publication](https://github.com/Project-Helianthus/helianthus-semreg/pull/366).
+[host-owned publication](https://github.com/Project-Helianthus/helianthus-semreg/pull/371).
 Startup passes one grant for each source when it opens the host, and the grants
 do not change until the next start.
 
 | Source | Granted homes |
 | --- | --- |
 | the heating source | the asset of the heating instance: the configured one, or the host's own name for the instance |
-| `source:gateway-heating-subjects` | the same home, for the resources that name the subjects of the heating facts |
 | `source:gateway-configuration` | the homes the hub has admitted the configuration provider to: those declared for it and those it has published on |
 
 A source or a home outside the grants is refused. An operator record for a home
@@ -71,58 +70,36 @@ withdrawn in the hub alone. Configured infrastructure resources, such as a grid
 connection or a meter, are operator records. A driver instance publishes its own
 infrastructure records through its session.
 
-**One transaction.** The hub transaction stays the writer. After it accepts a
-batch and before it commits, the gateway publishes the difference between the
-staged records and the host's records of that source and home.
+**Publication.** The gateway stages the differences in SemReg before the hub
+decides. The staged snapshots are private. A heating publication makes the
+host's update durable only after the hub has validated its source, epoch and
+identifiers. The hub then installs its own snapshot. A refusal by either store
+leaves the old host cut and claims none of the proposed identifiers.
 
-- A record keeps its source, identifier, value, times, quality, evidence and
-  freshness policy. SemReg assigns the epoch, the generation and the sequence of
-  the host. The revision of a record is higher than the one the host holds.
-- When the host refuses, the hub transaction is aborted. No current record of
-  either store changes, and the records of the other sources stay.
-- The binding, service and capability identifiers are checked against the hub's
-  owners before the host receives them. An identifier of another driver is
-  refused there, also when that driver publishes in the hub alone. A refused
-  publication claims none of its identifiers; the hub's commit claims those of an
-  accepted one.
-- When the host applied the records but could not store the outcome, it already
-  serves them. The hub commits them too, and the host stores the outcome with its
-  next publication.
-- When the hub refuses at its commit, the host is returned to the hub's records.
-  A new binding cannot leave the host by itself. In that case the heating source
-  is withdrawn, and the running instance continues under its next generation.
-  When the store refuses this return, it is tried again every second, without
-  another publication.
-- The host kernel requires a resource for the subject of each fact. The heating
-  batch names its subject only in the fact's resource dimension. The gateway adds
-  the resource of that name, with the kind and the anchor class that the element
-  catalog gives, and names it in the identity link.
-- That resource has a source of its own, `source:gateway-heating-subjects`. The
-  host keeps a resource name under the source that first published it, also after
-  a withdrawal, and the heating source changes with the instance identity. The
-  subject source stays the same, so an instance with another identity can publish
-  a subject of the same name in the same home. A subject is published before the
-  facts that name it and leaves after them. All subjects of a home share one
-  binding of that source, because a binding leaves the host only with its whole
-  source.
-- A withdrawn resource keeps its name in the host under its source. A batch that
-  needs a new subject is therefore rehearsed before the host receives the subject.
-  The gateway applies the subject and the batch to a kernel of its own that starts
-  from the host's snapshot of the home, and compares the identifiers with those of
-  the other owners. A batch that is refused there changes nothing in the host.
-- When the store fails between the subject and the facts, the subject is withdrawn
-  again and the subject source keeps its name. When the store refuses that too, the
-  heating source tries it again every second and before its next publication.
+A record keeps its source, identifier, value, times, quality, evidence and
+freshness policy. SemReg assigns the host's epoch, generation, sequence and
+record revisions. The host kernel requires a resource for the subject of each
+heating fact. The gateway takes the resource name from the fact's dimension and
+its kind and anchor class from the element catalog. It adds that resource and
+its identity link in the same commit as the fact. SemReg keeps the owner of
+an accepted resource after withdrawal. If the heating source changes, the
+host refuses the new source's claim to that same subject in the same home.
+
+A move between admitted homes has one SemReg commit across all participating
+homes. A host reader sees the earlier or the later placement in one cut. The
+host keeps the earlier placement while the hub validates each home and if the
+host store refuses the update. If the hub has already applied a home when the
+move fails, the gateway returns that home's hub records to their earlier state.
 
 **Lifetime.**
 
 | Event | Host records |
 | --- | --- |
 | the heating instance is admitted | the source is opened anew and holds nothing of an earlier authority |
-| a fence, a stop, a lost connection or a replaced generation | the heating source and then its subject source are withdrawn; a transaction that is still open cannot publish afterwards |
-| a failed withdrawal | the authority is kept and the withdrawal is tried again every second, also when no start follows, and always before a successor is admitted |
-| the host starts | heating samples that an interrupted process left are withdrawn, also when the instance now has another source or home. A withdrawal that the store refused is tried again every second. Configured operator records are taken over, and those no longer configured are withdrawn, also in a home that is no longer configured. What the store refused is tried again every second in the same process, and an operator record that depends on it waits with `publication_failed` until then. A configured set that the host refuses, for example for a resource of another driver, is withdrawn from the hub too |
-| a Portal replacement | the changed homes are published and the removed records withdrawn; a record that moves to another home leaves the first home before the second receives it. If the set of either home has to wait or is refused, for example for a resource of another driver or for an anchor that a resource of another driver has in that home, both homes keep their last accepted records and show the same reason. This also holds for a move from or to `asset:installation`. The hub changes only after the host has the records of both homes. When the store fails in between, the hub keeps the records of both homes, and the host is returned to them. While the store refuses that too, the host can lack the moving record. When the hub refuses one home after it took the other, both homes are returned to their earlier records in both stores. While the hub refuses that too, the host already has the earlier records, and no other set changes these homes. In both cases the move waits with `publication_failed` and the return is tried again every second. When the return succeeded at once, the move shows the reason of the failure; one that no later publication can resolve is tried again with the next replacement. A deletion that the host could not store is tried again with the next replacement |
+| a fence, a stop, a lost connection or a replaced generation | the heating source is withdrawn and its open transactions lose authority |
+| a failed withdrawal during operation | the authority stays pending and reconciliation repeats the withdrawal before a successor is admitted |
+| the host starts | startup withdraws recovered heating samples before the gateway attaches the host to its serving surfaces. Failed withdrawal prevents startup from reaching those surfaces. Operator records are taken over, and records no longer configured are withdrawn |
+| a Portal replacement | changed homes publish the replacement. If either end of a move is rejected or waiting, the host keeps the earlier cut and both homes report the failure |
 | the process stops | every source is withdrawn before the host closes |
 
 The start notes its sources and their homes in `host-publication.json` in the
