@@ -213,7 +213,7 @@ func startBatterySerialFixture(t *testing.T, conflict bool) *batterySerialFixtur
 	cfg, fs := parseGatewayFlagSet(t, flags...)
 	flag.CommandLine = fs
 	hub := newTestSemanticHub(t)
-	base := h08HostRecords(prepareManagedSidecars(t.Context(), cfg, hub, rctlGUID, nil, nil))
+	base := h08HostRecords(prepareManagedSidecars(t.Context(), cfg, hub, rctlGUID, nil))
 	if len(base) != 1 || base[0].asset != batterySerialPrimaryAsset {
 		t.Fatalf("battery flags did not produce the configured primary: %+v", base)
 	}
@@ -245,7 +245,7 @@ func startBatterySerialFixture(t *testing.T, conflict bool) *batterySerialFixtur
 	cfg, fs = parseGatewayFlagSet(t, append(flags, "-host-instances="+string(declared))...)
 	flag.CommandLine = fs
 
-	f.sidecars = prepareManagedSidecars(t.Context(), cfg, hub, rctlGUID, nil, nil)
+	f.sidecars = prepareManagedSidecars(t.Context(), cfg, hub, rctlGUID, nil)
 	records := h08HostRecords(f.sidecars)
 	factories := gatewayDriverFactories()
 	index := slices.IndexFunc(factories, func(factory driver.Factory) bool {

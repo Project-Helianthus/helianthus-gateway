@@ -104,8 +104,7 @@
   ],
   "battery": {
     "asset": "asset:operator:battery",
-    "typed_tool": "semantic_v1_storage_growatt_current_get",
-    "observe_method": "observe-growatt-storage"
+    "typed_tool": "semantic_v1_storage_growatt_current_get"
   },
   "charger": {
     "asset": "asset:operator:charger",

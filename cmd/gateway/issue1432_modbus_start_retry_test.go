@@ -246,7 +246,7 @@ func TestIssue1444UnreachableNamedEndpointShowsItsCauseInPortal(t *testing.T) {
 	}})
 	// The gateway assigns the ID from its family table: read it from the record
 	// the same composition forms.
-	records := h08HostRecords(prepareManagedSidecars(context.Background(), configured, newTestSemanticHub(t), rctlGUID, nil, nil))
+	records := h08HostRecords(prepareManagedSidecars(context.Background(), configured, newTestSemanticHub(t), rctlGUID, nil))
 	if len(records) != 1 {
 		t.Fatalf("configured endpoint records = %+v", records)
 	}
@@ -279,7 +279,7 @@ func TestIssue1444NamedEndpointShowsItsCauseInPortal(t *testing.T) {
 	ctx := context.Background()
 	runtime := openGatewayPortalConfigRuntime(cfg)
 	t.Cleanup(func() { _ = runtime.Close() })
-	sidecars := prepareManagedSidecars(ctx, cfg, newTestSemanticHub(t), rctlGUID, nil, runtime)
+	sidecars := prepareManagedSidecars(ctx, cfg, newTestSemanticHub(t), rctlGUID, runtime)
 	records := h08HostRecords(sidecars)
 	if len(records) != 1 {
 		t.Fatalf("configured endpoint records = %+v", records)
@@ -495,7 +495,7 @@ func TestIssue1444AddressAlonePublishesInverterBatteryAndMeter(t *testing.T) {
 	defer cancel()
 	open := func() *gatewayHost {
 		t.Helper()
-		sidecars := prepareManagedSidecars(ctx, cfg, newTestSemanticHub(t), rctlGUID, nil, nil)
+		sidecars := prepareManagedSidecars(ctx, cfg, newTestSemanticHub(t), rctlGUID, nil)
 		host, err := openGatewayHost(ctx, t.TempDir()+"/runtime_state.json", h08HostRecords(sidecars), gatewayDriverFactories()...)
 		if err != nil {
 			t.Fatal(err)

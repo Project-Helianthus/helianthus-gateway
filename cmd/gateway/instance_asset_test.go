@@ -15,7 +15,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -39,9 +38,8 @@ type assetOptions struct {
 	Arguments    []string        `json:"arguments"`
 	Declarations json.RawMessage `json:"declarations"`
 	Battery      struct {
-		Asset         string `json:"asset"`
-		TypedTool     string `json:"typed_tool"`
-		ObserveMethod string `json:"observe_method"`
+		Asset     string `json:"asset"`
+		TypedTool string `json:"typed_tool"`
 	} `json:"battery"`
 	Charger struct {
 		Asset     string `json:"asset"`
@@ -70,7 +68,7 @@ func composeAssetOptions(t *testing.T, options assetOptions, args []string, cont
 	previous := flag.CommandLine
 	flag.CommandLine = fs
 	t.Cleanup(func() { flag.CommandLine = previous })
-	return cfg, prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), "", contributions, nil)
+	return cfg, prepareManagedSidecars(context.Background(), cfg, newTestSemanticHub(t), "", nil)
 }
 
 func managedRecords(sidecars *managedSidecars) []gatewayHostInstance {
@@ -123,25 +121,20 @@ func publishPack(ctx context.Context, session driver.Session, kind semreg.Defini
 	return tx.Commit(ctx)
 }
 
-// publishingDrivers publishes the battery pack at the first observation, the
-// photovoltaic system at the start of the TCP instance and, for every other
-// instance, the charger publication of the surface driver.
-func publishingDrivers(battery, tcp runtimecontrol.DriverID, observe string) *scriptedDrivers {
-	var once sync.Once
+// publishingDrivers publishes the battery pack and the photovoltaic system at
+// the start of their instances and, for every other instance, the charger
+// publication of the surface driver. No method of the battery is to be called.
+func publishingDrivers(t *testing.T, battery, tcp runtimecontrol.DriverID) *scriptedDrivers {
 	return &scriptedDrivers{
 		surfaceDriverFactory: newSurfaceDriverFactory(false),
 		silent:               map[runtimecontrol.DriverID]bool{battery: true},
 		starts: map[runtimecontrol.DriverID]func(context.Context, driver.Session) error{
 			tcp: func(ctx context.Context, session driver.Session) error {
-				return publishPack(ctx, session, "resource.inverter", gatewayPortalPVDescriptor().Fields[0])
+				return publishPack(ctx, session, "resource.inverter", driverPVPage(t).Fields[0])
 			},
+			battery: publishBatteryPack,
 		},
-		methods: map[runtimecontrol.DriverID]map[string]scriptedMethod{battery: {
-			observe: func(ctx context.Context, session driver.Session, _ []byte) (answer []byte, err error) {
-				once.Do(func() { err = publishBatteryPack(ctx, session) })
-				return []byte(batteryObservation(true)), err
-			},
-		}},
+		methods: map[runtimecontrol.DriverID]map[string]scriptedMethod{battery: batteryMethodGuard(t)},
 	}
 }
 
@@ -211,7 +204,7 @@ func TestConfiguredAssetsNameThePublishedResources(t *testing.T) {
 	if len(records) != 3 {
 		t.Fatalf("records = %+v", records)
 	}
-	drivers := publishingDrivers(recordOf(t, records, batteryAsset), recordOf(t, records, ""), options.Battery.ObserveMethod)
+	drivers := publishingDrivers(t, recordOf(t, records, batteryAsset), recordOf(t, records, ""))
 	host := openPlannedHostForTest(t, records, drivers)
 	if err := host.Start(ctx); err != nil {
 		t.Fatal(err)
@@ -236,6 +229,9 @@ func TestConfiguredAssetsNameThePublishedResources(t *testing.T) {
 	}
 
 	source := newGatewayPortalCatalogSource(contributions)
+	for _, record := range records {
+		publishRecordedPage(t, contributions, record.statusID)
+	}
 	t.Cleanup(resetGatewayComposedSurfaces)
 	bindGatewayComposedSurfaces(host, source)
 	want := []string{batteryAsset, chargerAsset, pvAsset}
@@ -404,7 +400,7 @@ func TestInstancesThatNameOneAssetAreServedWhileOneIsEnabled(t *testing.T) {
 		for i := range records {
 			records[i].asset, records[i].Enabled = asset, i != disabled
 		}
-		host := openPlannedHostForTest(t, records, publishingDrivers(records[0].statusID, "", "observe"))
+		host := openPlannedHostForTest(t, records, publishingDrivers(t, records[0].statusID, ""))
 		if err := host.Start(context.Background()); err != nil {
 			t.Fatal(err)
 		}
@@ -440,7 +436,7 @@ func TestRefusedAssetIdentifierRefusesOnlyItsRecord(t *testing.T) {
 		if entry == nil || !errors.As(entry.withheld, &failure) || failure.reason != drivermanager.ReasonConfigInvalid {
 			t.Fatalf("%s: entry %+v", refused, entry)
 		}
-		host := openPlannedHostForTest(t, records, publishingDrivers("", "", "observe"))
+		host := openPlannedHostForTest(t, records, publishingDrivers(t, "", ""))
 		if err := host.Start(context.Background()); err != nil {
 			t.Fatalf("%s: %v", refused, err)
 		}

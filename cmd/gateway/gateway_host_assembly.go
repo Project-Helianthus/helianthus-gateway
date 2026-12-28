@@ -52,6 +52,8 @@ type gatewayHost struct {
 	site         *host.Site
 	stateDir     string
 	declarations *declaredInstanceSnapshots
+	// configured holds the instances in the order of the configuration.
+	configured []life.Ref
 }
 
 // transportMetricsSource is a driver factory that renders the transport event
@@ -296,6 +298,7 @@ func openGatewayHostWithRestore(ctx context.Context, statePath string, instances
 	withheld := make(map[life.Ref]bool)
 	addressUnset := make(map[life.Ref]bool)
 	for _, instance := range instances {
+		opened.configured = append(opened.configured, hostInstanceRef(instance))
 		if instance.statusID != "" {
 			ref := hostInstanceRef(instance)
 			refs[instance.statusID] = ref

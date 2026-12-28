@@ -112,7 +112,7 @@ func runProfileTest(t *testing.T, factory *profileTestFactory, inspect func(*man
 		if got != ctx {
 			t.Error("the profile replaced the lifecycle context")
 		}
-		inspect(prepareManagedSidecars(got, cfg, newTestSemanticHub(t), "", nil, nil))
+		inspect(prepareManagedSidecars(got, cfg, newTestSemanticHub(t), "", nil))
 		return result
 	})
 	if calls != 1 || !errors.Is(err, result) {
@@ -298,7 +298,7 @@ func TestProfileDriverStartupSelection(t *testing.T) {
 				configured := profileTestConfigured(flagValue, filepath.Join(t.TempDir(), "store"))
 				want := tc.want(flagValue)
 				if err := runWithProfileDriver(t.Context(), cfg, factory, configured, func(ctx context.Context, _ ebusgateway.Config) error {
-					sidecars := prepareManagedSidecars(ctx, cfg, newTestSemanticHub(t), "", nil, portalRuntime)
+					sidecars := prepareManagedSidecars(ctx, cfg, newTestSemanticHub(t), "", portalRuntime)
 					factories := gatewayDriverFactories()
 					declared := slices.ContainsFunc(sidecars.hostInstances, func(instance gatewayHostInstance) bool {
 						return instance.Kind == string(profileTestKind) && instance.Enabled

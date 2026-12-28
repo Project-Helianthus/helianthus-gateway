@@ -266,7 +266,7 @@ func startWallConnector(t *testing.T, endpoint reflect.Type, flags []string, pat
 	flag.CommandLine = fs
 	t.Cleanup(func() { flag.CommandLine = previous })
 	hub := newTestSemanticHub(t)
-	sidecars := prepareManagedSidecars(t.Context(), cfg, hub, rctlGUID, nil, nil)
+	sidecars := prepareManagedSidecars(t.Context(), cfg, hub, rctlGUID, nil)
 	records := h08HostRecords(sidecars)
 	factories := gatewayDriverFactories()
 	index := slices.IndexFunc(factories, func(f driver.Factory) bool {
