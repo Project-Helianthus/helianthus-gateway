@@ -122,11 +122,11 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 
 | Axis | Cells | `not_run` | `pass` | `not_applicable` | `not_in_0_7` |
 |---|---|---|---|---|---|
-| `family_surface` | 135 | 80 | 37 | 0 | 18 |
+| `family_surface` | 135 | 79 | 38 | 0 | 18 |
 | `family_graph` | 75 | 65 | 0 | 0 | 10 |
-| `family_condition` | 120 | 25 | 79 | 0 | 16 |
+| `family_condition` | 120 | 20 | 84 | 0 | 16 |
 | `graph_negative` | 7 | 7 | 0 | 0 | 0 |
-| total | 337 | 177 | 116 | 0 | 44 |
+| total | 337 | 171 | 122 | 0 | 44 |
 
 ### Families
 
@@ -192,7 +192,7 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | `ebus_vaillant` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `pass` | `not_run` | `not_run` |
 | `ebus_heat_source_only` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `pass` | `not_run` | `not_run` |
 | `eebus_energy_manager` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `sunspec_inverter` | `not_run` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `sunspec_inverter` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `huawei_smartlogger` | `pass` | `pass` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `huawei_sdongle` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `huawei_energy_manager` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` |
@@ -232,7 +232,7 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | `ebus_vaillant` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
 | `ebus_heat_source_only` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
 | `eebus_energy_manager` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
-| `sunspec_inverter` | `pass` | `not_run` | `not_run` | `pass` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `sunspec_inverter` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
 | `huawei_smartlogger` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` |
 | `huawei_sdongle` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `huawei_energy_manager` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` |
@@ -272,6 +272,7 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_surface eebus_energy_manager x native_mcp | `pass` | cmd/gateway TestComposedEnergyPeerReads |  |  |
 | family_surface eebus_energy_manager x semantic_mcp | `pass` | cmd/gateway TestComposedEnergyPeerReads |  |  |
 | family_surface eebus_energy_manager x graphql | `pass` | cmd/gateway TestComposedEnergyPeerReads |  |  |
+| family_surface sunspec_inverter x native_mcp | `pass` | cmd/gateway TestComposedSunSpecInverterReads |  |  |
 | family_surface sunspec_inverter x semantic_mcp | `pass` | cmd/gateway TestHostPhotovoltaicReachesEveryConsumer |  |  |
 | family_surface sunspec_inverter x graphql | `pass` | cmd/gateway TestRecordedCurrentsAreTheDriverHostReplies |  |  |
 | family_surface huawei_smartlogger x native_mcp | `pass` | cmd/gateway TestComposedPlantLoggerReads |  |  |
@@ -348,7 +349,12 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_condition eebus_energy_manager x identity_conflict | `pass` | cmd/gateway TestComposedEnergyPeerLifecycle |  |  |
 | family_condition eebus_energy_manager x cleanup | `pass` | cmd/gateway TestComposedEnergyPeerLifecycle |  |  |
 | family_condition sunspec_inverter x normal | `pass` | cmd/gateway TestHostPhotovoltaicReachesEveryConsumer |  |  |
+| family_condition sunspec_inverter x degraded | `pass` | cmd/gateway TestComposedSunSpecInverterLifecycle |  |  |
+| family_condition sunspec_inverter x reset | `pass` | cmd/gateway TestComposedSunSpecInverterLifecycle |  |  |
 | family_condition sunspec_inverter x partial_failure | `pass` | cmd/gateway TestH08DialFailureOnOneInstanceLeavesTheOtherRunning |  |  |
+| family_condition sunspec_inverter x stale_generation | `pass` | cmd/gateway TestComposedSunSpecInverterLifecycle |  |  |
+| family_condition sunspec_inverter x identity_conflict | `pass` | cmd/gateway TestComposedSunSpecInverterLifecycle |  |  |
+| family_condition sunspec_inverter x cleanup | `pass` | cmd/gateway TestComposedSunSpecInverterLifecycle |  |  |
 | family_condition huawei_smartlogger x normal | `pass` | cmd/gateway TestComposedPlantLoggerReads |  |  |
 | family_condition huawei_smartlogger x degraded | `pass` | cmd/gateway TestComposedPlantLoggerReads |  |  |
 | family_condition huawei_smartlogger x reset | `pass` | cmd/gateway TestComposedPlantLoggerLifecycle |  |  |
