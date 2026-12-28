@@ -1,0 +1,84 @@
+# Lens of a projection report
+
+A projection report accounts for every requested item of one published
+snapshot. When the driver host can evaluate a SemReg lens for that snapshot,
+the report also names the lens and the resources each item was read from, so it
+can be compared with `semantic_lens` and `semantic_v1_lens_get`.
+
+## Reads that name a lens
+
+| Read | Report target |
+| --- | --- |
+| `semantic_snapshot` and `semantic_v1_snapshot_get`, for an asset of the driver host | `target:semantic-snapshot-read` |
+| The typed current reads of photovoltaics, storage and charging, the Portal catalog source and the current metric domains built from them | `target:gateway-semantic-pv`, `-storage`, `-evse` |
+
+The lens follows from the value groups of the report. A current read has one
+group; a snapshot read uses all groups the snapshot publishes.
+
+| Value group | Lens |
+| --- | --- |
+| Charging, energy management, infrastructure, photovoltaics, storage | `lens.energy_flow` |
+| Thermal | `lens.thermal` |
+
+The equipment group describes the devices of every other group and has no lens
+of its own. Beside another group it is read through the lens of that group.
+
+The host evaluates the lens over the whole-host cut, the same scope that
+`semantic_lens` and `semantic_v1_lens_get` serve regardless of which assets the
+read names. The cut must hold the exact revision of the reported snapshot.
+Resources of one asset are therefore reached through the relations of another,
+such as two charging stations through their common feeder. The host enters
+the lens at the current resource of the asset that is the subject of the most
+facts and services, and follows it in both directions. The catalog names the
+dimension that holds the subject of a fact. Qualifiers such as presets can
+also name resources. The lower resource identifier breaks ties in the count.
+
+## What the report states
+
+- `manifest.lens` is the lens. `snapshot_id` and `revisions` are the revision:
+  the cut of the lens holds exactly this snapshot.
+- `resources` of a disposition are the resources under which the lens holds the
+  same fact key at the same revision, or the same capability instance. They
+  belong to the asset of the report. A fact is cited from its subject, never
+  from a resource that a qualifier of its key names.
+- A disposition without `resources` is not evidence from the graph. Its element
+  is outside the lens planes, its resource is not reached from the entry, or
+  nothing is published for it.
+- Outcome, loss and reason do not depend on the lens. Availability in a
+  snapshot report comes from the evaluation served beside it, because the lens
+  is evaluated at the instant of the cut.
+
+## Reads without a lens
+
+`manifest.lens` is absent when no lens can be cited:
+
+- the asset belongs to the older publication hub, which serves no lens;
+- the groups of the snapshot have no common lens, or only the equipment group
+  is published;
+- no current resource of the asset is the subject of a fact or a service;
+- the cut lists the asset as ungraphed;
+- the whole-host cut leaves out the asset or cannot be read;
+- the whole-host cut identifier changes between the captures that surround a
+  fallback read, so a relation that the lens follows may have changed;
+- the host refuses the lens read, or answers for another cut, lens or entry.
+
+If the whole-host capture fails or excludes a named asset over a shared
+resource identity, the gateway tries a cut of the named assets. If that cut
+still excludes a named asset over a shared identity and the request includes
+both managed-instance and other hosted assets, SemReg assembles a separate
+cut and omission list for each group from one frozen host view. Both groups
+are served at revisions that coexisted, even while both continue publishing.
+Reports can cite only a lens from the whole-host cut that holds their exact
+asset and revision, with the requested lens and entry.
+
+`PortalTargetReportV1` accounts for the Portal's own presentation entries. It
+names no lens, because those entries are not graph content.
+
+## Limits
+
+The SemReg report record has no member for the cut identifier, the entry of the
+lens or the reason why no lens is named. A consumer compares the report with a
+lens by the snapshot identifier in `cut.members`. One report names one lens
+result with one entry, so resources of an asset that no relation connects are
+not all cited; the cells of a battery whose driver publishes no pack relation
+are an example.
