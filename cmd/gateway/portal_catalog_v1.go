@@ -587,8 +587,10 @@ type gatewayNativeCall struct {
 
 // once runs fn unless the key already has an execution. fn calls dispatch
 // immediately before the native call. Without it the key stays free, and a claim
-// that waited on the refused one runs its own fn.
-func (m *gatewayNativeCallMemory) once(key string, fn func(dispatch func()) (json.RawMessage, error)) (json.RawMessage, error) {
+// that waited on the refused one runs its own fn. The execution that a claim
+// finds can belong to a renewed claim on a newer cut, so current checks the
+// claim after each such lookup, before it can take the result.
+func (m *gatewayNativeCallMemory) once(key string, current func() error, fn func(dispatch func()) (json.RawMessage, error)) (json.RawMessage, error) {
 	if m == nil {
 		return fn(func() {})
 	}
@@ -599,6 +601,9 @@ func (m *gatewayNativeCallMemory) once(key string, fn func(dispatch func()) (jso
 		}
 		if call, ok := m.calls[key]; ok {
 			m.mu.Unlock()
+			if err := current(); err != nil {
+				return nil, err
+			}
 			<-call.wait
 			if !call.dispatched {
 				continue
@@ -669,12 +674,16 @@ func (a gatewayHostActionAdmission) Invoke(action catalogv1.Action, claim catalo
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), claim.Deadline)
 	defer cancel()
+	current := func() error {
+		_, err := gatewayListClaimedPortalCut(ctx, a.tree.ListResources, claim.Revision)
+		return err
+	}
 	// A remembered result is no authority for a superseded cut, so the claim
 	// meets the newest cut before the call memory can answer.
-	if _, err := gatewayListClaimedPortalCut(ctx, a.tree.ListResources, claim.Revision); err != nil {
+	if err := current(); err != nil {
 		return nil, err
 	}
-	return a.calls.once(gatewayNativeClaimKey(claim), func(dispatch func()) (json.RawMessage, error) {
+	return a.calls.once(gatewayNativeClaimKey(claim), current, func(dispatch func()) (json.RawMessage, error) {
 		cut, err := a.tree.Capture(ctx, tree.CutOptions{})
 		if err != nil {
 			return nil, err
@@ -702,7 +711,7 @@ func (a gatewayHostActionAdmission) Invoke(action catalogv1.Action, claim catalo
 		}
 		// The dispatch cut is frozen and does not show a publication that
 		// followed it, so the claim meets the newest cut again before the call.
-		if _, err := gatewayListClaimedPortalCut(ctx, a.tree.ListResources, claim.Revision); err != nil {
+		if err := current(); err != nil {
 			return nil, err
 		}
 		if !time.Now().Before(claim.Deadline) {

@@ -455,10 +455,10 @@ func TestPortalClaimIsStaleWhenAPublicationFollowsTheMethodLookup(t *testing.T) 
 func TestPortalClaimMemoryKeepsOnlyExecutions(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		memory, refuse, waited := &gatewayNativeCallMemory{}, make(chan struct{}), make(chan error)
-		failed := errors.New("native call failed")
+		failed, current := errors.New("native call failed"), func() error { return nil }
 		refused, executed := make(chan error), 0
 		go func() {
-			_, err := memory.once("key", func(func()) (json.RawMessage, error) {
+			_, err := memory.once("key", current, func(func()) (json.RawMessage, error) {
 				<-refuse
 				return nil, catalogv1.ErrStale
 			})
@@ -471,7 +471,7 @@ func TestPortalClaimMemoryKeepsOnlyExecutions(t *testing.T) {
 			return nil, failed
 		}
 		go func() {
-			_, err := memory.once("key", execute)
+			_, err := memory.once("key", current, execute)
 			waited <- err
 		}()
 		synctest.Wait()
@@ -482,18 +482,71 @@ func TestPortalClaimMemoryKeepsOnlyExecutions(t *testing.T) {
 		if err := <-waited; !errors.Is(err, failed) || executed != 1 {
 			t.Errorf("waiting claim: %v, executions=%d", err, executed)
 		}
-		if _, err := memory.once("key", execute); !errors.Is(err, failed) || executed != 1 {
+		if _, err := memory.once("key", current, execute); !errors.Is(err, failed) || executed != 1 {
 			t.Errorf("replayed claim: %v, executions=%d", err, executed)
 		}
 	})
 }
 
+// A claim that waits on a refused one with its key is stale when a renewed claim
+// on a newer cut takes the freed key first. It does not get the result of that
+// claim, and the renewed claim is the only execution.
+func TestPortalClaimWaiterDoesNotTakeTheResultOfARenewedClaim(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		newest, executed := "A", 0
+		on := func(cut string) func() error {
+			return func() error {
+				if newest != cut {
+					return catalogv1.ErrStale
+				}
+				return nil
+			}
+		}
+		execute := func(dispatch func()) (json.RawMessage, error) {
+			dispatch()
+			executed++
+			return json.RawMessage(`"done"`), nil
+		}
+		// The test holds the first claim itself, so that the renewed claim runs
+		// after the key is free and before the waiter resumes.
+		first := &gatewayNativeCall{wait: make(chan struct{})}
+		memory := &gatewayNativeCallMemory{calls: map[string]*gatewayNativeCall{"key": first}}
+		type result struct {
+			body json.RawMessage
+			err  error
+		}
+		waited := make(chan result)
+		go func() {
+			body, err := memory.once("key", on("A"), execute)
+			waited <- result{body, err}
+		}()
+		synctest.Wait()
+		newest = "B"
+		memory.mu.Lock()
+		delete(memory.calls, "key")
+		memory.mu.Unlock()
+		if body, err := memory.once("key", on("B"), execute); err != nil || string(body) != `"done"` {
+			t.Errorf("renewed claim = %s, %v", body, err)
+		}
+		close(first.wait)
+		if got := <-waited; !errors.Is(got.err, catalogv1.ErrStale) || got.body != nil || executed != 1 {
+			t.Errorf("waiting claim = %s, %v; executions=%d", got.body, got.err, executed)
+		}
+		// The renewed claim still finds its own execution.
+		if body, err := memory.once("key", on("B"), execute); err != nil || string(body) != `"done"` || executed != 1 {
+			t.Errorf("replayed claim = %s, %v; executions=%d", body, err, executed)
+		}
+	})
+}
+
 // portalNewestCut is a cut source whose newest cut the test selects. A test can
-// replace that cut before one chosen capture and drop it from retention.
+// replace that cut before one chosen capture, act after a capture has its cut,
+// and drop the cut from retention.
 type portalNewestCut struct {
 	newest        tree.CutView
 	captures      int
 	beforeCapture func(capture int)
+	afterCapture  func(capture int)
 	dropped       bool
 }
 
@@ -502,7 +555,11 @@ func (c *portalNewestCut) Capture(context.Context, driver.Filter) (tree.CutView,
 	if c.beforeCapture != nil {
 		c.beforeCapture(c.captures)
 	}
-	return c.newest, nil
+	captured := c.newest
+	if c.afterCapture != nil {
+		c.afterCapture(c.captures)
+	}
+	return captured, nil
 }
 
 func (c *portalNewestCut) Lookup(_ context.Context, ref graph.CutRef) (tree.CutView, error) {
@@ -583,6 +640,27 @@ func TestPortalClaimIsStaleWhenItsCutIsSupersededBetweenPages(t *testing.T) {
 	cuts.dropped = false
 	if body, err := invoke("current"); err != nil || string(body) != `{"native":"page:"}` || cuts.captures != 5 || factory.pairings.Load() != 1 {
 		t.Fatalf("current claim = %s, %v; captures=%d native calls=%d", body, err, cuts.captures, factory.pairings.Load())
+	}
+
+	// A newer cut follows the claim check, and a renewed claim with the same key
+	// runs before the first claim looks the key up. The first claim is stale and
+	// does not get the result of the renewed one.
+	older := portalSurfaceClaim(catalog, action, digest, "renewed")
+	renewed := older
+	renewed.Revision = string(twoPages.Ref.CutID)
+	if older.Revision != string(onePage.Ref.CutID) || gatewayNativeClaimKey(older) != gatewayNativeClaimKey(renewed) {
+		t.Fatalf("claims %+v and %+v do not share a key on two cuts", older, renewed)
+	}
+	ran := false
+	cuts.newest = onePage
+	cuts.afterCapture = func(int) {
+		cuts.newest, cuts.afterCapture, ran = twoPages, nil, true
+		if body, err := admission.Invoke(action, renewed); err != nil || string(body) != `{"native":"page:"}` {
+			t.Fatalf("renewed claim = %s, %v", body, err)
+		}
+	}
+	if body, err := admission.Invoke(action, older); !ran || !errors.Is(err, catalogv1.ErrStale) || body != nil || factory.pairings.Load() != 2 {
+		t.Fatalf("ran=%t superseded claim = %s, %v; native calls=%d", ran, body, err, factory.pairings.Load())
 	}
 }
 

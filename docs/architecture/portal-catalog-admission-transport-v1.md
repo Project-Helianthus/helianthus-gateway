@@ -49,7 +49,10 @@ dispatch compares the claimed revision with the newest cut, so a claim that
 names a superseded cut is stale even while the host still retains that cut. This
 also applies when the publication arrives between two pages of the comparison. The
 comparison precedes the lookup of the idempotency key, so a replay of a claim
-that already ran is stale as well once its cut is superseded. Dispatch repeats
+that already ran is stale as well once its cut is superseded. A claim that finds
+an earlier claim under its key is compared again before it can wait for or take
+that result. If a renewed claim on a newer cut used the key first, the older
+claim is stale and does not get the result of the renewed one. Dispatch repeats
 the comparison after it has resolved and prepared the native method, immediately
 before the call. A publication that arrives before this last comparison makes the
 claim stale and the method does not run. One that arrives after it does not stop
