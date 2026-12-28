@@ -103,7 +103,7 @@ func startInverterRegisters(t *testing.T, evidence ...inverterEvidence) *inverte
 	cfg, fs := parseGatewayFlagSet(t, "-host-instances="+string(f.configured(t, evidence)))
 	flag.CommandLine = fs
 	hub := newTestSemanticHub(t)
-	sidecars := prepareManagedSidecars(t.Context(), cfg, hub, rctlGUID, nil, nil)
+	sidecars := prepareManagedSidecars(t.Context(), cfg, hub, rctlGUID, nil)
 	records := h08HostRecords(sidecars)
 	kind := driver.DriverKind(managedHostKind())
 	f.primary = life.Ref{Driver: kind, Instance: inverterPrimary}

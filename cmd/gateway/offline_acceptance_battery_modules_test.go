@@ -110,7 +110,7 @@ func startBatteryModules(t *testing.T, refuseReopen, conflict bool) *batteryModu
 	flag.CommandLine = fs
 	t.Cleanup(func() { flag.CommandLine = previous })
 	hub := newTestSemanticHub(t)
-	f.sidecars = prepareManagedSidecars(ctx, cfg, hub, rctlGUID, nil, nil)
+	f.sidecars = prepareManagedSidecars(ctx, cfg, hub, rctlGUID, nil)
 	f.input, f.peer, f.next = newRecordedFieldbusInput(7), newRecordedFieldbusInput(11), newRecordedFieldbusInput(7)
 	f.sources = &recordedFieldbusSources{
 		inputs: map[string][]*recordedFieldbusInput{f.Peer: {f.peer}},

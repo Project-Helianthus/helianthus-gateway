@@ -740,7 +740,7 @@ func TestComposedPlantLoggerReads(t *testing.T) {
 	const label = "array"
 	t.Run("configuration", func(t *testing.T) {
 		cfg := scenario.configuration(t, map[string]string{label: "127.0.0.1:1502", "sibling": "127.0.0.1:1503"})
-		sidecars := prepareManagedSidecars(t.Context(), cfg, newTestSemanticHub(t), rctlGUID, nil, nil)
+		sidecars := prepareManagedSidecars(t.Context(), cfg, newTestSemanticHub(t), rctlGUID, nil)
 		records := h08HostRecords(sidecars)
 		if len(records) != 2 || !records[0].Enabled || !records[1].Enabled ||
 			records[0].statusID != scenario.InstanceIDs["sibling"] || records[1].statusID != scenario.InstanceIDs[label] {

@@ -16,7 +16,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/catalogv1"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
@@ -56,13 +55,14 @@ func newPortalCatalogV1Handler(source catalogv1.SourceCapture) http.Handler {
 }
 
 // gatewayPortalSemanticIndex is deliberately thin: SemReg owns every semantic
-// relation, while Gateway keeps the native-contract membership boundary.
+// relation and the drivers own their native members.
 type gatewayPortalSemanticIndex struct {
 	metadata *semreg.PackMetadataRegistry
 	catalog  *graph.Catalog
 	hostMu   sync.RWMutex
 	host     *tree.Tree
 	assets   instanceAssets
+	drivers  []driver.Factory
 
 	// A cut reads every attribute of every instance, so one cut answers every
 	// membership question until the tree changes. members are the registrations
@@ -128,6 +128,24 @@ func (i *gatewayPortalSemanticIndex) instanceAssets() instanceAssets {
 	return i.assets
 }
 
+func (i *gatewayPortalSemanticIndex) bindDrivers(factories []driver.Factory) {
+	if i == nil {
+		return
+	}
+	i.hostMu.Lock()
+	i.drivers = slices.Clone(factories)
+	i.hostMu.Unlock()
+}
+
+func (i *gatewayPortalSemanticIndex) driverFactories() []driver.Factory {
+	if i == nil {
+		return nil
+	}
+	i.hostMu.RLock()
+	defer i.hostMu.RUnlock()
+	return i.drivers
+}
+
 // catalogElements is the element catalog the Portal target report reads.
 // Presentation rows stay in that report and are not graph content.
 func (i *gatewayPortalSemanticIndex) catalogElements(context.Context) ([]graph.Element, error) {
@@ -186,14 +204,15 @@ func (i *gatewayPortalSemanticIndex) OperationMatches(o, c, s, a, e contribution
 	return i != nil && i.metadata != nil && i.metadata.OperationMatches(semanticRef(o), semanticRef(c), semanticRef(s), semanticRef(a), semanticRef(e))
 }
 
-// HasNativeMember admits the Huawei closed status members and a live member of
-// the namespace registry. The registry descriptor does not carry the native
-// contract version, so version is not a predicate. A member matches when its
-// local id and kind match and either the namespace owner or the published
-// schema equals the contract.
+// HasNativeMember checks fields against the declared reply when one exists.
+// Otherwise it checks the live namespace registry, whose descriptors carry no
+// native contract version. A live member matches by local id and kind, and by
+// namespace owner, schema, or contract.
 func (i *gatewayPortalSemanticIndex) HasNativeMember(contract contributionv1.NativeContractRef, kind, member string) bool {
-	if huaweiPortalNativeMember(contract, kind, member) {
-		return true
+	if kind == "field" {
+		if found, declared := driverReplyDeclares(i.driverFactories(), contract.Owner, contract.Contract, contract.Version, member); declared {
+			return found
+		}
 	}
 	return i.namespaceHasMember(contract, kind, member)
 }
@@ -262,25 +281,6 @@ func (i *gatewayPortalSemanticIndex) treeMembers(graphTree *tree.Tree) map[gatew
 	}
 	i.members, i.membersOf, i.membersAt = members, graphTree, position
 	return members
-}
-
-func gatewayPortalPVDescriptor() contributionv1.Manifest {
-	return newGatewayPortalDescriptor("pv.primary", "portal.pv", "inverter", "pv.ac.frequency", "pv.service.inverter", "pv.capability.read.inverter", "unit.hertz", hostPVPack)
-}
-
-func gatewayPortalStorageDescriptor() contributionv1.Manifest {
-	return newGatewayPortalDescriptor("storage.primary", "portal.storage", "pack", "storage.state.soc", "storage.service.pack", "storage.capability.read.pack", "unit.ratio", hostStoragePack)
-}
-
-func gatewayPortalEVSEDescriptor() contributionv1.Manifest {
-	return newGatewayPortalDescriptor("evse.primary", "portal.evse", "evse", "evse.limit.configured_current", "evse.service.evse", "evse.capability.read.evse", "unit.ampere", hostEVSEPack)
-}
-
-func newGatewayPortalDescriptor(driver, id, group, field, service, capability, unit string, pack contributionv1.PackRef) contributionv1.Manifest {
-	ref := func(id string) contributionv1.DefinitionRef {
-		return contributionv1.DefinitionRef{Pack: pack, ID: id, Version: pack.Version}
-	}
-	return contributionv1.Manifest{Contract: contributionv1.Contract, ManifestID: id, ManifestVersion: "1.0.0", Contributor: contributionv1.Contributor{DriverID: driver, NativeContract: contributionv1.NativeContractRef{Owner: "helianthus", Contract: "portal-catalog", Version: "1.0.0"}}, Requires: contributionv1.Requirements{SemanticKernel: contributionv1.SemanticKernel, Packs: []contributionv1.PackRef{pack}}, Groups: []contributionv1.Group{{ID: group, Label: contributionv1.Label{Key: id + ".group", Default: group}, ResourceContext: group}}, Fields: []contributionv1.Field{{ID: field, Group: group, Label: contributionv1.Label{Key: id + ".field", Default: field}, Ref: ref(field), ServiceRef: ref(service), CapabilityRef: ref(capability), UnitRef: ref(unit)}}, Views: []contributionv1.View{{ID: id + ".summary", Group: group, Label: contributionv1.Label{Key: id + ".summary", Default: "Summary"}, Renderer: "summary", Slot: "lens", FieldIDs: []string{field}, DiagnosticIDs: []string{}}}, Actions: []contributionv1.Action{}, Diagnostics: []contributionv1.Diagnostic{}}
 }
 
 type gatewayPortalCatalogSource struct {
@@ -798,27 +798,13 @@ func (s *gatewayPortalCatalogSource) CaptureDiagnostics(now func() time.Time) ([
 		return out.resources, out.fields, out.diagnostics, nil
 	}
 	attribution := s.attribution()
-	// A registry read validates every manifest, so one read serves all panels
-	// and a capture without a published panel takes none.
-	accepted := sync.OnceValue(func() []contributionv1.AcceptedDescriptor { return s.contributions.snapshot().Accepted })
-	// Each panel belongs to one instance, so its row comes from the asset of
+	// A panel is the page of one instance, so its row comes from the asset of
 	// that instance and from no other publisher of the pack.
-	for _, panel := range []struct {
-		descriptor contributionv1.Manifest
-		instance   runtimecontrol.DriverID
-	}{
-		{gatewayPortalPVDescriptor(), managedSunSpecID},
-		{gatewayPortalStorageDescriptor(), managedGrowattID},
-		{gatewayPortalEVSEDescriptor(), managedChargerID},
-	} {
+	var rows []portalPanelRow
+	for _, panel := range s.contributions.driverPanels() {
 		descriptor := panel.descriptor
 		currents, err := hostSemanticCurrents(context.Background(), graphTree, descriptor.Requires.Packs[0], now,
-			s.contributions.index.instanceAssets().of(life.Ref{Driver: driver.DriverKind(managedHostKind()), Instance: driver.InstanceKey(panel.instance)}))
-		if err == nil && len(currents) == 0 || !slices.ContainsFunc(accepted(), func(admitted contributionv1.AcceptedDescriptor) bool {
-			return admitted.Key.DriverID == descriptor.Contributor.DriverID && admitted.Key.ManifestID == descriptor.ManifestID
-		}) {
-			continue
-		}
+			s.contributions.index.instanceAssets().of(panel.instance.ref))
 		var failed *hostAssetFailure
 		if errors.As(err, &failed) {
 			out.drop(descriptor, failed.asset, portalDropEvaluationFailed)
@@ -826,9 +812,15 @@ func (s *gatewayPortalCatalogSource) CaptureDiagnostics(now func() time.Time) ([
 			return out.resources, out.fields, out.diagnostics, err
 		}
 		for _, current := range currents {
-			out.add(attribution, descriptor, current.Snapshot, current.Evaluation, current.Selections, current.Projection)
+			resource, reason := portalSnapshotResource(attribution.publishedIn(panel.instance.epoch), descriptor, current.Snapshot, current.Evaluation, current.Selections, current.Projection)
+			if reason != "" {
+				out.drop(descriptor, current.Snapshot.AssetID, reason)
+				continue
+			}
+			rows = append(rows, portalPanelRow{panel: panel, resource: resource})
 		}
 	}
+	out.addPanelRows(rows)
 	return out.resources, out.fields, out.diagnostics, nil
 }
 
@@ -883,6 +875,9 @@ const (
 	portalDropSourceIncomplete = "source_record_incomplete"
 	// The publication cannot be evaluated at the instant of the read.
 	portalDropEvaluationFailed = "evaluation_failed"
+	// An earlier instance has the row of this resource context. The catalog
+	// holds one resource of an id.
+	portalDropResourceHeld = "resource_context_held"
 )
 
 type portalAttribution struct {
@@ -893,6 +888,15 @@ type portalAttribution struct {
 	// and is attributed to the descriptor the publication contributes; a
 	// contributor admitted under the same driver is still a contributor.
 	owner semreg.SourceID
+	// epoch is the source epoch of the instance whose page asks. An asset that
+	// several instances name holds a path of each of them.
+	epoch semreg.SourceEpochID
+}
+
+// publishedIn names the source epoch of the instance behind the descriptor.
+func (a portalAttribution) publishedIn(epoch semreg.SourceEpochID) portalAttribution {
+	a.epoch = epoch
+	return a
 }
 
 // ownedBy names the owner's source of the publication a snapshot was read
@@ -915,6 +919,32 @@ func (c *portalCapture) add(attribution portalAttribution, descriptor contributi
 		return
 	}
 	c.resources = append(c.resources, resource)
+}
+
+// portalPanelRow is the row one driver page can show.
+type portalPanelRow struct {
+	panel    driverPanel
+	resource catalogv1.Resource
+}
+
+// addPanelRows keeps one row of each resource context: that of the instance
+// configured first among those that have one, or of its unlabelled instance
+// where that one has a row too. rows are in configured order.
+func (c *portalCapture) addPanelRows(rows []portalPanelRow) {
+	kept := map[string]int{}
+	for i, row := range rows {
+		at, held := kept[row.resource.ID]
+		if !held || row.panel.instance.unlabelledSiblingOf(rows[at].panel.instance) {
+			kept[row.resource.ID] = i
+		}
+	}
+	for i, row := range rows {
+		if kept[row.resource.ID] == i {
+			c.resources = append(c.resources, row.resource)
+			continue
+		}
+		c.drop(row.panel.descriptor, semreg.AssetID(row.resource.Source.AssetID), portalDropResourceHeld)
+	}
 }
 
 func (c *portalCapture) drop(descriptor contributionv1.Manifest, asset semreg.AssetID, reason string) {
@@ -1111,6 +1141,16 @@ func portalSourcePath(snapshot semreg.Snapshot, source semreg.SourceID, service 
 // is attributed to its own driver's admitted descriptor.
 func (a portalAttribution) choose(descriptor contributionv1.Manifest, resourceID string, snapshot semreg.Snapshot, paths []portalPath) (portalPath, portalContributor, string) {
 	owner := portalContributor{driver: descriptor.Contributor.DriverID, manifest: descriptor.ManifestID, version: descriptor.ManifestVersion}
+	if a.epoch != "" {
+		own := slices.DeleteFunc(slices.Clone(paths), func(path portalPath) bool { return path.capability.SourceEpochID != a.epoch })
+		switch len(own) {
+		case 0:
+			return portalPath{}, portalContributor{}, portalDropCapabilityUnbound
+		case 1:
+			return own[0], owner, ""
+		}
+		return portalPath{}, portalContributor{}, portalDropCapabilityAmbiguous
+	}
 	if a.drivers == nil || a.owner == "" {
 		// Without driver resolution or the owner's source only a
 		// single-source asset can be attributed: its one source is the

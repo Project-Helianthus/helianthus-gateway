@@ -652,3 +652,13 @@ test("M23 semantic byte budget is shared across resources and stops formatting o
   assert.throws(() => h.renderCards(f.catalog, f.assets), /semantic render byte budget exceeded/);
   assert.equal(formatted, 0);
 });
+
+test("M23 more than 64 admitted pages do not withdraw the cards of the shown resources", async () => {
+  const h = harness(), f = fixture(65);
+  f.catalog.resources = f.catalog.resources.slice(-1);
+  f.assets = f.assets.slice(-1);
+  h.pair(f);
+  assert.equal(await h.refresh(), true);
+  assert.equal((h.list.innerHTML.match(/class="portal-catalog-resource"/g) || []).length, 1);
+  assert.match(h.list.innerHTML, /fixture.driver.64\/portal.fixture.64@1.0.0/);
+});

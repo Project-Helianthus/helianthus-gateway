@@ -77,7 +77,7 @@ type profileDriver struct {
 	registered bool
 }
 
-func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *semhub.Hub, guid string, contributions *gatewayPortalCatalogContributions, portalConfig *gatewayPortalConfigRuntime) *managedSidecars {
+func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *semhub.Hub, guid string, portalConfig *gatewayPortalConfigRuntime) *managedSidecars {
 	descriptor := func(id runtimecontrol.DriverID, enabled bool, source runtimecontrol.SourceID, native runtimecontrol.NativeContractRef, adapter runtimecontrol.LifecycleAdapter) runtimecontrol.Descriptor {
 		disposition := runtimecontrol.DispositionDisabled
 		if enabled {
@@ -178,7 +178,6 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 	for _, id := range composed.disabled {
 		descriptors = append(descriptors, descriptor(id, false, source(id), native, unavailable))
 	}
-	publishHostPortalDescriptors(contributions, composed)
 	registry := runtimecontrol.NewRegistry(controlHubOwnership{hub: hub})
 	result := &managedSidecars{registry: registry, hostInstances: hostInstances}
 	for _, instance := range hostInstances {
@@ -243,38 +242,6 @@ func prepareManagedSidecars(ctx context.Context, cfg ebusgateway.Config, hub *se
 		sidecar.runtime = &managedSidecarRuntime{Runtime: native}
 	}
 	return result
-}
-
-// publishHostPortalDescriptors admits the Portal descriptor of each configured
-// record. The rows themselves come from the host cut. The photovoltaic panel
-// belongs to the single-endpoint slot; a Huawei instance contributes its own
-// diagnostics.
-func publishHostPortalDescriptors(contributions *gatewayPortalCatalogContributions, composed modbusHostComposition) {
-	if contributions == nil {
-		return
-	}
-	for _, record := range composed.instances {
-		if !record.Enabled || record.withheld {
-			continue
-		}
-		var manifest contributionv1.Manifest
-		switch {
-		case record.statusID == managedSunSpecID:
-			manifest = gatewayPortalPVDescriptor()
-		case record.statusID == managedGrowattID:
-			manifest = gatewayPortalStorageDescriptor()
-		case record.statusID == managedChargerID:
-			manifest = gatewayPortalEVSEDescriptor()
-		case slices.Contains(composed.huawei, record.statusID):
-			manifest = gatewayPortalHuaweiDescriptor(string(record.statusID))
-		default:
-			continue
-		}
-		id := manifest.Contributor.DriverID
-		if _, err := startGatewayPortalContributionLifecycle(contributions, contributionv1.DriverGeneration{DriverID: id, Generation: 1}, []contributionv1.Manifest{manifest}); err != nil {
-			log.Printf("portal descriptor not admitted driver=%s: %v", id, err)
-		}
-	}
 }
 
 // portalWithheld names the sidecars withheld because the Portal record did
@@ -744,39 +711,6 @@ func instanceAssetRefusal(asset string) error {
 	return semreg.AssetID(asset).Validate()
 }
 
-// nativeRead calls one native read of a Modbus instance and decodes its
-// answer. A read that ran and failed returns the driver's own text.
-func (b *managedSidecarBindings) nativeRead(ctx context.Context, id runtimecontrol.DriverID, method string, input, out any) error {
-	arg, err := json.Marshal(input)
-	if err != nil {
-		return err
-	}
-	graph := b.hostTree()
-	cut, err := captureHookTree(ctx, graph)
-	if err != nil {
-		return errors.Join(errModbusHostReadUnavailable, err)
-	}
-	node, err := tree.ParseNodePath("/" + string(cut.InstallationRoot().ID))
-	_ = cut.Close()
-	if err != nil {
-		return err
-	}
-	kind := managedHostKind()
-	node.Driver, node.Instance = driver.DriverKind(kind), driver.InstanceKey(id)
-	outcome, err := gatewaySetupSurface{tree: graph}.Dispatch(ctx, driver.MemberKey{
-		Namespace: driver.NamespaceID(kind), Instance: node.Instance, Node: driver.NodeID(node.NodeID()), Local: driver.MemberID(method),
-	}, arg)
-	if err != nil {
-		return errors.Join(errModbusHostReadUnavailable, err)
-	}
-	if outcome.Error != "" {
-		return errors.New(outcome.Error)
-	}
-	return json.Unmarshal(outcome.Native, out)
-}
-
-var errModbusHostReadUnavailable = errors.New("the Modbus host instance does not serve this read now")
-
 func (b *managedSidecarBindings) observeTransports(ctx context.Context, cfg ebusgateway.Config, store *ebusgateway.BusObservabilityStore) func() {
 	watchCtx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
@@ -975,8 +909,6 @@ type modbusHostComposition struct {
 	disabled []runtimecontrol.DriverID
 	// endpoints names the TCP records in configuration order.
 	endpoints []runtimecontrol.DriverID
-	// huawei names the TCP records of the Huawei families.
-	huawei []runtimecontrol.DriverID
 }
 
 // composeModbusHost forms one record per configured endpoint. A refused TCP
@@ -1000,15 +932,6 @@ func composeModbusHost(cfg ebusgateway.ModbusTCPConfig, declared []gatewayHostIn
 	for _, record := range endpoints {
 		out.endpoints = append(out.endpoints, record.statusID)
 		add(record, nil, record.statusID)
-	}
-	if len(endpoints) != 0 {
-		for _, entry := range cfg.Endpoints {
-			if family := modbusTCPFamily(entry.Family); family != modbusTCPFamilySunSpec {
-				if id, ok := modbusTCPDriverID(family, entry.Label); ok {
-					out.huawei = append(out.huawei, id)
-				}
-			}
-		}
 	}
 	if !modbusTCPConfigurationV2(cfg) && !cfg.Enabled {
 		out.disabled = append(out.disabled, managedSunSpecID)
