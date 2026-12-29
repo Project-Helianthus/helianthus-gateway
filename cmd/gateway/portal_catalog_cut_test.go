@@ -882,18 +882,24 @@ func TestPortalClaimKeyIsFreeWhenTheRegistrationIsFencedAfterPreparation(t *test
 	cuts := &portalNewestCut{newest: portalHostCut(t, opened)}
 	admission := portalAdmissionOverCuts(t, opened, contributions, cuts)
 	claim := portalSurfaceClaim(catalog, action, digest, "fenced")
+	unchanged := cuts.newest.Ref.CutID
+	if claim.Revision != string(unchanged) {
+		t.Fatalf("claim revision = %s, want %s", claim.Revision, unchanged)
+	}
 
 	// The host numbers its registrations by start attempt, which is lower.
 	const generation = 1000
-	// The third capture is the check between the preparation and the call.
+	// Fence inside conditional admission, after preparation and the final cut
+	// comparison. The cut remains the one named by the claim.
 	registry, fenced := opened.site.Tree().Registry, false
-	cuts.beforeCapture = func(capture int) {
-		if capture == 3 {
-			fenced = true
-			registry.Fence(tree.Fence{Instance: tree.InstanceRef{Driver: pageDriverKind, Instance: "page.target"}, Generation: generation})
-		}
+	cuts.duringHold = func() {
+		fenced = true
+		registry.Fence(tree.Fence{Instance: tree.InstanceRef{Driver: pageDriverKind, Instance: "page.target"}, Generation: generation})
 	}
 	body, err := admission.Invoke(action, claim)
+	if want := []tree.CutCondition{{CutID: unchanged}}; cuts.newest.Ref.CutID != unchanged || !reflect.DeepEqual(cuts.holds, want) {
+		t.Fatalf("newest=%s conditions=%+v, want %+v; err=%v", cuts.newest.Ref.CutID, cuts.holds, want, err)
+	}
 	if !fenced || cuts.captures != 3 || !errors.Is(err, tree.ErrUnavailable) || body != nil || factory.pairings.Load() != 0 {
 		t.Fatalf("fenced=%t captures=%d body=%s err=%v native calls=%d", fenced, cuts.captures, body, err, factory.pairings.Load())
 	}
@@ -920,7 +926,7 @@ func TestPortalClaimKeyIsFreeWhenTheRegistrationIsFencedAfterPreparation(t *test
 	}); err != nil {
 		t.Fatal(err)
 	}
-	cuts.captures, cuts.beforeCapture = 0, nil
+	cuts.captures, cuts.duringHold = 0, nil
 	type result struct {
 		body json.RawMessage
 		err  error
