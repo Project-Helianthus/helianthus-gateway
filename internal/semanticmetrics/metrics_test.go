@@ -933,3 +933,44 @@ func TestM36ThermalServiceMustOwnTheFieldSubject(t *testing.T) {
 		t.Fatalf("zone field exported through the system service:\n%s", text)
 	}
 }
+
+// TestM36RetiredInstanceAdmissionIsTheSharedViews: the scrape emits a value
+// only where the shared view admits the capability of the same cut, with the
+// history of a retired binding beside the current instance and without one.
+func TestM36RetiredInstanceAdmissionIsTheSharedViews(t *testing.T) {
+	const field = "infrastructure.status.connection"
+	value := semreg.Value{Kind: semreg.ValueSymbol, Symbol: &semreg.Symbol{Namespace: field, Token: "connected", Known: true}}
+	for name, current := range map[string]bool{"current instance": true, "history only": false} {
+		t.Run(name, func(t *testing.T) {
+			s, r := m36Fixture(t, field, value)
+			source := s.Sources[0]
+			source.SourceID, source.SourceEpochID, source.State = "source:history", "epoch:history", semreg.SourceRetired
+			binding := s.Bindings[0]
+			binding.BindingID, binding.SourceID, binding.SourceEpochID, binding.State = "binding:history", source.SourceID, source.SourceEpochID, semreg.BindingRetired
+			cursor := s.Cursors[0]
+			cursor.SourceID, cursor.SourceEpochID = source.SourceID, source.SourceEpochID
+			service := s.Services[0]
+			service.InstanceID, service.BindingID, service.SourceEpochID, service.Availability = "service:history", binding.BindingID, source.SourceEpochID, semreg.AvailabilityWithdrawn
+			capability := s.Capabilities[0]
+			capability.InstanceID, capability.ServiceInstance, capability.BindingID, capability.SourceEpochID, capability.Availability = "capability:history", service.InstanceID, binding.BindingID, source.SourceEpochID, semreg.AvailabilityWithdrawn
+			if !current {
+				s.Capabilities = []semreg.CapabilityInstance{}
+			}
+			s.Sources = append([]semreg.SourceDescriptor{source}, s.Sources...)
+			s.Bindings = append([]semreg.NativeBinding{binding}, s.Bindings...)
+			s.Cursors = append([]semreg.PublicationCursor{cursor}, s.Cursors...)
+			s.Services = append([]semreg.ServiceInstance{service}, s.Services...)
+			s.Capabilities = append([]semreg.CapabilityInstance{capability}, s.Capabilities...)
+			v := m36View(t, s)
+			want := 0
+			if current {
+				want = 1
+			}
+			text := m36Render(t, v, r)
+			exact := projectionExact(v.Assets[0], projection.ItemCapability, capability.Definition.ID)
+			if exact != current || strings.Count(text, "{slot=") != want || !m36Available(text, r.Bindings[0], field, want) {
+				t.Fatalf("shared view admits the capability: %t; scrape:\n%s", exact, text)
+			}
+		})
+	}
+}

@@ -335,6 +335,34 @@ func capabilityInstances(metadata *semreg.PackMetadataRegistry, snapshot semreg.
 	return out
 }
 
+// judgedInstances are the instances of one definition that decide its
+// admission. An instance withdrawn on a retired binding is history: it is not
+// judged while every other instance is on a current binding. Without such an
+// instance, or with one on a fenced or unknown binding, all are judged.
+func judgedInstances(bindings []semreg.NativeBinding, instances []semreg.CapabilityInstance, id semreg.DefinitionID) []semreg.CapabilityInstance {
+	states := map[semreg.NativeBindingID]semreg.BindingState{}
+	for _, binding := range bindings {
+		states[binding.BindingID] = binding.State
+	}
+	var all, live []semreg.CapabilityInstance
+	current := true
+	for _, c := range instances {
+		if c.Definition.ID != id {
+			continue
+		}
+		all = append(all, c)
+		if c.Availability == semreg.AvailabilityWithdrawn && states[c.BindingID] == semreg.BindingRetired {
+			continue
+		}
+		live = append(live, c)
+		current = current && states[c.BindingID] == semreg.BindingCurrent
+	}
+	if len(live) == 0 || !current {
+		return all
+	}
+	return live
+}
+
 // PackSources returns every value group that the shared registry accepts,
 // ordered by pack, each with its validator and metadata.
 func PackSources() []semreg.PackMetadataSource {
@@ -474,12 +502,10 @@ func project(metadata *semreg.PackMetadataRegistry, s semreg.Snapshot, e semreg.
 		} else {
 			reason = reasonPrefix + "capability_unknown"
 			// Multiple native instances remain intact; a definition is admitted only
-			// when every instance is qualified and available for this read.
+			// when every instance that is not history is qualified and available
+			// for this read.
 			found, qualified, unsupported, unknown, available := false, true, true, false, true
-			for _, c := range capabilityInstances(metadata, s, lens) {
-				if c.Definition.ID != item.ItemID {
-					continue
-				}
+			for _, c := range judgedInstances(s.Bindings, capabilityInstances(metadata, s, lens), item.ItemID) {
 				found = true
 				qualified = qualified && c.Qualification == semreg.QualificationQualified
 				unsupported = unsupported && c.Qualification == semreg.QualificationUnsupported

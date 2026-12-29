@@ -273,43 +273,6 @@ func projectionExact(a semanticview.Asset, kind projection.ItemKind, id semreg.D
 	return false
 }
 
-// readCapabilityExact keeps the projection's admission rules for live
-// capabilities. A recovered snapshot can also retain withdrawn capabilities
-// from retired bindings. Those historical instances cannot withhold the
-// current instance of the same read capability.
-func readCapabilityExact(a semanticview.Asset, id semreg.DefinitionID) bool {
-	if projectionExact(a, projection.ItemCapability, id) {
-		return true
-	}
-	if a.Projection == nil {
-		return false
-	}
-	withheldByUnavailable := slices.ContainsFunc(a.Projection.Dispositions, func(d projection.ProjectionDisposition) bool {
-		return d.Kind == projection.ItemCapability && d.ItemID == id &&
-			d.Outcome == projection.ProjectionWithheld && d.Reason != nil && *d.Reason == "semantic.read.reason.capability_unavailable"
-	})
-	if !withheldByUnavailable {
-		return false
-	}
-	retired := map[semreg.NativeBindingID]bool{}
-	for _, binding := range a.Snapshot.Bindings {
-		retired[binding.BindingID] = binding.State == semreg.BindingRetired
-	}
-	for _, capability := range a.Snapshot.Capabilities {
-		if capability.Definition.ID != id {
-			continue
-		}
-		if capability.Availability == semreg.AvailabilityWithdrawn && retired[capability.BindingID] {
-			continue
-		}
-		if capability.Qualification != semreg.QualificationQualified ||
-			capability.Availability == semreg.AvailabilityUnavailable || capability.Availability == semreg.AvailabilityWithdrawn {
-			return false
-		}
-	}
-	return true
-}
-
 // presentedCandidate returns the only presentation selection of key. No
 // selection, or several under different policies, presents nothing.
 func presentedCandidate(selections []semreg.Selection, key semreg.FactKey) (semreg.Selection, bool) {
@@ -426,7 +389,7 @@ func sample(a semanticview.Asset, b Binding, m metric, metadata *semreg.PackMeta
 			continue
 		}
 		for _, cap := range s.Capabilities {
-			if cap.ServiceInstance == service.InstanceID && cap.Qualification == semreg.QualificationQualified && cap.Availability == semreg.AvailabilityAvailable && service.Definition.Pack == pack && metadata.FieldMatches(field, service.Definition, cap.Definition) && strings.HasPrefix(string(cap.Definition.ID), b.Domain+".capability.read.") && readCapabilityExact(a, cap.Definition.ID) {
+			if cap.ServiceInstance == service.InstanceID && cap.Qualification == semreg.QualificationQualified && cap.Availability == semreg.AvailabilityAvailable && service.Definition.Pack == pack && metadata.FieldMatches(field, service.Definition, cap.Definition) && strings.HasPrefix(string(cap.Definition.ID), b.Domain+".capability.read.") && projectionExact(a, projection.ItemCapability, cap.Definition.ID) {
 				serviceOK = true
 			}
 		}
