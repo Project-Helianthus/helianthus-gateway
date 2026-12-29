@@ -72,8 +72,9 @@ against the SemReg definitions, together with the rules that tie them to other m
 - Only a `member` entry is in planes, only a `relation` entry has relation attributes,
   and only a native owner uses the `native.` namespace.
 - A symbol in a `native.` namespace has `known` false. Any other symbol has `known` true.
-- A fact has one `open` conflict of kind `value` that names its qualified, promoted
-  candidates when their values differ, and no conflict otherwise.
+- SemReg evaluates fact conflicts. The Portal checks that each returned conflict has a
+  distinct identifier, kind `value`, state `open` and evidence, and names at least two
+  distinct candidates returned for that fact. It displays the conflicts as returned.
 - A traversal relation is qualified and coherent, because a traversal gives only the
   relations that it follows.
 - A lens also gives relations that it does not follow. `in_plane` is true for a qualified,

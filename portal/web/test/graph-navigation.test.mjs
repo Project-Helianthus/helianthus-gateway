@@ -210,14 +210,15 @@ const evidenceMembers = ["owner", "kind", "digest", "contract", "access", "redac
 const causal = () => ({ origin: servedLens()[1].facts[0].candidates[0].origin, correlation_id: "correlation:fixture", hop_count: 1, max_hops: 2,
   first_seen_at: { clock_id: "clock.utc", uncertainty_ns: "0", unix_nanoseconds: "1000" }, expires_at: { clock_id: "clock.utc", uncertainty_ns: "0", unix_nanoseconds: "2000" }, path: ["target:fixture"] });
 const conflict = () => ({ conflict_id: digest("conflict"), kind: "value", state: "open", candidates: ["candidate:a", "candidate:power"], evidence: servedLens()[1].facts[0].candidates[0].evidence });
-// A fact whose two candidates differ, with the conflicts that SemReg derives from them.
+// Candidates and a conflict as returned on a lens page.
 const rival = (...row) => edit(servedLens()[1].facts[0].candidates[0], "candidate_id", "candidate:a", "binding_id", "binding:other@fixture", "origin.binding_id", "binding:other@fixture",
   "value.quantity.number.coefficient", "5", ...row);
 const conflicting = (conflicts = [conflict()], other = rival()) => ["facts.0.candidates", [other, servedLens()[1].facts[0].candidates[0]], "facts.0.conflicts", conflicts];
-const conflictEdits = [["facts.0.conflicts", [conflict()]], conflicting([]), conflicting([conflict(), conflict()]), conflicting([1]),
-  conflicting([conflict()], rival("value.quantity.number.coefficient", "0")), conflicting([conflict()], rival("quality.promotion", "unpromoted")),
+const conflictEdits = [["facts.0.conflicts", [conflict()]], conflicting([conflict(), conflict()]), conflicting([1]),
   ...Object.keys(conflict()).map((member) => conflicting([edit(conflict(), member, undefined)])),
-  ...[["state", "resolved"], ["state", "Open"], ["state", null], ["kind", "unit"], ["candidates", ["candidate:power"]], ["candidates", ["candidate:b", "candidate:power"]], ["evidence", []]].map((row) => conflicting([edit(conflict(), ...row)]))];
+  ...[["state", "resolved"], ["state", "Open"], ["state", null], ["kind", "unit"], ["conflict_id", ""], ["candidates", "candidate:power"],
+    ["candidates", ["candidate:power"]], ["candidates", ["candidate:a", "candidate:a"]], ["candidates", ["candidate:b", "candidate:power"]],
+    ["candidates", [1, "candidate:power"]], ["evidence", []]].map((row) => conflicting([edit(conflict(), ...row)]))];
 // Within a fact each candidate has its own identifier, and each capability has its own instance.
 const twice = (...row) => ["facts.0.candidates", [servedLens()[1].facts[0].candidates[0], edit(servedLens()[1].facts[0].candidates[0], "revision", "1", ...row)]];
 const [capability] = servedLens()[1].capabilities;
@@ -336,7 +337,7 @@ test("served page keeps a lens capability and value when a continuation breaks a
     ["cut.members.0.snapshot_id", digest("other snapshot")], [`${candidateAt}derivation`, 17],
     [`${candidateAt}origin.binding_id`, "binding:other@fixture"], [`${candidateAt}value.quantity.number.exponent10`, 19],
     ["resources.0.asset_id", "asset:outside"], [`${candidateAt}driver_generation`, "invalid"], [`${candidateAt}revision`, "invalid"],
-    [`${candidateAt}value`, { kind: "symbol", symbol: { namespace: "native.fixture", token: "a", known: true } }], conflicting([edit(conflict(), "state", "resolved")]), conflicting([]),
+    [`${candidateAt}value`, { kind: "symbol", symbol: { namespace: "native.fixture", token: "a", known: true } }], conflicting([edit(conflict(), "state", "resolved")]),
     ...identityEdits]) {
     assert.match(await open(...row), /Power: 0e0 unit.watt/, name(row));
     assert.match(page.view.text, new RegExp(`Capability tree ${charger} evse.capability.read.evse`), name(row));
@@ -382,6 +383,38 @@ test("served page keeps a lens capability and value when a continuation breaks a
 });
 
 const refusedView = "Semantic graph view unavailable. The last valid view is unchanged.";
+
+test("served page displays SemReg conflicts and rejects a dangling candidate reference", async () => {
+  const [first, second] = servedLens();
+  let last = second;
+  const page = await openPage((field, query) => field === "semantic_lens" ? reply(answer(field, secondPage(query) ? last : first)) : gateway(field, query));
+  page.shell._admittedPortalCatalog = servedContribution();
+  const subset = edit(conflict(), "candidates", ["candidate:power", "candidate:a"]);
+  const otherConflict = edit(conflict(), "conflict_id", digest("other conflict"), "candidates", ["candidate:a", "candidate:third"]);
+  const candidates = [rival(), second.facts[0].candidates[0], rival("candidate_id", "candidate:third", "value.quantity.number.coefficient", "7")];
+  for (const [label, row, conflicts] of [
+    ["no returned conflict", conflicting([]), /Conflicts: \[\]/],
+    ["equivalent values", conflicting([conflict()], rival("value.quantity.number.coefficient", "0")), /Conflicts:.*candidate:a.*candidate:power/],
+    ["unpromoted candidate", conflicting([conflict()], rival("quality.promotion", "unpromoted")), /Conflicts:.*candidate:a.*candidate:power/],
+    ["returned subset and order", ["facts.0.candidates", candidates, "facts.0.conflicts", [subset]], /Conflicts:.*candidate:power.*candidate:a/],
+    ["two returned conflicts", ["facts.0.candidates", candidates, "facts.0.conflicts", [subset, otherConflict]],
+      new RegExp(`Conflicts:.*${subset.conflict_id}.*${otherConflict.conflict_id}`)],
+  ]) {
+    last = edit(second, ...row);
+    await page.open("lens.energy_flow");
+    assert.equal(page.notice.textContent, "", label);
+    assert.match(page.view.children[0].children.at(-1).innerHTML, conflicts, label);
+  }
+
+  const valid = page.view.children[0];
+  last = edit(last, "facts.0.conflicts.1.candidates.1", "candidate:missing");
+  await page.open("lens.energy_flow");
+  assert.equal(page.notice.textContent, refusedView);
+  assert.equal(page.view.children[0], valid);
+  await page.open(charger, page.view);
+  assert.equal(page.notice.textContent, "");
+  assert.match(page.view.text, new RegExp(`^${charger} Partial`));
+});
 
 test("served page renders each non-quantity value under its declared fact definition", async () => {
   const [first, second] = servedLens();

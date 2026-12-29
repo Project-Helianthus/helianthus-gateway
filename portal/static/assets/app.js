@@ -1344,14 +1344,13 @@ function graphCausal(causal) {
     Array.isArray(causal.path) && causal.path.every(graphText);
 }
 
-// SemReg derives the conflicts of a fact: one open conflict that names every
-// qualified, promoted candidate when their values differ, and none otherwise.
+// SemReg derives the conflicts. Check their records and references on this fact.
 function graphConflicts(fact) {
-  const eligible = fact.candidates.filter(({ quality, value }) => value !== undefined && quality.qualification === "qualified" && quality.promotion === "promoted");
-  const differ = new Set(eligible.map((candidate) => semanticKey(candidate.value))).size > 1;
-  const named = semanticKey(eligible.map((candidate) => candidate.candidate_id).sort());
+  const candidateIDs = new Set(fact.candidates.map((candidate) => candidate.candidate_id));
   return graphRows(fact.conflicts, (conflict) => graphText(conflict.conflict_id) && graphClosed(conflict, "conflict") &&
-    semanticKey(conflict.candidates) === named && graphEvidence(conflict.evidence)) && fact.conflicts.length === Number(differ);
+    Array.isArray(conflict.candidates) && conflict.candidates.length >= 2 &&
+    new Set(conflict.candidates).size === conflict.candidates.length && conflict.candidates.every((id) => candidateIDs.has(id)) &&
+    graphEvidence(conflict.evidence)) && graphDistinct(fact.conflicts, (conflict) => conflict.conflict_id);
 }
 
 // The page matches a candidate, decides whether its value is shown and prints its
