@@ -20,7 +20,6 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
-	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
@@ -755,21 +754,6 @@ func (b *managedSidecarBindings) modbusTCPStarted() bool {
 		}
 	}
 	return true
-}
-
-// semanticMetrics reads only the published host cut; it starts no native work.
-func (b *managedSidecarBindings) semanticMetrics(cfg ebusgateway.Config) []ebusgateway.SemanticMetricsDomain {
-	var packs []contributionv1.PackRef
-	if cfg.ModbusTCPConfig.Enabled {
-		packs = append(packs, hostPVPack)
-	}
-	if cfg.ModbusTCPConfig.GrowattBMSRS485.Enabled {
-		packs = append(packs, hostStoragePack)
-	}
-	if cfg.PrometheusEVSEEnabled {
-		packs = append(packs, hostEVSEPack)
-	}
-	return hostSemanticDomains(context.Background(), b.hostTree(), packs, b.now)
 }
 
 // shutdownError is read after the shared manager has joined its stop calls.

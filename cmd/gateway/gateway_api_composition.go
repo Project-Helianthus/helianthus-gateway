@@ -122,7 +122,6 @@ func (api *gatewayAPIComposition) composeStartupObservability() {
 		api.stopTransportWatch = func() { stopSidecars(); stopPeer() }
 		shell.onShutdownFunc("transport watch", api.stopTransportWatch)
 	}
-	wireSemanticMetricsProvider(busObservability, *cfg, shell.bindings)
 
 	if adapterDirect {
 		wireAdaptermuxDiagnosticProviders(busObservability, shell.adapterStatus.key)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -22,9 +23,11 @@ const (
 
 // publishOwnerAndContributor declares one asset with an owning source and one
 // contributor and publishes the same air-temperature fact from both. The owner
-// observes at offset 0 and the contributor at contributorAt. It returns the
-// scrape body at scrapeAt nanoseconds after the owner's observation.
-func publishOwnerAndContributor(t *testing.T, ownerAvailability semreg.Availability, contributorAt, scrapeAt time.Duration) string {
+// observes at offset 0 and the contributor at contributorAt. With inHostCut the
+// asset is one of the driver host cut, otherwise only the process hub holds it.
+// It returns the scrape body at scrapeAt nanoseconds after the owner's
+// observation.
+func publishOwnerAndContributor(t *testing.T, inHostCut bool, ownerAvailability semreg.Availability, contributorAt, scrapeAt time.Duration) string {
 	t.Helper()
 	hub, err := semhub.New(semhub.Options{})
 	if err != nil {
@@ -107,52 +110,59 @@ func publishOwnerAndContributor(t *testing.T, ownerAvailability semreg.Availabil
 		t.Fatal(err)
 	}
 	metrics.now = provider.now
+	metrics.tree = hostTreeOf(t, func(context.Context) ([]semhub.CapturedAsset, error) { return nil, nil })
+	if inHostCut {
+		metrics.tree = servedHostTree(t, hub, provider.now)
+	}
 	store := newSyntheticHostStore(ebusgateway.DefaultConfig())
 	return m38Scrape(t, newGatewayMetricsHandler(store, metrics))
 }
 
-// TestSemanticMetricOwnerStateIsShownThroughSharedCut runs the scrape through
-// the shared-cut path with a real hub: one asset, an owning source and a
-// contributor on one conflict-free key. The owner observed at 0 s and the
-// contributor at 100 s; the scrape is at 120 s, so with a fresh period of 60 s
-// the owner is stale and the contributor fresh.
-// Production mutations caught:
-//   - owner stale, contributor fresh: a servedDomains that drops asset.Owner,
-//     or a presentation that falls back to the single qualified candidate,
-//     presents the contributor (fresh, age 20, a value).
-//   - owner fresh, contributor fresh (scrape at 30 s... contributor at 10 s):
-//     a presentation that prefers the newest candidate shows age 20 not 30.
+// A hub-only owner and contributor cannot add a fact or override the host's
+// presentation policy. The hub publishes the same fixture in both cases.
 func TestSemanticMetricOwnerStateIsShownThroughSharedCut(t *testing.T) {
 	const fact = `fact="thermal.measurement.air_temperature"`
-	t.Run("owner stale contributor fresh", func(t *testing.T) {
-		body := publishOwnerAndContributor(t, semreg.AvailabilityAvailable, 100*time.Second, 120*time.Second)
-		state := lineWith(body, "helianthus_semantic_fact_state{", fact)
-		if !strings.Contains(state, `freshness="stale"`) {
-			t.Fatalf("state is not the owner's stale state: %q\n%s", state, body)
+	body := publishOwnerAndContributor(t, false, semreg.AvailabilityAvailable, 10*time.Second, 30*time.Second)
+	if strings.Contains(body, fact) {
+		t.Fatalf("a process hub publication leaked into the scrape:\n%s", body)
+	}
+	body = publishOwnerAndContributor(t, true, semreg.AvailabilityAvailable, 100*time.Second, 120*time.Second)
+	if age := lineWith(body, "helianthus_semantic_evidence_age{", fact); !strings.HasSuffix(age, "} 20") {
+		t.Fatalf("host presentation did not select the fresh contributor: %q", age)
+	}
+}
+
+// The host cut names no owning source, so the scrape presents a key of several
+// sources by the presentation policy without one: the single candidate that
+// can be presented, and none when two can.
+// Production mutations caught:
+//   - one stale and one fresh source: a presentation that takes the first
+//     candidate shows the stale one (no value, age 120).
+//   - two fresh sources: a presentation that prefers one candidate exports a
+//     value or a state that no policy selected.
+func TestSemanticMetricSeveralSourcesNeedNoOwnerFromTheCut(t *testing.T) {
+	const fact = `fact="thermal.measurement.air_temperature"`
+	t.Run("one stale one fresh", func(t *testing.T) {
+		body := publishOwnerAndContributor(t, true, semreg.AvailabilityAvailable, 100*time.Second, 120*time.Second)
+		if state := lineWith(body, "helianthus_semantic_fact_state{", fact); !strings.Contains(state, `freshness="fresh"`) {
+			t.Fatalf("state is not the fresh source's: %q\n%s", state, body)
 		}
-		if age := lineWith(body, "helianthus_semantic_evidence_age{", fact); !strings.HasSuffix(age, "} 120") {
-			t.Fatalf("age is not the owner's 120 s: %q\n%s", age, body)
-		}
-		if value := lineWith(body, "helianthus_semantic_fact_value{", fact); value != "" {
-			t.Fatalf("a value was exported for a stale owner: %q", value)
-		}
-	})
-	t.Run("owner unavailable contributor fresh", func(t *testing.T) {
-		body := publishOwnerAndContributor(t, semreg.AvailabilityUnavailable, 100*time.Second, 120*time.Second)
-		if state := lineWith(body, "helianthus_semantic_fact_state{", fact); !strings.Contains(state, `availability="unavailable"`) {
-			t.Fatalf("state is not the owner's unavailable state: %q\n%s", state, body)
-		}
-		if value := lineWith(body, "helianthus_semantic_fact_value{", fact); value != "" {
-			t.Fatalf("a contributor's value replaced an unavailable owner: %q", value)
-		}
-	})
-	t.Run("owner fresh contributor fresh", func(t *testing.T) {
-		body := publishOwnerAndContributor(t, semreg.AvailabilityAvailable, 10*time.Second, 30*time.Second)
-		if age := lineWith(body, "helianthus_semantic_evidence_age{", fact); !strings.HasSuffix(age, "} 30") {
-			t.Fatalf("age is not the owner's 30 s: %q", age)
+		if age := lineWith(body, "helianthus_semantic_evidence_age{", fact); !strings.HasSuffix(age, "} 20") {
+			t.Fatalf("age = %q\n%s", age, body)
 		}
 		if value := lineWith(body, "helianthus_semantic_fact_value{", fact); !strings.HasSuffix(value, "} 281") {
-			t.Fatalf("the owner's value is missing: %q", value)
+			t.Fatalf("value = %q", value)
+		}
+	})
+	t.Run("two fresh", func(t *testing.T) {
+		body := publishOwnerAndContributor(t, true, semreg.AvailabilityAvailable, 10*time.Second, 30*time.Second)
+		if conflicts := lineWith(body, "helianthus_semantic_open_conflicts{", fact); !strings.HasSuffix(conflicts, "} 0") {
+			t.Fatalf("conflicts = %q\n%s", conflicts, body)
+		}
+		for _, family := range []string{"helianthus_semantic_fact_state{", "helianthus_semantic_fact_value{", "helianthus_semantic_evidence_age{"} {
+			if line := lineWith(body, family, fact); line != "" {
+				t.Errorf("an unselected candidate was presented: %q", line)
+			}
 		}
 	})
 }

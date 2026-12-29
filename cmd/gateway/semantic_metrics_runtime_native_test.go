@@ -77,8 +77,10 @@ func TestNativePointScrapeUsesOneTreeCapture(t *testing.T) {
 		before := captures.count
 		res := httptest.NewRecorder()
 		handler.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-		if got := captures.count - before; got != 1 {
-			t.Fatalf("scrape took %d tree captures, want 1", got)
+		// One read of the cut source is the semantic cut of the publications,
+		// the other the one tree capture that all native points are read from.
+		if got := captures.count - before; got != 2 {
+			t.Fatalf("scrape read the cut source %d times, want 2", got)
 		}
 		series := `helianthus_native_power{device="meter",driver_instance="inst.one",point="power",protocol="` + fixtureNativeProtocol + `",unit="watts"} `
 		body := res.Body.String()
