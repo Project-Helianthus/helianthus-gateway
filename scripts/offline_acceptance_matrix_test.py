@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 SCRIPT = pathlib.Path(__file__).with_name("offline_acceptance_matrix.py")
 REPO_ROOT = SCRIPT.resolve().parents[1]
@@ -171,8 +172,8 @@ def members(prefix, count, release=None):
     return entries
 
 
-def synthetic_matrix():
-    families = members("family", 2, release="in_0_7")
+def synthetic_matrix(family_count=2):
+    families = members("family", family_count, release="in_0_7")
     surfaces = members("surface", 2)
     graph_rows = members("graph_row", 2)
     graph_negatives = members("negative", 2)
@@ -497,6 +498,126 @@ class OfflineAcceptanceMatrixTests(unittest.TestCase):
         result = self.repo.run("render")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, MATRIX.render(document))
+
+
+# A package and a script whose tests many cells name. Every Go file holds a comment or a string that
+# looks like a declaration, one declaration is excluded by its file name, one file is not UTF-8.
+COUNTED_GO_FILES = {
+    "alpha_test.go": "package counted\n\n// func TestGhost(t *testing.T)\nfunc TestAlpha(t *testing.T) {}\n",
+    "beta_test.go": "package counted\n\nvar s = `\nfunc TestGhost(t *testing.T) {}\n`\n\n"
+                    "func TestBeta(t *testing.T) {}\n",
+    "gamma_test.go": "package counted\n\n/*\nfunc TestGhost(t *testing.T) {}\n*/\nfunc TestGamma(t *testing.T) {}\n",
+    "delta_darwin_test.go": "package counted\n\nfunc TestDarwinOnly(t *testing.T) {}\n",
+}
+COUNTED_PY_SOURCES = {
+    "counted_test.py": "def test_delta():\n    pass\n",
+    "invalid_test.py": "def test_delta(:\n",
+}
+
+
+class DiscoveryWorkTests(unittest.TestCase):
+    """One validation examines each source once, however many cells name its tests."""
+
+    def setUp(self):
+        self.repo = SyntheticRepository(self)
+        self.package = self.repo.root / "internal" / "counted"
+        self.package.mkdir()
+        for name, source in COUNTED_GO_FILES.items():
+            (self.package / name).write_text(source, encoding="utf-8")
+        (self.package / "invalid_test.go").write_bytes(b"\xff\nfunc TestInvalid(t *testing.T) {}\n")
+        self.other = self.repo.root / "internal" / "other"
+        self.other.mkdir()
+        (self.other / "other_test.go").write_text(
+            "package other\n\nfunc TestOther(t *testing.T) {}\n", encoding="utf-8")
+        for name, source in COUNTED_PY_SOURCES.items():
+            (self.repo.root / "scripts" / name).write_text(source, encoding="utf-8")
+
+    def validate_counting(self, tests):
+        """Name the tests in turn in every cell; return the cells' problems and the work done."""
+        document = synthetic_matrix(family_count=4)
+        cells = list(every_cell(document))
+        self.assertGreaterEqual(len(cells), 2 * len(tests))
+        for index, item in enumerate(cells):
+            item.update(cell("pass", test=tests[index % len(tests)]))
+        real_read, real_glob, reads, globs = MATRIX._read, pathlib.Path.glob, [], []
+
+        def read(path):
+            reads.append(path.relative_to(self.repo.root).as_posix())
+            return real_read(path)
+
+        def glob(path, pattern):
+            globs.append(path)
+            return real_glob(path, pattern)
+
+        with unittest.mock.patch.object(MATRIX, "_read", read), \
+                unittest.mock.patch.object(pathlib.Path, "glob", glob), \
+                unittest.mock.patch.object(MATRIX, "go_code", wraps=MATRIX.go_code) as normalized, \
+                unittest.mock.patch.object(MATRIX, "_collected_classes",
+                                           wraps=MATRIX._collected_classes) as parsed:
+            errors = MATRIX.validate(document, self.repo.root)
+        labels = [label for found in MATRIX.axis_states(document).values() for label, _ in found]
+        problems = dict(error.rsplit(" names ", 1) for error in errors)
+        # Diagnostics come one per refused cell, in declaration order.
+        self.assertEqual([error.rsplit(" names ", 1)[0] for error in errors],
+                         [label for label in labels if label in problems])
+        outcomes = {}
+        for index, label in enumerate(labels):
+            outcomes.setdefault(tests[index % len(tests)], set()).add(problems.get(label))
+        return outcomes, {"reads": reads, "globs": globs, "normalized": normalized.call_count,
+                          "parsed": parsed.call_count}
+
+    def assert_outcomes(self, outcomes, expected):
+        self.assertEqual(set(outcomes), set(expected))
+        for test, fragment in expected.items():
+            with self.subTest(test=test):
+                self.assertEqual(len(outcomes[test]), 1, outcomes[test])
+                problem = next(iter(outcomes[test]))
+                if fragment is None:
+                    self.assertIsNone(problem)
+                else:
+                    self.assertIn(fragment, problem or "")
+
+    def test_work_scales_with_files_and_a_later_validation_sees_edits(self):
+        tests = [f"internal/counted {name}" for name in
+                 ("TestAlpha", "TestBeta", "TestGamma", "TestGhost", "TestDarwinOnly", "TestInvalid")]
+        tests += ["scripts/counted_test.py test_delta", "scripts/counted_test.py test_epsilon",
+                  "scripts/invalid_test.py test_delta", "internal/other TestOther", "internal/other TestAlpha"]
+        excluded, undeclared = "excluded from the linux release build", "declares func"
+        uncollected = "that the test runner collects"
+        outcomes, work = self.validate_counting(tests)
+        self.assert_outcomes(outcomes, dict(zip(tests, (
+            None, None, None, undeclared, excluded, undeclared, None, uncollected, uncollected, None, undeclared))))
+        self.assertEqual(work["globs"], [self.package, self.other])
+        self.assertEqual(work["normalized"], 5)  # the readable Go files of both packages
+        self.assertEqual(work["parsed"], 1)  # the script that parses
+        # Each Go file is read for its declarations, each declaring file once more for its header.
+        expected_reads = {f"internal/counted/{name}": 2 for name in COUNTED_GO_FILES}
+        expected_reads.update({"internal/counted/invalid_test.go": 1, "internal/other/other_test.go": 2, "go.mod": 1,
+                               "scripts/counted_test.py": 1, "scripts/invalid_test.py": 1})
+        self.assertEqual({path: work["reads"].count(path) for path in work["reads"]}, expected_reads)
+
+        # A new file, a removed declaration, a new build constraint and an edited script.
+        (self.package / "epsilon_test.go").write_text(
+            "package counted\n\nfunc TestGhost(t *testing.T) {}\n", encoding="utf-8")
+        (self.package / "alpha_test.go").write_text("package counted\n", encoding="utf-8")
+        (self.package / "beta_test.go").write_text(
+            "//go:build !linux\n\n" + COUNTED_GO_FILES["beta_test.go"], encoding="utf-8")
+        (self.repo.root / "scripts" / "counted_test.py").write_text(
+            "def test_epsilon():\n    pass\n", encoding="utf-8")
+        outcomes, work = self.validate_counting(tests)
+        self.assert_outcomes(outcomes, dict(zip(tests, (
+            undeclared, excluded, None, None, excluded, undeclared, uncollected, None, uncollected, None, undeclared))))
+        self.assertEqual(work["normalized"], 6)
+
+    def test_a_later_validation_sees_the_go_directive_edited(self):
+        (self.package / "release_tag_test.go").write_text(
+            "//go:build go1.23\n\npackage counted\n\nfunc TestReleaseTag(t *testing.T) {}\n", encoding="utf-8")
+        tests = ["internal/counted TestReleaseTag"]
+        outcomes, _ = self.validate_counting(tests)
+        self.assert_outcomes(outcomes, {tests[0]: "excluded from the linux release build"})
+        (self.repo.root / "go.mod").write_text("module example.com/sample\n\ngo 1.23.0\n", encoding="utf-8")
+        outcomes, _ = self.validate_counting(tests)
+        self.assert_outcomes(outcomes, {tests[0]: None})
 
 
 class CommittedMatrixTests(unittest.TestCase):
