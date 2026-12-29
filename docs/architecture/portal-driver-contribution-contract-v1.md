@@ -142,9 +142,10 @@ it, because an instance registers its members only when it starts. Publication
 checks every member. If the first publication of a page is refused, the page
 gives up the names that it was assigned. A generated name becomes free. A
 described name passes to the next page in the configuration that describes it,
-whether or not that instance runs. A page for which no name was free goes before
-the others. If the next page is already published under a generated name, the host
-publishes it again under the described name. If it was published under a generated
+whether or not that instance runs. Literal claims take precedence as in rule 2.
+Among pages without a literal claim, a page for which no name was free goes
+before the others. If the next page is already published under a generated name,
+the host publishes it again under the described name. If it was published under a generated
 name and is stopped, it takes the described name at its next start. The host also
 publishes a running page for which no name was free as soon as it can have one.
 None of this applies to the configured key of the refused page, nor to a name
@@ -172,19 +173,22 @@ a later generation of that contributor, and a withdrawal removes only the exact
 generation that the same instance published. This includes a generation whose
 manifest the registry quarantined: the quarantine ends when the instance stops or
 is replaced, or when the host stops following the pages, also if the replacement
-is published under another contributor. The start, stop or replacement of
-one instance therefore leaves the page, generation and values of every other
-instance unchanged, except where an instance passes on a name under which it was
-never published.
+is published under another contributor. A replay or a refusal that leaves the
+registry unchanged gives the hosted instance no ownership of that generation.
+The start, stop or replacement of one instance therefore leaves the page,
+generation and values of every other instance unchanged, except where an
+instance passes on a name under which it was never published.
 
 The contributor does not select the native method of an action. The host resolves
 the contributor of an accepted manifest to the instance that published the page
 and calls only a method that this instance registered in a namespace of its own
 driver kind. The claim must name the source epoch and the driver generation for
 which the page was published. If the page is withdrawn, or another instance or
-generation is behind the contributor, the claim is stale and no method is called,
-also when the contributor equals a driver kind. A contributor that is published
-without a followed instance names its driver kind itself.
+generation is behind the contributor before dispatch admission, the claim is
+stale and no method is called, also when the contributor equals a driver kind.
+The host checks that the same publication is still accepted after preparing the
+native method. A contributor that is published without a followed instance names
+its driver kind itself.
 
 ## Truth and actions
 

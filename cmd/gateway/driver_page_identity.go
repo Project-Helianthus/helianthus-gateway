@@ -171,9 +171,9 @@ func (i *driverPageIdentities) changed(page *driverPage) {
 	}
 }
 
-// passOn gives a name that page gives up to the next page of the configuration
-// that describes it, whether or not that page runs, but first to an unnamed
-// one, which has no other name.
+// passOn gives a released name to the next literal claimant in configuration
+// order. Ordinarily it goes to the first page that describes it, with unnamed
+// pages first among those without a literal claim.
 func (i *driverPageIdentities) passOn(page *driverPage, name string) {
 	delete(i.owners, name)
 	if page.generated == name {
@@ -182,6 +182,13 @@ func (i *driverPageIdentities) passOn(page *driverPage, name string) {
 	i.freed = true
 	var heir *driverPage
 	for _, next := range i.pages {
+		if next == page {
+			continue
+		}
+		if string(next.key) == name && (next.described == name || next.described == "") {
+			heir = next
+			break
+		}
 		if next.described == name && (heir == nil || next.unnamed && !heir.unnamed) {
 			heir = next
 		}
@@ -189,7 +196,9 @@ func (i *driverPageIdentities) passOn(page *driverPage, name string) {
 	if heir != nil {
 		i.release(heir)
 		i.owners[name] = heir
-		i.heirs = append(i.heirs, heir)
+		if heir.described == name {
+			i.heirs = append(i.heirs, heir)
+		}
 	}
 }
 

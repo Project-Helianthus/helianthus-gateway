@@ -707,6 +707,25 @@ func TestHostedPageThatChangesItsDescriptionPassesItsNameOn(t *testing.T) {
 			h.served(t, map[int]string{0: "later", 1: "shared"})
 		})
 	}
+	t.Run("remaining literal key before derived name", func(t *testing.T) {
+		holder := identityPage{firstDriverKind, "shared", "shared"}
+		literal := identityPage{secondDriverKind, "shared", "shared"}
+		h := openIdentityHost(t, north, holder, literal)
+		h.decide(t, 1, life.MethodStop)
+		h.follow(t)
+		h.served(t, map[int]string{0: north.qualifiedName(), 2: literal.qualifiedName()})
+		kept := h.published(north.qualifiedName())
+		h.drivers[holder.kind].describe(holder.ref().Instance, identityDocument(t, 1, "later"))
+		h.decide(t, 1, life.MethodStart)
+		m06Wait(t, func() bool { return h.published("shared").Generation != 0 })
+		if got := h.published("shared").Manifest.Groups[0].ResourceContext; got != identityContext(2) {
+			t.Fatalf("shared names %q, want the remaining literal page %q", got, identityContext(2))
+		}
+		h.served(t, map[int]string{0: north.qualifiedName(), 1: "later", 2: "shared"})
+		if after := h.published(north.qualifiedName()); after.Generation != kept.Generation || after.Digest != kept.Digest {
+			t.Errorf("the derived page changed from generation %d to %d", kept.Generation, after.Generation)
+		}
+	})
 }
 
 // TestHostedPageWithAnInvalidContributorIsRefused: the host does not repair an
@@ -956,6 +975,44 @@ func TestHostedPageQuarantineEndsWithItsInstance(t *testing.T) {
 	conflicts(2)
 	h.stop()
 	h.served(t, nil)
+}
+
+func TestHostedPagePublicationRefusalLeavesDirectContribution(t *testing.T) {
+	logged := capturePageLog(t)
+	page := identityPage{firstDriverKind, "south", "south"}
+	h := openIdentityHost(t, page)
+	var err error
+	h.contributions, err = newGatewayPortalCatalogContributions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.contributions.bindHostTree(h.host.site.Tree())
+	h.contributions.bindDrivers(h.factories())
+	status, err := h.host.site.Snapshot(page.ref())
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct := h.manifest(t, 0)
+	direct.ManifestID += ".direct"
+	owner := contributionv1.DriverGeneration{DriverID: page.contributor, Generation: uint64(status.Generation)}
+	if err := h.contributions.PublishGeneration(owner, []contributionv1.Manifest{direct}); err != nil {
+		t.Fatal(err)
+	}
+	kept := h.published(owner.DriverID)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := h.host.followDriverPages(ctx, h.contributions, h.factories())
+	t.Cleanup(func() { cancel(); <-done })
+	m06Wait(t, func() bool { return strings.Contains(logged.String(), "descriptor generation replay differs") })
+	claim := catalogv1.Claims{DriverID: owner.DriverID, ManifestID: direct.ManifestID, ManifestVersion: direct.ManifestVersion, Digest: kept.Digest}
+	if binding, live := h.contributions.actionOwner(claim); !live || binding.ref.Instance != "" {
+		t.Errorf("direct action after refused publication: owner=%+v live=%t", binding, live)
+	}
+	h.decide(t, 0, life.MethodStop)
+	cancel()
+	<-done
+	if after := h.published(owner.DriverID); after.Generation != kept.Generation || after.Key != kept.Key || after.Digest != kept.Digest {
+		t.Errorf("the direct contribution changed after hosted stop: got %v at generation %d, want %v at %d", after.Key, after.Generation, kept.Key, kept.Generation)
+	}
 }
 
 // TestHostedPageWithoutANameIsPublishedAfterARefusal: all short names are held
@@ -1215,6 +1272,11 @@ func TestHostedActionNeedsTheLivePageOfItsInstance(t *testing.T) {
 		defer h.contributions.pagesMu.RUnlock()
 		return h.contributions.pages[names[place]]
 	}
+	bind := func(contributor string, page driverPageInstance) {
+		h.contributions.pagesMu.Lock()
+		defer h.contributions.pagesMu.Unlock()
+		h.contributions.pages[contributor] = page
+	}
 	for place, contributor := range names {
 		action, claim := h.action(t, place, "live")
 		page := binding(place)
@@ -1222,10 +1284,10 @@ func TestHostedActionNeedsTheLivePageOfItsInstance(t *testing.T) {
 		generation.generation++
 		epoch.epoch += "-changed"
 		for what, changed := range map[string]driverPageInstance{"another instance": binding(1 - place), "another generation": generation, "another epoch": epoch} {
-			h.contributions.rememberDriverPage(contributor, changed)
+			bind(contributor, changed)
 			refused(what, action, claim)
 		}
-		h.contributions.rememberDriverPage(contributor, page)
+		bind(contributor, page)
 		runs(place, action, claim)
 
 		before := h.published(contributor).Generation
@@ -1244,5 +1306,62 @@ func TestHostedActionNeedsTheLivePageOfItsInstance(t *testing.T) {
 	h.stop()
 	for place := range names {
 		refused("a withdrawn page", actions[place], claims[place])
+	}
+}
+
+func TestHostedActionNeedsItsPublicationAtDispatch(t *testing.T) {
+	for _, change := range []string{"live", "withdrawal", "replacement"} {
+		t.Run(change, func(t *testing.T) {
+			page := identityPage{firstDriverKind, "south", string(firstDriverKind)}
+			h, taken := openActionHost(t, "", page)
+			h.follow(t)
+			m06Wait(t, func() bool { return h.published(page.contributor).Generation != 0 })
+			publication := h.published(page.contributor)
+			action, claim := h.action(t, 0, "at-dispatch")
+			before, err := h.host.site.Snapshot(page.ref())
+			if err != nil {
+				t.Fatal(err)
+			}
+			reached := false
+			gatewayNativeDispatchBarrier = func() {
+				reached = true
+				owner := contributionv1.DriverGeneration{DriverID: page.contributor, Generation: publication.Generation}
+				switch change {
+				case "withdrawal":
+					if !h.contributions.WithdrawGeneration(owner) {
+						t.Fatal("could not withdraw the hosted page at dispatch")
+					}
+				case "replacement":
+					owner.Generation++
+					if err := h.contributions.PublishGeneration(owner, []contributionv1.Manifest{publication.Manifest}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			t.Cleanup(func() { gatewayNativeDispatchBarrier = nil })
+			invoker, _ := h.contributions.actionAdmission()
+			_, err = invoker.Invoke(action, claim)
+			calls := taken()
+			if !reached {
+				t.Fatal("invocation did not reach the dispatch barrier")
+			}
+			if change == "live" {
+				if err != nil || !slices.Equal(calls, []string{page.qualifiedName()}) {
+					t.Errorf("live invocation: error=%v calls=%q", err, calls)
+				}
+			} else if !errors.Is(err, catalogv1.ErrStale) || len(calls) != 0 {
+				t.Errorf("%s at dispatch: error=%v calls=%q, want stale with no calls", change, err, calls)
+			}
+			after, err := h.host.site.Snapshot(page.ref())
+			if err != nil || after.ObservedState != life.ObservedRunning || after.Epoch != before.Epoch || after.Generation != before.Generation {
+				t.Errorf("instance changed during dispatch: before=%+v after=%+v err=%v", before, after, err)
+			}
+			h.stop()
+			if change == "replacement" {
+				if got := h.published(page.contributor); got.Generation != publication.Generation+1 || got.Digest != publication.Digest {
+					t.Errorf("host cleanup changed the direct replacement: generation=%d digest=%q", got.Generation, got.Digest)
+				}
+			}
+		})
 	}
 }

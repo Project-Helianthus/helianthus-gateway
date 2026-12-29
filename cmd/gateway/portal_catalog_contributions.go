@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -29,9 +28,11 @@ type gatewayPortalCatalogContributions struct {
 	admissionMu sync.RWMutex
 	invoker     catalogv1.Invoker
 	revalidator catalogv1.Revalidator
-	// pages names, by contributor, the instance that published a driver page.
+	// pagesMu serializes registry mutations with the corresponding hosted page
+	// bindings and with native action admission.
 	pagesMu sync.RWMutex
-	pages   map[string]driverPageInstance
+	// pages names the hosted instance behind each accepted hosted generation.
+	pages map[string]driverPageInstance
 }
 
 // driverPageInstance is the instance behind one driver page.
@@ -45,6 +46,8 @@ type driverPageInstance struct {
 	// instance generation that the page was published for.
 	epoch      semreg.SourceEpochID
 	generation life.DriverGeneration
+	// publication is the registry generation, independent of the instance's.
+	publication uint64
 }
 
 // publishes reports that a claim names the epoch and the generation of the page.
@@ -79,16 +82,49 @@ func newGatewayPortalCatalogContributions() (*gatewayPortalCatalogContributions,
 // contribution registry validates, canonicalizes, deep-detaches, generation
 // fences, and quarantines before this method returns.
 func (c *gatewayPortalCatalogContributions) PublishGeneration(owner contributionv1.DriverGeneration, manifests []contributionv1.Manifest) error {
+	_, err := c.replaceGeneration(owner, manifests, nil)
+	return err
+}
+
+// replaceGeneration reports whether this publication installed a generation.
+// A replay leaves the revision unchanged. An installed quarantine advances it
+// even though ReplaceGeneration returns a digest conflict.
+func (c *gatewayPortalCatalogContributions) replaceGeneration(owner contributionv1.DriverGeneration, manifests []contributionv1.Manifest, page *driverPageInstance) (bool, error) {
 	if c == nil || c.registry == nil {
-		return fmt.Errorf("portal contribution registry unavailable")
+		return false, fmt.Errorf("portal contribution registry unavailable")
 	}
-	return c.registry.ReplaceGeneration(owner, manifests)
+	c.pagesMu.Lock()
+	defer c.pagesMu.Unlock()
+	before := c.revision()
+	err := c.registry.ReplaceGeneration(owner, manifests)
+	if c.revision() == before {
+		return false, err
+	}
+	delete(c.pages, owner.DriverID)
+	if err == nil && page != nil {
+		if c.pages == nil {
+			c.pages = make(map[string]driverPageInstance)
+		}
+		instance := *page
+		instance.publication = owner.Generation
+		c.pages[owner.DriverID] = instance
+	}
+	return true, err
 }
 
 // WithdrawGeneration is the matching driver-stop path. A stale stop cannot
 // remove a successor because Registry checks the exact driver generation.
 func (c *gatewayPortalCatalogContributions) WithdrawGeneration(owner contributionv1.DriverGeneration) bool {
-	return c != nil && c.registry != nil && c.registry.WithdrawGeneration(owner)
+	if c == nil || c.registry == nil {
+		return false
+	}
+	c.pagesMu.Lock()
+	defer c.pagesMu.Unlock()
+	if !c.registry.WithdrawGeneration(owner) {
+		return false
+	}
+	delete(c.pages, owner.DriverID)
+	return true
 }
 
 func (c *gatewayPortalCatalogContributions) snapshot() contributionv1.RegistrySnapshot {
@@ -125,62 +161,49 @@ func (c *gatewayPortalCatalogContributions) bindDrivers(factories []driver.Facto
 	c.index.bindDrivers(factories)
 }
 
-func (c *gatewayPortalCatalogContributions) rememberDriverPage(contributor string, instance driverPageInstance) {
-	if c == nil {
-		return
+func portalClaimPublication(accepted []contributionv1.AcceptedDescriptor, claim catalogv1.Claims) uint64 {
+	key := contributionv1.DescriptorKey{DriverID: claim.DriverID, ManifestID: claim.ManifestID, ManifestVersion: claim.ManifestVersion}
+	for _, descriptor := range accepted {
+		if descriptor.Key == key && descriptor.Digest == claim.Digest {
+			return descriptor.Generation
+		}
 	}
-	c.pagesMu.Lock()
-	defer c.pagesMu.Unlock()
-	if c.pages == nil {
-		c.pages = map[string]driverPageInstance{}
-	}
-	c.pages[contributor] = instance
+	return 0
 }
 
-func (c *gatewayPortalCatalogContributions) forgetDriverPage(contributor string) {
-	if c == nil {
-		return
-	}
-	c.pagesMu.Lock()
-	defer c.pagesMu.Unlock()
-	delete(c.pages, contributor)
-}
-
-// actionOwner returns the owner of the actions of an accepted manifest: the
-// instance behind its page or, for a contributor that no followed instance
-// publishes, the driver kind that the contributor names, without an instance. It
-// finds none once the manifest is withdrawn.
-//
-// The host remembers a page before the registry accepts it and forgets it only
-// after the withdrawal. While pagesMu is held, an accepted manifest without a
-// page is therefore not one of a followed instance.
-func (c *gatewayPortalCatalogContributions) actionOwner(contributor, manifest string) (driverPageInstance, bool) {
+// actionOwner resolves the exact accepted publication in the claim. A hosted
+// binding belongs to that generation. Direct contributions name a driver kind
+// and have no instance binding.
+func (c *gatewayPortalCatalogContributions) actionOwner(claim catalogv1.Claims) (driverPageInstance, bool) {
 	if c == nil {
 		return driverPageInstance{}, false
 	}
 	c.pagesMu.RLock()
 	defer c.pagesMu.RUnlock()
-	if !c.accepts(contributor, manifest) {
+	publication := portalClaimPublication(c.snapshot().Accepted, claim)
+	if publication == 0 {
 		return driverPageInstance{}, false
 	}
-	if page, hosted := c.pages[contributor]; hosted {
+	if page, hosted := c.pages[claim.DriverID]; hosted {
+		if page.publication != publication {
+			return driverPageInstance{}, false
+		}
 		return page, true
 	}
-	return driverPageInstance{ref: life.Ref{Driver: driver.DriverKind(contributor)}}, true
+	return driverPageInstance{ref: life.Ref{Driver: driver.DriverKind(claim.DriverID)}, publication: publication}, true
 }
 
 // driverPanels lists the admitted driver pages that have a field, in the order
 // of their instances. Without a published page it reads no registry.
 func (c *gatewayPortalCatalogContributions) driverPanels() []driverPanel {
 	c.pagesMu.RLock()
-	pages := maps.Clone(c.pages)
-	c.pagesMu.RUnlock()
-	if len(pages) == 0 {
+	defer c.pagesMu.RUnlock()
+	if len(c.pages) == 0 {
 		return nil
 	}
 	var panels []driverPanel
 	for _, accepted := range c.snapshot().Accepted {
-		if instance, ok := pages[accepted.Key.DriverID]; ok && len(accepted.Manifest.Fields) != 0 {
+		if instance, ok := c.pages[accepted.Key.DriverID]; ok && instance.publication == accepted.Generation && len(accepted.Manifest.Fields) != 0 {
 			panels = append(panels, driverPanel{descriptor: accepted.Manifest, instance: instance})
 		}
 	}
@@ -227,6 +250,10 @@ func (c *gatewayPortalCatalogContributions) composer(source catalogv1.SourceCapt
 	// newly captured source rows.
 	boundSource := &gatewayPortalCatalogBoundCapture{source: source, contributions: c, revision: snapshot.Revision}
 	invoker, revalidator := c.actionAdmission()
+	if admission, ok := invoker.(gatewayHostActionAdmission); ok {
+		admission.accepted = snapshot.Accepted
+		invoker = admission
+	}
 	composer := catalogv1.New(c.index, boundSource, invoker)
 	composer.SetRevalidator(revalidator)
 	if err := composer.InstallDetachedRegistrySnapshot(snapshot.Accepted, snapshot.Quarantined); err != nil {

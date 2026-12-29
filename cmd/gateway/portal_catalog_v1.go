@@ -623,6 +623,8 @@ type gatewayHostActionAdmission struct {
 	assets instanceAssets
 	// contributions names the owner behind the contributor of an action.
 	contributions *gatewayPortalCatalogContributions
+	// accepted is the contribution snapshot used by this request's composer.
+	accepted []contributionv1.AcceptedDescriptor
 }
 
 func newGatewayHostActionAdmission(graphTree *tree.Tree, status func(life.Ref) (life.Status, error)) gatewayHostActionAdmission {
@@ -654,8 +656,11 @@ func (a gatewayHostActionAdmission) Invoke(action catalogv1.Action, claim catalo
 			return nil, err
 		}
 		defer func() { _ = cut.Close() }()
-		owner, live := a.contributions.actionOwner(action.ContributionDriverID, action.ContributionManifestID)
+		owner, live := a.contributions.actionOwner(claim)
 		if !live || !owner.publishes(claim) {
+			return nil, catalogv1.ErrStale
+		}
+		if a.accepted != nil && portalClaimPublication(a.accepted, claim) != owner.publication {
 			return nil, catalogv1.ErrStale
 		}
 		method, instance, err := gatewayNativeActionMethod(ctx, a.tree, a.assets, cut, action, claim, owner.ref)
@@ -677,6 +682,11 @@ func (a gatewayHostActionAdmission) Invoke(action catalogv1.Action, claim catalo
 		prepared, err := a.tree.Prepare(ctx, cut.ID(), method, tree.Input{})
 		if err != nil {
 			return nil, err
+		}
+		// Admit against the same publication after preparation. The registry lock
+		// orders this check with withdrawal and is released before driver code.
+		if current, live := a.contributions.actionOwner(claim); !live || current != owner {
+			return nil, catalogv1.ErrStale
 		}
 		if !time.Now().Before(claim.Deadline) {
 			return nil, context.DeadlineExceeded

@@ -117,9 +117,9 @@ type driverPageDescriber interface {
 }
 
 // driverPage is the Portal page of one hosted instance. owner is the generation
-// last offered to the registry, or nil once that is withdrawn, and accepted
-// reports that the registry took it. The registry can hold a refused generation
-// too, as a quarantine, so that one is withdrawn like any other. epoch and
+// installed by this page, or nil once withdrawn. accepted reports that the
+// generation has an admitted manifest. An installed quarantine also has an
+// owner so the host can withdraw it. epoch and
 // generation name the instance generation that was last handled. rank is the
 // place of the instance in the configuration, in which the instances of the
 // options come before the declared ones.
@@ -194,9 +194,7 @@ func (opened *gatewayHost) followDriverPages(ctx context.Context, contributions 
 	published := map[string]uint64{}
 	withdraw := func(page *driverPage) {
 		if page.owner != nil {
-			if surface.Withdraw(*page.owner) {
-				contributions.forgetDriverPage(page.owner.DriverID)
-			}
+			surface.Withdraw(*page.owner)
 			page.owner, page.accepted = nil, false
 		}
 	}
@@ -228,8 +226,8 @@ func (opened *gatewayHost) followDriverPages(ctx context.Context, contributions 
 				}
 				withdraw(page)
 				page.epoch, page.generation = status.Epoch, status.Generation
-				owner, err := publishDriverPage(surface, page, published)
-				page.owner, page.accepted = &owner, err == nil
+				_, err := publishDriverPage(surface, page, published)
+				page.accepted = err == nil
 				if err != nil {
 					log.Printf("portal page not published driver=%s: %v", status.InstanceID, err)
 					identities.refused(page)
@@ -238,8 +236,8 @@ func (opened *gatewayHost) followDriverPages(ctx context.Context, contributions 
 				for _, next := range identities.moved() {
 					withdraw(next)
 					next.contributor = next.described
-					owner, err := next.publish(surface, next.current, published)
-					next.owner, next.accepted = &owner, err == nil
+					_, err := next.publish(surface, next.current, published)
+					next.accepted = err == nil
 					if err != nil {
 						log.Printf("portal page not published driver=%s: %v", next.ref().ID(), err)
 					}
@@ -292,7 +290,8 @@ func publishDriverPage(surface gatewayPortalSurface, page *driverPage, published
 	return page.publish(surface, manifest, published)
 }
 
-// publish publishes an admissible description under the contributor of the page.
+// publish offers a description under the contributor of the page and returns
+// the offered generation. Only an installed generation belongs to the page.
 func (p *driverPage) publish(surface gatewayPortalSurface, described contributionv1.Manifest, published map[string]uint64) (contributionv1.DriverGeneration, error) {
 	manifest := described
 	if p.contributor != "" {
@@ -301,9 +300,14 @@ func (p *driverPage) publish(surface gatewayPortalSurface, described contributio
 	id := manifest.Contributor.DriverID
 	owner := contributionv1.DriverGeneration{DriverID: id, Generation: max(published[id]+1, uint64(p.generation))}
 	published[id] = owner.Generation
-	// A catalog read that sees the manifest also sees its instance.
-	surface.contributions.rememberDriverPage(id, driverPageInstance{ref: p.ref(), rank: p.rank, option: p.option, epoch: semreg.SourceEpochID(p.epoch), generation: p.generation})
-	if err := surface.Publish(owner, []contributionv1.Manifest{manifest}); err != nil {
+	instance := driverPageInstance{ref: p.ref(), rank: p.rank, option: p.option, epoch: semreg.SourceEpochID(p.epoch), generation: p.generation}
+	installed, err := surface.contributions.replaceGeneration(owner, []contributionv1.Manifest{manifest}, &instance)
+	if installed {
+		p.owner = &owner
+	} else if err == nil {
+		err = errors.New("descriptor generation is already published")
+	}
+	if err != nil {
 		return owner, err
 	}
 	if p.names == nil {
