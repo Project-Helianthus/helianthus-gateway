@@ -42,8 +42,8 @@ func o09Request(tc o09Route, target string) *http.Request {
 	return r
 }
 
-func o09Handler(tc o09Route, list func() []RegistryDevice) http.Handler {
-	h := NewHandler(Options{ExternalPrefix: tc.prefix, BasePath: tc.mount, ListRegistry: list})
+func o09Handler(tc o09Route, read func(context.Context) (Installation, error)) http.Handler {
+	h := NewHandler(Options{ExternalPrefix: tc.prefix, BasePath: tc.mount, ReadInstallation: read})
 	if tc.stripMount {
 		return http.StripPrefix(strings.TrimSuffix(tc.mount, "/"), h)
 	}
@@ -120,9 +120,9 @@ func TestO09PrefixedStreamFlushAndCancel(t *testing.T) {
 	for _, tc := range o09Routes() {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int64
-			h := o09Handler(tc, func() []RegistryDevice {
+			h := o09Handler(tc, func(context.Context) (Installation, error) {
 				calls.Add(1)
-				return nil
+				return Installation{}, nil
 			})
 			endpoint := o09Bootstrap(t, tc, h, true)
 			ctx, cancel := context.WithCancel(context.Background())

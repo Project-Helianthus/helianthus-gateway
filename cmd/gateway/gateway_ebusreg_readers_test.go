@@ -68,7 +68,7 @@ func TestEbusregReadersFollowRebuiltInstance(t *testing.T) {
 		t.Fatal(err)
 	}
 	tools := driverTools(t)
-	portalList := gatewayPortalRegistryDevices(server.CurrentRegistry)
+	readPortal := gatewayPortalInstallation(gatewayComposedTree)
 	namespace := &namespaceHost{ctx: ctx, query: query}
 	view := string(heatingRef.Driver) + "_view_" + string(heatingRef.Driver) + "_query"
 	// unavailable requires that the driver refuses the request because its
@@ -143,8 +143,22 @@ func TestEbusregReadersFollowRebuiltInstance(t *testing.T) {
 				t.Fatalf("GraphQL inventory with %d devices = %+v", viewCount, served)
 			}
 		}
-		if count := len(portalList()); count != wantCount {
-			t.Fatalf("inventory with %d devices: Portal count %d", wantCount, count)
+		if count := readerFixtureCount(server.CurrentRegistry().IterateSnapshots); count != wantCount {
+			t.Fatalf("inventory with %d devices: host reader count %d", wantCount, count)
+		}
+		installation, err := readPortal(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed := 0
+		for _, member := range installation.Members {
+			if member.Name == "query.devices" {
+				devices, _ := member.Value.([]any)
+				listed += len(devices)
+			}
+		}
+		if running && listed != viewCount || !running && listed != 0 {
+			t.Fatalf("inventory with %d devices: Portal count %d", viewCount, listed)
 		}
 		if running {
 			devices := driverDocument[[]json.RawMessage](t, driverAttribute(t, tools, "query.devices"))

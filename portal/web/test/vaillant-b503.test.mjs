@@ -83,13 +83,19 @@ function nativeWire(prototype) {
     return request.call(this, query, variables, options);
   };
   const ok = (payload) => ({ ok: true, status: 200, json: async () => payload });
+  // devices is the device list that the driver serves, when a test sets one.
+  wire.devices = undefined;
   wire.answerTree = ({ query, variables }) => {
+    if (query.startsWith("query NativeRead")) {
+      return ok({ data: { fixture_read: { value: { status: "OK", encoded: Buffer.from(JSON.stringify(wire.devices)).toString("base64") } } } });
+    }
     if (!query.includes("tree_list")) return undefined;
     if (query === "query NativeInstances { tree_list { entries { node { descriptor { ref } } } } }") {
       return ok({ data: { tree_list: { entries: [{ node: null }, { node: { descriptor: { ref: nativeInstance } } }] } } });
     }
     assert.deepEqual(variables, { n0: nativeInstance });
     const entries = wire.locals.map((local) => ({ method: { descriptor: { withdrawn: false, key: { namespace: "fixture", instance: "c", node: nativeInstance.slice(1), local } } } }));
+    if (wire.devices) entries.push({ attribute: { descriptor: { withdrawn: false, key: { namespace: "fixture", instance: "c", node: nativeInstance.slice(1), local: "query.devices" } } } });
     return ok({ data: { n0: { entries: [{ method: null }, ...entries] } } });
   };
   wire.translate = ({ query, variables }) => {
@@ -1237,7 +1243,7 @@ test("VaillantB503ProjectionCard_stalledOptionalProbeDoesNotBlockPreview", async
   const list = makeAuditedElement();
   const grid = makeAuditedElement();
   const deviceSelect = makeAuditedElement({ value: "8" });
-  const { shell } = buildSandbox({
+  const { shell, wire } = buildSandbox({
     source, sourcePath,
     elements: new Map([
       ['[data-role="projection-uml-grid"]', grid],
@@ -1245,13 +1251,11 @@ test("VaillantB503ProjectionCard_stalledOptionalProbeDoesNotBlockPreview", async
       ['[data-role="projection-device-select"]', deviceSelect],
     ]),
     fetchImpl: (url, init) => {
-      if (String(url).includes("projection/devices")) {
-        return Promise.resolve({ ok: true, json: async () => ({ items: [{ address: 8, display_name: "Boiler", projections: [] }] }) });
-      }
       if (parseGqlInit(init).query.includes("VaillantB503Projection")) return new Promise(() => {});
       throw new Error(`unexpected request ${url}`);
     },
   });
+  wire.devices = [{ address: 8, display_name: "Boiler", projections: [] }];
   shell.isActiveBootstrapLifecycle = () => true;
   const loaded = await Object.getPrototypeOf(shell).loadProjectionPreview.call(shell, list, 1, null);
   assert.equal(loaded, true, "optional B503 card probe cannot hold projection/bootstrap completion");
@@ -1263,7 +1267,7 @@ test("VaillantB503Pane_discoveryRefreshesPickerWithoutChangingQualifiedState", a
   const body = makeAuditedElement();
   const list = makeAuditedElement();
   const picker = makeAuditedElement({ value: "", disabled: true });
-  const { shell } = buildSandbox({
+  const { shell, wire } = buildSandbox({
     source, sourcePath,
     elements: new Map([
       ['[data-role="vaillant-b503-body"]', body],
@@ -1271,10 +1275,10 @@ test("VaillantB503Pane_discoveryRefreshesPickerWithoutChangingQualifiedState", a
       ['[data-role="projection-controls"]', { classList: { add() {}, remove() {} } }],
     ]),
     fetchImpl: (url) => {
-      if (String(url).includes("projection/devices")) return Promise.resolve({ ok: true, json: async () => ({ items: [{ address: 21, display_name: "Regulator", projections: [] }] }) });
       throw new Error(`unexpected request ${url}`);
     },
   });
+  wire.devices = [{ address: 21, display_name: "Regulator", projections: [] }];
   const proto = Object.getPrototypeOf(shell);
   shell.isActiveBootstrapLifecycle = () => true;
   shell._activeSectionTarget = "section-vaillant-b503";
@@ -1307,14 +1311,14 @@ test("VaillantB503Pane_discoveryKeepsActiveResultNodeAttached", async () => {
   const picker = makeAuditedElement({ value: "", disabled: true });
   const errorsBody = makeAuditedElement();
   let resolveErrors;
-  const { shell } = buildSandbox({ source, sourcePath, elements: new Map([
+  const { shell, wire } = buildSandbox({ source, sourcePath, elements: new Map([
     ['[data-role="vaillant-b503-body"]', body], ['[data-role="vaillant-b503-target"]', picker],
     ['[data-role="vaillant-b503-errors-body"]', errorsBody], ['[data-role="projection-controls"]', { classList: { add() {}, remove() {} } }],
   ]), fetchImpl: (url, init) => {
-    if (String(url).includes("projection/devices")) return Promise.resolve({ ok: true, json: async () => ({ items: [{ address: 21, projections: [] }] }) });
     if (parseGqlInit(init).query.includes("VaillantErrors")) return new Promise((resolve) => { resolveErrors = resolve; });
     throw new Error(`unexpected ${url}`);
   }});
+  wire.devices = [{ address: 21, projections: [] }];
   const proto = Object.getPrototypeOf(shell);
   shell.isActiveBootstrapLifecycle = () => true;
   shell._activeSectionTarget = "section-vaillant-b503";
@@ -2687,6 +2691,9 @@ test("VaillantB503Pane_names_native_methods_and_no_graphql_field", async () => {
   // The Explorer and standard-service pages call their own methods.
   const called = [...source.matchAll(/_callNativeMethod\(\s*"([^"]+)"/g)].map((match) => match[1])
     .filter((name) => !/^(explorer|standard)_/.test(name));
+  // One name is a constant, because the device pages also look up who serves it.
+  called.push(source.match(/const TARGET_CHECK_METHOD = "([^"]+)";/)[1]);
+  assert.match(source, /_callNativeMethod\(TARGET_CHECK_METHOD, \{ target_address \}\)/);
   assert.deepEqual([...new Set(called)].sort(), [...wire.locals].sort());
   // A method name appears only as the argument of the call, never in a query.
   for (const local of wire.locals) {

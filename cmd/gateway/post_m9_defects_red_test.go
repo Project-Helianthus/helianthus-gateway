@@ -9,7 +9,6 @@ import (
 	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
-	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 )
 
 func TestNewGatewayBuildInfo_RejectsMissingReleaseAuthority(t *testing.T) {
@@ -112,33 +111,5 @@ func TestIssue846RuntimeStateUsesTheProcessReleaseAuthority(t *testing.T) {
 	}
 	if persisted.Meta.InstanceGUID != "" || persisted.Meta.GatewayBuild != gatewayBuildString(info) || persisted.Meta.AddonVersion != info.ReleaseVersion {
 		t.Fatalf("persisted startup metadata = %#v; want empty identity and exact process build", persisted.Meta)
-	}
-}
-
-type legacyOnlySemanticProvider struct {
-	graphql.SemanticProvider
-}
-
-func TestPortalFM5Interpretation_UnavailableBeforeFirstCoherentClassification(t *testing.T) {
-	provider := graphql.NewLiveSemanticProvider()
-
-	if got := portalFM5Interpretation(provider); got != (graphql.Fm5Interpretation{}) {
-		t.Fatalf("Portal FM5 interpretation = %#v; want unavailable zero tuple", got)
-	}
-	if got := provider.FM5SemanticMode(); got != graphql.Fm5SemanticModeAbsent {
-		t.Fatalf("legacy FM5 scalar = %s; want stable ABSENT", got)
-	}
-}
-
-func TestPortalFM5Interpretation_LegacyOnlyProviderIsUnavailable(t *testing.T) {
-	provider := graphql.NewLiveSemanticProvider()
-	provider.SetFM5SemanticMode(graphql.Fm5SemanticModeGPIOOnly)
-	legacy := legacyOnlySemanticProvider{SemanticProvider: provider}
-
-	if got := legacy.FM5SemanticMode(); got != graphql.Fm5SemanticModeGPIOOnly {
-		t.Fatalf("legacy FM5 scalar = %s; want stable GPIO_ONLY", got)
-	}
-	if got := portalFM5Interpretation(legacy); got != (graphql.Fm5Interpretation{}) {
-		t.Fatalf("Portal legacy-only interpretation = %#v; want unavailable zero tuple", got)
 	}
 }

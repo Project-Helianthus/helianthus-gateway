@@ -1071,17 +1071,26 @@ function portalGraphSelection(catalog, kind, id) {
   return { field: "semantic_traversal", args: {
     planes: kind === "plane" ? [id] : catalog.planes.map((plane) => plane.id),
     entry: kind === "resource" ? { kind: "resource", resource: id } : { kind: "sites" },
-    direction: kind === "resource" ? "both" : "outgoing", depth: 32,
+    direction: kind === "resource" ? "both" : "outgoing", depth: PORTAL_GRAPH_MAX_DEPTH,
   } };
 }
 
-function graphDefinitionKey(ref) {
-  return semanticKey([ref.owner, ref.id, ref.version]);
+// SemReg identifies an element by these members alone.
+function graphDefinitionKey({ owner, id, version }) {
+  return semanticKey([owner.kind, owner.pack?.id, owner.pack?.version, owner.contract, owner.repository, id, version]);
+}
+
+function graphPackDefinitionKey(definition) {
+  return graphDefinitionKey({ owner: { kind: "pack", pack: definition?.pack }, id: definition?.id, version: definition?.version });
+}
+
+function graphRelationPlanes(catalog) {
+  return new Map(catalog.entries.filter((entry) => entry.element_kind === "relation")
+    .map((entry) => [graphDefinitionKey(entry.ref), entry.planes]));
 }
 
 function resourceRelationsByPlane(catalog, relations) {
-  const planesByDefinition = new Map(catalog.entries.filter((entry) => entry.element_kind === "relation")
-    .map((entry) => [graphDefinitionKey(entry.ref), entry.planes]));
+  const planesByDefinition = graphRelationPlanes(catalog);
   const grouped = new Map(catalog.planes.map((plane) => [plane.id, []]));
   for (const relation of relations) {
     for (const plane of planesByDefinition.get(graphDefinitionKey(relation.definition)) ?? []) grouped.get(plane)?.push(relation);
@@ -1089,13 +1098,21 @@ function resourceRelationsByPlane(catalog, relations) {
   return grouped;
 }
 
+// The planes of a driver device that hold a graph.
+function projectionPlanes(device) {
+  return Array.isArray(device.projections) ? device.projections.filter((projection) => projection.edges?.length) : [];
+}
+
 function graphPartial(result) {
   const cut = result.cut ?? result;
   return cut.completeness === "partial" || Boolean(cut.not_included?.length || cut.excluded?.length || result.not_included?.length || result.frontier?.length || result.next_page);
 }
 
+const NO_HOSTED_DRIVER = "no hosted driver serves this request";
+
 // TRV-5 and TRV-7 bound graph pages. Continuations use the returned cut and token.
 const PORTAL_GRAPH_PAGE_SIZE = 4096;
+const PORTAL_GRAPH_MAX_DEPTH = 32;
 
 function graphArgument(value) {
   if (Array.isArray(value)) return `[${value.map(graphArgument).join(",")}]`;
@@ -1103,23 +1120,440 @@ function graphArgument(value) {
   return JSON.stringify(value);
 }
 
+const TARGET_CHECK_METHOD = "vaillant_capabilities";
+
+function sameDriverInstance(a, b) {
+  return a.namespace === b.namespace && a.instance === b.instance;
+}
+
+// Two drivers may list the same address. Such a device is named by its driver
+// instance too, and by its ID when that instance lists the address twice.
+function projectionDeviceKey(item, items) {
+  const shared = items.filter((other) => other !== item && String(other.address) === String(item.address));
+  if (!shared.length) return String(item.address);
+  const key = `${item.driver}/${item.instance}/${item.address ?? item.device_id}`;
+  const twice = item.address != null && shared.some((other) => other.driver === item.driver && other.instance === item.instance);
+  return twice ? `${key}/${item.device_id}` : key;
+}
+
+function graphText(value) {
+  return typeof value === "string" && value !== "";
+}
+
+function graphRows(value, valid) {
+  return Array.isArray(value) && value.every((row) => isPlainRecord(row) && valid(row));
+}
+
+function graphDistinct(rows, key) {
+  return new Set(rows.map(key)).size === rows.length;
+}
+
+// The closed vocabularies of SemReg for the members that the page shows or decides
+// on, by record. A value outside its set would drop a row or state a wrong fact.
+const GRAPH_VOCABULARY = {
+  plane: { ID: ["physical", "energy", "hydraulic", "control", "diagnostic", "provenance"] },
+  entry: {
+    ElementKind: ["resource_kind", "relation", "dimension", "service", "fact", "capability", "operation", "effect_rule", "evidence_state", "lifecycle_state", "presentation", "event"],
+    Disposition: ["member", "unsupported", "unknown"],
+  },
+  cut: { completeness: ["complete", "partial"] },
+  omission: { reason: ["source_unavailable", "publication_withheld", "excluded", "ungraphed"] },
+  frontier: { reason: ["depth_limit", "fanout_limit"] },
+  // Only a qualified, coherent relation is a current edge.
+  relation: {
+    state: ["candidate", "qualified", "rejected", "conflict"],
+    coherence: ["coherent", "stale", "dangling", "outside_cut", "excluded", "conflict"],
+  },
+  value: { kind: ["quantity", "boolean", "text", "symbol", "symbols", "time", "records"] },
+  dimension: { kind: ["quantity", "boolean", "text", "symbol"] },
+  quality: {
+    assertion: ["observed", "inferred"],
+    qualification: ["candidate", "qualified", "unsupported", "unknown", "rejected"],
+    promotion: ["unpromoted", "promoted"],
+    validity: ["good", "suspect", "bad", "unknown"],
+    availability: ["available", "degraded", "unavailable", "withdrawn"],
+    freshness: ["fresh", "stale", "expired", "unknown"],
+  },
+  origin: { kind: ["native_observation", "derived", "operator", "automation", "projection", "declared"] },
+  evidence: { access: ["public", "authorized", "restricted"], redaction: ["none", "redacted", "metadata_only"] },
+  // A conflict that no longer holds is absent, so no other state exists.
+  conflict: { kind: ["value"], state: ["open"] },
+};
+
+function graphClosed(record, name) {
+  return isPlainRecord(record) && Object.entries(GRAPH_VOCABULARY[name]).every(([member, values]) => values.includes(record[member]));
+}
+
+// SemReg keeps this namespace for what no pack declares.
+function graphNative(id) {
+  return id.startsWith("native.");
+}
+
+// The owner kind selects the only member that carries the owner's identity.
+function graphOwner(owner) {
+  const member = { pack: "pack", core: "contract", native: "repository" }[owner?.kind];
+  if (["pack", "contract", "repository"].some((other) => other !== member && owner?.[other] !== undefined)) return false;
+  switch (owner?.kind) {
+    case "pack": return graphText(owner.pack?.id) && graphText(owner.pack.version);
+    case "core": return owner.contract === "helianthus.semantic.kernel/v1";
+    case "native": return graphText(owner.repository);
+  }
+  return false;
+}
+
+function graphReference(ref) {
+  return graphText(ref?.id) && graphText(ref.version) && graphOwner(ref.owner);
+}
+
+// A resolved fact names the dimension that carries its subject; an unresolved one names
+// none. A service names the kind of its subject, or else the anchor classes that it admits.
+function graphSubject({ ElementKind, Fact, Service }) {
+  if (ElementKind === "fact") return Fact?.Subject?.Status === "resolved" ? graphReference(Fact.Subject.Dimension) : Fact?.Subject?.Status === "unresolved" && Fact.Subject.Dimension === null;
+  return ElementKind !== "service" || graphText(Service?.SubjectKind) ||
+    (Service?.SubjectKind === "" && Array.isArray(Service.SubjectClasses) && Service.SubjectClasses.length > 0 && Service.SubjectClasses.every(graphText));
+}
+
+function graphMember(entry) {
+  return graphSubject(entry) &&
+    (entry.ElementKind !== "fact" || GRAPH_VOCABULARY.value.kind.includes(entry.Fact?.ValueKind)) &&
+    (entry.ElementKind !== "capability" || graphReference(entry.Capability?.Service));
+}
+
+// SemReg gives planes, lenses and entries no wire names, so the catalog carries
+// their declared member names. An entry outside every plane has null Planes, and
+// a lens without a declared depth has MaxDepth 0 and reads to the traversal bound.
+// SemReg refuses a deeper lens and an entry in a plane that the catalog does not declare.
+// Only a member is in planes, only a relation has relation attributes, and only a
+// native owner uses the native namespace. The page groups relations by these members.
+// Planes, lenses and entries are looked up by identity, so each identity occurs once.
+// The page binds a fact and a service to a resource with the subject of a member entry.
+function graphEntry(entry, planes) {
+  return graphClosed(entry, "entry") && graphReference(entry.Ref) && graphNative(entry.Ref.id) === (entry.Ref.owner.kind === "native") &&
+    (entry.ElementKind === "relation") === isPlainRecord(entry.Relation) && (entry.Disposition !== "member" || graphMember(entry)) &&
+    (entry.Planes === null || (Array.isArray(entry.Planes) && entry.Planes.every((id) => planes.some((plane) => plane.ID === id)) && graphDistinct(entry.Planes, (id) => id))) &&
+    (entry.Disposition === "member") === Boolean(entry.Planes?.length);
+}
+
+// A lens follows the relations that it names, or every relation of its planes when it
+// names none (TRV-3). Each named relation is a catalog relation in a plane of the lens.
+function graphLens(lens, catalog) {
+  const relationInLens = (ref) => graphReference(ref) && catalog.entries.some((entry) => entry.ElementKind === "relation" &&
+    graphDefinitionKey(entry.Ref) === graphDefinitionKey(ref) && entry.Planes?.some((plane) => lens.Planes.includes(plane)));
+  return graphText(lens.ID) && Number.isInteger(lens.MaxDepth) && lens.MaxDepth >= 0 && lens.MaxDepth <= PORTAL_GRAPH_MAX_DEPTH &&
+    Array.isArray(lens.Planes) && lens.Planes.length > 0 && lens.Planes.every((id) => catalog.planes.some((plane) => plane.ID === id)) &&
+    (lens.Relations === null || (graphRows(lens.Relations, relationInLens) && lens.Relations.length > 0));
+}
+
+// SemReg refuses a catalog without all its planes, and the installation tree reads every
+// plane. Its packs always give relations, and a walk follows only catalog relations.
+// It sets no minimum for lenses, so a catalog without one still has the other views.
+function decodeGraphCatalog(catalog) {
+  if (!graphText(catalog.digest) || !graphRows(catalog.planes, (plane) => graphClosed(plane, "plane")) ||
+      !GRAPH_VOCABULARY.plane.ID.every((id) => catalog.planes.some((plane) => plane.ID === id)) ||
+      !graphRows(catalog.entries, (entry) => graphEntry(entry, catalog.planes)) ||
+      !catalog.entries.some((entry) => entry.ElementKind === "relation" && entry.Planes?.length) ||
+      !graphRows(catalog.lenses, (lens) => graphLens(lens, catalog)) ||
+      !graphDistinct(catalog.planes, (plane) => plane.ID) || !graphDistinct(catalog.lenses, (lens) => lens.ID) ||
+      !graphDistinct(catalog.entries, (entry) => graphDefinitionKey(entry.Ref))) throw new Error("invalid element catalog");
+  return {
+    digest: catalog.digest,
+    planes: catalog.planes.map((plane) => ({ id: plane.ID })),
+    lenses: catalog.lenses.map((lens) => ({ id: lens.ID, max_depth: lens.MaxDepth || PORTAL_GRAPH_MAX_DEPTH, planes: lens.Planes, relations: lens.Relations })),
+    entries: catalog.entries.map((entry) => ({ element_kind: entry.ElementKind, ref: entry.Ref, planes: entry.Planes,
+      subject_dimension: entry.Fact?.Subject?.Dimension?.id, value_kind: entry.Fact?.ValueKind,
+      subject_kind: entry.Service?.SubjectKind, capability_service: entry.Disposition === "member" ? entry.Capability?.Service : undefined })),
+  };
+}
+
+// A native symbol is never known, and a symbol of any other namespace always is.
+function graphSymbol(symbol) {
+  return graphText(symbol?.namespace) && graphText(symbol.token) && symbol.known === !graphNative(symbol.namespace);
+}
+
+// A decimal has one form: its exponent lies in -18..18, its coefficient has no
+// trailing zero, and zero has exponent 0.
+function graphDecimal(number) {
+  return graphInteger(number?.coefficient) && Number.isInteger(number.exponent10) && Math.abs(number.exponent10) <= 18 &&
+    (number.coefficient === "0" ? number.exponent10 === 0 : !number.coefficient.endsWith("0"));
+}
+
+// The value kind selects the only member that carries a payload.
+function graphValue(value) {
+  if (!graphClosed(value, "value") || GRAPH_VOCABULARY.value.kind.some((kind) => kind !== value.kind && value[kind] !== undefined)) return false;
+  const payload = value[value.kind];
+  switch (value.kind) {
+    case "quantity": return graphDecimal(payload?.number) && graphText(payload.unit);
+    case "boolean": return typeof payload === "boolean";
+    case "text": return typeof payload === "string";
+    case "symbol": return graphSymbol(payload);
+    case "symbols": return graphRows(payload, graphSymbol);
+    case "time": return graphTimePoint(payload);
+    case "records": return Array.isArray(payload);
+  }
+  return false;
+}
+
+function graphFactKey(key) {
+  return graphText(key?.pack_id) && graphText(key.pack_version) && graphText(key.fact_id) &&
+    graphRows(key.dimensions, (dimension) => graphText(dimension.id) && graphClosed(dimension.value, "dimension") && graphValue(dimension.value)) &&
+    graphDistinct(key.dimensions, (dimension) => dimension.id);
+}
+
+function graphInteger(value) {
+  return typeof value === "string" && /^(0|-?[1-9][0-9]*)$/.test(value);
+}
+
+function graphNanoseconds(value) {
+  return graphInteger(value) && !value.startsWith("-");
+}
+
+// Generations and revisions are positive 64-bit integers.
+function graphPositive(value) {
+  return graphNanoseconds(value) && value !== "0" && BigInt(value) <= 0xffffffffffffffffn;
+}
+
+function graphTimePoint(point) {
+  return graphInteger(point?.unix_nanoseconds) && graphText(point.clock_id) && graphNanoseconds(point.uncertainty_ns);
+}
+
+function graphMonotonicPoint(point) {
+  return graphText(point?.clock_epoch_id) && graphNanoseconds(point.nanoseconds);
+}
+
+// Receipt and evaluation times are required. SemReg omits an unknown source or
+// phenomenon time.
+function graphTimes(times) {
+  return [times?.received_at, times?.evaluated_at].every(graphTimePoint) &&
+    [times.receipt_monotonic, times.evaluate_monotonic].every(graphMonotonicPoint) &&
+    [times.phenomenon_at, times.source_at].every((point) => point === undefined || graphTimePoint(point));
+}
+
+// Restricted evidence is always redacted.
+function graphEvidenceRows(evidence) {
+  return graphRows(evidence, (row) => ["owner", "kind", "digest", "contract"].every((member) => graphText(row[member])) &&
+    graphClosed(row, "evidence") && (row.access !== "restricted" || row.redaction !== "none"));
+}
+
+function graphCertified(evidence) {
+  return evidence.some((row) => row.kind === "certification");
+}
+
+function graphEvidence(evidence) {
+  return graphEvidenceRows(evidence) && evidence.length > 0;
+}
+
+// Each input names a candidate and every source path it depends on. The evidence
+// of a derivation may be empty.
+function graphDerivation(derivation) {
+  return graphText(derivation?.algorithm) && graphText(derivation.version) && graphEvidenceRows(derivation.evidence) &&
+    graphRows(derivation.inputs, (input) => graphText(input.candidate_id) && graphPositive(input.candidate_revision) &&
+      graphRows(input.source_paths, (path) => ["binding_id", "source_id", "source_epoch_id"].every((member) => graphText(path[member])) && graphPositive(path.driver_generation)) &&
+      input.source_paths.length > 0) && derivation.inputs.length > 0;
+}
+
+// The origin of a native observation names its source path. No other origin has one.
+// Only a declared origin, and always, has certification evidence.
+function graphOrigin(origin) {
+  return graphClosed(origin, "origin") && graphText(origin.origin_id) && graphEvidence(origin.evidence) &&
+    graphCertified(origin.evidence) === (origin.kind === "declared") &&
+    ["source_id", "source_epoch_id", "binding_id"].every((member) => origin.kind === "native_observation" ? graphText(origin[member]) : origin[member] === undefined);
+}
+
+function graphCausal(causal) {
+  return graphOrigin(causal?.origin) && graphText(causal.correlation_id) &&
+    (causal.parent_correlation_id === undefined || graphText(causal.parent_correlation_id)) &&
+    [causal.hop_count, causal.max_hops].every(Number.isInteger) && [causal.first_seen_at, causal.expires_at].every(graphTimePoint) &&
+    Array.isArray(causal.path) && causal.path.every(graphText);
+}
+
+// SemReg derives the conflicts. Check their records and references on this fact.
+function graphConflicts(fact) {
+  const candidateIDs = new Set(fact.candidates.map((candidate) => candidate.candidate_id));
+  return graphRows(fact.conflicts, (conflict) => graphText(conflict.conflict_id) && graphClosed(conflict, "conflict") &&
+    Array.isArray(conflict.candidates) && conflict.candidates.length >= 2 &&
+    new Set(conflict.candidates).size === conflict.candidates.length && conflict.candidates.every((id) => candidateIDs.has(id)) &&
+    graphEvidence(conflict.evidence)) && graphDistinct(fact.conflicts, (conflict) => conflict.conflict_id);
+}
+
+// The page matches a candidate, decides whether its value is shown and prints its
+// quality, provenance and evidence from these members, so a broken one would read
+// as unknown, withheld or incomplete. SemReg forbids a value for these qualities
+// and requires one for all others. It gives the source path whole for an observed
+// candidate, a derivation for an inferred one, and neither for a declared one. A
+// native origin is observed and names the binding and epoch of its candidate, a
+// derived one is inferred, and a projection carries its causal context.
+function graphCandidate(candidate) {
+  const { origin, quality, value } = candidate;
+  const path = [candidate.binding_id, candidate.source_epoch_id, candidate.driver_generation];
+  const assertion = { native_observation: "observed", derived: "inferred" }[origin?.kind];
+  const sourced = origin?.kind !== "declared" && quality?.assertion === "observed";
+  const inferred = origin?.kind !== "declared" && quality?.assertion === "inferred";
+  return graphText(candidate.candidate_id) && graphPositive(candidate.revision) && graphFactKey(candidate.key) &&
+    graphClosed(quality, "quality") &&
+    Array.isArray(quality.reasons) && quality.reasons.every(graphText) && graphOrigin(origin) &&
+    (assertion === undefined || quality.assertion === assertion) &&
+    (origin.kind !== "native_observation" || (origin.binding_id === candidate.binding_id && origin.source_epoch_id === candidate.source_epoch_id)) &&
+    (candidate.causal === undefined ? origin.kind !== "projection" : graphCausal(candidate.causal)) &&
+    path.every((member) => sourced ? graphText(member) : member === undefined) && (!sourced || graphPositive(candidate.driver_generation)) &&
+    (inferred ? graphDerivation(candidate.derivation) : candidate.derivation === undefined) &&
+    (["unsupported", "rejected"].includes(quality.qualification) || quality.availability === "withdrawn" ? value === undefined : graphValue(value)) &&
+    graphTimes(candidate.times) && graphEvidence(candidate.evidence) && (origin.kind === "declared" || !graphCertified(candidate.evidence));
+}
+
+// A traversal gives only the relations that it follows, which are qualified and
+// coherent (TRV-1). A lens also shows others, and in_plane, which only a lens gives,
+// is false for them (LRS-2).
+function graphRelation(relation, lens) {
+  const current = relation.state === "qualified" && relation.coherence === "coherent";
+  return graphReference(relation.definition) && graphText(relation.from) && graphText(relation.to) &&
+    graphClosed(relation, "relation") && (lens ? relation.in_plane === current : current && relation.in_plane === undefined);
+}
+
+// A traversal page carries its cut members beside its rows, a lens page under cut.
+// A traversal page with a cut member would name two cuts and is refused, and so
+// is a traversal relation with in_plane, which only a lens gives.
+// Every row belongs to a member that the cut holds, and a resource has a depth of
+// 0 or more. An excluded asset stays listed as a member and gives no row; a lens
+// page names it under cut.not_included, the only place where it gives omissions.
+// SemReg omits empty optional lists, so an absent one is valid. A lens page carries
+// the resource of every service and fact and the service of every capability. A fact
+// and a service belong to the asset that holds their resource (RES-5), and a capability
+// has the asset and the source path of its service. Each
+// capability has its own instance, and each candidate of a fact its own identifier. A
+// relation has at least one end on its page. A frontier row counts at least one
+// relation that the walk did not follow. The depth limit stops a walk only at the
+// requested depth, and the fan-out limit only before it (TRV-6). An entry status says
+// that the walk found no root, so its page is the only one and has no rows. Any other
+// page has a resource.
+function decodeGraphPage(page, field, args) {
+  const lens = field === "semantic_lens";
+  const cut = lens ? page.cut : page;
+  const optional = (value, valid) => value === undefined || graphRows(value, valid);
+  const resourceID = (row) => lens ? row?.resource?.resource_id : row?.resource_id;
+  const resources = new Map(Array.isArray(page.resources) ? page.resources.map((row) => [resourceID(row), row]) : []);
+  const owner = (row, instance) => semanticKey([row?.asset_id, instance, row?.binding_id, row?.source_epoch_id, row?.driver_generation]);
+  const owners = new Set(Array.isArray(page.services) ? page.services.map((service) => owner(service, service?.instance_id)) : []);
+  const held = (row) => cut.members.some((member) => member.asset_id === row.asset_id) &&
+    !cut.excluded?.includes(row.asset_id) && !cut.not_included?.some((omitted) => omitted.asset_id === row.asset_id);
+  const valid = isPlainRecord(cut) && (lens ? [page.not_included, page.excluded, cut.excluded].every((misplaced) => misplaced === undefined) : page.cut === undefined) &&
+    graphText(cut.cut_id) && graphClosed(cut, "cut") &&
+    graphRows(cut.members, (member) => graphText(member.asset_id) && graphText(member.snapshot_id)) && graphDistinct(cut.members, (member) => member.asset_id) &&
+    optional(cut.not_included, (omitted) => graphText(omitted.asset_id) && graphClosed(omitted, "omission")) &&
+    (cut.excluded === undefined || (Array.isArray(cut.excluded) && cut.excluded.every((asset) => cut.members.some((member) => member.asset_id === asset)))) &&
+    semanticKey(page.entry) === semanticKey(args.entry) && (!lens || page.lens === args.lens) &&
+    graphRows(page.resources, (row) => held(row) &&
+      Number.isInteger(row.depth) && row.depth >= 0 && graphText(resourceID(row))) &&
+    optional(page.relations, (relation) => held(relation) && graphRelation(relation, lens) && (resources.has(relation.from) || resources.has(relation.to))) &&
+    optional(page.services, (service) => held(service) && graphText(service.instance_id) && graphText(service.binding_id) && resources.get(service.resource)?.asset_id === service.asset_id) &&
+    optional(page.capabilities, (capability) => held(capability) && graphText(capability.instance_id) && graphText(capability.binding_id) &&
+      graphText(capability.service_instance) && owners.has(owner(capability, capability.service_instance)) && graphText(capability.definition?.id)) &&
+    optional(page.facts, (fact) => held(fact) && resources.get(fact.subject)?.asset_id === fact.asset_id && graphFactKey(fact.key) &&
+      graphRows(fact.candidates, (candidate) => graphCandidate(candidate) && semanticKey(candidate.key) === semanticKey(fact.key)) &&
+      fact.candidates.length > 0 && graphDistinct(fact.candidates, (candidate) => candidate.candidate_id) && graphConflicts(fact)) &&
+    optional(page.frontier, (row) => resources.has(row.resource_id) && graphClosed(row, "frontier") &&
+      (row.reason === "depth_limit") === (resources.get(row.resource_id).depth === args.depth) && Number.isInteger(row.not_followed) && row.not_followed > 0) &&
+    (page.entry_status === undefined ? page.resources.length > 0 : page.resources.length === 0 && page.next_page === undefined && args.page_token === undefined &&
+      page.entry_status === { sites: "no_site", lens_roots: "no_lens_root" }[args.entry.kind]) && (page.next_page === undefined || graphText(page.next_page));
+  if (!valid) throw new Error("invalid graph page");
+  return page;
+}
+
+// The pages of one view are one walk, and one page alone cannot show a break in it.
+// SemReg lists the resources by depth from the entry, without a gap and within the
+// requested depth. A resource entry is the only root of its walk; sites and lens
+// roots may give many. Each row occurs once, and both ends of a followed relation are
+// in the walk, on any of its pages. A traversal follows only relations that the
+// catalog has in the requested planes, and a lens only its own. A lens also shows
+// relations of any definition that it does not follow, with in_plane false. The catalog
+// also binds the rows of a lens. Its definitions name the subject dimension and value
+// kind of a fact, the resource kind of a service, and the service of a capability.
+function graphWalk(catalog) {
+  const planesByDefinition = graphRelationPlanes(catalog);
+  const facts = new Map(catalog.entries.filter((entry) => entry.element_kind === "fact")
+    .map((entry) => [graphDefinitionKey(entry.ref), entry]));
+  const kinds = new Map(catalog.entries.filter((entry) => entry.element_kind === "service")
+    .map((entry) => [graphDefinitionKey(entry.ref), entry.subject_kind]));
+  const capabilityServices = new Map(catalog.entries.filter((entry) => entry.element_kind === "capability" && entry.capability_service)
+    .map((entry) => [graphDefinitionKey(entry.ref), graphDefinitionKey(entry.capability_service)]));
+  const factBound = ({ definition, key, subject, candidates }) => {
+    const entry = facts.get(graphPackDefinitionKey(definition));
+    return entry?.subject_dimension !== undefined &&
+      definition.pack.id === key.pack_id && definition.pack.version === key.pack_version && definition.id === key.fact_id &&
+      key.dimensions.find((row) => row.id === entry.subject_dimension)?.value.text === subject &&
+      candidates.every(({ value }) => value === undefined || value.kind === entry.value_kind);
+  };
+  const serviceBound = ({ definition, resource }, rows) => {
+    const kind = kinds.get(graphPackDefinitionKey(definition));
+    return kind === "" || (kind !== undefined && rows.find((row) => row.resource?.resource_id === resource)?.resource.kind === kind);
+  };
+  const resources = new Set(), rows = new Set(), followed = [];
+  let reached = -1;
+  const first = (list, row, ...identity) => {
+    const key = semanticKey([list, row.asset_id, ...identity]);
+    return !rows.has(key) && Boolean(rows.add(key));
+  };
+  return (page, field, args) => {
+    const lens = field === "semantic_lens" ? catalog.lenses.find((row) => row.id === args.lens) : undefined;
+    const services = new Map((page.services ?? []).map(({ asset_id, instance_id, definition }) =>
+      [semanticKey([asset_id, instance_id]), graphPackDefinitionKey(definition)]));
+    const capabilityBound = ({ asset_id, service_instance, definition }) => {
+      const service = capabilityServices.get(graphPackDefinitionKey(definition));
+      return service !== undefined && service === services.get(semanticKey([asset_id, service_instance]));
+    };
+    const follows = (definition) => lens?.relations ? lens.relations.some((ref) => graphDefinitionKey(ref) === definition)
+      : planesByDefinition.get(definition)?.some((plane) => (lens ?? args).planes.includes(plane));
+    const valid = page.resources.every((row) => {
+      const id = lens ? row.resource.resource_id : row.resource_id;
+      const next = (row.depth === reached || row.depth === reached + 1) && row.depth <= args.depth && !resources.has(id) &&
+        (args.entry.kind !== "resource" || row.depth > 0 || id === args.entry.resource);
+      reached = row.depth;
+      resources.add(id);
+      return next;
+    }) && (page.relations ?? []).every((relation) => {
+      const definition = graphDefinitionKey(relation.definition);
+      if (!lens || relation.in_plane) followed.push(relation);
+      return first("relation", relation, definition, relation.from, relation.to) &&
+        ((lens && !relation.in_plane) || follows(definition));
+    }) && (page.services ?? []).every((service) => first("service", service, service.instance_id) && serviceBound(service, page.resources)) &&
+      (page.capabilities ?? []).every((capability) => first("capability", capability, capability.instance_id) && capabilityBound(capability)) &&
+      (page.facts ?? []).every((fact) => first("fact", fact, fact.key) && factBound(fact)) &&
+      (page.next_page !== undefined || followed.every((relation) => resources.has(relation.from) && resources.has(relation.to)));
+    if (!valid) throw new Error("inconsistent graph walk");
+    return page;
+  };
+}
+
+// Each graph field is a GraphQL String that holds one canonical SemReg record.
 async function readPortalGraph(endpoint, field, args, signal) {
   const input = Object.entries(args ?? {}).map(([key, value]) => `${key}:${graphArgument(value)}`).join(",");
   const query = `query PortalGraph { ${field}${input ? `(${input})` : ""} }`;
   const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, operationName: "PortalGraph" }), signal });
   const body = await response.json();
-  const result = body?.data?.[field];
-  if (!response.ok || body.errors || !isPlainRecord(result)) throw new Error("semantic graph read failed");
-  return result;
+  const encoded = body?.data?.[field];
+  if (!response.ok || body.errors || typeof encoded !== "string") throw new Error("semantic graph read failed");
+  const record = JSON.parse(encoded);
+  if (field === "semantic_element_catalog") return decodeGraphCatalog(record);
+  // A resource list has no walk entry or depth, so the walk page rules do not apply.
+  if (field !== "semantic_resources") return decodeGraphPage(record, field, args);
+  if (!isPlainRecord(record)) throw new Error("semantic graph read failed");
+  return record;
 }
 
+// A cut identifier digests the member snapshots, which also decide the excluded
+// assets, so every page of a view repeats both. The other omissions are not part of
+// the identifier and may differ between captures of one cut. A lens page token binds
+// all omissions of its capture, so every page of a lens repeats them. A traversal
+// token does not, so a later traversal page may come from another capture. Each
+// continuation moves on through the walk, so a repeated one never ends the read.
 async function readPortalGraphView(read, catalog, kind, id) {
   const { field, args } = portalGraphSelection(catalog, kind, id);
-  let result, next, cut;
+  const continuations = new Set();
+  let result, next, cut, snapshots;
   do {
     const page = await read(field, { ...args, page_size: PORTAL_GRAPH_PAGE_SIZE, ...(next ? { cut_id: cut, page_token: next } : {}) });
-    const pageCut = page.cut?.cut_id ?? page.cut_id;
-    if (!pageCut || page.catalog !== catalog.digest || (cut && pageCut !== cut) || !Array.isArray(page.resources)) throw new Error("inconsistent graph read");
+    const { cut_id: pageCut, members, excluded, not_included: omitted = [] } = page.cut ?? page;
+    const pageSnapshots = semanticKey([members, excluded, kind === "lens" ? omitted : omitted.filter((row) => row.reason === "excluded")]);
+    if (!pageCut || page.catalog !== catalog.digest || (cut && (pageCut !== cut || pageSnapshots !== snapshots)) || !Array.isArray(page.resources) || continuations.has(page.next_page)) throw new Error("inconsistent graph read");
     if (!result) result = { ...page, resources: [], relations: [], capabilities: [], services: [], facts: [], partial: false };
     result.resources.push(...page.resources);
     result.relations.push(...(page.relations ?? []));
@@ -1128,7 +1562,9 @@ async function readPortalGraphView(read, catalog, kind, id) {
     result.facts.push(...(page.facts ?? []));
     result.partial ||= graphPartial({ ...page, next_page: undefined });
     cut = pageCut;
+    snapshots = pageSnapshots;
     next = page.next_page;
+    continuations.add(next);
   } while (next);
   return result;
 }
@@ -1183,8 +1619,9 @@ function renderPortalGraphView(container, catalog, result, kind, id, portalCatal
     make(view, "h4", "Capability tree");
     const capabilities = make(view, "ul");
     for (const [resourceID] of items) {
-      const serviceIDs = new Set(result.services.filter((row) => row.resource === resourceID).map((row) => row.instance_id));
-      const owned = result.capabilities.filter((row) => serviceIDs.has(row.service_instance));
+      // SemReg gives an instance identifier once in an asset, not once in a cut.
+      const services = new Set(result.services.filter((row) => row.resource === resourceID).map((row) => semanticKey([row.asset_id, row.instance_id])));
+      const owned = result.capabilities.filter((row) => services.has(semanticKey([row.asset_id, row.service_instance])));
       if (!owned.length) continue;
       const list = make(make(capabilities, "li", resourceID), "ul");
       for (const capability of owned) make(list, "li", capability.definition.id);
@@ -1195,6 +1632,7 @@ function renderPortalGraphView(container, catalog, result, kind, id, portalCatal
     const items = new Map();
     const children = new Map();
     for (const resource of result.resources) {
+      // Nest displayed items using the returned depths and relations when a parent is present.
       const parent = result.relations.find((relation) => relation.to === resource.resource_id && graphRelationState(relation) === "current" &&
         resources.get(relation.from)?.depth === resource.depth - 1);
       let group = list;
@@ -1399,6 +1837,10 @@ function formatAddress(value) {
     return "0x??";
   }
   return `0x${number.toString(16).padStart(2, "0")}`;
+}
+
+function formatAdapterByte(value) {
+  return `0x${Number(value).toString(16).padStart(2, "0")}`;
 }
 
 function isValidHex(str, maxNibbles) {
@@ -1907,7 +2349,9 @@ class PortalShell extends HTMLElement {
       // Target-selection paths publish PENDING synchronously and complete their
       // own ordered cleanup/probe sequence. Suppress only that same synchronous
       // activation; a later nav re-entry is a bounded retry for a stalled probe.
-      if (!this._vaillantB503QualificationStarting && typeof this.refreshVaillantB503Capability === "function") {
+      if (this._targetListUnavailable) {
+        void this._readDriverDevices().catch(() => {});
+      } else if (!this._vaillantB503QualificationStarting && typeof this.refreshVaillantB503Capability === "function") {
         this.refreshVaillantB503Capability();
       }
     }
@@ -2409,22 +2853,31 @@ class PortalShell extends HTMLElement {
     if (!nav || !output || !notice) return;
     if (!semanticEndpoint(endpoint)) { notice.textContent = "Semantic graph unavailable."; return; }
     this._semanticGraphRequest?.controller.abort();
-    this._semanticGraphViewRequest?.controller.abort();
-    output.setAttribute("aria-busy", "false");
+    // A refresh drops the pending view, but not the last valid view.
+    const dropPendingView = () => {
+      this._semanticGraphViewRequest?.controller.abort();
+      this._semanticGraphViewRequest = undefined;
+      output.setAttribute("aria-busy", "false");
+    };
+    dropPendingView();
     const request = beginPortalCatalogRequestAbort(this.bootstrapLifecycleAbort);
     this._semanticGraphRequest = request;
     const current = () => this._semanticGraphRequest === request && !request.controller.signal.aborted;
     try {
-      const catalog = await readPortalGraph(endpoint, "semantic_element_catalog", {}, request.controller.signal);
+      const admitted = await readPortalGraph(endpoint, "semantic_element_catalog", {}, request.controller.signal);
       if (!current()) return;
-      if (![catalog.planes, catalog.lenses, catalog.entries].every(Array.isArray) || typeof catalog.digest !== "string") throw new Error("invalid element catalog");
+      dropPendingView();
+      this._semanticGraphCatalog = admitted;
+      // The navigation and the view outlive a refused refresh, so their buttons
+      // read with the last admitted catalog and depend on no refresh.
       const readView = async (kind, id) => {
+        const catalog = this._semanticGraphCatalog;
         this._semanticGraphViewRequest?.controller.abort();
         const active = beginPortalCatalogRequestAbort(this.bootstrapLifecycleAbort);
         this._semanticGraphViewRequest = active;
-        // A refreshed catalog invalidates pending views, but not the last valid view.
-        const fresh = () => this._semanticGraphRequest === request && this._semanticGraphViewRequest === active;
-        const read = (field, args) => readPortalGraph(endpoint, field, args, active.controller.signal);
+        const fresh = () => this._semanticGraphViewRequest === active;
+        const walk = graphWalk(catalog);
+        const read = async (field, args) => walk(await readPortalGraph(endpoint, field, args, active.controller.signal), field, args);
         output.setAttribute("aria-busy", "true");
         notice.textContent = "Loading semantic graph view.";
         try {
@@ -2439,7 +2892,7 @@ class PortalShell extends HTMLElement {
           if (fresh()) output.setAttribute("aria-busy", "false");
         }
       };
-      renderPortalGraphNavigation(nav, catalog, (kind, id) => void readView(kind, id));
+      renderPortalGraphNavigation(nav, admitted, (kind, id) => void readView(kind, id));
       notice.textContent = "";
     } catch {
       if (this._semanticGraphRequest === request) notice.textContent = "Semantic graph unavailable. The last valid view is unchanged.";
@@ -3214,17 +3667,18 @@ class PortalShell extends HTMLElement {
   async loadRegistryPreview(listEl, lifecycleToken = this.bootstrapLifecycleToken, lifecycleAbort = this.bootstrapLifecycleAbort) {
     const isActive = () => this.isActiveBootstrapLifecycle(lifecycleToken, lifecycleAbort);
     try {
-      const response = await fetch("api/v1/registry/devices?limit=8");
-      const payload = await response.json();
+      const { devices, resources, missing } = await this._readPortalDevices();
       if (!isActive()) {
         return false;
       }
-      const items = Array.isArray(payload.items) ? payload.items : [];
-      if (items.length === 0) {
-        listEl.innerHTML = "<li>No devices discovered yet.</li>";
+      const notices = missing.map((text) => `<li>${escapeHtml(text)}</li>`).join("");
+      if (devices.length === 0 && resources.length === 0) {
+        listEl.innerHTML = notices || "<li>No devices discovered yet.</li>";
         return true;
       }
-      listEl.innerHTML = items
+      const resourceRows = resources.map((resource) =>
+        `<li><strong>${escapeHtml(resource.kind)}</strong> ${escapeHtml(resource.resource_id)}<span class="muted-inline"> asset=${escapeHtml(resource.asset_id)}</span></li>`);
+      listEl.innerHTML = devices
         .map((item) => {
           const addrs = (Array.isArray(item.addresses) && item.addresses.length > 0) ? item.addresses : [item.address];
           const sorted = addrs.map(Number).sort((a, b) => a - b);
@@ -3241,7 +3695,8 @@ class PortalShell extends HTMLElement {
           const hw = item.hardware_version ? ` hw=${escapeHtml(item.hardware_version)}` : "";
           return `<li><strong>${addrStr}</strong> ${vendor} ${label}<span class="muted-inline">${role}${sw}${hw}</span></li>`;
         })
-        .join("");
+        .concat(resourceRows)
+        .join("") + notices;
     } catch (err) {
       if (!isActive()) {
         return false;
@@ -3333,10 +3788,20 @@ class PortalShell extends HTMLElement {
     const telemetryBody = this.querySelector('[data-role="adapter-telemetry-body"]');
     const statusEl = this.querySelector('[data-role="adapter-refresh-status"]');
     try {
-      const response = await fetch("api/v1/semantic/snapshot");
-      const payload = await response.json();
-      const info = payload.adapter_info;
-      if (!info) {
+      let keys = [];
+      try {
+        this._nativeMethodKeys = undefined;
+        await this._nativeMethodKey("query.adapter_hardware_info", undefined, "attribute");
+        keys = this._nativeAttributeKeys.get("query.adapter_hardware_info");
+      } catch (err) {
+        if (err.message !== NO_HOSTED_DRIVER) throw err;
+      }
+      const reads = await Promise.allSettled(keys.map((key) => this._readNativeKey(key)));
+      const records = reads.flatMap((read, i) => read.status === "fulfilled" && read.value
+        ? [{ driver: `${keys[i].namespace}/${keys[i].instance}`, info: read.value }] : []);
+      const failed = reads.find((read) => read.status === "rejected");
+      if (records.length === 0) {
+        if (failed) throw failed.reason;
         if (identityBody) {
           identityBody.innerHTML = `<tr><td colspan="2">Adapter info not available (INFO protocol not supported or adapter not connected).</td></tr>`;
         }
@@ -3348,7 +3813,9 @@ class PortalShell extends HTMLElement {
         }
         return;
       }
-      if (identityBody) {
+      const headings = records.length > 1;
+      const heading = (driver) => headings ? `<tr><th colspan="2">${escapeHtml(driver)}</th></tr>` : "";
+      if (identityBody) identityBody.innerHTML = records.map(({ driver, info }) => {
         const rows = [];
         rows.push(this.adapterRow("Firmware Version", info.firmware_version || "n/a"));
         if (info.firmware_checksum) {
@@ -3377,11 +3844,19 @@ class PortalShell extends HTMLElement {
         if (info.jumper_flags && info.jumper_flags.length > 0) {
           rows.push(this.adapterRow("Jumper Flags", info.jumper_flags.join(", ")));
         }
+        if (info.features != null) {
+          rows.push(this.adapterRow("Features", formatAdapterByte(info.features)));
+        }
+        if (info.jumpers != null) {
+          rows.push(this.adapterRow("Jumpers", formatAdapterByte(info.jumpers)));
+        }
         rows.push(this.adapterRow("INFO Supported", info.info_supported ? "Yes" : "No"));
-        rows.push(this.adapterRow("Version Response Length", String(info.version_response_len)));
-        identityBody.innerHTML = rows.join("");
-      }
-      if (telemetryBody) {
+        if (info.version_response_len != null) {
+          rows.push(this.adapterRow("Version Response Length", String(info.version_response_len)));
+        }
+        return heading(driver) + rows.join("");
+      }).join("");
+      if (telemetryBody) telemetryBody.innerHTML = records.map(({ driver, info }) => {
         const rows = [];
         if (info.temperature_c != null) {
           rows.push(this.adapterRow("Temperature", formatTemperature(info.temperature_c)));
@@ -3398,6 +3873,9 @@ class PortalShell extends HTMLElement {
         if (info.reset_cause != null) {
           rows.push(this.adapterRow("Reset Cause", escapeHtml(info.reset_cause)));
         }
+        if (info.reset_cause_code != null) {
+          rows.push(this.adapterRow("Reset Cause Code", formatAdapterByte(info.reset_cause_code)));
+        }
         if (info.restart_count != null) {
           rows.push(this.adapterRow("Restart Count", String(info.restart_count)));
         }
@@ -3407,16 +3885,17 @@ class PortalShell extends HTMLElement {
         if (rows.length === 0) {
           rows.push(`<tr><td colspan="2">No telemetry data available yet.</td></tr>`);
         }
-        telemetryBody.innerHTML = rows.join("");
-      }
+        return heading(driver) + rows.join("");
+      }).join("");
       if (statusEl) {
-        const parts = [];
-        if (info.last_identity_query) {
-          parts.push(`identity: ${new Date(info.last_identity_query).toLocaleTimeString()}`);
-        }
-        if (info.last_telemetry_query) {
-          parts.push(`telemetry: ${new Date(info.last_telemetry_query).toLocaleTimeString()}`);
-        }
+        const parts = records.flatMap(({ driver, info }) => {
+          const label = headings ? `${driver} ` : "";
+          const times = [];
+          if (info.last_identity_query) times.push(`${label}identity: ${new Date(info.last_identity_query).toLocaleTimeString()}`);
+          if (info.last_telemetry_query) times.push(`${label}telemetry: ${new Date(info.last_telemetry_query).toLocaleTimeString()}`);
+          return times;
+        });
+        if (failed) parts.push("Some adapter reads failed.");
         statusEl.textContent = `Last refresh: ${new Date().toLocaleTimeString()}${parts.length > 0 ? ` (${parts.join(", ")})` : ""}`;
       }
     } catch (err) {
@@ -3436,13 +3915,13 @@ class PortalShell extends HTMLElement {
     const gridEl = this.querySelector('[data-role="projection-uml-grid"]');
     const controls = this.querySelector('[data-role="projection-controls"]');
     try {
-      const response = await fetch("api/v1/projection/devices?limit=30");
-      const payload = await response.json();
+      const { devices, resources, missing } = await this._readPortalDevices();
       if (!isActive()) {
         return false;
       }
-      const items = Array.isArray(payload.items) ? payload.items : [];
+      const items = devices;
       this.projectionDevices = items;
+      this.projectionResources = resources.filter((resource) => resource.planes?.length);
 	  // The B503 pane can be opened before projection discovery completes. Its
 	  // canonical capability result remains authoritative. Refresh only the
 	  // picker: replacing the pane would detach an active tab's result node
@@ -3450,8 +3929,9 @@ class PortalShell extends HTMLElement {
 	  if (this._activeSectionTarget === "section-vaillant-b503" && typeof this._vaillantB503CapabilityReason === "string") {
 		this._refreshVaillantB503TargetPicker();
 	  }
-      if (items.length === 0) {
-        listEl.innerHTML = "<li>No projection graphs available from current registry snapshot.</li>";
+      const notices = missing.map((text) => `<li>${escapeHtml(text)}</li>`).join("");
+      if (items.length === 0 && this.projectionResources.length === 0) {
+        listEl.innerHTML = notices || "<li>No projection graphs available from the hosted drivers.</li>";
         if (controls) {
           controls.classList.add("disabled");
         }
@@ -3462,14 +3942,14 @@ class PortalShell extends HTMLElement {
       }
       listEl.innerHTML = items
         .map((item) => {
-          const nonEmpty = Array.isArray(item.projections)
-            ? item.projections.filter((p) => (p.edge_count || 0) > 0)
-            : [];
+          const nonEmpty = projectionPlanes(item);
           const label = item.display_name || item.device_id || formatAddress(item.address);
           const planes = nonEmpty.map((p) => p.plane).filter(Boolean).join(", ");
           return `<li><strong>${escapeHtml(label)}</strong> <span class="muted-inline">addr=${escapeHtml(formatAddress(item.address))} planes=${nonEmpty.length}${planes ? ` (${escapeHtml(planes)})` : ""}</span></li>`;
         })
-        .join("");
+        .concat(this.projectionResources.map((resource) =>
+          `<li><strong>${escapeHtml(resource.kind)}</strong> ${escapeHtml(resource.resource_id)} <span class="muted-inline">planes=${resource.planes.length} (${escapeHtml(resource.planes.join(", "))})</span></li>`))
+        .join("") + notices;
       this.populateProjectionDeviceOptions();
       if (controls) {
         controls.classList.remove("disabled");
@@ -3496,7 +3976,8 @@ class PortalShell extends HTMLElement {
       return;
     }
     const items = Array.isArray(this.projectionDevices) ? this.projectionDevices : [];
-    if (items.length === 0) {
+    const resources = this.projectionResources ?? [];
+    if (items.length === 0 && resources.length === 0) {
       deviceSelect.innerHTML = "<option value=\"\">No devices</option>";
       deviceSelect.disabled = true;
       return;
@@ -3505,8 +3986,10 @@ class PortalShell extends HTMLElement {
     deviceSelect.innerHTML = items
       .map((item) => {
         const label = item.display_name || item.device_id || formatAddress(item.address);
-        return `<option value="${escapeHtml(String(item.address))}">${escapeHtml(`${label} (${formatAddress(item.address)})`)}</option>`;
+        return `<option value="${escapeHtml(projectionDeviceKey(item, items))}">${escapeHtml(`${label} (${formatAddress(item.address)})`)}</option>`;
       })
+      .concat(resources.map((resource) =>
+        `<option value="${escapeHtml(resource.resource_id)}">${escapeHtml(`${resource.kind} (${resource.resource_id})`)}</option>`))
       .join("");
   }
 
@@ -3529,46 +4012,58 @@ class PortalShell extends HTMLElement {
       return true;
     }
     const items = Array.isArray(this.projectionDevices) ? this.projectionDevices : [];
-    const device = items.find((item) => String(item.address) === addressRaw) || null;
+    const device = items.find((item) => projectionDeviceKey(item, items) === addressRaw) || null;
+    const resource = (this.projectionResources ?? []).find((row) => row.resource_id === addressRaw);
+    if (!device && resource) {
+      return this.loadResourceProjection(gridEl, resource, isCurrent);
+    }
     if (!device) {
       gridEl.innerHTML = `<p class="projection-empty">Device not found.</p>`;
       return true;
     }
-    const nonEmpty = Array.isArray(device.projections)
-      ? device.projections.filter((p) => (p.edge_count || 0) > 0)
-      : [];
+    const nonEmpty = projectionPlanes(device);
     if (nonEmpty.length === 0) {
       gridEl.innerHTML = `<p class="projection-empty">No non-empty projection planes for this device.</p>`;
 	  // Capability cards are optional decoration. A stalled B503 probe must not
 	  // hold the projection preview or the broader bootstrap lifecycle hostage.
-	  void this.renderVaillantB503ProjectionCard(gridEl, Number(device.address), loadGeneration);
+	  if (device.errorTarget !== false) void this.renderVaillantB503ProjectionCard(gridEl, Number(device.address), loadGeneration);
 	  return isCurrent();
     }
-    gridEl.innerHTML = `<p class="projection-empty">Loading ${nonEmpty.length} plane(s)...</p>`;
+    this.renderProjectionUML(gridEl, device, nonEmpty.map((p) => ({ plane: p.plane, graph: p })));
+    if (device.errorTarget !== false) void this.renderVaillantB503ProjectionCard(gridEl, Number(device.address), loadGeneration);
+    return true;
+  }
+
+  // Shows the relations of one graph resource, one box for each of its planes.
+  async loadResourceProjection(gridEl, resource, isCurrent) {
+    const endpoint = this._semanticGraphqlEndpoint;
+    gridEl.innerHTML = `<p class="projection-empty">Loading ${resource.planes.length} plane(s)...</p>`;
     try {
-      const fetches = nonEmpty.map((p) => {
-        const query = new URLSearchParams();
-        query.set("address", addressRaw);
-        query.set("plane", p.plane);
-        return fetch(`api/v1/projection/graph?${query.toString()}`)
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null);
-      });
-      const graphs = await Promise.all(fetches);
+      const catalog = await readPortalGraph(endpoint, "semantic_element_catalog", {});
+      const read = (field, args) => readPortalGraph(endpoint, field, args);
+      const result = await readPortalGraphView(read, catalog, "resource", resource.resource_id);
       if (!isCurrent()) {
         return false;
       }
-      const results = nonEmpty
-        .map((p, i) => ({ plane: p.plane, graph: graphs[i] }))
-        .filter((r) => r.graph);
-      this.renderProjectionUML(gridEl, device, results);
-      void this.renderVaillantB503ProjectionCard(gridEl, Number(device.address), loadGeneration);
+      // The walk also returns relations between other resources.
+      const own = result.relations.filter((relation) => relation.from === resource.resource_id || relation.to === resource.resource_id);
+      const boxes = [...resourceRelationsByPlane(catalog, own)]
+        .filter(([, relations]) => relations.length)
+        .map(([plane, relations]) => `<div class="uml-box">
+        <div class="uml-header">\u00AB${escapeHtml(plane)}\u00BB</div>
+        <ul class="uml-body">${relations.map((relation) => `<li class="uml-method">${escapeHtml(`${relation.definition.id}: ${relation.from} \u2192 ${relation.to}`)}</li>`).join("")}</ul>
+      </div>`)
+        .join("");
+      gridEl.innerHTML = `<div class="projection-uml-meta">
+      <span class="pill">${escapeHtml(resource.kind)}</span>
+      <span class="muted-inline">${escapeHtml(resource.resource_id)}</span>
+    </div>${boxes ? `<div class="uml-grid">${boxes}</div>` : `<p class="projection-empty">No relations for this resource.</p>`}`;
     } catch (err) {
       if (!isCurrent()) {
         return false;
       }
       gridEl.innerHTML = `<p class="projection-empty">Projection graph request failed.</p>`;
-      console.error("projection planes failed", err);
+      console.error("resource projection failed", err);
     }
     return true;
   }
@@ -3603,7 +4098,12 @@ class PortalShell extends HTMLElement {
         if (kind === "device" || kind === "addr") continue;
         methods.push({ kind, name });
       }
-      if (methods.length === 0) return "";
+      // A plane whose nodes name no members is shown by its edges.
+      const labels = new Map(nodes.map((node) => [node.id, node.path || node.canonical_path || node.id]));
+      const relationsHtml = methods.length ? "" : (result.graph?.edges ?? [])
+        .map((edge) => `<li class="uml-method">${escapeHtml(`${labels.get(edge.from) ?? edge.from} \u2192 ${labels.get(edge.to) ?? edge.to}`)}</li>`)
+        .join("");
+      if (methods.length === 0 && !relationsHtml) return "";
       const methodsHtml = methods
         .map((m) => {
           const prefix = m.kind === "register"
@@ -3614,7 +4114,7 @@ class PortalShell extends HTMLElement {
         .join("");
       return `<div class="uml-box">
         <div class="uml-header">\u00AB${escapeHtml(result.plane)}\u00BB</div>
-        <ul class="uml-body">${methodsHtml}</ul>
+        <ul class="uml-body">${methodsHtml}${relationsHtml}</ul>
       </div>`;
     }).filter(Boolean).join("");
 
@@ -3625,9 +4125,12 @@ class PortalShell extends HTMLElement {
     if (!gridEl || !Number.isInteger(target_address)) return;
     const epoch = this._vaillantB503Epoch || 0;
     try {
-      const env = await this._callNativeMethod("vaillant_capabilities", { target_address });
+      const env = await this._callNativeMethod(TARGET_CHECK_METHOD, { target_address });
       // Projection selection may have changed while this request was in flight.
-      const selected = Number(this.querySelector('[data-role="projection-device-select"]')?.value);
+      const value = this.querySelector('[data-role="projection-device-select"]')?.value;
+      const listed = this.projectionDevices ?? [];
+      const chosen = listed.find((item) => projectionDeviceKey(item, listed) === value);
+      const selected = Number(chosen ? chosen.address : value);
       if (loadGeneration !== (this._projectionLoadGeneration || 0) || epoch !== (this._vaillantB503Epoch || 0) || selected !== target_address || env?.data?.vaillant_b503?.reason !== "AVAILABLE") return;
       const card = document.createElement ? document.createElement("button") : null;
       if (!card) return;
@@ -3638,6 +4141,7 @@ class PortalShell extends HTMLElement {
       card.setAttribute("aria-label", "Open Vaillant B503 diagnostics");
       card.textContent = "Vaillant B503: errors, service-current, service-history, live-monitor";
       card.addEventListener("click", () => {
+        if (loadGeneration !== (this._projectionLoadGeneration || 0)) return;
         void this.openVaillantB503ProjectionTarget(target_address);
       });
       const grid = gridEl.querySelector?.(".uml-grid");
@@ -5336,6 +5840,7 @@ class PortalShell extends HTMLElement {
     const keys = new Map();
     const others = new Map();
     const list = [];
+    const attributes = new Map();
     if (refs.length) {
       const member = "descriptor { withdrawn key { namespace instance node local } }";
       const fields = refs.map((_, i) => `n${i}: tree_list(node: $n${i}) { entries { method { ${member} } attribute { ${member} } stream { ${member} } } }`);
@@ -5348,6 +5853,7 @@ class PortalShell extends HTMLElement {
           for (const entryKind of ["method", "attribute", "stream"]) {
             const found = entry[entryKind]?.descriptor;
             if (!found?.key || found.withdrawn) continue;
+            if (entryKind === "attribute") attributes.set(found.key.local, [...(attributes.get(found.key.local) ?? []), found.key]);
             if (entryKind === "method") {
               list.push(found.key);
               if (!keys.has(found.key.local)) keys.set(found.key.local, found.key);
@@ -5358,17 +5864,28 @@ class PortalShell extends HTMLElement {
         }
       }
     }
+    // A method stays with the instance that held it for as long as that instance
+    // lists it, so a driver that joins does not take over the calls.
+    for (const [name, prior] of this._nativeHeldKeys ?? []) {
+      const listed = list.find((key) => key.local === name && key.node === prior.node && sameDriverInstance(key, prior));
+      if (listed) keys.set(name, listed);
+    }
+    this._nativeHeldKeys = keys;
     this._nativeMethodKeys = keys;
     this._nativeOtherKeys = others;
     this._nativeMethodList = list;
+    this._nativeAttributeKeys = attributes;
     const key = held();
-    if (!key) throw new Error("no hosted driver serves this request");
+    if (!key) throw new Error(NO_HOSTED_DRIVER);
     return key;
   }
 
   // Reads a native attribute and returns its JSON value.
   async _readNativeAttribute(local, options) {
-    const key = await this._nativeMethodKey(local, options, "attribute");
+    return this._readNativeKey(await this._nativeMethodKey(local, options, "attribute"), options);
+  }
+
+  async _readNativeKey(key, options) {
     if (!/^[a-z][a-z0-9_]*$/.test(key.namespace)) throw new Error("namespace has no GraphQL name");
     const field = `${key.namespace}_read`;
     const env = await this._gqlRequest(
@@ -5384,13 +5901,175 @@ class PortalShell extends HTMLElement {
     return decodeNativeJSON(value.encoded);
   }
 
+  // Reads the device list of every hosted driver that serves one. The drivers
+  // are listed again, so that one that started later is found.
+  async _readDriverDevices() {
+    const invalidation = this._targetListInvalidation;
+    this._nativeMethodKeys = undefined;
+    try {
+      await this._nativeMethodKey("query.devices", undefined, "attribute");
+    } catch (err) {
+      if (err.message !== NO_HOSTED_DRIVER || this._qualifiedTargetKey || this._targetDevices().some((device) => device.driver)) {
+        this._invalidateTargetDeviceList();
+      }
+      if (err.message !== NO_HOSTED_DRIVER) throw err;
+      return { devices: [], failed: [] };
+    }
+    const keys = this._nativeAttributeKeys.get("query.devices");
+    // The error page sends its calls to one driver instance, so only the
+    // devices of that instance are targets there.
+    const checker = this._nativeHeldKeys.get(TARGET_CHECK_METHOD);
+    const reads = await Promise.allSettled(keys.map((key) => this._readNativeKey(key)));
+    const targetListOK = checker && keys.some((key, index) => sameDriverInstance(key, checker)
+      && reads[index].status === "fulfilled" && Array.isArray(reads[index].value));
+    if (!targetListOK && (checker || this._qualifiedTargetKey || this._targetDevices().some((device) => device.driver))) {
+      this._invalidateTargetDeviceList();
+    }
+    const served = reads.filter((read) => read.status === "fulfilled");
+    if (!served.length) throw reads[0].reason;
+    const devices = reads.flatMap((read, index) => (Array.isArray(read.value) ? read.value : [])
+      .map((device) => ({
+        ...device, driver: keys[index].namespace, instance: keys[index].instance,
+        errorTarget: checker?.namespace === keys[index].namespace && checker.instance === keys[index].instance,
+      })));
+    const failed = keys.filter((key, index) => reads[index].status === "rejected")
+      .map((key) => `${key.namespace}/${key.instance}`);
+    if (targetListOK && this._targetListUnavailable && invalidation === this._targetListInvalidation) {
+      this._targetListUnavailable = false;
+      this.projectionDevices = devices;
+      this._refreshVaillantB503TargetPicker();
+    } else if (targetListOK && this._targetListLeft(checker)) {
+      this._replaceTargetDevices(devices);
+    }
+    return { devices, failed };
+  }
+
+  // Whether the target picker lists the devices of an instance other than the
+  // one with this key.
+  _targetListLeft(key) {
+    const listed = this._targetDevices().find((device) => device.driver);
+    return Boolean(listed) && !sameDriverInstance(key, { namespace: listed.driver, instance: listed.instance });
+  }
+
+  // Another instance serves the error page now. Its devices replace the list,
+  // and neither the selected address nor a pending reply carries over to it.
+  _replaceTargetDevices(devices) {
+    this.projectionDevices = devices;
+    this.populateProjectionDeviceOptions();
+    this._beginTargetQualification(null, "TARGET_CHANGED");
+    void this.loadAllProjectionPlanes();
+  }
+
+  _invalidateTargetDeviceList() {
+    this._targetListUnavailable = true;
+    this._targetReselectionRequired = true;
+    this._targetListInvalidation = (this._targetListInvalidation || 0) + 1;
+    this._qualifiedTargetKey = undefined;
+    this._targetHistoryCache = undefined;
+    this._vaillantB503SessionState = undefined;
+    this._vaillantB503SessionOwned = undefined;
+    this._projectionLoadGeneration = (this._projectionLoadGeneration || 0) + 1;
+    this._beginTargetQualification(null, "TARGET_LIST_UNAVAILABLE");
+  }
+
+  // Reads every current resource of the shared graph.
+  async _readGraphResources() {
+    const endpoint = this._semanticGraphqlEndpoint;
+    if (!semanticEndpoint(endpoint)) throw new Error("semantic graph unavailable");
+    const resources = [];
+    let partial = false;
+    let cut;
+    let next;
+    do {
+      const page = await readPortalGraph(endpoint, "semantic_resources", { page_size: PORTAL_GRAPH_PAGE_SIZE, ...(next ? { cut_id: cut, page_token: next } : {}) });
+      if (!Array.isArray(page.resources)) throw new Error("inconsistent graph read");
+      resources.push(...page.resources);
+      partial ||= graphPartial({ ...page, next_page: undefined });
+      cut = page.cut_id;
+      next = page.next_page;
+    } while (next);
+    return { resources, partial };
+  }
+
+  // Reads what the device and projection pages list. A side that cannot be read
+  // is reported beside the other one.
+  async _readPortalDevices() {
+    const [drivers, graph] = await Promise.allSettled([this._readDriverDevices(), this._readGraphResources()]);
+    if (drivers.status === "rejected" && graph.status === "rejected") throw graph.reason;
+    return {
+      devices: drivers.status === "fulfilled" ? drivers.value.devices : [],
+      resources: graph.status === "fulfilled" ? graph.value.resources : [],
+      missing: [
+        ...(drivers.status === "rejected" ? ["Driver device lists unavailable."]
+          : drivers.value.failed.map((name) => `Driver device list unavailable: ${name}.`)),
+        ...(graph.status === "rejected" ? ["Shared graph resources unavailable."]
+          : graph.value.partial ? ["Partial — some shared graph resources are not shown."] : []),
+      ],
+    };
+  }
+
   // Calls a native method and returns its JSON result as `data`, or its failure
   // as the first of `errors`.
+  // A target is checked at one driver instance, and the later calls for it go to
+  // that instance or nowhere. A session token is good only at the instance that
+  // issued it, so the calls about that session go there instead.
   async _callNativeMethod(local, args, options) {
-    const reply = await this._invokeNativeMethod(await this._nativeMethodKey(local, options), args, options);
+    const targeted = args && "target_address" in args;
+    const invalidation = this._targetListInvalidation;
+    const token = this._sessionToken(args, options);
+    const session = token ? this._sessionIssuers?.get(token) : undefined;
+    const cleanup = session && args.target_address === session.target &&
+      ((args.action === "disable" && args.issuer_token) || options?.cleanupToken);
+    const needsReselection = () => targeted && !cleanup &&
+      (this._targetReselectionRequired || invalidation !== this._targetListInvalidation);
+    const targetChanged = { errors: [{ message: "Device selection is invalid. Select the target again." }] };
+    if (needsReselection()) return targetChanged;
+    let key = await this._nativeMethodKey(local, options);
+    if (needsReselection()) return targetChanged;
+    if (session) {
+      if (!sameDriverInstance(key, session.key)) {
+        key = this._nativeMethodList?.find((listed) => listed.local === local && sameDriverInstance(listed, session.key));
+      }
+      if (!key) {
+        this._nativeMethodKeys = undefined;
+        return { errors: [{ message: "The driver that holds this session is not listed." }] };
+      }
+    } else if (targeted && this._targetListLeft(key)) {
+      // The picker still shows another instance. Nothing is sent; reading the
+      // lists again replaces them and drops the selection.
+      await this._readDriverDevices().catch(() => {});
+      return { errors: [{ message: "Another driver instance serves this page now. Select the target again." }] };
+    } else if (options?.qualifiesTarget) {
+      this._qualifiedTargetKey = key;
+    } else if (local !== TARGET_CHECK_METHOD && targeted
+      && this._qualifiedTargetKey && !sameDriverInstance(key, this._qualifiedTargetKey)) {
+      return { errors: [{ message: "The driver that checked this target is not listed. Select the target again." }] };
+    }
+    const reply = await this._invokeNativeMethod(key, args, options);
     if (reply.errors) return reply;
     const { data } = reply;
-    return data?.error ? { errors: [data.error] } : { data };
+    if (data?.error) return { errors: [data.error] };
+    if (args?.action === "enable" && typeof data?.issuer_token === "string" && data.issuer_token !== "") {
+      (this._sessionIssuers ??= new Map()).set(data.issuer_token, { key, target: args.target_address, invalidation });
+    }
+    // An ended session no longer draws the reads of its target. Its token
+    // still goes to its issuer only.
+    if (session && (data?.disabled === true
+      || (options?.readsSession && data?.owned === false && (data.state === "Idle" || data.state === "Disabled")))) {
+      session.ended = true;
+    }
+    return { data };
+  }
+
+  // Returns the token of the session that a call is about: the one it carries,
+  // or the latest open one of its target when it reads that session.
+  _sessionToken(args, options) {
+    if (args?.issuer_token) return args.issuer_token;
+    if (options?.cleanupToken) return options.cleanupToken;
+    if (args?.action !== "read" && !options?.readsSession) return undefined;
+    return [...(this._sessionIssuers ?? [])]
+      .findLast(([, session]) => !session.ended && session.target === args.target_address &&
+        session.invalidation === this._targetListInvalidation)?.[0];
   }
 
   // Sends one native call. `data` is the JSON result that the method returned and
@@ -5439,10 +6118,18 @@ class PortalShell extends HTMLElement {
     return Boolean(context) && context.epoch === (this._vaillantB503Epoch || 0) && context.target === this._vaillantB503Target();
   }
 
+  // The listed devices that the error page can address.
+  _targetDevices() {
+    if (this._targetListUnavailable) return [];
+    return (Array.isArray(this.projectionDevices) ? this.projectionDevices : []).filter((device) => device.errorTarget !== false);
+  }
+
   _vaillantB503TargetOptions() {
-    const devices = Array.isArray(this.projectionDevices) ? this.projectionDevices : [];
+    const devices = this._targetDevices();
     const selected = this._vaillantB503Target();
-    const defaultOption = selected === null ? '<option value="" selected>Configured default</option>' : '<option value="">Configured default</option>';
+    const defaultOption = this._targetReselectionRequired
+      ? '<option value="unselected" disabled selected>Select a target</option><option value="">Configured default</option>'
+      : selected === null ? '<option value="" selected>Configured default</option>' : '<option value="">Configured default</option>';
     const deviceOptions = devices.map((device) => {
       const address = Number(device.address);
       if (!Number.isInteger(address) || address < 0 || address > 255) return "";
@@ -5462,14 +6149,19 @@ class PortalShell extends HTMLElement {
   _refreshVaillantB503TargetPicker() {
     const picker = this.querySelector('[data-role="vaillant-b503-target"]');
     if (!picker) return;
-    const hasTargets = (Array.isArray(this.projectionDevices) ? this.projectionDevices : [])
+    const hasTargets = this._targetDevices()
       .some((device) => Number.isInteger(Number(device.address)) && Number(device.address) >= 0 && Number(device.address) <= 255);
     picker.innerHTML = this._vaillantB503TargetOptions();
-    picker.disabled = !hasTargets && this._vaillantB503Target() === null;
-    picker.value = this._vaillantB503Target() === null ? "" : String(this._vaillantB503Target());
+    picker.disabled = this._targetReselectionRequired ? this._targetListUnavailable : !hasTargets && this._vaillantB503Target() === null;
+    picker.value = this._targetReselectionRequired ? "unselected" : this._vaillantB503Target() === null ? "" : String(this._vaillantB503Target());
   }
 
   _beginVaillantB503TargetQualification(target) {
+    return this._beginTargetQualification(target);
+  }
+
+  // Drops what belongs to the earlier selection and shows the pane in `state`.
+  _beginTargetQualification(target, state = "PENDING") {
 	this._invalidateVaillantB503CapabilityRequests();
 	this._invalidateVaillantB503SessionStatusRequests();
     this._vaillantB503ConfirmedCleanupContext = undefined;
@@ -5478,8 +6170,8 @@ class PortalShell extends HTMLElement {
     // Publish the target-bound pending state before any cleanup/probe await so
     // old controls, including those hidden behind projection navigation, cannot
     // send an operation against the newly selected unqualified target.
-    this._vaillantB503CapabilityReason = "PENDING";
-    this.renderVaillantB503Pane("PENDING");
+    this._vaillantB503CapabilityReason = state;
+    this.renderVaillantB503Pane(state);
     return this._vaillantB503RequestContext();
   }
 
@@ -5510,7 +6202,11 @@ class PortalShell extends HTMLElement {
     const raw = select ? String(select.value ?? "").trim() : "";
     const parsed = Number(raw);
     const next = raw !== "" && Number.isInteger(parsed) && parsed >= 0 && parsed <= 255 ? parsed : null;
-    if (next === previous) return;
+    if (this._targetReselectionRequired) {
+      if (this._targetListUnavailable || !select ||
+          (raw !== "" && (next === null || !this._targetDevices().some((device) => Number(device.address) === next)))) return;
+      this._targetReselectionRequired = false;
+    } else if (next === previous) return;
     const qualification = this._beginVaillantB503TargetQualification(next);
     // A target change invalidates every target-bound response before any new
     // request starts. If the old target completed enable concurrently, its
@@ -5531,6 +6227,10 @@ class PortalShell extends HTMLElement {
   }
 
   async openVaillantB503ProjectionTarget(target) {
+    if (this._targetReselectionRequired) {
+      if (!this._targetDevices().some((device) => Number(device.address) === target)) return;
+      this._targetReselectionRequired = false;
+    }
     const previous = this._vaillantB503Target();
     if (target === previous) {
       this.activateSection("section-vaillant-b503");
@@ -5552,6 +6252,7 @@ class PortalShell extends HTMLElement {
   }
 
   async refreshVaillantB503Capability(requestContext) {
+    if (this._targetReselectionRequired) return;
     const body = this.querySelector('[data-role="vaillant-b503-body"]');
     const context = requestContext || this._vaillantB503RequestContext();
 	const active = this._vaillantB503CapabilityInFlight;
@@ -5585,7 +6286,7 @@ class PortalShell extends HTMLElement {
 	Promise.resolve(this._callNativeMethod(
 	  "vaillant_capabilities",
 	  { target_address: context.target },
-	  controller ? { signal: controller.signal } : undefined,
+	  { signal: controller?.signal, qualifiesTarget: true },
 	)).then(
 	  (env) => finish({ env }),
 	  (error) => finish({ error }),
@@ -5623,7 +6324,7 @@ class PortalShell extends HTMLElement {
 	}
 
   async _requalifyVaillantB503CapabilityAfterLifecycle(context, refreshSession) {
-	if (!this._isCurrentVaillantB503Context(context)) return false;
+	if (this._targetReselectionRequired || !this._isCurrentVaillantB503Context(context)) return false;
 	// A successful lifecycle operation or observed owner transition can make a
 	// cached AVAILABLE result stale immediately. Publish the conservative state
 	// before awaiting either follow-up query so general tabs and Enable cannot
@@ -5640,9 +6341,10 @@ class PortalShell extends HTMLElement {
     const body = bodyEl || this.querySelector('[data-role="vaillant-b503-body"]');
     if (!body) return;
     const sanitized = typeof reason === "string" ? reason : "UNKNOWN";
-    const hasTargets = (Array.isArray(this.projectionDevices) ? this.projectionDevices : [])
+    const hasTargets = this._targetDevices()
       .some((device) => Number.isInteger(Number(device.address)) && Number(device.address) >= 0 && Number(device.address) <= 255);
-    const targetPicker = `<label class="muted-inline">Target <select class="select" data-role="vaillant-b503-target" aria-label="Vaillant B503 target"${hasTargets || this._vaillantB503Target() !== null ? "" : " disabled"}>${this._vaillantB503TargetOptions()}</select></label>`;
+    const pickerDisabled = this._targetReselectionRequired ? this._targetListUnavailable : !hasTargets && this._vaillantB503Target() === null;
+    const targetPicker = `<label class="muted-inline">Target <select class="select" data-role="vaillant-b503-target" aria-label="Vaillant B503 target"${pickerDisabled ? " disabled" : ""}>${this._vaillantB503TargetOptions()}</select></label>`;
 	const liveTabSelected = (this._vaillantB503ActiveTab || "errors") === "live-monitor";
 	const keepRefreshingSessionVisible = sanitized === "UNKNOWN" && liveTabSelected &&
 	  this._vaillantB503SessionState === "Refreshing" && this._vaillantB503SessionOwned === true;
@@ -5685,9 +6387,12 @@ class PortalShell extends HTMLElement {
     } else if (sanitized === "NOT_SUPPORTED") {
 	  if (!keepRefreshingSessionVisible) this._stopVaillantB503LiveMonitorSessionPolling();
       body.innerHTML = `${targetPicker}${keepRefreshingSessionVisible ? this._vaillantB503SessionStripMarkup() : ""}<div class="muted-inline" data-testid="b503-state-not-supported">Support limitation: this device family does not implement B503.</div>`;
-    } else if (sanitized === "PENDING") {
+    } else if (sanitized === "PENDING" || sanitized === "TARGET_LIST_UNAVAILABLE") {
 	  if (!keepRefreshingSessionVisible) this._stopVaillantB503LiveMonitorSessionPolling();
-	  body.innerHTML = `${targetPicker}${keepRefreshingSessionVisible ? this._vaillantB503SessionStripMarkup() : ""}<div class="muted-inline" data-testid="b503-state-pending" role="status" aria-live="polite">Checking B503 support for the selected target. Operations are unavailable until qualification completes.</div>`;
+      const notice = sanitized === "PENDING"
+        ? '<div class="muted-inline" data-testid="b503-state-pending" role="status" aria-live="polite">Checking B503 support for the selected target. Operations are unavailable until qualification completes.</div>'
+        : '<div class="muted-inline" role="status">Select a target to continue. Reopen this page to refresh the list.</div>';
+      body.innerHTML = `${targetPicker}${keepRefreshingSessionVisible ? this._vaillantB503SessionStripMarkup() : ""}${notice}`;
     } else {
 	  if (!keepRefreshingSessionVisible && !keepCurrentOwnerControls) this._stopVaillantB503LiveMonitorSessionPolling();
 	  const retainedLiveMonitor = keepCurrentOwnerControls
@@ -5896,14 +6601,17 @@ class PortalShell extends HTMLElement {
   async invokeVaillantLiveMonitor(action) {
     const status = this.querySelector('[data-role="vaillant-b503-live-status"]');
     const output = this.querySelector('[data-role="vaillant-b503-live-output"]');
+    if (this._targetReselectionRequired) return;
     if (this._vaillantB503CapabilityReason === "PENDING") {
       if (status) status.textContent = "Checking B503 support for the selected target.";
       return;
     }
     const context = this._vaillantB503RequestContext();
     const args = { action: String(action), target_address: context.target };
-    if (action === "disable" && this._vaillantB503LiveToken) {
-      args.issuer_token = this._vaillantB503LiveToken;
+    const heldToken = this._vaillantB503LiveToken;
+    if (action === "disable" && heldToken) {
+      const issuer = this._sessionIssuers?.get(heldToken);
+      if (!issuer || issuer.invalidation === this._targetListInvalidation) args.issuer_token = heldToken;
     }
     // Explicit disable, like nav-away cleanup, owns only the pair submitted
     // with this request. A same-target enable can replace that pair while the
@@ -6034,7 +6742,7 @@ class PortalShell extends HTMLElement {
 	this._vaillantB503QueuedSessionStatusRequest = undefined;
   }
 
-  async _requestVaillantB503SessionStatus(target) {
+  async _requestVaillantB503SessionStatus(target, cleanupToken) {
 	const request = { target, version: (this._vaillantB503SessionStatusRequestVersion || 0) + 1 };
 	this._vaillantB503SessionStatusRequestVersion = request.version;
 	while (this._vaillantB503SessionStatusInFlight) {
@@ -6060,7 +6768,7 @@ class PortalShell extends HTMLElement {
 	Promise.resolve(this._callNativeMethod(
 	  "vaillant_live_monitor_session",
 	  { target_address: request.target },
-	  controller ? { signal: controller.signal } : undefined,
+	  { signal: controller?.signal, readsSession: true, cleanupToken },
 	)).then(
 	  (env) => finish({ env }),
 	  (error) => finish({ error }),
@@ -6134,7 +6842,7 @@ class PortalShell extends HTMLElement {
 	  return;
 	}
 	try {
-	  const result = await this._requestVaillantB503SessionStatus(deferred.target);
+	  const result = await this._requestVaillantB503SessionStatus(deferred.target, deferred.token);
 	  // The status read can have started before a component disconnect.  Do not
 	  // turn that late result into a hidden cleanup write; preserve the pair for
 	  // the reconnect path instead.
@@ -6320,7 +7028,7 @@ class PortalShell extends HTMLElement {
 	// observation starts bounded read-only recovery. A same-pair Refreshing
 	// transition may have settled to Active by the time this serialized read
 	// returns, so both states are safe inputs to the captured-token retry.
-	const result = await this._requestVaillantB503SessionStatus(target);
+	const result = await this._requestVaillantB503SessionStatus(target, token);
 	if (!result.current || result.error) return;
 	const session = this._vaillantB503LiveMonitorSessionFromEnvelope(result.env);
 	if (!session || !session.owned || (session.state !== "Refreshing" && session.state !== "Active")) return;
@@ -6363,7 +7071,7 @@ class PortalShell extends HTMLElement {
   }
 
   _vaillantB503HistoryRows(cacheKey) {
-	const cache = this._vaillantB503HistoryCache;
+	const cache = this._targetHistoryCache;
 	if (cache instanceof Map) return cache.get(cacheKey) || [];
 	// Compatibility with a pre-map in-memory value during a live component
 	// upgrade; no epoch-keyed state is retained going forward.
@@ -6371,8 +7079,8 @@ class PortalShell extends HTMLElement {
   }
 
   _storeVaillantB503HistoryRows(cacheKey, rows) {
-	if (!(this._vaillantB503HistoryCache instanceof Map)) this._vaillantB503HistoryCache = new Map();
-	this._vaillantB503HistoryCache.set(cacheKey, rows);
+	if (!(this._targetHistoryCache instanceof Map)) this._targetHistoryCache = new Map();
+	this._targetHistoryCache.set(cacheKey, rows);
   }
 
   _renderVaillantErrorsHistory(body, rows, failure) {

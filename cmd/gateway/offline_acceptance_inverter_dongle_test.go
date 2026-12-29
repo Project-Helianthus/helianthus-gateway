@@ -547,6 +547,96 @@ func (h inverterDongleHost) await(t *testing.T, label string, want life.Observed
 	}
 }
 
+// A retry in STARTING has no schedule. A later BACKOFF with a higher retry
+// ordinal proves an attempt in the same failure series completed.
+func awaitInverterDongleRetry(ctx context.Context, first life.Status, watch func() (life.Status, <-chan struct{}, error)) (life.Status, error) {
+	for {
+		status, changed, err := watch()
+		if err != nil {
+			return status, err
+		}
+		if status.Epoch != first.Epoch {
+			return status, errors.New("unreachable instance changed epoch")
+		}
+		switch status.ObservedState {
+		case life.ObservedBackoff:
+			if status.NextAttempt > first.NextAttempt && status.Revision > first.Revision {
+				if err := ctx.Err(); err != nil {
+					return status, err
+				}
+				return status, nil
+			}
+		case life.ObservedStarting:
+		default:
+			return status, fmt.Errorf("unreachable instance entered %s", status.ObservedState)
+		}
+		select {
+		case <-ctx.Done():
+			return status, ctx.Err()
+		case <-changed:
+		}
+	}
+}
+
+func TestAwaitInverterDongleRetry(t *testing.T) {
+	first := life.Status{ObservedState: life.ObservedBackoff, Epoch: "offline", Revision: 13, NextAttempt: 1}
+	starting := life.Status{ObservedState: life.ObservedStarting, Epoch: first.Epoch, Revision: 37}
+	retried := starting
+	retried.ObservedState, retried.Revision, retried.NextAttempt = life.ObservedBackoff, 38, 2
+	newEpoch := retried
+	newEpoch.Epoch = "successor"
+	running := starting
+	running.ObservedState = life.ObservedRunning
+	stopped := starting
+	stopped.ObservedState = life.ObservedStopped
+	staleRevision := retried
+	staleRevision.Revision = first.Revision
+	staleAttempt := retried
+	staleAttempt.NextAttempt = first.NextAttempt
+
+	for _, tt := range []struct {
+		name      string
+		snapshots []life.Status
+		wantErr   string
+	}{
+		{"transient start", []life.Status{starting, retried}, ""},
+		{"stalled start", []life.Status{starting}, context.Canceled.Error()},
+		{"stopped retry", []life.Status{stopped, retried}, "unreachable instance entered STOPPED"},
+		{"different epoch", []life.Status{newEpoch, retried}, "unreachable instance changed epoch"},
+		{"spurious running", []life.Status{running, retried}, "unreachable instance entered RUNNING"},
+		{"unchanged revision", []life.Status{staleRevision, retried}, ""},
+		{"unchanged attempt", []life.Status{staleAttempt, retried}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			changed := make(chan struct{})
+			close(changed)
+			snapshots := tt.snapshots
+			got, err := awaitInverterDongleRetry(ctx, first, func() (life.Status, <-chan struct{}, error) {
+				status := snapshots[0]
+				snapshots = snapshots[1:]
+				if len(snapshots) > 0 {
+					return status, changed, nil
+				}
+				if tt.wantErr == context.Canceled.Error() {
+					cancel()
+				}
+				return status, nil, nil
+			})
+			if tt.wantErr != "" {
+				if err == nil || err.Error() != tt.wantErr {
+					t.Fatalf("retry witness = %+v, %v; want %q", got, err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || got != retried {
+				t.Fatalf("retry witness = %+v, %v; want %+v", got, err, retried)
+			}
+		})
+	}
+}
+
 // attributes reads attributes of one node of an instance through /mcp as
 // "value unit qualifier", with the instance scope checked. It reads the named
 // ones, or every one when no name is given. A node that the tree does not serve
@@ -1190,7 +1280,7 @@ func TestComposedInverterDongleLifecycle(t *testing.T) {
 		t.Cleanup(ports[label].unhold)
 	}
 	firstFailure := h.await(t, offline, life.ObservedBackoff)
-	if firstFailure.Reason != life.ReasonRetryScheduled {
+	if firstFailure.Reason != life.ReasonRetryScheduled || firstFailure.NextAttempt < 1 {
 		t.Fatalf("offline instance did not schedule a retry: %+v", firstFailure)
 	}
 	running := h.await(t, target, life.ObservedRunning)
@@ -1274,9 +1364,11 @@ func TestComposedInverterDongleLifecycle(t *testing.T) {
 				}
 			}
 		})
-		status, err := h.bindings.declarations().snapshot(h.bindings.declarations().refs[h.scenario.InstanceIDs[offline]])
-		if err != nil || status.ObservedState == life.ObservedRunning || status.Epoch != firstFailure.Epoch ||
-			status.NextAttempt <= firstFailure.NextAttempt || status.Revision <= firstFailure.Revision {
+		ref := h.bindings.declarations().refs[h.scenario.InstanceIDs[offline]]
+		status, err := awaitInverterDongleRetry(h.ctx, firstFailure, func() (life.Status, <-chan struct{}, error) {
+			return h.bindings.host.site.Watch(ref)
+		})
+		if err != nil {
 			t.Fatalf("no further bounded start of the unreachable instance: %+v after %+v, %v", status, firstFailure, err)
 		}
 		// Each instance serves its own source and resources.
