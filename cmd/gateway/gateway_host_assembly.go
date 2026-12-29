@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/portalconfig"
@@ -62,6 +65,9 @@ type gatewayHost struct {
 	// configured holds the instances in the order of the configuration.
 	configured   []life.Ref
 	portalLenses map[life.Ref]string
+	// driverHomes names the one driver instance that publishes in a home. A home
+	// that several instances share is not in it.
+	driverHomes map[semreg.AssetID]life.Ref
 }
 
 // transportMetricsSource is a driver factory that renders the transport event
@@ -235,16 +241,139 @@ var gatewayTrustedHost struct {
 	statements        []runtime.OperatorIdentityStatement
 	observationGrants []runtime.ObservationGrant
 	grantError        error
+	homeGrants        []operatorHomeGrant
+	homeGrantError    error
 }
 
 func bindGatewayTrustedHost(root string) {
 	statements := loadGatewayTrustedJoins(root)
 	grants, err := portalconfig.LoadTrustedObservationGrants(root)
+	homes, homesErr := loadOperatorHomeGrants(root)
 	gatewayTrustedHost.mu.Lock()
 	defer gatewayTrustedHost.mu.Unlock()
 	gatewayTrustedHost.statements = statements
 	gatewayTrustedHost.observationGrants = gatewayObservationGrants(grants)
 	gatewayTrustedHost.grantError = err
+	gatewayTrustedHost.homeGrants, gatewayTrustedHost.homeGrantError = homes, homesErr
+}
+
+// operatorHomeGrantsFile, in the Portal configuration root, names the driver
+// homes in which the installation lets the configuration provider publish. Only
+// the local installation operator supplies it. Without it no driver home is
+// granted.
+const operatorHomeGrantsFile = "publication_grants.json"
+
+// operatorHomeGrant opens the home of one configured driver instance to the
+// configured relations.
+type operatorHomeGrant struct {
+	owner life.Ref
+	home  semreg.AssetID
+}
+
+func loadOperatorHomeGrants(root string) ([]operatorHomeGrant, error) {
+	if root == "" {
+		return nil, nil
+	}
+	file, err := os.OpenFile(filepath.Join(root, operatorHomeGrantsFile), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s cannot be opened", operatorHomeGrantsFile)
+	}
+	defer func() { _ = file.Close() }()
+	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", operatorHomeGrantsFile)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, portalconfig.MaxBytes+1))
+	if err != nil || len(data) > portalconfig.MaxBytes {
+		return nil, fmt.Errorf("%s cannot be read", operatorHomeGrantsFile)
+	}
+	grants, err := decodeOperatorHomeGrants(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", operatorHomeGrantsFile, err)
+	}
+	return grants, nil
+}
+
+// decodeOperatorHomeGrants reads an array of objects that hold exactly the
+// strings driver, instance and home, each once.
+func decodeOperatorHomeGrants(data []byte) ([]operatorHomeGrant, error) {
+	invalid := errors.New("not an array of driver, instance and home")
+	if !utf8.Valid(data) {
+		return nil, invalid
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	next := func(want json.Token) bool {
+		token, err := decoder.Token()
+		return err == nil && token == want
+	}
+	if !next(json.Delim('[')) {
+		return nil, invalid
+	}
+	var grants []operatorHomeGrant
+	for decoder.More() {
+		if !next(json.Delim('{')) {
+			return nil, invalid
+		}
+		fields := map[string]string{}
+		for decoder.More() {
+			name, nameErr := decoder.Token()
+			value, valueErr := decoder.Token()
+			key, _ := name.(string)
+			text, ok := value.(string)
+			if _, repeated := fields[key]; nameErr != nil || valueErr != nil || !ok || text == "" || repeated ||
+				!slices.Contains([]string{"driver", "instance", "home"}, key) {
+				return nil, invalid
+			}
+			fields[key] = text
+		}
+		if !next(json.Delim('}')) || len(fields) != 3 {
+			return nil, invalid
+		}
+		grants = append(grants, operatorHomeGrant{
+			owner: life.Ref{Driver: driver.DriverKind(fields["driver"]), Instance: driver.InstanceKey(fields["instance"])},
+			home:  semreg.AssetID(fields["home"]),
+		})
+	}
+	if !next(json.Delim(']')) {
+		return nil, invalid
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return nil, invalid
+	}
+	return grants, nil
+}
+
+// instanceHomes names the configured instances that publish in each home.
+func instanceHomes(instances []gatewayHostInstance) map[semreg.AssetID][]life.Ref {
+	assets, homes := configuredInstanceAssets(instances), map[semreg.AssetID][]life.Ref{}
+	for _, instance := range instances {
+		ref := hostInstanceRef(instance)
+		if home := assets.of(ref); !slices.Contains(homes[home], ref) {
+			homes[home] = append(homes[home], ref)
+		}
+	}
+	return homes
+}
+
+// trustedOperatorHomes returns the driver homes that the installation granted to
+// the configuration provider. Each grant has to name a configured instance and
+// the home which that instance alone publishes in.
+func trustedOperatorHomes(homes map[semreg.AssetID][]life.Ref) ([]semreg.AssetID, error) {
+	gatewayTrustedHost.mu.Lock()
+	defer gatewayTrustedHost.mu.Unlock()
+	if gatewayTrustedHost.homeGrantError != nil {
+		return nil, gatewayTrustedHost.homeGrantError
+	}
+	var trusted []semreg.AssetID
+	for _, grant := range gatewayTrustedHost.homeGrants {
+		if grant.home == installationHome || !slices.Equal(homes[grant.home], []life.Ref{grant.owner}) || slices.Contains(trusted, grant.home) {
+			return nil, fmt.Errorf("%s: %s is not the only publisher of %s, or the home is named twice", operatorHomeGrantsFile, grant.owner, grant.home)
+		}
+		trusted = append(trusted, grant.home)
+	}
+	return trusted, nil
 }
 
 func loadGatewayTrustedJoins(root string) []runtime.OperatorIdentityStatement {
@@ -265,6 +394,7 @@ func clearGatewayTrustedHost() {
 	gatewayTrustedHost.statements = nil
 	gatewayTrustedHost.observationGrants = nil
 	gatewayTrustedHost.grantError = nil
+	gatewayTrustedHost.homeGrants, gatewayTrustedHost.homeGrantError = nil, nil
 	gatewayTrustedHost.mu.Unlock()
 }
 
@@ -328,7 +458,8 @@ func openGatewayHost(ctx context.Context, statePath string, instances []gatewayH
 
 // hostPublicationGrants gives the heating source and its subject source the home
 // of the heating instance, and the configuration provider the homes the hub has
-// admitted it to. Every other source and home stays refused.
+// admitted it to and the driver homes the installation granted it. Every other
+// source and home stays refused.
 func hostPublicationGrants(heating semreg.SourceID, instances []gatewayHostInstance, operatorHomes []semreg.AssetID) []host.HostPublicationGrant {
 	var grants []host.HostPublicationGrant
 	if heating != "" && slices.ContainsFunc(instances, func(instance gatewayHostInstance) bool { return hostInstanceRef(instance) == heatingRef }) {
@@ -554,6 +685,7 @@ func openGatewayHostWithRestore(ctx context.Context, statePath string, instances
 		site:         site,
 		stateDir:     cfg.StateDir,
 		portalLenses: make(map[life.Ref]string),
+		driverHomes:  soleDriverHomes(instances, site.Runtime().Plan().Instances),
 		recovered: func(ctx context.Context) ([]host.HostPublicationGrant, error) {
 			return recoveredHostPublications(ctx, cfg, factories)
 		},
@@ -590,6 +722,28 @@ func openGatewayHostWithRestore(ctx context.Context, statePath string, instances
 		}
 	}
 	return opened, nil
+}
+
+// soleDriverHomes keeps the homes in which one instance publishes, of those that
+// are configured and those that the factories planned.
+func soleDriverHomes(instances []gatewayHostInstance, planned []life.PlannedInstance) map[semreg.AssetID]life.Ref {
+	homes := instanceHomes(instances)
+	for _, instance := range planned {
+		home := instance.Asset
+		if home == "" {
+			home = gatewayInstanceAsset(instance.Ref.Driver, instance.Ref.Instance)
+		}
+		if !slices.Contains(homes[home], instance.Ref) {
+			homes[home] = append(homes[home], instance.Ref)
+		}
+	}
+	sole := map[semreg.AssetID]life.Ref{}
+	for home, refs := range homes {
+		if len(refs) == 1 {
+			sole[home] = refs[0]
+		}
+	}
+	return sole
 }
 
 func (opened *gatewayHost) Start(ctx context.Context) error {
