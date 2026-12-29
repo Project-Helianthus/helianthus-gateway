@@ -759,9 +759,90 @@ func TestPortalContextSelectsResources(t *testing.T) {
 			"resource.evse": true, "resource.connector": false, "resource.unknown": false, // a kind of the catalog
 			"evse": true, "connector": false, "service.evse": false, "": false, // the slot of the service
 		} {
-			if got := portalContextSelects(catalog, resourceContext, service, entry); got != want {
+			if got := portalContextSelects(catalog, semreg.Snapshot{}, resourceContext, service, entry); got != want {
 				t.Errorf("context %q selects %s: %t, want %t", resourceContext, id, got, want)
 			}
+		}
+	}
+}
+
+// The identifier of a resource stands before a kind and a slot of the same name.
+func TestPortalContextIdentifierStandsFirst(t *testing.T) {
+	catalog, err := graph.Embedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := contributionv1.DefinitionRef{ID: "evse.service.evse"}
+	for _, id := range []semreg.ResourceID{"evse", "resource.evse"} {
+		// A withdrawn resource keeps its identifier.
+		snapshot := semreg.Snapshot{Resources: []semreg.Resource{{ResourceID: id, Kind: "resource.evse", State: semreg.ResourceWithdrawn}, {ResourceID: "sibling", Kind: "resource.evse"}}}
+		for resource, want := range map[semreg.ResourceID]bool{id: true, "sibling": false} {
+			if got := portalContextSelects(catalog, snapshot, string(id), service, graph.ResourceEntry{ResourceID: resource, Kind: "resource.evse"}); got != want {
+				t.Errorf("context %q selects %s: %t, want %t", id, resource, got, want)
+			}
+		}
+	}
+	// The served rows: the group names one charger by the word of its service, or
+	// by the name of its kind. The other charger is neither a row nor an omission.
+	for _, id := range []string{"evse", "resource.evse"} {
+		page := driverEVSEPage(t)
+		page.Groups = slices.Clone(page.Groups)
+		page.Groups[0].ResourceContext = id
+		charger := func(id string, served bool) portalComponent {
+			part := portalComponent{id: id, kind: "resource.evse"}
+			if served {
+				part.field, part.dimension, part.reading = page.Fields[0], "evse.dimension.evse", "16"
+			}
+			return part
+		}
+		_, source, _ := portalScriptedCatalog(t, portalScriptedPage{"north", "", page, &portalComponents{parts: []portalComponent{
+			charger(id, true), charger("resource:evse:other", true), charger("resource:evse:silent", false)}}})
+		rows, _, omissions, err := source.CaptureDiagnostics(time.Now)
+		if err != nil || len(omissions) != 0 || !slices.Equal(portalRowIDs(rows), []string{id}) {
+			t.Fatalf("context %s: rows = %q, omissions = %+v, %v", id, portalRowIDs(rows), omissions, err)
+		}
+	}
+}
+
+// One fact of more zones than a report has source keys for one item. Each row
+// has a report of its own zone, so every zone has its row and its reading.
+func TestPortalRowsOfMoreZonesThanOneReportHolds(t *testing.T) {
+	pack := registryPack("helianthus.pack.thermal")
+	page := driverEVSEPage(t)
+	page.ManifestID, page.Requires.Packs = "portal.zones", []contributionv1.PackRef{pack}
+	page.Groups, page.Fields, page.Views = slices.Clone(page.Groups), slices.Clone(page.Fields), []contributionv1.View{}
+	page.Groups[0].ResourceContext = "resource.zone"
+	field := &page.Fields[0]
+	for ref, id := range map[*contributionv1.DefinitionRef]string{&field.Ref: "thermal.measurement.air_temperature", &field.ServiceRef: "thermal.service.zone",
+		&field.CapabilityRef: "thermal.capability.read.zone", &field.UnitRef: "unit.kelvin"} {
+		*ref = contributionv1.DefinitionRef{Pack: pack, ID: id, Version: pack.Version}
+	}
+	components := &portalComponents{}
+	want := map[string]string{}
+	for i := range 33 {
+		// A coefficient has no trailing zero.
+		id, reading := fmt.Sprintf("resource:zone:%02d", i), fmt.Sprint(281+i+i/9)
+		components.parts = append(components.parts, portalComponent{id: id, kind: "resource.zone", field: *field, dimension: "thermal.dimension.zone", reading: reading})
+		want[id] = reading
+	}
+	bindings, source, mux := portalScriptedCatalog(t, portalScriptedPage{"zones", "", page, components})
+	captured, err := bindings.hostTree().SemanticInput(driver.Filter{}).Capture(context.Background(), driver.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A report of the whole asset is refused for its number of source keys.
+	at := slices.IndexFunc(captured.Snapshots, func(snapshot semreg.Snapshot) bool { return snapshot.AssetID == managedInstanceAsset("zones") })
+	var refused *semreg.Error
+	if _, err := hostSemanticCurrentAt(captured.Snapshots[at], pack, time.Now()); !errors.As(err, &refused) || refused.ID != semreg.BoundsExceeded {
+		t.Fatalf("the report of the whole asset: %v", err)
+	}
+	rows := portalReadServedFixture(t, mux).Resources
+	if _, _, omissions, err := source.CaptureDiagnostics(time.Now); err != nil || len(omissions) != 0 || len(rows) != len(want) {
+		t.Fatalf("%d rows, want %d; omissions = %+v, %v", len(rows), len(want), omissions, err)
+	}
+	for _, row := range rows {
+		if value, _ := (&portalResourceHost{t: t}).rowValue(row, "thermal.measurement.air_temperature"); value != want[row.ID] {
+			t.Errorf("%s shows %s, want %s", row.ID, value, want[row.ID])
 		}
 	}
 }

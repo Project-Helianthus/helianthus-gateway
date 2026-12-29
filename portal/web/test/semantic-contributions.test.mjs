@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
+import { servedCatalog } from "./graph-fixture.mjs";
 
 const source = await readFile(new URL("../src/app.js", import.meta.url), "utf8");
 const digest = (text) => createHash("sha256").update(text).digest("hex");
@@ -38,8 +39,8 @@ function fixture(count = 6) {
 function harness() {
   const document = { activeElement: null };
   const node = () => ({ innerHTML: "", textContent: "", attributes: {}, handlers: {}, setAttribute(k, v) { this.attributes[k] = v; }, addEventListener(k, f) { this.handlers[k] = f; }, focus() { document.activeElement = this; } });
-  const list = node(), notice = node(), button = node(), search = node();
-  const elements = new Map([["semantic-list", list], ["semantic-notice", notice], ["semantic-refresh", button], ["search-input", search]]);
+  const list = node(), notice = node(), button = node(), search = node(), previous = node(), next = node();
+  const elements = new Map([["semantic-list", list], ["semantic-notice", notice], ["semantic-refresh", button], ["semantic-previous", previous], ["semantic-next", next], ["search-input", search]]);
   const requests = [], queue = [], deadlines = [];
   const sandbox = { HTMLElement: class {}, document, customElements: { define() {} }, console, AbortController, TextEncoder, setTimeout(callback, delay) { deadlines.push(callback); return setTimeout(callback, delay); }, clearTimeout, fetch: async (url, init) => {
     requests.push({ url, body: JSON.parse(init.body), signal: init.signal });
@@ -58,7 +59,7 @@ function harness() {
   shell._portalRead = { snapshot_operation: "semantic_snapshot", unavailable_operations: [] };
   shell.bindEvents();
   const respond = (data) => queue.push({ ok: true, json: async () => ({ data }) });
-  return { shell, list, notice, button, search, document, requests, queue, renderCards: sandbox.renderCards, query: sandbox.readQuery, deadline: () => deadlines.at(-1)(),
+  return { shell, list, notice, button, previous, next, respond, search, document, requests, queue, renderCards: sandbox.renderCards, query: sandbox.readQuery, deadline: () => deadlines.at(-1)(),
     pair(f = fixture()) { respond({ portalCatalogV1: f.catalog }); respond({ semantic_snapshot: { assets: f.assets } }); },
     refresh: () => shell.loadSemanticPreview(list),
   };
@@ -80,9 +81,8 @@ test("M23 sixth contribution renders through production preview with the same pa
 
 // pairOfInverters gives two resources of one asset their own reading, as a
 // SunSpec endpoint with two units does.
-function pairOfInverters(readings = ["12345", "43215"]) {
+function pairOfInverters(readings = ["12345", "43215"], ids = ["resource:inverter:first", "resource:inverter:second"]) {
   const f = fixture(1), [asset] = f.assets, [resource] = f.catalog.resources, [fact] = asset.snapshot.facts;
-  const ids = ["resource:inverter:first", "resource:inverter:second"];
   const resources = ids.map((resource_id) => ({ resource_id, kind: "resource.inverter", state: "current", anchor: {} }));
   const facts = ids.map((text, at) => {
     const own = clone(fact), key = { ...clone(fact.key), dimensions: [{ id: "fixture.dimension.inverter", value: { kind: "text", text } }] };
@@ -153,6 +153,96 @@ test("a group that names one resource stays off its sibling beside a group for t
   for (const [at, groups] of [[0, ["kind"]], [1, ["kind", "second"]]]) {
     assert.deepEqual([...cardOf(h.list.innerHTML, f.ids[at]).matchAll(/Readings of ([a-z]+)/g)].map(([, id]) => id), groups);
   }
+});
+
+// groupPage gives the page of a fixture one group with a field and a view for
+// each entry of id, resource context and lens.
+function groupPage(f, groups) {
+  const [descriptor] = f.catalog.descriptors, [field] = descriptor.fields, [view] = descriptor.views;
+  Object.assign(descriptor, { groups: [], fields: [], views: [] });
+  for (const [order, [id, resource_context, lens = view.lens]] of groups.entries()) {
+    descriptor.groups.push({ id, order, resource_context, label: { default: id } });
+    descriptor.fields.push({ ...clone(field), id: `power-${id}`, group: id });
+    descriptor.views.push({ ...clone(view), id: `view-${id}`, group: id, lens, label: { default: `Readings of ${id}` }, field_ids: [`power-${id}`] });
+  }
+}
+const groupsOf = (html, id) => [...cardOf(html, id).matchAll(/Readings of ([a-z]+)/g)].map(([, group]) => group);
+
+// The first resource has the word of the service, or the name of the kind, as
+// its identifier.
+for (const id of ["service", "resource.inverter"]) test(`a group that names the resource ${id} stays off its sibling`, async () => {
+  const h = harness(), f = pairOfInverters(undefined, [id, "resource:other"]);
+  groupPage(f, [["named", id], ["own", "resource:other"]]);
+  h.pair(f); assert.equal(await h.refresh(), true);
+  assert.deepEqual(f.ids.map((resource) => groupsOf(h.list.innerHTML, `— ${resource}<`)), [["named"], ["own"]]);
+});
+
+// Two groups with one context name two lenses. The lens reads of the fixture hold
+// both inverters in the first lens and only the second inverter in the other.
+function lensPair() {
+  const h = harness(), f = pairOfInverters(), cut = `sha256:${digest("cut")}`, elements = servedCatalog();
+  f.catalog.resources.forEach((resource) => { resource.source.revision = cut; });
+  groupPage(f, [["flow", "service", "lens.energy_flow"], ["electrical", "service", "lens.electrical"]]);
+  const page = (lens, ids, more) => ({ semantic_lens: JSON.stringify({ catalog: elements.digest, lens, entry: { kind: "lens_roots", lens },
+    cut: { cut_id: cut, completeness: "complete", members: [{ asset_id: f.assets[0].asset_id, snapshot_id: f.assets[0].snapshot.snapshot_id }] },
+    resources: ids.map((resource_id) => ({ asset_id: f.assets[0].asset_id, depth: 0, resource: { resource_id } })), ...more }) });
+  const catalog = () => h.respond({ semantic_element_catalog: JSON.stringify(elements) });
+  const read = () => {
+    h.pair(f); catalog();
+    h.respond(page("lens.energy_flow", [f.ids[0]], { next_page: "pt1.second" })); h.respond(page("lens.energy_flow", [f.ids[1]]));
+    h.respond(page("lens.electrical", [f.ids[1]]));
+  };
+  return { h, f, cut, page, catalog, read };
+}
+
+test("a group whose lens excludes the resource shows nothing on the overview", async () => {
+  const { h, f, cut, read } = lensPair();
+  read(); assert.equal(await h.refresh(), true);
+  assert.deepEqual(f.ids.map((id) => groupsOf(h.list.innerHTML, id)), [["flow"], ["flow", "electrical"]]);
+  assert.equal((cardOf(h.list.innerHTML, f.ids[0]).match(/Power: 12345e-1/g) || []).length, 1);
+  // The members are those of the host: at the cut of the rows, from the roots
+  // outwards, to the depth that the lens declares.
+  const query = (lens, depth, more = "") => `query PortalGraph { semantic_lens(lens:"${lens}",entry:{kind:"lens_roots",lens:"${lens}"},direction:"outgoing",depth:${depth},page_size:4096,cut_id:"${cut}"${more}) }`;
+  assert.deepEqual(h.requests.slice(3).map((request) => request.body.query), [query("lens.energy_flow", 16), query("lens.energy_flow", 16, ',page_token:"pt1.second"'), query("lens.electrical", 0)]);
+});
+
+test("the overview reads again when the cut of the rows is gone, and then leaves out the groups of an unread lens", async () => {
+  const { h, f, page, catalog, read } = lensPair();
+  h.pair(f); catalog(); h.queue.push({ ok: true, json: async () => ({ errors: [{ message: "cut is not retained" }] }) });
+  read(); assert.equal(await h.refresh(), true);
+  assert.deepEqual(f.ids.map((id) => groupsOf(h.list.innerHTML, id)), [["flow"], ["flow", "electrical"]]);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    h.pair(f); catalog(); h.respond(page("lens.energy_flow", f.ids)); h.queue.push({ ok: false, json: async () => ({}) });
+  }
+  assert.equal(await h.refresh(), true);
+  assert.deepEqual(f.ids.map((id) => groupsOf(h.list.innerHTML, id)), [["flow"], ["flow"]]);
+});
+
+test("the overview shows every inverter of an endpoint with 32 units in parts", async () => {
+  const readings = Array.from({ length: 32 }, (_, at) => String(1001 + at * 10));
+  const h = harness(), f = pairOfInverters(readings, readings.map((_, at) => `resource:inverter:${String(at).padStart(2, "0")}`));
+  const shown = () => [...h.list.innerHTML.matchAll(/— (resource:inverter:\d+)<[\s\S]*?Power: (\d+)e-1/g)].map(([, id, reading]) => [id, reading]);
+  const rows = f.ids.map((id, at) => [id, readings[at]]);
+  h.pair(f); assert.equal(await h.refresh(), true);
+  assert.deepEqual(shown(), rows.slice(0, 16));
+  assert.match(h.notice.textContent, /Contributions 1-16 of 32\./);
+  assert.deepEqual([h.previous.hidden, h.previous.disabled, h.next.hidden, h.next.disabled], [false, true, false, false]);
+  const press = async (button) => { button.focus(); h.pair(f); button.handlers.click(); await new Promise(setImmediate); };
+  await press(h.next);
+  assert.deepEqual(shown(), rows.slice(16));
+  assert.match(h.notice.textContent, /Contributions 17-32 of 32\./);
+  assert.deepEqual([h.previous.disabled, h.next.disabled], [false, true]);
+  assert.equal(h.document.activeElement, h.button);
+  // A refresh stays on its part, and a failed one keeps the part and its cards.
+  h.pair(f); assert.equal(await h.refresh(), true); assert.deepEqual(shown(), rows.slice(16));
+  h.queue.push(new Error("synthetic failure"));
+  h.previous.handlers.click(); await new Promise(setImmediate);
+  assert.match(h.notice.textContent, /historical last valid/); assert.deepEqual(shown(), rows.slice(16));
+  await press(h.previous); assert.deepEqual(shown(), rows.slice(0, 16));
+  // Fewer devices need no controls.
+  await press(h.next); const few = pairOfInverters(); h.pair(few); assert.equal(await h.refresh(), true);
+  assert.equal((h.list.innerHTML.match(/class="portal-catalog-resource"/g) || []).length, 2);
+  assert.deepEqual([h.previous.hidden, h.next.hidden], [true, true]);
 });
 
 test("two rows of one page with different kinds and services do not share a fact on the overview", async () => {

@@ -29,17 +29,12 @@ type gatewayPortalCut struct {
 	members     map[string][]catalogv1.LensMember
 	catalog     *graph.Catalog
 	attribution portalAttribution
-	evaluated   map[portalEvaluatedPack]portalEvaluation
-}
-
-type portalEvaluatedPack struct {
-	asset semreg.AssetID
-	pack  contributionv1.PackRef
+	evaluated   map[semreg.AssetID]portalEvaluation
 }
 
 type portalEvaluation struct {
-	current hostSemanticCurrent
-	err     error
+	view semreg.EvaluationView
+	err  error
 }
 
 // readGatewayPortalCut reads the resource identities, the values and the lens
@@ -67,7 +62,7 @@ func readGatewayPortalCut(ctx context.Context, graphTree *tree.Tree, contributio
 		snapshots: make(map[semreg.AssetID]semreg.Snapshot, len(captured.Snapshots)),
 		members:   gatewayPortalLensMembers(ctx, input, captured.Ref, accepted, contributions.index.catalog.Lenses()),
 		catalog:   contributions.index.catalog, attribution: attribution,
-		evaluated: map[portalEvaluatedPack]portalEvaluation{},
+		evaluated: map[semreg.AssetID]portalEvaluation{},
 	}
 	for _, snapshot := range captured.Snapshots {
 		cut.snapshots[snapshot.AssetID] = snapshot
@@ -131,7 +126,7 @@ func (c *gatewayPortalCut) pageRows(ctx context.Context, panel driverPanel, asse
 	if !snapshotPublishes(snapshot, pack) {
 		return nil
 	}
-	evaluated := c.evaluate(snapshot, pack)
+	evaluated := c.evaluate(snapshot)
 	if evaluated.err != nil {
 		log.Printf("portal catalog: asset %q not evaluated: %s", asset, evaluated.err)
 		out.drop(page, asset, portalResourceContext(page), portalDropEvaluationFailed)
@@ -154,7 +149,7 @@ func (c *gatewayPortalCut) pageRows(ctx context.Context, panel driverPanel, asse
 		if len(contexts) == 0 {
 			// A kind asks for each of its resources, so a sibling with the service
 			// does not answer for this one.
-			if c.pageAsksKind(page, entry) && instanceIdentifies(snapshot, panel.instance.epoch, entry.ResourceID) {
+			if c.pageAsksKind(page, snapshot, entry) && instanceIdentifies(snapshot, panel.instance.epoch, entry.ResourceID) {
 				out.drop(page, asset, string(entry.ResourceID), portalDropCapabilityUnbound)
 				offered[string(entry.ResourceID)] = true
 			}
@@ -171,7 +166,7 @@ func (c *gatewayPortalCut) pageRows(ctx context.Context, panel driverPanel, asse
 	}
 	var rows []portalPanelRow
 	for _, resource := range bound {
-		source, reason := c.pageSource(ctx, pack, resource.entry, named, evaluated.current, resource.row.Source)
+		source, reason := c.pageSource(ctx, pack, resource.entry, named, snapshot, evaluated.view, resource.row.Source)
 		if reason != "" {
 			out.drop(page, asset, string(resource.entry.ResourceID), reason)
 			continue
@@ -200,7 +195,7 @@ func (c *gatewayPortalCut) pageRow(panel driverPanel, snapshot semreg.Snapshot, 
 	var service, capability contributionv1.DefinitionRef
 	for _, group := range page.Groups {
 		groupService, groupCapability, ok := portalGroupRefs(page, group.ID)
-		if !ok || !portalContextSelects(c.catalog, group.ResourceContext, groupService, entry) {
+		if !ok || !portalContextSelects(c.catalog, snapshot, group.ResourceContext, groupService, entry) {
 			continue
 		}
 		// An asset can hold the same service on other resources and from other
@@ -245,8 +240,8 @@ func (c *gatewayPortalCut) pageRow(panel driverPanel, snapshot semreg.Snapshot, 
 
 // pageAsksKind reports that a group of the page asks for the resource kind of
 // the entry.
-func (c *gatewayPortalCut) pageAsksKind(page contributionv1.Manifest, entry graph.ResourceEntry) bool {
-	if _, known := c.catalog.ResourceKindMembership(entry.Kind); !known {
+func (c *gatewayPortalCut) pageAsksKind(page contributionv1.Manifest, snapshot semreg.Snapshot, entry graph.ResourceEntry) bool {
+	if _, known := c.catalog.ResourceKindMembership(entry.Kind); !known || portalIdentifiesResource(snapshot, string(entry.Kind)) {
 		return false
 	}
 	return slices.ContainsFunc(page.Groups, func(group contributionv1.Group) bool {
@@ -298,25 +293,30 @@ func (c *gatewayPortalCut) groupInLens(page contributionv1.Manifest, group strin
 	return !named
 }
 
-func (c *gatewayPortalCut) evaluate(snapshot semreg.Snapshot, pack contributionv1.PackRef) portalEvaluation {
-	key := portalEvaluatedPack{snapshot.AssetID, pack}
-	evaluated, ok := c.evaluated[key]
+// evaluate gives the evaluation of the asset. It makes no report: a report of
+// the whole asset can exceed the source keys that SemReg allows for one item,
+// although the report of each row does not.
+func (c *gatewayPortalCut) evaluate(snapshot semreg.Snapshot) portalEvaluation {
+	evaluated, ok := c.evaluated[snapshot.AssetID]
 	if !ok {
-		evaluated.current, evaluated.err = hostSemanticCurrentAt(snapshot, pack, c.at)
-		c.evaluated[key] = evaluated
+		var at semreg.EvaluationContext
+		if at, evaluated.err = hostEvaluationContext(snapshot, c.at); evaluated.err == nil {
+			evaluated.view, evaluated.err = semreg.EvaluateSnapshot(snapshot, at)
+		}
+		c.evaluated[snapshot.AssetID] = evaluated
 	}
 	return evaluated
 }
 
 // pageSource completes the source of a row with the snapshot of its asset, the
 // evaluation of that snapshot and the report of the row itself.
-func (c *gatewayPortalCut) pageSource(ctx context.Context, pack contributionv1.PackRef, entry graph.ResourceEntry, named map[semreg.ResourceID]bool, current hostSemanticCurrent, binding catalogv1.Source) (catalogv1.Source, string) {
-	report, err := c.rowReport(ctx, pack, entry, named, current)
+func (c *gatewayPortalCut) pageSource(ctx context.Context, pack contributionv1.PackRef, entry graph.ResourceEntry, named map[semreg.ResourceID]bool, snapshot semreg.Snapshot, evaluation semreg.EvaluationView, binding catalogv1.Source) (catalogv1.Source, string) {
+	report, err := c.rowReport(ctx, pack, entry, named, snapshot)
 	if err != nil {
 		log.Printf("portal catalog: resource %q of asset %q not reported: %s", entry.ResourceID, entry.AssetID, err)
 		return catalogv1.Source{}, portalDropSourceIncomplete
 	}
-	source := portalSourceEnvelope(current.Snapshot, current.Evaluation, current.Selections, report)
+	source := portalSourceEnvelope(snapshot, evaluation, []semreg.Selection{}, report)
 	if source.SnapshotID == "" {
 		return catalogv1.Source{}, portalDropSourceIncomplete
 	}
@@ -332,14 +332,14 @@ func (c *gatewayPortalCut) pageSource(ctx context.Context, pack contributionv1.P
 // other resources of the same kind or other rows of the page, which named holds.
 // Then it leaves out the facts of those and of what is connected to them alone,
 // and the lens is entered at the resource of the row if it holds a fact there.
-func (c *gatewayPortalCut) rowReport(ctx context.Context, pack contributionv1.PackRef, entry graph.ResourceEntry, named map[semreg.ResourceID]bool, current hostSemanticCurrent) (projection.ProjectionReport, error) {
+func (c *gatewayPortalCut) rowReport(ctx context.Context, pack contributionv1.PackRef, entry graph.ResourceEntry, named map[semreg.ResourceID]bool, snapshot semreg.Snapshot) (projection.ProjectionReport, error) {
 	siblings := map[semreg.ResourceID]bool{}
 	for _, other := range c.entries {
 		if other.AssetID == entry.AssetID && other.ResourceID != entry.ResourceID && (other.Kind == entry.Kind || named[other.ResourceID]) {
 			siblings[other.ResourceID] = true
 		}
 	}
-	snapshot, own := current.Snapshot, current.Snapshot
+	own := snapshot
 	if len(siblings) != 0 {
 		row := map[semreg.ResourceID]bool{entry.ResourceID: true}
 		mine, theirs := portalConnected(snapshot, row, siblings), portalConnected(snapshot, siblings, row)
@@ -361,7 +361,11 @@ func (c *gatewayPortalCut) rowReport(ctx context.Context, pack contributionv1.Pa
 	for _, disposition := range dispositions {
 		requested = append(requested, projection.RequestedItem{Kind: disposition.Kind, ItemID: disposition.ItemID})
 	}
-	return semanticview.ProjectWithLens(snapshot, current.Projection.Manifest, requested, dispositions, lens)
+	// The target is the one of hostFactProjection.
+	return semanticview.ProjectWithLens(snapshot, projection.ProjectionManifest{
+		TargetID: semreg.TargetID("target:gateway-semantic-" + hostPackDomain(pack)), TargetVersion: "1.0.0", KernelVersion: semreg.ContractKernelV1,
+		PackVersions: []semreg.PackRef{semanticPack(pack)}, MappingRevision: "1",
+	}, requested, dispositions, lens)
 }
 
 // namedResources are the resources that the dimensions of a key hold.
@@ -425,16 +429,27 @@ func (c *gatewayPortalCut) subjectDispositions(dispositions []projection.Project
 // context is the identifier of one resource, a resource kind of the catalog, or
 // the presentation slot of the group. A slot is the subject word of the service
 // of the group, such as inverter for pv.service.inverter, and tells nothing about
-// the resource. Any other context is an identifier that this resource does not
-// have, in whatever form the owner writes its identifiers.
-func portalContextSelects(catalog *graph.Catalog, resourceContext string, service contributionv1.DefinitionRef, entry graph.ResourceEntry) bool {
+// the resource. The identifier stands first: a context that a resource of the
+// asset has as its identifier is no kind and no slot, so it admits no sibling.
+// Any other context is an identifier that this resource does not have, in
+// whatever form the owner writes its identifiers.
+func portalContextSelects(catalog *graph.Catalog, snapshot semreg.Snapshot, resourceContext string, service contributionv1.DefinitionRef, entry graph.ResourceEntry) bool {
 	if resourceContext == string(entry.ResourceID) {
 		return true
+	}
+	if portalIdentifiesResource(snapshot, resourceContext) {
+		return false
 	}
 	if _, kind := catalog.ResourceKindMembership(semreg.DefinitionID(resourceContext)); kind {
 		return resourceContext == string(entry.Kind)
 	}
 	return resourceContext != "" && resourceContext == service.ID[strings.LastIndex(service.ID, ".")+1:]
+}
+
+// portalIdentifiesResource reports that a resource of the asset, in any state,
+// has the context as its identifier.
+func portalIdentifiesResource(snapshot semreg.Snapshot, resourceContext string) bool {
+	return slices.ContainsFunc(snapshot.Resources, func(resource semreg.Resource) bool { return string(resource.ResourceID) == resourceContext })
 }
 
 // portalGroupRefs selects the service and the capability of a group. Its first

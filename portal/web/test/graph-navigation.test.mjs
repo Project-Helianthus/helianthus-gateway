@@ -27,6 +27,28 @@ test("catalog lists installation, lens and plane navigation and renders lens res
   assert.match(out.text, /Partial.*Resource tree resource:extra resource:site.*Capability tree resource:extra fixture.capability.*current/);
 });
 
+test("a lens view shows the contributions of 33 resources in parts", () => {
+  const { context, node } = graphHarness("../src/app.js", { TextEncoder });
+  const portal = servedContribution(), [row] = portal.resources, asset = row.source.asset_id;
+  const ids = Array.from({ length: 33 }, (_, at) => `resource:charger:${String(at).padStart(2, "0")}`);
+  portal.resources = ids.map((resource_id) => ({ ...row, resource_id }));
+  const result = { lens: "lens.energy_flow", cut: { members: [{ asset_id: asset, snapshot_id: row.source.snapshot_id }] }, relations: [], services: [], capabilities: [], facts: [],
+    resources: ids.map((resource_id) => ({ asset_id: asset, depth: 0, resource: { resource_id } })) };
+  const out = node();
+  context.renderPortalGraphView(out, servedCatalog(), result, "lens", "lens.energy_flow", portal, () => {});
+  const [range, cards, previous, next] = out.children[0].children.slice(-4);
+  const shown = () => [...cards.innerHTML.matchAll(/— (resource:charger:\d+)</g)].map(([, id]) => id);
+  const parts = [[0, 16], [16, 32], [32, 33]];
+  for (const [at, [from, to]] of parts.entries()) {
+    if (at) next.click();
+    assert.deepEqual(shown(), ids.slice(from, to));
+    assert.equal(range.textContent, `Contributions ${from + 1}-${to} of 33.`);
+    assert.deepEqual([previous.disabled, next.disabled], [at === 0, at === 2]);
+  }
+  previous.click();
+  assert.deepEqual(shown(), ids.slice(16, 32));
+});
+
 test("installation tree nests only qualified coherent reached resources", () => {
   const { context, node } = graphHarness();
   const out = node();

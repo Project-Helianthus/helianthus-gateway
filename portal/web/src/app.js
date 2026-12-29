@@ -7,6 +7,7 @@ const PORTAL_CATALOG_MAX_QUARANTINES = 64;
 const PORTAL_CATALOG_MAX_TEXT = 512;
 const PORTAL_CATALOG_MAX_NODES = 512;
 const PORTAL_SEMANTIC_MAX_NODES = 512;
+const PORTAL_SEMANTIC_PAGE_CARDS = 16;
 const PORTAL_SEMANTIC_MAX_BYTES = 4 * 1024 * 1024;
 const PORTAL_CATALOG_MAX_EVIDENCE_PAGE_ROWS = 128;
 const PORTAL_CATALOG_MAX_QUALITY_CANDIDATES = 8;
@@ -1296,7 +1297,7 @@ function decodeGraphCatalog(catalog) {
   return {
     digest: catalog.digest,
     planes: catalog.planes.map((plane) => ({ id: plane.ID })),
-    lenses: catalog.lenses.map((lens) => ({ id: lens.ID, max_depth: lens.MaxDepth || PORTAL_GRAPH_MAX_DEPTH, planes: lens.Planes, relations: lens.Relations })),
+    lenses: catalog.lenses.map((lens) => ({ id: lens.ID, max_depth: lens.MaxDepth || PORTAL_GRAPH_MAX_DEPTH, declared_depth: lens.MaxDepth, planes: lens.Planes, relations: lens.Relations })),
     entries: catalog.entries.map((entry) => ({ element_kind: entry.ElementKind, ref: entry.Ref, planes: entry.Planes,
       subject_dimension: entry.Fact?.Subject?.Dimension?.id, value_kind: entry.Fact?.ValueKind,
       subject_kind: entry.Service?.SubjectKind, capability_service: entry.Disposition === "member" ? entry.Capability?.Service : undefined })),
@@ -1705,8 +1706,27 @@ function renderPortalGraphView(container, catalog, result, kind, id, portalCatal
     const members = new Map(result.resources.map((row) => [row.resource.resource_id, row.asset_id]));
     const resources = portalCatalog.resources.filter((resource) => members.get(resource.resource_id) === resource.source.asset_id &&
       result.cut.members.some((member) => member.asset_id === resource.source.asset_id && member.snapshot_id === resource.source.snapshot_id));
+    const range = resources.length > PORTAL_SEMANTIC_PAGE_CARDS ? make(view, "p") : null;
     const cards = make(view, "ul");
-    cards.innerHTML = semanticContributionCards({ ...portalCatalog, resources }, [], result);
+    let part = 0;
+    const show = (page) => {
+      const { at, count, shown, label } = semanticCardPage(resources, page);
+      cards.innerHTML = semanticContributionCards({ ...portalCatalog, resources }, [], result, shown);
+      if (!range) return;
+      part = at;
+      range.textContent = label;
+      previous.disabled = at === 0;
+      following.disabled = at + 1 >= count;
+    };
+    const [previous, following] = range ? [["Previous Contributions", -1], ["Next Contributions", 1]].map(([text, step]) => {
+      const button = make(view, "button", text);
+      button.type = "button";
+      button.addEventListener("click", () => {
+        try { show(part + step); } catch { range.textContent = "These contributions cannot be shown. The last valid ones are unchanged."; }
+      });
+      return button;
+    }) : [];
+    show(0);
   }
   container.replaceChildren(view);
 }
@@ -1715,17 +1735,68 @@ function renderPortalGraphView(container, catalog, result, kind, id, portalCatal
 // their kind. A group that names another resource is not shown on this one. They
 // share its service, so the service alone does not tell them apart.
 function resourceGroups(descriptor, resource) {
-  const own = resource.resource_id;
-  const kind = catalogRecords(resource.source.snapshot?.resources).find((row) => row.resource_id === own)?.kind;
-  const contexts = [own, kind, resource.service_id.split(".").at(-1)];
+  const own = resource.resource_id, resources = catalogRecords(resource.source.snapshot?.resources);
+  const kind = resources.find((row) => row.resource_id === own)?.kind;
+  // The identifier of another resource is no kind and no slot.
+  const contexts = [own, ...[kind, resource.service_id.split(".").at(-1)].filter((context) => !resources.some((row) => row.resource_id === context))];
   const groups = descriptor.groups.filter((group) => contexts.includes(group.resource_context));
   return groups.length ? groups : [...descriptor.groups];
 }
 
+function groupLenses(descriptor, group) {
+  return [...new Set(descriptor.views.filter((view) => view.group === group.id && view.slot === "lens" && view.lens).map((view) => view.lens))].sort();
+}
+
+// The host admits a row when one of its groups admits it, and a group that names
+// lenses admits only their members. The row alone proves the membership when all
+// its groups name the same lenses. This gives the lenses of the other rows.
+function undecidedLenses(catalog, resources) {
+  const descriptors = new Map((catalog.descriptors ?? []).map((descriptor) => [catalogContributionKey(descriptor), descriptor]));
+  const undecided = new Set();
+  for (const resource of resources) {
+    const descriptor = descriptors.get(catalogContributionKey(resource));
+    if (![descriptor?.groups, descriptor?.views].every(Array.isArray)) continue;
+    const lenses = resourceGroups(descriptor, resource).map((group) => groupLenses(descriptor, group));
+    if (new Set(lenses.map(semanticKey)).size > 1) lenses.flat().forEach((lens) => undecided.add(lens));
+  }
+  return undecided;
+}
+
+const lensMemberKey = (asset, resource) => semanticKey([asset, resource]);
+
+// Reads the members of a lens the way the host does for its rows, at the cut of
+// the rows: from the lens roots along the outgoing relations.
+async function readLensMembers(endpoint, catalog, id, cut, signal) {
+  const lens = catalog.lenses.find((row) => row.id === id);
+  if (!lens) throw new Error("unknown catalog lens");
+  const members = new Set(), tokens = new Set();
+  let next;
+  do {
+    const page = await readPortalGraph(endpoint, "semantic_lens", { lens: id, entry: { kind: "lens_roots", lens: id }, direction: "outgoing",
+      depth: lens.declared_depth, page_size: PORTAL_GRAPH_PAGE_SIZE, cut_id: cut, ...(next ? { page_token: next } : {}) }, signal);
+    if (page.cut.cut_id !== cut || page.catalog !== catalog.digest || tokens.has(page.next_page)) throw new Error("inconsistent lens read");
+    for (const row of page.resources) members.add(lensMemberKey(row.asset_id, row.resource.resource_id));
+    next = page.next_page;
+    tokens.add(next);
+  } while (next);
+  return members;
+}
+
+// The cards are shown in parts, so that the node budget of one part does not
+// depend on the number of devices.
+function semanticCardPage(resources, page) {
+  const count = Math.max(1, Math.ceil(resources.length / PORTAL_SEMANTIC_PAGE_CARDS));
+  const at = Math.min(Math.max(0, page), count - 1), start = at * PORTAL_SEMANTIC_PAGE_CARDS;
+  const shown = resources.slice(start, start + PORTAL_SEMANTIC_PAGE_CARDS);
+  return { at, count, shown, label: `Contributions ${start + 1}-${start + shown.length} of ${resources.length}.` };
+}
+
 // The cards of a lens view show each resource with its own source, because the
 // report in a source accounts for that resource. The other cards show the shared
-// read of the assets.
-function semanticContributionCards(catalog, assets, lensResult) {
+// read of the assets. shown are the resources of the page; the other rows of the
+// catalog still count as siblings. lensMembers holds the members of the lenses
+// that were read for the groups.
+function semanticContributionCards(catalog, assets, lensResult, shown = catalog.resources, lensMembers = new Map()) {
   if (!Array.isArray(catalog.descriptors)) throw new Error("invalid descriptors");
   const descriptors = new Map();
   for (const descriptor of catalog.descriptors) {
@@ -1748,7 +1819,7 @@ function semanticContributionCards(catalog, assets, lensResult) {
     nodes += count;
     if (nodes > PORTAL_SEMANTIC_MAX_NODES) throw new Error("semantic render node budget exceeded");
   };
-  for (const resource of catalog.resources) {
+  for (const resource of shown) {
     const descriptor = descriptors.get(catalogContributionKey(resource));
     if (!descriptor) throw new Error("missing admitted descriptor");
     const asset = lensResult ? resource.source : byAsset.get(resource.source.asset_id);
@@ -1763,7 +1834,11 @@ function semanticContributionCards(catalog, assets, lensResult) {
     };
     if (asset.unavailable_reason) addRow(() => `unavailable: ${asset.unavailable_reason}`);
     else {
-      const groups = resourceGroups(descriptor, resource).sort(order);
+      const member = lensMemberKey(resource.source.asset_id, resource.resource_id);
+      const groups = resourceGroups(descriptor, resource).filter((group) => {
+        const lenses = groupLenses(descriptor, group);
+        return !lenses.length || lenses.some((lens) => !lensMembers.has(lens) || lensMembers.get(lens).has(member));
+      }).sort(order);
       const views = groups.flatMap((group) => descriptor.views.filter((view) => view.group === group.id).sort(order));
       for (const view of views) {
         // A view without a lens of its own is shown in the lens of the report.
@@ -2090,6 +2165,10 @@ class PortalShell extends HTMLElement {
     this.querySelector('[data-role="semantic-refresh"]')?.addEventListener("click", () => {
       const list = this.querySelector('[data-role="semantic-list"]');
       if (list) void this.loadSemanticPreview(list);
+    });
+    for (const [role, step] of [["semantic-previous", -1], ["semantic-next", 1]]) this.querySelector(`[data-role="${role}"]`)?.addEventListener("click", () => {
+      const list = this.querySelector('[data-role="semantic-list"]');
+      if (list) void this.loadSemanticPreview(list, undefined, undefined, (this._semanticPage ?? 0) + step);
     });
     const toggle = this.querySelector('[data-role="theme-toggle"]');
     const search = this.querySelector('[data-role="search-input"]');
@@ -3762,7 +3841,19 @@ class PortalShell extends HTMLElement {
     return true;
   }
 
-  async loadSemanticPreview(listEl, lifecycleToken = this.bootstrapLifecycleToken, lifecycleAbort = this.bootstrapLifecycleAbort) {
+  _showSemanticPager(at = this._semanticPage ?? 0, count = this._semanticPageCount ?? 1) {
+    this._semanticPageCount = count;
+    for (const [role, disabled] of [["semantic-previous", at === 0], ["semantic-next", at + 1 >= count]]) {
+      const button = this.querySelector(`[data-role="${role}"]`);
+      if (!button) continue;
+      const focused = document.activeElement === button;
+      button.hidden = count < 2;
+      button.disabled = disabled;
+      if (focused && (button.hidden || disabled)) this.querySelector('[data-role="semantic-refresh"]')?.focus();
+    }
+  }
+
+  async loadSemanticPreview(listEl, lifecycleToken = this.bootstrapLifecycleToken, lifecycleAbort = this.bootstrapLifecycleAbort, page = this._semanticPage ?? 0) {
     const generation = (this._semanticRequestGeneration || 0) + 1;
     this._semanticRequestGeneration = generation;
     const isActive = () => this.isActiveBootstrapLifecycle(lifecycleToken, lifecycleAbort) && this._semanticRequestGeneration === generation;
@@ -3795,7 +3886,8 @@ class PortalShell extends HTMLElement {
         const catalog = (await read(this._portalCatalogEndpoint, { operationName: "PortalCatalogV1", variables: {} }))?.portalCatalogV1;
         if (!isActive()) return false;
         if (!validatePortalCatalog(catalog)) throw new Error("invalid catalog");
-        const ids = [...new Set(catalog.resources.map((resource) => resource.source.asset_id))];
+        const { at, count, shown, label } = semanticCardPage(catalog.resources, page);
+        const ids = [...new Set(shown.map((resource) => resource.source.asset_id))];
         if (ids.length > 32) { conflict = true; throw new Error("asset bound"); }
         const assets = ids.length ? (await read(this._semanticGraphqlEndpoint, { operationName: "PortalSemanticContributions", query: PORTAL_SEMANTIC_QUERY, variables: { asset_ids: ids } }))?.semantic_snapshot?.assets : [];
         if (!isActive()) return false;
@@ -3806,7 +3898,7 @@ class PortalShell extends HTMLElement {
                 asset.snapshot != null || asset.evaluation != null || asset.projection != null || asset.selections.length) throw new Error("invalid unavailable asset");
           } else if (!Array.isArray(asset.snapshot?.facts) || !Array.isArray(asset.evaluation?.facts) || !Array.isArray(asset.projection?.dispositions)) throw new Error("incomplete shared read");
         }
-        const mismatch = catalog.resources.some((resource) => {
+        const mismatch = shown.some((resource) => {
           const asset = assets.find((asset) => asset.asset_id === resource.source.asset_id);
           return !asset.unavailable_reason && !semanticSourceMatches(resource, asset);
         });
@@ -3814,10 +3906,27 @@ class PortalShell extends HTMLElement {
           announce(`Inconsistent semantic source; refreshing.${this._semanticHasValid ? " Showing historical last valid contributions." : ""}`);
           continue;
         }
-        const cards = semanticContributionCards(catalog, assets);
+        const lensMembers = new Map(), undecided = undecidedLenses(catalog, shown);
+        if (undecided.size) {
+          try {
+            const elements = await readPortalGraph(this._semanticGraphqlEndpoint, "semantic_element_catalog", {}, request.controller.signal);
+            for (const lens of undecided) lensMembers.set(lens, await readLensMembers(this._semanticGraphqlEndpoint, elements, lens, shown[0].source.revision, request.controller.signal));
+          } catch (error) {
+            if (!isActive()) return false;
+            if (request.controller.signal.aborted) throw error;
+            // The host may have moved to another cut. Read again, and then leave
+            // out the groups of a lens that cannot be read, as the host does.
+            if (attempt < 2) continue;
+            for (const lens of undecided) if (!lensMembers.has(lens)) lensMembers.set(lens, new Set());
+          }
+          if (!isActive()) return false;
+        }
+        const cards = semanticContributionCards(catalog, assets, undefined, shown, lensMembers);
         listEl.innerHTML = cards;
         this._semanticHasValid = true;
-        announce("Semantic contributions loaded. Live updates unavailable; use Refresh.");
+        this._semanticPage = at;
+        this._showSemanticPager(at, count);
+        announce(`Semantic contributions loaded.${count > 1 ? ` ${label}` : ""} Live updates unavailable; use Refresh.`);
         return true;
       }
       conflict = true;
@@ -5280,6 +5389,8 @@ class PortalShell extends HTMLElement {
               <p role="status" data-role="semantic-graph-notice"></p>
               <div data-role="semantic-graph-view" aria-busy="false"></div>
               <button type="button" data-role="semantic-refresh">Refresh Contributions</button>
+              <button type="button" data-role="semantic-previous" hidden>Previous Contributions</button>
+              <button type="button" data-role="semantic-next" hidden>Next Contributions</button>
               <p data-role="semantic-notice" role="status" aria-live="polite" aria-atomic="true">Loading semantic contributions.</p>
               <ul data-role="semantic-list" role="status" aria-live="polite" aria-atomic="true" aria-busy="false">
                 <li>Loading semantic snapshot...</li>
@@ -5616,6 +5727,7 @@ class PortalShell extends HTMLElement {
     `;
     if (semanticCards !== undefined) {
       this.querySelector('[data-role="semantic-list"]').innerHTML = semanticCards;
+      this._showSemanticPager();
       this.querySelector('[data-role="semantic-notice"]').textContent =
         "Showing historical last valid contributions. Refresh pending.";
     }
