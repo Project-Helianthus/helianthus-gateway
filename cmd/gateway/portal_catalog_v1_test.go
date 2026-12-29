@@ -989,7 +989,7 @@ func TestHostPhotovoltaicReachesEveryConsumer(t *testing.T) {
 		t.Fatalf("resources=%d diagnostics=%+v err=%v", len(resources), diagnostics, err)
 	}
 
-	rendered := ebusgateway.RenderSemanticPrometheus(hostSemanticDomains(context.Background(), bindings.hostTree(), []contributionv1.PackRef{hostPVPack, hostStoragePack}, time.Now), time.Now())
+	rendered := ebusgateway.RenderSemanticPrometheus(hostDomainsForTest(t, bindings.hostTree()), time.Now())
 	if !strings.Contains(rendered, `domain="pv"`) || !strings.Contains(rendered, "pv.ac.power") || strings.Contains(rendered, "storage.dc") {
 		t.Fatalf("metrics scrape = %s", rendered)
 	}
@@ -2161,16 +2161,18 @@ func (h *overlapHost) portal() *gatewayPortalCatalogSource {
 	return source
 }
 
-// scrape renders the production store. before runs after the store took the
-// instant of the scrape and before it reads the host.
+// scrape serves the production scrape route. before runs after the store took
+// its instant and before the semantic capture.
 func (h *overlapHost) scrape(before func()) string {
 	h.t.Helper()
-	cfg := ebusgateway.DefaultConfig()
-	cfg.PrometheusEVSEEnabled = true
-	store := newSyntheticHostStore(cfg)
-	wireSemanticMetricsProvider(store, cfg, h.bindings)
+	metrics, err := newGatewaySemanticMetrics(nil, gatewaySemanticMetricRegistry())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	metrics.tree, metrics.now = h.bindings.hostTree(), h.now
+	store := newSyntheticHostStore(ebusgateway.DefaultConfig())
 	store.SetEnergyFreshnessMetricsRefresher(func(time.Time, string) { before() })
-	return store.RenderPrometheus()
+	return m38Scrape(h.t, newGatewayMetricsHandler(store, metrics))
 }
 
 func (h *overlapHost) catalog(source catalogv1.SourceCapture, contributions *gatewayPortalCatalogContributions) catalogv1.Catalog {
@@ -2306,8 +2308,17 @@ func TestHostReadsReportOneFailedAssetAlone(t *testing.T) {
 	if err != nil || len(inputs) != 2 || inputs[0].Snapshot == nil || inputs[1].Snapshot != nil || inputs[1].UnavailableReason != "semantic.read.reason.publication_withheld" {
 		t.Errorf("hosted read = %+v, %v", inputs, err)
 	}
-	served, supported, err := provider.captureServed(context.Background())
-	if err != nil || !supported || len(served.Assets) != 1 || served.Assets[0].UnavailableReason != "semantic.read.reason.publication_withheld" {
-		t.Errorf("hub scrape = %+v, %t, %v", served.Assets, supported, err)
+	// The scrape capture reports the asset that fails at this instant and
+	// keeps the other.
+	cut, err := captureGatewayHostCut(context.Background(), h.bindings.hostTree(), h.now)
+	if err != nil || cut.whole() == nil {
+		t.Errorf("scrape capture = %+v, %v", cut.assets, err)
+	}
+	served := map[semreg.AssetID]bool{}
+	for _, asset := range cut.assets {
+		served[asset.AssetID] = asset.Snapshot != nil
+	}
+	if !served[charger] || served[other] {
+		t.Errorf("scrape capture serves charger=%t other=%t", served[charger], served[other])
 	}
 }

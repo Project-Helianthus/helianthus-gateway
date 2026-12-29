@@ -20,6 +20,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticview"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs"
 )
 
 // gatewaySemanticMetricTarget is the scrape target of the metric store. The
@@ -45,18 +46,19 @@ func gatewaySemanticMetricRegistry(storePath ...string) semanticmetrics.Registry
 	return registry
 }
 
-// gatewaySemanticMetrics renders the configured semantic families of the
-// existing scrape route from the HTTP shared hub snapshot provider, the same
-// instance GraphQL, MCP and Portal read. A scrape captures at most once and
-// never acquires native data, publishes or touches the transport store.
+// gatewaySemanticMetrics renders the semantic families of the existing scrape
+// route from the complete cut of the driver host. A scrape takes the semantic
+// cut at most once, never assigns a slot and never acquires native data,
+// publishes or touches the transport store.
 type gatewaySemanticMetrics struct {
+	// provider supplies publication notifications for the existing slot scheduler.
 	provider *hubSemanticSnapshotProvider
 	// native are observations the caller holds beside the namespace tree.
-	native  []ebusgateway.NativeObservation
-	domains []ebusgateway.SemanticMetricsDomain
-	now     func() time.Time
-	logf    func(string, ...any)
-	// tree holds the retained namespace members of the drivers.
+	native []ebusgateway.NativeObservation
+	now    func() time.Time
+	logf   func(string, ...any)
+	// tree is the runtime tree of the driver host: its semantic cut and the
+	// retained namespace members of the drivers.
 	tree *tree.Tree
 	// slots is the store that the running gateway holds under its lock. It is
 	// nil without a held store, and then no slot is assigned.
@@ -87,7 +89,7 @@ func newGatewaySemanticMetrics(provider *hubSemanticSnapshotProvider, registry s
 
 // adopt installs the registry the scrape reads. An unvalidated registry or a
 // retired slot withholds the value whatever the capture holds, so neither
-// needs a hub read.
+// puts an asset into the slot view.
 func (m *gatewaySemanticMetrics) adopt(registry semanticmetrics.Registry) {
 	var assets []semreg.AssetID
 	if registry.Validated {
@@ -111,36 +113,44 @@ func (m *gatewaySemanticMetrics) configured() (semanticmetrics.Registry, []semre
 	return m.registry, append([]semreg.AssetID(nil), m.assets...)
 }
 
-// text renders every configured field from one coherent capture. A failed
-// capture or view withholds every value: configured fields report
-// availability 0 and no other read path is tried. Text is empty only when the
-// renderer itself fails, which omits the semantic section from that scrape.
+// text renders every series from one coherent capture. A failed capture or
+// view withholds every value: configured fields report availability 0 and no
+// other read path is tried. Slot text is empty only when the renderer itself
+// fails, which omits the slot section from that scrape.
 func (m *gatewaySemanticMetrics) text(ctx context.Context) string {
 	slots, cut, native := m.sections(ctx)
 	return slots + cut + native
 }
 
+func (m *gatewaySemanticMetrics) clock() func() time.Time {
+	if m.now != nil {
+		return m.now
+	}
+	return time.Now
+}
+
 // sections splits one scrape into slot text, per-fact text and native text.
-// The per-fact text is the served cut plus any domains the caller attached.
-// The slot view and the served cut are read from the same capture.
+// The slot view and the per-fact text are read from the same
+// capture.
 func (m *gatewaySemanticMetrics) sections(ctx context.Context) (string, string, string) {
 	registry, assets := m.configured()
 	view := semanticview.View{}
+	var cut gatewayHostCut
 	var failure error
-	var served []ebusgateway.SemanticMetricsDomain
-	capture, serves, err := m.provider.captureServed(ctx)
-	var metadata *semreg.PackMetadataRegistry
-	var inputs []semanticview.Input
-	if serves && err == nil {
-		metadata, inputs = capture.Metadata, metricInputs(capture.Assets)
-		served = servedDomains(capture.Assets)
-	} else if !serves && len(assets) > 0 {
-		metadata, inputs, err = m.provider.Capture(ctx, assets)
+	if m.tree != nil {
+		captured, err := m.capture(ctx)
+		if err != nil {
+			failure = fmt.Errorf("capture: %w", err)
+		} else {
+			cut = captured
+		}
 	}
-	if err != nil {
-		failure = fmt.Errorf("capture: %w", err)
-	} else if len(assets) > 0 {
-		if view, err = semanticview.Build(metadata, inputsOfAssets(inputs, assets)); err != nil {
+	if inputs := inputsOfAssets(metricInputs(cut.assets), assets); len(inputs) > 0 {
+		metadata, err := packs.NewMetadataRegistry()
+		if err == nil {
+			view, err = semanticmetrics.View(metadata, inputs)
+		}
+		if err != nil {
 			view, failure = semanticview.View{}, fmt.Errorf("view: %w", err)
 		}
 	}
@@ -153,21 +163,16 @@ func (m *gatewaySemanticMetrics) sections(ctx context.Context) (string, string, 
 		failure = errors.Join(failure, errors.New(reason))
 		text = "# semantic metric store: " + reason + "\n" + text
 	}
-	now := time.Now
-	if m.now != nil {
-		now = m.now
+	at := cut.at
+	if at.IsZero() {
+		at = m.clock()()
 	}
-	at := now()
-	domains := append(served, m.domains...)
-	cut := ""
-	if len(domains) > 0 {
-		cut = ebusgateway.RenderSemanticPrometheus(domains, at)
-	}
+	perFact := ebusgateway.RenderSemanticPrometheus(hostSemanticDomains(cut), at)
 	retained, err := m.namespaceObservations(ctx, at)
 	failure = errors.Join(failure, err)
 	native := m.nativeRenderer.RenderScrape(append(append([]ebusgateway.NativeObservation{}, m.native...), retained...))
 	m.note(failure)
-	return text, cut, native
+	return text, perFact, native
 }
 
 // inputsOfAssets keeps the captured inputs of the configured assets, in

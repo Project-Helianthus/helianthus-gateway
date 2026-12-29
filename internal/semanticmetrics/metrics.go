@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -131,6 +132,39 @@ var unitLabels = map[semreg.DefinitionID]string{
 	"unit.watt":                   "watts",
 }
 
+// View is the shared read view of the inputs of one capture, whatever their
+// number. The shared builder takes at most 32 assets at a time, so a larger
+// capture is built in groups. What the builder requires of one group holds for
+// the whole capture: each asset is there once and every evaluation has one
+// instant. Any failure fails the whole view.
+func View(metadata *semreg.PackMetadataRegistry, inputs []semanticview.Input) (semanticview.View, error) {
+	var view semanticview.View
+	seen := map[semreg.AssetID]bool{}
+	var instant *semreg.TimePoint
+	for group := range slices.Chunk(inputs, 32) {
+		built, err := semanticview.Build(metadata, group)
+		if err != nil {
+			return semanticview.View{}, err
+		}
+		for _, asset := range built.Assets {
+			if seen[asset.AssetID] {
+				return semanticview.View{}, fmt.Errorf("asset %s is twice in one capture", asset.AssetID)
+			}
+			seen[asset.AssetID] = true
+			if asset.Evaluation == nil {
+				continue
+			}
+			if instant != nil && *instant != asset.Evaluation.Context.EvaluatedAt {
+				return semanticview.View{}, fmt.Errorf("evaluations of one capture have two instants")
+			}
+			instant = &asset.Evaluation.Context.EvaluatedAt
+		}
+		view.Assets = append(view.Assets, built.Assets...)
+	}
+	sort.Slice(view.Assets, func(i, j int) bool { return view.Assets[i].AssetID < view.Assets[j].AssetID })
+	return view, nil
+}
+
 // Render uses one detached M08 view for all samples. The caller must not mutate
 // its inputs during the call. No provider, device, process clock or global
 // registration is consulted. Malformed configuration fails before any text is
@@ -178,7 +212,7 @@ func Render(view semanticview.View, registry Registry) (string, error) {
 	for _, a := range view.Assets {
 		inputs = append(inputs, semanticview.Input{AssetID: a.AssetID, Snapshot: a.Snapshot, Evaluation: a.Evaluation, Selections: a.Selections, UnavailableReason: a.UnavailableReason})
 	}
-	detached, buildErr := semanticview.Build(metadata, inputs)
+	detached, buildErr := View(metadata, inputs)
 	assets := map[semreg.AssetID]semanticview.Asset{}
 	if buildErr == nil {
 		for _, a := range detached.Assets {
@@ -237,6 +271,43 @@ func projectionExact(a semanticview.Asset, kind projection.ItemKind, id semreg.D
 		}
 	}
 	return false
+}
+
+// readCapabilityExact keeps the projection's admission rules for live
+// capabilities. A recovered snapshot can also retain withdrawn capabilities
+// from retired bindings. Those historical instances cannot withhold the
+// current instance of the same read capability.
+func readCapabilityExact(a semanticview.Asset, id semreg.DefinitionID) bool {
+	if projectionExact(a, projection.ItemCapability, id) {
+		return true
+	}
+	if a.Projection == nil {
+		return false
+	}
+	withheldByUnavailable := slices.ContainsFunc(a.Projection.Dispositions, func(d projection.ProjectionDisposition) bool {
+		return d.Kind == projection.ItemCapability && d.ItemID == id &&
+			d.Outcome == projection.ProjectionWithheld && d.Reason != nil && *d.Reason == "semantic.read.reason.capability_unavailable"
+	})
+	if !withheldByUnavailable {
+		return false
+	}
+	retired := map[semreg.NativeBindingID]bool{}
+	for _, binding := range a.Snapshot.Bindings {
+		retired[binding.BindingID] = binding.State == semreg.BindingRetired
+	}
+	for _, capability := range a.Snapshot.Capabilities {
+		if capability.Definition.ID != id {
+			continue
+		}
+		if capability.Availability == semreg.AvailabilityWithdrawn && retired[capability.BindingID] {
+			continue
+		}
+		if capability.Qualification != semreg.QualificationQualified ||
+			capability.Availability == semreg.AvailabilityUnavailable || capability.Availability == semreg.AvailabilityWithdrawn {
+			return false
+		}
+	}
+	return true
 }
 
 // presentedCandidate returns the only presentation selection of key. No
@@ -355,7 +426,7 @@ func sample(a semanticview.Asset, b Binding, m metric, metadata *semreg.PackMeta
 			continue
 		}
 		for _, cap := range s.Capabilities {
-			if cap.ServiceInstance == service.InstanceID && cap.Qualification == semreg.QualificationQualified && cap.Availability == semreg.AvailabilityAvailable && service.Definition.Pack == pack && metadata.FieldMatches(field, service.Definition, cap.Definition) && strings.HasPrefix(string(cap.Definition.ID), b.Domain+".capability.read.") && projectionExact(a, projection.ItemCapability, cap.Definition.ID) {
+			if cap.ServiceInstance == service.InstanceID && cap.Qualification == semreg.QualificationQualified && cap.Availability == semreg.AvailabilityAvailable && service.Definition.Pack == pack && metadata.FieldMatches(field, service.Definition, cap.Definition) && strings.HasPrefix(string(cap.Definition.ID), b.Domain+".capability.read.") && readCapabilityExact(a, cap.Definition.ID) {
 				serviceOK = true
 			}
 		}

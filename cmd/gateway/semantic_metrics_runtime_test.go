@@ -21,6 +21,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticmetrics"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/infrastructure"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/thermal"
@@ -330,12 +331,25 @@ func (f *m38Fixture) publish(t *testing.T, d m38Domain, entries []m38Series, off
 	}
 }
 
+// hostTree is a host cut of the two domain assets, read through the recording
+// source at each capture.
+func (f *m38Fixture) hostTree(t *testing.T) *tree.Tree {
+	t.Helper()
+	domains := m38Domains()
+	return hostTreeOf(t, func(ctx context.Context) ([]semhub.CapturedAsset, error) {
+		capture, err := f.source.Capture(ctx, []semreg.AssetID{domains[1].asset, domains[0].asset}, f.provider.now)
+		return capture.Assets, err
+	})
+}
+
 func (f *m38Fixture) metrics(t *testing.T) *gatewaySemanticMetrics {
 	t.Helper()
 	metrics, err := newGatewaySemanticMetrics(f.provider, f.registry)
 	if err != nil {
 		t.Fatal(err)
 	}
+	metrics.tree = f.hostTree(t)
+	metrics.now = func() time.Time { return f.provider.now() }
 	metrics.logf = func(format string, args ...any) {
 		f.logMu.Lock()
 		f.logs = append(f.logs, fmt.Sprintf(format, args...))
@@ -373,6 +387,20 @@ func m38Scrape(t *testing.T, handler http.Handler) string {
 	}
 	return body
 }
+
+// m38WithoutPerFact drops the per-fact families of the host cut, which are not
+// rows of the thermal and infrastructure slot inventory.
+func m38WithoutPerFact(section string) string {
+	var kept []string
+	for _, line := range strings.Split(section, "\n") {
+		if !m38PerFact.MatchString(line) {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "\n")
+}
+
+var m38PerFact = regexp.MustCompile(`^(# (HELP|TYPE) )?helianthus_semantic_(projection_available|projection_item|projection_loss|fact_state|fact_value|evidence_age|open_conflicts|render_overflow)\b`)
 
 // m38SemanticSection returns the exposition from the first semantic family on.
 func m38SemanticSection(t *testing.T, body string) string {
@@ -480,7 +508,7 @@ func TestM38ScrapeRouteServesTransportAndSemanticInventory(t *testing.T) {
 		want = append(want, m38Availability(t, entry, 1))
 	}
 	var got []string
-	for _, line := range strings.Split(strings.TrimSuffix(section, "\n"), "\n") {
+	for _, line := range strings.Split(strings.TrimSuffix(m38WithoutPerFact(section), "\n"), "\n") {
 		// Native families are always appended (D6). They are not rows of this
 		// thermal and infrastructure inventory.
 		if strings.HasPrefix(line, "# HELP ") || strings.Contains(line, "helianthus_native_") {
@@ -508,9 +536,8 @@ func TestM38ScrapeRouteServesTransportAndSemanticInventory(t *testing.T) {
 			t.Fatalf("family %s declared %d times", name, count)
 		}
 	}
-	captures := f.source.captures()
-	if len(captures) != 1 || fmt.Sprint(captures[0]) != "[asset:m38-infrastructure asset:m38-thermal]" {
-		t.Fatalf("captures = %v; want one capture of the configured assets", captures)
+	if captures := f.source.captures(); len(captures) != 1 {
+		t.Fatalf("captures = %v; want one capture of the host cut", captures)
 	}
 	if logs := f.logged(); len(logs) != 0 {
 		t.Fatalf("healthy scrape logged %v", logs)
@@ -554,14 +581,8 @@ func TestM38EachScrapeUsesOneCoherentCapture(t *testing.T) {
 			t.Fatalf("second scrape missed the new revision (%s):\n%s", field, m38SemanticSection(t, second))
 		}
 	}
-	captures := f.source.captures()
-	if len(captures) != 2 {
+	if captures := f.source.captures(); len(captures) != 2 {
 		t.Fatalf("captures = %d; want exactly one per scrape", len(captures))
-	}
-	for _, ids := range captures {
-		if fmt.Sprint(ids) != "[asset:m38-infrastructure asset:m38-thermal]" {
-			t.Fatalf("capture selection = %v", ids)
-		}
 	}
 }
 
@@ -572,10 +593,9 @@ func TestM38UnavailableValuesAreHonest(t *testing.T) {
 		captures int
 		logs     int
 		request  func() *http.Request
+		hostless bool
 	}{
-		{name: "no_process_hub", mutate: func(_ *testing.T, f *m38Fixture) {
-			f.provider = newGatewaySemanticSnapshotProvider(&gatewayRuntimeControl{})
-		}, logs: 1},
+		{name: "no_host", hostless: true},
 		{name: "capture_unavailable", mutate: func(_ *testing.T, f *m38Fixture) { f.source.err = semhub.ErrCaptureUnavailable }, captures: 2, logs: 1},
 		{name: "stale_publication", mutate: func(_ *testing.T, f *m38Fixture) {
 			f.provider.now = func() time.Time { return time.Unix(0, m38Wall+int64(2*time.Minute)) }
@@ -586,20 +606,14 @@ func TestM38UnavailableValuesAreHonest(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, captures: 2},
-		{name: "mixed_revision", mutate: func(t *testing.T, f *m38Fixture) {
-			// A resealed evaluation of another facts revision than its snapshot.
+		{name: "mixed_revision", mutate: func(_ *testing.T, f *m38Fixture) {
+			// A snapshot whose content is not the one its identifier names.
 			f.source.mutate = func(c *semhub.CoherentCapture) {
-				evaluation := c.Assets[0].Evaluation
-				evaluation.Revisions.Facts = "999"
-				digest, err := evaluation.EvaluationDigestValue()
-				if err != nil {
-					t.Error(err)
-				}
-				evaluation.EvaluationDigest = digest
+				c.Assets[0].Snapshot.Revisions.Facts = "999"
 			}
 		}, captures: 2, logs: 1},
-		{name: "registry_unvalidated", mutate: func(_ *testing.T, f *m38Fixture) { f.registry.Validated = false }},
-		{name: "every_slot_retired", mutate: func(_ *testing.T, f *m38Fixture) {
+		{name: "registry_unvalidated", captures: 2, mutate: func(_ *testing.T, f *m38Fixture) { f.registry.Validated = false }},
+		{name: "every_slot_retired", captures: 2, mutate: func(_ *testing.T, f *m38Fixture) {
 			for i := range f.registry.Bindings {
 				f.registry.Bindings[i].Retired = true
 			}
@@ -616,7 +630,11 @@ func TestM38UnavailableValuesAreHonest(t *testing.T) {
 			if tt.mutate != nil {
 				tt.mutate(t, f)
 			}
-			handler := newGatewayMetricsHandler(f.store, f.metrics(t))
+			metrics := f.metrics(t)
+			if tt.hostless {
+				metrics.tree = nil
+			}
+			handler := newGatewayMetricsHandler(f.store, metrics)
 			for i := 0; i < 2; i++ {
 				request := httptest.NewRequest(http.MethodGet, "/metrics", nil)
 				if tt.request != nil {
@@ -717,8 +735,8 @@ func TestM38RetiredSlotsLeaveSiblingsExported(t *testing.T) {
 			t.Fatalf("%s exported=%v with retired thermal slots:\n%s", entry.field, exported, m38SemanticSection(t, body))
 		}
 	}
-	if captures := f.source.captures(); len(captures) != 1 || fmt.Sprint(captures[0]) != "[asset:m38-infrastructure]" {
-		t.Fatalf("captures = %v; retired-only assets need no hub read", captures)
+	if captures := f.source.captures(); len(captures) != 1 {
+		t.Fatalf("captures = %v; want one capture of the host cut", captures)
 	}
 }
 
@@ -729,9 +747,9 @@ func TestM38LabelsStayBoundedWithManyHubAssets(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	body := m38Scrape(t, newGatewayMetricsHandler(f.store, f.metrics(t)))
-	if captures := f.source.captures(); len(captures) != 1 || len(captures[0]) != 2 {
-		t.Fatalf("captures = %v; only configured assets may be read", captures)
+	body := m38WithoutPerFact(m38Scrape(t, newGatewayMetricsHandler(f.store, f.metrics(t))))
+	if captures := f.source.captures(); len(captures) != 1 {
+		t.Fatalf("captures = %v; want one capture of the host cut", captures)
 	}
 	if strings.Contains(body, "m38") {
 		t.Fatalf("asset, source, binding, service or dimension text leaked into the scrape:\n%s", body)
@@ -792,17 +810,22 @@ func TestM38ProductionRegistryNeedsNoProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	metrics.tree = f.hostTree(t)
+	metrics.now = func() time.Time { return f.provider.now() }
 	body := m38Scrape(t, newGatewayMetricsHandler(f.store, metrics))
 	m38AssertTransport(t, body)
 	section := m38SemanticSection(t, body)
+	if lineWith(section, "helianthus_semantic_fact_value{", `fact="thermal.`) == "" {
+		t.Fatalf("a registry without a binding withheld the per-fact series:\n%s", section)
+	}
 	if !strings.Contains(section, "# HELP "+m38AvailabilityName+" ") || !strings.Contains(section, "# TYPE "+m38AvailabilityName+" gauge\n") || strings.Contains(section, m38AvailabilityName+"{") {
 		t.Fatalf("production registry must declare the family without samples:\n%s", section)
 	}
 	if !strings.Contains(section, "helianthus_native_render_overflow 0\n") || strings.Contains(section, "helianthus_native_power{") {
 		t.Fatalf("native export must be on without retained points:\n%s", section)
 	}
-	if captures := f.source.captures(); len(captures) != 0 {
-		t.Fatalf("production scrape captured %v without a configured binding", captures)
+	if captures := f.source.captures(); len(captures) != 1 {
+		t.Fatalf("production scrape captured %v; want one capture of the host cut", captures)
 	}
 }
 

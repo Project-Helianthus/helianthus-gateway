@@ -18,7 +18,6 @@ import (
 	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
-	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/projection"
 )
@@ -381,7 +380,7 @@ func TestScrapeKeepsTheRecordedPhotovoltaicSeries(t *testing.T) {
 		t.Fatal(err)
 	}
 	bindings, _, _, _ := h08OpenPV(t)
-	rendered := ebusgateway.RenderSemanticPrometheus(hostSemanticDomains(context.Background(), bindings.hostTree(), []contributionv1.PackRef{hostPVPack}, time.Now), time.Now())
+	rendered := ebusgateway.RenderSemanticPrometheus(hostDomainsForTest(t, bindings.hostTree()), time.Now())
 	compared := 0
 	for _, metric := range []string{"helianthus_semantic_projection_available", "helianthus_semantic_projection_item", "helianthus_semantic_projection_loss", "helianthus_semantic_fact_state"} {
 		served := h08Series(rendered, metric)

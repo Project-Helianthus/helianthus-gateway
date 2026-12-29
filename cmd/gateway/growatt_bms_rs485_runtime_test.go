@@ -75,20 +75,19 @@ func TestH08BatteryRecordCarriesEveryOption(t *testing.T) {
 	}
 }
 
-func TestSemanticPrometheusDomainsFollowEnabledConfiguration(t *testing.T) {
-	bindings := &managedSidecarBindings{}
-	if domains := bindings.semanticMetrics(ebusgateway.Config{}); len(domains) != 0 {
-		t.Fatalf("disabled domains registered: %#v", domains)
-	}
-	// Each option selects its own domain.
-	for name, cfg := range map[string]ebusgateway.Config{
-		"pv":      {ModbusTCPConfig: ebusgateway.ModbusTCPConfig{Enabled: true}},
-		"storage": {ModbusTCPConfig: ebusgateway.ModbusTCPConfig{GrowattBMSRS485: ebusgateway.GrowattBMSRS485Config{Enabled: true}}},
-		"evse":    {PrometheusEVSEEnabled: true},
-	} {
-		if domains := bindings.semanticMetrics(cfg); len(domains) != 1 || domains[0].Name != name || domains[0].Available {
-			t.Fatalf("%s startup outage was not represented as unavailable: %#v", name, domains)
+// A host with no publication reports every pack as unavailable, whatever the
+// options say.
+func TestSemanticPrometheusDomainsNeedNoOption(t *testing.T) {
+	domains := hostSemanticDomains(gatewayHostCut{})
+	var names []string
+	for _, domain := range domains {
+		if domain.Available {
+			t.Fatalf("an empty cut has an available domain: %#v", domain)
 		}
+		names = append(names, domain.Name)
+	}
+	if got := strings.Join(names, ","); got != "thermal,pv,storage,evse,infrastructure" {
+		t.Fatalf("domains = %s", got)
 	}
 }
 
@@ -751,7 +750,7 @@ func TestScrapeKeepsTheRecordedSeries(t *testing.T) {
 	battery, charger := decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_storage.json")), decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_evse.json"))
 	host := openRecordedHost(t, battery.Snapshot, charger.Snapshot)
 	recorded := string(recordedFile(t, "consumers/prometheus_semantic.txt"))
-	rendered := ebusgateway.RenderSemanticPrometheus(hostSemanticDomains(context.Background(), host.bindings.hostTree(), []contributionv1.PackRef{hostPVPack, hostStoragePack, hostEVSEPack}, time.Now), time.Now())
+	rendered := ebusgateway.RenderSemanticPrometheus(hostDomainsForTest(t, host.bindings.hostTree()), time.Now())
 	compared := map[string]int{}
 	for _, metric := range []string{"projection_available", "projection_item", "projection_loss", "fact_state", "fact_value", "open_conflicts"} {
 		served := h08Series(rendered, "helianthus_semantic_"+metric)

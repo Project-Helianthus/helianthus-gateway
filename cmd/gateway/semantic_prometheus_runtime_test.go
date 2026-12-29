@@ -5,19 +5,29 @@ import (
 	"testing"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
+	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 )
 
 func TestStorageProjectionPrefersTheSeparateBattery(t *testing.T) {
-	inverter := hostSemanticCurrent{Snapshot: decodeRecordedCurrent(t, recordedFile(t, "m2m/pv.json")).Snapshot}
-	battery := hostSemanticCurrent{Snapshot: decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_storage.json")).Snapshot}
-	if got := hostStorageProjectionIndex([]hostSemanticCurrent{inverter, battery}); got != 1 {
-		t.Errorf("projection asset index = %d, want the separate battery at index 1", got)
-	}
-	if got := hostStorageProjectionIndex([]hostSemanticCurrent{battery, inverter}); got != 0 {
-		t.Errorf("projection asset index = %d, want the separate battery at index 0", got)
-	}
-	if got := hostStorageProjectionIndex([]hostSemanticCurrent{inverter}); got != 0 {
-		t.Errorf("projection asset index = %d, want the only asset at index 0", got)
+	inverter := metricPublication{snapshot: decodeRecordedCurrent(t, recordedFile(t, "m2m/pv.json")).Snapshot}
+	battery := metricPublication{snapshot: decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_storage.json")).Snapshot}
+	for _, tc := range []struct {
+		published []metricPublication
+		want      semreg.SnapshotID
+	}{
+		{[]metricPublication{inverter, battery}, battery.snapshot.SnapshotID},
+		{[]metricPublication{battery, inverter}, battery.snapshot.SnapshotID},
+		{[]metricPublication{inverter}, inverter.snapshot.SnapshotID},
+	} {
+		var got []semreg.SnapshotID
+		for _, domain := range hostSemanticDomains(gatewayHostCut{published: tc.published}) {
+			if domain.Name == "storage" && domain.Projection.SnapshotID != "" {
+				got = append(got, domain.Projection.SnapshotID)
+			}
+		}
+		if len(got) != 1 || got[0] != tc.want {
+			t.Errorf("storage projection assets = %v, want [%s]", got, tc.want)
+		}
 	}
 }
 

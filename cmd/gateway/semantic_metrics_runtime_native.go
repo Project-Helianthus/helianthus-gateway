@@ -58,6 +58,15 @@ func (m *gatewaySemanticMetrics) namespaceObservations(ctx context.Context, at t
 	if !ok {
 		return nil, errors.New("namespace registry history unavailable")
 	}
+	// Without a registered member there is nothing to read, and the scrape
+	// takes no second cut of the host.
+	members := false
+	for _, change := range changes {
+		members = members || change.Kind == tree.ChangeMember
+	}
+	if !members {
+		return nil, nil
+	}
 	cut, err := m.tree.Capture(ctx, tree.CutOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("namespace capture: %w", err)

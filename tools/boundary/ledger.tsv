@@ -384,11 +384,6 @@ cmd/gateway/gateway_http_surfaces_test.go	name	vaillant	GG08
 cmd/gateway/gateway_http_surfaces_test.go	name	vaillant	GG08
 cmd/gateway/gateway_http_surfaces_test.go	name	vaillant	GG08
 cmd/gateway/gateway_http_surfaces_test.go	name	vaillant	GG08
-cmd/gateway/gateway_lifecycle_observability.go	name	growatt	GG09
-cmd/gateway/gateway_lifecycle_observability.go	name	growatt	GG09
-cmd/gateway/gateway_lifecycle_observability.go	name	modbus	GG09
-cmd/gateway/gateway_lifecycle_observability.go	name	modbus	GG09
-cmd/gateway/gateway_lifecycle_observability.go	name	modbus	GG09
 cmd/gateway/gateway_lifecycle_observability.go	name	vaillant	GG08
 cmd/gateway/gateway_portal_projection.go	name	ebusd	GG08
 cmd/gateway/gateway_portal_projection.go	name	ebusd	GG08
@@ -511,12 +506,6 @@ cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
-cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
-cmd/gateway/growatt_bms_rs485_runtime_test.go	name	growatt	GG09
-cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
-cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
-cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
-cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
 cmd/gateway/growatt_bms_rs485_runtime_test.go	name	modbus	GG09
@@ -997,9 +986,6 @@ cmd/gateway/managed_sidecar_composition.go	name	growatt	GG09
 cmd/gateway/managed_sidecar_composition.go	name	growatt	GG09
 cmd/gateway/managed_sidecar_composition.go	name	growatt	GG09
 cmd/gateway/managed_sidecar_composition.go	name	growatt	GG09
-cmd/gateway/managed_sidecar_composition.go	name	growatt	GG09
-cmd/gateway/managed_sidecar_composition.go	name	modbus	GG09
-cmd/gateway/managed_sidecar_composition.go	name	modbus	GG09
 cmd/gateway/managed_sidecar_composition.go	name	modbus	GG09
 cmd/gateway/managed_sidecar_composition.go	name	modbus	GG09
 cmd/gateway/managed_sidecar_composition.go	name	modbus	GG09

@@ -62,8 +62,8 @@ func newHTTPControlPlaneProviders(
 	if err != nil {
 		return nil, err
 	}
-	// The scrape route reads the same provider instance as GraphQL, MCP and
-	// Portal; its transport exposition stays owned by the bus store.
+	// The scrape route reads the driver host cut. The bus store renders the
+	// transport exposition.
 	// The directory is the host state directory when the host is open, and
 	// empty otherwise so a server that did not open the host does not create
 	// a store.
@@ -190,7 +190,7 @@ func bindGatewayComposedSurfaces(opened *gatewayHost, source catalogv1.SourceCap
 // managedInstanceCapture is the process hub with the assets of the managed
 // driver instances beside it. Those instances publish to the host, so their
 // assets are read from the host cut. CaptureServed reads the hub alone: the
-// scrape reads the host publications through the transport store.
+// scrape reads the host publications from the host cut itself.
 type managedInstanceCapture struct {
 	*semhub.Hub
 	tree      *tree.Tree
