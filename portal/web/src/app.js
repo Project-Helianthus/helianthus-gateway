@@ -8,6 +8,8 @@ const PORTAL_CATALOG_MAX_TEXT = 512;
 const PORTAL_CATALOG_MAX_NODES = 512;
 const PORTAL_SEMANTIC_MAX_NODES = 512;
 const PORTAL_SEMANTIC_PAGE_CARDS = 16;
+const PORTAL_SEMANTIC_MIN_PAGE_CARDS = 2;
+const PORTAL_SEMANTIC_NODE_ERROR = "semantic render node budget exceeded";
 const PORTAL_SEMANTIC_MAX_BYTES = 4 * 1024 * 1024;
 const PORTAL_CATALOG_MAX_EVIDENCE_PAGE_ROWS = 128;
 const PORTAL_CATALOG_MAX_QUALITY_CANDIDATES = 8;
@@ -685,6 +687,9 @@ function portalEvaluationHeaderSummaries(evaluation) {
 // qualified relations and the anchors of the asset connect the two without a
 // sibling between them. peers are the other rows of the asset that are siblings
 // whatever their kind. Without a sibling, every fact of the asset is in the scope.
+// A dimension can also qualify a fact, and its text can equal an identifier. The
+// host knows which dimension names a resource. For a key with identifiers on both
+// sides, the report of the row therefore decides: it cites no fact of a sibling.
 function resourceFactScope(resource, peers = []) {
   const own = resource.resource_id, snapshot = resource.source.snapshot;
   const resources = catalogRecords(snapshot?.resources);
@@ -698,7 +703,19 @@ function resourceFactScope(resource, peers = []) {
   for (const row of resources) if (row.anchor?.parent) connect(row.resource_id, row.anchor.parent);
   const scope = new Set([own]);
   for (const id of scope) for (const other of edges.get(id) ?? []) if (!siblings.has(other)) scope.add(other);
-  return (key) => catalogRecords(key?.dimensions).some((dimension) => dimension.value?.kind === "text" && scope.has(dimension.value.text));
+  const others = new Set([...siblings, ...resources.map((row) => row.resource_id)].filter((id) => !scope.has(id)));
+  const reported = new Set(catalogRecords(resource.source.projection?.dispositions).flatMap((entry) => catalogRecords(entry.source_keys)).map(factKeyIdentity));
+  return (key) => {
+    const texts = catalogRecords(key?.dimensions).filter((dimension) => dimension.value?.kind === "text").map((dimension) => dimension.value.text);
+    return texts.some((text) => scope.has(text)) && (!texts.some((text) => others.has(text)) || reported.has(factKeyIdentity(key)));
+  };
+}
+
+// The shared read gives null for the absent members of a value, and a report
+// leaves them out. This compares the members that both have.
+function factKeyIdentity(key) {
+  return semanticKey([key.pack_id, key.pack_version, key.fact_id,
+    catalogRecords(key.dimensions).map(({ id, value }) => [id, value?.kind, value?.[value?.kind]])]);
 }
 
 // The rows of the same page or service on the asset. The report of each of them
@@ -1706,41 +1723,49 @@ function renderPortalGraphView(container, catalog, result, kind, id, portalCatal
     const members = new Map(result.resources.map((row) => [row.resource.resource_id, row.asset_id]));
     const resources = portalCatalog.resources.filter((resource) => members.get(resource.resource_id) === resource.source.asset_id &&
       result.cut.members.some((member) => member.asset_id === resource.source.asset_id && member.snapshot_id === resource.source.snapshot_id));
-    const range = resources.length > PORTAL_SEMANTIC_PAGE_CARDS ? make(view, "p") : null;
+    const render = (page, size) => renderSemanticCardPage(resources, page, size, (shown) => semanticContributionCards({ ...portalCatalog, resources }, [], result, shown));
+    let part = render(0, PORTAL_SEMANTIC_PAGE_CARDS);
+    const range = part.count > 1 ? make(view, "p") : null;
     const cards = make(view, "ul");
-    let part = 0;
-    const show = (page) => {
-      const { at, count, shown, label } = semanticCardPage(resources, page);
-      cards.innerHTML = semanticContributionCards({ ...portalCatalog, resources }, [], result, shown);
+    const show = (next) => {
+      part = next;
+      cards.innerHTML = part.cards;
       if (!range) return;
-      part = at;
-      range.textContent = label;
-      previous.disabled = at === 0;
-      following.disabled = at + 1 >= count;
+      range.textContent = part.label;
+      previous.disabled = part.at === 0;
+      following.disabled = part.at + 1 >= part.count;
     };
     const [previous, following] = range ? [["Previous Contributions", -1], ["Next Contributions", 1]].map(([text, step]) => {
       const button = make(view, "button", text);
       button.type = "button";
       button.addEventListener("click", () => {
-        try { show(part + step); } catch { range.textContent = "These contributions cannot be shown. The last valid ones are unchanged."; }
+        try { show(render(part.at + step, part.size)); } catch { range.textContent = "These contributions cannot be shown. The last valid ones are unchanged."; }
       });
       return button;
     }) : [];
-    show(0);
+    show(part);
   }
   container.replaceChildren(view);
 }
 
 // A page can name resources in groups of their own, also beside a group for
 // their kind. A group that names another resource is not shown on this one. They
-// share its service, so the service alone does not tell them apart.
+// share its service, so the service alone does not tell them apart. The host binds
+// a group by its first field, or by its first action if it has no field, and only
+// with the service and the capability of the row. The page does not hold the
+// actions of a group, so a group without a field is left out beside a bound one.
 function resourceGroups(descriptor, resource) {
   const own = resource.resource_id, resources = catalogRecords(resource.source.snapshot?.resources);
   const kind = resources.find((row) => row.resource_id === own)?.kind;
   // The identifier of another resource is no kind and no slot.
   const contexts = [own, ...[kind, resource.service_id.split(".").at(-1)].filter((context) => !resources.some((row) => row.resource_id === context))];
-  const groups = descriptor.groups.filter((group) => contexts.includes(group.resource_context));
-  return groups.length ? groups : [...descriptor.groups];
+  const named = descriptor.groups.filter((group) => contexts.includes(group.resource_context));
+  const groups = named.length ? named : descriptor.groups;
+  const fieldsOf = (group) => descriptor.fields.filter((field) => field.group === group.id && field.service_ref?.id && field.capability_ref?.id);
+  const matches = (field) => field.service_ref.id === resource.service_id && field.capability_ref.id === resource.capability_id &&
+    field.service_ref.pack?.id === resource.domain && field.capability_ref.pack?.id === resource.domain;
+  const bound = groups.filter((group) => fieldsOf(group).slice(0, 1).some(matches));
+  return bound.length ? bound : groups.filter((group) => !fieldsOf(group).length || fieldsOf(group).some(matches));
 }
 
 function groupLenses(descriptor, group) {
@@ -1755,7 +1780,7 @@ function undecidedLenses(catalog, resources) {
   const undecided = new Set();
   for (const resource of resources) {
     const descriptor = descriptors.get(catalogContributionKey(resource));
-    if (![descriptor?.groups, descriptor?.views].every(Array.isArray)) continue;
+    if (![descriptor?.groups, descriptor?.fields, descriptor?.views].every(Array.isArray)) continue;
     const lenses = resourceGroups(descriptor, resource).map((group) => groupLenses(descriptor, group));
     if (new Set(lenses.map(semanticKey)).size > 1) lenses.flat().forEach((lens) => undecided.add(lens));
   }
@@ -1784,11 +1809,24 @@ async function readLensMembers(endpoint, catalog, id, cut, signal) {
 
 // The cards are shown in parts, so that the node budget of one part does not
 // depend on the number of devices.
-function semanticCardPage(resources, page) {
-  const count = Math.max(1, Math.ceil(resources.length / PORTAL_SEMANTIC_PAGE_CARDS));
-  const at = Math.min(Math.max(0, page), count - 1), start = at * PORTAL_SEMANTIC_PAGE_CARDS;
-  const shown = resources.slice(start, start + PORTAL_SEMANTIC_PAGE_CARDS);
-  return { at, count, shown, label: `Contributions ${start + 1}-${start + shown.length} of ${resources.length}.` };
+function semanticCardPage(resources, page, size) {
+  const count = Math.max(1, Math.ceil(resources.length / size));
+  const at = Math.min(Math.max(0, page), count - 1), start = at * size;
+  const shown = resources.slice(start, start + size);
+  return { at, count, size, shown, label: `Contributions ${start + 1}-${start + shown.length} of ${resources.length}.` };
+}
+
+// Renders one part. A part that exceeds the node budget is halved and keeps its
+// first card, down to two cards. Two cards that exceed the budget together are
+// refused.
+function renderSemanticCardPage(resources, page, size, render) {
+  const part = semanticCardPage(resources, page, size);
+  try {
+    return { ...part, cards: render(part.shown) };
+  } catch (error) {
+    if (error?.message !== PORTAL_SEMANTIC_NODE_ERROR || size <= PORTAL_SEMANTIC_MIN_PAGE_CARDS) throw error;
+    return renderSemanticCardPage(resources, part.at * 2, size / 2, render);
+  }
 }
 
 // The cards of a lens view show each resource with its own source, because the
@@ -1817,7 +1855,7 @@ function semanticContributionCards(catalog, assets, lensResult, shown = catalog.
   let nodes = 0;
   const reserveNodes = (count) => {
     nodes += count;
-    if (nodes > PORTAL_SEMANTIC_MAX_NODES) throw new Error("semantic render node budget exceeded");
+    if (nodes > PORTAL_SEMANTIC_MAX_NODES) throw new Error(PORTAL_SEMANTIC_NODE_ERROR);
   };
   for (const resource of shown) {
     const descriptor = descriptors.get(catalogContributionKey(resource));
@@ -3886,7 +3924,8 @@ class PortalShell extends HTMLElement {
         const catalog = (await read(this._portalCatalogEndpoint, { operationName: "PortalCatalogV1", variables: {} }))?.portalCatalogV1;
         if (!isActive()) return false;
         if (!validatePortalCatalog(catalog)) throw new Error("invalid catalog");
-        const { at, count, shown, label } = semanticCardPage(catalog.resources, page);
+        const size = this._semanticPageCards ?? PORTAL_SEMANTIC_PAGE_CARDS;
+        const { shown } = semanticCardPage(catalog.resources, page, size);
         const ids = [...new Set(shown.map((resource) => resource.source.asset_id))];
         if (ids.length > 32) { conflict = true; throw new Error("asset bound"); }
         const assets = ids.length ? (await read(this._semanticGraphqlEndpoint, { operationName: "PortalSemanticContributions", query: PORTAL_SEMANTIC_QUERY, variables: { asset_ids: ids } }))?.semantic_snapshot?.assets : [];
@@ -3921,10 +3960,12 @@ class PortalShell extends HTMLElement {
           }
           if (!isActive()) return false;
         }
-        const cards = semanticContributionCards(catalog, assets, undefined, shown, lensMembers);
-        listEl.innerHTML = cards;
+        const part = renderSemanticCardPage(catalog.resources, page, size, (cards) => semanticContributionCards(catalog, assets, undefined, cards, lensMembers));
+        const { at, count, label } = part;
+        listEl.innerHTML = part.cards;
         this._semanticHasValid = true;
         this._semanticPage = at;
+        this._semanticPageCards = part.size;
         this._showSemanticPager(at, count);
         announce(`Semantic contributions loaded.${count > 1 ? ` ${label}` : ""} Live updates unavailable; use Refresh.`);
         return true;

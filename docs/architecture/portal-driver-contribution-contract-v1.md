@@ -357,23 +357,31 @@ row then stays without that value.
 
 The Portal shows a view without a lens of its own in the lens that the report of
 the row names. It leaves out the groups that name another resource, also when the
-row is bound through a group for its kind. When the asset holds several resources of
-the kind, or the page has other rows on the asset, it shows a fact beside a resource
-only if the fact is of that row. The catalog view sets no limit on the number of
-rows. It lists 64 of them at a time, and its paging controls reach every row.
+row is bound through a group for its kind. When the asset holds several resources
+of the kind, or the page has other rows on the asset, it shows a fact beside a
+resource only if the fact is of that row. A dimension can also qualify a fact, and
+its text can equal an identifier. If a key holds identifiers of this row and of
+another resource, the Portal shows the fact only if the report of the row cites
+it. The catalog view sets no limit on the number of rows. It lists 64 of them at a
+time, and its paging controls reach every row.
 
-The overview and a lens view show the cards of 16 rows at a time, and their
+The overview and a lens view show the cards of up to 16 rows at a time, and their
 controls reach the others. The node budget of the cards applies to the rows that
-are shown. The limit of 4 MiB for one response applies to the whole catalog.
+are shown. If the cards of 16 rows exceed it, the Portal shows 8, 4 or 2 rows at a
+time. Two cards that exceed the budget together are refused. The limit of 4 MiB
+for one response applies to the whole catalog.
 
-The catalog does not state which groups the host bound to a row. If all groups of
-the page that the context admits on a row name the same lenses, the row itself
-proves that the resource is in them. Otherwise the overview reads those lenses with
-`semantic_lens` at the cut of the row, from the lens roots along the outgoing
-relations to the declared depth, as the host does. It leaves out a group whose
-lenses do not hold the resource. If a lens cannot be read, the overview reads the
-catalog again, and after the third attempt it leaves out the groups that name the
-lens.
+The catalog does not state which groups the host bound to a row. The Portal leaves
+out a group whose first field has another service or capability than the row. It
+does not know the actions of a group, so it also leaves out a group without a
+field if another group of the row has one with the service and the capability of
+the row. If all remaining groups that the context admits on a row name the same
+lenses, the row itself proves that the resource is in them. Otherwise the overview
+reads those lenses with `semantic_lens` at the cut of the row, from the lens roots
+along the outgoing relations to the declared depth, as the host does. It leaves
+out a group whose lenses do not hold the resource. If a lens cannot be read, the
+overview reads the catalog again, and after the third attempt it leaves out the
+groups that name the lens.
 
 ## Truth and actions
 

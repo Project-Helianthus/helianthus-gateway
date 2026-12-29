@@ -49,6 +49,29 @@ test("a lens view shows the contributions of 33 resources in parts", () => {
   assert.deepEqual(shown(), ids.slice(16, 32));
 });
 
+test("a lens view halves a part whose cards exceed the node budget", () => {
+  const { context, node } = graphHarness("../src/app.js", { TextEncoder });
+  const portal = servedContribution(), [row] = portal.resources, asset = row.source.asset_id, [descriptor] = portal.descriptors;
+  const [view] = descriptor.views;
+  descriptor.views = Array.from({ length: 24 }, (_, order) => ({ ...view, id: `view-${order}`, order, field_ids: [], lens: "lens.energy_flow", slot: "lens" }));
+  const ids = Array.from({ length: 17 }, (_, at) => `resource:charger:${String(at).padStart(2, "0")}`);
+  portal.resources = ids.map((resource_id) => ({ ...row, resource_id }));
+  const result = { lens: "lens.energy_flow", cut: { members: [{ asset_id: asset, snapshot_id: row.source.snapshot_id }] }, relations: [], services: [], capabilities: [], facts: [],
+    resources: ids.map((resource_id) => ({ asset_id: asset, depth: 0, resource: { resource_id } })) };
+  const out = node();
+  context.renderPortalGraphView(out, servedCatalog(), result, "lens", "lens.energy_flow", portal, () => {});
+  const [range, cards, previous, next] = out.children[0].children.slice(-4);
+  const seen = [];
+  for (;;) {
+    seen.push(...[...cards.innerHTML.matchAll(/— (resource:charger:\d+)</g)].map(([, id]) => id));
+    assert.match(range.textContent, /^Contributions \d+-\d+ of 17\.$/);
+    if (next.disabled) break;
+    next.click();
+  }
+  assert.deepEqual(seen, ids);
+  assert.equal(previous.disabled, false);
+});
+
 test("installation tree nests only qualified coherent reached resources", () => {
   const { context, node } = graphHarness();
   const out = node();

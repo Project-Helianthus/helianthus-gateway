@@ -245,6 +245,84 @@ test("the overview shows every inverter of an endpoint with 32 units in parts", 
   assert.deepEqual([h.previous.hidden, h.next.hidden], [true, true]);
 });
 
+// Three readable fields give each card 41 nodes, so 16 cards exceed the budget.
+function threeFields(f) {
+  const [descriptor] = f.catalog.descriptors, [field] = descriptor.fields;
+  descriptor.fields = [0, 1, 2].map((order) => ({ ...clone(field), id: `power-${order}`, order }));
+  descriptor.views[0].field_ids = descriptor.fields.map((row) => row.id);
+  return f;
+}
+
+for (const count of [16, 17, 32]) test(`the overview reaches each of ${count} resources whose cards exceed the budget in one part`, async () => {
+  const readings = Array.from({ length: count }, (_, at) => String(1001 + at * 10));
+  const h = harness(), f = threeFields(pairOfInverters(readings, readings.map((_, at) => `resource:inverter:${String(at).padStart(2, "0")}`)));
+  const shown = () => [...h.list.innerHTML.matchAll(/— (resource:inverter:\d+)</g)].map(([, id]) => id);
+  const press = async (button) => { h.pair(f); button.handlers.click(); await new Promise(setImmediate); };
+  h.pair(f); assert.equal(await h.refresh(), true);
+  for (let from = 0; from < count; from += 8) {
+    if (from) await press(h.next);
+    const to = Math.min(from + 8, count);
+    assert.deepEqual(shown(), f.ids.slice(from, to));
+    assert.match(h.notice.textContent, new RegExp(`Contributions ${from + 1}-${to} of ${count}\\.`));
+    assert.match(cardOf(h.list.innerHTML, f.ids[to - 1]), new RegExp(`Power: ${readings[to - 1]}e-1`));
+    assert.deepEqual([h.previous.disabled, h.next.disabled], [from === 0, to === count]);
+  }
+  await press(h.previous);
+  assert.equal(shown()[0], f.ids[(Math.ceil(count / 8) - 2) * 8]);
+});
+
+test("a later part with larger cards is halved from its own first card", async () => {
+  const readings = Array.from({ length: 32 }, (_, at) => String(1001 + at * 10));
+  const h = harness(), f = pairOfInverters(readings, readings.map((_, at) => `resource:inverter:${String(at).padStart(2, "0")}`));
+  const shown = () => [...h.list.innerHTML.matchAll(/— (resource:inverter:\d+)</g)].map(([, id]) => id);
+  h.pair(f); assert.equal(await h.refresh(), true);
+  assert.deepEqual(shown(), f.ids.slice(0, 16));
+  h.pair(threeFields(f)); h.next.handlers.click(); await new Promise(setImmediate);
+  assert.deepEqual(shown(), f.ids.slice(16, 24));
+  h.pair(f); h.next.handlers.click(); await new Promise(setImmediate);
+  assert.deepEqual(shown(), f.ids.slice(24));
+});
+
+test("a fact of a sibling whose qualifier has the identifier of the resource stays with the sibling", async () => {
+  // The second inverter has both facts. The first one gives the identifier of the
+  // first inverter as a qualifier.
+  for (const position of ["before", "after"]) {
+    const h = harness(), f = pairOfInverters(), [asset] = f.assets;
+    const qualifier = { id: "fixture.dimension.qualifier", value: { kind: "text", text: f.ids[0] } };
+    const subject = { id: "fixture.dimension.inverter", value: { kind: "text", text: f.ids[1] } };
+    const dimensions = position === "before" ? [qualifier, subject] : [subject, qualifier];
+    const [fact] = asset.snapshot.facts;
+    fact.key.dimensions = clone(dimensions); fact.candidates[0].key.dimensions = clone(dimensions);
+    asset.projection.dispositions[0].source_keys[0].dimensions = clone(dimensions);
+    // The report of each row, as the host gives it. The shared read has null for
+    // the absent members of a value.
+    const keys = clone(asset.projection.dispositions[0].source_keys);
+    for (const row of [fact.key, fact.candidates[0].key, asset.projection.dispositions[0].source_keys[0]]) for (const dimension of row.dimensions) Object.assign(dimension.value, { quantity: null, boolean: null });
+    f.catalog.resources.forEach((resource, at) => {
+      resource.source.projection = { dispositions: [{ kind: "fact", item_id: "fixture.power", outcome: "exact", source_keys: at ? keys : [], loss: [] }] };
+    });
+    h.pair(f); assert.equal(await h.refresh(), true);
+    const [first, second] = f.ids.map((id) => cardOf(h.list.innerHTML, `— ${id}<`));
+    assert.match(first, /Power: unknown/); assert.doesNotMatch(first, /12345|43215/);
+    assert.match(second, /Power: 12345e-1/); assert.match(second, /Power: 43215e-1/);
+  }
+});
+
+test("a group for another capability of the resource shows nothing on its card", async () => {
+  const h = harness(), f = pairOfInverters();
+  groupPage(f, [["read", f.ids[0]], ["other", f.ids[0]], ["bare", f.ids[0]], ["second", f.ids[1]]]);
+  const [descriptor] = f.catalog.descriptors;
+  descriptor.fields.find((field) => field.group === "other").capability_ref.id = "fixture.other";
+  descriptor.fields = descriptor.fields.filter((field) => field.group !== "bare");
+  descriptor.diagnostics = descriptor.groups.map(({ id }, order) => ({ id: `diagnostic-${id}`, label: { default: `Diagnostic of ${id}` }, kind: "fixture", member_id: id, order }));
+  descriptor.views.forEach((view) => { view.diagnostic_ids = [`diagnostic-${view.group}`]; if (view.group !== "read" && view.group !== "second") view.field_ids = []; });
+  h.pair(f); assert.equal(await h.refresh(), true);
+  const card = cardOf(h.list.innerHTML, f.ids[0]);
+  assert.deepEqual(groupsOf(h.list.innerHTML, f.ids[0]), ["read"]);
+  assert.deepEqual([...card.matchAll(/Diagnostic: Diagnostic of ([a-z]+)/g)].map(([, id]) => id), ["read"]);
+  assert.match(card, /Power: 12345e-1/);
+});
+
 test("two rows of one page with different kinds and services do not share a fact on the overview", async () => {
   const h = harness(), f = pairOfInverters(), [descriptor] = f.catalog.descriptors;
   for (const { source: { snapshot } } of f.catalog.resources) { snapshot.resources = clone(snapshot.resources); snapshot.resources[1].kind = "resource.refrigerant_circuit"; }

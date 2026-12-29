@@ -624,9 +624,13 @@ func requireZonesUnpublished(t *testing.T, view, published zonesView) {
 // services and capabilities, but only withdrawn, under a retired source and
 // without any fact or evaluation. The projection then holds exactly the rows
 // that the packs of those records give without a value. An instance that never
-// published has a zero published view and keeps no such record and no row.
+// published has a zero published view and keeps no such record and no row. Only
+// such an instance may be absent, because a session that ended leaves its records.
 func zonesUnpublished(view, published zonesView) error {
 	if view.Snapshot == nil {
+		if published.Snapshot != nil {
+			return fmt.Errorf("%s has no snapshot of its withdrawn records: %q", view.ID, view.Reason)
+		}
 		if view.Reason == "" {
 			return fmt.Errorf("%s is absent without a reason", view.ID)
 		}
@@ -794,6 +798,9 @@ func (h *zonesHost) requireZonesSurvivorsRefused(graph bool, declaration zonesDe
 		}},
 		{"missing row", "no row for 1 items", func(v *zonesView) { v.Projection.Dispositions = v.Projection.Dispositions[1:] }},
 		{"missing projection", "projects no row", func(v *zonesView) { v.Projection = nil }},
+		{"absent snapshot with a reason", "no snapshot of its withdrawn records", func(v *zonesView) {
+			*v = zonesView{ID: v.ID, Reason: "semantic.read.reason.snapshot_unavailable"}
+		}},
 	} {
 		view := h.view(graph, declaration)
 		survivor.alter(&view)
