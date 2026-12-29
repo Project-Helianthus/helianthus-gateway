@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"slices"
+	"sync"
 
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticview"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/graph"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/projection"
 )
 
 // projectionLenses names the catalog lens that the projection reports of a
@@ -120,17 +122,54 @@ func leavesOut(cut driver.SemanticCut, assets []semreg.AssetID) bool {
 	})
 }
 
-// hostProjectionLens retrieves from the host the lens that the projection
-// report of one asset cites, read from the cut of the whole host. It
-// returns nil when no such lens exists: the groups have no common lens, no
-// current resource carries a fact or a service, the host refuses the read, or
+// hostProjectionLens retrieves from the host the lens that the snapshot report
+// of one asset cites, read from the cut of the whole host. That report accounts
+// for the facts of snapshotReportKeys and for every capability. It returns nil
+// when no such lens exists: the groups have no common lens, the lens can hold
+// nothing of the report at a current resource, the host refuses the read, or
 // the answer is not the one that was asked for. The report then names no lens.
 func hostProjectionLens(ctx context.Context, input driver.SemanticInput, cut graph.CutRef, snapshot semreg.Snapshot, packs ...semreg.DefinitionID) *graph.LensResult {
+	return retrieveReportLens(ctx, input, cut, snapshot, packs, snapshotReportKeys(snapshot), snapshot.Services)
+}
+
+// snapshotReportKeys is every fact key that the snapshot report names as a
+// source key. The report has one disposition for each fact definition, and
+// SemReg bounds the source keys of a disposition: the first ones in the order
+// of the snapshot are kept. The report cites no resource for the others.
+func snapshotReportKeys(snapshot semreg.Snapshot) []semreg.FactKey {
+	const maxDispositionSourceKeys = 32
+	named := map[semreg.DefinitionID]int{}
+	var keys []semreg.FactKey
+	for _, envelope := range snapshot.Facts {
+		if id := envelope.Key.FactID; named[id] < maxDispositionSourceKeys {
+			named[id]++
+			keys = append(keys, envelope.Key)
+		}
+	}
+	return keys
+}
+
+// hostTargetLens is hostProjectionLens for the report of one value group. That
+// report accounts only for the facts that its dispositions name.
+func hostTargetLens(ctx context.Context, input driver.SemanticInput, cut graph.CutRef, snapshot semreg.Snapshot, pack semreg.DefinitionID, dispositions []projection.ProjectionDisposition) *graph.LensResult {
+	return retrieveReportLens(ctx, input, cut, snapshot, []semreg.DefinitionID{pack}, dispositionKeys(dispositions), nil)
+}
+
+// dispositionKeys is every fact key that the dispositions account for.
+func dispositionKeys(dispositions []projection.ProjectionDisposition) []semreg.FactKey {
+	var keys []semreg.FactKey
+	for _, disposition := range dispositions {
+		keys = append(keys, disposition.SourceKeys...)
+	}
+	return keys
+}
+
+func retrieveReportLens(ctx context.Context, input driver.SemanticInput, cut graph.CutRef, snapshot semreg.Snapshot, packs []semreg.DefinitionID, keys []semreg.FactKey, services []semreg.ServiceInstance) *graph.LensResult {
 	lens, ok := projectionLens(packs)
 	if !ok {
 		return nil
 	}
-	entry, ok := projectionLensEntry(snapshot)
+	entry, ok := projectionLensEntry(lens, snapshot, keys, services)
 	if !ok {
 		return nil
 	}
@@ -175,23 +214,40 @@ func projectionLens(packs []semreg.DefinitionID) (graph.Lens, bool) {
 	return lenses[at], true
 }
 
-// projectionLensEntry is the current resource of the asset that is the subject
-// of the most facts and services; the lower identifier decides between equals.
-// The lens is followed from the entry in both directions, so everything the
-// asset relates to it is reached.
-func projectionLensEntry(snapshot semreg.Snapshot) (semreg.ResourceID, bool) {
+// projectionLensEntry is the current resource of the asset at which the lens
+// holds the most of the facts and services that the report accounts for; the
+// lower identifier decides between equals. The lens always holds its entry, so
+// the report cites that resource whatever the relations of the asset are. A
+// fact or service outside the planes of the lens does not count: the lens does
+// not hold it, even at the entry. A service counts through a capability, which
+// is what a report cites it for.
+//
+// An expired fact counts, because the lens holds it with its evaluation.
+func projectionLensEntry(lens graph.Lens, snapshot semreg.Snapshot, keys []semreg.FactKey, services []semreg.ServiceInstance) (semreg.ResourceID, bool) {
 	catalog, err := graph.Embedded()
 	if err != nil {
 		return "", false
 	}
 	subjects := map[semreg.ResourceID]int{}
-	for _, envelope := range snapshot.Facts {
-		if subject, ok := semanticview.FactSubject(catalog, envelope.Key); ok {
+	facts := catalogFacts()
+	for _, key := range keys {
+		element, ok := facts[catalogFact{semreg.PackRef{ID: key.PackID, Version: key.PackVersion}, key.FactID}]
+		if !ok || !lensHolds(lens, element) {
+			continue
+		}
+		if subject, ok := semanticview.FactSubject(catalog, key); ok {
 			subjects[subject]++
 		}
 	}
-	for _, service := range snapshot.Services {
-		if service.Resource != nil {
+	held := func(definition semreg.DefinitionRef, availability semreg.Availability) bool {
+		element, ok := catalog.PackEntry(definition)
+		return ok && availability != semreg.AvailabilityWithdrawn && lensHolds(lens, element)
+	}
+	for _, service := range services {
+		if service.Resource != nil && held(service.Definition, service.Availability) &&
+			slices.ContainsFunc(snapshot.Capabilities, func(capability semreg.CapabilityInstance) bool {
+				return capability.ServiceInstance == service.InstanceID && held(capability.Definition, capability.Availability)
+			}) {
 			subjects[*service.Resource]++
 		}
 	}
@@ -207,6 +263,35 @@ func projectionLensEntry(snapshot semreg.Snapshot) (semreg.ResourceID, bool) {
 	}
 	return entry, entry != ""
 }
+
+// lensHolds reports that the element is a member of a plane of the lens.
+func lensHolds(lens graph.Lens, element graph.Element) bool {
+	return element.Disposition == graph.DispositionMember && slices.ContainsFunc(element.Planes, func(plane graph.PlaneID) bool {
+		return slices.Contains(lens.Planes, plane)
+	})
+}
+
+// catalogFact is what a fact key tells of its definition. The key does not
+// carry the version of the definition, which the catalog lookup asks for.
+type catalogFact struct {
+	pack semreg.PackRef
+	id   semreg.DefinitionID
+}
+
+// catalogFacts is the catalog element of every fact.
+var catalogFacts = sync.OnceValue(func() map[catalogFact]graph.Element {
+	facts := map[catalogFact]graph.Element{}
+	catalog, err := graph.Embedded()
+	if err != nil {
+		return facts
+	}
+	for _, element := range catalog.Elements() {
+		if definition, ok := element.Ref.DefinitionRef(); ok && element.ElementKind == graph.KindFact {
+			facts[catalogFact{definition.Pack, definition.ID}] = element
+		}
+	}
+	return facts
+})
 
 // snapshotPacks is every value group that the snapshot publishes.
 func snapshotPacks(snapshot semreg.Snapshot) []semreg.DefinitionID {

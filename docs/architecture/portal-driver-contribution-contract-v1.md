@@ -187,6 +187,94 @@ typed add methods for each pack, definition, unit, service-capability, field,
 operation and native-member relation and catalog lens; its zero value initializes safely on the
 first add.
 
+## Contributor of a hosted page
+
+A driver that describes a page for each of its instances names the contributor
+in `contributor.driver_id`. The registry holds one generation per contributor,
+and a driver does not know the instances of other drivers. The host therefore
+gives every followed instance a contributor of its own. The rule is the same for
+every driver:
+
+1. A valid name that no other page needs is published as described. This is the
+   normal case, and the name does not depend on the start order.
+2. Where several instances describe one name, the instance whose configured key
+   is that name keeps it. If several drivers use that key, the first of these in
+   the configuration keeps it. If no instance has that key, the first one in the
+   configuration that describes the name keeps it. An instance that gives no
+   admissible description when the host begins to follow the pages takes no
+   described name. It reserves its key as if it described it.
+3. Every other instance contributes under its whole reference, the JSON array
+   `["<driver kind>","<instance key>"]`. If the reference exceeds 128 code
+   points, the name is `host.instance.` and the hexadecimal SHA-256 digest of the
+   reference. A generated name that another page holds, or that is the
+   configured key of another page, is replaced by `host.instance.` and the
+   digest of that name, until it is free. If the resulting name would take the
+   canonical manifest past 256 KiB, the page contributes under a short name
+   instead: a base 36 number of at most 12 digits that fits, counted up from the
+   digest of the reference until it is free. If all of these are held, the number
+   uses every visible ASCII character that takes one byte in the manifest, with
+   at most 9 digits. If these are held as well, it also uses the space and the
+   delete character, which take one byte too. A page for which no name is free is
+   not published until another page gives one up.
+
+Only `contributor.driver_id` is replaced. The native contract, the manifest ID
+and version and the content stay as described, and the trusted digest covers the
+published contributor. A page that the contract refuses, for example for an
+invalid name or an unsupported contract, is not published and takes no
+contributor. The other pages stay. A native member is not checked when the
+contributors are first assigned, unless its driver declares the reply that holds
+it, because an instance registers its members only when it starts. Publication
+checks every member. If the first publication of a page is refused, the page
+gives up the names that it was assigned. A generated name becomes free. A
+described name passes to the next page in the configuration that describes it,
+whether or not that instance runs. Literal claims take precedence as in rule 2.
+Among pages without a literal claim, a page for which no name was free goes
+before the others. If the next page is already published under a generated name,
+the host publishes it again under the described name. If it was published under a generated
+name and is stopped, it takes the described name at its next start. The host also
+publishes a running page for which no name was free as soon as it can have one.
+None of this applies to the configured key of the refused page, nor to a name
+under which the page was published before.
+
+An instance can also change its description before its first publication. It then
+gives up the name that it was assigned for the earlier description, or the key
+that it reserved without one, and that name passes on in the same way. This
+includes its configured key if it no longer describes that name.
+
+The host reads all descriptions once before it publishes the first page, and
+again at every publication. A contributor belongs to its instance until the host
+stops following the pages. Once it is published, a stop, a failure or a
+replacement does not pass it to another instance. A manifest ID and version that
+an instance has published under a described name keeps its contributor, also if a
+replacement changes its size. Only unchanged content moves, when the described
+name passes to the instance. Changed content therefore needs a new manifest
+version: the registry refuses it as a digest conflict, or for its size if the
+contributor no longer fits. If a replacement describes a name that it did not describe
+before, the name is assigned at that moment: it is published as described if no
+instance holds it, and rule 3 applies otherwise.
+
+Publication and withdrawal use the assigned contributor. Each publication takes
+a later generation of that contributor, and a withdrawal removes only the exact
+generation that the same instance published. This includes a generation whose
+manifest the registry quarantined: the quarantine ends when the instance stops or
+is replaced, or when the host stops following the pages, also if the replacement
+is published under another contributor. A replay or a refusal that leaves the
+registry unchanged gives the hosted instance no ownership of that generation.
+The start, stop or replacement of one instance therefore leaves the page,
+generation and values of every other instance unchanged, except where an
+instance passes on a name under which it was never published.
+
+The contributor does not select the native method of an action. The host resolves
+the contributor of an accepted manifest to the instance that published the page
+and calls only a method that this instance registered in a namespace of its own
+driver kind. The claim must name the source epoch and the driver generation for
+which the page was published. If the page is withdrawn, or another instance or
+generation is behind the contributor before dispatch admission, the claim is
+stale and no method is called, also when the contributor equals a driver kind.
+The host checks that the same publication is still accepted after preparing the
+native method. A contributor that is published without a followed instance names
+its driver kind itself.
+
 ## Truth and actions
 
 Semantic availability, freshness, validity, qualification, promotion, conflict,

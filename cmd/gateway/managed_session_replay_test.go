@@ -179,6 +179,7 @@ type managedReplayWire struct {
 	mu         sync.Mutex
 	traffic    []managedReplayTraffic
 	violations []string
+	session    []string
 	served     chan struct{}
 }
 
@@ -262,6 +263,7 @@ func serveManagedReplay(peer managedReplayPeer, script []managedReplayExchange, 
 	for i, exchange := range script {
 		frame, err := readManagedReplayFrame(peer, len(exchange.request), stop, 90*time.Second)
 		if err != nil {
+			wire.note("request_error exchange=%d observation=%d bytes=%d error=%s", i, exchange.round, len(frame), managedReplayErrorKind(err))
 			if len(frame) != 0 {
 				wire.record(frame, nil, 0, false)
 			}
@@ -270,12 +272,15 @@ func serveManagedReplay(peer managedReplayPeer, script []managedReplayExchange, 
 			}
 			return
 		}
-		if !bytes.Equal(frame, exchange.request) {
+		matched := bytes.Equal(frame, exchange.request)
+		wire.note("request exchange=%d observation=%d bytes=%d matched=%t", i, exchange.round, len(frame), matched)
+		if !matched {
 			wire.record(frame, nil, 0, false)
 			wire.violate("exchange %d (%s): received %x, want %x", i, exchange.label, frame, exchange.request)
 			return
 		}
 		n, err := peer.Write(exchange.reply)
+		wire.note("reply exchange=%d observation=%d bytes=%d error=%s", i, exchange.round, n, managedReplayErrorKind(err))
 		wire.record(frame, exchange.reply[:n], exchange.round, exchange.optional)
 		if err != nil {
 			wire.violate("exchange %d (%s): reply failed: %v", i, exchange.label, err)
@@ -292,8 +297,9 @@ func serveManagedReplay(peer managedReplayPeer, script []managedReplayExchange, 
 		}
 		_ = peer.SetReadDeadline(time.Now().Add(25 * time.Millisecond))
 		n, err := peer.Read(buffer)
-		wire.lateTraffic(buffer[:n])
+		wire.lateTraffic("after_script", buffer[:n])
 		if err != nil && !managedReplayTimeout(err) {
+			wire.note("after_script_end error=%s", managedReplayErrorKind(err))
 			return
 		}
 	}
@@ -301,12 +307,15 @@ func serveManagedReplay(peer managedReplayPeer, script []managedReplayExchange, 
 
 // lateTraffic records bytes that arrive after the script as one chunk, so that
 // the function code of a queued request is counted, and flags them.
-func (w *managedReplayWire) lateTraffic(chunk []byte) {
+func (w *managedReplayWire) lateTraffic(stage string, chunk []byte) {
 	if len(chunk) == 0 {
 		return
 	}
-	w.record(chunk, nil, 0, false)
-	w.violate("traffic after the script: %x", chunk)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.session = append(w.session, fmt.Sprintf("%s_request traffic_index=%d bytes=%d", stage, len(w.traffic), len(chunk)))
+	w.traffic = append(w.traffic, managedReplayTraffic{request: bytes.Clone(chunk)})
+	w.violations = append(w.violations, fmt.Sprintf("traffic after the script: %x", chunk))
 }
 
 // settleManagedReplay waits for the peer to read to the end of the stream. A
@@ -328,8 +337,9 @@ func drainManagedReplay(peer managedReplayPeer, wire *managedReplayWire) {
 	for {
 		_ = peer.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
 		n, err := peer.Read(buffer)
-		wire.lateTraffic(buffer[:n])
+		wire.lateTraffic("drain", buffer[:n])
 		if err != nil {
+			wire.note("drain_end error=%s", managedReplayErrorKind(err))
 			return
 		}
 	}
@@ -1176,9 +1186,10 @@ func openManagedReplayTerminal(t *testing.T) managedReplayTerminal {
 // gateway's MCP request.
 
 type managedReplaySurface struct {
-	t        *testing.T
-	mux      http.Handler
-	observed *managedReplayMethod
+	t               *testing.T
+	mux             http.Handler
+	observed        *managedReplayMethod
+	sampleLifecycle func()
 }
 
 func (s managedReplaySurface) call(name string, args any) (json.RawMessage, bool) {
@@ -1271,6 +1282,9 @@ func (s managedReplaySurface) find(kind, instance, local string, wait time.Durat
 	s.t.Helper()
 	deadline := time.Now().Add(wait)
 	for {
+		if s.sampleLifecycle != nil {
+			s.sampleLifecycle()
+		}
 		data, _ := s.call("driver_namespaces_list", map[string]any{})
 		var roster struct {
 			Root       string `json:"root"`
@@ -1412,10 +1426,23 @@ func TestManagedSessionReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	closed := false
+	ref := hostInstanceRef(instances[0])
+	lifecycle := func() string {
+		status, err := opened.site.Snapshot(ref)
+		if err != nil {
+			return "snapshot_unavailable"
+		}
+		return fmt.Sprintf("state=%s reason=%s generation=%d next_attempt=%d failure_class=%q failure=%s",
+			status.ObservedState, status.Reason, status.Generation, status.NextAttempt,
+			status.LastFailureClass, managedReplayFailureKind(status.LastFailureCause))
+	}
 	closeHost := func() {
 		if !closed {
 			closed = true
-			if err := opened.Close(context.Background()); err != nil {
+			wire.note("host_close_begin %s", lifecycle())
+			err := opened.Close(context.Background())
+			wire.note("host_close_end error=%s", managedReplayErrorKind(err))
+			if err != nil {
 				t.Errorf("host close: %v", err)
 			}
 		}
@@ -1432,21 +1459,35 @@ func TestManagedSessionReplay(t *testing.T) {
 	})
 	defer func() {
 		finishTraffic()
+		t.Logf("REPLAY_SESSION %s", wire.sessionJSON(t))
 		evidence := managedReplayEvidenceJSON(t, method, wire, native)
 		t.Logf("REPLAY_FIELD_PATH %s", evidence)
 	}()
-	if err := opened.Start(ctx); err != nil {
+	wire.note("host_start_begin")
+	err = opened.Start(ctx)
+	wire.note("host_start_return error=%s %s", managedReplayErrorKind(err), lifecycle())
+	if err != nil {
 		t.Fatalf("host start: %v", err)
 	}
 	surface := newManagedReplaySurface(t, opened)
+	var lastLifecycle string
+	surface.sampleLifecycle = func() {
+		if current := lifecycle(); current != lastLifecycle {
+			wire.note("method_discovery %s", current)
+			lastLifecycle = current
+		}
+	}
 	key, found := surface.find(fixture.DeclaredInstance.Kind, fixture.DeclaredInstance.Instance, fixture.Method, 90*time.Second)
+	wire.note("method_discovery_end found=%t %s", found, lifecycle())
 	if !found {
 		_, violations := wire.snapshot()
 		t.Fatalf("the instance published no %s method through the MCP surface; peer violations: %v", fixture.Method, violations)
 	}
 
 	surface.observed = &method
+	wire.note("mcp_observation_begin")
 	native = surface.callNative("driver_method_call", key)
+	wire.note("mcp_observation_return")
 	select {
 	case <-wire.served:
 	case <-time.After(30 * time.Second):
