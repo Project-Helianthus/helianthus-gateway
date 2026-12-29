@@ -21,7 +21,9 @@ import (
 // SemanticMetricsDomain is one coherent detached snapshot/evaluation/
 // projection tuple. Name is the publication's domain. Owner is the source of
 // the asset's owning driver; it ranks first when a fact key carries candidates
-// of several sources, and an empty Owner names none.
+// of several sources, and an empty Owner names none. FactsOnly marks a tuple
+// beside the one that supplies the projection series of the domain: its
+// Projection selects and labels its own facts and has no series.
 type SemanticMetricsDomain struct {
 	Name       string
 	Snapshot   semreg.Snapshot
@@ -29,6 +31,7 @@ type SemanticMetricsDomain struct {
 	Projection projection.ProjectionReport
 	Available  bool
 	Owner      semreg.SourceID
+	FactsOnly  bool
 }
 
 func writeSemanticMetrics(w *prometheusWriter, domains []SemanticMetricsDomain, now time.Time) {
@@ -75,9 +78,11 @@ func writeSemanticMetrics(w *prometheusWriter, domains []SemanticMetricsDomain, 
 			continue
 		}
 		snapshotOK := d.Snapshot.SnapshotID != "" && d.Evaluation.SnapshotID == d.Snapshot.SnapshotID && d.Evaluation.Revisions == d.Snapshot.Revisions && d.Evaluation.EvaluationDigest != ""
-		projectionOK := snapshotOK && d.Projection.SnapshotID == d.Snapshot.SnapshotID && d.Projection.Revisions == d.Snapshot.Revisions
-		if !snapshotOK || (d.Projection.SnapshotID != "" && !projectionOK) {
-			emit("helianthus_semantic_projection_available", 0, labelMap("domain", d.Name))
+		reportOK := snapshotOK && d.Projection.SnapshotID == d.Snapshot.SnapshotID && d.Projection.Revisions == d.Snapshot.Revisions
+		if !snapshotOK || (d.Projection.SnapshotID != "" && !reportOK) {
+			if !d.FactsOnly {
+				emit("helianthus_semantic_projection_available", 0, labelMap("domain", d.Name))
+			}
 			overflow++
 			continue
 		}
@@ -85,18 +90,22 @@ func writeSemanticMetrics(w *prometheusWriter, domains []SemanticMetricsDomain, 
 		resources := semanticResourceIndex(d.Snapshot)
 		evaluated := evaluatedIndex(d.Evaluation)
 		covered := map[string]struct{}{}
+		projectionOK := reportOK && !d.FactsOnly
 		if projectionOK {
 			emit("helianthus_semantic_projection_available", 1, labelMap("domain", d.Name))
 		}
-		dispositions := append([]projection.ProjectionDisposition(nil), d.Projection.Dispositions...)
+		var dispositions []projection.ProjectionDisposition
+		if reportOK {
+			dispositions = append(dispositions, d.Projection.Dispositions...)
+		}
 		sort.Slice(dispositions, func(i, j int) bool { return dispositions[i].ItemID < dispositions[j].ItemID })
-		if projectionOK {
-			for _, disposition := range dispositions {
-				outcome := string(disposition.Outcome)
-				if !validOutcome(outcome) || !validSemanticItem(d.Name, string(disposition.ItemID)) {
-					overflow++
-					continue
-				}
+		for _, disposition := range dispositions {
+			outcome := string(disposition.Outcome)
+			if !validOutcome(outcome) || !validSemanticItem(d.Name, string(disposition.ItemID)) {
+				overflow++
+				continue
+			}
+			if projectionOK {
 				emit("helianthus_semantic_projection_item", 1, labelMap("domain", d.Name, "item", string(disposition.ItemID), "outcome", outcome))
 				for _, loss := range disposition.Loss {
 					if validLoss(string(loss.Kind)) {
@@ -105,23 +114,23 @@ func writeSemanticMetrics(w *prometheusWriter, domains []SemanticMetricsDomain, 
 						overflow++
 					}
 				}
-				if disposition.Outcome != projection.ProjectionExact && disposition.Outcome != projection.ProjectionTransformed {
-					continue
+			}
+			if disposition.Outcome != projection.ProjectionExact && disposition.Outcome != projection.ProjectionTransformed {
+				continue
+			}
+			_, schemaOK := semanticFactSchemaFor(d.Name, string(disposition.ItemID))
+			for _, key := range disposition.SourceKeys {
+				if schemaOK {
+					if canon, ok := semanticFactKey(key); ok {
+						covered[canon] = struct{}{}
+					}
 				}
-				_, schemaOK := semanticFactSchemaFor(d.Name, string(disposition.ItemID))
-				for _, key := range disposition.SourceKeys {
-					if schemaOK {
-						if canon, ok := semanticFactKey(key); ok {
-							covered[canon] = struct{}{}
-						}
-					}
-					if renderSemanticFact(emit, d.Name, string(disposition.ItemID), key, facts, evaluated, resources, d.Owner, now) {
-						overflow++
-					}
+				if renderSemanticFact(emit, d.Name, string(disposition.ItemID), key, facts, evaluated, resources, d.Owner, now) {
+					overflow++
 				}
 			}
 		}
-		overflow += renderUncoveredFacts(emit, d.Snapshot, evaluated, resources, d.Owner, covered, !projectionOK, now)
+		overflow += renderUncoveredFacts(emit, d.Snapshot, evaluated, resources, d.Owner, covered, !reportOK, now)
 	}
 	if overflow != 0 {
 		w.writeGaugeSample("helianthus_semantic_render_overflow", float64(overflow), nil)

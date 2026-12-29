@@ -1027,3 +1027,53 @@ func TestSemanticPrometheusQualifierKeyFields(t *testing.T) {
 func semanticSymbolQualifier(namespace semreg.DefinitionID, token string, known bool) semreg.Value {
 	return semreg.Value{Kind: semreg.ValueSymbol, Symbol: &semreg.Symbol{Namespace: namespace, Token: token, Known: known}}
 }
+
+// TestSemanticPrometheusFactsOnlyKeepsTheFactSeries: a tuple beside the one
+// that supplies the projection series renders the same per-fact samples and no
+// projection sample. Production mutations caught: the report of such a tuple
+// ignored, which changes dimension and drops connector; an availability, item
+// or loss sample of it; an incoherent one that marks the domain unavailable.
+func TestSemanticPrometheusFactsOnlyKeepsTheFactSeries(t *testing.T) {
+	samples := func(domain SemanticMetricsDomain) (facts, projections []string) {
+		for _, line := range strings.Split(RenderSemanticPrometheus([]SemanticMetricsDomain{domain}, time.Unix(101, 0)), "\n") {
+			switch {
+			case line == "" || strings.HasPrefix(line, "#"):
+			case strings.HasPrefix(line, "helianthus_semantic_projection_"):
+				projections = append(projections, line)
+			default:
+				facts = append(facts, line)
+			}
+		}
+		return facts, projections
+	}
+	for _, tc := range []struct {
+		name  string
+		facts int
+	}{{"pv", 4}, {"storage", 4}, {"evse", 8}} {
+		t.Run(tc.name, func(t *testing.T) {
+			domain := semanticMetricsFixture(tc.name, true, semreg.FreshnessFresh, semreg.AvailabilityAvailable, semreg.ValidityGood, 0)
+			domain.Projection.Dispositions[0].Loss = []projection.LossDetail{{Kind: projection.LossPrecision}}
+			if tc.name == "evse" {
+				domain.Snapshot.Resources = []semreg.Resource{
+					semanticResourceFixture("resource:evse.synthetic", "resource.evse", ""),
+					semanticResourceFixture("resource:connector.a", "resource.connector", ""),
+				}
+				addEVSEAllocatedFixture(&domain, "resource:connector.a", "candidate:allocated-a")
+			}
+			want, projected := samples(domain)
+			if len(want) != tc.facts || len(projected) == 0 {
+				t.Fatalf("%d fact and %d projection samples", len(want), len(projected))
+			}
+			domain.FactsOnly = true
+			got, projections := samples(domain)
+			if strings.Join(got, "\n") != strings.Join(want, "\n") || len(projections) != 0 {
+				t.Fatalf("facts:\n%s\nwant:\n%s\nprojections: %v", strings.Join(got, "\n"), strings.Join(want, "\n"), projections)
+			}
+			domain.Projection.SnapshotID = "snapshot:other"
+			got, projections = samples(domain)
+			if len(got) != 1 || got[0] != "helianthus_semantic_render_overflow 1" || len(projections) != 0 {
+				t.Fatalf("incoherent tuple: %v %v", got, projections)
+			}
+		})
+	}
+}
