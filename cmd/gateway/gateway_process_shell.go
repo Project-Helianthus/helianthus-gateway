@@ -196,7 +196,7 @@ func (shell *gatewayProcessShell) acquireRunConfiguration() error {
 	// Every static semantic identity is declared before any runtime starts; a
 	// cross-family collision stops the process here, before any side effect.
 	shell.acquire("semantic hub preflight")
-	semanticHub, err := preflightSemanticHub(*shell.cfg)
+	semanticHub, err := prepareGatewayStartupHub(*shell.cfg)
 	if err != nil {
 		return err
 	}
@@ -324,7 +324,7 @@ func (shell *gatewayProcessShell) runtimeControlOptions() gatewayRuntimeControlO
 // passes the configured driver options through as host enablement. The shell
 // logs and skips a state directory it cannot create or write, following the
 // runtime-state loader.
-func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartupRecovery) error {
+func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartupRecovery) (result error) {
 	shell.acquire("semreg host")
 	status := &shell.adapterStatus
 	status.key = heatingInstanceKey
@@ -369,6 +369,11 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 			return err
 		}
 		operatorHomes = operators.hostHomes()
+		defer func() {
+			if result == nil {
+				result = operators.composeUnhostedStartup()
+			}
+		}()
 	}
 	stateDir := gatewayRuntimeStateDir(shell.cfg.RuntimeStatePath)
 	granted := hostPublicationGrants(semreg.SourceID(source), instances, operatorHomes)
@@ -388,12 +393,12 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 		if pagesFollowed != nil {
 			<-pagesFollowed
 		}
-		// A closing host refuses publications, so its records leave first.
+		// Live heating samples leave before the host closes.
 		if publication := shell.heatingPublication; publication != nil {
 			logHostPublication(publication.releaseHost())
 		}
 		if operators != nil {
-			logHostPublication(operators.releaseHost())
+			operators.releaseHost()
 		}
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

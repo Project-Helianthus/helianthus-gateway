@@ -94,6 +94,11 @@ homes. A host reader sees the earlier or the later placement in one cut. The
 host keeps the earlier placement while the hub validates each home and if the
 host store refuses the update. If the hub has already applied a home when the
 move fails, the gateway returns that home's hub records to their earlier state.
+At startup the gateway validates operator records before publishing them. The
+host settles each group of homes connected by moves independently of other
+homes. A refused group keeps the recovered records, including relations and
+audit evidence, in both stores. An edit that changes the kind or operator slot
+of an existing resource ID is reported as `identity_drift` in the Portal.
 
 **Lifetime.**
 
@@ -102,9 +107,9 @@ move fails, the gateway returns that home's hub records to their earlier state.
 | the heating instance is admitted | the source is opened anew and holds nothing of an earlier authority |
 | a fence, a stop, a lost connection or a replaced generation | the heating source is withdrawn and its open transactions lose authority |
 | a failed withdrawal during operation | the authority stays pending and reconciliation repeats the withdrawal before a successor is admitted |
-| the host starts | startup withdraws recovered heating samples before the gateway attaches the host to its serving surfaces. Failed withdrawal prevents startup from reaching those surfaces. An accepted operator replacement takes over recovered records and withdraws records it omits. If the replacement conflicts with another owner, both stores retain the recovered operator records for that home |
+| the host starts | startup withdraws recovered heating samples before the gateway attaches the host to its serving surfaces. Failed withdrawal prevents startup from reaching those surfaces. An accepted operator replacement takes over recovered records and withdraws records it omits. A refusal leaves the recovered operator records in both stores for every affected home |
 | a Portal replacement | changed homes publish the replacement. If either end of a move is rejected or waiting, the host keeps the earlier cut and both homes report the failure |
-| the process stops | every source is withdrawn before the host closes |
+| the process stops | live heating samples are withdrawn before the host closes. Accepted operator declarations are kept for the next start |
 
 The start notes its sources and their homes in `host-publication.json` in the
 runtime-state directory. It writes the note only once its host has started and so

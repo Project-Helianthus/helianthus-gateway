@@ -178,6 +178,9 @@ type operatorRecordPublisher struct {
 	desired map[semreg.AssetID]*operatorAssetState
 	pending map[semreg.AssetID]operatorAssetRecords
 	failed  map[semreg.AssetID]error
+	// startup holds validated configurations until the recovered host has
+	// decided which ones can become current in the hub.
+	startup map[semreg.AssetID]operatorStartupSet
 	// links holds the identity links declared to the hub, by asset and by
 	// the source whose binding observes their native resource.
 	links map[semreg.AssetID]map[semreg.SourceID][]semhub.OperatorLink
@@ -211,8 +214,82 @@ func (p *operatorRecordPublisher) hostHomes() []semreg.AssetID {
 	for id := range p.desired {
 		homes[id] = true
 	}
+	for id := range p.startup {
+		homes[id] = true
+	}
 	delete(homes, installationHome)
 	return portalOperatorHomes(homes)
+}
+
+type operatorStartupSet struct {
+	set      operatorAssetRecords
+	snapshot semreg.Snapshot
+}
+
+// prepareStartup validates operator records without committing their identities
+// to the hub. The host can still hold an accepted anchor for the same resource.
+func (p *operatorRecordPublisher) prepareStartup(sets []operatorAssetRecords) (result error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(sets) == 0 {
+		return nil
+	}
+	handle, admitted, err := p.handleLocked()
+	if err != nil {
+		return err
+	}
+	if admitted {
+		defer func() {
+			if err := p.hub.Withdraw(handle); err != nil {
+				result = errors.Join(result, err)
+			} else {
+				p.handle = nil
+			}
+		}()
+	}
+	p.startup = make(map[semreg.AssetID]operatorStartupSet, len(sets))
+	for _, set := range sets {
+		snapshot, err := p.stageLocked(set)
+		switch {
+		case err == nil:
+			p.startup[set.Asset] = operatorStartupSet{set: set, snapshot: snapshot}
+		case operatorRecordDeferred(err):
+			if p.pending == nil {
+				p.pending = make(map[semreg.AssetID]operatorAssetRecords)
+			}
+			p.pending[set.Asset] = set
+		case errors.Is(err, semhub.ErrTransaction) && !p.declared[set.Asset]:
+			log.Printf("operator records: configured records of %s were not published because the owner has not admitted the configuration provider: %v", set.Asset, err)
+		default:
+			return err
+		}
+	}
+	return nil
+}
+
+// composeUnhostedStartup applies startup records that have no serving host and
+// starts the existing watcher for declarations that need a driver publication.
+func (p *operatorRecordPublisher) composeUnhostedStartup() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	host := p.host
+	// An unavailable host leaves its startup records in the hub alone.
+	p.host = nil
+	defer func() { p.host = host }()
+	for _, home := range portalOperatorHomes(p.startup) {
+		if p.owned != nil && host.grants(home) {
+			continue
+		}
+		set := p.startup[home].set
+		if err := p.replaceLocked(home, set.Records, set.Audit, nil); err != nil {
+			return err
+		}
+		delete(p.startup, home)
+	}
+	if len(p.pending) != 0 {
+		go p.watch(p.hub.Subscribe())
+	}
+	return nil
 }
 
 // errOperatorHostUnsettled marks a refusal that can come from records which one
@@ -270,9 +347,12 @@ func (p *operatorRecordPublisher) settleHostLocked() (bool, error) {
 		wanted[home] = semreg.Snapshot{}
 	}
 	for _, home := range publication.homes {
-		snapshot, _, err := p.wantedLocked(home)
+		snapshot, returning, err := p.wantedLocked(home)
 		if err != nil {
 			return false, err
+		}
+		if prepared, ok := p.startup[home]; ok && !returning {
+			snapshot = prepared.snapshot
 		}
 		wanted[home] = snapshot
 	}
@@ -300,40 +380,126 @@ func (p *operatorRecordPublisher) settleHostLocked() (bool, error) {
 			}
 		}
 	}
-	blocked := maps.Clone(refused)
-	holdOperatorMoves(moves, blocked)
+	// Only the homes joined by a move have to stage together. A refusal by
+	// the kernel in one group cannot keep an independent home from publishing.
+	settled := true
+	retained := make(map[semreg.AssetID]bool)
 	var failed []error
-	for _, home := range portalOperatorHomes(blocked) {
-		delete(wanted, home)
-		failed = append(failed, fmt.Errorf("operator records of %s: %w", home, blocked[home]))
-	}
-	staged, err := publication.stageFromCut(owned, wanted, held)
-	if err == nil && staged != nil {
-		err = staged.Commit(context.Background())
-	}
-	if err != nil {
-		return false, errors.Join(err, errors.Join(failed...))
+	for _, group := range operatorMoveGroups(wanted, moves) {
+		var groupErr error
+		for _, home := range portalOperatorHomes(group) {
+			if groupErr = refused[home]; groupErr != nil {
+				break
+			}
+		}
+		if groupErr == nil {
+			groupErr = p.commitStartupGroupLocked(group, held)
+		}
+		stable := operatorHostIdentityRefused(groupErr)
+		for _, home := range portalOperatorHomes(group) {
+			if groupErr != nil {
+				retained[home] = !stable
+				failed = append(failed, fmt.Errorf("operator records of %s: %w", home, groupErr))
+				settled = settled && stable
+			}
+			if err := p.finishStartupHomeLocked(home, held, groupErr, stable); err != nil {
+				settled = false
+				failed = append(failed, fmt.Errorf("operator records of %s: %w", home, err))
+			}
+		}
 	}
 	publication.earlier = slices.DeleteFunc(slices.Clone(publication.earlier), func(home semreg.AssetID) bool {
-		return blocked[home] == nil
+		return !retained[home]
 	})
-	settled := true
-	for _, home := range portalOperatorHomes(refused) {
-		var refusal *semreg.Error
-		if _, returning, _ := p.wantedLocked(home); returning || !errors.As(refused[home], &refusal) {
-			settled = false
+	return settled, errors.Join(failed...)
+}
+
+// operatorMoveGroups partitions the startup sets into homes that must change
+// together and single homes that can settle independently.
+func operatorMoveGroups(wanted map[semreg.AssetID]semreg.Snapshot, moves []operatorMove) []map[semreg.AssetID]semreg.Snapshot {
+	partners := make(map[semreg.AssetID][]semreg.AssetID)
+	for _, move := range moves {
+		partners[move.from] = append(partners[move.from], move.to)
+		partners[move.to] = append(partners[move.to], move.from)
+	}
+	var groups []map[semreg.AssetID]semreg.Snapshot
+	seen := make(map[semreg.AssetID]bool, len(wanted))
+	for _, home := range portalOperatorHomes(wanted) {
+		if seen[home] {
 			continue
 		}
-		var recovered semreg.Snapshot
-		if at := slices.IndexFunc(held, func(snapshot semreg.Snapshot) bool { return snapshot.AssetID == home }); at >= 0 {
-			recovered = held[at]
+		group := make(map[semreg.AssetID]semreg.Snapshot)
+		queue := []semreg.AssetID{home}
+		seen[home] = true
+		for len(queue) != 0 {
+			next := queue[0]
+			queue = queue[1:]
+			if snapshot, ok := wanted[next]; ok {
+				group[next] = snapshot
+			}
+			for _, partner := range partners[next] {
+				if !seen[partner] {
+					queue = append(queue, partner)
+					seen[partner] = true
+				}
+			}
 		}
-		if err := p.restoreOperatorHomeLocked(home, recovered); err != nil {
-			failed = append(failed, err)
-			settled = false
+		groups = append(groups, group)
+	}
+	return groups
+}
+
+// commitStartupGroupLocked keeps the staged host cut private until the hub has
+// accepted each prepared home. The caller restores the recovered hub records
+// if either store refuses the change.
+func (p *operatorRecordPublisher) commitStartupGroupLocked(group map[semreg.AssetID]semreg.Snapshot, held []semreg.Snapshot) error {
+	staged, err := p.host.stageFromCut(p.owned, group, held)
+	if err != nil {
+		return err
+	}
+	for _, home := range portalOperatorHomes(group) {
+		prepared, ok := p.startup[home]
+		if _, returning, _ := p.wantedLocked(home); !ok || returning {
+			continue
+		}
+		if err := p.replaceLocked(home, prepared.set.Records, prepared.set.Audit, nil); err != nil {
+			return err
 		}
 	}
-	return settled, errors.Join(failed...)
+	if staged != nil {
+		return staged.Commit(context.Background())
+	}
+	return nil
+}
+
+// finishStartupHomeLocked clears a committed set or restores a refused home
+// from the accepted cut. A failed restoration remains pending.
+func (p *operatorRecordPublisher) finishStartupHomeLocked(home semreg.AssetID, held []semreg.Snapshot, hostErr error, stable bool) error {
+	_, wasPrepared := p.startup[home]
+	if hostErr == nil {
+		delete(p.startup, home)
+		return nil
+	}
+	if _, returning, _ := p.wantedLocked(home); returning || !stable && !wasPrepared {
+		return nil
+	}
+	var recovered semreg.Snapshot
+	if at := slices.IndexFunc(held, func(snapshot semreg.Snapshot) bool { return snapshot.AssetID == home }); at >= 0 {
+		recovered = held[at]
+	}
+	err := p.restoreOperatorHomeLocked(home, recovered)
+	if stable {
+		delete(p.startup, home)
+		if err != nil {
+			p.returning = append(p.returning, operatorReturn{home: home, snapshot: recovered, recovered: true})
+		}
+	}
+	return err
+}
+
+func operatorHostIdentityRefused(err error) bool {
+	var refusal *semreg.Error
+	return errors.As(err, &refusal) && (refusal.ID == semreg.DuplicateIdentity || refusal.ID == semreg.IdentityDrift)
 }
 
 // restoreOperatorHomeLocked replaces the hub's refused startup set with the
@@ -372,6 +538,16 @@ func (p *operatorRecordPublisher) restoreOperatorHomeLocked(home semreg.AssetID,
 	if len(evidence) != 0 {
 		audit.Declaration = evidence[0].Digest
 	}
+	if _, err := p.hub.Inspect(home); errors.Is(err, semhub.ErrUnknownAsset) && len(records.Resources) != 0 {
+		if _, err := p.hub.Declare(semhub.AssetSpec{AssetID: home, SourceID: operatorRecordSource, Driver: operatorRecordDriver, Validators: operatorRecordPacks(), Graph: true}); err != nil {
+			return err
+		}
+	}
+	// Earlier homes are authorised for recovery even when the new section
+	// omits them. Republish their accepted records only in the hub.
+	publication := p.host
+	p.host = nil
+	defer func() { p.host = publication }()
 	return p.replaceLocked(home, records, audit, nil)
 }
 
@@ -429,24 +605,20 @@ func (p *operatorRecordPublisher) stopSettlingLocked() {
 // unsettledLocked marks a failure that happened while a store is not settled.
 // p.mu must be held.
 func (p *operatorRecordPublisher) unsettledLocked(err error) error {
-	if err == nil || p.settling == nil {
+	var refusal *semreg.Error
+	if err == nil || p.settling == nil || errors.As(err, &refusal) && refusal.ID == semreg.IdentityDrift {
 		return err
 	}
 	return fmt.Errorf("%w: %w", errOperatorHostUnsettled, err)
 }
 
-// releaseHost withdraws the provider's records from the host while the host
-// still accepts a publication.
-func (p *operatorRecordPublisher) releaseHost() error {
+// releaseHost detaches the publisher before the host closes. Its declarations
+// are durable configuration and remain the accepted cut for the next start.
+func (p *operatorRecordPublisher) releaseHost() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	owned := p.owned
 	p.host, p.owned = nil, nil
 	p.stopSettlingLocked()
-	if owned == nil {
-		return nil
-	}
-	return owned.Withdraw(context.Background())
 }
 
 // operatorPublishers keeps the one provider of each hub. Startup composition
@@ -693,6 +865,11 @@ func (p *operatorRecordPublisher) Desired(id semreg.AssetID) operatorDesired {
 func (p *operatorRecordPublisher) supersedePending(sets []operatorAssetRecords) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	for home, prepared := range p.startup {
+		if !slices.ContainsFunc(sets, func(set operatorAssetRecords) bool { return reflect.DeepEqual(set, prepared.set) }) {
+			delete(p.startup, home)
+		}
+	}
 	if len(p.pending) == 0 {
 		return
 	}
@@ -757,7 +934,11 @@ func (p *operatorRecordPublisher) setLocked(id semreg.AssetID, records operatorR
 	if _, returning, _ := p.wantedLocked(id); returning {
 		return fmt.Errorf("%w: %s", errOperatorHostUnsettled, id)
 	}
-	return p.replaceLocked(id, records, audit, p.owned)
+	err := p.replaceLocked(id, records, audit, p.owned)
+	if err == nil {
+		delete(p.startup, id)
+	}
+	return err
 }
 
 // replaceLocked publishes a set under the given host authority, or in the hub
@@ -869,11 +1050,12 @@ func (p *operatorRecordPublisher) moveRecords(sets map[semreg.AssetID]operatorAs
 
 // operatorReturn is what one home held before a move that failed.
 type operatorReturn struct {
-	home     semreg.AssetID
-	snapshot semreg.Snapshot
-	records  operatorRecords
-	audit    operatorAudit
-	links    map[semreg.SourceID][]semhub.OperatorLink
+	recovered bool
+	home      semreg.AssetID
+	snapshot  semreg.Snapshot
+	records   operatorRecords
+	audit     operatorAudit
+	links     map[semreg.SourceID][]semhub.OperatorLink
 }
 
 // acceptedLocked is what the home of the set holds now. A home without an
@@ -892,6 +1074,13 @@ func (p *operatorRecordPublisher) acceptedLocked(set operatorAssetRecords) (oper
 func (p *operatorRecordPublisher) returnMovesLocked() error {
 	var failed []error
 	p.returning = slices.DeleteFunc(p.returning, func(earlier operatorReturn) bool {
+		if earlier.recovered {
+			if err := p.restoreOperatorHomeLocked(earlier.home, earlier.snapshot); err != nil {
+				failed = append(failed, fmt.Errorf("earlier operator records of %s: %w", earlier.home, err))
+				return false
+			}
+			return true
+		}
 		err := p.publishLocked(earlier.home, earlier.records, earlier.audit, nil)
 		if err == nil {
 			links := maps.Clone(p.links[earlier.home])

@@ -12,9 +12,9 @@ code is in `cmd/gateway/operator_record_publisher.go`. The records come from
 the operator-record section of the Portal configuration (see
 [Portal configuration](portal-config-sharing.md), section "Operator-record
 section"), which the Portal configuration runtime feeds to the provider. The
-preflight also wires the provider through `composeOperatorRecords` in
-`cmd/gateway/operator_record_composition.go` and loads the configured record
-set. An empty section still admits no source, declares no asset and publishes
+preflight also prepares the provider through `composeOperatorStartup` in
+`cmd/gateway/operator_record_composition.go` and validates the configured
+record set before the host recovers its accepted records. An empty section still admits no source, declares no asset and publishes
 nothing, so the published output of an installation without an accepted
 section is unchanged. A section that does not load is unavailable: startup
 logs the closed code and publishes nothing, and semantic preflight continues
@@ -102,11 +102,13 @@ commit lock from the snapshot it reads there.
 
 A record set is checked before publication. During operation, a refused set
 leaves the snapshot, the event stream, the provider's admission and its desired
-records as they were. At startup, when the host refuses the configured set
-because another owner already holds an identity, the host keeps the recovered
-operator records for that home and the hub restores them. A home with no
-recovered operator records serves none from the refused set. The refusal names
-the asset, the resource and one reason:
+records as they were. A startup refusal preserves the recovered operator
+records in the host and restores them in the hub for the refused home and
+its move partners. Independent homes still apply their declarations. A home
+with no recovered records serves none from the refused set. The Portal
+reports the kernel's reason, including `duplicate_identity` for another
+owner's record and `identity_drift` for a changed kind or operator slot.
+The provider reports these additional reasons:
 
 | Reason | Condition |
 |---|---|

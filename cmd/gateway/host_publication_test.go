@@ -523,7 +523,7 @@ func prepareHostPublicationShell(t *testing.T, state, root, guid string, endpoin
 	activeHeatingFactory = newOwningHeatingFactory()
 	t.Cleanup(func() { activeHeatingFactory = previous })
 	shell := &gatewayProcessShell{ctx: ctx, cfg: &cfg, sidecars: &managedSidecars{hostInstances: []gatewayHostInstance{instance}}}
-	if shell.semanticHub, err = preflightSemanticHub(cfg); err != nil {
+	if shell.semanticHub, err = prepareGatewayStartupHub(cfg); err != nil {
 		t.Fatal(err)
 	}
 	if shell.runtimeStateMgr, _, err = loadGatewayRuntimeState(ctx, cfg, gatewayBuildInfo{}); err != nil {
@@ -2521,6 +2521,229 @@ func TestHostPublicationRefusedStartupReplacementKeepsRecoveredRecords(t *testin
 			hostResourceState(snapshot, hostMoveOneMeter) != semreg.ResourceCurrent {
 			t.Errorf("the %s did not apply the corrected replacement: resources=%+v relations=%+v", store, snapshot.Resources, snapshot.Relations)
 		}
+	}
+}
+
+func TestHostPublicationRefusedStartupMoveKeepsBothHomes(t *testing.T) {
+	ctx := context.Background()
+	const foreignHome semreg.AssetID = "asset:synthetic-foreign"
+	const independentHome semreg.AssetID = "asset:independent"
+	const independentMeter semreg.ResourceID = "resource:independent-meter"
+	homes := []semreg.AssetID{hostMoveFirstHome, independentHome, hostMoveLastHome}
+	for _, exchange := range []bool{false, true} {
+		name := "move"
+		var other semreg.ResourceID
+		if exchange {
+			name, other = "exchange", hostMoveOtherMeter
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			site, publisher, publication := openOperatorHost(t, dir, nil, homes...)
+			before := hostShellSection("1", hostMoveRecords(hostMoveOneMeter, other)...)
+			if err := publisher.Compose(portalOperatorAssetRecords(before)); err != nil {
+				t.Fatal(err)
+			}
+			if err := publisher.bindHost(publication); err != nil {
+				t.Fatal(err)
+			}
+			if err := site.Close(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			site, err := host.Open(ctx, host.Config{StateDir: dir, HostPublicationGrants: []host.HostPublicationGrant{
+				{Source: operatorRecordSource, Assets: homes},
+				{Source: hostTestInfrastructureSource, Assets: []semreg.AssetID{foreignHome}},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = site.Close(ctx) })
+			if err := site.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			publishHostForeignMeter(t, ctx, site, foreignHome)
+			currentHomes := homes
+			if !exchange {
+				currentHomes = homes[1:]
+			}
+			publisher, publication = startupOperatorRecordsFixture(t, site, currentHomes...)
+			if !exchange {
+				publication.earlier = []semreg.AssetID{hostMoveFirstHome}
+			}
+			declarations := append(hostMoveRecords(other, hostMoveOneMeter),
+				hostShellAnchor(hostMoveLastHome, hostForeignMeter, "resource.meter", "foreign"),
+				hostShellAnchor(independentHome, independentMeter, "resource.meter", "independent"))
+			if err := publisher.prepareStartup(portalOperatorAssetRecords(hostShellSection("2", declarations...))); err != nil {
+				t.Fatal(err)
+			}
+			var refusal *semreg.Error
+			if err := publisher.bindHost(publication); !errors.As(err, &refusal) || refusal.ID != semreg.DuplicateIdentity {
+				t.Fatalf("startup move refusal = %v", err)
+			}
+			requireOperatorStartupSettled(t, publisher)
+			requireHostMove(t, site, publication.hub, "refused startup "+name, hostMoveOneMeter, other)
+			for _, set := range portalOperatorAssetRecords(before) {
+				view, err := publication.hub.Inspect(set.Asset)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resource, _ := oprResourceIn(view.Snapshot, set.Records.Resources[0].ID)
+				if !slices.Equal(resource.Origin.Evidence, []semreg.EvidenceRef{set.Audit.evidence()}) {
+					t.Errorf("the hub changed the accepted audit in %s: %+v", set.Asset, resource.Origin.Evidence)
+				}
+			}
+			view, err := publication.hub.Inspect(independentHome)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for store, snapshot := range map[string]semreg.Snapshot{"hub": view.Snapshot, "host": hostHomeSnapshot(t, ctx, site, independentHome)} {
+				if state := hostResourceState(snapshot, independentMeter); state != semreg.ResourceCurrent {
+					t.Errorf("the %s has the independent meter as %q", store, state)
+				}
+			}
+		})
+	}
+}
+
+func TestHostPublicationRefusedAnchorKeepsAcceptedRecordsAcrossCleanRestart(t *testing.T) {
+	ctx, dir := context.Background(), t.TempDir()
+	homes := []semreg.AssetID{hostMoveFirstHome, hostMoveLastHome}
+	const removed semreg.ResourceID = "resource:removed-meter"
+	const added semreg.ResourceID = "resource:added-meter"
+	original := hostMoveRecords(hostMoveOneMeter, hostMoveOtherMeter)
+	original = append(original,
+		hostShellAnchor(hostMoveFirstHome, oprInverter, "resource.inverter", "inverter"),
+		hostShellAnchor(hostMoveFirstHome, oprArray, "resource.pv_array", "array"))
+	relation := oprInverterArray(oprArray)
+	original = append(original, portalconfig.OperatorRecord{Form: portalconfig.OperatorFormRelation, Home: string(hostMoveFirstHome), Definition: &relation.Definition, From: string(relation.From), To: string(relation.To)})
+	originalSection := hostShellSection("1", original...)
+	site, publisher, publication := openOperatorHost(t, dir, nil, homes...)
+	withRemoved := hostShellSection("0", append(slices.Clone(original), hostShellAnchor(hostMoveFirstHome, removed, "resource.meter", "removed"))...)
+	if err := publisher.Compose(portalOperatorAssetRecords(withRemoved)); err != nil {
+		t.Fatal(err)
+	}
+	if err := publisher.bindHost(publication); err != nil {
+		t.Fatal(err)
+	}
+	for _, set := range portalOperatorAssetRecords(originalSection) {
+		if err := publisher.Set(set.Asset, set.Records, set.Audit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := hostHomeSnapshot(t, ctx, site, hostMoveFirstHome)
+	if len(before.Relations) != 1 || hostResourceState(before, removed) != semreg.ResourceWithdrawn {
+		t.Fatalf("the initial section has no accepted relation or withdrawal: %+v", before)
+	}
+	// Use the process shell's clean host shutdown path.
+	publisher.releaseHost()
+	if err := site.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	site = openOperatorSite(t, ctx, dir, nil, homes...)
+	changed := hostMoveRecords(hostMoveOneMeter, hostMoveOtherMeter)
+	changed[0].Slot = "edited-slot"
+	changed = append(changed, hostShellAnchor(hostMoveLastHome, added, "resource.meter", "added"))
+	cfg := gatewaycore.DefaultConfig()
+	cfg.PortalConfigRoot = t.TempDir()
+	store, err := portalconfig.Open(cfg.PortalConfigRoot, portalconfig.Record{Format: portalconfig.Format, Revision: "0", Drivers: []portalconfig.Driver{}}, portalconfig.Constraints{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	section, err := store.ReplaceOperatorRecords(hostShellSection("0", changed...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, err := prepareGatewayStartupHub(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publisher, err = operatorPublisherFor(hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(publisher.releaseHost)
+	publication = &hostPublication{site: site, hub: hub, source: operatorRecordSource, homes: publisher.hostHomes(), declarer: operatorRecordOwner}
+	var refusal *semreg.Error
+	if err := publisher.bindHost(publication); !errors.As(err, &refusal) || refusal.ID != semreg.IdentityDrift {
+		t.Errorf("startup anchor refusal = %v", err)
+	}
+	requireOperatorStartupSettled(t, publisher)
+	check := func() {
+		t.Helper()
+		for _, home := range homes {
+			view, err := publication.hub.Inspect(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for store, snapshot := range map[string]semreg.Snapshot{"hub": view.Snapshot, "host": hostHomeSnapshot(t, ctx, site, home)} {
+				if home == hostMoveLastHome {
+					for _, id := range []semreg.ResourceID{hostMoveOtherMeter, added} {
+						if state := hostResourceState(snapshot, id); state != semreg.ResourceCurrent {
+							t.Errorf("the %s has %s as %q in the unrelated home", store, id, state)
+						}
+					}
+					continue
+				}
+				for _, want := range before.Resources {
+					got, _ := oprResourceIn(snapshot, want.ResourceID)
+					if want.State == semreg.ResourceWithdrawn {
+						if got.State == semreg.ResourceCurrent {
+							t.Errorf("the %s revived %s", store, want.ResourceID)
+						}
+						continue
+					}
+					got.Revision = want.Revision
+					if !reflect.DeepEqual(got, want) {
+						t.Errorf("the %s has %s as %q with anchor %+v, want the accepted record", store, want.ResourceID, got.State, got.Anchor)
+					}
+				}
+				gotRelation, _ := oprRelationIn(snapshot, relation)
+				gotRelation.Revision = before.Relations[0].Revision
+				if !reflect.DeepEqual(gotRelation, before.Relations[0]) {
+					t.Errorf("the %s lost the accepted relation: %+v", store, gotRelation)
+				}
+			}
+		}
+	}
+	check()
+	operators := &portalOperatorRecords{publisher: publisher, desired: map[semreg.AssetID]operatorAssetRecords{}, outcomes: map[semreg.AssetID]portalOperatorOutcome{}}
+	operators.apply(section)
+	if got := operators.outcomes[hostMoveFirstHome]; got.status != portalconfig.OperatorRecordRefused || got.reason != string(semreg.IdentityDrift) {
+		t.Errorf("the Portal reports %+v for the anchor refusal", got)
+	}
+	if got := operators.outcomes[hostMoveLastHome]; got.status != portalconfig.OperatorRecordPublished {
+		t.Errorf("the Portal reports %+v for the unrelated home", got)
+	}
+	check()
+}
+
+func startupOperatorRecordsFixture(t *testing.T, site *host.Site, homes ...semreg.AssetID) (*operatorRecordPublisher, *hostPublication) {
+	t.Helper()
+	hub, err := semhub.New(semhub.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	publisher, err := operatorPublisherFor(hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, home := range homes {
+		if err := publisher.DeclareHome(home, operatorRecordPacks()...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(publisher.releaseHost)
+	return publisher, &hostPublication{site: site, hub: hub, source: operatorRecordSource, homes: homes, declarer: operatorRecordOwner}
+}
+
+func requireOperatorStartupSettled(t *testing.T, publisher *operatorRecordPublisher) {
+	t.Helper()
+	publisher.mu.Lock()
+	defer publisher.mu.Unlock()
+	if publisher.settling != nil || len(publisher.startup) != 0 || len(publisher.returning) != 0 {
+		t.Error("the refused startup configuration is still being reconciled")
 	}
 }
 
