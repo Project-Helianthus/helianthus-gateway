@@ -146,8 +146,11 @@ const catalogEdits = [["digest"], ["planes"], ["lenses"], ["entries"], ["planes.
   ["entries.0.Ref.owner", { kind: "native", repository: "fixture" }],
   // A plane, a lens and an entry each have one definition, whatever else a copy says.
   ["entries.0.Planes", ["physical", "physical"]], ["planes.1.ID", "physical", "entries.0.Planes", ["physical"]], ["lenses.1.ID", "lens.energy_flow"],
-  ...[[], ["Planes", ["energy"]], ["Planes", ["energy"], "Ref.owner.pack.note", "copy"], ["ElementKind", "fact", "Relation", null]]
-    .map((row) => ["entries", [...servedCatalog().entries, row.length ? edit(servedCatalog().entries[0], ...row) : servedCatalog().entries[0]]])];
+  ...[[], ["Planes", ["energy"]], ["Planes", ["energy"], "Ref.owner.pack.note", "copy"], ["ElementKind", "fact", "Relation", null, "Fact", servedCatalog().entries[3].Fact]]
+    .map((row) => ["entries", [...servedCatalog().entries, row.length ? edit(servedCatalog().entries[0], ...row) : servedCatalog().entries[0]]]),
+  // A member fact names the dimension of its subject, and a member service the kind or classes of its resource.
+  ...["Fact", "Fact.Subject", "Fact.Subject.Status", "Fact.Subject.Dimension", "Fact.Subject.Dimension.id"].flatMap((member) => [undefined, null, 1].map((value) => [`entries.3.${member}`, value])),
+  ["entries.3.Fact.Subject.Status", "unresolved"], ["entries.4.Service", null], ...[undefined, null, "", 1].map((kind) => ["entries.4.Service.SubjectKind", kind]), ...[null, [], [1]].map((classes) => ["entries.6.Service.SubjectClasses", classes])];
 const cutEdits = (at) => [["cut_id"], ["completeness"], ["completeness", "whole"], ["members"], ["members.0.asset_id"], ["members.0.snapshot_id"],
   ["not_included", null], ["not_included.0.asset_id"], ["not_included.0.reason"], ["not_included.0.reason", "source_unavailible"], ["excluded", [1]]].map(([path, value]) => [at + path, value]);
 const pageEdits = [["catalog"], ["catalog", digest("other catalog")], ["entry"], ["entry.kind", "other"], ["entry_status", 1], ["entry_status", "no_site"], ["entry_status", "no_lens_root"], ["next_page", 1], ["resources"], ["resources.0.asset_id"], ["resources.0.asset_id", "asset:outside"], ["resources.0.depth"], ["resources.0.depth", -1],
@@ -219,10 +222,13 @@ const [capability] = servedLens()[1].capabilities;
 const identityEdits = [twice(), twice("revision", "2"), twice("binding_id", "binding:other@fixture", "origin.binding_id", "binding:other@fixture"),
   ...[undefined, null, "", 1].flatMap((instance) => [["capabilities.0.instance_id", instance], ["capabilities", [capability, edit(capability, "instance_id", instance)]]]),
   ["capabilities", [capability, capability]]];
+// A fact key may have other dimensions beside the one that names its subject.
+const qualified = (...values) => ["facts.0.key.dimensions", `${candidateAt}key.dimensions`]
+  .flatMap((path) => [path, [...servedLens()[1].facts[0].key.dimensions, ...values.map((value) => ({ id: "evse.dimension.measurement_type", value }))]]);
 // The same symbol rule holds for a dimension, which has no time, set or record value.
 const dimensionEdits = [{ kind: "symbol", symbol: { namespace: "native.fixture", token: "a", known: true } }, { kind: "symbol", symbol: { namespace: "evse.mode", token: "a", known: false } },
   { kind: "time", time: { clock_id: "clock.utc", uncertainty_ns: "0", unix_nanoseconds: "1000" } }, { kind: "symbols", symbols: [] }, { kind: "records", records: [] }]
-  .map((value) => ["facts.0.key.dimensions.0.value", value, `${candidateAt}key.dimensions.0.value`, value]);
+  .map((value) => qualified(value));
 const dimensionValues = [{ kind: "symbol", symbol: { namespace: "native.fixture", token: "a", known: false } }, { kind: "symbol", symbol: { namespace: "evse.mode", token: "a", known: true } }, { kind: "boolean", boolean: false },
   { kind: "quantity", quantity: { number: { coefficient: "1", exponent10: 0 }, unit: "unit.watt" } }];
 const certification = [`${candidateAt}origin.evidence.0.kind`, `${candidateAt}evidence.0.kind`].map((path) => [path, "certification"])
@@ -362,7 +368,7 @@ test("served page keeps a lens capability and value when a continuation breaks a
       .flatMap(([axis, values]) => values.map((value) => [[`${candidateAt}quality.${axis}`, value], new RegExp(`Quality: .*${axis}&quot;:&quot;${value}`)])),
     ...[["public", "redacted"], ["authorized", "none"], ["restricted", "metadata_only"]].map(([access, redaction]) => [[`${candidateAt}evidence.0.access`, access, `${candidateAt}evidence.0.redaction`, redaction], new RegExp(`Evidence: .*${access}.*${redaction}`)]),
     ...["publication_withheld", "excluded", "ungraphed"].map((reason) => [["cut.not_included.0.reason", reason], /Power: 0e0 unit.watt/]),
-    ...dimensionValues.map((value) => [["facts.0.key.dimensions.0.value", value, `${candidateAt}key.dimensions.0.value`, value], /key=/]),
+    ...dimensionValues.map((value) => [qualified(value), /key=.*measurement_type/]),
     [conflicting(), /Power: 0e0 unit.watt.*Conflicts: \[\{.*candidate:a/],
     ...[[{ kind: "quantity", quantity: { number: { coefficient: "-15", exponent10: 2 }, unit: "unit.watt" } }, /Power: -15e2 unit.watt/],
       ...[18, -18].map((exponent10) => [{ kind: "quantity", quantity: { number: { coefficient: "1", exponent10 }, unit: "unit.watt" } }, new RegExp(`Power: 1e${exponent10} unit.watt`)]), [{ kind: "boolean", boolean: false }, /Power: false/],
@@ -741,6 +747,98 @@ test("served page gives a power fact only to a resource of its own asset on ever
     assert.equal(page.view.children[0], valid, JSON.stringify(change));
     assert.equal(cards(), shown, JSON.stringify(change));
     assert.equal(page.notice.textContent, refusedView, JSON.stringify(change));
+  }
+});
+
+test("served page binds every fact, service and capability to its own resource on one page and across pages", async () => {
+  // One asset holds a station and two chargers, and another asset holds a third charger.
+  const [first, second] = servedLens(), other = { asset_id: "asset:instance:two", snapshot_id: digest("twin") }, held = first.cut.members[0].asset_id;
+  const owned = [[charger, held, "0"], ["resource:surface:two", held, "5"], ["resource:surface:three", other.asset_id, "7"]];
+  const ids = owned.map(([id]) => id);
+  const qualifier = { id: "evse.dimension.measurement_type", value: { kind: "text", text: "energy" } };
+  const rows = () => owned.map(([id, asset_id, coefficient], at) => {
+    const named = [`capability:${at}`, `service:${at}`, `binding:${at}@fixture`], key = { ...second.facts[0].key, dimensions: [{ id: "evse.dimension.evse", value: { kind: "text", text: id } }] };
+    return {
+      relations: [edit(first.relations[0], "to", id)], resources: [edit(second.resources[0], "asset_id", asset_id, "resource.resource_id", id)],
+      services: [edit(second.services[0], "asset_id", asset_id, "resource", id, "instance_id", named[1], "binding_id", named[2])],
+      capabilities: [edit(second.capabilities[0], "asset_id", asset_id, "instance_id", named[0], "service_instance", named[1], "binding_id", named[2], "definition.id", `evse.capability.${at}`)],
+      facts: [edit(second.facts[0], "asset_id", asset_id, "subject", id, "key", key, "candidates.0.key", key, "candidates.0.value.quantity.number.coefficient", coefficient)],
+    };
+  });
+  let split, change;
+  const lists = ["relations", "resources", "services", "capabilities", "facts"];
+  const page = await openPage((field, query) => {
+    if (field !== "semantic_lens") return gateway(field, query);
+    const chargers = rows();
+    change?.(chargers);
+    const root = { ...first, cut: { ...first.cut, members: [...first.cut.members, other] }, relations: [], next_page: undefined };
+    // The relation of a charger stands on the page of the station, which is its end with the lower depth.
+    root.relations = chargers.flatMap((row) => row.relations);
+    const pages = split ? [root, ...chargers.map((row) => ({ ...root, ...row, relations: undefined }))]
+      : [{ ...root, ...Object.fromEntries(lists.slice(1).map((list) => [list, [...(list === "resources" ? root.resources : []), ...chargers.flatMap((row) => row[list])]])) }];
+    const at = Number(query.match(/page_token:"pt1\.(\d+)"/)?.[1] ?? 0);
+    return reply(answer(field, { ...pages[at], ...(at + 1 < pages.length ? { next_page: `pt1.${at + 1}` } : {}) }));
+  });
+  const portal = servedContribution(), [resource] = portal.resources;
+  portal.resources = owned.map(([id, asset_id], at) => edit(resource, "resource_id", id, "source.asset_id", asset_id, "source.snapshot_id", at === 2 ? other.snapshot_id : resource.source.snapshot_id,
+    "source.projection.dispositions.0.source_keys", rows().map((row) => row.facts[0].key)));
+  page.shell._admittedPortalCatalog = portal;
+  const cards = () => page.view.children[0].children.at(-1).innerHTML;
+  const values = new RegExp(owned.map(([id, , coefficient]) => `— ${id}<.*Power: ${coefficient}e0 unit.watt`).join(".*"));
+  const tree = `Capability tree ${ids.map((id, at) => `${id} evse.capability.${at}`).join(" ")} Relations`;
+  const rekey = (fact, dimensions) => { fact.key = { ...fact.key, dimensions }; fact.candidates[0].key = fact.key; };
+  const refused = {
+    "a fact at another resource of its asset": ([one]) => { one.facts[0].subject = ids[1]; },
+    "a fact at the station of its asset": ([one]) => { one.facts[0].subject = station; },
+    "a fact at a resource of another asset": ([one]) => { Object.assign(one.facts[0], { subject: ids[2], asset_id: other.asset_id }); },
+    "a fact key that names another resource": ([one]) => rekey(one.facts[0], [{ id: "evse.dimension.evse", value: { kind: "text", text: ids[1] } }]),
+    "a fact key without its subject": ([one]) => rekey(one.facts[0], []),
+    "a fact key that names its subject in another dimension": ([one]) => rekey(one.facts[0], [{ id: "evse.dimension.measurement_type", value: { kind: "text", text: charger } }]),
+    "a fact key with two subjects": ([one]) => rekey(one.facts[0], [charger, ids[1]].map((text) => ({ id: "evse.dimension.evse", value: { kind: "text", text } }))),
+    "a fact that the catalog does not have": ([one]) => { one.facts[0].key = one.facts[0].candidates[0].key = { ...one.facts[0].key, fact_id: "evse.other" }; },
+    "a service at a resource of another asset": ([one]) => { one.services[0].resource = ids[2]; },
+    "a service with the asset of another resource": ([one]) => { one.services[0].asset_id = other.asset_id; },
+    "a service and its capability with the asset of another resource": ([one]) => { one.services[0].asset_id = one.capabilities[0].asset_id = other.asset_id; },
+    "a service at a resource of another kind": ([one]) => { one.services[0].resource = station; },
+    "a service that the catalog does not have": ([one]) => { one.services[0].definition.id = "evse.service.other"; },
+    "a capability of a service of another asset": ([one]) => { one.capabilities[0].service_instance = "service:2"; },
+    "a capability with another asset than its service": ([one]) => { one.capabilities[0].asset_id = other.asset_id; },
+    "a capability of a service with another source path": ([one]) => { one.capabilities[0].service_instance = "service:1"; },
+    "a capability with another source epoch than its service": ([one]) => { one.capabilities[0].source_epoch_id = "incarnation.fixture.2"; },
+  };
+  for (split of [false, true]) {
+    change = undefined;
+    await page.open("lens.energy_flow");
+    assert.equal(page.notice.textContent, "", `split=${split}`);
+    assert.match(cards(), values);
+    assert.ok(page.view.text.includes(tree), page.view.text);
+    const valid = page.view.children[0], shown = cards();
+    for (const [label, broken] of Object.entries(refused)) {
+      change = broken;
+      await page.open("lens.energy_flow");
+      assert.equal(page.view.children[0], valid, `split=${split}: ${label}`);
+      assert.equal(cards(), shown, `split=${split}: ${label}`);
+      assert.equal(page.notice.textContent, refusedView, `split=${split}: ${label}`);
+    }
+    // Valid rows: another dimension beside the subject, a second service of one kind, and a service for classes of resources.
+    const again = (row, id) => { row.services.push({ ...row.services[0], instance_id: "service:again" }); row.capabilities.push(edit(row.capabilities[0], "instance_id", "capability:again", "service_instance", "service:again", "definition.id", id)); };
+    for (const [label, admitted, text] of [
+      ["a dimension after the subject", ([one]) => rekey(one.facts[0], [...one.facts[0].key.dimensions, qualifier]), tree],
+      ["a dimension before the subject", ([one]) => rekey(one.facts[0], [{ ...qualifier, id: "evse.dimension.connector" }, ...one.facts[0].key.dimensions]), tree],
+      ["another fact with a qualifier", ([one]) => { one.facts.push(structuredClone(one.facts[0])); one.facts[1].key = one.facts[1].candidates[0].key = { ...one.facts[0].key, fact_id: "evse.accuracy.measured", dimensions: [...one.facts[0].key.dimensions, qualifier] }; }, tree],
+      ["two services of one kind", ([one]) => again(one, "evse.capability.again"), `${charger} evse.capability.0 evse.capability.again ${ids[1]} evse.capability.1`],
+      ["a service for classes of resources", ([one]) => { one.services[0].definition.id = "evse.service.access"; }, tree],
+    ]) {
+      change = admitted;
+      await page.open("lens.energy_flow");
+      assert.equal(page.notice.textContent, "", `split=${split}: ${label}`);
+      assert.ok(page.view.text.includes(text), `split=${split}: ${label}: ${page.view.text}`);
+    }
+    // An instance identifier is unique in one asset only, so two assets may use the same one.
+    change = ([one, , three]) => { three.services[0].instance_id = three.capabilities[0].service_instance = one.services[0].instance_id; };
+    await page.open("lens.energy_flow");
+    assert.equal(page.notice.textContent, "", `split=${split}`);
+    assert.ok(page.view.text.includes(tree), `split=${split}: ${page.view.text}`);
   }
 });
 

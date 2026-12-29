@@ -41,6 +41,9 @@ const admission = { Arm: "accepted_pack", Evidence: ["api/v1/packs/evse-v1.md"],
 const element = (row) => ({ Admission: admission, Capability: null, Dimension: null, Disposition: "member", EffectRule: null, Event: null, Fact: null,
   KernelState: null, Operation: null, Presentation: null, Reason: "", Relation: null, ResourceKind: null, Service: null, Tracking: "", ...row });
 const feeds = { id: "evse.relation.asset_evse", owner: { kind: "pack", pack }, version: "1.0.0" };
+const packed = (id) => ({ id, owner: { kind: "pack", pack }, version: "1.0.0" });
+const factAttributes = (qualifiers) => ({ Aggregation: "member", Direction: "not_applicable", Qualifiers: qualifiers, SignReference: null,
+  Subject: { Dimension: packed("evse.dimension.evse"), Kind: "resource.evse", QualifierDimension: null, Status: "resolved" }, Symbols: null, ValueKind: "quantity" });
 const core = (id) => ({ id, owner: { contract: "helianthus.semantic.kernel/v1", kind: "core" }, version: "1.0.0" });
 export const servedCatalog = () => ({
   digest: digest("catalog"),
@@ -48,6 +51,10 @@ export const servedCatalog = () => ({
     element({ ElementKind: "relation", Planes: ["physical", "energy"], Ref: feeds, Relation: { BasisClasses: ["configuration"], Cardinality: "one_to_many", CoreType: "contains" } }),
     element({ ElementKind: "relation", Planes: ["provenance"], Ref: core("relation.relays"), Relation: { BasisClasses: ["configuration"], Cardinality: "one_to_many", CoreType: "relays" } }),
     element({ Disposition: "unsupported", ElementKind: "presentation", Planes: null, Presentation: { Target: "projection_vocabulary" }, Reason: "catalog.reason.target_presentation", Ref: core("kernel.item_kind") }),
+    element({ ElementKind: "fact", Fact: factAttributes(null), Planes: ["energy"], Ref: packed("evse.ac.total_active_power") }),
+    element({ ElementKind: "service", Planes: ["physical", "energy"], Ref: packed("evse.service.evse"), Service: { FactKeyDimension: packed("evse.dimension.evse"), SubjectClasses: null, SubjectKind: "resource.evse" } }),
+    element({ ElementKind: "fact", Fact: factAttributes([packed("evse.dimension.measurement_type")]), Planes: ["energy"], Ref: packed("evse.accuracy.measured") }),
+    element({ ElementKind: "service", Planes: ["physical", "energy"], Ref: packed("evse.service.access"), Service: { FactKeyDimension: packed("evse.dimension.evse"), SubjectClasses: ["component", "equipment"], SubjectKind: "" } }),
   ],
   field_metadata: [],
   lenses: [

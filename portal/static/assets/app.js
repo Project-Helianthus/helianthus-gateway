@@ -1179,6 +1179,14 @@ function graphReference(ref) {
   return graphText(ref?.id) && graphText(ref.version) && graphOwner(ref.owner);
 }
 
+// A resolved fact names the dimension that carries its subject; an unresolved one names
+// none. A service names the kind of its subject, or else the anchor classes that it admits.
+function graphSubject({ ElementKind, Fact, Service }) {
+  if (ElementKind === "fact") return Fact?.Subject?.Status === "resolved" ? graphReference(Fact.Subject.Dimension) : Fact?.Subject?.Status === "unresolved" && Fact.Subject.Dimension === null;
+  return ElementKind !== "service" || graphText(Service?.SubjectKind) ||
+    (Service?.SubjectKind === "" && Array.isArray(Service.SubjectClasses) && Service.SubjectClasses.length > 0 && Service.SubjectClasses.every(graphText));
+}
+
 // SemReg gives planes, lenses and entries no wire names, so the catalog carries
 // their declared member names. An entry outside every plane has null Planes, and
 // a lens without a declared depth has MaxDepth 0 and reads to the traversal bound.
@@ -1186,9 +1194,10 @@ function graphReference(ref) {
 // Only a member is in planes, only a relation has relation attributes, and only a
 // native owner uses the native namespace. The page groups relations by these members.
 // Planes, lenses and entries are looked up by identity, so each identity occurs once.
+// The page binds a fact and a service to a resource with the subject of a member entry.
 function graphEntry(entry, planes) {
   return graphClosed(entry, "entry") && graphReference(entry.Ref) && graphNative(entry.Ref.id) === (entry.Ref.owner.kind === "native") &&
-    (entry.ElementKind === "relation") === isPlainRecord(entry.Relation) &&
+    (entry.ElementKind === "relation") === isPlainRecord(entry.Relation) && (entry.Disposition !== "member" || graphSubject(entry)) &&
     (entry.Planes === null || (Array.isArray(entry.Planes) && entry.Planes.every((id) => planes.some((plane) => plane.ID === id)) && graphDistinct(entry.Planes, (id) => id))) &&
     (entry.Disposition === "member") === Boolean(entry.Planes?.length);
 }
@@ -1218,7 +1227,8 @@ function decodeGraphCatalog(catalog) {
     digest: catalog.digest,
     planes: catalog.planes.map((plane) => ({ id: plane.ID })),
     lenses: catalog.lenses.map((lens) => ({ id: lens.ID, max_depth: lens.MaxDepth || PORTAL_GRAPH_MAX_DEPTH, planes: lens.Planes, relations: lens.Relations })),
-    entries: catalog.entries.map((entry) => ({ element_kind: entry.ElementKind, ref: entry.Ref, planes: entry.Planes })),
+    entries: catalog.entries.map((entry) => ({ element_kind: entry.ElementKind, ref: entry.Ref, planes: entry.Planes,
+      subject_dimension: entry.Fact?.Subject?.Dimension?.id, subject_kind: entry.Service?.SubjectKind })),
   };
 }
 
@@ -1252,7 +1262,8 @@ function graphValue(value) {
 
 function graphFactKey(key) {
   return graphText(key?.pack_id) && graphText(key.pack_version) && graphText(key.fact_id) &&
-    graphRows(key.dimensions, (dimension) => graphText(dimension.id) && graphClosed(dimension.value, "dimension") && graphValue(dimension.value));
+    graphRows(key.dimensions, (dimension) => graphText(dimension.id) && graphClosed(dimension.value, "dimension") && graphValue(dimension.value)) &&
+    graphDistinct(key.dimensions, (dimension) => dimension.id);
 }
 
 function graphInteger(value) {
@@ -1374,7 +1385,8 @@ function graphRelation(relation, lens) {
 // page names it under cut.not_included, the only place where it gives omissions.
 // SemReg omits empty optional lists, so an absent one is valid. A lens page carries
 // the resource of every service and fact and the service of every capability. A fact
-// belongs to the asset that holds its subject (RES-5). Each
+// and a service belong to the asset that holds their resource (RES-5), and a capability
+// has the asset and the source path of its service. Each
 // capability has its own instance, and each candidate of a fact its own identifier. A
 // relation has at least one end on its page. A frontier row counts at least one
 // relation that the walk did not follow. The depth limit stops a walk only at the
@@ -1387,7 +1399,8 @@ function decodeGraphPage(page, field, args) {
   const optional = (value, valid) => value === undefined || graphRows(value, valid);
   const resourceID = (row) => lens ? row?.resource?.resource_id : row?.resource_id;
   const resources = new Map(Array.isArray(page.resources) ? page.resources.map((row) => [resourceID(row), row]) : []);
-  const serviceIDs = new Set(Array.isArray(page.services) ? page.services.map((service) => service?.instance_id) : []);
+  const owner = (row, instance) => semanticKey([row?.asset_id, instance, row?.binding_id, row?.source_epoch_id, row?.driver_generation]);
+  const owners = new Set(Array.isArray(page.services) ? page.services.map((service) => owner(service, service?.instance_id)) : []);
   const held = (row) => cut.members.some((member) => member.asset_id === row.asset_id) &&
     !cut.excluded?.includes(row.asset_id) && !cut.not_included?.some((omitted) => omitted.asset_id === row.asset_id);
   const valid = isPlainRecord(cut) && (lens ? [page.not_included, page.excluded, cut.excluded].every((misplaced) => misplaced === undefined) : page.cut === undefined) &&
@@ -1399,8 +1412,8 @@ function decodeGraphPage(page, field, args) {
     graphRows(page.resources, (row) => held(row) &&
       Number.isInteger(row.depth) && row.depth >= 0 && graphText(resourceID(row))) &&
     optional(page.relations, (relation) => held(relation) && graphRelation(relation, lens) && (resources.has(relation.from) || resources.has(relation.to))) &&
-    optional(page.services, (service) => held(service) && graphText(service.instance_id) && resources.has(service.resource)) &&
-    optional(page.capabilities, (capability) => held(capability) && graphText(capability.instance_id) && serviceIDs.has(capability.service_instance) && graphText(capability.definition?.id)) &&
+    optional(page.services, (service) => held(service) && graphText(service.instance_id) && resources.get(service.resource)?.asset_id === service.asset_id) &&
+    optional(page.capabilities, (capability) => held(capability) && graphText(capability.instance_id) && graphText(capability.service_instance) && owners.has(owner(capability, capability.service_instance)) && graphText(capability.definition?.id)) &&
     optional(page.facts, (fact) => held(fact) && resources.get(fact.subject)?.asset_id === fact.asset_id && graphFactKey(fact.key) &&
       graphRows(fact.candidates, (candidate) => graphCandidate(candidate) && semanticKey(candidate.key) === semanticKey(fact.key)) &&
       fact.candidates.length > 0 && graphDistinct(fact.candidates, (candidate) => candidate.candidate_id) && graphConflicts(fact)) &&
@@ -1418,9 +1431,23 @@ function decodeGraphPage(page, field, args) {
 // roots may give many. Each row occurs once, and both ends of a followed relation are
 // in the walk, on any of its pages. A traversal follows only relations that the
 // catalog has in the requested planes, and a lens only its own. A lens also shows
-// relations of any definition that it does not follow, with in_plane false.
+// relations of any definition that it does not follow, with in_plane false. The catalog
+// also binds the rows of a lens: the key of a fact names its subject in the dimension of
+// its definition, and a service has a resource of the kind that its definition names.
 function graphWalk(catalog) {
   const planesByDefinition = graphRelationPlanes(catalog);
+  const dimensions = new Map(catalog.entries.filter((entry) => entry.element_kind === "fact")
+    .map(({ ref, subject_dimension: dimension }) => [semanticKey([ref.owner.pack?.id, ref.owner.pack?.version, ref.id]), dimension]));
+  const kinds = new Map(catalog.entries.filter((entry) => entry.element_kind === "service")
+    .map((entry) => [graphDefinitionKey(entry.ref), entry.subject_kind]));
+  const factBound = ({ key, subject }) => {
+    const dimension = dimensions.get(semanticKey([key.pack_id, key.pack_version, key.fact_id]));
+    return dimension !== undefined && key.dimensions.find((row) => row.id === dimension)?.value.text === subject;
+  };
+  const serviceBound = ({ definition, resource }, rows) => {
+    const kind = kinds.get(graphDefinitionKey({ owner: { kind: "pack", pack: definition?.pack }, id: definition?.id, version: definition?.version }));
+    return kind === "" || (kind !== undefined && rows.find((row) => row.resource?.resource_id === resource)?.resource.kind === kind);
+  };
   const resources = new Map(), limited = new Set(), rows = new Set(), followed = [];
   let reached = -1;
   const first = (list, row, ...identity) => {
@@ -1454,9 +1481,9 @@ function graphWalk(catalog) {
       if (!lens || relation.in_plane) followed.push(relation);
       return first("relation", relation, definition, relation.from, relation.to) &&
         ((lens && !relation.in_plane) || follows(definition));
-    }) && (page.services ?? []).every((service) => first("service", service, service.instance_id)) &&
+    }) && (page.services ?? []).every((service) => first("service", service, service.instance_id) && serviceBound(service, page.resources)) &&
       (page.capabilities ?? []).every((capability) => first("capability", capability, capability.instance_id)) &&
-      (page.facts ?? []).every((fact) => first("fact", fact, fact.key)) &&
+      (page.facts ?? []).every((fact) => first("fact", fact, fact.key) && factBound(fact)) &&
       (page.next_page !== undefined || (followed.every((relation) => resources.has(relation.from) && resources.has(relation.to)) && reachable(args.direction)));
     if (!valid) throw new Error("inconsistent graph walk");
     return page;
@@ -1555,8 +1582,9 @@ function renderPortalGraphView(container, catalog, result, kind, id, portalCatal
     make(view, "h4", "Capability tree");
     const capabilities = make(view, "ul");
     for (const [resourceID] of items) {
-      const serviceIDs = new Set(result.services.filter((row) => row.resource === resourceID).map((row) => row.instance_id));
-      const owned = result.capabilities.filter((row) => serviceIDs.has(row.service_instance));
+      // SemReg gives an instance identifier once in an asset, not once in a cut.
+      const services = new Set(result.services.filter((row) => row.resource === resourceID).map((row) => semanticKey([row.asset_id, row.instance_id])));
+      const owned = result.capabilities.filter((row) => services.has(semanticKey([row.asset_id, row.service_instance])));
       if (!owned.length) continue;
       const list = make(make(capabilities, "li", resourceID), "ul");
       for (const capability of owned) make(list, "li", capability.definition.id);

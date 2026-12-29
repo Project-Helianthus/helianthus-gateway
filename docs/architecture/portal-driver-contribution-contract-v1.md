@@ -82,7 +82,7 @@ against the SemReg definitions, together with the rules that tie them to other m
   `no_lens_root` for lens roots.
 - Restricted evidence is redacted, and only a declared origin has certification evidence.
 
-It also checks the records of one view against each other, because each may be valid alone:
+It also checks the catalog and the records of one view against each other, because each may be valid alone:
 
 - The catalog has one definition of each plane, lens and entry. An entry is identified by
   its owner, identifier and version, and names a plane once.
@@ -97,6 +97,16 @@ It also checks the records of one view against each other, because each may be v
 - Each resource, relation, service, capability and fact occurs once in the view.
 - A fact has the asset of its subject, because an asset publishes facts only about its own
   resources. Another member of the cut is refused, on any page.
+- The key of a fact names its subject. The catalog entry of the fact, `Fact.Subject.Dimension`,
+  tells which dimension of the key holds the resource identifier. That identifier is the
+  `subject` of the fact, also when the asset has other resources. A key may have other
+  dimensions, each once, and the Portal does not compare them with the subject.
+- A service has the asset of its `resource`, for the same reason. When the catalog entry of
+  the service has a `Service.SubjectKind`, the resource is of that kind. A service with
+  `SubjectClasses` instead admits more than one kind, and the Portal does not check them.
+- A capability has the asset, binding, source epoch and driver generation of its service, and
+  its service is on the same page. Service and capability identifiers are unique in one asset,
+  so two assets of a cut may use the same one.
 - A `depth_limit` frontier row names a resource at the requested depth. A `fanout_limit` row
   names a resource before that depth. A walk that ends before the requested depth has no
   `depth_limit` row.
