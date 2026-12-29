@@ -1464,21 +1464,11 @@ function graphWalk(catalog) {
     const kind = kinds.get(graphPackDefinitionKey(definition));
     return kind === "" || (kind !== undefined && rows.find((row) => row.resource?.resource_id === resource)?.resource.kind === kind);
   };
-  const resources = new Map(), limited = new Set(), rows = new Set(), followed = [];
+  const resources = new Set(), rows = new Set(), followed = [];
   let reached = -1;
   const first = (list, row, ...identity) => {
     const key = semanticKey([list, row.asset_id, ...identity]);
     return !rows.has(key) && Boolean(rows.add(key));
-  };
-  // A depth is the smallest number of steps from a root along current relations in the
-  // requested direction (TRV-1, TRV-2, TRV-4). A relation leads more than one step deeper
-  // only from a resource whose frontier row says that the fan-out limit stopped it.
-  const reachable = (direction) => {
-    const steps = followed.filter((relation) => graphRelationState(relation) === "current")
-      .flatMap(({ from, to }) => direction === "both" ? [[from, to], [to, from]] : [[from, to]]);
-    const entered = new Set(steps.filter(([from, to]) => resources.get(to) === resources.get(from) + 1).map(([, to]) => to));
-    return steps.every(([from, to]) => resources.get(to) <= resources.get(from) + 1 || limited.has(from)) &&
-      [...resources].every(([id, depth]) => depth === 0 || entered.has(id));
   };
   return (page, field, args) => {
     const lens = field === "semantic_lens" ? catalog.lenses.find((row) => row.id === args.lens) : undefined;
@@ -1490,13 +1480,12 @@ function graphWalk(catalog) {
     };
     const follows = (definition) => lens?.relations ? lens.relations.some((ref) => graphDefinitionKey(ref) === definition)
       : planesByDefinition.get(definition)?.some((plane) => (lens ?? args).planes.includes(plane));
-    for (const row of page.frontier ?? []) if (row.reason === "fanout_limit") limited.add(row.resource_id);
     const valid = page.resources.every((row) => {
       const id = lens ? row.resource.resource_id : row.resource_id;
       const next = (row.depth === reached || row.depth === reached + 1) && row.depth <= args.depth && !resources.has(id) &&
         (args.entry.kind !== "resource" || row.depth > 0 || id === args.entry.resource);
       reached = row.depth;
-      resources.set(id, row.depth);
+      resources.add(id);
       return next;
     }) && (page.relations ?? []).every((relation) => {
       const definition = graphDefinitionKey(relation.definition);
@@ -1506,7 +1495,7 @@ function graphWalk(catalog) {
     }) && (page.services ?? []).every((service) => first("service", service, service.instance_id) && serviceBound(service, page.resources)) &&
       (page.capabilities ?? []).every((capability) => first("capability", capability, capability.instance_id) && capabilityBound(capability)) &&
       (page.facts ?? []).every((fact) => first("fact", fact, fact.key) && factBound(fact)) &&
-      (page.next_page !== undefined || (followed.every((relation) => resources.has(relation.from) && resources.has(relation.to)) && reachable(args.direction)));
+      (page.next_page !== undefined || followed.every((relation) => resources.has(relation.from) && resources.has(relation.to)));
     if (!valid) throw new Error("inconsistent graph walk");
     return page;
   };
@@ -1617,6 +1606,7 @@ function renderPortalGraphView(container, catalog, result, kind, id, portalCatal
     const items = new Map();
     const children = new Map();
     for (const resource of result.resources) {
+      // Nest displayed items using the returned depths and relations when a parent is present.
       const parent = result.relations.find((relation) => relation.to === resource.resource_id && graphRelationState(relation) === "current" &&
         resources.get(relation.from)?.depth === resource.depth - 1);
       let group = list;

@@ -120,10 +120,8 @@ It also checks the catalog and the records of one view against each other, becau
   traversal relation is one that the catalog has in the requested planes. A lens relation
   with `in_plane` true is one that the lens names, or one in the lens planes when the lens
   names none. A lens relation with `in_plane` false may have any definition.
-- The depth of a resource is its smallest number of steps from a root along the current
-  relations of the view. Sites are followed from `from` to `to`, a lens and a resource entry
-  either way. A relation may lead more than one step deeper only from a resource with a
-  `fanout_limit` frontier row. A lens relation that is not current leads nowhere.
+- SemReg evaluates traversal. The Portal uses the returned depths, relations and frontier
+  to display the view.
 - The pages of a lens repeat its omissions, because its page token binds them. The pages of a
   traversal repeat the assets with the reason `excluded`. Its other omissions may change when
   the gateway captures the same cut again. A new view may give other omissions than the last.

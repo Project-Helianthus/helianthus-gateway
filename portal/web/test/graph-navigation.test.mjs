@@ -1197,7 +1197,7 @@ test("served page admits in a lens only the relations that the lens follows and 
   }
 });
 
-test("served page refuses a walk whose relations do not lead to an advertised depth", async () => {
+test("served page uses the owner walk and refuses broken references", async () => {
   // Each walk lists resources as [name, depth] and current relations as [from, to]. The
   // rows of a resource are on its page, and a relation is on the page of its nearer end.
   let walk;
@@ -1222,31 +1222,29 @@ test("served page refuses a walk whose relations do not lead to an advertised de
     "a chain": { resources: chain, relations: [["a", "b"], ["b", "c"]] },
     "a diamond with a loop": { resources: [root, ["b", 1], ["c", 1], ["d", 2]], relations: [["a", "b"], ["a", "c"], ["b", "d"], ["c", "d"], ["b", "b"]] },
     "a walk that a limit stopped": { resources: pair, relations: [["a", "b"]], frontier: [["b", "fanout_limit"], ["a", "fanout_limit"]] } };
+  // The owner supplies depth and frontier. The displayed relations do not determine either.
+  const evaluated = { "no relation to the previous depth": { resources: pair, relations: [] },
+    "an edge past the next depth": { resources: chain, relations: [["a", "b"], ["b", "c"], ["a", "c"]] } };
   // A lens shows a candidate that it does not follow. A traversal gives none.
   const beside = { "a candidate beside the walk": { resources: chain, relations: [["a", "b"], ["b", "c"]], candidates: [["a", "c"]] } };
-  const refused = { "no relation": { resources: pair, relations: [] }, "only a candidate": { resources: pair, relations: [], candidates: [["a", "b"]] },
-    "a relation between other resources": { resources: [...pair, ["c", 1]], relations: [["a", "b"], ["b", "c"]] },
-    "a relation from a resource of its own depth": { resources: [...pair, ["c", 1], ["d", 2]], relations: [["a", "b"], ["c", "d"]] },
-    "a shorter way": { resources: chain, relations: [["a", "b"], ["b", "c"], ["a", "c"]] },
-    "a shorter way past a depth limit": { resources: chain, relations: [["a", "b"], ["b", "c"], ["a", "c"]], frontier: [["a", "depth_limit"]] },
-    "no relation from a limited resource": { resources: pair, relations: [], frontier: [["a", "fanout_limit"]] } };
-  const backward = { resources: pair, relations: [["b", "a"]] };
-  // The fan-out limit of the nearer end leaves a relation that the deeper end follows.
-  const limited = { resources: chain, relations: [["a", "b"], ["b", "c"], ["c", "a"]], frontier: [["a", "fanout_limit"]] };
+  const refused = { "a followed relation to a missing resource": { resources: pair, relations: [["a", "b"], ["a", "absent"]] },
+    "a depth frontier at the root": { ...evaluated["an edge past the next depth"], frontier: [["a", "depth_limit"]] } };
+  const backward = { "an edge toward the root": { resources: pair, relations: [["b", "a"]] },
+    "a fan-out limit": { resources: chain, relations: [["a", "b"], ["b", "c"], ["c", "a"]], frontier: [["a", "fanout_limit"]] } };
   walk = legal["one root"];
   await page.open("lens.energy_flow");
   const opener = page.view;
-  for (const [label, both] of [["Installation tree", false], ["energy", false], ["lens.energy_flow", true], ["lens.electrical", true], [id("a"), true]]) {
+  for (const label of ["Installation tree", "energy", "lens.energy_flow", "lens.electrical", id("a")]) {
     const open = async (next) => { walk = next; await page.open(label, label === id("a") ? opener : page.nav); };
     const lens = label.startsWith("lens.");
-    for (const [name, next] of Object.entries({ ...legal, ...(lens ? beside : {}), ...(both ? { "a relation read backward": backward, "a fan-out limit": limited } : { "a relation back to the root": { resources: chain, relations: [["a", "b"], ["b", "c"], ["c", "a"]] } }) })) {
+    for (const [name, next] of Object.entries({ ...legal, ...evaluated, ...backward, ...(lens ? beside : {}) })) {
       if (label === id("a") && name === "two roots") continue;
       await open(next);
       assert.equal(page.notice.textContent, "", `${label}: ${name}`);
       for (const [resource] of next.resources) assert.ok(page.view.text.includes(id(resource)), `${label}: ${name} ${resource}`);
     }
     const valid = page.view.children[0];
-    for (const [name, next] of Object.entries({ ...refused, ...(lens ? {} : beside), ...(both ? { "a shorter way backward": { ...limited, frontier: [] } } : { "a relation read backward": backward }) })) {
+    for (const [name, next] of Object.entries({ ...refused, ...(lens ? {} : beside) })) {
       await open(next);
       assert.equal(page.view.children[0], valid, `${label}: ${name}`);
       assert.equal(page.notice.textContent, "Semantic graph view unavailable. The last valid view is unchanged.", `${label}: ${name}`);
