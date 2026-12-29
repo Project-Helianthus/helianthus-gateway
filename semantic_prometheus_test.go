@@ -1135,6 +1135,56 @@ func TestSemanticPrometheusSharedFactHasOnePublication(t *testing.T) {
 	}
 }
 
+// TestSemanticPrometheusSharedFactWithoutItemKeepsEveryState: two publications
+// state the flow rate of one shared circuit, a fact without a projection item.
+// The state series of a stale reading has its own labels and stands beside the
+// fresh one in either order; only the repeated conflict and age series are
+// withheld. Production mutation caught: one publication selected for such a
+// fact, which drops the stale state series.
+func TestSemanticPrometheusSharedFactWithoutItemKeepsEveryState(t *testing.T) {
+	const head = `dimension="thermal.dimension.circuit",fact="thermal.measurement.flow_rate",`
+	const subject = `resource="resource:circuit.synthetic",resource_kind="resource.thermal_circuit"`
+	const key = head + `pack="helianthus.pack.thermal",` + subject
+	state := func(freshness string) string {
+		return `helianthus_semantic_fact_state{availability="available",` + head + `freshness="` + freshness + `",pack="helianthus.pack.thermal",promotion="promoted",qualification="qualified",quality="good",` + subject + `} 1`
+	}
+	publication := func(id semreg.SnapshotID, freshness semreg.Freshness, coefficient string) SemanticMetricsDomain {
+		domain := semanticPublishedFixture()
+		domain.Name = "thermal"
+		domain.Snapshot.Resources = []semreg.Resource{semanticResourceFixture("resource:circuit.synthetic", "resource.thermal_circuit", "")}
+		addSemanticPublishedQuantity(&domain, "helianthus.pack.thermal", "thermal.measurement.flow_rate", "unit.cubic_metre_per_second", semreg.Decimal{Coefficient: coefficient, Exponent10: -4}, semanticTextQualifier("thermal.dimension.circuit", "resource:circuit.synthetic"))
+		domain.Evaluation.Facts[0].Freshness = freshness
+		domain.Snapshot.SnapshotID, domain.Evaluation.SnapshotID = id, id
+		domain.Projection = projection.ProjectionReport{SnapshotID: id, Revisions: domain.Snapshot.Revisions}
+		return domain
+	}
+	fresh, stale := publication("snapshot:fresh", semreg.FreshnessFresh, "25"), publication("snapshot:stale", semreg.FreshnessStale, "30")
+	want := []string{
+		`helianthus_semantic_evidence_age{` + key + `,unit="seconds"} 1`,
+		state("fresh"),
+		state("stale"),
+		`helianthus_semantic_fact_value{` + key + `,unit="unit.cubic_metre_per_second"} 0.0025`,
+		`helianthus_semantic_open_conflicts{` + key + `} 0`,
+		`helianthus_semantic_projection_available{domain="thermal"} 1`,
+		`helianthus_semantic_render_overflow 2`,
+	}
+	for order, domains := range map[string][]SemanticMetricsDomain{"fresh first": {fresh, stale}, "stale first": {stale, fresh}} {
+		t.Run(order, func(t *testing.T) {
+			domains[1].FactsOnly = true
+			var got []string
+			for _, line := range strings.Split(RenderSemanticPrometheus(domains, time.Unix(101, 0)), "\n") {
+				if line != "" && !strings.HasPrefix(line, "#") {
+					got = append(got, line)
+				}
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Fatalf("samples:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+		})
+	}
+}
+
 // TestSemanticPrometheusFactsOnlyNeverStatesTheDomainAvailability: the supplier
 // alone states the availability of its domain. Production mutation caught: an
 // unavailable FactsOnly tuple that reports 0 before the supplier reports 1.

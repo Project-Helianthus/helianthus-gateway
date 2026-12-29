@@ -177,10 +177,12 @@ func (r semanticFactRow) rank() int {
 	return 0
 }
 
-// semanticFactSeries holds one row for each fact identity. Two publications can
-// state the same fact of one shared resource. All samples of the fact then come
-// from one of them, the first of the highest rank, so that a state or an age
-// never stands beside the value of another publication.
+// semanticFactSeries holds the rows of all facts in order. Two publications can
+// state the same fact of one shared resource. When a projection item selects the
+// fact, all its samples come from one of them, the first of the highest rank, so
+// that a state or an age never stands beside the value of another publication.
+// A fact without an item keeps the row of each publication, and only a repeated
+// series is withheld.
 type semanticFactSeries struct {
 	open     semanticFactRow
 	rows     []semanticFactRow
@@ -218,6 +220,14 @@ func (s *semanticFactSeries) close() {
 		s.rows[at], row = row, s.rows[at]
 	}
 	s.withheld += len(row.samples)
+}
+
+// closeUnselected ends the open row of a fact without a projection item.
+func (s *semanticFactSeries) closeUnselected() {
+	if len(s.open.samples) != 0 {
+		s.rows = append(s.rows, s.open)
+	}
+	s.open = semanticFactRow{}
 }
 
 func (s *semanticFactSeries) write(put func(string, float64, map[string]string) bool) {
@@ -584,7 +594,7 @@ func renderUncoveredFacts(facts *semanticFactSeries, snapshot semreg.Snapshot, e
 		if renderPublishedFact(facts.sample, row.env, evaluated, resources, owner, now) {
 			overflow++
 		}
-		facts.close()
+		facts.closeUnselected()
 	}
 	return overflow
 }
