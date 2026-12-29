@@ -55,7 +55,10 @@ report accounts for and the lens holds there:
   the report cites no resource for it.
 
 The resource with the highest count is the entry, and the lower resource
-identifier breaks ties. No relation is added to reach a resource. A resource
+identifier breaks ties. A row of the Portal catalog is entered at the resource
+of the row instead, if that resource has a count and the asset holds other
+resources of the same kind or other rows of the same page. Its report leaves out
+the facts of the others. No relation is added to reach a resource. A resource
 that no relation connects to the entry is not cited.
 
 ## What the report states

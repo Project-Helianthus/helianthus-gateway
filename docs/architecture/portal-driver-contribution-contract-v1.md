@@ -275,6 +275,80 @@ The host checks that the same publication is still accepted after preparing the
 native method. A contributor that is published without a followed instance names
 its driver kind itself.
 
+## Rows of a hosted page
+
+The catalog has one row for each graph resource that the instance of a hosted
+page publishes for it. The row has the resource identifier of the graph, so two
+devices of one family have two rows, whether they are two instances or belong to
+one instance and one asset. The host reads all rows of a catalog, the lens
+members and the lens of every report from one captured cut.
+
+A group of the page binds to a resource of the instance's asset under these
+conditions:
+
+1. The instance publishes, in its current source epoch and on that resource, the
+   service of the first field of the group. A group without a field uses its
+   first action.
+2. The `resource_context` of the group admits the resource. It has one of three
+   forms:
+   - The identifier of the resource. Identifiers are opaque, so
+     `resource:evse:a` and `can/modules/pack.02` follow the same rule.
+   - A resource kind of the element catalog, such as `resource.evse`. It admits
+     the resources of that kind.
+   - The presentation slot of the group. It is the subject word of the service in
+     condition 1, such as `inverter` for `pv.service.inverter`, and admits every
+     resource that condition 1 gives.
+
+   Any other context names a resource that the instance does not publish, and
+   admits nothing.
+3. If a view of the group names a lens, the resource is in one of the lenses that
+   its views name.
+4. The service and exactly one capability of the group are qualified and
+   available, and both have one current binding.
+
+The row has the service and the capability of the first group that binds. Another
+group binds to the same row only if it has the same service and capability. A
+field or an action is offered only through a group that is bound. The context is
+presentation metadata and never the identity of a row. A contribution that is not
+the page of a hosted instance still names its resources by their identifiers.
+
+The report of a row is the one of the
+[typed current read](projection-report-lens.md). If the asset holds other
+resources of the same kind, or the page has other rows on the asset, the report of
+each row leaves out the facts of those resources, and its lens is entered at the
+resource of the row if the lens holds a fact there.
+A fact is of the row when its key names a resource that the qualified relations
+and the anchors of the asset connect to the resource of the row without one of
+those between them, such as a phase of an inverter or its system. The snapshot and
+the evaluation of the row are those of the whole asset.
+
+The gateway logs a resource that a page asked for and that has no row. Each
+context of a page that no resource satisfies is logged on its own, also when
+another group of the page has a row. The reasons are:
+
+| Reason | Meaning |
+| --- | --- |
+| `capability_unbound` | The instance publishes facts of the pack, but no complete current service and capability on the resource. A qualified fact alone gives no row, because the row would state a service that the instance does not publish |
+| `capability_ambiguous` | The resource has more than one service or capability of the definition |
+| `capability_unavailable` | The service or the capability is not qualified and available |
+| `outside_lens` | The resource is not in the lens that its page names |
+| `resource_context_held` | Another page has the row of this resource. The instance configured first keeps it, and the unsuffixed driver ID of a family stands before that ID with a label |
+| `asset_excluded` | The cut leaves the asset out, because another asset has the same resource |
+| `evaluation_failed`, `source_record_incomplete` | The snapshot cannot be evaluated or reported at the instant of the read |
+
+An instance that has not published the pack has no row and no reason. A stopped
+instance or a withdrawn page has no row, and no other row takes its values. The
+catalog only reads the host: a page that is published or withdrawn changes no
+publication and no output that reads the host, such as the Matter bridge.
+
+A service and its capability can outlast a reading that the driver takes back. The
+row then stays without that value.
+
+The Portal shows a view without a lens of its own in the lens that the report of
+the row names. When a page names the resource of the row by its identifier, the
+Portal leaves out the groups that name another resource. When the asset holds several resources of the kind, it shows a fact
+beside a resource only if the fact is of that row.
+
 ## Truth and actions
 
 Semantic availability, freshness, validity, qualification, promotion, conflict,

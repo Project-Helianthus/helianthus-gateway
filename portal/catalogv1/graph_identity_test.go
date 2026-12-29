@@ -113,3 +113,73 @@ func TestLensResourceIdentityAndAdditionalCatalogDomain(t *testing.T) {
 		}
 	})
 }
+
+// The host binds a resource to groups of its page. Each part of the binding
+// decides admission, and only a bound group offers its actions.
+func TestHostBoundGroupsAdmitTheirResource(t *testing.T) {
+	pack := contributionv1.PackRef{ID: "test.pack", Version: "1.0.0"}
+	manifest, index := actionManifestAndIndexForPack(pack)
+	manifest.Views[0].Lens = ""
+	second := manifest.Actions[0]
+	second.ID, second.Group, second.Order = "second", "second", 1
+	manifest.Actions = append(manifest.Actions, second)
+	group := manifest.Groups[0]
+	group.ID, group.Order = "second", 1
+	manifest.Groups = append(manifest.Groups, group)
+	named := manifest
+	named.ManifestID = "test.named"
+	named.Views = append([]contributionv1.View{}, manifest.Views...)
+	named.Views[0].Lens = "fixture.lens"
+	resource := actionResource()
+	resource.ID, resource.Source.AssetID = "resource:first", "asset:first"
+	member := map[string][]LensMember{"fixture.lens": {{ResourceID: "resource:first", AssetID: "asset:first"}}}
+	other := map[string][]LensMember{"fixture.lens": {{ResourceID: "resource:second", AssetID: "asset:first"}}}
+	for name, tc := range map[string]struct {
+		manifest string
+		groups   []string
+		members  map[string][]LensMember
+		rows     int
+		actions  []string
+		refused  bool
+	}{
+		"bound":                         {"test.manifest", []string{"group"}, nil, 1, []string{"action"}, false},
+		"bound to both":                 {"test.manifest", []string{"group", "second"}, nil, 1, []string{"action", "second"}, false},
+		"not bound":                     {"test.manifest", nil, nil, 0, nil, false},
+		"a group of no manifest":        {"test.manifest", []string{"other"}, nil, 0, nil, false},
+		"bound in its lens":             {"test.named", []string{"group"}, member, 1, []string{"action"}, false},
+		"bound outside its lens":        {"test.named", []string{"group"}, other, 0, nil, true},
+		"bound beside the lens group":   {"test.named", []string{"second"}, other, 1, []string{"second"}, false},
+		"a lens member the host leaves": {"test.named", nil, member, 1, []string{"action"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			row := resource
+			row.ContributionManifestID, row.Groups = tc.manifest, tc.groups
+			composer := New(index, &sourceFake{domains: []contributionv1.PackRef{pack}, members: tc.members, resources: []Resource{row}}, &invokeFake{})
+			for _, published := range []contributionv1.Manifest{manifest, named} {
+				if err := composer.Publish(published); err != nil {
+					t.Fatal(err)
+				}
+			}
+			catalog, err := composer.Catalog()
+			if tc.refused {
+				if err == nil {
+					t.Fatalf("admitted %+v", catalog.Resources)
+				}
+				return
+			}
+			if err != nil || len(catalog.Resources) != tc.rows {
+				t.Fatalf("%d rows, %v", len(catalog.Resources), err)
+			}
+			var actions []string
+			for _, action := range catalog.Actions {
+				actions = append(actions, action.ID)
+			}
+			if strings.Join(actions, " ") != strings.Join(tc.actions, " ") {
+				t.Fatalf("actions = %v, want %v", actions, tc.actions)
+			}
+			if wire, err := CanonicalJSON(catalog); err != nil || strings.Contains(string(wire), `"Groups"`) {
+				t.Fatalf("the binding is served: %s, %v", wire, err)
+			}
+		})
+	}
+}

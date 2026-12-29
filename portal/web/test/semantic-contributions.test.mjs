@@ -78,6 +78,120 @@ test("M23 sixth contribution renders through production preview with the same pa
   assert.match(h.query, /evidence \{ \.\.\.ReadSemanticEvidenceRef/);
 });
 
+// pairOfInverters gives two resources of one asset their own reading, as a
+// SunSpec endpoint with two units does.
+function pairOfInverters(readings = ["12345", "43215"]) {
+  const f = fixture(1), [asset] = f.assets, [resource] = f.catalog.resources, [fact] = asset.snapshot.facts;
+  const ids = ["resource:inverter:first", "resource:inverter:second"];
+  const resources = ids.map((resource_id) => ({ resource_id, kind: "resource.inverter", state: "current", anchor: {} }));
+  const facts = ids.map((text, at) => {
+    const own = clone(fact), key = { ...clone(fact.key), dimensions: [{ id: "fixture.dimension.inverter", value: { kind: "text", text } }] };
+    Object.assign(own, { key, subject: text });
+    Object.assign(own.candidates[0], { key: clone(key), candidate_id: `candidate:${at}`, value: { kind: "quantity", quantity: { number: { coefficient: readings[at], exponent10: -1 }, unit: "unit.watt" } } });
+    return own;
+  });
+  asset.snapshot.facts = facts;
+  asset.evaluation.facts = facts.map((own) => ({ ...clone(asset.evaluation.facts[0]), candidate_id: own.candidates[0].candidate_id }));
+  asset.projection.dispositions[0].source_keys = facts.map((own) => clone(own.key));
+  f.catalog.resources = ids.map((resource_id) => ({ ...clone(resource), resource_id, source: { ...clone(resource.source), snapshot: { ...clone(asset.snapshot), resources } } }));
+  return { ...f, ids };
+}
+
+const cardOf = (html, id) => html.split("<li").find((card) => card.includes(id)) ?? "";
+
+test("two resources of one asset show their own readings on the overview", async () => {
+  const h = harness(), f = pairOfInverters(); h.pair(f);
+  assert.equal(await h.refresh(), true);
+  const [first, second] = f.ids.map((id) => cardOf(h.list.innerHTML, id));
+  assert.match(first, /Power: 12345e-1 unit.watt/); assert.doesNotMatch(first, /43215/);
+  assert.match(second, /Power: 43215e-1 unit.watt/); assert.doesNotMatch(second, /12345/);
+  assert.equal(h.requests.length, 2);
+});
+
+test("a resource without a reading does not show the reading or the report of its sibling", async () => {
+  const h = harness(), f = pairOfInverters(), [asset] = f.assets;
+  asset.snapshot.facts.pop(); asset.projection.dispositions[0].source_keys.pop();
+  h.pair(f); assert.equal(await h.refresh(), true);
+  assert.match(cardOf(h.list.innerHTML, f.ids[0]), /Power: 12345e-1 unit.watt/);
+  const absent = cardOf(h.list.innerHTML, f.ids[1]);
+  assert.match(absent, /Power: unknown/); assert.match(absent, /Projection: unknown/);
+  assert.doesNotMatch(absent, /12345|Projection: exact/);
+  // An omission that names no source is about every resource, with its reason.
+  asset.projection.dispositions.push({ kind: "fact", item_id: "fixture.power", outcome: "withheld", reason: "fixture.reason", source_keys: [], loss: [] });
+  h.pair(f); assert.equal(await h.refresh(), true);
+  assert.match(cardOf(h.list.innerHTML, f.ids[1]), /Projection: withheld; reason=fixture.reason/);
+});
+
+test("a page that names its resources shows each one under its own group", async () => {
+  const h = harness(), f = pairOfInverters(), [descriptor] = f.catalog.descriptors;
+  const group = (id, resource_context) => ({ id, order: descriptor.groups.length, resource_context, label: { default: id } });
+  const [field] = descriptor.fields, [view] = descriptor.views;
+  Object.assign(descriptor, { groups: [], fields: [], views: [] });
+  for (const [id, context] of [["first", f.ids[0]], ["second", f.ids[1]], ["kind", "resource.inverter"], ["other-kind", "resource.meter"], ["slot", "service"]]) {
+    descriptor.groups.push(group(id, context));
+    descriptor.fields.push({ ...clone(field), id: `power-${id}`, group: id });
+    descriptor.views.push({ ...clone(view), id: `view-${id}`, group: id, label: { default: `Readings of ${id}` }, field_ids: [`power-${id}`] });
+  }
+  h.pair(f); assert.equal(await h.refresh(), true);
+  for (const [at, own, reading] of [[0, "first", /Power: 12345e-1/], [1, "second", /Power: 43215e-1/]]) {
+    const card = cardOf(h.list.innerHTML, f.ids[at]);
+    assert.deepEqual([...card.matchAll(/Readings of ([a-z-]+)/g)].map(([, id]) => id), [own, "kind", "slot"]);
+    assert.match(card, reading);
+  }
+});
+
+// Each part of the resource record that decides the scope of a fact.
+for (const [label, change, sibling] of [
+  ["a sibling without a row", (rows) => rows, false],
+  ["a withdrawn sibling", (rows) => { rows[1].state = "withdrawn"; return rows; }, true],
+  ["a resource of another kind", (rows) => { rows[1].kind = "resource.meter"; return rows; }, true],
+]) test(`one row scopes its facts beside ${label}`, async () => {
+  const h = harness(), f = pairOfInverters();
+  f.catalog.resources = f.catalog.resources.slice(0, 1);
+  const snapshot = f.catalog.resources[0].source.snapshot;
+  snapshot.resources = change(clone(snapshot.resources));
+  h.pair(f); assert.equal(await h.refresh(), true);
+  assert.match(h.list.innerHTML, /Power: 12345e-1/);
+  assert.equal(/43215/.test(h.list.innerHTML), sibling);
+});
+
+for (const [label, link] of [
+  ["an anchor", (snapshot, part, owner) => snapshot.resources.push({ resource_id: part, kind: "resource.phase", state: "current", anchor: { parent: owner } })],
+  ["a relation from it", (snapshot, part, owner) => snapshot.relations.push({ from: part, to: owner, state: "qualified" })],
+  ["a relation to it", (snapshot, part, owner) => snapshot.relations.push({ from: owner, to: part, state: "qualified" })],
+]) test(`a fact belongs to the resource that ${label} connects, and not through its sibling`, async () => {
+  const h = harness(), f = pairOfInverters(), [asset] = f.assets;
+  f.catalog.resources.forEach((resource, at) => {
+    const snapshot = resource.source.snapshot;
+    snapshot.resources = clone(snapshot.resources); snapshot.relations = [{ from: f.ids[0], to: f.ids[1], state: "qualified" }];
+    f.ids.forEach((owner, index) => link(snapshot, `resource:part:${index}`, owner));
+    const text = `resource:part:${at}`, fact = asset.snapshot.facts[at];
+    fact.key.dimensions[0].value.text = fact.candidates[0].key.dimensions[0].value.text = asset.projection.dispositions[0].source_keys[at].dimensions[0].value.text = text;
+  });
+  h.pair(f); assert.equal(await h.refresh(), true);
+  for (const [at, own, other] of [[0, /Power: 12345e-1/, /43215/], [1, /Power: 43215e-1/, /12345/]]) {
+    assert.match(cardOf(h.list.innerHTML, f.ids[at]), own); assert.doesNotMatch(cardOf(h.list.innerHTML, f.ids[at]), other);
+  }
+  // A candidate relation connects nothing.
+  for (const { source: { snapshot } } of f.catalog.resources) { snapshot.relations.forEach((row) => { row.state = "candidate"; }); snapshot.resources.forEach((row) => { row.anchor = {}; }); }
+  h.pair(f); assert.equal(await h.refresh(), true);
+  assert.doesNotMatch(h.list.innerHTML, /12345|43215/);
+});
+
+test("a lens view shows each resource with its own report and the lens that the report names", () => {
+  const h = harness(), f = pairOfInverters(), [asset] = f.assets;
+  delete f.catalog.descriptors[0].views[0].lens;
+  f.catalog.resources.forEach((resource, at) => {
+    // The items of the report have the names of its target.
+    Object.assign(resource.source, { evaluation: clone(asset.evaluation), projection: { manifest: { lens: "fixture.lens" },
+      dispositions: [{ kind: "fact", item_id: "projection.fixture.power", outcome: "exact", source_keys: [clone(asset.snapshot.facts[at].key)], loss: [] }] } });
+  });
+  const cards = (lens) => h.renderCards(f.catalog, [], { lens, facts: asset.snapshot.facts, relations: [] });
+  assert.match(cardOf(cards("fixture.lens"), f.ids[0]), /Power: 12345e-1 unit.watt/);
+  assert.match(cardOf(cards("fixture.lens"), f.ids[1]), /Power: 43215e-1 unit.watt/);
+  assert.doesNotMatch(cards("fixture.other"), /Power:/);
+});
+
 for (const context of ["domain", "service", "capability"]) test(`M23 contribution fields stay within resource ${context} context`, async () => {
   const h = harness(), f = fixture(1);
   const descriptor = f.catalog.descriptors[0], asset = f.assets[0];

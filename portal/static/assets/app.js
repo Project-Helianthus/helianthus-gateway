@@ -681,7 +681,36 @@ function portalEvaluationHeaderSummaries(evaluation) {
   ];
 }
 
+// An asset can hold several resources of one kind. The key of a fact names the
+// resource that it is about. A fact is in the scope of a resource when the
+// qualified relations and the anchors of the asset connect the two without a
+// sibling between them. peers are other resources that are known to be in the
+// asset. Without a sibling, every fact of the asset is in the scope.
+function resourceFactScope(resource, peers = []) {
+  const own = resource.resource_id, snapshot = resource.source.snapshot;
+  const resources = catalogRecords(snapshot?.resources);
+  const kind = resources.find((row) => row.resource_id === own)?.kind;
+  const siblings = new Set(peers.filter((id) => id !== own));
+  for (const row of resources) if (row.resource_id !== own && row.state === "current" && kind !== undefined && row.kind === kind) siblings.add(row.resource_id);
+  if (!siblings.size) return () => true;
+  const edges = new Map();
+  const connect = (a, b) => { for (const [from, to] of [[a, b], [b, a]]) edges.set(from, [...(edges.get(from) ?? []), to]); };
+  for (const relation of catalogRecords(snapshot?.relations)) if (relation.state === "qualified") connect(relation.from, relation.to);
+  for (const row of resources) if (row.anchor?.parent) connect(row.resource_id, row.anchor.parent);
+  const scope = new Set([own]);
+  for (const id of scope) for (const other of edges.get(id) ?? []) if (!siblings.has(other)) scope.add(other);
+  return (key) => catalogRecords(key?.dimensions).some((dimension) => dimension.value?.kind === "text" && scope.has(dimension.value.text));
+}
+
+function catalogRecords(rows) {
+  return Array.isArray(rows) ? rows.filter(isPlainRecord) : [];
+}
+
 function portalCatalogResourceDetailRows(resource, fields, actions) {
+  const inScope = resourceFactScope(resource);
+  const allFacts = Array.isArray(resource.source.snapshot.facts) ? resource.source.snapshot.facts : [];
+  const facts = allFacts.filter((fact) => !isPlainRecord(fact) || inScope(fact.key));
+  const snapshot = { ...resource.source.snapshot, facts };
   const rows = [
     { tag: "p", text: `Resource state: state=${catalogBrief(resource.state, 80)}` },
     { tag: "p", text: `Resource service: service_id=${catalogBrief(resource.service_id, 160)}` },
@@ -696,11 +725,12 @@ function portalCatalogResourceDetailRows(resource, fields, actions) {
   for (const summary of portalEvaluationHeaderSummaries(resource.source.evaluation)) rows.push({ tag: "p", text: summary });
   for (const summary of portalEvaluationSummaries(resource.source.evaluation)) rows.push({ tag: "p", text: summary });
   for (const summary of portalEvaluationRetainedSummaries(resource.source.evaluation)) rows.push({ tag: "p", text: summary });
-  for (const summary of portalQualitySummaries(resource.source.snapshot)) rows.push({ tag: "p", text: summary });
+  for (const summary of portalQualitySummaries(snapshot)) rows.push({ tag: "p", text: summary });
+  if (facts.length < allFacts.length) rows.push({ tag: "p", text: `Fact envelope: ${allFacts.length - facts.length} fact(s) name no part of this resource and are not listed` });
   for (const summary of portalLifecycleSummaries(resource.source.snapshot)) rows.push({ tag: "p", text: summary });
   for (const summary of portalProjectionSummaries(resource.source.projection)) rows.push({ tag: "p", text: summary });
   for (const summary of portalSelectionSummaries(resource.source.selections)) rows.push({ tag: "p", text: summary });
-  for (const summary of portalConflictSummaries(resource.source.snapshot)) rows.push({ tag: "p", text: summary });
+  for (const summary of portalConflictSummaries(snapshot)) rows.push({ tag: "p", text: summary });
   for (const summary of portalRetainedSummaries(resource.source.snapshot)) rows.push({ tag: "p", text: summary });
   for (const field of fields) rows.push({ tag: "p", className: "portal-catalog-field", text: `${catalogBrief(field.definition_id, 80)}=${(field.value?.kind === "quantity" ? formatContributionValue(field.value, field.quantity_kind) : `${catalogBrief(field.value, 128)} ${catalogBrief(field.unit_id, 64)}`)}; quality=${catalogBrief(field.quality, 64)}; projection=${catalogBrief(field.projection, 64)}` });
   for (const action of actions) {
@@ -1668,14 +1698,26 @@ function renderPortalGraphView(container, catalog, result, kind, id, portalCatal
     const members = new Map(result.resources.map((row) => [row.resource.resource_id, row.asset_id]));
     const resources = portalCatalog.resources.filter((resource) => members.get(resource.resource_id) === resource.source.asset_id &&
       result.cut.members.some((member) => member.asset_id === resource.source.asset_id && member.snapshot_id === resource.source.snapshot_id));
-    const assets = [...new Map(resources.map(({ source }) => [source.asset_id, { asset_id: source.asset_id, snapshot: source.snapshot,
-      evaluation: source.evaluation, selections: source.selections, projection: source.projection }])).values()];
     const cards = make(view, "ul");
-    cards.innerHTML = semanticContributionCards({ ...portalCatalog, resources }, assets, result);
+    cards.innerHTML = semanticContributionCards({ ...portalCatalog, resources }, [], result);
   }
   container.replaceChildren(view);
 }
 
+// A page can name each resource in a group of its own. Then the groups of the
+// others are not shown on this resource. They share its service, so the service
+// alone does not tell them apart.
+function resourceGroups(descriptor, resource) {
+  const own = resource.resource_id;
+  if (!descriptor.groups.some((group) => group.resource_context === own)) return [...descriptor.groups];
+  const kind = catalogRecords(resource.source.snapshot?.resources).find((row) => row.resource_id === own)?.kind;
+  const contexts = [own, kind, resource.service_id.split(".").at(-1)];
+  return descriptor.groups.filter((group) => contexts.includes(group.resource_context));
+}
+
+// The cards of a lens view show each resource with its own source, because the
+// report in a source accounts for that resource. The other cards show the shared
+// read of the assets.
 function semanticContributionCards(catalog, assets, lensResult) {
   if (!Array.isArray(catalog.descriptors)) throw new Error("invalid descriptors");
   const descriptors = new Map();
@@ -1687,9 +1729,10 @@ function semanticContributionCards(catalog, assets, lensResult) {
     descriptors.set(key, descriptor);
   }
   const byAsset = new Map(assets.map((asset) => [asset.asset_id, asset]));
-  const resourceCounts = new Map();
+  const peers = new Map();
+  const peerKey = (resource) => JSON.stringify([resource.source.asset_id, resource.service_id]);
   const fieldsByResource = new Map();
-  for (const resource of catalog.resources) resourceCounts.set(resource.source.asset_id, (resourceCounts.get(resource.source.asset_id) ?? 0) + 1);
+  for (const resource of catalog.resources) peers.set(peerKey(resource), [...(peers.get(peerKey(resource)) ?? []), resource.resource_id]);
   for (const field of catalog.fields ?? []) {
     if (!fieldsByResource.has(field.resource_id)) fieldsByResource.set(field.resource_id, new Map());
     fieldsByResource.get(field.resource_id).set(field.id, field);
@@ -1704,7 +1747,8 @@ function semanticContributionCards(catalog, assets, lensResult) {
   for (const resource of catalog.resources) {
     const descriptor = descriptors.get(catalogContributionKey(resource));
     if (!descriptor) throw new Error("missing admitted descriptor");
-    const asset = byAsset.get(resource.source.asset_id);
+    const asset = lensResult ? resource.source : byAsset.get(resource.source.asset_id);
+    const inScope = resourceFactScope(resource, peers.get(peerKey(resource)));
     const identity = `${descriptor.driver_id}/${descriptor.manifest_id}@${descriptor.manifest_version}`;
     // Plan the entire expansion before formatting values or constructing HTML.
     reserveNodes(3); // Card, heading and heading text.
@@ -1715,10 +1759,11 @@ function semanticContributionCards(catalog, assets, lensResult) {
     };
     if (asset.unavailable_reason) addRow(() => `unavailable: ${asset.unavailable_reason}`);
     else {
-      const groups = [...descriptor.groups].sort(order);
+      const groups = resourceGroups(descriptor, resource).sort(order);
       const views = groups.flatMap((group) => descriptor.views.filter((view) => view.group === group.id).sort(order));
       for (const view of views) {
-        if (lensResult && (view.slot !== "lens" || view.lens !== lensResult.lens)) continue;
+        // A view without a lens of its own is shown in the lens of the report.
+        if (lensResult && (view.slot !== "lens" || (view.lens || resource.source.projection.manifest?.lens) !== lensResult.lens)) continue;
         if (!["summary", "field_table", "relationship_graph", "state_strip", "timeline", "evidence_table", "session_controls"].includes(view.renderer)) {
           addRow(() => "unsupported contribution view");
           continue;
@@ -1732,12 +1777,12 @@ function semanticContributionCards(catalog, assets, lensResult) {
           field.capability_ref.id === resource.capability_id).sort(order)) {
           const prefix = field.label?.default || field.id;
           const scopedFacts = lensResult ? lensResult.facts.filter((fact) => fact.subject === resource.resource_id) :
-            resourceCounts.get(asset.asset_id) === 1 ? asset.snapshot.facts : [];
+            asset.snapshot.facts.filter((fact) => inScope(fact.key));
           const facts = scopedFacts.filter((fact) => fact.key.pack_id === field.ref.pack.id && fact.key.pack_version === field.ref.pack.version && fact.key.fact_id === field.ref.id);
           if (!facts.length) {
             addRow(() => `${prefix}: unknown`);
             const dispositions = asset.projection.dispositions.filter((entry) => entry.kind === "fact" && entry.item_id === field.ref.id &&
-              (!entry.source_keys.length || entry.source_keys.some((key) => key.pack_id === field.ref.pack.id && key.pack_version === field.ref.pack.version && key.fact_id === field.ref.id)));
+              (!entry.source_keys.length || entry.source_keys.some((key) => key.pack_id === field.ref.pack.id && key.pack_version === field.ref.pack.version && key.fact_id === field.ref.id && inScope(key))));
             for (const disposition of dispositions) addRow(() => `Projection: ${disposition.outcome}; reason=${disposition.reason || "none"}; loss=${semanticKey(disposition.loss)}`);
             if (!dispositions.length) addRow(() => "Projection: unknown");
           }
@@ -1752,7 +1797,8 @@ function semanticContributionCards(catalog, assets, lensResult) {
               candidate.candidate_id === selection.selected_candidate && candidate.revision === selection.candidate_revision)) : candidates;
             const candidate = distinctPolicies && selected.length === 1 && semanticKey(selected[0].key) === key ? selected[0] : null;
             const evaluation = candidate && asset.evaluation.facts.find((entry) => entry.candidate_id === candidate.candidate_id && entry.candidate_revision === candidate.revision);
-            const dispositions = asset.projection.dispositions.filter((entry) => entry.kind === "fact" && entry.item_id === field.ref.id && entry.source_keys.some((source) => semanticKey(source) === key));
+            // The report of a row can name its items for its own target.
+            const dispositions = asset.projection.dispositions.filter((entry) => entry.kind === "fact" && (lensResult || entry.item_id === field.ref.id) && entry.source_keys.some((source) => semanticKey(source) === key));
             // A fact-level projection may be exact because of an eligible sibling;
             // a presentation selection cannot promote its own audit-only candidate.
             const eligible = candidate?.quality?.qualification === "qualified" && candidate.quality.promotion === "promoted" && ["good", "suspect"].includes(candidate.quality.validity);

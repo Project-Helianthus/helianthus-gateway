@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
@@ -211,24 +212,25 @@ func composeResources(out *Catalog, capture Capture, accepted map[identity]Descr
 			return nil, errors.New("invalid detached resource_id")
 		}
 		member := LensMember{ResourceID: resource.ID, AssetID: resource.Source.AssetID}
-		groups := make(map[string]bool)
-		namedLens := false
+		groups, lensGroups := make(map[string]bool), make(map[string]bool)
+		bound := func(group string) bool { return len(resource.Groups) == 0 || slices.Contains(resource.Groups, group) }
 		for _, view := range descriptor.Manifest.Views {
 			if view.Slot != "lens" || view.Lens == "" {
 				continue
 			}
-			namedLens = true
-			if members[view.Lens][member] {
+			lensGroups[view.Group] = true
+			if bound(view.Group) && members[view.Lens][member] {
 				groups[view.Group] = true
 			}
 		}
-		// A named lens admits only a member of that lens result. A lens slot
-		// that does not name a lens selects the group's resource context.
-		if !namedLens {
-			for _, group := range descriptor.Manifest.Groups {
-				if group.ResourceContext == resource.ID {
-					groups[group.ID] = true
-				}
+		// A named lens admits only a member of that lens result. A group without
+		// one admits the resource that the host bound to it. When the host bound
+		// none, its resource context selects the resource if no view names a lens.
+		namedLens := len(lensGroups) != 0
+		for _, group := range descriptor.Manifest.Groups {
+			if len(resource.Groups) == 0 && !namedLens && group.ResourceContext == resource.ID ||
+				len(resource.Groups) != 0 && !lensGroups[group.ID] && bound(group.ID) {
+				groups[group.ID] = true
 			}
 		}
 		if len(groups) == 0 {

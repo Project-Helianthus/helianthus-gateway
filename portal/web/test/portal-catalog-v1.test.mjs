@@ -1155,3 +1155,23 @@ test("renders both resources of an additional catalog domain and fails closed on
     assert.match(notice.textContent, /last valid catalog snapshot/);
   }
 });
+
+test("the catalog detail lists the facts of its own resource when two share an asset", async () => {
+  const text = await readFile(sourcePath, "utf8"), sandbox = { HTMLElement: class {}, customElements: { define() {} }, console, AbortController, TextEncoder, setTimeout, clearTimeout };
+  vm.createContext(sandbox);
+  vm.runInContext(`${text}\nglobalThis.detailRows = portalCatalogResourceDetailRows;`, sandbox);
+  const [row] = validCatalog().resources, ids = ["resource:inverter:first", "resource:inverter:second"];
+  const snapshot = { ...row.source.snapshot, resources: ids.map((resource_id) => ({ resource_id, kind: "resource.inverter", state: "current", anchor: {} })),
+    facts: ids.map((id, at) => ({ ...structuredClone(row.source.snapshot.facts[0]), key: { pack_id: "helianthus.pack.pv", pack_version: "1.0.0", fact_id: "pv.ac.frequency",
+      dimensions: [{ id: "pv.dimension.inverter", value: { kind: "text", text: id } }] },
+    candidates: [{ ...row.source.snapshot.facts[0].candidates[0], candidate_id: `candidate:${at}`, value: { kind: "quantity", quantity: { number: { coefficient: `${at + 51}`, exponent10: 0 }, unit: "unit.hertz" } } }] })) };
+  const detail = (resource_id, held = snapshot) => sandbox.detailRows({ ...row, resource_id, source: { ...row.source, snapshot: held } }, [], []).map((entry) => entry.text).join("\n");
+  for (const [at, id] of ids.entries()) {
+    assert.match(detail(id), new RegExp(`Quality: candidate=candidate:${at}`));
+    assert.doesNotMatch(detail(id), new RegExp(`Quality: candidate=candidate:${1 - at}`));
+    assert.match(detail(id), /1 fact\(s\) name no part of this resource and are not listed/);
+  }
+  const alone = detail(ids[0], { ...snapshot, resources: snapshot.resources.slice(0, 1) });
+  assert.match(alone, /candidate:0[\s\S]*candidate:1/);
+  assert.doesNotMatch(alone, /are not listed/);
+});

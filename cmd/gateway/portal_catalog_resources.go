@@ -1,0 +1,434 @@
+package main
+
+import (
+	"context"
+	"log"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticview"
+	"github.com/Project-Helianthus/helianthus-gateway/portal/catalogv1"
+	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
+	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/graph"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/projection"
+)
+
+// gatewayPortalCut is one retained cut of the host with everything that the
+// catalog rows are read from. No row reads another cut.
+type gatewayPortalCut struct {
+	input       driver.SemanticInput
+	ref         graph.CutRef
+	at          time.Time
+	entries     []graph.ResourceEntry
+	snapshots   map[semreg.AssetID]semreg.Snapshot
+	members     map[string][]catalogv1.LensMember
+	catalog     *graph.Catalog
+	attribution portalAttribution
+	evaluated   map[portalEvaluatedPack]portalEvaluation
+}
+
+type portalEvaluatedPack struct {
+	asset semreg.AssetID
+	pack  contributionv1.PackRef
+}
+
+type portalEvaluation struct {
+	current hostSemanticCurrent
+	err     error
+}
+
+// readGatewayPortalCut reads the resource identities, the values and the lens
+// members of the rows from one retained cut. A publication that follows the
+// capture is served by the next read. When SemReg no longer retains the cut,
+// there are no rows. A resource that a page asked for and that has no row is an
+// omission of the capture.
+func readGatewayPortalCut(ctx context.Context, graphTree *tree.Tree, contributions *gatewayPortalCatalogContributions, now func() time.Time, attribution portalAttribution) (catalogv1.Capture, error) {
+	if graphTree == nil || contributions == nil {
+		return catalogv1.Capture{}, nil
+	}
+	input := graphTree.SemanticInput(driver.Filter{})
+	captured, err := input.Capture(ctx, driver.Filter{})
+	if err != nil {
+		return catalogv1.Capture{}, err
+	}
+	at := now()
+	entries, err := gatewayListCapturedPortalCut(ctx, graphTree.ListResources, captured.Ref.CutID)
+	if err != nil {
+		return catalogv1.Capture{}, err
+	}
+	accepted := contributions.snapshot().Accepted
+	cut := &gatewayPortalCut{
+		input: input, ref: captured.Ref, at: at, entries: entries,
+		snapshots: make(map[semreg.AssetID]semreg.Snapshot, len(captured.Snapshots)),
+		members:   gatewayPortalLensMembers(ctx, input, captured.Ref, accepted, contributions.index.catalog.Lenses()),
+		catalog:   contributions.index.catalog, attribution: attribution,
+		evaluated: map[portalEvaluatedPack]portalEvaluation{},
+	}
+	for _, snapshot := range captured.Snapshots {
+		cut.snapshots[snapshot.AssetID] = snapshot
+	}
+	assets := contributions.index.instanceAssets()
+	paged := map[contributionv1.DescriptorKey]bool{}
+	var out portalCapture
+	var rows []portalPanelRow
+	for _, panel := range contributions.driverPanels() {
+		paged[contributionv1.DescriptorKey{
+			DriverID: panel.descriptor.Contributor.DriverID, ManifestID: panel.descriptor.ManifestID, ManifestVersion: panel.descriptor.ManifestVersion,
+		}] = true
+		rows = append(rows, cut.pageRows(ctx, panel, assets.of(panel.instance.ref), &out)...)
+	}
+	out.addPanelRows(rows)
+	held := make(map[string]bool, len(out.resources))
+	for _, row := range out.resources {
+		held[row.ID] = true
+	}
+	for _, entry := range entries {
+		descriptor, ok := gatewayDescriptorForResource(accepted, entry, paged)
+		if !ok || !gatewayPortalResourceInLens(descriptor.Manifest, entry.ResourceID, entry.AssetID, cut.members) {
+			continue
+		}
+		row, ok := gatewayResourceFromCut(descriptor, cut.snapshots[entry.AssetID], entry, cut.ref.CutID)
+		if !ok {
+			continue
+		}
+		if held[row.ID] {
+			out.drop(descriptor.Manifest, entry.AssetID, row.ID, portalDropResourceHeld)
+			continue
+		}
+		out.resources = append(out.resources, row)
+	}
+	// A cancelled lens read leaves a report without a lens, so the rows of a
+	// cancelled read are not served.
+	if err := ctx.Err(); err != nil {
+		return catalogv1.Capture{}, err
+	}
+	return catalogv1.Capture{Resources: out.resources, LensMembers: cut.members, Omissions: out.diagnostics}, nil
+}
+
+// pageRows gives a row to every resource of the cut on which the instance of
+// the page publishes the service and the capability of a group. The row has the
+// identity that the graph gives the resource. An instance without a publication
+// of the pack has no row and no omission.
+func (c *gatewayPortalCut) pageRows(ctx context.Context, panel driverPanel, asset semreg.AssetID, out *portalCapture) []portalPanelRow {
+	page := panel.descriptor
+	if len(page.Requires.Packs) != 1 {
+		out.drop(page, asset, portalResourceContext(page), portalDropDescriptorUnusable)
+		return nil
+	}
+	pack := page.Requires.Packs[0]
+	snapshot, included := c.snapshots[asset]
+	if !included {
+		if slices.Contains(c.ref.NotIncluded, graph.NotIncludedAsset{AssetID: asset, Reason: graph.NotIncludedExcluded}) {
+			out.drop(page, asset, portalResourceContext(page), portalDropAssetExcluded)
+		}
+		return nil
+	}
+	if !snapshotPublishes(snapshot, pack) {
+		return nil
+	}
+	evaluated := c.evaluate(snapshot, pack)
+	if evaluated.err != nil {
+		log.Printf("portal catalog: asset %q not evaluated: %s", asset, evaluated.err)
+		out.drop(page, asset, portalResourceContext(page), portalDropEvaluationFailed)
+		return nil
+	}
+	type boundResource struct {
+		entry graph.ResourceEntry
+		row   catalogv1.Resource
+	}
+	var bound []boundResource
+	named := map[semreg.ResourceID]bool{}
+	// offered holds the contexts of the page that have a resource with their
+	// service.
+	offered := map[string]bool{}
+	for _, entry := range c.entries {
+		if entry.AssetID != asset {
+			continue
+		}
+		row, contexts, reason := c.pageRow(panel, snapshot, entry)
+		if len(contexts) == 0 {
+			continue
+		}
+		for _, resourceContext := range contexts {
+			offered[resourceContext] = true
+		}
+		if reason != "" {
+			out.drop(page, asset, string(entry.ResourceID), reason)
+			continue
+		}
+		bound, named[entry.ResourceID] = append(bound, boundResource{entry, row}), true
+	}
+	var rows []portalPanelRow
+	for _, resource := range bound {
+		source, reason := c.pageSource(ctx, pack, resource.entry, named, evaluated.current, resource.row.Source)
+		if reason != "" {
+			out.drop(page, asset, string(resource.entry.ResourceID), reason)
+			continue
+		}
+		resource.row.Source = source
+		rows = append(rows, portalPanelRow{panel: panel, resource: resource.row})
+	}
+	// A page can name several resources, such as the packs of one instance. Each
+	// one that is not offered is an omission of its own, also beside a sibling
+	// that has a row.
+	for _, group := range page.Groups {
+		if _, _, ok := portalGroupRefs(page, group.ID); ok && !offered[group.ResourceContext] {
+			offered[group.ResourceContext] = true
+			out.drop(page, asset, group.ResourceContext, portalDropCapabilityUnbound)
+		}
+	}
+	return rows
+}
+
+// pageRow binds one resource to the groups of a page. offered holds the contexts
+// of the groups whose service the instance of the page publishes on the
+// resource. The row has one service and capability: those of the first group
+// that binds, and every other group with the same pair.
+func (c *gatewayPortalCut) pageRow(panel driverPanel, snapshot semreg.Snapshot, entry graph.ResourceEntry) (row catalogv1.Resource, offered []string, reason string) {
+	page := panel.descriptor
+	var service, capability contributionv1.DefinitionRef
+	for _, group := range page.Groups {
+		groupService, groupCapability, ok := portalGroupRefs(page, group.ID)
+		if !ok || !portalContextSelects(c.catalog, group.ResourceContext, groupService, entry) {
+			continue
+		}
+		// An asset can hold the same service on other resources and from other
+		// instances. Only those of this instance on this resource are the page's.
+		scoped := snapshot
+		scoped.Services = slices.DeleteFunc(slices.Clone(snapshot.Services), func(candidate semreg.ServiceInstance) bool {
+			return candidate.Resource == nil || *candidate.Resource != entry.ResourceID || candidate.Definition != semanticRef(groupService) ||
+				panel.instance.epoch != "" && candidate.SourceEpochID != panel.instance.epoch
+		})
+		if len(scoped.Services) == 0 {
+			continue
+		}
+		offered = append(offered, group.ResourceContext)
+		if !c.groupInLens(page, group.ID, entry) {
+			reason = portalDropOutsideLens
+			continue
+		}
+		if len(row.Groups) != 0 {
+			if groupService == service && groupCapability == capability {
+				row.Groups = append(row.Groups, group.ID)
+			}
+			continue
+		}
+		path, contributor, refusal := c.pagePath(panel, page, group.ResourceContext, scoped, groupService, groupCapability)
+		if refusal != "" {
+			reason = refusal
+			continue
+		}
+		service, capability = groupService, groupCapability
+		row = catalogv1.Resource{
+			ID: string(entry.ResourceID), Domain: page.Requires.Packs[0].ID, ServiceID: service.ID, CapabilityID: capability.ID, State: "CURRENT",
+			ContributionDriverID: contributor.driver, ContributionManifestID: contributor.manifest, ContributionManifestVersion: contributor.version,
+			Source: catalogv1.Source{BindingID: string(path.capability.BindingID), SourceEpoch: string(path.capability.SourceEpochID), DriverGeneration: path.generation},
+			Groups: []string{group.ID},
+		}
+	}
+	if len(row.Groups) != 0 {
+		reason = ""
+	}
+	return row, offered, reason
+}
+
+func (c *gatewayPortalCut) pagePath(panel driverPanel, page contributionv1.Manifest, resourceContext string, scoped semreg.Snapshot, service, capability contributionv1.DefinitionRef) (portalPath, portalContributor, string) {
+	paths, reason := portalSnapshotPaths(scoped, service, capability)
+	if reason != "" {
+		return portalPath{}, portalContributor{}, reason
+	}
+	path, contributor, reason := c.attribution.publishedIn(panel.instance.epoch).choose(page, resourceContext, scoped, paths)
+	if reason == "" && !path.usable() {
+		reason = portalDropCapabilityUnavailable
+	}
+	return path, contributor, reason
+}
+
+// groupInLens reports that the views of the group name no lens, or that the
+// resource is in a lens that they name. The composer applies the same rule.
+func (c *gatewayPortalCut) groupInLens(page contributionv1.Manifest, group string, entry graph.ResourceEntry) bool {
+	member := catalogv1.LensMember{ResourceID: string(entry.ResourceID), AssetID: string(entry.AssetID)}
+	named := false
+	for _, view := range page.Views {
+		if view.Group != group || view.Slot != "lens" || view.Lens == "" {
+			continue
+		}
+		if slices.Contains(c.members[view.Lens], member) {
+			return true
+		}
+		named = true
+	}
+	return !named
+}
+
+func (c *gatewayPortalCut) evaluate(snapshot semreg.Snapshot, pack contributionv1.PackRef) portalEvaluation {
+	key := portalEvaluatedPack{snapshot.AssetID, pack}
+	evaluated, ok := c.evaluated[key]
+	if !ok {
+		evaluated.current, evaluated.err = hostSemanticCurrentAt(snapshot, pack, c.at)
+		c.evaluated[key] = evaluated
+	}
+	return evaluated
+}
+
+// pageSource completes the source of a row with the snapshot of its asset, the
+// evaluation of that snapshot and the report of the row itself.
+func (c *gatewayPortalCut) pageSource(ctx context.Context, pack contributionv1.PackRef, entry graph.ResourceEntry, named map[semreg.ResourceID]bool, current hostSemanticCurrent, binding catalogv1.Source) (catalogv1.Source, string) {
+	report, err := c.rowReport(ctx, pack, entry, named, current)
+	if err != nil {
+		log.Printf("portal catalog: resource %q of asset %q not reported: %s", entry.ResourceID, entry.AssetID, err)
+		return catalogv1.Source{}, portalDropSourceIncomplete
+	}
+	source := portalSourceEnvelope(current.Snapshot, current.Evaluation, current.Selections, report)
+	if source.SnapshotID == "" {
+		return catalogv1.Source{}, portalDropSourceIncomplete
+	}
+	source.BindingID, source.SourceEpoch, source.DriverGeneration = binding.BindingID, binding.SourceEpoch, binding.DriverGeneration
+	return source, ""
+}
+
+// rowReport is the target report of one row, with a lens read from the cut of
+// the row. It is the report of a typed current read, unless the asset holds
+// other resources of the same kind or other rows of the page, which named holds.
+// Then it leaves out the facts of those and of what is connected to them alone,
+// and the lens is entered at the resource of the row if it holds a fact there.
+func (c *gatewayPortalCut) rowReport(ctx context.Context, pack contributionv1.PackRef, entry graph.ResourceEntry, named map[semreg.ResourceID]bool, current hostSemanticCurrent) (projection.ProjectionReport, error) {
+	siblings := map[semreg.ResourceID]bool{}
+	for _, other := range c.entries {
+		if other.AssetID == entry.AssetID && other.ResourceID != entry.ResourceID && (other.Kind == entry.Kind || named[other.ResourceID]) {
+			siblings[other.ResourceID] = true
+		}
+	}
+	snapshot, own := current.Snapshot, current.Snapshot
+	if len(siblings) != 0 {
+		row := map[semreg.ResourceID]bool{entry.ResourceID: true}
+		mine, theirs := portalConnected(snapshot, row, siblings), portalConnected(snapshot, siblings, row)
+		own.Facts = slices.DeleteFunc(slices.Clone(own.Facts), func(envelope semreg.FactEnvelope) bool {
+			named := c.namedResources(envelope.Key)
+			return !slices.ContainsFunc(named, func(id semreg.ResourceID) bool { return mine[id] }) &&
+				slices.ContainsFunc(named, func(id semreg.ResourceID) bool { return theirs[id] })
+		})
+	}
+	dispositions, packID := hostPackDispositions(own, pack), semreg.DefinitionID(pack.ID)
+	var lens *graph.LensResult
+	if len(siblings) != 0 {
+		lens = hostTargetLens(ctx, c.input, c.ref, snapshot, packID, c.subjectDispositions(dispositions, entry.ResourceID))
+	}
+	if lens == nil {
+		lens = hostTargetLens(ctx, c.input, c.ref, snapshot, packID, dispositions)
+	}
+	requested := make([]projection.RequestedItem, 0, len(dispositions))
+	for _, disposition := range dispositions {
+		requested = append(requested, projection.RequestedItem{Kind: disposition.Kind, ItemID: disposition.ItemID})
+	}
+	return semanticview.ProjectWithLens(snapshot, current.Projection.Manifest, requested, dispositions, lens)
+}
+
+// namedResources are the resources that the dimensions of a key hold.
+func (c *gatewayPortalCut) namedResources(key semreg.FactKey) []semreg.ResourceID {
+	pack := semreg.PackRef{ID: key.PackID, Version: key.PackVersion}
+	var named []semreg.ResourceID
+	for _, dimension := range key.Dimensions {
+		if dimension.Value.Text == nil {
+			continue
+		}
+		element, known := c.catalog.PackEntry(semreg.DefinitionRef{Pack: pack, ID: dimension.ID, Version: pack.Version})
+		if known && element.Dimension != nil && element.Dimension.Role == graph.RoleResource {
+			named = append(named, semreg.ResourceID(*dimension.Value.Text))
+		}
+	}
+	return named
+}
+
+// portalConnected is every resource that the qualified relations and the anchors
+// of the asset connect to one of from without a resource of apart between them.
+func portalConnected(snapshot semreg.Snapshot, from, apart map[semreg.ResourceID]bool) map[semreg.ResourceID]bool {
+	edges := map[semreg.ResourceID][]semreg.ResourceID{}
+	connect := func(a, b semreg.ResourceID) { edges[a], edges[b] = append(edges[a], b), append(edges[b], a) }
+	for _, relation := range snapshot.Relations {
+		if relation.State == semreg.LinkQualified {
+			connect(relation.From, relation.To)
+		}
+	}
+	for _, resource := range snapshot.Resources {
+		if resource.Anchor.Parent != nil {
+			connect(resource.ResourceID, *resource.Anchor.Parent)
+		}
+	}
+	reached := maps.Clone(from)
+	for next := slices.Collect(maps.Keys(from)); len(next) != 0; {
+		id := next[0]
+		next = next[1:]
+		for _, other := range edges[id] {
+			if !reached[other] && !apart[other] {
+				reached[other] = true
+				next = append(next, other)
+			}
+		}
+	}
+	return reached
+}
+
+// subjectDispositions keeps the source keys whose subject is the resource.
+func (c *gatewayPortalCut) subjectDispositions(dispositions []projection.ProjectionDisposition, resource semreg.ResourceID) []projection.ProjectionDisposition {
+	out := slices.Clone(dispositions)
+	for i := range out {
+		out[i].SourceKeys = slices.DeleteFunc(slices.Clone(out[i].SourceKeys), func(key semreg.FactKey) bool {
+			named, ok := semanticview.FactSubject(c.catalog, key)
+			return !ok || named != resource
+		})
+	}
+	return out
+}
+
+// portalContextSelects reports that a resource context admits the resource. A
+// context is the identifier of one resource, a resource kind of the catalog, or
+// the presentation slot of the group. A slot is the subject word of the service
+// of the group, such as inverter for pv.service.inverter, and tells nothing about
+// the resource. Any other context is an identifier that this resource does not
+// have, in whatever form the owner writes its identifiers.
+func portalContextSelects(catalog *graph.Catalog, resourceContext string, service contributionv1.DefinitionRef, entry graph.ResourceEntry) bool {
+	if resourceContext == string(entry.ResourceID) {
+		return true
+	}
+	if _, kind := catalog.ResourceKindMembership(semreg.DefinitionID(resourceContext)); kind {
+		return resourceContext == string(entry.Kind)
+	}
+	return resourceContext != "" && resourceContext == service.ID[strings.LastIndex(service.ID, ".")+1:]
+}
+
+// portalGroupRefs selects the service and the capability of a group. Its first
+// field wins, then its first action.
+func portalGroupRefs(manifest contributionv1.Manifest, group string) (contributionv1.DefinitionRef, contributionv1.DefinitionRef, bool) {
+	for _, field := range manifest.Fields {
+		if field.Group == group && field.ServiceRef.ID != "" && field.CapabilityRef.ID != "" {
+			return field.ServiceRef, field.CapabilityRef, true
+		}
+	}
+	for _, action := range manifest.Actions {
+		if action.Group == group && action.ServiceRef.ID != "" && action.CapabilityRef.ID != "" {
+			return action.ServiceRef, action.CapabilityRef, true
+		}
+	}
+	return contributionv1.DefinitionRef{}, contributionv1.DefinitionRef{}, false
+}
+
+// snapshotPublishes reports that the asset has a fact or a service of the pack.
+func snapshotPublishes(snapshot semreg.Snapshot, pack contributionv1.PackRef) bool {
+	return slices.ContainsFunc(snapshot.Facts, func(envelope semreg.FactEnvelope) bool {
+		return string(envelope.Key.PackID) == pack.ID
+	}) || slices.ContainsFunc(snapshot.Services, func(service semreg.ServiceInstance) bool {
+		return string(service.Definition.Pack.ID) == pack.ID && service.Availability != semreg.AvailabilityWithdrawn
+	})
+}
+
+// usable reports that the service and the capability can be used at the cut.
+func (p portalPath) usable() bool {
+	return p.service.Qualification == semreg.QualificationQualified && p.service.Availability == semreg.AvailabilityAvailable &&
+		p.capability.Qualification == semreg.QualificationQualified && p.capability.Availability == semreg.AvailabilityAvailable
+}

@@ -368,7 +368,7 @@ type identityHost struct {
 
 // identityContext and identityJoules are the resource context and the counter
 // of the page at one place of the configuration.
-func identityContext(place int) string { return fmt.Sprintf("page.%d", place) }
+func identityContext(place int) string { return fmt.Sprintf("resource:page.%d", place) }
 func identityJoules(place int) string  { return fmt.Sprintf("%d1", place+3) }
 
 func identityDocument(t *testing.T, place int, contributor string) []byte {
@@ -413,7 +413,7 @@ func openIdentityHostOn(t *testing.T, asset string, pages ...identityPage) *iden
 					drivers.fail(err)
 				}
 			}()
-			resource := "resource:" + identityContext(place)
+			resource := identityContext(place)
 			if err := drivers.publish(ctx, session, &surfaceInstanceState{key: driver.InstanceKey(identityContext(place)), resourceID: resource}); err != nil {
 				return err
 			}
@@ -1120,9 +1120,6 @@ func identityActionDocument(t *testing.T, place int, page identityPage) []byte {
 	t.Helper()
 	return changedDocument(t, identityDocument(t, place, page.contributor), func(manifest *contributionv1.Manifest) {
 		field := manifest.Fields[0]
-		for i := range manifest.Groups {
-			manifest.Groups[i].ResourceContext = "resource:" + identityContext(place)
-		}
 		manifest.Fields = []contributionv1.Field{}
 		for i := range manifest.Views {
 			manifest.Views[i].FieldIDs = []string{}
@@ -1172,7 +1169,7 @@ func (h *identityHost) action(t *testing.T, place int, key string) (catalogv1.Ac
 	recorder := httptest.NewRecorder()
 	h.catalog.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/graphql/portal/v1", strings.NewReader(`{"operationName":"PortalCatalogV1","variables":{}}`)))
 	catalog := portalDecodeCatalog(t, recorder.Body.Bytes())
-	action, digest := portalSurfaceActionFor(t, catalog, "resource:"+identityContext(place))
+	action, digest := portalSurfaceActionFor(t, catalog, identityContext(place))
 	return action, portalSurfaceClaim(catalog, action, digest, key)
 }
 
