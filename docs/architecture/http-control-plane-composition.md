@@ -43,6 +43,97 @@ Registration performs no native acquisition and does not confer qualification.
 The caller retains the route plan and listener lifecycle and attaches the
 host tree through the MCP surface above.
 
+## Records the gateway publishes through the driver host
+
+The heating transaction and the operator records publish into the driver host
+as well as the semantic hub. The host snapshot therefore holds the heating,
+infrastructure and operator records once each, and a reader needs no lookup in
+the hub. The code is in `cmd/gateway/owned_heating_publication.go`,
+`cmd/gateway/operator_record_publisher.go` and
+`cmd/gateway/gateway_host_assembly.go`.
+
+**Ownership.** The host accepts these records through its
+[host-owned publication](https://github.com/Project-Helianthus/helianthus-semreg/pull/371).
+Startup passes one grant for each source when it opens the host, and the grants
+do not change until the next start.
+
+| Source | Granted homes |
+| --- | --- |
+| the heating source | the asset of the heating instance: the configured one, or the host's own name for the instance |
+| `source:gateway-configuration` | the homes the hub has admitted the configuration provider to: those declared for it and those it has published on |
+
+A source or a home outside the grants is refused. An operator record for a home
+that the start did not admit waits with `home_not_declared` or
+`home_not_admitted`. The home `asset:installation` belongs to the host and is
+never granted. Operator records configured there are published, changed and
+withdrawn in the hub alone. Configured infrastructure resources, such as a grid
+connection or a meter, are operator records. A driver instance publishes its own
+infrastructure records through its session.
+
+**Publication.** The gateway stages the differences in SemReg before the hub
+decides. The staged snapshots are private. A heating publication makes the
+host's update durable only after the hub has validated its source, epoch and
+identifiers. The hub then installs its own snapshot. A refusal by either store
+leaves the old host cut and claims none of the proposed identifiers.
+
+A record keeps its source, identifier, value, times, quality, evidence and
+freshness policy. SemReg assigns the host's epoch, generation and sequence.
+The gateway advances record revisions against the host's retained records.
+The host kernel requires a resource for the subject of each
+heating fact. The gateway takes the resource name from the fact's dimension and
+its kind and anchor class from the element catalog. It adds that resource and
+its identity link in the same commit as the fact. After the host confirms the
+earlier source's withdrawal, an admitted successor can publish the same
+subject in its original home with its own current binding and qualified
+identity link. Only the successor supplies a live sample. SemReg checks the
+withdrawal and identity before it accepts the publication. See the
+[host publication succession contract](https://github.com/Project-Helianthus/helianthus-docs-semantic/issues/532).
+
+A move between admitted homes has one SemReg commit across all participating
+homes. A host reader sees the earlier or the later placement in one cut. The
+host keeps the earlier placement while the hub validates each home and if the
+host store refuses the update. If the hub has already applied a home when the
+move fails, the gateway returns that home's hub records to their earlier state.
+At startup the gateway validates operator records before publishing them. The
+host settles each group of homes connected by moves independently of other
+homes. A refused group keeps the recovered records, including relations and
+audit evidence, in both stores. An edit that changes the kind or operator slot
+of an existing resource ID is reported as `identity_drift` in the Portal.
+
+**Lifetime.**
+
+| Event | Host records |
+| --- | --- |
+| the heating instance is admitted | the source is opened anew and holds nothing of an earlier authority |
+| a fence, a stop, a lost connection or a replaced generation | the heating source is withdrawn and its open transactions lose authority |
+| a failed withdrawal during operation | the authority stays pending and reconciliation repeats the withdrawal before a successor is admitted |
+| the host starts | startup withdraws recovered heating samples before the gateway attaches the host to its serving surfaces. Failed withdrawal prevents startup from reaching those surfaces. An accepted operator replacement takes over recovered records and withdraws records it omits. A refusal leaves the recovered operator records in both stores for every affected home |
+| a Portal replacement | changed homes publish the replacement. If either end of a move is rejected or waiting, the host keeps the earlier cut and both homes report the failure |
+| the process stops | live heating samples are withdrawn before the host closes. Accepted operator declarations are kept for the next start |
+
+The start notes its sources and their homes in `host-publication.json` in the
+runtime-state directory. It writes the note only once its host has started and so
+holds the lock of that directory, and before it publishes a record there. A
+process that does not get the lock leaves the note as it is. A note that another
+process changed before the lock was taken is read again, and the host is opened
+with it. A note that is missing or cannot be read names nothing. The start then
+reads the sources and homes from the host's own recovery, before any instance
+starts, and opens the host with those. A missing note needs no such read when the
+host's journal is missing too, as at the first start, or when the host refuses to
+start from it, because no record comes back then. If that read fails too, the host does not open and the
+note stays as it is, because the host could serve a sample that nothing can
+withdraw. A later start grants the noted sources and homes once more, only to
+withdraw the records that it does not publish itself, and then forgets them. If
+the note cannot be written, the sources and homes that it does not name yet stay
+in the hub alone until the next start, because no later start could withdraw
+their records from the host. Portal changes to such an operator home wait with
+`home_not_admitted`.
+
+The metric scrape and its slot assignment still read the hub. GraphQL and MCP read
+the host for a home that it holds. A read of either store starts no bus
+operation. While the host cannot open its state directory, the hub alone holds
+the operator records.
+
 ## Snapshots and operations of hosted drivers
 
 GraphQL `semantic_snapshot` and the MCP snapshot tool return the assets of every
