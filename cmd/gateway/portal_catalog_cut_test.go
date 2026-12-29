@@ -317,6 +317,75 @@ func portalPageFixture(t *testing.T) (*gatewayHost, *pageDriverFactory, *gateway
 	return opened, factory, contributions, source, mux
 }
 
+func TestPortalClaimCancelledDuringAnUnrelatedLensReadDoesNotRun(t *testing.T) {
+	const resourceID = "resource:page:target"
+	const unrelatedLens = "lens.hydraulic"
+	opened, factory, contributions, source, mux := portalPageFixture(t)
+	actionManifest := surfacePortalManifest("portal.page", resourceID)
+	lensManifest := surfacePortalManifest("portal.page.lens", "resource:page:unrelated")
+	lensManifest.Views[0].Lens = unrelatedLens
+	lensManifest.Actions = []contributionv1.Action{}
+	for _, manifest := range []*contributionv1.Manifest{&actionManifest, &lensManifest} {
+		manifest.Contributor.DriverID, manifest.Contributor.NativeContract.Owner = string(pageDriverKind), string(pageDriverKind)
+	}
+	if err := contributions.PublishGeneration(contributionv1.DriverGeneration{DriverID: string(pageDriverKind), Generation: 2}, []contributionv1.Manifest{actionManifest, lensManifest}); err != nil {
+		t.Fatal(err)
+	}
+
+	cuts := &portalNewestCut{newest: portalHostCut(t, opened)}
+	cuts.newest.Evaluation = semreg.EvaluationContext{
+		EvaluatedAt:       surfaceTime(time.Now()),
+		EvaluateMonotonic: semreg.MonotonicPoint{ClockEpochID: "clock:portal-lens-test", Nanoseconds: "1"},
+	}
+	graphTree := portalAdmissionOverCuts(t, opened, contributions, cuts).tree
+	ctx := t.Context()
+	input := graphTree.SemanticInput(driver.Filter{})
+	cut, err := input.Capture(ctx, driver.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lens, err := input.RetrieveLens(ctx, cut.Ref, graph.LensRequest{
+		Lens: unrelatedLens, Entry: graph.EntryPoint{Kind: graph.EntryLensRoots, Lens: unrelatedLens},
+		Direction: graph.DirectionOutgoing, PageSize: graph.MaxPageSize,
+	})
+	if err != nil || len(lens.Resources) != 0 || lens.NextPage != nil {
+		t.Fatalf("unrelated lens: %d resources, next page %v, error %v", len(lens.Resources), lens.NextPage, err)
+	}
+	var captureErr error
+	source.bindServedCut(func(ctx context.Context) (catalogv1.Capture, error) {
+		capture, err := gatewayServedPortalCapture(ctx, graphTree, contributions, source.now)
+		captureErr = err
+		return capture, err
+	})
+	catalog := portalReadServedFixture(t, mux)
+	action, digest := portalSurfaceActionFor(t, catalog, resourceID)
+	claim := portalSurfaceClaim(catalog, action, digest, "cancelled lens read")
+	raw, err := json.Marshal(map[string]any{"operationName": "PortalActionInvokeV1", "variables": map[string]any{"claim": claim}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	lensReads := 0
+	// The scoped lens read checks retention on the captured view. The resource
+	// listing uses the cut source's lookup and has already finished here.
+	cuts.newest.CheckRetention = func() error {
+		lensReads++
+		cancel()
+		return nil
+	}
+	body := string(portalPostUnder(ctx, mux, string(raw)))
+	if want := `{"errors":[{"message":"` + catalogv1.ErrStale.Error() + `"}]}` + "\n"; lensReads != 1 || !errors.Is(captureErr, context.Canceled) || body != want || factory.pairings.Load() != 0 {
+		t.Fatalf("lens reads=%d capture error=%v invocation=%s native calls=%d", lensReads, captureErr, body, factory.pairings.Load())
+	}
+
+	cuts.newest.CheckRetention = nil
+	if native := portalInvokeNative(t, mux, "/graphql/portal/v1", claim); native != "page:" || factory.pairings.Load() != 1 {
+		t.Fatalf("uncancelled invocation=%s native calls=%d", native, factory.pairings.Load())
+	}
+}
+
 // A claim of a superseded cut stays stale while the host still retains that
 // cut. A catalog read can finish on such a cut; an action cannot start from it.
 func TestPortalClaimOfASupersededCutIsStale(t *testing.T) {

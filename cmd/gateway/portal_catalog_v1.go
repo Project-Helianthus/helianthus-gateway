@@ -358,6 +358,9 @@ func gatewayServedPortalCapture(ctx context.Context, graphTree *tree.Tree, contr
 	}
 	accepted := contributions.snapshot().Accepted
 	members := gatewayPortalLensMembers(ctx, input, cut.Ref, accepted, contributions.index.catalog.Lenses())
+	if err := ctx.Err(); err != nil {
+		return catalogv1.Capture{}, err
+	}
 	out := catalogv1.Capture{LensMembers: members}
 	snapshots := make(map[semreg.AssetID]semreg.Snapshot, len(cut.Snapshots))
 	for _, snapshot := range cut.Snapshots {

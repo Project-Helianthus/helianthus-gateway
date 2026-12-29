@@ -32,8 +32,9 @@ it on every page of the resource listing and of the lenses, so the resource
 identities, the values and the lens members have the same revision. A
 publication that arrives during the read does not change it: the rows stay on
 the captured cut, and the next read serves the publication. If the host no
-longer retains the captured cut at the listing, or the read is cancelled there,
-the read gives none of these rows and reports the reason in the log. A lens that
+longer retains the captured cut at the listing, or the caller cancels during
+resource listing or lens retrieval, the read gives none of these rows and
+reports the reason in the log. When the request remains active, a lens that
 cannot be read has no members, and a row that needs it is absent. The read does
 not list the newest cut in place of the captured one and does not repeat the
 capture.
