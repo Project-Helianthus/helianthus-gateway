@@ -178,17 +178,21 @@ func (r semanticFactRow) rank() int {
 	return 0
 }
 
-// addValues adds the value samples of another row whose series this row does
-// not have, and returns their number.
-func (r *semanticFactRow) addValues(other semanticFactRow) int {
-	const value = "helianthus_semantic_fact_value"
+// addSeries adds the state samples of another row whose series this row does
+// not have and, while both rows are current and without a conflict, its value
+// samples of that kind. It returns the number of samples added.
+func (r *semanticFactRow) addSeries(other semanticFactRow) int {
+	values := !r.conflicted && r.current && other.current
 	have := make(map[string]struct{})
 	for _, sample := range r.samples {
 		have[semanticSeriesKey(sample.name, sample.labels)] = struct{}{}
 	}
 	added := 0
 	for _, sample := range other.samples {
-		if _, ok := have[semanticSeriesKey(sample.name, sample.labels)]; sample.name == value && !ok {
+		if sample.name != "helianthus_semantic_fact_state" && (sample.name != "helianthus_semantic_fact_value" || !values) {
+			continue
+		}
+		if _, ok := have[semanticSeriesKey(sample.name, sample.labels)]; !ok {
 			r.samples = append(r.samples, sample)
 			added++
 		}
@@ -198,10 +202,11 @@ func (r *semanticFactRow) addValues(other semanticFactRow) int {
 
 // semanticFactSeries holds the rows of all facts in order. Two publications can
 // state the same fact of one shared resource. When a projection item selects the
-// fact, all its samples come from one of them, the first of the highest rank, so
-// that the state or age of a statement that is not current never stands beside
-// the value of another publication. Only when both are current does the selected
-// one also take a value of the other whose unit label makes it another series.
+// fact, the series that both have come from one of them, the first of the highest
+// rank, so that the age of a statement that is not current never stands beside
+// the value of another publication. A state with other labels is a series of its
+// own and stays, so it does not depend on the other publication. A value whose
+// unit label makes it another series stays only when both are current.
 // A fact without an item keeps the row of each publication, and only a repeated
 // series is withheld.
 type semanticFactSeries struct {
@@ -247,9 +252,7 @@ func (s *semanticFactSeries) close() {
 		s.rows[at], row = row, s.rows[at]
 	}
 	s.withheld += len(row.samples)
-	if kept := &s.rows[at]; !kept.conflicted && kept.current && row.current {
-		s.withheld -= kept.addValues(row)
-	}
+	s.withheld -= s.rows[at].addSeries(row)
 }
 
 // closeUnselected ends the open row of a fact without a projection item.

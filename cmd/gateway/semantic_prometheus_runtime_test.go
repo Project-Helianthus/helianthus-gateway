@@ -310,11 +310,12 @@ func checkSiblingWithdrawal(t *testing.T, family siblingFamily, survivor, siblin
 }
 
 // Two hosted batteries state the voltage of one shared resource, and one of the
-// statements is stale. The scrape shows the fact as the fresh one states it,
-// whichever asset comes first in the cut, and never a mix of the two.
+// statements is stale. The scrape shows the value and age of the fresh one,
+// whichever asset comes first in the cut. The state of the stale one has its own
+// labels, so its series is there before and after the fresh asset stops.
 //
-// Production mutations caught: the state, age and value series of one fact
-// chosen one by one, which leaves a stale state beside a fresh value; the first
+// Production mutations caught: the stale state withheld while the fresh asset
+// publishes, which makes the series appear when that asset stops; the first
 // asset kept whatever it states, which hides the fresh value.
 func TestScrapeStatesASharedFactFromOnePublication(t *testing.T) {
 	for _, stale := range []string{"a", "b"} {
@@ -351,15 +352,21 @@ func TestScrapeStatesASharedFactFromOnePublication(t *testing.T) {
 			const head = `dimension="pack",fact="storage.pack.voltage",`
 			const subject = `resource="resource:pack.shared",resource_kind="resource.battery_pack"`
 			const key = head + `pack="helianthus.pack.storage",` + subject
-			want := []string{
-				`helianthus_semantic_evidence_age{` + key + `,unit="seconds"}`,
-				`helianthus_semantic_fact_state{availability="available",` + head + `freshness="fresh",pack="helianthus.pack.storage",promotion="promoted",qualification="qualified",quality="good",` + subject + `} 1`,
-				`helianthus_semantic_fact_value{` + key + `,unit="unit.volt"} 52`,
-				`helianthus_semantic_open_conflicts{` + key + `} 0`,
+			const age = `helianthus_semantic_evidence_age{` + key + `,unit="seconds"}`
+			const noConflict = `helianthus_semantic_open_conflicts{` + key + `} 0`
+			state := func(availability, freshness string) string {
+				return `helianthus_semantic_fact_state{availability="` + availability + `",` + head + `freshness="` + freshness + `",pack="helianthus.pack.storage",promotion="promoted",qualification="qualified",quality="good",` + subject + `} 1`
 			}
-			if got := siblingSeries(route(), "shared"); !slices.Equal(got, want) {
-				t.Fatalf("series of the shared resource:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			check := func(step string, want ...string) {
+				t.Helper()
+				if got := siblingSeries(route(), "shared"); !slices.Equal(got, want) {
+					t.Fatalf("%s: series of the shared resource:\n%s\nwant:\n%s", step, strings.Join(got, "\n"), strings.Join(want, "\n"))
+				}
 			}
+			check("both publish", age, state("available", "fresh"), state("degraded", "stale"), `helianthus_semantic_fact_value{`+key+`,unit="unit.volt"} 52`, noConflict)
+			fresh := map[string]runtimecontrol.DriverID{"a": ids[1], "b": ids[0]}[stale]
+			decideInstance(t, bindings, fresh, life.MethodStop, life.ObservedStopped)
+			check("fresh one stopped", age, state("degraded", "stale"), noConflict)
 		})
 	}
 }
