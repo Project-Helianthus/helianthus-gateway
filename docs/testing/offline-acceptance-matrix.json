@@ -230,8 +230,8 @@
           "issue": null
         },
         "home_assistant": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHomeAssistantFamilies",
           "reason": null,
           "issue": null
         },
@@ -286,8 +286,8 @@
           "issue": null
         },
         "home_assistant": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHomeAssistantFamilies",
           "reason": null,
           "issue": null
         },
@@ -342,8 +342,8 @@
           "issue": null
         },
         "home_assistant": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHomeAssistantFamilies",
           "reason": null,
           "issue": null
         },
@@ -398,8 +398,8 @@
           "issue": null
         },
         "home_assistant": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHomeAssistantFamilies",
           "reason": null,
           "issue": null
         },
@@ -454,8 +454,8 @@
           "issue": null
         },
         "home_assistant": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHomeAssistantFamilies",
           "reason": null,
           "issue": null
         },
@@ -510,8 +510,8 @@
           "issue": null
         },
         "home_assistant": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHomeAssistantFamilies",
           "reason": null,
           "issue": null
         },
@@ -622,8 +622,8 @@
           "issue": null
         },
         "home_assistant": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHomeAssistantFamilies",
           "reason": null,
           "issue": null
         },
@@ -678,8 +678,8 @@
           "issue": null
         },
         "home_assistant": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHomeAssistantFamilies",
           "reason": null,
           "issue": null
         },
@@ -734,8 +734,8 @@
           "issue": null
         },
         "home_assistant": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHomeAssistantFamilies",
           "reason": null,
           "issue": null
         },
@@ -790,8 +790,8 @@
           "issue": null
         },
         "home_assistant": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHomeAssistantFamilies",
           "reason": null,
           "issue": null
         },
@@ -846,8 +846,8 @@
           "issue": null
         },
         "home_assistant": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHomeAssistantFamilies",
           "reason": null,
           "issue": null
         },
@@ -902,8 +902,8 @@
           "issue": null
         },
         "home_assistant": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHomeAssistantFamilies",
           "reason": null,
           "issue": null
         },
@@ -1014,8 +1014,8 @@
           "issue": null
         },
         "home_assistant": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedHomeAssistantFamilies",
           "reason": null,
           "issue": null
         },
