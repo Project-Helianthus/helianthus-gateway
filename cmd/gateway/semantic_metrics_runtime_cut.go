@@ -40,15 +40,14 @@ type metricPublication struct {
 	evaluation semreg.EvaluationView
 }
 
-// captureGatewayHostCut reads the host once and starts no native work. The cut
+// captureGatewayHostCut reads the host and starts no native work. The cut
 // is taken first, so publications that arrive during capture precede the
 // clock sample. A backwards clock step can withhold an individual publication.
 func captureGatewayHostCut(ctx context.Context, graphTree *tree.Tree, now func() time.Time) (gatewayHostCut, error) {
 	if graphTree == nil {
 		return gatewayHostCut{}, errHostSemanticUnavailable
 	}
-	filter := driver.Filter{}
-	cut, err := graphTree.SemanticInput(filter).Capture(ctx, filter)
+	cut, err := captureEveryHostAsset(ctx, graphTree.SemanticInput(driver.Filter{}))
 	if err != nil {
 		return gatewayHostCut{}, err
 	}
@@ -78,6 +77,52 @@ func captureGatewayHostCut(ctx context.Context, graphTree *tree.Tree, now func()
 	}
 	sortCapturedAssets(out.assets)
 	return out, ctx.Err()
+}
+
+// captureEveryHostAsset reads the cut of the whole host. That cut leaves out
+// the assets that share a resource identity. Each of them is then admitted in a
+// cut of its own, beside a whole cut of the same frozen host view. An asset
+// that neither holds stays not included, and the cut stays partial.
+func captureEveryHostAsset(ctx context.Context, input driver.GroupedSemanticInput) (driver.SemanticCut, error) {
+	first, err := input.Capture(ctx, driver.Filter{})
+	if err != nil {
+		return driver.SemanticCut{}, err
+	}
+	filters := []driver.Filter{{}}
+	for _, row := range first.Ref.NotIncluded {
+		if row.Reason == graph.NotIncludedExcluded {
+			filters = append(filters, driver.Filter{Assets: []semreg.AssetID{row.AssetID}})
+		}
+	}
+	if len(filters) == 1 {
+		return first, nil
+	}
+	grouped, err := input.CaptureGroups(ctx, filters)
+	if err != nil {
+		return driver.SemanticCut{}, err
+	}
+	alone := map[semreg.AssetID]semreg.Snapshot{}
+	for _, group := range grouped.Groups[1:] {
+		for _, snapshot := range group.Snapshots {
+			alone[snapshot.AssetID] = snapshot
+		}
+	}
+	out := grouped.Groups[0].SemanticCut
+	var omitted []graph.NotIncludedAsset
+	for _, row := range out.Ref.NotIncluded {
+		if snapshot, ok := alone[row.AssetID]; ok {
+			out.Snapshots = append(out.Snapshots, snapshot)
+		} else {
+			omitted = append(omitted, row)
+		}
+	}
+	out.Ref.NotIncluded = omitted
+	if len(omitted) == 0 {
+		out.Ref.Completeness = graph.CutComplete
+	}
+	// The order decides which of two equal series is rendered.
+	slices.SortFunc(out.Snapshots, func(a, b semreg.Snapshot) int { return strings.Compare(string(a.AssetID), string(b.AssetID)) })
+	return out, nil
 }
 
 // capture is the shared source for the scrape and slot assignment.

@@ -762,3 +762,87 @@ func TestScrapeExportsSlotsOfMoreAssetsThanOneView(t *testing.T) {
 		t.Fatalf("%d slot values of %d bound assets", got, len(bindings))
 	}
 }
+
+// Two hosted assets that claim one resource identity are both published and
+// readable: the capture holds both, and the resources that only one of them
+// states keep their series.
+//
+// Production mutations caught: a capture that takes the whole cut alone, which
+// leaves both assets out; a recovered cut that stays partial.
+func TestAssetsSharingAResourceIdentityKeepTheirSeries(t *testing.T) {
+	for name, twin := range map[string]driver.InstanceKey{"hosted asset": feederTwin, "managed instance": feederManagedTwin} {
+		t.Run(name, func(t *testing.T) {
+			_, stations, _ := openFeederHost(t, feederStations, feederSupply, twin)
+			first := leftOutOfWholeCut(t, gatewayComposedTree())
+			if !slices.Contains(first, stations) {
+				t.Fatalf("the whole host cut keeps %s: %v", stations, first)
+			}
+			cut, err := captureGatewayHostCut(t.Context(), gatewayComposedTree(), time.Now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cut.whole(); err != nil {
+				t.Fatalf("the cut with a shared identity: %v", err)
+			}
+			for _, asset := range first {
+				if !slices.ContainsFunc(cut.published, func(publication metricPublication) bool { return publication.snapshot.AssetID == asset }) {
+					t.Errorf("the capture lacks %s", asset)
+				}
+			}
+			metrics, err := newGatewaySemanticMetrics(nil, semanticmetrics.Registry{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			metrics.tree = gatewayComposedTree()
+			body := metrics.text(t.Context())
+			for _, resource := range []semreg.ResourceID{feederStationOne, feederStationTwo} {
+				if lineWith(body, "helianthus_semantic_fact_state{", `resource="`+string(resource)+`"`) == "" {
+					t.Errorf("no series of %s:\n%s", resource, body)
+				}
+			}
+		})
+	}
+}
+
+// A shared resource identity does not stop the slot assignment: the cut that
+// holds every asset is complete.
+//
+// Production mutation caught: assets left out over a shared identity, which
+// makes every reconcile refuse the cut.
+func TestSharedResourceIdentityDoesNotStopSlotAssignment(t *testing.T) {
+	zone := hostCutFact{"thermal.measurement.air_temperature", "thermal.service.zone", "thermal.capability.read.zone",
+		"thermal.dimension.zone", "resource.zone", semreg.AnchorFunction, hostCutQuantity("29325", -2, "unit.kelvin"), "293.25"}
+	meter := hostCutDriver{"infrastructure.primary", 4, "resource:meter.first", hostCutFact{"infrastructure.energy.import", "infrastructure.service.meter",
+		"infrastructure.capability.read.meter", "infrastructure.dimension.meter", "resource.meter", semreg.AnchorEquipment, hostCutQuantity("12345", -1, "unit.joule"), "1234.5"}}
+	items := []hostCutDriver{{"thermal.primary", 0, "resource:zone.first", zone}, {"thermal.twin", 0, "resource:zone.first", zone}, meter}
+	bindings, _ := openHostCutDrivers(t, items, items)
+	if omitted := leftOutOfWholeCut(t, bindings.hostTree()); len(omitted) != 2 {
+		t.Fatalf("the whole host cut leaves out %v, want both zones", omitted)
+	}
+	metrics, err := newGatewaySemanticMetrics(nil, gatewaySemanticMetricRegistry(gatewayMetricStoreDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	metrics.tree = bindings.hostTree()
+	if err := reconcileHeld(t, context.Background(), metrics); err != nil {
+		t.Fatal(err)
+	}
+	registry, _ := metrics.configured()
+	if !slices.ContainsFunc(registry.Bindings, func(binding semanticmetrics.Binding) bool { return binding.ResourceID == meter.resource }) {
+		t.Fatalf("no slot for the meter: %+v", registry.Bindings)
+	}
+}
+
+// leftOutOfWholeCut is the assets that the cut of the whole host does not hold.
+func leftOutOfWholeCut(t *testing.T, graphTree *tree.Tree) []semreg.AssetID {
+	t.Helper()
+	cut, err := graphTree.SemanticInput(driver.Filter{}).Capture(t.Context(), driver.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var omitted []semreg.AssetID
+	for _, row := range cut.Ref.NotIncluded {
+		omitted = append(omitted, row.AssetID)
+	}
+	return omitted
+}
