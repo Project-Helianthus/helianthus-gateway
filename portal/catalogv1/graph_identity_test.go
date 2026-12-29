@@ -183,3 +183,49 @@ func TestHostBoundGroupsAdmitTheirResource(t *testing.T) {
 		})
 	}
 }
+
+// The catalog revision leaves the evaluation clock out. The served rows and
+// actions keep the evaluation and its digest, which the Portal demands of every
+// row, and the source keeps its own.
+func TestServedCatalogKeepsTheEvaluationOfEachResource(t *testing.T) {
+	manifest, index := actionManifestAndIndex()
+	evaluation := func(second string) string {
+		return `{"context":{"evaluated_at":"2026-09-13T00:00:0` + second + `Z"},"facts":[],"evaluation_digest":"inner-` + second + `"}`
+	}
+	var rows []Resource
+	for _, id := range []string{"resource:first", "resource:second"} {
+		row := actionResource()
+		row.ID, row.State = id, "CURRENT"
+		row.Source = Source{AssetID: "asset", SnapshotID: "snapshot", Revision: "revision", BindingID: "binding", SourceEpoch: "epoch", DriverGeneration: 1,
+			EvaluationDigest: "digest of " + id, Evaluation: json.RawMessage(evaluation("1"))}
+		rows = append(rows, row)
+	}
+	source := &sourceFake{resources: rows}
+	composer := New(index, source, &invokeFake{})
+	if err := composer.Publish(manifest); err != nil {
+		t.Fatal(err)
+	}
+	read := func(second string) Catalog {
+		t.Helper()
+		catalog, err := composer.Catalog()
+		if err != nil || len(catalog.Resources) != 2 || len(catalog.Actions) != 2 {
+			t.Fatalf("%d rows and %d actions, %v", len(catalog.Resources), len(catalog.Actions), err)
+		}
+		for i, row := range catalog.Resources {
+			for of, served := range map[string]Source{"row": row.Source, "action": catalog.Actions[i].Source, "source": source.resources[i].Source} {
+				if served.EvaluationDigest != source.resources[i].Source.EvaluationDigest || served.EvaluationDigest == "" || string(served.Evaluation) != evaluation(second) {
+					t.Errorf("the %s of %s has the digest %q and the evaluation %s", of, row.ID, served.EvaluationDigest, served.Evaluation)
+				}
+			}
+		}
+		return catalog
+	}
+	first := read("1")
+	for i := range source.resources {
+		source.resources[i].Source.EvaluationDigest += " later"
+		source.resources[i].Source.Evaluation = json.RawMessage(evaluation("2"))
+	}
+	if second := read("2"); second.CatalogRevision != first.CatalogRevision || second.CatalogDigest == first.CatalogDigest {
+		t.Fatalf("a later evaluation gives the revision %s after %s and the digest %s after %s", second.CatalogRevision, first.CatalogRevision, second.CatalogDigest, first.CatalogDigest)
+	}
+}

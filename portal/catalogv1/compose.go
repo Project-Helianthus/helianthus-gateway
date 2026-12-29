@@ -116,10 +116,12 @@ func (c *Composer) Catalog() (Catalog, error) {
 // catalogRevisionView excludes response-time decoration from the action claim.
 // It retains descriptors, source records, and lifecycle fences;
 // native admission still revalidates freshness and expiry immediately before I/O.
+// The view has rows of its own, so the served catalog keeps its evaluation.
 func catalogRevisionView(c Catalog) Catalog {
 	c.EvaluationInstant = time.Time{}
 	c.CatalogRevision = ""
 	c.CatalogDigest = ""
+	c.Resources, c.Actions = slices.Clone(c.Resources), slices.Clone(c.Actions)
 	for i := range c.Resources {
 		c.Resources[i].Source = sourceRevisionView(c.Resources[i].Source)
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"log"
 	"maps"
@@ -71,7 +72,7 @@ func readGatewayPortalCut(ctx context.Context, graphTree *tree.Tree, contributio
 	paged := map[contributionv1.DescriptorKey]bool{}
 	var out portalCapture
 	var rows []portalPanelRow
-	for _, panel := range contributions.driverPanels() {
+	for _, panel := range contributions.rowPanels() {
 		paged[contributionv1.DescriptorKey{
 			DriverID: panel.descriptor.Contributor.DriverID, ManifestID: panel.descriptor.ManifestID, ManifestVersion: panel.descriptor.ManifestVersion,
 		}] = true
@@ -103,6 +104,24 @@ func readGatewayPortalCut(ctx context.Context, graphTree *tree.Tree, contributio
 		return catalogv1.Capture{}, err
 	}
 	return catalogv1.Capture{Resources: out.resources, LensMembers: cut.members, Omissions: out.diagnostics}, nil
+}
+
+// rowPanels lists the pages that rows are read for, in the order of their
+// instances: those of driverPanels and those that have actions and no field.
+func (c *gatewayPortalCatalogContributions) rowPanels() []driverPanel {
+	panels := c.driverPanels()
+	c.pagesMu.RLock()
+	defer c.pagesMu.RUnlock()
+	if len(c.pages) == 0 {
+		return panels
+	}
+	for _, accepted := range c.snapshot().Accepted {
+		if instance, ok := c.pages[accepted.Key.DriverID]; ok && instance.publication == accepted.Generation && len(accepted.Manifest.Fields) == 0 && len(accepted.Manifest.Actions) != 0 {
+			panels = append(panels, driverPanel{descriptor: accepted.Manifest, instance: instance})
+		}
+	}
+	slices.SortStableFunc(panels, func(a, b driverPanel) int { return cmp.Compare(a.instance.rank, b.instance.rank) })
+	return panels
 }
 
 // pageRows gives a row to every resource of the cut on which the instance of

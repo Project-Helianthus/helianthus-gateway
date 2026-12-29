@@ -744,6 +744,51 @@ func TestPortalPageBindsRepeatedKindsToTheirOwnInstance(t *testing.T) {
 	}
 }
 
+// A page that has actions and no field binds its resources by the same rule: by
+// their kind or by the slot of the group. Each row offers its action.
+func TestPortalActionPageBindsItsResources(t *testing.T) {
+	charger := driverEVSEPage(t).Fields[0]
+	for _, resourceContext := range []string{"resource.evse", "evse"} {
+		page := driverEVSEPage(t)
+		page.Groups = slices.Clone(page.Groups[:1])
+		page.Groups[0].ResourceContext = resourceContext
+		page.Fields, page.Diagnostics = []contributionv1.Field{}, []contributionv1.Diagnostic{}
+		page.Views = slices.Clone(page.Views[:1])
+		page.Views[0].FieldIDs, page.Views[0].DiagnosticIDs = []string{}, []string{}
+		page.Contributor.NativeContract = contributionv1.NativeContractRef{Owner: managedHostKind(), Contract: "schema.test", Version: "1.0.0"}
+		page.Actions = []contributionv1.Action{{ID: "publish", Group: page.Groups[0].ID, Label: contributionv1.Label{Key: "page.publish", Default: "Publish"},
+			NativeMemberID: "publish", ServiceRef: charger.ServiceRef, CapabilityRef: charger.CapabilityRef}}
+		components := func(ids ...string) *portalComponents {
+			out := &portalComponents{}
+			for _, id := range ids {
+				out.parts = append(out.parts, portalComponent{id: id, kind: "resource.evse", field: charger, dimension: "evse.dimension.evse", reading: "16"})
+			}
+			return out
+		}
+		_, source, mux := portalScriptedCatalog(t,
+			portalScriptedPage{id: "north", manifest: page, components: components("resource:evse:a", "resource:evse:b")},
+			portalScriptedPage{id: "south", manifest: page, components: components("resource:evse:c")})
+		catalog := portalReadServedFixture(t, mux)
+		want := []string{"north resource:evse:a", "north resource:evse:b", "south resource:evse:c"}
+		var rows, actions []string
+		for _, row := range catalog.Resources {
+			rows = append(rows, row.ContributionDriverID+" "+row.ID)
+			if row.Source.EvaluationDigest == "" {
+				t.Errorf("context %s: %s is served without its evaluation digest", resourceContext, row.ID)
+			}
+		}
+		for _, action := range catalog.Actions {
+			actions = append(actions, action.ContributionDriverID+" "+action.ResourceID)
+		}
+		if !slices.Equal(rows, want) || !slices.Equal(actions, want) {
+			t.Errorf("context %s: rows = %q, actions = %q, want %q", resourceContext, rows, actions, want)
+		}
+		if _, _, omissions, err := source.CaptureDiagnostics(time.Now); err != nil || len(omissions) != 0 {
+			t.Errorf("context %s: omissions = %+v, %v", resourceContext, omissions, err)
+		}
+	}
+}
+
 // Each part of a resource context that decides the binding.
 func TestPortalContextSelectsResources(t *testing.T) {
 	catalog, err := graph.Embedded()

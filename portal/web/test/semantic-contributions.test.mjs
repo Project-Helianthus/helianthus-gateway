@@ -323,6 +323,18 @@ test("a group for another capability of the resource shows nothing on its card",
   assert.match(card, /Power: 12345e-1/);
 });
 
+test("a group with a later field of the capability shows nothing beside the action that binds the row", async () => {
+  const h = harness(), f = pairOfInverters(); f.catalog.resources.pop();
+  groupPage(f, [["action", f.ids[0]], ["other", f.ids[0]]]);
+  const [descriptor] = f.catalog.descriptors, other = descriptor.fields.find((field) => field.group === "other");
+  // The host binds a group by its first field, so the later field binds nothing.
+  descriptor.fields = [{ ...clone(other), id: "first-other", capability_ref: { ...clone(other.capability_ref), id: "fixture.other" } }, other];
+  descriptor.views[0].field_ids = [];
+  h.pair(f); assert.equal(await h.refresh(), true);
+  assert.deepEqual(groupsOf(h.list.innerHTML, f.ids[0]), ["action"]);
+  assert.doesNotMatch(cardOf(h.list.innerHTML, f.ids[0]), /12345/);
+});
+
 test("two rows of one page with different kinds and services do not share a fact on the overview", async () => {
   const h = harness(), f = pairOfInverters(), [descriptor] = f.catalog.descriptors;
   for (const { source: { snapshot } } of f.catalog.resources) { snapshot.resources = clone(snapshot.resources); snapshot.resources[1].kind = "resource.refrigerant_circuit"; }

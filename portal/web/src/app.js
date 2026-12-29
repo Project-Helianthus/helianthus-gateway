@@ -1754,6 +1754,8 @@ function renderPortalGraphView(container, catalog, result, kind, id, portalCatal
 // a group by its first field, or by its first action if it has no field, and only
 // with the service and the capability of the row. The page does not hold the
 // actions of a group, so a group without a field is left out beside a bound one.
+// If the first field of no group binds the row, an action does, and only a group
+// without a field can hold it. A later field of another group binds nothing then.
 function resourceGroups(descriptor, resource) {
   const own = resource.resource_id, resources = catalogRecords(resource.source.snapshot?.resources);
   const kind = resources.find((row) => row.resource_id === own)?.kind;
@@ -1765,7 +1767,9 @@ function resourceGroups(descriptor, resource) {
   const matches = (field) => field.service_ref.id === resource.service_id && field.capability_ref.id === resource.capability_id &&
     field.service_ref.pack?.id === resource.domain && field.capability_ref.pack?.id === resource.domain;
   const bound = groups.filter((group) => fieldsOf(group).slice(0, 1).some(matches));
-  return bound.length ? bound : groups.filter((group) => !fieldsOf(group).length || fieldsOf(group).some(matches));
+  if (bound.length) return bound;
+  const bare = groups.filter((group) => !fieldsOf(group).length);
+  return bare.length ? bare : groups.filter((group) => fieldsOf(group).some(matches));
 }
 
 function groupLenses(descriptor, group) {

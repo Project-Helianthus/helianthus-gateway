@@ -1045,12 +1045,21 @@ func portalDigest(v any) string {
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
 }
+
+// portalResourceContext is the context of the first field of a page, or of its
+// first action if it has no field.
 func portalResourceContext(descriptor contributionv1.Manifest) string {
-	if len(descriptor.Fields) == 0 {
+	var first string
+	switch {
+	case len(descriptor.Fields) != 0:
+		first = descriptor.Fields[0].Group
+	case len(descriptor.Actions) != 0:
+		first = descriptor.Actions[0].Group
+	default:
 		return ""
 	}
 	for _, group := range descriptor.Groups {
-		if group.ID == descriptor.Fields[0].Group {
+		if group.ID == first {
 			return group.ResourceContext
 		}
 	}
