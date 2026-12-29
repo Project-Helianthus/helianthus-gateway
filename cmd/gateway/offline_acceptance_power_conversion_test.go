@@ -537,6 +537,7 @@ type powerConversionAsset struct {
 	Projection *struct {
 		Dispositions []struct {
 			Item    string `json:"item_id"`
+			Kind    string
 			Outcome string
 			Reason  *string
 		}
@@ -553,10 +554,11 @@ type powerConversionFact struct {
 		Generation string `json:"driver_generation"`
 		Epoch      string `json:"source_epoch_id"`
 		Origin     struct {
+			Kind   string
 			Source string `json:"source_id"`
 			Epoch  string `json:"source_epoch_id"`
 		}
-		Quality struct{ Validity, Availability, Qualification string }
+		Quality struct{ Validity, Availability, Qualification, Promotion string }
 		Times   struct {
 			Received struct {
 				Nanos string `json:"unix_nanoseconds"`
@@ -594,8 +596,8 @@ func (f *powerConversionFixture) graphAsset(t *testing.T, ref life.Ref) powerCon
 	    sources { source_id source_epoch_id protocol_id profile_id state }
 	    resources { resource_id kind }
 	    facts { key { fact_id dimensions { value { text } } } candidates {
-	      candidate_id driver_generation source_epoch_id origin { source_id source_epoch_id }
-	      quality { validity availability qualification } times { received_at { unix_nanoseconds } }
+	      candidate_id driver_generation source_epoch_id origin { kind source_id source_epoch_id }
+	      quality { validity availability qualification promotion } times { received_at { unix_nanoseconds } }
 	      value { quantity { number { coefficient exponent10 } unit } }
 	    } }
 	  }
@@ -664,18 +666,28 @@ func (f *powerConversionFixture) observed(t *testing.T, asset powerConversionAss
 		if quantity.Number.Coefficient != expected.Coefficient || quantity.Number.Exponent10 != expected.Exponent10 || quantity.Unit != expected.Unit {
 			t.Fatalf("%s = %+v, want %+v", expected.ID, quantity, expected)
 		}
-		if candidate.Origin.Source != source || candidate.Origin.Epoch != epoch || candidate.Epoch != epoch || candidate.Generation != "1" ||
+		var qualification, promotion string
+		switch expected.ID {
+		case "storage.pack.current", "storage.pack.voltage", "storage.state.soc", "storage.state.soh":
+			qualification, promotion = "qualified", "promoted"
+		case "storage.temperature.pack":
+			qualification, promotion = "candidate", "unpromoted"
+		default:
+			t.Fatalf("%s has no quality expectation", expected.ID)
+		}
+		if candidate.Origin.Kind != "native_observation" || candidate.Origin.Source != source || candidate.Origin.Epoch != epoch ||
+			candidate.Epoch != epoch || candidate.Generation != "1" ||
 			candidate.Quality.Validity != "good" || candidate.Quality.Availability != "available" ||
-			candidate.Quality.Qualification != "candidate" || candidate.Times.Received.Nanos != received {
-			t.Fatalf("%s source, quality or time, want received %s: %+v", expected.ID, received, candidate)
+			candidate.Quality.Qualification != qualification || candidate.Quality.Promotion != promotion || candidate.Times.Received.Nanos != received {
+			t.Fatalf("%s source, quality or time, want %s/%s and received %s: %+v", expected.ID, qualification, promotion, received, candidate)
 		}
 	}
 	return epoch
 }
 
 // evaluated requires every fact of the asset to have one freshness, one
-// availability and, in the projection, one withholding reason.
-func (f *powerConversionFixture) evaluated(t *testing.T, asset powerConversionAsset, freshness, availability, reason string) {
+// availability and, in the projection, its exact or withheld disposition.
+func (f *powerConversionFixture) evaluated(t *testing.T, asset powerConversionAsset, freshness, availability string) {
 	t.Helper()
 	if asset.Snapshot == nil || asset.Evaluation == nil || asset.Projection == nil || len(asset.Snapshot.Facts) == 0 {
 		t.Fatalf("%s has no evaluated publication: %+v", asset.ID, asset)
@@ -691,12 +703,29 @@ func (f *powerConversionFixture) evaluated(t *testing.T, asset powerConversionAs
 				t.Fatalf("%s %s is %s/%s, want %s/%s", asset.ID, fact.Key.ID, row.Freshness, row.Availability, freshness, availability)
 			}
 		}
-		explained := false
-		for _, row := range asset.Projection.Dispositions {
-			explained = explained || row.Item == fact.Key.ID && row.Outcome == "withheld" && row.Reason != nil && *row.Reason == reason
+		outcome, reason := "exact", ""
+		switch {
+		case availability == "unavailable":
+			outcome, reason = "withheld", "semantic.read.reason.fact_unavailable"
+		case fact.Key.ID == "storage.temperature.pack":
+			outcome, reason = "withheld", "semantic.read.reason.capability_unqualified"
 		}
-		if !found || !explained {
-			t.Fatalf("%s %s: evaluated %t, reason %s served %t: %+v", asset.ID, fact.Key.ID, found, reason, explained, asset.Projection.Dispositions)
+		dispositionCount := 0
+		for _, row := range asset.Projection.Dispositions {
+			if row.Kind != "fact" || row.Item != fact.Key.ID {
+				continue
+			}
+			dispositionCount++
+			reasonMatches := row.Reason == nil
+			if reason != "" {
+				reasonMatches = row.Reason != nil && *row.Reason == reason
+			}
+			if row.Outcome != outcome || !reasonMatches {
+				t.Fatalf("%s %s disposition = %s/%q, want %s/%q", asset.ID, fact.Key.ID, row.Outcome, powerConversionText(row.Reason), outcome, reason)
+			}
+		}
+		if !found || dispositionCount != 1 {
+			t.Fatalf("%s %s: evaluated %t, dispositions %d, want one", asset.ID, fact.Key.ID, found, dispositionCount)
 		}
 	}
 }
@@ -797,8 +826,8 @@ func TestComposedPowerConversionReads(t *testing.T) {
 						if f.observed(t, primary, "primary") == f.observed(t, sibling, "sibling") {
 							t.Fatal("distinct sources share an epoch")
 						}
-						f.evaluated(t, primary, "fresh", "available", "semantic.read.reason.capability_unqualified")
-						f.evaluated(t, sibling, "fresh", "available", "semantic.read.reason.capability_unqualified")
+						f.evaluated(t, primary, "fresh", "available")
+						f.evaluated(t, sibling, "fresh", "available")
 					case "graphql":
 						if f.observed(t, f.graphAsset(t, f.ref), "primary") == f.observed(t, f.graphAsset(t, f.peer), "sibling") {
 							t.Fatal("distinct sources share an epoch")
@@ -878,19 +907,19 @@ func TestComposedPowerConversionLifecycle(t *testing.T) {
 			f.quiet(t, func() {
 				fresh := f.mcpAsset(t, f.ref)
 				f.observed(t, fresh, "primary")
-				f.evaluated(t, fresh, "fresh", "available", "semantic.read.reason.capability_unqualified")
+				f.evaluated(t, fresh, "fresh", "available")
 			})
 			f.deliverAt(t, sibling, threshold.Add(time.Nanosecond), "sibling_next_measurement")
 			f.quiet(t, func() {
 				expired := f.mcpAsset(t, f.ref)
-				f.evaluated(t, expired, "expired", "unavailable", "semantic.read.reason.fact_unavailable")
+				f.evaluated(t, expired, "expired", "unavailable")
 				// The retained facts are the observed ones; none is made up.
 				f.observed(t, expired, "primary")
 				healthy := f.mcpAsset(t, f.peer)
 				if got := f.observed(t, healthy, "sibling_next"); got != siblingEpoch {
 					t.Fatalf("healthy sibling changed epoch: %s -> %s", siblingEpoch, got)
 				}
-				f.evaluated(t, healthy, "fresh", "available", "semantic.read.reason.capability_unqualified")
+				f.evaluated(t, healthy, "fresh", "available")
 			})
 		})
 	})

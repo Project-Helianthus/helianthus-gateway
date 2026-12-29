@@ -350,7 +350,7 @@ type zonesCandidate struct {
 		Epoch    string `json:"source_epoch_id"`
 		Evidence []struct{ Kind, Digest string }
 	}
-	Quality struct{ Validity, Availability, Qualification string }
+	Quality struct{ Validity, Availability, Qualification, Promotion string }
 	Times   struct {
 		Received struct {
 			Nanos string `json:"unix_nanoseconds"`
@@ -376,7 +376,7 @@ const zonesGraphQLSelection = `asset_id unavailable_reason
   facts { key { fact_id dimensions { id value { text } } } candidates {
    candidate_id binding_id
    origin { kind source_id source_epoch_id evidence { kind digest } }
-   quality { validity availability qualification }
+   quality { validity availability qualification promotion }
    times { received_at { unix_nanoseconds } }
    value { quantity { number { coefficient exponent10 } unit } symbol { token } }
   } }
@@ -478,9 +478,19 @@ func (h *zonesHost) requirePublication(view zonesView, want []zonesFact, deliver
 		}) {
 			h.t.Fatalf("%s does not cite record %q: %+v", label, expected.Record, candidate.Origin.Evidence)
 		}
+		var promotion string
+		switch expected.Fact {
+		case "thermal.measurement.air_temperature", "thermal.measurement.humidity",
+			"thermal.status.heat_generator_operation", "thermal.measurement.refrigerant_high_side_pressure":
+			promotion = "promoted"
+		case "thermal.mode.terminal_unit", "thermal.status.terminal_unit_operation", "thermal.status.terminal_unit_fault":
+			promotion = "unpromoted"
+		default:
+			h.t.Fatalf("%s has no quality expectation", label)
+		}
 		if candidate.Origin.Kind != expected.Origin || candidate.Quality.Validity != "good" ||
-			candidate.Quality.Availability != "available" || candidate.Quality.Qualification != "candidate" {
-			h.t.Fatalf("%s origin or quality: %+v %+v", label, candidate.Origin, candidate.Quality)
+			candidate.Quality.Availability != "available" || candidate.Quality.Qualification != "qualified" || candidate.Quality.Promotion != promotion {
+			h.t.Fatalf("%s origin or quality, want %s and qualified/%s: %+v %+v", label, expected.Origin, promotion, candidate.Origin, candidate.Quality)
 		}
 		// A declared candidate has no source path in the served contract; a
 		// native observation names the current source.

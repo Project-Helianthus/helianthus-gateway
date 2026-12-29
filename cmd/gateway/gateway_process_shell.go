@@ -369,6 +369,12 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 		if operators, err = operatorPublisherFor(shell.semanticHub); err != nil {
 			return err
 		}
+		homes := instanceHomes(instances)
+		trusted, err := trustedOperatorHomes(homes)
+		if err != nil {
+			return fmt.Errorf("semreg host: %w", err)
+		}
+		operators.trustDriverHomes(homes, trusted)
 		operatorHomes = operators.hostHomes()
 		defer func() {
 			if result == nil {
@@ -562,6 +568,7 @@ func (shell *gatewayProcessShell) publishThroughHost(assembly *gatewayHost, oper
 		earlier := slices.DeleteFunc(slices.Clone(grantedHomes(grants, operatorRecordSource)), func(home semreg.AssetID) bool { return slices.Contains(homes, home) })
 		operatorsErr = operators.bindHost(&hostPublication{
 			site: assembly.site, hub: shell.semanticHub, source: operatorRecordSource, homes: homes, earlier: earlier, declarer: operatorRecordOwner,
+			drivers: assembly.driverHomes,
 		})
 		logHostPublication(operatorsErr)
 	}

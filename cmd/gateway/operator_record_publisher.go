@@ -18,8 +18,11 @@ import (
 
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/graph"
 )
 
 // The configuration provider is one hub-native source of the gateway. It
@@ -198,11 +201,25 @@ type operatorRecordPublisher struct {
 	// waiting homes again.
 	settling chan struct{}
 	settled  chan struct{}
+	// driverHomes and trusted are the homes of the configured driver instances and
+	// those of them that the installation granted to the provider.
+	driverHomes map[semreg.AssetID]bool
+	trusted     map[semreg.AssetID]bool
+	// hosted holds the granted homes whose records only the driver host has, with
+	// the instance that owns each of them. waiting names those with a set that a
+	// later host commit can complete, retryHosted reports a store failure among
+	// them, and following ends their watcher.
+	hosted      map[semreg.AssetID]life.Ref
+	waiting     map[semreg.AssetID]bool
+	retryHosted bool
+	following   context.CancelFunc
 }
 
 // hostHomes are the homes the hub has admitted the provider to, in order: the
 // ones declared for it and the ones it has already published on. Startup
-// passes them to the host as the provider's grant. The home the host keeps for
+// passes them to the host as the provider's grant. A driver's home that the
+// installation granted is one of them. The home of a driver whose set still
+// waits is not: a waiting record authorizes nothing. The home the host keeps for
 // the installation root is not granted to any other source.
 func (p *operatorRecordPublisher) hostHomes() []semreg.AssetID {
 	p.mu.Lock()
@@ -217,8 +234,38 @@ func (p *operatorRecordPublisher) hostHomes() []semreg.AssetID {
 	for id := range p.startup {
 		homes[id] = true
 	}
+	for id := range p.pending {
+		if p.driverHomes[id] {
+			delete(homes, id)
+		}
+	}
+	for id := range p.trusted {
+		homes[id] = true
+	}
 	delete(homes, installationHome)
 	return portalOperatorHomes(homes)
+}
+
+// trustDriverHomes names the homes of the configured driver instances and those
+// that the installation granted. The set of a granted home waits for its driver,
+// whose records are only in the host.
+func (p *operatorRecordPublisher) trustDriverHomes(homes map[semreg.AssetID][]life.Ref, trusted []semreg.AssetID) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.driverHomes, p.trusted = make(map[semreg.AssetID]bool, len(homes)), make(map[semreg.AssetID]bool, len(trusted))
+	for home := range homes {
+		p.driverHomes[home] = true
+	}
+	for _, home := range trusted {
+		p.trusted[home] = true
+		if prepared, ok := p.startup[home]; ok {
+			if p.pending == nil {
+				p.pending = make(map[semreg.AssetID]operatorAssetRecords)
+			}
+			p.pending[home] = prepared.set
+			delete(p.startup, home)
+		}
+	}
 }
 
 type operatorStartupSet struct {
@@ -304,7 +351,7 @@ var errOperatorHostUnsettled = errors.New("operator records: the driver host and
 func (p *operatorRecordPublisher) bindHost(publication *hostPublication) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.host, p.owned = publication, nil
+	p.host, p.owned, p.hosted = publication, nil, nil
 	if len(publication.homes)+len(publication.earlier) == 0 {
 		return nil
 	}
@@ -313,6 +360,7 @@ func (p *operatorRecordPublisher) bindHost(publication *hostPublication) error {
 		return err
 	}
 	p.owned = owned
+	p.bindHostedLocked()
 	return p.settleLocked()
 }
 
@@ -347,7 +395,15 @@ func (p *operatorRecordPublisher) settleHostLocked() (bool, error) {
 		wanted[home] = semreg.Snapshot{}
 	}
 	for _, home := range publication.homes {
+		if _, hosted := p.hosted[home]; hosted {
+			continue
+		}
 		snapshot, returning, err := p.wantedLocked(home)
+		if errors.Is(err, semhub.ErrUnknownAsset) {
+			// Nobody declared the home, so there is nothing to compare with what
+			// the host holds.
+			continue
+		}
 		if err != nil {
 			return false, err
 		}
@@ -617,8 +673,254 @@ func (p *operatorRecordPublisher) unsettledLocked(err error) error {
 func (p *operatorRecordPublisher) releaseHost() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.host, p.owned = nil, nil
+	p.host, p.owned, p.hosted, p.waiting = nil, nil, nil, nil
+	if p.following != nil {
+		p.following()
+		p.following = nil
+	}
 	p.stopSettlingLocked()
+}
+
+// operatorHostedWait is a refusal that a later commit of the driver host can end.
+type operatorHostedWait struct{ error }
+
+func (w *operatorHostedWait) Unwrap() error { return w.error }
+
+// bindHostedLocked finds the granted homes that belong to one driver instance
+// and that the hub does not hold. Their configured relations are published in
+// the host directly, against the records that the driver has there. A home whose
+// set waits keeps the relations of an earlier process until that set is
+// accepted. One without a set gives them up. p.mu must be held.
+func (p *operatorRecordPublisher) bindHostedLocked() {
+	p.hosted = make(map[semreg.AssetID]life.Ref)
+	for _, home := range p.host.homes {
+		ref, ok := p.host.drivers[home]
+		if !ok {
+			continue
+		}
+		if _, err := p.hub.Inspect(home); !p.trusted[home] && !errors.Is(err, semhub.ErrUnknownAsset) {
+			continue
+		}
+		p.hosted[home] = ref
+		if _, waits := p.pending[home]; !waits {
+			p.withdrawHostedLocked(home)
+		}
+	}
+}
+
+// withdrawHostedLocked withdraws the configured relations of a home that has no
+// set any more. A withdrawal that fails stays pending. p.mu must be held.
+func (p *operatorRecordPublisher) withdrawHostedLocked(home semreg.AssetID) {
+	audit := portalOperatorAudit(home, nil)
+	err := p.setLocked(home, operatorRecords{}, audit)
+	if err == nil {
+		return
+	}
+	logHostPublication(fmt.Errorf("operator records of %s: %w", home, err))
+	if p.pending == nil {
+		p.pending = make(map[semreg.AssetID]operatorAssetRecords)
+	}
+	p.pending[home] = operatorAssetRecords{Asset: home, Audit: audit}
+}
+
+// noteHostedLocked keeps the host watcher running while the set of a hosted home
+// waits. p.mu must be held.
+func (p *operatorRecordPublisher) noteHostedLocked(home semreg.AssetID, err error) {
+	if err == nil || !operatorRecordDeferred(err) {
+		delete(p.waiting, home)
+		return
+	}
+	if p.waiting == nil {
+		p.waiting = make(map[semreg.AssetID]bool)
+	}
+	p.waiting[home] = true
+	p.retryHosted = p.retryHosted || errors.Is(err, errOperatorHostUnsettled)
+	if p.following == nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		p.following = cancel
+		go p.followHosted(ctx, p.host.site.Tree().SemanticInput(driver.Filter{}), driver.Filter{Assets: portalOperatorHomes(p.hosted)})
+	}
+}
+
+// followHosted tries the waiting sets of the hosted homes again after each host
+// commit in one of these homes, and every second after a store failure. It ends
+// when none waits. The Portal runtime tries its own sets when settled tells it.
+func (p *operatorRecordPublisher) followHosted(ctx context.Context, input *tree.ScopedInput, filter driver.Filter) {
+	// again reports whether a set still waits and whether to try it without a
+	// commit.
+	again := func() (waits, now bool) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if ctx.Err() != nil {
+			return false, false
+		}
+		if len(p.waiting) == 0 {
+			p.following()
+			p.following = nil
+			return false, false
+		}
+		now, p.retryHosted = p.retryHosted, false
+		return true, now
+	}
+	for {
+		// The position is read before the attempt, so no later commit is missed.
+		captured, err := input.CaptureGroups(ctx, []driver.Filter{filter})
+		if err == nil {
+			p.retryLogged()
+			select {
+			case p.settled <- struct{}{}:
+			default:
+			}
+		}
+		for waiting := true; waiting; {
+			step, cancel := context.WithTimeout(ctx, ownedHeatingRetryInterval)
+			changed := false
+			if err == nil {
+				_, resumeErr := input.Resume(step, captured.Cursor, filter)
+				changed = resumeErr == nil
+			}
+			if !changed {
+				<-step.Done()
+			}
+			cancel()
+			waits, now := again()
+			if !waits {
+				return
+			}
+			waiting = !changed && !now && err == nil
+		}
+	}
+}
+
+// publishHostedLocked replaces the configured relations of a home that belongs
+// to a driver instance of the host. A relation that is new there needs a
+// publication of the instance's current attempt and both of its ends among that
+// instance's current resources.
+// One that is already accepted stays while the driver is stopped, and a
+// withdrawal needs no driver. The host commits the whole set or keeps the
+// earlier one. p.mu must be held.
+func (p *operatorRecordPublisher) publishHostedLocked(home semreg.AssetID, ref life.Ref, records operatorRecords, audit operatorAudit) error {
+	if len(records.Resources)+len(records.Links) != 0 {
+		return fmt.Errorf("%w: home %s of a driver takes configured relations only", semhub.ErrTransaction, home)
+	}
+	if err := validateOperatorRecords(home, records, audit); err != nil {
+		return err
+	}
+	unsettled := func(err error) error {
+		return &operatorHostedWait{fmt.Errorf("%w: %w", errOperatorHostUnsettled, err)}
+	}
+	capture := func() (semreg.Snapshot, error) {
+		snapshots, err := p.host.capture(driver.Filter{Assets: []semreg.AssetID{home}})
+		if err != nil || len(snapshots) == 0 {
+			return semreg.Snapshot{AssetID: home}, err
+		}
+		return snapshots[0], nil
+	}
+	held, err := capture()
+	if err != nil {
+		return unsettled(err)
+	}
+	for {
+		attempted := p.attemptHostedLocked(home, ref, records, audit, held)
+		if attempted == nil || operatorRecordDeferred(attempted) {
+			return attempted
+		}
+		// The driver can commit between the capture and the host's decision. The
+		// decision then says nothing about the records that are there now.
+		now, err := capture()
+		if err != nil {
+			return unsettled(err)
+		}
+		if now.Revisions.Semantic != held.Revisions.Semantic {
+			held = now
+			continue
+		}
+		var refusal *semreg.Error
+		if errors.As(attempted, &refusal) {
+			return attempted
+		}
+		return unsettled(attempted)
+	}
+}
+
+func (p *operatorRecordPublisher) attemptHostedLocked(home semreg.AssetID, ref life.Ref, records operatorRecords, audit operatorAudit, held semreg.Snapshot) error {
+	next := &operatorAssetState{records: records, audit: audit, resources: map[semreg.ResourceID]operatorDesiredResource{}, relations: map[string]operatorDesiredRelation{}, revisions: map[string]uint64{}}
+	if state := p.desired[home]; state != nil {
+		maps.Copy(next.revisions, state.revisions)
+	}
+	accepted := p.host.records(held).relations
+	wanted := semreg.Snapshot{AssetID: home, Sources: []semreg.SourceDescriptor{p.sourceDescriptor()}}
+	desired := make(map[string]operatorRelation, len(records.Relations))
+	for _, relation := range records.Relations {
+		record := operatorRelationRecord(home, relation, []semreg.EvidenceRef{audit.evidence()})
+		key := publicationRelationKey(relationKeyOf(record))
+		if _, ok := accepted[key]; !ok {
+			if err := p.hostedRelationError(home, ref, held, relation); err != nil {
+				return err
+			}
+		}
+		record.Revision = semreg.Uint64(strconv.FormatUint(next.revisions["relation\x00"+operatorRelationKey(relation)]+1, 10))
+		wanted.Relations = append(wanted.Relations, record)
+		desired[key] = relation
+	}
+	staged, err := p.host.stageFromCut(p.owned, map[semreg.AssetID]semreg.Snapshot{home: wanted}, []semreg.Snapshot{held})
+	if err != nil {
+		return err
+	}
+	after := held
+	if staged != nil {
+		if err := staged.Commit(context.Background()); err != nil {
+			return err
+		}
+		after = staged.Snapshots()[0]
+	}
+	for key, record := range p.host.records(after).relations {
+		relation, ok := desired[key]
+		if !ok {
+			continue
+		}
+		revision, _ := strconv.ParseUint(string(record.Revision), 10, 64)
+		own := operatorRelationKey(relation)
+		next.revisions["relation\x00"+own] = max(next.revisions["relation\x00"+own], revision)
+		next.relations[own] = operatorDesiredRelation{Record: relation, Revision: revision}
+	}
+	p.desired[home] = next
+	return nil
+}
+
+// hostedRelationError refuses a new relation whose ends the owning instance does
+// not hold as current resources, or whose far end the instance itself anchored
+// below another resource of the starting end's kind. The host's own checks still
+// apply.
+func (p *operatorRecordPublisher) hostedRelationError(home semreg.AssetID, ref life.Ref, held semreg.Snapshot, relation operatorRelation) error {
+	source, admitted := p.host.instanceSource(ref, held)
+	if !admitted {
+		return &operatorHostedWait{fmt.Errorf("%w: %s has not published in %s", semhub.ErrControlPending, ref, home)}
+	}
+	resources := make(map[semreg.ResourceID]semreg.Resource, len(held.Resources))
+	for _, resource := range held.Resources {
+		origin := resource.Origin.SourceID
+		if resource.State == semreg.ResourceCurrent && !p.host.owns(resource.Origin) && (origin == nil || *origin == source) {
+			resources[resource.ResourceID] = resource
+		}
+	}
+	for _, end := range []semreg.ResourceID{relation.From, relation.To} {
+		if _, ok := resources[end]; !ok {
+			return &operatorRecordRefusal{Asset: home, Resource: end, Reason: operatorReasonStartingEndUnresolved}
+		}
+	}
+	parent := resources[relation.To].Anchor.Parent
+	if parent == nil || *parent == relation.From || resources[*parent].Kind != resources[relation.From].Kind {
+		return nil
+	}
+	catalog, err := graph.Embedded()
+	if err != nil {
+		return err
+	}
+	if definition, ok := catalog.RelationDefinition(semreg.PackElement(relation.Definition)); ok && definition.CoreType == string(graph.CoreContains) {
+		return &semreg.Error{ID: semreg.RelationNotQualified, Detail: fmt.Sprintf("%s is a component of %s and not of %s", relation.To, *parent, relation.From)}
+	}
+	return nil
 }
 
 // operatorPublishers keeps the one provider of each hub. Startup composition
@@ -738,7 +1040,8 @@ func operatorRecordDeferred(err error) bool {
 	if errors.As(err, &refusal) {
 		return refusal.Reason == operatorReasonStartingEndUnresolved || refusal.Reason == operatorReasonNativeUnobserved
 	}
-	return errors.Is(err, semhub.ErrUnknownAsset)
+	var wait *operatorHostedWait
+	return errors.As(err, &wait) || errors.Is(err, semhub.ErrUnknownAsset)
 }
 
 // Pending returns the assets whose configured records wait for their owner's
@@ -818,14 +1121,18 @@ func operatorRecordRefusals(err error) []error {
 	return []error{err}
 }
 
+func (p *operatorRecordPublisher) retryLogged() {
+	for _, err := range operatorRecordRefusals(p.Retry()) {
+		log.Printf("operator records: a deferred record set was refused and is not published: %v", err)
+	}
+}
+
 // watch retries the pending sets after every hub event until none is left.
 func (p *operatorRecordPublisher) watch(subscription *semhub.Subscription) {
 	defer subscription.Close()
 	for {
 		// Retry first: an event queued before the goroutine started is covered.
-		for _, err := range operatorRecordRefusals(p.Retry()) {
-			log.Printf("operator records: a deferred record set was refused and is not published: %v", err)
-		}
+		p.retryLogged()
 		if len(p.Pending()) == 0 {
 			return
 		}
@@ -881,12 +1188,19 @@ func (p *operatorRecordPublisher) supersedePending(sets []operatorAssetRecords) 
 		keep[set.Asset] = set
 	}
 	next := make(map[semreg.AssetID]operatorAssetRecords)
+	var ended []semreg.AssetID
 	for id := range p.pending {
 		if set, ok := keep[id]; ok {
 			next[id] = set
+		} else if _, hosted := p.hosted[id]; hosted {
+			ended = append(ended, id)
 		}
 	}
 	p.pending = next
+	// The host can still hold what an earlier set of the home published.
+	for _, id := range ended {
+		p.withdrawHostedLocked(id)
+	}
 }
 
 // finishPendingLocked records the effect of Set on the startup-pending entry
@@ -931,6 +1245,11 @@ func (p *operatorRecordPublisher) Set(id semreg.AssetID, records operatorRecords
 // submitted, so a replacement cannot withdraw records that were already
 // published. p.mu must be held.
 func (p *operatorRecordPublisher) setLocked(id semreg.AssetID, records operatorRecords, audit operatorAudit) error {
+	if ref, ok := p.hosted[id]; ok {
+		err := p.publishHostedLocked(id, ref, records, audit)
+		p.noteHostedLocked(id, err)
+		return err
+	}
 	if _, returning, _ := p.wantedLocked(id); returning {
 		return fmt.Errorf("%w: %s", errOperatorHostUnsettled, id)
 	}
@@ -1515,7 +1834,7 @@ func (p *operatorRecordPublisher) buildLocked(tx *semhub.Tx, state *operatorAsse
 	var relationUpserts []semreg.RelationInstance
 	for _, desired := range records.Relations {
 		key := operatorRelationKey(desired)
-		record := semreg.RelationInstance{Definition: semreg.PackElement(desired.Definition), From: desired.From, To: desired.To, State: semreg.LinkQualified, BasisClass: semreg.RelationConfiguration, Basis: evidence, Origin: operatorOrigin(inc.Asset, "relation\x00"+key, evidence)}
+		record := operatorRelationRecord(inc.Asset, desired, evidence)
 		held, present := heldRelations[key]
 		if present {
 			compare := held
@@ -1575,8 +1894,9 @@ func (p *operatorRecordPublisher) buildLocked(tx *semhub.Tx, state *operatorAsse
 		FactUpserts: []semreg.FactCandidate{}, FactWithdrawals: []semreg.CandidateID{}, ServiceUpserts: []semreg.ServiceInstance{}, ServiceWithdrawals: []semreg.ServiceInstanceID{},
 		CapabilityUpserts: []semreg.CapabilityInstance{}, CapabilityWithdrawals: []semreg.CapabilityInstanceID{}, GenerationFences: []semreg.GenerationFence{}}
 	if !operatorSourceDescribed(current, inc.Source, inc.Epoch) {
-		registry := semreg.EvidenceRef{Owner: operatorRecordOwner, Kind: "configuration.provider", Digest: semreg.Digest("sha256:" + operatorHash("provider")), Contract: semreg.ContractKernelV1, Access: semreg.EvidenceAccessAuthorized, Redaction: semreg.RedactionMetadataOnly}
-		batch.SourceUpserts = []semreg.SourceDescriptor{{SourceID: inc.Source, SourceEpochID: inc.Epoch, ProtocolID: "gateway.configuration", ProfileID: "gateway.configuration.operator_records", ProfileVersion: "1", RegistryEvidence: registry, StartedAt: p.started, State: semreg.SourceCurrent, Revision: "1"}}
+		descriptor := p.sourceDescriptor()
+		descriptor.SourceID, descriptor.SourceEpochID = inc.Source, inc.Epoch
+		batch.SourceUpserts = []semreg.SourceDescriptor{descriptor}
 	}
 	digest, err := batch.ComputedDigest()
 	if err != nil {
@@ -1584,6 +1904,12 @@ func (p *operatorRecordPublisher) buildLocked(tx *semhub.Tx, state *operatorAsse
 	}
 	batch.BatchDigest = digest
 	return next, batch, true, nil
+}
+
+// sourceDescriptor describes the provider's source without an epoch.
+func (p *operatorRecordPublisher) sourceDescriptor() semreg.SourceDescriptor {
+	registry := semreg.EvidenceRef{Owner: operatorRecordOwner, Kind: "configuration.provider", Digest: semreg.Digest("sha256:" + operatorHash("provider")), Contract: semreg.ContractKernelV1, Access: semreg.EvidenceAccessAuthorized, Redaction: semreg.RedactionMetadataOnly}
+	return semreg.SourceDescriptor{SourceID: operatorRecordSource, ProtocolID: "gateway.configuration", ProfileID: "gateway.configuration.operator_records", ProfileVersion: "1", RegistryEvidence: registry, StartedAt: p.started, State: semreg.SourceCurrent, Revision: "1"}
 }
 
 // operatorAnchor is the operator slot anchor of a configuration-only
@@ -1596,6 +1922,12 @@ func operatorAnchor(resource operatorResource, evidence []semreg.EvidenceRef) se
 		anchor.Parent = &parent
 	}
 	return anchor
+}
+
+// operatorRelationRecord is one configured relation of a home without its
+// revision.
+func operatorRelationRecord(id semreg.AssetID, relation operatorRelation, evidence []semreg.EvidenceRef) semreg.RelationInstance {
+	return semreg.RelationInstance{Definition: semreg.PackElement(relation.Definition), From: relation.From, To: relation.To, State: semreg.LinkQualified, BasisClass: semreg.RelationConfiguration, Basis: evidence, Origin: operatorOrigin(id, "relation\x00"+operatorRelationKey(relation), evidence)}
 }
 
 // operatorOrigin is the operator origin of one record: no native path, the
