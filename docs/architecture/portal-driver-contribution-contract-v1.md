@@ -49,6 +49,91 @@ GraphQL/query text, JSONPath, formulas, register offsets, opcodes, decoders,
 routes, retry policy, authority or precondition results. There is no arbitrary
 component escape hatch.
 
+The Portal reads these records from the GraphQL fields `semantic_element_catalog`,
+`semantic_traversal` and `semantic_lens`. Each field is a string that holds one
+canonical SemReg JSON record. In the catalog, planes, lenses and entries carry
+the member names `ID`, `MaxDepth`, `Relations`, `Ref`, `ElementKind` and `Planes`. An entry
+outside every plane has null `Planes`; any other entry names only declared planes.
+A lens with `MaxDepth` 0 declares no depth and is read to the traversal bound of 32; a deeper lens is refused.
+A lens names declared planes. Its `Relations` are null, or name catalog relations in its planes. The pages of one
+view keep the catalog, lens, entry and cut of the first page, with the same member
+snapshots. A continuation token that a view has already received refuses the read.
+Each row belongs to a member of the cut, and a resource has a depth of 0 or more. An
+excluded asset stays a member of the cut and has no rows. A lens page gives its
+omissions only in the `not_included` list of its cut. Only a lens relation has
+`in_plane`. A lens page carries the resource of each service and fact. Each capability
+has an `instance_id`. The candidates of one fact have distinct `candidate_id` values.
+Driver generations and candidate revisions are positive integers. The `not_followed`
+count of a frontier row is an integer of 1 or more, so a frontier always means a partial view.
+
+The Portal checks the closed vocabularies of the members that it shows or decides on
+against the SemReg definitions, together with the rules that tie them to other members:
+
+- Only a `member` entry is in planes, only a `relation` entry has relation attributes,
+  and only a native owner uses the `native.` namespace.
+- A symbol in a `native.` namespace has `known` false. Any other symbol has `known` true.
+- SemReg evaluates fact conflicts. The Portal checks that each returned conflict has a
+  distinct identifier, kind `value`, state `open` and evidence, and names at least two
+  distinct candidates returned for that fact. It displays the conflicts as returned.
+- A traversal relation is qualified and coherent, because a traversal gives only the
+  relations that it follows.
+- A lens also gives relations that it does not follow. `in_plane` is true for a qualified,
+  coherent lens relation and false for any other, which the Portal never shows as current.
+- An entry status belongs to a page without resources: `no_site` for the sites entry,
+  `no_lens_root` for lens roots.
+- Restricted evidence is redacted, and only a declared origin has certification evidence.
+
+It also checks the catalog and the records of one view against each other, because each may be valid alone:
+
+- The catalog has one definition of each plane, lens and entry. An entry is identified by
+  its owner, identifier and version, and names a plane once.
+- The catalog has all six planes and at least one relation in them, because the installation
+  tree reads every plane. SemReg sets no minimum for lenses. A catalog with an empty `lenses`
+  list is valid, and the navigation then shows the installation tree and the planes.
+- The pages of a view are one walk. Its resources start at depth 0 and go on without a gap
+  or a lower depth, up to the requested depth. A resource entry is the only root of its
+  walk. Sites and lens roots may give many roots.
+- An entry status stands on the only page of a walk, which then has no rows. Any other page
+  has a resource.
+- Each resource, relation, service, capability and fact occurs once in the view.
+- A fact has the asset of its subject, because an asset publishes facts only about its own
+  resources. Another member of the cut is refused, on any page.
+- The key of a fact names its subject. The catalog entry of the fact, `Fact.Subject.Dimension`,
+  tells which dimension of the key holds the resource identifier. That identifier is the
+  `subject` of the fact, also when the asset has other resources. A key may have other
+  dimensions, each once, and the Portal does not compare them with the subject.
+  The fact's versioned definition must resolve to that entry. Every candidate with a
+  value uses the kind declared by its `Fact.ValueKind`.
+- A service has the asset of its `resource`, for the same reason. When the catalog entry of
+  the service has a `Service.SubjectKind`, the resource is of that kind. A service with
+  `SubjectClasses` instead admits more than one kind, and the Portal does not check them.
+- A capability's versioned definition must resolve to a catalog entry whose
+  `Capability.Service` names the definition of its service instance. Each row has a
+  binding identifier. A capability has the same asset, binding, source epoch and driver
+  generation as its service, and its service is on the same page. Service and capability
+  identifiers are unique in one asset, so two assets of a cut may use the same one.
+- A `depth_limit` frontier row names a resource at the requested depth. A `fanout_limit` row
+  names a resource before that depth. A walk that ends before the requested depth has no
+  `depth_limit` row.
+- A relation has an end on its page. Its other end may be on another page. Both ends of a
+  traversal relation, or of a lens relation with `in_plane` true, are in the view. A
+  traversal relation is one that the catalog has in the requested planes. A lens relation
+  with `in_plane` true is one that the lens names, or one in the lens planes when the lens
+  names none. A lens relation with `in_plane` false may have any definition.
+- SemReg evaluates traversal. The Portal uses the returned depths, relations and frontier
+  to display the view.
+- The pages of a lens repeat its omissions, because its page token binds them. The pages of a
+  traversal repeat the assets with the reason `excluded`. Its other omissions may change when
+  the gateway captures the same cut again. A new view may give other omissions than the last.
+
+SemReg gives no record that breaks these rules, so a break means a malformed response. The
+Portal checks only members that it reads. It does not check the kind of a root or the
+order of resources at one depth, and it sets no size limit.
+
+An API error, invalid JSON, a missing
+or invalid member, a page from another cut or a break between records refuses the read, and the last valid
+view stays.
+
 The shell marks the selected navigation control with `aria-current="page"`
 and clears that state on other controls. Catalog refresh exposes `aria-busy`
 until the latest request completes, including failure. Replacing catalog
