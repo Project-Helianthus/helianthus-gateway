@@ -55,15 +55,7 @@ func writeSemanticMetrics(w *prometheusWriter, domains []SemanticMetricsDomain, 
 	overflow := 0
 	seen := make(map[string]struct{})
 	emit := func(name string, value float64, labels map[string]string) bool {
-		key := name
-		keys := make([]string, 0, len(labels))
-		for label := range labels {
-			keys = append(keys, label)
-		}
-		sort.Strings(keys)
-		for _, label := range keys {
-			key += "\x00" + label + "=" + labels[label]
-		}
+		key := semanticSeriesKey(name, labels)
 		if _, ok := seen[key]; ok {
 			overflow++
 			return false
@@ -72,9 +64,12 @@ func writeSemanticMetrics(w *prometheusWriter, domains []SemanticMetricsDomain, 
 		w.writeGaugeSample(name, value, labels)
 		return true
 	}
+	facts := semanticFactSeries{index: make(map[string]int)}
 	for _, d := range domains {
 		if !d.Available {
-			emit("helianthus_semantic_projection_available", 0, labelMap("domain", d.Name))
+			if !d.FactsOnly {
+				emit("helianthus_semantic_projection_available", 0, labelMap("domain", d.Name))
+			}
 			continue
 		}
 		snapshotOK := d.Snapshot.SnapshotID != "" && d.Evaluation.SnapshotID == d.Snapshot.SnapshotID && d.Evaluation.Revisions == d.Snapshot.Revisions && d.Evaluation.EvaluationDigest != ""
@@ -86,7 +81,7 @@ func writeSemanticMetrics(w *prometheusWriter, domains []SemanticMetricsDomain, 
 			overflow++
 			continue
 		}
-		facts := factIndex(d.Snapshot)
+		envelopes := factIndex(d.Snapshot)
 		resources := semanticResourceIndex(d.Snapshot)
 		evaluated := evaluatedIndex(d.Evaluation)
 		covered := map[string]struct{}{}
@@ -125,15 +120,111 @@ func writeSemanticMetrics(w *prometheusWriter, domains []SemanticMetricsDomain, 
 						covered[canon] = struct{}{}
 					}
 				}
-				if renderSemanticFact(emit, d.Name, string(disposition.ItemID), key, facts, evaluated, resources, d.Owner, now) {
+				if renderSemanticFact(facts.sample, d.Name, string(disposition.ItemID), key, envelopes, evaluated, resources, d.Owner, now) {
 					overflow++
 				}
+				facts.close()
 			}
 		}
-		overflow += renderUncoveredFacts(emit, d.Snapshot, evaluated, resources, d.Owner, covered, !reportOK, now)
+		overflow += renderUncoveredFacts(&facts, d.Snapshot, evaluated, resources, d.Owner, covered, !reportOK, now)
 	}
+	facts.write(emit)
+	overflow += facts.withheld
 	if overflow != 0 {
 		w.writeGaugeSample("helianthus_semantic_render_overflow", float64(overflow), nil)
+	}
+}
+
+// semanticSeriesKey is the name and the complete label set of one series.
+func semanticSeriesKey(name string, labels map[string]string) string {
+	key := name
+	keys := make([]string, 0, len(labels))
+	for label := range labels {
+		keys = append(keys, label)
+	}
+	sort.Strings(keys)
+	for _, label := range keys {
+		key += "\x00" + label + "=" + labels[label]
+	}
+	return key
+}
+
+type semanticFactSample struct {
+	name   string
+	value  float64
+	labels map[string]string
+}
+
+// semanticFactRow is the samples of one fact as one publication states it.
+// Every row has one conflict sample, and its labels are those that all series
+// of the fact share, so its key is the identity of the fact.
+type semanticFactRow struct {
+	identity   string
+	conflicted bool
+	valued     bool
+	samples    []semanticFactSample
+}
+
+// rank orders the publications of one fact: a conflicted fact is never exported
+// as a value, and a value stands before a statement without one.
+func (r semanticFactRow) rank() int {
+	switch {
+	case r.conflicted:
+		return 2
+	case r.valued:
+		return 1
+	}
+	return 0
+}
+
+// semanticFactSeries holds one row for each fact identity. Two publications can
+// state the same fact of one shared resource. All samples of the fact then come
+// from one of them, the first of the highest rank, so that a state or an age
+// never stands beside the value of another publication.
+type semanticFactSeries struct {
+	open     semanticFactRow
+	rows     []semanticFactRow
+	index    map[string]int
+	withheld int
+}
+
+// sample adds one sample to the open row.
+func (s *semanticFactSeries) sample(name string, value float64, labels map[string]string) bool {
+	switch name {
+	case "helianthus_semantic_open_conflicts":
+		s.open.identity, s.open.conflicted = semanticSeriesKey(name, labels), value != 0
+	case "helianthus_semantic_fact_value":
+		s.open.valued = true
+	}
+	s.open.samples = append(s.open.samples, semanticFactSample{name: name, value: value, labels: labels})
+	return true
+}
+
+// close ends the open row and keeps one row for its identity. The samples of
+// the other row count as withheld.
+func (s *semanticFactSeries) close() {
+	row := s.open
+	s.open = semanticFactRow{}
+	if len(row.samples) == 0 {
+		return
+	}
+	at, found := s.index[row.identity]
+	if !found {
+		s.index[row.identity] = len(s.rows)
+		s.rows = append(s.rows, row)
+		return
+	}
+	if row.rank() > s.rows[at].rank() {
+		s.rows[at], row = row, s.rows[at]
+	}
+	s.withheld += len(row.samples)
+}
+
+func (s *semanticFactSeries) write(put func(string, float64, map[string]string) bool) {
+	for _, row := range s.rows {
+		for _, sample := range row.samples {
+			put(sample.name, sample.value, sample.labels)
+		}
 	}
 }
 
@@ -466,7 +557,7 @@ func semanticUngraphedKind(value string) string {
 
 // renderUncoveredFacts exports eligible values of an accepted publication
 // that no schema item owns. A schema rejection stays withheld.
-func renderUncoveredFacts(emit func(string, float64, map[string]string) bool, snapshot semreg.Snapshot, evaluated map[semreg.CandidateID]semreg.EvaluatedFact, resources map[semreg.ResourceID]semreg.Resource, owner semreg.SourceID, covered map[string]struct{}, includeSchema bool, now time.Time) int {
+func renderUncoveredFacts(facts *semanticFactSeries, snapshot semreg.Snapshot, evaluated map[semreg.CandidateID]semreg.EvaluatedFact, resources map[semreg.ResourceID]semreg.Resource, owner semreg.SourceID, covered map[string]struct{}, includeSchema bool, now time.Time) int {
 	type row struct {
 		canon string
 		env   semreg.FactEnvelope
@@ -490,9 +581,10 @@ func renderUncoveredFacts(emit func(string, float64, map[string]string) bool, sn
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].canon < rows[j].canon })
 	for _, row := range rows {
-		if renderPublishedFact(emit, row.env, evaluated, resources, owner, now) {
+		if renderPublishedFact(facts.sample, row.env, evaluated, resources, owner, now) {
 			overflow++
 		}
+		facts.close()
 	}
 	return overflow
 }

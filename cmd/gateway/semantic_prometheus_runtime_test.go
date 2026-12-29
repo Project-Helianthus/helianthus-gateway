@@ -308,3 +308,65 @@ func checkSiblingWithdrawal(t *testing.T, family siblingFamily, survivor, siblin
 	hostCutPublish(t, bindings, id(sibling))
 	check("sibling replaced", []string{survivor, siblingReplacement}, sibling)
 }
+
+// Two hosted batteries state the voltage of one shared resource, and one of the
+// statements is stale. The scrape shows the fact as the fresh one states it,
+// whichever asset comes first in the cut, and never a mix of the two.
+//
+// Production mutations caught: the state, age and value series of one fact
+// chosen one by one, which leaves a stale state beside a fresh value; the first
+// asset kept whatever it states, which hides the fresh value.
+func TestScrapeStatesASharedFactFromOnePublication(t *testing.T) {
+	for _, stale := range []string{"a", "b"} {
+		t.Run(stale+" is stale", func(t *testing.T) {
+			drivers := &scriptedDrivers{silent: map[runtimecontrol.DriverID]bool{}, methods: map[runtimecontrol.DriverID]map[string]scriptedMethod{}}
+			var ids []runtimecontrol.DriverID
+			for _, name := range []string{"a", "b"} {
+				voltage := hostCutStorage
+				voltage.field, voltage.value = "storage.pack.voltage", hostCutQuantity("52", 0, "unit.volt")
+				if name == stale {
+					voltage.value = hostCutQuantity("48", 0, "unit.volt")
+				}
+				id := runtimecontrol.DriverID("storage." + name)
+				batch := hostCutBatch(hostCutDriver{id, 2, "resource:pack.shared", voltage})
+				if name == stale {
+					batch.FactUpserts[0].FreshnessPolicy.FreshForNS = "1"
+				}
+				ids = append(ids, id)
+				drivers.silent[id] = true
+				drivers.methods[id] = map[string]scriptedMethod{
+					"publish": func(ctx context.Context, session driver.Session, _ []byte) ([]byte, error) {
+						return []byte(`{}`), publishHostCutBatch(ctx, session, batch)
+					},
+				}
+			}
+			bindings := scriptedBindings(t, drivers, ids...)
+			for _, id := range ids {
+				hostCutPublish(t, bindings, id)
+			}
+			if published := len(hostDomainsForStorage(t, bindings)); published != 2 {
+				t.Fatalf("%d storage publications in the cut, want 2", published)
+			}
+			route, _ := startHostCutScrape(t, bindings)
+			const head = `dimension="pack",fact="storage.pack.voltage",`
+			const subject = `resource="resource:pack.shared",resource_kind="resource.battery_pack"`
+			const key = head + `pack="helianthus.pack.storage",` + subject
+			want := []string{
+				`helianthus_semantic_evidence_age{` + key + `,unit="seconds"}`,
+				`helianthus_semantic_fact_state{availability="available",` + head + `freshness="fresh",pack="helianthus.pack.storage",promotion="promoted",qualification="qualified",quality="good",` + subject + `} 1`,
+				`helianthus_semantic_fact_value{` + key + `,unit="unit.volt"} 52`,
+				`helianthus_semantic_open_conflicts{` + key + `} 0`,
+			}
+			if got := siblingSeries(route(), "shared"); !slices.Equal(got, want) {
+				t.Fatalf("series of the shared resource:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+		})
+	}
+}
+
+func hostDomainsForStorage(t *testing.T, bindings *managedSidecarBindings) []ebusgateway.SemanticMetricsDomain {
+	t.Helper()
+	return slices.DeleteFunc(hostDomainsForTest(t, bindings.hostTree()), func(domain ebusgateway.SemanticMetricsDomain) bool {
+		return domain.Name != "storage" || !domain.Available
+	})
+}

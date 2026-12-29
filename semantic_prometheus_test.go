@@ -2,6 +2,7 @@ package ebusgateway
 
 import (
 	"bytes"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -1073,6 +1074,78 @@ func TestSemanticPrometheusFactsOnlyKeepsTheFactSeries(t *testing.T) {
 			got, projections = samples(domain)
 			if len(got) != 1 || got[0] != "helianthus_semantic_render_overflow 1" || len(projections) != 0 {
 				t.Fatalf("incoherent tuple: %v %v", got, projections)
+			}
+		})
+	}
+}
+
+// TestSemanticPrometheusSharedFactHasOnePublication: two publications state one
+// fact of a shared resource. Every sample of the fact comes from one of them in
+// either order. Production mutations caught: samples of one fact taken from two
+// publications (the age or state of the stale one beside the value of the other);
+// the first publication kept whatever it states, which hides a fresh value; a
+// value exported beside an open conflict of the other publication; a withheld
+// publication that is not counted.
+func TestSemanticPrometheusSharedFactHasOnePublication(t *testing.T) {
+	const key = `dimension="pack",fact="storage.pack.voltage",pack="helianthus.pack.storage",resource="resource:pack.synthetic",resource_kind="resource.battery_pack"`
+	const head = `dimension="pack",fact="storage.pack.voltage",freshness="fresh",pack="helianthus.pack.storage",promotion="promoted",qualification="qualified",quality="good",resource="resource:pack.synthetic",resource_kind="resource.battery_pack"`
+	state := `helianthus_semantic_fact_state{availability="available",` + head + `} 1`
+	publication := func(id semreg.SnapshotID, freshness semreg.Freshness, conflicts int, received semreg.Int64, volts string) SemanticMetricsDomain {
+		domain := semanticMetricsFixture("storage", true, freshness, semreg.AvailabilityAvailable, semreg.ValidityGood, conflicts)
+		domain.Snapshot.SnapshotID, domain.Evaluation.SnapshotID, domain.Projection.SnapshotID = id, id, id
+		domain.Snapshot.Facts[0].Candidates[0].Times.ReceivedAt.UnixNanoseconds = received
+		domain.Snapshot.Facts[0].Candidates[0].Value.Quantity.Number.Coefficient = volts
+		return domain
+	}
+	fresh := publication("snapshot:fresh", semreg.FreshnessFresh, 0, "100000000000", "52")
+	for _, tc := range []struct {
+		name  string
+		other SemanticMetricsDomain
+		want  []string
+	}{
+		{"stale", publication("snapshot:stale", semreg.FreshnessStale, 0, "41000000000", "48"), []string{
+			`helianthus_semantic_evidence_age{` + key + `,unit="seconds"} 1`,
+			state,
+			`helianthus_semantic_fact_value{` + key + `,unit="unit.volt"} 52`,
+			`helianthus_semantic_open_conflicts{` + key + `} 0`,
+			`helianthus_semantic_render_overflow 3`,
+		}},
+		{"conflicted", publication("snapshot:conflicted", semreg.FreshnessFresh, 1, "41000000000", "48"), []string{
+			`helianthus_semantic_evidence_age{` + key + `,unit="seconds"} 60`,
+			state,
+			`helianthus_semantic_open_conflicts{` + key + `} 1`,
+			`helianthus_semantic_render_overflow 4`,
+		}},
+	} {
+		for order, domains := range map[string][]SemanticMetricsDomain{"fresh first": {fresh, tc.other}, "fresh second": {tc.other, fresh}} {
+			t.Run(tc.name+"/"+order, func(t *testing.T) {
+				domains[1].FactsOnly = true
+				var got []string
+				for _, line := range strings.Split(RenderSemanticPrometheus(domains, time.Unix(101, 0)), "\n") {
+					if line != "" && !strings.HasPrefix(line, "#") && !strings.HasPrefix(line, "helianthus_semantic_projection_") {
+						got = append(got, line)
+					}
+				}
+				slices.Sort(got)
+				if !slices.Equal(got, tc.want) {
+					t.Fatalf("samples:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
+				}
+			})
+		}
+	}
+}
+
+// TestSemanticPrometheusFactsOnlyNeverStatesTheDomainAvailability: the supplier
+// alone states the availability of its domain. Production mutation caught: an
+// unavailable FactsOnly tuple that reports 0 before the supplier reports 1.
+func TestSemanticPrometheusFactsOnlyNeverStatesTheDomainAvailability(t *testing.T) {
+	supplier := semanticMetricsFixture("storage", true, semreg.FreshnessFresh, semreg.AvailabilityAvailable, semreg.ValidityGood, 0)
+	beside := SemanticMetricsDomain{Name: "storage", FactsOnly: true}
+	for name, domains := range map[string][]SemanticMetricsDomain{"before": {beside, supplier}, "after": {supplier, beside}} {
+		t.Run(name, func(t *testing.T) {
+			metrics := RenderSemanticPrometheus(domains, time.Unix(101, 0))
+			if strings.Count(metrics, "\nhelianthus_semantic_projection_available{") != 1 || !strings.Contains(metrics, "\n"+`helianthus_semantic_projection_available{domain="storage"} 1`+"\n") || strings.Contains(metrics, "\nhelianthus_semantic_render_overflow ") {
+				t.Fatalf("availability of the supplier:\n%s", metrics)
 			}
 		})
 	}
