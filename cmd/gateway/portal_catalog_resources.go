@@ -165,7 +165,7 @@ func (c *gatewayPortalCut) pageRows(ctx context.Context, panel driverPanel, asse
 		}
 		return nil
 	}
-	if !snapshotPublishes(snapshot, pack) {
+	if !snapshotPublishes(snapshot, pack, panel.instance.epoch) {
 		return nil
 	}
 	evaluated := c.evaluate(snapshot)
@@ -374,7 +374,9 @@ func (c *gatewayPortalCut) pageSource(ctx context.Context, pack contributionv1.P
 // other resources of the same kind, other rows of the page, which named holds, or
 // resources that only another instance publishes. Then it leaves out the facts of
 // those and of what is connected to them alone, and the lens is entered at the
-// resource of the row if it holds a fact there. binding is the one of the row.
+// resource of the row if it holds a fact there. If the lens holds no fact that the
+// report accounts for, the service that the row has on its resource enters it.
+// binding is the one of the row.
 func (c *gatewayPortalCut) rowReport(ctx context.Context, pack contributionv1.PackRef, entry graph.ResourceEntry, named map[semreg.ResourceID]bool, snapshot semreg.Snapshot, binding semreg.NativeBindingID) (projection.ProjectionReport, error) {
 	siblings, foreign := map[semreg.ResourceID]bool{}, foreignResources(snapshot, binding)
 	for _, other := range c.entries {
@@ -399,6 +401,13 @@ func (c *gatewayPortalCut) rowReport(ctx context.Context, pack contributionv1.Pa
 	}
 	if lens == nil {
 		lens = hostTargetLens(ctx, c.input, c.ref, snapshot, packID, dispositions)
+	}
+	if lens == nil {
+		// A service of a sibling, or of another binding, is not the one of the row.
+		lens = retrieveReportLens(ctx, c.input, c.ref, snapshot, []semreg.DefinitionID{packID}, nil,
+			slices.DeleteFunc(slices.Clone(snapshot.Services), func(service semreg.ServiceInstance) bool {
+				return service.Resource == nil || *service.Resource != entry.ResourceID || service.BindingID != binding
+			}))
 	}
 	requested := make([]projection.RequestedItem, 0, len(dispositions))
 	for _, disposition := range dispositions {
@@ -542,12 +551,22 @@ func portalGroupRefs(manifest contributionv1.Manifest, group string) (contributi
 	return contributionv1.DefinitionRef{}, contributionv1.DefinitionRef{}, false
 }
 
-// snapshotPublishes reports that the asset has a fact or a service of the pack.
-func snapshotPublishes(snapshot semreg.Snapshot, pack contributionv1.PackRef) bool {
+// snapshotPublishes reports that the instance with the source epoch has a fact
+// or a service of the pack in the asset. Other instances can share the asset. A
+// derived fact belongs to the epochs that it is derived from. Without an epoch,
+// every source counts.
+func snapshotPublishes(snapshot semreg.Snapshot, pack contributionv1.PackRef, epoch semreg.SourceEpochID) bool {
 	return slices.ContainsFunc(snapshot.Facts, func(envelope semreg.FactEnvelope) bool {
-		return string(envelope.Key.PackID) == pack.ID
+		return string(envelope.Key.PackID) == pack.ID && (epoch == "" || slices.ContainsFunc(envelope.Candidates, func(candidate semreg.FactCandidate) bool {
+			if candidate.Derivation != nil {
+				return slices.ContainsFunc(candidate.Derivation.Inputs, func(input semreg.DerivationInput) bool {
+					return slices.ContainsFunc(input.SourcePaths, func(path semreg.SourcePathRef) bool { return path.SourceEpochID == epoch })
+				})
+			}
+			return candidate.SourceEpochID != nil && *candidate.SourceEpochID == epoch
+		}))
 	}) || slices.ContainsFunc(snapshot.Services, func(service semreg.ServiceInstance) bool {
-		return string(service.Definition.Pack.ID) == pack.ID && service.Availability != semreg.AvailabilityWithdrawn
+		return string(service.Definition.Pack.ID) == pack.ID && service.Availability != semreg.AvailabilityWithdrawn && (epoch == "" || service.SourceEpochID == epoch)
 	})
 }
 

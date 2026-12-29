@@ -323,7 +323,8 @@ The report of a row is the one of the
 resources of the same kind or resources that only another instance publishes, or
 the page has other rows on the asset, the report of each row leaves out the facts
 of those resources, and its lens is entered at the resource of the row if the lens
-holds a fact there.
+holds a fact there. A row without a reading keeps its service. Its report names the
+lens too, entered at the resource of the row through that service.
 A fact is of the row when its key names a resource that the qualified relations
 and the anchors of the asset connect to the resource of the row without one of
 those between them, such as a phase of an inverter or its system. The snapshot and
@@ -348,7 +349,8 @@ are not logged. The reasons are:
 | `asset_excluded` | The cut leaves the asset out, because another asset has the same resource |
 | `evaluation_failed`, `source_record_incomplete` | The snapshot cannot be evaluated or reported at the instant of the read |
 
-An instance that has not published the pack has no row and no reason. A stopped
+An instance that has not published the pack has no row and no reason, also when
+another instance publishes the pack in the same asset. A stopped
 instance or a withdrawn page has no row, and no other row takes its values. The
 catalog only reads the host: a page that is published or withdrawn changes no
 publication and no output that reads the host, such as the Matter bridge.
@@ -395,7 +397,7 @@ The catalog does not state which groups the host bound to a row. The Portal leav
 out a group whose first field has another service or capability than the row. It
 does not know the actions of a group, so it also leaves out a group without a
 field if another group of the row has one with the service and the capability of
-the row. The overview makes one exception: if the resource is in no lens of those
+the row. There is one exception: if the resource is in no lens of those
 other groups, an action binds the row, and the overview shows the groups without a
 field. If several groups without a field can hold the action, one of them may not be
 bound to the row. The card then names none of them and shows none of their views or
@@ -407,7 +409,12 @@ relations to the declared depth, as the host does. It leaves out a group whose
 lenses do not hold the resource. If a lens cannot be read, the
 overview reads the catalog again, and after the third attempt it leaves out the
 groups that name the lens. An unread lens does not prove that an action binds the
-row, so it shows no group without a field in place of those.
+row, so it shows no group without a field in place of those. A lens view follows
+the same rules, with the same lens reads at the cut of the rows, for the exception
+of the action too. The resources that the view itself reaches do not prove a
+membership, because the view follows relations in both directions. A lens view does
+not read the catalog again. It leaves out the groups of a lens that cannot be read,
+for example because the cut of the rows is no longer retained.
 
 ## Truth and actions
 

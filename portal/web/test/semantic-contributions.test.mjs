@@ -272,6 +272,26 @@ test("the overview reads again when the cut of the rows is gone, and then leaves
   assert.deepEqual(f.ids.map((id) => groupsOf(h.list.innerHTML, id)), [["flow"], ["flow"]]);
 });
 
+test("cards without lens evidence show no group that depends on it", () => {
+  const { h, f } = lensPair();
+  // The caller gives no members, so neither lens proves the binding.
+  for (const id of f.ids) assert.deepEqual(groupsOf(h.renderCards(f.catalog, f.assets), id), []);
+});
+
+test("an unread lens leaves a row whose groups all name it unchanged", async () => {
+  const { h, f, catalog } = lensPair(), [descriptor] = f.catalog.descriptors;
+  // Only the second inverter has a group for another lens beside the first one.
+  groupPage(f, [["one", f.ids[0], "lens.electrical"], ["two", f.ids[1], "lens.electrical"], ["flow", f.ids[1], "lens.energy_flow"]]);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    h.pair(f); catalog();
+    // Only the last attempt reads on after a refused lens.
+    for (let lens = 0; lens < (attempt < 2 ? 1 : 2); lens++) h.queue.push({ ok: false, json: async () => ({}) });
+  }
+  assert.equal(await h.refresh(), true);
+  assert.equal(descriptor.groups.length, 3);
+  assert.deepEqual(f.ids.map((id) => groupsOf(h.list.innerHTML, id)), [["one"], []]);
+});
+
 test("a group with an action shows a row that is outside the lens of the group with the reading", async () => {
   const { h, f, catalog, page } = lensPair(), [descriptor] = f.catalog.descriptors;
   groupPage(f, [["reading", "service", "lens.electrical"], ["controls", "service", ""]]);

@@ -118,6 +118,78 @@ const gateway = (field, query) => {
   return reply(answer(field, servedTraversal(resource ? { kind: "resource", resource } : { kind: "sites" })[secondPage(query)]));
 };
 
+// The charger is bound by the action of a group without a lens. Its page also has
+// a group with the reading, and that group names the electrical lens.
+function actionContribution(readingLens = "lens.electrical") {
+  const portal = servedContribution(), [row] = portal.resources, [descriptor] = portal.descriptors, [view] = descriptor.views;
+  row.source.revision = digest("rows");
+  row.source.projection.manifest = { lens: "lens.energy_flow" };
+  descriptor.groups = [{ id: "summary", order: 0, resource_context: "evse" }, { id: "controls", order: 1, resource_context: "evse" }];
+  // The second view of the reading has no lens of its own, so the report places it.
+  descriptor.views = [{ ...view, lens: readingLens }, { ...view, id: "report", order: 1, lens: "" },
+    { ...view, id: "controls", group: "controls", label: { default: "Controls" }, renderer: "session_controls", lens: "", field_ids: [] }];
+  portal.actions = [{ ...structuredClone(row), id: "allocate", native_member_id: "allocate", discoverable: true, enabled: true }];
+  return portal;
+}
+
+// A lens read of members goes outwards from the lens roots, at the cut of the rows.
+async function openLensView(portal, members, lens = "lens.energy_flow") {
+  const page = await openPage((field, query) => {
+    if (field !== "semantic_lens" || !query.includes('direction:"outgoing"')) return gateway(field, query);
+    const id = query.match(/lens:"([^"]+)"/)[1];
+    if (!members[id]) return reply({ errors: [{ message: "lens refused" }] });
+    const [first] = servedLens(id);
+    delete first.next_page;
+    return reply(answer(field, { ...first, relations: [], cut: { ...first.cut, cut_id: digest("rows") },
+      resources: members[id].map((resource_id) => ({ ...first.resources[0], resource: { ...first.resources[0].resource, resource_id } })) }));
+  });
+  page.shell._admittedPortalCatalog = portal;
+  await page.open(lens);
+  const cards = page.view.children[0].children.map((child) => child.innerHTML ?? "").join("");
+  return { ...page, cards, reads: page.queries.filter((query) => query.includes('direction:"outgoing"')) };
+}
+
+test("a lens view shows the group that binds the row and not the one whose lens excludes it", async () => {
+  // The electrical lens holds the station and not the charger.
+  const outside = await openLensView(actionContribution(), { "lens.electrical": [station] });
+  assert.equal(outside.notice.textContent, "");
+  assert.match(outside.cards, /Controls<.*Action: allocate/);
+  assert.doesNotMatch(outside.cards, /Readings|Power/);
+  assert.deepEqual(outside.reads, [`query PortalGraph { semantic_lens(lens:"lens.electrical",entry:{kind:"lens_roots",lens:"lens.electrical"},direction:"outgoing",depth:0,page_size:4096,cut_id:"${digest("rows")}") }`]);
+  // The view of the lens itself reaches the charger in both directions. That does
+  // not make the charger a member.
+  const electrical = await openLensView(actionContribution(), { "lens.electrical": [station] }, "lens.electrical");
+  assert.match(electrical.view.text, new RegExp(charger));
+  assert.doesNotMatch(electrical.cards, /Readings|Power/);
+  // A member is bound by the reading.
+  const inside = await openLensView(actionContribution(), { "lens.electrical": [station, charger] });
+  assert.match(inside.cards, /Readings<.*Power: 0e0 unit.watt/);
+  assert.doesNotMatch(inside.cards, /Controls/);
+});
+
+test("a lens view names no group when the lens of the reading is refused or unknown", async () => {
+  for (const lens of ["lens.electrical", "lens.missing"]) {
+    const page = await openLensView(actionContribution(lens), {});
+    assert.equal(page.notice.textContent, "");
+    assert.match(page.cards, new RegExp(`fixture.driver/portal.fixture@1.0.0 — ${charger}`));
+    assert.doesNotMatch(page.cards, /Readings|Power|Controls/);
+  }
+  // A refused lens does not withhold the evidence of the other one.
+  const portal = actionContribution("lens.missing");
+  portal.descriptors[0].views[1].lens = "lens.electrical";
+  portal.descriptors[0].views.push({ ...portal.descriptors[0].views[0], id: "flow", order: 2, lens: "lens.energy_flow" });
+  const member = await openLensView(portal, { "lens.electrical": [station, charger] });
+  assert.match(member.cards, /Power: 0e0 unit.watt/);
+});
+
+test("a row whose groups name one lens needs no lens read", async () => {
+  const portal = actionContribution("lens.energy_flow");
+  portal.descriptors[0].groups.pop();
+  const page = await openLensView(portal, {});
+  assert.match(page.cards, /Power: 0e0 unit.watt/);
+  assert.deepEqual(page.reads, []);
+});
+
 test("served page navigates the canonical records of the gateway across pages of one cut", async () => {
   const page = await openPage(gateway);
   assert.equal(page.notice.textContent, "");

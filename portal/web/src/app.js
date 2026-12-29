@@ -1680,7 +1680,7 @@ function renderPortalGraphNavigation(nav, catalog, select) {
   nav.replaceChildren(...buttons);
 }
 
-function renderPortalGraphView(container, catalog, result, kind, id, portalCatalog, openResource) {
+function renderPortalGraphView(container, catalog, result, kind, id, portalCatalog, openResource, lensMembers = new Map()) {
   const make = (parent, tag, text) => {
     const node = document.createElement(tag);
     if (text) node.textContent = text;
@@ -1761,10 +1761,8 @@ function renderPortalGraphView(container, catalog, result, kind, id, portalCatal
     showRelations("Relations", result.relations);
   }
   if (kind === "lens" && portalCatalog) {
-    const members = new Map(result.resources.map((row) => [row.resource.resource_id, row.asset_id]));
-    const resources = portalCatalog.resources.filter((resource) => members.get(resource.resource_id) === resource.source.asset_id &&
-      result.cut.members.some((member) => member.asset_id === resource.source.asset_id && member.snapshot_id === resource.source.snapshot_id));
-    const render = (page, size) => renderSemanticCardPage(resources, page, size, (shown) => semanticContributionCards({ ...portalCatalog, resources }, [], result, shown));
+    const resources = lensViewResources(portalCatalog, result);
+    const render = (page, size) => renderSemanticCardPage(resources, page, size, (shown) => semanticContributionCards({ ...portalCatalog, resources }, [], result, shown, lensMembers));
     let part = render(0, PORTAL_SEMANTIC_PAGE_CARDS);
     const range = part.count > 1 ? make(view, "p") : null;
     const cards = make(view, "ul");
@@ -1817,19 +1815,21 @@ function resourceGroups(descriptor, resource) {
   return { bound, rest: bound.length || bare.length ? bare : groups.filter((group) => fieldsOf(group).some(matches)) };
 }
 
-// lensMembers holds the members of each lens that was read, or null for a lens
-// that could not be read. Such a lens does not prove that the row is outside it.
+// lensMembers holds the members of each lens that was read. A lens that has none
+// was not read or could not be read. It proves neither that the row is in it nor
+// that the row is outside it, unless the row itself decides its lenses.
 // The catalog does not state which group holds an action. unclear reports that
 // several groups without a field can, so that one of them may not be bound.
 function admittedGroups(descriptor, resource, lensMembers) {
   const member = lensMemberKey(resource.source.asset_id, resource.resource_id);
   const { bound, rest } = resourceGroups(descriptor, resource);
+  const undecided = undecidedRowLenses(descriptor, resource);
   const admits = (group) => {
     const lenses = groupLenses(descriptor, group);
-    return !lenses.length || lenses.some((lens) => !lensMembers.has(lens) || lensMembers.get(lens)?.has(member));
+    return !lenses.length || lenses.some((lens) => !undecided.includes(lens) || lensMembers.get(lens)?.has(member));
   };
   const admitted = bound.filter(admits);
-  const unread = (group) => groupLenses(descriptor, group).some((lens) => lensMembers.get(lens) === null);
+  const unread = (group) => groupLenses(descriptor, group).some((lens) => undecided.includes(lens) && !lensMembers.get(lens));
   if (admitted.length || bound.some(unread)) return { groups: admitted, unclear: false };
   const possible = rest.filter((group) => admits(group) || unread(group));
   if (possible.length > 1 && possible.every((group) => !bindingFields(descriptor, group).length)) return { groups: possible, unclear: true };
@@ -1842,16 +1842,20 @@ function groupLenses(descriptor, group) {
 
 // The host admits a row when one of its groups admits it, and a group that names
 // lenses admits only their members. The row alone proves the membership when all
-// its groups name the same lenses. This gives the lenses of the other rows.
+// its groups name the same lenses. This gives the lenses of any other row.
+function undecidedRowLenses(descriptor, resource) {
+  const { bound, rest } = resourceGroups(descriptor, resource);
+  const lenses = [...bound, ...rest].map((group) => groupLenses(descriptor, group));
+  return new Set(lenses.map(semanticKey)).size > 1 ? lenses.flat() : [];
+}
+
 function undecidedLenses(catalog, resources) {
   const descriptors = new Map((catalog.descriptors ?? []).map((descriptor) => [catalogContributionKey(descriptor), descriptor]));
   const undecided = new Set();
   for (const resource of resources) {
     const descriptor = descriptors.get(catalogContributionKey(resource));
     if (![descriptor?.groups, descriptor?.fields, descriptor?.views].every(Array.isArray)) continue;
-    const { bound, rest } = resourceGroups(descriptor, resource);
-    const lenses = [...bound, ...rest].map((group) => groupLenses(descriptor, group));
-    if (new Set(lenses.map(semanticKey)).size > 1) lenses.flat().forEach((lens) => undecided.add(lens));
+    for (const lens of undecidedRowLenses(descriptor, resource)) undecided.add(lens);
   }
   return undecided;
 }
@@ -1874,6 +1878,29 @@ async function readLensMembers(endpoint, catalog, id, cut, signal) {
     tokens.add(next);
   } while (next);
   return members;
+}
+
+// Reads the members of the lenses that the rows leave undecided, at the one cut of
+// the rows of a catalog. A lens that cannot be read is left out and does not
+// withhold the others. complete refuses the read of all in its place.
+async function readUndecidedMembers(endpoint, catalog, lenses, resources, signal, complete = false) {
+  const lensMembers = new Map();
+  for (const lens of lenses) {
+    try {
+      lensMembers.set(lens, await readLensMembers(endpoint, catalog, lens, resources[0].source.revision, signal));
+    } catch (error) {
+      if (complete || signal.aborted) throw error;
+    }
+  }
+  return lensMembers;
+}
+
+// The rows of the catalog that a lens view shows: those of the resources and the
+// snapshots that the view holds.
+function lensViewResources(portalCatalog, result) {
+  const members = new Map(result.resources.map((row) => [row.resource.resource_id, row.asset_id]));
+  return portalCatalog.resources.filter((resource) => members.get(resource.resource_id) === resource.source.asset_id &&
+    result.cut.members.some((member) => member.asset_id === resource.source.asset_id && member.snapshot_id === resource.source.snapshot_id));
 }
 
 // The cards are shown in parts, so that the node budget of one part does not
@@ -3133,7 +3160,12 @@ class PortalShell extends HTMLElement {
         try {
           const result = await readPortalGraphView(read, catalog, kind, id);
           if (!fresh() || active.controller.signal.aborted) return;
-          renderPortalGraphView(output, catalog, result, kind, id, this._admittedPortalCatalog, (resourceID) => void readView("resource", resourceID));
+          const portalCatalog = this._admittedPortalCatalog;
+          const shown = kind === "lens" && portalCatalog ? lensViewResources(portalCatalog, result) : [];
+          const undecided = shown.length ? undecidedLenses(portalCatalog, shown) : [];
+          const lensMembers = await readUndecidedMembers(endpoint, catalog, undecided, shown, active.controller.signal);
+          if (!fresh() || active.controller.signal.aborted) return;
+          renderPortalGraphView(output, catalog, result, kind, id, portalCatalog, (resourceID) => void readView("resource", resourceID), lensMembers);
           notice.textContent = "";
         } catch {
           if (fresh()) notice.textContent = "Semantic graph view unavailable. The last valid view is unchanged.";
@@ -4025,18 +4057,18 @@ class PortalShell extends HTMLElement {
           announce(`Inconsistent semantic source; refreshing.${this._semanticHasValid ? " Showing historical last valid contributions." : ""}`);
           continue;
         }
-        const lensMembers = new Map(), undecided = undecidedLenses(catalog, shown);
+        const undecided = undecidedLenses(catalog, shown);
+        let lensMembers = new Map();
         if (undecided.size) {
           try {
             const elements = await readPortalGraph(this._semanticGraphqlEndpoint, "semantic_element_catalog", {}, request.controller.signal);
-            for (const lens of undecided) lensMembers.set(lens, await readLensMembers(this._semanticGraphqlEndpoint, elements, lens, shown[0].source.revision, request.controller.signal));
+            lensMembers = await readUndecidedMembers(this._semanticGraphqlEndpoint, elements, undecided, shown, request.controller.signal, attempt < 2);
           } catch (error) {
             if (!isActive()) return false;
             if (request.controller.signal.aborted) throw error;
             // The host may have moved to another cut. Read again, and then leave
             // out the groups of a lens that cannot be read, as the host does.
             if (attempt < 2) continue;
-            for (const lens of undecided) if (!lensMembers.has(lens)) lensMembers.set(lens, null);
           }
           if (!isActive()) return false;
         }

@@ -902,12 +902,87 @@ func TestPortalReportLeavesOutResourcesOfAnotherInstance(t *testing.T) {
 						keys = append(keys, semreg.ResourceID(*key.Dimensions[0].Value.Text))
 					}
 				}
-				if !slices.Equal(slices.Compact(keys), want) || !slices.Equal(slices.Compact(cited), want) || (report.Manifest.Lens != nil) != (want != nil) {
+				if !slices.Equal(slices.Compact(keys), want) || !slices.Equal(slices.Compact(cited), want) || report.Manifest.Lens == nil || *report.Manifest.Lens != "lens.energy_flow" {
 					t.Errorf("the report of %s accounts for %q and cites %q in lens %v, want %q", rows[i].ID, keys, cited, report.Manifest.Lens, want)
 				}
 			}
 		})
 	}
+}
+
+// A connector that keeps its service and has no reading, of its own or of a
+// resource related to it, has a report that names the lens. The lens is entered
+// at that connector, and neither the reading nor the service of a sibling stands
+// in for it.
+func TestPortalReportOfAResourceWithoutAReadingNamesItsLens(t *testing.T) {
+	kinds := portalKindPage(t)
+	page := kinds
+	page.Groups, page.Fields, page.Views = kinds.Groups[1:], kinds.Fields[1:], kinds.Views[len(kinds.Views)-1:]
+	page.Diagnostics = []contributionv1.Diagnostic{}
+	connector := func(slot, reading string) portalComponent {
+		return portalComponent{id: "resource:connector:" + slot, kind: "resource.connector", field: kinds.Fields[1], dimension: "evse.dimension.connector", reading: reading}
+	}
+	charger := portalComponent{id: "resource:evse:a-south", kind: "resource.evse", field: kinds.Fields[0], dimension: "evse.dimension.evse", reading: "17"}
+	const asset = "asset:chargers"
+	for name, tc := range map[string]struct {
+		own   []portalComponent
+		south *portalScriptedPage
+	}{
+		"alone":                             {[]portalComponent{connector("b", "")}, nil},
+		"beside a connector with a reading": {[]portalComponent{connector("a", "16"), connector("b", "")}, nil},
+		"beside a connector without one":    {[]portalComponent{connector("a", ""), connector("b", "")}, nil},
+		"beside a charger of another instance": {[]portalComponent{connector("b", "")},
+			&portalScriptedPage{"south", asset, driverEVSEPage(t), &portalComponents{parts: []portalComponent{charger}}}},
+		"beside a connector of another instance": {[]portalComponent{connector("b", "")},
+			&portalScriptedPage{"south", asset, page, &portalComponents{parts: []portalComponent{connector("a", "16")}}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pages := []portalScriptedPage{{"north", asset, page, &portalComponents{parts: tc.own}}}
+			if tc.south != nil {
+				pages = append(pages, *tc.south)
+			}
+			bindings, source, _ := portalScriptedCatalog(t, pages...)
+			var entries []string
+			served, err := readGatewayPortalInput(context.Background(), portalEntryRecorder{bindings.hostTree().SemanticInput(driver.Filter{}), &entries},
+				bindings.hostTree().ListResources, source.contributions, time.Now, portalAttribution{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range served.Resources {
+				_, report := portalRowRecords(t, row)
+				if report.Manifest.Lens == nil || *report.Manifest.Lens != "lens.energy_flow" {
+					t.Errorf("the report of %s names lens %v", row.ID, report.Manifest.Lens)
+				}
+				for _, disposition := range report.Dispositions {
+					for _, key := range disposition.SourceKeys {
+						if !portalKeyNames(key, semreg.ResourceID(row.ID)) {
+							t.Errorf("the report of %s accounts for %+v", row.ID, key)
+						}
+					}
+				}
+			}
+			// Each report reads its lens once, at the resource of its row.
+			ids := portalRowIDs(served.Resources)
+			slices.Sort(ids)
+			slices.Sort(entries)
+			if !slices.Contains(ids, "resource:connector:b") || !slices.Equal(entries, ids) {
+				t.Errorf("lenses entered at %q for the rows %q", entries, ids)
+			}
+		})
+	}
+}
+
+// portalEntryRecorder keeps the resource at which each lens is entered.
+type portalEntryRecorder struct {
+	driver.SemanticInput
+	entries *[]string
+}
+
+func (r portalEntryRecorder) RetrieveLens(ctx context.Context, cut graph.CutRef, request graph.LensRequest) (graph.LensResult, error) {
+	if request.Entry.Kind == graph.EntryResource {
+		*r.entries = append(*r.entries, string(request.Entry.Resource))
+	}
+	return r.SemanticInput.RetrieveLens(ctx, cut, request)
 }
 
 // A resource listing that fails for a reason of the host is an error of the
@@ -1255,6 +1330,29 @@ func TestPortalKindPageNamesItsResourcesWithoutAService(t *testing.T) {
 	want := []string{"north resource:evse:b " + portalDropCapabilityUnbound, "south resource:evse:d " + portalDropCapabilityUnbound}
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("omissions = %q, %v; want %q", got, err, want)
+	}
+}
+
+// An instance that has not published the pack yet has no omission, also when
+// another instance publishes it in the same asset. The page of the silent instance
+// asks for a kind, a slot or an identifier.
+func TestPortalSilentInstanceHasNoOmission(t *testing.T) {
+	page := driverEVSEPage(t)
+	charger := portalComponent{id: "resource:evse:a", kind: "resource.evse", field: page.Fields[0], dimension: "evse.dimension.evse", reading: "16"}
+	const asset = "asset:chargers"
+	for _, resourceContext := range []string{"resource.evse", "evse", "resource:evse:b"} {
+		t.Run(resourceContext, func(t *testing.T) {
+			silent := page
+			silent.Groups = slices.Clone(page.Groups)
+			silent.Groups[0].ResourceContext = resourceContext
+			_, source, _ := portalScriptedCatalog(t,
+				portalScriptedPage{"north", asset, page, &portalComponents{parts: []portalComponent{charger}}},
+				portalScriptedPage{"south", asset, silent, &portalComponents{}})
+			rows, _, omissions, err := source.CaptureDiagnostics(time.Now)
+			if err != nil || !slices.Equal(portalRowIDs(rows), []string{charger.id}) || len(omissions) != 0 {
+				t.Fatalf("rows = %q, omissions = %+v, %v", portalRowIDs(rows), omissions, err)
+			}
+		})
 	}
 }
 

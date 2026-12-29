@@ -58,9 +58,11 @@ The resource with the highest count is the entry, and the lower resource
 identifier breaks ties. A row of the Portal catalog is entered at the resource
 of the row instead, if that resource has a count and the asset holds other
 resources of the same kind, other rows of the same page or resources that only
-another instance publishes. Its report leaves out the facts of the others. No
-relation is added to reach a resource. A resource that no relation connects to
-the entry is not cited.
+another instance publishes. Its report leaves out the facts of the others. If the
+lens then holds no fact that the report accounts for, the lens is entered at the
+resource of the row through the service that the row has there. The service of
+another resource or of another binding does not count. No relation is added to
+reach a resource. A resource that no relation connects to the entry is not cited.
 
 ## What the report states
 
@@ -90,7 +92,8 @@ the entry is not cited.
   is published;
 - the lens holds nothing that the report accounts for at a current resource of
   the asset: it publishes nothing on the planes of the lens, or a typed current
-  read finds only services;
+  read finds only services. A row of the Portal catalog has a service, so its
+  report names the lens if the lens holds that service;
 - the cut lists the asset as ungraphed;
 - the whole-host cut leaves out the asset or cannot be read;
 - the whole-host cut identifier changes between the captures that surround a
