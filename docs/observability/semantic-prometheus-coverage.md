@@ -13,7 +13,7 @@ Declared means supported by renderer code, configured means selected for this ta
 | Actual transport lifecycle status | `helianthus_transport_runtime_status`, unitless gauge; fixed `modbus_tcp` and `eebus` inventory | Exactly one sample of value `1` per protocol, including disabled/unconfigured; the selected labels describe local lifecycle, not electrical or peer capability | Gateway lifecycle snapshot; no native counter acquisition in this family. [Runtime renderer](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/runtime_transport_metrics.go), [contract](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/transport-prometheus-runtime-v1.md). |
 | eBUS observation counters and passive status | The driver reports frame/error/byte counters, passive-state gauges and conditional busy-time families; inventory below | Frame/error/byte maps emit only present entries. Flat counters mean no observed increment; missing entries mean Unknown, not zero traffic. Busy-time families are omitted unless passive state is `available` and passive timing is usable | The driver supplies the native metrics. Electrical health remains Unknown. [Host renderer](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/bus_observability_host_metrics.go), [engine renderer](https://github.com/Project-Helianthus/helianthus-ebusgo/blob/main/engine/bus_observability_metrics.go), [alert interpretation](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/observability/current-transport-alerts.md). |
 | eBUS baud | `ebus_baud_observation_available`, unitless gauge, no labels; conditional on stored eBUS configuration presence | Configured: availability `0`. Unconfigured: omit HELP, TYPE and sample. Measured baud value is omitted entirely; no baud value name is reserved here | Native transport must supply a qualified timing observation with expiry/reconnect invalidation. [Baud renderer](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/baud_observation_metrics.go), [configuration semantics](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/transport-prometheus-runtime-v1.md). |
-| CAN frames, errors and interface state | The driver is registered with the driver host. The renderers declare no CAN frame, error or interface-state family | No CAN counters, interface-state or availability samples. Absence is not disabled CAN, zero traffic or a healthy interface | Numeric points that a driver retains in its namespace are exported in the `helianthus_native_*` families; which points this driver retains is not established here. [Observation boundary](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/architecture/can-metric-observation-contract.md) is **Hypothesis**, not an implemented exporter or reserved metric inventory. |
+| CAN frames, errors and interface state | The driver is registered with the driver host. The renderers declare no CAN frame, error or interface-state family | No CAN counters, interface-state or availability samples. Absence is not disabled CAN, zero traffic or a healthy interface | The driver retains numeric points of its battery profiles, and they are exported in the `helianthus_native_*` families; see [Drivers that supply native points](#drivers-that-supply-native-points). [Observation boundary](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/architecture/can-metric-observation-contract.md) is **Hypothesis**, not an implemented exporter or reserved metric inventory. |
 | Thermal and Infrastructure semantic families | Renderer supports the 33 slot fields below; slots are assigned while the gateway runs, from the complete driver-host cut. Per-fact series follow the same cut, with no switch | Per-fact series of every published thermal and infrastructure asset. A field of an assigned slot has an availability sample, and a value sample when its evidence is admitted. Before any slot is assigned, only HELP/TYPE for `helianthus_semantic_field_available` | SemReg owns projections; gateway owns export binding. [Slot store](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/architecture/semantic-metric-slot-store.md) and [route contract](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/docs/semantic-prometheus-thermal-infrastructure-v1.md). |
 
 The baud omission is intentional: cumulative symbol ingress, framing/reset counters, symbol throughput, application timing or a configured constant cannot establish measured baud. The current baud renderer reads none of them. This audit makes no new symbol/framing/reset export claim and never relabels throughput as baud.
@@ -50,6 +50,34 @@ A scrape reads retained publications and starts no bus operation.
 - A scrape never assigns a slot.
 
 [Capture and assignment](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/semantic_metrics_runtime_cut.go).
+
+## Drivers that supply native points
+
+**Proven** here means source support in the driver modules that this gateway
+pins; physical verification is **Unknown**. The scrape route exports the retained
+points of every driver that declares them under the contract
+`<label>reg.retained_point`, with `<label>` as the `protocol` label.
+
+| Label | Allowed domain |
+| --- | --- |
+| `protocol` | `ebus`, `modbus`, `eebus`, `can` |
+
+The public [native point coverage](https://github.com/Project-Helianthus/helianthus-docs-ebus/blob/main/deployment/prometheus-semantic-coverage.md#native-point-coverage)
+states this domain; the gateway holds it in
+[native_label_domain.txt](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/cmd/gateway/native_label_domain.txt).
+A contract whose label is outside it gives no series.
+
+| Driver | `protocol` | Native points |
+| --- | --- | --- |
+| eBUS | `ebus` | Supplied. The eBUS registry selects the points. |
+| Modbus | `modbus` | Supplied for the Growatt battery on RS-485, the SunSpec chains over TCP and RTU, and the Huawei inverter, battery and meter. [Retained points](https://github.com/Project-Helianthus/helianthus-modbusreg/blob/main/docs/retained-points.md) states the names, indexes and omissions. |
+| CAN | `can` | Supplied for the Growatt battery profiles V1.04, V1.08, addressed monitor, PCS and LINK. Freshness of V1.08 and monitor points is unknown, so they export an age and no value. |
+| eeBUS | `eebus` | **Unknown**: no retained points of this driver are established here. |
+
+A scrape reads retained values only and sends no request. The series of all
+drivers share one scrape target: no count limit applies to them, and
+`helianthus_native_render_overflow` counts the value series of all drivers that a
+repeated label set withholds.
 
 ## Bounded transport inventory
 
@@ -120,7 +148,7 @@ Slots are assigned while the gateway runs and have no upper bound. Capability ad
 
 ## Acceptance limits
 
-**Proven:** manual reconciliation of current renderers establishes this inventory and the omission rules. **Hypothesis:** future native CAN observations can feed a bounded host exporter once native contracts and composition are accepted. **Unknown:** actual deployed values, electrical timing/capability, physical transport behavior, device qualification and final-candidate acceptance. No hardware observation follows from source inspection. Full committed-change CI, independent review and applicable transport/passive classification remain separate acceptance work; this document does not close #1005 or introduce alert rules.
+**Proven:** manual reconciliation of current renderers establishes this inventory and the omission rules. **Hypothesis:** a future bounded host exporter can add CAN frame, error and interface-state families; the composed CAN driver's numeric points are already exported as native points. **Unknown:** actual deployed values, electrical timing/capability, physical transport behavior, device qualification and final-candidate acceptance. No hardware observation follows from source inspection. Full committed-change CI, independent review and applicable transport/passive classification remain separate acceptance work; this document does not close #1005 or introduce alert rules.
 
 ## Complete composed route inventory
 
