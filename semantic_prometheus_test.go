@@ -1176,10 +1176,14 @@ func TestSemanticPrometheusSharedSymbolIsTheCurrentOne(t *testing.T) {
 // TestSemanticPrometheusSharedFactKeepsTheValueOfEachUnit: two publications
 // state the charge of one battery, one as a ratio and one as a percent. The unit
 // labels make the values two series, and both stay while both are current. A
-// statement that is stale has no value, and an open conflict withholds both.
+// statement that is stale has no value, and an open conflict withholds both. When
+// only one of two current statements has a comparable receipt time, its age stays
+// in either order, and a value of the same unit comes from that statement too.
 // Production mutations caught: the value of the other unit dropped with its
 // publication; a value taken over beside a conflict; a series written twice; a
-// value taken over that still counts as withheld.
+// value taken over that still counts as withheld; the only evidence age dropped
+// because the statement without one came first; that age put beside the value of
+// the other publication.
 func TestSemanticPrometheusSharedFactKeepsTheValueOfEachUnit(t *testing.T) {
 	const key = `dimension="pack",fact="storage.state.soc",pack="helianthus.pack.storage",resource="resource:pack.synthetic",resource_kind="resource.battery_pack"`
 	const state = `helianthus_semantic_fact_state{availability="available",dimension="pack",fact="storage.state.soc",freshness="fresh",pack="helianthus.pack.storage",promotion="promoted",qualification="qualified",quality="good",resource="resource:pack.synthetic",resource_kind="resource.battery_pack"} 1`
@@ -1204,6 +1208,10 @@ func TestSemanticPrometheusSharedFactKeepsTheValueOfEachUnit(t *testing.T) {
 	fresh := publication("snapshot:percent", semreg.FreshnessFresh, 0, percent, "unit.percent")
 	stale := publication("snapshot:stale", semreg.FreshnessStale, 0, percent, "unit.percent")
 	conflicted := publication("snapshot:conflicted", semreg.FreshnessFresh, 1, percent, "unit.percent")
+	unaged := publication("snapshot:unaged", semreg.FreshnessFresh, 0, half, "unit.ratio")
+	unaged.Snapshot.Facts[0].Candidates[0].Times.ReceivedAt.ClockID = "clock.monotonic"
+	unagedOther := publication("snapshot:unaged-other", semreg.FreshnessFresh, 0, semreg.Decimal{Coefficient: "25", Exponent10: -2}, "unit.ratio")
+	unagedOther.Snapshot.Facts[0].Candidates[0].Times.ReceivedAt.ClockID = "clock.monotonic"
 	for _, tc := range []struct {
 		name    string
 		domains []SemanticMetricsDomain
@@ -1212,6 +1220,8 @@ func TestSemanticPrometheusSharedFactKeepsTheValueOfEachUnit(t *testing.T) {
 		{"both current", []SemanticMetricsDomain{ratio, fresh}, []string{age, state, percentValue, ratioValue, noConflict, "helianthus_semantic_render_overflow 3"}},
 		{"a third repeats a unit", []SemanticMetricsDomain{ratio, fresh, repeated}, []string{age, state, percentValue, ratioValue, noConflict, "helianthus_semantic_render_overflow 7"}},
 		{"one stale", []SemanticMetricsDomain{ratio, stale}, []string{age, state, staleState, ratioValue, noConflict, "helianthus_semantic_render_overflow 2"}},
+		{"one without an age", []SemanticMetricsDomain{unaged, fresh}, []string{age, state, percentValue, ratioValue, noConflict, "helianthus_semantic_render_overflow 2"}},
+		{"one without an age and the same unit", []SemanticMetricsDomain{unagedOther, ratio}, []string{age, state, ratioValue, noConflict, "helianthus_semantic_render_overflow 3"}},
 		{"one conflicted", []SemanticMetricsDomain{ratio, conflicted}, []string{age, state, `helianthus_semantic_open_conflicts{` + key + `} 1`, "helianthus_semantic_render_overflow 4"}},
 	} {
 		for _, order := range []string{"forward", "reverse"} {

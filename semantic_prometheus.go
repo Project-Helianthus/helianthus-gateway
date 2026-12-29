@@ -162,6 +162,7 @@ type semanticFactRow struct {
 	identity   string
 	conflicted bool
 	current    bool
+	aged       bool
 	samples    []semanticFactSample
 }
 
@@ -176,6 +177,17 @@ func (r semanticFactRow) rank() int {
 		return 1
 	}
 	return 0
+}
+
+// before reports whether this row supplies the series that both rows have,
+// although the other one came first. Of two rows of one rank it does so only
+// when it alone has an evidence age, so that the age is not lost and still
+// belongs to the publication whose value it stands beside.
+func (r semanticFactRow) before(other semanticFactRow) bool {
+	if r.rank() != other.rank() {
+		return r.rank() > other.rank()
+	}
+	return r.aged && !other.aged
 }
 
 // addSeries adds the state samples of another row whose series this row does
@@ -203,8 +215,9 @@ func (r *semanticFactRow) addSeries(other semanticFactRow) int {
 // semanticFactSeries holds the rows of all facts in order. Two publications can
 // state the same fact of one shared resource. When a projection item selects the
 // fact, the series that both have come from one of them, the first of the highest
-// rank, so that the age of a statement that is not current never stands beside
-// the value of another publication. A state with other labels is a series of its
+// rank, or the first with an evidence age among those of that rank, so that the
+// age of a statement that is not current never stands beside the value of another
+// publication. A state with other labels is a series of its
 // own and stays, so it does not depend on the other publication. A value whose
 // unit label makes it another series stays only when both are current.
 // A fact without an item keeps the row of each publication, and only a repeated
@@ -223,6 +236,8 @@ func (s *semanticFactSeries) sample(name string, value float64, labels map[strin
 		s.open.identity, s.open.conflicted = semanticSeriesKey(name, labels), value != 0
 	case "helianthus_semantic_fact_state":
 		s.open.current = semanticStateCurrent(labels)
+	case "helianthus_semantic_evidence_age":
+		s.open.aged = true
 	}
 	s.open.samples = append(s.open.samples, semanticFactSample{name: name, value: value, labels: labels})
 	return true
@@ -248,7 +263,7 @@ func (s *semanticFactSeries) close() {
 		s.rows = append(s.rows, row)
 		return
 	}
-	if row.rank() > s.rows[at].rank() {
+	if row.before(s.rows[at]) {
 		s.rows[at], row = row, s.rows[at]
 	}
 	s.withheld += len(row.samples)
