@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
@@ -368,6 +369,77 @@ func TestScrapeStatesASharedFactFromOnePublication(t *testing.T) {
 			decideInstance(t, bindings, fresh, life.MethodStop, life.ObservedStopped)
 			check("fresh one stopped", age, state("degraded", "stale"), noConflict)
 		})
+	}
+}
+
+// Two publications state the operating state of one inverter, and one of them has
+// an open conflict. The target names the generating state alone, so the fact of
+// the conflicted one is selected only when a candidate states it. In both cases
+// the domains of the host cut render the conflict, in either order, and the
+// healthy publication has its own series again after the withdrawal.
+//
+// Production mutations caught: the conflict lost with a standby candidate that is
+// presented; the conflict lost with the withheld item. Each leaves the 0 of the
+// healthy publication on the scrape.
+func TestHostCutStatesTheConflictOfAnUnnamedOperatingState(t *testing.T) {
+	const fact, resource = semreg.DefinitionID("pv.status.operating"), "resource:inverter.shared"
+	now := time.Unix(101, 0)
+	publication := func(id semreg.SnapshotID, tokens ...string) metricPublication {
+		text := resource
+		key := semreg.FactKey{PackID: semreg.DefinitionID(hostPVPack.ID), PackVersion: semreg.SemanticVersion(hostPVPack.Version), FactID: fact,
+			Dimensions: []semreg.Dimension{{ID: "pv.dimension.inverter", Value: semreg.Value{Kind: semreg.ValueText, Text: &text}}}}
+		envelope := semreg.FactEnvelope{Key: key}
+		evaluation := semreg.EvaluationView{SnapshotID: id, EvaluationDigest: semreg.Digest("sha256:" + strings.Repeat("0", 64))}
+		var stated []semreg.CandidateID
+		for index, token := range tokens {
+			candidate := semreg.FactCandidate{CandidateID: semreg.CandidateID("candidate:" + token), Key: key,
+				Value:   &semreg.Value{Kind: semreg.ValueSymbol, Symbol: &semreg.Symbol{Namespace: fact, Token: token, Known: true}},
+				Quality: semreg.Quality{Qualification: semreg.QualificationQualified, Promotion: semreg.PromotionPromoted, Validity: semreg.ValidityGood},
+				Times:   semreg.Times{ReceivedAt: semreg.TimePoint{UnixNanoseconds: "100000000000", ClockID: "clock.utc"}}}
+			// The last candidate alone is fresh, so the policy selects it.
+			freshness := semreg.FreshnessStale
+			if index == len(tokens)-1 {
+				freshness = semreg.FreshnessFresh
+			}
+			envelope.Candidates, stated = append(envelope.Candidates, candidate), append(stated, candidate.CandidateID)
+			evaluation.Facts = append(evaluation.Facts, semreg.EvaluatedFact{CandidateID: candidate.CandidateID, Freshness: freshness, EffectiveAvailability: semreg.AvailabilityAvailable})
+		}
+		if len(tokens) > 1 {
+			envelope.Conflicts = []semreg.Conflict{{ConflictID: "conflict:operating", Kind: semreg.ConflictValue, Candidates: stated, State: semreg.ConflictOpen}}
+		}
+		return metricPublication{evaluation: evaluation, snapshot: semreg.Snapshot{SnapshotID: id, Facts: []semreg.FactEnvelope{envelope},
+			Resources: []semreg.Resource{{ResourceID: resource, Kind: "resource.inverter", State: semreg.ResourceCurrent, Revision: "1"}}}}
+	}
+	const key = `dimension="inverter",fact="pv.status.operating",pack="helianthus.pack.pv",resource="resource:inverter.shared",resource_kind="resource.inverter"`
+	const state = `helianthus_semantic_fact_state{availability="available",dimension="inverter",fact="pv.status.operating",freshness="fresh",pack="helianthus.pack.pv",promotion="promoted",qualification="qualified",quality="good",resource="resource:inverter.shared",resource_kind="resource.inverter"} 1`
+	const conflict = `helianthus_semantic_open_conflicts{` + key + `} 1`
+	alone := []string{`helianthus_semantic_evidence_age{` + key + `,unit="seconds"} 1`, state, `helianthus_semantic_open_conflicts{` + key + `} 0`}
+	healthy := publication("snapshot:healthy", "generating")
+	for _, tokens := range [][]string{{"generating", "standby"}, {"idle", "standby"}} {
+		conflicted := publication("snapshot:conflicted", tokens...)
+		for _, step := range []struct {
+			name      string
+			published []metricPublication
+			want      []string
+		}{
+			{"healthy first", []metricPublication{healthy, conflicted}, []string{state, conflict, "helianthus_semantic_render_overflow 1"}},
+			{"conflicted first", []metricPublication{conflicted, healthy}, []string{state, conflict, "helianthus_semantic_render_overflow 1"}},
+			{"conflicted withdrawn", []metricPublication{healthy}, alone},
+			{"healthy withdrawn", []metricPublication{conflicted}, []string{conflict}},
+		} {
+			t.Run(strings.Join(tokens, " and ")+"/"+step.name, func(t *testing.T) {
+				var got []string
+				for _, line := range strings.Split(ebusgateway.RenderSemanticPrometheus(hostSemanticDomains(gatewayHostCut{published: step.published}), now), "\n") {
+					if line != "" && !strings.HasPrefix(line, "#") && !strings.HasPrefix(line, "helianthus_semantic_projection_") {
+						got = append(got, line)
+					}
+				}
+				slices.Sort(got)
+				if !slices.Equal(got, step.want) {
+					t.Fatalf("samples:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(step.want, "\n"))
+				}
+			})
+		}
 	}
 }
 

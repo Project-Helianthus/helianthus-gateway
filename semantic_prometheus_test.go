@@ -1085,8 +1085,8 @@ func TestSemanticPrometheusFactsOnlyKeepsTheFactSeries(t *testing.T) {
 // mutations caught: the age of the stale one beside the value of the other; the
 // state series of the stale one dropped while the fresh one publishes; the first
 // publication kept whatever it states, which hides a fresh value; a value
-// exported beside an open conflict of another publication; a withheld sample
-// that is not counted.
+// exported beside an open conflict of another publication; a repeated series
+// that is not counted; a value that only the conflict withholds counted as one.
 func TestSemanticPrometheusSharedFactHasOnePublication(t *testing.T) {
 	const key = `dimension="pack",fact="storage.pack.voltage",pack="helianthus.pack.storage",resource="resource:pack.synthetic",resource_kind="resource.battery_pack"`
 	const head = `dimension="pack",fact="storage.pack.voltage",freshness="fresh",pack="helianthus.pack.storage",promotion="promoted",qualification="qualified",quality="good",resource="resource:pack.synthetic",resource_kind="resource.battery_pack"`
@@ -1120,13 +1120,13 @@ func TestSemanticPrometheusSharedFactHasOnePublication(t *testing.T) {
 			state,
 			staleState,
 			`helianthus_semantic_open_conflicts{` + key + `} 1`,
-			`helianthus_semantic_render_overflow 6`,
+			`helianthus_semantic_render_overflow 5`,
 		}},
 		{"conflicted", []SemanticMetricsDomain{conflicted}, []string{
 			`helianthus_semantic_evidence_age{` + key + `,unit="seconds"} 60`,
 			state,
 			`helianthus_semantic_open_conflicts{` + key + `} 1`,
-			`helianthus_semantic_render_overflow 4`,
+			`helianthus_semantic_render_overflow 3`,
 		}},
 	} {
 		for order, domains := range map[string][]SemanticMetricsDomain{"fresh first": append([]SemanticMetricsDomain{fresh}, tc.others...), "fresh last": append(slices.Clone(tc.others), fresh)} {
@@ -1183,7 +1183,8 @@ func TestSemanticPrometheusSharedSymbolIsTheCurrentOne(t *testing.T) {
 // publication; a value taken over beside a conflict; a series written twice; a
 // value taken over that still counts as withheld; the only evidence age dropped
 // because the statement without one came first; that age put beside the value of
-// the other publication.
+// the other publication; a value or an age that is absent because of a conflict
+// counted as a repeated series, in one order or in both.
 func TestSemanticPrometheusSharedFactKeepsTheValueOfEachUnit(t *testing.T) {
 	const key = `dimension="pack",fact="storage.state.soc",pack="helianthus.pack.storage",resource="resource:pack.synthetic",resource_kind="resource.battery_pack"`
 	const state = `helianthus_semantic_fact_state{availability="available",dimension="pack",fact="storage.state.soc",freshness="fresh",pack="helianthus.pack.storage",promotion="promoted",qualification="qualified",quality="good",resource="resource:pack.synthetic",resource_kind="resource.battery_pack"} 1`
@@ -1208,6 +1209,8 @@ func TestSemanticPrometheusSharedFactKeepsTheValueOfEachUnit(t *testing.T) {
 	fresh := publication("snapshot:percent", semreg.FreshnessFresh, 0, percent, "unit.percent")
 	stale := publication("snapshot:stale", semreg.FreshnessStale, 0, percent, "unit.percent")
 	conflicted := publication("snapshot:conflicted", semreg.FreshnessFresh, 1, percent, "unit.percent")
+	conflictedUnaged := publication("snapshot:conflicted-unaged", semreg.FreshnessFresh, 1, percent, "unit.percent")
+	conflictedUnaged.Snapshot.Facts[0].Candidates[0].Times.ReceivedAt.ClockID = "clock.monotonic"
 	unaged := publication("snapshot:unaged", semreg.FreshnessFresh, 0, half, "unit.ratio")
 	unaged.Snapshot.Facts[0].Candidates[0].Times.ReceivedAt.ClockID = "clock.monotonic"
 	unagedOther := publication("snapshot:unaged-other", semreg.FreshnessFresh, 0, semreg.Decimal{Coefficient: "25", Exponent10: -2}, "unit.ratio")
@@ -1222,7 +1225,9 @@ func TestSemanticPrometheusSharedFactKeepsTheValueOfEachUnit(t *testing.T) {
 		{"one stale", []SemanticMetricsDomain{ratio, stale}, []string{age, state, staleState, ratioValue, noConflict, "helianthus_semantic_render_overflow 2"}},
 		{"one without an age", []SemanticMetricsDomain{unaged, fresh}, []string{age, state, percentValue, ratioValue, noConflict, "helianthus_semantic_render_overflow 2"}},
 		{"one without an age and the same unit", []SemanticMetricsDomain{unagedOther, ratio}, []string{age, state, ratioValue, noConflict, "helianthus_semantic_render_overflow 3"}},
-		{"one conflicted", []SemanticMetricsDomain{ratio, conflicted}, []string{age, state, `helianthus_semantic_open_conflicts{` + key + `} 1`, "helianthus_semantic_render_overflow 4"}},
+		{"one conflicted", []SemanticMetricsDomain{ratio, conflicted}, []string{age, state, `helianthus_semantic_open_conflicts{` + key + `} 1`, "helianthus_semantic_render_overflow 3"}},
+		{"two of a unit and one conflicted", []SemanticMetricsDomain{ratio, repeated, conflicted}, []string{age, state, `helianthus_semantic_open_conflicts{` + key + `} 1`, "helianthus_semantic_render_overflow 6"}},
+		{"one conflicted without an age", []SemanticMetricsDomain{ratio, conflictedUnaged}, []string{state, `helianthus_semantic_open_conflicts{` + key + `} 1`, "helianthus_semantic_render_overflow 2"}},
 	} {
 		for _, order := range []string{"forward", "reverse"} {
 			t.Run(tc.name+"/"+order, func(t *testing.T) {
@@ -1323,12 +1328,99 @@ func TestSemanticPrometheusConflictStaysWithItsFact(t *testing.T) {
 	t.Run("same key", func(t *testing.T) {
 		beside := conflicted("1.1.0", voltage, dimension, pack, "source:second")
 		own := append(stated(voltage, pack, "10"), conflict(voltage, pack))
-		both := append(slices.Clone(own), "helianthus_semantic_render_overflow 4")
+		both := append(slices.Clone(own), "helianthus_semantic_render_overflow 3")
 		check(t, "healthy first", both, healthy, beside)
 		check(t, "conflicted first", both, beside, healthy)
 		check(t, "conflicted withdrawn", alone, healthy)
 		check(t, "healthy withdrawn", own, beside)
 	})
+}
+
+// TestSemanticPrometheusConflictNeedsNoRenderableCandidate: one publication has
+// an open conflict about the operating state of an inverter and presents a state
+// that the target does not name, or none. The conflict is a property of the fact
+// key, so it is on the scrape beside a healthy publication in either order and
+// alone, and it is gone after its publication is withdrawn. A state that the pack
+// declares is not invalid input; one that it does not declare still counts, and
+// neither has a state, age or value series. A key that the item does not own
+// states no conflict. Production mutations caught: the conflict dropped with the
+// candidate, which leaves the 0 of the healthy publication; a withheld item that
+// drops the conflict; a declared state counted, or an undeclared one not counted;
+// the conflict stated for the fact with the same labels in another pack version.
+func TestSemanticPrometheusConflictNeedsNoRenderableCandidate(t *testing.T) {
+	const item, fact, inverter, other = "projection.gateway.pv.inverter.operating_state", "pv.status.operating", "resource:inverter.synthetic", "resource:inverter.other"
+	labels := func(resource string) string {
+		return `dimension="inverter",fact="pv.status.operating",pack="helianthus.pack.pv",resource="` + resource + `",resource_kind="resource.inverter"`
+	}
+	conflict := func(resource string) string { return `helianthus_semantic_open_conflicts{` + labels(resource) + `} 1` }
+	overflow := func(count int) string { return "helianthus_semantic_render_overflow " + strconv.Itoa(count) }
+	const state = `helianthus_semantic_fact_state{availability="available",dimension="inverter",fact="pv.status.operating",freshness="fresh",pack="helianthus.pack.pv",promotion="promoted",qualification="qualified",quality="good",resource="resource:inverter.synthetic",resource_kind="resource.inverter"} 1`
+	alone := []string{`helianthus_semantic_evidence_age{` + labels(inverter) + `,unit="seconds"} 1`, state, `helianthus_semantic_open_conflicts{` + labels(inverter) + `} 0`}
+	publication := func(resource string, version semreg.SemanticVersion, tokens ...string) SemanticMetricsDomain {
+		domain := semanticMetricsFixture("pv", true, semreg.FreshnessFresh, semreg.AvailabilityAvailable, semreg.ValidityGood, 0)
+		semanticPVFixtureAs(&domain, item, fact, "pv.dimension.inverter", resource, "unit.watt")
+		domain.Snapshot.Resources[0].ResourceID = semreg.ResourceID(resource)
+		if len(tokens) > 1 {
+			// The second candidate states another quantity, which opens the conflict.
+			addSemanticSourceCandidate(&domain, "source:first", "source:second", "43", 91, semreg.FreshnessFresh)
+		}
+		envelope := &domain.Snapshot.Facts[0]
+		envelope.Key.PackVersion, domain.Projection.Dispositions[0].SourceKeys[0].PackVersion = version, version
+		for index, token := range tokens {
+			value := semanticSymbolQualifier(fact, token, true)
+			envelope.Candidates[index].Key.PackVersion, envelope.Candidates[index].Value = version, &value
+		}
+		return domain
+	}
+	conflicted := func(owner semreg.SourceID, resource string, version semreg.SemanticVersion, tokens ...string) SemanticMetricsDomain {
+		domain := publication(resource, version, tokens...)
+		domain.Owner = owner
+		return domain
+	}
+	// The generating candidate is stale, so the policy selects the other one.
+	selected := conflicted("", inverter, "1.0.0", "generating", "standby")
+	selected.Evaluation.Facts[0].Freshness = semreg.FreshnessStale
+	// No candidate states the generating state, so the item is withheld and
+	// names no source key.
+	withheld := conflicted("source:second", inverter, "1.0.0", "idle", "standby")
+	withheld.Projection.Dispositions[0].Outcome, withheld.Projection.Dispositions[0].SourceKeys = projection.ProjectionWithheld, nil
+	unevaluated := conflicted("source:second", inverter, "1.0.0", "standby", "generating")
+	unevaluated.Evaluation.Facts = unevaluated.Evaluation.Facts[:1]
+
+	healthy := publication(inverter, "1.0.0", "generating")
+	shared := []string{state, conflict(inverter)}
+	for _, tc := range []struct {
+		name      string
+		beside    SemanticMetricsDomain
+		own, both []string
+	}{
+		{"owned standby", conflicted("source:second", inverter, "1.0.0", "generating", "standby"), []string{conflict(inverter)}, append(slices.Clone(shared), overflow(1))},
+		{"selected standby", selected, []string{conflict(inverter)}, append(slices.Clone(shared), overflow(1))},
+		{"withheld item", withheld, []string{conflict(inverter)}, append(slices.Clone(shared), overflow(1))},
+		{"undeclared state", conflicted("source:second", inverter, "1.0.0", "generating", "asset:private"), []string{conflict(inverter), overflow(1)}, append(slices.Clone(shared), overflow(2))},
+		{"no evaluation", unevaluated, []string{conflict(inverter), overflow(1)}, append(slices.Clone(shared), overflow(2))},
+		{"another inverter", conflicted("source:second", other, "1.0.0", "generating", "standby"), []string{conflict(other)}, append(slices.Clone(alone), conflict(other))},
+		{"another pack version", conflicted("source:second", inverter, "2.0.0", "generating", "standby"), []string{overflow(1)}, append(slices.Clone(alone), overflow(1))},
+	} {
+		for _, step := range []struct {
+			name    string
+			domains []SemanticMetricsDomain
+			want    []string
+		}{
+			{"healthy first", []SemanticMetricsDomain{healthy, tc.beside}, tc.both},
+			{"conflicted first", []SemanticMetricsDomain{tc.beside, healthy}, tc.both},
+			{"conflicted withdrawn", []SemanticMetricsDomain{healthy}, alone},
+			{"healthy withdrawn", []SemanticMetricsDomain{tc.beside}, tc.own},
+		} {
+			t.Run(tc.name+"/"+step.name, func(t *testing.T) {
+				want := slices.Clone(step.want)
+				slices.Sort(want)
+				if got := semanticFactLines(step.domains); !slices.Equal(got, want) {
+					t.Fatalf("samples:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+				}
+			})
+		}
+	}
 }
 
 // TestSemanticPrometheusInvalidLossCountsForEachPublication: a loss kind outside

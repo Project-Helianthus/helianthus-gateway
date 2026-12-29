@@ -6,6 +6,7 @@ package ebusgateway
 import (
 	"encoding/json"
 	"math/big"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -64,7 +65,7 @@ func writeSemanticMetrics(w *prometheusWriter, domains []SemanticMetricsDomain, 
 		w.writeGaugeSample(name, value, labels)
 		return true
 	}
-	facts := semanticFactSeries{index: make(map[string]int)}
+	facts := semanticFactSeries{index: make(map[string]int), stated: make(map[string]int)}
 	for _, d := range domains {
 		if !d.Available {
 			if !d.FactsOnly {
@@ -114,11 +115,12 @@ func writeSemanticMetrics(w *prometheusWriter, domains []SemanticMetricsDomain, 
 					overflow++
 				}
 			}
+			schema, schemaOK := semanticFactSchemaFor(d.Name, string(disposition.ItemID))
+			sourceKeys := disposition.SourceKeys
 			if disposition.Outcome != projection.ProjectionExact && disposition.Outcome != projection.ProjectionTransformed {
-				continue
+				sourceKeys = nil
 			}
-			_, schemaOK := semanticFactSchemaFor(d.Name, string(disposition.ItemID))
-			for _, key := range disposition.SourceKeys {
+			for _, key := range sourceKeys {
 				if schemaOK {
 					if canon, ok := semanticFactKey(key); ok {
 						covered[canon] = struct{}{}
@@ -128,6 +130,9 @@ func writeSemanticMetrics(w *prometheusWriter, domains []SemanticMetricsDomain, 
 					overflow++
 				}
 				facts.close()
+			}
+			if schemaOK {
+				renderWithheldConflicts(&facts, d.Name, schema, d.Snapshot, resources, covered)
 			}
 		}
 		overflow += renderUncoveredFacts(&facts, d.Snapshot, evaluated, resources, d.Owner, covered, !reportOK, now)
@@ -197,24 +202,21 @@ func (r semanticFactRow) before(other semanticFactRow) bool {
 
 // addSeries adds the state samples of another row whose series this row does
 // not have and, while both rows are current and without a conflict, its value
-// samples of that kind. It returns the number of samples added.
-func (r *semanticFactRow) addSeries(other semanticFactRow) int {
+// samples of that kind.
+func (r *semanticFactRow) addSeries(other semanticFactRow) {
 	values := !r.conflicted && r.current && other.current
 	have := make(map[string]struct{})
 	for _, sample := range r.samples {
 		have[semanticSeriesKey(sample.name, sample.labels)] = struct{}{}
 	}
-	added := 0
 	for _, sample := range other.samples {
 		if sample.name != "helianthus_semantic_fact_state" && (sample.name != "helianthus_semantic_fact_value" || !values) {
 			continue
 		}
 		if _, ok := have[semanticSeriesKey(sample.name, sample.labels)]; !ok {
 			r.samples = append(r.samples, sample)
-			added++
 		}
 	}
-	return added
 }
 
 // semanticFactSeries holds the rows of all facts in order. Two publications can
@@ -230,10 +232,14 @@ func (r *semanticFactRow) addSeries(other semanticFactRow) int {
 // resource or another fact.
 // A fact without an item keeps the row of each publication, and only a repeated
 // series is withheld.
+// stated counts the publications of each series of a selected fact. Only the
+// repetitions of an exported series count as withheld: a value or an age that is
+// absent because another publication supplies the fact repeats no series.
 type semanticFactSeries struct {
 	open     semanticFactRow
 	rows     []semanticFactRow
 	index    map[string]int
+	stated   map[string]int
 	withheld int
 }
 
@@ -257,13 +263,15 @@ func semanticStateCurrent(labels map[string]string) bool {
 	return labels["qualification"] == string(semreg.QualificationQualified) && labels["promotion"] == string(semreg.PromotionPromoted) && labels["quality"] == string(semreg.ValidityGood) && labels["availability"] == string(semreg.AvailabilityAvailable) && labels["freshness"] == string(semreg.FreshnessFresh)
 }
 
-// close ends the open row and keeps one row for its identity. The samples of
-// the other row that are not taken over count as withheld.
+// close ends the open row and keeps one row for its identity.
 func (s *semanticFactSeries) close() {
 	row := s.open
 	s.open = semanticFactRow{}
 	if len(row.samples) == 0 {
 		return
+	}
+	for _, sample := range row.samples {
+		s.stated[semanticSeriesKey(sample.name, sample.labels)]++
 	}
 	at, found := s.index[row.identity]
 	if !found {
@@ -274,8 +282,7 @@ func (s *semanticFactSeries) close() {
 	if row.before(s.rows[at]) {
 		s.rows[at], row = row, s.rows[at]
 	}
-	s.withheld += len(row.samples)
-	s.withheld -= s.rows[at].addSeries(row)
+	s.rows[at].addSeries(row)
 }
 
 // closeUnselected ends the open row of a fact without a projection item.
@@ -286,9 +293,14 @@ func (s *semanticFactSeries) closeUnselected() {
 	s.open = semanticFactRow{}
 }
 
+// write writes all rows and then counts the repetitions of the series that it
+// wrote, so that the count does not depend on the order of the publications.
 func (s *semanticFactSeries) write(put func(string, float64, map[string]string) bool) {
 	for _, row := range s.rows {
 		for _, sample := range row.samples {
+			if stated := s.stated[semanticSeriesKey(sample.name, sample.labels)]; stated > 1 {
+				s.withheld += stated - 1
+			}
 			put(sample.name, sample.value, sample.labels)
 		}
 	}
@@ -458,36 +470,30 @@ func renderSemanticFact(emit func(string, float64, map[string]string) bool, doma
 	if !found {
 		return invalidCandidate
 	}
-	candidate, presented, invalid := semanticPresented(envelope, evaluated, owner)
-	if invalid {
+	// The labels carry neither the pack version nor the qualifier identifier, so
+	// a key that the item does not own would state the conflict of another fact.
+	subject, dimensionsOK := semanticSubject(domain, item, key, resources)
+	if !dimensionsOK || !schema.owns(key, resources) {
 		return true
 	}
-	if !presented {
+	candidate, presented, invalid := semanticPresented(envelope, evaluated, owner)
+	if !invalid && !presented {
 		// Several candidates and none selected: only the conflict state is
-		// observable; no candidate's state, age or value stands for the key. The
-		// labels carry neither the pack version nor the qualifier identifier, so
-		// a key that the item does not own would state the conflict of another
-		// fact.
-		subject, dimensionsOK := semanticSubject(domain, item, key, resources)
-		if !dimensionsOK || !schema.owns(key, resources) {
-			return true
-		}
+		// observable; no candidate's state, age or value stands for the key.
 		emit("helianthus_semantic_open_conflicts", float64(len(envelope.Conflicts)), semanticFactLabels(key, subject))
 		return false
 	}
-	e, ok := evaluated[candidate.CandidateID]
-	if !ok {
-		return true
-	}
-	if !validSemanticState(candidate.Quality.Qualification, candidate.Quality.Promotion, candidate.Quality.Validity, e.EffectiveAvailability, e.Freshness) {
-		return true
-	}
-	if !schema.matches(key, candidate.Value, resources) {
-		return true
-	}
-	subject, dimensionsOK := semanticSubject(domain, item, key, resources)
-	if !dimensionsOK {
-		return true
+	e, evaluationOK := evaluated[candidate.CandidateID]
+	stateOK := !invalid && evaluationOK && validSemanticState(candidate.Quality.Qualification, candidate.Quality.Promotion, candidate.Quality.Validity, e.EffectiveAvailability, e.Freshness)
+	if !stateOK || !schema.matches(key, candidate.Value, resources) {
+		if len(envelope.Conflicts) == 0 {
+			return true
+		}
+		// A conflict is about the key, so it stands although the presented
+		// candidate has no series. A symbol that the pack declares and the target
+		// does not name is not invalid input.
+		emit("helianthus_semantic_open_conflicts", float64(len(envelope.Conflicts)), semanticFactLabels(key, subject))
+		return !stateOK || !semanticDeclaredSymbol(key, candidate.Value)
 	}
 	labels := semanticFactLabels(key, subject, "qualification", string(candidate.Quality.Qualification), "promotion", string(candidate.Quality.Promotion), "quality", string(candidate.Quality.Validity), "availability", string(e.EffectiveAvailability), "freshness", string(e.Freshness))
 	emit("helianthus_semantic_fact_state", 1, labels)
@@ -505,6 +511,35 @@ func renderSemanticFact(emit func(string, float64, map[string]string) bool, doma
 		emit("helianthus_semantic_fact_value", value, semanticFactLabels(key, subject, "unit", unit))
 	}
 	return false
+}
+
+// renderWithheldConflicts states the open conflicts of the facts that the item
+// owns and its disposition does not select, for example an operating state that
+// the target does not name. Nothing else of such a fact is exported.
+func renderWithheldConflicts(facts *semanticFactSeries, domain string, schema semanticFactSchema, snapshot semreg.Snapshot, resources map[semreg.ResourceID]semreg.Resource, covered map[string]struct{}) {
+	for _, envelope := range snapshot.Facts {
+		if len(envelope.Conflicts) == 0 || !schema.owns(envelope.Key, resources) {
+			continue
+		}
+		canon, keyOK := semanticFactKey(envelope.Key)
+		subject, dimensionsOK := semanticSubject(domain, schema.item, envelope.Key, resources)
+		if _, selected := covered[canon]; !keyOK || !dimensionsOK || selected {
+			continue
+		}
+		covered[canon] = struct{}{}
+		facts.sample("helianthus_semantic_open_conflicts", float64(len(envelope.Conflicts)), semanticFactLabels(envelope.Key, subject))
+		facts.close()
+	}
+}
+
+// semanticDeclaredSymbol reports whether the value is a symbol of the vocabulary
+// that the pack declares for the fact.
+func semanticDeclaredSymbol(key semreg.FactKey, value *semreg.Value) bool {
+	if value == nil || value.Kind != semreg.ValueSymbol || value.Symbol == nil || !value.Symbol.Known || value.Symbol.Namespace != key.FactID {
+		return false
+	}
+	field, ok := semanticPrometheusMetadata().Field(semreg.DefinitionRef{Pack: semreg.PackRef{ID: key.PackID, Version: key.PackVersion}, ID: key.FactID, Version: key.PackVersion})
+	return ok && slices.Contains(field.Symbols, value.Symbol.Token)
 }
 
 func validSemanticState(q semreg.Qualification, p semreg.Promotion, v semreg.Validity, a semreg.Availability, f semreg.Freshness) bool {
