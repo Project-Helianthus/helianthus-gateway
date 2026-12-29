@@ -2,12 +2,10 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log"
 	"slices"
-	"unicode/utf8"
 
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
@@ -118,11 +116,18 @@ type driverPageDescriber interface {
 	PortalContribution(driver.InstanceKey) ([]byte, error)
 }
 
-// driverPage is the Portal page of one hosted instance. owner is nil while
-// nothing is published; epoch and generation name the instance generation that
-// was last handled. rank is the place of the instance in the configuration, in
-// which the instances of the options come before the declared ones.
-// contributor, when set, replaces the contributor the driver names.
+// driverPage is the Portal page of one hosted instance. owner is the generation
+// installed by this page, or nil once withdrawn. accepted reports that the
+// generation has an admitted manifest. An installed quarantine also has an
+// owner so the host can withdraw it. epoch and
+// generation name the instance generation that was last handled. rank is the
+// place of the instance in the configuration, in which the instances of the
+// options come before the declared ones.
+// contributor, when set, replaces the contributor the driver names. identities,
+// when set, assigns it at every publication. described is the contributor of the
+// last admissible description, digest the digest of that description, and
+// current the description as published. generated is the last name the host
+// generated for the page, and unnamed marks a page for which no name was free.
 type driverPage struct {
 	describer driverPageDescriber
 	kind      driver.DriverKind
@@ -130,12 +135,33 @@ type driverPage struct {
 	rank      int
 	lens      string
 	// option marks an instance of the options.
-	option bool
-	// contributor is set where an instance of another driver has the same key.
+	option      bool
 	contributor string
-	owner       *contributionv1.DriverGeneration
-	epoch       life.SourceEpoch
-	generation  life.DriverGeneration
+	identities  *driverPageIdentities
+	described   string
+	digest      string
+	current     contributionv1.Manifest
+	generated   string
+	unnamed     bool
+	// names holds the last publication of every manifest.
+	names map[describedManifest]namedManifest
+	// used holds every contributor under which the page was published.
+	used       map[string]bool
+	owner      *contributionv1.DriverGeneration
+	accepted   bool
+	epoch      life.SourceEpoch
+	generation life.DriverGeneration
+}
+
+// describedManifest is a manifest as its driver names it.
+type describedManifest struct{ contributor, id, version string }
+
+// namedManifest is the contributor of a published manifest and the digest of
+// the manifest as its driver describes it.
+type namedManifest struct{ contributor, digest string }
+
+func describedManifestOf(manifest contributionv1.Manifest) describedManifest {
+	return describedManifest{manifest.Contributor.DriverID, manifest.ManifestID, manifest.ManifestVersion}
 }
 
 // followDriverPages publishes the page description of every running instance
@@ -156,33 +182,6 @@ func (opened *gatewayHost) followDriverPages(ctx context.Context, contributions 
 			}
 		}
 	}
-	// The description names its instance key as the contributor, and the
-	// registry holds one generation per contributor. The drivers choose their
-	// keys apart from each other, so a later instance of a used key contributes
-	// under its whole reference, or under the digest of that reference where it
-	// exceeds the length of a contributor identifier. Every instance key is
-	// taken before the first such name is chosen: a name that another instance
-	// holds as its key is replaced by its digest.
-	taken := map[string]bool{}
-	for _, page := range pages {
-		taken[string(page.key)] = true
-	}
-	keys := map[driver.InstanceKey]bool{}
-	for _, ref := range opened.configured {
-		if page := pages[ref.ID()]; page != nil {
-			if keys[page.key] {
-				page.contributor = string(ref.ID())
-				if utf8.RuneCountInString(page.contributor) > 128 {
-					page.contributor = string(declaredHostStatusID(ref))
-				}
-				for taken[page.contributor] {
-					page.contributor = fmt.Sprintf("host.instance.%x", sha256.Sum256([]byte(page.contributor)))
-				}
-				taken[page.contributor] = true
-			}
-			keys[page.key] = true
-		}
-	}
 	if len(pages) == 0 {
 		close(done)
 		return done
@@ -195,10 +194,8 @@ func (opened *gatewayHost) followDriverPages(ctx context.Context, contributions 
 	published := map[string]uint64{}
 	withdraw := func(page *driverPage) {
 		if page.owner != nil {
-			if surface.Withdraw(*page.owner) {
-				contributions.forgetDriverPage(page.owner.DriverID)
-			}
-			page.owner = nil
+			surface.Withdraw(*page.owner)
+			page.owner, page.accepted = nil, false
 		}
 	}
 	go func() {
@@ -208,6 +205,10 @@ func (opened *gatewayHost) followDriverPages(ctx context.Context, contributions 
 				withdraw(page)
 			}
 		}()
+		identities := newDriverPageIdentities(pages, contributions.index)
+		for _, page := range pages {
+			page.identities = identities
+		}
 		for {
 			catalog, changed := opened.site.WatchLifecycleCatalog()
 			for _, status := range catalog.Drivers {
@@ -225,12 +226,25 @@ func (opened *gatewayHost) followDriverPages(ctx context.Context, contributions 
 				}
 				withdraw(page)
 				page.epoch, page.generation = status.Epoch, status.Generation
-				owner, err := publishDriverPage(surface, page, published)
+				_, err := publishDriverPage(surface, page, published)
+				page.accepted = err == nil
 				if err != nil {
 					log.Printf("portal page not published driver=%s: %v", status.InstanceID, err)
-					continue
+					identities.refused(page)
 				}
-				page.owner = &owner
+				// A published page that inherits a name moves to it.
+				for _, next := range identities.moved() {
+					withdraw(next)
+					next.contributor = next.described
+					_, err := next.publish(surface, next.current, published)
+					next.accepted = err == nil
+					if err != nil {
+						log.Printf("portal page not published driver=%s: %v", next.ref().ID(), err)
+					}
+				}
+			}
+			if identities.retry() {
+				continue
 			}
 			select {
 			case <-ctx.Done():
@@ -250,30 +264,57 @@ func (opened *gatewayHost) optionInstance(ref life.Ref) bool {
 // publishDriverPage publishes the description of one running instance with the
 // generation of that instance.
 func publishDriverPage(surface gatewayPortalSurface, page *driverPage, published map[string]uint64) (contributionv1.DriverGeneration, error) {
-	document, err := page.describer.PortalContribution(page.key)
+	page.unnamed = false
+	manifest, err := page.manifest()
 	if err != nil {
 		return contributionv1.DriverGeneration{}, err
 	}
-	manifest, err := contributionv1.Decode(document)
-	if err != nil {
-		return contributionv1.DriverGeneration{}, err
-	}
-	if page.contributor != "" {
-		manifest.Contributor.DriverID = page.contributor
-	}
-	if page.lens != "" {
-		for i := range manifest.Views {
-			if view := &manifest.Views[i]; view.Slot == "lens" && view.Lens == "" {
-				view.Lens = page.lens
-			}
+	if page.identities != nil {
+		// A description that is refused takes no contributor.
+		digest, err := contributionv1.CanonicalDigest(manifest, surface.contributions.index)
+		if err != nil {
+			return contributionv1.DriverGeneration{}, err
 		}
+		page.described, page.digest = manifest.Contributor.DriverID, digest
+		// One version of a manifest stays under one contributor, whatever its
+		// size, so the registry finds a changed content. Unchanged content moves
+		// to the described name once that has passed to the page.
+		before, kept := page.names[describedManifestOf(manifest)]
+		if kept && (before.digest != digest || !page.identities.available(page.described, page)) {
+			page.contributor = before.contributor
+		} else {
+			page.contributor = page.identities.contributor(page, page.described, contributorRoom(manifest))
+		}
+		page.identities.changed(page)
+	}
+	return page.publish(surface, manifest, published)
+}
+
+// publish offers a description under the contributor of the page and returns
+// the offered generation. Only an installed generation belongs to the page.
+func (p *driverPage) publish(surface gatewayPortalSurface, described contributionv1.Manifest, published map[string]uint64) (contributionv1.DriverGeneration, error) {
+	manifest := described
+	if p.contributor != "" {
+		manifest.Contributor.DriverID = p.contributor
 	}
 	id := manifest.Contributor.DriverID
-	owner := contributionv1.DriverGeneration{DriverID: id, Generation: max(published[id]+1, uint64(page.generation))}
+	owner := contributionv1.DriverGeneration{DriverID: id, Generation: max(published[id]+1, uint64(p.generation))}
 	published[id] = owner.Generation
-	// A catalog read that sees the manifest also sees its instance.
-	surface.contributions.rememberDriverPage(id, driverPageInstance{ref: life.Ref{Driver: page.kind, Instance: page.key}, rank: page.rank, option: page.option, epoch: semreg.SourceEpochID(page.epoch)})
-	return owner, surface.Publish(owner, []contributionv1.Manifest{manifest})
+	instance := driverPageInstance{ref: p.ref(), rank: p.rank, option: p.option, epoch: semreg.SourceEpochID(p.epoch), generation: p.generation}
+	installed, err := surface.contributions.replaceGeneration(owner, []contributionv1.Manifest{manifest}, &instance)
+	if installed {
+		p.owner = &owner
+	} else if err == nil {
+		err = errors.New("descriptor generation is already published")
+	}
+	if err != nil {
+		return owner, err
+	}
+	if p.names == nil {
+		p.names, p.used = map[describedManifest]namedManifest{}, map[string]bool{}
+	}
+	p.names[describedManifestOf(described)], p.used[id], p.current = namedManifest{id, p.digest}, true, described
+	return owner, nil
 }
 
 // gatewaySetupSurface calls a native procedure on an instance or transport

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -620,11 +621,25 @@ func TestNeverStartedHeatingSurvivesInterruption(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			view, err := opened.site.SetDesired(ctx, heatingRef, method, status.DesiredRevision)
-			if err != nil {
-				t.Fatal(err)
+			ticker := time.NewTicker(time.Millisecond)
+			defer ticker.Stop()
+			for {
+				view, err := opened.site.SetDesired(ctx, heatingRef, method, status.DesiredRevision)
+				if err == nil {
+					return view
+				}
+				// BACKOFF is published before the START's work slot is pruned.
+				var refusal *life.Refusal
+				if !errors.As(err, &refusal) || refusal.Code != life.RefusalTransitionBusy ||
+					refusal.Row != 8 || refusal.Reason != "terminal work slot is being pruned" {
+					t.Fatalf("%s: %v", method, err)
+				}
+				select {
+				case <-ctx.Done():
+					t.Fatalf("%s: %v (last refusal: %v)", method, ctx.Err(), err)
+				case <-ticker.C:
+				}
 			}
-			return view
 		}
 		if got := decide(life.MethodStart).DesiredState; got != life.DesiredRunning {
 			t.Fatalf("accepted START desired = %s, want RUNNING", got)

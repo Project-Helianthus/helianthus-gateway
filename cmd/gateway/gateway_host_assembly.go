@@ -68,6 +68,13 @@ type gatewayHost struct {
 // counts of its running instances in the metrics text format.
 type transportMetricsSource interface{ TransportMetrics() string }
 
+// startupRequirementSource is a driver factory that states the time one start
+// attempt of a configured instance needs, given an allowance for publication and
+// cleanup.
+type startupRequirementSource interface {
+	StartupRequirement(driver.Config, time.Duration) (time.Duration, error)
+}
+
 type declaredInstanceSnapshots struct {
 	refs     map[runtimecontrol.DriverID]life.Ref
 	assets   instanceAssets
@@ -170,7 +177,7 @@ func hostInstancesFromDescriptors(descriptors []runtimecontrol.Descriptor) []gat
 // once inside the start, at the request rhythm that device needs, and the
 // slowest supported rhythm takes about five minutes for each unit behind one
 // endpoint. The host default of 30 seconds ends such a start as failed.
-const gatewayStartupBudget = 30 * time.Minute
+var gatewayStartupBudget = 30 * time.Minute
 
 // hostRetainedObservations is the largest retained reservation the semantic
 // kernel contract admits for one asset, so the gateway adds no limit of its own.
@@ -193,6 +200,32 @@ func gatewayHostConfig(statePath string, instances []gatewayHostInstance) host.C
 		})
 	}
 	return cfg
+}
+
+// applyStartupRequirements raises the host's startup budget to the longest
+// requirement a factory states for an enabled instance. Without a requirement
+// the host keeps its default. A configuration its factory rejects is left to
+// that factory's plan, which refuses the instance.
+func applyStartupRequirements(cfg *host.Config, factories []driver.Factory) {
+	for _, instance := range cfg.Instances {
+		if !instance.Enabled {
+			continue
+		}
+		for _, factory := range factories {
+			source, ok := factory.(startupRequirementSource)
+			if !ok || !slices.Contains(factory.Descriptor().Kinds, instance.Kind) {
+				continue
+			}
+			required, err := source.StartupRequirement(driver.Config{
+				Instance: string(instance.Instance), Enabled: true,
+				Transport: append(json.RawMessage(nil), instance.Transport...),
+				Options:   append(json.RawMessage(nil), instance.Options...),
+			}, life.DefaultOperationBudget)
+			if err == nil {
+				cfg.StartupBudget = max(cfg.StartupBudget, required)
+			}
+		}
+	}
 }
 
 // gatewayTrustedHost holds the host-local declarations read when the Portal
@@ -509,6 +542,7 @@ func openGatewayHostWithRestore(ctx context.Context, statePath string, instances
 	cfg := gatewayHostConfig(statePath, instances)
 	cfg.RestoreBeforeStart = restore
 	cfg.HostPublicationGrants = grants
+	applyStartupRequirements(&cfg, factories)
 	if err := gatewayTrustedHostConfig(&cfg); err != nil {
 		return nil, err
 	}

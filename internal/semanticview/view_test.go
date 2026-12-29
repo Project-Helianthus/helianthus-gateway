@@ -15,6 +15,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/projection"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -179,6 +180,15 @@ func m08Registry(t *testing.T) *semreg.PackMetadataRegistry {
 
 func m08Seal(t *testing.T, snapshot *semreg.Snapshot) {
 	t.Helper()
+	snapshot.SnapshotID = m08SnapshotID(t, *snapshot)
+	if err := snapshot.Validate(); err != nil {
+		t.Fatalf("expanded projection snapshot: %v", err)
+	}
+}
+
+// m08SnapshotID is the identity of the snapshot's content, valid or not.
+func m08SnapshotID(t *testing.T, snapshot semreg.Snapshot) semreg.SnapshotID {
+	t.Helper()
 	raw, err := json.Marshal(snapshot)
 	if err != nil {
 		t.Fatal(err)
@@ -192,11 +202,7 @@ func m08Seal(t *testing.T, snapshot *semreg.Snapshot) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	digest := sha256.Sum256(raw)
-	snapshot.SnapshotID = semreg.SnapshotID(fmt.Sprintf("sha256:%x", digest))
-	if err := snapshot.Validate(); err != nil {
-		t.Fatalf("expanded projection snapshot: %v", err)
-	}
+	return semreg.SnapshotID(fmt.Sprintf("sha256:%x", sha256.Sum256(raw)))
 }
 
 func m08Input(t *testing.T) Input {
@@ -334,6 +340,134 @@ func TestM08Detached(t *testing.T) {
 	}
 	if a.Assets[0].Snapshot.Facts[0].Candidates[0].Value.Quantity.Number.Coefficient != "88" {
 		t.Fatal("snapshot aliases its candidate")
+	}
+}
+
+// m08Mutations is every mutation of one member of a record: each member that
+// the fixture holds is cleared, and each text also gets a byte that is not
+// UTF-8. The elements of a list are represented by the first.
+func m08Mutations(record reflect.Type, path string, at func(reflect.Value) reflect.Value, sample reflect.Value) map[string]func(reflect.Value) {
+	out := map[string]func(reflect.Value){}
+	add := func(name string, value func(reflect.Value) reflect.Value) {
+		out[path+name] = func(root reflect.Value) { target := at(root); target.Set(value(target)) }
+	}
+	merge := func(next map[string]func(reflect.Value)) {
+		for name, mutation := range next {
+			out[name] = mutation
+		}
+	}
+	if path != "" {
+		add("=zero", func(v reflect.Value) reflect.Value { return reflect.Zero(v.Type()) })
+	}
+	switch sample.Kind() {
+	case reflect.String:
+		add("=bytes", func(v reflect.Value) reflect.Value {
+			return reflect.ValueOf(v.String() + "\xff").Convert(v.Type())
+		})
+	case reflect.Pointer:
+		if !sample.IsNil() {
+			merge(m08Mutations(record.Elem(), path, func(root reflect.Value) reflect.Value { return at(root).Elem() }, sample.Elem()))
+		}
+	case reflect.Slice:
+		add("=empty", func(v reflect.Value) reflect.Value { return reflect.MakeSlice(v.Type(), 0, 0) })
+		if sample.Len() != 0 {
+			merge(m08Mutations(record.Elem(), path+"[0]", func(root reflect.Value) reflect.Value { return at(root).Index(0) }, sample.Index(0)))
+		}
+	case reflect.Struct:
+		for i := range record.NumField() {
+			if field := record.Field(i); field.IsExported() {
+				merge(m08Mutations(field.Type, path+"."+field.Name, func(root reflect.Value) reflect.Value { return at(root).Field(i) }, sample.Field(i)))
+			}
+		}
+	}
+	return out
+}
+
+// The view copies a snapshot once and lets the kernel evaluation validate it.
+// It refuses every snapshot that the strict canonical round trip refuses, with
+// the same error, and serves the same content for every other one.
+func TestBuildRefusesWhatTheStrictRoundTripRefuses(t *testing.T) {
+	base := *lensInput(t, lensFamilies()["storage"], "one").Snapshot
+	fixture := m08JSON(t, base)
+	identity := func(v reflect.Value) reflect.Value { return v }
+	metadata, original := m08Registry(t), m08Evaluate(t, base)
+	refused, served := 0, 0
+	for name, mutate := range m08Mutations(reflect.TypeOf(base), "", identity, reflect.ValueOf(base)) {
+		var snapshot semreg.Snapshot
+		if err := json.Unmarshal(fixture, &snapshot); err != nil {
+			t.Fatal(err)
+		}
+		mutate(reflect.ValueOf(&snapshot).Elem())
+		if !strings.HasPrefix(name, ".SnapshotID") {
+			// The digest must not be the only reason of a refusal.
+			snapshot.SnapshotID = m08SnapshotID(t, snapshot)
+		}
+		strict, strictErr := clone(snapshot)
+		evaluation := original
+		if strictErr == nil {
+			evaluation = m08Evaluate(t, snapshot)
+		}
+		view, err := Build(metadata, []Input{{AssetID: base.AssetID, Snapshot: &snapshot, Evaluation: &evaluation}})
+		if strictErr != nil {
+			refused++
+			if semreg.ErrorIdentifier(err) != semreg.InvalidValue || len(view.Assets) != 0 {
+				t.Errorf("%s: the strict round trip refuses it (%v), the view answers %v", name, strictErr, err)
+			}
+			continue
+		}
+		served++
+		if err != nil {
+			t.Errorf("%s: refused: %v", name, err)
+		} else if !bytes.Equal(m08JSON(t, strict), m08JSON(t, view.Assets[0].Snapshot)) {
+			t.Errorf("%s: the served snapshot differs from the strict round trip", name)
+		}
+	}
+	if refused == 0 || served == 0 {
+		t.Fatalf("%d refused, %d served", refused, served)
+	}
+	t.Logf("%d refused, %d served", refused, served)
+}
+
+// m08Memory records every pointer target and list of a record.
+func m08Memory(v reflect.Value, path string, out map[uintptr]string) {
+	switch v.Kind() {
+	case reflect.Pointer:
+		if !v.IsNil() {
+			out[v.Pointer()] = path
+			m08Memory(v.Elem(), path, out)
+		}
+	case reflect.Slice:
+		if v.Len() != 0 {
+			out[v.Pointer()] = path
+		}
+		for i := range v.Len() {
+			m08Memory(v.Index(i), path, out)
+		}
+	case reflect.Struct:
+		for i := range v.NumField() {
+			m08Memory(v.Field(i), path+"."+v.Type().Field(i).Name, out)
+		}
+	}
+}
+
+// A served snapshot shares no memory with the capture or with another read.
+func TestBuildSharesNoSnapshotMemory(t *testing.T) {
+	in := lensInput(t, lensFamilies()["storage"], "one")
+	first, second := m08Build(t, in), m08Build(t, in)
+	memory := func(s *semreg.Snapshot) map[uintptr]string {
+		out := map[uintptr]string{}
+		m08Memory(reflect.ValueOf(s), "snapshot", out)
+		return out
+	}
+	captured, other := memory(in.Snapshot), memory(second.Assets[0].Snapshot)
+	served := memory(first.Assets[0].Snapshot)
+	if len(served) < 10 {
+		t.Fatalf("only %d references in the fixture", len(served))
+	}
+	for address, path := range served {
+		if captured[address] != "" || other[address] != "" {
+			t.Errorf("%s is shared", path)
+		}
 	}
 }
 

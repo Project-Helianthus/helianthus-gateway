@@ -6,9 +6,9 @@ require (
 	github.com/Project-Helianthus/helianthus-canbusreg v0.0.0-20261226120737-d0cac5cbecd5
 	github.com/Project-Helianthus/helianthus-ebusgo v0.5.1-0.20261223082205-941d434a808e
 	github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261227023545-380c5d1019c4
-	github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261223124625-5899713c61af
+	github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261228040517-d6fcb086f1b0
 	github.com/Project-Helianthus/helianthus-matterreg v0.0.0-20261223131402-26a39dbaba28
-	github.com/Project-Helianthus/helianthus-modbusreg v0.6.8-0.20261227140255-2a953f6dc238
+	github.com/Project-Helianthus/helianthus-modbusreg v0.6.8-0.20261228021943-fa05f68cc2f0
 	github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261229022655-924d52b2d58a
 	github.com/gorilla/websocket v1.5.3
 	github.com/grandcat/zeroconf v1.0.0
@@ -25,7 +25,7 @@ require (
 	filippo.io/nistec v0.0.4 // indirect
 	github.com/Project-Helianthus/helianthus-canbus v0.0.0-20261125185731-7e636d3b3361 // indirect
 	github.com/Project-Helianthus/helianthus-eebus-go v0.7.1-helianthus.21.0.20261203081530-53f7a0275cd4 // indirect
-	github.com/Project-Helianthus/helianthus-modbus v0.3.1-0.20261223044838-d239c67095ad // indirect
+	github.com/Project-Helianthus/helianthus-modbus v0.3.1-0.20261227075924-805e402e631c // indirect
 	github.com/Project-Helianthus/helianthus-ship-go v0.6.1-helianthus.19.0.20261207170400-182d1b2644c1 // indirect
 	github.com/Project-Helianthus/helianthus-spine-go v0.7.1-helianthus.9.0.20261207140335-0aa4fbdcfae2 // indirect
 	github.com/ahmetb/go-linq/v3 v3.2.0 // indirect
