@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -10,9 +11,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Project-Helianthus/helianthus-ebusreg/registry"
@@ -20,7 +24,10 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticoperations"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
+	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/operation"
 )
 
 type m06Runtime struct {
@@ -578,4 +585,240 @@ func TestManagedSidecarRegistersFieldbusContractNames(t *testing.T) {
 	if len(refused) != 0 || len(instances) != 3 {
 		t.Fatalf("host instances = %v, refusals = %v", instances, refused)
 	}
+}
+
+// A Wall Connector setting that arrives while the line is in use by a read waits
+// for it, is then written once and is confirmed by its readback. One whose time
+// runs out while it waits is never written.
+func TestComposedWallConnectorSettingWaitsForARunningRead(t *testing.T) {
+	fixture, endpoint, frames := wallConnectorFixture(t)
+	for _, test := range []struct {
+		name    string
+		timeout time.Duration
+		writes  int
+	}{{"written_once_after_the_read", 5 * time.Second, 1}, {"expired_while_waiting", 300 * time.Millisecond, 0}} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				opened, _, surface, wire := startWallConnector(t, endpoint, fixture.flags(t, nil), map[string][][]byte{fixture.Primary.Path: frames}, "")
+				time.Sleep(time.Second)
+				synctest.Wait()
+				stream := wire.opened(t, fixture.Primary.Path, 1)
+				// The write of 16 A for 900 seconds, which the device echoes, and
+				// the limit reply that reports it from then on.
+				const set = "10640e320cca01090a0708101084071800d20a"
+				echo := decodeWallConnectorFrame(t, set)
+				readback := decodeWallConnectorFrame(t, "10640e320ce201090a050810108407102035ab")
+				// Hold the reply of the next periodic vitals read.
+				read, reply := hex.EncodeToString(frames[3]), frames[4]
+				stream.mu.Lock()
+				stream.replies[set] = echo
+				stream.replies[hex.EncodeToString(frames[len(frames)-2])] = readback
+				stream.delayReplyTo = read
+				stream.mu.Unlock()
+				held := func() bool {
+					stream.mu.Lock()
+					defer stream.mu.Unlock()
+					return stream.heldReply != nil
+				}
+				for range 600 {
+					if held() {
+						break
+					}
+					time.Sleep(100 * time.Millisecond)
+					synctest.Wait()
+				}
+				if !held() {
+					t.Fatal("no periodic read is on the line")
+				}
+				requests := func() []string {
+					stream.mu.Lock()
+					defer stream.mu.Unlock()
+					return slices.Clone(stream.requests)
+				}
+				// The setting request is the only one that carries message field 25.
+				writes := func() (n int) {
+					for _, request := range requests() {
+						if strings.Contains(request, "ca01") {
+							n++
+						}
+					}
+					return n
+				}
+
+				snapshot := wallConnectorSnapshot(t, surface, fixture.Primary.Asset).Snapshot
+				index := slices.IndexFunc(snapshot.Capabilities, func(c semreg.CapabilityInstance) bool {
+					return c.Definition.ID == "evse.capability.set_allocated_current"
+				})
+				if index < 0 {
+					t.Fatal("no allocated current setter is published")
+				}
+				capability := snapshot.Capabilities[index]
+				request := semanticoperations.Request{
+					AssetID: fixture.Primary.Asset, BindingID: capability.BindingID, CapabilityInstanceID: capability.InstanceID,
+					Operation: semreg.DefinitionRef{Pack: capability.Definition.Pack, ID: "evse.operation.set_allocated_current", Version: "1.0.0"},
+					Arguments: []semreg.TypedField{{ID: "evse.limit.allocated_current", Value: semreg.Value{Kind: semreg.ValueQuantity,
+						Quantity: &semreg.Quantity{Number: semreg.Decimal{Coefficient: "16"}, Unit: "unit.ampere"}}}},
+					ExpectedSemanticRevision:           snapshot.Revisions.Semantic,
+					ExpectedCapabilityRevision:         snapshot.Revisions.Capabilities,
+					ExpectedCapabilityInstanceRevision: capability.Revision,
+					ExpectedSourceEpochID:              capability.SourceEpochID,
+					ExpectedDriverGeneration:           capability.DriverGeneration,
+					Preconditions:                      []operation.Precondition{},
+					Timeout:                            test.timeout,
+				}
+				before := len(requests())
+				var result semanticoperations.Result
+				var routeErr error
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					result, routeErr = (&hostSemanticOperationRouter{tree: opened.site.Tree}).Route(t.Context(), request)
+				}()
+				synctest.Wait()
+				returned := func() bool {
+					select {
+					case <-done:
+						return true
+					default:
+						return false
+					}
+				}
+				if returned() || len(requests()) != before {
+					t.Fatalf("the setting did not wait for the read: returned %v, %+v, %v", returned(), result, routeErr)
+				}
+				// Both waits end inside the one second response timeout of the read.
+				time.Sleep(500 * time.Millisecond)
+				synctest.Wait()
+				if expired := test.writes == 0; returned() != expired || len(requests()) != before {
+					t.Fatalf("while the read holds the line: returned %v, %d requests after %d", returned(), len(requests()), before)
+				}
+				if got := writes(); got != 0 {
+					t.Fatalf("the device was written while the read held the line: %d", got)
+				}
+				stream.releaseHeldReply(t, reply)
+				time.Sleep(10 * time.Second)
+				synctest.Wait()
+				if !returned() || routeErr != nil {
+					t.Fatalf("the setting did not return: %v", routeErr)
+				}
+				if got := writes(); got != test.writes {
+					t.Fatalf("the device was written %d times, want %d: %+v, requests %v", got, test.writes, result, requests()[before:])
+				}
+				sent := requests()[before:]
+				exact := 0
+				for _, request := range sent {
+					if request == set {
+						exact++
+					}
+				}
+				if exact != test.writes {
+					t.Fatalf("the 16 A write was sent %d times, want %d: %v", exact, test.writes, sent)
+				}
+				want := operation.DeliveryNotSent
+				if test.writes == 1 {
+					want = operation.DeliverySent
+					if result.ReadbackRelation == nil || *result.ReadbackRelation != operation.ReadbackConfirms ||
+						result.KernelOutcome == nil || *result.KernelOutcome != operation.OutcomeApplied {
+						d, _ := json.Marshal(result)
+						t.Fatalf("the write was not confirmed by its readback: %s", d)
+					}
+				}
+				if result.Delivery == nil || *result.Delivery != want {
+					d, _ := json.Marshal(result)
+					t.Fatalf("delivery evidence does not match the wire, want %s: %s", want, d)
+				}
+			})
+		})
+	}
+}
+
+// A Wall Connector charging permission states its end on clock.utc. One that
+// states it on another clock is refused with that reason before anything is
+// sent; the same permission on clock.utc is written once.
+func TestComposedWallConnectorPermissionEndNeedsTheUTCClock(t *testing.T) {
+	fixture, endpoint, frames := wallConnectorFixture(t)
+	synctest.Test(t, func(t *testing.T) {
+		opened, _, surface, wire := startWallConnector(t, endpoint, fixture.flags(t, nil), map[string][][]byte{fixture.Primary.Path: frames}, "")
+		time.Sleep(time.Second)
+		synctest.Wait()
+		stream := wire.opened(t, fixture.Primary.Path, 1)
+		// The write of 16 A for 900 seconds, which the device echoes, and the
+		// limit reply that reports it from then on.
+		const set = "10640e320cca01090a0708101084071800d20a"
+		echo := decodeWallConnectorFrame(t, set)
+		readback := decodeWallConnectorFrame(t, "10640e320ce201090a050810108407102035ab")
+		stream.mu.Lock()
+		stream.replies[set] = echo
+		stream.replies[hex.EncodeToString(frames[len(frames)-2])] = readback
+		stream.mu.Unlock()
+		// The setting request is the only one that carries message field 25.
+		writes := func() (sent []string) {
+			stream.mu.Lock()
+			defer stream.mu.Unlock()
+			for _, request := range stream.requests {
+				if strings.Contains(request, "ca01") {
+					sent = append(sent, request)
+				}
+			}
+			return sent
+		}
+		for _, test := range []struct {
+			clock semreg.DefinitionID
+			want  []string
+		}{{"wall.utc", nil}, {"clock.utc", []string{set}}} {
+			snapshot := wallConnectorSnapshot(t, surface, fixture.Primary.Asset).Snapshot
+			index := slices.IndexFunc(snapshot.Capabilities, func(c semreg.CapabilityInstance) bool {
+				return c.Definition.ID == "evse.capability.set_supply"
+			})
+			if index < 0 {
+				t.Fatal("no supply setter is published")
+			}
+			capability := snapshot.Capabilities[index]
+			until := semreg.TimePoint{ClockID: test.clock, UncertaintyNS: "0",
+				UnixNanoseconds: semreg.Int64(strconv.FormatInt(time.Now().Add(time.Hour).UnixNano(), 10))}
+			result, err := (&hostSemanticOperationRouter{tree: opened.site.Tree}).Route(t.Context(), semanticoperations.Request{
+				AssetID: fixture.Primary.Asset, BindingID: capability.BindingID, CapabilityInstanceID: capability.InstanceID,
+				Operation: semreg.DefinitionRef{Pack: capability.Definition.Pack, ID: "evse.operation.set_supply", Version: "1.0.0"},
+				Arguments: []semreg.TypedField{
+					{ID: "evse.limit.allocated_current", Value: semreg.Value{Kind: semreg.ValueQuantity,
+						Quantity: &semreg.Quantity{Number: semreg.Decimal{Coefficient: "16"}, Unit: "unit.ampere"}}},
+					{ID: "evse.limit.charging_enabled_until", Value: semreg.Value{Kind: semreg.ValueTime, Time: &until}},
+					{ID: "evse.status.supply", Value: semreg.Value{Kind: semreg.ValueSymbol,
+						Symbol: &semreg.Symbol{Namespace: "evse.status.supply", Token: "charging_enabled", Known: true}}},
+				},
+				ExpectedSemanticRevision:           snapshot.Revisions.Semantic,
+				ExpectedCapabilityRevision:         snapshot.Revisions.Capabilities,
+				ExpectedCapabilityInstanceRevision: capability.Revision,
+				ExpectedSourceEpochID:              capability.SourceEpochID,
+				ExpectedDriverGeneration:           capability.DriverGeneration,
+				Preconditions:                      []operation.Precondition{},
+				Timeout:                            5 * time.Second,
+			})
+			if err != nil {
+				t.Fatalf("%s: %v", test.clock, err)
+			}
+			time.Sleep(10 * time.Second)
+			synctest.Wait()
+			answer, err := json.Marshal(result)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := writes(); !slices.Equal(got, test.want) {
+				t.Fatalf("%s: written %v, want %v: %s", test.clock, got, test.want, answer)
+			}
+			want := operation.DeliverySent
+			if test.want == nil {
+				want = operation.DeliveryNotSent
+				const reason = "evse.limit.charging_enabled_until is not a UTC time"
+				if result.Reason == nil || *result.Reason != "semantic.operation.reason.no_contact" ||
+					result.CompoundExecution == nil || len(result.CompoundExecution.Steps) != 1 ||
+					result.CompoundExecution.Steps[0].Attempted || result.CompoundExecution.Steps[0].Reason != reason {
+					t.Fatalf("%s: refused without its reason: %s", test.clock, answer)
+				}
+			}
+			if result.Delivery == nil || *result.Delivery != want {
+				t.Fatalf("%s: delivery evidence does not match the wire, want %s: %s", test.clock, want, answer)
+			}
+		}
+	})
 }
