@@ -74,6 +74,7 @@ var processShellAcquisitionOrder = []string{
 	"portal configuration",
 	"managed sidecars",
 	"semreg host",
+	"host publications",
 	"runtime control",
 }
 
@@ -122,6 +123,7 @@ func TestGatewayProcessShellShutdownSequenceThroughLifecycle(t *testing.T) {
 		"acquire:semreg host",
 		"register:final source-selection artifact",
 		"register:semreg host",
+		"acquire:host publications",
 		"register:sidecar manager",
 		"acquire:runtime control",
 		"register:runtime control",

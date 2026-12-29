@@ -12,9 +12,9 @@ code is in `cmd/gateway/operator_record_publisher.go`. The records come from
 the operator-record section of the Portal configuration (see
 [Portal configuration](portal-config-sharing.md), section "Operator-record
 section"), which the Portal configuration runtime feeds to the provider. The
-preflight also wires the provider through `composeOperatorRecords` in
-`cmd/gateway/operator_record_composition.go` and loads the configured record
-set. An empty section still admits no source, declares no asset and publishes
+preflight also prepares the provider through `composeOperatorStartup` in
+`cmd/gateway/operator_record_composition.go` and validates the configured
+record set before the host recovers its accepted records. An empty section still admits no source, declares no asset and publishes
 nothing, so the published output of an installation without an accepted
 section is unchanged. A section that does not load is unavailable: startup
 logs the closed code and publishes nothing, and semantic preflight continues
@@ -50,6 +50,11 @@ The provider is one hub-native source of the semantic publication hub,
 It admits its source the first time it publishes. It publishes on its own key:
 its own source, epoch and generation. It never publishes inside a driver's
 batch sequence.
+
+The provider publishes each accepted set into the driver host too, under the same
+source and into the same home. See
+[records the gateway publishes through the driver host](http-control-plane-composition.md#records-the-gateway-publishes-through-the-driver-host)
+for the grants and the lifetime of these records.
 
 - **A record whose starting end is a driver's resource** is published on that
   driver's asset. Examples are a relation instance from an inverter to an
@@ -95,9 +100,15 @@ commit lock from the snapshot it reads there.
 
 ## Refusals
 
-A record set is checked before anything is submitted. A refused set leaves the
-snapshot, the event stream, the provider's admission and its desired records
-as they were. The refusal names the asset, the resource and one reason:
+A record set is checked before publication. During operation, a refused set
+leaves the snapshot, the event stream, the provider's admission and its desired
+records as they were. A startup refusal preserves the recovered operator
+records in the host and restores them in the hub for the refused home and
+its move partners. Independent homes still apply their declarations. A home
+with no recovered records serves none from the refused set. The Portal
+reports the kernel's reason, including `duplicate_identity` for another
+owner's record and `identity_drift` for a changed kind or operator slot.
+The provider reports these additional reasons:
 
 | Reason | Condition |
 |---|---|

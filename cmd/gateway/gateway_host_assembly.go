@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -54,6 +56,9 @@ type gatewayHost struct {
 	site         *host.Site
 	stateDir     string
 	declarations *declaredInstanceSnapshots
+	// recovered names the host-owned sources whose records the closed host would
+	// recover. It starts no instance.
+	recovered func(context.Context) ([]host.HostPublicationGrant, error)
 	// configured holds the instances in the order of the configuration.
 	configured   []life.Ref
 	portalLenses map[life.Ref]string
@@ -174,10 +179,12 @@ func hostInstancesFromDescriptors(descriptors []runtimecontrol.Descriptor) []gat
 // endpoint. The host default of 30 seconds ends such a start as failed.
 var gatewayStartupBudget = 30 * time.Minute
 
+// hostRetainedObservations is the largest retained reservation the semantic
+// kernel contract admits for one asset, so the gateway adds no limit of its own.
+const hostRetainedObservations = 4096
+
 func gatewayHostConfig(statePath string, instances []gatewayHostInstance) host.Config {
-	// 4096 is the largest retained reservation the semantic kernel contract
-	// admits for one asset, so the gateway adds no limit of its own.
-	cfg := host.Config{StateDir: gatewayRuntimeStateDir(statePath), RetainedObservationCapacity: 4096, StartupBudget: gatewayStartupBudget}
+	cfg := host.Config{StateDir: gatewayRuntimeStateDir(statePath), RetainedObservationCapacity: hostRetainedObservations, StartupBudget: gatewayStartupBudget}
 	for _, instance := range instances {
 		key := instance.Instance
 		if key == "" {
@@ -316,12 +323,225 @@ func gatewayOperatorStatements(joins []portalconfig.TrustedCertifiedJoin) ([]run
 }
 
 func openGatewayHost(ctx context.Context, statePath string, instances []gatewayHostInstance, factories ...driver.Factory) (*gatewayHost, error) {
-	return openGatewayHostWithRestore(ctx, statePath, instances, nil, factories...)
+	return openGatewayHostWithRestore(ctx, statePath, instances, nil, nil, factories...)
 }
 
-func openGatewayHostWithRestore(ctx context.Context, statePath string, instances []gatewayHostInstance, restore func(context.Context) ([]life.Ref, error), factories ...driver.Factory) (*gatewayHost, error) {
+// hostPublicationGrants gives the heating source and its subject source the home
+// of the heating instance, and the configuration provider the homes the hub has
+// admitted it to. Every other source and home stays refused.
+func hostPublicationGrants(heating semreg.SourceID, instances []gatewayHostInstance, operatorHomes []semreg.AssetID) []host.HostPublicationGrant {
+	var grants []host.HostPublicationGrant
+	if heating != "" && slices.ContainsFunc(instances, func(instance gatewayHostInstance) bool { return hostInstanceRef(instance) == heatingRef }) {
+		home := configuredInstanceAssets(instances).of(heatingRef)
+		grants = append(grants, host.HostPublicationGrant{Source: heating, Assets: []semreg.AssetID{home}})
+	}
+	if len(operatorHomes) != 0 {
+		grants = append(grants, host.HostPublicationGrant{Source: operatorRecordSource, Assets: operatorHomes})
+	}
+	return grants
+}
+
+// hostPublicationNote, in the runtime-state directory, names the sources and
+// homes whose records the host can still hold. A process that ended without a
+// withdrawal leaves them there, and the next start can have another source or
+// home. The host withdraws a record only under a grant for its own source and
+// home.
+const hostPublicationNote = "host-publication.json"
+
+// readHostPublicationNote returns an error for a missing note too, because the
+// host can hold records without it.
+func readHostPublicationNote(stateDir string) ([]host.HostPublicationGrant, error) {
+	data, err := os.ReadFile(filepath.Join(stateDir, hostPublicationNote))
+	if err != nil {
+		return nil, err
+	}
+	var held []host.HostPublicationGrant
+	if err := json.Unmarshal(data, &held); err != nil {
+		return nil, fmt.Errorf("%s: %w", hostPublicationNote, err)
+	}
+	// The host does not open with an invalid grant.
+	named := map[semreg.SourceID]bool{}
+	for _, grant := range held {
+		homes := slices.Clone(grant.Assets)
+		slices.Sort(homes)
+		if named[grant.Source] || !hostOwnedSource(grant.Source) || len(homes) == 0 || len(slices.Compact(homes)) != len(grant.Assets) ||
+			slices.ContainsFunc(grant.Assets, func(home semreg.AssetID) bool { return home.Validate() != nil || home == installationHome }) {
+			return nil, fmt.Errorf("%s: the entry of source %q is not a publication grant", hostPublicationNote, grant.Source)
+		}
+		named[grant.Source] = true
+	}
+	return held, nil
+}
+
+// hostOwnedSource reports whether the host lets the gateway publish under the
+// source. The others are the host's own: the installation and the instances with
+// their observations.
+func hostOwnedSource(source semreg.SourceID) bool {
+	return source.Validate() == nil && source != "source:installation" &&
+		!strings.HasPrefix(string(source), "source:instance:") && !strings.HasPrefix(string(source), "source:observation:")
+}
+
+// hostJournalRestoresNothing reports that no record can come back from the host's
+// journal: there is none yet, or the host refuses to start from its content.
+func hostJournalRestoresNothing(stateDir string) bool {
+	store, err := life.OpenFileStore(filepath.Join(stateDir, "lifecycle"))
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	defer store.Release()
+	defer store.Close()
+	load, _ := store.ControlLoad()
+	return load == life.ControlLoadMissing || load == life.ControlLoadCorrupt || load == life.ControlLoadUnsupported
+}
+
+// recoveredHostPublications reads from the host's own recovery which host-owned
+// sources are current, and in which homes. The host calls its restore hook after
+// it recovered its records and before it starts an instance. The context ends
+// there, so this start opens nothing.
+func recoveredHostPublications(ctx context.Context, cfg host.Config, factories []driver.Factory) ([]host.HostPublicationGrant, error) {
+	startCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	var site *host.Site
+	var held []host.HostPublicationGrant
+	readErr := errors.New("the host did not recover its records")
+	cfg.RestoreBeforeStart = func(ctx context.Context) ([]life.Ref, error) {
+		defer stop()
+		filter := driver.Filter{}
+		cut, err := site.Tree().SemanticInput(filter).Capture(ctx, filter)
+		if readErr = err; err != nil {
+			return nil, err
+		}
+		for _, snapshot := range cut.Snapshots {
+			for _, source := range snapshot.Sources {
+				if snapshot.AssetID != installationHome && source.State == semreg.SourceCurrent && hostOwnedSource(source.SourceID) {
+					held = withEarlierGrants(held, []host.HostPublicationGrant{{Source: source.SourceID, Assets: []semreg.AssetID{snapshot.AssetID}}})
+				}
+			}
+		}
+		return nil, nil
+	}
+	site, err := host.Open(ctx, cfg, factories...)
+	if err != nil {
+		return nil, err
+	}
+	startErr := site.Start(startCtx)
+	if err := site.Close(ctx); err != nil {
+		return nil, err
+	}
+	if readErr != nil {
+		return nil, errors.Join(readErr, startErr)
+	}
+	return held, nil
+}
+
+func writeHostPublicationNote(stateDir string, held []host.HostPublicationGrant) error {
+	data, err := json.Marshal(held)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(stateDir, hostPublicationNote+".*")
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(data)
+	if err = errors.Join(err, file.Sync(), file.Close()); err == nil {
+		err = os.Rename(file.Name(), filepath.Join(stateDir, hostPublicationNote))
+	}
+	if err != nil {
+		_ = os.Remove(file.Name())
+		return err
+	}
+	return syncHeatingNoteDir(stateDir)
+}
+
+// openNotedGatewayHost opens the host with the grants of this start and those of
+// the note. The opened host holds the lock of the state directory, or it cannot
+// start. Another process can have changed the note before the lock was taken, so
+// the note is read again afterwards and a changed one opens the host again. A note
+// that is missing or cannot be read names nothing, so the host's own recovery names
+// the sources and homes instead. When that fails too, no host opens, because it
+// could serve a record that nothing can withdraw. A missing note needs no recovery
+// when the host's journal restores nothing, as at the first start. It returns what
+// the grants cover beside those of this start, and leaves the note as it is.
+func openNotedGatewayHost(ctx context.Context, stateDir string, granted []host.HostPublicationGrant, open func([]host.HostPublicationGrant) (*gatewayHost, error)) (*gatewayHost, []host.HostPublicationGrant, error) {
+	noted, err := readHostPublicationNote(stateDir)
+	nothing := errors.Is(err, os.ErrNotExist) && hostJournalRestoresNothing(stateDir)
+	if !nothing {
+		logHostPublication(err)
+	}
+	recovered := false
+	for {
+		opened, err := open(withEarlierGrants(granted, noted))
+		if err != nil || opened == nil {
+			return opened, noted, err
+		}
+		now, noteErr := readHostPublicationNote(stateDir)
+		if noteErr != nil && (recovered || nothing && errors.Is(noteErr, os.ErrNotExist)) || noteErr == nil && reflect.DeepEqual(now, noted) {
+			return opened, noted, nil
+		}
+		if err := opened.Close(ctx); err != nil {
+			return nil, noted, err
+		}
+		if recovered = noteErr != nil; recovered {
+			if now, err = opened.recovered(ctx); err != nil {
+				return nil, noted, fmt.Errorf("semreg host: the sources to withdraw are unknown: %w", errors.Join(noteErr, err))
+			}
+		}
+		noted = now
+	}
+}
+
+// grantedHomes are the homes that the grants give to one source.
+func grantedHomes(grants []host.HostPublicationGrant, source semreg.SourceID) []semreg.AssetID {
+	for _, grant := range grants {
+		if grant.Source == source {
+			return grant.Assets
+		}
+	}
+	return nil
+}
+
+// notedGrants keeps the sources and homes that the stored note already names.
+func notedGrants(grants, noted []host.HostPublicationGrant) []host.HostPublicationGrant {
+	var out []host.HostPublicationGrant
+	for _, grant := range grants {
+		held := grantedHomes(noted, grant.Source)
+		homes := slices.DeleteFunc(slices.Clone(grant.Assets), func(home semreg.AssetID) bool { return !slices.Contains(held, home) })
+		if len(homes) != 0 {
+			out = append(out, host.HostPublicationGrant{Source: grant.Source, Assets: homes})
+		}
+	}
+	return out
+}
+
+// withEarlierGrants adds the noted sources and homes to the grants of this
+// start, so that their records can be withdrawn.
+func withEarlierGrants(now, noted []host.HostPublicationGrant) []host.HostPublicationGrant {
+	out := slices.Clone(now)
+	for _, held := range noted {
+		at := slices.IndexFunc(out, func(grant host.HostPublicationGrant) bool { return grant.Source == held.Source })
+		if at < 0 {
+			out = append(out, held)
+			continue
+		}
+		homes := slices.Clone(out[at].Assets)
+		for _, home := range held.Assets {
+			if !slices.Contains(homes, home) {
+				homes = append(homes, home)
+			}
+		}
+		out[at].Assets = homes
+	}
+	return out
+}
+
+func openGatewayHostWithRestore(ctx context.Context, statePath string, instances []gatewayHostInstance, grants []host.HostPublicationGrant, restore func(context.Context) ([]life.Ref, error), factories ...driver.Factory) (*gatewayHost, error) {
 	cfg := gatewayHostConfig(statePath, instances)
 	cfg.RestoreBeforeStart = restore
+	cfg.HostPublicationGrants = grants
 	applyStartupRequirements(&cfg, factories)
 	if err := gatewayTrustedHostConfig(&cfg); err != nil {
 		return nil, err
@@ -330,7 +550,14 @@ func openGatewayHostWithRestore(ctx context.Context, statePath string, instances
 	if err != nil {
 		return nil, err
 	}
-	opened := &gatewayHost{site: site, stateDir: cfg.StateDir, portalLenses: make(map[life.Ref]string)}
+	opened := &gatewayHost{
+		site:         site,
+		stateDir:     cfg.StateDir,
+		portalLenses: make(map[life.Ref]string),
+		recovered: func(ctx context.Context) ([]host.HostPublicationGrant, error) {
+			return recoveredHostPublications(ctx, cfg, factories)
+		},
+	}
 	refs := make(map[runtimecontrol.DriverID]life.Ref)
 	withheld := make(map[life.Ref]bool)
 	addressUnset := make(map[life.Ref]bool)
