@@ -605,18 +605,23 @@ func TestPortalClaimReplayIsStaleWhenAPublicationArrivesDuringItsWait(t *testing
 
 // portalNewestCut is a cut source whose newest cut the test selects. A test can
 // replace that cut before one chosen capture, act after a capture has its cut,
-// and drop the cut from retention. holds are the conditions of the native calls.
+// drop the cut from retention, and act while a native call waits for its
+// admission. holds are the conditions of the native calls.
 type portalNewestCut struct {
 	newest        tree.CutView
 	captures      int
 	beforeCapture func(capture int)
 	afterCapture  func(capture int)
 	dropped       bool
+	duringHold    func()
 	holds         []tree.CutCondition
 }
 
 func (c *portalNewestCut) HoldCut(expected tree.CutCondition) (func(), error) {
 	c.holds = append(c.holds, expected)
+	if c.duringHold != nil {
+		c.duringHold()
+	}
 	if expected.CutID != c.newest.Ref.CutID {
 		return nil, fmt.Errorf("cut %s is not the newest", expected.CutID)
 	}
@@ -886,6 +891,101 @@ func TestPortalClaimKeyIsFreeWhenTheRegistrationIsFencedAfterPreparation(t *test
 		body, err := admission.Invoke(action, failing)
 		if err == nil || !strings.Contains(err.Error(), "device: "+tree.ErrUnavailable.Error()) || body != nil || calls.Load() != 2 {
 			t.Fatalf("%s claim = %s, %v; native calls=%d", name, body, err, calls.Load())
+		}
+	}
+}
+
+// A claim can expire while its native call waits for the admission of SemReg. The
+// cut does not change, but the native method does not run and the key stays free.
+// A method that started and then fails with the same error keeps the key.
+func TestPortalClaimThatExpiresDuringTheAdmissionDoesNotRun(t *testing.T) {
+	opened, factory, contributions, _, mux := portalPageFixture(t)
+	catalog := portalReadServedFixture(t, mux)
+	action, digest := portalSurfaceActionFor(t, catalog, "resource:page:target")
+	cuts := &portalNewestCut{newest: portalHostCut(t, opened)}
+	admission := portalAdmissionOverCuts(t, opened, contributions, cuts)
+	unchanged := cuts.newest.Ref.CutID
+	expiring := func(key string) catalogv1.Claims {
+		claim := portalSurfaceClaim(catalog, action, digest, key)
+		claim.Deadline = time.Now().Add(2 * time.Second)
+		return claim
+	}
+	renew := func(claim catalogv1.Claims) catalogv1.Claims {
+		renewed := claim
+		renewed.Deadline = time.Now().Add(time.Minute)
+		if gatewayNativeClaimKey(renewed) != gatewayNativeClaimKey(claim) || renewed.Revision != claim.Revision {
+			t.Fatalf("claims %+v and %+v do not share a key on one cut", claim, renewed)
+		}
+		return renewed
+	}
+
+	claim := expiring("expires during the admission")
+	held, release := make(chan struct{}), make(chan struct{})
+	cuts.duringHold = func() {
+		close(held)
+		<-release
+	}
+	type result struct {
+		body json.RawMessage
+		err  error
+	}
+	invoked := make(chan result, 1)
+	go func() {
+		body, err := admission.Invoke(action, claim)
+		invoked <- result{body, err}
+	}()
+	select {
+	case <-held:
+	case got := <-invoked:
+		t.Fatalf("the claim ended before its admission: %s, %v", got.body, got.err)
+	}
+	if !time.Now().Before(claim.Deadline) {
+		t.Fatal("the claim expired before its admission was held")
+	}
+	expired, cancel := context.WithDeadline(context.Background(), claim.Deadline)
+	defer cancel()
+	<-expired.Done()
+	close(release)
+	got := <-invoked
+	if !errors.Is(got.err, context.DeadlineExceeded) || got.body != nil || factory.pairings.Load() != 0 {
+		t.Fatalf("expired claim = %s, %v; native calls=%d", got.body, got.err, factory.pairings.Load())
+	}
+	if want := []tree.CutCondition{{CutID: unchanged}}; cuts.newest.Ref.CutID != unchanged || !reflect.DeepEqual(cuts.holds, want) {
+		t.Fatalf("newest=%s conditions=%+v, want %+v", cuts.newest.Ref.CutID, cuts.holds, want)
+	}
+	if len(admission.calls.calls) != 0 {
+		t.Fatalf("the expired claim left %d executions", len(admission.calls.calls))
+	}
+	cuts.duringHold = nil
+	renewed := renew(claim)
+	for _, name := range []string{"renewed", "replayed"} {
+		if body, err := admission.Invoke(action, renewed); err != nil || string(body) != `{"native":"page:"}` || factory.pairings.Load() != 1 {
+			t.Fatalf("%s claim = %s, %v; native calls=%d", name, body, err, factory.pairings.Load())
+		}
+	}
+
+	// The next registration of the method runs until the claim expires. The host
+	// numbers its registrations by start attempt, which is lower.
+	const generation = 1000
+	registry := opened.site.Tree().Registry
+	registry.Fence(tree.Fence{Instance: tree.InstanceRef{Driver: pageDriverKind, Instance: "page.target"}, Generation: generation})
+	next, err := registry.Bind(driver.NamespaceID(pageDriverKind), "page.target", generation+1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int64
+	if err := next.Method(next.Root(), hookMethodSpec("pairing"), func(ctx context.Context, _ []byte) ([]byte, error) {
+		calls.Add(1)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	claim = expiring("expires during the method")
+	for _, attempt := range []catalogv1.Claims{claim, renew(claim)} {
+		body, err := admission.Invoke(action, attempt)
+		if err == nil || !strings.Contains(err.Error(), context.DeadlineExceeded.Error()) || body != nil || calls.Load() != 1 || len(admission.calls.calls) != 2 {
+			t.Fatalf("claim until %s = %s, %v; native calls=%d executions=%d", attempt.Deadline, body, err, calls.Load(), len(admission.calls.calls))
 		}
 	}
 }

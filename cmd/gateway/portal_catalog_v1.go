@@ -733,9 +733,11 @@ func (a gatewayHostActionAdmission) Invoke(action catalogv1.Action, claim catalo
 			return nil, catalogv1.ErrStale
 		}
 		// SemReg answers unavailable only when it refuses a withdrawn or replaced
-		// registration before the native method. An error of the method itself is
-		// in the outcome. After any other answer the method may have run.
-		if !errors.Is(err, tree.ErrUnavailable) {
+		// registration, and with the context's error only when the claim expired
+		// before the admission. Both precede the native method. An error of the
+		// method itself is in the outcome. After any other answer the method may
+		// have run.
+		if !errors.Is(err, tree.ErrUnavailable) && !errors.Is(err, context.DeadlineExceeded) {
 			dispatch()
 		}
 		if err != nil {
