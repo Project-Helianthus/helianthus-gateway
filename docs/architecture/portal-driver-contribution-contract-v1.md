@@ -324,7 +324,9 @@ kind, a slot or an identifier in the page does not reach it. If the groups with 
 action on a native member ask for several resources of the instance, the action stays
 visible on each row with `enabled` false and the reason `native_target_ambiguous`, and
 the host refuses a claim on it. A resource counts also when it has no row, for example
-because its capability is not available. The rows keep their readings. An action whose
+because its capability is not available. It counts only if the instance publishes the
+resource or a service on it in its source epoch. An identifier in the page does not
+make a resource of another instance a target. The rows keep their readings. An action whose
 groups ask for one resource alone stays enabled, also when other instances have the
 same action or the page has other rows. A contribution without a page follows the same
 rule for the resources that it names on one asset.
@@ -421,8 +423,8 @@ time, and its paging controls reach every row.
 
 The overview and a lens view show the cards of up to 16 rows at a time, and their
 controls reach the others. The node budget of the cards applies to the rows that
-are shown. If the cards of 16 rows exceed it, the Portal shows 8, 4 or 2 rows at a
-time. Two cards that exceed the budget together are refused. Each row of the
+are shown. If the cards of 16 rows exceed it, the Portal shows 8, 4, 2 or 1 rows at a
+time. A card that exceeds the budget alone is refused. Each row of the
 catalog repeats the snapshot and the evaluation of its whole asset, so the size of
 the catalog grows with the rows of an asset. The read limit of 4 MiB therefore
 applies to the shared read of the assets that are shown, and not to the catalog.

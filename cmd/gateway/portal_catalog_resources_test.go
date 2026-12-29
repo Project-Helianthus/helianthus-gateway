@@ -652,11 +652,14 @@ func TestPortalResourceReportsStayOnTheCapturedCut(t *testing.T) {
 	bindings, source, mux := portalScriptedCatalog(t, portalScriptedPage{id: "roof", manifest: driverPVPage(t), components: components})
 	captures := 0
 	publish := func() {}
-	source.now = func() time.Time {
-		captures++
-		publish()
-		return time.Now()
-	}
+	graphTree := bindings.hostTree()
+	source.bindServedCut(func(ctx context.Context) (catalogv1.Capture, error) {
+		return readGatewayPortalInput(ctx, portalCaptureCounter{graphTree.SemanticInput(driver.Filter{}), &captures}, graphTree.ListResources, source.contributions,
+			func() time.Time {
+				publish()
+				return time.Now()
+			}, portalAttribution{})
+	})
 	require := func(first, second string) string {
 		t.Helper()
 		captures = 0
@@ -703,6 +706,17 @@ func TestPortalResourceReportsStayOnTheCapturedCut(t *testing.T) {
 	if got := require("53", "64"); got == captured {
 		t.Fatal("the next read does not serve the publication")
 	}
+}
+
+// portalCaptureCounter counts the cuts that a catalog read takes.
+type portalCaptureCounter struct {
+	driver.SemanticInput
+	captures *int
+}
+
+func (c portalCaptureCounter) Capture(ctx context.Context, filter driver.Filter) (driver.SemanticCut, error) {
+	*c.captures++
+	return c.SemanticInput.Capture(ctx, filter)
 }
 
 // portalLensHook runs before for each lens read of a catalog read.
@@ -1102,6 +1116,7 @@ func TestPortalNativeActionNeedsOneTarget(t *testing.T) {
 		"a kind beside an unavailable service": {[]string{"resource.evse"}, nil, withheld, map[string]bool{a: false}},
 		"a slot beside an unavailable service": {[]string{"evse"}, nil, withheld, map[string]bool{a: false}},
 		"a kind beside no service":             {[]string{"resource.evse"}, nil, silent, map[string]bool{a: false}},
+		"identifiers beside no service":        {[]string{a, b}, nil, silent, map[string]bool{a: false}},
 		"one identifier beside another row":    {[]string{a, b}, []string{b}, charger(b, "17"), map[string]bool{a: true}},
 		"one identifier beside no row":         {[]string{a}, nil, charger(b, "17"), map[string]bool{a: true}},
 	} {
@@ -1118,6 +1133,58 @@ func TestPortalNativeActionNeedsOneTarget(t *testing.T) {
 			}
 			portalRequireNativeTargets(t, mux, tc.enabled, north)
 			portalRequireNativeTargets(t, mux, map[string]bool{c: true}, south)
+		})
+	}
+}
+
+// The first page names the chargers of two instances of one asset. The method of an
+// instance acts on its own charger alone, so the second instance takes no action
+// from the first one. The first page gets no row and no reading of the other
+// charger, and names it as an omission.
+func TestPortalNativeActionIgnoresTargetsOfAnotherInstance(t *testing.T) {
+	const a, b, asset = "resource:evse:a", "resource:evse:b", "asset:chargers"
+	charger := func(id, reading string) *portalComponents {
+		return &portalComponents{parts: []portalComponent{{id: id, kind: "resource.evse", field: driverEVSEPage(t).Fields[0], dimension: "evse.dimension.evse", reading: reading}}}
+	}
+	for name, second := range map[string][]string{"alone": nil, "the second page names its own": {b}, "the second page names both": {a, b}, "the second page names the kind": {"resource.evse"}} {
+		t.Run(name, func(t *testing.T) {
+			north, south := charger(a, "16"), charger(b, "17")
+			pages, want := []portalScriptedPage{{"north", asset, portalNativePage(t, nil, a, b), north}}, []string{a}
+			if second != nil {
+				pages, want = append(pages, portalScriptedPage{"south", asset, portalNativePage(t, nil, second...), south}), []string{a, b}
+			}
+			_, source, mux := portalScriptedCatalog(t, pages...)
+			rows := portalReadServedFixture(t, mux).Resources
+			if !slices.Equal(portalRowIDs(rows), want) {
+				t.Fatalf("rows = %q, want %q", portalRowIDs(rows), want)
+			}
+			for i, row := range rows {
+				if contributor := []string{"north", "south"}[i]; row.ContributionDriverID != contributor {
+					t.Errorf("%s is a row of %s, want %s", row.ID, row.ContributionDriverID, contributor)
+				}
+				if value, _ := (&portalResourceHost{t: t}).rowValue(row, "evse.limit.configured_current"); value != []string{"16", "17"}[i] {
+					t.Errorf("%s shows %s", row.ID, value)
+				}
+				_, report := portalRowRecords(t, row)
+				if report.Manifest.Lens == nil || *report.Manifest.Lens != "lens.energy_flow" {
+					t.Errorf("the report of %s names lens %v", row.ID, report.Manifest.Lens)
+				}
+				for _, disposition := range report.Dispositions {
+					if slices.ContainsFunc(disposition.SourceKeys, func(key semreg.FactKey) bool { return !portalKeyNames(key, semreg.ResourceID(row.ID)) }) {
+						t.Errorf("the report of %s accounts for %+v", row.ID, disposition.SourceKeys)
+					}
+				}
+			}
+			_, _, omissions, err := source.CaptureDiagnostics(time.Now)
+			if err != nil || !slices.ContainsFunc(omissions, func(omission catalogv1.Omission) bool {
+				return omission.DriverID == "north" && omission.ResourceID == b && omission.Reason == portalDropCapabilityUnbound
+			}) {
+				t.Errorf("omissions = %+v, %v", omissions, err)
+			}
+			portalRequireNativeTargets(t, mux, map[string]bool{a: true}, north)
+			if second != nil {
+				portalRequireNativeTargets(t, mux, map[string]bool{b: true}, south)
+			}
 		})
 	}
 }

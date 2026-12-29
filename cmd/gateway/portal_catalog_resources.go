@@ -194,7 +194,11 @@ func (c *gatewayPortalCut) pageRows(ctx context.Context, panel driverPanel, asse
 		}
 		for _, group := range c.askingGroups(panel, snapshot, entry) {
 			named[entry.ResourceID] = true
-			targets.add(page, group, entry.ResourceID)
+			// The page can name a resource of another instance, which no method of
+			// this one acts on.
+			if instanceOwns(snapshot, panel.instance.epoch, entry.ResourceID) {
+				targets.add(page, group, entry.ResourceID)
+			}
 		}
 		row, contexts, reason := c.pageRow(panel, snapshot, entry)
 		if len(contexts) == 0 {
@@ -297,7 +301,8 @@ func instanceServices(snapshot semreg.Snapshot, epoch semreg.SourceEpochID, reso
 // askingGroups are the groups of a page that ask for the resource: by its
 // identifier, or by a kind or a slot if the instance publishes the resource or the
 // service on it, in any state of the service and the capability. A resource that has
-// no row for its state is still one of the page.
+// no row for its state is still one of the page. An identifier alone does not make
+// the resource one of the instance: instanceOwns decides that.
 func (c *gatewayPortalCut) askingGroups(panel driverPanel, snapshot semreg.Snapshot, entry graph.ResourceEntry) []string {
 	var asking []string
 	for _, group := range panel.descriptor.Groups {
@@ -314,7 +319,7 @@ func (c *gatewayPortalCut) askingGroups(panel driverPanel, snapshot semreg.Snaps
 }
 
 // portalNativeTargets holds, for each native member that the actions of one owner
-// call, the resources that the groups of those actions ask for. The dispatch of a
+// call, the resources of the owner that the groups of those actions ask for. The dispatch of a
 // native action selects a method of the instance and gives it no argument, so the
 // method cannot tell several resources apart.
 type portalNativeTargets map[string]map[semreg.ResourceID]bool
@@ -384,6 +389,15 @@ func (c *gatewayPortalCut) pageAsksKind(page contributionv1.Manifest, snapshot s
 		_, _, ok := portalGroupRefs(page, group.ID)
 		return ok && group.ResourceContext == string(entry.Kind)
 	})
+}
+
+// instanceOwns reports that the instance with the source epoch publishes a service
+// on the resource, in any state, or the resource itself. A resource that lost its
+// service or its capability is still one of its instance.
+func instanceOwns(snapshot semreg.Snapshot, epoch semreg.SourceEpochID, resource semreg.ResourceID) bool {
+	return slices.ContainsFunc(snapshot.Services, func(service semreg.ServiceInstance) bool {
+		return service.Resource != nil && *service.Resource == resource && (epoch == "" || service.SourceEpochID == epoch)
+	}) || instanceIdentifies(snapshot, epoch, resource)
 }
 
 // instanceIdentifies reports that the instance with the source epoch publishes

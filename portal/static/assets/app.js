@@ -9,7 +9,6 @@ const PORTAL_CATALOG_MAX_TEXT = 512;
 const PORTAL_CATALOG_MAX_NODES = 512;
 const PORTAL_SEMANTIC_MAX_NODES = 512;
 const PORTAL_SEMANTIC_PAGE_CARDS = 16;
-const PORTAL_SEMANTIC_MIN_PAGE_CARDS = 2;
 const PORTAL_SEMANTIC_NODE_ERROR = "semantic render node budget exceeded";
 const PORTAL_SEMANTIC_MAX_BYTES = 4 * 1024 * 1024;
 const PORTAL_CATALOG_MAX_EVIDENCE_PAGE_ROWS = 128;
@@ -2055,14 +2054,13 @@ function semanticCardPage(resources, page, size) {
 }
 
 // Renders one part. A part that exceeds the node budget is halved and keeps its
-// first card, down to two cards. Two cards that exceed the budget together are
-// refused.
+// first card, down to one card. A card that exceeds the budget alone is refused.
 function renderSemanticCardPage(resources, page, size, render) {
   const part = semanticCardPage(resources, page, size);
   try {
     return { ...part, cards: render(part.shown) };
   } catch (error) {
-    if (error?.message !== PORTAL_SEMANTIC_NODE_ERROR || size <= PORTAL_SEMANTIC_MIN_PAGE_CARDS) throw error;
+    if (error?.message !== PORTAL_SEMANTIC_NODE_ERROR || size <= 1) throw error;
     return renderSemanticCardPage(resources, part.at * 2, size / 2, render);
   }
 }

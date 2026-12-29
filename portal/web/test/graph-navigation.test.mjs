@@ -72,6 +72,38 @@ test("a lens view halves a part whose cards exceed the node budget", () => {
   assert.equal(previous.disabled, false);
 });
 
+test("a lens view shows one card at a time when two that fit alone exceed the node budget together", () => {
+  const { context, node } = graphHarness("../src/app.js", { TextEncoder });
+  const portal = servedContribution(), [row] = portal.resources, asset = row.source.asset_id, [descriptor] = portal.descriptors;
+  const [view] = descriptor.views;
+  const ids = ["resource:charger:a", "resource:charger:b"];
+  portal.resources = ids.map((resource_id) => ({ ...row, resource_id }));
+  const result = { lens: "lens.energy_flow", cut: { cut_id: row.source.revision, members: [{ asset_id: asset, snapshot_id: row.source.snapshot_id }] }, relations: [], services: [], capabilities: [], facts: [],
+    resources: ids.map((resource_id) => ({ asset_id: asset, depth: 0, resource: { resource_id } })) };
+  const open = (count) => {
+    descriptor.views = Array.from({ length: count }, (_, order) => ({ ...view, id: `view-${order}`, order, field_ids: [], lens: "lens.energy_flow", slot: "lens" }));
+    const out = node();
+    context.renderPortalGraphView(out, servedCatalog(), result, "lens", "lens.energy_flow", portal, () => {});
+    return out.children[0].children.slice(-4);
+  };
+  // A card has three nodes, and each view of it adds an equal number.
+  const shownRows = (cards) => (cards.innerHTML.match(/<p>/g) || []).length;
+  const perView = 2 * shownRows(open(1).at(-1)) / ids.length, most = Math.floor((512 - 3) / perView);
+  const [range, cards, previous, next] = open(most);
+  const shown = () => [...cards.innerHTML.matchAll(/— (resource:charger:\w+)</g)].map(([, id]) => id);
+  assert.deepEqual(shown(), [ids[0]]);
+  assert.equal(range.textContent, "Contributions 1-1 of 2.");
+  assert.deepEqual([previous.disabled, next.disabled], [true, false]);
+  next.click();
+  assert.deepEqual(shown(), [ids[1]]);
+  assert.equal(range.textContent, "Contributions 2-2 of 2.");
+  assert.deepEqual([previous.disabled, next.disabled], [false, true]);
+  previous.click();
+  assert.deepEqual(shown(), [ids[0]]);
+  // A card that exceeds the budget alone is still refused.
+  assert.throws(() => open(most + 1), /semantic render node budget exceeded/);
+});
+
 test("installation tree nests only qualified coherent reached resources", () => {
   const { context, node } = graphHarness();
   const out = node();

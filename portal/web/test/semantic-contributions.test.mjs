@@ -1086,6 +1086,23 @@ test("M23 semantic expansion fits the node budget at its boundary", async () => 
   assert.equal((h.list.innerHTML.match(/<p>/g) || []).length, 252);
 });
 
+test("the overview shows one card at a time when two that fit alone exceed the node budget together", async () => {
+  const h = harness(), f = pairOfInverters(["1001", "1011", "1021"], ["first", "second", "third"].map((id) => `resource:inverter:${id}`));
+  repeatViews(f, 36);
+  const shown = () => [...h.list.innerHTML.matchAll(/— (resource:inverter:\w+)</g)].map(([, id]) => id);
+  const press = async (button) => { h.pair(f); button.handlers.click(); await new Promise(setImmediate); };
+  h.pair(f); assert.equal(await h.refresh(), true);
+  for (const [at, id] of f.ids.entries()) {
+    if (at) await press(h.next);
+    assert.deepEqual(shown(), [id]);
+    assert.equal((h.list.innerHTML.match(/<p>/g) || []).length, 252);
+    assert.match(h.notice.textContent, new RegExp(`Contributions ${at + 1}-${at + 1} of 3\\.`));
+    assert.deepEqual([h.previous.hidden, h.next.hidden, h.previous.disabled, h.next.disabled], [false, false, at === 0, at === 2]);
+  }
+  await press(h.previous);
+  assert.deepEqual(shown(), [f.ids[1]]);
+});
+
 for (const shape of ["repeated views", "repeated fields", "many facts", "many projections", "many diagnostics", "multiple resources"]) {
   test(`M23 semantic expansion rejects ${shape} beyond the node budget`, async () => {
     const h = harness(), f = fixture(shape === "multiple resources" ? 2 : 1);
@@ -1103,7 +1120,10 @@ for (const shape of ["repeated views", "repeated fields", "many facts", "many pr
       descriptor.views[0].diagnostic_ids = descriptor.diagnostics.map((row) => row.id);
       repeatViews(f, 4);
     }
-    if (shape === "multiple resources") repeatViews(f, 36);
+    if (shape === "multiple resources") {
+      repeatViews(f, 37);
+      f.catalog.descriptors[1].views = clone(descriptor.views);
+    }
     assert.ok(JSON.stringify(f).length < 4 * 1024 * 1024);
     h.pair(f); assert.equal(await h.refresh(), false);
     assert.equal(h.shell._semanticHasValid, undefined);
