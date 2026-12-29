@@ -397,7 +397,10 @@ does not know the actions of a group, so it also leaves out a group without a
 field if another group of the row has one with the service and the capability of
 the row. The overview makes one exception: if the resource is in no lens of those
 other groups, an action binds the row, and the overview shows the groups without a
-field. If all groups that can bind a row name the same lenses, the row itself
+field. If several groups without a field can hold the action, one of them may not be
+bound to the row. The card then names none of them and shows none of their views or
+diagnostics. It lists the actions of the row once if one of those groups has a view
+with the `session_controls` renderer. If all groups that can bind a row name the same lenses, the row itself
 proves that the resource is in them. Otherwise the overview reads those lenses
 with `semantic_lens` at the cut of the row, from the lens roots along the outgoing
 relations to the declared depth, as the host does. It leaves out a group whose

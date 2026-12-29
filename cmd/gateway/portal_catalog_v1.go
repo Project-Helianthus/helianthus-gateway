@@ -287,8 +287,6 @@ func (i *gatewayPortalSemanticIndex) treeMembers(graphTree *tree.Tree) map[gatew
 	return members
 }
 
-const portalInverterLens = "lens.equipment_composition"
-
 type gatewayPortalCatalogSource struct {
 	contributions *gatewayPortalCatalogContributions
 	// drivers resolves the driver of a binding's source. Without it a

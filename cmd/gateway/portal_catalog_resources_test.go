@@ -280,6 +280,60 @@ func (h *portalResourceHost) requireGraph(row catalogv1.Resource, cut graph.CutR
 	}
 }
 
+// requireViewsInReportLens fails unless the Portal shows each lens view of the
+// page in the lens that the report of the row names, and that lens, read from
+// its roots as the Portal does, holds every field of the view for the row.
+func (h *portalResourceHost) requireViewsInReportLens(rows []catalogv1.Resource) {
+	h.t.Helper()
+	t := h.t
+	accepted := h.contributions.snapshot().Accepted
+	for _, row := range rows {
+		at := slices.IndexFunc(accepted, func(descriptor contributionv1.AcceptedDescriptor) bool {
+			return descriptor.Key.DriverID == row.ContributionDriverID && descriptor.Key.ManifestID == row.ContributionManifestID
+		})
+		if at < 0 {
+			t.Fatalf("%s: no page %s", row.ID, row.ContributionManifestID)
+		}
+		page := accepted[at].Manifest
+		_, report := portalRowRecords(t, row)
+		if report.Manifest.Lens == nil {
+			t.Fatalf("%s: the report names no lens", row.ID)
+		}
+		reported := *report.Manifest.Lens
+		data, failed := h.surface.call(mcp.SemanticLensGetTool, map[string]any{
+			"entry": map[string]any{"kind": graph.EntryLensRoots, "lens": reported}, "lens": reported,
+			"direction": graph.DirectionBoth, "depth": 16, "page_size": graph.MaxPageSize,
+		})
+		var lens graph.LensResult
+		if err := json.Unmarshal(data, &lens); err != nil || failed {
+			t.Fatalf("%s from its roots: %v %s", reported, err, data)
+		}
+		shown := 0
+		for _, view := range page.Views {
+			if view.Slot != "lens" {
+				continue
+			}
+			if view.Lens != "" && view.Lens != string(reported) {
+				t.Errorf("%s: view %s is shown in %s, the report names %s", row.ID, view.ID, view.Lens, reported)
+			}
+			for _, field := range page.Fields {
+				if !slices.Contains(view.FieldIDs, field.ID) {
+					continue
+				}
+				if !slices.ContainsFunc(lens.Facts, func(fact graph.LensFact) bool {
+					return fact.Subject == semreg.ResourceID(row.ID) && string(fact.Key.FactID) == field.Ref.ID
+				}) {
+					t.Errorf("%s: %s holds no %s of the row", row.ID, reported, field.Ref.ID)
+				}
+				shown++
+			}
+		}
+		if shown == 0 {
+			t.Errorf("%s: no lens view of the page has a field", row.ID)
+		}
+	}
+}
+
 // Two units behind one endpoint give two inverters in one asset. Each row has
 // the identity and the reading of its own unit, and its report enters the lens
 // at that inverter and leaves the other one out.
@@ -311,6 +365,7 @@ func TestPortalResourcesOfTwoInvertersOfOneAsset(t *testing.T) {
 	if rows[0].Source.SnapshotID != rows[1].Source.SnapshotID || !reflect.DeepEqual(rows[0].Source.Snapshot, rows[1].Source.Snapshot) {
 		t.Fatal("the rows of one asset do not share one snapshot")
 	}
+	h.requireViewsInReportLens(rows)
 	for _, row := range rows {
 		own := semreg.ResourceID(row.ID)
 		snapshot, report := portalRowRecords(t, row)

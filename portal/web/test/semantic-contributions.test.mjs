@@ -290,6 +290,50 @@ test("a group with an action shows a row that is outside the lens of the group w
   assert.deepEqual(f.ids.map((id) => groupsOf(h.list.innerHTML, id)), [[], []]);
 });
 
+test("an action that one of two groups without a field can hold is shown once and under neither", async () => {
+  const h = harness(), f = pairOfInverters(), [descriptor] = f.catalog.descriptors;
+  // The host binds one group. The action of the other one needs a capability that
+  // the row does not have, and the catalog states neither.
+  groupPage(f, [["bound", "service", ""], ["unbound", "service", ""]]);
+  descriptor.fields = [];
+  descriptor.diagnostics = [{ id: "diagnostic-unbound", label: { default: "Diagnostic of unbound" }, kind: "fixture", member_id: "unbound", order: 0 }];
+  descriptor.views.forEach((view) => Object.assign(view, { renderer: "session_controls", field_ids: [] }));
+  descriptor.views[1].diagnostic_ids = ["diagnostic-unbound"];
+  f.catalog.actions = f.catalog.resources.map((row) => ({ ...clone(row), id: `publish-${row.resource_id}`, native_member_id: "publish", discoverable: true, enabled: true }));
+  f.catalog.resources.forEach((row) => { row.source.projection = { manifest: { lens: "fixture.lens" }, dispositions: [] }; });
+  const actionsOf = (html, id) => [...cardOf(html, `— ${id}<`).matchAll(/Action: ([^<]+)</g)].map(([, action]) => action);
+  h.pair(f); assert.equal(await h.refresh(), true);
+  const lens = (id) => h.renderCards(f.catalog, [], { lens: id, facts: [], relations: [] });
+  for (const html of [h.list.innerHTML, lens("fixture.lens")]) {
+    for (const id of f.ids) assert.deepEqual(actionsOf(html, id), [`publish-${id}`]);
+    assert.doesNotMatch(html, /Readings of|Diagnostic of unbound/);
+  }
+  assert.doesNotMatch(lens("fixture.other"), /Action:/);
+  // One group alone holds the action, so the card names it.
+  descriptor.groups.pop(); descriptor.views.pop();
+  h.pair(f); assert.equal(await h.refresh(), true);
+  for (const id of f.ids) {
+    assert.deepEqual(groupsOf(h.list.innerHTML, id), ["bound"]);
+    assert.deepEqual(actionsOf(h.list.innerHTML, id), [`publish-${id}`]);
+  }
+});
+
+test("an unread lens does not give the action to the other group without a field", async () => {
+  const { h, f, catalog, page } = lensPair(), [descriptor] = f.catalog.descriptors;
+  groupPage(f, [["flow", "service", "lens.electrical"], ["controls", "service", ""]]);
+  descriptor.fields = [];
+  descriptor.views.forEach((view) => Object.assign(view, { renderer: "session_controls", field_ids: [] }));
+  f.catalog.actions = f.catalog.resources.map((row) => ({ ...clone(row), id: `publish-${row.resource_id}`, native_member_id: "publish", discoverable: true, enabled: true }));
+  const actions = (id) => (cardOf(h.list.innerHTML, `— ${id}<`).match(/Action: publish-/g) || []).length;
+  // The first inverter is outside the lens, so only the other group can bind it.
+  h.pair(f); catalog(); h.respond(page("lens.electrical", [f.ids[1]]));
+  assert.equal(await h.refresh(), true);
+  assert.deepEqual(f.ids.map((id) => [groupsOf(h.list.innerHTML, `— ${id}<`), actions(id)]), [[["controls"], 1], [[], 1]]);
+  for (let attempt = 0; attempt < 3; attempt++) { h.pair(f); catalog(); h.queue.push({ ok: false, json: async () => ({}) }); }
+  assert.equal(await h.refresh(), true);
+  assert.deepEqual(f.ids.map((id) => [groupsOf(h.list.innerHTML, `— ${id}<`), actions(id)]), [[[], 1], [[], 1]]);
+});
+
 test("the overview shows every inverter of an endpoint with 32 units in parts", async () => {
   const readings = Array.from({ length: 32 }, (_, at) => String(1001 + at * 10));
   const h = harness(), f = pairOfInverters(readings, readings.map((_, at) => `resource:inverter:${String(at).padStart(2, "0")}`));

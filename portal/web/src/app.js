@@ -1789,6 +1789,8 @@ function renderPortalGraphView(container, catalog, result, kind, id, portalCatal
   container.replaceChildren(view);
 }
 
+const bindingFields = (descriptor, group) => descriptor.fields.filter((field) => field.group === group.id && field.service_ref?.id && field.capability_ref?.id);
+
 // A page can name resources in groups of their own, also beside a group for
 // their kind. A group that names another resource is not shown on this one. They
 // share its service, so the service alone does not tell them apart. The host binds
@@ -1807,7 +1809,7 @@ function resourceGroups(descriptor, resource) {
   const contexts = [own, ...[kind, resource.service_id.split(".").at(-1)].filter((context) => !resources.some((row) => row.resource_id === context))];
   const named = descriptor.groups.filter((group) => contexts.includes(group.resource_context));
   const groups = named.length ? named : descriptor.groups;
-  const fieldsOf = (group) => descriptor.fields.filter((field) => field.group === group.id && field.service_ref?.id && field.capability_ref?.id);
+  const fieldsOf = (group) => bindingFields(descriptor, group);
   const matches = (field) => field.service_ref.id === resource.service_id && field.capability_ref.id === resource.capability_id &&
     field.service_ref.pack?.id === resource.domain && field.capability_ref.pack?.id === resource.domain;
   const bound = groups.filter((group) => fieldsOf(group).slice(0, 1).some(matches));
@@ -1817,6 +1819,8 @@ function resourceGroups(descriptor, resource) {
 
 // lensMembers holds the members of each lens that was read, or null for a lens
 // that could not be read. Such a lens does not prove that the row is outside it.
+// The catalog does not state which group holds an action. unclear reports that
+// several groups without a field can, so that one of them may not be bound.
 function admittedGroups(descriptor, resource, lensMembers) {
   const member = lensMemberKey(resource.source.asset_id, resource.resource_id);
   const { bound, rest } = resourceGroups(descriptor, resource);
@@ -1825,8 +1829,11 @@ function admittedGroups(descriptor, resource, lensMembers) {
     return !lenses.length || lenses.some((lens) => !lensMembers.has(lens) || lensMembers.get(lens)?.has(member));
   };
   const admitted = bound.filter(admits);
-  if (admitted.length || bound.some((group) => groupLenses(descriptor, group).some((lens) => lensMembers.get(lens) === null))) return admitted;
-  return rest.filter(admits);
+  const unread = (group) => groupLenses(descriptor, group).some((lens) => lensMembers.get(lens) === null);
+  if (admitted.length || bound.some(unread)) return { groups: admitted, unclear: false };
+  const possible = rest.filter((group) => admits(group) || unread(group));
+  if (possible.length > 1 && possible.every((group) => !bindingFields(descriptor, group).length)) return { groups: possible, unclear: true };
+  return { groups: rest.filter(admits), unclear: false };
 }
 
 function groupLenses(descriptor, group) {
@@ -1934,11 +1941,17 @@ function semanticContributionCards(catalog, assets, lensResult, shown = catalog.
     };
     if (asset.unavailable_reason) addRow(() => `unavailable: ${asset.unavailable_reason}`);
     else {
-      const groups = admittedGroups(descriptor, resource, lensMembers).sort(order);
-      const views = groups.flatMap((group) => descriptor.views.filter((view) => view.group === group.id).sort(order));
-      for (const view of views) {
+      const { groups, unclear } = admittedGroups(descriptor, resource, lensMembers);
+      groups.sort(order);
+      const views = groups.flatMap((group) => descriptor.views.filter((view) => view.group === group.id).sort(order))
         // A view without a lens of its own is shown in the lens of the report.
-        if (lensResult && (view.slot !== "lens" || (view.lens || resource.source.projection.manifest?.lens) !== lensResult.lens)) continue;
+        .filter((view) => !lensResult || (view.slot === "lens" && (view.lens || resource.source.projection.manifest?.lens) === lensResult.lens));
+      // The card names no group that may not be bound, and lists the actions of the
+      // row once.
+      if (unclear && views.some((view) => view.renderer === "session_controls")) {
+        for (const row of contributionRendererRows("session_controls", resource, catalog, asset, lensResult)) addRow(() => row);
+      }
+      for (const view of unclear ? [] : views) {
         if (!["summary", "field_table", "relationship_graph", "state_strip", "timeline", "evidence_table", "session_controls"].includes(view.renderer)) {
           addRow(() => "unsupported contribution view");
           continue;

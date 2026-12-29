@@ -1644,6 +1644,9 @@ func TestPortalCatalogShowsBothInvertersOfALabelledEndpoint(t *testing.T) {
 	testPortalCatalogShowsBothInverters(t, "roof", managedSunSpecID+".roof")
 }
 
+// portalInverterLens is the lens that the views of the inverter fixtures name.
+const portalInverterLens = "lens.equipment_composition"
+
 const portalFirstInverter, portalSecondInverter = "resource:inverter:first", "resource:inverter:second"
 
 // portalInvertersFixture serves the Portal catalog of one started instance that
@@ -1700,7 +1703,7 @@ func portalInvertersFixture(t *testing.T, label string, instanceID runtimecontro
 	}
 	page := &driverPage{
 		describer: describedPage{document: recordedDriverPageDocument(t, managedSunSpecID)},
-		kind:      ref.Driver, key: ref.Instance, lens: bindings.host.portalLenses[ref],
+		kind:      ref.Driver, key: ref.Instance, lens: portalInverterLens,
 		epoch: status.Epoch, generation: status.Generation,
 	}
 	if instanceID != managedSunSpecID {
