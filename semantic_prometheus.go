@@ -102,12 +102,16 @@ func writeSemanticMetrics(w *prometheusWriter, domains []SemanticMetricsDomain, 
 			}
 			if projectionOK {
 				emit("helianthus_semantic_projection_item", 1, labelMap("domain", d.Name, "item", string(disposition.ItemID), "outcome", outcome))
-				for _, loss := range disposition.Loss {
-					if validLoss(string(loss.Kind)) {
+			}
+			// An invalid loss kind is invalid input of every publication; only the
+			// supplier of the projection series has loss samples.
+			for _, loss := range disposition.Loss {
+				if validLoss(string(loss.Kind)) {
+					if projectionOK {
 						emit("helianthus_semantic_projection_loss", 1, labelMap("domain", d.Name, "item", string(disposition.ItemID), "loss_kind", string(loss.Kind)))
-					} else {
-						overflow++
 					}
+				} else {
+					overflow++
 				}
 			}
 			if disposition.Outcome != projection.ProjectionExact && disposition.Outcome != projection.ProjectionTransformed {
@@ -157,7 +161,8 @@ type semanticFactSample struct {
 
 // semanticFactRow is the samples of one fact as one publication states it.
 // Every row has one conflict sample, and its labels are those that all series
-// of the fact share, so its key is the identity of the fact.
+// of the fact share. The schema of the item fixes the parts of the fact key that
+// are not labels, so the key of that sample is the identity of the fact.
 type semanticFactRow struct {
 	identity   string
 	conflicted bool
@@ -220,6 +225,9 @@ func (r *semanticFactRow) addSeries(other semanticFactRow) int {
 // publication. A state with other labels is a series of its
 // own and stays, so it does not depend on the other publication. A value whose
 // unit label makes it another series stays only when both are current.
+// An open conflict is scoped to the fact, not to one value series: it withholds
+// every value of the fact, whatever its unit label, and no value of another
+// resource or another fact.
 // A fact without an item keeps the row of each publication, and only a repeated
 // series is withheld.
 type semanticFactSeries struct {
@@ -456,9 +464,12 @@ func renderSemanticFact(emit func(string, float64, map[string]string) bool, doma
 	}
 	if !presented {
 		// Several candidates and none selected: only the conflict state is
-		// observable; no candidate's state, age or value stands for the key.
+		// observable; no candidate's state, age or value stands for the key. The
+		// labels carry neither the pack version nor the qualifier identifier, so
+		// a key that the item does not own would state the conflict of another
+		// fact.
 		subject, dimensionsOK := semanticSubject(domain, item, key, resources)
-		if !dimensionsOK {
+		if !dimensionsOK || !schema.owns(key, resources) {
 			return true
 		}
 		emit("helianthus_semantic_open_conflicts", float64(len(envelope.Conflicts)), semanticFactLabels(key, subject))
@@ -770,8 +781,9 @@ type semanticFactSchema struct {
 	symbols                                                              map[string]bool
 }
 
-func (s semanticFactSchema) matches(key semreg.FactKey, value *semreg.Value, resources map[semreg.ResourceID]semreg.Resource) bool {
-	if string(key.PackID) != s.pack || string(key.PackVersion) != s.version || string(key.FactID) != s.fact || len(key.Dimensions) != 1 || value == nil {
+// owns reports whether the item of this schema may select the key.
+func (s semanticFactSchema) owns(key semreg.FactKey, resources map[semreg.ResourceID]semreg.Resource) bool {
+	if string(key.PackID) != s.pack || string(key.PackVersion) != s.version || string(key.FactID) != s.fact || len(key.Dimensions) != 1 {
 		return false
 	}
 	dimension := key.Dimensions[0]
@@ -782,6 +794,13 @@ func (s semanticFactSchema) matches(key semreg.FactKey, value *semreg.Value, res
 		if text, ok := semanticResourceDimensionText(dimension, resources); !ok || text != s.dimensionValue {
 			return false
 		}
+	}
+	return true
+}
+
+func (s semanticFactSchema) matches(key semreg.FactKey, value *semreg.Value, resources map[semreg.ResourceID]semreg.Resource) bool {
+	if value == nil || !s.owns(key, resources) {
+		return false
 	}
 	if s.symbols != nil {
 		return value.Kind == semreg.ValueSymbol && value.Symbol != nil && value.Symbol.Known && string(value.Symbol.Namespace) == s.fact && s.symbols[string(value.Symbol.Token)]

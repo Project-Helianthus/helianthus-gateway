@@ -1238,6 +1238,150 @@ func TestSemanticPrometheusSharedFactKeepsTheValueOfEachUnit(t *testing.T) {
 	}
 }
 
+// TestSemanticPrometheusConflictStaysWithItsFact: the scope of an open conflict
+// is the canonical fact. A publication that states a conflict about another
+// resource, another fact, or a key that differs from the healthy one only in its
+// pack version or qualifier leaves every sample of the healthy publication as it
+// is, in either order and after either publication is withdrawn. A conflict about
+// the same key withholds the healthy value until it is withdrawn. Production
+// mutations caught: the rows of two resources or two facts taken for one; a key
+// that the schema of its item does not own rendered as a conflict of the fact
+// that has the same labels; the conflict kept after its publication is gone.
+func TestSemanticPrometheusConflictStaysWithItsFact(t *testing.T) {
+	labels := func(fact, resource string) string {
+		return `dimension="pack",fact="` + fact + `",pack="helianthus.pack.storage",resource="` + resource + `",resource_kind="resource.battery_pack"`
+	}
+	stated := func(fact, resource, age string) []string {
+		return []string{
+			`helianthus_semantic_evidence_age{` + labels(fact, resource) + `,unit="seconds"} ` + age,
+			`helianthus_semantic_fact_state{availability="available",dimension="pack",fact="` + fact + `",freshness="fresh",pack="helianthus.pack.storage",promotion="promoted",qualification="qualified",quality="good",resource="` + resource + `",resource_kind="resource.battery_pack"} 1`,
+		}
+	}
+	const voltage, soc, pack, other = "storage.pack.voltage", "storage.state.soc", "resource:pack.synthetic", "resource:pack.other"
+	const dimension = semreg.DefinitionID("storage.dimension.pack")
+	conflict := func(fact, resource string) string {
+		return `helianthus_semantic_open_conflicts{` + labels(fact, resource) + `} 1`
+	}
+	const rejected = "helianthus_semantic_render_overflow 1"
+	healthy := semanticMetricsFixture("storage", true, semreg.FreshnessFresh, semreg.AvailabilityAvailable, semreg.ValidityGood, 0)
+	alone := append(stated(voltage, pack, "1"),
+		`helianthus_semantic_fact_value{`+labels(voltage, pack)+`,unit="unit.volt"} 42`,
+		`helianthus_semantic_open_conflicts{`+labels(voltage, pack)+`} 0`)
+	// conflicted has two candidates with different values. Its owner selects one
+	// of them; without an owner none is presented.
+	conflicted := func(version semreg.SemanticVersion, fact semreg.DefinitionID, qualifier semreg.DefinitionID, resource string, owner semreg.SourceID) SemanticMetricsDomain {
+		domain := semanticMetricsFixture("storage", true, semreg.FreshnessFresh, semreg.AvailabilityAvailable, semreg.ValidityGood, 0)
+		key := semreg.FactKey{PackID: "helianthus.pack.storage", PackVersion: version, FactID: fact, Dimensions: []semreg.Dimension{semanticTextQualifier(qualifier, resource)}}
+		domain.Snapshot.Resources = []semreg.Resource{semanticResourceFixture(semreg.ResourceID(resource), "resource.battery_pack", "")}
+		if fact == soc {
+			domain.Snapshot.Facts[0].Candidates[0].Value.Quantity.Unit = "unit.ratio"
+		}
+		domain.Snapshot.Facts[0].Key, domain.Snapshot.Facts[0].Candidates[0].Key = key, key
+		domain.Projection.Dispositions[0].ItemID, domain.Projection.Dispositions[0].SourceKeys[0] = fact, key
+		addSemanticSourceCandidate(&domain, "source:first", "source:second", "43", 91, semreg.FreshnessFresh)
+		domain.Owner = owner
+		return domain
+	}
+	check := func(t *testing.T, step string, want []string, domains ...SemanticMetricsDomain) {
+		t.Helper()
+		want = slices.Clone(want)
+		slices.Sort(want)
+		if got := semanticFactLines(domains); !slices.Equal(got, want) {
+			t.Fatalf("%s:\n%s\nwant:\n%s", step, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	}
+	for _, tc := range []struct {
+		name      string
+		version   semreg.SemanticVersion
+		fact      semreg.DefinitionID
+		qualifier semreg.DefinitionID
+		resource  string
+		// presented and unpresented are the samples of the conflicted
+		// publication with and without a selected candidate.
+		presented, unpresented []string
+	}{
+		{"another resource", "1.1.0", voltage, dimension, other, append(stated(voltage, other, "10"), conflict(voltage, other)), []string{conflict(voltage, other)}},
+		{"another fact", "1.1.0", soc, dimension, pack, append(stated(soc, pack, "10"), conflict(soc, pack)), []string{conflict(soc, pack)}},
+		{"another pack version", "2.0.0", voltage, dimension, pack, []string{rejected}, []string{rejected}},
+		{"another qualifier", "1.1.0", voltage, "storage.dimension.module", pack, []string{rejected}, []string{rejected}},
+	} {
+		for _, owner := range []semreg.SourceID{"source:second", ""} {
+			own, shape := tc.presented, "presented"
+			if owner == "" {
+				own, shape = tc.unpresented, "unpresented"
+			}
+			t.Run(tc.name+"/"+shape, func(t *testing.T) {
+				beside := conflicted(tc.version, tc.fact, tc.qualifier, tc.resource, owner)
+				both := append(slices.Clone(alone), own...)
+				check(t, "healthy first", both, healthy, beside)
+				check(t, "conflicted first", both, beside, healthy)
+				check(t, "conflicted withdrawn", alone, healthy)
+				check(t, "healthy withdrawn", own, beside)
+			})
+		}
+	}
+	t.Run("same key", func(t *testing.T) {
+		beside := conflicted("1.1.0", voltage, dimension, pack, "source:second")
+		own := append(stated(voltage, pack, "10"), conflict(voltage, pack))
+		both := append(slices.Clone(own), "helianthus_semantic_render_overflow 4")
+		check(t, "healthy first", both, healthy, beside)
+		check(t, "conflicted first", both, beside, healthy)
+		check(t, "conflicted withdrawn", alone, healthy)
+		check(t, "healthy withdrawn", own, beside)
+	})
+}
+
+// TestSemanticPrometheusInvalidLossCountsForEachPublication: a loss kind outside
+// the contract counts once for each publication that states it, whether or not
+// that publication supplies the projection series, and only the supplier has
+// projection samples. Production mutations caught: the losses of a FactsOnly
+// tuple not read; a projection sample written for one.
+func TestSemanticPrometheusInvalidLossCountsForEachPublication(t *testing.T) {
+	const overflow = "helianthus_semantic_render_overflow "
+	projected := []string{
+		`helianthus_semantic_projection_available{domain="storage"} 1`,
+		`helianthus_semantic_projection_item{domain="storage",item="storage.pack.voltage",outcome="exact"} 1`,
+		`helianthus_semantic_projection_loss{domain="storage",item="storage.pack.voltage",loss_kind="precision"} 1`,
+	}
+	publication := func(resource string, malformed, factsOnly bool) SemanticMetricsDomain {
+		domain := semanticMetricsFixture("storage", true, semreg.FreshnessFresh, semreg.AvailabilityAvailable, semreg.ValidityGood, 0)
+		semanticPVFixtureAs(&domain, "storage.pack.voltage", "storage.pack.voltage", "storage.dimension.pack", resource, "unit.volt")
+		domain.Snapshot.Resources[0].ResourceID = semreg.ResourceID(resource)
+		domain.Projection.Dispositions[0].Loss = []projection.LossDetail{{Kind: projection.LossPrecision}}
+		if malformed {
+			domain.Projection.Dispositions[0].Loss = append(domain.Projection.Dispositions[0].Loss, projection.LossDetail{Kind: "asset:private"})
+		}
+		domain.FactsOnly = factsOnly
+		return domain
+	}
+	for _, tc := range []struct {
+		name              string
+		supplier, sibling bool
+		want              []string
+	}{
+		{"neither", false, false, projected},
+		{"supplier", true, false, append(slices.Clone(projected), overflow+"1")},
+		{"sibling", false, true, append(slices.Clone(projected), overflow+"1")},
+		{"both", true, true, append(slices.Clone(projected), overflow+"2")},
+	} {
+		supplier, sibling := publication("resource:pack.a", tc.supplier, false), publication("resource:pack.b", tc.sibling, true)
+		for order, domains := range map[string][]SemanticMetricsDomain{"supplier first": {supplier, sibling}, "sibling first": {sibling, supplier}} {
+			t.Run(tc.name+"/"+order, func(t *testing.T) {
+				metrics := RenderSemanticPrometheus(domains, time.Unix(101, 0))
+				var got []string
+				for _, line := range strings.Split(metrics, "\n") {
+					if strings.HasPrefix(line, "helianthus_semantic_projection_") || strings.HasPrefix(line, overflow) {
+						got = append(got, line)
+					}
+				}
+				if !slices.Equal(got, tc.want) || strings.Count(metrics, "\nhelianthus_semantic_fact_value{") != 2 || strings.Contains(metrics, "asset:") {
+					t.Fatalf("samples:\n%s\nwant:\n%s\nin:\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"), metrics)
+				}
+			})
+		}
+	}
+}
+
 // semanticFactLines renders domains, of which the first supplies the projection
 // series, and returns the other samples in order.
 func semanticFactLines(domains []SemanticMetricsDomain) []string {
