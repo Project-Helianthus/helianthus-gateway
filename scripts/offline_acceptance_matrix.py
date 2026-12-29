@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import functools
 import json
 import pathlib
 import re
@@ -64,6 +65,9 @@ FUNCTION_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # go test runs a top-level func TestXxx(t *testing.T) whose Xxx does not start with a lower-case letter.
 GO_TEST_NAME = re.compile(r"Test(?:[^a-z].*)?")
 GO_TEST_PARAMETER = r"[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]+\*[ \t]*testing\.T[ \t]*"
+# A top-level declaration with a go test entry point's parameter list; group 1 is the function name.
+GO_TEST_DECLARATION = re.compile(
+    rf"^func[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*\({GO_TEST_PARAMETER}\)", re.MULTILINE)
 # Go comments and string and rune literals, blanked before a declaration is matched so that
 # a declaration-like line inside a block comment or a raw string never counts as a test.
 GO_COMMENT_OR_LITERAL = re.compile(
@@ -213,10 +217,17 @@ def go_code(text):
     return GO_COMMENT_OR_LITERAL.sub(_blank, text)
 
 
-def _go_declares(path, function):
-    text = _read(path)
-    pattern = rf"^func[ \t]+{function}[ \t]*\({GO_TEST_PARAMETER}\)"
-    return text is not None and re.search(pattern, go_code(text), flags=re.MULTILINE) is not None
+def _go_package_declarations(directory):
+    """Map each name the directory's _test.go files declare as a test to those files, in file order."""
+    declaring = {}
+    tests = sorted(directory.glob("*_test.go")) if directory.is_dir() else []
+    for path in tests:
+        text = _read(path)
+        if text is None:
+            continue
+        for function in set(GO_TEST_DECLARATION.findall(go_code(text))):
+            declaring.setdefault(function, []).append(path)
+    return declaring
 
 
 def _file_name_matches(name, goarch):
@@ -455,7 +466,7 @@ def _release_tags(goarch, race, go_minor, features=()):
     return tags
 
 
-def in_release_build(root, path):
+def in_release_build(root, path, go_minor_of=_release_go_minor):
     """True when the Go file is in the linux build of every release architecture, with and without -race.
 
     Each architecture's build sets its release feature tags (RELEASE_FEATURE_LEVELS). Release tags go1.N are set only up to the go directive of the root go.mod, the minimum any
@@ -472,7 +483,7 @@ def in_release_build(root, path):
         constraint = _constraint_tree(expressions, legacy)
     except ValueError:
         return False
-    go_minor = _release_go_minor(root)
+    go_minor = go_minor_of(root)
     for goarch in RELEASE_GOARCHES:
         if not _file_name_matches(path.name, goarch):
             return False
@@ -570,28 +581,46 @@ def _collected_classes(tree):
     return collected
 
 
-def _python_collects(path, function):
-    """True when the runner collects a test of that name: module level, or a method of a collected class."""
-    text = _read(path)
+def _python_test_names(path):
+    """Return the names the runner collects from the script: module level, or methods of collected classes."""
+    text = _read(path) if path.is_file() else None
     if text is None:
-        return False
+        return frozenset()
     try:
         tree = ast.parse(text, filename=str(path))
     except (SyntaxError, ValueError):
-        return False
+        return frozenset()
     functions = (ast.FunctionDef, ast.AsyncFunctionDef)
     collected = _collected_classes(tree)
+    names = set()
     for node in tree.body:
-        if isinstance(node, functions) and node.name == function:
-            return True
-        if isinstance(node, ast.ClassDef) and node.name in collected:
-            if any(isinstance(item, functions) and item.name == function for item in node.body):
-                return True
-    return False
+        if isinstance(node, functions):
+            names.add(node.name)
+        elif isinstance(node, ast.ClassDef) and node.name in collected:
+            names.update(item.name for item in node.body if isinstance(item, functions))
+    return frozenset(names)
 
 
-def missing_test(root, name):
-    """Return why the named test does not exist, or None when it exists."""
+class _Discovery:
+    """The test discovery of one validation: each package, script and declaring file is examined once.
+
+    It belongs to one call, so the next validation reads the files as they are then.
+    """
+
+    def __init__(self, root):
+        self.root = root
+        once = functools.lru_cache(maxsize=None)
+        self.go_declarations = once(_go_package_declarations)
+        self.in_release_build = once(
+            functools.partial(in_release_build, root, go_minor_of=once(_release_go_minor)))
+        self.python_tests = once(_python_test_names)
+
+
+def missing_test(root, name, discovery=None):
+    """Return why the named test does not exist, or None when it exists.
+
+    discovery, when given, is that of the running validation of the same root.
+    """
     parts = name.split()
     if len(parts) != 2 or not FUNCTION_NAME.fullmatch(parts[1]):
         return "names a test as '<package directory> <TestName>' or '<script path> <test_name>'"
@@ -600,18 +629,18 @@ def missing_test(root, name):
     if relative.is_absolute() or ".." in relative.parts or "\\" in location:
         return f"names a test outside the repository: {location}"
     target = pathlib.Path(root, *relative.parts)
+    discovery = discovery or _Discovery(root)
     if location.endswith(".py"):
         if not PYTHON_TEST_NAME.fullmatch(function):
             return f"names {function}, which the test runner does not collect: a Python test name starts with test"
-        if target.is_file() and _python_collects(target, function):
+        if function in discovery.python_tests(target):
             return None
         return (f"names {function} but {location} declares no def {function}( that the test runner collects "
                 "(module level, or a method of a collected test class)")
     if not GO_TEST_NAME.fullmatch(function):
         return f"names {function}, which go test does not run: a Go test name is Test or Test followed by a non-lower-case character"
-    tests = sorted(target.glob("*_test.go")) if target.is_dir() else []
-    declaring = [path for path in tests if _go_declares(path, function)]
-    if any(in_release_build(root, path) for path in declaring):
+    declaring = discovery.go_declarations(target).get(function, [])
+    if any(discovery.in_release_build(path) for path in declaring):
         return None
     if declaring:
         return (f"names {function} but every _test.go file in {location} that declares it is excluded from the "
@@ -619,12 +648,12 @@ def missing_test(root, name):
     return f"names {function} but no _test.go file in {location} declares func {function}(t *testing.T)"
 
 
-def _state_rule(label, cell, root):
+def _state_rule(label, cell, discovery):
     state = cell["state"]
     if state == "pass":
         if cell["test"] is None:
             return f"{label} is pass without a test"
-        problem = missing_test(root, cell["test"])
+        problem = missing_test(discovery.root, cell["test"], discovery)
         return f"{label} {problem}" if problem else None
     if state in ("not_applicable", "not_in_0_7") and not _one_line(cell["reason"]):
         return f"{label} is {state} without a one-line reason"
@@ -635,7 +664,7 @@ def _state_rule(label, cell, root):
     return None
 
 
-def cell_problem(label, cell, root):
+def cell_problem(label, cell, discovery):
     if not isinstance(cell, dict) or set(cell) != set(CELL_KEYS):
         return f"{label} must be an object with exactly the keys {', '.join(CELL_KEYS)}"
     if cell["state"] not in STATES:
@@ -645,7 +674,7 @@ def cell_problem(label, cell, root):
             return f"{label} {key} must be null or a one-line, non-empty string"
     if cell["issue"] is not None and not OWNER_ISSUE.fullmatch(cell["issue"]):
         return f"{label} issue {cell['issue']!r} is not in the form <repo>#<number>"
-    return _state_rule(label, cell, root)
+    return _state_rule(label, cell, discovery)
 
 
 def validate(document, root):
@@ -663,10 +692,11 @@ def validate(document, root):
         return errors + ["cells must be an object"]
     for axis in sorted(set(cells) - set(AXES)):
         errors.append(f"cells.{axis} is not an axis")
+    discovery = _Discovery(root)
     for axis, (rows, columns) in AXES.items():
         column_ids = ids[columns] if columns else None
         for label, cell in axis_cells(axis, cells.get(axis), ids[rows], column_ids, errors):
-            problem = cell_problem(label, cell, root)
+            problem = cell_problem(label, cell, discovery)
             if problem:
                 errors.append(problem)
     return errors
