@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -13,7 +15,6 @@ import (
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
-	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
 // namespaceUnit is the quantity and the unit name a published unit identifier
@@ -108,15 +109,22 @@ func namespacePoint(ctx context.Context, cut *tree.TreeCut, ref tree.Ref, at tim
 	return namespaceReadObservation(point, value, err, at)
 }
 
-// The retained point contract qualifies its class in the node kind and
-// admits members selected by its owning registry. The contract ID names the
-// registry owner, while the labels name the published protocol and class.
-const retainedPointContract driver.SchemaRef = "ebusreg.retained_point"
+// A retained point contract qualifies its class in the node kind and admits
+// members selected by its owning registry. The contract ID is the protocol
+// label of the registry owner followed by this suffix.
+const retainedPointSuffix = "reg.retained_point"
+
+// nativeLabelDomain is the documented domain of the protocol label, one label
+// to a line. It is data, so this code names no member of it.
+//
+//go:embed native_label_domain.txt
+var nativeLabelDomain string
 
 var nativeDeviceClass = regexp.MustCompile(`^[a-z][a-z0-9]*(_[a-z0-9]+)*$`)
 
 func declaredNativePoint(node, member tree.Descriptor) (ebusgateway.NativeObservation, bool) {
-	if node.Contract != retainedPointContract || member.Mode != "retained" || member.Local == "" {
+	label, retained := strings.CutSuffix(string(node.Contract), retainedPointSuffix)
+	if !retained || !slices.Contains(strings.Fields(nativeLabelDomain), label) || member.Mode != "retained" || member.Local == "" {
 		return ebusgateway.NativeObservation{}, false
 	}
 	device, qualified := strings.CutPrefix(string(node.NodeKind), "native.device.")
@@ -125,15 +133,15 @@ func declaredNativePoint(node, member tree.Descriptor) (ebusgateway.NativeObserv
 		return ebusgateway.NativeObservation{}, false
 	}
 	switch member.Schema {
-	case retainedPointContract + ".number":
+	case node.Contract + ".number":
 		if member.Unit == "unit.kelvin" {
 			return ebusgateway.NativeObservation{}, false
 		}
-	case retainedPointContract + ".temperature", retainedPointContract + ".temperature_difference":
+	case node.Contract + ".temperature", node.Contract + ".temperature_difference":
 		if unit.quantity != "temperature" {
 			return ebusgateway.NativeObservation{}, false
 		}
-		if member.Schema == retainedPointContract+".temperature_difference" {
+		if member.Schema == node.Contract+".temperature_difference" {
 			unit.quantity = "temperature_difference"
 		}
 	default:
@@ -141,7 +149,7 @@ func declaredNativePoint(node, member tree.Descriptor) (ebusgateway.NativeObserv
 	}
 
 	point := ebusgateway.NativeObservation{
-		Protocol: strings.TrimSuffix(string(node.Contract), "reg.retained_point"),
+		Protocol: label,
 		Device:   device, Point: member.Local, DriverInstance: string(member.Instance.Instance),
 		Quantity: unit.quantity, NativeUnit: unit.unit,
 	}
