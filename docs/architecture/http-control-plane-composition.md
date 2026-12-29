@@ -77,13 +77,17 @@ identifiers. The hub then installs its own snapshot. A refusal by either store
 leaves the old host cut and claims none of the proposed identifiers.
 
 A record keeps its source, identifier, value, times, quality, evidence and
-freshness policy. SemReg assigns the host's epoch, generation, sequence and
-record revisions. The host kernel requires a resource for the subject of each
+freshness policy. SemReg assigns the host's epoch, generation and sequence.
+The gateway advances record revisions against the host's retained records.
+The host kernel requires a resource for the subject of each
 heating fact. The gateway takes the resource name from the fact's dimension and
 its kind and anchor class from the element catalog. It adds that resource and
-its identity link in the same commit as the fact. SemReg keeps the owner of
-an accepted resource after withdrawal. If the heating source changes, the
-host refuses the new source's claim to that same subject in the same home.
+its identity link in the same commit as the fact. After the host confirms the
+earlier source's withdrawal, an admitted successor can publish the same
+subject in its original home with its own current binding and qualified
+identity link. Only the successor supplies a live sample. SemReg checks the
+withdrawal and identity before it accepts the publication. See the
+[host publication succession contract](https://github.com/Project-Helianthus/helianthus-docs-semantic/issues/532).
 
 A move between admitted homes has one SemReg commit across all participating
 homes. A host reader sees the earlier or the later placement in one cut. The
@@ -98,7 +102,7 @@ move fails, the gateway returns that home's hub records to their earlier state.
 | the heating instance is admitted | the source is opened anew and holds nothing of an earlier authority |
 | a fence, a stop, a lost connection or a replaced generation | the heating source is withdrawn and its open transactions lose authority |
 | a failed withdrawal during operation | the authority stays pending and reconciliation repeats the withdrawal before a successor is admitted |
-| the host starts | startup withdraws recovered heating samples before the gateway attaches the host to its serving surfaces. Failed withdrawal prevents startup from reaching those surfaces. Operator records are taken over, and records no longer configured are withdrawn |
+| the host starts | startup withdraws recovered heating samples before the gateway attaches the host to its serving surfaces. Failed withdrawal prevents startup from reaching those surfaces. An accepted operator replacement takes over recovered records and withdraws records it omits. If the replacement conflicts with another owner, both stores retain the recovered operator records for that home |
 | a Portal replacement | changed homes publish the replacement. If either end of a move is rejected or waiting, the host keeps the earlier cut and both homes report the failure |
 | the process stops | every source is withdrawn before the host closes |
 

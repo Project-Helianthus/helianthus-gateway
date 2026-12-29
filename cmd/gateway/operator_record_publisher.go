@@ -324,12 +324,55 @@ func (p *operatorRecordPublisher) settleHostLocked() (bool, error) {
 			settled = false
 			continue
 		}
-		if err := p.setLocked(home, operatorRecords{}, portalOperatorAudit(home, nil)); err != nil {
+		var recovered semreg.Snapshot
+		if at := slices.IndexFunc(held, func(snapshot semreg.Snapshot) bool { return snapshot.AssetID == home }); at >= 0 {
+			recovered = held[at]
+		}
+		if err := p.restoreOperatorHomeLocked(home, recovered); err != nil {
 			failed = append(failed, err)
 			settled = false
 		}
 	}
 	return settled, errors.Join(failed...)
+}
+
+// restoreOperatorHomeLocked replaces the hub's refused startup set with the
+// operator records the host had already accepted. The captured cut stays in the
+// host untouched. Every record of the accepted set carries the same audit.
+// p.mu must be held.
+func (p *operatorRecordPublisher) restoreOperatorHomeLocked(home semreg.AssetID, recovered semreg.Snapshot) error {
+	var records operatorRecords
+	var evidence []semreg.EvidenceRef
+	for _, resource := range recovered.Resources {
+		if resource.State != semreg.ResourceCurrent || !p.host.owns(resource.Origin) {
+			continue
+		}
+		if resource.Anchor.Slot == nil || resource.Anchor.Basis != semreg.AnchorOperatorSlot {
+			return fmt.Errorf("recovered operator resource %s in %s has no operator slot", resource.ResourceID, home)
+		}
+		record := operatorResource{ID: resource.ResourceID, Kind: resource.Kind, Class: resource.Anchor.Class, Slot: *resource.Anchor.Slot}
+		if resource.Anchor.Parent != nil {
+			record.Parent = *resource.Anchor.Parent
+		}
+		records.Resources = append(records.Resources, record)
+		evidence = resource.Origin.Evidence
+	}
+	for _, relation := range recovered.Relations {
+		if !p.host.owns(relation.Origin) {
+			continue
+		}
+		definition, ok := relation.Definition.DefinitionRef()
+		if !ok {
+			return fmt.Errorf("recovered operator relation from %s in %s has no pack definition", relation.From, home)
+		}
+		records.Relations = append(records.Relations, operatorRelation{Definition: definition, From: relation.From, To: relation.To})
+		evidence = relation.Origin.Evidence
+	}
+	audit := portalOperatorAudit(home, nil)
+	if len(evidence) != 0 {
+		audit.Declaration = evidence[0].Digest
+	}
+	return p.replaceLocked(home, records, audit, nil)
 }
 
 // wantedLocked is what the host has to hold in one home: the earlier records of a

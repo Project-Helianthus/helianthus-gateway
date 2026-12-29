@@ -821,9 +821,11 @@ func (p *hostPublication) difference(home semreg.AssetID, wantedIn, heldIn semre
 	batch := semreg.PublicationBatch{AssetID: home, SourceID: p.source}
 	batch.BindingUpserts, _ = recordChanges(wanted.bindings, held.bindings, func(r *semreg.NativeBinding) *semreg.Uint64 { return &r.Revision })
 	batch.IdentityLinkUpserts, _ = recordChanges(wanted.links, held.links, func(r *semreg.IdentityLink) *semreg.Uint64 { return &r.Revision })
-	// A withdrawn resource keeps its record and its revisions in the host.
+	// Carry the retained revision for an upsert of a withdrawn resource. SemReg
+	// decides whether a successor may restore it.
 	for _, resource := range heldIn.Resources {
-		if _, current := held.resources[resource.ResourceID]; !current && p.owns(resource.Origin) {
+		_, upsert := wanted.resources[resource.ResourceID]
+		if _, current := held.resources[resource.ResourceID]; !current && (p.owns(resource.Origin) || upsert && resource.State == semreg.ResourceWithdrawn) {
 			resource.Origin.SourceEpochID = nil
 			held.resources[resource.ResourceID] = resource
 		}

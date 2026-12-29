@@ -100,9 +100,13 @@ commit lock from the snapshot it reads there.
 
 ## Refusals
 
-A record set is checked before anything is submitted. A refused set leaves the
-snapshot, the event stream, the provider's admission and its desired records
-as they were. The refusal names the asset, the resource and one reason:
+A record set is checked before publication. During operation, a refused set
+leaves the snapshot, the event stream, the provider's admission and its desired
+records as they were. At startup, when the host refuses the configured set
+because another owner already holds an identity, the host keeps the recovered
+operator records for that home and the hub restores them. A home with no
+recovered operator records serves none from the refused set. The refusal names
+the asset, the resource and one reason:
 
 | Reason | Condition |
 |---|---|
