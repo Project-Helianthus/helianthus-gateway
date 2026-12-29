@@ -5,11 +5,97 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"os"
 	"reflect"
 	"slices"
+	"strings"
+	"syscall"
 	"testing"
 )
+
+// Session events share the wire lock so peer activity and sampled lifecycle
+// checkpoints can be correlated in order without timestamps or raw errors.
+func (w *managedReplayWire) note(format string, args ...any) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.session = append(w.session, fmt.Sprintf(format, args...))
+}
+
+func (w *managedReplayWire) sessionJSON(t *testing.T) []byte {
+	t.Helper()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	raw, err := json.Marshal(w.session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func managedReplayErrorKind(err error) string {
+	switch {
+	case err == nil:
+		return "none"
+	case errors.Is(err, syscall.EIO):
+		return "EIO"
+	case errors.Is(err, io.EOF):
+		return "EOF"
+	case errors.Is(err, os.ErrClosed), errors.Is(err, io.ErrClosedPipe):
+		return "closed"
+	case errors.Is(err, errManagedReplayStopped):
+		return "stopped"
+	case managedReplayTimeout(err):
+		return "timeout"
+	default:
+		return "other"
+	}
+}
+
+// Use the driver's published failure detail where it distinguishes a reply
+// failure from rejection of an observation. Keep unrecognized text out.
+func managedReplayFailureKind(cause string) string {
+	if strings.HasPrefix(cause, "the answer of the device is not a valid ") && strings.HasSuffix(cause, " reply") {
+		return "invalid_reply"
+	}
+	switch cause {
+	case "":
+		return "none"
+	case "the device did not answer in time":
+		return "no_answer"
+	case "the answer is not that of the expected device":
+		return "unexpected_device"
+	case "the device closed the connection", "the serial connection was closed or lost":
+		return "transport_closed"
+	case "the request could not be sent to the device":
+		return "send_failed"
+	default:
+		return "other"
+	}
+}
+
+func TestManagedSessionReplayEvidenceClassifiesFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cause string
+		kind  string
+	}{
+		{"invalid reply", "the answer of the device is not a valid synthetic reply", "invalid_reply"},
+		{"missing prefix", "unrecognized synthetic reply", "other"},
+		{"missing suffix", "the answer of the device is not a valid synthetic observation", "other"},
+		{"rejected observation", "the answer is not that of the expected device", "unexpected_device"},
+		{"closed transport", "the serial connection was closed or lost", "transport_closed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := managedReplayFailureKind(tc.cause); got != tc.kind {
+				t.Errorf("failure kind = %q, want %q", got, tc.kind)
+			}
+		})
+	}
+}
 
 type managedReplayMethod struct {
 	Tool   string `json:"tool"`
@@ -203,6 +289,76 @@ func TestManagedSessionReplayEvidenceCapturesTraffic(t *testing.T) {
 	}
 	if got := record.Exchanges[14]; !reflect.DeepEqual(got, wantWrite) || wire.writeFunctions() != 1 {
 		t.Fatalf("late write = %+v, count %d", got, wire.writeFunctions())
+	}
+}
+
+type managedReplayInterruptedPeer struct {
+	managedReplayQueue
+	err error
+}
+
+func (p *managedReplayInterruptedPeer) Read(buffer []byte) (int, error) {
+	n, err := p.managedReplayQueue.Read(buffer)
+	if errors.Is(err, io.EOF) {
+		return n, p.err
+	}
+	return n, err
+}
+
+func TestManagedSessionReplayEvidenceReportsInterruptedRequest(t *testing.T) {
+	script := loadManagedReplayFixture(t).script(2)
+	for _, tc := range []struct {
+		name    string
+		partial int
+		later   int
+		err     error
+		kind    string
+	}{
+		{"between exchanges", 0, 0, syscall.EIO, "EIO"},
+		{"inside request", 3, 1, io.EOF, "EOF"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			peer := &managedReplayInterruptedPeer{err: &os.PathError{Op: "read", Path: "synthetic-peer", Err: tc.err}}
+			peer.push(script[0].request)
+			peer.push(script[1].request[:tc.partial])
+			peer.close()
+			wire := newManagedReplayWire()
+			serveManagedReplay(peer, script, wire, make(chan struct{}))
+			select {
+			case <-wire.served:
+				t.Fatal("an interrupted exchange completed the script")
+			default:
+			}
+			_, violations := wire.snapshot()
+			if len(violations) != 1 || !strings.Contains(violations[0], "no complete request") {
+				t.Fatalf("interrupted request violations = %v", violations)
+			}
+			peer.push(script[tc.later].request)
+			drainManagedReplay(peer, wire)
+			frames, violations := wire.snapshot()
+			last := 1
+			if tc.partial > 0 {
+				if len(frames) < 2 || !bytes.Equal(frames[1], script[1].request[:tc.partial]) {
+					t.Fatalf("partial request missing from traffic: %x", frames)
+				}
+				last++
+			}
+			if len(violations) != 2 || len(frames) != last+1 || !bytes.Equal(frames[last], script[tc.later].request) {
+				t.Fatalf("drained traffic = %x, violations = %v", frames, violations)
+			}
+			want := []string{
+				"request exchange=0 observation=1 bytes=8 matched=true",
+				fmt.Sprintf("reply exchange=0 observation=1 bytes=%d error=none", len(script[0].reply)),
+				fmt.Sprintf("request_error exchange=1 observation=1 bytes=%d error=%s", tc.partial, tc.kind),
+				fmt.Sprintf("drain_request traffic_index=%d bytes=8", last),
+				"drain_end error=" + tc.kind,
+			}
+			raw := wire.sessionJSON(t)
+			var events []string
+			if err := json.Unmarshal(raw, &events); err != nil || !slices.Equal(events, want) {
+				t.Fatalf("session events = %s, want %v (decode error: %v)", raw, want, err)
+			}
+		})
 	}
 }
 
