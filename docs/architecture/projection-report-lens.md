@@ -96,6 +96,9 @@ that no relation connects to the entry is not cited.
   fallback read, so a relation that the lens follows may have changed;
 - the host refuses the lens read, or answers for another cut, lens or entry.
 
+A Portal catalog read serves no row if the host refuses a lens read because it no
+longer retains the cut of the rows.
+
 If the whole-host capture fails or excludes a named asset over a shared
 resource identity, the gateway tries a cut of the named assets. If that cut
 still excludes a named asset over a shared identity and the request includes

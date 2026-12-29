@@ -47,13 +47,33 @@ func readGatewayPortalCut(ctx context.Context, graphTree *tree.Tree, contributio
 	if graphTree == nil || contributions == nil {
 		return catalogv1.Capture{}, nil
 	}
-	input := graphTree.SemanticInput(driver.Filter{})
+	return readGatewayPortalInput(ctx, graphTree.SemanticInput(driver.Filter{}), graphTree.ListResources, contributions, now, attribution)
+}
+
+// portalCutInput keeps the refusal of a lens read whose cut SemReg no longer
+// retains. The readers of the members and of the reports give no lens then, and
+// a row without its lens would look complete.
+type portalCutInput struct {
+	driver.SemanticInput
+	expired error
+}
+
+func (i *portalCutInput) RetrieveLens(ctx context.Context, cut graph.CutRef, request graph.LensRequest) (graph.LensResult, error) {
+	result, err := i.SemanticInput.RetrieveLens(ctx, cut, request)
+	if semreg.ErrorIdentifier(err) == semreg.RevisionConflict {
+		i.expired = err
+	}
+	return result, err
+}
+
+func readGatewayPortalInput(ctx context.Context, host driver.SemanticInput, list func(context.Context, graph.ListRequest) (tree.ListResult, error), contributions *gatewayPortalCatalogContributions, now func() time.Time, attribution portalAttribution) (catalogv1.Capture, error) {
+	input := &portalCutInput{SemanticInput: host}
 	captured, err := input.Capture(ctx, driver.Filter{})
 	if err != nil {
 		return catalogv1.Capture{}, err
 	}
 	at := now()
-	entries, err := gatewayListCapturedPortalCut(ctx, graphTree.ListResources, captured.Ref.CutID)
+	entries, err := gatewayListCapturedPortalCut(ctx, list, captured.Ref.CutID)
 	if err != nil {
 		return catalogv1.Capture{}, err
 	}
@@ -102,6 +122,9 @@ func readGatewayPortalCut(ctx context.Context, graphTree *tree.Tree, contributio
 	// cancelled read are not served.
 	if err := ctx.Err(); err != nil {
 		return catalogv1.Capture{}, err
+	}
+	if input.expired != nil {
+		return catalogv1.Capture{}, input.expired
 	}
 	return catalogv1.Capture{Resources: out.resources, LensMembers: cut.members, Omissions: out.diagnostics}, nil
 }

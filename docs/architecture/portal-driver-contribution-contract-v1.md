@@ -352,6 +352,9 @@ instance or a withdrawn page has no row, and no other row takes its values. The
 catalog only reads the host: a page that is published or withdrawn changes no
 publication and no output that reads the host, such as the Matter bridge.
 
+All rows are read from one retained cut. If SemReg drops that cut before the last
+lens read of the rows, the read serves no row, and the next read takes a new cut.
+
 A service and its capability can outlast a reading that the driver takes back. The
 row then stays without that value.
 
@@ -362,7 +365,16 @@ of the kind, or the page has other rows on the asset, it shows a fact beside a
 resource only if the fact is of that row. A dimension can also qualify a fact, and
 its text can equal an identifier. If a key holds identifiers of this row and of
 another resource, the Portal shows the fact only if the report of the row cites
-it. The catalog view sets no limit on the number of rows. It lists 64 of them at a
+it.
+
+The shared read has one outcome for a fact definition on the whole asset, so an
+expired reading of one resource withholds the definition for all. If that outcome
+covers several resources and withholds a reading, the overview takes the outcome
+from the report of the row. It does so only for a reading that is qualified,
+promoted, valid and available itself and has no open conflict and no pending
+source. A fact that the report of the row does not cite keeps the shared outcome.
+
+The catalog view sets no limit on the number of rows. It lists 64 of them at a
 time, and its paging controls reach every row.
 
 The overview and a lens view show the cards of up to 16 rows at a time, and their

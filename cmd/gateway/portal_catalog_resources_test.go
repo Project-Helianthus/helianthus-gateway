@@ -649,6 +649,74 @@ func TestPortalResourceReportsStayOnTheCapturedCut(t *testing.T) {
 	}
 }
 
+// portalLensHook runs before for each lens read of a catalog read.
+type portalLensHook struct {
+	driver.SemanticInput
+	before func(graph.EntryKind)
+}
+
+func (h portalLensHook) RetrieveLens(ctx context.Context, cut graph.CutRef, request graph.LensRequest) (graph.LensResult, error) {
+	h.before(request.Entry.Kind)
+	return h.SemanticInput.RetrieveLens(ctx, cut, request)
+}
+
+// A cut that the host drops after the resource listing has no rows, whether the
+// lens members or the lens of a report are read next. A row without the lens of
+// its report is not served in its place.
+func TestPortalCatalogRefusesACutThatIsDroppedBeforeALensRead(t *testing.T) {
+	inverter := func(id, reading string) portalComponent {
+		return portalComponent{id: id, kind: "resource.inverter", field: driverPVPage(t).Fields[0], dimension: "pv.dimension.inverter", reading: reading}
+	}
+	components := &portalComponents{parts: []portalComponent{inverter(portalFirstInverter, "51"), inverter(portalSecondInverter, "62")}}
+	page := driverPVPage(t)
+	for i := range page.Views {
+		if page.Views[i].Slot == "lens" {
+			page.Views[i].Lens = portalInverterLens
+		}
+	}
+	bindings, source, _ := portalScriptedCatalog(t, portalScriptedPage{id: "roof", manifest: page, components: components})
+	graphTree, reading := bindings.hostTree(), 101
+	supersede := func() {
+		for range graph.MaxRetainedCuts {
+			reading += 2 // A decimal has no trailing zero.
+			components.parts[0].reading = fmt.Sprint(reading)
+			if err := bindings.nativeRead(context.Background(), "roof", "publish", struct{}{}, &struct{}{}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := graphTree.SemanticInput(driver.Filter{}).Capture(context.Background(), driver.Filter{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	read := func(before func(graph.EntryKind)) (catalogv1.Capture, error) {
+		return readGatewayPortalInput(context.Background(), portalLensHook{graphTree.SemanticInput(driver.Filter{}), before},
+			graphTree.ListResources, source.contributions, time.Now, portalAttribution{})
+	}
+	for _, kind := range []graph.EntryKind{graph.EntryLensRoots, graph.EntryResource} {
+		t.Run(string(kind), func(t *testing.T) {
+			dropped := false
+			served, err := read(func(entry graph.EntryKind) {
+				if entry == kind && !dropped {
+					dropped = true
+					supersede()
+				}
+			})
+			if !dropped || semreg.ErrorIdentifier(err) != semreg.RevisionConflict || len(served.Resources) != 0 || len(served.LensMembers) != 0 {
+				t.Fatalf("dropped=%t, %d rows, err=%v", dropped, len(served.Resources), err)
+			}
+			served, err = read(func(graph.EntryKind) {})
+			if err != nil || len(served.Resources) != 2 {
+				t.Fatalf("the next read has %d rows, err=%v", len(served.Resources), err)
+			}
+			for _, row := range served.Resources {
+				if _, report := portalRowRecords(t, row); report.Manifest.Lens == nil || *report.Manifest.Lens != "lens.energy_flow" {
+					t.Fatalf("row %s names the lens %v", row.ID, report.Manifest.Lens)
+				}
+			}
+		})
+	}
+}
+
 // portalKindPage describes chargers and connectors by their resource kind.
 func portalKindPage(t *testing.T) contributionv1.Manifest {
 	t.Helper()

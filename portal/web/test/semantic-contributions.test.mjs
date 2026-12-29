@@ -122,6 +122,60 @@ test("a resource without a reading does not show the reading or the report of it
   assert.match(cardOf(h.list.innerHTML, f.ids[1]), /Projection: withheld; reason=fixture.reason/);
 });
 
+// reportEachRow gives each row the report that the host makes for it: the items
+// have the names of its target, and it cites the fact of that row alone.
+function reportEachRow(f, outcome = "exact") {
+  f.catalog.resources.forEach((resource, at) => {
+    resource.source.projection = { dispositions: [{ kind: "fact", item_id: "projection.fixture.power", outcome, source_keys: [clone(f.assets[0].snapshot.facts[at].key)], loss: [] }] };
+  });
+}
+
+// expireSecond ends the reading of the second inverter. The shared read has one
+// outcome for the fact on the whole asset.
+function expireSecond(f) {
+  const [asset] = f.assets;
+  Object.assign(asset.evaluation.facts[1], { freshness: "expired", effective_availability: "unavailable" });
+  Object.assign(asset.projection.dispositions[0], { outcome: "withheld", reason: "fixture.fact_unavailable" });
+}
+
+test("an expired reading does not withhold the fresh reading of its sibling", async () => {
+  const h = harness(), f = pairOfInverters(); expireSecond(f); reportEachRow(f);
+  h.pair(f); assert.equal(await h.refresh(), true);
+  const [first, second] = f.ids.map((id) => cardOf(h.list.innerHTML, id));
+  assert.match(first, /Power: 12345e-1 unit.watt/); assert.match(first, /Projection: exact/); assert.doesNotMatch(first, /fact_unavailable|43215/);
+  assert.match(second, /Power: withheld/); assert.match(second, /freshness=expired/);
+  assert.match(second, /Projection: withheld; reason=fixture.fact_unavailable/); assert.doesNotMatch(second, /12345|43215/);
+});
+
+test("a reading beyond the source keys of the shared outcome is shown with the report of its row", async () => {
+  const h = harness(), f = pairOfInverters(); f.assets[0].projection.dispositions[0].source_keys.pop(); reportEachRow(f, "transformed");
+  h.pair(f); assert.equal(await h.refresh(), true);
+  assert.match(cardOf(h.list.innerHTML, f.ids[0]), /Power: 12345e-1/); assert.match(cardOf(h.list.innerHTML, f.ids[0]), /Projection: exact/);
+  assert.match(cardOf(h.list.innerHTML, f.ids[1]), /Power: 43215e-1/); assert.match(cardOf(h.list.innerHTML, f.ids[1]), /Projection: transformed/);
+});
+
+// The report of a row states the mapping, so it does not release a reading that
+// has a cause of its own.
+for (const [label, change] of [
+  ["an open conflict", (f) => { f.assets[0].snapshot.facts[0].conflicts = [{ conflict_id: "conflict:fixture", state: "open" }]; }],
+  ["a pending source", (f) => { candidate(f).quality.reasons = ["unknown_pending_normative_source"]; }],
+  ["an unqualified candidate", (f) => { candidate(f).quality.qualification = "unknown"; }],
+  ["a withheld row report", (f) => { f.catalog.resources[0].source.projection.dispositions[0].outcome = "withheld"; }],
+  ["no row report", (f) => { f.catalog.resources[0].source.projection = { dispositions: [] }; }],
+]) test(`a reading with ${label} stays withheld beside an expired sibling`, async () => {
+  const h = harness(), f = pairOfInverters(); expireSecond(f); reportEachRow(f); change(f);
+  h.pair(f); assert.equal(await h.refresh(), true);
+  assert.match(cardOf(h.list.innerHTML, f.ids[0]), /Power: withheld/); assert.doesNotMatch(h.list.innerHTML, /Power: 12345e-1/);
+});
+
+test("an outcome that covers one resource alone is not replaced by the report of the row", async () => {
+  const h = harness(), f = pairOfInverters(); reportEachRow(f);
+  const [asset] = f.assets; asset.snapshot.facts.pop(); asset.projection.dispositions[0].source_keys.pop();
+  asset.projection.dispositions[0].outcome = "withheld";
+  h.pair(f); assert.equal(await h.refresh(), true);
+  assert.match(cardOf(h.list.innerHTML, f.ids[0]), /Power: withheld/);
+});
+
 test("a page that names its resources shows each one under its own group", async () => {
   const h = harness(), f = pairOfInverters(), [descriptor] = f.catalog.descriptors;
   const group = (id, resource_context) => ({ id, order: descriptor.groups.length, resource_context, label: { default: id } });

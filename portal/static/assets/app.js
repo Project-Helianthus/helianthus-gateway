@@ -719,6 +719,23 @@ function factKeyIdentity(key) {
     catalogRecords(key.dimensions).map(({ id, value }) => [id, value?.kind, value?.[value?.kind]])]);
 }
 
+// The shared read has one outcome for a fact definition on the whole asset, so
+// an expired reading of a sibling withholds it for every resource. The report of
+// the row accounts for the facts of the row alone. It states the mapping and not
+// the state of the fact, so it decides only for a fact that is usable by itself:
+// the shared read withholds an open conflict and a pending source for a cause of
+// the fact's own.
+function rowFactDispositions(resource, key) {
+  const own = factKeyIdentity(key);
+  return catalogRecords(resource.source.projection?.dispositions).filter((entry) => entry.kind === "fact" &&
+    catalogRecords(entry.source_keys).some((source) => factKeyIdentity(source) === own));
+}
+
+function factWithheldByItself(fact) {
+  return catalogRecords(fact.conflicts).some((conflict) => conflict.state === "open") ||
+    fact.candidates.some((candidate) => candidate.quality?.reasons?.includes("unknown_pending_normative_source"));
+}
+
 // The rows of the same page or service on the asset. The report of each of them
 // leaves out the facts of the others.
 function resourcePeers(catalog, resource) {
@@ -1920,11 +1937,18 @@ function semanticContributionCards(catalog, assets, lensResult, shown = catalog.
             const candidate = distinctPolicies && selected.length === 1 && semanticKey(selected[0].key) === key ? selected[0] : null;
             const evaluation = candidate && asset.evaluation.facts.find((entry) => entry.candidate_id === candidate.candidate_id && entry.candidate_revision === candidate.revision);
             // The report of a row can name its items for its own target.
-            const dispositions = asset.projection.dispositions.filter((entry) => entry.kind === "fact" && (lensResult || entry.item_id === field.ref.id) && entry.source_keys.some((source) => semanticKey(source) === key));
+            let dispositions = asset.projection.dispositions.filter((entry) => entry.kind === "fact" && (lensResult || entry.item_id === field.ref.id) && entry.source_keys.some((source) => semanticKey(source) === key));
             // A fact-level projection may be exact because of an eligible sibling;
             // a presentation selection cannot promote its own audit-only candidate.
             const eligible = candidate?.quality?.qualification === "qualified" && candidate.quality.promotion === "promoted" && ["good", "suspect"].includes(candidate.quality.validity);
-            const readable = eligible && dispositions.length === 1 && ["exact", "transformed"].includes(dispositions[0].outcome) && evaluation && ["available", "degraded"].includes(evaluation.effective_availability) && ["fresh", "stale"].includes(evaluation.freshness);
+            const usable = eligible && evaluation && ["available", "degraded"].includes(evaluation.effective_availability) && ["fresh", "stale"].includes(evaluation.freshness);
+            const mapped = () => dispositions.length === 1 && ["exact", "transformed"].includes(dispositions[0].outcome);
+            if (!lensResult && usable && !mapped() && !factWithheldByItself(fact) &&
+                asset.projection.dispositions.some((entry) => entry.kind === "fact" && entry.item_id === field.ref.id && entry.source_keys.some((source) => !inScope(source)))) {
+              const own = rowFactDispositions(resource, fact.key);
+              if (own.length) dispositions = own;
+            }
+            const readable = usable && mapped();
             addRow(() => `${prefix}: ${readable ? formatContributionValue(candidate?.value, field.quantity_kind) : "withheld"}; key=${key}; freshness=${evaluation?.freshness || "unknown"}; availability=${evaluation?.effective_availability || "unknown"}${evaluation?.freshness === "stale" ? "; historical" : ""}`);
             if (candidate) {
               addRow(() => `Quality: ${semanticKey(candidate.quality)}; candidate=${candidate.candidate_id}; revision=${candidate.revision}`);
