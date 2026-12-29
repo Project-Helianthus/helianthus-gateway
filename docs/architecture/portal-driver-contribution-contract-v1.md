@@ -320,9 +320,10 @@ cut has replaced that one.
 
 The report of a row is the one of the
 [typed current read](projection-report-lens.md). If the asset holds other
-resources of the same kind, or the page has other rows on the asset, the report of
-each row leaves out the facts of those resources, and its lens is entered at the
-resource of the row if the lens holds a fact there.
+resources of the same kind or resources that only another instance publishes, or
+the page has other rows on the asset, the report of each row leaves out the facts
+of those resources, and its lens is entered at the resource of the row if the lens
+holds a fact there.
 A fact is of the row when its key names a resource that the qualified relations
 and the anchors of the asset connect to the resource of the row without one of
 those between them, such as a phase of an inverter or its system. The snapshot and
@@ -354,6 +355,9 @@ publication and no output that reads the host, such as the Matter bridge.
 
 All rows are read from one retained cut. If SemReg drops that cut before the last
 lens read of the rows, the read serves no row, and the next read takes a new cut.
+If the host cut or its resource listing cannot be read for another reason, the
+catalog request gives an error and no catalog, so such a failure does not look
+like a domain that is `ABSENT`. A cancelled read serves no row.
 
 A service and its capability can outlast a reading that the driver takes back. The
 row then stays without that value.

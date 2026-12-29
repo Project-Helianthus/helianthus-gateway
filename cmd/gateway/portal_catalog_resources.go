@@ -353,7 +353,7 @@ func (c *gatewayPortalCut) evaluate(snapshot semreg.Snapshot) portalEvaluation {
 // pageSource completes the source of a row with the snapshot of its asset, the
 // evaluation of that snapshot and the report of the row itself.
 func (c *gatewayPortalCut) pageSource(ctx context.Context, pack contributionv1.PackRef, entry graph.ResourceEntry, named map[semreg.ResourceID]bool, snapshot semreg.Snapshot, evaluation semreg.EvaluationView, binding catalogv1.Source) (catalogv1.Source, string) {
-	report, err := c.rowReport(ctx, pack, entry, named, snapshot)
+	report, err := c.rowReport(ctx, pack, entry, named, snapshot, semreg.NativeBindingID(binding.BindingID))
 	if err != nil {
 		log.Printf("portal catalog: resource %q of asset %q not reported: %s", entry.ResourceID, entry.AssetID, err)
 		return catalogv1.Source{}, portalDropSourceIncomplete
@@ -371,13 +371,14 @@ func (c *gatewayPortalCut) pageSource(ctx context.Context, pack contributionv1.P
 
 // rowReport is the target report of one row, with a lens read from the cut of
 // the row. It is the report of a typed current read, unless the asset holds
-// other resources of the same kind or other rows of the page, which named holds.
-// Then it leaves out the facts of those and of what is connected to them alone,
-// and the lens is entered at the resource of the row if it holds a fact there.
-func (c *gatewayPortalCut) rowReport(ctx context.Context, pack contributionv1.PackRef, entry graph.ResourceEntry, named map[semreg.ResourceID]bool, snapshot semreg.Snapshot) (projection.ProjectionReport, error) {
-	siblings := map[semreg.ResourceID]bool{}
+// other resources of the same kind, other rows of the page, which named holds, or
+// resources that only another instance publishes. Then it leaves out the facts of
+// those and of what is connected to them alone, and the lens is entered at the
+// resource of the row if it holds a fact there. binding is the one of the row.
+func (c *gatewayPortalCut) rowReport(ctx context.Context, pack contributionv1.PackRef, entry graph.ResourceEntry, named map[semreg.ResourceID]bool, snapshot semreg.Snapshot, binding semreg.NativeBindingID) (projection.ProjectionReport, error) {
+	siblings, foreign := map[semreg.ResourceID]bool{}, foreignResources(snapshot, binding)
 	for _, other := range c.entries {
-		if other.AssetID == entry.AssetID && other.ResourceID != entry.ResourceID && (other.Kind == entry.Kind || named[other.ResourceID]) {
+		if other.AssetID == entry.AssetID && other.ResourceID != entry.ResourceID && (other.Kind == entry.Kind || named[other.ResourceID] || foreign[other.ResourceID]) {
 			siblings[other.ResourceID] = true
 		}
 	}
@@ -408,6 +409,37 @@ func (c *gatewayPortalCut) rowReport(ctx context.Context, pack contributionv1.Pa
 		TargetID: semreg.TargetID("target:gateway-semantic-" + hostPackDomain(pack)), TargetVersion: "1.0.0", KernelVersion: semreg.ContractKernelV1,
 		PackVersions: []semreg.PackRef{semanticPack(pack)}, MappingRevision: "1",
 	}, requested, dispositions, lens)
+}
+
+// foreignResources are the resources of the asset that other sources publish and
+// the source of the binding does not. An instance keeps its source over its
+// epochs. A resource that no source publishes, such as one that only an operator
+// declares, is not among them.
+func foreignResources(snapshot semreg.Snapshot, binding semreg.NativeBindingID) map[semreg.ResourceID]bool {
+	sources := make(map[semreg.NativeBindingID]semreg.SourceID, len(snapshot.Bindings))
+	for _, held := range snapshot.Bindings {
+		sources[held.BindingID] = held.SourceID
+	}
+	own, foreign := map[semreg.ResourceID]bool{}, map[semreg.ResourceID]bool{}
+	published := func(resource semreg.ResourceID, source semreg.SourceID) {
+		if source == sources[binding] {
+			own[resource] = true
+		} else {
+			foreign[resource] = true
+		}
+	}
+	for _, resource := range snapshot.Resources {
+		if resource.Origin.SourceID != nil {
+			published(resource.ResourceID, *resource.Origin.SourceID)
+		}
+	}
+	for _, link := range snapshot.IdentityLinks {
+		if source, held := sources[link.BindingID]; held && link.Resource != nil && link.State == semreg.LinkQualified {
+			published(*link.Resource, source)
+		}
+	}
+	maps.DeleteFunc(foreign, func(resource semreg.ResourceID, _ bool) bool { return own[resource] })
+	return foreign
 }
 
 // namedResources are the resources that the dimensions of a key hold.

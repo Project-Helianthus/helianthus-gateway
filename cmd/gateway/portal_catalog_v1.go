@@ -856,11 +856,17 @@ func (r gatewayPortalRequestSource) Capture(time.Time) (catalogv1.Capture, error
 	return r.source.captureFor(r.ctx)
 }
 
-// captureFor is Capture with the cut read under ctx.
+// captureFor is Capture with the cut read under ctx. A cancelled read and a read
+// whose cut SemReg dropped serve no row, and the next read takes a new cut. Any
+// other failure is an error of the read: a catalog without rows would state that
+// every domain is absent.
 func (s *gatewayPortalCatalogSource) captureFor(ctx context.Context) (catalogv1.Capture, error) {
 	served, err := s.servedCapture(ctx)
 	if err != nil {
 		log.Printf("portal catalog: served cut not read: %s", err.Error())
+		if ctx.Err() == nil && semreg.ErrorIdentifier(err) != semreg.RevisionConflict {
+			return catalogv1.Capture{}, err
+		}
 		served = catalogv1.Capture{}
 	} else {
 		s.logDropped(served.Omissions)

@@ -20,6 +20,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/portal/catalogv1"
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/graph"
@@ -809,6 +810,73 @@ func TestPortalPageBindsRepeatedKindsToTheirOwnInstance(t *testing.T) {
 	rows, _, omissions, err = source.CaptureDiagnostics(time.Now)
 	if err != nil || len(rows) != 2 || len(omissions) != 0 || !slices.Equal(rows[0].Groups, []string{slots.Groups[1].ID}) || !slices.Equal(rows[1].Groups, []string{slots.Groups[0].ID}) {
 		t.Fatalf("rows = %+v, omissions = %+v, %v", rows, omissions, err)
+	}
+}
+
+// The report of a connector leaves out the charger that another instance
+// publishes in the same asset, although that charger has another kind and is no
+// row of the page. The charger of its own instance is no row either and stays.
+func TestPortalReportLeavesOutResourcesOfAnotherInstance(t *testing.T) {
+	kinds := portalKindPage(t)
+	page := kinds
+	page.Groups, page.Fields, page.Views = kinds.Groups[1:], kinds.Fields[1:], kinds.Views[len(kinds.Views)-1:]
+	page.Diagnostics = []contributionv1.Diagnostic{}
+	charger := func(slot, reading string) portalComponent {
+		return portalComponent{id: "resource:evse:" + slot, kind: "resource.evse", field: kinds.Fields[0], dimension: "evse.dimension.evse", reading: reading}
+	}
+	connector := portalComponent{id: "resource:connector:north", kind: "resource.connector", field: kinds.Fields[1]}
+	const asset = "asset:chargers"
+	for name, own := range map[string][]portalComponent{"no charger of its own": nil, "a charger of its own": {charger("north", "13")}} {
+		t.Run(name, func(t *testing.T) {
+			_, _, mux := portalScriptedCatalog(t,
+				portalScriptedPage{"north", asset, page, &portalComponents{parts: append([]portalComponent{connector}, own...)}},
+				portalScriptedPage{"south", asset, driverEVSEPage(t), &portalComponents{parts: []portalComponent{charger("a-south", "17")}}})
+			rows := portalReadServedFixture(t, mux).Resources
+			if !slices.Equal(portalRowIDs(rows), []string{connector.id, "resource:evse:a-south"}) {
+				t.Fatalf("rows = %q", portalRowIDs(rows))
+			}
+			for i, want := range [][]semreg.ResourceID{nil, {"resource:evse:a-south"}} {
+				if i == 0 && own != nil {
+					want = []semreg.ResourceID{"resource:evse:north"}
+				}
+				var keys, cited []semreg.ResourceID
+				_, report := portalRowRecords(t, rows[i])
+				for _, disposition := range report.Dispositions {
+					cited = append(cited, disposition.Resources...)
+					for _, key := range disposition.SourceKeys {
+						keys = append(keys, semreg.ResourceID(*key.Dimensions[0].Value.Text))
+					}
+				}
+				if !slices.Equal(slices.Compact(keys), want) || !slices.Equal(slices.Compact(cited), want) || (report.Manifest.Lens != nil) != (want != nil) {
+					t.Errorf("the report of %s accounts for %q and cites %q in lens %v, want %q", rows[i].ID, keys, cited, report.Manifest.Lens, want)
+				}
+			}
+		})
+	}
+}
+
+// A resource listing that fails for a reason of the host is an error of the
+// request. It is not a catalog whose domains are absent, and the next read serves
+// the rows.
+func TestPortalCatalogReportsAFailedListing(t *testing.T) {
+	charger := portalComponent{id: "resource:evse:a", kind: "resource.evse", field: driverEVSEPage(t).Fields[0], dimension: "evse.dimension.evse", reading: "16"}
+	bindings, source, mux := portalScriptedCatalog(t, portalScriptedPage{"north", "", driverEVSEPage(t), &portalComponents{parts: []portalComponent{charger}}})
+	graphTree, failure := bindings.hostTree(), errors.New("listing failed")
+	source.bindServedCut(func(ctx context.Context) (catalogv1.Capture, error) {
+		return readGatewayPortalInput(ctx, graphTree.SemanticInput(driver.Filter{}), func(ctx context.Context, request graph.ListRequest) (tree.ListResult, error) {
+			if failure != nil {
+				return tree.ListResult{}, failure
+			}
+			return graphTree.ListResources(ctx, request)
+		}, source.contributions, time.Now, portalAttribution{})
+	})
+	body := string(portalMuxPost(t, mux, "/graphql/portal/v1", `{"operationName":"PortalCatalogV1","variables":{}}`))
+	if want := `{"errors":[{"message":"listing failed"}]}` + "\n"; body != want {
+		t.Fatalf("the failed read serves %s, want %s", body, want)
+	}
+	failure = nil
+	if got := portalRowIDs(portalReadServedFixture(t, mux).Resources); !slices.Equal(got, []string{charger.id}) {
+		t.Fatalf("the next read serves %q", got)
 	}
 }
 
