@@ -40,6 +40,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -188,6 +189,9 @@ type m57Publication struct {
 	capabilities []m57Capability
 	clockEpoch   semreg.ClockEpochID
 	start        time.Time
+	// commit replaces the plain hub commit of a staged publication.
+	commit      func(*semhub.Tx) error
+	changeBatch func(*semreg.PublicationBatch)
 }
 
 func (p *m57Publication) now() (semreg.TimePoint, semreg.MonotonicPoint) {
@@ -255,8 +259,8 @@ func (p *m57Publication) publish(hub *semhub.Hub, handle *semhub.Handle, facts [
 		FactUpserts: []semreg.FactCandidate{}, FactWithdrawals: []semreg.CandidateID{}, ServiceUpserts: []semreg.ServiceInstance{}, ServiceWithdrawals: []semreg.ServiceInstanceID{},
 		CapabilityUpserts: []semreg.CapabilityInstance{}, CapabilityWithdrawals: []semreg.CapabilityInstanceID{}, GenerationFences: []semreg.GenerationFence{}}
 	// The first publication of an epoch declares its source; the first of a
-	// generation declares its binding, services and capabilities. Later ones
-	// only revise facts.
+	// generation declares its binding and services. Later ones only revise facts
+	// and declare the capabilities that the asset does not hold yet.
 	sourceKnown := false
 	for _, known := range current.Sources {
 		sourceKnown = sourceKnown || known.SourceID == source && known.SourceEpochID == epoch
@@ -275,11 +279,15 @@ func (p *m57Publication) publish(hub *semhub.Hub, handle *semhub.Handle, facts [
 			batch.ServiceUpserts = append(batch.ServiceUpserts, semreg.ServiceInstance{InstanceID: p.serviceID(handle, service), AssetID: p.asset, Definition: p.ref(service), BindingID: binding, SourceEpochID: epoch, DriverGeneration: generation,
 				Qualification: semreg.QualificationQualified, Availability: semreg.AvailabilityAvailable, Revision: "1"})
 		}
-		for _, capability := range p.capabilities {
-			batch.CapabilityUpserts = append(batch.CapabilityUpserts, semreg.CapabilityInstance{InstanceID: p.capabilityID(handle, capability.definition), AssetID: p.asset, ServiceInstance: p.serviceID(handle, capability.service), Definition: p.ref(capability.definition),
-				BindingID: binding, SourceEpochID: epoch, DriverGeneration: generation, Qualification: semreg.QualificationQualified, Availability: semreg.AvailabilityAvailable,
-				Constraints: append([]semreg.TypedField{}, capability.constraints...), ActivationEvidence: []semreg.EvidenceRef{evidence}, Revision: "1"})
+	}
+	for _, capability := range p.capabilities {
+		id := p.capabilityID(handle, capability.definition)
+		if slices.ContainsFunc(current.Capabilities, func(known semreg.CapabilityInstance) bool { return known.InstanceID == id }) {
+			continue
 		}
+		batch.CapabilityUpserts = append(batch.CapabilityUpserts, semreg.CapabilityInstance{InstanceID: id, AssetID: p.asset, ServiceInstance: p.serviceID(handle, capability.service), Definition: p.ref(capability.definition),
+			BindingID: binding, SourceEpochID: epoch, DriverGeneration: generation, Qualification: semreg.QualificationQualified, Availability: semreg.AvailabilityAvailable,
+			Constraints: append([]semreg.TypedField{}, capability.constraints...), ActivationEvidence: []semreg.EvidenceRef{evidence}, Revision: "1"})
 	}
 	for _, fact := range facts {
 		quality := semreg.Quality{Assertion: semreg.AssertionObserved, Qualification: semreg.QualificationQualified, Promotion: semreg.PromotionPromoted, Validity: semreg.ValidityGood, Availability: semreg.AvailabilityAvailable, Freshness: semreg.FreshnessFresh, Reasons: []semreg.DefinitionID{}}
@@ -315,11 +323,17 @@ func (p *m57Publication) publish(hub *semhub.Hub, handle *semhub.Handle, facts [
 	sort.Slice(batch.CapabilityUpserts, func(i, j int) bool {
 		return batch.CapabilityUpserts[i].InstanceID < batch.CapabilityUpserts[j].InstanceID
 	})
+	if p.changeBatch != nil {
+		p.changeBatch(&batch)
+	}
 	if batch.BatchDigest, err = batch.ComputedDigest(); err != nil {
 		return err
 	}
 	if _, _, err := tx.Apply(batch, mono); err != nil {
 		return err
+	}
+	if p.commit != nil {
+		return p.commit(tx)
 	}
 	outcome, err := tx.Commit(nil)
 	if err == nil && outcome != semhub.Accepted {

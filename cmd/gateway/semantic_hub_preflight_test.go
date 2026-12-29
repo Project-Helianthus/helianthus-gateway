@@ -15,7 +15,7 @@ import (
 
 func newTestSemanticHub(t *testing.T) *semhub.Hub {
 	t.Helper()
-	hub, err := preflightSemanticHub(ebusgateway.Config{})
+	hub, err := preflightSemanticHub(ebusgateway.Config{}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,7 @@ func TestPreflightSemanticHubDeclaresNoDriverIdentity(t *testing.T) {
 		"disabled": {},
 		"enabled":  {ModbusTCPConfig: ebusgateway.ModbusTCPConfig{GrowattBMSRS485: growattProductionConfig(), TeslaGen3HSC: teslaRetainedConfig()}},
 	} {
-		hub, err := preflightSemanticHub(cfg)
+		hub, err := preflightSemanticHub(cfg, true)
 		if err != nil || hub == nil || len(hub.Sources()) != 0 {
 			t.Fatalf("%s: hub=%v err=%v", name, hub, err)
 		}
@@ -84,13 +84,16 @@ func preflightCalls(t *testing.T, names ...string) []string {
 	return calls
 }
 
-// The preflight composes the pairings and then the operator records exactly
-// once each; nothing else calls either seam.
+// The process shell has one entry to the preflight, which composes the
+// pairings and then the operator records exactly once each.
 func TestSemanticHubPreflightCallsEachCompositionSeamOnce(t *testing.T) {
 	got := strings.Join(preflightCalls(t, "NewSemanticPVClass", "composeSemanticPairings", "composeOperatorRecords"), ",")
 	want := "preflightSemanticHub:composeSemanticPairings,preflightSemanticHub:composeOperatorRecords"
 	if got != want {
-		t.Fatalf("composition calls=%s want %s", got, want)
+		t.Errorf("composition calls=%s want %s", got, want)
+	}
+	if got, want := strings.Join(preflightCalls(t, "preflightSemanticHub"), ","), "acquireRunConfiguration:preflightSemanticHub"; got != want {
+		t.Errorf("preflight calls=%s want %s", got, want)
 	}
 }
 
@@ -105,10 +108,10 @@ func TestSemanticHubPreflightComposesNothing(t *testing.T) {
 			if err := composeSemanticPairings(newTestSemanticHub(t), cfg); err != nil {
 				t.Fatalf("pairings=%v", err)
 			}
-			if err := composeOperatorRecords(newTestSemanticHub(t), cfg); err != nil {
+			if err := composeOperatorRecords(newTestSemanticHub(t), cfg, true); err != nil {
 				t.Fatalf("operator records=%v", err)
 			}
-			hub, err := preflightSemanticHub(cfg)
+			hub, err := preflightSemanticHub(cfg, true)
 			if err != nil {
 				t.Fatal(err)
 			}

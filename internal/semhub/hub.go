@@ -1313,7 +1313,19 @@ func (tx *Tx) Apply(batch semreg.PublicationBatch, monotonic semreg.MonotonicPoi
 // swapped, unless the carried links are exactly the pending withdrawals. A
 // qualified declaration left beside those withdrawals stays pending
 // (see Tx.OperatorLinks).
-func (tx *Tx) Commit(onCommit func(Committed)) (outcome Outcome, err error) {
+func (tx *Tx) Commit(onCommit func(Committed)) (Outcome, error) {
+	return tx.commit(onCommit, nil)
+}
+
+// CommitWithPublication runs the external publication after the hub's
+// acceptance checks and before its swap. The callback must not call the hub.
+// Lifecycle transitions and durable epoch changes have their own write-ahead
+// decision and cannot be combined with this callback.
+func (tx *Tx) CommitWithPublication(publish func() error) (Outcome, error) {
+	return tx.commit(nil, publish)
+}
+
+func (tx *Tx) commit(onCommit func(Committed), publish func() error) (outcome Outcome, err error) {
 	if tx == nil || tx.done {
 		return "", ErrTransaction
 	}
@@ -1438,7 +1450,16 @@ func (tx *Tx) Commit(onCommit func(Committed)) (outcome Outcome, err error) {
 		retirements = append(retirements, retired)
 		retirementRecords = append(retirementRecords, EpochRecord{Incarnation: h.incarnation, Source: src.id, Epoch: retired, Generation: retiredGenerations[retired], Kind: EventSourceRetired, Assets: []semreg.AssetID{tx.asset.id}})
 	}
-	if !tx.transition && !tx.epochTransition && len(retirementRecords) != 0 {
+	if publish != nil {
+		if tx.transition || tx.epochTransition {
+			h.unlock()
+			return "", fmt.Errorf("%w: external publication with a lifecycle transition", ErrTransaction)
+		}
+		if err := h.commitPublicationLocked(publish, retirementRecords); err != nil {
+			h.unlock()
+			return "", err
+		}
+	} else if !tx.transition && !tx.epochTransition && len(retirementRecords) != 0 {
 		if err := h.appendEpochLocked(retirementRecords...); err != nil {
 			h.unlock()
 			return "", fmt.Errorf("semhub: journal source retirement: %w", err)
@@ -1532,6 +1553,34 @@ func (tx *Tx) Commit(onCommit func(Committed)) (outcome Outcome, err error) {
 		onCommit(Committed{Snapshot: tx.snapshot, Canonical: append([]byte(nil), tx.canonical...), HubSeq: seq})
 	}
 	return Accepted, nil
+}
+
+// commitPublicationLocked keeps a fallible journal append out of the interval
+// after the host accepts. A memory journal can check its error and append
+// without releasing its lock around the host's decision.
+func (h *Hub) commitPublicationLocked(publish func() error, retirements []EpochRecord) error {
+	if len(retirements) == 0 {
+		return publish()
+	}
+	journal, ok := h.journal.(*MemoryJournal)
+	if !ok {
+		return fmt.Errorf("%w: external publication with a durable epoch journal change", ErrTransaction)
+	}
+	journal.mu.Lock()
+	defer journal.mu.Unlock()
+	if journal.failure != nil {
+		return fmt.Errorf("semhub: journal source retirement: %w", journal.failure)
+	}
+	if err := publish(); err != nil {
+		return err
+	}
+	for _, record := range retirements {
+		journal.records = append(journal.records, cloneRecord(record))
+		if h.recovery != nil {
+			h.epochHistory = append(h.epochHistory, cloneRecord(record))
+		}
+	}
+	return nil
 }
 
 // cloneBatch returns a structural deep copy of batch that shares no slice,

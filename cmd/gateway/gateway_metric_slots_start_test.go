@@ -27,6 +27,8 @@ type slotStartAsset struct {
 	class  semreg.AnchorClass // anchor class of the domain's resource kind
 	handle *semhub.Handle
 	start  time.Time
+	// commit replaces the plain hub commit of a staged publication.
+	commit func(*semhub.Tx) error
 }
 
 func slotStartHeating() *slotStartAsset {
@@ -130,6 +132,12 @@ func (a *slotStartAsset) publish(t *testing.T, hub *semhub.Hub, add, withdraw []
 	}
 	if _, _, err := tx.Apply(batch, mono); err != nil {
 		t.Fatalf("apply %s: %v", a.name, err)
+	}
+	if a.commit != nil {
+		if err := a.commit(tx); err != nil {
+			t.Fatalf("commit %s: %v", a.name, err)
+		}
+		return
 	}
 	if outcome, err := tx.Commit(nil); err != nil || outcome != semhub.Accepted {
 		t.Fatalf("commit %s: %v/%v", a.name, outcome, err)

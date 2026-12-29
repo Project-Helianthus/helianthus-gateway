@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -42,6 +43,14 @@ type ownedHeatingTestInstance struct {
 	reject      bool
 	unconfirmed bool
 	tx          driver.PublicationTransaction
+	// fenced runs before the host stops the instance. A test that breaks the
+	// host's store there expects reconciliation failures: they are logged.
+	fenced func()
+	// stateDir is the state directory of the host that runs the instance.
+	stateDir string
+	// clock is the clock of that host. A test that breaks the host's store
+	// through it expects reconciliation failures too.
+	clock life.Clock
 }
 
 func (i *ownedHeatingTestInstance) Start(ctx context.Context, session driver.Session) error {
@@ -61,7 +70,11 @@ func (i *ownedHeatingTestInstance) Start(ctx context.Context, session driver.Ses
 	return nil
 }
 
-func (*ownedHeatingTestInstance) FenceWithdrawal() {}
+func (i *ownedHeatingTestInstance) FenceWithdrawal() {
+	if i.fenced != nil {
+		i.fenced()
+	}
+}
 
 func (i *ownedHeatingTestInstance) TerminalFailure() <-chan struct{} { return i.loss }
 
@@ -75,9 +88,21 @@ func (i *ownedHeatingTestInstance) Stop(ctx context.Context) driver.CloseReport 
 
 func startOwnedHeatingTest(t *testing.T, instances ...*ownedHeatingTestInstance) (context.Context, *host.Site, *ownedHeatingPublication) {
 	t.Helper()
+	return startOwnedHeatingTestWithGrants(t, nil, instances...)
+}
+
+// startOwnedHeatingTestWithGrants binds the publication to the host when the
+// grants name its source.
+func startOwnedHeatingTestWithGrants(t *testing.T, grants []host.HostPublicationGrant, instances ...*ownedHeatingTestInstance) (context.Context, *host.Site, *ownedHeatingPublication) {
+	t.Helper()
+	return startOwnedHeatingTestOnHub(t, semhub.Options{}, grants, instances...)
+}
+
+func startOwnedHeatingTestOnHub(t *testing.T, options semhub.Options, grants []host.HostPublicationGrant, instances ...*ownedHeatingTestInstance) (context.Context, *host.Site, *ownedHeatingPublication) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
-	hub, err := semhub.New(semhub.Options{})
+	hub, err := semhub.New(options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,8 +117,16 @@ func startOwnedHeatingTest(t *testing.T, instances ...*ownedHeatingTestInstance)
 		instances:              make(chan *ownedHeatingTestInstance, len(instances)),
 	}
 	var unconfirmed bool
+	var clock life.Clock
+	stateDir, report := t.TempDir(), func(err error) { t.Error(err) }
 	for _, instance := range instances {
-		instance.start, instance.loss = make(chan life.NativeStart, 1), make(chan struct{})
+		instance.start, instance.loss, instance.stateDir = make(chan life.NativeStart, 1), make(chan struct{}), stateDir
+		if instance.clock != nil {
+			clock = instance.clock
+		}
+		if instance.fenced != nil || instance.clock != nil {
+			report = func(err error) { t.Log(err) }
+		}
 		if instance.hold || instance.reject {
 			instance.admit = lifetime.admit
 		}
@@ -101,7 +134,8 @@ func startOwnedHeatingTest(t *testing.T, instances ...*ownedHeatingTestInstance)
 		unconfirmed = unconfirmed || instance.unconfirmed
 	}
 	site, err := host.Open(ctx, host.Config{
-		StateDir: t.TempDir(), Instances: []host.InstanceConfig{{Kind: heatingRef.Driver, Instance: heatingRef.Instance, Enabled: true}},
+		StateDir: stateDir, Instances: []host.InstanceConfig{{Kind: heatingRef.Driver, Instance: heatingRef.Instance, Enabled: true}},
+		HostPublicationGrants: grants, Clock: clock,
 	}, recoveryLogFactory{Factory: factory, lines: lines, publication: lifetime})
 	if err != nil {
 		t.Fatal(err)
@@ -119,6 +153,11 @@ func startOwnedHeatingTest(t *testing.T, instances ...*ownedHeatingTestInstance)
 			t.Error(err)
 		}
 	})
+	for _, grant := range grants {
+		if grant.Source == lifetime.source {
+			lifetime.bindHost(&hostPublication{site: site, hub: hub, source: grant.Source, homes: grant.Assets})
+		}
+	}
 	if err := site.Start(lines.context(ctx)); err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +165,7 @@ func startOwnedHeatingTest(t *testing.T, instances ...*ownedHeatingTestInstance)
 	followed := make(chan struct{})
 	go func() {
 		defer close(followed)
-		lifetime.follow(watchCtx, func(err error) { t.Error(err) })
+		lifetime.follow(watchCtx, report)
 	}()
 	t.Cleanup(func() {
 		stopWatch()
@@ -433,10 +472,12 @@ func TestOwnedHeatingQualifiedWithdrawalOrders(t *testing.T) {
 				wrapped := &qualifiedCloseObserver{Factory: recoveryLogFactory{
 					Factory: step, lines: lines, publication: lifetime,
 				}, reports: reports, lost: lost}
-				host, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "runtime.json"), []gatewayHostInstance{heatingHostInstance(cfg, true)}, wrapped)
+				grants := []host.HostPublicationGrant{{Source: sourceID, Assets: []semreg.AssetID{asset}}, {Source: heatingSubjectSource, Assets: []semreg.AssetID{asset}}}
+				host, err := openGatewayHostWithRestore(ctx, filepath.Join(t.TempDir(), "runtime.json"), []gatewayHostInstance{heatingHostInstance(cfg, true)}, grants, nil, wrapped)
 				if err != nil {
 					t.Fatal(err)
 				}
+				lifetime.bindHost(&hostPublication{site: host.site, hub: hub, source: sourceID, homes: grants[0].Assets})
 				t.Cleanup(func() {
 					if err := host.Close(context.WithoutCancel(ctx)); err != nil {
 						t.Error(err)
@@ -472,6 +513,9 @@ func TestOwnedHeatingQualifiedWithdrawalOrders(t *testing.T) {
 					t.Fatal(err)
 				}
 				declare := lifetime.declarer(handle)
+				lifetime.mu.Lock()
+				owned := lifetime.owned
+				lifetime.mu.Unlock()
 				entered := make(chan struct{})
 				release := make(chan struct{})
 				var withdrawing atomic.Bool
@@ -504,7 +548,7 @@ func TestOwnedHeatingQualifiedWithdrawalOrders(t *testing.T) {
 						if err != nil {
 							return nil, err
 						}
-						return heatingTransaction{tx}, nil
+						return heatingTransaction{Tx: tx, host: lifetime.host, owned: owned}, nil
 					}, hub.ReadAdmitted,
 					func(id semreg.AssetID) (semreg.Snapshot, error) {
 						view, err := hub.Inspect(id)
@@ -519,6 +563,14 @@ func TestOwnedHeatingQualifiedWithdrawalOrders(t *testing.T) {
 				view, err := hub.Inspect(asset)
 				if err != nil || len(view.Snapshot.Facts) == 0 {
 					t.Fatalf("qualified refresh did not publish flow: %v", err)
+				}
+				activity := wire.sent()
+				served := hostHomeSnapshot(t, ctx, host.site, asset)
+				if len(served.Facts) != 1 || !reflect.DeepEqual(served.Facts[0].Candidates[0].Value, view.Snapshot.Facts[0].Candidates[0].Value) {
+					t.Fatalf("host facts = %+v, want the qualified flow %+v", served.Facts, view.Snapshot.Facts)
+				}
+				if after := wire.sent(); after != activity {
+					t.Fatalf("reading the host snapshot moved the bus from %+v to %+v", activity, after)
 				}
 				withdrawing.Store(true)
 				if loss {
@@ -575,6 +627,9 @@ func TestOwnedHeatingQualifiedWithdrawalOrders(t *testing.T) {
 				cleaned, err := hub.Inspect(asset)
 				if err != nil || len(cleaned.Snapshot.Facts) != 0 {
 					t.Fatalf("withdrawn projection has %d live facts: %v", len(cleaned.Snapshot.Facts), err)
+				}
+				if facts := hostHomeSnapshot(t, ctx, host.site, asset).Facts; len(facts) != 0 {
+					t.Fatalf("host kept %d facts after the withdrawal", len(facts))
 				}
 				if tx, err := hub.Begin(handle, asset); err == nil {
 					tx.Abort()
