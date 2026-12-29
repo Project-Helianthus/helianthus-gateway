@@ -261,21 +261,27 @@ func portalDriverMembers(ctx context.Context, runtime *tree.Tree) ([]portal.Driv
 		return nil, err
 	}
 	var members []portal.DriverMember
-	for _, instance := range instances {
-		if instance.Kind != tree.EntryNode {
-			continue
-		}
-		node := tree.NodeRef{Bridge: root.Bridge, ID: semreg.ResourceID(strings.TrimPrefix(string(instance.Ref), "/"))}
+	var visit func(tree.Descriptor, string) error
+	visit = func(descriptor tree.Descriptor, prefix string) error {
+		node := tree.NodeRef{Bridge: root.Bridge, ID: semreg.ResourceID(strings.TrimPrefix(string(descriptor.Ref), "/"))}
 		entries, err := portalNodeEntries(ctx, cut, node)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, entry := range entries {
+			if entry.Kind == tree.EntryNode {
+				// Qualify child attributes without exposing private node IDs.
+				sum := sha256.Sum256([]byte(entry.Ref))
+				if err := visit(entry, hex.EncodeToString(sum[:16])+"/"); err != nil {
+					return err
+				}
+				continue
+			}
 			if entry.Kind != tree.EntryAttribute || entry.Instance.Driver == "" {
 				continue
 			}
 			member := portal.DriverMember{
-				Driver: string(entry.Instance.Driver), Instance: string(entry.Instance.Instance), Name: string(entry.Local),
+				Driver: string(entry.Instance.Driver), Instance: string(entry.Instance.Instance), Name: prefix + string(entry.Local),
 			}
 			// A failed or outdated read is named, so that it does not look
 			// like a member that has left. An absent value is left out.
@@ -291,6 +297,14 @@ func portalDriverMembers(ctx context.Context, runtime *tree.Tree) ([]portal.Driv
 				member.Value = portalMemberValue(value.Encoded)
 			}
 			members = append(members, member)
+		}
+		return nil
+	}
+	for _, instance := range instances {
+		if instance.Kind == tree.EntryNode {
+			if err := visit(instance, ""); err != nil {
+				return nil, err
+			}
 		}
 	}
 	slices.SortStableFunc(members, func(a, b portal.DriverMember) int {

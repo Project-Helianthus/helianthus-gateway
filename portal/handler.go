@@ -202,11 +202,16 @@ type GraphFact struct {
 type DriverMember struct {
 	Driver   string `json:"driver"`
 	Instance string `json:"instance"`
-	Name     string `json:"name"`
-	Value    any    `json:"value"`
+	// Name includes an opaque node prefix for attributes below the instance root.
+	Name  string `json:"name"`
+	Value any    `json:"value"`
 	// Unreadable is the read status of an attribute that could not be read;
 	// such a member has no value.
 	Unreadable string `json:"unreadable,omitempty"`
+}
+
+func (member DriverMember) localName() string {
+	return member.Name[strings.LastIndexAny(member.Name, "./")+1:]
 }
 
 type SearchResult struct {
@@ -1433,6 +1438,7 @@ func (h *handler) collectIssueEvidence(ctx context.Context) map[string]any {
 	if h.opts.ReadInstallation != nil {
 		if installation, err := h.readInstallation(ctx); err == nil {
 			evidence["registry_devices"] = installationDevices(installation)
+			evidence["driver_members"] = installationDocuments(installation)
 		}
 	}
 	return evidence
@@ -1952,12 +1958,14 @@ func (h *handler) readInstallation(ctx context.Context) (Installation, error) {
 	// its value is collected from every document before any is filtered.
 	var keys []string
 	for _, member := range installation.Members {
+		if text, ok := member.Value.(string); ok && text != "" && peerKeyName(member.localName()) {
+			keys = append(keys, text)
+		}
 		keys = appendPeerKeys(keys, member.Value)
 	}
 	members := make([]DriverMember, 0, len(installation.Members))
 	for _, member := range installation.Members {
-		name := member.Name[strings.LastIndexByte(member.Name, '.')+1:]
-		if withheldName(name) {
+		if withheldName(member.localName()) {
 			continue
 		}
 		member.Value = withoutWithheldValues(member.Value, keys)

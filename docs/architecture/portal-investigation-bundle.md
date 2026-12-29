@@ -10,7 +10,8 @@ Helianthus 1.0.
 ## Current source contract
 
 The [Portal handler](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/portal/handler.go)
-reads the shared graph and the hosted drivers' readable instance members.
+reads the shared graph and the readable attributes throughout each hosted
+driver's namespace.
 The [installation tests](https://github.com/Project-Helianthus/helianthus-gateway/blob/main/portal/installation_test.go)
 exercise that source through the Portal tools.
 
@@ -39,14 +40,17 @@ alone therefore leaves a second copy to inspect.
 | `timeline[].provenance` | `source`, `dropped`, `interval_ms` |
 | `evidence.provenance` | Derived from those same events: `correlation_id`, `layer`, `at`, `source`, `dropped`, `interval_ms`, `decode_path`, `payload_keys`, `confidence` |
 | `evidence.registry_devices` | Included when the installation read succeeds. Hosted `query.devices` rows include their `driver` and `instance` and omit `projections`. Shared graph resource rows contain `asset_id`, `resource_id`, and `kind`. |
+| `evidence.driver_members` | Included when the installation read succeeds. Contains the same driver attributes counted by the stream, with `driver`, `instance`, `name`, and `value`. A failed member read includes `unreadable`. |
 
 `buildSnapshotPayload` adds `captured_at`. Each of `registry` and `projection`
 contains `count` and `items`. The `semantic.resources` map holds graph facts
 keyed by resource or asset, fact name and dimensions, and candidate. The
 `semantic.members` map holds driver documents keyed by driver instance and
-member name. Unreadable members carry `read_status` and omitted assets are
-listed under `semantic.not_included`. Outdoor and flow temperatures come from
-graph facts. Driver documents can include adapter telemetry and configuration.
+member name. Names below the instance root include an opaque node identifier
+so identically named attributes on different nodes keep separate values.
+Unreadable members carry `read_status` and omitted assets are listed under
+`semantic.not_included`. Outdoor and flow temperatures come from graph facts.
+Driver documents can include adapter telemetry and configuration.
 The Portal omits installer names, phone numbers, and access codes from both
 native documents and individual attributes before search or snapshot capture.
 The `timeline` and `provenance` objects each contain `count` and `items` when
@@ -106,7 +110,7 @@ produce no public artifact. These bounds are proposed, not current limits.
 | `evidence.snapshots[].id`, timeline/provenance `correlation_id` | Bundle-local opaque aliases, consistently remapped where a relationship is known | Do not export original identifiers, time-derived identifiers, source hashes or stable cross-export fingerprints; aliases prove neither identity nor continuity |
 | Snapshot `label` | Generic reviewed label, or omit | Withhold original free text |
 | Snapshot `payload.registry`, `payload.projection`, and `registry_devices` | No native item arrays in the initial public allowlist | Withhold device fields, addresses, software/hardware fingerprints, plane/method inventories, graph IDs, paths and topology. Family-level context may be written in reviewed Markdown; omission does not mean zero devices |
-| Snapshot `payload.semantic` | None initially. Summarize only allowlisted stream diagnostics below. | Withhold graph fact values and driver documents, including measurements, schedules, names, configuration, and adapter identity and telemetry. |
+| Snapshot `payload.semantic` and `evidence.driver_members` | None initially. Summarize only allowlisted stream diagnostics below. | Withhold graph fact values and driver documents, including measurements, schedules, names, configuration, and adapter identity and telemetry. |
 | Timeline `type`, `layer` | Reviewed known category literals such as `snapshot`, `composite` | Unknown or free-form categories withheld; preserve uncertainty in Markdown |
 | Timeline `payload` | Only the exact summary paths listed below, when safe for the case | All other keys/values withheld, including nested copies and absolute times; count values can reveal installation structure and may also be withheld |
 | Timeline `provenance.source`; provenance `source`, `decode_path` | Reviewed category/stage literals only, e.g. `poll:composite`, `gateway.portal.stream` | Withhold unknown/free-form paths or sources, never turn a coordinate into a source label |
