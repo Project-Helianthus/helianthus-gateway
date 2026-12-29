@@ -655,9 +655,21 @@ func (o *portalOperatorRecords) close() {
 // watch retries the waiting homes after every hub event of another source
 // until closed. The provider's own admissions, withdrawals and publications
 // end no wait, and retrying on them could admit and withdraw the provider
-// without end.
+// without end. A driver host that is settled again ends a wait too.
 func (o *portalOperatorRecords) watch(ctx context.Context, subscription *semhub.Subscription, done chan struct{}) {
 	defer close(done)
+	var settled sync.WaitGroup
+	settled.Go(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-o.publisher.settled:
+				o.retry()
+			}
+		}
+	})
+	defer settled.Wait()
 	defer subscription.Close()
 	for {
 		event, err := subscription.Next(ctx)
@@ -700,31 +712,56 @@ func (o *portalOperatorRecords) apply(set portalconfig.OperatorRecordSet) {
 	}
 	o.desired = next
 	o.outcomes = make(map[semreg.AssetID]portalOperatorOutcome, len(next))
+	held := o.moveLocked()
 	for _, home := range portalOperatorHomes(next) {
-		o.setLocked(home)
+		o.setLocked(home, held[home])
 	}
+}
+
+// moveLocked moves the records that change their home and returns the homes that
+// cannot change yet, with the reason. o.mu must be held.
+func (o *portalOperatorRecords) moveLocked() map[semreg.AssetID]error {
+	held, err := o.publisher.moveRecords(o.desired)
+	if err != nil {
+		log.Printf("portal configuration: operator records did not move to another home: %v", err)
+	}
+	return held
 }
 
 // retry applies again the homes whose wait a publication can end.
 func (o *portalOperatorRecords) retry() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	var waiting []semreg.AssetID
 	for _, home := range portalOperatorHomes(o.desired) {
 		if outcome := o.outcomes[home]; outcome.status == portalconfig.OperatorRecordWaiting && outcome.retry {
-			o.setLocked(home)
+			waiting = append(waiting, home)
 		}
+	}
+	if len(waiting) == 0 {
+		return
+	}
+	held := o.moveLocked()
+	for _, home := range waiting {
+		o.setLocked(home, held[home])
 	}
 }
 
-// setLocked publishes one home's desired set and records the outcome. A
-// withdrawal that completed is forgotten. o.mu must be held.
-func (o *portalOperatorRecords) setLocked(home semreg.AssetID) {
+// setLocked publishes one home's desired set and records the outcome. A home
+// that is held keeps its last accepted records, and the reason is its outcome.
+// A withdrawal is forgotten once it completed. One that failed stays desired, so
+// the next replacement tries it again. o.mu must be held.
+func (o *portalOperatorRecords) setLocked(home semreg.AssetID, held error) {
 	desired := o.desired[home]
-	outcome := portalOperatorClassify(o.publisher.Set(desired.Asset, desired.Records, desired.Audit))
+	err := held
+	if err == nil {
+		err = o.publisher.Set(desired.Asset, desired.Records, desired.Audit)
+	}
+	outcome := portalOperatorClassify(err)
 	if outcome.status == portalconfig.OperatorRecordRefused {
 		log.Printf("portal configuration: operator records of %s refused: %s", home, outcome.reason)
 	}
-	if len(desired.Records.Resources) == 0 && len(desired.Records.Relations) == 0 && len(desired.Records.Links) == 0 && outcome.status != portalconfig.OperatorRecordWaiting {
+	if len(desired.Records.Resources) == 0 && len(desired.Records.Relations) == 0 && len(desired.Records.Links) == 0 && outcome.status == portalconfig.OperatorRecordPublished {
 		delete(o.desired, home)
 		delete(o.outcomes, home)
 		return
@@ -761,6 +798,8 @@ func portalOperatorClassify(err error) portalOperatorOutcome {
 		return portalOperatorOutcome{status: portalconfig.OperatorRecordRefused, reason: string(refusal.Reason)}
 	}
 	switch {
+	case errors.Is(err, errOperatorHostUnsettled):
+		return waiting(portalOperatorPublicationFailed, true)
 	case errors.Is(err, semhub.ErrUnknownAsset):
 		return waiting(portalOperatorHomeNotDeclared, true)
 	case errors.Is(err, semhub.ErrControlPending), errors.Is(err, semhub.ErrReprojectionPending):

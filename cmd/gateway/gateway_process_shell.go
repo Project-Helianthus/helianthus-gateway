@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"reflect"
 	"slices"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/host"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
@@ -90,9 +92,9 @@ func runGatewayShutdownSteps(steps []gatewayShutdownStep, result *error) {
 //     before any side effect.
 //   - Startup: acquireResources acquires, in this order, the run
 //     configuration, the semantic hub preflight, the release checker, the
-//     Portal contribution registry, the
-//     runtime state, the Portal configuration, the managed sidecars, the
-//     semreg host and the runtime control. The first failure stops the
+//     Portal contribution registry, the runtime state, the Portal
+//     configuration, the managed sidecars, the semreg host, the host
+//     publications and the runtime control. The first failure stops the
 //     acquisition and is returned with the same text as before; the releases
 //     registered until then still run.
 //   - Defaults: a driver that is not running is logged and is not a process
@@ -194,7 +196,8 @@ func (shell *gatewayProcessShell) acquireRunConfiguration() error {
 	// Every static semantic identity is declared before any runtime starts; a
 	// cross-family collision stops the process here, before any side effect.
 	shell.acquire("semantic hub preflight")
-	semanticHub, err := preflightSemanticHub(*shell.cfg)
+	const deferOperatorPublication = true
+	semanticHub, err := preflightSemanticHub(*shell.cfg, deferOperatorPublication)
 	if err != nil {
 		return err
 	}
@@ -322,7 +325,7 @@ func (shell *gatewayProcessShell) runtimeControlOptions() gatewayRuntimeControlO
 // passes the configured driver options through as host enablement. The shell
 // logs and skips a state directory it cannot create or write, following the
 // runtime-state loader.
-func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartupRecovery) error {
+func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartupRecovery) (result error) {
 	shell.acquire("semreg host")
 	status := &shell.adapterStatus
 	status.key = heatingInstanceKey
@@ -334,28 +337,10 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 	if shell.sidecars != nil {
 		instances = shell.sidecars.hostInstances
 	}
-	var source runtimecontrol.SourceID
-	if shell.runtimeStateMgr != nil {
-		source, shell.heatingIdentityError = primaryHeatingSourceID(shell.runtimeStateMgr.State().Meta.InstanceGUID)
-		if shell.identityPersistError != nil {
-			shell.heatingIdentityError = errors.Join(errPrimarySourceIdentityUnavailable, shell.identityPersistError)
-		}
-		if shell.heatingIdentityError != nil {
-			instances = slices.Clone(instances)
-			for i := range instances {
-				instance := &instances[i]
-				if hostInstanceRef(*instance) == heatingRef {
-					instance.Enabled = false
-					instance.withheld = true
-				}
-			}
-			log.Printf("primary source identity: %v", shell.heatingIdentityError)
-		}
-	}
+	source, instances := shell.identifyHeatingSource(instances)
 	shell.primaryInstance = &driverInstanceView{id: primaryHeatingDriverID}
 	factories := gatewayDriverFactories()
 	describers := slices.Clone(factories)
-	var recovery *recoveryLines
 	shell.broadcast = graphql.NewBroadcastHub(nil)
 	shell.liveSemantic = graphql.NewLiveSemanticProvider()
 	shell.ownedObservability = newOwnedHeatingObservability(*shell.cfg, factory)
@@ -366,25 +351,7 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 	shell.startupDiagnostics = newOwnedStartupDiagnostics(selection, shell.ownedObservability, shell.ctx, shell.cfg.StateMinStabilitySeconds)
 	selection.startArtifactEmission(shell.ctx)
 	shell.onShutdownFunc("final source-selection artifact", selection.emitFinalArtifact)
-	if slices.ContainsFunc(instances, func(instance gatewayHostInstance) bool {
-		return instance.Enabled && hostInstanceRef(instance) == heatingRef
-	}) {
-		recovery = newRecoveryLines(shell.primaryInstance, heatingRef, log.Printf)
-		if shell.semanticHub != nil && source != "" {
-			shell.heatingPublication = newOwnedHeatingPublication(shell.semanticHub, semreg.SourceID(source), string(shell.primaryInstance.ID()), heatingRef, &recovery.journal)
-		}
-		for index, candidate := range factories {
-			if candidate == factory {
-				factories[index] = recoveryLogFactory{Factory: candidate, lines: recovery, publication: shell.heatingPublication, bind: func(key driver.InstanceKey) error {
-					if shell.runtimeStateMgr == nil {
-						return nil
-					}
-					return bindHeatingRuntimeState(factory, key, shell.runtimeStateMgr)
-				}}
-				break
-			}
-		}
-	}
+	recovery := shell.composeHeatingRecovery(factories, instances, source)
 	var assembly *gatewayHost
 	var restore func(context.Context) ([]life.Ref, error)
 	var appRestoreErr error
@@ -396,14 +363,28 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 			return refs, err
 		}
 	}
-	assembly, err = shell.openSemRegHost(instances, restore, factories)
+	var operators *operatorRecordPublisher
+	var operatorHomes []semreg.AssetID
+	if shell.semanticHub != nil {
+		if operators, err = operatorPublisherFor(shell.semanticHub); err != nil {
+			return err
+		}
+		operatorHomes = operators.hostHomes()
+		defer func() {
+			if result == nil {
+				result = operators.composeUnhostedStartup()
+			}
+		}()
+	}
+	stateDir := gatewayRuntimeStateDir(shell.cfg.RuntimeStatePath)
+	granted := hostPublicationGrants(semreg.SourceID(source), instances, operatorHomes)
+	assembly, noted, err := openNotedGatewayHost(shell.ctx, stateDir, granted, func(grants []host.HostPublicationGrant) (*gatewayHost, error) {
+		return shell.openSemRegHost(instances, grants, restore, factories)
+	})
 	if err != nil || assembly == nil {
 		return err
 	}
 	shell.semregHost = assembly
-	if shell.bindings != nil {
-		shell.bindings.host = assembly
-	}
 	watchCtx, stopWatch := context.WithCancel(shell.ctx)
 	var followed chan struct{}
 	var publicationFollowed chan struct{}
@@ -412,6 +393,13 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 		stopWatch()
 		if pagesFollowed != nil {
 			<-pagesFollowed
+		}
+		// Live heating samples leave before the host closes.
+		if publication := shell.heatingPublication; publication != nil {
+			logHostPublication(publication.releaseHost())
+		}
+		if operators != nil {
+			operators.releaseHost()
 		}
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -436,6 +424,10 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 	if err := assembly.Start(startCtx); err != nil {
 		switch {
 		case assembly.controlStoreWithheld(err):
+			// This refusal occurs before SemReg restores any records.
+			if shell.bindings != nil {
+				shell.bindings.host = assembly
+			}
 			log.Printf("semreg host: %v", err)
 			return nil
 		case assembly.applicationRecoveryWithheld(err, appRestoreErr):
@@ -443,6 +435,13 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 		default:
 			return fmt.Errorf("semreg host: %w", err)
 		}
+	}
+	if err := shell.publishThroughHost(assembly, operators, semreg.SourceID(source), granted, noted); err != nil {
+		shell.semregHost = nil
+		return err
+	}
+	if shell.bindings != nil {
+		shell.bindings.host = assembly
 	}
 	if !shell.cfg.HeatingAdapterUnset {
 		if err := startNeverStartedHeating(shell.ctx, assembly); err != nil {
@@ -468,7 +467,111 @@ func (shell *gatewayProcessShell) acquireSemRegHost(startupRecovery *ownedStartu
 	return nil
 }
 
-func (shell *gatewayProcessShell) openSemRegHost(instances []gatewayHostInstance, restore func(context.Context) ([]life.Ref, error), factories []driver.Factory) (*gatewayHost, error) {
+// identifyHeatingSource derives the source of the heating instance from the
+// runtime state. Without a stable identity the heating instance is withheld.
+func (shell *gatewayProcessShell) identifyHeatingSource(instances []gatewayHostInstance) (runtimecontrol.SourceID, []gatewayHostInstance) {
+	var source runtimecontrol.SourceID
+	if shell.runtimeStateMgr != nil {
+		source, shell.heatingIdentityError = primaryHeatingSourceID(shell.runtimeStateMgr.State().Meta.InstanceGUID)
+		if shell.identityPersistError != nil {
+			shell.heatingIdentityError = errors.Join(errPrimarySourceIdentityUnavailable, shell.identityPersistError)
+		}
+		if shell.heatingIdentityError != nil {
+			instances = slices.Clone(instances)
+			for i := range instances {
+				instance := &instances[i]
+				if hostInstanceRef(*instance) == heatingRef {
+					instance.Enabled = false
+					instance.withheld = true
+				}
+			}
+			log.Printf("primary source identity: %v", shell.heatingIdentityError)
+		}
+	}
+	return source, instances
+}
+
+// composeHeatingRecovery binds the recovery lines and the heating publication to
+// the factory of an enabled heating instance. It returns nil without one.
+func (shell *gatewayProcessShell) composeHeatingRecovery(factories []driver.Factory, instances []gatewayHostInstance, source runtimecontrol.SourceID) *recoveryLines {
+	if !slices.ContainsFunc(instances, func(instance gatewayHostInstance) bool {
+		return instance.Enabled && hostInstanceRef(instance) == heatingRef
+	}) {
+		return nil
+	}
+	factory := heatingFactory()
+	recovery := newRecoveryLines(shell.primaryInstance, heatingRef, log.Printf)
+	if shell.semanticHub != nil && source != "" {
+		shell.heatingPublication = newOwnedHeatingPublication(shell.semanticHub, semreg.SourceID(source), string(shell.primaryInstance.ID()), heatingRef, &recovery.journal)
+	}
+	for index, candidate := range factories {
+		if candidate == factory {
+			factories[index] = recoveryLogFactory{Factory: candidate, lines: recovery, publication: shell.heatingPublication, bind: func(key driver.InstanceKey) error {
+				if shell.runtimeStateMgr == nil {
+					return nil
+				}
+				return bindHeatingRuntimeState(factory, key, shell.runtimeStateMgr)
+			}}
+			break
+		}
+	}
+	return recovery
+}
+
+// publishThroughHost binds the heating and operator publications to the started
+// host and withdraws what an earlier process left there. The returned channel
+// closes when the withdrawals that failed are done; it is nil without one.
+func (shell *gatewayProcessShell) publishThroughHost(assembly *gatewayHost, operators *operatorRecordPublisher, source semreg.SourceID, granted, noted []host.HostPublicationGrant) error {
+	stateDir := gatewayRuntimeStateDir(shell.cfg.RuntimeStatePath)
+	// Only a started host holds the lock of the state directory. The sources and
+	// homes are noted under that lock and before the host can hold a record of
+	// them. What the stored note does not name stays in the hub alone, because a
+	// later start could not withdraw it.
+	published, grants := granted, withEarlierGrants(granted, noted)
+	if stored, err := readHostPublicationNote(stateDir); err != nil || !reflect.DeepEqual(grants, stored) {
+		if err := writeHostPublicationNote(stateDir, grants); err != nil {
+			logHostPublication(fmt.Errorf("sources and homes that are not noted stay in the semantic hub: %w", err))
+			published = notedGrants(granted, noted)
+			grants = withEarlierGrants(published, noted)
+		}
+	}
+	heatingHost := &hostPublication{site: assembly.site, hub: shell.semanticHub, source: source, homes: grantedHomes(published, source)}
+	shell.acquire("host publications")
+	// Earlier heating samples must leave before the host is attached to any
+	// serving surface. A legacy subject source leaves after the facts.
+	for _, subjects := range []bool{false, true} {
+		for _, grant := range grants {
+			if (grant.Source == operatorRecordSource && operators != nil) || (grant.Source == heatingSubjectSource) != subjects {
+				continue
+			}
+			publication := heatingHost
+			if grant.Source != source {
+				publication = &hostPublication{site: assembly.site, source: grant.Source}
+			}
+			if err := publication.clear(); err != nil {
+				return fmt.Errorf("semreg host: withdraw recovered publication of %s: %w", grant.Source, err)
+			}
+		}
+	}
+	if publication := shell.heatingPublication; publication != nil && len(heatingHost.homes) != 0 {
+		publication.bindHost(heatingHost)
+	}
+	var operatorsErr error
+	if operators != nil {
+		homes := grantedHomes(published, operatorRecordSource)
+		earlier := slices.DeleteFunc(slices.Clone(grantedHomes(grants, operatorRecordSource)), func(home semreg.AssetID) bool { return slices.Contains(homes, home) })
+		operatorsErr = operators.bindHost(&hostPublication{
+			site: assembly.site, hub: shell.semanticHub, source: operatorRecordSource, homes: homes, earlier: earlier, declarer: operatorRecordOwner,
+		})
+		logHostPublication(operatorsErr)
+	}
+	if operatorsErr == nil && !reflect.DeepEqual(grants, granted) {
+		logHostPublication(writeHostPublicationNote(stateDir, granted))
+	}
+	return nil
+}
+
+func (shell *gatewayProcessShell) openSemRegHost(instances []gatewayHostInstance, grants []host.HostPublicationGrant, restore func(context.Context) ([]life.Ref, error), factories []driver.Factory) (*gatewayHost, error) {
 	stateDir := gatewayRuntimeStateDir(shell.cfg.RuntimeStatePath)
 	if shell.cfg.HeatingAdapterUnset {
 		if err := noteNeverStartedHeating(stateDir); err != nil {
@@ -479,7 +582,7 @@ func (shell *gatewayProcessShell) openSemRegHost(instances []gatewayHostInstance
 			return nil, nil
 		}
 	}
-	assembly, err := openGatewayHostWithRestore(shell.ctx, shell.cfg.RuntimeStatePath, instances, restore, factories...)
+	assembly, err := openGatewayHostWithRestore(shell.ctx, shell.cfg.RuntimeStatePath, instances, grants, restore, factories...)
 	if err == nil {
 		return assembly, nil
 	}

@@ -25,7 +25,7 @@ func TestSemanticPairingCompositionReadsNoPairingFromAnyConfiguration(t *testing
 			if pairings := semanticPairings(cfg); len(pairings) != 0 {
 				t.Fatalf("configured pairings=%d", len(pairings))
 			}
-			hub, err := preflightSemanticHub(cfg)
+			hub, err := preflightSemanticHub(cfg, true)
 			if err != nil {
 				t.Fatal(err)
 			}

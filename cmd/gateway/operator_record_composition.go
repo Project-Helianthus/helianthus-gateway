@@ -39,8 +39,10 @@ const (
 // is published when that owner has admitted the provider, and it is reported
 // and left unpublished when the owner has not. A set that waits for its home
 // or for its owner's resources stays pending and is applied after the owner
-// publishes. An empty section admits no source and publishes nothing.
-func composeOperatorRecords(hub *semhub.Hub, cfg ebusgateway.Config) error {
+// publishes. An empty section admits no source and publishes nothing. With
+// deferred publication, the sets are prepared for publication after host
+// recovery.
+func composeOperatorRecords(hub *semhub.Hub, cfg ebusgateway.Config, deferPublication bool) error {
 	records, err := configuredOperatorRecords(cfg)
 	if err != nil {
 		log.Printf("operator records: operator-record section did not load (%s); nothing published", portalconfig.SafeOperatorRecordError(err).Code)
@@ -63,6 +65,10 @@ func composeOperatorRecords(hub *semhub.Hub, cfg ebusgateway.Config) error {
 		driver, declared := owned[set.Asset]
 		switch classifyOperatorHome(driver, declared, set.ConfigurationOnly) {
 		case operatorHomeDriverOwned:
+			if deferPublication {
+				publish = append(publish, set)
+				continue
+			}
 			kept, err := composeDriverOwnedOperatorSet(publisher, set)
 			if err != nil {
 				return err
@@ -78,6 +84,9 @@ func composeOperatorRecords(hub *semhub.Hub, cfg ebusgateway.Config) error {
 		default:
 			publish = append(publish, set)
 		}
+	}
+	if deferPublication {
+		return publisher.prepareStartup(publish)
 	}
 	return publisher.Compose(publish)
 }
