@@ -161,26 +161,47 @@ type semanticFactSample struct {
 type semanticFactRow struct {
 	identity   string
 	conflicted bool
-	valued     bool
+	current    bool
 	samples    []semanticFactSample
 }
 
 // rank orders the publications of one fact: a conflicted fact is never exported
-// as a value, and a value stands before a statement without one.
+// as a value, and a current statement stands before one that is not. A symbol
+// has no value sample, so the state decides, not the presence of a value.
 func (r semanticFactRow) rank() int {
 	switch {
 	case r.conflicted:
 		return 2
-	case r.valued:
+	case r.current:
 		return 1
 	}
 	return 0
 }
 
+// addValues adds the value samples of another row whose series this row does
+// not have, and returns their number.
+func (r *semanticFactRow) addValues(other semanticFactRow) int {
+	const value = "helianthus_semantic_fact_value"
+	have := make(map[string]struct{})
+	for _, sample := range r.samples {
+		have[semanticSeriesKey(sample.name, sample.labels)] = struct{}{}
+	}
+	added := 0
+	for _, sample := range other.samples {
+		if _, ok := have[semanticSeriesKey(sample.name, sample.labels)]; sample.name == value && !ok {
+			r.samples = append(r.samples, sample)
+			added++
+		}
+	}
+	return added
+}
+
 // semanticFactSeries holds the rows of all facts in order. Two publications can
 // state the same fact of one shared resource. When a projection item selects the
 // fact, all its samples come from one of them, the first of the highest rank, so
-// that a state or an age never stands beside the value of another publication.
+// that the state or age of a statement that is not current never stands beside
+// the value of another publication. Only when both are current does the selected
+// one also take a value of the other whose unit label makes it another series.
 // A fact without an item keeps the row of each publication, and only a repeated
 // series is withheld.
 type semanticFactSeries struct {
@@ -195,15 +216,21 @@ func (s *semanticFactSeries) sample(name string, value float64, labels map[strin
 	switch name {
 	case "helianthus_semantic_open_conflicts":
 		s.open.identity, s.open.conflicted = semanticSeriesKey(name, labels), value != 0
-	case "helianthus_semantic_fact_value":
-		s.open.valued = true
+	case "helianthus_semantic_fact_state":
+		s.open.current = semanticStateCurrent(labels)
 	}
 	s.open.samples = append(s.open.samples, semanticFactSample{name: name, value: value, labels: labels})
 	return true
 }
 
+// semanticStateCurrent reports whether the labels of a state sample are those
+// of a statement whose value may be exported.
+func semanticStateCurrent(labels map[string]string) bool {
+	return labels["qualification"] == string(semreg.QualificationQualified) && labels["promotion"] == string(semreg.PromotionPromoted) && labels["quality"] == string(semreg.ValidityGood) && labels["availability"] == string(semreg.AvailabilityAvailable) && labels["freshness"] == string(semreg.FreshnessFresh)
+}
+
 // close ends the open row and keeps one row for its identity. The samples of
-// the other row count as withheld.
+// the other row that are not taken over count as withheld.
 func (s *semanticFactSeries) close() {
 	row := s.open
 	s.open = semanticFactRow{}
@@ -220,6 +247,9 @@ func (s *semanticFactSeries) close() {
 		s.rows[at], row = row, s.rows[at]
 	}
 	s.withheld += len(row.samples)
+	if kept := &s.rows[at]; !kept.conflicted && kept.current && row.current {
+		s.withheld -= kept.addValues(row)
+	}
 }
 
 // closeUnselected ends the open row of a fact without a projection item.
