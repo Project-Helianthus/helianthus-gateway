@@ -94,7 +94,9 @@ type namespaceSite struct {
 	snapshot           func() []any
 	restore            func([]any)
 	setZoneTemperature func(float64)
-	registerWrites     func() int
+	// setSystemTemperatures stores the outdoor and the flow temperature.
+	setSystemTemperatures func(outdoor, flow float64)
+	registerWrites        func() int
 	// diagnostics returns the diagnostic requests heard since its last call.
 	diagnostics func() []string
 }
@@ -108,6 +110,12 @@ func newNamespaceSite(wire namespaceWire) namespaceSite {
 		site.serialChunks[0x24+byte(at)] = append([]byte{0}, text...)
 	}
 	return namespaceSite{
+		setSystemTemperatures: func(outdoor, flow float64) {
+			site.mu.Lock()
+			defer site.mu.Unlock()
+			site.local(0x00, 0, 0x0073, siteF32(outdoor))
+			site.local(0x00, 0, 0x004B, siteF32(flow))
+		},
 		registerWrites: func() int {
 			wire.mu.Lock()
 			defer wire.mu.Unlock()
@@ -724,16 +732,29 @@ func TestNamespaceGraphQLListsTheMethodsOfThePortal(t *testing.T) {
 			t.Errorf("the driver does not list %s", local)
 		}
 	}
-	for kind, pattern := range map[string]string{
-		"attribute": `_readNativeAttribute\(\s*"([^"]+)"`,
-		"stream":    `_nativeMethodKey\(\s*"([^"]+)", undefined, "stream"\)`,
+	for kind, want := range map[string]struct {
+		pattern string
+		names   []string
+	}{
+		"attribute": {`_readNativeAttribute\(\s*"([^"]+)"|_nativeMethodKey\("([^"]+)", undefined, "attribute"`, []string{"query.adapter_hardware_info", "query.devices"}},
+		"stream":    {`_nativeMethodKey\(\s*"([^"]+)", undefined, "stream"\)`, []string{"explorer_scan_progress"}},
 	} {
-		used := regexp.MustCompile(pattern).FindAllSubmatch(page, -1)
-		if len(used) != 1 {
-			t.Fatalf("the page uses %d members of kind %s, want 1", len(used), kind)
+		used := map[string]bool{}
+		for _, match := range regexp.MustCompile(want.pattern).FindAllSubmatch(page, -1) {
+			// One of the pattern's groups holds the name, the others are empty.
+			name := ""
+			for _, group := range match[1:] {
+				name += string(group)
+			}
+			used[name] = true
 		}
-		if _, found := members[string(heatingRef.Driver)+" "+kind+" "+string(used[0][1])]; !found {
-			t.Errorf("the driver does not list the %s %s", kind, used[0][1])
+		if names := slices.Sorted(maps.Keys(used)); !slices.Equal(names, want.names) {
+			t.Fatalf("the page uses %v of kind %s, want %v", names, kind, want.names)
+		}
+		for name := range used {
+			if _, found := members[string(heatingRef.Driver)+" "+kind+" "+name]; !found {
+				t.Errorf("the driver does not list the %s %s", kind, name)
+			}
 		}
 	}
 }

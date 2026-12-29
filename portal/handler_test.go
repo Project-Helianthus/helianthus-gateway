@@ -5,25 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 )
-
-var canonicalPortalSemanticKeys = []string{
-	"zones",
-	"dhw",
-	"energy_totals",
-	"boiler_status",
-	"system",
-	"circuits",
-	"radio_devices",
-	"fm5_semantic_mode",
-	"solar",
-	"cylinders",
-	"captured_utc",
-}
 
 func TestHandlerIndex(t *testing.T) {
 	h := NewHandler(Options{GraphQLPath: "/graphql"})
@@ -185,12 +170,7 @@ func TestBootstrapEndpoint(t *testing.T) {
 		SnapshotPath:     "/snapshot",
 		SubscriptionPath: "/graphql/subscriptions",
 		MCPPath:          "/mcp",
-		ListRegistry: func() []RegistryDevice {
-			return []RegistryDevice{{Address: 0x10, Manufacturer: "Vaillant", DeviceID: "VRC720"}}
-		},
-		ListSemantic: func() SemanticSnapshot {
-			return SemanticSnapshot{Zones: []SemanticZone{{ID: "z1", Name: "Zone 1"}}}
-		},
+		ReadInstallation: readFixture(deviceInstallation("fixture-unit")),
 		GetBusObservability: func() any {
 			return map[string]any{
 				"status": map[string]any{
@@ -203,12 +183,6 @@ func TestBootstrapEndpoint(t *testing.T) {
 					},
 				},
 			}
-		},
-		ListProjections: func() []ProjectionDevice {
-			return []ProjectionDevice{{Address: 0x10, Projections: []ProjectionSummary{{Plane: "Service"}}}}
-		},
-		GetProjection: func(address byte, plane string) (ProjectionGraph, bool) {
-			return ProjectionGraph{}, true
 		},
 	})
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/bootstrap", nil)
@@ -415,802 +389,9 @@ func TestMountedPortalEndpoints(t *testing.T) {
 	}
 }
 
-func TestRegistryDevicesEndpoint(t *testing.T) {
-	h := NewHandler(Options{
-		ListRegistry: func() []RegistryDevice {
-			return []RegistryDevice{
-				{
-					Address:      0x10,
-					Manufacturer: "Vaillant",
-					DeviceID:     "VRC720",
-					Planes: []RegistryPlane{
-						{Name: "system", Methods: []string{"get_status"}},
-					},
-				},
-				{
-					Address:      0x08,
-					Manufacturer: "Vaillant",
-					DeviceID:     "BAI",
-					Planes: []RegistryPlane{
-						{Name: "heating", Methods: []string{"get_operational_data"}},
-					},
-				},
-			}
-		},
-	})
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/registry/devices?limit=1", nil)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d; want %d", rec.Code, http.StatusOK)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if int(payload["count"].(float64)) != 2 {
-		t.Fatalf("count=%v; want 2", payload["count"])
-	}
-	items := payload["items"].([]any)
-	if len(items) != 1 {
-		t.Fatalf("len(items)=%d; want 1 due to limit", len(items))
-	}
-	first := items[0].(map[string]any)
-	if int(first["address"].(float64)) != 0x08 {
-		t.Fatalf("first.address=%v; want 8 sorted asc", first["address"])
-	}
-}
-
-func TestRegistryDevicesEndpoint_Filter(t *testing.T) {
-	h := NewHandler(Options{
-		ListRegistry: func() []RegistryDevice {
-			return []RegistryDevice{
-				{Address: 0x10, Manufacturer: "Vaillant", DeviceID: "VRC720", Planes: []RegistryPlane{{Name: "system", Methods: []string{"get_status"}}}},
-				{Address: 0x08, Manufacturer: "Vaillant", DeviceID: "BAI", Planes: []RegistryPlane{{Name: "heating", Methods: []string{"get_operational_data"}}}},
-			}
-		},
-	})
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/registry/devices?q=operational", nil)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-
-	var payload map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if int(payload["count"].(float64)) != 1 {
-		t.Fatalf("count=%v; want 1", payload["count"])
-	}
-	items := payload["items"].([]any)
-	if len(items) != 1 {
-		t.Fatalf("len(items)=%d; want 1", len(items))
-	}
-	if int(items[0].(map[string]any)["address"].(float64)) != 0x08 {
-		t.Fatalf("address=%v; want 8", items[0].(map[string]any)["address"])
-	}
-}
-
-func TestSemanticSnapshotEndpoint(t *testing.T) {
-	current := 43.5
-	target := 45.0
-	flowTemperature := 54.2
-	dhwOperatingMode := "auto"
-	systemFlowTemperature := 31.4
-	adaptiveHeatingCurve := true
-	systemScheme := 8
-	pumpActive := true
-	flowSetpoint := 35.0
-	heatingCurve := 0.8
-	h := NewHandler(Options{
-		ListSemantic: func() SemanticSnapshot {
-			return SemanticSnapshot{
-				Zones: []SemanticZone{
-					{
-						ID:   "zone_1",
-						Name: "Living",
-						State: SemanticZoneState{
-							CurrentTempC: &current,
-						},
-						Config: SemanticZoneConfig{
-							TargetTempC: &target,
-						},
-					},
-				},
-				DHW: &SemanticDHW{
-					State: SemanticDhwState{
-						CurrentTempC: &current,
-					},
-					Config: SemanticDhwConfig{OperatingMode: "auto"},
-				},
-				BoilerStatus: &SemanticBoilerStatus{
-					State: SemanticBoilerState{
-						FlowTemperatureC: &flowTemperature,
-					},
-					Config: SemanticBoilerConfig{
-						DhwOperatingMode: &dhwOperatingMode,
-					},
-				},
-				System: &SemanticSystemStatus{
-					State: SemanticSystemState{
-						SystemFlowTemperature: &systemFlowTemperature,
-					},
-					Config: SemanticSystemConfig{
-						AdaptiveHeatingCurve: &adaptiveHeatingCurve,
-					},
-					Properties: SemanticSystemProperties{
-						SystemScheme: &systemScheme,
-					},
-				},
-				Circuits: []SemanticCircuit{
-					{
-						Index:       1,
-						CircuitType: "DIRECT",
-						HasMixer:    false,
-						State: SemanticCircuitState{
-							PumpActive:    &pumpActive,
-							FlowSetpointC: &flowSetpoint,
-						},
-						Config: SemanticCircuitConfig{
-							HeatingCurve: &heatingCurve,
-						},
-						ManagingDevice: SemanticManagingDevice{
-							Role:     "FUNCTION_MODULE",
-							DeviceID: stringPtr("VR_71"),
-							Address:  intPtr(0x26),
-						},
-					},
-				},
-				CapturedUTC: "2026-02-23T22:00:00Z",
-			}
-		},
-	})
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/semantic/snapshot", nil)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d; want %d", rec.Code, http.StatusOK)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if payload["captured_utc"] != "2026-02-23T22:00:00Z" {
-		t.Fatalf("captured_utc=%v", payload["captured_utc"])
-	}
-	zones := payload["zones"].([]any)
-	if len(zones) != 1 {
-		t.Fatalf("zones=%d; want 1", len(zones))
-	}
-	zone := zones[0].(map[string]any)
-	if zone["name"] != "Living" {
-		t.Fatalf("zone.name=%v; want Living", zone["name"])
-	}
-	zoneState := zone["state"].(map[string]any)
-	if zoneState["current_temp_c"] != current {
-		t.Fatalf("zone.state.current_temp_c=%v; want %v", zoneState["current_temp_c"], current)
-	}
-	zoneConfig := zone["config"].(map[string]any)
-	if zoneConfig["target_temp_c"] != target {
-		t.Fatalf("zone.config.target_temp_c=%v; want %v", zoneConfig["target_temp_c"], target)
-	}
-	dhw := payload["dhw"].(map[string]any)
-	dhwState := dhw["state"].(map[string]any)
-	if dhwState["dhw_temperature"] != current {
-		t.Fatalf("dhw.state.dhw_temperature=%v; want %v", dhwState["dhw_temperature"], current)
-	}
-	dhwConfig := dhw["config"].(map[string]any)
-	if dhwConfig["dhw_operating_mode"] != "auto" {
-		t.Fatalf("dhw.config.dhw_operating_mode=%v; want auto", dhwConfig["dhw_operating_mode"])
-	}
-	boiler := payload["boiler_status"].(map[string]any)
-	boilerState := boiler["state"].(map[string]any)
-	if boilerState["flow_temperature"] != flowTemperature {
-		t.Fatalf("boiler.state.flow_temperature=%v; want %v", boilerState["flow_temperature"], flowTemperature)
-	}
-	boilerConfig := boiler["config"].(map[string]any)
-	if boilerConfig["dhw_operating_mode"] != dhwOperatingMode {
-		t.Fatalf("boiler.config.dhw_operating_mode=%v; want %v", boilerConfig["dhw_operating_mode"], dhwOperatingMode)
-	}
-	system := payload["system"].(map[string]any)
-	systemState := system["state"].(map[string]any)
-	if systemState["flow_temperature"] != systemFlowTemperature {
-		t.Fatalf("system.state.flow_temperature=%v; want %v", systemState["flow_temperature"], systemFlowTemperature)
-	}
-	systemConfig := system["config"].(map[string]any)
-	if systemConfig["adaptive_heating_curve_enabled"] != adaptiveHeatingCurve {
-		t.Fatalf("system.config.adaptive_heating_curve_enabled=%v; want %v", systemConfig["adaptive_heating_curve_enabled"], adaptiveHeatingCurve)
-	}
-	systemProperties := system["properties"].(map[string]any)
-	if int(systemProperties["hydraulic_scheme_code"].(float64)) != systemScheme {
-		t.Fatalf("system.properties.hydraulic_scheme_code=%v; want %d", systemProperties["hydraulic_scheme_code"], systemScheme)
-	}
-	circuits := payload["circuits"].([]any)
-	if len(circuits) != 1 {
-		t.Fatalf("circuits=%d; want 1", len(circuits))
-	}
-	circuit := circuits[0].(map[string]any)
-	if int(circuit["index"].(float64)) != 1 {
-		t.Fatalf("circuit.index=%v; want 1", circuit["index"])
-	}
-	if circuit["circuit_type"] != "DIRECT" {
-		t.Fatalf("circuit.circuit_type=%v; want DIRECT", circuit["circuit_type"])
-	}
-	if circuit["has_mixer"] != false {
-		t.Fatalf("circuit.has_mixer=%v; want false", circuit["has_mixer"])
-	}
-	circuitState := circuit["state"].(map[string]any)
-	if circuitState["circuit_pump_unknown_8"] != pumpActive {
-		t.Fatalf("circuit.state.circuit_pump_unknown_8=%v; want %v", circuitState["circuit_pump_unknown_8"], pumpActive)
-	}
-	if circuitState["circuit_flow_temperature_setpoint"] != flowSetpoint {
-		t.Fatalf("circuit.state.circuit_flow_temperature_setpoint=%v; want %v", circuitState["circuit_flow_temperature_setpoint"], flowSetpoint)
-	}
-	circuitConfig := circuit["config"].(map[string]any)
-	if circuitConfig["circuit_heating_curve_factor"] != heatingCurve {
-		t.Fatalf("circuit.config.circuit_heating_curve_factor=%v; want %v", circuitConfig["circuit_heating_curve_factor"], heatingCurve)
-	}
-	managingDevice := circuit["managing_device"].(map[string]any)
-	if managingDevice["role"] != "FUNCTION_MODULE" {
-		t.Fatalf("circuit.managing_device.role=%v; want FUNCTION_MODULE", managingDevice["role"])
-	}
-	if managingDevice["device_id"] != "VR_71" {
-		t.Fatalf("circuit.managing_device.device_id=%v; want VR_71", managingDevice["device_id"])
-	}
-}
-
-// jsonKeyPaths lists the path of every key of a decoded JSON object, sorted.
-func jsonKeyPaths(prefix string, value any) []string {
-	object, _ := value.(map[string]any)
-	var paths []string
-	for key, member := range object {
-		paths = append(paths, prefix+key)
-		paths = append(paths, jsonKeyPaths(prefix+key+".", member)...)
-	}
-	slices.Sort(paths)
-	return paths
-}
-
-func TestSemanticSnapshotEndpoint_PromotedFieldsArePublicAndNilSafe(t *testing.T) {
-	zero := 0.0
-	falseValue := false
-	empty := ""
-	zoneLabel1 := "Zone 1"
-	zoneLabel2 := "Zone 2"
-	h := NewHandler(Options{
-		ListSemantic: func() SemanticSnapshot {
-			return SemanticSnapshot{
-				Zones: []SemanticZone{
-					{ID: "zone-1", Name: "Kitchen", State: SemanticZoneState{CurrentTempC: &zero}, Config: SemanticZoneConfig{TargetTempC: &zero, OperatingMode: "auto", OperationModeChangeable: &falseValue, SourceLabel: &zoneLabel1}},
-					{ID: "zone-2", Name: "Office", State: SemanticZoneState{CurrentTempC: &zero}, Config: SemanticZoneConfig{TargetTempC: &zero, OperatingMode: "auto", OperationModeChangeable: &falseValue, SourceLabel: &zoneLabel2}},
-				},
-				DHW:    &SemanticDHW{State: SemanticDhwState{CurrentTempC: &zero, OverrunActive: &falseValue}, Config: SemanticDhwConfig{TargetTempC: &zero, OperatingMode: "auto", OperationModeChangeable: &falseValue}},
-				System: &SemanticSystemStatus{State: SemanticSystemState{OutdoorTemperature: &zero}, GatewayBrand: &empty, GatewayVendor: &empty},
-			}
-		},
-	})
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/semantic/snapshot", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d; want %d", rec.Code, http.StatusOK)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	zones := payload["zones"].([]any)
-	if len(zones) != 2 {
-		t.Fatalf("zones=%d; want 2", len(zones))
-	}
-	for index, want := range []struct{ id, name, label string }{{"zone-1", "Kitchen", "Zone 1"}, {"zone-2", "Office", "Zone 2"}} {
-		zone := zones[index].(map[string]any)
-		if zone["id"] != want.id || zone["name"] != want.name {
-			t.Fatalf("zone identity=%#v; want %s/%s", zone, want.id, want.name)
-		}
-		state := zone["state"].(map[string]any)
-		config := zone["config"].(map[string]any)
-		if state["current_temp_c"] != zero || config["target_temp_c"] != zero || config["operation_mode_changeable"] != falseValue || config["source_label"] != want.label {
-			t.Fatalf("zone promoted fields=%#v", zone)
-		}
-	}
-	dhw := payload["dhw"].(map[string]any)
-	if dhw["state"].(map[string]any)["dhw_temperature"] != zero || dhw["state"].(map[string]any)["overrun_active"] != falseValue || dhw["config"].(map[string]any)["dhw_temperature_setpoint"] != zero || dhw["config"].(map[string]any)["operation_mode_changeable"] != falseValue {
-		t.Fatalf("dhw promoted fields=%#v", dhw)
-	}
-	system := payload["system"].(map[string]any)
-	if system["state"].(map[string]any)["outdoor_temperature"] != zero || system["gateway_brand"] != empty || system["gateway_vendor"] != empty {
-		t.Fatalf("system promoted fields=%#v", system)
-	}
-	// The complete key sets, so that no native identity or topology field of a
-	// driver can appear beside the promoted ones.
-	for _, part := range []struct {
-		name  string
-		value any
-		want  string
-	}{
-		{"zone", zones[0], "config config.operating_mode config.operation_mode_changeable config.source_label config.target_temp_c id name state state.current_temp_c"},
-		{"dhw", payload["dhw"], "config config.dhw_operating_mode config.dhw_temperature_setpoint config.operation_mode_changeable state state.dhw_temperature state.overrun_active"},
-		{"system", payload["system"], "config gateway_brand gateway_vendor properties state state.outdoor_temperature"},
-	} {
-		if got := strings.Join(jsonKeyPaths("", part.value), " "); got != part.want {
-			t.Fatalf("%s keys = %s; want %s", part.name, got, part.want)
-		}
-	}
-}
-
-func TestSemanticSnapshotEndpoint_UnavailableFM5FieldsAreOmitted(t *testing.T) {
-	h := NewHandler(Options{
-		ListSemantic: func() SemanticSnapshot { return SemanticSnapshot{} },
-	})
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/semantic/snapshot", nil)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d; want %d", rec.Code, http.StatusOK)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	zones := payload["zones"].([]any)
-	if len(zones) != 0 {
-		t.Fatalf("zones=%d; want 0", len(zones))
-	}
-	for _, field := range []string{
-		"fm5_semantic_mode",
-		"fm5_semantic_degraded_reason",
-		"fm5_semantic_evidence_revision",
-	} {
-		if value, ok := payload[field]; ok {
-			t.Fatalf("unavailable FM5 field %q published as %#v; want omitted", field, value)
-		}
-	}
-}
-
-func TestSemanticSnapshotEndpoint_ExtensionFamilies(t *testing.T) {
-	deviceConnected := true
-	devicePaired := true
-	deviceClassAddress := 0x15
-	firmwareVersion := "09.03"
-	hardwareIdentifier := 4711
-	remoteControlAddress := 0x01
-	receptionStrength := 88
-	zoneAssignment := 2
-	roomTemperature := 22.5
-	roomHumidity := 44.0
-	solarCollectorTemperature := 62.5
-	solarReturnTemperature := 45.1
-	solarPumpActive := true
-	solarYield := 3.4
-	solarPumpHours := 104.0
-	solarEnabled := true
-	solarFunctionMode := false
-	cylinderTemperature := 49.5
-	cylinderMaxSetpoint := 59.0
-	cylinderChargeHysteresis := 5.0
-	cylinderChargeOffset := 2.0
-
-	h := NewHandler(Options{
-		ListSemantic: func() SemanticSnapshot {
-			return SemanticSnapshot{
-				RadioDevices: []SemanticRadioDevice{
-					{
-						Group:                0,
-						Instance:             1,
-						SlotMode:             "THERMOSTAT",
-						DeviceConnected:      &deviceConnected,
-						DeviceClassAddress:   &deviceClassAddress,
-						DeviceModel:          "VR92",
-						FirmwareVersion:      &firmwareVersion,
-						HardwareIdentifier:   &hardwareIdentifier,
-						RemoteControlAddress: &remoteControlAddress,
-						DevicePaired:         &devicePaired,
-						ReceptionStrength:    &receptionStrength,
-						ZoneAssignment:       &zoneAssignment,
-						RoomTemperatureC:     &roomTemperature,
-						RoomHumidityPct:      &roomHumidity,
-					},
-				},
-				FM5Mode:             "INTERPRETED",
-				FM5EvidenceRevision: "fm5-acq-7",
-				Solar: &SemanticSolarStatus{
-					CollectorTemperatureC: &solarCollectorTemperature,
-					ReturnTemperatureC:    &solarReturnTemperature,
-					PumpActive:            &solarPumpActive,
-					CurrentYield:          &solarYield,
-					PumpHours:             &solarPumpHours,
-					SolarEnabled:          &solarEnabled,
-					FunctionMode:          &solarFunctionMode,
-				},
-				Cylinders: []SemanticCylinder{
-					{
-						Index:             1,
-						TemperatureC:      &cylinderTemperature,
-						MaxSetpointC:      &cylinderMaxSetpoint,
-						ChargeHysteresisC: &cylinderChargeHysteresis,
-						ChargeOffsetC:     &cylinderChargeOffset,
-					},
-				},
-				CapturedUTC: "2026-02-23T22:05:00Z",
-			}
-		},
-	})
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/semantic/snapshot", nil)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d; want %d", rec.Code, http.StatusOK)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if payload["fm5_semantic_mode"] != "INTERPRETED" {
-		t.Fatalf("fm5_semantic_mode=%v; want INTERPRETED", payload["fm5_semantic_mode"])
-	}
-	reason, reasonPresent := payload["fm5_semantic_degraded_reason"]
-	if !reasonPresent {
-		t.Fatal("fm5_semantic_degraded_reason omitted for available healthy verdict; want explicit null")
-	}
-	if reason != nil {
-		t.Fatalf("fm5_semantic_degraded_reason=%v; want null", reason)
-	}
-	if payload["fm5_semantic_evidence_revision"] != "fm5-acq-7" {
-		t.Fatalf("fm5_semantic_evidence_revision=%v; want fm5-acq-7", payload["fm5_semantic_evidence_revision"])
-	}
-	radioDevices := payload["radio_devices"].([]any)
-	if len(radioDevices) != 1 {
-		t.Fatalf("radio_devices=%d; want 1", len(radioDevices))
-	}
-	radio := radioDevices[0].(map[string]any)
-	if radio["device_model"] != "VR92" {
-		t.Fatalf("radio.device_model=%v; want VR92", radio["device_model"])
-	}
-	if radio["slot_mode"] != "THERMOSTAT" {
-		t.Fatalf("radio.slot_mode=%v; want THERMOSTAT", radio["slot_mode"])
-	}
-	if int(radio["zone_assignment"].(float64)) != zoneAssignment {
-		t.Fatalf("radio.zone_assignment=%v; want %d", radio["zone_assignment"], zoneAssignment)
-	}
-	solar := payload["solar"].(map[string]any)
-	if solar["collector_temperature_c"] != solarCollectorTemperature {
-		t.Fatalf("solar.collector_temperature_c=%v; want %v", solar["collector_temperature_c"], solarCollectorTemperature)
-	}
-	if solar["pump_active"] != solarPumpActive {
-		t.Fatalf("solar.pump_active=%v; want %v", solar["pump_active"], solarPumpActive)
-	}
-	cylinders := payload["cylinders"].([]any)
-	if len(cylinders) != 1 {
-		t.Fatalf("cylinders=%d; want 1", len(cylinders))
-	}
-	cylinder := cylinders[0].(map[string]any)
-	if int(cylinder["index"].(float64)) != 1 {
-		t.Fatalf("cylinder.index=%v; want 1", cylinder["index"])
-	}
-	if cylinder["temperature_c"] != cylinderTemperature {
-		t.Fatalf("cylinder.temperature_c=%v; want %v", cylinder["temperature_c"], cylinderTemperature)
-	}
-}
-
-func TestSemanticSnapshotEndpoint_CanonicalFamilyInventory(t *testing.T) {
-	dhwMode := "AUTO"
-	systemScheme := 1
-	zoneAssignment := 2
-	solarEnabled := false
-	solarCollector := 120.5
-	cylinderTemperature := 58.1
-
-	h := NewHandler(Options{
-		ListSemantic: func() SemanticSnapshot {
-			return SemanticSnapshot{
-				Zones:  []SemanticZone{{ID: "zone-1", Name: "Parter"}},
-				DHW:    &SemanticDHW{Config: SemanticDhwConfig{OperatingMode: "heat"}},
-				Energy: &SemanticEnergyTotals{},
-				BoilerStatus: &SemanticBoilerStatus{
-					Config: SemanticBoilerConfig{DhwOperatingMode: &dhwMode},
-				},
-				System: &SemanticSystemStatus{
-					Properties: SemanticSystemProperties{SystemScheme: &systemScheme},
-				},
-				Circuits: []SemanticCircuit{
-					{Index: 0, CircuitType: "heating"},
-				},
-				RadioDevices: []SemanticRadioDevice{
-					{Group: 0, Instance: 1, DeviceModel: "VR92", ZoneAssignment: &zoneAssignment},
-				},
-				FM5Mode: "INTERPRETED",
-				Solar: &SemanticSolarStatus{
-					CollectorTemperatureC: &solarCollector,
-					SolarEnabled:          &solarEnabled,
-				},
-				Cylinders: []SemanticCylinder{
-					{Index: 0, TemperatureC: &cylinderTemperature},
-				},
-				CapturedUTC: "2026-02-23T23:00:00Z",
-			}
-		},
-	})
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/semantic/snapshot", nil)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d; want %d", rec.Code, http.StatusOK)
-	}
-
-	var payload map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-
-	for _, key := range canonicalPortalSemanticKeys {
-		if _, ok := payload[key]; !ok {
-			t.Fatalf("semantic snapshot missing key %q: %#v", key, payload)
-		}
-	}
-}
-
-func TestProjectionDevicesEndpoint(t *testing.T) {
-	h := NewHandler(Options{
-		ListProjections: func() []ProjectionDevice {
-			return []ProjectionDevice{
-				{
-					Address:      0x10,
-					DeviceID:     "VRC720",
-					Manufacturer: "Vaillant",
-					Projections: []ProjectionSummary{
-						{Plane: "Service", NodeCount: 12, EdgeCount: 10},
-					},
-				},
-				{
-					Address:      0x08,
-					DeviceID:     "BAI",
-					Manufacturer: "Vaillant",
-					Projections: []ProjectionSummary{
-						{Plane: "Observability", NodeCount: 5, EdgeCount: 4},
-					},
-				},
-			}
-		},
-	})
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/projection/devices?limit=1", nil)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d; want %d", rec.Code, http.StatusOK)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if int(payload["count"].(float64)) != 2 {
-		t.Fatalf("count=%v; want 2", payload["count"])
-	}
-	items := payload["items"].([]any)
-	if len(items) != 1 {
-		t.Fatalf("len(items)=%d; want 1 due limit", len(items))
-	}
-	if int(items[0].(map[string]any)["address"].(float64)) != 0x08 {
-		t.Fatalf("address=%v; want 8 sorted asc", items[0].(map[string]any)["address"])
-	}
-}
-
-func TestProjectionGraphEndpoint(t *testing.T) {
-	h := NewHandler(Options{
-		GetProjection: func(address byte, plane string) (ProjectionGraph, bool) {
-			if address != 0x10 || !strings.EqualFold(plane, "Service") {
-				return ProjectionGraph{}, false
-			}
-			return ProjectionGraph{
-				Address: 0x10,
-				Plane:   "Service",
-				Nodes: []ProjectionNode{
-					{ID: "n1", Path: "Service:/n1", CanonicalPath: "Service:/n1"},
-				},
-				Edges: []ProjectionEdge{
-					{ID: "e1", From: "n1", To: "n1"},
-				},
-			}, true
-		},
-	})
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/projection/graph?address=0x10&plane=Service", nil)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d; want %d", rec.Code, http.StatusOK)
-	}
-
-	req = httptest.NewRequest(http.MethodGet, "/api/v1/projection/graph?address=0x10", nil)
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("missing plane status=%d; want %d", rec.Code, http.StatusBadRequest)
-	}
-}
-
-func TestSearchEndpoint(t *testing.T) {
-	current := 21.7
-	h := NewHandler(Options{
-		ListRegistry: func() []RegistryDevice {
-			return []RegistryDevice{
-				{
-					Address:      0x10,
-					Manufacturer: "Vaillant",
-					DeviceID:     "VRC720",
-					Planes: []RegistryPlane{
-						{Name: "system", Methods: []string{"get_status"}},
-					},
-				},
-			}
-		},
-		ListSemantic: func() SemanticSnapshot {
-			return SemanticSnapshot{
-				Zones: []SemanticZone{
-					{ID: "zone_1", Name: "Living", Config: SemanticZoneConfig{OperatingMode: "auto"}, State: SemanticZoneState{CurrentTempC: &current}},
-				},
-				DHW: &SemanticDHW{Config: SemanticDhwConfig{OperatingMode: "auto"}},
-			}
-		},
-		ListProjections: func() []ProjectionDevice {
-			return []ProjectionDevice{
-				{
-					Address:      0x10,
-					DeviceID:     "VRC720",
-					DisplayName:  "sensoCOMFORT",
-					Manufacturer: "Vaillant",
-					Projections: []ProjectionSummary{
-						{Plane: "Service", NodeCount: 1, EdgeCount: 1},
-					},
-				},
-			}
-		},
-	})
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=service&limit=10", nil)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d; want %d", rec.Code, http.StatusOK)
-	}
-
-	var payload map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if payload["query"] != "service" {
-		t.Fatalf("query=%v; want service", payload["query"])
-	}
-	items := payload["items"].([]any)
-	if len(items) == 0 {
-		t.Fatalf("expected at least one search result")
-	}
-	first := items[0].(map[string]any)
-	if first["layer"] == "" {
-		t.Fatalf("layer missing on first result")
-	}
-	if first["title"] == "" {
-		t.Fatalf("title missing on first result")
-	}
-}
-
-func TestSearchEndpoint_EmptyQuery(t *testing.T) {
-	h := NewHandler(Options{})
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=&limit=10", nil)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d; want %d", rec.Code, http.StatusOK)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if int(payload["count"].(float64)) != 0 {
-		t.Fatalf("count=%v; want 0", payload["count"])
-	}
-}
-
-func TestSearchEndpoint_SemanticFamilyCoverage(t *testing.T) {
-	dhwOperatingMode := "AUTO"
-	systemScheme := 1
-	zoneAssignment := 2
-	firmwareVersion := "09.03"
-	solarEnabled := false
-	solarCollector := 138.7
-	cylinderTemperature := 58.1
-
-	h := NewHandler(Options{
-		ListSemantic: func() SemanticSnapshot {
-			return SemanticSnapshot{
-				Energy: &SemanticEnergyTotals{},
-				BoilerStatus: &SemanticBoilerStatus{
-					Config: SemanticBoilerConfig{
-						DhwOperatingMode: &dhwOperatingMode,
-					},
-				},
-				System: &SemanticSystemStatus{
-					Properties: SemanticSystemProperties{
-						SystemScheme: &systemScheme,
-					},
-				},
-				Circuits: []SemanticCircuit{
-					{Index: 1, CircuitType: "heating", State: SemanticCircuitState{CircuitState: "active"}, Config: SemanticCircuitConfig{RoomTempControl: "thermostat"}},
-				},
-				RadioDevices: []SemanticRadioDevice{
-					{Group: 0, Instance: 1, DeviceModel: "VR92", SlotMode: "THERMOSTAT", ZoneAssignment: &zoneAssignment, FirmwareVersion: &firmwareVersion},
-				},
-				FM5Mode: "INTERPRETED",
-				Solar: &SemanticSolarStatus{
-					CollectorTemperatureC: &solarCollector,
-					SolarEnabled:          &solarEnabled,
-				},
-				Cylinders: []SemanticCylinder{
-					{Index: 0, TemperatureC: &cylinderTemperature},
-				},
-			}
-		},
-	})
-
-	testCases := []struct {
-		query     string
-		wantKind  string
-		wantTitle string
-	}{
-		{query: "boiler", wantKind: "boiler", wantTitle: "Boiler"},
-		{query: "system", wantKind: "system", wantTitle: "System"},
-		{query: "solar", wantKind: "solar", wantTitle: "Solar"},
-		{query: "energy", wantKind: "energy", wantTitle: "Energy Totals"},
-		{query: "circuit", wantKind: "circuit", wantTitle: "Circuit 1"},
-		{query: "vr92", wantKind: "radio", wantTitle: "Radio VR92"},
-		{query: "fm5", wantKind: "fm5", wantTitle: "FM5"},
-		{query: "cylinder", wantKind: "cylinder", wantTitle: "Cylinder 0"},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.query, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/api/v1/search?q="+tc.query+"&limit=20", nil)
-			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, req)
-			if rec.Code != http.StatusOK {
-				t.Fatalf("status=%d; want %d", rec.Code, http.StatusOK)
-			}
-
-			var payload map[string]any
-			if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-				t.Fatalf("unmarshal: %v", err)
-			}
-			items := payload["items"].([]any)
-			if len(items) == 0 {
-				t.Fatalf("expected at least one search result for %q", tc.query)
-			}
-
-			found := false
-			for _, item := range items {
-				entry := item.(map[string]any)
-				if entry["layer"] == "semantic" && entry["kind"] == tc.wantKind && entry["title"] == tc.wantTitle {
-					found = true
-					break
-				}
-			}
-			if !found {
-				t.Fatalf("missing semantic result kind=%q title=%q in %v", tc.wantKind, tc.wantTitle, items)
-			}
-		})
-	}
-}
-
 func TestStreamEndpoint(t *testing.T) {
 	h := NewHandler(Options{
-		ListRegistry: func() []RegistryDevice {
-			return []RegistryDevice{
-				{Address: 0x10, Manufacturer: "Vaillant", DeviceID: "VRC720"},
-			}
-		},
+		ReadInstallation: readFixture(deviceInstallation("fixture-unit")),
 	})
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/stream?layers=registry&interval_ms=10&max_events_per_second=10&max_events=1", nil)
 	ctx, cancel := context.WithTimeout(req.Context(), time.Second)
@@ -1248,9 +429,7 @@ func TestStreamEndpoint_UnavailableWithoutProviders(t *testing.T) {
 
 func TestTimelineEventsEndpoint(t *testing.T) {
 	h := NewHandler(Options{
-		ListRegistry: func() []RegistryDevice {
-			return []RegistryDevice{{Address: 0x10, Manufacturer: "Vaillant", DeviceID: "VRC720"}}
-		},
+		ReadInstallation: readFixture(deviceInstallation("fixture-unit")),
 	})
 
 	streamReq := httptest.NewRequest(http.MethodGet, "/api/v1/stream?layers=registry&interval_ms=10&max_events_per_second=10&max_events=1", nil)
@@ -1300,7 +479,7 @@ func TestTimelineEventsEndpoint(t *testing.T) {
 
 func TestTimelineEventsEndpoint_InvalidSince(t *testing.T) {
 	h := NewHandler(Options{
-		ListRegistry: func() []RegistryDevice { return []RegistryDevice{} },
+		ReadInstallation: readFixture(Installation{}),
 	})
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/timeline/events?since=invalid", nil)
 	rec := httptest.NewRecorder()
@@ -1312,9 +491,7 @@ func TestTimelineEventsEndpoint_InvalidSince(t *testing.T) {
 
 func TestProvenanceEventsEndpoint(t *testing.T) {
 	h := NewHandler(Options{
-		ListRegistry: func() []RegistryDevice {
-			return []RegistryDevice{{Address: 0x10, Manufacturer: "Vaillant", DeviceID: "VRC720"}}
-		},
+		ReadInstallation: readFixture(deviceInstallation("fixture-unit")),
 	})
 
 	streamReq := httptest.NewRequest(http.MethodGet, "/api/v1/stream?layers=registry&interval_ms=10&max_events_per_second=10&max_events=1", nil)
@@ -1355,9 +532,7 @@ func TestProvenanceEventsEndpoint(t *testing.T) {
 
 func TestSnapshotsCaptureAndRetention(t *testing.T) {
 	h := NewHandler(Options{
-		ListRegistry: func() []RegistryDevice {
-			return []RegistryDevice{{Address: 0x10, Manufacturer: "Vaillant", DeviceID: "VRC720"}}
-		},
+		ReadInstallation: readFixture(deviceInstallation("fixture-unit")),
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/snapshots/retention?max_snapshots=2", nil)
@@ -1411,9 +586,7 @@ func TestSnapshotsCaptureUnavailableWithoutProviders(t *testing.T) {
 
 func TestSnapshotsDiff_DefaultLatestPair(t *testing.T) {
 	h := NewHandler(Options{
-		ListRegistry: func() []RegistryDevice {
-			return []RegistryDevice{{Address: 0x10, Manufacturer: "Vaillant", DeviceID: "VRC720"}}
-		},
+		ReadInstallation: readFixture(deviceInstallation("fixture-unit")),
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/snapshots/capture?label=first", nil)
@@ -1424,9 +597,7 @@ func TestSnapshotsDiff_DefaultLatestPair(t *testing.T) {
 	}
 
 	// Change upstream payload to ensure a detectable diff.
-	h.(*handler).opts.ListRegistry = func() []RegistryDevice {
-		return []RegistryDevice{{Address: 0x10, Manufacturer: "Vaillant", DeviceID: "VRC720B"}}
-	}
+	h.(*handler).opts.ReadInstallation = readFixture(deviceInstallation("fixture-unit-b"))
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/snapshots/capture?label=second", nil)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -1455,9 +626,7 @@ func TestSnapshotsDiff_DefaultLatestPair(t *testing.T) {
 
 func TestSnapshotsDiff_WithExplicitIDs(t *testing.T) {
 	h := NewHandler(Options{
-		ListRegistry: func() []RegistryDevice {
-			return []RegistryDevice{{Address: 0x10, Manufacturer: "Vaillant", DeviceID: "VRC720"}}
-		},
+		ReadInstallation: readFixture(deviceInstallation("fixture-unit")),
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/snapshots/capture?label=a", nil)
@@ -1467,9 +636,7 @@ func TestSnapshotsDiff_WithExplicitIDs(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &aPayload)
 	aID := aPayload["snapshot"].(map[string]any)["id"].(string)
 
-	h.(*handler).opts.ListRegistry = func() []RegistryDevice {
-		return []RegistryDevice{{Address: 0x10, Manufacturer: "Vaillant", DeviceID: "VRC720X"}}
-	}
+	h.(*handler).opts.ReadInstallation = readFixture(deviceInstallation("fixture-unit-x"))
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/snapshots/capture?label=b", nil)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -1487,9 +654,7 @@ func TestSnapshotsDiff_WithExplicitIDs(t *testing.T) {
 
 func TestSnapshotsDiff_ValidationErrors(t *testing.T) {
 	h := NewHandler(Options{
-		ListRegistry: func() []RegistryDevice {
-			return []RegistryDevice{{Address: 0x10, Manufacturer: "Vaillant", DeviceID: "VRC720"}}
-		},
+		ReadInstallation: readFixture(deviceInstallation("fixture-unit")),
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/snapshots/diff", nil)
@@ -1575,11 +740,9 @@ func TestSessionsLoadValidation(t *testing.T) {
 
 func TestIssueDraftAndExportEndpoints(t *testing.T) {
 	h := NewHandler(Options{
-		GatewayVersion: "test-v",
-		BuildID:        "test-b",
-		ListRegistry: func() []RegistryDevice {
-			return []RegistryDevice{{Address: 0x10, Manufacturer: "Vaillant", DeviceID: "VRC720"}}
-		},
+		GatewayVersion:   "test-v",
+		BuildID:          "test-b",
+		ReadInstallation: readFixture(deviceInstallation("fixture-unit")),
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/issues/draft?title=Draft+Title&observation=Obs", nil)
@@ -1628,14 +791,4 @@ func TestVRCExplorerDeprecationEndpointRemoved(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status=%d; want %d (endpoint should be removed)", rec.Code, http.StatusNotFound)
 	}
-}
-
-func stringPtr(value string) *string {
-	v := value
-	return &v
-}
-
-func intPtr(value int) *int {
-	v := value
-	return &v
 }
