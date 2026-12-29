@@ -209,20 +209,51 @@ func requireQuietScrape(t *testing.T, composed composedNative, want nativeExpect
 	return first
 }
 
-// fieldbusTraffic is every open, close, receive call and queued record of the
-// receive-only sources.
-func fieldbusTraffic(sources *recordedFieldbusSources) string {
-	sources.mu.Lock()
-	defer sources.mu.Unlock()
-	var out []string
-	for name, inputs := range sources.inputs {
-		for i, input := range inputs {
-			out = append(out, fmt.Sprintf("%s/%d closes=%d receives=%d queued=%d",
-				name, i, input.closes.Load(), len(input.waiting), len(input.records)))
+// fieldbusTraffic reports every open, close, receive observation and queued
+// record of the receive-only sources. Each report empties the one-slot receive
+// notification of every input into a running count, so a receive that enters
+// after a report changes the next one.
+func fieldbusTraffic(sources *recordedFieldbusSources) func() string {
+	receives := map[*recordedFieldbusInput]int{}
+	return func() string {
+		sources.mu.Lock()
+		defer sources.mu.Unlock()
+		var out []string
+		for name, inputs := range sources.inputs {
+			for i, input := range inputs {
+				select {
+				case <-input.waiting:
+					receives[input]++
+				default:
+				}
+				out = append(out, fmt.Sprintf("%s/%d closes=%d receives=%d queued=%d",
+					name, i, input.closes.Load(), receives[input], len(input.records)))
+			}
+		}
+		slices.Sort(out)
+		return fmt.Sprint(out, sources.opens)
+	}
+}
+
+// requireReceiveDetected receives once while the notification of an earlier
+// receive is still pending: the traffic report has to change.
+func requireReceiveDetected(t *testing.T) {
+	input := newRecordedFieldbusInput(0)
+	traffic := fieldbusTraffic(&recordedFieldbusSources{
+		inputs: map[string][]*recordedFieldbusInput{"source": {input}},
+	})
+	receive := func() {
+		input.enqueue(t, t.Context(), recordedFieldbusRecord{})
+		if _, _, _, err := input.receive(t.Context()); err != nil {
+			t.Fatal(err)
 		}
 	}
-	slices.Sort(out)
-	return fmt.Sprint(out, sources.opens)
+	receive()
+	before := traffic()
+	receive()
+	if after := traffic(); after == before {
+		t.Fatalf("receive went undetected: %s", after)
+	}
 }
 
 // requireExpiredValues waits out the freshness window of receive-only points:
@@ -490,7 +521,7 @@ func nativeBatteryModules(t *testing.T) {
 			values["current/"+pack+"pack_current"] = "-12.5"
 			values["temperature/"+pack+"maximum_cell_temperature"] = "298.25"
 		}
-		traffic := func() string { return fieldbusTraffic(fixture.sources) }
+		traffic := fieldbusTraffic(fixture.sources)
 		composed := composedNativeRoute(t)
 		served := requireQuietScrape(t, composed, want, traffic, synctest.Wait)
 		served.requireExactly(t, values)
@@ -508,7 +539,7 @@ func nativePowerConversion(t *testing.T) {
 		primary, sibling := string(fixture.ref.Instance), string(fixture.peer.Instance)
 		want.instances = []string{primary, sibling}
 		first, second := "battery_pack/"+primary+"//", "battery_pack/"+sibling+"//"
-		traffic := func() string { return fieldbusTraffic(fixture.sources) }
+		traffic := fieldbusTraffic(fixture.sources)
 		composed := composedNativeRoute(t)
 		served := requireQuietScrape(t, composed, want, traffic, synctest.Wait)
 		served.requireExactly(t, map[string]string{
@@ -539,7 +570,7 @@ func nativeBatteryLink(t *testing.T) {
 		synctest.Wait()
 		primary, peer := string(fixture.primary.Instance), string(fixture.peer.Instance)
 		want.instances = []string{primary, peer}
-		traffic := func() string { return fieldbusTraffic(fixture.sources) }
+		traffic := fieldbusTraffic(fixture.sources)
 		composed := composedNativeRoute(t)
 		served := requireQuietScrape(t, composed, want, traffic, synctest.Wait)
 		served.requireExactly(t, map[string]string{
@@ -572,6 +603,7 @@ func TestComposedNativeMetricsFamilies(t *testing.T) {
 		{"battery_modules", nativeBatteryModules},
 		{"battery_conversion", nativePowerConversion},
 		{"battery_link", nativeBatteryLink},
+		{"source_receive_detection", requireReceiveDetected},
 	} {
 		t.Run(family.name, family.run)
 	}
