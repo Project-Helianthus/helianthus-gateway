@@ -272,6 +272,24 @@ test("the overview reads again when the cut of the rows is gone, and then leaves
   assert.deepEqual(f.ids.map((id) => groupsOf(h.list.innerHTML, id)), [["flow"], ["flow"]]);
 });
 
+test("a group with an action shows a row that is outside the lens of the group with the reading", async () => {
+  const { h, f, catalog, page } = lensPair(), [descriptor] = f.catalog.descriptors;
+  groupPage(f, [["reading", "service", "lens.electrical"], ["controls", "service", ""]]);
+  descriptor.fields = descriptor.fields.filter((field) => field.group === "reading");
+  Object.assign(descriptor.views[1], { renderer: "session_controls", slot: "panel", field_ids: [] });
+  f.catalog.actions = f.catalog.resources.map((row) => ({ ...clone(row), id: `publish-${row.resource_id}`, native_member_id: "publish", discoverable: true, enabled: true }));
+  h.pair(f); catalog(); h.respond(page("lens.electrical", [f.ids[1]]));
+  assert.equal(await h.refresh(), true);
+  assert.deepEqual(f.ids.map((id) => groupsOf(h.list.innerHTML, id)), [["controls"], ["reading"]]);
+  const [first, second] = f.ids.map((id) => cardOf(h.list.innerHTML, id));
+  assert.match(first, new RegExp(`Action: publish-${f.ids[0]}`)); assert.doesNotMatch(first, /Power/);
+  assert.match(second, /Power: 43215e-1/);
+  // A lens that cannot be read does not prove that the action binds the row.
+  for (let attempt = 0; attempt < 3; attempt++) { h.pair(f); catalog(); h.queue.push({ ok: false, json: async () => ({}) }); }
+  assert.equal(await h.refresh(), true);
+  assert.deepEqual(f.ids.map((id) => groupsOf(h.list.innerHTML, id)), [[], []]);
+});
+
 test("the overview shows every inverter of an endpoint with 32 units in parts", async () => {
   const readings = Array.from({ length: 32 }, (_, at) => String(1001 + at * 10));
   const h = harness(), f = pairOfInverters(readings, readings.map((_, at) => `resource:inverter:${String(at).padStart(2, "0")}`));
@@ -297,6 +315,18 @@ test("the overview shows every inverter of an endpoint with 32 units in parts", 
   await press(h.next); const few = pairOfInverters(); h.pair(few); assert.equal(await h.refresh(), true);
   assert.equal((h.list.innerHTML.match(/class="portal-catalog-resource"/g) || []).length, 2);
   assert.deepEqual([h.previous.hidden, h.next.hidden], [true, true]);
+});
+
+test("the overview shows 32 inverters whose catalog repeats the records of a large asset", async () => {
+  const limit = 4 * 1024 * 1024, readings = Array.from({ length: 32 }, (_, at) => String(1001 + at * 10));
+  const h = harness(), f = pairOfInverters(readings, readings.map((_, at) => `resource:inverter:${String(at).padStart(2, "0")}`));
+  const retained_observations = [{ contract: "x".repeat(limit / 16) }];
+  for (const { snapshot } of [f.assets[0], ...f.catalog.resources.map((row) => row.source)]) Object.assign(snapshot, { retained_observations });
+  assert.ok(JSON.stringify(f.catalog).length > limit); assert.ok(JSON.stringify(f.assets).length < limit);
+  const shown = () => [...h.list.innerHTML.matchAll(/— (resource:inverter:\d+)<[\s\S]*?Power: (\d+)e-1/g)].map(([, id, reading]) => [id, reading]);
+  const rows = f.ids.map((id, at) => [id, readings[at]]);
+  h.pair(f); assert.equal(await h.refresh(), true); assert.deepEqual(shown(), rows.slice(0, 16));
+  h.pair(f); h.next.handlers.click(); await new Promise(setImmediate); assert.deepEqual(shown(), rows.slice(16));
 });
 
 // Three readable fields give each card 41 nodes, so 16 cards exceed the budget.

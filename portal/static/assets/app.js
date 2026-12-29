@@ -688,6 +688,9 @@ function portalEvaluationHeaderSummaries(evaluation) {
 // qualified relations and the anchors of the asset connect the two without a
 // sibling between them. peers are the other rows of the asset that are siblings
 // whatever their kind. Without a sibling, every fact of the asset is in the scope.
+// A resource that only another source publishes is apart as well, with what is
+// connected to it alone. If the asset holds no other sibling, the facts that name
+// none of those stay in the scope, as in the report of the row.
 // A dimension can also qualify a fact, and its text can equal an identifier. The
 // host knows which dimension names a resource. For a key with identifiers on both
 // sides, the report of the row therefore decides: it cites no fact of a sibling.
@@ -697,19 +700,40 @@ function resourceFactScope(resource, peers = []) {
   const kind = resources.find((row) => row.resource_id === own)?.kind;
   const siblings = new Set(peers.filter((id) => id !== own));
   for (const row of resources) if (row.resource_id !== own && row.state === "current" && kind !== undefined && row.kind === kind) siblings.add(row.resource_id);
+  const crowded = siblings.size > 0, foreign = foreignResources(snapshot, resource.source.binding_id);
+  for (const row of resources) if (row.resource_id !== own && row.state === "current" && foreign.has(row.resource_id)) siblings.add(row.resource_id);
   if (!siblings.size) return () => true;
   const edges = new Map();
   const connect = (a, b) => { for (const [from, to] of [[a, b], [b, a]]) edges.set(from, [...(edges.get(from) ?? []), to]); };
   for (const relation of catalogRecords(snapshot?.relations)) if (relation.state === "qualified") connect(relation.from, relation.to);
   for (const row of resources) if (row.anchor?.parent) connect(row.resource_id, row.anchor.parent);
-  const scope = new Set([own]);
-  for (const id of scope) for (const other of edges.get(id) ?? []) if (!siblings.has(other)) scope.add(other);
-  const others = new Set([...siblings, ...resources.map((row) => row.resource_id)].filter((id) => !scope.has(id)));
+  const reach = (from, apart) => {
+    const reached = new Set(from);
+    for (const id of reached) for (const other of edges.get(id) ?? []) if (!apart.has(other)) reached.add(other);
+    return reached;
+  };
+  const scope = reach([own], siblings);
+  const others = new Set([...(crowded ? [...siblings, ...resources.map((row) => row.resource_id)] : reach(siblings, new Set([own])))].filter((id) => !scope.has(id)));
   const reported = new Set(catalogRecords(resource.source.projection?.dispositions).flatMap((entry) => catalogRecords(entry.source_keys)).map(factKeyIdentity));
   return (key) => {
     const texts = catalogRecords(key?.dimensions).filter((dimension) => dimension.value?.kind === "text").map((dimension) => dimension.value.text);
-    return texts.some((text) => scope.has(text)) && (!texts.some((text) => others.has(text)) || reported.has(factKeyIdentity(key)));
+    const named = texts.some((text) => scope.has(text));
+    return (named || !crowded) && (!texts.some((text) => others.has(text)) || (named && reported.has(factKeyIdentity(key))));
   };
+}
+
+// The resources of the asset that other sources publish and the source of the
+// binding does not. The host leaves their facts out of the report of the row.
+function foreignResources(snapshot, binding) {
+  const sources = new Map(catalogRecords(snapshot?.bindings).map((row) => [row.binding_id, row.source_id]));
+  const source = sources.get(binding), own = new Set(), foreign = new Set();
+  if (source === undefined) return foreign;
+  const published = (id, by) => (by === source ? own : foreign).add(id);
+  for (const row of catalogRecords(snapshot?.resources)) if (row.origin?.source_id) published(row.resource_id, row.origin.source_id);
+  for (const link of catalogRecords(snapshot?.identity_links)) {
+    if (link.resource && link.state === "qualified" && sources.has(link.binding_id)) published(link.resource, sources.get(link.binding_id));
+  }
+  return new Set([...foreign].filter((id) => !own.has(id)));
 }
 
 // The shared read gives null for the absent members of a value, and a report
@@ -1774,6 +1798,9 @@ function renderPortalGraphView(container, catalog, result, kind, id, portalCatal
 // actions of a group, so a group without a field is left out beside a bound one.
 // If the first field of no group binds the row, an action does, and only a group
 // without a field can hold it. A later field of another group binds nothing then.
+// The same holds if the row is in no lens of the groups whose first field binds.
+// bound holds the groups whose first field binds, and rest those that can hold the
+// action.
 function resourceGroups(descriptor, resource) {
   const own = resource.resource_id, resources = catalogRecords(resource.source.snapshot?.resources);
   const kind = resources.find((row) => row.resource_id === own)?.kind;
@@ -1785,9 +1812,22 @@ function resourceGroups(descriptor, resource) {
   const matches = (field) => field.service_ref.id === resource.service_id && field.capability_ref.id === resource.capability_id &&
     field.service_ref.pack?.id === resource.domain && field.capability_ref.pack?.id === resource.domain;
   const bound = groups.filter((group) => fieldsOf(group).slice(0, 1).some(matches));
-  if (bound.length) return bound;
   const bare = groups.filter((group) => !fieldsOf(group).length);
-  return bare.length ? bare : groups.filter((group) => fieldsOf(group).some(matches));
+  return { bound, rest: bound.length || bare.length ? bare : groups.filter((group) => fieldsOf(group).some(matches)) };
+}
+
+// lensMembers holds the members of each lens that was read, or null for a lens
+// that could not be read. Such a lens does not prove that the row is outside it.
+function admittedGroups(descriptor, resource, lensMembers) {
+  const member = lensMemberKey(resource.source.asset_id, resource.resource_id);
+  const { bound, rest } = resourceGroups(descriptor, resource);
+  const admits = (group) => {
+    const lenses = groupLenses(descriptor, group);
+    return !lenses.length || lenses.some((lens) => !lensMembers.has(lens) || lensMembers.get(lens)?.has(member));
+  };
+  const admitted = bound.filter(admits);
+  if (admitted.length || bound.some((group) => groupLenses(descriptor, group).some((lens) => lensMembers.get(lens) === null))) return admitted;
+  return rest.filter(admits);
 }
 
 function groupLenses(descriptor, group) {
@@ -1803,7 +1843,8 @@ function undecidedLenses(catalog, resources) {
   for (const resource of resources) {
     const descriptor = descriptors.get(catalogContributionKey(resource));
     if (![descriptor?.groups, descriptor?.fields, descriptor?.views].every(Array.isArray)) continue;
-    const lenses = resourceGroups(descriptor, resource).map((group) => groupLenses(descriptor, group));
+    const { bound, rest } = resourceGroups(descriptor, resource);
+    const lenses = [...bound, ...rest].map((group) => groupLenses(descriptor, group));
     if (new Set(lenses.map(semanticKey)).size > 1) lenses.flat().forEach((lens) => undecided.add(lens));
   }
   return undecided;
@@ -1894,11 +1935,7 @@ function semanticContributionCards(catalog, assets, lensResult, shown = catalog.
     };
     if (asset.unavailable_reason) addRow(() => `unavailable: ${asset.unavailable_reason}`);
     else {
-      const member = lensMemberKey(resource.source.asset_id, resource.resource_id);
-      const groups = resourceGroups(descriptor, resource).filter((group) => {
-        const lenses = groupLenses(descriptor, group);
-        return !lenses.length || lenses.some((lens) => !lensMembers.has(lens) || lensMembers.get(lens).has(member));
-      }).sort(order);
+      const groups = admittedGroups(descriptor, resource, lensMembers).sort(order);
       const views = groups.flatMap((group) => descriptor.views.filter((view) => view.group === group.id).sort(order));
       for (const view of views) {
         // A view without a lens of its own is shown in the lens of the report.
@@ -3937,7 +3974,7 @@ class PortalShell extends HTMLElement {
       if (!Array.isArray(unavailable) || this._portalRead.snapshot_operation !== "semantic_snapshot" ||
           unavailable.includes("semantic_snapshot") || unavailable.includes("PortalCatalogV1") ||
           !semanticEndpoint(this._portalCatalogEndpoint) || !semanticEndpoint(this._semanticGraphqlEndpoint)) throw new Error("operation unavailable");
-      const read = async (endpoint, body) => {
+      const read = async (endpoint, body, limit = Infinity) => {
         const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: request.controller.signal });
         if (!response.ok) throw new Error("read failed");
         const payload = await response.json();
@@ -3946,10 +3983,12 @@ class PortalShell extends HTMLElement {
             ["CONFLICT", "RESOURCE_EXHAUSTED"].includes(error?.extensions?.code)));
           throw new Error("GraphQL read failed");
         }
-        if (new TextEncoder().encode(JSON.stringify(payload)).length > 4 * 1024 * 1024) { conflict = true; throw new Error("read limit"); }
+        if (limit !== Infinity && new TextEncoder().encode(JSON.stringify(payload)).length > limit) { conflict = true; throw new Error("read limit"); }
         return payload.data;
       };
       for (let attempt = 0; attempt < 3; attempt++) {
+        // Each row of the catalog repeats the records of its whole asset, so the
+        // read limit applies to the shared read of the shown assets alone.
         const catalog = (await read(this._portalCatalogEndpoint, { operationName: "PortalCatalogV1", variables: {} }))?.portalCatalogV1;
         if (!isActive()) return false;
         if (!validatePortalCatalog(catalog)) throw new Error("invalid catalog");
@@ -3957,7 +3996,7 @@ class PortalShell extends HTMLElement {
         const { shown } = semanticCardPage(catalog.resources, page, size);
         const ids = [...new Set(shown.map((resource) => resource.source.asset_id))];
         if (ids.length > 32) { conflict = true; throw new Error("asset bound"); }
-        const assets = ids.length ? (await read(this._semanticGraphqlEndpoint, { operationName: "PortalSemanticContributions", query: PORTAL_SEMANTIC_QUERY, variables: { asset_ids: ids } }))?.semantic_snapshot?.assets : [];
+        const assets = ids.length ? (await read(this._semanticGraphqlEndpoint, { operationName: "PortalSemanticContributions", query: PORTAL_SEMANTIC_QUERY, variables: { asset_ids: ids } }, PORTAL_SEMANTIC_MAX_BYTES))?.semantic_snapshot?.assets : [];
         if (!isActive()) return false;
         if (!Array.isArray(assets) || assets.length !== ids.length || new Set(assets.map((asset) => asset?.asset_id)).size !== ids.length || assets.some((asset) => !ids.includes(asset?.asset_id) || !Array.isArray(asset.selections))) throw new Error("invalid shared read");
         for (const asset of assets) {
@@ -3985,7 +4024,7 @@ class PortalShell extends HTMLElement {
             // The host may have moved to another cut. Read again, and then leave
             // out the groups of a lens that cannot be read, as the host does.
             if (attempt < 2) continue;
-            for (const lens of undecided) if (!lensMembers.has(lens)) lensMembers.set(lens, new Set());
+            for (const lens of undecided) if (!lensMembers.has(lens)) lensMembers.set(lens, null);
           }
           if (!isActive()) return false;
         }

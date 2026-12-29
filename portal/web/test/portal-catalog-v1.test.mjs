@@ -1196,6 +1196,37 @@ test("the catalog detail of a zone leaves out the reading of a circuit that the 
   }
 });
 
+test("the catalog detail of a connector leaves out the charger of another instance", async () => {
+  // The instances have pages and services of their own. The charger of the
+  // connector's instance is not connected to it, and the report cites its reading.
+  const catalog = validCatalog(), [, row] = catalog.resources, [fact] = row.source.snapshot.facts, [binding] = row.source.snapshot.bindings;
+  const ids = ["resource:connector:north", "resource:evse:north", "resource:evse:south"], names = ["north", "north", "south"];
+  const page = { driver_id: "fixture.driver.south", manifest_id: "portal.fixture.south", manifest_version: "1.0.0", digest: `sha256:${"b".repeat(64)}` };
+  for (const link of ["origin", "identity link"]) {
+    const facts = ids.slice(1).map((text, at) => ({ ...structuredClone(fact), key: { ...structuredClone(fact.key), dimensions: [{ id: "fixture.dimension.evse", value: { kind: "text", text } }] },
+      candidates: [{ ...structuredClone(fact.candidates[0]), candidate_id: `reading:${names[at + 1]}` }] }));
+    const snapshot = { ...structuredClone(row.source.snapshot), facts,
+      bindings: ["north", "south"].map((name) => ({ ...structuredClone(binding), binding_id: `binding:${name}`, source_id: `source:${name}` })),
+      resources: ids.map((resource_id, at) => ({ resource_id, kind: at ? "resource.evse" : "resource.connector", state: "current", anchor: {}, origin: link === "origin" ? { source_id: `source:${names[at]}` } : {} })),
+      identity_links: link === "origin" ? [] : ids.map((resource, at) => ({ binding_id: `binding:${names[at]}`, state: "qualified", resource, basis: [] })) };
+    const projection = { ...structuredClone(row.source.projection), dispositions: [{ kind: "fact", item_id: "fixture.item", outcome: "exact", source_keys: [structuredClone(facts[0].key)], loss: [] }] };
+    const connector = { ...structuredClone(row), resource_id: ids[0], service_id: "fixture.service.connector", source: { ...structuredClone(row.source), snapshot, projection, binding_id: "binding:north" } };
+    const charger = { ...structuredClone(row), resource_id: ids[2], service_id: "fixture.service.evse", contribution_driver_id: page.driver_id, contribution_manifest_id: page.manifest_id, contribution_manifest_version: page.manifest_version,
+      source: { ...structuredClone(row.source), snapshot, binding_id: "binding:south" } };
+    const served = { ...structuredClone(catalog), fields: [], actions: [], contributions: [...catalog.contributions, page], resources: [connector, charger] };
+    const body = new FakeNode();
+    const { shell } = await harness(() => Promise.resolve(response({ data: { portalCatalogV1: served } })), new Map([["[data-role=\"portal-catalog-body\"]", body]]));
+    assert.equal(await shell.refreshPortalCatalog("/graphql/portal/v1", shell.beginBootstrapLifecycle(), shell.bootstrapLifecycleAbort), true);
+    const own = collectEvidencePages(body);
+    assert.match(own, /Quality: candidate=reading:north/, link);
+    assert.doesNotMatch(own, /Quality: candidate=reading:south/, link);
+    control(body, "Next Resource").handlers.click();
+    const other = collectEvidencePages(body);
+    assert.match(other, /Quality: candidate=reading:south/, link);
+    assert.doesNotMatch(other, /Quality: candidate=reading:north/, link);
+  }
+});
+
 test("Portal catalog admits more resources and actions than it lists and reaches each one", async () => {
   for (const count of [64, 65, 130]) {
     const body = new FakeNode(), catalog = overBudgetCatalog(), [template] = catalog.resources, [action] = validCatalog().actions;
