@@ -515,7 +515,7 @@ func TestOperatorRecordPublisherComposesAnEmptyRecordSet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := composeOperatorRecords(hub, ebusgateway.Config{}); err != nil {
+	if err := composeOperatorRecords(hub, ebusgateway.Config{}, false); err != nil {
 		t.Fatal(err)
 	}
 	if records, err := configuredOperatorRecords(ebusgateway.Config{}); err != nil || len(records) != 0 {
@@ -708,7 +708,7 @@ func TestOperatorRecordCompositionLoadsAnIdentityLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := composeOperatorRecords(hub, ebusgateway.Config{PortalConfigRoot: root}); err != nil {
+	if err := composeOperatorRecords(hub, ebusgateway.Config{PortalConfigRoot: root}, false); err != nil {
 		t.Fatal(err)
 	}
 	state, err := hub.GraphState()
@@ -760,7 +760,7 @@ func TestOperatorRecordCompositionTreatsAnUnavailableSectionAsNonfatal(t *testin
 			var logged bytes.Buffer
 			log.SetOutput(&logged)
 			t.Cleanup(func() { log.SetOutput(os.Stderr) })
-			if err := composeOperatorRecords(hub, ebusgateway.Config{PortalConfigRoot: root}); err != nil {
+			if err := composeOperatorRecords(hub, ebusgateway.Config{PortalConfigRoot: root}, false); err != nil {
 				t.Fatalf("composition aborted on an unavailable section: %v", err)
 			}
 			after, err := hub.GraphState()
@@ -777,7 +777,7 @@ func TestOperatorRecordCompositionTreatsAnUnavailableSectionAsNonfatal(t *testin
 	}
 	root := t.TempDir()
 	oprWriteSection(t, root, `{`)
-	hub, err := preflightSemanticHub(ebusgateway.Config{PortalConfigRoot: root})
+	hub, err := preflightSemanticHub(ebusgateway.Config{PortalConfigRoot: root}, false)
 	if err != nil || hub == nil || len(hub.Sources()) != 0 {
 		t.Fatalf("semantic preflight aborted on an unavailable operator section: hub=%v sources=%v err=%v", hub, hubSources(hub), err)
 	}
@@ -807,7 +807,7 @@ func TestOperatorRecordCompositionReportsADriverOwnedSetItCannotPublish(t *testi
 	var logged bytes.Buffer
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
-	if err := composeOperatorRecords(hub, ebusgateway.Config{PortalConfigRoot: root}); err != nil {
+	if err := composeOperatorRecords(hub, ebusgateway.Config{PortalConfigRoot: root}, false); err != nil {
 		t.Fatal(err)
 	}
 	state, err := hub.GraphState()
@@ -877,7 +877,7 @@ func TestOperatorRecordCompositionPublishesADriverOwnedSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	oprWriteSection(t, root, string(body))
-	if err := composeOperatorRecords(f.hub, ebusgateway.Config{PortalConfigRoot: root}); err != nil {
+	if err := composeOperatorRecords(f.hub, ebusgateway.Config{PortalConfigRoot: root}, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := oprRelationIn(f.snapshot(t, oprDriverAsset), oprInverterArray(oprArray)); !ok {
@@ -929,7 +929,7 @@ func TestOperatorRecordCompositionDistinguishesHomeOwnership(t *testing.T) {
 	if _, err := hub.Declare(semhub.AssetSpec{AssetID: kept, SourceID: "source:opr-kept", Driver: oprDriver, Validators: []semreg.PackValidator{pv.New()}, Graph: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := composeOperatorRecords(hub, ebusgateway.Config{PortalConfigRoot: root}); err != nil {
+	if err := composeOperatorRecords(hub, ebusgateway.Config{PortalConfigRoot: root}, false); err != nil {
 		t.Fatal(err)
 	}
 	found := map[semreg.AssetID]string{}
@@ -1014,7 +1014,7 @@ func TestOperatorRecordCompositionDeclaresOnlyAConfigurationOwnedHome(t *testing
 	if _, err := hub.Declare(semhub.AssetSpec{AssetID: oprDriverAsset, SourceID: oprDriverSource, Driver: oprDriver, Validators: []semreg.PackValidator{pv.New()}, Graph: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := composeOperatorRecords(hub, ebusgateway.Config{PortalConfigRoot: root}); err != nil {
+	if err := composeOperatorRecords(hub, ebusgateway.Config{PortalConfigRoot: root}, false); err != nil {
 		t.Fatal(err)
 	}
 	state, err := hub.GraphState()
@@ -1316,7 +1316,7 @@ func oprComposeConfiguredRelation(t *testing.T, to semreg.ResourceID) (*semhub.H
 		t.Fatal(err)
 	}
 	oprWriteSection(t, root, string(body))
-	if err := composeOperatorRecords(hub, ebusgateway.Config{PortalConfigRoot: root}); err != nil {
+	if err := composeOperatorRecords(hub, ebusgateway.Config{PortalConfigRoot: root}, false); err != nil {
 		t.Fatal(err)
 	}
 	publisher, err := operatorPublisherFor(hub)

@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"log"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
@@ -40,29 +39,10 @@ const (
 // is published when that owner has admitted the provider, and it is reported
 // and left unpublished when the owner has not. A set that waits for its home
 // or for its owner's resources stays pending and is applied after the owner
-// publishes. An empty section admits no source and publishes nothing.
-func composeOperatorRecords(hub *semhub.Hub, cfg ebusgateway.Config) error {
-	return composeOperatorStartup(hub, cfg, false)
-}
-
-// prepareGatewayStartupHub validates the preflight configuration before a
-// driver starts, but leaves operator records private until the host recovers
-// the identities it has accepted.
-func prepareGatewayStartupHub(cfg ebusgateway.Config) (*semhub.Hub, error) {
-	hub, err := semhub.New(semhub.Options{})
-	if err != nil {
-		return nil, fmt.Errorf("semantic publication hub: %w", err)
-	}
-	if err := composeSemanticPairings(hub, cfg); err != nil {
-		return nil, fmt.Errorf("semantic publication preflight: %w", err)
-	}
-	if err := composeOperatorStartup(hub, cfg, true); err != nil {
-		return nil, fmt.Errorf("semantic publication preflight: %w", err)
-	}
-	return hub, nil
-}
-
-func composeOperatorStartup(hub *semhub.Hub, cfg ebusgateway.Config, deferPublication bool) error {
+// publishes. An empty section admits no source and publishes nothing. With
+// deferred publication, the sets are prepared for publication after host
+// recovery.
+func composeOperatorRecords(hub *semhub.Hub, cfg ebusgateway.Config, deferPublication bool) error {
 	records, err := configuredOperatorRecords(cfg)
 	if err != nil {
 		log.Printf("operator records: operator-record section did not load (%s); nothing published", portalconfig.SafeOperatorRecordError(err).Code)

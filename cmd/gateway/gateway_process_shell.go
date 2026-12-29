@@ -196,7 +196,8 @@ func (shell *gatewayProcessShell) acquireRunConfiguration() error {
 	// Every static semantic identity is declared before any runtime starts; a
 	// cross-family collision stops the process here, before any side effect.
 	shell.acquire("semantic hub preflight")
-	semanticHub, err := prepareGatewayStartupHub(*shell.cfg)
+	const deferOperatorPublication = true
+	semanticHub, err := preflightSemanticHub(*shell.cfg, deferOperatorPublication)
 	if err != nil {
 		return err
 	}

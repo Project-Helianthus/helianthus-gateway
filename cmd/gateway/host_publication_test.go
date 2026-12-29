@@ -523,7 +523,7 @@ func prepareHostPublicationShell(t *testing.T, state, root, guid string, endpoin
 	activeHeatingFactory = newOwningHeatingFactory()
 	t.Cleanup(func() { activeHeatingFactory = previous })
 	shell := &gatewayProcessShell{ctx: ctx, cfg: &cfg, sidecars: &managedSidecars{hostInstances: []gatewayHostInstance{instance}}}
-	if shell.semanticHub, err = prepareGatewayStartupHub(cfg); err != nil {
+	if shell.semanticHub, err = preflightSemanticHub(cfg, true); err != nil {
 		t.Fatal(err)
 	}
 	if shell.runtimeStateMgr, _, err = loadGatewayRuntimeState(ctx, cfg, gatewayBuildInfo{}); err != nil {
@@ -2655,9 +2655,20 @@ func TestHostPublicationRefusedAnchorKeepsAcceptedRecordsAcrossCleanRestart(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	hub, err := prepareGatewayStartupHub(cfg)
-	if err != nil {
+	cfg.HTTPAddr = ""
+	shell := &gatewayProcessShell{ctx: ctx, cfg: &cfg}
+	if err := shell.acquireRunConfiguration(); err != nil {
 		t.Fatal(err)
+	}
+	hub := shell.semanticHub
+	for _, home := range homes {
+		view, err := hub.Inspect(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(view.Snapshot.Resources) != 0 || len(view.Snapshot.Relations) != 0 {
+			t.Fatalf("preflight published records for %s before binding the recovered host", home)
+		}
 	}
 	publisher, err = operatorPublisherFor(hub)
 	if err != nil {
@@ -2952,7 +2963,7 @@ func TestHostPublicationRefusedStartKeepsTheNote(t *testing.T) {
 	cfg := gatewaycore.DefaultConfig()
 	cfg.RuntimeStatePath, cfg.PortalConfigRoot = state, other
 	refused := &gatewayProcessShell{ctx: winner.ctx, cfg: &cfg}
-	if refused.semanticHub, err = preflightSemanticHub(cfg); err != nil {
+	if refused.semanticHub, err = preflightSemanticHub(cfg, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := refused.acquireSemRegHost(nil); err == nil {
