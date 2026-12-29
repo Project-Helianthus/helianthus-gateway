@@ -42,9 +42,12 @@ const element = (row) => ({ Admission: admission, Capability: null, Dimension: n
   KernelState: null, Operation: null, Presentation: null, Reason: "", Relation: null, ResourceKind: null, Service: null, Tracking: "", ...row });
 const feeds = { id: "evse.relation.asset_evse", owner: { kind: "pack", pack }, version: "1.0.0" };
 const packed = (id) => ({ id, owner: { kind: "pack", pack }, version: "1.0.0" });
-const factAttributes = (qualifiers) => ({ Aggregation: "member", Direction: "not_applicable", Qualifiers: qualifiers, SignReference: null,
-  Subject: { Dimension: packed("evse.dimension.evse"), Kind: "resource.evse", QualifierDimension: null, Status: "resolved" }, Symbols: null, ValueKind: "quantity" });
+const factAttributes = (qualifiers, kind = "quantity", subject = "evse") => ({ Aggregation: "member", Direction: "not_applicable", Qualifiers: qualifiers, SignReference: null,
+  Subject: { Dimension: packed(`evse.dimension.${subject}`), Kind: `resource.${subject}`, QualifierDimension: null, Status: "resolved" }, Symbols: null, ValueKind: kind });
 const core = (id) => ({ id, owner: { contract: "helianthus.semantic.kernel/v1", kind: "core" }, version: "1.0.0" });
+const capabilityEntry = (id, service, operation = null) => element({ ElementKind: "capability", Ref: packed(id),
+  Capability: { Service: packed(service), Operation: operation && packed(operation) }, Planes: ["physical", "energy", "control", "diagnostic"] });
+const equipment = (id) => ({ id, owner: { kind: "pack", pack: { id: "helianthus.pack.equipment", version: "1.0.0" } }, version: "1.0.0" });
 export const servedCatalog = () => ({
   digest: digest("catalog"),
   entries: [
@@ -53,8 +56,23 @@ export const servedCatalog = () => ({
     element({ Disposition: "unsupported", ElementKind: "presentation", Planes: null, Presentation: { Target: "projection_vocabulary" }, Reason: "catalog.reason.target_presentation", Ref: core("kernel.item_kind") }),
     element({ ElementKind: "fact", Fact: factAttributes(null), Planes: ["energy"], Ref: packed("evse.ac.total_active_power") }),
     element({ ElementKind: "service", Planes: ["physical", "energy"], Ref: packed("evse.service.evse"), Service: { FactKeyDimension: packed("evse.dimension.evse"), SubjectClasses: null, SubjectKind: "resource.evse" } }),
-    element({ ElementKind: "fact", Fact: factAttributes([packed("evse.dimension.measurement_type")]), Planes: ["energy"], Ref: packed("evse.accuracy.measured") }),
-    element({ ElementKind: "service", Planes: ["physical", "energy"], Ref: packed("evse.service.access"), Service: { FactKeyDimension: packed("evse.dimension.evse"), SubjectClasses: ["component", "equipment"], SubjectKind: "" } }),
+    element({ ElementKind: "fact", Fact: factAttributes([packed("evse.dimension.measurement_type")], "boolean", "meter"), Planes: ["energy"], Ref: packed("evse.accuracy.measured") }),
+    element({ ElementKind: "service", Planes: ["energy", "control", "diagnostic"], Ref: equipment("equipment.service.resource"), Service: { SubjectClasses: ["component", "episode", "equipment", "function"], SubjectKind: "" } }),
+    capabilityEntry("evse.capability.read.evse", "evse.service.evse"),
+    capabilityEntry("evse.capability.read.connector", "evse.service.connector"),
+    capabilityEntry("evse.capability.set_evse_mode", "evse.service.evse", "evse.operation.set_evse_mode"),
+    capabilityEntry("evse.capability.set_supply", "evse.service.evse", "evse.operation.set_supply"),
+    capabilityEntry("evse.capability.set_target", "evse.service.evse", "evse.operation.set_target"),
+    element({ ElementKind: "capability", Ref: equipment("equipment.capability.read.resource"),
+      Capability: { Service: equipment("equipment.service.resource"), Operation: null }, Planes: ["provenance"] }),
+    ...[
+      ["evse.mode_supported", "text", "evse", []],
+      ["evse.status.fault", "symbol", "evse", []],
+      ["evse.target.days", "symbols", "evse", ["target_schedule"]],
+      ["evse.limit.charging_enabled_until", "time", "evse", []],
+      ["evse.coordination.curve.records", "records", "vehicle", ["coordination_series"]],
+    ].map(([id, kind, subject, qualifiers]) => element({ ElementKind: "fact", Ref: packed(id), Planes: ["energy"],
+      Fact: factAttributes(qualifiers.length ? qualifiers.map((dimension) => packed(`evse.dimension.${dimension}`)) : null, kind, subject) })),
   ],
   field_metadata: [],
   lenses: [
@@ -93,10 +111,11 @@ const powerFact = () => ({
 
 // The admitted portal catalog of one contribution that shows the power of the
 // charger in the energy lens.
-export const servedContribution = () => {
+export const servedContribution = (fact = powerFact()) => {
   const ref = (id) => ({ id, pack, version: "1.0.0" });
   const identity = { driver_id: "fixture.driver", manifest_id: "portal.fixture", manifest_version: "1.0.0", digest: digest("descriptor") };
-  const field = { id: "power", group: "summary", label: { default: "Power" }, order: 0, ref: ref(power), service_ref: ref("evse.service.evse"), capability_ref: ref("evse.capability.read.evse") };
+  const field = { id: "power", group: "summary", label: { default: fact.key.fact_id === power ? "Power" : "Reading" }, order: 0,
+    ref: fact.definition, service_ref: ref("evse.service.evse"), capability_ref: ref("evse.capability.read.evse") };
   const view = { id: "summary", group: "summary", label: { default: "Readings" }, renderer: "summary", slot: "lens", lens: "lens.energy_flow", field_ids: [field.id], diagnostic_ids: [], order: 0 };
   return {
     contributions: [identity], actions: [], fields: [],
@@ -104,7 +123,7 @@ export const servedContribution = () => {
     resources: [{ resource_id: charger, domain: pack.id, service_id: field.service_ref.id, capability_id: field.capability_ref.id, state: "CURRENT",
       contribution_driver_id: identity.driver_id, contribution_manifest_id: identity.manifest_id, contribution_manifest_version: identity.manifest_version,
       source: { asset_id: asset, snapshot_id: digest("snapshot"), binding_id: path.binding_id, source_epoch: path.source_epoch_id, driver_generation: path.driver_generation,
-        snapshot: { facts: [] }, evaluation: { facts: [evaluated] }, projection: { dispositions: [{ kind: "fact", item_id: power, outcome: "exact", source_keys: [powerKey()], loss: [] }] }, selections: [] } }],
+        snapshot: { facts: [] }, evaluation: { facts: [evaluated] }, projection: { dispositions: [{ kind: "fact", item_id: fact.key.fact_id, outcome: "exact", source_keys: [fact.key], loss: [] }] }, selections: [] } }],
   };
 };
 

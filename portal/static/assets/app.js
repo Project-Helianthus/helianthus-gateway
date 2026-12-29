@@ -1081,6 +1081,10 @@ function graphDefinitionKey({ owner, id, version }) {
   return semanticKey([owner.kind, owner.pack?.id, owner.pack?.version, owner.contract, owner.repository, id, version]);
 }
 
+function graphPackDefinitionKey(definition) {
+  return graphDefinitionKey({ owner: { kind: "pack", pack: definition?.pack }, id: definition?.id, version: definition?.version });
+}
+
 function graphRelationPlanes(catalog) {
   return new Map(catalog.entries.filter((entry) => entry.element_kind === "relation")
     .map((entry) => [graphDefinitionKey(entry.ref), entry.planes]));
@@ -1187,6 +1191,12 @@ function graphSubject({ ElementKind, Fact, Service }) {
     (Service?.SubjectKind === "" && Array.isArray(Service.SubjectClasses) && Service.SubjectClasses.length > 0 && Service.SubjectClasses.every(graphText));
 }
 
+function graphMember(entry) {
+  return graphSubject(entry) &&
+    (entry.ElementKind !== "fact" || GRAPH_VOCABULARY.value.kind.includes(entry.Fact?.ValueKind)) &&
+    (entry.ElementKind !== "capability" || graphReference(entry.Capability?.Service));
+}
+
 // SemReg gives planes, lenses and entries no wire names, so the catalog carries
 // their declared member names. An entry outside every plane has null Planes, and
 // a lens without a declared depth has MaxDepth 0 and reads to the traversal bound.
@@ -1197,7 +1207,7 @@ function graphSubject({ ElementKind, Fact, Service }) {
 // The page binds a fact and a service to a resource with the subject of a member entry.
 function graphEntry(entry, planes) {
   return graphClosed(entry, "entry") && graphReference(entry.Ref) && graphNative(entry.Ref.id) === (entry.Ref.owner.kind === "native") &&
-    (entry.ElementKind === "relation") === isPlainRecord(entry.Relation) && (entry.Disposition !== "member" || graphSubject(entry)) &&
+    (entry.ElementKind === "relation") === isPlainRecord(entry.Relation) && (entry.Disposition !== "member" || graphMember(entry)) &&
     (entry.Planes === null || (Array.isArray(entry.Planes) && entry.Planes.every((id) => planes.some((plane) => plane.ID === id)) && graphDistinct(entry.Planes, (id) => id))) &&
     (entry.Disposition === "member") === Boolean(entry.Planes?.length);
 }
@@ -1228,7 +1238,8 @@ function decodeGraphCatalog(catalog) {
     planes: catalog.planes.map((plane) => ({ id: plane.ID })),
     lenses: catalog.lenses.map((lens) => ({ id: lens.ID, max_depth: lens.MaxDepth || PORTAL_GRAPH_MAX_DEPTH, planes: lens.Planes, relations: lens.Relations })),
     entries: catalog.entries.map((entry) => ({ element_kind: entry.ElementKind, ref: entry.Ref, planes: entry.Planes,
-      subject_dimension: entry.Fact?.Subject?.Dimension?.id, subject_kind: entry.Service?.SubjectKind })),
+      subject_dimension: entry.Fact?.Subject?.Dimension?.id, value_kind: entry.Fact?.ValueKind,
+      subject_kind: entry.Service?.SubjectKind, capability_service: entry.Disposition === "member" ? entry.Capability?.Service : undefined })),
   };
 }
 
@@ -1412,8 +1423,9 @@ function decodeGraphPage(page, field, args) {
     graphRows(page.resources, (row) => held(row) &&
       Number.isInteger(row.depth) && row.depth >= 0 && graphText(resourceID(row))) &&
     optional(page.relations, (relation) => held(relation) && graphRelation(relation, lens) && (resources.has(relation.from) || resources.has(relation.to))) &&
-    optional(page.services, (service) => held(service) && graphText(service.instance_id) && resources.get(service.resource)?.asset_id === service.asset_id) &&
-    optional(page.capabilities, (capability) => held(capability) && graphText(capability.instance_id) && graphText(capability.service_instance) && owners.has(owner(capability, capability.service_instance)) && graphText(capability.definition?.id)) &&
+    optional(page.services, (service) => held(service) && graphText(service.instance_id) && graphText(service.binding_id) && resources.get(service.resource)?.asset_id === service.asset_id) &&
+    optional(page.capabilities, (capability) => held(capability) && graphText(capability.instance_id) && graphText(capability.binding_id) &&
+      graphText(capability.service_instance) && owners.has(owner(capability, capability.service_instance)) && graphText(capability.definition?.id)) &&
     optional(page.facts, (fact) => held(fact) && resources.get(fact.subject)?.asset_id === fact.asset_id && graphFactKey(fact.key) &&
       graphRows(fact.candidates, (candidate) => graphCandidate(candidate) && semanticKey(candidate.key) === semanticKey(fact.key)) &&
       fact.candidates.length > 0 && graphDistinct(fact.candidates, (candidate) => candidate.candidate_id) && graphConflicts(fact)) &&
@@ -1432,20 +1444,25 @@ function decodeGraphPage(page, field, args) {
 // in the walk, on any of its pages. A traversal follows only relations that the
 // catalog has in the requested planes, and a lens only its own. A lens also shows
 // relations of any definition that it does not follow, with in_plane false. The catalog
-// also binds the rows of a lens: the key of a fact names its subject in the dimension of
-// its definition, and a service has a resource of the kind that its definition names.
+// also binds the rows of a lens. Its definitions name the subject dimension and value
+// kind of a fact, the resource kind of a service, and the service of a capability.
 function graphWalk(catalog) {
   const planesByDefinition = graphRelationPlanes(catalog);
-  const dimensions = new Map(catalog.entries.filter((entry) => entry.element_kind === "fact")
-    .map(({ ref, subject_dimension: dimension }) => [semanticKey([ref.owner.pack?.id, ref.owner.pack?.version, ref.id]), dimension]));
+  const facts = new Map(catalog.entries.filter((entry) => entry.element_kind === "fact")
+    .map((entry) => [graphDefinitionKey(entry.ref), entry]));
   const kinds = new Map(catalog.entries.filter((entry) => entry.element_kind === "service")
     .map((entry) => [graphDefinitionKey(entry.ref), entry.subject_kind]));
-  const factBound = ({ key, subject }) => {
-    const dimension = dimensions.get(semanticKey([key.pack_id, key.pack_version, key.fact_id]));
-    return dimension !== undefined && key.dimensions.find((row) => row.id === dimension)?.value.text === subject;
+  const capabilityServices = new Map(catalog.entries.filter((entry) => entry.element_kind === "capability" && entry.capability_service)
+    .map((entry) => [graphDefinitionKey(entry.ref), graphDefinitionKey(entry.capability_service)]));
+  const factBound = ({ definition, key, subject, candidates }) => {
+    const entry = facts.get(graphPackDefinitionKey(definition));
+    return entry?.subject_dimension !== undefined &&
+      definition.pack.id === key.pack_id && definition.pack.version === key.pack_version && definition.id === key.fact_id &&
+      key.dimensions.find((row) => row.id === entry.subject_dimension)?.value.text === subject &&
+      candidates.every(({ value }) => value === undefined || value.kind === entry.value_kind);
   };
   const serviceBound = ({ definition, resource }, rows) => {
-    const kind = kinds.get(graphDefinitionKey({ owner: { kind: "pack", pack: definition?.pack }, id: definition?.id, version: definition?.version }));
+    const kind = kinds.get(graphPackDefinitionKey(definition));
     return kind === "" || (kind !== undefined && rows.find((row) => row.resource?.resource_id === resource)?.resource.kind === kind);
   };
   const resources = new Map(), limited = new Set(), rows = new Set(), followed = [];
@@ -1466,6 +1483,12 @@ function graphWalk(catalog) {
   };
   return (page, field, args) => {
     const lens = field === "semantic_lens" ? catalog.lenses.find((row) => row.id === args.lens) : undefined;
+    const services = new Map((page.services ?? []).map(({ asset_id, instance_id, definition }) =>
+      [semanticKey([asset_id, instance_id]), graphPackDefinitionKey(definition)]));
+    const capabilityBound = ({ asset_id, service_instance, definition }) => {
+      const service = capabilityServices.get(graphPackDefinitionKey(definition));
+      return service !== undefined && service === services.get(semanticKey([asset_id, service_instance]));
+    };
     const follows = (definition) => lens?.relations ? lens.relations.some((ref) => graphDefinitionKey(ref) === definition)
       : planesByDefinition.get(definition)?.some((plane) => (lens ?? args).planes.includes(plane));
     for (const row of page.frontier ?? []) if (row.reason === "fanout_limit") limited.add(row.resource_id);
@@ -1482,7 +1505,7 @@ function graphWalk(catalog) {
       return first("relation", relation, definition, relation.from, relation.to) &&
         ((lens && !relation.in_plane) || follows(definition));
     }) && (page.services ?? []).every((service) => first("service", service, service.instance_id) && serviceBound(service, page.resources)) &&
-      (page.capabilities ?? []).every((capability) => first("capability", capability, capability.instance_id)) &&
+      (page.capabilities ?? []).every((capability) => first("capability", capability, capability.instance_id) && capabilityBound(capability)) &&
       (page.facts ?? []).every((fact) => first("fact", fact, fact.key) && factBound(fact)) &&
       (page.next_page !== undefined || (followed.every((relation) => resources.has(relation.from) && resources.has(relation.to)) && reachable(args.direction)));
     if (!valid) throw new Error("inconsistent graph walk");
