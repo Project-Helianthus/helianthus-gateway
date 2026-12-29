@@ -7,6 +7,7 @@ import test from "node:test";
 import vm from "node:vm";
 
 import { driverNamespace, nativeGlobals } from "./driver-namespace-fixture.mjs";
+import { digest, servedCatalog } from "./graph-fixture.mjs";
 
 const source = await readFile(new URL("../src/app.js", import.meta.url), "utf8");
 const servedSource = await readFile(new URL("../../static/assets/app.js", import.meta.url), "utf8");
@@ -27,12 +28,9 @@ const adapter = {
   last_identity_query: "2030-01-01T10:00:00Z", last_telemetry_query: "2030-01-01T10:00:01Z",
 };
 
-const definition = { owner: { kind: "pack", pack: { id: "fixture.pack", version: "1.0.0" } }, id: "fixture.contains", version: "1.0.0" };
-const catalog = {
-  digest: "catalog", lenses: [], planes: [{ id: "fixture.power" }],
-  entries: [{ element_kind: "relation", ref: definition, planes: ["fixture.power"] }],
-};
-const resources = [{ asset_id: "asset:second", resource_id: "resource:battery", kind: "resource.battery", planes: ["fixture.power"] }];
+// The first catalog relation, which the physical and energy planes hold.
+const definition = servedCatalog().entries[0].Ref;
+const resources = [{ asset_id: "asset:second", resource_id: "resource:battery", kind: "resource.battery", planes: ["energy"] }];
 
 // The graph reads serve JSON text, as the gateway does.
 function fixtureFetch({ driver, routes = {}, graphFails = false, relations = [] } = {}) {
@@ -50,10 +48,15 @@ function fixtureFetch({ driver, routes = {}, graphFails = false, relations = [] 
     if (!query.startsWith("query PortalGraph")) return driver.fetch(url, init);
     if (graphFails) return reply({ errors: [{ message: "unavailable" }] });
     if (query.includes("semantic_resources")) return served("semantic_resources", { cut_id: "cut", resources });
-    if (query.includes("semantic_element_catalog")) return served("semantic_element_catalog", catalog);
+    if (query.includes("semantic_element_catalog")) return served("semantic_element_catalog", servedCatalog());
+    const edges = [{ from: "resource:battery", to: "resource:module" }, ...relations];
+    const walked = [...new Set(["resource:battery", ...edges.flatMap(({ from, to }) => [from, to])])];
     return served("semantic_traversal", {
-      cut: { cut_id: "cut", members: [] }, catalog: "catalog", resources: [{ resource_id: "resource:battery" }],
-      relations: [{ definition, from: "resource:battery", to: "resource:module" }, ...relations],
+      catalog: digest("catalog"), completeness: "complete", cut_id: digest("cut"),
+      members: [{ asset_id: "asset:second", snapshot_id: digest("snapshot") }],
+      entry: { kind: "resource", resource: "resource:battery" },
+      resources: walked.map((resource_id, depth) => ({ asset_id: "asset:second", depth, resource_id })),
+      relations: edges.map((edge) => ({ asset_id: "asset:second", coherence: "coherent", state: "qualified", definition, ...edge })),
     });
   };
   return { fetch, requests };
@@ -117,19 +120,19 @@ test("the projection page shows driver projections and graph relations, and the 
   at("projection-device-select").value = "21";
   await shell.loadProjectionPreview(at("projection-list"));
   assert.match(at("projection-list").innerHTML, /Regulator.*addr=0x15 planes=1 \(Service\)/);
-  assert.match(at("projection-list").innerHTML, /resource\.battery.*planes=1 \(fixture\.power\)/);
+  assert.match(at("projection-list").innerHTML, /resource\.battery.*planes=1 \(energy\)/);
   assert.match(at("projection-device-select").innerHTML, /value="21".*value="resource:battery"/);
   assert.match(at("projection-uml-grid").innerHTML, /Service.*get_status/s);
   assert.match(shell._vaillantB503TargetOptions(), /value="21">Regulator \(0x15\)/);
   assert.doesNotMatch(shell._vaillantB503TargetOptions(), /battery/);
   at("projection-device-select").value = "resource:battery";
   await shell.loadAllProjectionPlanes();
-  assert.match(at("projection-uml-grid").innerHTML, /fixture\.power.*fixture\.contains: resource:battery → resource:module/s);
+  assert.match(at("projection-uml-grid").innerHTML, /energy.*evse\.relation\.asset_evse: resource:battery → resource:module/s);
   assert.ok(!requests.some((url) => url.includes("api/v1/projection")));
 });
 
 test("the projection of a resource leaves out the relations of other resources", async () => {
-  const { shell, at } = page({ relations: [{ definition, from: "resource:module", to: "resource:cell" }] });
+  const { shell, at } = page({ relations: [{ from: "resource:module", to: "resource:cell" }] });
   shell.renderVaillantB503ProjectionCard = async () => {};
   at("projection-device-select").value = "resource:battery";
   await shell.loadProjectionPreview(at("projection-list"));
