@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net"
 	"net/http"
 	"regexp"
 	"slices"
@@ -23,25 +24,31 @@ import (
 // store it wraps.
 type composedNative struct{ route, transport http.Handler }
 
-// composedNativeRoute mounts the routes of the HTTP server over the bound driver
-// host, with the metrics route as the server composes it.
+// composedNativeRoute starts the HTTP server over the bound driver host, on an
+// in-memory listener, and returns the handler that the server serves.
 func composedNativeRoute(t *testing.T) composedNative {
 	t.Helper()
 	// A family fixture can hold the metric store for surfaces of its own.
 	closeGatewayMetricStore()
 	cfg := ebusgateway.DefaultConfig()
+	cfg.HTTPAddr, cfg.MDNSAdvertise, cfg.PortalPath = "127.0.0.1:0", false, ""
 	builder, broadcast := composedSurfaceHTTPParts()
-	providers, err := newHTTPControlPlaneProviders(cfg, builder, broadcast, nil, nil, nil,
-		gatewayBuildInfo{ReleaseVersion: "0.0.0-fixture"}, nil, &gatewayRuntimeControl{hub: newTestSemanticHub(t)})
+	store := newSyntheticHostStore(cfg)
+	listen := listenHTTPControlPlane
+	defer func() { listenHTTPControlPlane = listen }()
+	listenHTTPControlPlane = func(string, string) (net.Listener, error) { return newM57Listener(), nil }
+	server, _, err := startHTTPServer(t.Context(), cfg, builder, broadcast, nil, nil, nil, store,
+		nil, nil, nil, nil, gatewayBuildInfo{ReleaseVersion: "0.0.0-fixture"}, nil,
+		&gatewayRuntimeControl{hub: newTestSemanticHub(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := newSyntheticHostStore(cfg)
-	mux := http.NewServeMux()
-	registerHTTPControlPlaneCoreRoutes(mux, newHTTPControlPlaneRoutePlan(cfg, true),
-		newGatewayMetricsHandler(store, providers.semanticMetrics), providers.queryHandler,
-		providers.snapshotHandler, providers.subscriptionHandler, providers.mcpServer)
-	return composedNative{route: mux, transport: store.MetricsHandler()}
+	t.Cleanup(func() {
+		if err := shutdownHTTPControlPlane(server); err != nil {
+			t.Errorf("shut down the HTTP server: %v", err)
+		}
+	})
+	return composedNative{route: server.Handler, transport: store.MetricsHandler()}
 }
 
 // nativeSeriesUnits is the constant unit label of each native value family.
@@ -160,8 +167,8 @@ func (s nativeScrape) requireExactly(t *testing.T, want map[string]string) {
 }
 
 // requireQuietScrape scrapes the composed route twice. The scrapes serve the
-// same values beside the transport families and leave the source traffic as it
-// was after settle.
+// same values beside the transport families and samples, and leave the source
+// traffic as it was after settle.
 func requireQuietScrape(t *testing.T, composed composedNative, want nativeExpectation, traffic func() string, settle func()) nativeScrape {
 	t.Helper()
 	core := m38Scrape(t, composed.transport)
@@ -177,18 +184,27 @@ func requireQuietScrape(t *testing.T, composed composedNative, want nativeExpect
 	if !maps.Equal(first.values, second.values) {
 		t.Fatal("repeated scrapes of the same acquisition served different values")
 	}
-	declared := 0
+	served := map[string]bool{}
+	for _, line := range strings.Split(body, "\n") {
+		served[prometheusSeriesKey(line)] = true
+	}
+	declared, sampled := 0, 0
 	for _, line := range strings.Split(core, "\n") {
-		if !strings.HasPrefix(line, "# TYPE ") {
-			continue
+		if strings.HasPrefix(line, "# TYPE ") {
+			declared++
+			if !strings.Contains(body, line+"\n") {
+				t.Errorf("composed scrape lost the transport declaration %q", line)
+			}
 		}
-		declared++
-		if !strings.Contains(body, line+"\n") {
-			t.Errorf("composed scrape lost the transport declaration %q", line)
+		if key := prometheusSeriesKey(line); key != "" {
+			sampled++
+			if !served[key] {
+				t.Errorf("composed scrape lost the transport sample %q", line)
+			}
 		}
 	}
-	if declared == 0 {
-		t.Fatal("no transport family to compare")
+	if declared == 0 || sampled == 0 {
+		t.Fatalf("no transport exposition to compare: %d families, %d samples", declared, sampled)
 	}
 	return first
 }
@@ -248,16 +264,16 @@ func requireWithdrawnPoints(t *testing.T, composed composedNative, want nativeEx
 	}
 }
 
-// awaitNativeSeries waits until the host serves the wanted series and then until
-// the source has been idle for longer than one request gap.
-func awaitNativeSeries(t *testing.T, composed composedNative, traffic func() string, gap time.Duration, series ...string) {
+// awaitAcquiredSource waits until the acquiring instances run and then until
+// the source has been idle for longer than one request gap. It does not scrape,
+// so the traffic baseline precedes the first scrape of the metrics route.
+func awaitAcquiredSource(t *testing.T, opened *gatewayHost, traffic func() string, gap time.Duration, refs ...life.Ref) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), rctlBound)
 	defer cancel()
-	awaitConnectedCondition(t, ctx, "acquired native points", func() bool {
-		body := m38Scrape(t, composed.route)
-		return !slices.ContainsFunc(series, func(one string) bool { return !strings.Contains(body, one) })
-	})
+	for _, ref := range refs {
+		waitForGatewayHostState(t, ctx, opened, ref, life.ObservedRunning)
+	}
 	last, since := traffic(), time.Now()
 	awaitConnectedCondition(t, ctx, "an idle source", func() bool {
 		if now := traffic(); now != last {
@@ -300,9 +316,9 @@ func nativeSolarInverter(t *testing.T) {
 	composed := composedNativeRoute(t)
 	const gap = 500 * time.Millisecond
 	settle := func() { time.Sleep(gap) }
-	awaitNativeSeries(t, composed, traffic, gap,
-		`driver_instance="`+fixture.Instances[0]+`",point="m113.W"`,
-		`driver_instance="`+fixture.Instances[1]+`",point="m113.W"`)
+	refs := bindings.declarations().refs
+	acquiring := []life.Ref{refs[runtimecontrol.DriverID(fixture.Instances[0])], refs[runtimecontrol.DriverID(fixture.Instances[1])]}
+	awaitAcquiredSource(t, bindings.host, traffic, gap, acquiring...)
 	for _, wire := range wires {
 		fixture.assertAcquired(t, wire.snapshot())
 	}
@@ -324,9 +340,7 @@ func nativeSolarInverter(t *testing.T) {
 	if _, held := served.ages[primary+"PhVphB"]; held {
 		t.Error("the unimplemented phase voltage holds an observation")
 	}
-	refs := bindings.declarations().refs
-	requireWithdrawnPoints(t, composed, want, traffic, settle, bindings.host,
-		refs[runtimecontrol.DriverID(fixture.Instances[0])], refs[runtimecontrol.DriverID(fixture.Instances[1])])
+	requireWithdrawnPoints(t, composed, want, traffic, settle, bindings.host, acquiring...)
 }
 
 func nativePlantLogger(t *testing.T) {
@@ -344,7 +358,8 @@ func nativePlantLogger(t *testing.T) {
 	composed := composedNativeRoute(t)
 	const gap = plantLoggerGap + 500*time.Millisecond
 	settle := func() { time.Sleep(gap) }
-	awaitNativeSeries(t, composed, traffic, gap, `point="p2.rated_power"`, `point="energy_accumulated"`)
+	acquiring := reads.bindings.declarations().refs[scenario.InstanceIDs["array"]]
+	awaitAcquiredSource(t, reads.bindings.host, traffic, gap, acquiring)
 
 	served := requireQuietScrape(t, composed, want, traffic, settle)
 	inverter := "inverter/" + instance + "/"
@@ -359,8 +374,7 @@ func nativePlantLogger(t *testing.T) {
 		"voltage/" + inverter + "7/p2.pv_string_voltage": "485",
 		"current/" + inverter + "8/p2.pv_string_current": "0.88",
 	})
-	requireWithdrawnPoints(t, composed, want, traffic, settle, reads.bindings.host,
-		reads.bindings.declarations().refs[scenario.InstanceIDs["array"]])
+	requireWithdrawnPoints(t, composed, want, traffic, settle, reads.bindings.host, acquiring)
 }
 
 func nativeInverterDongle(t *testing.T) {
@@ -380,7 +394,8 @@ func nativeInverterDongle(t *testing.T) {
 	gap := scenario.gap() + time.Second
 	composed := composedNativeRoute(t)
 	settle := func() { time.Sleep(gap) }
-	awaitNativeSeries(t, composed, traffic, gap, `point="plant_ac_power"`, `point="storage_unit_state_of_charge"`)
+	acquiring := host.bindings.declarations().refs[scenario.InstanceIDs["roof"]]
+	awaitAcquiredSource(t, host.bindings.host, traffic, gap, acquiring)
 
 	served := requireQuietScrape(t, composed, want, traffic, settle)
 	inverter, battery, meter := "inverter/"+instance+"/", "battery/"+instance+"/", "meter/"+instance+"/"
@@ -400,8 +415,7 @@ func nativeInverterDongle(t *testing.T) {
 		"ratio/" + meter + "/power_factor":                    "0.987",
 		"energy/" + meter + "/export_active_energy":           "4444416000",
 	})
-	requireWithdrawnPoints(t, composed, want, traffic, settle, host.bindings.host,
-		host.bindings.declarations().refs[scenario.InstanceIDs["roof"]])
+	requireWithdrawnPoints(t, composed, want, traffic, settle, host.bindings.host, acquiring)
 }
 
 func nativeBatterySerial(t *testing.T) {
