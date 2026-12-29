@@ -150,11 +150,23 @@ func hostCutQuantity(coefficient string, exponent int32, unit semreg.DefinitionI
 // publishHostCutFact publishes one current resource with one fact from the
 // driver's session of the host.
 func publishHostCutFact(ctx context.Context, session driver.Session, item hostCutDriver) error {
+	return publishHostCutBatch(ctx, session, hostCutBatch(item))
+}
+
+func publishHostCutBatch(ctx context.Context, session driver.Session, batch semreg.PublicationBatch) error {
 	tx, err := session.Publisher().Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Abort(ctx) }()
+	if err := tx.Stage(batch); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// hostCutBatch is the publication of one resource with one fact.
+func hostCutBatch(item hostCutDriver) semreg.PublicationBatch {
 	pack, fact := hostCutPacks[item.pack], item.definition
 	ref := func(id semreg.DefinitionID) semreg.DefinitionRef {
 		return semreg.DefinitionRef{Pack: semreg.PackRef{ID: semreg.DefinitionID(pack.ID), Version: semreg.SemanticVersion(pack.Version)}, ID: id, Version: semreg.SemanticVersion(pack.Version)}
@@ -193,10 +205,7 @@ func publishHostCutFact(ctx context.Context, session driver.Session, item hostCu
 	if fact.class == semreg.AnchorComponent {
 		surfaceAttachComponent(&batch, published, slot)
 	}
-	if err := tx.Stage(batch); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return batch
 }
 
 // openHostCutDrivers hosts one asset for each item, publishes at once for the
@@ -356,6 +365,74 @@ func TestScrapeCountsNoOmissionForAFactWithoutAnItem(t *testing.T) {
 	}
 	if strings.Contains(body, "\nhelianthus_semantic_render_overflow ") {
 		t.Fatalf("a fact without an item counts as omitted:\n%s", body)
+	}
+}
+
+// One asset states a fact under more keys than one disposition of a SemReg
+// report may cite. Every key keeps its series and the domain stays available.
+//
+// Production mutations caught: a publication left out because its report is
+// refused; source keys cut to the report bound (a schema item then loses the
+// series of the other keys).
+func TestScrapeKeepsEveryKeyOfAFactAboveTheReportBound(t *testing.T) {
+	const keys = 33
+	capacity := hostCutBattery
+	capacity.definition.field, capacity.definition.value = "storage.energy.nominal_capacity", hostCutQuantity("36", 5, "unit.joule")
+	capacity.definition.sample = "3600000"
+	for _, test := range []struct {
+		name string
+		item hostCutDriver
+	}{
+		{"storage item", hostCutBattery},
+		{"storage fact without an item", capacity},
+		{"photovoltaic item", hostCutInverter},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			id := test.item.id
+			var items []hostCutDriver
+			var batch semreg.PublicationBatch
+			for index := range keys {
+				item := test.item
+				item.id = runtimecontrol.DriverID(fmt.Sprintf("%s.%02d", id, index))
+				item.resource = semreg.ResourceID(fmt.Sprintf("%s.%02d", test.item.resource, index))
+				items = append(items, item)
+				one := hostCutBatch(item)
+				// The keys are of one asset: one source states them all.
+				if index == 0 {
+					batch.SourceUpserts = one.SourceUpserts
+				}
+				sourceID, epoch := semreg.SourceID("source:"+string(items[0].id)), semreg.SourceEpochID("epoch:"+string(items[0].id))
+				one.FactUpserts[0].SourceEpochID = &epoch
+				one.FactUpserts[0].Origin.SourceID, one.FactUpserts[0].Origin.SourceEpochID = &sourceID, &epoch
+				batch.BindingUpserts = append(batch.BindingUpserts, one.BindingUpserts...)
+				batch.IdentityLinkUpserts = append(batch.IdentityLinkUpserts, one.IdentityLinkUpserts...)
+				batch.ResourceUpserts = append(batch.ResourceUpserts, one.ResourceUpserts...)
+				batch.ServiceUpserts = append(batch.ServiceUpserts, one.ServiceUpserts...)
+				batch.CapabilityUpserts = append(batch.CapabilityUpserts, one.CapabilityUpserts...)
+				batch.FactUpserts = append(batch.FactUpserts, one.FactUpserts...)
+			}
+			drivers := &scriptedDrivers{silent: map[runtimecontrol.DriverID]bool{id: true}, methods: map[runtimecontrol.DriverID]map[string]scriptedMethod{id: {
+				"publish": func(ctx context.Context, session driver.Session, _ []byte) ([]byte, error) {
+					return []byte(`{}`), publishHostCutBatch(ctx, session, batch)
+				},
+			}}}
+			bindings := scriptedBindings(t, drivers, id)
+			hostCutPublish(t, bindings, id)
+			scrape, _ := startHostCutScrape(t, bindings)
+			body := scrape()
+			for _, item := range items {
+				if line := hostCutValue(body, item); !strings.HasSuffix(line, "} "+item.definition.sample) {
+					t.Errorf("%s value line = %q", item.resource, line)
+				}
+			}
+			domain := hostPackDomain(hostCutPacks[test.item.pack])
+			if !strings.Contains(body, `helianthus_semantic_projection_available{domain="`+domain+`"} 1`+"\n") {
+				t.Errorf("%s is not available", domain)
+			}
+			if strings.Contains(body, "\nhelianthus_semantic_render_overflow ") {
+				t.Errorf("the scrape dropped input:\n%s", body)
+			}
+		})
 	}
 }
 

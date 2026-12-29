@@ -461,11 +461,10 @@ func hostSemanticDomains(cut gatewayHostCut) []ebusgateway.SemanticMetricsDomain
 			})
 			report := projection.ProjectionReport{SnapshotID: snapshot.SnapshotID, Revisions: snapshot.Revisions}
 			if pack == hostPVPack || pack == hostStoragePack || pack == hostEVSEPack {
-				var err error
-				report, err = hostFactProjection(snapshot, pack, nil)
-				if err != nil {
-					continue
-				}
+				// The scrape renders every source key of an item. A SemReg
+				// report bounds the keys of one disposition, so none is built
+				// here.
+				report.Dispositions = hostPackDispositions(snapshot, pack)
 				// The renderer counts an item that it has no series for as
 				// omitted input.
 				if items, limited := hostMetricItems[pack]; limited {
