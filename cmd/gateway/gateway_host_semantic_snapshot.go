@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
@@ -32,7 +33,22 @@ func (p *hostSemanticSnapshotProvider) Capture(ctx context.Context, ids []semreg
 	if hostTree == nil || p == nil {
 		return (*hubSemanticSnapshotProvider)(p).Capture(ctx, ids)
 	}
-	return p.captureHost(ctx, hostTree.SemanticInput(driver.Filter{}), ids)
+	return p.captureHost(ctx, frozenHostInput{hostTree.SemanticInput(driver.Filter{})}, ids)
+}
+
+// frozenHostInput captures one selection as a group of one. The host starts an
+// ordinary capture again whenever a driver commits before that capture ends, so
+// a read beside a busy driver could spend its whole deadline on captures that
+// it discards. A grouped capture assembles one frozen host view and is not
+// started again.
+type frozenHostInput struct{ driver.GroupedSemanticInput }
+
+func (in frozenHostInput) Capture(ctx context.Context, filter driver.Filter) (driver.SemanticCut, error) {
+	captured, err := in.CaptureGroups(ctx, []driver.Filter{filter})
+	if err != nil {
+		return driver.SemanticCut{}, err
+	}
+	return captured.Groups[0].SemanticCut, nil
 }
 
 func (p *hostSemanticSnapshotProvider) captureHost(ctx context.Context, scope driver.GroupedSemanticInput, ids []semreg.AssetID) (*semreg.PackMetadataRegistry, []semanticview.Input, error) {
@@ -99,6 +115,11 @@ func (p *hostSemanticSnapshotProvider) captureHost(ctx context.Context, scope dr
 	return metadata, inputs, nil
 }
 
+// hostPackMetadata is the metadata of the accepted packs. The registry is
+// immutable and has no input, and building it validates every pack, so the host
+// reads share the one that the first of them builds.
+var hostPackMetadata = sync.OnceValues(packs.NewMetadataRegistry)
+
 // captureOthers reads the assets that the host does not own and returns the one
 // instant at which the whole request is evaluated. The instant is taken after
 // the host capture. When the hub is read, the hub takes it under its own lock,
@@ -109,7 +130,7 @@ func (p *hostSemanticSnapshotProvider) captureOthers(ctx context.Context, ids []
 		for _, id := range ids {
 			rest[id] = semanticview.Input{AssetID: id, UnavailableReason: "semantic.read.reason.asset_unknown"}
 		}
-		metadata, err := packs.NewMetadataRegistry()
+		metadata, err := hostPackMetadata()
 		return metadata, rest, p.now(), err
 	}
 	var at time.Time
