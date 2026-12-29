@@ -122,7 +122,7 @@ export const servedContribution = (fact = powerFact()) => {
     descriptors: [{ ...identity, descriptor_version: "helianthus.gateway.portal-descriptor/v1", groups: [{ id: "summary", order: 0 }], fields: [field], views: [view], diagnostics: [] }],
     resources: [{ resource_id: charger, domain: pack.id, service_id: field.service_ref.id, capability_id: field.capability_ref.id, state: "CURRENT",
       contribution_driver_id: identity.driver_id, contribution_manifest_id: identity.manifest_id, contribution_manifest_version: identity.manifest_version,
-      source: { asset_id: asset, snapshot_id: digest("snapshot"), binding_id: path.binding_id, source_epoch: path.source_epoch_id, driver_generation: path.driver_generation,
+      source: { asset_id: asset, snapshot_id: digest("snapshot"), revision: digest("cut"), binding_id: path.binding_id, source_epoch: path.source_epoch_id, driver_generation: path.driver_generation,
         snapshot: { facts: [] }, evaluation: { facts: [evaluated] }, projection: { dispositions: [{ kind: "fact", item_id: fact.key.fact_id, outcome: "exact", source_keys: [fact.key], loss: [] }] }, selections: [] } }],
   };
 };

@@ -375,6 +375,22 @@ also qualify a fact, and its text can equal an identifier. If a key holds
 identifiers of this row and of another resource, the Portal shows the fact only if
 the report of the row cites it.
 
+A retained observation outlives its source, so the devices that are left on the asset
+do not tell whose it is. The catalog details list one, in the snapshot and in the
+evaluation, only if its own records show that it is of the row:
+
+- Its key names the resource of the row, a component that is anchored to it, or a
+  current resource that a qualified relation or the anchor connects to one of those
+  directly. A resource of the same kind, one that has or had the service of a row of
+  the page, and one that only another instance publishes are other devices, in any
+  state.
+- The identity link of its binding names that resource or one that it is anchored to.
+  The link also decides if a qualifier of the key has the identifier of another
+  resource.
+
+The details state how many other retained observations they leave out. A device that
+has restarted keeps its own earlier observations.
+
 The shared read has one outcome for a fact definition on the whole asset, so an
 expired reading of one resource withholds the definition for all. If that outcome
 covers several resources and withholds a reading, the overview takes the outcome
@@ -412,9 +428,17 @@ groups that name the lens. An unread lens does not prove that an action binds th
 row, so it shows no group without a field in place of those. A lens view follows
 the same rules, with the same lens reads at the cut of the rows, for the exception
 of the action too. The resources that the view itself reaches do not prove a
-membership, because the view follows relations in both directions. A lens view does
-not read the catalog again. It leaves out the groups of a lens that cannot be read,
-for example because the cut of the rows is no longer retained.
+membership, because the view follows relations in both directions. It leaves out the
+groups of a lens that cannot be read, for example because the cut of the rows is no
+longer retained.
+
+The rows, the reports, the actions, the edges and the group membership of a lens view
+are from one cut. A publication on any asset can change the edges and the membership,
+also when the snapshot of a row stays the same, so equal snapshots do not prove one
+cut. If the admitted catalog is from another cut than the lens, the view reads the
+catalog again and then every page of the lens at the cut of that catalog. After the
+third attempt it shows the graph without contributions and says so. The controls of
+the cards stay on the cut of the view, also when another catalog is admitted.
 
 ## Truth and actions
 

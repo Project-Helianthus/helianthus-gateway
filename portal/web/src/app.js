@@ -767,15 +767,90 @@ function resourcePeers(catalog, resource) {
     (row.service_id === resource.service_id || catalogContributionKey(row) === page)).map(catalogResourceKey);
 }
 
+// The resources that have or had a row of the same page or service on the asset. A
+// row ends with its device, but the snapshot holds the withdrawn service as long as
+// it holds a retained observation of it.
+function pastResourcePeers(catalog, resource) {
+  const page = catalogContributionKey(resource);
+  const descriptor = catalogRecords(catalog.descriptors).find((row) => catalogContributionKey(row) === page);
+  const services = new Set([resource.service_id]);
+  if (Array.isArray(descriptor?.fields)) for (const group of catalogRecords(descriptor.groups)) for (const field of bindingFields(descriptor, group).slice(0, 1)) services.add(field.service_ref.id);
+  const named = catalogRecords(resource.source.snapshot?.services).filter((row) => row.resource && services.has(row.definition?.id));
+  return [...resourcePeers(catalog, resource), ...named.map((row) => row.resource)];
+}
+
+// A retained observation outlives its source, so the devices that are left do not
+// tell whose it is. Its own records do: the key names its resource, and the identity
+// link of its binding names the resource that was observed, which is the same one or
+// one that it is anchored to. An observation is of this resource when the key names
+// the resource, a component of it, or a resource that is related to one of those.
+// Another device is none of them in any state: one of the same kind, a peer, or one
+// that only another source publishes. peers are those of pastResourcePeers.
+function resourceRetainedScope(resource, peers = []) {
+  const own = resource.resource_id, snapshot = resource.source.snapshot;
+  const records = new Map(catalogRecords(snapshot?.resources).map((row) => [row.resource_id, row]));
+  const links = new Map(catalogRecords(snapshot?.identity_links).map((row) => [row.binding_id, row.resource]));
+  const kind = records.get(own)?.kind;
+  const siblings = new Set(peers);
+  for (const row of records.values()) if (kind !== undefined && row.kind === kind) siblings.add(row.resource_id);
+  siblings.delete(own);
+  const apart = new Set([...siblings, ...foreignResources(snapshot, resource.source.binding_id)]);
+  const parts = new Set([own]);
+  for (const id of parts) for (const row of records.values()) {
+    if (row.anchor?.parent === id && !["equipment", "function"].includes(row.anchor.class) && !apart.has(row.resource_id)) parts.add(row.resource_id);
+  }
+  const scope = new Set(parts);
+  const relate = (id) => { if (records.get(id)?.state === "current" && !apart.has(id)) scope.add(id); };
+  relate(records.get(own)?.anchor?.parent);
+  for (const relation of catalogRecords(snapshot?.relations)) {
+    if (relation.state !== "qualified") continue;
+    if (parts.has(relation.from)) relate(relation.to);
+    if (parts.has(relation.to)) relate(relation.from);
+  }
+  const observedThrough = (id, link) => {
+    const chain = new Set();
+    for (let at = id; at && !chain.has(at); at = records.get(at)?.anchor?.parent) chain.add(at);
+    return chain.has(link);
+  };
+  return (candidate) => {
+    const texts = catalogRecords(candidate?.key?.dimensions).filter((dimension) => dimension.value?.kind === "text").map((dimension) => dimension.value.text);
+    const link = links.get(candidate?.binding_id);
+    // A key without a name tells nothing, so only the link or a lone device decides.
+    if (!texts.length) return link ? scope.has(link) : !siblings.size;
+    // A qualifier can have the identifier of a resource, and then the link decides.
+    const others = texts.filter((text) => records.has(text) && !scope.has(text));
+    return texts.some((text) => scope.has(text) && (!link || observedThrough(text, link))) &&
+      (!others.length || Boolean(link && !others.some((text) => observedThrough(text, link))));
+  };
+}
+
+function retainedCandidate(entry) {
+  return isPlainRecord(entry.observation) && isPlainRecord(entry.observation.candidate) ? entry.observation.candidate : entry.candidate;
+}
+
+// The record with the retained observations of the resource, and the number of the
+// others.
+function scopedRetained(record, inScope) {
+  const all = Array.isArray(record?.retained_observations) ? record.retained_observations : [];
+  const own = all.filter((entry) => !isPlainRecord(entry) || inScope(retainedCandidate(entry)));
+  return { record: { ...record, retained_observations: own }, left: all.length - own.length };
+}
+
 function catalogRecords(rows) {
   return Array.isArray(rows) ? rows.filter(isPlainRecord) : [];
 }
 
-function portalCatalogResourceDetailRows(resource, fields, actions, peers = []) {
+function portalCatalogResourceDetailRows(resource, fields, actions, peers = [], pastPeers = peers) {
   const inScope = resourceFactScope(resource, peers);
   const allFacts = Array.isArray(resource.source.snapshot.facts) ? resource.source.snapshot.facts : [];
   const facts = allFacts.filter((fact) => !isPlainRecord(fact) || inScope(fact.key));
   const snapshot = { ...resource.source.snapshot, facts };
+  const retainedInScope = resourceRetainedScope(resource, pastPeers);
+  const addRetained = (label, record, summaries) => {
+    const { record: own, left } = scopedRetained(record, retainedInScope);
+    for (const summary of summaries(own)) rows.push({ tag: "p", text: summary });
+    if (left) rows.push({ tag: "p", text: `${label}: ${left} observation(s) are not shown to be of this resource and are not listed` });
+  };
   const rows = [
     { tag: "p", text: `Resource state: state=${catalogBrief(resource.state, 80)}` },
     { tag: "p", text: `Resource service: service_id=${catalogBrief(resource.service_id, 160)}` },
@@ -789,14 +864,14 @@ function portalCatalogResourceDetailRows(resource, fields, actions, peers = []) 
   for (const summary of portalSnapshotHeaderSummaries(resource.source.snapshot)) rows.push({ tag: "p", text: summary });
   for (const summary of portalEvaluationHeaderSummaries(resource.source.evaluation)) rows.push({ tag: "p", text: summary });
   for (const summary of portalEvaluationSummaries(resource.source.evaluation)) rows.push({ tag: "p", text: summary });
-  for (const summary of portalEvaluationRetainedSummaries(resource.source.evaluation)) rows.push({ tag: "p", text: summary });
+  addRetained("Retained evaluation", resource.source.evaluation, portalEvaluationRetainedSummaries);
   for (const summary of portalQualitySummaries(snapshot)) rows.push({ tag: "p", text: summary });
   if (facts.length < allFacts.length) rows.push({ tag: "p", text: `Fact envelope: ${allFacts.length - facts.length} fact(s) name no part of this resource and are not listed` });
   for (const summary of portalLifecycleSummaries(resource.source.snapshot)) rows.push({ tag: "p", text: summary });
   for (const summary of portalProjectionSummaries(resource.source.projection)) rows.push({ tag: "p", text: summary });
   for (const summary of portalSelectionSummaries(resource.source.selections)) rows.push({ tag: "p", text: summary });
   for (const summary of portalConflictSummaries(snapshot)) rows.push({ tag: "p", text: summary });
-  for (const summary of portalRetainedSummaries(resource.source.snapshot)) rows.push({ tag: "p", text: summary });
+  addRetained("Retained observation", resource.source.snapshot, portalRetainedSummaries);
   for (const field of fields) rows.push({ tag: "p", className: "portal-catalog-field", text: `${catalogBrief(field.definition_id, 80)}=${(field.value?.kind === "quantity" ? formatContributionValue(field.value, field.quantity_kind) : `${catalogBrief(field.value, 128)} ${catalogBrief(field.unit_id, 64)}`)}; quality=${catalogBrief(field.quality, 64)}; projection=${catalogBrief(field.projection, 64)}` });
   for (const action of actions) {
     if (!action.discoverable) continue;
@@ -1641,16 +1716,17 @@ async function readPortalGraph(endpoint, field, args, signal) {
 // the identifier and may differ between captures of one cut. A lens page token binds
 // all omissions of its capture, so every page of a lens repeats them. A traversal
 // token does not, so a later traversal page may come from another capture. Each
-// continuation moves on through the walk, so a repeated one never ends the read.
-async function readPortalGraphView(read, catalog, kind, id) {
+// continuation moves on through the walk, so a repeated one never ends the read. A
+// view of a given cut names it on every page.
+async function readPortalGraphView(read, catalog, kind, id, cut) {
   const { field, args } = portalGraphSelection(catalog, kind, id);
   const continuations = new Set();
-  let result, next, cut, snapshots;
+  let result, next, snapshots;
   do {
-    const page = await read(field, { ...args, page_size: PORTAL_GRAPH_PAGE_SIZE, ...(next ? { cut_id: cut, page_token: next } : {}) });
+    const page = await read(field, { ...args, page_size: PORTAL_GRAPH_PAGE_SIZE, ...(cut ? { cut_id: cut } : {}), ...(next ? { page_token: next } : {}) });
     const { cut_id: pageCut, members, excluded, not_included: omitted = [] } = page.cut ?? page;
     const pageSnapshots = semanticKey([members, excluded, kind === "lens" ? omitted : omitted.filter((row) => row.reason === "excluded")]);
-    if (!pageCut || page.catalog !== catalog.digest || (cut && (pageCut !== cut || pageSnapshots !== snapshots)) || !Array.isArray(page.resources) || continuations.has(page.next_page)) throw new Error("inconsistent graph read");
+    if (!pageCut || page.catalog !== catalog.digest || (cut && pageCut !== cut) || (result && pageSnapshots !== snapshots) || !Array.isArray(page.resources) || continuations.has(page.next_page)) throw new Error("inconsistent graph read");
     if (!result) result = { ...page, resources: [], relations: [], capabilities: [], services: [], facts: [], partial: false };
     result.resources.push(...page.resources);
     result.relations.push(...(page.relations ?? []));
@@ -1707,7 +1783,7 @@ function renderPortalGraphView(container, catalog, result, kind, id, portalCatal
   };
   const cutMembers = result.cut?.members ?? result.members;
   const returnItemActions = (item, resourceID) => {
-    const matchingCut = (action) => cutMembers?.some((member) => member.asset_id === action.source.asset_id && member.snapshot_id === action.source.snapshot_id);
+    const matchingCut = (action) => (kind !== "lens" || action.source.revision === result.cut.cut_id) && cutMembers?.some((member) => member.asset_id === action.source.asset_id && member.snapshot_id === action.source.snapshot_id);
     for (const action of resourceActions(portalCatalog, resourceID).filter(matchingCut)) make(item, "p", `Action: ${action.id}${action.enabled ? "" : " (unavailable)"}`);
   };
   if (kind === "lens") {
@@ -1895,11 +1971,43 @@ async function readUndecidedMembers(endpoint, catalog, lenses, resources, signal
   return lensMembers;
 }
 
+// The cut of the rows of a catalog, which the host reads from one capture.
+const portalCatalogCut = (portalCatalog) => portalCatalog.resources[0]?.source.revision;
+
+async function readPortalCatalog(endpoint, signal) {
+  if (!semanticEndpoint(endpoint)) throw new Error("portal catalog unavailable");
+  const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ operationName: "PortalCatalogV1", variables: {} }), signal });
+  const payload = await response.json();
+  const catalog = payload?.data?.portalCatalogV1;
+  if (!response.ok || Array.isArray(payload?.errors) || !validatePortalCatalog(catalog)) throw new Error("invalid portal catalog");
+  return catalog;
+}
+
+// Gives the lens view and the catalog of one cut. A publication on any asset can
+// change what the lens reaches and which groups it admits, also when the snapshot of
+// a row stays the same. If the admitted catalog is from another cut than the view,
+// this reads the catalog again and then the lens at its cut. Without a catalog of
+// the cut, the view has none.
+async function readLensContributions(readView, admitted, endpoint, signal) {
+  const result = await readView();
+  if (!admitted || portalCatalogCut(admitted) === result.cut.cut_id) return { result, portalCatalog: admitted };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const portalCatalog = await readPortalCatalog(endpoint, signal), cut = portalCatalogCut(portalCatalog);
+      return { result: !cut || cut === result.cut.cut_id ? result : await readView(cut), portalCatalog };
+    } catch (error) {
+      if (signal.aborted) throw error;
+    }
+  }
+  return { result, withheld: true };
+}
+
 // The rows of the catalog that a lens view shows: those of the resources and the
-// snapshots that the view holds.
+// snapshots that the view holds, at the cut of the view.
 function lensViewResources(portalCatalog, result) {
   const members = new Map(result.resources.map((row) => [row.resource.resource_id, row.asset_id]));
-  return portalCatalog.resources.filter((resource) => members.get(resource.resource_id) === resource.source.asset_id &&
+  return portalCatalog.resources.filter((resource) => resource.source.revision === result.cut.cut_id &&
+    members.get(resource.resource_id) === resource.source.asset_id &&
     result.cut.members.some((member) => member.asset_id === resource.source.asset_id && member.snapshot_id === resource.source.snapshot_id));
 }
 
@@ -2039,7 +2147,7 @@ function semanticContributionCards(catalog, assets, lensResult, shown = catalog.
         }
         for (const diagnostic of [...descriptor.diagnostics].filter((row) => view.diagnostic_ids.includes(row.id)).sort(order)) addRow(() => `Diagnostic: ${diagnostic.label.default}; kind=${diagnostic.kind}; member=${diagnostic.member_id}`);
       }
-      if (asset.snapshot.retained_observations?.length) addRow(() => "Retained observations are historical; inspect the native evidence and catalog details.");
+      if (scopedRetained(asset.snapshot, resourceRetainedScope(resource, pastResourcePeers(catalog, resource))).record.retained_observations.length) addRow(() => "Retained observations are historical; inspect the native evidence and catalog details.");
     }
     cards.push({ identity, resourceID: resource.resource_id, rows });
   }
@@ -3067,7 +3175,7 @@ class PortalShell extends HTMLElement {
 
     if (catalog.resources.length > 0) {
       const selected = catalog.resources[selectedIndex];
-      const detailRows = portalCatalogResourceDetailRows(selected, fieldsByResource.get(catalogResourceKey(selected)) || [], actionsByResource.get(catalogResourceKey(selected)) || [], resourcePeers(catalog, selected));
+      const detailRows = portalCatalogResourceDetailRows(selected, fieldsByResource.get(catalogResourceKey(selected)) || [], actionsByResource.get(catalogResourceKey(selected)) || [], resourcePeers(catalog, selected), pastResourcePeers(catalog, selected));
       const pageSize = portalCatalogEvidencePageSize(catalog);
       const pageCount = Math.max(1, Math.ceil(detailRows.length / pageSize));
       let page = this._portalCatalogEvidencePage;
@@ -3153,20 +3261,23 @@ class PortalShell extends HTMLElement {
         const active = beginPortalCatalogRequestAbort(this.bootstrapLifecycleAbort);
         this._semanticGraphViewRequest = active;
         const fresh = () => this._semanticGraphViewRequest === active;
-        const walk = graphWalk(catalog);
-        const read = async (field, args) => walk(await readPortalGraph(endpoint, field, args, active.controller.signal), field, args);
+        const readCut = (cut) => {
+          const walk = graphWalk(catalog);
+          return readPortalGraphView(async (field, args) => walk(await readPortalGraph(endpoint, field, args, active.controller.signal), field, args), catalog, kind, id, cut);
+        };
         output.setAttribute("aria-busy", "true");
         notice.textContent = "Loading semantic graph view.";
         try {
-          const result = await readPortalGraphView(read, catalog, kind, id);
+          const { result, portalCatalog, withheld } = kind === "lens"
+            ? await readLensContributions(readCut, this._admittedPortalCatalog, this._portalCatalogEndpoint, active.controller.signal)
+            : { result: await readCut(), portalCatalog: this._admittedPortalCatalog };
           if (!fresh() || active.controller.signal.aborted) return;
-          const portalCatalog = this._admittedPortalCatalog;
           const shown = kind === "lens" && portalCatalog ? lensViewResources(portalCatalog, result) : [];
           const undecided = shown.length ? undecidedLenses(portalCatalog, shown) : [];
           const lensMembers = await readUndecidedMembers(endpoint, catalog, undecided, shown, active.controller.signal);
           if (!fresh() || active.controller.signal.aborted) return;
           renderPortalGraphView(output, catalog, result, kind, id, portalCatalog, (resourceID) => void readView("resource", resourceID), lensMembers);
-          notice.textContent = "";
+          notice.textContent = withheld ? "Contributions are not shown. No catalog of the same cut as this view could be read." : "";
         } catch {
           if (fresh()) notice.textContent = "Semantic graph view unavailable. The last valid view is unchanged.";
         } finally {

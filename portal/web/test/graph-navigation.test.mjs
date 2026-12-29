@@ -32,7 +32,7 @@ test("a lens view shows the contributions of 33 resources in parts", () => {
   const portal = servedContribution(), [row] = portal.resources, asset = row.source.asset_id;
   const ids = Array.from({ length: 33 }, (_, at) => `resource:charger:${String(at).padStart(2, "0")}`);
   portal.resources = ids.map((resource_id) => ({ ...row, resource_id }));
-  const result = { lens: "lens.energy_flow", cut: { members: [{ asset_id: asset, snapshot_id: row.source.snapshot_id }] }, relations: [], services: [], capabilities: [], facts: [],
+  const result = { lens: "lens.energy_flow", cut: { cut_id: row.source.revision, members: [{ asset_id: asset, snapshot_id: row.source.snapshot_id }] }, relations: [], services: [], capabilities: [], facts: [],
     resources: ids.map((resource_id) => ({ asset_id: asset, depth: 0, resource: { resource_id } })) };
   const out = node();
   context.renderPortalGraphView(out, servedCatalog(), result, "lens", "lens.energy_flow", portal, () => {});
@@ -56,7 +56,7 @@ test("a lens view halves a part whose cards exceed the node budget", () => {
   descriptor.views = Array.from({ length: 24 }, (_, order) => ({ ...view, id: `view-${order}`, order, field_ids: [], lens: "lens.energy_flow", slot: "lens" }));
   const ids = Array.from({ length: 17 }, (_, at) => `resource:charger:${String(at).padStart(2, "0")}`);
   portal.resources = ids.map((resource_id) => ({ ...row, resource_id }));
-  const result = { lens: "lens.energy_flow", cut: { members: [{ asset_id: asset, snapshot_id: row.source.snapshot_id }] }, relations: [], services: [], capabilities: [], facts: [],
+  const result = { lens: "lens.energy_flow", cut: { cut_id: row.source.revision, members: [{ asset_id: asset, snapshot_id: row.source.snapshot_id }] }, relations: [], services: [], capabilities: [], facts: [],
     resources: ids.map((resource_id) => ({ asset_id: asset, depth: 0, resource: { resource_id } })) };
   const out = node();
   context.renderPortalGraphView(out, servedCatalog(), result, "lens", "lens.energy_flow", portal, () => {});
@@ -122,7 +122,6 @@ const gateway = (field, query) => {
 // a group with the reading, and that group names the electrical lens.
 function actionContribution(readingLens = "lens.electrical") {
   const portal = servedContribution(), [row] = portal.resources, [descriptor] = portal.descriptors, [view] = descriptor.views;
-  row.source.revision = digest("rows");
   row.source.projection.manifest = { lens: "lens.energy_flow" };
   descriptor.groups = [{ id: "summary", order: 0, resource_context: "evse" }, { id: "controls", order: 1, resource_context: "evse" }];
   // The second view of the reading has no lens of its own, so the report places it.
@@ -140,7 +139,7 @@ async function openLensView(portal, members, lens = "lens.energy_flow") {
     if (!members[id]) return reply({ errors: [{ message: "lens refused" }] });
     const [first] = servedLens(id);
     delete first.next_page;
-    return reply(answer(field, { ...first, relations: [], cut: { ...first.cut, cut_id: digest("rows") },
+    return reply(answer(field, { ...first, relations: [],
       resources: members[id].map((resource_id) => ({ ...first.resources[0], resource: { ...first.resources[0].resource, resource_id } })) }));
   });
   page.shell._admittedPortalCatalog = portal;
@@ -155,7 +154,7 @@ test("a lens view shows the group that binds the row and not the one whose lens 
   assert.equal(outside.notice.textContent, "");
   assert.match(outside.cards, /Controls<.*Action: allocate/);
   assert.doesNotMatch(outside.cards, /Readings|Power/);
-  assert.deepEqual(outside.reads, [`query PortalGraph { semantic_lens(lens:"lens.electrical",entry:{kind:"lens_roots",lens:"lens.electrical"},direction:"outgoing",depth:0,page_size:4096,cut_id:"${digest("rows")}") }`]);
+  assert.deepEqual(outside.reads, [`query PortalGraph { semantic_lens(lens:"lens.electrical",entry:{kind:"lens_roots",lens:"lens.electrical"},direction:"outgoing",depth:0,page_size:4096,cut_id:"${digest("cut")}") }`]);
   // The view of the lens itself reaches the charger in both directions. That does
   // not make the charger a member.
   const electrical = await openLensView(actionContribution(), { "lens.electrical": [station] }, "lens.electrical");
@@ -188,6 +187,115 @@ test("a row whose groups name one lens needs no lens read", async () => {
   const page = await openLensView(portal, {});
   assert.match(page.cards, /Power: 0e0 unit.watt/);
   assert.deepEqual(page.reads, []);
+});
+
+// movingPage serves a host whose other asset publishes, so its cuts differ while the
+// snapshot of the charger is the same in all of them. newest is the cut of a lens
+// read that names none, and catalogs are the cuts of the catalog reads in turn; a
+// null is a refused read. The charger is in the electrical lens, and so bound by its
+// reading, only at the cuts of members. Its report maps the reading only there.
+async function movingPage({ admitted = "first", newest, catalogs, members, retained = [newest], rows = 1 }) {
+  const portalAt = (label) => {
+    const portal = actionContribution(), [row] = portal.resources;
+    row.source.projection.dispositions[0].outcome = members.includes(label) ? "exact" : "withheld";
+    for (const { source } of [row, ...portal.actions]) Object.assign(source, { revision: digest(label), evaluation_digest: digest("evaluation") });
+    portal.actions[0].id = `allocate-${label}`;
+    if (rows > 1) portal.resources = Array.from({ length: rows }, (_, at) => ({ ...structuredClone(row), resource_id: at ? `${charger}:${at}` : charger }));
+    return { ...portal, contract: "helianthus.gateway.portal-catalog/v1", catalog_revision: digest(label).slice(7), catalog_digest: digest(label).slice(7), evaluation_instant: "synthetic",
+      domains: [{ pack: { id: row.domain, version: "1.0.0" }, source_state: "PRESENT" }], quarantines: [] };
+  };
+  const reads = [], served = [...catalogs];
+  const page = servedGraphPage(async (url, init) => {
+    const { query, operationName } = JSON.parse(init.body);
+    if (operationName === "PortalCatalogV1") {
+      assert.equal(url, "/catalog");
+      const label = served.shift();
+      reads.push(`catalog ${label}`);
+      return label ? reply({ data: { portalCatalogV1: portalAt(label) } }) : reply({ errors: [{ message: "refused" }] });
+    }
+    const field = query.match(/^query PortalGraph \{ (\w+)/)[1];
+    if (field !== "semantic_lens") return gateway(field, query);
+    const id = query.match(/lens:"([^"]+)"/)[1], outgoing = query.includes('direction:"outgoing"');
+    const named = query.match(/cut_id:"([^"]+)"/)?.[1], label = named ? retained.find((entry) => digest(entry) === named) : newest;
+    reads.push(`${outgoing ? "members" : "lens"} ${named ? label ?? "gone" : "newest"}${secondPage(query) ? " next" : ""}`);
+    if (!label) return reply({ errors: [{ message: "cut is not retained" }] });
+    const record = servedLens(id)[secondPage(query)];
+    record.cut.cut_id = digest(label);
+    if (outgoing) return reply(answer(field, { ...record, next_page: undefined, relations: [], resources: [{ ...record.resources[0], resource: { ...record.resources[0].resource, resource_id: members.includes(label) ? charger : station } }] }));
+    if (rows > 1 && secondPage(query)) for (let at = 1; at < rows; at++) record.resources.push(edit(record.resources[0], "resource.resource_id", `${charger}:${at}`));
+    return reply(answer(field, record));
+  });
+  page.shell._portalCatalogEndpoint = "/catalog";
+  page.shell._admittedPortalCatalog = portalAt(admitted);
+  await page.shell.refreshSemanticGraph();
+  page.nav.children.find((button) => button.textContent === "lens.energy_flow").click();
+  for (let turn = 0; page.view.attributes["aria-busy"] === "true"; turn += 1) {
+    assert.ok(turn < 1000, "the graph view stays busy");
+    await new Promise(setImmediate);
+  }
+  const cards = () => page.view.children[0].children.map((child) => child.innerHTML ?? "").join("");
+  return { ...page, reads, cards, portalAt };
+}
+
+test("a lens view takes the rows and the groups of its own cut when only another asset changed", async () => {
+  const gained = await movingPage({ newest: "second", catalogs: ["second"], members: ["second"] });
+  assert.equal(gained.notice.textContent, "");
+  assert.deepEqual(gained.reads, ["lens newest", "lens second next", "catalog second", "members second"]);
+  assert.match(gained.cards(), /Readings<.*Power: 0e0 unit.watt/);
+  assert.doesNotMatch(gained.cards(), /Controls|allocate/);
+  assert.match(gained.view.text, /Action: allocate-second/); assert.doesNotMatch(gained.view.text, /allocate-first/);
+  const lost = await movingPage({ newest: "second", catalogs: ["second"], members: ["first"] });
+  assert.match(lost.cards(), /Controls<.*Action: allocate-second/);
+  assert.doesNotMatch(lost.cards(), /Readings|Power|allocate-first/);
+  // A catalog of the cut of the view needs no other read.
+  const same = await movingPage({ admitted: "second", newest: "second", catalogs: [], members: ["second"] });
+  assert.deepEqual(same.reads, ["lens newest", "lens second next", "members second"]);
+  assert.match(same.cards(), /Power: 0e0 unit.watt/);
+});
+
+test("a lens view reads every page of the lens at the cut of a catalog that moved on", async () => {
+  const page = await movingPage({ newest: "second", catalogs: ["third"], members: ["third"], retained: ["second", "third"] });
+  assert.equal(page.notice.textContent, "");
+  assert.deepEqual(page.reads, ["lens newest", "lens second next", "catalog third", "lens third", "lens third next", "members third"]);
+  assert.match(page.cards(), /Power: 0e0 unit.watt/);
+  assert.match(page.view.text, /Action: allocate-third/);
+});
+
+test("a lens view without a catalog of its cut shows the graph and no contribution", async () => {
+  // The first read is refused, and the host has dropped the cuts of the other two.
+  const page = await movingPage({ newest: "second", catalogs: [null, "third", "fourth"], members: ["first", "second"] });
+  assert.deepEqual(page.reads, ["lens newest", "lens second next", "catalog null", "catalog third", "lens gone", "catalog fourth", "lens gone"]);
+  assert.match(page.notice.textContent, /Contributions are not shown/);
+  assert.match(page.view.text, new RegExp(`Capability tree ${charger} evse.capability.read.evse`));
+  assert.doesNotMatch(page.view.text, /Action:/);
+  assert.equal(page.cards(), "");
+});
+
+test("the parts of a lens view stay on the cut of the view when another catalog is admitted", async () => {
+  const page = await movingPage({ newest: "second", catalogs: ["second"], members: ["first"], rows: 17 });
+  const [range, cards, , next] = page.view.children[0].children.slice(-4);
+  assert.equal(range.textContent, "Contributions 1-16 of 17.");
+  const reads = page.reads.length, last = `${charger}:16`;
+  page.shell._admittedPortalCatalog = page.portalAt("first");
+  next.click();
+  assert.equal(range.textContent, "Contributions 17-17 of 17.");
+  assert.match(cards.innerHTML, new RegExp(`— ${last}<`));
+  assert.doesNotMatch(cards.innerHTML, /Readings|Power/);
+  assert.equal(page.reads.length, reads);
+});
+
+test("a lens view shows no row and no action of another cut", () => {
+  const { context, node } = graphHarness("../src/app.js", { TextEncoder });
+  const portal = actionContribution(), [row] = portal.resources;
+  const result = (cut_id) => ({ lens: "lens.energy_flow", cut: { cut_id, members: [{ asset_id: row.source.asset_id, snapshot_id: row.source.snapshot_id }] }, relations: [], services: [], capabilities: [], facts: [],
+    resources: [{ asset_id: row.source.asset_id, depth: 0, resource: { resource_id: charger } }] });
+  const render = (cut) => {
+    const out = node();
+    context.renderPortalGraphView(out, servedCatalog(), result(cut), "lens", "lens.energy_flow", portal, () => {});
+    return out.text + out.children[0].children.at(-1).innerHTML;
+  };
+  assert.match(render(digest("cut")), new RegExp(`Action: allocate[\\s\\S]*— ${charger}`));
+  assert.doesNotMatch(render(digest("other")), new RegExp(`Action: allocate|— ${charger}`));
 });
 
 test("served page navigates the canonical records of the gateway across pages of one cut", async () => {

@@ -547,6 +547,14 @@ test("a lens view shows each resource with its own report and the lens that the 
   assert.doesNotMatch(cards("fixture.other"), /Power:/);
 });
 
+test("a card points to retained observations only for the resource that they are of", async () => {
+  const h = harness(), f = pairOfInverters(), [asset] = f.assets, [, second] = asset.snapshot.facts;
+  const retained_observations = [{ contract: "fixture", removal: "source_retirement", candidate: clone(second.candidates[0]) }];
+  for (const { snapshot } of [asset, ...f.catalog.resources.map((row) => row.source)]) Object.assign(snapshot, { retained_observations });
+  h.pair(f); assert.equal(await h.refresh(), true);
+  assert.deepEqual(f.ids.map((id) => /Retained observations are historical/.test(cardOf(h.list.innerHTML, id))), [false, true]);
+});
+
 for (const context of ["domain", "service", "capability"]) test(`M23 contribution fields stay within resource ${context} context`, async () => {
   const h = harness(), f = fixture(1);
   const descriptor = f.catalog.descriptors[0], asset = f.assets[0];

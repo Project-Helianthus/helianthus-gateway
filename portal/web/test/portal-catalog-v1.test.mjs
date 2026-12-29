@@ -1176,6 +1176,93 @@ test("the catalog detail lists the facts of its own resource when two share an a
   assert.doesNotMatch(alone, /are not listed/);
 });
 
+// retainedAsset gives the rows of an asset after a restart of the first device and the
+// end of the second one. Each has a system of its own, and both are in one site. Every
+// binding observes one resource, as its identity link states. The snapshot holds the
+// retained observations, and the evaluation holds them with their freshness.
+function retainedAsset() {
+  const catalog = validCatalog(), [row] = catalog.resources;
+  const kinds = { inverter: "resource.inverter", phase: "resource.phase", system: "resource.pv_system" }, id = (part, name) => `resource:${part}:${name}`;
+  const names = ["first", "second"], parts = Object.keys(kinds), old = names.flatMap((name) => parts.map((part) => [part, name]));
+  const service = (name, availability) => ({ instance_id: `service:${name}`, resource: id("inverter", name), availability, definition: { pack: { id: row.domain, version: "1.0.0" }, id: row.service_id, version: "1.0.0" } });
+  const snapshot = { ...structuredClone(row.source.snapshot), facts: [],
+    bindings: [...row.source.snapshot.bindings, ...old.map(([part, name]) => ({ binding_id: `binding:${part}:${name}`, source_id: "modbus-source", state: "fenced" }))],
+    identity_links: old.map(([part, name]) => ({ binding_id: `binding:${part}:${name}`, state: "withdrawn", resource: id(part, name), basis: [] })),
+    resources: [...old.map(([part, name]) => ({ resource_id: id(part, name), kind: kinds[part], state: "current", anchor: part === "phase" ? { class: "component", parent: id("inverter", name) } : { class: "equipment" } })),
+      { resource_id: "resource:site", kind: "resource.site", state: "current", anchor: { class: "function" } }],
+    relations: names.flatMap((name) => [[id("system", name), id("inverter", name)], ["resource:site", id("system", name)]]).map(([from, to]) => ({ from, to, state: "qualified" })),
+    services: [service("first", "available"), service("second", "withdrawn")] };
+  const observation = ([part, name], more = []) => ({ contract: "helianthus.semantic.retained-observation/v1", removal: name === "first" ? "generation_fence" : "source_retirement",
+    candidate: { candidate_id: `retained:${part}:${name}`, binding_id: `binding:${part}:${name}`, revision: "7", quality: {}, value: { kind: "quantity", quantity: { number: { coefficient: name === "first" ? "12345" : "43215", exponent10: -1 }, unit: "unit.watt" } },
+      key: { pack_id: row.domain, pack_version: "1.0.0", fact_id: `fixture.${part}`, dimensions: [...more, { id: `fixture.dimension.${part}`, value: { kind: "text", text: id(part, name) } }] } } });
+  const hold = (records) => {
+    snapshot.retained_observations = records;
+    row.source.evaluation = { ...row.source.evaluation, retained_observations: records.map((record) => ({ observation: structuredClone(record), freshness: "stale" })) };
+  };
+  hold(old.map((entry) => observation(entry)));
+  Object.assign(row, { resource_id: id("inverter", "first"), source: { ...row.source, snapshot } });
+  Object.assign(catalog, { resources: [row], fields: [], actions: [] });
+  return { catalog, row, snapshot, id, hold, observation, kinds };
+}
+
+// Gives the candidates that the two retained sections of the detail name, and its text.
+async function retainedOf(catalog) {
+  const body = new FakeNode();
+  const { shell } = await harness(() => Promise.resolve(response({ data: { portalCatalogV1: catalog } })), new Map([["[data-role=\"portal-catalog-body\"]", body]]));
+  assert.equal(await shell.refreshPortalCatalog("/graphql/portal/v1", shell.beginBootstrapLifecycle(), shell.bootstrapLifecycleAbort), true);
+  const text = collectEvidencePages(body);
+  const [observation, evaluation] = ["observation", "evaluation"].map((section) => [...text.matchAll(new RegExp(`Retained ${section}: candidate=retained:([a-z:]+);`, "g"))].map(([, name]) => name).sort());
+  return { text, observation, evaluation };
+}
+const ownRetained = ["inverter:first", "phase:first", "system:first"];
+
+for (const [label, change] of [
+  ["is still recorded as current", () => {}],
+  ["is retired", ({ snapshot, id }) => { for (const row of snapshot.resources) if (row.resource_id === id("inverter", "second")) row.state = "retired"; }],
+  ["is withdrawn with its parts", ({ snapshot }) => { for (const row of snapshot.resources) if (row.resource_id.endsWith(":second")) row.state = "withdrawn"; }],
+  ["has no record left", ({ snapshot }) => { for (const key of ["resources", "relations", "services"]) snapshot[key] = snapshot[key].filter((row) => !JSON.stringify(row).includes(":second")); }],
+  ["is of its kind, has a relation to it and had no service", ({ snapshot, id }) => {
+    snapshot.services = [];
+    snapshot.relations.push({ from: id("inverter", "first"), to: id("inverter", "second"), state: "qualified" });
+  }],
+  ["had a row of the page under another kind and a relation to this one", ({ snapshot, id }) => {
+    snapshot.resources.find((row) => row.resource_id === id("inverter", "second")).kind = "resource.battery";
+    snapshot.relations.push({ from: id("inverter", "first"), to: id("inverter", "second"), state: "qualified" });
+  }],
+  ["was published by another instance under another kind", ({ snapshot, id }) => {
+    snapshot.resources.find((row) => row.resource_id === id("inverter", "second")).kind = "resource.battery"; snapshot.services = [];
+    snapshot.relations.push({ from: id("inverter", "first"), to: id("inverter", "second"), state: "qualified" });
+    for (const binding of snapshot.bindings) if (binding.binding_id.endsWith(":second")) binding.source_id = "source:other";
+    for (const link of snapshot.identity_links) link.state = "qualified";
+  }],
+]) test(`the retained sections keep the values of the resource when a device of its asset ${label}`, async () => {
+  const f = retainedAsset(); change(f);
+  const { text, observation, evaluation } = await retainedOf(f.catalog);
+  assert.deepEqual(observation, ownRetained); assert.deepEqual(evaluation, ownRetained);
+  assert.match(text, /coefficient=12345/); assert.doesNotMatch(text, /43215/);
+  for (const section of ["observation", "evaluation"]) assert.match(text, new RegExp(`Retained ${section}: 3 observation\\(s\\) are not shown to be of this resource and are not listed`));
+});
+
+test("the identity link of a retained observation decides when a qualifier names another device", async () => {
+  const f = retainedAsset(), qualifier = (text) => [{ id: "fixture.dimension.qualifier", value: { kind: "text", text } }];
+  f.hold([f.observation(["inverter", "first"], qualifier(f.id("inverter", "second"))), f.observation(["inverter", "second"], qualifier(f.id("inverter", "first")))]);
+  for (const recorded of [true, false]) {
+    if (!recorded) f.snapshot.resources = f.snapshot.resources.filter((row) => !row.resource_id.endsWith(":second"));
+    const { text, observation, evaluation } = await retainedOf(f.catalog);
+    assert.deepEqual([observation, evaluation], [["inverter:first"], ["inverter:first"]]);
+    assert.doesNotMatch(text, /43215/);
+  }
+});
+
+test("a device that was always alone keeps its retained values without a note", async () => {
+  const f = retainedAsset();
+  for (const key of ["resources", "relations", "services", "retained_observations"]) f.snapshot[key] = f.snapshot[key].filter((row) => !JSON.stringify(row).includes(":second"));
+  f.hold(f.snapshot.retained_observations);
+  const { text, observation, evaluation } = await retainedOf(f.catalog);
+  assert.deepEqual([observation, evaluation], [ownRetained, ownRetained]);
+  assert.doesNotMatch(text, /are not listed/);
+});
+
 test("the catalog detail of a zone leaves out the reading of a circuit that the same page shows", async () => {
   const catalog = validCatalog(), ids = ["resource:zone:first", "resource:circuit:loop"], kinds = ["resource.zone", "resource.refrigerant_circuit"];
   const [, row] = catalog.resources, [fact] = row.source.snapshot.facts;
