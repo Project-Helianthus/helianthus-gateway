@@ -6,98 +6,12 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/Project-Helianthus/helianthus-ebusgo/types"
 	"github.com/Project-Helianthus/helianthus-ebusreg/registry"
-	"github.com/Project-Helianthus/helianthus-ebusreg/schema"
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/graphql"
-	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/portal"
 )
-
-// Synthetic registry fixture: one plane with one read-only method and one
-// observability projection with two nodes and one edge.
-type httpSurfaceFixturePlane struct{}
-
-func (httpSurfaceFixturePlane) Name() string { return "fixture" }
-func (httpSurfaceFixturePlane) Methods() []registry.Method {
-	return []registry.Method{httpSurfaceFixtureMethod{}}
-}
-
-type httpSurfaceFixtureMethod struct{}
-
-func (httpSurfaceFixtureMethod) Name() string   { return "get_status" }
-func (httpSurfaceFixtureMethod) ReadOnly() bool { return true }
-func (httpSurfaceFixtureMethod) Template() registry.FrameTemplate {
-	return httpSurfaceFixtureTemplate{}
-}
-func (httpSurfaceFixtureMethod) ResponseSchema() schema.SchemaSelector {
-	return schema.SchemaSelector{Default: schema.Schema{Fields: []schema.SchemaField{{Name: "status", Type: types.DATA1b{}}}}}
-}
-
-type httpSurfaceFixtureTemplate struct{}
-
-func (httpSurfaceFixtureTemplate) Primary() byte   { return 0x07 }
-func (httpSurfaceFixtureTemplate) Secondary() byte { return 0x04 }
-
-type httpSurfaceFixtureProvider struct{}
-
-func (httpSurfaceFixtureProvider) Name() string                   { return "fixture" }
-func (httpSurfaceFixtureProvider) Match(registry.DeviceInfo) bool { return true }
-func (httpSurfaceFixtureProvider) CreatePlanes(registry.DeviceInfo) []registry.Plane {
-	return []registry.Plane{httpSurfaceFixturePlane{}}
-}
-func (httpSurfaceFixtureProvider) CreateProjections(info registry.DeviceInfo, _ []registry.Plane) []registry.Projection {
-	base := []registry.PathSegment{{Name: "ebus"}, {Name: fmt.Sprintf("addr@%02X", info.Address)}, {Name: "device@" + info.DeviceID}}
-	child := append(append([]registry.PathSegment(nil), base...), registry.PathSegment{Name: "method@get_status"})
-	root, err := registry.NewNode(registry.ProjectionPath{Plane: "Observability", Segments: base}, registry.ProjectionPath{Plane: registry.ServicePlane, Segments: base})
-	if err != nil {
-		return nil
-	}
-	leaf, err := registry.NewNode(registry.ProjectionPath{Plane: "Observability", Segments: child}, registry.ProjectionPath{Plane: registry.ServicePlane, Segments: child})
-	if err != nil {
-		return nil
-	}
-	edge, err := registry.NewEdge("Observability", root.ID, leaf.ID)
-	if err != nil {
-		return nil
-	}
-	projection, err := registry.NewProjection("Observability", []registry.Node{root, leaf}, []registry.Edge{edge})
-	if err != nil {
-		return nil
-	}
-	return []registry.Projection{projection}
-}
-
-// httpSurfaceSemanticFixture fills the zone, adapter and FM5 interpretation
-// branches of the Portal semantic snapshot, including the degraded reason.
-type httpSurfaceSemanticFixture struct{}
-
-func (httpSurfaceSemanticFixture) Zones() []graphql.Zone {
-	return []graphql.Zone{{ID: "zone-fixture", Name: "Fixture zone"}}
-}
-func (httpSurfaceSemanticFixture) DHW() *graphql.DhwStatus                  { return nil }
-func (httpSurfaceSemanticFixture) Circuits() []graphql.CircuitStatus        { return nil }
-func (httpSurfaceSemanticFixture) RadioDevices() []graphql.RadioDevice      { return nil }
-func (httpSurfaceSemanticFixture) FM5SemanticMode() graphql.Fm5SemanticMode { return "" }
-func (httpSurfaceSemanticFixture) Solar() *graphql.SolarStatus              { return nil }
-func (httpSurfaceSemanticFixture) Cylinders() []graphql.CylinderStatus      { return nil }
-func (httpSurfaceSemanticFixture) EnergyTotals() *graphql.EnergyTotals      { return nil }
-func (httpSurfaceSemanticFixture) BoilerStatus() *graphql.BoilerStatus      { return nil }
-func (httpSurfaceSemanticFixture) System() *graphql.SystemStatus            { return nil }
-func (httpSurfaceSemanticFixture) Schedules() *graphql.ScheduleStatus       { return nil }
-func (httpSurfaceSemanticFixture) AdapterHardwareInfo() *graphql.AdapterHardwareInfo {
-	return &graphql.AdapterHardwareInfo{FirmwareVersion: "fixture-firmware"}
-}
-func (httpSurfaceSemanticFixture) FM5Interpretation() graphql.Fm5Interpretation {
-	return graphql.Fm5Interpretation{
-		Mode:             graphql.Fm5SemanticModeGPIOOnly,
-		DegradedReason:   graphql.Fm5SemanticDegradedReasonConfigurationNotInterpretable,
-		EvidenceRevision: "fixture-revision",
-	}
-}
 
 type httpSurfaceFixture struct {
 	surface gatewayHTTPPortalSurface
@@ -105,13 +19,6 @@ type httpSurfaceFixture struct {
 
 func newHTTPSurfaceFixture(t *testing.T) httpSurfaceFixture {
 	t.Helper()
-	reg := registry.NewDeviceRegistry([]registry.PlaneProvider{httpSurfaceFixtureProvider{}})
-	reg.Register(registry.DeviceInfo{Address: 0x15, Manufacturer: "Fixture", DeviceID: "fixture-device", SerialNumber: "synthetic-serial", SoftwareVersion: "0100", HardwareVersion: "0200"})
-	builder := graphql.NewBuilder(reg, nil)
-	server, err := mcp.NewServer(reg, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	cfg := ebusgateway.DefaultConfig()
 	cfg.GraphQLPath, cfg.SnapshotPath, cfg.SubscriptionPath, cfg.MCPPath = "/fixture/graphql", "/fixture/snapshot", "/fixture/subscriptions", "/fixture/mcp"
 	cfg.PortalPV.SemanticEnabled, cfg.PortalStorage.SemanticEnabled = true, true
@@ -122,8 +29,7 @@ func newHTTPSurfaceFixture(t *testing.T) httpSurfaceFixture {
 		return portal.ForwardedResponse{Status: 204}, nil
 	}
 	return httpSurfaceFixture{surface: gatewayHTTPPortalSurface{
-		cfg: cfg, builder: builder, mcpServer: server,
-		semanticProvider:   httpSurfaceSemanticFixture{},
+		cfg:                cfg,
 		ebusProxyReadiness: func() string { return "READY" },
 		busObservability:   newSyntheticHostStore(ebusgateway.DefaultConfig()),
 		buildInfo:          gatewayBuildInfo{ReleaseVersion: "0.0.0-fixture", BuildID: "fixture-build"},
@@ -138,7 +44,7 @@ func newHTTPSurfaceFixture(t *testing.T) httpSurfaceFixture {
 // server composed inline before the Portal surface had its own builder. It is
 // the reference the named composition must reproduce.
 func httpSurfaceInlinePortalOptions(s gatewayHTTPPortalSurface) portal.Options {
-	cfg, builder, semanticProvider := s.cfg, s.builder, s.semanticProvider
+	cfg := s.cfg
 	var getPortalBusObservability func() any
 	if s.busObservability != nil {
 		getPortalBusObservability = func() any {
@@ -158,106 +64,8 @@ func httpSurfaceInlinePortalOptions(s gatewayHTTPPortalSurface) portal.Options {
 		SemanticStorageEnabled: cfg.PortalStorage.SemanticEnabled && s.storageAvailable,
 		SemanticPV:             s.semanticPV,
 		SemanticStorage:        s.semanticStorage,
-		ListRegistry: func() []portal.RegistryDevice {
-			schemaSnapshot := builder.FreshSchema()
-			schemaByAddr := make(map[byte]graphql.Device, len(schemaSnapshot.Devices))
-			for _, sd := range schemaSnapshot.Devices {
-				schemaByAddr[sd.Address] = sd
-			}
-			items := make([]portal.RegistryDevice, 0)
-			s.mcpServer.CurrentRegistry().Iterate(func(entry registry.DeviceEntry) bool {
-				if entry == nil {
-					return true
-				}
-				rawAddrs := entry.Addresses()
-				intAddrs := make([]int, len(rawAddrs))
-				for i, a := range rawAddrs {
-					intAddrs[i] = int(a)
-				}
-				device := portal.RegistryDevice{
-					Address: int(entry.PrimaryDisplayAddress()), Addresses: intAddrs, Manufacturer: entry.Manufacturer(),
-					DeviceID: entry.DeviceID(), SerialNumber: entry.SerialNumber(), Software: entry.SoftwareVersion(),
-					Hardware: entry.HardwareVersion(), Planes: make([]portal.RegistryPlane, 0),
-				}
-				if sd, ok := schemaByAddr[entry.PrimaryDisplayAddress()]; ok {
-					device.DisplayName = sd.DisplayName
-					device.Role = sd.Role
-				}
-				for _, plane := range entry.Planes() {
-					if plane == nil {
-						continue
-					}
-					methods := plane.Methods()
-					methodNames := make([]string, 0, len(methods))
-					for _, method := range methods {
-						if method == nil {
-							continue
-						}
-						methodNames = append(methodNames, method.Name())
-					}
-					device.Planes = append(device.Planes, portal.RegistryPlane{Name: plane.Name(), Methods: methodNames})
-				}
-				items = append(items, device)
-				return true
-			})
-			return items
-		},
-		ListSemantic: func() portal.SemanticSnapshot {
-			if semanticProvider == nil {
-				return portal.SemanticSnapshot{}
-			}
-			verdict := portalFM5Interpretation(semanticProvider)
-			var degradedReason *string
-			if verdict.DegradedReason != "" {
-				reason := string(verdict.DegradedReason)
-				degradedReason = &reason
-			}
-			return portal.SemanticSnapshot{
-				Zones: mapPortalZones(semanticProvider.Zones()), DHW: mapPortalDHW(semanticProvider.DHW()),
-				Energy: mapPortalEnergyTotals(semanticProvider.EnergyTotals()), BoilerStatus: mapPortalBoilerStatus(semanticProvider.BoilerStatus()),
-				System: mapPortalSystemStatus(semanticProvider.System()), Circuits: mapPortalCircuits(semanticProvider.Circuits()),
-				RadioDevices: mapPortalRadioDevices(semanticProvider.RadioDevices()), FM5Mode: string(verdict.Mode),
-				FM5DegradedReason: degradedReason, FM5EvidenceRevision: verdict.EvidenceRevision,
-				Solar: mapPortalSolarStatus(semanticProvider.Solar()), Cylinders: mapPortalCylinders(semanticProvider.Cylinders()),
-				AdapterInfo: mapPortalAdapterInfo(semanticProvider.AdapterHardwareInfo()), CapturedUTC: time.Now().UTC().Format(time.RFC3339),
-			}
-		},
-		GetBusObservability: getPortalBusObservability,
-		ListProjections: func() []portal.ProjectionDevice {
-			snapshot := builder.FreshSchema()
-			items := make([]portal.ProjectionDevice, 0, len(snapshot.Devices))
-			for _, device := range snapshot.Devices {
-				summaries := make([]portal.ProjectionSummary, 0, len(device.Projections))
-				for _, projection := range device.Projections {
-					summaries = append(summaries, portal.ProjectionSummary{Plane: projection.Plane, NodeCount: len(projection.Nodes), EdgeCount: len(projection.Edges)})
-				}
-				items = append(items, portal.ProjectionDevice{Address: device.Address, DeviceID: device.DeviceID, DisplayName: device.DisplayName, Manufacturer: device.Manufacturer, Projections: summaries})
-			}
-			return items
-		},
-		GetProjection: func(address byte, plane string) (portal.ProjectionGraph, bool) {
-			snapshot := builder.FreshSchema()
-			for _, device := range snapshot.Devices {
-				if device.Address != address {
-					continue
-				}
-				for _, projection := range device.Projections {
-					if !strings.EqualFold(projection.Plane, plane) {
-						continue
-					}
-					nodes := make([]portal.ProjectionNode, 0, len(projection.Nodes))
-					for _, node := range projection.Nodes {
-						nodes = append(nodes, portal.ProjectionNode{ID: node.ID, Path: node.Path, CanonicalPath: node.CanonicalPath})
-					}
-					edges := make([]portal.ProjectionEdge, 0, len(projection.Edges))
-					for _, edge := range projection.Edges {
-						edges = append(edges, portal.ProjectionEdge{ID: edge.ID, From: edge.From, To: edge.To})
-					}
-					return portal.ProjectionGraph{Address: address, Plane: projection.Plane, Nodes: nodes, Edges: edges}, true
-				}
-			}
-			return portal.ProjectionGraph{}, false
-		},
+		ReadInstallation:       gatewayPortalInstallation(gatewayComposedTree),
+		GetBusObservability:    getPortalBusObservability,
 	}
 	return opts
 }
@@ -295,26 +103,10 @@ func httpSurfacePortalView(t *testing.T, opts portal.Options) map[string]any {
 			view[name] = "<set>"
 		case "Readiness":
 			view[name] = opts.Readiness()
-		case "ListRegistry":
-			view[name] = opts.ListRegistry()
-		case "ListSemantic":
-			// The capture time is the only value that may differ between calls.
-			snapshot := opts.ListSemantic()
-			view[name+".Captured"] = snapshot.CapturedUTC != ""
-			snapshot.CapturedUTC = ""
-			view[name] = snapshot
+		case "ReadInstallation":
+			view[name] = fmt.Sprint(opts.ReadInstallation(context.Background()))
 		case "GetBusObservability":
 			view[name] = opts.GetBusObservability()
-		case "ListProjections":
-			view[name] = opts.ListProjections()
-		case "GetProjection":
-			for _, query := range []struct {
-				address byte
-				plane   string
-			}{{0x15, "observability"}, {0x15, "Observability"}, {0x15, "service"}, {0x16, "Observability"}} {
-				graph, ok := opts.GetProjection(query.address, query.plane)
-				view[fmt.Sprintf("%s(%02X,%s)", name, query.address, query.plane)] = fmt.Sprint(graph, ok)
-			}
 		case "SemanticPV", "SemanticStorage":
 			view[name] = field.Pointer()
 		default:
@@ -328,7 +120,7 @@ func TestGatewayHTTPSurfacesPortalOptionsMatchInlineComposition(t *testing.T) {
 	fixture := newHTTPSurfaceFixture(t)
 	// The second configuration takes every absent-collaborator branch.
 	sparse := fixture.surface
-	sparse.storageAvailable, sparse.busObservability, sparse.semanticProvider = false, nil, nil
+	sparse.storageAvailable, sparse.busObservability = false, nil
 	sparse.cfg.PortalPV.SemanticEnabled = false
 	for name, surface := range map[string]gatewayHTTPPortalSurface{"composed": fixture.surface, "sparse": sparse} {
 		options, err := newGatewayHTTPPortalOptions(surface)
@@ -352,15 +144,8 @@ func TestGatewayHTTPSurfacesPortalOptionsMatchInlineComposition(t *testing.T) {
 	}
 	gotView := httpSurfacePortalView(t, got)
 	// The fixture must reach every branch the comparison relies on.
-	devices := got.ListRegistry()
-	if len(devices) != 1 || len(devices[0].Planes) != 1 || len(devices[0].Planes[0].Methods) != 1 || devices[0].SerialNumber != "synthetic-serial" {
-		t.Fatalf("registry fixture not exercised: %+v", devices)
-	}
-	if graph, ok := got.GetProjection(0x15, "observability"); !ok || len(graph.Nodes) != 2 || len(graph.Edges) != 1 {
-		t.Fatalf("projection fixture not exercised: %+v %t", graph, ok)
-	}
-	if semantic := got.ListSemantic(); semantic.FM5DegradedReason == nil || len(semantic.Zones) != 1 || semantic.AdapterInfo == nil {
-		t.Fatalf("semantic fixture not exercised: %+v", semantic)
+	if got.ReadInstallation == nil {
+		t.Fatal("fixture options lost the installation read")
 	}
 	if got.GetBusObservability == nil || got.Config == nil {
 		t.Fatal("fixture options lost a composed collaborator")
@@ -383,8 +168,6 @@ func TestGatewayHTTPSurfacesPortalOptionsMatchInlineComposition(t *testing.T) {
 
 func TestGatewayHTTPSurfacesRejectMissingPortalWiring(t *testing.T) {
 	for name, mutate := range map[string]func(*gatewayHTTPPortalSurface){
-		"builder":              func(s *gatewayHTTPPortalSurface) { s.builder = nil },
-		"mcp server":           func(s *gatewayHTTPPortalSurface) { s.mcpServer = nil },
 		"portal configuration": func(s *gatewayHTTPPortalSurface) { s.portalConfig = nil },
 	} {
 		t.Run(name, func(t *testing.T) {
