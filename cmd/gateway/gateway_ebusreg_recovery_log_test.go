@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -96,6 +97,16 @@ type recoveryFixtureInstance struct {
 	returned   chan struct{}
 	loss       chan struct{}
 	tx         driver.PublicationTransaction
+	declares   bool
+}
+
+// The host reads TerminalFailureDetail after the loss signal closes, even
+// when the driver has yet to report the loss.
+func (i *recoveryFixtureInstance) TerminalFailureDetail() driver.FailureDetail {
+	if !i.declares {
+		return driver.FailureDetail{}
+	}
+	return driver.FailureDetail{Class: driver.FailureTransportClosed, Cause: "connection lost (adapter_connection_lost)"}
 }
 
 func (i *recoveryFixtureInstance) Start(ctx context.Context, session driver.Session) error {
@@ -138,6 +149,7 @@ type recoveryFixtureStep struct {
 	construct <-chan struct{}
 	held      bool
 	failure   error
+	declares  bool
 }
 
 type recoveryFixtureRetryableFailure struct{}
@@ -153,7 +165,7 @@ func startRecoveryFixtureHost(t *testing.T, lines *recoveryLines, policy driver.
 	var instances []*recoveryFixtureInstance
 	for index, step := range steps {
 		instance := &recoveryFixtureInstance{
-			lines: lines, generation: (index + 1) * 11, held: step.held, failure: step.failure, construct: step.construct,
+			lines: lines, generation: (index + 1) * 11, held: step.held, failure: step.failure, construct: step.construct, declares: step.declares,
 			returned: make(chan struct{}), loss: make(chan struct{}),
 		}
 		instances = append(instances, instance)
@@ -508,4 +520,319 @@ func TestRecoveryLinesHandshakeSuffix(t *testing.T) {
 		"recovery attempt 6 reconnected (generation=77); awaiting admission",
 		"recovered on attempt 6 (generation=77)")
 	requireRecoveryLines(t, view, *output, want)
+}
+
+const recoveryFixtureLoss = "connection lost (reason=adapter_connection_lost, generation=11); " + recoveryFixtureSchedule
+const recoveryFixtureFailedLifecycle = "lifecycle FAILED (reason=CLOSE_UNCONFIRMED, safety_quarantined=true); retrying cannot heal this condition, automatic recovery ended, request helianthus_runtime_restart once it is corrected"
+
+// waitRecoveryFixtureRetry returns the BACKOFF status of the retry that the
+// journal holds for the start. The loss and retirement of that start precede it.
+func waitRecoveryFixtureRetry(t *testing.T, ctx context.Context, lines *recoveryLines, start life.NativeStart) life.Status {
+	t.Helper()
+	var cursor uint64
+	for {
+		page := lines.journal.Read(cursor)
+		cursor = page.Next
+		for _, event := range page.Events {
+			if event.Start == start && event.Kind == life.NativeRetryScheduled {
+				lines.now = func() time.Time { return event.NextAttemptUTC.Add(-100 * time.Millisecond) }
+				return life.Status{
+					DesiredState: life.DesiredRunning, ObservedState: life.ObservedBackoff, Reason: life.ReasonRetryScheduled,
+					Epoch: start.Epoch, Generation: start.HostGeneration,
+					NextAttempt: event.NextAttempt, NextAttemptUTC: event.NextAttemptUTC,
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("waiting for the retry schedule: %v", ctx.Err())
+		case <-page.Changed:
+		}
+	}
+}
+
+// The driver closes its terminal signal before it calls Lost. Whichever the
+// follower learns first, the loss is written once, before the lines of its
+// retries, and the retries are numbered from it.
+func TestRecoveryLinesLossReportOrder(t *testing.T) {
+	for _, reportFirst := range []bool{true, false} {
+		for _, retryFails := range []bool{false, true} {
+			t.Run(fmt.Sprintf("report first %t, first retry fails %t", reportFirst, retryFails), func(t *testing.T) {
+				lines, view, output := newRecoveryLinesFixture()
+				release := make(chan struct{})
+				steps := []recoveryFixtureStep{{declares: true}, {construct: release, declares: true}}
+				if retryFails {
+					steps[1].failure = recoveryFixtureRetryableFailure{}
+					steps = append(steps, recoveryFixtureStep{declares: true})
+				}
+				ctx, site, instances := startRecoveryFixtureHost(t, lines, recoveryFixturePolicy(), steps...)
+				start := waitRecoveryFixtureAdmission(t, ctx, instances[0])
+				lines.refresh(waitRecoveryFixtureState(t, ctx, site, lines.ref, life.ObservedRunning))
+
+				if reportFirst {
+					lines.Lost("adapter_connection_lost", instances[0].generation)
+				}
+				close(instances[0].loss)
+				backoff := waitRecoveryFixtureRetry(t, ctx, lines, start)
+				lines.refresh(backoff)
+				if !reportFirst {
+					lines.refresh(backoff)
+					if len(*output) != 0 {
+						t.Fatalf("written before the loss report:\n%s", strings.Join(*output, "\n"))
+					}
+					lines.Lost("adapter_connection_lost", instances[0].generation)
+					lines.refresh(backoff)
+				}
+				want := []string{recoveryFixtureLoss, lifecycleBackoffLine(backoff)}
+				requireRecoveryLines(t, view, *output, want)
+
+				close(release)
+				healed := instances[len(instances)-1]
+				waitRecoveryFixtureAdmission(t, ctx, healed)
+				lines.refresh(waitRecoveryFixtureState(t, ctx, site, lines.ref, life.ObservedRunning))
+				want = append(want, "recovery attempt 1 (reason=adapter_connection_lost, phase=fast)")
+				ordinal := 1
+				if retryFails {
+					ordinal = 2
+					want = append(want,
+						`recovery attempt 1 failed (class=dial_refused, error="connect: connection refused")`,
+						"recovery attempt 2 (reason=retry_after_dial_refused, phase=fast)")
+				}
+				want = append(want,
+					fmt.Sprintf("recovery attempt %d reconnected (generation=%d); awaiting admission", ordinal, healed.generation),
+					fmt.Sprintf("recovered on attempt %d (generation=%d)", ordinal, healed.generation),
+					fmt.Sprintf("lifecycle RUNNING (generation=%d, recovered)", healed.generation))
+				requireRecoveryLines(t, view, *output, want)
+			})
+		}
+	}
+}
+
+// Without a report no loss line is written. A later start that returned ends
+// the wait, so it is not delayed, and a report after it changes nothing. A
+// driver that declared no failure delays no lifecycle line either.
+func TestRecoveryLinesUnreportedLossEndsWithTheNextStart(t *testing.T) {
+	for _, declares := range []bool{false, true} {
+		t.Run(fmt.Sprintf("declared %t", declares), func(t *testing.T) {
+			lines, view, output := newRecoveryLinesFixture()
+			release := make(chan struct{})
+			ctx, site, instances := startRecoveryFixtureHost(t, lines, recoveryFixturePolicy(),
+				recoveryFixtureStep{declares: declares},
+				recoveryFixtureStep{construct: release, failure: recoveryFixtureRetryableFailure{}},
+				recoveryFixtureStep{})
+			start := waitRecoveryFixtureAdmission(t, ctx, instances[0])
+			lines.refresh(waitRecoveryFixtureState(t, ctx, site, lines.ref, life.ObservedRunning))
+			close(instances[0].loss)
+			backoff := waitRecoveryFixtureRetry(t, ctx, lines, start)
+			lines.refresh(backoff)
+			var want []string
+			if !declares {
+				want = append(want, lifecycleBackoffLine(backoff))
+			}
+			requireRecoveryLines(t, view, *output, want)
+
+			close(release)
+			waitRecoveryFixtureAdmission(t, ctx, instances[2])
+			lines.refresh(waitRecoveryFixtureState(t, ctx, site, lines.ref, life.ObservedRunning))
+			want = append(want,
+				recoveryFixtureBootFailure+"; "+recoveryFixtureSchedule,
+				"recovery attempt 1 (reason=retry_after_dial_refused, phase=fast)",
+				"recovery attempt 1 reconnected (generation=33); awaiting admission",
+				"recovered on attempt 1 (generation=33)",
+				"lifecycle RUNNING (generation=33, recovered)")
+			requireRecoveryLines(t, view, *output, want)
+			lines.Lost("adapter_connection_lost", instances[0].generation)
+			lines.drain()
+			requireRecoveryLines(t, view, *output, want)
+			requireReleasedStart(t, lines, instances[0].generation)
+		})
+	}
+}
+
+// requireReleasedStart checks that the lost generation is no longer retained;
+// at most the start that now runs stays queued.
+func requireReleasedStart(t *testing.T, lines *recoveryLines, generation int) {
+	t.Helper()
+	lines.mu.Lock()
+	defer lines.mu.Unlock()
+	if lines.byGeneration[generation] != nil || len(lines.queue) > 1 || len(lines.byStart) > 1 || len(lines.byGeneration) > 1 {
+		t.Fatalf("retained starts: generation %d, queue=%d by start=%d by generation=%d", generation, len(lines.queue), len(lines.byStart), len(lines.byGeneration))
+	}
+}
+
+// A STOP or RESTART after the loss neither repeats the loss line nor continues
+// its series. STOP starts nothing, so a report that follows STOPPED is written.
+func TestRecoveryLinesLateLossReportAndExplicitDecision(t *testing.T) {
+	for _, method := range []life.Method{life.MethodStop, life.MethodRestart} {
+		t.Run(string(method), func(t *testing.T) {
+			lines, view, output := newRecoveryLinesFixture()
+			policy := recoveryFixturePolicy()
+			policy.InitialDelay, policy.MaxDelay = 30*time.Second, 30*time.Second
+			ctx, site, instances := startRecoveryFixtureHost(t, lines, policy, recoveryFixtureStep{declares: true}, recoveryFixtureStep{})
+			waitRecoveryFixtureAdmission(t, ctx, instances[0])
+			close(instances[0].loss)
+			backoff := waitRecoveryFixtureState(t, ctx, site, lines.ref, life.ObservedBackoff)
+			lines.refresh(backoff)
+			if method == life.MethodRestart {
+				lines.Lost("adapter_connection_lost", instances[0].generation)
+			}
+			if _, err := site.SetDesired(ctx, lines.ref, method, backoff.DesiredRevision); err != nil {
+				t.Fatal(err)
+			}
+			if method == life.MethodStop {
+				stopped := waitRecoveryFixtureState(t, ctx, site, lines.ref, life.ObservedStopped)
+				lines.refresh(stopped)
+				if len(*output) != 0 {
+					t.Fatalf("written before the loss report:\n%s", strings.Join(*output, "\n"))
+				}
+				lines.Lost("adapter_connection_lost", instances[0].generation)
+				lines.refresh(stopped)
+				requireRecoveryFixtureDecision(t, ctx, site, lines.ref, life.MethodStart, stopped.DesiredRevision)
+			}
+			waitRecoveryFixtureAdmission(t, ctx, instances[1])
+			lines.refresh(waitRecoveryFixtureState(t, ctx, site, lines.ref, life.ObservedRunning))
+			requireRecoveryLines(t, view, *output, []string{recoveryFixtureLoss})
+			requireReleasedStart(t, lines, instances[0].generation)
+		})
+	}
+}
+
+func declaredRecoveryFailure() *atomic.Bool {
+	declared := &atomic.Bool{}
+	declared.Store(true)
+	return declared
+}
+
+// The loss line precedes the terminal lifecycle line and the failed units of
+// its generation, also when the loss and the retirement arrive on separate
+// reads and when the host admitted no generation. Without a declared failure
+// the terminal line is not held back.
+func TestRecoveryLinesLateLossReportAfterTerminalObservation(t *testing.T) {
+	for _, admitted := range []bool{true, false} {
+		for _, declares := range []bool{true, false} {
+			t.Run(fmt.Sprintf("admitted %t, declared %t", admitted, declares), func(t *testing.T) {
+				lines, view, output := newRecoveryLinesFixture()
+				start := life.NativeStart{InstanceID: lines.ref.ID(), Epoch: "one", HostGeneration: 1}
+				attempt := lines.begin(start, recoveryFixturePolicy())
+				if declares {
+					attempt.declared = declaredRecoveryFailure()
+				}
+				lines.Started(11)
+				lines.unitFailed(&recoveryLogInstance{lines: lines, attempt: attempt}, "unit-l", errors.New("synthetic unit-l"))
+				lines.finish(attempt)
+				failed := life.Status{
+					DesiredState: life.DesiredRunning, ObservedState: life.ObservedFailed, Reason: "CLOSE_UNCONFIRMED",
+					SafetyQuarantined: true, Epoch: start.Epoch,
+				}
+				// A generation that was admitted ran, and only such an epoch has
+				// a terminal lifecycle line.
+				events := []life.AdmissionEvent{{Kind: life.NativeLost, Start: start}}
+				if admitted {
+					events = append([]life.AdmissionEvent{{Kind: life.NativeAdmitted, Start: start}}, events...)
+				}
+				lines.settlePage(events, failed)
+				lines.settlePage([]life.AdmissionEvent{{Kind: life.NativeRetired, Start: start}}, failed)
+				before := slices.Clone(*output)
+				if declares && len(before) != 0 {
+					t.Fatalf("written before the loss report:\n%s", strings.Join(before, "\n"))
+				}
+				if !declares && admitted && countLines(before, recoveryFixtureFailedLifecycle) != 1 {
+					t.Fatalf("terminal line delayed without a declared failure:\n%s", strings.Join(before, "\n"))
+				}
+				lines.Lost("adapter_connection_lost", 11)
+				lines.settlePage(nil, failed)
+				lines.settlePage(nil, failed)
+				unit := generationTaskFailureLine("unit-l", 11, errors.New("synthetic unit-l"))
+				got := strings.Join(*output, "\n")
+				if countLines(*output, recoveryFixtureLoss) != 1 || countLines(*output, "recovered on attempt") != 0 {
+					t.Fatalf("loss lines:\n%s", got)
+				}
+				if declares {
+					want := []string{string(view.ID()) + ": " + recoveryFixtureLoss}
+					if admitted {
+						want = append(want, string(view.ID())+": "+recoveryFixtureFailedLifecycle)
+					}
+					requireOutputLines(t, *output, append(want, unit))
+				}
+				requireReleasedStart(t, lines, 11)
+			})
+		}
+	}
+}
+
+// A report belongs to the generation it names. A held start is not released or
+// written by the report of another, and a later start of any other identity
+// ends the wait once it returned, not before.
+func TestRecoveryLinesLossReportIsIsolatedAcrossGenerations(t *testing.T) {
+	first := life.NativeStart{InstanceID: "synthetic.recovery/receiver", Epoch: "one", HostGeneration: 1}
+	for _, tc := range []struct {
+		name string
+		next life.NativeStart
+	}{
+		{"epoch", life.NativeStart{InstanceID: first.InstanceID, Epoch: "two", HostGeneration: 1}},
+		{"host generation", life.NativeStart{InstanceID: first.InstanceID, Epoch: "one", HostGeneration: 2}},
+		{"instance", life.NativeStart{InstanceID: first.InstanceID + ".other", Epoch: "one", HostGeneration: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines, view, output := newRecoveryLinesFixture()
+			attempt := lines.begin(first, recoveryFixturePolicy())
+			attempt.declared = declaredRecoveryFailure()
+			lines.Started(11)
+			lines.finish(attempt)
+			running := lifecycleRunning()
+			lines.settlePage([]life.AdmissionEvent{
+				{Kind: life.NativeAdmitted, Start: first}, {Kind: life.NativeLost, Start: first}, {Kind: life.NativeRetired, Start: first},
+			}, running)
+			for _, other := range []int{0, 10, 12, 22} {
+				lines.Lost("transport_closed", other)
+			}
+			next := lines.begin(tc.next, recoveryFixturePolicy())
+			lines.Started(22)
+			lines.Lost("transport_closed", 22)
+			lines.settlePage(nil, running)
+			if len(*output) != 0 || attempt.trigger != "" || next.trigger != "transport_closed" {
+				t.Fatalf("held=%q next=%q, lines:\n%s", attempt.trigger, next.trigger, strings.Join(*output, "\n"))
+			}
+			if lines.byGeneration[11] != attempt {
+				t.Fatal("released before the later start returned")
+			}
+			lines.finish(next)
+			lines.settlePage([]life.AdmissionEvent{{Kind: life.NativeLost, Start: tc.next}, {Kind: life.NativeRetired, Start: tc.next}}, running)
+			lines.Lost("adapter_connection_lost", 11)
+			lines.settlePage(nil, running)
+			requireRecoveryLines(t, view, *output, []string{
+				"connection lost (reason=transport_closed, generation=22); " + recoveryFixtureSchedule,
+			})
+			requireReleasedStart(t, lines, 11)
+		})
+	}
+}
+
+// Nothing else need change after the report: it wakes the follower itself. The
+// shutdown's last write releases a start whose report never came.
+func TestRecoveryLinesLossReportWakesFollowerAndDrainReleases(t *testing.T) {
+	lines, _, _ := newRecoveryLinesFixture()
+	start := life.NativeStart{Epoch: "one", HostGeneration: 1}
+	attempt := lines.begin(start, recoveryFixturePolicy())
+	lines.Started(11)
+	lines.finish(attempt)
+	<-lines.wake
+	lines.Lost("adapter_connection_lost", 11)
+	select {
+	case <-lines.wake:
+	default:
+		t.Fatal("the loss report did not wake the follower")
+	}
+
+	lines, _, output := newRecoveryLinesFixture()
+	attempt = lines.begin(start, recoveryFixturePolicy())
+	lines.Started(11)
+	lines.finish(attempt)
+	lines.settlePage([]life.AdmissionEvent{{Kind: life.NativeLost, Start: start}, {Kind: life.NativeRetired, Start: start}},
+		life.Status{DesiredState: life.DesiredRunning, ObservedState: life.ObservedBackoff, Epoch: start.Epoch})
+	lines.drain()
+	if countLines(*output, "connection lost") != 0 {
+		t.Fatalf("loss line without a report:\n%s", strings.Join(*output, "\n"))
+	}
+	requireReleasedStart(t, lines, 11)
 }
