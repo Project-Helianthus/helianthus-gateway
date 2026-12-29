@@ -13,6 +13,7 @@
  "TestComposedInverterDongleReads": 411,
  "TestComposedInverterRegisterLifecycle": 186,
  "TestComposedInverterRegisterReads": 61,
+ "TestComposedNativeMetricsFamilies": 500,
  "TestComposedPlantLoggerLifecycle": 143,
  "TestComposedPlantLoggerReads": 118,
  "TestComposedPowerConversionLifecycle": 98,
