@@ -41,8 +41,16 @@ type driverPageInstance struct {
 	// option marks an instance of the options. The runtime list names it by
 	// its key; it names a declared instance by a digest.
 	option bool
-	// epoch is the source epoch the instance publishes in.
-	epoch semreg.SourceEpochID
+	// epoch is the source epoch the instance publishes in, and generation the
+	// instance generation that the page was published for.
+	epoch      semreg.SourceEpochID
+	generation life.DriverGeneration
+}
+
+// publishes reports that a claim names the epoch and the generation of the page.
+// An owner without an instance has neither.
+func (i driverPageInstance) publishes(claim catalogv1.Claims) bool {
+	return i.ref.Instance == "" || string(i.epoch) == claim.SourceEpoch && uint64(i.generation) == claim.DriverGeneration
 }
 
 // unlabelledSiblingOf reports that other's key extends this instance's key by a
@@ -136,6 +144,29 @@ func (c *gatewayPortalCatalogContributions) forgetDriverPage(contributor string)
 	c.pagesMu.Lock()
 	defer c.pagesMu.Unlock()
 	delete(c.pages, contributor)
+}
+
+// actionOwner returns the owner of the actions of an accepted manifest: the
+// instance behind its page or, for a contributor that no followed instance
+// publishes, the driver kind that the contributor names, without an instance. It
+// finds none once the manifest is withdrawn.
+//
+// The host remembers a page before the registry accepts it and forgets it only
+// after the withdrawal. While pagesMu is held, an accepted manifest without a
+// page is therefore not one of a followed instance.
+func (c *gatewayPortalCatalogContributions) actionOwner(contributor, manifest string) (driverPageInstance, bool) {
+	if c == nil {
+		return driverPageInstance{}, false
+	}
+	c.pagesMu.RLock()
+	defer c.pagesMu.RUnlock()
+	if !c.accepts(contributor, manifest) {
+		return driverPageInstance{}, false
+	}
+	if page, hosted := c.pages[contributor]; hosted {
+		return page, true
+	}
+	return driverPageInstance{ref: life.Ref{Driver: driver.DriverKind(contributor)}}, true
 }
 
 // driverPanels lists the admitted driver pages that have a field, in the order

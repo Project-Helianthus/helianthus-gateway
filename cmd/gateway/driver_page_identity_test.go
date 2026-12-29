@@ -389,6 +389,12 @@ func identityDocument(t *testing.T, place int, contributor string) []byte {
 
 func openIdentityHost(t *testing.T, pages ...identityPage) *identityHost {
 	t.Helper()
+	return openIdentityHostOn(t, "", pages...)
+}
+
+// openIdentityHostOn configures one asset for all instances if asset names one.
+func openIdentityHostOn(t *testing.T, asset string, pages ...identityPage) *identityHost {
+	t.Helper()
 	h := &identityHost{pages: pages, drivers: map[driver.DriverKind]*identityDriver{}}
 	var records []gatewayHostInstance
 	for place, page := range pages {
@@ -417,7 +423,7 @@ func openIdentityHost(t *testing.T, pages ...identityPage) *identityHost {
 				BindingUpserts:      []semreg.NativeBinding{{BindingID: *fact.BindingID, NativeResource: evidence[0], State: semreg.BindingCurrent, Revision: "1"}},
 				IdentityLinkUpserts: []semreg.IdentityLink{{BindingID: *fact.BindingID, Resource: &station, State: semreg.LinkQualified, Basis: evidence, Revision: "1"}}})
 		}
-		records = append(records, gatewayHostInstance{Kind: string(page.kind), Instance: page.key, Enabled: true, statusID: declaredHostStatusID(page.ref())})
+		records = append(records, gatewayHostInstance{Kind: string(page.kind), Instance: page.key, Enabled: true, statusID: declaredHostStatusID(page.ref()), asset: asset})
 	}
 	h.host = openPlannedHostForTest(t, records, h.factories()...)
 	if err := h.host.Start(t.Context()); err != nil {
@@ -1048,5 +1054,195 @@ func TestHostedPageWithoutANameIsPublishedAfterAChange(t *testing.T) {
 			}
 			h.served(t, names)
 		})
+	}
+}
+
+// identityActionDocument is a page description that only offers the native
+// action "pairing" on the resource of its instance.
+func identityActionDocument(t *testing.T, place int, page identityPage) []byte {
+	t.Helper()
+	return changedDocument(t, identityDocument(t, place, page.contributor), func(manifest *contributionv1.Manifest) {
+		field := manifest.Fields[0]
+		for i := range manifest.Groups {
+			manifest.Groups[i].ResourceContext = "resource:" + identityContext(place)
+		}
+		manifest.Fields = []contributionv1.Field{}
+		for i := range manifest.Views {
+			manifest.Views[i].FieldIDs = []string{}
+		}
+		manifest.Contributor.NativeContract = contributionv1.NativeContractRef{Owner: string(page.kind), Contract: "schema.test", Version: "1.0.0"}
+		manifest.Actions = []contributionv1.Action{{ID: "pairing", Group: field.Group, Label: contributionv1.Label{Key: "page.pairing", Default: "Pairing"},
+			NativeMemberID: "pairing", ServiceRef: field.ServiceRef, CapabilityRef: field.CapabilityRef, Order: 1}}
+	})
+}
+
+// openActionHost starts instances that each register the method "pairing", which
+// answers with the reference of its instance. taken returns the instances called
+// since it was last used.
+func openActionHost(t *testing.T, asset string, pages ...identityPage) (h *identityHost, taken func() []string) {
+	t.Helper()
+	h = openIdentityHostOn(t, asset, pages...)
+	var mu sync.Mutex
+	var called []string
+	for place, page := range pages {
+		drivers := h.drivers[page.kind]
+		if drivers.methods == nil {
+			drivers.methods = map[runtimecontrol.DriverID]map[string]scriptedMethod{}
+		}
+		drivers.methods[runtimecontrol.DriverID(page.key)] = map[string]scriptedMethod{"pairing": func(context.Context, driver.Session, []byte) ([]byte, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			called = append(called, page.qualifiedName())
+			return []byte(page.qualifiedName()), nil
+		}}
+		if page.contributor != "" {
+			drivers.describe(page.ref().Instance, identityActionDocument(t, place, page))
+		}
+		// The method is registered at the next start.
+		h.decide(t, place, life.MethodRestart)
+	}
+	return h, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		defer func() { called = nil }()
+		return called
+	}
+}
+
+// action reads the catalog and returns the action of one page with a claim on it.
+func (h *identityHost) action(t *testing.T, place int, key string) (catalogv1.Action, catalogv1.Claims) {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	h.catalog.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/graphql/portal/v1", strings.NewReader(`{"operationName":"PortalCatalogV1","variables":{}}`)))
+	catalog := portalDecodeCatalog(t, recorder.Body.Bytes())
+	action, digest := portalSurfaceActionFor(t, catalog, "resource:"+identityContext(place))
+	return action, portalSurfaceClaim(catalog, action, digest, key)
+}
+
+// TestHostedActionReachesTheInstanceOfItsPage: a native action runs the method
+// of the instance behind the page, whatever contributor the page has, and no
+// method of another instance. An instance that contributes under its driver kind
+// without a followed page is reached as before.
+func TestHostedActionReachesTheInstanceOfItsPage(t *testing.T) {
+	name := string(secondDriverKind)
+	north := identityPage{secondDriverKind, "north", name}
+	reserved := identityPage{firstDriverKind, name, name}
+	for label, tc := range map[string]struct {
+		asset string
+		pages []identityPage
+		// stopped is the place of an instance that does not run, or -1.
+		stopped int
+		// want are the contributors by place. A place without one has no action.
+		want map[int]string
+		// direct publishes the last page without following it.
+		direct bool
+	}{
+		"name of its driver kind":    {"", []identityPage{{firstDriverKind, "south", "south"}, north}, -1, map[int]string{0: "south", 1: name}, false},
+		"reserved by a stopped page": {"", []identityPage{reserved, north}, 0, map[int]string{1: north.qualifiedName()}, false},
+		"held by another driver":     {"", []identityPage{reserved, north}, -1, map[int]string{0: name, 1: north.qualifiedName()}, false},
+		"held on the same asset":     {"asset:shared", []identityPage{reserved, north}, -1, map[int]string{0: name, 1: north.qualifiedName()}, false},
+		"instances of one driver":    {"asset:shared", []identityPage{{secondDriverKind, "south", name}, north}, -1, map[int]string{0: name, 1: `["test.second","north"]`}, false},
+		"contributor without a page": {"", []identityPage{{firstDriverKind, "south", "south"}, {secondDriverKind, "north", ""}}, -1, map[int]string{0: "south", 1: name}, true},
+	} {
+		t.Run(label, func(t *testing.T) {
+			h, taken := openActionHost(t, tc.asset, tc.pages...)
+			if tc.stopped >= 0 {
+				h.decide(t, tc.stopped, life.MethodStop)
+			}
+			h.follow(t)
+			if tc.direct {
+				manifest, err := contributionv1.Decode(identityActionDocument(t, 1, north))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := h.contributions.PublishGeneration(contributionv1.DriverGeneration{DriverID: name, Generation: 1}, []contributionv1.Manifest{manifest}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m06Wait(t, func() bool { return len(h.contributions.snapshot().Accepted) == len(tc.want) })
+			for place, contributor := range tc.want {
+				action, claim := h.action(t, place, "once")
+				if action.ContributionDriverID != contributor {
+					t.Errorf("page %d is published as %q, want %q", place, action.ContributionDriverID, contributor)
+				}
+				request, err := json.Marshal(map[string]any{"operationName": "PortalActionInvokeV1", "variables": map[string]any{"claim": claim}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				recorder := httptest.NewRecorder()
+				h.catalog.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/graphql/portal/v1", strings.NewReader(string(request))))
+				if called, want := taken(), []string{tc.pages[place].qualifiedName()}; !slices.Equal(called, want) || strings.Contains(recorder.Body.String(), `"errors"`) {
+					t.Errorf("the action of page %d called %q, want %q: %s", place, called, want, recorder.Body)
+				}
+			}
+		})
+	}
+}
+
+// TestHostedActionNeedsTheLivePageOfItsInstance: a claim on an action runs
+// nothing once the page is withdrawn, also while the instance still runs and
+// its driver kind is the contributor, nor once another instance or another
+// generation is behind the contributor.
+func TestHostedActionNeedsTheLivePageOfItsInstance(t *testing.T) {
+	name := string(secondDriverKind)
+	own, other := identityPage{secondDriverKind, "north", name}, identityPage{firstDriverKind, "south", name}
+	h, taken := openActionHost(t, "asset:shared", own, other)
+	h.follow(t)
+	m06Wait(t, func() bool { return len(h.contributions.snapshot().Accepted) == 2 })
+	names := []string{name, other.qualifiedName()}
+	invoker, _ := h.contributions.actionAdmission()
+	refused := func(what string, action catalogv1.Action, claim catalogv1.Claims) {
+		t.Helper()
+		claim.IdempotencyKey = what
+		if _, err := invoker.Invoke(action, claim); !errors.Is(err, catalogv1.ErrStale) {
+			t.Errorf("%s: %v", what, err)
+		}
+		if called := taken(); len(called) != 0 {
+			t.Errorf("%s called %q", what, called)
+		}
+	}
+	runs := func(place int, action catalogv1.Action, claim catalogv1.Claims) {
+		t.Helper()
+		if _, err := invoker.Invoke(action, claim); err != nil {
+			t.Errorf("the live page %d: %v", place, err)
+		}
+		if called := taken(); !slices.Equal(called, []string{h.pages[place].qualifiedName()}) {
+			t.Errorf("the live page %d called %q", place, called)
+		}
+	}
+	binding := func(place int) driverPageInstance {
+		h.contributions.pagesMu.RLock()
+		defer h.contributions.pagesMu.RUnlock()
+		return h.contributions.pages[names[place]]
+	}
+	for place, contributor := range names {
+		action, claim := h.action(t, place, "live")
+		page := binding(place)
+		generation, epoch := page, page
+		generation.generation++
+		epoch.epoch += "-changed"
+		for what, changed := range map[string]driverPageInstance{"another instance": binding(1 - place), "another generation": generation, "another epoch": epoch} {
+			h.contributions.rememberDriverPage(contributor, changed)
+			refused(what, action, claim)
+		}
+		h.contributions.rememberDriverPage(contributor, page)
+		runs(place, action, claim)
+
+		before := h.published(contributor).Generation
+		h.decide(t, place, life.MethodRestart)
+		m06Wait(t, func() bool { return h.published(contributor).Generation > before })
+		refused("a replaced instance", action, claim)
+		action, claim = h.action(t, place, "replacement")
+		runs(place, action, claim)
+	}
+	var actions []catalogv1.Action
+	var claims []catalogv1.Claims
+	for place := range names {
+		action, claim := h.action(t, place, "withdrawn")
+		actions, claims = append(actions, action), append(claims, claim)
+	}
+	h.stop()
+	for place := range names {
+		refused("a withdrawn page", actions[place], claims[place])
 	}
 }

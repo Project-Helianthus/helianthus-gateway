@@ -177,6 +177,15 @@ one instance therefore leaves the page, generation and values of every other
 instance unchanged, except where an instance passes on a name under which it was
 never published.
 
+The contributor does not select the native method of an action. The host resolves
+the contributor of an accepted manifest to the instance that published the page
+and calls only a method that this instance registered in a namespace of its own
+driver kind. The claim must name the source epoch and the driver generation for
+which the page was published. If the page is withdrawn, or another instance or
+generation is behind the contributor, the claim is stale and no method is called,
+also when the contributor equals a driver kind. A contributor that is published
+without a followed instance names its driver kind itself.
+
 ## Truth and actions
 
 Semantic availability, freshness, validity, qualification, promotion, conflict,

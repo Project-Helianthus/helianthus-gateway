@@ -302,7 +302,7 @@ func (p *driverPage) publish(surface gatewayPortalSurface, described contributio
 	owner := contributionv1.DriverGeneration{DriverID: id, Generation: max(published[id]+1, uint64(p.generation))}
 	published[id] = owner.Generation
 	// A catalog read that sees the manifest also sees its instance.
-	surface.contributions.rememberDriverPage(id, driverPageInstance{ref: p.ref(), rank: p.rank, option: p.option, epoch: semreg.SourceEpochID(p.epoch)})
+	surface.contributions.rememberDriverPage(id, driverPageInstance{ref: p.ref(), rank: p.rank, option: p.option, epoch: semreg.SourceEpochID(p.epoch), generation: p.generation})
 	if err := surface.Publish(owner, []contributionv1.Manifest{manifest}); err != nil {
 		return owner, err
 	}
