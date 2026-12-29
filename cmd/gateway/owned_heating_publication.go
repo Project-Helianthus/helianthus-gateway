@@ -434,6 +434,8 @@ type hostPublication struct {
 	// earlier are the homes that only an earlier process published on. They are
 	// granted once more so that their records can leave.
 	earlier []semreg.AssetID
+	// drivers names the one driver instance that publishes in a home.
+	drivers map[semreg.AssetID]life.Ref
 	mu      sync.Mutex
 	// leaving is an earlier authority whose withdrawal has not completed. The
 	// host admits the source again only after that same authority is withdrawn.
@@ -442,6 +444,23 @@ type hostPublication struct {
 
 func (p *hostPublication) grants(home semreg.AssetID) bool {
 	return slices.Contains(p.homes, home)
+}
+
+// instanceSource is the source under which the host publishes the records of one
+// driver instance. It reports whether the instance's own attempt in this process
+// published in the home and is still current there. A source that the host only
+// recovered has another epoch.
+func (p *hostPublication) instanceSource(ref life.Ref, home semreg.Snapshot) (semreg.SourceID, bool) {
+	source := semreg.SourceID("source:instance:" + strings.TrimPrefix(string(gatewayInstanceAsset(ref.Driver, ref.Instance)), "asset:instance:"))
+	status, err := p.site.Snapshot(ref)
+	if err != nil || status.Epoch == "" {
+		return source, false
+	}
+	return source, slices.ContainsFunc(home.Sources, func(held semreg.SourceDescriptor) bool {
+		epoch := string(held.SourceEpochID)
+		return held.SourceID == source && held.State == semreg.SourceCurrent &&
+			(epoch == string(status.Epoch) || strings.HasPrefix(epoch, string(status.Epoch)+".retry"))
+	})
 }
 
 // open takes the authority of the source over from an earlier one.

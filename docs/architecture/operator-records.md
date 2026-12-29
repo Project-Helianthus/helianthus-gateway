@@ -43,6 +43,58 @@ named by each key before accepting the grant. An absent file means an empty
 grant set. A malformed file or invalid grant fails host startup. See the
 [SemReg driver contract](https://github.com/Project-Helianthus/helianthus-docs-semantic/blob/41bf4b2e090c2bd99820595688c99a6d6ce06aa8/api/v1/driver-contract.md).
 
+## Relations in a driver's home
+
+A driver instance of the host publishes in its own home, and the semantic hub
+does not know that home. A configured relation there, for example from a
+charging station to its EVSEs, is published in the driver host directly. The
+installation has to allow it first.
+
+The local installation operator lists the allowed homes in
+`publication_grants.json` in the Portal configuration root:
+
+```json
+[{"driver": "driver-kind", "instance": "instance-key", "home": "asset:example"}]
+```
+
+Each entry names a configured driver instance and the home which that instance
+alone publishes in. The home is the asset configured for the instance, or the
+one the host derives from the instance. The gateway reads the file at startup
+and the Portal has no path to it. Without the file no such home is granted. A
+malformed file, or an entry that does not name the only publisher of its home,
+fails host startup before the host opens and changes no record. An observation
+grant, a pairing, a label and a waiting record give no such authority.
+
+With the grant, the operator-record section needs one `relation` for each child:
+`home` is the driver's home, `from` the station and `to` the EVSE, each with the
+resource ID that the host serves, and `basis_class` is `configuration`.
+
+- **Admission.** A new relation needs the instance to have published in the home
+  since this process started it. A source that the host only recovered does not
+  count. Until then the set waits with `home_not_admitted`.
+- **Endpoints.** Both ends have to be current resources of that instance in that
+  home. Until then the set waits with `starting_end_unresolved`, also when the
+  far end is the missing one. The gateway tries a waiting set again after each
+  host commit in the home. A resource of a sibling instance is never an end,
+  also when both instances have the same key and the same slots.
+- **Contradictions.** A `contains` relation is refused with
+  `relation_not_qualified` when the driver anchored the far end below another
+  resource of the starting end's kind. The host refuses an end of the wrong kind
+  with `identity_drift`.
+- **One set.** The host commits the complete set of the home in one commit. A
+  set that waits or is refused leaves the accepted relations as they were. A
+  store failure waits with `publication_failed` and is repeated every second.
+- **Only relations.** A set for such a home that also holds an own resource or
+  an identity link is not published and shows `home_not_admitted`.
+- **Lifetime.** An accepted relation stays while the driver is stopped or
+  restarted and over a restart of the gateway. It leaves when the section no
+  longer holds it, which needs no running driver, or at the first start without
+  the grant.
+
+While a relation names a resource, the kernel refuses a driver batch that
+withdraws the resource, with `dangling_reference`. Remove the relation from the
+section before the driver has to withdraw that endpoint.
+
 ## Who publishes it
 
 The provider is one hub-native source of the semantic publication hub,
@@ -212,8 +264,9 @@ the configuration basis class. Startup loads the configured record set, and
 the provider declares each configured link to the hub for the binding's
 source. An empty section still admits nothing.
 
-No family composition names the provider as a contributor of a shared asset
-yet. Startup does declare a configuration-only home, whose single source is
+No family composition names the provider as a contributor of a shared hub asset
+yet. A driver's home in the host is opened by the
+[installation's own grant](#relations-in-a-drivers-home). Startup does declare a configuration-only home, whose single source is
 the provider. Ownership is explicit and does not follow the identifier's
 shape. A home is configuration-owned when its record set holds a resource
 that only configuration knows and no driver has declared that home; startup

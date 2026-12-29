@@ -22,6 +22,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/portal"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
+	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 )
 
@@ -762,4 +763,75 @@ func (gatewayHostTestInstance) Start(context.Context, driver.Session) error { re
 func (gatewayHostTestInstance) FenceWithdrawal()                            {}
 func (gatewayHostTestInstance) Stop(context.Context) driver.CloseReport {
 	return driver.CloseReport{Confirmed: true}
+}
+
+// TestTrustedOperatorHomesFollowTheInstallationGrant varies every field of a
+// grant and of the instance it names. Each case is refused by the comparison of
+// the grant's owner with the one publisher of its home.
+//
+//   - driver, instance: the grant names another instance than the owner.
+//   - home: the grant names a home of nobody, of a sibling or of the host.
+//   - sole publisher: a second instance publishes in the same home.
+func TestTrustedOperatorHomesFollowTheInstallationGrant(t *testing.T) {
+	first := gatewayHostInstance{Kind: "family.alpha", Instance: "station", Enabled: true, asset: "asset:first"}
+	sibling := gatewayHostInstance{Kind: "family.beta", Instance: "station", Enabled: true, asset: "asset:sibling"}
+	derived := gatewayHostInstance{Kind: "family.alpha", Instance: "other"}
+	sharing := gatewayHostInstance{Kind: "family.gamma", Instance: "station", asset: "asset:first"}
+	const valid = `{"driver":"family.alpha","instance":"station","home":"asset:first"}`
+	instances := []gatewayHostInstance{first, sibling, derived}
+	for name, tc := range map[string]struct {
+		document  string
+		instances []gatewayHostInstance
+		want      []semreg.AssetID
+		refused   bool
+	}{
+		"no file":           {"", instances, nil, false},
+		"empty":             {`[]`, instances, nil, false},
+		"granted":           {`[` + valid + `]`, instances, []semreg.AssetID{"asset:first"}, false},
+		"derived home":      {`[{"driver":"family.alpha","instance":"other","home":"` + string(gatewayInstanceAsset("family.alpha", "other")) + `"}]`, instances, []semreg.AssetID{gatewayInstanceAsset("family.alpha", "other")}, false},
+		"other driver":      {`[{"driver":"family.beta","instance":"station","home":"asset:first"}]`, instances, nil, true},
+		"other instance":    {`[{"driver":"family.alpha","instance":"other","home":"asset:first"}]`, instances, nil, true},
+		"sibling home":      {`[{"driver":"family.alpha","instance":"station","home":"asset:sibling"}]`, instances, nil, true},
+		"home of nobody":    {`[{"driver":"family.alpha","instance":"station","home":"asset:nobody"}]`, instances, nil, true},
+		"installation home": {`[{"driver":"family.alpha","instance":"station","home":"asset:installation"}]`, instances, nil, true},
+		"shared home":       {`[` + valid + `]`, append(slices.Clone(instances), sharing), nil, true},
+		"named twice":       {`[` + valid + `,` + valid + `]`, instances, nil, true},
+		"no instance":       {`[` + valid + `]`, nil, nil, true},
+		"missing member":    {`[{"driver":"family.alpha","instance":"station"}]`, instances, nil, true},
+		"unknown member":    {`[{"driver":"family.alpha","instance":"station","home":"asset:first","source":"source:other"}]`, instances, nil, true},
+		"repeated member":   {`[{"driver":"family.beta","driver":"family.alpha","instance":"station","home":"asset:first"}]`, instances, nil, true},
+		"other case":        {`[{"Driver":"family.alpha","instance":"station","home":"asset:first"}]`, instances, nil, true},
+		"not a string":      {`[{"driver":"family.alpha","instance":1,"home":"asset:first"}]`, instances, nil, true},
+		"not an array":      {valid, instances, nil, true},
+		"trailing document": {`[` + valid + `][]`, instances, nil, true},
+		"truncated":         {`[` + valid, instances, nil, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			if tc.document != "" {
+				if err := os.WriteFile(filepath.Join(root, operatorHomeGrantsFile), []byte(tc.document), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			bindGatewayTrustedHost(root)
+			t.Cleanup(clearGatewayTrustedHost)
+			got, err := trustedOperatorHomes(instanceHomes(tc.instances))
+			if !slices.Equal(got, tc.want) || (err != nil) != tc.refused {
+				t.Fatalf("trusted homes = %v, %v, want %v and refused=%t", got, err, tc.want, tc.refused)
+			}
+			clearGatewayTrustedHost()
+			if got, err := trustedOperatorHomes(instanceHomes(tc.instances)); len(got) != 0 || err != nil {
+				t.Fatalf("a closed configuration still grants %v, %v", got, err)
+			}
+		})
+	}
+
+	root := t.TempDir()
+	target := filepath.Join(t.TempDir(), "elsewhere.json")
+	if err := errors.Join(os.WriteFile(target, []byte(`[]`), 0o600), os.Symlink(target, filepath.Join(root, operatorHomeGrantsFile))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadOperatorHomeGrants(root); err == nil {
+		t.Fatal("a symbolic link was followed")
+	}
 }

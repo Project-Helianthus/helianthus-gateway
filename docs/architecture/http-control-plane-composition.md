@@ -60,12 +60,14 @@ do not change until the next start.
 | Source | Granted homes |
 | --- | --- |
 | the heating source | the asset of the heating instance: the configured one, or the host's own name for the instance |
-| `source:gateway-configuration` | the homes the hub has admitted the configuration provider to: those declared for it and those it has published on |
+| `source:gateway-configuration` | the homes the hub has admitted the configuration provider to: those declared for it and those it has published on. Also the homes of driver instances that the installation grants in [`publication_grants.json`](operator-records.md#relations-in-a-drivers-home) |
 
 A source or a home outside the grants is refused. An operator record for a home
 that the start did not admit waits with `home_not_declared` or
-`home_not_admitted`. The home `asset:installation` belongs to the host and is
-never granted. Operator records configured there are published, changed and
+`home_not_admitted`. The home of a driver instance whose record set still waits
+is granted only when the installation grants it. The home `asset:installation`
+belongs to the host and is never granted. Operator records configured in
+`asset:installation` are published, changed and
 withdrawn in the hub alone. Configured infrastructure resources, such as a grid
 connection or a meter, are operator records. A driver instance publishes its own
 infrastructure records through its session.
