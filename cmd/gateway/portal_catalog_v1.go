@@ -658,6 +658,10 @@ type gatewayHostActionAdmission struct {
 	status func(life.Ref) (life.Status, error)
 	calls  *gatewayNativeCallMemory
 	assets instanceAssets
+	// contributions names the owner behind the contributor of an action.
+	contributions *gatewayPortalCatalogContributions
+	// accepted is the contribution snapshot used by this request's composer.
+	accepted []contributionv1.AcceptedDescriptor
 }
 
 func newGatewayHostActionAdmission(graphTree *tree.Tree, status func(life.Ref) (life.Status, error)) gatewayHostActionAdmission {
@@ -698,7 +702,14 @@ func (a gatewayHostActionAdmission) Invoke(action catalogv1.Action, claim catalo
 			return nil, err
 		}
 		defer func() { _ = cut.Close() }()
-		method, instance, err := gatewayNativeActionMethod(ctx, a.tree, a.assets, cut, action, claim)
+		owner, live := a.contributions.actionOwner(claim)
+		if !live || !owner.publishes(claim) {
+			return nil, catalogv1.ErrStale
+		}
+		if a.accepted != nil && portalClaimPublication(a.accepted, claim) != owner.publication {
+			return nil, catalogv1.ErrStale
+		}
+		method, instance, err := gatewayNativeActionMethod(ctx, a.tree, a.assets, cut, action, claim, owner.ref)
 		if err != nil {
 			return nil, err
 		}
@@ -722,6 +733,11 @@ func (a gatewayHostActionAdmission) Invoke(action catalogv1.Action, claim catalo
 		// followed it, so the claim meets the newest cut again before the call.
 		if err := current(); err != nil {
 			return nil, err
+		}
+		// Admit against the same publication after preparation. The registry lock
+		// orders this check with withdrawal and is released before driver code.
+		if current, live := a.contributions.actionOwner(claim); !live || current != owner {
+			return nil, catalogv1.ErrStale
 		}
 		if !time.Now().Before(claim.Deadline) {
 			return nil, context.DeadlineExceeded
@@ -759,8 +775,10 @@ func (a gatewayHostActionAdmission) Invoke(action catalogv1.Action, claim catalo
 
 // gatewayNativeActionMethod resolves the authorized resource and the native
 // registration on one cut. An instance method takes precedence over a
-// transport method on that instance.
-func gatewayNativeActionMethod(ctx context.Context, graphTree *tree.Tree, assets instanceAssets, cut *tree.TreeCut, action catalogv1.Action, claim catalogv1.Claims) (tree.MethodRef, life.Ref, error) {
+// transport method on that instance. Only a method in a namespace of the owner's
+// driver kind matches and, where the owner names an instance, only one of that
+// instance.
+func gatewayNativeActionMethod(ctx context.Context, graphTree *tree.Tree, assets instanceAssets, cut *tree.TreeCut, action catalogv1.Action, claim catalogv1.Claims, owner life.Ref) (tree.MethodRef, life.Ref, error) {
 	local := action.NativeMemberID
 	ref := life.Ref{}
 	if graphTree.Registry == nil || action.ResourceID == "" {
@@ -792,11 +810,14 @@ func gatewayNativeActionMethod(ctx context.Context, graphTree *tree.Tree, assets
 			continue
 		}
 		descriptor, err := cut.Describe(ctx, change.Ref)
-		if err != nil || descriptor.Withdrawn || descriptor.Local != local || owners[descriptor.Namespace] != driver.DriverKind(action.ContributionDriverID) {
+		if err != nil || descriptor.Withdrawn || descriptor.Local != local || owners[descriptor.Namespace] != owner.Driver {
 			continue
 		}
 		parsed, err := tree.ParseKey(string(change.Ref))
 		if err != nil || assets.of(life.Ref{Driver: parsed.Node.Driver, Instance: parsed.Node.Instance}) != asset {
+			continue
+		}
+		if owner.Instance != "" && parsed.Node.Instance != owner.Instance {
 			continue
 		}
 		level, err := parsed.Node.Level()

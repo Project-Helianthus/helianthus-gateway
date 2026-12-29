@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/host"
@@ -62,6 +63,9 @@ type recoveryLogInstance struct {
 	publication *ownedHeatingPublication
 	// attempt is the latest start of this instance, guarded by the lock of lines.
 	attempt *recoveryAttempt
+	// declared is set once the host read a terminal failure detail from the
+	// driver, which it does before it records the loss.
+	declared atomic.Bool
 }
 
 func (i *recoveryLogInstance) unitFailed(name string, err error) {
@@ -75,7 +79,7 @@ func (i *recoveryLogInstance) Start(ctx context.Context, session driver.Session)
 	}
 	attempt := i.lines.begin(start, i.policy)
 	i.lines.mu.Lock()
-	i.attempt = attempt
+	i.attempt, attempt.declared = attempt, &i.declared
 	i.lines.mu.Unlock()
 	if i.publication != nil {
 		i.publication.begin(start)
@@ -114,10 +118,15 @@ func (i *recoveryLogInstance) TerminalFailure() <-chan struct{} {
 }
 
 func (i *recoveryLogInstance) TerminalFailureDetail() driver.FailureDetail {
-	if source, ok := i.Instance.(driver.TerminalFailureDetailSource); ok {
-		return source.TerminalFailureDetail()
+	source, ok := i.Instance.(driver.TerminalFailureDetailSource)
+	if !ok {
+		return driver.FailureDetail{}
 	}
-	return driver.FailureDetail{}
+	detail := source.TerminalFailureDetail()
+	if detail != (driver.FailureDetail{}) {
+		i.declared.Store(true)
+	}
+	return detail
 }
 
 type recoveryAttempt struct {
@@ -138,6 +147,9 @@ type recoveryAttempt struct {
 	// lines: a start is admitted once, and its loss is final, so a later read of
 	// the same queued start does not admit it again.
 	admissionNoted bool
+	// declared reports that the driver of this start declared a terminal failure;
+	// it is nil for a start that no instance runs.
+	declared *atomic.Bool
 }
 
 type recoveryFailure struct {
@@ -179,6 +191,8 @@ type recoveryLines struct {
 	attempts       int
 	reason         string
 	awaiting       bool
+	// closing is set for the shutdown's last write: no loss report follows it.
+	closing bool
 }
 
 func newRecoveryLines(view *driverInstanceView, ref life.Ref, logf func(string, ...any)) *recoveryLines {
@@ -208,6 +222,10 @@ func (l *recoveryLines) finish(attempt *recoveryAttempt) {
 	attempt.finished = true
 	l.starting = nil
 	l.mu.Unlock()
+	l.wakeFollower()
+}
+
+func (l *recoveryLines) wakeFollower() {
 	select {
 	case l.wake <- struct{}{}:
 	default:
@@ -242,9 +260,9 @@ func (l *recoveryLines) Lost(trigger string, generation int) {
 		return
 	}
 	attempt.trigger = trigger
-	// The driver reports loss before closing its terminal signal. Compare
-	// against admission already recorded at the callback, even if the host
-	// admits during the interval before observing that signal.
+	// The report may precede or follow the host's observation of the terminal
+	// signal. Compare against admission already recorded at the callback, even if
+	// the host admits during the interval before observing that signal.
 	admitted := attempt.admitted
 	for _, event := range l.journal.Read(l.cursor).Events {
 		if event.Start == attempt.start && event.Kind == life.NativeAdmitted {
@@ -252,6 +270,9 @@ func (l *recoveryLines) Lost(trigger string, generation int) {
 		}
 	}
 	attempt.earlyLoss = !admitted
+	// The host's loss and retirement may have been read already, and nothing
+	// else need change before the retry.
+	l.wakeFollower()
 }
 
 func (l *recoveryLines) follow(ctx context.Context, site *host.Site) {
@@ -298,6 +319,7 @@ func (l *recoveryLines) follow(ctx context.Context, site *host.Site) {
 // close, so no other writer is running and every native owner has stopped.
 func (l *recoveryLines) drain() {
 	l.mu.Lock()
+	l.closing = true
 	// A start that finished after the last read has not been rendered yet:
 	// its lines precede its failed units.
 	_, output := l.refreshLocked(life.Status{ObservedState: life.ObservedStopped})
@@ -325,8 +347,12 @@ func (l *recoveryLines) refreshLocked(status life.Status) (<-chan struct{}, []st
 
 func (l *recoveryLines) settleLocked(page life.AdmissionPage, status life.Status) (<-chan struct{}, []string) {
 	l.renderPage(page, status)
-	l.lifecycleLines(status)
-	l.failureLines(status)
+	// The loss line of a declared failure precedes the lifecycle and failed-unit
+	// lines that follow from it; they are written once the report arrived.
+	if !l.declaredLossUnreported() {
+		l.lifecycleLines(status)
+		l.failureLines(status)
+	}
 	l.settleSchedules()
 	output := l.output
 	l.output, l.marks = nil, nil
@@ -470,6 +496,13 @@ func (l *recoveryLines) render(attempt, next *recoveryAttempt, status life.Statu
 			l.lifecycle.ran = attempt.start.Epoch
 		}
 	}
+	if l.awaitsLossReport(attempt) && (next == nil || !next.finished) {
+		// The driver closes its terminal signal before it calls Lost, so the
+		// host's loss and retirement can be read first. The start stays queued,
+		// so its loss line precedes the lines of its retry. A later start that
+		// returned ends the wait: no report came and no loss line is written.
+		return false
+	}
 	if attempt.lost && attempt.trigger != "" {
 		l.series++
 		l.printf("connection lost (reason=%s, generation=%d); %s", attempt.trigger, attempt.generation, recoverySchedule(attempt.policy))
@@ -485,6 +518,23 @@ func (l *recoveryLines) render(attempt, next *recoveryAttempt, status life.Statu
 		attempt.lost = false
 	}
 	return attempt.retired || next != nil
+}
+
+// awaitsLossReport reports a loss that the host recorded for a started
+// generation and that the driver has not reported.
+func (l *recoveryLines) awaitsLossReport(attempt *recoveryAttempt) bool {
+	return !l.closing && attempt.lost && attempt.trigger == "" && attempt.generation != 0
+}
+
+// declaredLossUnreported reports that the oldest queued start awaits the report
+// of a failure that its driver declared. A driver that declared none delays no
+// line.
+func (l *recoveryLines) declaredLossUnreported() bool {
+	if len(l.queue) == 0 {
+		return false
+	}
+	attempt := l.queue[0]
+	return l.awaitsLossReport(attempt) && attempt.declared != nil && attempt.declared.Load()
 }
 
 func (l *recoveryLines) renderStartFailure(attempt, next *recoveryAttempt, status life.Status) bool {

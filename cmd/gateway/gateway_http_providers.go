@@ -175,7 +175,7 @@ func bindGatewayComposedSurfaces(opened *gatewayHost, source catalogv1.SourceCap
 			contributions.bindInstanceAssets(assets)
 			contributions.bindHostTree(graphTree)
 			admission := newGatewayHostActionAdmission(graphTree, opened.site.Snapshot)
-			admission.assets = assets
+			admission.assets, admission.contributions = assets, contributions
 			contributions.bindActionAdmission(admission, admission)
 		}
 		concrete.bindServedCut(func(ctx context.Context) (catalogv1.Capture, error) {
