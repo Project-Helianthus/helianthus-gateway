@@ -15,14 +15,6 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
 )
 
-func semhubEmptyProvider() (*hubSemanticSnapshotProvider, error) {
-	hub, err := semhub.New(semhub.Options{})
-	if err != nil {
-		return nil, err
-	}
-	return newGatewaySemanticSnapshotProvider(&gatewayRuntimeControl{hub: hub}), nil
-}
-
 func TestSemanticMetricStoreFreshLocationAndReuse(t *testing.T) {
 	directory := gatewayMetricStoreDir(t)
 	first := gatewaySemanticMetricRegistry(directory)
@@ -174,6 +166,7 @@ func TestSemanticMetricStoreReconcilesTheServedCut(t *testing.T) {
 		t.Fatal(err)
 	}
 	metrics.logf = func(string, ...any) {}
+	metrics.tree, metrics.now = servedHostTree(t, f.hub, f.provider.now), f.provider.now
 	if err = reconcileHeld(t, context.Background(), metrics); err != nil {
 		t.Fatal(err)
 	}
@@ -201,6 +194,7 @@ func TestSemanticMetricStoreReconcilesTheServedCut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	restarted.tree, restarted.now = metrics.tree, f.provider.now
 	reopened, reopenedAssets := restarted.configured()
 	if !reopened.Validated || len(reopened.Bindings) != len(m38Inventory) || len(reopenedAssets) != 2 {
 		t.Fatalf("restart lost the assignments or their validation: validated=%v bindings=%d", reopened.Validated, len(reopened.Bindings))
@@ -212,11 +206,8 @@ func TestSemanticMetricStoreReconcilesTheServedCut(t *testing.T) {
 		t.Fatal("restart or scrape rewrote the store")
 	}
 
-	empty, err := semhubEmptyProvider()
-	if err != nil {
-		t.Fatal(err)
-	}
-	restarted.provider = empty
+	restarted.provider = nil
+	restarted.tree = hostTreeOf(t, func(context.Context) ([]semhub.CapturedAsset, error) { return nil, nil })
 	restarted.logf = func(string, ...any) {}
 	if err = reconcileHeld(t, context.Background(), restarted); err != nil {
 		t.Fatal(err)
@@ -235,8 +226,8 @@ func TestSemanticMetricStoreReconcilesTheServedCut(t *testing.T) {
 	}
 }
 
-// TestSemanticMetricServedCutJoinsTheTransportFamilies: the served cut reaches
-// the scrape through the capture of the shared hub, and a transport exposition
+// TestSemanticMetricServedCutJoinsTheTransportFamilies: the host cut reaches
+// the scrape through one capture, and a transport exposition
 // that already declares the per-fact families keeps one declaration of each,
 // with its own samples first and the cut's samples under them.
 func TestSemanticMetricServedCutJoinsTheTransportFamilies(t *testing.T) {
@@ -248,6 +239,7 @@ func TestSemanticMetricServedCutJoinsTheTransportFamilies(t *testing.T) {
 		t.Fatal(err)
 	}
 	metrics.logf = func(string, ...any) {}
+	metrics.tree, metrics.now = servedHostTree(t, f.hub, f.provider.now), f.provider.now
 	f.store.SetSemanticMetricsProvider(func(time.Time) []ebusgateway.SemanticMetricsDomain {
 		return []ebusgateway.SemanticMetricsDomain{composedCanonicalDomain()}
 	})

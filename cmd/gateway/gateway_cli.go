@@ -184,7 +184,7 @@ func bindFlags(fs *flag.FlagSet, cfg *ebusgateway.Config) *gatewayFlagInputs {
 	fs.DurationVar(&cfg.ModbusTCPConfig.GrowattBMSRS485.ResponseTimeout, "growatt-bms-rs485-response-timeout", cfg.ModbusTCPConfig.GrowattBMSRS485.ResponseTimeout, "Growatt BMS RTU response timeout")
 	fs.DurationVar(&cfg.ModbusTCPConfig.GrowattBMSRS485.MaxResponseDelay, "growatt-bms-rs485-max-response-delay", cfg.ModbusTCPConfig.GrowattBMSRS485.MaxResponseDelay, "Growatt BMS maximum RTU response delay")
 	fs.DurationVar(&cfg.ModbusTCPConfig.GrowattBMSRS485.MaxQuiescence, "growatt-bms-rs485-max-quiescence", cfg.ModbusTCPConfig.GrowattBMSRS485.MaxQuiescence, "Growatt BMS RTU recovery quiescence bound")
-	fs.BoolVar(&cfg.PrometheusEVSEEnabled, "semantic-prometheus-evse-enabled", cfg.PrometheusEVSEEnabled, "append detached EVSE SemReg metrics when an EVSE semantic runtime is configured")
+	fs.BoolVar(&cfg.PrometheusEVSEEnabled, "semantic-prometheus-evse-enabled", cfg.PrometheusEVSEEnabled, "accepted without effect: the scrape route serves every published asset")
 	fs.BoolVar(&cfg.ModbusTCPConfig.TeslaGen3HSC.Enabled, "tesla-gen3-hsc-retained-enabled", cfg.ModbusTCPConfig.TeslaGen3HSC.Enabled, "enable the non-send Tesla Gen3 HSC completed-outcome owner")
 	fs.StringVar(&cfg.ModbusTCPConfig.TeslaGen3HSC.EndpointID, "tesla-gen3-hsc-endpoint-id", cfg.ModbusTCPConfig.TeslaGen3HSC.EndpointID, "public Tesla HSC endpoint identity")
 	fs.StringVar(&cfg.ModbusTCPConfig.TeslaGen3HSC.AssetID, "tesla-gen3-hsc-asset-id", cfg.ModbusTCPConfig.TeslaGen3HSC.AssetID, "stable Tesla WC3 semantic asset identity")

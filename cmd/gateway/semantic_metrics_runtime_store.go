@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"sync/atomic"
+	"time"
 
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticmetrics"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
@@ -93,8 +94,13 @@ func followGatewaySemanticSlots(metrics *gatewaySemanticMetrics) {
 	}()
 }
 
-// follow reconciles with what is already published and again after every
-// accepted event. A reconciliation that changes no assignment writes nothing.
+// gatewayMetricSlotInterval bounds the wait for a hub event. A publication to
+// the driver host raises none, so the cut is read again after this time.
+const gatewayMetricSlotInterval = 5 * time.Second
+
+// follow reconciles with what is already published, again after every accepted
+// event and at least once an interval. A reconciliation that changes no
+// assignment writes nothing.
 // A failure is logged when it begins or changes.
 func (m *gatewaySemanticMetrics) follow(ctx context.Context, events *semhub.Subscription) {
 	seen := map[string]bool{}
@@ -108,7 +114,10 @@ func (m *gatewaySemanticMetrics) follow(ctx context.Context, events *semhub.Subs
 			m.logf("semantic metric slots not assigned: %s", message)
 		}
 		last = message
-		if _, err := events.Next(ctx); err != nil {
+		wait, cancel := context.WithTimeout(ctx, gatewayMetricSlotInterval)
+		_, err := events.Next(wait)
+		cancel()
+		if err != nil && (ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded)) {
 			return
 		}
 	}

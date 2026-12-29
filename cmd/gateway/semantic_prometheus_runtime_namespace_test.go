@@ -77,7 +77,9 @@ type namespacePublished struct {
 	readErr                                         error
 }
 
-func namespaceFixture(t *testing.T, published []namespacePublished) *tree.Tree {
+// namespaceFixture is a runtime tree with the given native members. Its
+// semantic cut is empty unless a cut source is given.
+func namespaceFixture(t *testing.T, published []namespacePublished, cuts ...tree.CutSource) *tree.Tree {
 	t.Helper()
 	catalog, err := graph.Embedded()
 	if err != nil {
@@ -85,7 +87,7 @@ func namespaceFixture(t *testing.T, published []namespacePublished) *tree.Tree {
 	}
 	runtimeTree, err := tree.New(tree.Config{
 		Registry:   tree.RegistryConfig{Installation: "installation.test", Bridge: "bridge.test", Incarnation: "incarnation.test", Lifecycle: namespaceLife{}},
-		Cuts:       namespaceCuts{catalog: catalog},
+		Cuts:       append(cuts, namespaceCuts{catalog: catalog})[0],
 		Operations: namespaceOperations{},
 	})
 	if err != nil {
