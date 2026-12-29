@@ -312,6 +312,10 @@ field or an action is offered only through a group that is bound. The context is
 presentation metadata and never the identity of a row. A contribution that is not
 the page of a hosted instance still names its resources by their identifiers.
 
+The `source.revision` of a row is the identifier of the captured cut. A claim on an
+action of the row repeats it, and the host refuses the claim as stale when another
+cut has replaced that one.
+
 The report of a row is the one of the
 [typed current read](projection-report-lens.md). If the asset holds other
 resources of the same kind, or the page has other rows on the asset, the report of
@@ -324,7 +328,12 @@ the evaluation of the row are those of the whole asset.
 
 The gateway logs a resource that a page asked for and that has no row. Each
 context of a page that no resource satisfies is logged on its own, also when
-another group of the page has a row. The reasons are:
+another group of the page has a row. A context that is a resource kind asks for
+each resource of that kind that the instance publishes: one without the service is
+logged under its own identifier, also when another resource of the kind has a row.
+The instance publishes a resource when the origin of the resource, or a qualified
+identity link of one of its bindings, names it. Other resources of a shared asset
+are not logged. The reasons are:
 
 | Reason | Meaning |
 | --- | --- |
@@ -345,9 +354,11 @@ A service and its capability can outlast a reading that the driver takes back. T
 row then stays without that value.
 
 The Portal shows a view without a lens of its own in the lens that the report of
-the row names. When a page names the resource of the row by its identifier, the
-Portal leaves out the groups that name another resource. When the asset holds several resources of the kind, it shows a fact
-beside a resource only if the fact is of that row.
+the row names. It leaves out the groups that name another resource, also when the
+row is bound through a group for its kind. When the asset holds several resources of
+the kind, or the page has other rows on the asset, it shows a fact beside a resource
+only if the fact is of that row. The catalog view sets no limit on the number of
+rows. It lists 64 of them at a time, and its paging controls reach every row.
 
 ## Truth and actions
 

@@ -3,7 +3,6 @@ const PORTAL_CATALOG_CONTRACT = "helianthus.gateway.portal-catalog/v1";
 const PORTAL_CATALOG_MAX_CONTRIBUTIONS = 64;
 const PORTAL_CATALOG_MAX_RESOURCES = 64;
 const PORTAL_CATALOG_MAX_FIELDS = 128;
-const PORTAL_CATALOG_MAX_ACTIONS = 64;
 const PORTAL_CATALOG_MAX_QUARANTINES = 64;
 const PORTAL_CATALOG_MAX_TEXT = 512;
 const PORTAL_CATALOG_MAX_NODES = 512;
@@ -68,9 +67,9 @@ function validatePortalCatalog(catalog) {
       !/^[a-f0-9]{64}$/.test(catalog.catalog_revision) || !/^[a-f0-9]{64}$/.test(catalog.catalog_digest) ||
       !Array.isArray(catalog.domains) ||
       !Array.isArray(catalog.contributions) ||
-      !Array.isArray(catalog.resources) || catalog.resources.length > PORTAL_CATALOG_MAX_RESOURCES ||
+      !Array.isArray(catalog.resources) ||
       !Array.isArray(catalog.fields) || catalog.fields.length > PORTAL_CATALOG_MAX_FIELDS ||
-      !Array.isArray(catalog.actions) || catalog.actions.length > PORTAL_CATALOG_MAX_ACTIONS ||
+      !Array.isArray(catalog.actions) ||
       !Array.isArray(catalog.quarantines) || catalog.quarantines.length > PORTAL_CATALOG_MAX_QUARANTINES) {
     return false;
   }
@@ -683,8 +682,8 @@ function portalEvaluationHeaderSummaries(evaluation) {
 // An asset can hold several resources of one kind. The key of a fact names the
 // resource that it is about. A fact is in the scope of a resource when the
 // qualified relations and the anchors of the asset connect the two without a
-// sibling between them. peers are other resources that are known to be in the
-// asset. Without a sibling, every fact of the asset is in the scope.
+// sibling between them. peers are the other rows of the asset that are siblings
+// whatever their kind. Without a sibling, every fact of the asset is in the scope.
 function resourceFactScope(resource, peers = []) {
   const own = resource.resource_id, snapshot = resource.source.snapshot;
   const resources = catalogRecords(snapshot?.resources);
@@ -701,12 +700,20 @@ function resourceFactScope(resource, peers = []) {
   return (key) => catalogRecords(key?.dimensions).some((dimension) => dimension.value?.kind === "text" && scope.has(dimension.value.text));
 }
 
+// The rows of the same page or service on the asset. The report of each of them
+// leaves out the facts of the others.
+function resourcePeers(catalog, resource) {
+  const page = catalogContributionKey(resource);
+  return catalog.resources.filter((row) => row.source.asset_id === resource.source.asset_id &&
+    (row.service_id === resource.service_id || catalogContributionKey(row) === page)).map(catalogResourceKey);
+}
+
 function catalogRecords(rows) {
   return Array.isArray(rows) ? rows.filter(isPlainRecord) : [];
 }
 
-function portalCatalogResourceDetailRows(resource, fields, actions) {
-  const inScope = resourceFactScope(resource);
+function portalCatalogResourceDetailRows(resource, fields, actions, peers = []) {
+  const inScope = resourceFactScope(resource, peers);
   const allFacts = Array.isArray(resource.source.snapshot.facts) ? resource.source.snapshot.facts : [];
   const facts = allFacts.filter((fact) => !isPlainRecord(fact) || inScope(fact.key));
   const snapshot = { ...resource.source.snapshot, facts };
@@ -742,7 +749,8 @@ function portalCatalogResourceDetailRows(resource, fields, actions) {
 function portalCatalogBaseNodeBudget(catalog) {
   let nodes = 1; // catalog grid root
   nodes += catalog.domains.length * 3; // each domain section, heading and source state
-  nodes += catalog.resources.length * 3; // compact resource article, identity and state
+  nodes += Math.min(catalog.resources.length, PORTAL_CATALOG_MAX_RESOURCES) * 3; // compact resource article, identity and state
+  if (catalog.resources.length > PORTAL_CATALOG_MAX_RESOURCES) nodes += 1; // listed range
   nodes += 2 + portalCatalogMetadataSummaries(catalog).length;
   const contributions = portalContributionWindow(catalog);
   nodes += 2 + contributions.records.reduce((count, contribution) => count + portalContributionSummaries(contribution).length, 0);
@@ -1703,15 +1711,15 @@ function renderPortalGraphView(container, catalog, result, kind, id, portalCatal
   container.replaceChildren(view);
 }
 
-// A page can name each resource in a group of its own. Then the groups of the
-// others are not shown on this resource. They share its service, so the service
-// alone does not tell them apart.
+// A page can name resources in groups of their own, also beside a group for
+// their kind. A group that names another resource is not shown on this one. They
+// share its service, so the service alone does not tell them apart.
 function resourceGroups(descriptor, resource) {
   const own = resource.resource_id;
-  if (!descriptor.groups.some((group) => group.resource_context === own)) return [...descriptor.groups];
   const kind = catalogRecords(resource.source.snapshot?.resources).find((row) => row.resource_id === own)?.kind;
   const contexts = [own, kind, resource.service_id.split(".").at(-1)];
-  return descriptor.groups.filter((group) => contexts.includes(group.resource_context));
+  const groups = descriptor.groups.filter((group) => contexts.includes(group.resource_context));
+  return groups.length ? groups : [...descriptor.groups];
 }
 
 // The cards of a lens view show each resource with its own source, because the
@@ -1728,10 +1736,7 @@ function semanticContributionCards(catalog, assets, lensResult) {
     descriptors.set(key, descriptor);
   }
   const byAsset = new Map(assets.map((asset) => [asset.asset_id, asset]));
-  const peers = new Map();
-  const peerKey = (resource) => JSON.stringify([resource.source.asset_id, resource.service_id]);
   const fieldsByResource = new Map();
-  for (const resource of catalog.resources) peers.set(peerKey(resource), [...(peers.get(peerKey(resource)) ?? []), resource.resource_id]);
   for (const field of catalog.fields ?? []) {
     if (!fieldsByResource.has(field.resource_id)) fieldsByResource.set(field.resource_id, new Map());
     fieldsByResource.get(field.resource_id).set(field.id, field);
@@ -1747,7 +1752,7 @@ function semanticContributionCards(catalog, assets, lensResult) {
     const descriptor = descriptors.get(catalogContributionKey(resource));
     if (!descriptor) throw new Error("missing admitted descriptor");
     const asset = lensResult ? resource.source : byAsset.get(resource.source.asset_id);
-    const inScope = resourceFactScope(resource, peers.get(peerKey(resource)));
+    const inScope = resourceFactScope(resource, resourcePeers(catalog, resource));
     const identity = `${descriptor.driver_id}/${descriptor.manifest_id}@${descriptor.manifest_version}`;
     // Plan the entire expansion before formatting values or constructing HTML.
     reserveNodes(3); // Card, heading and heading text.
@@ -2790,7 +2795,6 @@ class PortalShell extends HTMLElement {
       return button;
     };
     const resourcesByDomain = new Map(catalog.domains.map((domain) => [domain.pack.id, []]));
-    for (const resource of catalog.resources) resourcesByDomain.get(resource.domain)?.push(resource);
     const fieldsByResource = new Map(catalog.resources.map((resource) => [catalogResourceKey(resource), []]));
     for (const field of catalog.fields) fieldsByResource.get(catalogResourceKey(field))?.push(field);
     const actionsByResource = new Map(catalog.resources.map((resource) => [catalogResourceKey(resource), []]));
@@ -2802,6 +2806,11 @@ class PortalShell extends HTMLElement {
       if (selectedIndex < 0) selectedIndex = 0;
     }
     this._portalCatalogResourceIndex = selectedIndex;
+    // The list shows the part of the resources that holds the selected one.
+    const listStart = Math.floor(selectedIndex / PORTAL_CATALOG_MAX_RESOURCES) * PORTAL_CATALOG_MAX_RESOURCES;
+    const listed = catalog.resources.slice(listStart, listStart + PORTAL_CATALOG_MAX_RESOURCES);
+    for (const resource of listed) resourcesByDomain.get(resource.domain)?.push(resource);
+    if (listed.length < catalog.resources.length) append(root, "p", `Listed resources: ${listStart + 1}-${listStart + listed.length} of ${catalog.resources.length}; Previous Resource and Next Resource reach the others`, "portal-catalog-state");
 
     for (const domain of catalog.domains) {
       const card = append(root, "section", "", "portal-catalog-domain");
@@ -2836,7 +2845,7 @@ class PortalShell extends HTMLElement {
 
     if (catalog.resources.length > 0) {
       const selected = catalog.resources[selectedIndex];
-      const detailRows = portalCatalogResourceDetailRows(selected, fieldsByResource.get(catalogResourceKey(selected)) || [], actionsByResource.get(catalogResourceKey(selected)) || []);
+      const detailRows = portalCatalogResourceDetailRows(selected, fieldsByResource.get(catalogResourceKey(selected)) || [], actionsByResource.get(catalogResourceKey(selected)) || [], resourcePeers(catalog, selected));
       const pageSize = portalCatalogEvidencePageSize(catalog);
       const pageCount = Math.max(1, Math.ceil(detailRows.length / pageSize));
       let page = this._portalCatalogEvidencePage;

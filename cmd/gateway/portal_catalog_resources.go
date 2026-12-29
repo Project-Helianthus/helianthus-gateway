@@ -152,6 +152,12 @@ func (c *gatewayPortalCut) pageRows(ctx context.Context, panel driverPanel, asse
 		}
 		row, contexts, reason := c.pageRow(panel, snapshot, entry)
 		if len(contexts) == 0 {
+			// A kind asks for each of its resources, so a sibling with the service
+			// does not answer for this one.
+			if c.pageAsksKind(page, entry) && instanceIdentifies(snapshot, panel.instance.epoch, entry.ResourceID) {
+				out.drop(page, asset, string(entry.ResourceID), portalDropCapabilityUnbound)
+				offered[string(entry.ResourceID)] = true
+			}
 			continue
 		}
 		for _, resourceContext := range contexts {
@@ -237,6 +243,32 @@ func (c *gatewayPortalCut) pageRow(panel driverPanel, snapshot semreg.Snapshot, 
 	return row, offered, reason
 }
 
+// pageAsksKind reports that a group of the page asks for the resource kind of
+// the entry.
+func (c *gatewayPortalCut) pageAsksKind(page contributionv1.Manifest, entry graph.ResourceEntry) bool {
+	if _, known := c.catalog.ResourceKindMembership(entry.Kind); !known {
+		return false
+	}
+	return slices.ContainsFunc(page.Groups, func(group contributionv1.Group) bool {
+		_, _, ok := portalGroupRefs(page, group.ID)
+		return ok && group.ResourceContext == string(entry.Kind)
+	})
+}
+
+// instanceIdentifies reports that the instance with the source epoch publishes
+// the resource: a qualified identity link of one of its bindings or the origin
+// of the resource names it. An asset can hold resources of other instances.
+func instanceIdentifies(snapshot semreg.Snapshot, epoch semreg.SourceEpochID, resource semreg.ResourceID) bool {
+	return slices.ContainsFunc(snapshot.Resources, func(held semreg.Resource) bool {
+		return held.ResourceID == resource && held.Origin.SourceEpochID != nil && *held.Origin.SourceEpochID == epoch
+	}) || slices.ContainsFunc(snapshot.IdentityLinks, func(link semreg.IdentityLink) bool {
+		return link.Resource != nil && *link.Resource == resource && link.State == semreg.LinkQualified &&
+			slices.ContainsFunc(snapshot.Bindings, func(binding semreg.NativeBinding) bool {
+				return binding.BindingID == link.BindingID && binding.SourceEpochID == epoch
+			})
+	})
+}
+
 func (c *gatewayPortalCut) pagePath(panel driverPanel, page contributionv1.Manifest, resourceContext string, scoped semreg.Snapshot, service, capability contributionv1.DefinitionRef) (portalPath, portalContributor, string) {
 	paths, reason := portalSnapshotPaths(scoped, service, capability)
 	if reason != "" {
@@ -288,6 +320,9 @@ func (c *gatewayPortalCut) pageSource(ctx context.Context, pack contributionv1.P
 	if source.SnapshotID == "" {
 		return catalogv1.Source{}, portalDropSourceIncomplete
 	}
+	// An action claims the cut of its row, and the dispatch compares it with the
+	// newest one.
+	source.Revision = string(c.ref.CutID)
 	source.BindingID, source.SourceEpoch, source.DriverGeneration = binding.BindingID, binding.SourceEpoch, binding.DriverGeneration
 	return source, ""
 }

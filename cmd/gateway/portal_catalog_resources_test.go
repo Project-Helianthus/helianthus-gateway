@@ -907,6 +907,40 @@ func TestPortalOmissionsNameTheirReason(t *testing.T) {
 	}
 }
 
+// A page that asks for a kind names each resource of its own instance that has no
+// service, also beside a sibling with a row. It names no resource of another
+// instance in the same asset, and a resource that two groups ask for only once.
+func TestPortalKindPageNamesItsResourcesWithoutAService(t *testing.T) {
+	page := driverEVSEPage(t)
+	page.Groups = slices.Clone(page.Groups)
+	page.Groups[0].ResourceContext = "resource.evse"
+	named := portalKindPage(t)
+	named.Groups[1].ResourceContext = "resource:evse:d"
+	charger := func(id string, served bool) portalComponent {
+		part := portalComponent{id: id, kind: "resource.evse"}
+		if served {
+			part.field, part.dimension, part.reading = page.Fields[0], "evse.dimension.evse", "16"
+		}
+		return part
+	}
+	const asset = "asset:chargers"
+	_, source, mux := portalScriptedCatalog(t,
+		portalScriptedPage{"north", asset, page, &portalComponents{parts: []portalComponent{charger("resource:evse:a", true), charger("resource:evse:b", false)}}},
+		portalScriptedPage{"south", asset, named, &portalComponents{parts: []portalComponent{charger("resource:evse:c", true), charger("resource:evse:d", false)}}})
+	if got := portalRowIDs(portalReadServedFixture(t, mux).Resources); !slices.Equal(got, []string{"resource:evse:a", "resource:evse:c"}) {
+		t.Fatalf("rows = %q", got)
+	}
+	_, _, omissions, err := source.CaptureDiagnostics(time.Now)
+	var got []string
+	for _, omission := range omissions {
+		got = append(got, omission.DriverID+" "+omission.ResourceID+" "+omission.Reason)
+	}
+	want := []string{"north resource:evse:b " + portalDropCapabilityUnbound, "south resource:evse:d " + portalDropCapabilityUnbound}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("omissions = %q, %v; want %q", got, err, want)
+	}
+}
+
 // Two assets that publish one resource are not in the cut together. Neither page
 // takes the row of the other, and a third page keeps its row.
 func TestPortalPageOfAnExcludedAssetHasNoRow(t *testing.T) {

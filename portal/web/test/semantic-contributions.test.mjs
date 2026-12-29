@@ -140,6 +140,33 @@ test("a page that names its resources shows each one under its own group", async
   }
 });
 
+test("a group that names one resource stays off its sibling beside a group for the kind", async () => {
+  const h = harness(), f = pairOfInverters(), [descriptor] = f.catalog.descriptors;
+  const [field] = descriptor.fields, [view] = descriptor.views;
+  Object.assign(descriptor, { groups: [], fields: [], views: [] });
+  for (const [order, [id, resource_context]] of [["kind", "resource.inverter"], ["second", f.ids[1]]].entries()) {
+    descriptor.groups.push({ id, order, resource_context, label: { default: id } });
+    descriptor.fields.push({ ...clone(field), id: `power-${id}`, group: id });
+    descriptor.views.push({ ...clone(view), id: `view-${id}`, group: id, label: { default: `Readings of ${id}` }, field_ids: [`power-${id}`] });
+  }
+  h.pair(f); assert.equal(await h.refresh(), true);
+  for (const [at, groups] of [[0, ["kind"]], [1, ["kind", "second"]]]) {
+    assert.deepEqual([...cardOf(h.list.innerHTML, f.ids[at]).matchAll(/Readings of ([a-z]+)/g)].map(([, id]) => id), groups);
+  }
+});
+
+test("two rows of one page with different kinds and services do not share a fact on the overview", async () => {
+  const h = harness(), f = pairOfInverters(), [descriptor] = f.catalog.descriptors;
+  for (const { source: { snapshot } } of f.catalog.resources) { snapshot.resources = clone(snapshot.resources); snapshot.resources[1].kind = "resource.refrigerant_circuit"; }
+  const [first, second] = f.catalog.resources;
+  second.service_id = "fixture.other";
+  descriptor.fields.push({ ...clone(descriptor.fields[0]), id: "power-other", order: 1, service_ref: { ...clone(descriptor.fields[0].service_ref), id: second.service_id } });
+  descriptor.views[0].field_ids.push("power-other");
+  h.pair(f); assert.equal(await h.refresh(), true);
+  assert.match(cardOf(h.list.innerHTML, first.resource_id), /Power: 12345e-1/); assert.doesNotMatch(cardOf(h.list.innerHTML, first.resource_id), /43215/);
+  assert.match(cardOf(h.list.innerHTML, second.resource_id), /Power: 43215e-1/); assert.doesNotMatch(cardOf(h.list.innerHTML, second.resource_id), /12345/);
+});
+
 // Each part of the resource record that decides the scope of a fact.
 for (const [label, change, sibling] of [
   ["a sibling without a row", (rows) => rows, false],

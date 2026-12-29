@@ -1175,3 +1175,48 @@ test("the catalog detail lists the facts of its own resource when two share an a
   assert.match(alone, /candidate:0[\s\S]*candidate:1/);
   assert.doesNotMatch(alone, /are not listed/);
 });
+
+test("the catalog detail of a zone leaves out the reading of a circuit that the same page shows", async () => {
+  const catalog = validCatalog(), ids = ["resource:zone:first", "resource:circuit:loop"], kinds = ["resource.zone", "resource.refrigerant_circuit"];
+  const [, row] = catalog.resources, [fact] = row.source.snapshot.facts;
+  const snapshot = { ...row.source.snapshot, resources: ids.map((resource_id, at) => ({ resource_id, kind: kinds[at], state: "current", anchor: {} })),
+    facts: ids.map((text, at) => ({ ...structuredClone(fact), key: { ...structuredClone(fact.key), dimensions: [{ id: "fixture.dimension", value: { kind: "text", text } }] },
+      candidates: [{ ...structuredClone(fact.candidates[0]), candidate_id: `reading:${at}` }] })) };
+  catalog.fields = []; catalog.actions = [];
+  catalog.resources = ids.map((resource_id, at) => ({ ...structuredClone(row), resource_id, service_id: `fixture.service.${at}`, source: { ...structuredClone(row.source), snapshot } }));
+  const body = new FakeNode();
+  const { shell } = await harness(() => Promise.resolve(response({ data: { portalCatalogV1: catalog } })), new Map([["[data-role=\"portal-catalog-body\"]", body]]));
+  const token = shell.beginBootstrapLifecycle();
+  assert.equal(await shell.refreshPortalCatalog("/graphql/portal/v1", token, shell.bootstrapLifecycleAbort), true);
+  for (const at of ids.keys()) {
+    if (at) control(body, "Next Resource").handlers.click();
+    const rendered = collectEvidencePages(body);
+    assert.match(rendered, new RegExp(`Quality: candidate=reading:${at}`));
+    assert.doesNotMatch(rendered, new RegExp(`Quality: candidate=reading:${1 - at}`));
+  }
+});
+
+test("Portal catalog admits more resources and actions than it lists and reaches each one", async () => {
+  for (const count of [64, 65, 130]) {
+    const body = new FakeNode(), catalog = overBudgetCatalog(), [template] = catalog.resources, [action] = validCatalog().actions;
+    catalog.resources = Array.from({ length: count }, (_, index) => ({ ...structuredClone(template), resource_id: `row-${index}` }));
+    catalog.actions = catalog.resources.map((row) => ({ ...structuredClone(action), id: `act-${row.resource_id}`, resource_id: row.resource_id, service_id: row.service_id, capability_id: row.capability_id,
+      contribution_driver_id: row.contribution_driver_id, contribution_manifest_id: row.contribution_manifest_id }));
+    const { shell } = await harness(() => Promise.resolve(response({ data: { portalCatalogV1: catalog } })), new Map([["[data-role=\"portal-catalog-body\"]", body]]));
+    const token = shell.beginBootstrapLifecycle();
+    assert.equal(await shell.refreshPortalCatalog("/graphql/portal/v1", token, shell.bootstrapLifecycleAbort), true, `${count} resources`);
+    const listed = () => tags(body).filter((node) => node.tagName === "h4").map((node) => node.textContent);
+    const rows = catalog.resources.map((row) => row.resource_id);
+    assert.deepEqual(listed(), rows.slice(0, 64));
+    assert.equal(text(body).includes(`Listed resources: 1-64 of ${count}`), count > 64);
+    for (let index = 0; index < count; index += 1) {
+      assert.ok(text(body).includes(`Resource ${index + 1} of ${count}: row-${index}`));
+      assert.ok(listed().includes(`row-${index}`));
+      assert.ok(tags(body).length <= 512);
+      if (index + 1 < count) control(body, "Next Resource").handlers.click();
+    }
+    assert.deepEqual(listed(), rows.slice(Math.floor((count - 1) / 64) * 64));
+    assert.equal(control(body, "Next Resource").disabled, true);
+    assert.match(collectEvidencePages(body), new RegExp(`Action: act-row-${count - 1};`));
+  }
+});
