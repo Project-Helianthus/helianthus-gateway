@@ -1283,6 +1283,37 @@ test("the catalog detail of a zone leaves out the reading of a circuit that the 
   }
 });
 
+// The circuit has no row, because its service or its capability is not available. Its
+// reading and its retained observation are still in the records of the asset.
+for (const [form, context] of [["identifier", "resource:circuit:loop"], ["kind", "resource.refrigerant_circuit"], ["slot", "circuit"]]) test(`the catalog detail of a zone leaves out a circuit without a row that the page asks for by its ${form}`, async () => {
+  const catalog = validCatalog(), ids = ["resource:zone:first", "resource:circuit:loop"], kinds = ["resource.zone", "resource.refrigerant_circuit"];
+  const [, row] = catalog.resources, [fact] = row.source.snapshot.facts, names = ["zone", "circuit"], pack = { id: row.domain, version: "1.0.0" };
+  const key = (text) => ({ ...structuredClone(fact.key), dimensions: [{ id: "fixture.dimension", value: { kind: "text", text } }] });
+  const retained = ids.map((id, at) => ({ contract: "fixture", removal: "source_retirement", candidate: { candidate_id: `retained:${names[at]}`, binding_id: "binding:both", key: key(id), quality: {} } }));
+  const snapshot = { ...structuredClone(row.source.snapshot), relations: [], retained_observations: retained,
+    bindings: [{ ...structuredClone(row.source.snapshot.bindings[0]), binding_id: row.source.binding_id, source_id: "source:fixture" }],
+    resources: ids.map((resource_id, at) => ({ resource_id, kind: kinds[at], state: "current", anchor: {}, origin: { source_id: "source:fixture" } })), identity_links: [],
+    services: ids.map((resource, at) => ({ instance_id: `service:${at}`, resource, binding_id: row.source.binding_id, availability: at ? "unavailable" : "available", definition: { pack, id: `fixture.service.${names[at]}`, version: "1.0.0" } })),
+    facts: ids.map((id, at) => ({ ...structuredClone(fact), key: key(id), candidates: [{ ...structuredClone(fact.candidates[0]), candidate_id: `reading:${names[at]}` }] })) };
+  const zone = { ...structuredClone(row), resource_id: ids[0], service_id: "fixture.service.zone", source: { ...structuredClone(row.source), snapshot, evaluation: { ...structuredClone(row.source.evaluation), retained_observations: retained.map((observation) => ({ observation, freshness: "stale" })) } } };
+  const page = { driver_id: row.contribution_driver_id, manifest_id: row.contribution_manifest_id, manifest_version: row.contribution_manifest_version };
+  const detail = async (groups) => {
+    // The group of the circuit has an action and no field, so only its context tells.
+    const served = { ...structuredClone(catalog), fields: [], actions: [], resources: [zone], descriptors: [{ ...page, groups, fields: [] }] };
+    const body = new FakeNode();
+    const { shell } = await harness(() => Promise.resolve(response({ data: { portalCatalogV1: served } })), new Map([["[data-role=\"portal-catalog-body\"]", body]]));
+    assert.equal(await shell.refreshPortalCatalog("/graphql/portal/v1", shell.beginBootstrapLifecycle(), shell.bootstrapLifecycleAbort), true);
+    return collectEvidencePages(body);
+  };
+  const own = [{ id: "zone", resource_context: "zone" }], rendered = await detail([...own, { id: "circuit", resource_context: context }]);
+  assert.match(rendered, /Quality: candidate=reading:zone/); assert.doesNotMatch(rendered, /Quality: candidate=reading:circuit/);
+  for (const section of ["observation", "evaluation"]) {
+    assert.match(rendered, new RegExp(`Retained ${section}: candidate=retained:zone`)); assert.doesNotMatch(rendered, new RegExp(`Retained ${section}: candidate=retained:circuit`));
+  }
+  // A circuit that the page does not ask for is no sibling of the zone.
+  assert.match(await detail(own), /Quality: candidate=reading:circuit/);
+});
+
 test("the catalog detail of a connector leaves out the charger of another instance", async () => {
   // The instances have pages and services of their own. The charger of the
   // connector's instance is not connected to it, and the report cites its reading.

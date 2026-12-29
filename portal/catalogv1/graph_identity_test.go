@@ -2,9 +2,11 @@ package catalogv1
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
 )
@@ -181,6 +183,50 @@ func TestHostBoundGroupsAdmitTheirResource(t *testing.T) {
 				t.Fatalf("the binding is served: %s, %v", wire, err)
 			}
 		})
+	}
+}
+
+// A native member that the host cannot direct to one resource is shown and refused.
+// The other actions of the row keep their admission.
+func TestSharedNativeMemberIsNotInvokable(t *testing.T) {
+	pack := contributionv1.PackRef{ID: "test.pack", Version: "1.0.0"}
+	manifest, index := actionManifestAndIndexForPack(pack)
+	index.AddNativeMember(manifest.Contributor.NativeContract, "action", "setup")
+	native := manifest.Actions[0]
+	native.ID, native.NativeMemberID, native.Order = "native", "setup", 1
+	native.OperationRef, native.ArgumentRef, native.EffectRef = nil, nil, nil
+	manifest.Actions = append(manifest.Actions, native)
+	for _, shared := range []bool{false, true} {
+		row := actionResource()
+		if shared {
+			row.SharedNativeMembers = []string{"setup"}
+		}
+		invoker := &invokeFake{}
+		composer := New(index, &sourceFake{domains: []contributionv1.PackRef{pack}, resources: []Resource{row}}, invoker)
+		composer.SetRevalidator(&revalidateFake{})
+		if err := composer.Publish(manifest); err != nil {
+			t.Fatal(err)
+		}
+		catalog, err := composer.Catalog()
+		if err != nil || len(catalog.Actions) != 2 {
+			t.Fatalf("actions = %+v, %v", catalog.Actions, err)
+		}
+		calls := int32(0)
+		for _, action := range catalog.Actions {
+			refused := shared && action.NativeMemberID == "setup"
+			if action.Enabled == refused || (action.Reason == ReasonNativeTargetAmbiguous) != refused {
+				t.Errorf("shared=%t: action %+v", shared, action)
+			}
+			_, err := composer.Invoke(Claims{CatalogRevision: catalog.CatalogRevision, Digest: catalog.Contributions[0].Digest, DriverID: "test.driver", ManifestID: "test.manifest", ManifestVersion: "1.0.0",
+				ActionID: action.ID, ResourceID: row.ID, CapabilityID: row.CapabilityID, SnapshotID: row.Source.SnapshotID, Revision: row.Source.Revision, BindingID: row.Source.BindingID,
+				SourceEpoch: row.Source.SourceEpoch, DriverGeneration: row.Source.DriverGeneration, IdempotencyKey: action.ID, Deadline: time.Now().Add(time.Minute)})
+			if !refused {
+				calls++
+			}
+			if errors.Is(err, ErrUnauthorized) != refused || !refused && err != nil || invoker.calls.Load() != calls {
+				t.Errorf("shared=%t: %s gives %v after %d calls", shared, action.ID, err, invoker.calls.Load())
+			}
+		}
 	}
 }
 

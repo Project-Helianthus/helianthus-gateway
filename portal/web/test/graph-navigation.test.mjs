@@ -242,7 +242,10 @@ test("a lens view takes the rows and the groups of its own cut when only another
   assert.equal(gained.notice.textContent, "");
   assert.deepEqual(gained.reads, ["lens newest", "lens second next", "catalog second", "members second"]);
   assert.match(gained.cards(), /Readings<.*Power: 0e0 unit.watt/);
-  assert.doesNotMatch(gained.cards(), /Controls|allocate/);
+  // The admitted action of the row is listed once, under no group: the catalog does
+  // not state that the group without a field is bound.
+  assert.doesNotMatch(gained.cards(), /Controls|allocate-first/);
+  assert.deepEqual(gained.cards().match(/Action: [^<]+/g), ["Action: allocate-second"]);
   assert.match(gained.view.text, /Action: allocate-second/); assert.doesNotMatch(gained.view.text, /allocate-first/);
   const lost = await movingPage({ newest: "second", catalogs: ["second"], members: ["first"] });
   assert.match(lost.cards(), /Controls<.*Action: allocate-second/);
@@ -597,7 +600,8 @@ test("served page keeps a lens capability and value when a continuation breaks a
     ...[["public", "redacted"], ["authorized", "none"], ["restricted", "metadata_only"]].map(([access, redaction]) => [[`${candidateAt}evidence.0.access`, access, `${candidateAt}evidence.0.redaction`, redaction], new RegExp(`Evidence: .*${access}.*${redaction}`)]),
     ...["publication_withheld", "excluded", "ungraphed"].map((reason) => [["cut.not_included.0.reason", reason], /Power: 0e0 unit.watt/]),
     ...dimensionValues.map((value) => [qualified(value), /key=.*measurement_type/]),
-    [conflicting(), /Power: 0e0 unit.watt.*Conflicts: \[\{.*candidate:a/],
+    // The overview withholds an open conflict too.
+    [conflicting(), /Power: withheld.*Conflicts: \[\{.*candidate:a/],
     ...[[{ kind: "quantity", quantity: { number: { coefficient: "-15", exponent10: 2 }, unit: "unit.watt" } }, /Power: -15e2 unit.watt/],
       ...[18, -18].map((exponent10) => [{ kind: "quantity", quantity: { number: { coefficient: "1", exponent10 }, unit: "unit.watt" } }, new RegExp(`Power: 1e${exponent10} unit.watt`)]),
     ].map(([value, text]) => [[`${candidateAt}value`, value], text]),

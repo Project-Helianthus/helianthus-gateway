@@ -547,6 +547,50 @@ test("a lens view shows each resource with its own report and the lens that the 
   assert.doesNotMatch(cards("fixture.other"), /Power:/);
 });
 
+// An exact mapping states nothing about the fact itself, so the overview and the
+// lens view decide it by the same rule.
+for (const [label, change, readable] of [
+  ["an open conflict", (fact) => { fact.conflicts = [{ conflict_id: "conflict:fixture", state: "open" }]; }, false],
+  ["a pending source", (fact) => { fact.candidates[0].quality.reasons = ["unknown_pending_normative_source"]; }, false],
+  ["a closed conflict", (fact) => { fact.conflicts = [{ conflict_id: "conflict:fixture", state: "resolved" }]; }, true],
+]) test(`the overview and the lens view decide alike on an exact mapping with ${label}`, async () => {
+  const h = harness(), f = pairOfInverters(), [asset] = f.assets; reportEachRow(f);
+  change(asset.snapshot.facts[0]);
+  for (const { source } of f.catalog.resources) source.evaluation = clone(asset.evaluation);
+  h.pair(f); assert.equal(await h.refresh(), true);
+  for (const html of [h.list.innerHTML, h.renderCards(f.catalog, [], { lens: "fixture.lens", facts: asset.snapshot.facts, relations: [] })]) {
+    const [first, second] = f.ids.map((id) => cardOf(html, id));
+    assert.match(first, readable ? /Power: 12345e-1/ : /Power: withheld/); assert.match(first, /Projection: exact/);
+    if (!readable) assert.doesNotMatch(first, /Power: 12345e-1/);
+    assert.match(second, /Power: 43215e-1/);
+  }
+});
+
+test("a group with the action alone is reachable beside the group with the reading", async () => {
+  const h = harness(), f = pairOfInverters(), [descriptor] = f.catalog.descriptors; reportEachRow(f);
+  groupPage(f, [["reading", "service"], ["controls", "service"]]);
+  descriptor.fields = descriptor.fields.filter((field) => field.group === "reading");
+  descriptor.diagnostics = [{ id: "diagnostic-controls", label: { default: "Diagnostic of controls" }, kind: "fixture", member_id: "controls", order: 0 }];
+  Object.assign(descriptor.views[1], { renderer: "session_controls", field_ids: [], diagnostic_ids: ["diagnostic-controls"] });
+  // The host cannot direct the action of the second inverter to it.
+  f.catalog.actions = f.catalog.resources.map((row, at) => ({ ...clone(row), id: `publish-${row.resource_id}`, native_member_id: "publish", discoverable: true, enabled: !at, ...(at ? { reason: "native_target_ambiguous" } : {}) }));
+  for (const { source } of f.catalog.resources) source.evaluation = clone(f.assets[0].evaluation);
+  const cards = async () => { h.pair(f); assert.equal(await h.refresh(), true); return [h.list.innerHTML, h.renderCards(f.catalog, [], { lens: "fixture.lens", facts: f.assets[0].snapshot.facts, relations: [] })]; };
+  const actionsOf = (html, id) => [...cardOf(html, `— ${id}<`).matchAll(/Action: ([^<]+)</g)].map(([, action]) => action);
+  for (const html of await cards()) {
+    // The catalog does not state that the group is bound, so the card does not name it.
+    assert.deepEqual(f.ids.map((id) => groupsOf(html, id)), [["reading"], ["reading"]]);
+    assert.deepEqual(f.ids.map((id) => actionsOf(html, id)), [[`publish-${f.ids[0]}`], [`publish-${f.ids[1]} (unavailable)`]]);
+    assert.match(html, /Power: 12345e-1/); assert.match(html, /Power: 43215e-1/); assert.doesNotMatch(html, /Diagnostic of controls/);
+  }
+  // A group with the reading that shows the actions itself does not repeat them.
+  descriptor.views.push({ ...clone(descriptor.views[1]), id: "own", group: "reading", label: { default: "Own controls" }, diagnostic_ids: [] });
+  for (const html of await cards()) assert.equal(actionsOf(html, f.ids[0]).length, 1);
+  // Without an action of the row there is nothing to show.
+  descriptor.views.pop(); f.catalog.actions = [];
+  for (const html of await cards()) assert.deepEqual(actionsOf(html, f.ids[0]), []);
+});
+
 test("a card points to retained observations only for the resource that they are of", async () => {
   const h = harness(), f = pairOfInverters(), [asset] = f.assets, [, second] = asset.snapshot.facts;
   const retained_observations = [{ contract: "fixture", removal: "source_retirement", candidate: clone(second.candidates[0]) }];

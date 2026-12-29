@@ -60,6 +60,11 @@ type Source struct {
 	Selections json.RawMessage `json:"selections"`
 	Projection json.RawMessage `json:"projection"`
 }
+
+// ReasonNativeTargetAmbiguous is the reason of an action whose native member acts
+// on several resources without a selector.
+const ReasonNativeTargetAmbiguous = "native_target_ambiguous"
+
 type Resource struct {
 	ID                          string `json:"resource_id"`
 	Domain                      string `json:"domain"`
@@ -74,6 +79,9 @@ type Resource struct {
 	// resource at the cut. Without any, a group binds by its resource context.
 	// They are not served.
 	Groups []string `json:"-"`
+	// SharedNativeMembers are the native members that the host cannot direct to
+	// this resource alone. Their actions are not enabled. They are not served.
+	SharedNativeMembers []string `json:"-"`
 }
 type Field struct {
 	ID                          string          `json:"id"`

@@ -1055,6 +1055,208 @@ func TestPortalActionPageBindsItsResources(t *testing.T) {
 	}
 }
 
+// portalNativePage is a page with one group for each context. Each group has the
+// limit of a charger and, unless it is in bare, the native action "publish".
+func portalNativePage(t *testing.T, bare []string, contexts ...string) contributionv1.Manifest {
+	t.Helper()
+	page := driverEVSEPage(t)
+	group, field, view := page.Groups[0], page.Fields[0], page.Views[0]
+	page.Groups, page.Fields, page.Views, page.Actions = nil, nil, nil, []contributionv1.Action{}
+	page.Diagnostics = []contributionv1.Diagnostic{}
+	page.Contributor.NativeContract = contributionv1.NativeContractRef{Owner: managedHostKind(), Contract: "schema.test", Version: "1.0.0"}
+	for i, resourceContext := range contexts {
+		id := fmt.Sprintf("group-%d", i+1)
+		group.ID, group.ResourceContext, group.Order = id, resourceContext, int32(i)
+		field.ID, field.Group, field.Order = id+".limit", id, int32(i)
+		view.ID, view.Group, view.Order, view.FieldIDs, view.DiagnosticIDs = id+".summary", id, int32(i), []string{field.ID}, []string{}
+		page.Groups, page.Fields, page.Views = append(page.Groups, group), append(page.Fields, field), append(page.Views, view)
+		if !slices.Contains(bare, resourceContext) {
+			page.Actions = append(page.Actions, contributionv1.Action{ID: id + ".publish", Group: id, Label: contributionv1.Label{Key: "page.publish", Default: "Publish"},
+				NativeMemberID: "publish", ServiceRef: field.ServiceRef, CapabilityRef: field.CapabilityRef, Order: int32(i)})
+		}
+	}
+	return page
+}
+
+// A native method gets no argument, so a page offers an action on a resource only
+// if the method can act on no other one that the page asks for. A resource without
+// a row counts, and every row keeps its reading. The action of another instance and
+// an action that the page declares for one resource alone stay enabled and run the
+// method of their instance.
+func TestPortalNativeActionNeedsOneTarget(t *testing.T) {
+	charger := func(id, reading string) portalComponent {
+		return portalComponent{id: id, kind: "resource.evse", field: driverEVSEPage(t).Fields[0], dimension: "evse.dimension.evse", reading: reading}
+	}
+	const a, b, c = "resource:evse:a", "resource:evse:b", "resource:evse:c"
+	withheld, silent := charger(b, "17"), charger(b, "17")
+	withheld.withheld, silent.field.ServiceRef = true, contributionv1.DefinitionRef{}
+	for name, tc := range map[string]struct {
+		contexts, bare []string
+		second         portalComponent
+		// enabled holds the actions of the first instance by their resource.
+		enabled map[string]bool
+	}{
+		"a kind":                               {[]string{"resource.evse"}, nil, charger(b, "17"), map[string]bool{a: false, b: false}},
+		"a slot":                               {[]string{"evse"}, nil, charger(b, "17"), map[string]bool{a: false, b: false}},
+		"identifiers":                          {[]string{a, b}, nil, charger(b, "17"), map[string]bool{a: false, b: false}},
+		"a kind beside an unavailable service": {[]string{"resource.evse"}, nil, withheld, map[string]bool{a: false}},
+		"a slot beside an unavailable service": {[]string{"evse"}, nil, withheld, map[string]bool{a: false}},
+		"a kind beside no service":             {[]string{"resource.evse"}, nil, silent, map[string]bool{a: false}},
+		"one identifier beside another row":    {[]string{a, b}, []string{b}, charger(b, "17"), map[string]bool{a: true}},
+		"one identifier beside no row":         {[]string{a}, nil, charger(b, "17"), map[string]bool{a: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			north, south := &portalComponents{parts: []portalComponent{charger(a, "16"), tc.second}}, &portalComponents{parts: []portalComponent{charger(c, "18")}}
+			_, _, mux := portalScriptedCatalog(t,
+				portalScriptedPage{"north", "asset:chargers", portalNativePage(t, tc.bare, tc.contexts...), north},
+				portalScriptedPage{"south", "asset:chargers", portalNativePage(t, nil, "resource.evse"), south})
+			catalog := portalReadServedFixture(t, mux)
+			for _, row := range catalog.Resources {
+				if value, _ := (&portalResourceHost{t: t}).rowValue(row, "evse.limit.configured_current"); value != map[string]string{a: "16", b: "17", c: "18"}[row.ID] {
+					t.Errorf("%s shows %s", row.ID, value)
+				}
+			}
+			portalRequireNativeTargets(t, mux, tc.enabled, north)
+			portalRequireNativeTargets(t, mux, map[string]bool{c: true}, south)
+		})
+	}
+}
+
+// portalRequireNativeTargets checks the actions on the resources that owner
+// publishes. An enabled action runs the method of owner once, and any other is
+// refused before the method.
+func portalRequireNativeTargets(t *testing.T, mux *http.ServeMux, enabled map[string]bool, owner *portalComponents) {
+	t.Helper()
+	got := map[string]bool{}
+	for _, served := range portalReadServedFixture(t, mux).Actions {
+		if !slices.ContainsFunc(owner.parts, func(part portalComponent) bool { return part.id == served.ResourceID }) {
+			continue
+		}
+		// An executed method publishes, so each claim is made on a catalog of its own.
+		catalog := portalReadServedFixture(t, mux)
+		at := slices.IndexFunc(catalog.Actions, func(action catalogv1.Action) bool {
+			return action.ID == served.ID && action.ResourceID == served.ResourceID
+		})
+		action, digest := portalSurfaceActionDigest(t, catalog, catalog.Actions[at])
+		got[action.ResourceID] = action.Enabled
+		if want := map[bool]string{true: "", false: catalogv1.ReasonNativeTargetAmbiguous}[action.Enabled]; !action.Discoverable || action.Reason != want {
+			t.Errorf("the action on %s is %+v", action.ResourceID, action)
+		}
+		before := owner.revision
+		claim, err := json.Marshal(map[string]any{"operationName": "PortalActionInvokeV1", "variables": map[string]any{"claim": portalSurfaceClaim(catalog, action, digest, "claim:"+action.ResourceID)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := string(portalMuxPost(t, mux, "/graphql/portal/v1", string(claim)))
+		calls, refused := owner.revision-before, strings.Contains(body, catalogv1.ErrUnauthorized.Error())
+		if action.Enabled && (calls != 1 || strings.Contains(body, `"errors"`)) || !action.Enabled && (calls != 0 || !refused) {
+			t.Errorf("the action on %s, enabled=%t, made %d native calls: %s", action.ResourceID, action.Enabled, calls, body)
+		}
+	}
+	if !reflect.DeepEqual(got, enabled) {
+		t.Errorf("actions = %v, want %v", got, enabled)
+	}
+}
+
+// A contribution without a page names its resources by identifier. Its native
+// action follows the same rule.
+func TestPortalNativeActionOfAContributionWithoutAPageNeedsOneTarget(t *testing.T) {
+	const a, b = "resource:evse:a", "resource:evse:b"
+	for name, tc := range map[string]struct {
+		contexts []string
+		enabled  map[string]bool
+	}{
+		"two resources": {[]string{a, b}, map[string]bool{a: false, b: false}},
+		"one resource":  {[]string{a}, map[string]bool{a: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			components := &portalComponents{}
+			for i, id := range []string{a, b, "resource:evse:c"} {
+				components.parts = append(components.parts, portalComponent{id: id, kind: "resource.evse", field: driverEVSEPage(t).Fields[0], dimension: "evse.dimension.evse", reading: fmt.Sprint(16 + i)})
+			}
+			_, source, mux := portalScriptedCatalog(t, portalScriptedPage{"north", "", portalNativePage(t, []string{"resource:evse:c"}, "resource:evse:c"), components})
+			manifest := portalNativePage(t, nil, tc.contexts...)
+			manifest.ManifestID, manifest.Contributor.DriverID = "portal.direct", managedHostKind()
+			for i := range manifest.Views {
+				manifest.Views[i].Lens = ""
+			}
+			if err := source.contributions.PublishGeneration(contributionv1.DriverGeneration{DriverID: managedHostKind(), Generation: 1}, []contributionv1.Manifest{manifest}); err != nil {
+				t.Fatal(err)
+			}
+			portalRequireNativeTargets(t, mux, tc.enabled, components)
+		})
+	}
+}
+
+// A refrigerant circuit that loses its service or its capability has no row and
+// keeps its reading. The report of the zone on the same page leaves that reading
+// out, whichever way the page asks for the circuit.
+func TestPortalReportLeavesOutAnOmittedResourceOfItsPage(t *testing.T) {
+	const zone, circuit = "resource:zone:a", "resource:circuit:loop"
+	pack := registryPack("helianthus.pack.thermal")
+	field := func(id, group, fact, service, capability, unit string) contributionv1.Field {
+		out := driverEVSEPage(t).Fields[0]
+		out.ID, out.Group = id, group
+		for ref, name := range map[*contributionv1.DefinitionRef]string{&out.Ref: fact, &out.ServiceRef: service, &out.CapabilityRef: capability, &out.UnitRef: unit} {
+			*ref = contributionv1.DefinitionRef{Pack: pack, ID: name, Version: pack.Version}
+		}
+		return out
+	}
+	unavailable := func(part *portalComponent) { part.withheld = true }
+	silent := func(part *portalComponent) { part.field.ServiceRef = contributionv1.DefinitionRef{} }
+	for name, tc := range map[string]struct {
+		resourceContext string
+		change          func(*portalComponent)
+	}{
+		"a kind, unavailable":        {"resource.refrigerant_circuit", unavailable},
+		"a slot, unavailable":        {"refrigerant_circuit", unavailable},
+		"an identifier, unavailable": {circuit, unavailable},
+		"a kind, no service":         {"resource.refrigerant_circuit", silent},
+		"an identifier, no service":  {circuit, silent},
+	} {
+		t.Run(name, func(t *testing.T) {
+			page := driverEVSEPage(t)
+			page.ManifestID, page.Requires.Packs = "portal.zones", []contributionv1.PackRef{pack}
+			page.Views, page.Diagnostics = []contributionv1.View{}, []contributionv1.Diagnostic{}
+			page.Groups = []contributionv1.Group{page.Groups[0], page.Groups[0]}
+			page.Groups[0].ID, page.Groups[0].ResourceContext, page.Groups[0].Order = "zone", "resource.zone", 0
+			page.Groups[1].ID, page.Groups[1].ResourceContext, page.Groups[1].Order = "circuit", tc.resourceContext, 1
+			page.Fields = []contributionv1.Field{
+				field("zone.air", "zone", "thermal.measurement.air_temperature", "thermal.service.zone", "thermal.capability.read.zone", "unit.kelvin"),
+				field("circuit.high", "circuit", "thermal.measurement.refrigerant_high_side_pressure", "thermal.service.refrigerant_circuit", "thermal.capability.read.refrigerant_circuit", "unit.pascal"),
+			}
+			page.Fields[1].Order = 1
+			omitted := portalComponent{id: circuit, kind: "resource.refrigerant_circuit", field: page.Fields[1], dimension: "thermal.dimension.refrigerant_circuit", reading: "2400001"}
+			tc.change(&omitted)
+			_, _, mux := portalScriptedCatalog(t, portalScriptedPage{"north", "", page, &portalComponents{parts: []portalComponent{
+				{id: zone, kind: "resource.zone", field: page.Fields[0], dimension: "thermal.dimension.zone", reading: "294"}, omitted}}})
+			rows := portalReadServedFixture(t, mux).Resources
+			if !slices.Equal(portalRowIDs(rows), []string{zone}) {
+				t.Fatalf("rows = %q", portalRowIDs(rows))
+			}
+			snapshot, report := portalRowRecords(t, rows[0])
+			if !slices.ContainsFunc(snapshot.Facts, func(envelope semreg.FactEnvelope) bool { return portalKeyNames(envelope.Key, circuit) }) {
+				t.Fatal("the circuit has no reading in the snapshot")
+			}
+			own := 0
+			for _, disposition := range report.Dispositions {
+				for _, key := range disposition.SourceKeys {
+					if !portalKeyNames(key, zone) {
+						t.Errorf("%s accounts for %+v", disposition.ItemID, key)
+					}
+					own++
+				}
+				if slices.Contains(disposition.Resources, circuit) {
+					t.Errorf("%s cites the circuit", disposition.ItemID)
+				}
+			}
+			if own == 0 {
+				t.Error("the report does not account for the zone")
+			}
+		})
+	}
+}
+
 // Each part of a resource context that decides the binding.
 func TestPortalContextSelectsResources(t *testing.T) {
 	catalog, err := graph.Embedded()

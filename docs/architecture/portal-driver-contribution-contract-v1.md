@@ -318,11 +318,23 @@ The `source.revision` of a row is the identifier of the captured cut. A claim on
 action of the row repeats it, and the host refuses the claim as stale when another
 cut has replaced that one.
 
+The dispatch of a native action selects a method of the instance and gives it no
+argument. The method therefore cannot tell resources of one instance apart, and a
+kind, a slot or an identifier in the page does not reach it. If the groups with an
+action on a native member ask for several resources of the instance, the action stays
+visible on each row with `enabled` false and the reason `native_target_ambiguous`, and
+the host refuses a claim on it. A resource counts also when it has no row, for example
+because its capability is not available. The rows keep their readings. An action whose
+groups ask for one resource alone stays enabled, also when other instances have the
+same action or the page has other rows. A contribution without a page follows the same
+rule for the resources that it names on one asset.
+
 The report of a row is the one of the
 [typed current read](projection-report-lens.md). If the asset holds other
-resources of the same kind or resources that only another instance publishes, or
-the page has other rows on the asset, the report of each row leaves out the facts
-of those resources, and its lens is entered at the resource of the row if the lens
+resources of the same kind, resources that only another instance publishes, or
+other resources that the page asks for, the report of each row leaves out the facts
+of those resources, also of one that has no row because its service or its capability
+is not available, and its lens is entered at the resource of the row if the lens
 holds a fact there. A row without a reading keeps its service. Its report names the
 lens too, entered at the resource of the row through that service.
 A fact is of the row when its key names a resource that the qualified relations
@@ -367,7 +379,7 @@ row then stays without that value.
 The Portal shows a view without a lens of its own in the lens that the report of
 the row names. It leaves out the groups that name another resource, also when the
 row is bound through a group for its kind. When the asset holds several resources
-of the kind, or the page has other rows on the asset, it shows a fact beside a
+of the kind, or the page asks for other ones on the asset, it shows a fact beside a
 resource only if the fact is of that row. If the only others on the asset are
 resources that another instance publishes, it leaves out the facts of those and of
 what is connected to them alone, as the report of the row does. A dimension can
@@ -382,8 +394,8 @@ evaluation, only if its own records show that it is of the row:
 - Its key names the resource of the row, a component that is anchored to it, or a
   current resource that a qualified relation or the anchor connects to one of those
   directly. A resource of the same kind, one that has or had the service of a row of
-  the page, and one that only another instance publishes are other devices, in any
-  state.
+  the page, one that the page asks for, and one that only another instance publishes
+  are other devices, in any state.
 - The identity link of its binding names that resource or one that it is anchored to.
   The link also decides if a qualifier of the key has the identifier of another
   resource.
@@ -398,6 +410,12 @@ from the report of the row. It does so only for a reading that is qualified,
 promoted, valid and available itself and has no open conflict and no pending
 source. A fact that the report of the row does not cite keeps the shared outcome.
 
+The report of a row states the mapping of a fact and not its state. The overview and a
+lens view therefore show a value by one rule, also when the mapping is `exact`: the
+reading is qualified, promoted, valid and available, and it has no pending source and
+no open conflict. Only an explicit selection of one candidate settles an open conflict
+for the view. Otherwise the value is `withheld`, beside its conflicts and evidence.
+
 The catalog view sets no limit on the number of rows. It lists 64 of them at a
 time, and its paging controls reach every row.
 
@@ -411,9 +429,11 @@ applies to the shared read of the assets that are shown, and not to the catalog.
 
 The catalog does not state which groups the host bound to a row. The Portal leaves
 out a group whose first field has another service or capability than the row. It
-does not know the actions of a group, so it also leaves out a group without a
+does not know the actions of a group, so it also does not name a group without a
 field if another group of the row has one with the service and the capability of
-the row. There is one exception: if the resource is in no lens of those
+the row. If that group without a field has a view with the `session_controls` renderer
+and no shown view has it, the card lists the actions of the row once, without the
+group. There is one exception: if the resource is in no lens of those
 other groups, an action binds the row, and the overview shows the groups without a
 field. If several groups without a field can hold the action, one of them may not be
 bound to the row. The card then names none of them and shows none of their views or

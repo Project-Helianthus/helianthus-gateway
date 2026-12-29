@@ -79,6 +79,9 @@ func (c *Composer) Catalog() (Catalog, error) {
 					if a.OperationRef != nil {
 						action.OperationID = a.OperationRef.ID
 					}
+					if a.NativeMemberID != "" && slices.Contains(resource.SharedNativeMembers, a.NativeMemberID) {
+						action.Enabled, action.Reason = false, ReasonNativeTargetAmbiguous
+					}
 					out.Actions = append(out.Actions, action)
 				}
 			}
@@ -328,7 +331,7 @@ func (c *Composer) Invoke(claim Claims) (any, error) {
 			break
 		}
 	}
-	if action == nil {
+	if action == nil || !action.Enabled {
 		return nil, ErrUnauthorized
 	}
 	if !matchesDigest(catalog.Contributions, claim) {

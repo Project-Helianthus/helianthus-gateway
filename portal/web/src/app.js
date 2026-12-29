@@ -724,15 +724,21 @@ function resourceFactScope(resource, peers = []) {
 // The resources of the asset that other sources publish and the source of the
 // binding does not. The host leaves their facts out of the report of the row.
 function foreignResources(snapshot, binding) {
+  return publishedResources(snapshot, binding).foreign;
+}
+
+// own holds the resources that the source of the binding publishes, and foreign
+// those that only other sources publish.
+function publishedResources(snapshot, binding) {
   const sources = new Map(catalogRecords(snapshot?.bindings).map((row) => [row.binding_id, row.source_id]));
   const source = sources.get(binding), own = new Set(), foreign = new Set();
-  if (source === undefined) return foreign;
+  if (source === undefined) return { own, foreign };
   const published = (id, by) => (by === source ? own : foreign).add(id);
   for (const row of catalogRecords(snapshot?.resources)) if (row.origin?.source_id) published(row.resource_id, row.origin.source_id);
   for (const link of catalogRecords(snapshot?.identity_links)) {
     if (link.resource && link.state === "qualified" && sources.has(link.binding_id)) published(link.resource, sources.get(link.binding_id));
   }
-  return new Set([...foreign].filter((id) => !own.has(id)));
+  return { own, foreign: new Set([...foreign].filter((id) => !own.has(id))) };
 }
 
 // The shared read gives null for the absent members of a value, and a report
@@ -754,17 +760,42 @@ function rowFactDispositions(resource, key) {
     catalogRecords(entry.source_keys).some((source) => factKeyIdentity(source) === own));
 }
 
-function factWithheldByItself(fact) {
-  return catalogRecords(fact.conflicts).some((conflict) => conflict.state === "open") ||
+// An explicit selection names one candidate of a conflict.
+function factWithheldByItself(fact, selections = []) {
+  return (!selections.length && catalogRecords(fact.conflicts).some((conflict) => conflict.state === "open")) ||
     fact.candidates.some((candidate) => candidate.quality?.reasons?.includes("unknown_pending_normative_source"));
 }
 
-// The rows of the same page or service on the asset. The report of each of them
-// leaves out the facts of the others.
+// The resources of the asset that the page of the row asks for, as the host decides
+// it: by the identifier, or by a kind or a slot if the source of the row publishes
+// the resource or the service on it, in any state of the service and the capability.
+// A resource that has no row for its state is one of them. The slot is the last word
+// of the service, which a group without a field does not state.
+function askedResources(catalog, resource) {
+  const page = catalogContributionKey(resource), snapshot = resource.source.snapshot;
+  const descriptor = catalogRecords(catalog.descriptors).find((row) => catalogContributionKey(row) === page);
+  const resources = catalogRecords(snapshot?.resources), identifiers = new Set(resources.map((row) => row.resource_id));
+  const contexts = new Set(catalogRecords(descriptor?.groups).map((group) => group.resource_context));
+  const { own } = publishedResources(snapshot, resource.source.binding_id);
+  const sources = new Map(catalogRecords(snapshot?.bindings).map((row) => [row.binding_id, row.source_id]));
+  const source = sources.get(resource.source.binding_id), slots = new Map();
+  for (const row of catalogRecords(snapshot?.services)) {
+    if (!row.resource || source === undefined || sources.get(row.binding_id) !== source) continue;
+    slots.set(row.resource, [...(slots.get(row.resource) ?? []), String(row.definition?.id).split(".").at(-1)]);
+  }
+  const asks = (context) => contexts.has(context) && !identifiers.has(context);
+  return resources.filter((row) => contexts.has(row.resource_id) || (asks(row.kind) && (own.has(row.resource_id) || slots.has(row.resource_id))) ||
+    (slots.get(row.resource_id) ?? []).some(asks));
+}
+
+// The rows of the same page or service on the asset, and the current resources that
+// the page asks for and that have no row. The report of each row leaves out the facts
+// of the others.
 function resourcePeers(catalog, resource) {
   const page = catalogContributionKey(resource);
-  return catalog.resources.filter((row) => row.source.asset_id === resource.source.asset_id &&
-    (row.service_id === resource.service_id || catalogContributionKey(row) === page)).map(catalogResourceKey);
+  return [...catalog.resources.filter((row) => row.source.asset_id === resource.source.asset_id &&
+    (row.service_id === resource.service_id || catalogContributionKey(row) === page)).map(catalogResourceKey),
+  ...askedResources(catalog, resource).filter((row) => row.state === "current").map((row) => row.resource_id)];
 }
 
 // The resources that have or had a row of the same page or service on the asset. A
@@ -776,7 +807,7 @@ function pastResourcePeers(catalog, resource) {
   const services = new Set([resource.service_id]);
   if (Array.isArray(descriptor?.fields)) for (const group of catalogRecords(descriptor.groups)) for (const field of bindingFields(descriptor, group).slice(0, 1)) services.add(field.service_ref.id);
   const named = catalogRecords(resource.source.snapshot?.services).filter((row) => row.resource && services.has(row.definition?.id));
-  return [...resourcePeers(catalog, resource), ...named.map((row) => row.resource)];
+  return [...resourcePeers(catalog, resource), ...named.map((row) => row.resource), ...askedResources(catalog, resource).map((row) => row.resource_id)];
 }
 
 // A retained observation outlives its source, so the devices that are left do not
@@ -1894,8 +1925,9 @@ function resourceGroups(descriptor, resource) {
 // lensMembers holds the members of each lens that was read. A lens that has none
 // was not read or could not be read. It proves neither that the row is in it nor
 // that the row is outside it, unless the row itself decides its lenses.
-// The catalog does not state which group holds an action. unclear reports that
-// several groups without a field can, so that one of them may not be bound.
+// The catalog does not state which group holds an action. controls holds the groups
+// without a field that can hold one and that may not be bound: beside a group whose
+// first field binds, or when there are several of them.
 function admittedGroups(descriptor, resource, lensMembers) {
   const member = lensMemberKey(resource.source.asset_id, resource.resource_id);
   const { bound, rest } = resourceGroups(descriptor, resource);
@@ -1906,10 +1938,11 @@ function admittedGroups(descriptor, resource, lensMembers) {
   };
   const admitted = bound.filter(admits);
   const unread = (group) => groupLenses(descriptor, group).some((lens) => undecided.includes(lens) && !lensMembers.get(lens));
-  if (admitted.length || bound.some(unread)) return { groups: admitted, unclear: false };
   const possible = rest.filter((group) => admits(group) || unread(group));
-  if (possible.length > 1 && possible.every((group) => !bindingFields(descriptor, group).length)) return { groups: possible, unclear: true };
-  return { groups: rest.filter(admits), unclear: false };
+  if (admitted.length) return { groups: admitted, controls: possible };
+  if (bound.some(unread)) return { groups: [], controls: [] };
+  if (possible.length > 1 && possible.every((group) => !bindingFields(descriptor, group).length)) return { groups: [], controls: possible };
+  return { groups: rest.filter(admits), controls: [] };
 }
 
 function groupLenses(descriptor, group) {
@@ -2076,17 +2109,12 @@ function semanticContributionCards(catalog, assets, lensResult, shown = catalog.
     };
     if (asset.unavailable_reason) addRow(() => `unavailable: ${asset.unavailable_reason}`);
     else {
-      const { groups, unclear } = admittedGroups(descriptor, resource, lensMembers);
-      groups.sort(order);
-      const views = groups.flatMap((group) => descriptor.views.filter((view) => view.group === group.id).sort(order))
+      const { groups, controls } = admittedGroups(descriptor, resource, lensMembers);
+      const viewsOf = (rows) => rows.sort(order).flatMap((group) => descriptor.views.filter((view) => view.group === group.id).sort(order))
         // A view without a lens of its own is shown in the lens of the report.
         .filter((view) => !lensResult || (view.slot === "lens" && (view.lens || resource.source.projection.manifest?.lens) === lensResult.lens));
-      // The card names no group that may not be bound, and lists the actions of the
-      // row once.
-      if (unclear && views.some((view) => view.renderer === "session_controls")) {
-        for (const row of contributionRendererRows("session_controls", resource, catalog, asset, lensResult)) addRow(() => row);
-      }
-      for (const view of unclear ? [] : views) {
+      const views = viewsOf(groups);
+      for (const view of views) {
         if (!["summary", "field_table", "relationship_graph", "state_strip", "timeline", "evidence_table", "session_controls"].includes(view.renderer)) {
           addRow(() => "unsupported contribution view");
           continue;
@@ -2132,7 +2160,9 @@ function semanticContributionCards(catalog, assets, lensResult, shown = catalog.
               const own = rowFactDispositions(resource, fact.key);
               if (own.length) dispositions = own;
             }
-            const readable = usable && mapped();
+            // The report of a row states the mapping and not the state of the fact, so
+            // an exact mapping releases no fact that is withheld for a cause of its own.
+            const readable = usable && mapped() && !factWithheldByItself(fact, selections);
             addRow(() => `${prefix}: ${readable ? formatContributionValue(candidate?.value, field.quantity_kind) : "withheld"}; key=${key}; freshness=${evaluation?.freshness || "unknown"}; availability=${evaluation?.effective_availability || "unknown"}${evaluation?.freshness === "stale" ? "; historical" : ""}`);
             if (candidate) {
               addRow(() => `Quality: ${semanticKey(candidate.quality)}; candidate=${candidate.candidate_id}; revision=${candidate.revision}`);
@@ -2146,6 +2176,12 @@ function semanticContributionCards(catalog, assets, lensResult, shown = catalog.
           }
         }
         for (const diagnostic of [...descriptor.diagnostics].filter((row) => view.diagnostic_ids.includes(row.id)).sort(order)) addRow(() => `Diagnostic: ${diagnostic.label.default}; kind=${diagnostic.kind}; member=${diagnostic.member_id}`);
+      }
+      // The card names no group that may not be bound, and lists the actions of the
+      // row once.
+      const showsControls = (rows) => rows.some((view) => view.renderer === "session_controls");
+      if (!showsControls(views) && showsControls(viewsOf(controls))) {
+        for (const row of contributionRendererRows("session_controls", resource, catalog, asset, lensResult)) addRow(() => row);
       }
       if (scopedRetained(asset.snapshot, resourceRetainedScope(resource, pastResourcePeers(catalog, resource))).record.retained_observations.length) addRow(() => "Retained observations are historical; inspect the native evidence and catalog details.");
     }

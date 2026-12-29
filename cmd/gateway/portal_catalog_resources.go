@@ -103,6 +103,7 @@ func readGatewayPortalInput(ctx context.Context, host driver.SemanticInput, list
 	for _, row := range out.resources {
 		held[row.ID] = true
 	}
+	targets := portalNamedTargets(accepted, entries, paged)
 	for _, entry := range entries {
 		descriptor, ok := gatewayDescriptorForResource(accepted, entry, paged)
 		if !ok || !gatewayPortalResourceInLens(descriptor.Manifest, entry.ResourceID, entry.AssetID, cut.members) {
@@ -116,6 +117,7 @@ func readGatewayPortalInput(ctx context.Context, host driver.SemanticInput, list
 			out.drop(descriptor.Manifest, entry.AssetID, row.ID, portalDropResourceHeld)
 			continue
 		}
+		row.SharedNativeMembers = targets[portalTargetOwner{descriptor.Key.DriverID, entry.AssetID}].shared(entry.ResourceID)
 		out.resources = append(out.resources, row)
 	}
 	// A cancelled lens read leaves a report without a lens, so the rows of a
@@ -179,13 +181,20 @@ func (c *gatewayPortalCut) pageRows(ctx context.Context, panel driverPanel, asse
 		row   catalogv1.Resource
 	}
 	var bound []boundResource
-	named := map[semreg.ResourceID]bool{}
+	// named and targets are complete before a row is refused: a resource without a
+	// row still has its readings, and a native method of the instance still acts on
+	// it.
+	named, targets := map[semreg.ResourceID]bool{}, portalNativeTargets{}
 	// offered holds the contexts of the page that have a resource with their
 	// service.
 	offered := map[string]bool{}
 	for _, entry := range c.entries {
 		if entry.AssetID != asset {
 			continue
+		}
+		for _, group := range c.askingGroups(panel, snapshot, entry) {
+			named[entry.ResourceID] = true
+			targets.add(page, group, entry.ResourceID)
 		}
 		row, contexts, reason := c.pageRow(panel, snapshot, entry)
 		if len(contexts) == 0 {
@@ -204,7 +213,7 @@ func (c *gatewayPortalCut) pageRows(ctx context.Context, panel driverPanel, asse
 			out.drop(page, asset, string(entry.ResourceID), reason)
 			continue
 		}
-		bound, named[entry.ResourceID] = append(bound, boundResource{entry, row}), true
+		bound = append(bound, boundResource{entry, row})
 	}
 	var rows []portalPanelRow
 	for _, resource := range bound {
@@ -213,7 +222,7 @@ func (c *gatewayPortalCut) pageRows(ctx context.Context, panel driverPanel, asse
 			out.drop(page, asset, string(resource.entry.ResourceID), reason)
 			continue
 		}
-		resource.row.Source = source
+		resource.row.Source, resource.row.SharedNativeMembers = source, targets.shared(resource.entry.ResourceID)
 		rows = append(rows, portalPanelRow{panel: panel, resource: resource.row})
 	}
 	// A page can name several resources, such as the packs of one instance. Each
@@ -240,13 +249,8 @@ func (c *gatewayPortalCut) pageRow(panel driverPanel, snapshot semreg.Snapshot, 
 		if !ok || !portalContextSelects(c.catalog, snapshot, group.ResourceContext, groupService, entry) {
 			continue
 		}
-		// An asset can hold the same service on other resources and from other
-		// instances. Only those of this instance on this resource are the page's.
 		scoped := snapshot
-		scoped.Services = slices.DeleteFunc(slices.Clone(snapshot.Services), func(candidate semreg.ServiceInstance) bool {
-			return candidate.Resource == nil || *candidate.Resource != entry.ResourceID || candidate.Definition != semanticRef(groupService) ||
-				panel.instance.epoch != "" && candidate.SourceEpochID != panel.instance.epoch
-		})
+		scoped.Services = instanceServices(snapshot, panel.instance.epoch, entry.ResourceID, groupService)
 		if len(scoped.Services) == 0 {
 			continue
 		}
@@ -278,6 +282,96 @@ func (c *gatewayPortalCut) pageRow(panel driverPanel, snapshot semreg.Snapshot, 
 		reason = ""
 	}
 	return row, offered, reason
+}
+
+// instanceServices are the services of the definition that the instance with the
+// source epoch publishes on the resource. An asset can hold the same service on
+// other resources and from other instances.
+func instanceServices(snapshot semreg.Snapshot, epoch semreg.SourceEpochID, resource semreg.ResourceID, service contributionv1.DefinitionRef) []semreg.ServiceInstance {
+	return slices.DeleteFunc(slices.Clone(snapshot.Services), func(candidate semreg.ServiceInstance) bool {
+		return candidate.Resource == nil || *candidate.Resource != resource || candidate.Definition != semanticRef(service) ||
+			epoch != "" && candidate.SourceEpochID != epoch
+	})
+}
+
+// askingGroups are the groups of a page that ask for the resource: by its
+// identifier, or by a kind or a slot if the instance publishes the resource or the
+// service on it, in any state of the service and the capability. A resource that has
+// no row for its state is still one of the page.
+func (c *gatewayPortalCut) askingGroups(panel driverPanel, snapshot semreg.Snapshot, entry graph.ResourceEntry) []string {
+	var asking []string
+	for _, group := range panel.descriptor.Groups {
+		service, _, ok := portalGroupRefs(panel.descriptor, group.ID)
+		if !ok || !portalContextSelects(c.catalog, snapshot, group.ResourceContext, service, entry) {
+			continue
+		}
+		if group.ResourceContext == string(entry.ResourceID) || len(instanceServices(snapshot, panel.instance.epoch, entry.ResourceID, service)) != 0 ||
+			group.ResourceContext == string(entry.Kind) && instanceIdentifies(snapshot, panel.instance.epoch, entry.ResourceID) {
+			asking = append(asking, group.ID)
+		}
+	}
+	return asking
+}
+
+// portalNativeTargets holds, for each native member that the actions of one owner
+// call, the resources that the groups of those actions ask for. The dispatch of a
+// native action selects a method of the instance and gives it no argument, so the
+// method cannot tell several resources apart.
+type portalNativeTargets map[string]map[semreg.ResourceID]bool
+
+func (t portalNativeTargets) add(page contributionv1.Manifest, group string, resource semreg.ResourceID) {
+	for _, action := range page.Actions {
+		if action.Group != group || action.NativeMemberID == "" {
+			continue
+		}
+		if t[action.NativeMemberID] == nil {
+			t[action.NativeMemberID] = map[semreg.ResourceID]bool{}
+		}
+		t[action.NativeMemberID][resource] = true
+	}
+}
+
+// shared lists the native members that act on the resource and on another one.
+func (t portalNativeTargets) shared(resource semreg.ResourceID) []string {
+	var members []string
+	for member, resources := range t {
+		if resources[resource] && len(resources) > 1 {
+			members = append(members, member)
+		}
+	}
+	slices.Sort(members)
+	return members
+}
+
+// portalTargetOwner is what the dispatch knows of an action whose contributor has
+// no page: the driver kind and the asset.
+type portalTargetOwner struct {
+	driver string
+	asset  semreg.AssetID
+}
+
+// portalNamedTargets are the native targets of the contributions that are not a
+// page in paged. They name their resources by identifier.
+func portalNamedTargets(accepted []contributionv1.AcceptedDescriptor, entries []graph.ResourceEntry, paged map[contributionv1.DescriptorKey]bool) map[portalTargetOwner]portalNativeTargets {
+	out := map[portalTargetOwner]portalNativeTargets{}
+	for _, descriptor := range accepted {
+		if paged[descriptor.Key] || len(descriptor.Manifest.Actions) == 0 {
+			continue
+		}
+		for _, entry := range entries {
+			owner := portalTargetOwner{descriptor.Key.DriverID, entry.AssetID}
+			for _, group := range descriptor.Manifest.Groups {
+				if group.ResourceContext != string(entry.ResourceID) {
+					continue
+				}
+				if out[owner] == nil {
+					out[owner] = portalNativeTargets{}
+				}
+				out[owner].add(descriptor.Manifest, group.ID, entry.ResourceID)
+			}
+		}
+	}
+	return out
 }
 
 // pageAsksKind reports that a group of the page asks for the resource kind of
@@ -371,10 +465,10 @@ func (c *gatewayPortalCut) pageSource(ctx context.Context, pack contributionv1.P
 
 // rowReport is the target report of one row, with a lens read from the cut of
 // the row. It is the report of a typed current read, unless the asset holds
-// other resources of the same kind, other rows of the page, which named holds, or
-// resources that only another instance publishes. Then it leaves out the facts of
-// those and of what is connected to them alone, and the lens is entered at the
-// resource of the row if it holds a fact there. If the lens holds no fact that the
+// other resources of the same kind, other resources that the page asks for, which
+// named holds, or resources that only another instance publishes. Then it leaves
+// out the facts of those and of what is connected to them alone, and the lens is
+// entered at the resource of the row if it holds a fact there. If the lens holds no fact that the
 // report accounts for, the service that the row has on its resource enters it.
 // binding is the one of the row.
 func (c *gatewayPortalCut) rowReport(ctx context.Context, pack contributionv1.PackRef, entry graph.ResourceEntry, named map[semreg.ResourceID]bool, snapshot semreg.Snapshot, binding semreg.NativeBindingID) (projection.ProjectionReport, error) {
