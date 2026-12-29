@@ -348,10 +348,13 @@ func (f *batteryLinkRun) assertObservation(t *testing.T, asset semanticview.Asse
 	if len(snapshot.Resources) != 1 || string(snapshot.Resources[0].ResourceID) != pack || snapshot.Resources[0].Kind != "resource.battery_pack" {
 		t.Fatalf("unexpected resource for %s: %+v", asset.AssetID, snapshot.Resources)
 	}
-	want := map[semreg.DefinitionID]semreg.Quantity{
-		"storage.capacity.full_charge": {Number: semreg.Decimal{Coefficient: "98"}, Unit: "unit.ampere_hour"},
-		"storage.capacity.remaining":   {Number: semreg.Decimal{Coefficient: remaining, Exponent10: -1}, Unit: "unit.ampere_hour"},
-		"storage.state.cycle_count":    {Number: semreg.Decimal{Coefficient: cycles, Exponent10: -1}, Unit: "unit.one"},
+	want := map[semreg.DefinitionID]struct {
+		quantity  semreg.Quantity
+		promotion semreg.Promotion
+	}{
+		"storage.capacity.full_charge": {semreg.Quantity{Number: semreg.Decimal{Coefficient: "98"}, Unit: "unit.ampere_hour"}, semreg.PromotionUnpromoted},
+		"storage.capacity.remaining":   {semreg.Quantity{Number: semreg.Decimal{Coefficient: remaining, Exponent10: -1}, Unit: "unit.ampere_hour"}, semreg.PromotionUnpromoted},
+		"storage.state.cycle_count":    {semreg.Quantity{Number: semreg.Decimal{Coefficient: cycles, Exponent10: -1}, Unit: "unit.one"}, semreg.PromotionPromoted},
 	}
 	for _, envelope := range snapshot.Facts {
 		expected, ok := want[envelope.Key.FactID]
@@ -361,9 +364,9 @@ func (f *batteryLinkRun) assertObservation(t *testing.T, asset semanticview.Asse
 			t.Fatalf("unexpected or duplicated LINK fact at %s: %+v", pack, envelope)
 		}
 		fact := envelope.Candidates[0]
-		if fact.Value == nil || fact.Value.Quantity == nil || *fact.Value.Quantity != expected ||
+		if fact.Value == nil || fact.Value.Quantity == nil || *fact.Value.Quantity != expected.quantity ||
 			fact.Quality.Validity != semreg.ValidityGood || fact.Quality.Availability != semreg.AvailabilityAvailable ||
-			fact.Quality.Qualification != semreg.QualificationCandidate || fact.Quality.Promotion != semreg.PromotionUnpromoted ||
+			fact.Quality.Qualification != semreg.QualificationQualified || fact.Quality.Promotion != expected.promotion ||
 			fact.Origin.Kind != semreg.OriginNativeObservation || fact.Origin.SourceID == nil || *fact.Origin.SourceID != expectedSource ||
 			fact.SourceEpochID == nil || *fact.SourceEpochID != source.SourceEpochID ||
 			fact.DriverGeneration == nil || string(*fact.DriverGeneration) != strconv.FormatUint(generation, 10) ||
