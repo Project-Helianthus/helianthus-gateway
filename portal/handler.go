@@ -1905,13 +1905,14 @@ const deviceListMember = "query.devices"
 // alone, so a driver member never supplies them.
 var graphOnlyValues = []string{"outdoor_temperature", "flow_temperature"}
 
-// withheldName reports a member name that the Portal does not take from a
-// driver: a graph-only value, or the private hardware address of a device,
-// which must not reach a snapshot or an issue report. A peer's key identifier
-// is withheld for the same reason.
+// withheldName reports graph-only readings and private fields to omit from
+// Portal investigation data.
 func withheldName(name string) bool {
-	return slices.Contains(graphOnlyValues, name) || peerKeyName(name) ||
-		strings.EqualFold(strings.ReplaceAll(name, "_", ""), "macaddress")
+	switch strings.ToLower(strings.ReplaceAll(name, "_", "")) {
+	case "macaddress", "installername", "installerphonenumber", "installeraccesscode":
+		return true
+	}
+	return slices.Contains(graphOnlyValues, name) || peerKeyName(name)
 }
 
 // peerKeyName reports a name under which a driver gives the subject key

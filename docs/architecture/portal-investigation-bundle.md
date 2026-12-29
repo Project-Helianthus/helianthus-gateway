@@ -47,6 +47,8 @@ keyed by resource or asset, fact name and dimensions, and candidate. The
 member name. Unreadable members carry `read_status` and omitted assets are
 listed under `semantic.not_included`. Outdoor and flow temperatures come from
 graph facts. Driver documents can include adapter telemetry and configuration.
+The Portal omits installer names, phone numbers, and access codes from both
+native documents and individual attributes before search or snapshot capture.
 The `timeline` and `provenance` objects each contain `count` and `items` when
 the timeline buffer exists. The nested copies need the same public selection
 review.

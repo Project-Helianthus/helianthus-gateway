@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -245,6 +246,80 @@ func TestIssueReportWithholdsPeerKeys(t *testing.T) {
 		if !strings.Contains(body, "connected") || !strings.Contains(body, "one/withheld/1") || strings.Contains(body, "private-") {
 			t.Errorf("body = %s", body)
 		}
+	}
+}
+
+func TestInvestigationToolsWithholdInstallerFields(t *testing.T) {
+	const firstCode = 810011234567
+	fixture := func(tag string, code int64, pressure float64) Installation {
+		return Installation{Members: []DriverMember{
+			{Driver: "fixturea", Instance: "one", Name: "query.system", Value: map[string]any{
+				"config": map[string]any{
+					"installer_name": "document-name-" + tag, "installer_phone_number": "document-phone-" + tag,
+					"installer_access_code": float64(code),
+				},
+				"state": map[string]any{"water_pressure": pressure},
+			}},
+			{Driver: "fixturea", Instance: "one", Name: "query.boiler_circuit", Value: map[string]any{
+				"config": map[string]any{"installer_phone_number": "boiler-phone-" + tag, "pump_mode": "auto"},
+			}},
+			{Driver: "fixturea", Instance: "one", Name: "system_config.installer_name", Value: "attribute-name-" + tag},
+			{Driver: "fixturea", Instance: "one", Name: "system_config.installer_phone_number", Value: "attribute-phone-" + tag},
+			{Driver: "fixturea", Instance: "one", Name: "system_config.installer_access_code", Value: float64(code + 1)},
+			{Driver: "fixturea", Instance: "one", Name: "system_state.water_pressure", Value: pressure},
+		}}
+	}
+	installation := fixture("first", firstCode, 1.25)
+	h := NewHandler(Options{ReadInstallation: func(context.Context) (Installation, error) { return installation, nil }})
+	withheld := []string{"installer_name", "installer_phone_number", "installer_access_code"}
+	for i, tag := range []string{"first", "second"} {
+		for _, prefix := range []string{"document-name-", "document-phone-", "boiler-phone-", "attribute-name-", "attribute-phone-"} {
+			withheld = append(withheld, prefix+tag)
+		}
+		code := firstCode + 2*int64(i)
+		withheld = append(withheld, strconv.FormatInt(code, 10), strconv.FormatInt(code+1, 10))
+	}
+	assertEvidence := func(surface, text string, allowed ...string) {
+		t.Helper()
+		for _, term := range withheld {
+			if strings.Contains(text, term) {
+				t.Errorf("%s exposes synthetic installer field or value %q", surface, term)
+			}
+		}
+		for _, term := range allowed {
+			if !strings.Contains(text, term) {
+				t.Errorf("%s lacks allowed reading %q", surface, term)
+			}
+		}
+	}
+	first := portalJSON[json.RawMessage](t, h, "/api/v1/snapshots/capture?label=first")
+	assertEvidence("first snapshot", string(first), `"water_pressure":1.25`, `"system_state.water_pressure":1.25`, `"pump_mode":"auto"`)
+	installation = fixture("second", firstCode+2, 1.75)
+	second := portalJSON[json.RawMessage](t, h, "/api/v1/snapshots/capture?label=second")
+	assertEvidence("second snapshot", string(second), `"water_pressure":1.75`, `"system_state.water_pressure":1.75`, `"pump_mode":"auto"`)
+	diff := portalJSON[json.RawMessage](t, h, "/api/v1/snapshots/diff?limit=1000")
+	assertEvidence("comparison", string(diff), "query.system", "state.water_pressure", "system_state.water_pressure", "1.25", "1.75")
+
+	for _, query := range withheld {
+		found := portalJSON[struct{ Items []SearchResult }](t, h, "/api/v1/search?q="+query)
+		if len(found.Items) != 0 {
+			t.Errorf("search %q found %d installer results", query, len(found.Items))
+		}
+	}
+	allowed := portalJSON[struct{ Items []SearchResult }](t, h, "/api/v1/search?q=water_pressure")
+	for _, id := range []string{"fixturea/one/query.system.state", "fixturea/one/system_state.water_pressure"} {
+		if !slices.ContainsFunc(allowed.Items, func(item SearchResult) bool { return item.ID == id }) {
+			t.Errorf("search lacks allowed result %q", id)
+		}
+	}
+
+	for _, route := range []string{"draft", "export"} {
+		report := portalJSON[struct {
+			Evidence json.RawMessage
+			Markdown string
+		}](t, h, "/api/v1/issues/"+route)
+		assertEvidence(route+" evidence", string(report.Evidence), `"water_pressure":1.25`, `"system_state.water_pressure":1.75`, `"pump_mode":"auto"`)
+		assertEvidence(route+" Markdown", report.Markdown, `"water_pressure": 1.25`, `"system_state.water_pressure": 1.75`, `"pump_mode": "auto"`)
 	}
 }
 
