@@ -104,8 +104,7 @@ func startHTTPServer(
 			portalConfig = openGatewayPortalConfigRuntime(cfg)
 		}
 		portalOptions, err = newGatewayHTTPPortalOptions(gatewayHTTPPortalSurface{
-			cfg: cfg, builder: builder, mcpServer: mcpServer, semanticProvider: semanticProvider,
-			peerStatus: peerStatus, ebusProxyReadiness: ebusProxyReadiness,
+			cfg: cfg, peerStatus: peerStatus, ebusProxyReadiness: ebusProxyReadiness,
 			busObservability: busObservability, buildInfo: buildInfo, runtimeControl: runtimeControl, portalConfig: portalConfig,
 			semanticPV: portalPVClient, semanticStorage: portalStorageClient, storageAvailable: storageAvailable,
 		})

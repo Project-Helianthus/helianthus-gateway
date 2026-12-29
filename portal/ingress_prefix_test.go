@@ -74,7 +74,7 @@ func TestIngressPrefixBuildsEveryServedURL(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			handler := NewHandler(Options{
 				ExternalPrefix: tc.prefix, BasePath: tc.mount,
-				ListRegistry: func() []RegistryDevice { return nil },
+				ReadInstallation: readFixture(Installation{}),
 			})
 			mountDir := strings.TrimSuffix(tc.mount, "/")
 			served := http.Handler(handler)
@@ -148,7 +148,7 @@ func TestIngressPrefixBuildsEveryServedURL(t *testing.T) {
 // Mutations caught: no validation (open or ambiguous URLs written back),
 // repeated values joined or first-wins, and the value echoed in the error.
 func TestIngressPrefixRejectsMalformedHeader(t *testing.T) {
-	handler := NewHandler(Options{BasePath: "/portal/", ListRegistry: func() []RegistryDevice { return nil }})
+	handler := NewHandler(Options{BasePath: "/portal/", ReadInstallation: readFixture(Installation{})})
 	served := http.StripPrefix("/portal", handler)
 	invalid := [][]string{
 		{""}, {"relative"}, {"/"}, {fixtureIngressPrefix + "/"}, {"//outside.invalid"},
@@ -184,7 +184,7 @@ func TestIngressPrefixRejectsMalformedHeader(t *testing.T) {
 // stripping input. Mutation caught: the handler strips the header value from
 // the request path or treats it as a mount.
 func TestIngressPrefixNeverSelectsRoutes(t *testing.T) {
-	handler := NewHandler(Options{BasePath: "/portal/", ListRegistry: func() []RegistryDevice { return nil }})
+	handler := NewHandler(Options{BasePath: "/portal/", ReadInstallation: readFixture(Installation{})})
 	for _, target := range []string{fixtureIngressPrefix + "/portal/api/v1/health", fixtureIngressPrefix + "/portal/"} {
 		if w := ingressRequest(handler, target, fixtureIngressPrefix); w.Code != http.StatusNotFound || w.Header().Get("Location") != "" {
 			t.Fatalf("unstripped %s routed by header: status=%d", target, w.Code)

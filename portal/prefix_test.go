@@ -41,7 +41,7 @@ func TestM24Routes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := tc.prefix + tc.mount
-			h := NewHandler(Options{ExternalPrefix: tc.prefix, BasePath: tc.mount, ListRegistry: func() []RegistryDevice { return nil }})
+			h := NewHandler(Options{ExternalPrefix: tc.prefix, BasePath: tc.mount, ReadInstallation: readFixture(Installation{})})
 			for _, entry := range []string{base, base + "index.html"} {
 				w := m24Request(h, entry)
 				if w.Code != http.StatusOK {
