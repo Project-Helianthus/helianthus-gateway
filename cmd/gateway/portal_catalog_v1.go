@@ -45,7 +45,11 @@ func newPortalCatalogV1Handler(source catalogv1.SourceCapture) http.Handler {
 	}
 	contributions := owner.PortalCatalogContributions()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		composer, err := contributions.composer(source)
+		requested := source
+		if concrete, ok := source.(*gatewayPortalCatalogSource); ok {
+			requested = gatewayPortalRequestSource{source: concrete, ctx: r.Context()}
+		}
+		composer, err := contributions.composer(requested)
 		if err != nil {
 			http.Error(w, "portal descriptor registry unavailable", http.StatusServiceUnavailable)
 			return
@@ -334,6 +338,10 @@ func (s *gatewayPortalCatalogSource) servedCapture(ctx context.Context) (catalog
 	return read(ctx)
 }
 
+// gatewayServedPortalCapture reads the resource identities, the values and the
+// lens members of the rows from one retained cut. A publication that follows
+// the capture is served by the next read. When SemReg no longer retains the
+// cut, there are no rows.
 func gatewayServedPortalCapture(ctx context.Context, graphTree *tree.Tree, contributions *gatewayPortalCatalogContributions, now func() time.Time) (catalogv1.Capture, error) {
 	if graphTree == nil || contributions == nil {
 		return catalogv1.Capture{}, nil
@@ -344,12 +352,15 @@ func gatewayServedPortalCapture(ctx context.Context, graphTree *tree.Tree, contr
 		return catalogv1.Capture{}, err
 	}
 	at := now()
-	entries, err := gatewayListPortalCut(ctx, graphTree.ListResources, string(cut.Ref.CutID))
+	entries, err := gatewayListCapturedPortalCut(ctx, graphTree.ListResources, cut.Ref.CutID)
 	if err != nil {
 		return catalogv1.Capture{}, err
 	}
 	accepted := contributions.snapshot().Accepted
 	members := gatewayPortalLensMembers(ctx, input, cut.Ref, accepted, contributions.index.catalog.Lenses())
+	if err := ctx.Err(); err != nil {
+		return catalogv1.Capture{}, err
+	}
 	out := catalogv1.Capture{LensMembers: members}
 	snapshots := make(map[semreg.AssetID]semreg.Snapshot, len(cut.Snapshots))
 	for _, snapshot := range cut.Snapshots {
@@ -563,37 +574,63 @@ var errGatewaySemanticActionUnavailable = errors.New("portal semantic action una
 var gatewayNativeDispatchBarrier func()
 
 // gatewayNativeCallMemory remembers one native execution of a claim. The
-// idempotency key selects that execution. It is not the procedure argument.
+// idempotency key selects that execution. It is not the procedure argument. A
+// claim refused before its native call has no execution to remember.
 type gatewayNativeCallMemory struct {
 	mu    sync.Mutex
 	calls map[string]*gatewayNativeCall
 }
 
 type gatewayNativeCall struct {
-	wait chan struct{}
-	body json.RawMessage
-	err  error
+	wait       chan struct{}
+	dispatched bool
+	body       json.RawMessage
+	err        error
 }
 
-func (m *gatewayNativeCallMemory) once(key string, fn func() (json.RawMessage, error)) (json.RawMessage, error) {
+// once runs fn unless the key already has an execution. fn calls dispatch before
+// it returns, unless the native method certainly did not run. Without it the key
+// is free after fn, and a claim that waited on the refused one runs its own fn.
+// The key is held while fn runs. The execution that a claim finds can belong to
+// a renewed claim on a newer cut, so current checks the claim after each such
+// lookup, and again after the wait, before it takes the result. The claim that
+// ran fn gets its outcome without that check.
+func (m *gatewayNativeCallMemory) once(key string, current func() error, fn func(dispatch func()) (json.RawMessage, error)) (json.RawMessage, error) {
 	if m == nil {
-		return fn()
+		return fn(func() {})
 	}
-	m.mu.Lock()
-	if m.calls == nil {
-		m.calls = map[string]*gatewayNativeCall{}
-	}
-	if call, ok := m.calls[key]; ok {
+	for {
+		m.mu.Lock()
+		if m.calls == nil {
+			m.calls = map[string]*gatewayNativeCall{}
+		}
+		if call, ok := m.calls[key]; ok {
+			m.mu.Unlock()
+			if err := current(); err != nil {
+				return nil, err
+			}
+			<-call.wait
+			if !call.dispatched {
+				continue
+			}
+			// A publication can arrive during the wait.
+			if err := current(); err != nil {
+				return nil, err
+			}
+			return append(json.RawMessage(nil), call.body...), call.err
+		}
+		call := &gatewayNativeCall{wait: make(chan struct{})}
+		m.calls[key] = call
 		m.mu.Unlock()
-		<-call.wait
+		call.body, call.err = fn(func() { call.dispatched = true })
+		if !call.dispatched {
+			m.mu.Lock()
+			delete(m.calls, key)
+			m.mu.Unlock()
+		}
+		close(call.wait)
 		return append(json.RawMessage(nil), call.body...), call.err
 	}
-	call := &gatewayNativeCall{wait: make(chan struct{})}
-	m.calls[key] = call
-	m.mu.Unlock()
-	call.body, call.err = fn()
-	close(call.wait)
-	return append(json.RawMessage(nil), call.body...), call.err
 }
 
 func gatewayNativeClaimKey(claim catalogv1.Claims) string {
@@ -648,9 +685,18 @@ func (a gatewayHostActionAdmission) Invoke(action catalogv1.Action, claim catalo
 	if a.tree == nil {
 		return nil, fmt.Errorf("portal action %s has no host tree", action.ID)
 	}
-	return a.calls.once(gatewayNativeClaimKey(claim), func() (json.RawMessage, error) {
-		ctx, cancel := context.WithDeadline(context.Background(), claim.Deadline)
-		defer cancel()
+	ctx, cancel := context.WithDeadline(context.Background(), claim.Deadline)
+	defer cancel()
+	current := func() error {
+		_, err := gatewayListClaimedPortalCut(ctx, a.tree.ListResources, claim.Revision)
+		return err
+	}
+	// A remembered result is no authority for a superseded cut, so the claim
+	// meets the newest cut before the call memory can answer.
+	if err := current(); err != nil {
+		return nil, err
+	}
+	return a.calls.once(gatewayNativeClaimKey(claim), current, func(dispatch func()) (json.RawMessage, error) {
 		cut, err := a.tree.Capture(ctx, tree.CutOptions{})
 		if err != nil {
 			return nil, err
@@ -683,6 +729,11 @@ func (a gatewayHostActionAdmission) Invoke(action catalogv1.Action, claim catalo
 		if err != nil {
 			return nil, err
 		}
+		// The dispatch cut is frozen and does not show a publication that
+		// followed it, so the claim meets the newest cut again before the call.
+		if err := current(); err != nil {
+			return nil, err
+		}
 		// Admit against the same publication after preparation. The registry lock
 		// orders this check with withdrawal and is released before driver code.
 		if current, live := a.contributions.actionOwner(claim); !live || current != owner {
@@ -691,7 +742,23 @@ func (a gatewayHostActionAdmission) Invoke(action catalogv1.Action, claim catalo
 		if !time.Now().Before(claim.Deadline) {
 			return nil, context.DeadlineExceeded
 		}
-		receipt, err := a.tree.Call(ctx, prepared, tree.CallOptions{})
+		// A publication can still follow that comparison. SemReg admits the call
+		// only while the claimed cut is the committed one, and otherwise refuses it
+		// before the native method. The claimed cut is a capture of every asset.
+		receipt, err := a.tree.Call(ctx, prepared, tree.CallOptions{ExpectedCut: &tree.CutCondition{
+			CutID: semreg.Digest(claim.Revision), Scope: driver.Filter{},
+		}})
+		if errors.Is(err, tree.ErrCutCondition) {
+			return nil, catalogv1.ErrStale
+		}
+		// SemReg answers unavailable only when it refuses a withdrawn or replaced
+		// registration, and with the context's error only when the claim expired
+		// before the admission. Both precede the native method. An error of the
+		// method itself is in the outcome. After any other answer the method may
+		// have run.
+		if !errors.Is(err, tree.ErrUnavailable) && !errors.Is(err, context.DeadlineExceeded) {
+			dispatch()
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -717,7 +784,7 @@ func gatewayNativeActionMethod(ctx context.Context, graphTree *tree.Tree, assets
 	if graphTree.Registry == nil || action.ResourceID == "" {
 		return "", ref, fmt.Errorf("native action %s is not registered", local)
 	}
-	entries, err := gatewayListPortalCut(ctx, cut.ListResources, claim.Revision)
+	entries, err := gatewayListClaimedPortalCut(ctx, cut.ListResources, claim.Revision)
 	if err != nil {
 		return "", ref, err
 	}
@@ -779,7 +846,39 @@ func gatewayNativeActionMethod(ctx context.Context, graphTree *tree.Tree, assets
 	return "", ref, fmt.Errorf("native action %s matches more than one node", local)
 }
 
-// gatewayListPortalCut reads the resource pages of the same semantic cut.
+// gatewayListCapturedPortalCut lists the captured cut itself. An unpinned
+// listing answers from the newest cut, which a publication can replace after
+// the capture or between two pages.
+func gatewayListCapturedPortalCut(ctx context.Context, list func(context.Context, graph.ListRequest) (tree.ListResult, error), captured semreg.Digest) ([]graph.ResourceEntry, error) {
+	pinned := func(ctx context.Context, request graph.ListRequest) (tree.ListResult, error) {
+		request.CutID = &captured
+		return list(ctx, request)
+	}
+	entries, err := gatewayListPortalCut(ctx, pinned, string(captured))
+	if err == nil {
+		// SemReg can still return the last page after a cancellation.
+		err = ctx.Err()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
+// gatewayListClaimedPortalCut lists the cut that an action claims. It does not
+// pin the claim: SemReg can still retain a superseded cut, and an action whose
+// claim names one is stale. SemReg refuses the token of the next page, or a cut
+// it dropped, with a revision conflict, which is the same stale claim.
+func gatewayListClaimedPortalCut(ctx context.Context, list func(context.Context, graph.ListRequest) (tree.ListResult, error), claimed string) ([]graph.ResourceEntry, error) {
+	entries, err := gatewayListPortalCut(ctx, list, claimed)
+	if semreg.ErrorIdentifier(err) == semreg.RevisionConflict {
+		return nil, catalogv1.ErrStale
+	}
+	return entries, err
+}
+
+// gatewayListPortalCut reads every resource page and refuses a page of another
+// cut than the claimed one.
 func gatewayListPortalCut(ctx context.Context, list func(context.Context, graph.ListRequest) (tree.ListResult, error), claimed string) ([]graph.ResourceEntry, error) {
 	request := graph.ListRequest{PageSize: graph.MaxPageSize}
 	seen := map[string]bool{}
@@ -814,6 +913,22 @@ func gatewayInstanceAsset(kind driver.DriverKind, instance driver.InstanceKey) s
 // Capture evaluates each row after its cut. The composer's instant precedes the
 // cut, so a publication between the two would be later than it.
 func (s *gatewayPortalCatalogSource) Capture(time.Time) (catalogv1.Capture, error) {
+	return s.captureFor(context.Background())
+}
+
+// gatewayPortalRequestSource is the catalog source of one HTTP request. The
+// composer gives a source no context, so the request brings its own.
+type gatewayPortalRequestSource struct {
+	source *gatewayPortalCatalogSource
+	ctx    context.Context
+}
+
+func (r gatewayPortalRequestSource) Capture(time.Time) (catalogv1.Capture, error) {
+	return r.source.captureFor(r.ctx)
+}
+
+// captureFor is Capture with the served cut read under ctx.
+func (s *gatewayPortalCatalogSource) captureFor(ctx context.Context) (catalogv1.Capture, error) {
 	now := time.Now
 	if s != nil && s.now != nil {
 		now = s.now
@@ -823,7 +938,7 @@ func (s *gatewayPortalCatalogSource) Capture(time.Time) (catalogv1.Capture, erro
 	// These packs are the domains this source serves. The composer does not
 	// invent them, and a capture may add another admitted domain beside them.
 	domains := registryPacks()
-	served, servedErr := s.servedCapture(context.Background())
+	served, servedErr := s.servedCapture(ctx)
 	if servedErr != nil {
 		log.Printf("portal catalog: served cut not read: %s", servedErr.Error())
 	}
