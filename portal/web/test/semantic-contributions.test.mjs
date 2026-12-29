@@ -1103,6 +1103,55 @@ test("the overview shows one card at a time when two that fit alone exceed the n
   assert.deepEqual(shown(), [f.ids[1]]);
 });
 
+// The card of the resource at the given place has 64 readings and exceeds the node
+// budget alone.
+for (const [label, count, large] of [["the first card", 2, 0], ["the first card of a later part", 18, 16], ["the last card", 2, 1]]) {
+  test(`the overview keeps the cards beside ${label} in reach when it exceeds the node budget alone`, async () => {
+    const readings = Array.from({ length: count }, (_, at) => String(1001 + at * 10));
+    const h = harness(), f = pairOfInverters(readings, readings.map((_, at) => `resource:inverter:${String(at).padStart(2, "0")}`)), [asset] = f.assets;
+    asset.snapshot.facts.push(...Array.from({ length: 63 }, () => clone(asset.snapshot.facts[large])));
+    const press = async (button) => { h.pair(f); button.handlers.click(); await new Promise(setImmediate); };
+    const at = (place) => {
+      assert.match(h.notice.textContent, new RegExp(`Contributions ${place + 1}-${place + 1} of ${count}\\.`));
+      assert.deepEqual([h.previous.hidden, h.next.hidden, h.previous.disabled, h.next.disabled], [false, false, place === 0, place === count - 1]);
+      if (place === large) {
+        assert.equal(h.list.innerHTML, `<li>The contribution of ${f.ids[place]} is unavailable. Its card exceeds the display limit.</li>`);
+        assert.match(h.notice.textContent, /Semantic contribution unavailable\./);
+        assert.doesNotMatch(h.notice.textContent, /loaded|historical/);
+      } else {
+        assert.match(cardOf(h.list.innerHTML, f.ids[place]), new RegExp(`Power: ${readings[place]}e-1`));
+        assert.match(h.notice.textContent, /Semantic contributions loaded\./);
+      }
+    };
+    h.pair(f); assert.equal(await h.refresh(), large !== 0);
+    if (large === 16) {
+      assert.match(h.notice.textContent, /Contributions 1-16 of 18\./);
+      await press(h.next);
+    } else {
+      at(0);
+      if (large) await press(h.next);
+    }
+    at(large);
+    // A refresh stays at the card, and a failed one claims no earlier cards.
+    h.pair(f); assert.equal(await h.refresh(), false); at(large);
+    h.queue.push(new Error("offline")); assert.equal(await h.refresh(), false);
+    assert.doesNotMatch(h.notice.textContent, /historical/);
+    if (large + 1 < count) { await press(h.next); at(large + 1); await press(h.previous); at(large); }
+    if (large) { await press(h.previous); at(large - 1); }
+  });
+}
+
+test("the overview refuses a card with another error and shows no notice in its place", async () => {
+  const h = harness(), f = pairOfInverters();
+  h.pair(f); assert.equal(await h.refresh(), true);
+  const previous = h.list.innerHTML;
+  candidate(f).evidence = [{ owner: "x".repeat(256 * 1024) }];
+  repeatViews(f, 36);
+  h.pair(f); assert.equal(await h.refresh(), false);
+  assert.equal(h.list.innerHTML, previous);
+  assert.match(h.notice.textContent, /historical last valid/);
+});
+
 for (const shape of ["repeated views", "repeated fields", "many facts", "many projections", "many diagnostics", "multiple resources"]) {
   test(`M23 semantic expansion rejects ${shape} beyond the node budget`, async () => {
     const h = harness(), f = fixture(shape === "multiple resources" ? 2 : 1);

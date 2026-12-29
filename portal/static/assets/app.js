@@ -1871,6 +1871,9 @@ function renderPortalGraphView(container, catalog, result, kind, id, portalCatal
     const resources = lensViewResources(portalCatalog, result);
     const render = (page, size) => renderSemanticCardPage(resources, page, size, (shown) => semanticContributionCards({ ...portalCatalog, resources }, [], result, shown, lensMembers));
     let part = render(0, PORTAL_SEMANTIC_PAGE_CARDS);
+    // A view is refused if each of its cards exceeds the budget alone.
+    const oversized = (at) => { try { return render(at, 1).unavailable; } catch { return false; } };
+    if (part.unavailable && resources.every((_, at) => oversized(at))) throw new Error(PORTAL_SEMANTIC_NODE_ERROR);
     const range = part.count > 1 ? make(view, "p") : null;
     const cards = make(view, "ul");
     const show = (next) => {
@@ -2054,14 +2057,17 @@ function semanticCardPage(resources, page, size) {
 }
 
 // Renders one part. A part that exceeds the node budget is halved and keeps its
-// first card, down to one card. A card that exceeds the budget alone is refused.
+// first card, down to one card. A notice takes the place of a card that exceeds the
+// budget alone, so that the others stay in reach. If there is no other, or for any
+// other error, the part is refused.
 function renderSemanticCardPage(resources, page, size, render) {
   const part = semanticCardPage(resources, page, size);
   try {
     return { ...part, cards: render(part.shown) };
   } catch (error) {
-    if (error?.message !== PORTAL_SEMANTIC_NODE_ERROR || size <= 1) throw error;
-    return renderSemanticCardPage(resources, part.at * 2, size / 2, render);
+    if (error?.message !== PORTAL_SEMANTIC_NODE_ERROR || (size <= 1 && part.count < 2)) throw error;
+    if (size > 1) return renderSemanticCardPage(resources, part.at * 2, size / 2, render);
+    return { ...part, unavailable: true, cards: `<li>${escapeHtml(`The contribution of ${part.shown[0].resource_id} is unavailable. Its card exceeds the display limit.`)}</li>` };
   }
 }
 
@@ -4221,10 +4227,16 @@ class PortalShell extends HTMLElement {
         const part = renderSemanticCardPage(catalog.resources, page, size, (cards) => semanticContributionCards(catalog, assets, undefined, cards, lensMembers));
         const { at, count, label } = part;
         listEl.innerHTML = part.cards;
-        this._semanticHasValid = true;
         this._semanticPage = at;
         this._semanticPageCards = part.size;
         this._showSemanticPager(at, count);
+        if (part.unavailable) {
+          // The notice replaced the last valid cards.
+          this._semanticHasValid &&= false;
+          announce(`Semantic contribution unavailable. Its card exceeds the display limit. ${label} Live updates unavailable; use Refresh.`);
+          return false;
+        }
+        this._semanticHasValid = true;
         announce(`Semantic contributions loaded.${count > 1 ? ` ${label}` : ""} Live updates unavailable; use Refresh.`);
         return true;
       }

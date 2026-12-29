@@ -424,7 +424,10 @@ time, and its paging controls reach every row.
 The overview and a lens view show the cards of up to 16 rows at a time, and their
 controls reach the others. The node budget of the cards applies to the rows that
 are shown. If the cards of 16 rows exceed it, the Portal shows 8, 4, 2 or 1 rows at a
-time. A card that exceeds the budget alone is refused. Each row of the
+time. If one card exceeds the budget alone, a notice that names its resource and
+says that the contribution is unavailable takes its place. The range and the controls
+stay, so the rows before and after it remain in reach. If the only row exceeds the
+budget, or every row of a lens view does, the cards are refused. Each row of the
 catalog repeats the snapshot and the evaluation of its whole asset, so the size of
 the catalog grows with the rows of an asset. The read limit of 4 MiB therefore
 applies to the shared read of the assets that are shown, and not to the catalog.

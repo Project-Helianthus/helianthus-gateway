@@ -104,6 +104,63 @@ test("a lens view shows one card at a time when two that fit alone exceed the no
   assert.throws(() => open(most + 1), /semantic render node budget exceeded/);
 });
 
+// The card of the resource at the given place has 64 readings and exceeds the node
+// budget alone.
+for (const [label, count, large, before] of [["the first card", 2, 0, 0], ["the first card of a later part", 18, 16, 16], ["the last card", 2, 1, 1]]) {
+  test(`a lens view keeps the cards beside ${label} in reach when it exceeds the node budget alone`, () => {
+    const { context, node } = graphHarness("../src/app.js", { TextEncoder });
+    const portal = servedContribution(), [row] = portal.resources, asset = row.source.asset_id, [fact] = servedLens()[1].facts;
+    const ids = Array.from({ length: count }, (_, at) => `resource:charger:${String(at).padStart(2, "0")}`);
+    portal.resources = ids.map((resource_id) => ({ ...row, resource_id }));
+    const reading = (subject, at) => {
+      const own = structuredClone({ ...fact, subject });
+      own.candidates[0].value.quantity.number.coefficient = String(1001 + at);
+      return own;
+    };
+    const result = { lens: "lens.energy_flow", cut: { cut_id: row.source.revision, members: [{ asset_id: asset, snapshot_id: row.source.snapshot_id }] }, relations: [], services: [], capabilities: [],
+      facts: ids.flatMap((id, at) => Array.from({ length: at === large ? 64 : 1 }, () => reading(id, at))),
+      resources: ids.map((resource_id) => ({ asset_id: asset, depth: 0, resource: { resource_id } })) };
+    const out = node();
+    context.renderPortalGraphView(out, servedCatalog(), result, "lens", "lens.energy_flow", portal, () => {});
+    const [range, cards, previous, next] = out.children[0].children.slice(-4);
+    const at = (place) => {
+      assert.equal(range.textContent, `Contributions ${place + 1}-${place + 1} of ${count}.`);
+      assert.deepEqual([previous.disabled, next.disabled], [place === 0, place === count - 1]);
+      if (place === large) {
+        assert.equal(cards.innerHTML, `<li>The contribution of ${ids[place]} is unavailable. Its card exceeds the display limit.</li>`);
+      } else {
+        assert.match(cards.innerHTML, new RegExp(`— ${ids[place]}<.*Power: ${1001 + place}e0`));
+        assert.doesNotMatch(cards.innerHTML, /unavailable\./);
+      }
+    };
+    if (before === 16) {
+      assert.equal(range.textContent, `Contributions 1-16 of ${count}.`);
+      assert.match(cards.innerHTML, /Power: 1016e0/);
+      next.click();
+    } else {
+      at(0);
+      if (large) next.click();
+    }
+    at(large);
+    if (large + 1 < count) { next.click(); at(large + 1); previous.click(); at(large); }
+    if (large) { previous.click(); at(large - 1); }
+  });
+}
+
+test("a lens view propagates another error of a card and shows no notice for it", () => {
+  const { context, node } = graphHarness("../src/app.js", { TextEncoder });
+  const portal = servedContribution(), [row] = portal.resources;
+  const ids = ["resource:charger:a", "resource:charger:b"];
+  portal.resources = ids.map((resource_id) => ({ ...row, resource_id }));
+  const [fact] = servedLens()[1].facts;
+  fact.candidates[0].value = { kind: "text", text: "x".repeat(4 * 1024 * 1024) };
+  const result = { lens: "lens.energy_flow", cut: { cut_id: row.source.revision, members: [{ asset_id: row.source.asset_id, snapshot_id: row.source.snapshot_id }] }, relations: [], services: [], capabilities: [],
+    facts: [{ ...fact, subject: ids[0] }], resources: ids.map((resource_id) => ({ asset_id: row.source.asset_id, depth: 0, resource: { resource_id } })) };
+  const out = node();
+  assert.throws(() => context.renderPortalGraphView(out, servedCatalog(), result, "lens", "lens.energy_flow", portal, () => {}), /semantic render byte budget exceeded/);
+  assert.equal(out.children.length, 0);
+});
+
 test("installation tree nests only qualified coherent reached resources", () => {
   const { context, node } = graphHarness();
   const out = node();
