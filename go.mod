@@ -6,7 +6,7 @@ require (
 	github.com/Project-Helianthus/helianthus-canbusreg v0.0.0-20261230002242-f0743ab26c76
 	github.com/Project-Helianthus/helianthus-ebusgo v0.5.1-0.20261226141830-49fe16951bff
 	github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261227204356-fb7444e9292e
-	github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261230044454-5c1c13d13406
+	github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261230072520-ee7514709795
 	github.com/Project-Helianthus/helianthus-matterreg v0.0.0-20261223154513-94b3f9d3f515
 	github.com/Project-Helianthus/helianthus-modbusreg v0.6.8-0.20261230003525-ed1117b99eaf
 	github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261229070025-63f3ee6d7718
