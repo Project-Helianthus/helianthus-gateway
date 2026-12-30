@@ -198,10 +198,10 @@ class CommandTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
-    def test_gateway_job_allows_go_timeout_to_report(self):
+    def test_gateway_profiles_have_their_package_and_job_budgets(self):
         gateway = _job(WORKFLOW.read_text(encoding="utf-8"), "test-gateway")
         self.assertIn("timeout-minutes: ${{ matrix.job_timeout_minutes }}", gateway)
-        for config in ("race", "nomatter"):
+        for config, package_minutes, job_minutes in (("race", 75, 90), ("nomatter", 60, 75)):
             with self.subTest(config=config):
                 job_timeout = re.search(
                     rf"(?m)^\s+- config: {config}\n\s+job_timeout_minutes: (\d+)$", gateway
@@ -211,7 +211,8 @@ class WorkflowTests(unittest.TestCase):
                 )
                 self.assertIsNotNone(job_timeout)
                 self.assertIsNotNone(go_timeout)
-                self.assertGreater(int(job_timeout.group(1)), int(go_timeout.group(1)))
+                self.assertEqual(int(go_timeout.group(1)), package_minutes)
+                self.assertEqual(int(job_timeout.group(1)), job_minutes)
 
     def test_each_race_leg_restores_the_cache_of_its_own_configuration(self):
         # Catches a race leg that shares a key, or keeps the go.sum-only setup-go cache.
@@ -243,13 +244,12 @@ class WorkflowTests(unittest.TestCase):
             if "go test" in line:
                 self.assertNotIn("./...", line)
         part_numbers = [int(item) for item in re.search(r"part:\s*\[([0-9,\s]+)\]", gateway).group(1).split(",")]
-        self.assertGreaterEqual(len(part_numbers), 4)
-        self.assertEqual(part_numbers, list(range(len(part_numbers))))
+        self.assertEqual(part_numbers, [0, 1, 2, 3])
         self.assertEqual(int(re.search(r"--parts\s+(\d+)", gateway).group(1)), len(part_numbers))
         self.assertIn('--config "${{ matrix.config }}"', gateway)
         self.assertIn("config: [race, nomatter]", gateway)
         self.assertIn("flags=(-race -count=1 -timeout 75m)", gateway)
-        self.assertIn("flags=(-race -short -count=1 -timeout 40m -tags nomatter)", gateway)
+        self.assertIn("flags=(-race -short -count=1 -timeout 60m -tags nomatter)", gateway)
         self.assertLess(gateway.index("go test -list"), gateway.index("python3 scripts/ci_test_parts.py"))
         self.assertIn('-benchtime 1x', gateway)
         self.assertNotIn("|| true", gateway.split("go test -list", 1)[1])

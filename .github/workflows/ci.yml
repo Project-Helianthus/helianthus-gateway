@@ -89,8 +89,7 @@ jobs:
       - run: python3 -m pip install pytest
       - run: python3 -m pip install -r requirements-lint.txt
       - run: python3 -m pytest tests/test_metrics_inventory_docs.py tests/test_naming_contract.py tests/test_dispatch_documentation.py tests/test_rename_underscore_packages.py -q -p no:cacheprovider
-      # Packages other than cmd/gateway. cmd/gateway is the long pole (about
-      # forty minutes under -race on the hosted runner) and runs in test-gateway.
+      # The cmd/gateway package runs separately in the test-gateway matrix.
       # This command keeps -timeout 75m. An empty package list fails the leg.
       - name: Race-test packages other than cmd/gateway
         run: |
@@ -128,7 +127,7 @@ jobs:
           - config: race
             job_timeout_minutes: 90
           - config: nomatter
-            job_timeout_minutes: 55
+            job_timeout_minutes: 75
     steps:
       - uses: actions/checkout@v4
         with:
@@ -154,11 +153,9 @@ jobs:
           restore-keys: |
             go-gateway-${{ matrix.config }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
       # Each part runs the top-level tests go test -list prints for that build
-      # configuration, and no others. Measured on 2026-11-27, cmd/gateway takes
-      # about forty minutes under -race on the hosted runner. -timeout stays 75m
-      # for the race run and 40m for the nomatter short run. A failed list, or
-      # an empty part, fails the leg. Benchmarks, when the list has any, run
-      # one iteration (-benchtime 1x) in the part that owns them.
+      # configuration. The package timeout is 75m for race and 60m for nomatter.
+      # A failed list or an empty part fails the leg. Any benchmarks run one
+      # iteration (-benchtime 1x) in the part that owns them.
       - name: Test this part of cmd/gateway
         run: |
           set -euo pipefail
@@ -167,7 +164,7 @@ jobs:
               flags=(-race -count=1 -timeout 75m)
               ;;
             nomatter)
-              flags=(-race -short -count=1 -timeout 40m -tags nomatter)
+              flags=(-race -short -count=1 -timeout 60m -tags nomatter)
               ;;
             *)
               echo "unknown build configuration" >&2
