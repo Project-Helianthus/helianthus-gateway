@@ -896,8 +896,8 @@
           "issue": null
         },
         "portal": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedWallConnectorGraphAndPortal",
           "reason": null,
           "issue": null
         },
@@ -1432,32 +1432,32 @@
       },
       "tesla_wall_connector": {
         "resources": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedWallConnectorGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "relations": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedWallConnectorGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "plane_membership": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedWallConnectorGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "lens_parity": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedWallConnectorGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "target_reports": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedWallConnectorTargetReports",
           "reason": null,
           "issue": null
         }
