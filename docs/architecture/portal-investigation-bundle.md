@@ -41,6 +41,13 @@ alone therefore leaves a second copy to inspect.
 | `evidence.provenance` | Derived from those same events: `correlation_id`, `layer`, `at`, `source`, `dropped`, `interval_ms`, `decode_path`, `payload_keys`, `confidence` |
 | `evidence.registry_devices` | Included when the installation read succeeds. Hosted `query.devices` rows include their `driver` and `instance` and omit `projections`. Shared graph resource rows contain `asset_id`, `resource_id`, and `kind`. |
 | `evidence.driver_members` | Included when the installation read succeeds. Contains the same driver attributes counted by the stream, with `driver`, `instance`, `name`, and `value`. A failed member read includes `unreadable`. |
+| `evidence.installation_status` | `unavailable` when the configured installation reader returns an error. The report omits both installation arrays and includes the same status in its embedded Markdown evidence. Stored snapshots, timeline, and provenance are still collected. |
+
+A successful empty read supplies empty installation arrays. A successful
+partial read still supplies eligible rows and marks unreadable members.
+Without a configured reader, the installation fields are absent. A full
+reader error supplies only the fixed installation status, with no error
+text or rows from that failed read.
 
 `buildSnapshotPayload` adds `captured_at`. Each of `registry` and `projection`
 contains `count` and `items`. The `semantic.resources` map holds graph facts
@@ -57,12 +64,26 @@ The `timeline` and `provenance` objects each contain `count` and `items` when
 the timeline buffer exists. The nested copies need the same public selection
 review.
 
-`snapshotStreamEvents` emits a composite summary with the requested layers.
+The Portal SSE stream emits an `update` event with a composite snapshot of the
+requested layers when an installation read succeeds.
 The registry layer has `device_count`, counting device and graph resource
 rows. The semantic layer has `resource_count`, `value_count`, and
 `member_count`, counting graph resources, graph fact candidates, and driver
 documents respectively. The projection layer has `device_count` and
 `projection_count`, counting projection rows and their planes.
+When the installation reader returns an error, the stream stays open. The
+failed poll replaces any pending snapshot with an `installation` event
+carrying `{"status":"unavailable"}`. The status has no counts, device
+identifiers, or upstream error text. Poll results are coalesced at the
+existing flush rate. Status events
+are outside the snapshot timeline and the `max_events` snapshot count, so
+clients listening only for `update` retain the existing snapshot contract.
+The next successful `update` signals recovery. The Portal's outage handler
+leaves the registry preview in place, and the recovery update refreshes it
+even when the device count matches. SSE keep-alive comments signal
+connection activity only. A server with no configured reader returns HTTP 503
+instead of opening the stream.
+
 `toProvenanceRecord` sorts payload keys, derives a decode path from the stream
 source, layer, and Portal stages, and sets `confidence` to a fixed 0.7. This
 value describes a Portal derivation.
@@ -75,9 +96,18 @@ source declarations.
 Export reads the installation and collects stored snapshots and buffered
 events. Collection clocks do not establish a common observation time. The
 present count limits do not bound payload bytes or text lengths.
-`TestIssueDraftAndExportEndpoints` checks successful draft/export responses,
-draft context/evidence, format discriminator, and a nonempty filename hint. It
-does not verify redaction, freshness, failure isolation, or lineage.
+`TestIssueDraftAndExportEndpoints` covers the envelope and
+`TestIssueEvidenceDistinguishesFailedInstallationFromEmpty` covers the fixed
+failure marker, omission of failed-read data, and preservation of unrelated
+evidence. The exported status describes that installation read. It does not
+establish the freshness or lineage of the other evidence.
+
+The local error history view retains rows by the admitting driver namespace,
+instance, and requested target. The configured default is a separate target
+within that instance. A partial response updates rows it read and can keep
+previously read rows for the same source and target. A failed call to that
+source can show its last-known rows with a warning. A late reply from a former
+source cannot repopulate the current view.
 
 ## Proposed public selection within the existing envelope
 
@@ -230,8 +260,10 @@ observed.
 }
 ```
 
-The drop count limits continuity. Evidence of collection failure is needed to
-distinguish this case from an absent or empty `registry_devices` field.
+The drop count limits continuity. In a current local export, the fixed
+`installation_status` marker distinguishes a full installation read failure
+from an absent or empty `registry_devices` field. The proposed public selection
+above would convey that status in reviewed Markdown.
 
 ### Source replacement without rebinding old evidence
 
@@ -261,8 +293,9 @@ unknown; snapshot IDs alone are insufficient.
 }
 ```
 
-An empty current evidence collection cannot itself prove this explanation.
-Unavailable and failed scenarios require evidence beyond the current exporter.
+An empty evidence collection alone cannot establish this explanation. The
+current exporter reports a full installation read failure when it observes
+one. Other unavailability claims in this example require separate evidence.
 
 ## Local view, review boundaries and remaining evidence
 
