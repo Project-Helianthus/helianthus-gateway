@@ -356,7 +356,7 @@
         "prometheus_native": {
           "state": "not_run",
           "test": null,
-          "reason": null,
+          "reason": "No native point producer: the peer driver of helianthus-eebusreg declares no retained point.",
           "issue": null
         },
         "eebus_output": {
@@ -410,8 +410,8 @@
           "issue": null
         },
         "prometheus_native": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedNativeMetricsFamilies",
           "reason": null,
           "issue": null
         },
@@ -466,8 +466,8 @@
           "issue": null
         },
         "prometheus_native": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedNativeMetricsFamilies",
           "reason": null,
           "issue": null
         },
@@ -522,8 +522,8 @@
           "issue": null
         },
         "prometheus_native": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedNativeMetricsFamilies",
           "reason": null,
           "issue": null
         },
@@ -636,7 +636,7 @@
         "prometheus_native": {
           "state": "not_run",
           "test": null,
-          "reason": null,
+          "reason": "No native point producer: the RTU inverter instance of helianthus-modbusreg declares no retained point.",
           "issue": null
         },
         "eebus_output": {
@@ -690,8 +690,8 @@
           "issue": null
         },
         "prometheus_native": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedNativeMetricsFamilies",
           "reason": null,
           "issue": null
         },
@@ -746,8 +746,8 @@
           "issue": null
         },
         "prometheus_native": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedNativeMetricsFamilies",
           "reason": null,
           "issue": null
         },
@@ -802,8 +802,8 @@
           "issue": null
         },
         "prometheus_native": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedNativeMetricsFamilies",
           "reason": null,
           "issue": null
         },
@@ -858,8 +858,8 @@
           "issue": null
         },
         "prometheus_native": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedNativeMetricsFamilies",
           "reason": null,
           "issue": null
         },
@@ -916,7 +916,7 @@
         "prometheus_native": {
           "state": "not_run",
           "test": null,
-          "reason": null,
+          "reason": "No native point producer: the charger instance of helianthus-modbusreg declares no retained point.",
           "issue": null
         },
         "eebus_output": {
@@ -1028,7 +1028,7 @@
         "prometheus_native": {
           "state": "not_run",
           "test": null,
-          "reason": null,
+          "reason": "No native point producer: the air-conditioning profile of helianthus-canbusreg has no retained point rows.",
           "issue": null
         },
         "eebus_output": {
