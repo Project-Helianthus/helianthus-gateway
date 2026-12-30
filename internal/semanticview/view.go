@@ -68,6 +68,7 @@ func Build(metadata *semreg.PackMetadataRegistry, inputs []Input) (View, error) 
 	result := View{Assets: make([]Asset, 0, len(inputs))}
 	seen := map[semreg.AssetID]bool{}
 	var evaluatedAt *semreg.TimePoint
+	var definitions *projectionDefinitions
 	for _, input := range inputs {
 		if input.AssetID.Validate() != nil || len(input.AssetID) > 256 || seen[input.AssetID] {
 			return View{}, failure(semreg.InvalidValue)
@@ -129,7 +130,10 @@ func Build(metadata *semreg.PackMetadataRegistry, inputs []Input) (View, error) 
 			}
 			cited = lens
 		}
-		report, err := project(metadata, snapshot, evaluation, lens, cited)
+		if definitions == nil {
+			definitions = readProjectionDefinitions()
+		}
+		report, err := project(metadata, definitions, snapshot, evaluation, lens, cited)
 		if err != nil {
 			return View{}, failure(semreg.ErrorIdentifier(err))
 		}
@@ -371,7 +375,32 @@ func PackSources() []semreg.PackMetadataSource {
 	return sources
 }
 
-func project(metadata *semreg.PackMetadataRegistry, s semreg.Snapshot, e semreg.EvaluationView, lens, cited *graph.LensResult) (projection.ProjectionReport, error) {
+type projectionField struct {
+	pack semreg.PackRef
+	id   semreg.DefinitionID
+}
+
+// projectionDefinitions holds pack declarations shared by the reports of one
+// read. The fields index retains the exact pack version of every definition.
+type projectionDefinitions struct {
+	packs  []semreg.PackMetadataSource
+	fields map[projectionField]semreg.DefinitionRef
+}
+
+func readProjectionDefinitions() *projectionDefinitions {
+	definitions := &projectionDefinitions{
+		packs:  PackSources(),
+		fields: make(map[projectionField]semreg.DefinitionRef),
+	}
+	for _, source := range definitions.packs {
+		for _, field := range source.Metadata.Fields {
+			definitions.fields[projectionField{field.Ref.Pack, field.Ref.ID}] = field.Ref
+		}
+	}
+	return definitions
+}
+
+func project(metadata *semreg.PackMetadataRegistry, definitions *projectionDefinitions, s semreg.Snapshot, e semreg.EvaluationView, lens, cited *graph.LensResult) (projection.ProjectionReport, error) {
 	applicable := map[semreg.PackRef]bool{}
 	items := map[projection.RequestedItem]bool{}
 	for _, f := range s.Facts {
@@ -386,8 +415,7 @@ func project(metadata *semreg.PackMetadataRegistry, s semreg.Snapshot, e semreg.
 		items[projection.RequestedItem{Kind: projection.ItemCapability, ItemID: v.Definition.ID}] = true
 	}
 	manifest := projection.ProjectionManifest{TargetID: "target:semantic-snapshot-read", TargetVersion: "1", KernelVersion: semreg.ContractKernelV1, MappingRevision: "1", PackVersions: []semreg.PackRef{}}
-	sources := PackSources()
-	for _, source := range sources {
+	for _, source := range definitions.packs {
 		m := source.Metadata
 		if !applicable[m.Pack] {
 			continue
@@ -420,16 +448,6 @@ func project(metadata *semreg.PackMetadataRegistry, s semreg.Snapshot, e semreg.
 		}
 		return requested[i].ItemID < requested[j].ItemID
 	})
-	type fieldKey struct {
-		pack semreg.PackRef
-		id   semreg.DefinitionID
-	}
-	fields := map[fieldKey]semreg.DefinitionRef{}
-	for _, source := range sources {
-		for _, field := range source.Metadata.Fields {
-			fields[fieldKey{field.Ref.Pack, field.Ref.ID}] = field.Ref
-		}
-	}
 	services := map[semreg.ServiceInstanceID]semreg.DefinitionRef{}
 	for _, service := range s.Services {
 		services[service.InstanceID] = service.Definition
@@ -516,7 +534,7 @@ func project(metadata *semreg.PackMetadataRegistry, s semreg.Snapshot, e semreg.
 			// capability ownership, including the complete dimensioned FactKey.
 			for _, f := range s.Facts {
 				matched := false
-				field, known := fields[fieldKey{semreg.PackRef{ID: f.Key.PackID, Version: f.Key.PackVersion}, f.Key.FactID}]
+				field, known := definitions.fields[projectionField{semreg.PackRef{ID: f.Key.PackID, Version: f.Key.PackVersion}, f.Key.FactID}]
 				for _, c := range s.Capabilities {
 					if known && c.Definition.ID == item.ItemID && metadata.FieldMatches(field, services[c.ServiceInstance], c.Definition) {
 						matched = true

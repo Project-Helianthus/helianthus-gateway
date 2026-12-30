@@ -314,3 +314,92 @@ func TestHostSemanticSnapshotReadsAPublishingHostOnce(t *testing.T) {
 		t.Fatalf("an ended read: %d inputs, %v", len(inputs), err)
 	}
 }
+
+func TestHostSemanticSnapshotBatchedPVMatchesIndividualReads(t *testing.T) {
+	for _, family := range []string{"inverter", "logger"} {
+		t.Run(family, func(t *testing.T) {
+			provider, _, ids := openSnapshotPVHost(t, family)
+			surface := newHostedSurface(t, t.Context(), nil)
+			at := provider.now()
+			var snapshots []semreg.SnapshotID
+			for i, freshness := range []semreg.Freshness{semreg.FreshnessFresh, semreg.FreshnessStale} {
+				surface.provider.now = func() time.Time { return at.Add(time.Duration(i) * 90 * time.Minute) }
+				batched := surface.snapshotTool(t, ids[1], ids[0])
+				if len(batched.Assets) != len(ids) || !reflect.DeepEqual(batched, surface.snapshot(t, ids...)) {
+					t.Fatal("MCP and GraphQL serve different batched views")
+				}
+				for index, id := range ids {
+					asset := m57Asset(t, batched, id)
+					if single := surface.snapshotTool(t, id); len(single.Assets) != 1 || !reflect.DeepEqual(asset, single.Assets[0]) {
+						t.Fatalf("%s changed when read beside its sibling", id)
+					}
+					if asset.Snapshot == nil || asset.Evaluation == nil || len(asset.Evaluation.Facts) == 0 ||
+						asset.Projection == nil || asset.Projection.Manifest.Lens == nil || *asset.Projection.Manifest.Lens != "lens.energy_flow" {
+						t.Fatalf("%s has no complete PV report", id)
+					}
+					if i == 0 {
+						snapshots = append(snapshots, asset.Snapshot.SnapshotID)
+					} else if asset.Snapshot.SnapshotID != snapshots[index] {
+						t.Fatalf("%s has a different publication after aging", id)
+					}
+					for _, fact := range asset.Evaluation.Facts {
+						if fact.Freshness != freshness {
+							t.Fatalf("%s fact %s has freshness %s, want %s", id, fact.CandidateID, fact.Freshness, freshness)
+						}
+					}
+					citations := 0
+					for _, item := range asset.Projection.Dispositions {
+						for _, cited := range item.Resources {
+							if !slices.ContainsFunc(asset.Snapshot.Resources, func(r semreg.Resource) bool { return r.ResourceID == cited }) {
+								t.Fatalf("%s cites another asset's resource %s", id, cited)
+							}
+							citations++
+						}
+					}
+					if citations == 0 {
+						t.Fatalf("%s cites no resources", id)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestHostSemanticSnapshotBatchedRelatedAssetsFollowRelationChanges(t *testing.T) {
+	_, stations, feeder := openFeederHost(t, feederStations, feederSupply)
+	supply := gatewayInstanceAsset(feederDriverKind, feederSupply)
+	surface := newHostedSurface(t, t.Context(), nil)
+	at := time.Now().Add(time.Minute)
+	surface.provider.now = func() time.Time { return at }
+
+	read := func(want ...semreg.ResourceID) semanticview.View {
+		t.Helper()
+		view := surface.snapshotTool(t, stations, supply)
+		if len(view.Assets) != 2 {
+			t.Fatalf("read served %d assets", len(view.Assets))
+		}
+		for _, id := range []semreg.AssetID{stations, supply} {
+			if single := surface.snapshotTool(t, id); len(single.Assets) != 1 || !reflect.DeepEqual(m57Asset(t, view, id), single.Assets[0]) {
+				t.Fatalf("%s changed when read beside a related asset", id)
+			}
+		}
+		asset := m57Asset(t, view, stations)
+		if asset.Projection == nil || asset.Projection.Manifest.Lens == nil {
+			t.Fatal("the stations have no report lens")
+		}
+		if got := feederEnergy(t, *asset.Projection).Resources; !slices.Equal(got, want) {
+			t.Fatalf("the stations cite %v, want %v", got, want)
+		}
+		return view
+	}
+
+	before := read(feederStationOne, feederStationTwo)
+	if err := feeder.unplug(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	after := read(feederStationOne)
+	if !reflect.DeepEqual(m57Asset(t, before, stations).Snapshot, m57Asset(t, after, stations).Snapshot) ||
+		reflect.DeepEqual(m57Asset(t, before, supply).Snapshot, m57Asset(t, after, supply).Snapshot) {
+		t.Fatal("the withdrawal should change the feeder publication alone")
+	}
+}
