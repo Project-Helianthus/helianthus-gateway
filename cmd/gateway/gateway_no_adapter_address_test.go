@@ -628,10 +628,15 @@ func TestNeverStartedHeatingSurvivesInterruption(t *testing.T) {
 				if err == nil {
 					return view
 				}
-				// BACKOFF is published before the START's work slot is pruned.
+				// BACKOFF is published before the START's work slot is pruned,
+				// and the admitted instance's report is then published under
+				// the decision guard. Neither refusal accepts anything, and
+				// nothing is published when the guard ends: send the same
+				// revision again until it is accepted or the deadline passes.
 				var refusal *life.Refusal
-				if !errors.As(err, &refusal) || refusal.Code != life.RefusalTransitionBusy ||
-					refusal.Row != 8 || refusal.Reason != "terminal work slot is being pruned" {
+				if !errors.As(err, &refusal) || refusal.Code != life.RefusalTransitionBusy || refusal.Row != 8 ||
+					(refusal.Reason != "terminal work slot is being pruned" &&
+						refusal.Reason != "previous decision outcome is being resolved") {
 					t.Fatalf("%s: %v", method, err)
 				}
 				select {

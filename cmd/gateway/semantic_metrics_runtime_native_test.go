@@ -2,16 +2,20 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +26,9 @@ import (
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/graph"
 )
+
+// retainedPointContract is the contract of the heating driver's retained points.
+const retainedPointContract driver.SchemaRef = "ebusreg.retained_point"
 
 type metricNamespaceCaptures struct {
 	namespaceCuts
@@ -77,8 +84,10 @@ func TestNativePointScrapeUsesOneTreeCapture(t *testing.T) {
 		before := captures.count
 		res := httptest.NewRecorder()
 		handler.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-		if got := captures.count - before; got != 1 {
-			t.Fatalf("scrape took %d tree captures, want 1", got)
+		// One read of the cut source is the semantic cut of the publications,
+		// the other the one tree capture that all native points are read from.
+		if got := captures.count - before; got != 2 {
+			t.Fatalf("scrape read the cut source %d times, want 2", got)
 		}
 		series := `helianthus_native_power{device="meter",driver_instance="inst.one",point="power",protocol="` + fixtureNativeProtocol + `",unit="watts"} `
 		body := res.Body.String()
@@ -738,4 +747,320 @@ func checkManagedNativeSamples(body string, want []managedNativePoint, window, m
 		problems = append(problems, fmt.Sprintf("unexpected native sample %q with value %q", series, sample))
 	}
 	return problems
+}
+
+// nativePointContracts are the retained point contracts the driver
+// repositories declare. The protocol label of each is the text before the
+// shared suffix.
+var nativePointContracts = []driver.SchemaRef{"ebusreg.retained_point", "modbusreg.retained_point", "canreg.retained_point"}
+
+func nativePointLabel(contract driver.SchemaRef) string {
+	return strings.TrimSuffix(string(contract), retainedPointSuffix)
+}
+
+// nativeHostPoint is one retained point a test driver declares. An empty schema
+// is the number schema of the driver's contract, and another contract can be
+// named for the member alone.
+type nativeHostPoint struct {
+	class, name, channel, schema, unit, encoded string
+	memberContract                              driver.SchemaRef
+	// stale and never state what the driver holds: an old value, or none.
+	stale, never bool
+}
+
+// nativeHostFactory is a test driver of the host. Its instance declares the
+// retained points under its contract and one method whose call causes a request,
+// the only way a SemReg driver starts one: a member reader returns a held value.
+type nativeHostFactory struct {
+	gatewayHostTestFactory
+	contract driver.SchemaRef
+	points   []nativeHostPoint
+
+	requests   atomic.Int64
+	registered chan error
+}
+
+func newNativeHostFactory(kind string, contract driver.SchemaRef, points ...nativeHostPoint) *nativeHostFactory {
+	return &nativeHostFactory{
+		gatewayHostTestFactory: gatewayHostTestFactory{kind: driver.DriverKind(kind)},
+		contract:               contract, points: points, registered: make(chan error, 1),
+	}
+}
+
+func (f *nativeHostFactory) Construct(context.Context, driver.InstancePlan) (driver.Instance, error) {
+	return nativeHostInstance{factory: f}, nil
+}
+
+type nativeHostInstance struct {
+	gatewayHostTestInstance
+	factory *nativeHostFactory
+}
+
+func (i nativeHostInstance) Start(_ context.Context, session driver.Session) error {
+	err := i.factory.register(session)
+	i.factory.registered <- err
+	return err
+}
+
+func (f *nativeHostFactory) register(session driver.Session) error {
+	native, ok := session.Native().(driver.ObservedNativeRegistry)
+	if !ok {
+		return errors.New("native registry has no retained observation port")
+	}
+	age := semreg.Uint64("2000000000")
+	for number, point := range f.points {
+		root := native.Root()
+		node, err := native.Node(driver.NodeSpec{
+			Parent: &root, Kind: semreg.DefinitionID("native.device." + point.class),
+			Local: driver.NodeID(fmt.Sprintf("point.%d", number)), Contract: f.contract,
+		})
+		if err != nil {
+			return err
+		}
+		memberContract := point.memberContract
+		if memberContract == "" {
+			memberContract = f.contract
+		}
+		schema := point.schema
+		if schema == "" {
+			schema = "number"
+		}
+		spec := driver.MemberSpec{
+			Local: driver.MemberID(point.name), Schema: memberContract + driver.SchemaRef("."+schema),
+			Units: semreg.DefinitionID(point.unit), Mode: "retained", Channel: point.channel, Scope: "scope.test",
+		}
+		if err := native.ObserveMember(node, spec, func(context.Context) (driver.NativeObservation, error) {
+			switch {
+			case point.never:
+				return driver.NativeObservation{Absent: true}, nil
+			case point.stale:
+				return driver.NativeObservation{Encoded: []byte(point.encoded), Freshness: semreg.FreshnessStale, Age: &age}, nil
+			}
+			return driver.NativeObservation{Encoded: []byte(point.encoded), Freshness: semreg.FreshnessFresh, Age: &age}, nil
+		}); err != nil {
+			return err
+		}
+	}
+	root := native.Root()
+	device, err := native.Node(driver.NodeSpec{Parent: &root, Kind: "native.device.meter", Local: "request.one", Contract: f.contract})
+	if err != nil {
+		return err
+	}
+	return native.Method(device, hookMethodSpec("refresh"), func(context.Context, []byte) ([]byte, error) {
+		f.requests.Add(1)
+		return nil, nil
+	})
+}
+
+// scrapeNativeHost starts one host with the test drivers, each with the
+// instance key primary, and scrapes its tree once.
+func scrapeNativeHost(t *testing.T, factories ...*nativeHostFactory) string {
+	t.Helper()
+	ctx := context.Background()
+	var instances []gatewayHostInstance
+	var linked []driver.Factory
+	for _, factory := range factories {
+		instances = append(instances, gatewayHostInstance{Kind: string(factory.kind), Instance: "primary", Enabled: true})
+		linked = append(linked, factory)
+	}
+	opened, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "runtime_state.json"), instances, linked...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := opened.Close(context.Background()); err != nil {
+			t.Errorf("close host: %v", err)
+		}
+	})
+	if err := opened.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, factory := range factories {
+		select {
+		case err := <-factory.registered:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(8 * time.Second):
+			t.Fatalf("driver %s did not register", factory.kind)
+		}
+	}
+	metrics, err := newGatewaySemanticMetrics(nil, gatewaySemanticMetricRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	metrics.tree = opened.site.Tree()
+	return m38Scrape(t, newGatewayMetricsHandler(newSyntheticHostStore(ebusgateway.DefaultConfig()), metrics))
+}
+
+// nativeSamples is the native sample lines of a scrape in bytewise order.
+func nativeSamples(body string) []string {
+	var samples []string
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, "helianthus_native_") {
+			samples = append(samples, line)
+		}
+	}
+	slices.Sort(samples)
+	return samples
+}
+
+func TestNativePointScrapeServesEveryDriverOfTheHost(t *testing.T) {
+	factories := []*nativeHostFactory{
+		newNativeHostFactory("family.alpha", nativePointContracts[0],
+			nativeHostPoint{class: "boiler", name: "flow_temperature", schema: "temperature", unit: "unit.kelvin", encoded: "313.15"}),
+		newNativeHostFactory("family.beta", nativePointContracts[1],
+			nativeHostPoint{class: "inverter", name: "m103.W", unit: "unit.watt", encoded: "1200"},
+			nativeHostPoint{class: "battery", name: "cell_voltage", channel: "3", unit: "unit.volt", encoded: "3.3"},
+			nativeHostPoint{class: "meter", name: "energy_total", unit: "unit.kilowatt_hour", encoded: "2"},
+			nativeHostPoint{class: "meter", name: "old_power", unit: "unit.watt", encoded: "40", stale: true},
+			nativeHostPoint{class: "meter", name: "unread_power", unit: "unit.watt", never: true}),
+		newNativeHostFactory("family.gamma", nativePointContracts[2],
+			nativeHostPoint{class: "battery_pack", name: "temperature", channel: "1", schema: "temperature", unit: "unit.kelvin", encoded: "295.15"},
+			nativeHostPoint{class: "battery_pack", name: "soc", unit: "unit.ratio", encoded: "0.75"}),
+	}
+	body := scrapeNativeHost(t, factories...)
+
+	first, second, third := nativePointLabel(nativePointContracts[0]), nativePointLabel(nativePointContracts[1]), nativePointLabel(nativePointContracts[2])
+	if first == second || second == third || first == third {
+		t.Fatalf("protocol labels %q, %q and %q are not three", first, second, third)
+	}
+	sample := func(family, device, index, point, protocol, unit, value string) string {
+		if index != "" {
+			index = `index="` + index + `",`
+		}
+		return `helianthus_native_` + family + `{device="` + device + `",driver_instance="primary",` + index +
+			`point="` + point + `",protocol="` + protocol + `",unit="` + unit + `"} ` + value
+	}
+	want := []string{"helianthus_native_render_overflow 0"}
+	point := func(family, device, index, name, protocol, unit, value string) {
+		want = append(want, sample(family, device, index, name, protocol, unit, value),
+			sample("point_age", device, index, name, protocol, "seconds", "2"))
+	}
+	point("temperature", "boiler", "", "flow_temperature", first, "kelvin", "313.15")
+	point("power", "inverter", "", "m103.W", second, "watts", "1200")
+	point("voltage", "battery", "3", "cell_voltage", second, "volts", "3.3")
+	point("energy", "meter", "", "energy_total", second, "joules", "7200000")
+	// The old value keeps its age alone, and neither it nor the point never read
+	// is fetched.
+	want = append(want, sample("point_age", "meter", "", "old_power", second, "seconds", "2"))
+	point("temperature", "battery_pack", "1", "temperature", third, "kelvin", "295.15")
+	point("ratio", "battery_pack", "", "soc", third, "ratio", "0.75")
+	slices.Sort(want)
+	if got := nativeSamples(body); !slices.Equal(got, want) {
+		t.Fatalf("native samples:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	for _, factory := range factories {
+		if requests := factory.requests.Load(); requests != 0 {
+			t.Errorf("driver %s counted %d reads that cause a request", factory.kind, requests)
+		}
+	}
+}
+
+// Every contract outside the domain publishes a fresh point beside a driver of
+// the domain, under the same class, unit and instance.
+func TestNativePointScrapeWithholdsContractsOutsideTheLabelDomain(t *testing.T) {
+	valid := newNativeHostFactory("family.alpha", nativePointContracts[1],
+		nativeHostPoint{class: "meter", name: "valid_power", unit: "unit.watt", encoded: "7"},
+		// The member schema has to be below the contract of its own node.
+		nativeHostPoint{class: "meter", name: "crossed_number", unit: "unit.watt", encoded: "5", memberContract: nativePointContracts[2]},
+		nativeHostPoint{class: "meter", name: "crossed_temperature", schema: "temperature", unit: "unit.kelvin", encoded: "5", memberContract: nativePointContracts[0]},
+	)
+	factories := []*nativeHostFactory{valid}
+	for number, contract := range []driver.SchemaRef{
+		"otherreg.retained_point",
+		"canbusreg.retained_point",
+		"reg.retained_point",
+		driver.SchemaRef(nativePointLabel(nativePointContracts[0]) + ".retained_point"),
+		"ebusreg.retained_point.number",
+		"ebusreg.other_point",
+		"prefix.ebusreg.retained_point",
+		"ebusreg,canreg.retained_point",
+	} {
+		factories = append(factories, newNativeHostFactory(fmt.Sprintf("family.outside%d", number), contract,
+			nativeHostPoint{class: "meter", name: "withheld_power", unit: "unit.watt", encoded: "5"}))
+	}
+	body := scrapeNativeHost(t, factories...)
+
+	labels := `{device="meter",driver_instance="primary",point="valid_power",protocol="` + nativePointLabel(nativePointContracts[1]) + `",unit=`
+	want := []string{
+		"helianthus_native_point_age" + labels + `"seconds"} 2`,
+		"helianthus_native_power" + labels + `"watts"} 7`,
+		"helianthus_native_render_overflow 0",
+	}
+	if got := nativeSamples(body); !slices.Equal(got, want) {
+		t.Fatalf("native samples:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// The coverage page states the domain that the embedded list holds.
+func TestNativePointLabelDomainMatchesCoveragePage(t *testing.T) {
+	page, err := os.ReadFile(filepath.Join("..", "..", "docs", "observability", "semantic-prometheus-coverage.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var documented []string
+	for _, line := range strings.Split(string(page), "\n") {
+		row, ok := strings.CutPrefix(line, "| `protocol` | ")
+		if !ok {
+			continue
+		}
+		cell, _, _ := strings.Cut(row, " |")
+		for _, label := range strings.Split(cell, ", ") {
+			documented = append(documented, strings.Trim(label, "`"))
+		}
+	}
+	held := strings.Fields(nativeLabelDomain)
+	if !slices.Equal(held, documented) {
+		t.Fatalf("label domain %q, coverage page states %q", held, documented)
+	}
+	for _, contract := range nativePointContracts {
+		if !slices.Contains(held, nativePointLabel(contract)) {
+			t.Errorf("contract %s is outside the label domain", contract)
+		}
+	}
+}
+
+// Three drivers hold more than 1024 points together: every one is exported.
+// Points that differ only in the protocol keep their own series, and one
+// overflow sample counts the withheld value series of all drivers.
+func TestNativePointScrapeCountsSeriesOfAllDriversTogether(t *testing.T) {
+	const perDriver = 400
+	var published []namespacePublished
+	for _, contract := range nativePointContracts {
+		namespace := "family." + nativePointLabel(contract)
+		add := func(point, kind string) {
+			published = append(published, namespacePublished{
+				namespace: namespace, instance: "primary", kind: kind, point: point, unit: "unit.watt", encoded: "5",
+				contract: string(contract), schema: string(contract) + ".number", freshness: semreg.FreshnessFresh,
+			})
+		}
+		for number := range perDriver {
+			add(fmt.Sprintf("bulk_%d", number), "meter")
+		}
+		add("shared_power", "meter")
+		// A second node of the same class and name takes the same label set.
+		namespaceTwin := published[len(published)-1]
+		namespaceTwin.namespace = namespace + ".twin"
+		published = append(published, namespaceTwin)
+	}
+	metrics, err := newGatewaySemanticMetrics(nil, gatewaySemanticMetricRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	metrics.tree = namespaceFixture(t, published)
+	body := m38Scrape(t, newGatewayMetricsHandler(newSyntheticHostStore(ebusgateway.DefaultConfig()), metrics))
+
+	if got, want := strings.Count(body, "\nhelianthus_native_power{"), len(nativePointContracts)*(perDriver+1); got != want {
+		t.Fatalf("value series = %d, want %d", got, want)
+	}
+	for _, contract := range nativePointContracts {
+		series := `helianthus_native_power{device="meter",driver_instance="primary",point="shared_power",protocol="` + nativePointLabel(contract) + `",unit="watts"} 5`
+		if strings.Count(body, series+"\n") != 1 {
+			t.Errorf("expected one %q", series)
+		}
+	}
+	if want := fmt.Sprintf("helianthus_native_render_overflow %d\n", len(nativePointContracts)); strings.Count(body, want) != 1 {
+		t.Fatalf("expected %q", strings.TrimSpace(want))
+	}
 }

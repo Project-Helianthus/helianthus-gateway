@@ -11,17 +11,18 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/graph"
 )
 
 // TestNativePointRouteComposedScrape scrapes the real route once with the
-// three inputs together: a canonical cut published through the hub, a
+// three inputs together: a canonical cut published into the host, a
 // persisted metric store reconciled from that cut, and a namespace tree of
-// synthetic drivers. The runtime is given no injected domain and no prebuilt
+// synthetic drivers. The runtime is given no prebuilt
 // observation, so every series reaches the exposition through the cut, the
 // store or the namespace.
 //
-// Each check pins one production mutation: an injected domain list or a
-// prebuilt observation list on the runtime (asserted empty); a dropped cut
+// Each check pins one production mutation: a prebuilt observation list on
+// the runtime (asserted empty); a dropped cut
 // (no canonical series under the resource key); a dropped store (no slot
 // series, and the store object unchanged by the scrape); a dropped namespace
 // (no native series); a dropped 1025th value (power count and its sample);
@@ -46,6 +47,11 @@ func TestNativePointRouteComposedScrape(t *testing.T) {
 		t.Fatal(err)
 	}
 	metrics.now = func() time.Time { return time.Unix(0, m38Wall+int64(time.Second)).UTC() }
+	served := func(ctx context.Context) ([]semhub.CapturedAsset, error) {
+		capture, err := hub.CaptureServed(ctx, provider.now)
+		return capture.Assets, err
+	}
+	metrics.tree = hostTreeOf(t, served)
 	if err = reconcileHeld(t, context.Background(), metrics); err != nil {
 		t.Fatal(err)
 	}
@@ -65,11 +71,15 @@ func TestNativePointRouteComposedScrape(t *testing.T) {
 	for i := 1; i <= 1025; i++ {
 		published = append(published, namespacePublished{namespace: "family.alpha", instance: "inst.a", kind: "meter", point: "point-" + strconv.Itoa(i), unit: "unit.watt", encoded: strconv.Itoa(i), freshness: semreg.FreshnessFresh, received: received, age: &retained})
 	}
-	runtimeTree := namespaceFixture(t, published)
+	catalog, err := graph.Embedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeTree := namespaceFixture(t, published, syntheticCuts{catalog: catalog, read: served})
 	metrics.tree = runtimeTree
 
-	if len(metrics.domains) != 0 || len(metrics.native) != 0 {
-		t.Fatalf("runtime carries %d injected domains and %d prebuilt observations; want none", len(metrics.domains), len(metrics.native))
+	if len(metrics.native) != 0 {
+		t.Fatalf("runtime carries %d prebuilt observations; want none", len(metrics.native))
 	}
 	before := gatewayMetricStoreBytes(t, directory)
 	handler := newGatewayMetricsHandler(newSyntheticHostStore(ebusgateway.DefaultConfig()), metrics)
@@ -77,8 +87,8 @@ func TestNativePointRouteComposedScrape(t *testing.T) {
 	if gatewayMetricStoreBytes(t, directory) != before {
 		t.Fatal("scrape wrote the metric store")
 	}
-	if len(metrics.domains) != 0 || len(metrics.native) != 0 {
-		t.Fatal("scrape filled the injected lists")
+	if len(metrics.native) != 0 {
+		t.Fatal("scrape filled the injected observations")
 	}
 	// The shared expectation records the former namespace and kind labels.
 	// Keep its independent sample values and check the published labels here.

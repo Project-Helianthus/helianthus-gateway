@@ -75,20 +75,19 @@ func TestH08BatteryRecordCarriesEveryOption(t *testing.T) {
 	}
 }
 
-func TestSemanticPrometheusDomainsFollowEnabledConfiguration(t *testing.T) {
-	bindings := &managedSidecarBindings{}
-	if domains := bindings.semanticMetrics(ebusgateway.Config{}); len(domains) != 0 {
-		t.Fatalf("disabled domains registered: %#v", domains)
-	}
-	// Each option selects its own domain.
-	for name, cfg := range map[string]ebusgateway.Config{
-		"pv":      {ModbusTCPConfig: ebusgateway.ModbusTCPConfig{Enabled: true}},
-		"storage": {ModbusTCPConfig: ebusgateway.ModbusTCPConfig{GrowattBMSRS485: ebusgateway.GrowattBMSRS485Config{Enabled: true}}},
-		"evse":    {PrometheusEVSEEnabled: true},
-	} {
-		if domains := bindings.semanticMetrics(cfg); len(domains) != 1 || domains[0].Name != name || domains[0].Available {
-			t.Fatalf("%s startup outage was not represented as unavailable: %#v", name, domains)
+// A host with no publication reports every pack as unavailable, whatever the
+// options say.
+func TestSemanticPrometheusDomainsNeedNoOption(t *testing.T) {
+	domains := hostSemanticDomains(gatewayHostCut{})
+	var names []string
+	for _, domain := range domains {
+		if domain.Available {
+			t.Fatalf("an empty cut has an available domain: %#v", domain)
 		}
+		names = append(names, domain.Name)
+	}
+	if got := strings.Join(names, ","); got != "thermal,pv,storage,evse,infrastructure" {
+		t.Fatalf("domains = %s", got)
 	}
 }
 
@@ -513,7 +512,6 @@ func republish(recorded semreg.Snapshot, identities map[string]semreg.ResourceID
 		defer func() { _ = tx.Abort(ctx) }()
 		now := time.Now()
 		wall := surfaceTime(now)
-		wall.ClockID = "wall.utc"
 		mono := semreg.MonotonicPoint{ClockEpochID: "clock:recorded", Nanoseconds: "1000000000"}
 		source := recorded.Sources[0]
 		source.SourceID, source.SourceEpochID, source.StartedAt = "", "", surfaceTime(now.Add(-time.Second))
@@ -751,10 +749,11 @@ func TestScrapeKeepsTheRecordedSeries(t *testing.T) {
 	battery, charger := decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_storage.json")), decodeRecordedCurrent(t, recordedFile(t, "consumers/mcp_evse.json"))
 	host := openRecordedHost(t, battery.Snapshot, charger.Snapshot)
 	recorded := string(recordedFile(t, "consumers/prometheus_semantic.txt"))
-	rendered := ebusgateway.RenderSemanticPrometheus(hostSemanticDomains(context.Background(), host.bindings.hostTree(), []contributionv1.PackRef{hostPVPack, hostStoragePack, hostEVSEPack}, time.Now), time.Now())
+	rendered := ebusgateway.RenderSemanticPrometheus(hostDomainsForTest(t, host.bindings.hostTree()), time.Now())
+	served := recordedAssetSeries(t, host, rendered, battery.Snapshot.Resources[0].ResourceID)
 	compared := map[string]int{}
 	for _, metric := range []string{"projection_available", "projection_item", "projection_loss", "fact_state", "fact_value", "open_conflicts"} {
-		served := h08Series(rendered, "helianthus_semantic_"+metric)
+		served := h08Series(served, "helianthus_semantic_"+metric)
 		for labels, value := range h08Series(recorded, "helianthus_semantic_"+metric) {
 			compared[metric]++
 			if !slices.Equal(served[labels], value) {
@@ -768,6 +767,55 @@ func TestScrapeKeepsTheRecordedSeries(t *testing.T) {
 	if strings.Contains(rendered, "\nhelianthus_semantic_render_overflow ") {
 		t.Errorf("the scrape dropped input:\n%s", rendered)
 	}
+}
+
+// recordedAssetSeries is the scrape without the battery that the photovoltaic
+// asset states of its own. Its series have the labels of the recorded battery
+// except the resource, which the comparison with the recording leaves out. The
+// two batteries are told apart by the resources that their assets publish. Each
+// series of the scrape is one sample, and every other storage series is about
+// the recorded battery.
+func recordedAssetSeries(t *testing.T, host recordedHost, rendered string, battery semreg.ResourceID) string {
+	t.Helper()
+	inverters, err := hostSemanticCurrents(t.Context(), host.bindings.hostTree(), hostPVPack, time.Now)
+	if err != nil || len(inverters) != 1 {
+		t.Fatalf("%d photovoltaic assets: %v", len(inverters), err)
+	}
+	label := func(resource semreg.ResourceID) string { return `resource="` + string(resource) + `"` }
+	var kept strings.Builder
+	series, siblings := map[string]bool{}, []string{}
+	for line := range strings.Lines(rendered) {
+		key := prometheusSeriesKey(line)
+		if key != "" && series[key] {
+			t.Errorf("duplicate series %s", key)
+		}
+		series[key] = true
+		if strings.Contains(key, `pack="`+hostStoragePack.ID+`"`) && !strings.Contains(key, label(battery)) {
+			own := slices.IndexFunc(inverters[0].Snapshot.Resources, func(resource semreg.Resource) bool {
+				return strings.Contains(key, label(resource.ResourceID))
+			})
+			if own >= 0 {
+				siblings = append(siblings, strings.Replace(key, label(inverters[0].Snapshot.Resources[own].ResourceID), label(battery), 1))
+				continue
+			}
+			t.Errorf("storage series of an unknown resource: %s", key)
+		}
+		kept.WriteString(line)
+	}
+	// The resource alone keeps apart the state, conflict, age and value series
+	// of the two facts that both batteries state.
+	shared := map[string]int{}
+	for _, key := range siblings {
+		if series[key] {
+			_, fact, _ := strings.Cut(key, `fact="`)
+			fact, _, _ = strings.Cut(fact, `"`)
+			shared[fact]++
+		}
+	}
+	if want := map[string]int{"storage.state.soc": 4, "storage.pack.voltage": 4}; !maps.Equal(shared, want) {
+		t.Errorf("series that differ by resource alone = %v; want %v", shared, want)
+	}
+	return kept.String()
 }
 
 // recordedContributors names, for each contributor of the recorded catalog, the
@@ -859,11 +907,23 @@ func TestPortalKeepsTheRecordedCatalog(t *testing.T) {
 		// The catalog orders its rows by contributor, and a contributor is now
 		// an instance.
 		for _, list := range [][]catalogv1.Resource{before, served} {
-			slices.SortFunc(list, func(a, b catalogv1.Resource) int { return cmp.Compare(a.ID, b.ID) })
+			slices.SortFunc(list, func(a, b catalogv1.Resource) int { return cmp.Compare(a.Domain, b.Domain) })
 		}
 		for i, old := range before {
 			row, was := served[i], current(old.Source)
 			compareRecordedCurrent(t, name+" "+row.ID, was, current(row.Source), map[string]int{"inverter": 54, "evse": 11}[old.ID], was.accepted())
+			// The recording names the resource context of the page. The row has the
+			// identity that the graph gives the device.
+			var snapshot semreg.Snapshot
+			if err := json.Unmarshal(row.Source.Snapshot, &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(snapshot.Resources, func(resource semreg.Resource) bool {
+				return string(resource.ResourceID) == row.ID && string(resource.Kind) == "resource."+old.ID
+			}) {
+				t.Errorf("%s: row %s names no %s", name, row.ID, old.ID)
+			}
+			old.ID, row.Groups = row.ID, nil
 			row.Source, old.Source = catalogv1.Source{}, catalogv1.Source{}
 			if !reflect.DeepEqual(row, old) {
 				t.Errorf("%s: row = %+v; recorded %+v", name, row, old)

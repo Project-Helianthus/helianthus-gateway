@@ -1,0 +1,4 @@
+{
+  "args": ["-matter-library-enabled", "-matter-listen=127.0.0.1:0", "-matter-announce-off"],
+  "store_flag": "-matter-endpoint-store"
+}

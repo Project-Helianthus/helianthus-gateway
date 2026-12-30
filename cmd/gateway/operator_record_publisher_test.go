@@ -57,7 +57,7 @@ func oprAudit(entry string) operatorAudit {
 }
 
 func oprWall(seconds int64) semreg.TimePoint {
-	return semreg.TimePoint{UnixNanoseconds: semreg.Int64(strconv.FormatInt(1_800_000_000_000_000_000+seconds*1_000_000_000, 10)), ClockID: "wall.utc", UncertaintyNS: "0"}
+	return semreg.TimePoint{UnixNanoseconds: semreg.Int64(strconv.FormatInt(1_800_000_000_000_000_000+seconds*1_000_000_000, 10)), ClockID: "clock.utc", UncertaintyNS: "0"}
 }
 
 func oprMono(seconds int64) semreg.MonotonicPoint {

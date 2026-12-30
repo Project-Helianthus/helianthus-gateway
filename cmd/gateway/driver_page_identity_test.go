@@ -368,7 +368,7 @@ type identityHost struct {
 
 // identityContext and identityJoules are the resource context and the counter
 // of the page at one place of the configuration.
-func identityContext(place int) string { return fmt.Sprintf("page.%d", place) }
+func identityContext(place int) string { return fmt.Sprintf("resource:page.%d", place) }
 func identityJoules(place int) string  { return fmt.Sprintf("%d1", place+3) }
 
 func identityDocument(t *testing.T, place int, contributor string) []byte {
@@ -413,7 +413,7 @@ func openIdentityHostOn(t *testing.T, asset string, pages ...identityPage) *iden
 					drivers.fail(err)
 				}
 			}()
-			resource := "resource:" + identityContext(place)
+			resource := identityContext(place)
 			if err := drivers.publish(ctx, session, &surfaceInstanceState{key: driver.InstanceKey(identityContext(place)), resourceID: resource}); err != nil {
 				return err
 			}
@@ -1120,9 +1120,6 @@ func identityActionDocument(t *testing.T, place int, page identityPage) []byte {
 	t.Helper()
 	return changedDocument(t, identityDocument(t, place, page.contributor), func(manifest *contributionv1.Manifest) {
 		field := manifest.Fields[0]
-		for i := range manifest.Groups {
-			manifest.Groups[i].ResourceContext = "resource:" + identityContext(place)
-		}
 		manifest.Fields = []contributionv1.Field{}
 		for i := range manifest.Views {
 			manifest.Views[i].FieldIDs = []string{}
@@ -1172,7 +1169,7 @@ func (h *identityHost) action(t *testing.T, place int, key string) (catalogv1.Ac
 	recorder := httptest.NewRecorder()
 	h.catalog.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/graphql/portal/v1", strings.NewReader(`{"operationName":"PortalCatalogV1","variables":{}}`)))
 	catalog := portalDecodeCatalog(t, recorder.Body.Bytes())
-	action, digest := portalSurfaceActionFor(t, catalog, "resource:"+identityContext(place))
+	action, digest := portalSurfaceActionFor(t, catalog, identityContext(place))
 	return action, portalSurfaceClaim(catalog, action, digest, key)
 }
 
@@ -1233,6 +1230,53 @@ func TestHostedActionReachesTheInstanceOfItsPage(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestHostedActionBesideAFieldReachesItsInstance: the row of a page with a field
+// and a native action carries the cut that it was read from, so that a claim on
+// the action runs until another publication replaces that cut.
+func TestHostedActionBesideAFieldReachesItsInstance(t *testing.T) {
+	page := identityPage{firstDriverKind, "south", "south"}
+	h, taken := openActionHost(t, "", page)
+	h.drivers[page.kind].describe(page.ref().Instance, changedDocument(t, identityActionDocument(t, 0, page), func(manifest *contributionv1.Manifest) {
+		var described contributionv1.Manifest
+		if err := json.Unmarshal(identityDocument(t, 0, page.contributor), &described); err != nil {
+			t.Fatal(err)
+		}
+		manifest.Fields, manifest.Views = described.Fields, described.Views
+		manifest.Actions[0].ServiceRef, manifest.Actions[0].CapabilityRef = described.Fields[0].ServiceRef, described.Fields[0].CapabilityRef
+	}))
+	h.follow(t)
+	h.served(t, map[int]string{0: "south"})
+	cut := func() string {
+		captured, err := h.host.site.Tree().SemanticInput(driver.Filter{}).Capture(t.Context(), driver.Filter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(captured.Ref.CutID)
+	}
+	invoke := func(claim catalogv1.Claims) string {
+		request, err := json.Marshal(map[string]any{"operationName": "PortalActionInvokeV1", "variables": map[string]any{"claim": claim}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		recorder := httptest.NewRecorder()
+		h.catalog.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/graphql/portal/v1", strings.NewReader(string(request))))
+		return recorder.Body.String()
+	}
+	action, claim := h.action(t, 0, "live")
+	if !action.Enabled || claim.Revision != cut() {
+		t.Fatalf("enabled=%t with revision %q, want the cut %q", action.Enabled, claim.Revision, cut())
+	}
+	body := invoke(claim)
+	if called := taken(); !slices.Equal(called, []string{page.qualifiedName()}) || strings.Contains(body, `"errors"`) {
+		t.Fatalf("the action called %q: %s", called, body)
+	}
+	_, claim = h.action(t, 0, "superseded")
+	h.decide(t, 0, life.MethodRestart)
+	if body := invoke(claim); !strings.Contains(body, `"errors"`) || len(taken()) != 0 {
+		t.Fatalf("a claim of a superseded cut ran: %s", body)
 	}
 }
 

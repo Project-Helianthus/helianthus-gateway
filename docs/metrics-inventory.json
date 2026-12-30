@@ -1403,7 +1403,7 @@
       "type": "counter"
     },
     {
-      "enablement": "Detached semantic domain provider is non-nil.",
+      "enablement": "Scrape route is composed with its semantic runtime; a caller of the bus store renderer must supply a domain provider.",
       "labels": [
         "connector",
         "dimension",
@@ -1414,9 +1414,9 @@
         "unit"
       ],
       "name": "helianthus_semantic_evidence_age",
-      "omission": "Metadata always with provider; selected fact state plus comparable UTC clock and nonnegative age required; omit incomparable/future age.",
+      "omission": "Metadata on every scrape; selected fact state plus comparable UTC clock and nonnegative age required; omit incomparable/future age.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Provider installed when Modbus TCP, storage RS485 or EVSE Prometheus is enabled; individual domains follow their configuration.",
+      "production": "Read from one complete driver-host cut, independent of family options and configured asset lists.",
       "source": "semantic_prometheus.go",
       "source_guards": [
         "ok"
@@ -1425,7 +1425,7 @@
       "constant_unit": "seconds"
     },
     {
-      "enablement": "Detached semantic domain provider is non-nil.",
+      "enablement": "Scrape route is composed with its semantic runtime; a caller of the bus store renderer must supply a domain provider.",
       "labels": [
         "availability",
         "connector",
@@ -1440,15 +1440,15 @@
         "resource_kind"
       ],
       "name": "helianthus_semantic_fact_state",
-      "omission": "Metadata always with provider; samples require matching keys, known evaluation/state vocabulary, schema and dimensions. This state can describe unqualified facts.",
+      "omission": "Metadata on every scrape; samples require matching keys, known evaluation/state vocabulary, schema and dimensions. This state can describe unqualified facts.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Provider installed when Modbus TCP, storage RS485 or EVSE Prometheus is enabled; individual domains follow their configuration.",
+      "production": "Read from one complete driver-host cut, independent of family options and configured asset lists.",
       "source": "semantic_prometheus.go",
       "source_guards": [],
       "type": "gauge"
     },
     {
-      "enablement": "Detached semantic domain provider is non-nil.",
+      "enablement": "Scrape route is composed with its semantic runtime; a caller of the bus store renderer must supply a domain provider.",
       "labels": [
         "connector",
         "dimension",
@@ -1459,9 +1459,9 @@
         "unit"
       ],
       "name": "helianthus_semantic_fact_value",
-      "omission": "Metadata always with provider; values require one conflict-free qualified/promoted/good, available/fresh candidate. Quantities require the registry unit for the fact (percent on a ratio fact is normalized). Otherwise omit, never fabricate zero.",
+      "omission": "Metadata on every scrape; values require one conflict-free qualified/promoted/good, available/fresh candidate. Quantities require the registry unit for the fact (percent on a ratio fact is normalized). Otherwise omit, never fabricate zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Provider installed when Modbus TCP, storage RS485 or EVSE Prometheus is enabled; individual domains follow their configuration.",
+      "production": "Read from one complete driver-host cut, independent of family options and configured asset lists.",
       "source": "semantic_prometheus.go",
       "source_guards": [
         "ok"
@@ -1483,7 +1483,7 @@
       "type": "gauge"
     },
     {
-      "enablement": "Detached semantic domain provider is non-nil.",
+      "enablement": "Scrape route is composed with its semantic runtime; a caller of the bus store renderer must supply a domain provider.",
       "labels": [
         "connector",
         "dimension",
@@ -1493,37 +1493,37 @@
         "resource_kind"
       ],
       "name": "helianthus_semantic_open_conflicts",
-      "omission": "Metadata always with provider; selected fact state required; zero means no open conflicts in that envelope.",
+      "omission": "Metadata on every scrape; no selected fact state required. Each identifiable fact with a state sample has a count, also zero. Without a state sample, a fact owned by a reported projection item emits only its open conflicts, and a fact with several evaluated candidates and none selected emits its count, also zero. Otherwise omit; zero means no open conflicts in that envelope.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Provider installed when Modbus TCP, storage RS485 or EVSE Prometheus is enabled; individual domains follow their configuration.",
+      "production": "Read from one complete driver-host cut, independent of family options and configured asset lists.",
       "source": "semantic_prometheus.go",
       "source_guards": [],
       "type": "gauge"
     },
     {
-      "enablement": "Detached semantic domain provider is non-nil.",
+      "enablement": "Scrape route is composed with its semantic runtime; a caller of the bus store renderer must supply a domain provider.",
       "labels": [
         "domain"
       ],
       "name": "helianthus_semantic_projection_available",
-      "omission": "Metadata always with provider; one sample per enabled valid domain, 0 when unavailable or incoherent; disabled domains omit samples.",
+      "omission": "Metadata on every scrape; one sample for each of the five pack domains: 1 when a published asset of the pack can be shown, 0 otherwise.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Provider installed when Modbus TCP, storage RS485 or EVSE Prometheus is enabled; individual domains follow their configuration.",
+      "production": "Read from one complete driver-host cut, independent of family options and configured asset lists.",
       "source": "semantic_prometheus.go",
       "source_guards": [],
       "type": "gauge"
     },
     {
-      "enablement": "Detached semantic domain provider is non-nil.",
+      "enablement": "Scrape route is composed with its semantic runtime; a caller of the bus store renderer must supply a domain provider.",
       "labels": [
         "domain",
         "item",
         "outcome"
       ],
       "name": "helianthus_semantic_projection_item",
-      "omission": "Metadata always with provider; samples only for accepted item/outcome vocabulary in a coherent available domain.",
+      "omission": "Metadata on every scrape; samples only for accepted item/outcome vocabulary in a coherent available domain. Thermal and infrastructure have no projection items.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Provider installed when Modbus TCP, storage RS485 or EVSE Prometheus is enabled; individual domains follow their configuration.",
+      "production": "Read from one complete driver-host cut, independent of family options and configured asset lists.",
       "source": "semantic_prometheus.go",
       "source_guards": [
         "projectionOK"
@@ -1531,16 +1531,16 @@
       "type": "gauge"
     },
     {
-      "enablement": "Detached semantic domain provider is non-nil.",
+      "enablement": "Scrape route is composed with its semantic runtime; a caller of the bus store renderer must supply a domain provider.",
       "labels": [
         "domain",
         "item",
         "loss_kind"
       ],
       "name": "helianthus_semantic_projection_loss",
-      "omission": "Metadata always with provider; samples only for accepted loss kinds on accepted dispositions.",
+      "omission": "Metadata on every scrape; samples only for accepted loss kinds on accepted dispositions.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Provider installed when Modbus TCP, storage RS485 or EVSE Prometheus is enabled; individual domains follow their configuration.",
+      "production": "Read from one complete driver-host cut, independent of family options and configured asset lists.",
       "source": "semantic_prometheus.go",
       "source_guards": [
         "projectionOK",
@@ -1549,12 +1549,12 @@
       "type": "gauge"
     },
     {
-      "enablement": "Detached semantic domain provider is non-nil.",
+      "enablement": "Scrape route is composed with its semantic runtime; a caller of the bus store renderer must supply a domain provider.",
       "labels": [],
       "name": "helianthus_semantic_render_overflow",
-      "omission": "Metadata always with provider; sample only when invalid input or a duplicate series is withheld; no sample for zero.",
+      "omission": "Metadata on every scrape; sample only when invalid input or a duplicate series is withheld; no sample for zero.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
-      "production": "Provider installed when Modbus TCP, storage RS485 or EVSE Prometheus is enabled; individual domains follow their configuration.",
+      "production": "Read from one complete driver-host cut, independent of family options and configured asset lists.",
       "source": "semantic_prometheus.go",
       "source_guards": [
         "overflow != 0"

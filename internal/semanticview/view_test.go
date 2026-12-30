@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/graph"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/evse"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/infrastructure"
@@ -14,6 +15,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/packs/thermal"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/projection"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -1429,5 +1431,164 @@ func TestServedPacksAreTheRegistryPacks(t *testing.T) {
 		if len(d.SourceKeys) != 1 || d.SourceKeys[0].FactID != field.Ref.ID {
 			t.Errorf("%s: capability %s supporting keys %v, want %s", pack, capability.Ref.ID, d.SourceKeys, field.Ref.ID)
 		}
+	}
+}
+
+func TestBuildSharesDefinitionsAcrossDifferentPacks(t *testing.T) {
+	families := lensFamilies()
+	inputs := []Input{lensInput(t, families["storage"], "storage"), lensInput(t, families["charging"], "charging")}
+	for i, resource := range []semreg.ResourceID{lensResourceID("storage"), lensResourceID("charging")} {
+		lens := ownerLens(t, reportLensID, resource, inputs...)
+		inputs[i].ReportLens = &lens
+	}
+
+	metadata := m08Registry(t)
+	batched, err := Build(metadata, inputs)
+	if err != nil || len(batched.Assets) != len(inputs) {
+		t.Fatalf("built %d assets: %v", len(batched.Assets), err)
+	}
+	for _, input := range inputs {
+		single, err := Build(metadata, []Input{input})
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := slices.IndexFunc(batched.Assets, func(a Asset) bool { return a.AssetID == input.AssetID })
+		if at < 0 || !reflect.DeepEqual(batched.Assets[at], single.Assets[0]) {
+			t.Fatalf("%s changed when built beside another pack", input.AssetID)
+		}
+	}
+}
+
+// m08OldInstance adds, for the first capability of the fixture, the withdrawn
+// instance that an earlier source left on a binding in the given state, and
+// returns the definition the two instances share.
+func m08OldInstance(t *testing.T, s *semreg.Snapshot, state semreg.BindingState) semreg.DefinitionID {
+	t.Helper()
+	source, epoch, id := semreg.SourceID("source:history"), semreg.SourceEpochID("epoch:history"), semreg.NativeBindingID("binding:history")
+	descriptor := s.Sources[0]
+	descriptor.SourceID, descriptor.SourceEpochID = source, epoch
+	cursor := s.Cursors[0]
+	cursor.SourceID, cursor.SourceEpochID = source, epoch
+	switch state {
+	case semreg.BindingRetired:
+		descriptor.State = semreg.SourceRetired
+	case semreg.BindingFenced:
+		cursor.Fenced = true
+		s.Fences = append(s.Fences, semreg.GenerationFence{SourceID: source, SourceEpochID: epoch, DriverGeneration: cursor.DriverGeneration,
+			Reason: "lifecycle.generation_replaced", Evidence: []semreg.EvidenceRef{s.Bindings[0].NativeResource}, Revision: "1"})
+	}
+	binding := s.Bindings[0]
+	binding.BindingID, binding.SourceID, binding.SourceEpochID, binding.State = id, source, epoch, state
+	s.Sources = append([]semreg.SourceDescriptor{descriptor}, s.Sources...)
+	s.Bindings = append([]semreg.NativeBinding{binding}, s.Bindings...)
+	s.Cursors = append([]semreg.PublicationCursor{cursor}, s.Cursors...)
+	service, capability := m08Sibling(s, "history", semreg.AvailabilityWithdrawn)
+	service.BindingID, service.SourceEpochID = id, epoch
+	capability.BindingID, capability.SourceEpochID = id, epoch
+	s.Services = append(s.Services, service)
+	s.Capabilities = append(s.Capabilities, capability)
+	return capability.Definition.ID
+}
+
+// m08Sibling copies the first capability and its service under a new name.
+func m08Sibling(s *semreg.Snapshot, name string, availability semreg.Availability) (semreg.ServiceInstance, semreg.CapabilityInstance) {
+	capability := s.Capabilities[0]
+	service := s.Services[slices.IndexFunc(s.Services, func(v semreg.ServiceInstance) bool { return v.InstanceID == capability.ServiceInstance })]
+	service.InstanceID, service.Availability = semreg.ServiceInstanceID("service:"+name), availability
+	capability.InstanceID, capability.ServiceInstance, capability.Availability = semreg.CapabilityInstanceID("capability:"+name), service.InstanceID, availability
+	return service, capability
+}
+
+// TestRetiredInstanceDoesNotWithholdTheCurrentCapability: the withdrawn
+// instance of a retired binding is history and is not judged beside a current
+// instance. Without a current instance, or with another sibling that is not
+// admitted, the capability is not exact.
+func TestRetiredInstanceDoesNotWithholdTheCurrentCapability(t *testing.T) {
+	const unavailable, unqualified = reasonPrefix + "capability_unavailable", reasonPrefix + "capability_unqualified"
+	current := func(s *semreg.Snapshot) int {
+		return slices.IndexFunc(s.Capabilities, func(c semreg.CapabilityInstance) bool {
+			return c.InstanceID == "capability:helianthus.pack.evse"
+		})
+	}
+	sibling := func(availability semreg.Availability) func(*semreg.Snapshot) {
+		return func(s *semreg.Snapshot) {
+			service, capability := m08Sibling(s, "sibling", availability)
+			// The service of an unavailable instance stays usable.
+			service.Availability = semreg.AvailabilityAvailable
+			s.Services = append(s.Services, service)
+			s.Capabilities = append(s.Capabilities, capability)
+		}
+	}
+	for name, tc := range map[string]struct {
+		state   semreg.BindingState
+		change  func(*semreg.Snapshot)
+		outcome projection.ProjectionOutcome
+		reason  semreg.DefinitionID
+	}{
+		"current beside history":          {state: semreg.BindingRetired, outcome: projection.ProjectionExact},
+		"history on a fenced binding":     {state: semreg.BindingFenced, outcome: projection.ProjectionWithheld, reason: unavailable},
+		"unavailable current sibling":     {state: semreg.BindingRetired, change: sibling(semreg.AvailabilityUnavailable), outcome: projection.ProjectionWithheld, reason: unavailable},
+		"withdrawn current sibling":       {state: semreg.BindingRetired, change: sibling(semreg.AvailabilityWithdrawn), outcome: projection.ProjectionWithheld, reason: unavailable},
+		"unqualified current instance":    {state: semreg.BindingRetired, change: func(s *semreg.Snapshot) { s.Capabilities[current(s)].Qualification = semreg.QualificationCandidate }, outcome: projection.ProjectionWithheld, reason: unqualified},
+		"no live instance beside history": {state: semreg.BindingRetired, change: func(s *semreg.Snapshot) { i := current(s); s.Capabilities = slices.Delete(s.Capabilities, i, i+1) }, outcome: projection.ProjectionWithheld, reason: unavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := m08Fixture(t)
+			definition := m08OldInstance(t, &s, tc.state)
+			if tc.change != nil {
+				tc.change(&s)
+			}
+			sort.Slice(s.Services, func(i, j int) bool { return s.Services[i].InstanceID < s.Services[j].InstanceID })
+			sort.Slice(s.Capabilities, func(i, j int) bool { return s.Capabilities[i].InstanceID < s.Capabilities[j].InstanceID })
+			m08Seal(t, &s)
+			e := m08Evaluate(t, s)
+			asset := m08Build(t, Input{AssetID: s.AssetID, Snapshot: &s, Evaluation: &e}).Assets[0]
+			at := slices.IndexFunc(asset.Projection.Dispositions, func(d projection.ProjectionDisposition) bool {
+				return d.Kind == projection.ItemCapability && d.ItemID == definition
+			})
+			d := asset.Projection.Dispositions[at]
+			if d.Outcome != tc.outcome || (tc.reason == "") != (d.Reason == nil) || tc.reason != "" && *d.Reason != tc.reason {
+				t.Fatalf("disposition %+v reason %v", d, d.Reason)
+			}
+			if !reflect.DeepEqual(asset.Snapshot.Capabilities, s.Capabilities) {
+				t.Fatal("the view changed the capability records")
+			}
+		})
+	}
+}
+
+// TestRetiredInstanceAndTheLens: the same rule reads the instances of a lens.
+// An instance of a binding that the snapshot does not hold is not current.
+func TestRetiredInstanceAndTheLens(t *testing.T) {
+	s := m08Fixture(t)
+	definition := m08OldInstance(t, &s, semreg.BindingRetired)
+	m08Seal(t, &s)
+	e := m08Evaluate(t, s)
+	in := Input{AssetID: s.AssetID, Snapshot: &s, Evaluation: &e}
+	var live, old semreg.CapabilityInstance
+	for _, c := range s.Capabilities {
+		switch {
+		case c.InstanceID == "capability:history":
+			old = c
+		case c.Definition.ID == definition:
+			live = c
+		}
+	}
+	unknown := live
+	unknown.InstanceID, unknown.BindingID = "capability:unknown", "binding:unknown"
+	for name, tc := range map[string]struct {
+		held    []semreg.CapabilityInstance
+		outcome projection.ProjectionOutcome
+	}{
+		"current beside history": {[]semreg.CapabilityInstance{live, old}, projection.ProjectionExact},
+		"history only":           {[]semreg.CapabilityInstance{old}, projection.ProjectionWithheld},
+		"unknown binding":        {[]semreg.CapabilityInstance{old, unknown}, projection.ProjectionWithheld},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := m08Build(t, withLens(t, in, lensWith(t, in, tc.held, []graph.LensFact{}, nil)))
+			if got := itemOutcome(t, v, projection.ItemCapability, definition); got != tc.outcome {
+				t.Fatalf("outcome %s want %s", got, tc.outcome)
+			}
+		})
 	}
 }

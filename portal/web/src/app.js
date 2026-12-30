@@ -3,11 +3,12 @@ const PORTAL_CATALOG_CONTRACT = "helianthus.gateway.portal-catalog/v1";
 const PORTAL_CATALOG_MAX_CONTRIBUTIONS = 64;
 const PORTAL_CATALOG_MAX_RESOURCES = 64;
 const PORTAL_CATALOG_MAX_FIELDS = 128;
-const PORTAL_CATALOG_MAX_ACTIONS = 64;
 const PORTAL_CATALOG_MAX_QUARANTINES = 64;
 const PORTAL_CATALOG_MAX_TEXT = 512;
 const PORTAL_CATALOG_MAX_NODES = 512;
 const PORTAL_SEMANTIC_MAX_NODES = 512;
+const PORTAL_SEMANTIC_PAGE_CARDS = 16;
+const PORTAL_SEMANTIC_NODE_ERROR = "semantic render node budget exceeded";
 const PORTAL_SEMANTIC_MAX_BYTES = 4 * 1024 * 1024;
 const PORTAL_CATALOG_MAX_EVIDENCE_PAGE_ROWS = 128;
 const PORTAL_CATALOG_MAX_QUALITY_CANDIDATES = 8;
@@ -68,9 +69,9 @@ function validatePortalCatalog(catalog) {
       !/^[a-f0-9]{64}$/.test(catalog.catalog_revision) || !/^[a-f0-9]{64}$/.test(catalog.catalog_digest) ||
       !Array.isArray(catalog.domains) ||
       !Array.isArray(catalog.contributions) ||
-      !Array.isArray(catalog.resources) || catalog.resources.length > PORTAL_CATALOG_MAX_RESOURCES ||
+      !Array.isArray(catalog.resources) ||
       !Array.isArray(catalog.fields) || catalog.fields.length > PORTAL_CATALOG_MAX_FIELDS ||
-      !Array.isArray(catalog.actions) || catalog.actions.length > PORTAL_CATALOG_MAX_ACTIONS ||
+      !Array.isArray(catalog.actions) ||
       !Array.isArray(catalog.quarantines) || catalog.quarantines.length > PORTAL_CATALOG_MAX_QUARANTINES) {
     return false;
   }
@@ -680,7 +681,206 @@ function portalEvaluationHeaderSummaries(evaluation) {
   ];
 }
 
-function portalCatalogResourceDetailRows(resource, fields, actions) {
+// An asset can hold several resources of one kind. The key of a fact names the
+// resource that it is about. A fact is in the scope of a resource when the
+// qualified relations and the anchors of the asset connect the two without a
+// sibling between them. peers are the other rows of the asset that are siblings
+// whatever their kind. Without a sibling, every fact of the asset is in the scope.
+// A resource that only another source publishes is apart as well, with what is
+// connected to it alone. If the asset holds no other sibling, the facts that name
+// none of those stay in the scope, as in the report of the row.
+// A dimension can also qualify a fact, and its text can equal an identifier. The
+// host knows which dimension names a resource. For a key with identifiers on both
+// sides, the report of the row therefore decides: it cites no fact of a sibling.
+function resourceFactScope(resource, peers = []) {
+  const own = resource.resource_id, snapshot = resource.source.snapshot;
+  const resources = catalogRecords(snapshot?.resources);
+  const kind = resources.find((row) => row.resource_id === own)?.kind;
+  const siblings = new Set(peers.filter((id) => id !== own));
+  for (const row of resources) if (row.resource_id !== own && row.state === "current" && kind !== undefined && row.kind === kind) siblings.add(row.resource_id);
+  const crowded = siblings.size > 0, foreign = foreignResources(snapshot, resource.source.binding_id);
+  for (const row of resources) if (row.resource_id !== own && row.state === "current" && foreign.has(row.resource_id)) siblings.add(row.resource_id);
+  if (!siblings.size) return () => true;
+  const edges = new Map();
+  const connect = (a, b) => { for (const [from, to] of [[a, b], [b, a]]) edges.set(from, [...(edges.get(from) ?? []), to]); };
+  for (const relation of catalogRecords(snapshot?.relations)) if (relation.state === "qualified") connect(relation.from, relation.to);
+  for (const row of resources) if (row.anchor?.parent) connect(row.resource_id, row.anchor.parent);
+  const reach = (from, apart) => {
+    const reached = new Set(from);
+    for (const id of reached) for (const other of edges.get(id) ?? []) if (!apart.has(other)) reached.add(other);
+    return reached;
+  };
+  const scope = reach([own], siblings);
+  const others = new Set([...(crowded ? [...siblings, ...resources.map((row) => row.resource_id)] : reach(siblings, new Set([own])))].filter((id) => !scope.has(id)));
+  const reported = new Set(catalogRecords(resource.source.projection?.dispositions).flatMap((entry) => catalogRecords(entry.source_keys)).map(factKeyIdentity));
+  return (key) => {
+    const texts = catalogRecords(key?.dimensions).filter((dimension) => dimension.value?.kind === "text").map((dimension) => dimension.value.text);
+    const named = texts.some((text) => scope.has(text));
+    return (named || !crowded) && (!texts.some((text) => others.has(text)) || (named && reported.has(factKeyIdentity(key))));
+  };
+}
+
+// The resources of the asset that other sources publish and the source of the
+// binding does not. The host leaves their facts out of the report of the row.
+function foreignResources(snapshot, binding) {
+  return publishedResources(snapshot, binding).foreign;
+}
+
+// own holds the resources that the source of the binding publishes, and foreign
+// those that only other sources publish.
+function publishedResources(snapshot, binding) {
+  const sources = new Map(catalogRecords(snapshot?.bindings).map((row) => [row.binding_id, row.source_id]));
+  const source = sources.get(binding), own = new Set(), foreign = new Set();
+  if (source === undefined) return { own, foreign };
+  const published = (id, by) => (by === source ? own : foreign).add(id);
+  for (const row of catalogRecords(snapshot?.resources)) if (row.origin?.source_id) published(row.resource_id, row.origin.source_id);
+  for (const link of catalogRecords(snapshot?.identity_links)) {
+    if (link.resource && link.state === "qualified" && sources.has(link.binding_id)) published(link.resource, sources.get(link.binding_id));
+  }
+  return { own, foreign: new Set([...foreign].filter((id) => !own.has(id))) };
+}
+
+// The shared read gives null for the absent members of a value, and a report
+// leaves them out. This compares the members that both have.
+function factKeyIdentity(key) {
+  return semanticKey([key.pack_id, key.pack_version, key.fact_id,
+    catalogRecords(key.dimensions).map(({ id, value }) => [id, value?.kind, value?.[value?.kind]])]);
+}
+
+// The shared read has one outcome for a fact definition on the whole asset, so
+// an expired reading of a sibling withholds it for every resource. The report of
+// the row accounts for the facts of the row alone. It states the mapping and not
+// the state of the fact, so it decides only for a fact that is usable by itself:
+// the shared read withholds an open conflict and a pending source for a cause of
+// the fact's own.
+function rowFactDispositions(resource, key) {
+  const own = factKeyIdentity(key);
+  return catalogRecords(resource.source.projection?.dispositions).filter((entry) => entry.kind === "fact" &&
+    catalogRecords(entry.source_keys).some((source) => factKeyIdentity(source) === own));
+}
+
+// An explicit selection names one candidate of a conflict.
+function factWithheldByItself(fact, selections = []) {
+  return (!selections.length && catalogRecords(fact.conflicts).some((conflict) => conflict.state === "open")) ||
+    fact.candidates.some((candidate) => candidate.quality?.reasons?.includes("unknown_pending_normative_source"));
+}
+
+// The resources of the asset that the page of the row asks for, as the host decides
+// it: by the identifier, or by a kind or a slot if the source of the row publishes
+// the resource or the service on it, in any state of the service and the capability.
+// A resource that has no row for its state is one of them. The slot is the last word
+// of the service, which a group without a field does not state.
+function askedResources(catalog, resource) {
+  const page = catalogContributionKey(resource), snapshot = resource.source.snapshot;
+  const descriptor = catalogRecords(catalog.descriptors).find((row) => catalogContributionKey(row) === page);
+  const resources = catalogRecords(snapshot?.resources), identifiers = new Set(resources.map((row) => row.resource_id));
+  const contexts = new Set(catalogRecords(descriptor?.groups).map((group) => group.resource_context));
+  const { own } = publishedResources(snapshot, resource.source.binding_id);
+  const sources = new Map(catalogRecords(snapshot?.bindings).map((row) => [row.binding_id, row.source_id]));
+  const source = sources.get(resource.source.binding_id), slots = new Map();
+  for (const row of catalogRecords(snapshot?.services)) {
+    if (!row.resource || source === undefined || sources.get(row.binding_id) !== source) continue;
+    slots.set(row.resource, [...(slots.get(row.resource) ?? []), String(row.definition?.id).split(".").at(-1)]);
+  }
+  const asks = (context) => contexts.has(context) && !identifiers.has(context);
+  return resources.filter((row) => contexts.has(row.resource_id) || (asks(row.kind) && (own.has(row.resource_id) || slots.has(row.resource_id))) ||
+    (slots.get(row.resource_id) ?? []).some(asks));
+}
+
+// The rows of the same page or service on the asset, and the current resources that
+// the page asks for and that have no row. The report of each row leaves out the facts
+// of the others.
+function resourcePeers(catalog, resource) {
+  const page = catalogContributionKey(resource);
+  return [...catalog.resources.filter((row) => row.source.asset_id === resource.source.asset_id &&
+    (row.service_id === resource.service_id || catalogContributionKey(row) === page)).map(catalogResourceKey),
+  ...askedResources(catalog, resource).filter((row) => row.state === "current").map((row) => row.resource_id)];
+}
+
+// The resources that have or had a row of the same page or service on the asset. A
+// row ends with its device, but the snapshot holds the withdrawn service as long as
+// it holds a retained observation of it.
+function pastResourcePeers(catalog, resource) {
+  const page = catalogContributionKey(resource);
+  const descriptor = catalogRecords(catalog.descriptors).find((row) => catalogContributionKey(row) === page);
+  const services = new Set([resource.service_id]);
+  if (Array.isArray(descriptor?.fields)) for (const group of catalogRecords(descriptor.groups)) for (const field of bindingFields(descriptor, group).slice(0, 1)) services.add(field.service_ref.id);
+  const named = catalogRecords(resource.source.snapshot?.services).filter((row) => row.resource && services.has(row.definition?.id));
+  return [...resourcePeers(catalog, resource), ...named.map((row) => row.resource), ...askedResources(catalog, resource).map((row) => row.resource_id)];
+}
+
+// A retained observation outlives its source, so the devices that are left do not
+// tell whose it is. Its own records do: the key names its resource, and the identity
+// link of its binding names the resource that was observed, which is the same one or
+// one that it is anchored to. An observation is of this resource when the key names
+// the resource, a component of it, or a resource that is related to one of those.
+// Another device is none of them in any state: one of the same kind, a peer, or one
+// that only another source publishes. peers are those of pastResourcePeers.
+function resourceRetainedScope(resource, peers = []) {
+  const own = resource.resource_id, snapshot = resource.source.snapshot;
+  const records = new Map(catalogRecords(snapshot?.resources).map((row) => [row.resource_id, row]));
+  const links = new Map(catalogRecords(snapshot?.identity_links).map((row) => [row.binding_id, row.resource]));
+  const kind = records.get(own)?.kind;
+  const siblings = new Set(peers);
+  for (const row of records.values()) if (kind !== undefined && row.kind === kind) siblings.add(row.resource_id);
+  siblings.delete(own);
+  const apart = new Set([...siblings, ...foreignResources(snapshot, resource.source.binding_id)]);
+  const parts = new Set([own]);
+  for (const id of parts) for (const row of records.values()) {
+    if (row.anchor?.parent === id && !["equipment", "function"].includes(row.anchor.class) && !apart.has(row.resource_id)) parts.add(row.resource_id);
+  }
+  const scope = new Set(parts);
+  const relate = (id) => { if (records.get(id)?.state === "current" && !apart.has(id)) scope.add(id); };
+  relate(records.get(own)?.anchor?.parent);
+  for (const relation of catalogRecords(snapshot?.relations)) {
+    if (relation.state !== "qualified") continue;
+    if (parts.has(relation.from)) relate(relation.to);
+    if (parts.has(relation.to)) relate(relation.from);
+  }
+  const observedThrough = (id, link) => {
+    const chain = new Set();
+    for (let at = id; at && !chain.has(at); at = records.get(at)?.anchor?.parent) chain.add(at);
+    return chain.has(link);
+  };
+  return (candidate) => {
+    const texts = catalogRecords(candidate?.key?.dimensions).filter((dimension) => dimension.value?.kind === "text").map((dimension) => dimension.value.text);
+    const link = links.get(candidate?.binding_id);
+    // A key without a name tells nothing, so only the link or a lone device decides.
+    if (!texts.length) return link ? scope.has(link) : !siblings.size;
+    // A qualifier can have the identifier of a resource, and then the link decides.
+    const others = texts.filter((text) => records.has(text) && !scope.has(text));
+    return texts.some((text) => scope.has(text) && (!link || observedThrough(text, link))) &&
+      (!others.length || Boolean(link && !others.some((text) => observedThrough(text, link))));
+  };
+}
+
+function retainedCandidate(entry) {
+  return isPlainRecord(entry.observation) && isPlainRecord(entry.observation.candidate) ? entry.observation.candidate : entry.candidate;
+}
+
+// The record with the retained observations of the resource, and the number of the
+// others.
+function scopedRetained(record, inScope) {
+  const all = Array.isArray(record?.retained_observations) ? record.retained_observations : [];
+  const own = all.filter((entry) => !isPlainRecord(entry) || inScope(retainedCandidate(entry)));
+  return { record: { ...record, retained_observations: own }, left: all.length - own.length };
+}
+
+function catalogRecords(rows) {
+  return Array.isArray(rows) ? rows.filter(isPlainRecord) : [];
+}
+
+function portalCatalogResourceDetailRows(resource, fields, actions, peers = [], pastPeers = peers) {
+  const inScope = resourceFactScope(resource, peers);
+  const allFacts = Array.isArray(resource.source.snapshot.facts) ? resource.source.snapshot.facts : [];
+  const facts = allFacts.filter((fact) => !isPlainRecord(fact) || inScope(fact.key));
+  const snapshot = { ...resource.source.snapshot, facts };
+  const retainedInScope = resourceRetainedScope(resource, pastPeers);
+  const addRetained = (label, record, summaries) => {
+    const { record: own, left } = scopedRetained(record, retainedInScope);
+    for (const summary of summaries(own)) rows.push({ tag: "p", text: summary });
+    if (left) rows.push({ tag: "p", text: `${label}: ${left} observation(s) are not shown to be of this resource and are not listed` });
+  };
   const rows = [
     { tag: "p", text: `Resource state: state=${catalogBrief(resource.state, 80)}` },
     { tag: "p", text: `Resource service: service_id=${catalogBrief(resource.service_id, 160)}` },
@@ -694,13 +894,14 @@ function portalCatalogResourceDetailRows(resource, fields, actions) {
   for (const summary of portalSnapshotHeaderSummaries(resource.source.snapshot)) rows.push({ tag: "p", text: summary });
   for (const summary of portalEvaluationHeaderSummaries(resource.source.evaluation)) rows.push({ tag: "p", text: summary });
   for (const summary of portalEvaluationSummaries(resource.source.evaluation)) rows.push({ tag: "p", text: summary });
-  for (const summary of portalEvaluationRetainedSummaries(resource.source.evaluation)) rows.push({ tag: "p", text: summary });
-  for (const summary of portalQualitySummaries(resource.source.snapshot)) rows.push({ tag: "p", text: summary });
+  addRetained("Retained evaluation", resource.source.evaluation, portalEvaluationRetainedSummaries);
+  for (const summary of portalQualitySummaries(snapshot)) rows.push({ tag: "p", text: summary });
+  if (facts.length < allFacts.length) rows.push({ tag: "p", text: `Fact envelope: ${allFacts.length - facts.length} fact(s) name no part of this resource and are not listed` });
   for (const summary of portalLifecycleSummaries(resource.source.snapshot)) rows.push({ tag: "p", text: summary });
   for (const summary of portalProjectionSummaries(resource.source.projection)) rows.push({ tag: "p", text: summary });
   for (const summary of portalSelectionSummaries(resource.source.selections)) rows.push({ tag: "p", text: summary });
-  for (const summary of portalConflictSummaries(resource.source.snapshot)) rows.push({ tag: "p", text: summary });
-  for (const summary of portalRetainedSummaries(resource.source.snapshot)) rows.push({ tag: "p", text: summary });
+  for (const summary of portalConflictSummaries(snapshot)) rows.push({ tag: "p", text: summary });
+  addRetained("Retained observation", resource.source.snapshot, portalRetainedSummaries);
   for (const field of fields) rows.push({ tag: "p", className: "portal-catalog-field", text: `${catalogBrief(field.definition_id, 80)}=${(field.value?.kind === "quantity" ? formatContributionValue(field.value, field.quantity_kind) : `${catalogBrief(field.value, 128)} ${catalogBrief(field.unit_id, 64)}`)}; quality=${catalogBrief(field.quality, 64)}; projection=${catalogBrief(field.projection, 64)}` });
   for (const action of actions) {
     if (!action.discoverable) continue;
@@ -712,7 +913,8 @@ function portalCatalogResourceDetailRows(resource, fields, actions) {
 function portalCatalogBaseNodeBudget(catalog) {
   let nodes = 1; // catalog grid root
   nodes += catalog.domains.length * 3; // each domain section, heading and source state
-  nodes += catalog.resources.length * 3; // compact resource article, identity and state
+  nodes += Math.min(catalog.resources.length, PORTAL_CATALOG_MAX_RESOURCES) * 3; // compact resource article, identity and state
+  if (catalog.resources.length > PORTAL_CATALOG_MAX_RESOURCES) nodes += 1; // listed range
   nodes += 2 + portalCatalogMetadataSummaries(catalog).length;
   const contributions = portalContributionWindow(catalog);
   nodes += 2 + contributions.records.reduce((count, contribution) => count + portalContributionSummaries(contribution).length, 0);
@@ -915,50 +1117,50 @@ function formatYesNo(value) {
 
 // Typed shared-read selection uses aliases to restore public SemReg member names.
 const PORTAL_SEMANTIC_QUERY = `query PortalSemanticContributions($asset_ids: [ID!]!) { semantic_snapshot(asset_ids: $asset_ids) { assets { ...ReadAssetSnapshotRead } } }
-fragment ReadAssetSnapshotRead on AssetSnapshotRead { asset_id: asset_id snapshot { ...ReadSemanticSnapshot } evaluation { ...ReadSemanticEvaluationView } projection { ...ReadSemanticProjectionReport } selections { ...ReadSemanticSelection } unavailable_reason: unavailableReason }
-fragment ReadSemanticSnapshot on SemanticSnapshot { contract snapshot_id: snapshotId asset_id: asset_id revisions { ...ReadSemanticRevisionVector } evaluated_at: evaluatedAt { ...ReadSemanticTimePoint } evaluate_monotonic: evaluateMonotonic { ...ReadSemanticMonotonicPoint } sources { ...ReadSemanticSourceDescriptor } bindings { ...ReadSemanticNativeBinding } identity_links: identityLinks { ...ReadSemanticIdentityLink } facts { ...ReadSemanticFactEnvelope } retained_observations: retainedObservations { ...ReadSemanticRetainedObservationRecord } services { ...ReadSemanticServiceInstance } capabilities { ...ReadSemanticCapabilityInstance } fences { ...ReadSemanticGenerationFence } cursors { ...ReadSemanticPublicationCursor } }
-fragment ReadSemanticRevisionVector on SemanticRevisionVector { semantic identity facts services capabilities }
-fragment ReadSemanticTimePoint on SemanticTimePoint { unix_nanoseconds: unixNanoseconds clock_id: clockId uncertainty_ns: uncertaintyNs }
-fragment ReadSemanticMonotonicPoint on SemanticMonotonicPoint { clock_epoch_id: clockEpochId nanoseconds }
-fragment ReadSemanticSourceDescriptor on SemanticSourceDescriptor { source_id: sourceId source_epoch_id: sourceEpochId protocol_id: protocolId profile_id: profileId profile_version: profileVersion registry_evidence: registryEvidence { ...ReadSemanticEvidenceRef } started_at: startedAt { ...ReadSemanticTimePoint } state revision }
-fragment ReadSemanticEvidenceRef on SemanticEvidenceRef { owner kind digest contract access redaction }
-fragment ReadSemanticNativeBinding on SemanticNativeBinding { binding_id: binding_id asset_id: asset_id source_id: sourceId source_epoch_id: sourceEpochId driver_generation: driverGeneration native_resource: nativeResource { ...ReadSemanticEvidenceRef } state revision }
-fragment ReadSemanticIdentityLink on SemanticIdentityLink { asset_id: asset_id binding_id: binding_id state basis { ...ReadSemanticEvidenceRef } revision }
-fragment ReadSemanticFactEnvelope on SemanticFactEnvelope { asset_id: asset_id key { ...ReadSemanticFactKey } candidates { ...ReadSemanticFactCandidate } conflicts { ...ReadSemanticConflict } revision }
-fragment ReadSemanticFactKey on SemanticFactKey { pack_id: packId pack_version: packVersion fact_id: factId dimensions { ...ReadSemanticDimension } }
-fragment ReadSemanticDimension on SemanticDimension { id value { ...ReadSemanticValue } }
-fragment ReadSemanticValue on SemanticValue { kind quantity { ...ReadSemanticQuantity } boolean text symbol { ...ReadSemanticSymbol } symbols { ...ReadSemanticSymbol } time { ...ReadSemanticTimePoint } }
-fragment ReadSemanticQuantity on SemanticQuantity { number { ...ReadSemanticDecimal } unit }
-fragment ReadSemanticDecimal on SemanticDecimal { coefficient exponent10 }
-fragment ReadSemanticSymbol on SemanticSymbol { namespace token known }
-fragment ReadSemanticFactCandidate on SemanticFactCandidate { candidate_id: candidateId key { ...ReadSemanticFactKey } value { ...ReadSemanticValue } quality { ...ReadSemanticQuality } times { ...ReadSemanticTimes } freshness_policy: freshnessPolicy { ...ReadSemanticFreshnessPolicy } binding_id: binding_id source_epoch_id: sourceEpochId driver_generation: driverGeneration origin { ...ReadSemanticOriginRef } causal { ...ReadSemanticCausalContext } evidence { ...ReadSemanticEvidenceRef } derivation { ...ReadSemanticDerivation } revision }
-fragment ReadSemanticQuality on SemanticQuality { assertion qualification promotion validity availability freshness reasons }
-fragment ReadSemanticTimes on SemanticTimes { phenomenon_at: phenomenonAt { ...ReadSemanticTimePoint } source_at: sourceAt { ...ReadSemanticTimePoint } received_at: receivedAt { ...ReadSemanticTimePoint } receipt_monotonic: receiptMonotonic { ...ReadSemanticMonotonicPoint } evaluated_at: evaluatedAt { ...ReadSemanticTimePoint } evaluate_monotonic: evaluateMonotonic { ...ReadSemanticMonotonicPoint } }
-fragment ReadSemanticFreshnessPolicy on SemanticFreshnessPolicy { policy_id: policyId version fresh_for_ns: freshForNs retain_for_ns: retainForNs max_wall_uncertainty_ns: maxWallUncertaintyNs }
-fragment ReadSemanticOriginRef on SemanticOriginRef { origin_id: originId kind source_id: sourceId source_epoch_id: sourceEpochId binding_id: binding_id evidence { ...ReadSemanticEvidenceRef } }
-fragment ReadSemanticCausalContext on SemanticCausalContext { origin { ...ReadSemanticOriginRef } correlation_id: correlationId parent_correlation_id: parentCorrelationId hop_count: hopCount max_hops: maxHops first_seen_at: firstSeenAt { ...ReadSemanticTimePoint } expires_at: expiresAt { ...ReadSemanticTimePoint } path }
-fragment ReadSemanticDerivation on SemanticDerivation { algorithm version inputs { ...ReadSemanticDerivationInput } evidence { ...ReadSemanticEvidenceRef } }
-fragment ReadSemanticDerivationInput on SemanticDerivationInput { candidate_id: candidateId candidate_revision: candidateRevision source_paths: sourcePaths { ...ReadSemanticSourcePathRef } }
-fragment ReadSemanticSourcePathRef on SemanticSourcePathRef { binding_id: binding_id source_id: sourceId source_epoch_id: sourceEpochId driver_generation: driverGeneration }
-fragment ReadSemanticConflict on SemanticConflict { conflict_id: conflictId kind candidates evidence { ...ReadSemanticEvidenceRef } state }
-fragment ReadSemanticRetainedObservationRecord on SemanticRetainedObservationRecord { contract candidate { ...ReadSemanticFactCandidate } removal }
-fragment ReadSemanticServiceInstance on SemanticServiceInstance { instance_id: instanceId asset_id: asset_id definition { ...ReadSemanticDefinitionRef } binding_id: binding_id source_epoch_id: sourceEpochId driver_generation: driverGeneration qualification availability revision }
-fragment ReadSemanticDefinitionRef on SemanticDefinitionRef { pack { ...ReadSemanticPackRef } id version }
-fragment ReadSemanticPackRef on SemanticPackRef { id version }
-fragment ReadSemanticCapabilityInstance on SemanticCapabilityInstance { instance_id: instanceId asset_id: asset_id service_instance: serviceInstance definition { ...ReadSemanticDefinitionRef } binding_id: binding_id source_epoch_id: sourceEpochId driver_generation: driverGeneration qualification availability constraints { ...ReadSemanticTypedField } activation_evidence: activationEvidence { ...ReadSemanticEvidenceRef } revision }
-fragment ReadSemanticTypedField on SemanticTypedField { id value { ...ReadSemanticValue } }
-fragment ReadSemanticGenerationFence on SemanticGenerationFence { source_id: sourceId source_epoch_id: sourceEpochId driver_generation: driverGeneration reason evidence { ...ReadSemanticEvidenceRef } revision }
-fragment ReadSemanticPublicationCursor on SemanticPublicationCursor { source_id: sourceId source_epoch_id: sourceEpochId driver_generation: driverGeneration last_sequence: lastSequence last_batch_digest: lastBatchDigest fenced }
-fragment ReadSemanticEvaluationView on SemanticEvaluationView { contract snapshot_id: snapshotId revisions { ...ReadSemanticRevisionVector } context { ...ReadSemanticEvaluationContext } facts { ...ReadSemanticEvaluatedFact } retained_observations: retainedObservations { ...ReadSemanticEvaluatedRetainedObservation } evaluation_digest: evaluationDigest }
-fragment ReadSemanticEvaluationContext on SemanticEvaluationContext { evaluated_at: evaluatedAt { ...ReadSemanticTimePoint } evaluate_monotonic: evaluateMonotonic { ...ReadSemanticMonotonicPoint } }
-fragment ReadSemanticEvaluatedFact on SemanticEvaluatedFact { candidate_id: candidateId candidate_revision: candidateRevision freshness effective_availability: effectiveAvailability }
-fragment ReadSemanticEvaluatedRetainedObservation on SemanticEvaluatedRetainedObservation { observation { ...ReadSemanticRetainedObservationRecord } freshness }
-fragment ReadSemanticProjectionReport on SemanticProjectionReport { contract manifest { ...ReadSemanticProjectionManifest } snapshot_id: snapshotId revisions { ...ReadSemanticRevisionVector } requested { ...ReadSemanticRequestedItem } dispositions { ...ReadSemanticProjectionDisposition } causal { ...ReadSemanticCausalContext } }
-fragment ReadSemanticProjectionManifest on SemanticProjectionManifest { target_id: targetId target_version: targetVersion kernel_version: kernelVersion pack_versions: packVersions { ...ReadSemanticPackRef } mapping_revision: mappingRevision }
-fragment ReadSemanticRequestedItem on SemanticRequestedItem { item_id: itemId kind }
-fragment ReadSemanticProjectionDisposition on SemanticProjectionDisposition { kind item_id: itemId outcome source_keys: sourceKeys { ...ReadSemanticFactKey } loss { ...ReadSemanticLossDetail } reason }
-fragment ReadSemanticLossDetail on SemanticLossDetail { kind source_items: sourceItems description reversible }
-fragment ReadSemanticSelection on SemanticSelection { contract snapshot_id: snapshotId revisions { ...ReadSemanticRevisionVector } evaluation_digest: evaluationDigest context { ...ReadSemanticEvaluationContext } key { ...ReadSemanticFactKey } policy_id: policyId policy_version: policyVersion selected_candidate: selectedCandidate candidate_revision: candidateRevision presentation_only: presentationOnly }`;
+fragment ReadAssetSnapshotRead on asset_snapshot_read { asset_id snapshot { ...ReadSemanticSnapshot } evaluation { ...ReadSemanticEvaluationView } projection { ...ReadSemanticProjectionReport } selections { ...ReadSemanticSelection } unavailable_reason }
+fragment ReadSemanticSnapshot on semantic_snapshot { contract snapshot_id asset_id revisions { ...ReadSemanticRevisionVector } evaluated_at { ...ReadSemanticTimePoint } evaluate_monotonic { ...ReadSemanticMonotonicPoint } sources { ...ReadSemanticSourceDescriptor } bindings { ...ReadSemanticNativeBinding } identity_links { ...ReadSemanticIdentityLink } facts { ...ReadSemanticFactEnvelope } retained_observations { ...ReadSemanticRetainedObservationRecord } services { ...ReadSemanticServiceInstance } capabilities { ...ReadSemanticCapabilityInstance } fences { ...ReadSemanticGenerationFence } cursors { ...ReadSemanticPublicationCursor } }
+fragment ReadSemanticRevisionVector on semantic_revision_vector { semantic identity facts services capabilities structure }
+fragment ReadSemanticTimePoint on semantic_time_point { unix_nanoseconds clock_id uncertainty_ns }
+fragment ReadSemanticMonotonicPoint on semantic_monotonic_point { clock_epoch_id nanoseconds }
+fragment ReadSemanticSourceDescriptor on semantic_source_descriptor { source_id source_epoch_id protocol_id profile_id profile_version registry_evidence { ...ReadSemanticEvidenceRef } started_at { ...ReadSemanticTimePoint } state revision }
+fragment ReadSemanticEvidenceRef on semantic_evidence_ref { owner kind digest contract access redaction }
+fragment ReadSemanticNativeBinding on semantic_native_binding { binding_id asset_id source_id source_epoch_id driver_generation native_resource { ...ReadSemanticEvidenceRef } state revision }
+fragment ReadSemanticIdentityLink on semantic_identity_link { asset_id binding_id state basis { ...ReadSemanticEvidenceRef } revision }
+fragment ReadSemanticFactEnvelope on semantic_fact_envelope { asset_id key { ...ReadSemanticFactKey } candidates { ...ReadSemanticFactCandidate } conflicts { ...ReadSemanticConflict } revision }
+fragment ReadSemanticFactKey on semantic_fact_key { pack_id pack_version fact_id dimensions { ...ReadSemanticDimension } }
+fragment ReadSemanticDimension on semantic_dimension { id value { ...ReadSemanticValue } }
+fragment ReadSemanticValue on semantic_value { kind quantity { ...ReadSemanticQuantity } boolean text symbol { ...ReadSemanticSymbol } symbols { ...ReadSemanticSymbol } time { ...ReadSemanticTimePoint } }
+fragment ReadSemanticQuantity on semantic_quantity { number { ...ReadSemanticDecimal } unit }
+fragment ReadSemanticDecimal on semantic_decimal { coefficient exponent10 }
+fragment ReadSemanticSymbol on semantic_symbol { namespace token known }
+fragment ReadSemanticFactCandidate on semantic_fact_candidate { candidate_id key { ...ReadSemanticFactKey } value { ...ReadSemanticValue } quality { ...ReadSemanticQuality } times { ...ReadSemanticTimes } freshness_policy { ...ReadSemanticFreshnessPolicy } binding_id source_epoch_id driver_generation origin { ...ReadSemanticOriginRef } causal { ...ReadSemanticCausalContext } evidence { ...ReadSemanticEvidenceRef } derivation { ...ReadSemanticDerivation } revision }
+fragment ReadSemanticQuality on semantic_quality { assertion qualification promotion validity availability freshness reasons }
+fragment ReadSemanticTimes on semantic_times { phenomenon_at { ...ReadSemanticTimePoint } source_at { ...ReadSemanticTimePoint } received_at { ...ReadSemanticTimePoint } receipt_monotonic { ...ReadSemanticMonotonicPoint } evaluated_at { ...ReadSemanticTimePoint } evaluate_monotonic { ...ReadSemanticMonotonicPoint } }
+fragment ReadSemanticFreshnessPolicy on semantic_freshness_policy { policy_id version fresh_for_ns retain_for_ns max_wall_uncertainty_ns }
+fragment ReadSemanticOriginRef on semantic_origin_ref { origin_id kind source_id source_epoch_id binding_id evidence { ...ReadSemanticEvidenceRef } }
+fragment ReadSemanticCausalContext on semantic_causal_context { origin { ...ReadSemanticOriginRef } correlation_id parent_correlation_id hop_count max_hops first_seen_at { ...ReadSemanticTimePoint } expires_at { ...ReadSemanticTimePoint } path }
+fragment ReadSemanticDerivation on semantic_derivation { algorithm version inputs { ...ReadSemanticDerivationInput } evidence { ...ReadSemanticEvidenceRef } }
+fragment ReadSemanticDerivationInput on semantic_derivation_input { candidate_id candidate_revision source_paths { ...ReadSemanticSourcePathRef } }
+fragment ReadSemanticSourcePathRef on semantic_source_path_ref { binding_id source_id source_epoch_id driver_generation }
+fragment ReadSemanticConflict on semantic_conflict { conflict_id kind candidates evidence { ...ReadSemanticEvidenceRef } state }
+fragment ReadSemanticRetainedObservationRecord on semantic_retained_observation_record { contract candidate { ...ReadSemanticFactCandidate } removal }
+fragment ReadSemanticServiceInstance on semantic_service_instance { instance_id asset_id definition { ...ReadSemanticDefinitionRef } binding_id source_epoch_id driver_generation qualification availability revision }
+fragment ReadSemanticDefinitionRef on semantic_definition_ref { pack { ...ReadSemanticPackRef } id version }
+fragment ReadSemanticPackRef on semantic_pack_ref { id version }
+fragment ReadSemanticCapabilityInstance on semantic_capability_instance { instance_id asset_id service_instance definition { ...ReadSemanticDefinitionRef } binding_id source_epoch_id driver_generation qualification availability constraints { ...ReadSemanticTypedField } activation_evidence { ...ReadSemanticEvidenceRef } revision }
+fragment ReadSemanticTypedField on semantic_typed_field { id value { ...ReadSemanticValue } }
+fragment ReadSemanticGenerationFence on semantic_generation_fence { source_id source_epoch_id driver_generation reason evidence { ...ReadSemanticEvidenceRef } revision }
+fragment ReadSemanticPublicationCursor on semantic_publication_cursor { source_id source_epoch_id driver_generation last_sequence last_batch_digest fenced }
+fragment ReadSemanticEvaluationView on semantic_evaluation_view { contract snapshot_id revisions { ...ReadSemanticRevisionVector } context { ...ReadSemanticEvaluationContext } facts { ...ReadSemanticEvaluatedFact } retained_observations { ...ReadSemanticEvaluatedRetainedObservation } evaluation_digest }
+fragment ReadSemanticEvaluationContext on semantic_evaluation_context { evaluated_at { ...ReadSemanticTimePoint } evaluate_monotonic { ...ReadSemanticMonotonicPoint } }
+fragment ReadSemanticEvaluatedFact on semantic_evaluated_fact { candidate_id candidate_revision freshness effective_availability }
+fragment ReadSemanticEvaluatedRetainedObservation on semantic_evaluated_retained_observation { observation { ...ReadSemanticRetainedObservationRecord } freshness }
+fragment ReadSemanticProjectionReport on semantic_projection_report { contract manifest { ...ReadSemanticProjectionManifest } snapshot_id revisions { ...ReadSemanticRevisionVector } requested { ...ReadSemanticRequestedItem } dispositions { ...ReadSemanticProjectionDisposition } causal { ...ReadSemanticCausalContext } }
+fragment ReadSemanticProjectionManifest on semantic_projection_manifest { target_id target_version kernel_version pack_versions { ...ReadSemanticPackRef } mapping_revision }
+fragment ReadSemanticRequestedItem on semantic_requested_item { item_id kind }
+fragment ReadSemanticProjectionDisposition on semantic_projection_disposition { kind item_id outcome source_keys { ...ReadSemanticFactKey } loss { ...ReadSemanticLossDetail } reason }
+fragment ReadSemanticLossDetail on semantic_loss_detail { kind source_items description reversible }
+fragment ReadSemanticSelection on semantic_selection { contract snapshot_id revisions { ...ReadSemanticRevisionVector } evaluation_digest context { ...ReadSemanticEvaluationContext } key { ...ReadSemanticFactKey } policy_id policy_version selected_candidate candidate_revision presentation_only }`;
 
 function semanticEndpoint(value) {
   return typeof value === "string" && /^\/(?!\/)/.test(value) &&
@@ -984,7 +1186,8 @@ function semanticSourceMatches(resource, asset) {
   const revisions = ["semantic", "identity", "facts", "services", "capabilities"];
   if (!snapshot || asset.asset_id !== source.asset_id || snapshot.asset_id !== source.asset_id ||
       snapshot.snapshot_id !== source.snapshot_id || !revisions.every((key) =>
-        typeof snapshot.revisions?.[key] === "string" && snapshot.revisions[key] === source.snapshot.revisions?.[key])) return false;
+        typeof snapshot.revisions?.[key] === "string" && snapshot.revisions[key] === source.snapshot.revisions?.[key]) ||
+      (snapshot.revisions?.structure ?? null) !== (source.snapshot.revisions?.structure ?? null)) return false;
   if (![asset.evaluation, asset.projection, ...asset.selections].every((record) =>
     record?.snapshot_id === snapshot.snapshot_id && semanticKey(record.revisions) === semanticKey(snapshot.revisions))) return false;
   if (!asset.selections.every((selection) => selection.evaluation_digest === asset.evaluation.evaluation_digest)) return false;
@@ -1121,6 +1324,7 @@ function graphArgument(value) {
 }
 
 const TARGET_CHECK_METHOD = "vaillant_capabilities";
+const NATIVE_CALL_SOURCE = Symbol("native call source");
 
 function sameDriverInstance(a, b) {
   return a.namespace === b.namespace && a.instance === b.instance;
@@ -1258,7 +1462,7 @@ function decodeGraphCatalog(catalog) {
   return {
     digest: catalog.digest,
     planes: catalog.planes.map((plane) => ({ id: plane.ID })),
-    lenses: catalog.lenses.map((lens) => ({ id: lens.ID, max_depth: lens.MaxDepth || PORTAL_GRAPH_MAX_DEPTH, planes: lens.Planes, relations: lens.Relations })),
+    lenses: catalog.lenses.map((lens) => ({ id: lens.ID, max_depth: lens.MaxDepth || PORTAL_GRAPH_MAX_DEPTH, declared_depth: lens.MaxDepth, planes: lens.Planes, relations: lens.Relations })),
     entries: catalog.entries.map((entry) => ({ element_kind: entry.ElementKind, ref: entry.Ref, planes: entry.Planes,
       subject_dimension: entry.Fact?.Subject?.Dimension?.id, value_kind: entry.Fact?.ValueKind,
       subject_kind: entry.Service?.SubjectKind, capability_service: entry.Disposition === "member" ? entry.Capability?.Service : undefined })),
@@ -1544,16 +1748,17 @@ async function readPortalGraph(endpoint, field, args, signal) {
 // the identifier and may differ between captures of one cut. A lens page token binds
 // all omissions of its capture, so every page of a lens repeats them. A traversal
 // token does not, so a later traversal page may come from another capture. Each
-// continuation moves on through the walk, so a repeated one never ends the read.
-async function readPortalGraphView(read, catalog, kind, id) {
+// continuation moves on through the walk, so a repeated one never ends the read. A
+// view of a given cut names it on every page.
+async function readPortalGraphView(read, catalog, kind, id, cut) {
   const { field, args } = portalGraphSelection(catalog, kind, id);
   const continuations = new Set();
-  let result, next, cut, snapshots;
+  let result, next, snapshots;
   do {
-    const page = await read(field, { ...args, page_size: PORTAL_GRAPH_PAGE_SIZE, ...(next ? { cut_id: cut, page_token: next } : {}) });
+    const page = await read(field, { ...args, page_size: PORTAL_GRAPH_PAGE_SIZE, ...(cut ? { cut_id: cut } : {}), ...(next ? { page_token: next } : {}) });
     const { cut_id: pageCut, members, excluded, not_included: omitted = [] } = page.cut ?? page;
     const pageSnapshots = semanticKey([members, excluded, kind === "lens" ? omitted : omitted.filter((row) => row.reason === "excluded")]);
-    if (!pageCut || page.catalog !== catalog.digest || (cut && (pageCut !== cut || pageSnapshots !== snapshots)) || !Array.isArray(page.resources) || continuations.has(page.next_page)) throw new Error("inconsistent graph read");
+    if (!pageCut || page.catalog !== catalog.digest || (cut && pageCut !== cut) || (result && pageSnapshots !== snapshots) || !Array.isArray(page.resources) || continuations.has(page.next_page)) throw new Error("inconsistent graph read");
     if (!result) result = { ...page, resources: [], relations: [], capabilities: [], services: [], facts: [], partial: false };
     result.resources.push(...page.resources);
     result.relations.push(...(page.relations ?? []));
@@ -1583,7 +1788,7 @@ function renderPortalGraphNavigation(nav, catalog, select) {
   nav.replaceChildren(...buttons);
 }
 
-function renderPortalGraphView(container, catalog, result, kind, id, portalCatalog, openResource) {
+function renderPortalGraphView(container, catalog, result, kind, id, portalCatalog, openResource, lensMembers = new Map()) {
   const make = (parent, tag, text) => {
     const node = document.createElement(tag);
     if (text) node.textContent = text;
@@ -1610,7 +1815,7 @@ function renderPortalGraphView(container, catalog, result, kind, id, portalCatal
   };
   const cutMembers = result.cut?.members ?? result.members;
   const returnItemActions = (item, resourceID) => {
-    const matchingCut = (action) => cutMembers?.some((member) => member.asset_id === action.source.asset_id && member.snapshot_id === action.source.snapshot_id);
+    const matchingCut = (action) => (kind !== "lens" || action.source.revision === result.cut.cut_id) && cutMembers?.some((member) => member.asset_id === action.source.asset_id && member.snapshot_id === action.source.snapshot_id);
     for (const action of resourceActions(portalCatalog, resourceID).filter(matchingCut)) make(item, "p", `Action: ${action.id}${action.enabled ? "" : " (unavailable)"}`);
   };
   if (kind === "lens") {
@@ -1664,18 +1869,216 @@ function renderPortalGraphView(container, catalog, result, kind, id, portalCatal
     showRelations("Relations", result.relations);
   }
   if (kind === "lens" && portalCatalog) {
-    const members = new Map(result.resources.map((row) => [row.resource.resource_id, row.asset_id]));
-    const resources = portalCatalog.resources.filter((resource) => members.get(resource.resource_id) === resource.source.asset_id &&
-      result.cut.members.some((member) => member.asset_id === resource.source.asset_id && member.snapshot_id === resource.source.snapshot_id));
-    const assets = [...new Map(resources.map(({ source }) => [source.asset_id, { asset_id: source.asset_id, snapshot: source.snapshot,
-      evaluation: source.evaluation, selections: source.selections, projection: source.projection }])).values()];
+    const resources = lensViewResources(portalCatalog, result);
+    const render = (page, size) => renderSemanticCardPage(resources, page, size, (shown) => semanticContributionCards({ ...portalCatalog, resources }, [], result, shown, lensMembers));
+    let part = render(0, PORTAL_SEMANTIC_PAGE_CARDS);
+    // A view is refused if each of its cards exceeds the budget alone.
+    const oversized = (at) => { try { return render(at, 1).unavailable; } catch { return false; } };
+    if (part.unavailable && resources.every((_, at) => oversized(at))) throw new Error(PORTAL_SEMANTIC_NODE_ERROR);
+    const range = part.count > 1 ? make(view, "p") : null;
     const cards = make(view, "ul");
-    cards.innerHTML = semanticContributionCards({ ...portalCatalog, resources }, assets, result);
+    const show = (next) => {
+      part = next;
+      cards.innerHTML = part.cards;
+      if (!range) return;
+      range.textContent = part.label;
+      previous.disabled = part.at === 0;
+      following.disabled = part.at + 1 >= part.count;
+    };
+    const [previous, following] = range ? [["Previous Contributions", -1], ["Next Contributions", 1]].map(([text, step]) => {
+      const button = make(view, "button", text);
+      button.type = "button";
+      button.addEventListener("click", () => {
+        try { show(render(part.at + step, part.size)); } catch { range.textContent = "These contributions cannot be shown. The last valid ones are unchanged."; }
+      });
+      return button;
+    }) : [];
+    show(part);
   }
   container.replaceChildren(view);
 }
 
-function semanticContributionCards(catalog, assets, lensResult) {
+const bindingFields = (descriptor, group) => descriptor.fields.filter((field) => field.group === group.id && field.service_ref?.id && field.capability_ref?.id);
+
+// A page can name resources in groups of their own, also beside a group for
+// their kind. A group that names another resource is not shown on this one. They
+// share its service, so the service alone does not tell them apart. The host binds
+// a group by its first field, or by its first action if it has no field, and only
+// with the service and the capability of the row. The page does not hold the
+// actions of a group, so a group without a field is left out beside a bound one.
+// If the first field of no group binds the row, an action does, and only a group
+// without a field can hold it. A later field of another group binds nothing then.
+// The same holds if the row is in no lens of the groups whose first field binds.
+// bound holds the groups whose first field binds, and rest those that can hold the
+// action.
+function resourceGroups(descriptor, resource) {
+  const own = resource.resource_id, resources = catalogRecords(resource.source.snapshot?.resources);
+  const kind = resources.find((row) => row.resource_id === own)?.kind;
+  // The identifier of another resource is no kind and no slot.
+  const contexts = [own, ...[kind, resource.service_id.split(".").at(-1)].filter((context) => !resources.some((row) => row.resource_id === context))];
+  const named = descriptor.groups.filter((group) => contexts.includes(group.resource_context));
+  const groups = named.length ? named : descriptor.groups;
+  const fieldsOf = (group) => bindingFields(descriptor, group);
+  const matches = (field) => field.service_ref.id === resource.service_id && field.capability_ref.id === resource.capability_id &&
+    field.service_ref.pack?.id === resource.domain && field.capability_ref.pack?.id === resource.domain;
+  const bound = groups.filter((group) => fieldsOf(group).slice(0, 1).some(matches));
+  const bare = groups.filter((group) => !fieldsOf(group).length);
+  return { bound, rest: bound.length || bare.length ? bare : groups.filter((group) => fieldsOf(group).some(matches)) };
+}
+
+// lensMembers holds the members of each lens that was read. A lens that has none
+// was not read or could not be read. It proves neither that the row is in it nor
+// that the row is outside it, unless the row itself decides its lenses.
+// The catalog does not state which group holds an action. controls holds the groups
+// without a field that can hold one and that may not be bound: beside a group whose
+// first field binds, or when there are several of them.
+function admittedGroups(descriptor, resource, lensMembers) {
+  const member = lensMemberKey(resource.source.asset_id, resource.resource_id);
+  const { bound, rest } = resourceGroups(descriptor, resource);
+  const undecided = undecidedRowLenses(descriptor, resource);
+  const admits = (group) => {
+    const lenses = groupLenses(descriptor, group);
+    return !lenses.length || lenses.some((lens) => !undecided.includes(lens) || lensMembers.get(lens)?.has(member));
+  };
+  const admitted = bound.filter(admits);
+  const unread = (group) => groupLenses(descriptor, group).some((lens) => undecided.includes(lens) && !lensMembers.get(lens));
+  const possible = rest.filter((group) => admits(group) || unread(group));
+  if (admitted.length) return { groups: admitted, controls: possible };
+  if (bound.some(unread)) return { groups: [], controls: [] };
+  if (possible.length > 1 && possible.every((group) => !bindingFields(descriptor, group).length)) return { groups: [], controls: possible };
+  return { groups: rest.filter(admits), controls: [] };
+}
+
+function groupLenses(descriptor, group) {
+  return [...new Set(descriptor.views.filter((view) => view.group === group.id && view.slot === "lens" && view.lens).map((view) => view.lens))].sort();
+}
+
+// The host admits a row when one of its groups admits it, and a group that names
+// lenses admits only their members. The row alone proves the membership when all
+// its groups name the same lenses. This gives the lenses of any other row.
+function undecidedRowLenses(descriptor, resource) {
+  const { bound, rest } = resourceGroups(descriptor, resource);
+  const lenses = [...bound, ...rest].map((group) => groupLenses(descriptor, group));
+  return new Set(lenses.map(semanticKey)).size > 1 ? lenses.flat() : [];
+}
+
+function undecidedLenses(catalog, resources) {
+  const descriptors = new Map((catalog.descriptors ?? []).map((descriptor) => [catalogContributionKey(descriptor), descriptor]));
+  const undecided = new Set();
+  for (const resource of resources) {
+    const descriptor = descriptors.get(catalogContributionKey(resource));
+    if (![descriptor?.groups, descriptor?.fields, descriptor?.views].every(Array.isArray)) continue;
+    for (const lens of undecidedRowLenses(descriptor, resource)) undecided.add(lens);
+  }
+  return undecided;
+}
+
+const lensMemberKey = (asset, resource) => semanticKey([asset, resource]);
+
+// Reads the members of a lens the way the host does for its rows, at the cut of
+// the rows: from the lens roots along the outgoing relations.
+async function readLensMembers(endpoint, catalog, id, cut, signal) {
+  const lens = catalog.lenses.find((row) => row.id === id);
+  if (!lens) throw new Error("unknown catalog lens");
+  const members = new Set(), tokens = new Set();
+  let next;
+  do {
+    const page = await readPortalGraph(endpoint, "semantic_lens", { lens: id, entry: { kind: "lens_roots", lens: id }, direction: "outgoing",
+      depth: lens.declared_depth, page_size: PORTAL_GRAPH_PAGE_SIZE, cut_id: cut, ...(next ? { page_token: next } : {}) }, signal);
+    if (page.cut.cut_id !== cut || page.catalog !== catalog.digest || tokens.has(page.next_page)) throw new Error("inconsistent lens read");
+    for (const row of page.resources) members.add(lensMemberKey(row.asset_id, row.resource.resource_id));
+    next = page.next_page;
+    tokens.add(next);
+  } while (next);
+  return members;
+}
+
+// Reads the members of the lenses that the rows leave undecided, at the one cut of
+// the rows of a catalog. A lens that cannot be read is left out and does not
+// withhold the others. complete refuses the read of all in its place.
+async function readUndecidedMembers(endpoint, catalog, lenses, resources, signal, complete = false) {
+  const lensMembers = new Map();
+  for (const lens of lenses) {
+    try {
+      lensMembers.set(lens, await readLensMembers(endpoint, catalog, lens, resources[0].source.revision, signal));
+    } catch (error) {
+      if (complete || signal.aborted) throw error;
+    }
+  }
+  return lensMembers;
+}
+
+// The cut of the rows of a catalog, which the host reads from one capture.
+const portalCatalogCut = (portalCatalog) => portalCatalog.resources[0]?.source.revision;
+
+async function readPortalCatalog(endpoint, signal) {
+  if (!semanticEndpoint(endpoint)) throw new Error("portal catalog unavailable");
+  const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ operationName: "PortalCatalogV1", variables: {} }), signal });
+  const payload = await response.json();
+  const catalog = payload?.data?.portalCatalogV1;
+  if (!response.ok || Array.isArray(payload?.errors) || !validatePortalCatalog(catalog)) throw new Error("invalid portal catalog");
+  return catalog;
+}
+
+// Gives the lens view and the catalog of one cut. A publication on any asset can
+// change what the lens reaches and which groups it admits, also when the snapshot of
+// a row stays the same. A page can be withdrawn without a new cut, so an equal cut
+// does not prove that the admitted catalog still holds. This always reads the catalog
+// again, and then the lens at the cut of the catalog if that is another one. Without a
+// catalog of the cut, the view has none. A Portal without an admitted catalog reads none.
+async function readLensContributions(readView, admitted, endpoint, signal) {
+  const result = await readView();
+  if (!admitted) return { result };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const portalCatalog = await readPortalCatalog(endpoint, signal), cut = portalCatalogCut(portalCatalog);
+      return { result: !cut || cut === result.cut.cut_id ? result : await readView(cut), portalCatalog };
+    } catch (error) {
+      if (signal.aborted) throw error;
+    }
+  }
+  return { result, withheld: true };
+}
+
+// The rows of the catalog that a lens view shows: those of the resources and the
+// snapshots that the view holds, at the cut of the view.
+function lensViewResources(portalCatalog, result) {
+  const members = new Map(result.resources.map((row) => [row.resource.resource_id, row.asset_id]));
+  return portalCatalog.resources.filter((resource) => resource.source.revision === result.cut.cut_id &&
+    members.get(resource.resource_id) === resource.source.asset_id &&
+    result.cut.members.some((member) => member.asset_id === resource.source.asset_id && member.snapshot_id === resource.source.snapshot_id));
+}
+
+// The cards are shown in parts, so that the node budget of one part does not
+// depend on the number of devices.
+function semanticCardPage(resources, page, size) {
+  const count = Math.max(1, Math.ceil(resources.length / size));
+  const at = Math.min(Math.max(0, page), count - 1), start = at * size;
+  const shown = resources.slice(start, start + size);
+  return { at, count, size, shown, label: `Contributions ${start + 1}-${start + shown.length} of ${resources.length}.` };
+}
+
+// Renders one part. A part that exceeds the node budget is halved and keeps its
+// first card, down to one card. A notice takes the place of a card that exceeds the
+// budget alone, so that the others stay in reach. If there is no other, or for any
+// other error, the part is refused.
+function renderSemanticCardPage(resources, page, size, render) {
+  const part = semanticCardPage(resources, page, size);
+  try {
+    return { ...part, cards: render(part.shown) };
+  } catch (error) {
+    if (error?.message !== PORTAL_SEMANTIC_NODE_ERROR || (size <= 1 && part.count < 2)) throw error;
+    if (size > 1) return renderSemanticCardPage(resources, part.at * 2, size / 2, render);
+    return { ...part, unavailable: true, cards: `<li>${escapeHtml(`The contribution of ${part.shown[0].resource_id} is unavailable. Its card exceeds the display limit.`)}</li>` };
+  }
+}
+
+// The cards of a lens view show each resource with its own source, because the
+// report in a source accounts for that resource. The other cards show the shared
+// read of the assets. shown are the resources of the page; the other rows of the
+// catalog still count as siblings. lensMembers holds the members of the lenses
+// that were read for the groups.
+function semanticContributionCards(catalog, assets, lensResult, shown = catalog.resources, lensMembers = new Map()) {
   if (!Array.isArray(catalog.descriptors)) throw new Error("invalid descriptors");
   const descriptors = new Map();
   for (const descriptor of catalog.descriptors) {
@@ -1686,9 +2089,7 @@ function semanticContributionCards(catalog, assets, lensResult) {
     descriptors.set(key, descriptor);
   }
   const byAsset = new Map(assets.map((asset) => [asset.asset_id, asset]));
-  const resourceCounts = new Map();
   const fieldsByResource = new Map();
-  for (const resource of catalog.resources) resourceCounts.set(resource.source.asset_id, (resourceCounts.get(resource.source.asset_id) ?? 0) + 1);
   for (const field of catalog.fields ?? []) {
     if (!fieldsByResource.has(field.resource_id)) fieldsByResource.set(field.resource_id, new Map());
     fieldsByResource.get(field.resource_id).set(field.id, field);
@@ -1698,12 +2099,13 @@ function semanticContributionCards(catalog, assets, lensResult) {
   let nodes = 0;
   const reserveNodes = (count) => {
     nodes += count;
-    if (nodes > PORTAL_SEMANTIC_MAX_NODES) throw new Error("semantic render node budget exceeded");
+    if (nodes > PORTAL_SEMANTIC_MAX_NODES) throw new Error(PORTAL_SEMANTIC_NODE_ERROR);
   };
-  for (const resource of catalog.resources) {
+  for (const resource of shown) {
     const descriptor = descriptors.get(catalogContributionKey(resource));
     if (!descriptor) throw new Error("missing admitted descriptor");
-    const asset = byAsset.get(resource.source.asset_id);
+    const asset = lensResult ? resource.source : byAsset.get(resource.source.asset_id);
+    const inScope = resourceFactScope(resource, resourcePeers(catalog, resource));
     const identity = `${descriptor.driver_id}/${descriptor.manifest_id}@${descriptor.manifest_version}`;
     // Plan the entire expansion before formatting values or constructing HTML.
     reserveNodes(3); // Card, heading and heading text.
@@ -1714,10 +2116,12 @@ function semanticContributionCards(catalog, assets, lensResult) {
     };
     if (asset.unavailable_reason) addRow(() => `unavailable: ${asset.unavailable_reason}`);
     else {
-      const groups = [...descriptor.groups].sort(order);
-      const views = groups.flatMap((group) => descriptor.views.filter((view) => view.group === group.id).sort(order));
+      const { groups, controls } = admittedGroups(descriptor, resource, lensMembers);
+      const viewsOf = (rows) => rows.sort(order).flatMap((group) => descriptor.views.filter((view) => view.group === group.id).sort(order))
+        // A view without a lens of its own is shown in the lens of the report.
+        .filter((view) => !lensResult || (view.slot === "lens" && (view.lens || resource.source.projection.manifest?.lens) === lensResult.lens));
+      const views = viewsOf(groups);
       for (const view of views) {
-        if (lensResult && (view.slot !== "lens" || view.lens !== lensResult.lens)) continue;
         if (!["summary", "field_table", "relationship_graph", "state_strip", "timeline", "evidence_table", "session_controls"].includes(view.renderer)) {
           addRow(() => "unsupported contribution view");
           continue;
@@ -1731,12 +2135,12 @@ function semanticContributionCards(catalog, assets, lensResult) {
           field.capability_ref.id === resource.capability_id).sort(order)) {
           const prefix = field.label?.default || field.id;
           const scopedFacts = lensResult ? lensResult.facts.filter((fact) => fact.subject === resource.resource_id) :
-            resourceCounts.get(asset.asset_id) === 1 ? asset.snapshot.facts : [];
+            asset.snapshot.facts.filter((fact) => inScope(fact.key));
           const facts = scopedFacts.filter((fact) => fact.key.pack_id === field.ref.pack.id && fact.key.pack_version === field.ref.pack.version && fact.key.fact_id === field.ref.id);
           if (!facts.length) {
             addRow(() => `${prefix}: unknown`);
             const dispositions = asset.projection.dispositions.filter((entry) => entry.kind === "fact" && entry.item_id === field.ref.id &&
-              (!entry.source_keys.length || entry.source_keys.some((key) => key.pack_id === field.ref.pack.id && key.pack_version === field.ref.pack.version && key.fact_id === field.ref.id)));
+              (!entry.source_keys.length || entry.source_keys.some((key) => key.pack_id === field.ref.pack.id && key.pack_version === field.ref.pack.version && key.fact_id === field.ref.id && inScope(key))));
             for (const disposition of dispositions) addRow(() => `Projection: ${disposition.outcome}; reason=${disposition.reason || "none"}; loss=${semanticKey(disposition.loss)}`);
             if (!dispositions.length) addRow(() => "Projection: unknown");
           }
@@ -1751,11 +2155,21 @@ function semanticContributionCards(catalog, assets, lensResult) {
               candidate.candidate_id === selection.selected_candidate && candidate.revision === selection.candidate_revision)) : candidates;
             const candidate = distinctPolicies && selected.length === 1 && semanticKey(selected[0].key) === key ? selected[0] : null;
             const evaluation = candidate && asset.evaluation.facts.find((entry) => entry.candidate_id === candidate.candidate_id && entry.candidate_revision === candidate.revision);
-            const dispositions = asset.projection.dispositions.filter((entry) => entry.kind === "fact" && entry.item_id === field.ref.id && entry.source_keys.some((source) => semanticKey(source) === key));
+            // The report of a row can name its items for its own target.
+            let dispositions = asset.projection.dispositions.filter((entry) => entry.kind === "fact" && (lensResult || entry.item_id === field.ref.id) && entry.source_keys.some((source) => semanticKey(source) === key));
             // A fact-level projection may be exact because of an eligible sibling;
             // a presentation selection cannot promote its own audit-only candidate.
             const eligible = candidate?.quality?.qualification === "qualified" && candidate.quality.promotion === "promoted" && ["good", "suspect"].includes(candidate.quality.validity);
-            const readable = eligible && dispositions.length === 1 && ["exact", "transformed"].includes(dispositions[0].outcome) && evaluation && ["available", "degraded"].includes(evaluation.effective_availability) && ["fresh", "stale"].includes(evaluation.freshness);
+            const usable = eligible && evaluation && ["available", "degraded"].includes(evaluation.effective_availability) && ["fresh", "stale"].includes(evaluation.freshness);
+            const mapped = () => dispositions.length === 1 && ["exact", "transformed"].includes(dispositions[0].outcome);
+            if (!lensResult && usable && !mapped() && !factWithheldByItself(fact) &&
+                asset.projection.dispositions.some((entry) => entry.kind === "fact" && entry.item_id === field.ref.id && entry.source_keys.some((source) => !inScope(source)))) {
+              const own = rowFactDispositions(resource, fact.key);
+              if (own.length) dispositions = own;
+            }
+            // The report of a row states the mapping and not the state of the fact, so
+            // an exact mapping releases no fact that is withheld for a cause of its own.
+            const readable = usable && mapped() && !factWithheldByItself(fact, selections);
             addRow(() => `${prefix}: ${readable ? formatContributionValue(candidate?.value, field.quantity_kind) : "withheld"}; key=${key}; freshness=${evaluation?.freshness || "unknown"}; availability=${evaluation?.effective_availability || "unknown"}${evaluation?.freshness === "stale" ? "; historical" : ""}`);
             if (candidate) {
               addRow(() => `Quality: ${semanticKey(candidate.quality)}; candidate=${candidate.candidate_id}; revision=${candidate.revision}`);
@@ -1770,7 +2184,13 @@ function semanticContributionCards(catalog, assets, lensResult) {
         }
         for (const diagnostic of [...descriptor.diagnostics].filter((row) => view.diagnostic_ids.includes(row.id)).sort(order)) addRow(() => `Diagnostic: ${diagnostic.label.default}; kind=${diagnostic.kind}; member=${diagnostic.member_id}`);
       }
-      if (asset.snapshot.retained_observations?.length) addRow(() => "Retained observations are historical; inspect the native evidence and catalog details.");
+      // The card names no group that may not be bound, and lists the actions of the
+      // row once.
+      const showsControls = (rows) => rows.some((view) => view.renderer === "session_controls");
+      if (!showsControls(views) && showsControls(viewsOf(controls))) {
+        for (const row of contributionRendererRows("session_controls", resource, catalog, asset, lensResult)) addRow(() => row);
+      }
+      if (scopedRetained(asset.snapshot, resourceRetainedScope(resource, pastResourcePeers(catalog, resource))).record.retained_observations.length) addRow(() => "Retained observations are historical; inspect the native evidence and catalog details.");
     }
     cards.push({ identity, resourceID: resource.resource_id, rows });
   }
@@ -2039,6 +2459,10 @@ class PortalShell extends HTMLElement {
     this.querySelector('[data-role="semantic-refresh"]')?.addEventListener("click", () => {
       const list = this.querySelector('[data-role="semantic-list"]');
       if (list) void this.loadSemanticPreview(list);
+    });
+    for (const [role, step] of [["semantic-previous", -1], ["semantic-next", 1]]) this.querySelector(`[data-role="${role}"]`)?.addEventListener("click", () => {
+      const list = this.querySelector('[data-role="semantic-list"]');
+      if (list) void this.loadSemanticPreview(list, undefined, undefined, (this._semanticPage ?? 0) + step);
     });
     const toggle = this.querySelector('[data-role="theme-toggle"]');
     const search = this.querySelector('[data-role="search-input"]');
@@ -2744,7 +3168,6 @@ class PortalShell extends HTMLElement {
       return button;
     };
     const resourcesByDomain = new Map(catalog.domains.map((domain) => [domain.pack.id, []]));
-    for (const resource of catalog.resources) resourcesByDomain.get(resource.domain)?.push(resource);
     const fieldsByResource = new Map(catalog.resources.map((resource) => [catalogResourceKey(resource), []]));
     for (const field of catalog.fields) fieldsByResource.get(catalogResourceKey(field))?.push(field);
     const actionsByResource = new Map(catalog.resources.map((resource) => [catalogResourceKey(resource), []]));
@@ -2756,6 +3179,11 @@ class PortalShell extends HTMLElement {
       if (selectedIndex < 0) selectedIndex = 0;
     }
     this._portalCatalogResourceIndex = selectedIndex;
+    // The list shows the part of the resources that holds the selected one.
+    const listStart = Math.floor(selectedIndex / PORTAL_CATALOG_MAX_RESOURCES) * PORTAL_CATALOG_MAX_RESOURCES;
+    const listed = catalog.resources.slice(listStart, listStart + PORTAL_CATALOG_MAX_RESOURCES);
+    for (const resource of listed) resourcesByDomain.get(resource.domain)?.push(resource);
+    if (listed.length < catalog.resources.length) append(root, "p", `Listed resources: ${listStart + 1}-${listStart + listed.length} of ${catalog.resources.length}; Previous Resource and Next Resource reach the others`, "portal-catalog-state");
 
     for (const domain of catalog.domains) {
       const card = append(root, "section", "", "portal-catalog-domain");
@@ -2790,7 +3218,7 @@ class PortalShell extends HTMLElement {
 
     if (catalog.resources.length > 0) {
       const selected = catalog.resources[selectedIndex];
-      const detailRows = portalCatalogResourceDetailRows(selected, fieldsByResource.get(catalogResourceKey(selected)) || [], actionsByResource.get(catalogResourceKey(selected)) || []);
+      const detailRows = portalCatalogResourceDetailRows(selected, fieldsByResource.get(catalogResourceKey(selected)) || [], actionsByResource.get(catalogResourceKey(selected)) || [], resourcePeers(catalog, selected), pastResourcePeers(catalog, selected));
       const pageSize = portalCatalogEvidencePageSize(catalog);
       const pageCount = Math.max(1, Math.ceil(detailRows.length / pageSize));
       let page = this._portalCatalogEvidencePage;
@@ -2876,15 +3304,23 @@ class PortalShell extends HTMLElement {
         const active = beginPortalCatalogRequestAbort(this.bootstrapLifecycleAbort);
         this._semanticGraphViewRequest = active;
         const fresh = () => this._semanticGraphViewRequest === active;
-        const walk = graphWalk(catalog);
-        const read = async (field, args) => walk(await readPortalGraph(endpoint, field, args, active.controller.signal), field, args);
+        const readCut = (cut) => {
+          const walk = graphWalk(catalog);
+          return readPortalGraphView(async (field, args) => walk(await readPortalGraph(endpoint, field, args, active.controller.signal), field, args), catalog, kind, id, cut);
+        };
         output.setAttribute("aria-busy", "true");
         notice.textContent = "Loading semantic graph view.";
         try {
-          const result = await readPortalGraphView(read, catalog, kind, id);
+          const { result, portalCatalog, withheld } = kind === "lens"
+            ? await readLensContributions(readCut, this._admittedPortalCatalog, this._portalCatalogEndpoint, active.controller.signal)
+            : { result: await readCut(), portalCatalog: this._admittedPortalCatalog };
           if (!fresh() || active.controller.signal.aborted) return;
-          renderPortalGraphView(output, catalog, result, kind, id, this._admittedPortalCatalog, (resourceID) => void readView("resource", resourceID));
-          notice.textContent = "";
+          const shown = kind === "lens" && portalCatalog ? lensViewResources(portalCatalog, result) : [];
+          const undecided = shown.length ? undecidedLenses(portalCatalog, shown) : [];
+          const lensMembers = await readUndecidedMembers(endpoint, catalog, undecided, shown, active.controller.signal);
+          if (!fresh() || active.controller.signal.aborted) return;
+          renderPortalGraphView(output, catalog, result, kind, id, portalCatalog, (resourceID) => void readView("resource", resourceID), lensMembers);
+          notice.textContent = withheld ? "Contributions are not shown. No catalog of the same cut as this view could be read." : "";
         } catch {
           if (fresh()) notice.textContent = "Semantic graph view unavailable. The last valid view is unchanged.";
         } finally {
@@ -3127,11 +3563,9 @@ class PortalShell extends HTMLElement {
     }
     const source = new EventSource("api/v1/stream?max_events_per_second=2&interval_ms=1000");
     this.streamSource = source;
+    const isCurrent = () => this.streamSource === source && this.isActiveBootstrapLifecycle(lifecycleToken, lifecycleAbort);
     source.addEventListener("update", (event) => {
-      if (!this.isActiveBootstrapLifecycle(lifecycleToken, lifecycleAbort)) {
-        return;
-      }
-      if (!streamStatus) {
+      if (!isCurrent() || !streamStatus) {
         return;
       }
       try {
@@ -3155,8 +3589,18 @@ class PortalShell extends HTMLElement {
         streamStatus.textContent = "Stream payload parse error";
       }
     });
+    source.addEventListener("installation", (event) => {
+      if (!isCurrent() || !streamStatus) return;
+      try {
+        if (JSON.parse(event.data)?.status !== "unavailable") return;
+        streamStatus.textContent = "Installation unavailable (stream connected)";
+        this._lastRegistryDeviceCount = undefined;
+      } catch {
+        streamStatus.textContent = "Stream payload parse error";
+      }
+    });
     source.onerror = () => {
-      if (!this.isActiveBootstrapLifecycle(lifecycleToken, lifecycleAbort)) {
+      if (!isCurrent()) {
         return;
       }
       if (streamStatus) {
@@ -3707,7 +4151,19 @@ class PortalShell extends HTMLElement {
     return true;
   }
 
-  async loadSemanticPreview(listEl, lifecycleToken = this.bootstrapLifecycleToken, lifecycleAbort = this.bootstrapLifecycleAbort) {
+  _showSemanticPager(at = this._semanticPage ?? 0, count = this._semanticPageCount ?? 1) {
+    this._semanticPageCount = count;
+    for (const [role, disabled] of [["semantic-previous", at === 0], ["semantic-next", at + 1 >= count]]) {
+      const button = this.querySelector(`[data-role="${role}"]`);
+      if (!button) continue;
+      const focused = document.activeElement === button;
+      button.hidden = count < 2;
+      button.disabled = disabled;
+      if (focused && (button.hidden || disabled)) this.querySelector('[data-role="semantic-refresh"]')?.focus();
+    }
+  }
+
+  async loadSemanticPreview(listEl, lifecycleToken = this.bootstrapLifecycleToken, lifecycleAbort = this.bootstrapLifecycleAbort, page = this._semanticPage ?? 0) {
     const generation = (this._semanticRequestGeneration || 0) + 1;
     this._semanticRequestGeneration = generation;
     const isActive = () => this.isActiveBootstrapLifecycle(lifecycleToken, lifecycleAbort) && this._semanticRequestGeneration === generation;
@@ -3724,7 +4180,7 @@ class PortalShell extends HTMLElement {
       if (!Array.isArray(unavailable) || this._portalRead.snapshot_operation !== "semantic_snapshot" ||
           unavailable.includes("semantic_snapshot") || unavailable.includes("PortalCatalogV1") ||
           !semanticEndpoint(this._portalCatalogEndpoint) || !semanticEndpoint(this._semanticGraphqlEndpoint)) throw new Error("operation unavailable");
-      const read = async (endpoint, body) => {
+      const read = async (endpoint, body, limit = Infinity) => {
         const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: request.controller.signal });
         if (!response.ok) throw new Error("read failed");
         const payload = await response.json();
@@ -3733,16 +4189,20 @@ class PortalShell extends HTMLElement {
             ["CONFLICT", "RESOURCE_EXHAUSTED"].includes(error?.extensions?.code)));
           throw new Error("GraphQL read failed");
         }
-        if (new TextEncoder().encode(JSON.stringify(payload)).length > 4 * 1024 * 1024) { conflict = true; throw new Error("read limit"); }
+        if (limit !== Infinity && new TextEncoder().encode(JSON.stringify(payload)).length > limit) { conflict = true; throw new Error("read limit"); }
         return payload.data;
       };
       for (let attempt = 0; attempt < 3; attempt++) {
+        // Each row of the catalog repeats the records of its whole asset, so the
+        // read limit applies to the shared read of the shown assets alone.
         const catalog = (await read(this._portalCatalogEndpoint, { operationName: "PortalCatalogV1", variables: {} }))?.portalCatalogV1;
         if (!isActive()) return false;
         if (!validatePortalCatalog(catalog)) throw new Error("invalid catalog");
-        const ids = [...new Set(catalog.resources.map((resource) => resource.source.asset_id))];
+        const size = this._semanticPageCards ?? PORTAL_SEMANTIC_PAGE_CARDS;
+        const { shown } = semanticCardPage(catalog.resources, page, size);
+        const ids = [...new Set(shown.map((resource) => resource.source.asset_id))];
         if (ids.length > 32) { conflict = true; throw new Error("asset bound"); }
-        const assets = ids.length ? (await read(this._semanticGraphqlEndpoint, { operationName: "PortalSemanticContributions", query: PORTAL_SEMANTIC_QUERY, variables: { asset_ids: ids } }))?.semantic_snapshot?.assets : [];
+        const assets = ids.length ? (await read(this._semanticGraphqlEndpoint, { operationName: "PortalSemanticContributions", query: PORTAL_SEMANTIC_QUERY, variables: { asset_ids: ids } }, PORTAL_SEMANTIC_MAX_BYTES))?.semantic_snapshot?.assets : [];
         if (!isActive()) return false;
         if (!Array.isArray(assets) || assets.length !== ids.length || new Set(assets.map((asset) => asset?.asset_id)).size !== ids.length || assets.some((asset) => !ids.includes(asset?.asset_id) || !Array.isArray(asset.selections))) throw new Error("invalid shared read");
         for (const asset of assets) {
@@ -3751,7 +4211,7 @@ class PortalShell extends HTMLElement {
                 asset.snapshot != null || asset.evaluation != null || asset.projection != null || asset.selections.length) throw new Error("invalid unavailable asset");
           } else if (!Array.isArray(asset.snapshot?.facts) || !Array.isArray(asset.evaluation?.facts) || !Array.isArray(asset.projection?.dispositions)) throw new Error("incomplete shared read");
         }
-        const mismatch = catalog.resources.some((resource) => {
+        const mismatch = shown.some((resource) => {
           const asset = assets.find((asset) => asset.asset_id === resource.source.asset_id);
           return !asset.unavailable_reason && !semanticSourceMatches(resource, asset);
         });
@@ -3759,10 +4219,35 @@ class PortalShell extends HTMLElement {
           announce(`Inconsistent semantic source; refreshing.${this._semanticHasValid ? " Showing historical last valid contributions." : ""}`);
           continue;
         }
-        const cards = semanticContributionCards(catalog, assets);
-        listEl.innerHTML = cards;
+        const undecided = undecidedLenses(catalog, shown);
+        let lensMembers = new Map();
+        if (undecided.size) {
+          try {
+            const elements = await readPortalGraph(this._semanticGraphqlEndpoint, "semantic_element_catalog", {}, request.controller.signal);
+            lensMembers = await readUndecidedMembers(this._semanticGraphqlEndpoint, elements, undecided, shown, request.controller.signal, attempt < 2);
+          } catch (error) {
+            if (!isActive()) return false;
+            if (request.controller.signal.aborted) throw error;
+            // The host may have moved to another cut. Read again, and then leave
+            // out the groups of a lens that cannot be read, as the host does.
+            if (attempt < 2) continue;
+          }
+          if (!isActive()) return false;
+        }
+        const part = renderSemanticCardPage(catalog.resources, page, size, (cards) => semanticContributionCards(catalog, assets, undefined, cards, lensMembers));
+        const { at, count, label } = part;
+        listEl.innerHTML = part.cards;
+        this._semanticPage = at;
+        this._semanticPageCards = part.size;
+        this._showSemanticPager(at, count);
+        if (part.unavailable) {
+          // The notice replaced the last valid cards.
+          this._semanticHasValid &&= false;
+          announce(`Semantic contribution unavailable. Its card exceeds the display limit. ${label} Live updates unavailable; use Refresh.`);
+          return false;
+        }
         this._semanticHasValid = true;
-        announce("Semantic contributions loaded. Live updates unavailable; use Refresh.");
+        announce(`Semantic contributions loaded.${count > 1 ? ` ${label}` : ""} Live updates unavailable; use Refresh.`);
         return true;
       }
       conflict = true;
@@ -5225,6 +5710,8 @@ class PortalShell extends HTMLElement {
               <p role="status" data-role="semantic-graph-notice"></p>
               <div data-role="semantic-graph-view" aria-busy="false"></div>
               <button type="button" data-role="semantic-refresh">Refresh Contributions</button>
+              <button type="button" data-role="semantic-previous" hidden>Previous Contributions</button>
+              <button type="button" data-role="semantic-next" hidden>Next Contributions</button>
               <p data-role="semantic-notice" role="status" aria-live="polite" aria-atomic="true">Loading semantic contributions.</p>
               <ul data-role="semantic-list" role="status" aria-live="polite" aria-atomic="true" aria-busy="false">
                 <li>Loading semantic snapshot...</li>
@@ -5561,6 +6048,7 @@ class PortalShell extends HTMLElement {
     `;
     if (semanticCards !== undefined) {
       this.querySelector('[data-role="semantic-list"]').innerHTML = semanticCards;
+      this._showSemanticPager();
       this.querySelector('[data-role="semantic-notice"]').textContent =
         "Showing historical last valid contributions. Refresh pending.";
     }
@@ -6045,10 +6533,20 @@ class PortalShell extends HTMLElement {
       && this._qualifiedTargetKey && !sameDriverInstance(key, this._qualifiedTargetKey)) {
       return { errors: [{ message: "The driver that checked this target is not listed. Select the target again." }] };
     }
-    const reply = await this._invokeNativeMethod(key, args, options);
-    if (reply.errors) return reply;
+    let reply;
+    try {
+      reply = await this._invokeNativeMethod(key, args, options);
+    } catch (error) {
+      if (!targeted) throw error;
+      const failure = new Error(error?.message ?? String(error), { cause: error });
+      failure.name = error?.name ?? failure.name;
+      failure[NATIVE_CALL_SOURCE] = key;
+      throw failure;
+    }
+    const source = targeted ? { [NATIVE_CALL_SOURCE]: key } : {};
+    if (reply.errors) return { ...reply, ...source };
     const { data } = reply;
-    if (data?.error) return { errors: [data.error] };
+    if (data?.error) return { errors: [data.error], ...source };
     if (args?.action === "enable" && typeof data?.issuer_token === "string" && data.issuer_token !== "") {
       (this._sessionIssuers ??= new Map()).set(data.issuer_token, { key, target: args.target_address, invalidation });
     }
@@ -6058,7 +6556,7 @@ class PortalShell extends HTMLElement {
       || (options?.readsSession && data?.owned === false && (data.state === "Idle" || data.state === "Disabled")))) {
       session.ended = true;
     }
-    return { data };
+    return { data, ...source };
   }
 
   // Returns the token of the session that a call is about: the one it carries,
@@ -7043,18 +7541,26 @@ class PortalShell extends HTMLElement {
     const body = this.querySelector('[data-role="vaillant-b503-history-body"]');
     if (this._vaillantB503CapabilityReason === "PENDING") return;
     const context = this._vaillantB503RequestContext();
-    // Epoch fences responses, but a verified history belongs to the resolved
-    // target identity. Returning A after B must retain A's last-known rows.
-    const cacheKey = context.target === null ? "default" : String(context.target);
+    const isCurrentSource = (source) => {
+      if (!source) return true;
+      const held = this._nativeHeldKeys?.get(source.local);
+      return held && sameDriverInstance(source, held) &&
+        (!this._qualifiedTargetKey || sameDriverInstance(source, this._qualifiedTargetKey));
+    };
+    // The epoch fences replies. Retained rows belong to the instance that
+    // received the call and its requested target, including null/default.
+    const keyFor = (source) => source && JSON.stringify([source.namespace, source.instance, context.target]);
     try {
       const env = await this._callNativeMethod("vaillant_errors_history", { target_address: context.target, limit: 5 });
-      if (!this._isCurrentVaillantB503Context(context)) return;
-      if (env?.errors?.length) {
+      const source = env[NATIVE_CALL_SOURCE];
+      if (!this._isCurrentVaillantB503Context(context) || !isCurrentSource(source)) return;
+      const cacheKey = keyFor(source);
+      if (env.errors?.length) {
         const prior = this._vaillantB503HistoryRows(cacheKey);
         this._renderVaillantErrorsHistory(body, prior, { code: "UPSTREAM_RPC_FAILED", message: env.errors[0].message || "History unavailable" });
         return;
       }
-      const result = env?.data;
+      const result = env.data;
       const rows = Array.isArray(result?.records) ? result.records : [];
       const failure = result?.failure && typeof result.failure === "object" ? result.failure : null;
       const prior = this._vaillantB503HistoryRows(cacheKey);
@@ -7064,23 +7570,19 @@ class PortalShell extends HTMLElement {
       this._storeVaillantB503HistoryRows(cacheKey, visible);
       this._renderVaillantErrorsHistory(body, visible, failure);
     } catch (error) {
-      if (!this._isCurrentVaillantB503Context(context)) return;
-      const prior = this._vaillantB503HistoryRows(cacheKey);
+      const source = error?.[NATIVE_CALL_SOURCE];
+      if (!this._isCurrentVaillantB503Context(context) || !isCurrentSource(source)) return;
+      const prior = this._vaillantB503HistoryRows(keyFor(source));
       this._renderVaillantErrorsHistory(body, prior, { code: "UPSTREAM_RPC_FAILED", message: "History unavailable" });
     }
   }
 
   _vaillantB503HistoryRows(cacheKey) {
-	const cache = this._targetHistoryCache;
-	if (cache instanceof Map) return cache.get(cacheKey) || [];
-	// Compatibility with a pre-map in-memory value during a live component
-	// upgrade; no epoch-keyed state is retained going forward.
-	return cache?.key === cacheKey && Array.isArray(cache.rows) ? cache.rows : [];
+    return this._targetHistoryCache?.get(cacheKey) || [];
   }
 
   _storeVaillantB503HistoryRows(cacheKey, rows) {
-	if (!(this._targetHistoryCache instanceof Map)) this._targetHistoryCache = new Map();
-	this._targetHistoryCache.set(cacheKey, rows);
+    if (cacheKey !== undefined) (this._targetHistoryCache ??= new Map()).set(cacheKey, rows);
   }
 
   _renderVaillantErrorsHistory(body, rows, failure) {

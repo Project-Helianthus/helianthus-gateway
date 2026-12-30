@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
@@ -78,6 +79,9 @@ func (c *Composer) Catalog() (Catalog, error) {
 					if a.OperationRef != nil {
 						action.OperationID = a.OperationRef.ID
 					}
+					if a.NativeMemberID != "" && slices.Contains(resource.SharedNativeMembers, a.NativeMemberID) {
+						action.Enabled, action.Reason = false, ReasonNativeTargetAmbiguous
+					}
 					out.Actions = append(out.Actions, action)
 				}
 			}
@@ -115,10 +119,12 @@ func (c *Composer) Catalog() (Catalog, error) {
 // catalogRevisionView excludes response-time decoration from the action claim.
 // It retains descriptors, source records, and lifecycle fences;
 // native admission still revalidates freshness and expiry immediately before I/O.
+// The view has rows of its own, so the served catalog keeps its evaluation.
 func catalogRevisionView(c Catalog) Catalog {
 	c.EvaluationInstant = time.Time{}
 	c.CatalogRevision = ""
 	c.CatalogDigest = ""
+	c.Resources, c.Actions = slices.Clone(c.Resources), slices.Clone(c.Actions)
 	for i := range c.Resources {
 		c.Resources[i].Source = sourceRevisionView(c.Resources[i].Source)
 	}
@@ -211,24 +217,25 @@ func composeResources(out *Catalog, capture Capture, accepted map[identity]Descr
 			return nil, errors.New("invalid detached resource_id")
 		}
 		member := LensMember{ResourceID: resource.ID, AssetID: resource.Source.AssetID}
-		groups := make(map[string]bool)
-		namedLens := false
+		groups, lensGroups := make(map[string]bool), make(map[string]bool)
+		bound := func(group string) bool { return len(resource.Groups) == 0 || slices.Contains(resource.Groups, group) }
 		for _, view := range descriptor.Manifest.Views {
 			if view.Slot != "lens" || view.Lens == "" {
 				continue
 			}
-			namedLens = true
-			if members[view.Lens][member] {
+			lensGroups[view.Group] = true
+			if bound(view.Group) && members[view.Lens][member] {
 				groups[view.Group] = true
 			}
 		}
-		// A named lens admits only a member of that lens result. A lens slot
-		// that does not name a lens selects the group's resource context.
-		if !namedLens {
-			for _, group := range descriptor.Manifest.Groups {
-				if group.ResourceContext == resource.ID {
-					groups[group.ID] = true
-				}
+		// A named lens admits only a member of that lens result. A group without
+		// one admits the resource that the host bound to it. When the host bound
+		// none, its resource context selects the resource if no view names a lens.
+		namedLens := len(lensGroups) != 0
+		for _, group := range descriptor.Manifest.Groups {
+			if len(resource.Groups) == 0 && !namedLens && group.ResourceContext == resource.ID ||
+				len(resource.Groups) != 0 && !lensGroups[group.ID] && bound(group.ID) {
+				groups[group.ID] = true
 			}
 		}
 		if len(groups) == 0 {
@@ -311,6 +318,10 @@ func (c *Composer) Invoke(claim Claims) (any, error) {
 		return nil, ErrStale
 	}
 	catalog, err := c.Catalog()
+	if semreg.ErrorIdentifier(err) == semreg.RevisionConflict {
+		// The source lost its cut during the read, so the claim meets no catalog.
+		return nil, ErrStale
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -324,7 +335,7 @@ func (c *Composer) Invoke(claim Claims) (any, error) {
 			break
 		}
 	}
-	if action == nil {
+	if action == nil || !action.Enabled {
 		return nil, ErrUnauthorized
 	}
 	if !matchesDigest(catalog.Contributions, claim) {

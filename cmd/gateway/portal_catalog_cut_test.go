@@ -157,8 +157,8 @@ func TestPortalCatalogKeepsItsCutWhenAPublicationFollowsTheCapture(t *testing.T)
 	}
 }
 
-// A cut that the host no longer retains has no rows. The read does not take
-// them from the newest cut.
+// A cut that the host no longer retains returns a revision conflict and no
+// catalog. A fresh request can read the newest cut.
 func TestPortalCatalogRefusesACutThatIsNoLongerRetained(t *testing.T) {
 	f := newPortalCutFixture(t)
 	supersede := func() {
@@ -171,10 +171,21 @@ func TestPortalCatalogRefusesACutThatIsNoLongerRetained(t *testing.T) {
 	if !*ran || semreg.ErrorIdentifier(err) != semreg.RevisionConflict || len(served.Resources) != 0 || len(served.LensMembers) != 0 {
 		t.Fatalf("ran=%t capture=%+v err=%v", *ran, served, err)
 	}
+	lost := f.newest()
 	ran = f.afterCapture(supersede)
-	catalog := portalReadServedFixture(t, f.mux)
-	if !*ran || len(catalog.Resources) != 0 || len(catalog.Actions) != 0 || len(catalog.Domains) != len(registryPacks()) {
-		t.Fatalf("ran=%t resources=%+v actions=%+v domains=%d", *ran, catalog.Resources, catalog.Actions, len(catalog.Domains))
+	body := portalMuxPost(t, f.mux, "/graphql/portal/v1", portalCatalogRequest)
+	var response struct {
+		Data   json.RawMessage `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		t.Fatal(err)
+	}
+	if want := string(semreg.RevisionConflict) + ": tree: pinned revision " + string(lost.CutID); !*ran ||
+		response.Data != nil || len(response.Errors) != 1 || !strings.HasPrefix(response.Errors[0].Message, want) {
+		t.Fatalf("ran=%t, want the lost revision error with no catalog data, got %s", *ran, body)
 	}
 	f.requireBoth(portalReadServedFixture(t, f.mux).Resources, f.newest())
 }

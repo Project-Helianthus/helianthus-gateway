@@ -96,10 +96,12 @@ func servedZones(t *testing.T) (*hubSemanticSnapshotProvider, []semanticmetrics.
 	reads := 0
 	provider.now = func() time.Time {
 		reads++
-		return time.Unix(0, m38Wall+int64(time.Second))
+		return servedNow()
 	}
 	return provider, bindings, &reads
 }
+
+func servedNow() time.Time { return time.Unix(0, m38Wall+int64(time.Second)) }
 
 func TestSemanticMetricScrapeReadsWholeServedCut(t *testing.T) {
 	provider, bindings, reads := servedZones(t)
@@ -107,6 +109,7 @@ func TestSemanticMetricScrapeReadsWholeServedCut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	metrics.tree, metrics.now = servedHostTree(t, provider.hub.(*semhub.Hub), servedNow), provider.now
 	store := newSyntheticHostStore(ebusgateway.DefaultConfig())
 	body := m38Scrape(t, newGatewayMetricsHandler(store, metrics))
 	const family = "helianthus_semantic_fact_value{"
@@ -134,6 +137,7 @@ func TestSemanticMetricReconcilePersistsWholeServedCut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	metrics.tree, metrics.now = servedHostTree(t, provider.hub.(*semhub.Hub), servedNow), provider.now
 	assertReconciled := func(want []semanticmetrics.Binding, calls int) {
 		t.Helper()
 		if err := reconcileHeld(t, context.Background(), metrics); err != nil {
@@ -161,13 +165,7 @@ func TestSemanticMetricReconcilePersistsWholeServedCut(t *testing.T) {
 
 type failedServedMetricRead struct {
 	*semhub.Hub
-	fail          error
-	explicitCalls int
-}
-
-func (h *failedServedMetricRead) Capture(ctx context.Context, ids []semreg.AssetID, now func() time.Time) (semhub.CoherentCapture, error) {
-	h.explicitCalls++
-	return h.Hub.Capture(ctx, ids, now)
+	fail error
 }
 
 func (h *failedServedMetricRead) CaptureServed(ctx context.Context, now func() time.Time) (semhub.CoherentCapture, error) {
@@ -188,12 +186,13 @@ func TestSemanticMetricServedReadFailureIsNotASmallerCut(t *testing.T) {
 	publishServedZone(t, hub, 0)
 	publishServedZone(t, hub, 1)
 	source := &failedServedMetricRead{Hub: hub}
-	provider := &hubSemanticSnapshotProvider{hub: source, now: func() time.Time { return time.Unix(0, m38Wall+int64(time.Second)) }}
+	provider := &hubSemanticSnapshotProvider{hub: source, now: servedNow}
 	directory := gatewayMetricStoreDir(t)
 	metrics, err := newGatewaySemanticMetrics(provider, gatewaySemanticMetricRegistry(directory))
 	if err != nil {
 		t.Fatal(err)
 	}
+	metrics.tree, metrics.now = servedHostTree(t, source, servedNow), servedNow
 	var logged []string
 	metrics.logf = func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }
 	if err := reconcileHeld(t, ctx, metrics); err != nil {
@@ -220,8 +219,5 @@ func TestSemanticMetricServedReadFailureIsNotASmallerCut(t *testing.T) {
 	}
 	if after := gatewayMetricStoreBytes(t, directory); after != stored {
 		t.Fatal("failed read changed the slot store")
-	}
-	if source.explicitCalls != 0 {
-		t.Fatalf("made %d explicit captures despite having a served read", source.explicitCalls)
 	}
 }

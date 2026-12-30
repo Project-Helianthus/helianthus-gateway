@@ -10,7 +10,6 @@ import (
 	"log"
 	"runtime/debug"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,7 +19,6 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimecontrol"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/runtimestate"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semhub"
-	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/tree"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
@@ -757,21 +755,6 @@ func (b *managedSidecarBindings) modbusTCPStarted() bool {
 	return true
 }
 
-// semanticMetrics reads only the published host cut; it starts no native work.
-func (b *managedSidecarBindings) semanticMetrics(cfg ebusgateway.Config) []ebusgateway.SemanticMetricsDomain {
-	var packs []contributionv1.PackRef
-	if cfg.ModbusTCPConfig.Enabled {
-		packs = append(packs, hostPVPack)
-	}
-	if cfg.ModbusTCPConfig.GrowattBMSRS485.Enabled {
-		packs = append(packs, hostStoragePack)
-	}
-	if cfg.PrometheusEVSEEnabled {
-		packs = append(packs, hostEVSEPack)
-	}
-	return hostSemanticDomains(context.Background(), b.hostTree(), packs, b.now)
-}
-
 // shutdownError is read after the shared manager has joined its stop calls.
 // DriverManager classifies close reports; the shell also retains their causes.
 func (sidecars *managedSidecars) shutdownError() error {
@@ -930,12 +913,7 @@ func composeModbusHost(cfg ebusgateway.ModbusTCPConfig, declared []gatewayHostIn
 		log.Printf("Modbus TCP instance set refused; continuing without Modbus TCP")
 		endpoints = nil
 	}
-	for i, record := range endpoints {
-		isInverterEndpoint := record.statusID == managedSunSpecID ||
-			strings.HasPrefix(string(record.statusID), string(managedSunSpecID)+".")
-		if i < len(cfg.Endpoints) && isInverterEndpoint && len(cfg.Endpoints[i].Units) > 1 {
-			record.portalLens = portalInverterLens
-		}
+	for _, record := range endpoints {
 		out.endpoints = append(out.endpoints, record.statusID)
 		add(record, nil, record.statusID)
 	}

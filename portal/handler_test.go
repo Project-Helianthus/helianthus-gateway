@@ -3,10 +3,12 @@ package portal
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -427,6 +429,62 @@ func TestStreamEndpoint_UnavailableWithoutProviders(t *testing.T) {
 	}
 }
 
+type installationStreamRecorder struct {
+	*httptest.ResponseRecorder
+	frames []string
+	offset int
+}
+
+func (w *installationStreamRecorder) Flush() {
+	w.ResponseRecorder.Flush()
+	w.frames = append(w.frames, w.Body.String()[w.offset:])
+	w.offset = w.Body.Len()
+}
+
+func TestStreamEndpointReportsInstallationLossAndRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const keepAlive = ": keep-alive\n\n"
+		const outage = "event: installation\ndata: {\"status\":\"unavailable\"}\n\n"
+		rec := &installationStreamRecorder{ResponseRecorder: httptest.NewRecorder()}
+		h := NewHandler(Options{ReadInstallation: func(context.Context) (Installation, error) {
+			// Lose the source after the first snapshot flush. Recover only
+			// after the client could observe an actual heartbeat comment.
+			if len(rec.frames) > 0 && !strings.Contains(rec.Body.String(), keepAlive) {
+				return deviceInstallation("fixture-failed-device"), errors.New("fixture reader detail")
+			}
+			return deviceInstallation("fixture-unit"), nil
+		}})
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/stream?layers=registry&interval_ms=200&max_events_per_second=30&max_events=2", nil)
+		h.ServeHTTP(rec, req.WithContext(ctx))
+		if rec.Code != http.StatusOK || len(rec.frames) < 4 {
+			t.Fatalf("stream status=%d frames=%q; want success, loss, heartbeat and recovery on the same connection", rec.Code, rec.frames)
+		}
+		last := len(rec.frames) - 1
+		for _, i := range []int{0, last} {
+			data, ok := strings.CutPrefix(rec.frames[i], "event: update\ndata: ")
+			var event StreamEventEnvelope
+			if !ok || json.Unmarshal([]byte(data), &event) != nil || event.Type != "snapshot" || event.Layer != "composite" ||
+				!strings.Contains(data, `"registry":{"device_count":1}`) {
+				t.Errorf("frame %d = %q; want the ordinary snapshot update", i, rec.frames[i])
+			}
+		}
+		if rec.frames[1] != outage {
+			t.Errorf("first loss frame = %q; want %q", rec.frames[1], outage)
+		}
+		for _, frame := range rec.frames[1:last] {
+			if frame != outage && frame != keepAlive {
+				t.Errorf("unexpected frame during loss: %q", frame)
+			}
+		}
+		events := h.(*handler).timeline.query(20, "", "", time.Time{})
+		if len(events) != 2 || events[0].Type != "snapshot" || events[1].Type != "snapshot" {
+			t.Errorf("timeline=%+v; want the two successful observations", events)
+		}
+	})
+}
+
 func TestTimelineEventsEndpoint(t *testing.T) {
 	h := NewHandler(Options{
 		ReadInstallation: readFixture(deviceInstallation("fixture-unit")),
@@ -780,6 +838,62 @@ func TestIssueDraftAndExportEndpoints(t *testing.T) {
 	}
 	if bundle["filename_hint"] == "" {
 		t.Fatalf("filename_hint missing")
+	}
+}
+
+func TestIssueEvidenceDistinguishesFailedInstallationFromEmpty(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		name := "empty"
+		if failed {
+			name = "unavailable"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := NewHandler(Options{ReadInstallation: func(context.Context) (Installation, error) {
+				if failed {
+					return deviceInstallation("fixture-failed-device"), errors.New("fixture reader detail")
+				}
+				return Installation{}, nil
+			}}).(*handler)
+			h.snapshots.capture("retained-snapshot", map[string]any{})
+			h.timeline.add(StreamEventEnvelope{CorrelationID: "retained-event"})
+
+			type issue struct {
+				Markdown string
+				Evidence map[string]json.RawMessage
+			}
+			for _, route := range []string{"draft", "export"} {
+				req := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+route, nil)
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req)
+				var report issue
+				if err := json.Unmarshal(rec.Body.Bytes(), &report); rec.Code != http.StatusOK || err != nil {
+					t.Fatalf("%s: status=%d decode=%v", route, rec.Code, err)
+				}
+				status := string(report.Evidence["installation_status"])
+				devices := string(report.Evidence["registry_devices"])
+				members := string(report.Evidence["driver_members"])
+				if failed {
+					if status != `"unavailable"` || devices != "" || members != "" ||
+						!strings.Contains(report.Markdown, `"installation_status": "unavailable"`) {
+						t.Errorf("%s: missing failure disclosure or unexpected installation data: %s", route, rec.Body)
+					}
+					for _, private := range []string{"fixture-failed-device", "fixture reader detail"} {
+						if strings.Contains(rec.Body.String(), private) {
+							t.Errorf("%s: disclosed %q", route, private)
+						}
+					}
+				} else if status != "" || devices != "[]" || members != "[]" {
+					t.Errorf("%s: successful empty read = status %q, devices %q, members %q", route, status, devices, members)
+				}
+				for key, retained := range map[string]string{
+					"snapshots": "retained-snapshot", "timeline": "retained-event", "provenance": "retained-event",
+				} {
+					if !strings.Contains(string(report.Evidence[key]), retained) || !strings.Contains(report.Markdown, retained) {
+						t.Errorf("%s: %s lost %q", route, key, retained)
+					}
+				}
+			}
+		})
 	}
 }
 

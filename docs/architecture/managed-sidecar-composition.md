@@ -285,9 +285,8 @@ the instance, including retries and on-demand reads, passes one gate that
 enforces the gap after the previous completion and the settle wait after each
 connect; a wait never extends a read or attempt bound. Every configured family,
 EMMA included, reaches the driver, which decides whether it admits the
-endpoint. The gateway withholds no family. The PV projection and its Portal
-panel keep addressing the v1 slot only: the v1 endpoint, or the v2 `sunspec`
-entry labelled `default`. Register reads and retained observations are native
+endpoint. The gateway withholds no family. Every `sunspec` endpoint has its own
+Portal page, and every inverter behind it has its own row there. Register reads and retained observations are native
 methods of each instance. Logs carry driver IDs, never endpoints. The `TestH08`
 fixtures in `cmd/gateway` cover this offline; they qualify no installation.
 
@@ -772,10 +771,12 @@ Native protocol authority remains the public
 [monitoring contract](https://github.com/Project-Helianthus/helianthus-docs-modbus/blob/main/protocols/huawei/monitoring-readonly-v1.md)
 and [gateway contract](https://github.com/Project-Helianthus/helianthus-docs-modbus/blob/main/protocols/huawei/gateway-readonly-v1.md).
 Run `bash scripts/huawei_pv_semreg_gate.sh` from a standalone clone. The gate
-fetches the pinned public docs-semantic commit carrying the merged identity
-companion, refuses the older identity form, executes the public mapping
-vectors, checks that the pinned SemReg runtime is selected and runs the
-focused read and status tests of the pinned driver.
+uses the [Modbus Registry mapping](https://github.com/Project-Helianthus/helianthus-modbusreg/blob/main/driverdata/families/mapping-gates/huawei-sun2000-pv-v1.md)
+and executable vectors from the driver version selected by `go.mod`, with the
+public references pinned by that revision. It requires inverter-linked string
+resources with voltage, current and derived power from the same read and string
+position. It verifies the selected SemReg version and runs the driver's focused
+host publication, native read and instance status tests.
 
 ### Huawei storage, meter and Portal contribution
 
@@ -807,13 +808,25 @@ that gives no description, or a description that the Portal contract refuses,
 leaves that instance without a page; the gateway logs the instance and the
 reason, and the other pages and the instance itself stay as they are.
 
-A photovoltaic, battery or charger page shows one value of the instance's own
+A photovoltaic, battery or charger page shows the values of the instance's own
 publication, also where several instances name one configured asset. The catalog
-holds one row for each resource context (`inverter`,
-`pack`, `evse`). When several instances show the same one, the row is that of the
-instance configured first, the unsuffixed driver ID of a Modbus family stands
-before that ID with a label, and every other instance is logged with `resource_context_held`. The
-catalog orders its rows by contributor.
+holds one row for each inverter, battery pack or charger that the instance
+publishes, under the identifier that the graph gives the device. The contexts
+`inverter`, `pack` and `evse` of these pages name a presentation slot, so a
+second instance of a family has rows of its own. The
+[contribution contract](portal-driver-contribution-contract-v1.md#rows-of-a-hosted-page)
+has the rules and the reasons for a device without a row. The catalog orders its
+rows by contributor and then by resource.
+
+Declared instances and those of the options follow the same rules. The CAN driver
+describes a page for each battery and refrigerant installation and names every
+resource by its graph identifier: a battery pack, a zone, a system or a
+refrigerant circuit. A resource has its row when its first reading is admitted,
+because the driver then publishes the read service and capability on it. Until
+then the log names it with `capability_unbound` if another resource of the
+instance has a reading. The pages have no views, so the values are in the catalog
+details and not on the overview cards. Refrigerant equipment is no group of the
+page. Its values are in the semantic graph.
 
 A running Huawei instance has the page `portal.huawei.instance`, which carries
 native diagnostics only. Its members are fields of the reply that the driver

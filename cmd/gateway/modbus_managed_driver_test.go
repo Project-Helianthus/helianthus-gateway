@@ -18,7 +18,6 @@ import (
 	"time"
 
 	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
-	"github.com/Project-Helianthus/helianthus-gateway/portal/contributionv1"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/projection"
 )
@@ -381,7 +380,7 @@ func TestScrapeKeepsTheRecordedPhotovoltaicSeries(t *testing.T) {
 		t.Fatal(err)
 	}
 	bindings, _, _, _ := h08OpenPV(t)
-	rendered := ebusgateway.RenderSemanticPrometheus(hostSemanticDomains(context.Background(), bindings.hostTree(), []contributionv1.PackRef{hostPVPack}, time.Now), time.Now())
+	rendered := ebusgateway.RenderSemanticPrometheus(hostDomainsForTest(t, bindings.hostTree()), time.Now())
 	compared := 0
 	for _, metric := range []string{"helianthus_semantic_projection_available", "helianthus_semantic_projection_item", "helianthus_semantic_projection_loss", "helianthus_semantic_fact_state"} {
 		served := h08Series(rendered, metric)
@@ -450,34 +449,6 @@ func TestPhotovoltaicProjectionWithholdsWhatTheTargetCannotName(t *testing.T) {
 		}
 		if got.Validate() != nil || got.Outcome != tc.outcome || reason != tc.reason || (len(got.SourceKeys) == 1) != (tc.outcome == projection.ProjectionTransformed) {
 			t.Errorf("operating state = %+v (%s), %v", got, reason, got.Validate())
-		}
-	}
-}
-
-// TestReceiptCoordinateIsTheNewestDriverEpoch: the newest receipt names the
-// epoch and the latest point of that epoch is the base. Receipts that wall time
-// can age leave the coordinate of the publication in place.
-func TestReceiptCoordinateIsTheNewestDriverEpoch(t *testing.T) {
-	fact := func(clock semreg.DefinitionID, wall semreg.Int64, epoch semreg.ClockEpochID, tick semreg.Uint64) semreg.FactEnvelope {
-		return semreg.FactEnvelope{Candidates: []semreg.FactCandidate{{Times: semreg.Times{
-			ReceivedAt:       semreg.TimePoint{UnixNanoseconds: wall, ClockID: clock, UncertaintyNS: "0"},
-			ReceiptMonotonic: semreg.MonotonicPoint{ClockEpochID: epoch, Nanoseconds: tick}}}}}
-	}
-	snapshot := semreg.Snapshot{EvaluatedAt: semreg.TimePoint{UnixNanoseconds: "1000", ClockID: "clock.utc"},
-		EvaluateMonotonic: semreg.MonotonicPoint{ClockEpochID: "epoch:host", Nanoseconds: "50"}}
-	comparable := []semreg.FactEnvelope{fact("clock.utc", "990", "epoch:other", "7"), fact("wall.utc", "990", "epoch:host", "40")}
-	for name, tc := range map[string]struct {
-		facts []semreg.FactEnvelope
-		want  semreg.MonotonicPoint
-	}{
-		"no driver epoch": {comparable, semreg.MonotonicPoint{ClockEpochID: "epoch:host", Nanoseconds: "150"}},
-		"driver epochs": {append(comparable, fact("wall.utc", "800", "epoch:old", "900"), fact("wall.utc", "900", "epoch:new", "99"), fact("wall.utc", "999", "epoch:new", "100")),
-			semreg.MonotonicPoint{ClockEpochID: "epoch:new", Nanoseconds: "201"}},
-	} {
-		snapshot.Facts = tc.facts
-		got, err := hostEvaluationContext(snapshot, time.Unix(0, 1100))
-		if err != nil || got.EvaluateMonotonic != tc.want || got.EvaluatedAt.UnixNanoseconds != "1100" {
-			t.Errorf("%s: context = %+v, %v; want %+v", name, got, err, tc.want)
 		}
 	}
 }

@@ -443,13 +443,9 @@ func TestH08UnitsBehindOneAddressPublishTheirInverters(t *testing.T) {
 					shown = append(shown, row.ID)
 				}
 			}
-			wantShown := inverters
-			if len(tc.units) == 1 {
-				wantShown = []string{"inverter"}
-			}
 			slices.Sort(shown)
-			if !slices.Equal(shown, wantShown) {
-				t.Fatalf("Portal PV resources = %v, want %v", shown, wantShown)
+			if !slices.Equal(shown, inverters) {
+				t.Fatalf("Portal PV resources = %v, want %v", shown, inverters)
 			}
 		})
 	}

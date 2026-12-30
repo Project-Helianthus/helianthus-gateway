@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
+import { servedCatalog } from "./graph-fixture.mjs";
 
 const source = await readFile(new URL("../src/app.js", import.meta.url), "utf8");
 const digest = (text) => createHash("sha256").update(text).digest("hex");
@@ -38,8 +39,8 @@ function fixture(count = 6) {
 function harness() {
   const document = { activeElement: null };
   const node = () => ({ innerHTML: "", textContent: "", attributes: {}, handlers: {}, setAttribute(k, v) { this.attributes[k] = v; }, addEventListener(k, f) { this.handlers[k] = f; }, focus() { document.activeElement = this; } });
-  const list = node(), notice = node(), button = node(), search = node();
-  const elements = new Map([["semantic-list", list], ["semantic-notice", notice], ["semantic-refresh", button], ["search-input", search]]);
+  const list = node(), notice = node(), button = node(), search = node(), previous = node(), next = node();
+  const elements = new Map([["semantic-list", list], ["semantic-notice", notice], ["semantic-refresh", button], ["semantic-previous", previous], ["semantic-next", next], ["search-input", search]]);
   const requests = [], queue = [], deadlines = [];
   const sandbox = { HTMLElement: class {}, document, customElements: { define() {} }, console, AbortController, TextEncoder, setTimeout(callback, delay) { deadlines.push(callback); return setTimeout(callback, delay); }, clearTimeout, fetch: async (url, init) => {
     requests.push({ url, body: JSON.parse(init.body), signal: init.signal });
@@ -58,7 +59,7 @@ function harness() {
   shell._portalRead = { snapshot_operation: "semantic_snapshot", unavailable_operations: [] };
   shell.bindEvents();
   const respond = (data) => queue.push({ ok: true, json: async () => ({ data }) });
-  return { shell, list, notice, button, search, document, requests, queue, renderCards: sandbox.renderCards, query: sandbox.readQuery, deadline: () => deadlines.at(-1)(),
+  return { shell, list, notice, button, previous, next, respond, search, document, requests, queue, renderCards: sandbox.renderCards, query: sandbox.readQuery, deadline: () => deadlines.at(-1)(),
     pair(f = fixture()) { respond({ portalCatalogV1: f.catalog }); respond({ semantic_snapshot: { assets: f.assets } }); },
     refresh: () => shell.loadSemanticPreview(list),
   };
@@ -74,8 +75,529 @@ test("M23 sixth contribution renders through production preview with the same pa
   assert.match(h.list.innerHTML, /Power: 0e0 unit.watt/);
   assert.deepEqual(h.requests.map((request) => request.url), ["/fixture/catalog", "/fixture/graphql"]);
   assert.deepEqual(h.requests[1].body.variables.asset_ids, f.assets.map((asset) => asset.asset_id));
-  assert.match(h.query, /asset_id: asset_id/); assert.match(h.query, /retained_observations: retainedObservations/);
+  assert.match(h.query, /on asset_snapshot_read \{ asset_id snapshot/);
+  assert.match(h.query, /retained_observations \{ \.\.\.ReadSemanticRetainedObservationRecord/);
   assert.match(h.query, /evidence \{ \.\.\.ReadSemanticEvidenceRef/);
+});
+
+// pairOfInverters gives two resources of one asset their own reading, as a
+// SunSpec endpoint with two units does.
+function pairOfInverters(readings = ["12345", "43215"], ids = ["resource:inverter:first", "resource:inverter:second"]) {
+  const f = fixture(1), [asset] = f.assets, [resource] = f.catalog.resources, [fact] = asset.snapshot.facts;
+  const resources = ids.map((resource_id) => ({ resource_id, kind: "resource.inverter", state: "current", anchor: {} }));
+  const facts = ids.map((text, at) => {
+    const own = clone(fact), key = { ...clone(fact.key), dimensions: [{ id: "fixture.dimension.inverter", value: { kind: "text", text } }] };
+    Object.assign(own, { key, subject: text });
+    Object.assign(own.candidates[0], { key: clone(key), candidate_id: `candidate:${at}`, value: { kind: "quantity", quantity: { number: { coefficient: readings[at], exponent10: -1 }, unit: "unit.watt" } } });
+    return own;
+  });
+  asset.snapshot.facts = facts;
+  asset.evaluation.facts = facts.map((own) => ({ ...clone(asset.evaluation.facts[0]), candidate_id: own.candidates[0].candidate_id }));
+  asset.projection.dispositions[0].source_keys = facts.map((own) => clone(own.key));
+  f.catalog.resources = ids.map((resource_id) => ({ ...clone(resource), resource_id, source: { ...clone(resource.source), snapshot: { ...clone(asset.snapshot), resources } } }));
+  return { ...f, ids };
+}
+
+const cardOf = (html, id) => html.split("<li").find((card) => card.includes(id)) ?? "";
+
+test("two resources of one asset show their own readings on the overview", async () => {
+  const h = harness(), f = pairOfInverters(); h.pair(f);
+  assert.equal(await h.refresh(), true);
+  const [first, second] = f.ids.map((id) => cardOf(h.list.innerHTML, id));
+  assert.match(first, /Power: 12345e-1 unit.watt/); assert.doesNotMatch(first, /43215/);
+  assert.match(second, /Power: 43215e-1 unit.watt/); assert.doesNotMatch(second, /12345/);
+  assert.equal(h.requests.length, 2);
+});
+
+test("a resource without a reading does not show the reading or the report of its sibling", async () => {
+  const h = harness(), f = pairOfInverters(), [asset] = f.assets;
+  asset.snapshot.facts.pop(); asset.projection.dispositions[0].source_keys.pop();
+  h.pair(f); assert.equal(await h.refresh(), true);
+  assert.match(cardOf(h.list.innerHTML, f.ids[0]), /Power: 12345e-1 unit.watt/);
+  const absent = cardOf(h.list.innerHTML, f.ids[1]);
+  assert.match(absent, /Power: unknown/); assert.match(absent, /Projection: unknown/);
+  assert.doesNotMatch(absent, /12345|Projection: exact/);
+  // An omission that names no source is about every resource, with its reason.
+  asset.projection.dispositions.push({ kind: "fact", item_id: "fixture.power", outcome: "withheld", reason: "fixture.reason", source_keys: [], loss: [] });
+  h.pair(f); assert.equal(await h.refresh(), true);
+  assert.match(cardOf(h.list.innerHTML, f.ids[1]), /Projection: withheld; reason=fixture.reason/);
+});
+
+// reportEachRow gives each row the report that the host makes for it: the items
+// have the names of its target, and it cites the fact of that row alone.
+function reportEachRow(f, outcome = "exact") {
+  f.catalog.resources.forEach((resource, at) => {
+    resource.source.projection = { dispositions: [{ kind: "fact", item_id: "projection.fixture.power", outcome, source_keys: [clone(f.assets[0].snapshot.facts[at].key)], loss: [] }] };
+  });
+}
+
+// expireSecond ends the reading of the second inverter. The shared read has one
+// outcome for the fact on the whole asset.
+function expireSecond(f) {
+  const [asset] = f.assets;
+  Object.assign(asset.evaluation.facts[1], { freshness: "expired", effective_availability: "unavailable" });
+  Object.assign(asset.projection.dispositions[0], { outcome: "withheld", reason: "fixture.fact_unavailable" });
+}
+
+test("an expired reading does not withhold the fresh reading of its sibling", async () => {
+  const h = harness(), f = pairOfInverters(); expireSecond(f); reportEachRow(f);
+  h.pair(f); assert.equal(await h.refresh(), true);
+  const [first, second] = f.ids.map((id) => cardOf(h.list.innerHTML, id));
+  assert.match(first, /Power: 12345e-1 unit.watt/); assert.match(first, /Projection: exact/); assert.doesNotMatch(first, /fact_unavailable|43215/);
+  assert.match(second, /Power: withheld/); assert.match(second, /freshness=expired/);
+  assert.match(second, /Projection: withheld; reason=fixture.fact_unavailable/); assert.doesNotMatch(second, /12345|43215/);
+});
+
+test("a reading beyond the source keys of the shared outcome is shown with the report of its row", async () => {
+  const h = harness(), f = pairOfInverters(); f.assets[0].projection.dispositions[0].source_keys.pop(); reportEachRow(f, "transformed");
+  h.pair(f); assert.equal(await h.refresh(), true);
+  assert.match(cardOf(h.list.innerHTML, f.ids[0]), /Power: 12345e-1/); assert.match(cardOf(h.list.innerHTML, f.ids[0]), /Projection: exact/);
+  assert.match(cardOf(h.list.innerHTML, f.ids[1]), /Power: 43215e-1/); assert.match(cardOf(h.list.innerHTML, f.ids[1]), /Projection: transformed/);
+});
+
+// The report of a row states the mapping, so it does not release a reading that
+// has a cause of its own.
+for (const [label, change] of [
+  ["an open conflict", (f) => { f.assets[0].snapshot.facts[0].conflicts = [{ conflict_id: "conflict:fixture", state: "open" }]; }],
+  ["a pending source", (f) => { candidate(f).quality.reasons = ["unknown_pending_normative_source"]; }],
+  ["an unqualified candidate", (f) => { candidate(f).quality.qualification = "unknown"; }],
+  ["a withheld row report", (f) => { f.catalog.resources[0].source.projection.dispositions[0].outcome = "withheld"; }],
+  ["no row report", (f) => { f.catalog.resources[0].source.projection = { dispositions: [] }; }],
+]) test(`a reading with ${label} stays withheld beside an expired sibling`, async () => {
+  const h = harness(), f = pairOfInverters(); expireSecond(f); reportEachRow(f); change(f);
+  h.pair(f); assert.equal(await h.refresh(), true);
+  assert.match(cardOf(h.list.innerHTML, f.ids[0]), /Power: withheld/); assert.doesNotMatch(h.list.innerHTML, /Power: 12345e-1/);
+});
+
+test("an outcome that covers one resource alone is not replaced by the report of the row", async () => {
+  const h = harness(), f = pairOfInverters(); reportEachRow(f);
+  const [asset] = f.assets; asset.snapshot.facts.pop(); asset.projection.dispositions[0].source_keys.pop();
+  asset.projection.dispositions[0].outcome = "withheld";
+  h.pair(f); assert.equal(await h.refresh(), true);
+  assert.match(cardOf(h.list.innerHTML, f.ids[0]), /Power: withheld/);
+});
+
+test("a page that names its resources shows each one under its own group", async () => {
+  const h = harness(), f = pairOfInverters(), [descriptor] = f.catalog.descriptors;
+  const group = (id, resource_context) => ({ id, order: descriptor.groups.length, resource_context, label: { default: id } });
+  const [field] = descriptor.fields, [view] = descriptor.views;
+  Object.assign(descriptor, { groups: [], fields: [], views: [] });
+  for (const [id, context] of [["first", f.ids[0]], ["second", f.ids[1]], ["kind", "resource.inverter"], ["other-kind", "resource.meter"], ["slot", "service"]]) {
+    descriptor.groups.push(group(id, context));
+    descriptor.fields.push({ ...clone(field), id: `power-${id}`, group: id });
+    descriptor.views.push({ ...clone(view), id: `view-${id}`, group: id, label: { default: `Readings of ${id}` }, field_ids: [`power-${id}`] });
+  }
+  h.pair(f); assert.equal(await h.refresh(), true);
+  for (const [at, own, reading] of [[0, "first", /Power: 12345e-1/], [1, "second", /Power: 43215e-1/]]) {
+    const card = cardOf(h.list.innerHTML, f.ids[at]);
+    assert.deepEqual([...card.matchAll(/Readings of ([a-z-]+)/g)].map(([, id]) => id), [own, "kind", "slot"]);
+    assert.match(card, reading);
+  }
+});
+
+test("a group that names one resource stays off its sibling beside a group for the kind", async () => {
+  const h = harness(), f = pairOfInverters(), [descriptor] = f.catalog.descriptors;
+  const [field] = descriptor.fields, [view] = descriptor.views;
+  Object.assign(descriptor, { groups: [], fields: [], views: [] });
+  for (const [order, [id, resource_context]] of [["kind", "resource.inverter"], ["second", f.ids[1]]].entries()) {
+    descriptor.groups.push({ id, order, resource_context, label: { default: id } });
+    descriptor.fields.push({ ...clone(field), id: `power-${id}`, group: id });
+    descriptor.views.push({ ...clone(view), id: `view-${id}`, group: id, label: { default: `Readings of ${id}` }, field_ids: [`power-${id}`] });
+  }
+  h.pair(f); assert.equal(await h.refresh(), true);
+  for (const [at, groups] of [[0, ["kind"]], [1, ["kind", "second"]]]) {
+    assert.deepEqual([...cardOf(h.list.innerHTML, f.ids[at]).matchAll(/Readings of ([a-z]+)/g)].map(([, id]) => id), groups);
+  }
+});
+
+// groupPage gives the page of a fixture one group with a field and a view for
+// each entry of id, resource context and lens.
+function groupPage(f, groups) {
+  const [descriptor] = f.catalog.descriptors, [field] = descriptor.fields, [view] = descriptor.views;
+  Object.assign(descriptor, { groups: [], fields: [], views: [] });
+  for (const [order, [id, resource_context, lens = view.lens]] of groups.entries()) {
+    descriptor.groups.push({ id, order, resource_context, label: { default: id } });
+    descriptor.fields.push({ ...clone(field), id: `power-${id}`, group: id });
+    descriptor.views.push({ ...clone(view), id: `view-${id}`, group: id, lens, label: { default: `Readings of ${id}` }, field_ids: [`power-${id}`] });
+  }
+}
+const groupsOf = (html, id) => [...cardOf(html, id).matchAll(/Readings of ([a-z]+)/g)].map(([, group]) => group);
+
+// The first resource has the word of the service, or the name of the kind, as
+// its identifier.
+for (const id of ["service", "resource.inverter"]) test(`a group that names the resource ${id} stays off its sibling`, async () => {
+  const h = harness(), f = pairOfInverters(undefined, [id, "resource:other"]);
+  groupPage(f, [["named", id], ["own", "resource:other"]]);
+  h.pair(f); assert.equal(await h.refresh(), true);
+  assert.deepEqual(f.ids.map((resource) => groupsOf(h.list.innerHTML, `— ${resource}<`)), [["named"], ["own"]]);
+});
+
+// Two groups with one context name two lenses. The lens reads of the fixture hold
+// both inverters in the first lens and only the second inverter in the other.
+function lensPair() {
+  const h = harness(), f = pairOfInverters(), cut = `sha256:${digest("cut")}`, elements = servedCatalog();
+  f.catalog.resources.forEach((resource) => { resource.source.revision = cut; });
+  groupPage(f, [["flow", "service", "lens.energy_flow"], ["electrical", "service", "lens.electrical"]]);
+  const page = (lens, ids, more) => ({ semantic_lens: JSON.stringify({ catalog: elements.digest, lens, entry: { kind: "lens_roots", lens },
+    cut: { cut_id: cut, completeness: "complete", members: [{ asset_id: f.assets[0].asset_id, snapshot_id: f.assets[0].snapshot.snapshot_id }] },
+    resources: ids.map((resource_id) => ({ asset_id: f.assets[0].asset_id, depth: 0, resource: { resource_id } })), ...more }) });
+  const catalog = () => h.respond({ semantic_element_catalog: JSON.stringify(elements) });
+  const read = () => {
+    h.pair(f); catalog();
+    h.respond(page("lens.energy_flow", [f.ids[0]], { next_page: "pt1.second" })); h.respond(page("lens.energy_flow", [f.ids[1]]));
+    h.respond(page("lens.electrical", [f.ids[1]]));
+  };
+  return { h, f, cut, page, catalog, read };
+}
+
+test("a group whose lens excludes the resource shows nothing on the overview", async () => {
+  const { h, f, cut, read } = lensPair();
+  read(); assert.equal(await h.refresh(), true);
+  assert.deepEqual(f.ids.map((id) => groupsOf(h.list.innerHTML, id)), [["flow"], ["flow", "electrical"]]);
+  assert.equal((cardOf(h.list.innerHTML, f.ids[0]).match(/Power: 12345e-1/g) || []).length, 1);
+  // The members are those of the host: at the cut of the rows, from the roots
+  // outwards, to the depth that the lens declares.
+  const query = (lens, depth, more = "") => `query PortalGraph { semantic_lens(lens:"${lens}",entry:{kind:"lens_roots",lens:"${lens}"},direction:"outgoing",depth:${depth},page_size:4096,cut_id:"${cut}"${more}) }`;
+  assert.deepEqual(h.requests.slice(3).map((request) => request.body.query), [query("lens.energy_flow", 16), query("lens.energy_flow", 16, ',page_token:"pt1.second"'), query("lens.electrical", 0)]);
+});
+
+test("the overview reads again when the cut of the rows is gone, and then leaves out the groups of an unread lens", async () => {
+  const { h, f, page, catalog, read } = lensPair();
+  h.pair(f); catalog(); h.queue.push({ ok: true, json: async () => ({ errors: [{ message: "cut is not retained" }] }) });
+  read(); assert.equal(await h.refresh(), true);
+  assert.deepEqual(f.ids.map((id) => groupsOf(h.list.innerHTML, id)), [["flow"], ["flow", "electrical"]]);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    h.pair(f); catalog(); h.respond(page("lens.energy_flow", f.ids)); h.queue.push({ ok: false, json: async () => ({}) });
+  }
+  assert.equal(await h.refresh(), true);
+  assert.deepEqual(f.ids.map((id) => groupsOf(h.list.innerHTML, id)), [["flow"], ["flow"]]);
+});
+
+test("cards without lens evidence show no group that depends on it", () => {
+  const { h, f } = lensPair();
+  // The caller gives no members, so neither lens proves the binding.
+  for (const id of f.ids) assert.deepEqual(groupsOf(h.renderCards(f.catalog, f.assets), id), []);
+});
+
+test("an unread lens leaves a row whose groups all name it unchanged", async () => {
+  const { h, f, catalog } = lensPair(), [descriptor] = f.catalog.descriptors;
+  // Only the second inverter has a group for another lens beside the first one.
+  groupPage(f, [["one", f.ids[0], "lens.electrical"], ["two", f.ids[1], "lens.electrical"], ["flow", f.ids[1], "lens.energy_flow"]]);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    h.pair(f); catalog();
+    // Only the last attempt reads on after a refused lens.
+    for (let lens = 0; lens < (attempt < 2 ? 1 : 2); lens++) h.queue.push({ ok: false, json: async () => ({}) });
+  }
+  assert.equal(await h.refresh(), true);
+  assert.equal(descriptor.groups.length, 3);
+  assert.deepEqual(f.ids.map((id) => groupsOf(h.list.innerHTML, id)), [["one"], []]);
+});
+
+test("a group with an action shows a row that is outside the lens of the group with the reading", async () => {
+  const { h, f, catalog, page } = lensPair(), [descriptor] = f.catalog.descriptors;
+  groupPage(f, [["reading", "service", "lens.electrical"], ["controls", "service", ""]]);
+  descriptor.fields = descriptor.fields.filter((field) => field.group === "reading");
+  Object.assign(descriptor.views[1], { renderer: "session_controls", slot: "panel", field_ids: [] });
+  f.catalog.actions = f.catalog.resources.map((row) => ({ ...clone(row), id: `publish-${row.resource_id}`, native_member_id: "publish", discoverable: true, enabled: true }));
+  h.pair(f); catalog(); h.respond(page("lens.electrical", [f.ids[1]]));
+  assert.equal(await h.refresh(), true);
+  assert.deepEqual(f.ids.map((id) => groupsOf(h.list.innerHTML, id)), [["controls"], ["reading"]]);
+  const [first, second] = f.ids.map((id) => cardOf(h.list.innerHTML, id));
+  assert.match(first, new RegExp(`Action: publish-${f.ids[0]}`)); assert.doesNotMatch(first, /Power/);
+  assert.match(second, /Power: 43215e-1/);
+  // A lens that cannot be read does not prove that the action binds the row.
+  for (let attempt = 0; attempt < 3; attempt++) { h.pair(f); catalog(); h.queue.push({ ok: false, json: async () => ({}) }); }
+  assert.equal(await h.refresh(), true);
+  assert.deepEqual(f.ids.map((id) => groupsOf(h.list.innerHTML, id)), [[], []]);
+});
+
+test("an action that one of two groups without a field can hold is shown once and under neither", async () => {
+  const h = harness(), f = pairOfInverters(), [descriptor] = f.catalog.descriptors;
+  // The host binds one group. The action of the other one needs a capability that
+  // the row does not have, and the catalog states neither.
+  groupPage(f, [["bound", "service", ""], ["unbound", "service", ""]]);
+  descriptor.fields = [];
+  descriptor.diagnostics = [{ id: "diagnostic-unbound", label: { default: "Diagnostic of unbound" }, kind: "fixture", member_id: "unbound", order: 0 }];
+  descriptor.views.forEach((view) => Object.assign(view, { renderer: "session_controls", field_ids: [] }));
+  descriptor.views[1].diagnostic_ids = ["diagnostic-unbound"];
+  f.catalog.actions = f.catalog.resources.map((row) => ({ ...clone(row), id: `publish-${row.resource_id}`, native_member_id: "publish", discoverable: true, enabled: true }));
+  f.catalog.resources.forEach((row) => { row.source.projection = { manifest: { lens: "fixture.lens" }, dispositions: [] }; });
+  const actionsOf = (html, id) => [...cardOf(html, `— ${id}<`).matchAll(/Action: ([^<]+)</g)].map(([, action]) => action);
+  h.pair(f); assert.equal(await h.refresh(), true);
+  const lens = (id) => h.renderCards(f.catalog, [], { lens: id, facts: [], relations: [] });
+  for (const html of [h.list.innerHTML, lens("fixture.lens")]) {
+    for (const id of f.ids) assert.deepEqual(actionsOf(html, id), [`publish-${id}`]);
+    assert.doesNotMatch(html, /Readings of|Diagnostic of unbound/);
+  }
+  assert.doesNotMatch(lens("fixture.other"), /Action:/);
+  // One group alone holds the action, so the card names it.
+  descriptor.groups.pop(); descriptor.views.pop();
+  h.pair(f); assert.equal(await h.refresh(), true);
+  for (const id of f.ids) {
+    assert.deepEqual(groupsOf(h.list.innerHTML, id), ["bound"]);
+    assert.deepEqual(actionsOf(h.list.innerHTML, id), [`publish-${id}`]);
+  }
+});
+
+test("an unread lens does not give the action to the other group without a field", async () => {
+  const { h, f, catalog, page } = lensPair(), [descriptor] = f.catalog.descriptors;
+  groupPage(f, [["flow", "service", "lens.electrical"], ["controls", "service", ""]]);
+  descriptor.fields = [];
+  descriptor.views.forEach((view) => Object.assign(view, { renderer: "session_controls", field_ids: [] }));
+  f.catalog.actions = f.catalog.resources.map((row) => ({ ...clone(row), id: `publish-${row.resource_id}`, native_member_id: "publish", discoverable: true, enabled: true }));
+  const actions = (id) => (cardOf(h.list.innerHTML, `— ${id}<`).match(/Action: publish-/g) || []).length;
+  // The first inverter is outside the lens, so only the other group can bind it.
+  h.pair(f); catalog(); h.respond(page("lens.electrical", [f.ids[1]]));
+  assert.equal(await h.refresh(), true);
+  assert.deepEqual(f.ids.map((id) => [groupsOf(h.list.innerHTML, `— ${id}<`), actions(id)]), [[["controls"], 1], [[], 1]]);
+  for (let attempt = 0; attempt < 3; attempt++) { h.pair(f); catalog(); h.queue.push({ ok: false, json: async () => ({}) }); }
+  assert.equal(await h.refresh(), true);
+  assert.deepEqual(f.ids.map((id) => [groupsOf(h.list.innerHTML, `— ${id}<`), actions(id)]), [[[], 1], [[], 1]]);
+});
+
+test("the overview shows every inverter of an endpoint with 32 units in parts", async () => {
+  const readings = Array.from({ length: 32 }, (_, at) => String(1001 + at * 10));
+  const h = harness(), f = pairOfInverters(readings, readings.map((_, at) => `resource:inverter:${String(at).padStart(2, "0")}`));
+  const shown = () => [...h.list.innerHTML.matchAll(/— (resource:inverter:\d+)<[\s\S]*?Power: (\d+)e-1/g)].map(([, id, reading]) => [id, reading]);
+  const rows = f.ids.map((id, at) => [id, readings[at]]);
+  h.pair(f); assert.equal(await h.refresh(), true);
+  assert.deepEqual(shown(), rows.slice(0, 16));
+  assert.match(h.notice.textContent, /Contributions 1-16 of 32\./);
+  assert.deepEqual([h.previous.hidden, h.previous.disabled, h.next.hidden, h.next.disabled], [false, true, false, false]);
+  const press = async (button) => { button.focus(); h.pair(f); button.handlers.click(); await new Promise(setImmediate); };
+  await press(h.next);
+  assert.deepEqual(shown(), rows.slice(16));
+  assert.match(h.notice.textContent, /Contributions 17-32 of 32\./);
+  assert.deepEqual([h.previous.disabled, h.next.disabled], [false, true]);
+  assert.equal(h.document.activeElement, h.button);
+  // A refresh stays on its part, and a failed one keeps the part and its cards.
+  h.pair(f); assert.equal(await h.refresh(), true); assert.deepEqual(shown(), rows.slice(16));
+  h.queue.push(new Error("synthetic failure"));
+  h.previous.handlers.click(); await new Promise(setImmediate);
+  assert.match(h.notice.textContent, /historical last valid/); assert.deepEqual(shown(), rows.slice(16));
+  await press(h.previous); assert.deepEqual(shown(), rows.slice(0, 16));
+  // Fewer devices need no controls.
+  await press(h.next); const few = pairOfInverters(); h.pair(few); assert.equal(await h.refresh(), true);
+  assert.equal((h.list.innerHTML.match(/class="portal-catalog-resource"/g) || []).length, 2);
+  assert.deepEqual([h.previous.hidden, h.next.hidden], [true, true]);
+});
+
+test("the overview shows 32 inverters whose catalog repeats the records of a large asset", async () => {
+  const limit = 4 * 1024 * 1024, readings = Array.from({ length: 32 }, (_, at) => String(1001 + at * 10));
+  const h = harness(), f = pairOfInverters(readings, readings.map((_, at) => `resource:inverter:${String(at).padStart(2, "0")}`));
+  const retained_observations = [{ contract: "x".repeat(limit / 16) }];
+  for (const { snapshot } of [f.assets[0], ...f.catalog.resources.map((row) => row.source)]) Object.assign(snapshot, { retained_observations });
+  assert.ok(JSON.stringify(f.catalog).length > limit); assert.ok(JSON.stringify(f.assets).length < limit);
+  const shown = () => [...h.list.innerHTML.matchAll(/— (resource:inverter:\d+)<[\s\S]*?Power: (\d+)e-1/g)].map(([, id, reading]) => [id, reading]);
+  const rows = f.ids.map((id, at) => [id, readings[at]]);
+  h.pair(f); assert.equal(await h.refresh(), true); assert.deepEqual(shown(), rows.slice(0, 16));
+  h.pair(f); h.next.handlers.click(); await new Promise(setImmediate); assert.deepEqual(shown(), rows.slice(16));
+});
+
+// Three readable fields give each card 41 nodes, so 16 cards exceed the budget.
+function threeFields(f) {
+  const [descriptor] = f.catalog.descriptors, [field] = descriptor.fields;
+  descriptor.fields = [0, 1, 2].map((order) => ({ ...clone(field), id: `power-${order}`, order }));
+  descriptor.views[0].field_ids = descriptor.fields.map((row) => row.id);
+  return f;
+}
+
+for (const count of [16, 17, 32]) test(`the overview reaches each of ${count} resources whose cards exceed the budget in one part`, async () => {
+  const readings = Array.from({ length: count }, (_, at) => String(1001 + at * 10));
+  const h = harness(), f = threeFields(pairOfInverters(readings, readings.map((_, at) => `resource:inverter:${String(at).padStart(2, "0")}`)));
+  const shown = () => [...h.list.innerHTML.matchAll(/— (resource:inverter:\d+)</g)].map(([, id]) => id);
+  const press = async (button) => { h.pair(f); button.handlers.click(); await new Promise(setImmediate); };
+  h.pair(f); assert.equal(await h.refresh(), true);
+  for (let from = 0; from < count; from += 8) {
+    if (from) await press(h.next);
+    const to = Math.min(from + 8, count);
+    assert.deepEqual(shown(), f.ids.slice(from, to));
+    assert.match(h.notice.textContent, new RegExp(`Contributions ${from + 1}-${to} of ${count}\\.`));
+    assert.match(cardOf(h.list.innerHTML, f.ids[to - 1]), new RegExp(`Power: ${readings[to - 1]}e-1`));
+    assert.deepEqual([h.previous.disabled, h.next.disabled], [from === 0, to === count]);
+  }
+  await press(h.previous);
+  assert.equal(shown()[0], f.ids[(Math.ceil(count / 8) - 2) * 8]);
+});
+
+test("a later part with larger cards is halved from its own first card", async () => {
+  const readings = Array.from({ length: 32 }, (_, at) => String(1001 + at * 10));
+  const h = harness(), f = pairOfInverters(readings, readings.map((_, at) => `resource:inverter:${String(at).padStart(2, "0")}`));
+  const shown = () => [...h.list.innerHTML.matchAll(/— (resource:inverter:\d+)</g)].map(([, id]) => id);
+  h.pair(f); assert.equal(await h.refresh(), true);
+  assert.deepEqual(shown(), f.ids.slice(0, 16));
+  h.pair(threeFields(f)); h.next.handlers.click(); await new Promise(setImmediate);
+  assert.deepEqual(shown(), f.ids.slice(16, 24));
+  h.pair(f); h.next.handlers.click(); await new Promise(setImmediate);
+  assert.deepEqual(shown(), f.ids.slice(24));
+});
+
+test("a fact of a sibling whose qualifier has the identifier of the resource stays with the sibling", async () => {
+  // The second inverter has both facts. The first one gives the identifier of the
+  // first inverter as a qualifier.
+  for (const position of ["before", "after"]) {
+    const h = harness(), f = pairOfInverters(), [asset] = f.assets;
+    const qualifier = { id: "fixture.dimension.qualifier", value: { kind: "text", text: f.ids[0] } };
+    const subject = { id: "fixture.dimension.inverter", value: { kind: "text", text: f.ids[1] } };
+    const dimensions = position === "before" ? [qualifier, subject] : [subject, qualifier];
+    const [fact] = asset.snapshot.facts;
+    fact.key.dimensions = clone(dimensions); fact.candidates[0].key.dimensions = clone(dimensions);
+    asset.projection.dispositions[0].source_keys[0].dimensions = clone(dimensions);
+    // The report of each row, as the host gives it. The shared read has null for
+    // the absent members of a value.
+    const keys = clone(asset.projection.dispositions[0].source_keys);
+    for (const row of [fact.key, fact.candidates[0].key, asset.projection.dispositions[0].source_keys[0]]) for (const dimension of row.dimensions) Object.assign(dimension.value, { quantity: null, boolean: null });
+    f.catalog.resources.forEach((resource, at) => {
+      resource.source.projection = { dispositions: [{ kind: "fact", item_id: "fixture.power", outcome: "exact", source_keys: at ? keys : [], loss: [] }] };
+    });
+    h.pair(f); assert.equal(await h.refresh(), true);
+    const [first, second] = f.ids.map((id) => cardOf(h.list.innerHTML, `— ${id}<`));
+    assert.match(first, /Power: unknown/); assert.doesNotMatch(first, /12345|43215/);
+    assert.match(second, /Power: 12345e-1/); assert.match(second, /Power: 43215e-1/);
+  }
+});
+
+test("a group for another capability of the resource shows nothing on its card", async () => {
+  const h = harness(), f = pairOfInverters();
+  groupPage(f, [["read", f.ids[0]], ["other", f.ids[0]], ["bare", f.ids[0]], ["second", f.ids[1]]]);
+  const [descriptor] = f.catalog.descriptors;
+  descriptor.fields.find((field) => field.group === "other").capability_ref.id = "fixture.other";
+  descriptor.fields = descriptor.fields.filter((field) => field.group !== "bare");
+  descriptor.diagnostics = descriptor.groups.map(({ id }, order) => ({ id: `diagnostic-${id}`, label: { default: `Diagnostic of ${id}` }, kind: "fixture", member_id: id, order }));
+  descriptor.views.forEach((view) => { view.diagnostic_ids = [`diagnostic-${view.group}`]; if (view.group !== "read" && view.group !== "second") view.field_ids = []; });
+  h.pair(f); assert.equal(await h.refresh(), true);
+  const card = cardOf(h.list.innerHTML, f.ids[0]);
+  assert.deepEqual(groupsOf(h.list.innerHTML, f.ids[0]), ["read"]);
+  assert.deepEqual([...card.matchAll(/Diagnostic: Diagnostic of ([a-z]+)/g)].map(([, id]) => id), ["read"]);
+  assert.match(card, /Power: 12345e-1/);
+});
+
+test("a group with a later field of the capability shows nothing beside the action that binds the row", async () => {
+  const h = harness(), f = pairOfInverters(); f.catalog.resources.pop();
+  groupPage(f, [["action", f.ids[0]], ["other", f.ids[0]]]);
+  const [descriptor] = f.catalog.descriptors, other = descriptor.fields.find((field) => field.group === "other");
+  // The host binds a group by its first field, so the later field binds nothing.
+  descriptor.fields = [{ ...clone(other), id: "first-other", capability_ref: { ...clone(other.capability_ref), id: "fixture.other" } }, other];
+  descriptor.views[0].field_ids = [];
+  h.pair(f); assert.equal(await h.refresh(), true);
+  assert.deepEqual(groupsOf(h.list.innerHTML, f.ids[0]), ["action"]);
+  assert.doesNotMatch(cardOf(h.list.innerHTML, f.ids[0]), /12345/);
+});
+
+test("two rows of one page with different kinds and services do not share a fact on the overview", async () => {
+  const h = harness(), f = pairOfInverters(), [descriptor] = f.catalog.descriptors;
+  for (const { source: { snapshot } } of f.catalog.resources) { snapshot.resources = clone(snapshot.resources); snapshot.resources[1].kind = "resource.refrigerant_circuit"; }
+  const [first, second] = f.catalog.resources;
+  second.service_id = "fixture.other";
+  descriptor.fields.push({ ...clone(descriptor.fields[0]), id: "power-other", order: 1, service_ref: { ...clone(descriptor.fields[0].service_ref), id: second.service_id } });
+  descriptor.views[0].field_ids.push("power-other");
+  h.pair(f); assert.equal(await h.refresh(), true);
+  assert.match(cardOf(h.list.innerHTML, first.resource_id), /Power: 12345e-1/); assert.doesNotMatch(cardOf(h.list.innerHTML, first.resource_id), /43215/);
+  assert.match(cardOf(h.list.innerHTML, second.resource_id), /Power: 43215e-1/); assert.doesNotMatch(cardOf(h.list.innerHTML, second.resource_id), /12345/);
+});
+
+// Each part of the resource record that decides the scope of a fact.
+for (const [label, change, sibling] of [
+  ["a sibling without a row", (rows) => rows, false],
+  ["a withdrawn sibling", (rows) => { rows[1].state = "withdrawn"; return rows; }, true],
+  ["a resource of another kind", (rows) => { rows[1].kind = "resource.meter"; return rows; }, true],
+]) test(`one row scopes its facts beside ${label}`, async () => {
+  const h = harness(), f = pairOfInverters();
+  f.catalog.resources = f.catalog.resources.slice(0, 1);
+  const snapshot = f.catalog.resources[0].source.snapshot;
+  snapshot.resources = change(clone(snapshot.resources));
+  h.pair(f); assert.equal(await h.refresh(), true);
+  assert.match(h.list.innerHTML, /Power: 12345e-1/);
+  assert.equal(/43215/.test(h.list.innerHTML), sibling);
+});
+
+for (const [label, link] of [
+  ["an anchor", (snapshot, part, owner) => snapshot.resources.push({ resource_id: part, kind: "resource.phase", state: "current", anchor: { parent: owner } })],
+  ["a relation from it", (snapshot, part, owner) => snapshot.relations.push({ from: part, to: owner, state: "qualified" })],
+  ["a relation to it", (snapshot, part, owner) => snapshot.relations.push({ from: owner, to: part, state: "qualified" })],
+]) test(`a fact belongs to the resource that ${label} connects, and not through its sibling`, async () => {
+  const h = harness(), f = pairOfInverters(), [asset] = f.assets;
+  f.catalog.resources.forEach((resource, at) => {
+    const snapshot = resource.source.snapshot;
+    snapshot.resources = clone(snapshot.resources); snapshot.relations = [{ from: f.ids[0], to: f.ids[1], state: "qualified" }];
+    f.ids.forEach((owner, index) => link(snapshot, `resource:part:${index}`, owner));
+    const text = `resource:part:${at}`, fact = asset.snapshot.facts[at];
+    fact.key.dimensions[0].value.text = fact.candidates[0].key.dimensions[0].value.text = asset.projection.dispositions[0].source_keys[at].dimensions[0].value.text = text;
+  });
+  h.pair(f); assert.equal(await h.refresh(), true);
+  for (const [at, own, other] of [[0, /Power: 12345e-1/, /43215/], [1, /Power: 43215e-1/, /12345/]]) {
+    assert.match(cardOf(h.list.innerHTML, f.ids[at]), own); assert.doesNotMatch(cardOf(h.list.innerHTML, f.ids[at]), other);
+  }
+  // A candidate relation connects nothing.
+  for (const { source: { snapshot } } of f.catalog.resources) { snapshot.relations.forEach((row) => { row.state = "candidate"; }); snapshot.resources.forEach((row) => { row.anchor = {}; }); }
+  h.pair(f); assert.equal(await h.refresh(), true);
+  assert.doesNotMatch(h.list.innerHTML, /12345|43215/);
+});
+
+test("a lens view shows each resource with its own report and the lens that the report names", () => {
+  const h = harness(), f = pairOfInverters(), [asset] = f.assets;
+  delete f.catalog.descriptors[0].views[0].lens;
+  f.catalog.resources.forEach((resource, at) => {
+    // The items of the report have the names of its target.
+    Object.assign(resource.source, { evaluation: clone(asset.evaluation), projection: { manifest: { lens: "fixture.lens" },
+      dispositions: [{ kind: "fact", item_id: "projection.fixture.power", outcome: "exact", source_keys: [clone(asset.snapshot.facts[at].key)], loss: [] }] } });
+  });
+  const cards = (lens) => h.renderCards(f.catalog, [], { lens, facts: asset.snapshot.facts, relations: [] });
+  assert.match(cardOf(cards("fixture.lens"), f.ids[0]), /Power: 12345e-1 unit.watt/);
+  assert.match(cardOf(cards("fixture.lens"), f.ids[1]), /Power: 43215e-1 unit.watt/);
+  assert.doesNotMatch(cards("fixture.other"), /Power:/);
+});
+
+// An exact mapping states nothing about the fact itself, so the overview and the
+// lens view decide it by the same rule.
+for (const [label, change, readable] of [
+  ["an open conflict", (fact) => { fact.conflicts = [{ conflict_id: "conflict:fixture", state: "open" }]; }, false],
+  ["a pending source", (fact) => { fact.candidates[0].quality.reasons = ["unknown_pending_normative_source"]; }, false],
+  ["a closed conflict", (fact) => { fact.conflicts = [{ conflict_id: "conflict:fixture", state: "resolved" }]; }, true],
+]) test(`the overview and the lens view decide alike on an exact mapping with ${label}`, async () => {
+  const h = harness(), f = pairOfInverters(), [asset] = f.assets; reportEachRow(f);
+  change(asset.snapshot.facts[0]);
+  for (const { source } of f.catalog.resources) source.evaluation = clone(asset.evaluation);
+  h.pair(f); assert.equal(await h.refresh(), true);
+  for (const html of [h.list.innerHTML, h.renderCards(f.catalog, [], { lens: "fixture.lens", facts: asset.snapshot.facts, relations: [] })]) {
+    const [first, second] = f.ids.map((id) => cardOf(html, id));
+    assert.match(first, readable ? /Power: 12345e-1/ : /Power: withheld/); assert.match(first, /Projection: exact/);
+    if (!readable) assert.doesNotMatch(first, /Power: 12345e-1/);
+    assert.match(second, /Power: 43215e-1/);
+  }
+});
+
+test("a group with the action alone is reachable beside the group with the reading", async () => {
+  const h = harness(), f = pairOfInverters(), [descriptor] = f.catalog.descriptors; reportEachRow(f);
+  groupPage(f, [["reading", "service"], ["controls", "service"]]);
+  descriptor.fields = descriptor.fields.filter((field) => field.group === "reading");
+  descriptor.diagnostics = [{ id: "diagnostic-controls", label: { default: "Diagnostic of controls" }, kind: "fixture", member_id: "controls", order: 0 }];
+  Object.assign(descriptor.views[1], { renderer: "session_controls", field_ids: [], diagnostic_ids: ["diagnostic-controls"] });
+  // The host cannot direct the action of the second inverter to it.
+  f.catalog.actions = f.catalog.resources.map((row, at) => ({ ...clone(row), id: `publish-${row.resource_id}`, native_member_id: "publish", discoverable: true, enabled: !at, ...(at ? { reason: "native_target_ambiguous" } : {}) }));
+  for (const { source } of f.catalog.resources) source.evaluation = clone(f.assets[0].evaluation);
+  const cards = async () => { h.pair(f); assert.equal(await h.refresh(), true); return [h.list.innerHTML, h.renderCards(f.catalog, [], { lens: "fixture.lens", facts: f.assets[0].snapshot.facts, relations: [] })]; };
+  const actionsOf = (html, id) => [...cardOf(html, `— ${id}<`).matchAll(/Action: ([^<]+)</g)].map(([, action]) => action);
+  for (const html of await cards()) {
+    // The catalog does not state that the group is bound, so the card does not name it.
+    assert.deepEqual(f.ids.map((id) => groupsOf(html, id)), [["reading"], ["reading"]]);
+    assert.deepEqual(f.ids.map((id) => actionsOf(html, id)), [[`publish-${f.ids[0]}`], [`publish-${f.ids[1]} (unavailable)`]]);
+    assert.match(html, /Power: 12345e-1/); assert.match(html, /Power: 43215e-1/); assert.doesNotMatch(html, /Diagnostic of controls/);
+  }
+  // A group with the reading that shows the actions itself does not repeat them.
+  descriptor.views.push({ ...clone(descriptor.views[1]), id: "own", group: "reading", label: { default: "Own controls" }, diagnostic_ids: [] });
+  for (const html of await cards()) assert.equal(actionsOf(html, f.ids[0]).length, 1);
+  // Without an action of the row there is nothing to show.
+  descriptor.views.pop(); f.catalog.actions = [];
+  for (const html of await cards()) assert.deepEqual(actionsOf(html, f.ids[0]), []);
+});
+
+test("a card points to retained observations only for the resource that they are of", async () => {
+  const h = harness(), f = pairOfInverters(), [asset] = f.assets, [, second] = asset.snapshot.facts;
+  const retained_observations = [{ contract: "fixture", removal: "source_retirement", candidate: clone(second.candidates[0]) }];
+  for (const { snapshot } of [asset, ...f.catalog.resources.map((row) => row.source)]) Object.assign(snapshot, { retained_observations });
+  h.pair(f); assert.equal(await h.refresh(), true);
+  assert.deepEqual(f.ids.map((id) => /Retained observations are historical/.test(cardOf(h.list.innerHTML, id))), [false, true]);
 });
 
 for (const context of ["domain", "service", "capability"]) test(`M23 contribution fields stay within resource ${context} context`, async () => {
@@ -246,6 +768,7 @@ const sourceMutations = {
   source_epoch: (a) => { a.snapshot.bindings[0].source_epoch_id = "epoch:other"; },
   driver_generation: (a) => { a.snapshot.bindings[0].driver_generation = (2n ** 53n).toString(); },
   ...Object.fromEntries(["semantic", "identity", "facts", "services", "capabilities"].map((key) => [`revisions.${key}`, (a) => { a.snapshot.revisions[key] = "8"; a.evaluation.revisions[key] = a.projection.revisions[key] = "8"; }])),
+  "revisions.structure": (a) => { a.snapshot.revisions.structure = a.evaluation.revisions.structure = a.projection.revisions.structure = "8"; },
 };
 for (const [field, mutate] of Object.entries(sourceMutations)) test(`M23 source identity mismatch withholds values after bounded retries: ${field}`, async () => {
   const h = harness(), f = fixture(1); mutate(f.assets[0]);
@@ -565,6 +1088,72 @@ test("M23 semantic expansion fits the node budget at its boundary", async () => 
   assert.equal((h.list.innerHTML.match(/<p>/g) || []).length, 252);
 });
 
+test("the overview shows one card at a time when two that fit alone exceed the node budget together", async () => {
+  const h = harness(), f = pairOfInverters(["1001", "1011", "1021"], ["first", "second", "third"].map((id) => `resource:inverter:${id}`));
+  repeatViews(f, 36);
+  const shown = () => [...h.list.innerHTML.matchAll(/— (resource:inverter:\w+)</g)].map(([, id]) => id);
+  const press = async (button) => { h.pair(f); button.handlers.click(); await new Promise(setImmediate); };
+  h.pair(f); assert.equal(await h.refresh(), true);
+  for (const [at, id] of f.ids.entries()) {
+    if (at) await press(h.next);
+    assert.deepEqual(shown(), [id]);
+    assert.equal((h.list.innerHTML.match(/<p>/g) || []).length, 252);
+    assert.match(h.notice.textContent, new RegExp(`Contributions ${at + 1}-${at + 1} of 3\\.`));
+    assert.deepEqual([h.previous.hidden, h.next.hidden, h.previous.disabled, h.next.disabled], [false, false, at === 0, at === 2]);
+  }
+  await press(h.previous);
+  assert.deepEqual(shown(), [f.ids[1]]);
+});
+
+// The card of the resource at the given place has 64 readings and exceeds the node
+// budget alone.
+for (const [label, count, large] of [["the first card", 2, 0], ["the first card of a later part", 18, 16], ["the last card", 2, 1]]) {
+  test(`the overview keeps the cards beside ${label} in reach when it exceeds the node budget alone`, async () => {
+    const readings = Array.from({ length: count }, (_, at) => String(1001 + at * 10));
+    const h = harness(), f = pairOfInverters(readings, readings.map((_, at) => `resource:inverter:${String(at).padStart(2, "0")}`)), [asset] = f.assets;
+    asset.snapshot.facts.push(...Array.from({ length: 63 }, () => clone(asset.snapshot.facts[large])));
+    const press = async (button) => { h.pair(f); button.handlers.click(); await new Promise(setImmediate); };
+    const at = (place) => {
+      assert.match(h.notice.textContent, new RegExp(`Contributions ${place + 1}-${place + 1} of ${count}\\.`));
+      assert.deepEqual([h.previous.hidden, h.next.hidden, h.previous.disabled, h.next.disabled], [false, false, place === 0, place === count - 1]);
+      if (place === large) {
+        assert.equal(h.list.innerHTML, `<li>The contribution of ${f.ids[place]} is unavailable. Its card exceeds the display limit.</li>`);
+        assert.match(h.notice.textContent, /Semantic contribution unavailable\./);
+        assert.doesNotMatch(h.notice.textContent, /loaded|historical/);
+      } else {
+        assert.match(cardOf(h.list.innerHTML, f.ids[place]), new RegExp(`Power: ${readings[place]}e-1`));
+        assert.match(h.notice.textContent, /Semantic contributions loaded\./);
+      }
+    };
+    h.pair(f); assert.equal(await h.refresh(), large !== 0);
+    if (large === 16) {
+      assert.match(h.notice.textContent, /Contributions 1-16 of 18\./);
+      await press(h.next);
+    } else {
+      at(0);
+      if (large) await press(h.next);
+    }
+    at(large);
+    // A refresh stays at the card, and a failed one claims no earlier cards.
+    h.pair(f); assert.equal(await h.refresh(), false); at(large);
+    h.queue.push(new Error("offline")); assert.equal(await h.refresh(), false);
+    assert.doesNotMatch(h.notice.textContent, /historical/);
+    if (large + 1 < count) { await press(h.next); at(large + 1); await press(h.previous); at(large); }
+    if (large) { await press(h.previous); at(large - 1); }
+  });
+}
+
+test("the overview refuses a card with another error and shows no notice in its place", async () => {
+  const h = harness(), f = pairOfInverters();
+  h.pair(f); assert.equal(await h.refresh(), true);
+  const previous = h.list.innerHTML;
+  candidate(f).evidence = [{ owner: "x".repeat(256 * 1024) }];
+  repeatViews(f, 36);
+  h.pair(f); assert.equal(await h.refresh(), false);
+  assert.equal(h.list.innerHTML, previous);
+  assert.match(h.notice.textContent, /historical last valid/);
+});
+
 for (const shape of ["repeated views", "repeated fields", "many facts", "many projections", "many diagnostics", "multiple resources"]) {
   test(`M23 semantic expansion rejects ${shape} beyond the node budget`, async () => {
     const h = harness(), f = fixture(shape === "multiple resources" ? 2 : 1);
@@ -582,7 +1171,10 @@ for (const shape of ["repeated views", "repeated fields", "many facts", "many pr
       descriptor.views[0].diagnostic_ids = descriptor.diagnostics.map((row) => row.id);
       repeatViews(f, 4);
     }
-    if (shape === "multiple resources") repeatViews(f, 36);
+    if (shape === "multiple resources") {
+      repeatViews(f, 37);
+      f.catalog.descriptors[1].views = clone(descriptor.views);
+    }
     assert.ok(JSON.stringify(f).length < 4 * 1024 * 1024);
     h.pair(f); assert.equal(await h.refresh(), false);
     assert.equal(h.shell._semanticHasValid, undefined);

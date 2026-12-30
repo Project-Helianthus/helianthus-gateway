@@ -250,18 +250,30 @@ func TestPortalCatalogComesFromTheDescriptionsOfTheDriver(t *testing.T) {
 			"inverter": string(managedInstanceAsset(composition.Instances[composition.Rows["inverter"]])),
 			"pack":     device.Battery.AssetRef, "evse": device.Charger.AssetRef,
 		}
+		slots := map[string]string{}
+		for slot, manifest := range composition.Rows {
+			slots[manifest] = slot
+		}
+		kinds := map[string]semreg.DefinitionID{"inverter": "resource.inverter", "pack": "resource.battery_pack", "evse": "resource.evse"}
 		var rows []string
 		for _, row := range catalog.Resources {
-			rows = append(rows, row.ID)
-			if row.ContributionManifestID != composition.Rows[row.ID] || row.ContributionDriverID != string(composition.Instances[row.ContributionManifestID]) {
+			slot := slots[row.ContributionManifestID]
+			rows = append(rows, slot)
+			if row.ContributionDriverID != string(composition.Instances[row.ContributionManifestID]) {
 				t.Errorf("row %s is of %s %s", row.ID, row.ContributionDriverID, row.ContributionManifestID)
 			}
 			var snapshot semreg.Snapshot
 			if err := json.Unmarshal(row.Source.Snapshot, &snapshot); err != nil {
 				t.Fatal(err)
 			}
-			if got := factValues(t, snapshot); !reflect.DeepEqual(got, want[row.ID]) || row.Source.AssetID != assets[row.ID] {
-				t.Errorf("row %s of %s: values %v, want %v", row.ID, row.Source.AssetID, got, want[row.ID])
+			// The row has the identity that the graph gives the device.
+			if !slices.ContainsFunc(snapshot.Resources, func(resource semreg.Resource) bool {
+				return string(resource.ResourceID) == row.ID && resource.Kind == kinds[slot] && resource.State == semreg.ResourceCurrent
+			}) {
+				t.Errorf("row %s names no current %s", row.ID, kinds[slot])
+			}
+			if got := factValues(t, snapshot); !reflect.DeepEqual(got, want[slot]) || row.Source.AssetID != assets[slot] {
+				t.Errorf("row %s of %s: values %v, want %v", row.ID, row.Source.AssetID, got, want[slot])
 			}
 		}
 		slices.Sort(rows)
@@ -455,10 +467,9 @@ func TestInstanceWithoutAnAdmittedPageLeavesTheOthers(t *testing.T) {
 	}
 }
 
-// TestPortalRowOfASharedResourceContext: two instances whose pages show a value
-// of one resource context give one row, that of the instance configured first,
-// and the unlabelled instance stands before its labelled siblings. The log names
-// the other one. The row goes with the pages.
+// TestPortalRowOfASharedResourceContext: instances whose pages use one resource
+// context each give the row of their own graph resource, in configured order.
+// The rows go with the pages.
 func TestPortalRowOfASharedResourceContext(t *testing.T) {
 	const east, west = managedChargerID + ".east", managedChargerID + ".west"
 	const longer, shorter = managedChargerID + ".northfield", managedChargerID + ".s"
@@ -466,25 +477,20 @@ func TestPortalRowOfASharedResourceContext(t *testing.T) {
 	page := recordedDriverPageDocument(t, managedChargerID)
 	for name, tc := range map[string]struct {
 		configured []runtimecontrol.DriverID
-		row        runtimecontrol.DriverID
-		dropped    []runtimecontrol.DriverID
 		// silent are configured and have no page.
 		silent []runtimecontrol.DriverID
 		// declared instances are listed by a digest and not by their key.
 		declared bool
 	}{
-		"first configured":           {configured: []runtimecontrol.DriverID{west, east}, row: west, dropped: []runtimecontrol.DriverID{east}},
-		"other order":                {configured: []runtimecontrol.DriverID{east, west}, row: east, dropped: []runtimecontrol.DriverID{west}},
-		"unlabelled before labelled": {configured: []runtimecontrol.DriverID{east, managedChargerID}, row: managedChargerID, dropped: []runtimecontrol.DriverID{east}},
-		"labelled keep their order": {configured: []runtimecontrol.DriverID{managedChargerID, longer, shorter}, row: longer,
-			dropped: []runtimecontrol.DriverID{shorter}, silent: []runtimecontrol.DriverID{managedChargerID}},
-		"independent dotted keys keep their order": {configured: []runtimecontrol.DriverID{"inverter-a.east", "inverter-a"}, row: "inverter-a.east",
-			dropped: []runtimecontrol.DriverID{"inverter-a"}, declared: true},
-		"a sibling without a row lends no place": {configured: []runtimecontrol.DriverID{east, roof, managedChargerID, west}, row: roof,
-			dropped: []runtimecontrol.DriverID{west}, silent: []runtimecontrol.DriverID{east, managedChargerID}},
+		"first configured":           {configured: []runtimecontrol.DriverID{west, east}},
+		"other order":                {configured: []runtimecontrol.DriverID{east, west}},
+		"unlabelled beside labelled": {configured: []runtimecontrol.DriverID{east, managedChargerID}},
+		"labelled keep their order":  {configured: []runtimecontrol.DriverID{managedChargerID, longer, shorter}, silent: []runtimecontrol.DriverID{managedChargerID}},
+		"independent dotted keys":    {configured: []runtimecontrol.DriverID{"inverter-a.east", "inverter-a"}, declared: true},
+		"a page without a description has no row": {configured: []runtimecontrol.DriverID{east, roof, managedChargerID, west},
+			silent: []runtimecontrol.DriverID{east, managedChargerID}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			logged := capturePageLog(t)
 			pages := map[driver.InstanceKey]describedPage{}
 			for _, id := range tc.configured {
 				pages[driver.InstanceKey(id)] = describedPage{document: contributedBy(t, page, id)}
@@ -504,33 +510,23 @@ func TestPortalRowOfASharedResourceContext(t *testing.T) {
 			bindings := scriptedRecordBindings(t, drivers, records)
 			contributions, stop := followedPages(t, bindings.host, describingDrivers{drivers, pages})
 			source := newGatewayPortalCatalogSource(contributions).(*gatewayPortalCatalogSource)
-			var rows []catalogv1.Resource
-			m06Wait(t, func() bool {
-				var diagnostics []gatewayPortalCatalogDiagnostic
-				var err error
-				rows, _, diagnostics, err = source.CaptureDiagnostics(time.Now)
-				var dropped []runtimecontrol.DriverID
-				for _, diagnostic := range diagnostics {
-					if diagnostic.Reason != portalDropResourceHeld {
-						return false
-					}
-					dropped = append(dropped, runtimecontrol.DriverID(diagnostic.DriverID))
+			want := slices.DeleteFunc(slices.Clone(tc.configured), func(id runtimecontrol.DriverID) bool { return slices.Contains(tc.silent, id) })
+			m06Wait(t, func() bool { return len(contributions.snapshot().Accepted) == len(want) })
+			rows, _, diagnostics, err := source.CaptureDiagnostics(time.Now)
+			if err != nil || len(rows) != len(want) || len(diagnostics) != 0 {
+				t.Fatalf("%d rows, want %d; diagnostics=%+v err=%v", len(rows), len(want), diagnostics, err)
+			}
+			for i, id := range want {
+				if rows[i].ID != "resource:surface:"+string(id) || rows[i].ContributionDriverID != string(id) || rows[i].Source.AssetID != string(managedInstanceAsset(id)) {
+					t.Fatalf("row %d: %s of %s on %s, want %s", i, rows[i].ID, rows[i].ContributionDriverID, rows[i].Source.AssetID, id)
 				}
-				return err == nil && len(rows) == 1 && slices.Equal(dropped, tc.dropped) &&
-					len(contributions.snapshot().Accepted) == len(tc.configured)-len(tc.silent)
-			})
-			if rows[0].ContributionDriverID != string(tc.row) || rows[0].Source.AssetID != string(managedInstanceAsset(tc.row)) {
-				t.Fatalf("row of %s on %s", rows[0].ContributionDriverID, rows[0].Source.AssetID)
 			}
 			composer, err := contributions.composer(source)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if catalog, err := composer.Catalog(); err != nil || len(catalog.Resources) != 1 || len(catalog.Descriptors) != len(tc.configured)-len(tc.silent) {
+			if catalog, err := composer.Catalog(); err != nil || len(catalog.Resources) != len(want) || len(catalog.Descriptors) != len(want) {
 				t.Fatalf("catalog = %+v, %v", catalog, err)
-			}
-			if !strings.Contains(logged.String(), portalDropResourceHeld) || !strings.Contains(logged.String(), string(tc.dropped[0])) {
-				t.Fatalf("log:\n%s", logged.String())
 			}
 			stop()
 			if rows, _, diagnostics, err := source.CaptureDiagnostics(time.Now); err != nil || len(rows) != 0 || len(diagnostics) != 0 || len(contributions.snapshot().Accepted) != 0 {
@@ -542,7 +538,7 @@ func TestPortalRowOfASharedResourceContext(t *testing.T) {
 
 // TestPortalRowOfInstancesThatShareAnAsset: instances that name one configured
 // asset are separate sources of it. Each page reads the path of its own
-// instance, so the row of the first one stays.
+// instance, so each resource has the row of the instance that publishes it.
 func TestPortalRowOfInstancesThatShareAnAsset(t *testing.T) {
 	const east, west = managedChargerID + ".east", managedChargerID + ".west"
 	const asset = "asset:charger:shared"
@@ -563,16 +559,13 @@ func TestPortalRowOfInstancesThatShareAnAsset(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		rows, _, diagnostics, err = source.CaptureDiagnostics(time.Now)
-		if err == nil && len(rows) == 1 && len(diagnostics) == 1 && diagnostics[0].Reason == portalDropResourceHeld {
+		if err == nil && len(rows) == 2 && len(diagnostics) == 0 {
 			break
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("rows=%+v diagnostics=%+v err=%v", rows, diagnostics, err)
 		}
 		time.Sleep(time.Millisecond)
-	}
-	if rows[0].ContributionDriverID != string(west) || rows[0].Source.AssetID != asset || diagnostics[0].DriverID != string(east) {
-		t.Fatalf("row of %s on %s, held back %s", rows[0].ContributionDriverID, rows[0].Source.AssetID, diagnostics[0].DriverID)
 	}
 	var snapshot semreg.Snapshot
 	if err := json.Unmarshal(rows[0].Source.Snapshot, &snapshot); err != nil {
@@ -581,9 +574,12 @@ func TestPortalRowOfInstancesThatShareAnAsset(t *testing.T) {
 	if portalCurrentSources(snapshot) != 2 {
 		t.Fatalf("the asset holds %d sources", portalCurrentSources(snapshot))
 	}
-	status, err := bindings.host.site.Snapshot(hostInstanceRef(records[0]))
-	if err != nil || rows[0].Source.SourceEpoch != string(status.Epoch) {
-		t.Fatalf("row of epoch %s, instance %s, %v", rows[0].Source.SourceEpoch, status.Epoch, err)
+	for i, id := range []runtimecontrol.DriverID{west, east} {
+		status, err := bindings.host.site.Snapshot(hostInstanceRef(records[i]))
+		if err != nil || rows[i].Source.SourceEpoch != string(status.Epoch) || rows[i].ID != "resource:surface:"+string(id) ||
+			rows[i].ContributionDriverID != string(id) || rows[i].Source.AssetID != asset {
+			t.Fatalf("row %s of %s on %s in epoch %s, want %s in %s, %v", rows[i].ID, rows[i].ContributionDriverID, rows[i].Source.AssetID, rows[i].Source.SourceEpoch, id, status.Epoch, err)
+		}
 	}
 }
 

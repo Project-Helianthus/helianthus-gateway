@@ -55,8 +55,14 @@ report accounts for and the lens holds there:
   the report cites no resource for it.
 
 The resource with the highest count is the entry, and the lower resource
-identifier breaks ties. No relation is added to reach a resource. A resource
-that no relation connects to the entry is not cited.
+identifier breaks ties. A row of the Portal catalog is entered at the resource
+of the row instead, if that resource has a count and the asset holds other
+resources of the same kind, other rows of the same page or resources that only
+another instance publishes. Its report leaves out the facts of the others. If the
+lens then holds no fact that the report accounts for, the lens is entered at the
+resource of the row through the service that the row has there. The service of
+another resource or of another binding does not count. No relation is added to
+reach a resource. A resource that no relation connects to the entry is not cited.
 
 ## What the report states
 
@@ -86,12 +92,16 @@ that no relation connects to the entry is not cited.
   is published;
 - the lens holds nothing that the report accounts for at a current resource of
   the asset: it publishes nothing on the planes of the lens, or a typed current
-  read finds only services;
+  read finds only services. A row of the Portal catalog has a service, so its
+  report names the lens if the lens holds that service;
 - the cut lists the asset as ungraphed;
 - the whole-host cut leaves out the asset or cannot be read;
 - the whole-host cut identifier changes between the captures that surround a
   fallback read, so a relation that the lens follows may have changed;
 - the host refuses the lens read, or answers for another cut, lens or entry.
+
+A Portal catalog read serves no row if the host refuses a lens read because it no
+longer retains the cut of the rows.
 
 If the whole-host capture fails or excludes a named asset over a shared
 resource identity, the gateway tries a cut of the named assets. If that cut

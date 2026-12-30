@@ -99,11 +99,7 @@ func hostSemanticCurrents(ctx context.Context, graphTree *tree.Tree, pack contri
 	var out []hostSemanticCurrent
 	var failures []error
 	for _, snapshot := range snapshots {
-		if !slices.ContainsFunc(snapshot.Facts, func(envelope semreg.FactEnvelope) bool {
-			return string(envelope.Key.PackID) == pack.ID
-		}) && !slices.ContainsFunc(snapshot.Services, func(service semreg.ServiceInstance) bool {
-			return string(service.Definition.Pack.ID) == pack.ID && service.Availability != semreg.AvailabilityWithdrawn
-		}) {
+		if !hostPublishes(snapshot, pack) {
 			continue
 		}
 		lens := hostTargetLens(ctx, input, cut, snapshot, semreg.DefinitionID(pack.ID), hostPackDispositions(snapshot, pack))
@@ -115,6 +111,16 @@ func hostSemanticCurrents(ctx context.Context, graphTree *tree.Tree, pack contri
 		out = append(out, current)
 	}
 	return out, errors.Join(failures...)
+}
+
+// hostPublishes reports that the snapshot states a fact or a service of the
+// pack.
+func hostPublishes(snapshot semreg.Snapshot, pack contributionv1.PackRef) bool {
+	return slices.ContainsFunc(snapshot.Facts, func(envelope semreg.FactEnvelope) bool {
+		return string(envelope.Key.PackID) == pack.ID
+	}) || slices.ContainsFunc(snapshot.Services, func(service semreg.ServiceInstance) bool {
+		return string(service.Definition.Pack.ID) == pack.ID && service.Availability != semreg.AvailabilityWithdrawn
+	})
 }
 
 func hostSemanticCurrentAt(snapshot semreg.Snapshot, pack contributionv1.PackRef, at time.Time) (hostSemanticCurrent, error) {
@@ -137,14 +143,10 @@ func hostSemanticCurrentWithLens(snapshot semreg.Snapshot, pack contributionv1.P
 	return hostSemanticCurrent{Snapshot: snapshot, Evaluation: evaluation, Selections: []semreg.Selection{}, Projection: report}, nil
 }
 
-// hostEvaluationContext advances an aging coordinate by the wall time elapsed
-// since it was read. A read before that instant fails. The coordinate is the
-// publication's own, unless a receipt can be aged only in its driver's epoch.
+// hostEvaluationContext advances the publication's aging coordinate by the wall
+// time elapsed since it was read. A read before that instant fails.
 func hostEvaluationContext(snapshot semreg.Snapshot, at time.Time) (semreg.EvaluationContext, error) {
 	coordinate, wall := snapshot.EvaluateMonotonic, snapshot.EvaluatedAt
-	if receipt, ok := hostReceiptCoordinate(snapshot); ok {
-		coordinate, wall = receipt.ReceiptMonotonic, receipt.ReceivedAt
-	}
 	base, baseOK := new(big.Int).SetString(string(coordinate.Nanoseconds), 10)
 	then, thenOK := new(big.Int).SetString(string(wall.UnixNanoseconds), 10)
 	if !baseOK || !thenOK {
@@ -159,46 +161,6 @@ func hostEvaluationContext(snapshot semreg.Snapshot, at time.Time) (semreg.Evalu
 		EvaluatedAt:       semreg.TimePoint{UnixNanoseconds: semreg.Int64(strconv.FormatInt(at.UnixNano(), 10)), ClockID: "clock.utc", UncertaintyNS: "0"},
 		EvaluateMonotonic: semreg.MonotonicPoint{ClockEpochID: coordinate.ClockEpochID, Nanoseconds: semreg.Uint64(ticks.String())},
 	}, nil
-}
-
-// hostReceiptCoordinate returns the times to age the facts from when the
-// driver stamped them on its own clock epoch and names the process wall clock
-// "wall.utc". SemReg compares neither with the host's coordinate, so such a
-// fact has a known age only in its own epoch. A context holds one epoch: the
-// newest receipt names it, and the latest point in it is the base, so that no
-// receipt of the epoch follows the evaluation. Receipts on "clock.utc" are
-// aged by wall time in any epoch.
-func hostReceiptCoordinate(snapshot semreg.Snapshot) (semreg.Times, bool) {
-	var receipts []semreg.Times
-	for _, envelope := range snapshot.Facts {
-		for _, candidate := range envelope.Candidates {
-			if times := candidate.Times; times.ReceivedAt.ClockID == "wall.utc" && times.ReceiptMonotonic.ClockEpochID != snapshot.EvaluateMonotonic.ClockEpochID {
-				receipts = append(receipts, times)
-			}
-		}
-	}
-	if len(receipts) == 0 {
-		return semreg.Times{}, false
-	}
-	newest := slices.MaxFunc(receipts, func(a, b semreg.Times) int {
-		return compareNanoseconds(string(a.ReceivedAt.UnixNanoseconds), string(b.ReceivedAt.UnixNanoseconds))
-	})
-	receipts = slices.DeleteFunc(receipts, func(times semreg.Times) bool {
-		return times.ReceiptMonotonic.ClockEpochID != newest.ReceiptMonotonic.ClockEpochID
-	})
-	return slices.MaxFunc(receipts, func(a, b semreg.Times) int {
-		return compareNanoseconds(string(a.ReceiptMonotonic.Nanoseconds), string(b.ReceiptMonotonic.Nanoseconds))
-	}), true
-}
-
-// compareNanoseconds orders two decimal counts of a validated snapshot.
-func compareNanoseconds(a, b string) int {
-	left, _ := new(big.Int).SetString(a, 10)
-	right, _ := new(big.Int).SetString(b, 10)
-	if left == nil || right == nil {
-		return strings.Compare(a, b)
-	}
-	return left.Cmp(right)
 }
 
 // hostPVItem is one item of the gateway's photovoltaic target. An item without
@@ -417,67 +379,94 @@ func hostSemanticCurrentRead(graphTree func() *tree.Tree, pack contributionv1.Pa
 	}
 }
 
-func hostStorageProjectionIndex(currents []hostSemanticCurrent) int {
-	if batteryIndex := slices.IndexFunc(currents, func(current hostSemanticCurrent) bool {
-		return slices.ContainsFunc(current.Snapshot.Sources, func(source semreg.SourceDescriptor) bool {
-			return source.ProfileID == hostBatteryProfile
-		})
-	}); batteryIndex >= 0 {
-		return batteryIndex
-	}
-	return 0
+// hostSemanticPacks are the domains with a projection availability series.
+var hostSemanticPacks = []contributionv1.PackRef{
+	registryPack("helianthus.pack.thermal"),
+	hostPVPack,
+	hostStoragePack,
+	hostEVSEPack,
+	registryPack("helianthus.pack.infrastructure"),
 }
 
-// hostSemanticDomains renders the configured packs for the scrape. A pack with
-// no published asset reports its projection as unavailable. One asset of a
-// pack carries the projection record and the per-domain availability series.
-// The first asset in cut order carries it by default. Storage prefers the
-// first asset with the battery profile whose projection defines the recorded
-// series. An asset that cannot be evaluated has no series, and the others
-// keep theirs.
-//
-// One asset's snapshot can hold facts of several packs. Each fact is rendered
-// once: in the domain of its own pack, or, when the list serves the asset under
-// no such pack, in the first domain of that asset.
-func hostSemanticDomains(ctx context.Context, graphTree *tree.Tree, packs []contributionv1.PackRef, now func() time.Time) []ebusgateway.SemanticMetricsDomain {
-	served := make([][]hostSemanticCurrent, len(packs))
-	servedUnder := map[semreg.SnapshotID]map[string]bool{}
-	for p, pack := range packs {
-		served[p], _ = hostSemanticCurrents(ctx, graphTree, pack, now)
-		for _, current := range served[p] {
-			id := current.Snapshot.SnapshotID
-			if servedUnder[id] == nil {
-				servedUnder[id] = map[string]bool{}
+// hostMetricItems are the storage and charger facts that the scrape has a
+// projection item for. Every other published fact of these two packs has its
+// per-fact series alone; a driver states more of them than the target names.
+var hostMetricItems = map[contributionv1.PackRef][]semreg.DefinitionID{
+	hostStoragePack: {"storage.capacity.charge", "storage.capacity.discharge", "storage.pack.current", "storage.pack.voltage",
+		"storage.state.soc", hostBatteryOperating, "storage.temperature.pack"},
+	hostEVSEPack: {"evse.limit.allocated_current", "evse.limit.configured_current"},
+}
+
+// hostSemanticDomains renders each captured fact under its own pack. The report
+// of a publication selects and labels its own facts, so their series do not
+// depend on the other publications of the pack. One publication per pack
+// supplies its projection metrics. Storage prefers a battery publication,
+// whose projection includes its mapping losses.
+func hostSemanticDomains(cut gatewayHostCut) []ebusgateway.SemanticMetricsDomain {
+	var domains []ebusgateway.SemanticMetricsDomain
+	for _, pack := range hostSemanticPacks {
+		start := len(domains)
+		projectionIndex := -1
+		battery := false
+		name := hostPackDomain(pack)
+		for _, publication := range cut.published {
+			snapshot := publication.snapshot
+			if !hostPublishes(snapshot, pack) {
+				continue
 			}
-			servedUnder[id][pack.ID] = true
+			isBattery := pack == hostStoragePack && slices.ContainsFunc(snapshot.Sources, func(source semreg.SourceDescriptor) bool {
+				return source.ProfileID == hostBatteryProfile
+			})
+			report := projection.ProjectionReport{SnapshotID: snapshot.SnapshotID, Revisions: snapshot.Revisions}
+			if pack == hostPVPack || pack == hostStoragePack || pack == hostEVSEPack {
+				// The scrape renders every source key of an item. A SemReg
+				// report bounds the keys of one disposition, so none is built
+				// here.
+				report.Dispositions = hostPackDispositions(snapshot, pack)
+				// The renderer counts an item that it has no series for as
+				// omitted input.
+				if items, limited := hostMetricItems[pack]; limited {
+					report.Dispositions = slices.DeleteFunc(report.Dispositions, func(disposition projection.ProjectionDisposition) bool {
+						return !slices.Contains(items, disposition.ItemID)
+					})
+				}
+			}
+			domain := metricDomainOf(publication, name, func(fact semreg.FactEnvelope) bool {
+				return string(fact.Key.PackID) == pack.ID
+			})
+			domain.Projection, domain.FactsOnly = report, true
+			if projectionIndex < 0 || isBattery && !battery {
+				if projectionIndex >= 0 {
+					domains[projectionIndex].FactsOnly = true
+				}
+				projectionIndex, battery = len(domains), isBattery
+				domain.FactsOnly = false
+			}
+			domains = append(domains, domain)
+		}
+		if len(domains) == start {
+			domains = append(domains, ebusgateway.SemanticMetricsDomain{Name: name})
 		}
 	}
-	domains := make([]ebusgateway.SemanticMetricsDomain, 0, len(packs))
-	placed := map[semreg.SnapshotID]bool{}
-	for p, pack := range packs {
-		name := hostPackDomain(pack)
-		if len(served[p]) == 0 {
-			domains = append(domains, ebusgateway.SemanticMetricsDomain{Name: name})
-			continue
-		}
-		projectionIndex := 0
-		if pack == hostStoragePack {
-			projectionIndex = hostStorageProjectionIndex(served[p])
-		}
-		for i, current := range served[p] {
-			snapshot := current.Snapshot
-			first := !placed[snapshot.SnapshotID]
-			placed[snapshot.SnapshotID] = true
-			snapshot.Facts = slices.DeleteFunc(slices.Clone(snapshot.Facts), func(fact semreg.FactEnvelope) bool {
-				own := string(fact.Key.PackID)
-				return own != pack.ID && (servedUnder[snapshot.SnapshotID][own] || !first)
+	// Facts of other packs retain their per-fact series without a separate
+	// projection record.
+	for _, publication := range cut.published {
+		domain := metricDomainOf(publication, "", func(fact semreg.FactEnvelope) bool {
+			return !slices.ContainsFunc(hostSemanticPacks, func(pack contributionv1.PackRef) bool {
+				return string(fact.Key.PackID) == pack.ID
 			})
-			domain := ebusgateway.SemanticMetricsDomain{Name: name, Snapshot: snapshot, Evaluation: current.Evaluation, Available: true}
-			if i == projectionIndex {
-				domain.Projection = current.Projection
-			}
+		})
+		if len(domain.Snapshot.Facts) > 0 {
 			domains = append(domains, domain)
 		}
 	}
 	return domains
+}
+
+func metricDomainOf(publication metricPublication, name string, keep func(semreg.FactEnvelope) bool) ebusgateway.SemanticMetricsDomain {
+	snapshot := publication.snapshot
+	snapshot.Facts = slices.DeleteFunc(slices.Clone(snapshot.Facts), func(fact semreg.FactEnvelope) bool {
+		return !keep(fact)
+	})
+	return ebusgateway.SemanticMetricsDomain{Name: name, Snapshot: snapshot, Evaluation: publication.evaluation, Available: true}
 }
