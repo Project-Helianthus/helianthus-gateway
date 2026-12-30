@@ -8,8 +8,6 @@ import (
 	"io"
 	"math/big"
 	"net/http"
-	"net/http/httputil"
-	"net/url"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -646,9 +644,6 @@ func composedMetricsHeating(t *testing.T, controller bool) {
 		return nil, err
 	}}
 	asset := composedHeatingAssetID(t, heatingInstanceKey)
-	awaitComposedMetricsHeating(t, ctx, h, asset, controller, composedHeatingFacts(t, controller, "348.15", "293.65"), started, siblingView)
-
-	m := composedMetricsProcess(t, ctx, h)
 	primary := &composedMetricsInstance{ref: life.Ref{Driver: heatingRef.Driver, Instance: heatingInstanceKey}}
 	sibling := &composedMetricsInstance{ref: life.Ref{Driver: heatingRef.Driver, Instance: composedHeatingSibling}}
 	samples := func(serial, flowLimit, dhwSetpoint, firstZoneSetpoint, secondZoneSetpoint string) []composedMetricsSample {
@@ -666,7 +661,29 @@ func composedMetricsHeating(t *testing.T, controller bool) {
 	}
 	primary.samples = primarySamples("348.15")
 	sibling.samples = samples("00-00-00-"+part+"-0000-000001-N0", "338.15", "326.15", "297.15", "298.15")
-	m.bind(t, primary, sibling)
+	// The sibling's element identity comes from its own publication, read within
+	// the same acquisition once it holds every resource and fact that is asserted.
+	var siblingServed composedHeatingAsset
+	siblingAsset := composedHeatingAssetID(t, composedHeatingSibling)
+	siblingWant := composedMetricsSiblingFacts(t, controller, sibling.samples)
+	siblingResources := composedMetricsStage{name: fmt.Sprintf("sibling semantic_mcp resources of %s", siblingAsset), read: func() (error, error) {
+		served, err := h.semantic(ctx, "semantic_mcp", siblingAsset)
+		if err != nil {
+			return nil, err
+		}
+		if missing := checkComposedMetricsResources(served, controller, siblingWant); missing != nil {
+			return missing, nil
+		}
+		siblingServed = served
+		return nil, nil
+	}}
+	primaryServed := awaitComposedMetricsHeating(t, ctx, h, asset, controller, composedHeatingFacts(t, controller, "348.15", "293.65"), started, siblingView, siblingResources)
+
+	m := composedMetricsProcess(ctx, h)
+	m.bindFrom(t, map[life.Ref]map[composedMetricsElement]string{
+		primary.ref: composedHeatingElements(t, primary.ref, primaryServed),
+		sibling.ref: composedHeatingElements(t, sibling.ref, siblingServed),
+	}, primary, sibling)
 
 	// Each instance has one bus with one exchange on it. With the next exchange
 	// of both held, any traffic would have to come from the scrape.
@@ -700,9 +717,9 @@ func composedMetricsHeating(t *testing.T, controller bool) {
 	restarted := time.Now()
 	process.decide(runtimecontrol.MethodStart)
 	h.waitFamily(t, ctx, controller, 3.25, 23.5)
-	awaitComposedMetricsHeating(t, ctx, h, asset, controller, composedHeatingFacts(t, controller, "343.15", "296.65"), restarted)
+	primaryServed = awaitComposedMetricsHeating(t, ctx, h, asset, controller, composedHeatingFacts(t, controller, "343.15", "296.65"), restarted)
 	primary.samples = primarySamples("343.15")
-	requireComposedElements(t, m, primary)
+	requireComposedStableElements(t, primary, composedHeatingElements(t, primary.ref, primaryServed))
 	body = m.scrape(t)
 	requireComposedMetrics(t, body, "thermal", primary, sibling)
 	requireComposedSeries(t, body, primary, primarySeries)
@@ -762,10 +779,79 @@ func observeComposedMetricsStages(ctx context.Context, start time.Time, stages .
 	}
 }
 
+// composedMetricsSiblingFacts lists what the sibling's publication must hold
+// before it identifies the sibling's elements: every asserted fact and, with a
+// controller, its measured facts. The scrape checks the values.
+func composedMetricsSiblingFacts(t *testing.T, controller bool, samples []composedMetricsSample) []composedHeatingFact {
+	t.Helper()
+	want := composedHeatingFacts(t, controller, "", "293.65")
+	for _, sample := range samples {
+		want = append(want, composedHeatingFact{fact: sample.fact, kind: sample.kind, slot: sample.slot})
+	}
+	return want
+}
+
+// checkComposedMetricsResources returns what a publication still misses of one
+// current source, the wanted facts on their native resources and, with a
+// controller, two zones and the controller itself.
+func checkComposedMetricsResources(served composedHeatingAsset, controller bool, want []composedHeatingFact) error {
+	snapshot := served.Snapshot
+	if served.Reason != "" || snapshot == nil {
+		return fmt.Errorf("no publication: %q", served.Reason)
+	}
+	if len(snapshot.Sources) != 1 || snapshot.Sources[0].State != "current" {
+		return fmt.Errorf("sources %+v, want one current", snapshot.Sources)
+	}
+	resources := map[string]composedMetricsElement{}
+	zones, identified := 0, false
+	for _, resource := range snapshot.Resources {
+		resources[resource.ID] = composedMetricsElement{resource.Kind, resource.Anchor.Slot}
+		if resource.Kind == "resource.zone" {
+			zones++
+		}
+		// The sibling controller's synthetic serial ends in one.
+		identified = identified || (resource.Kind == "resource.equipment" &&
+			resource.Anchor.Slot == strings.TrimSuffix(controllerlessSerial("0000000001"), "0-N0")+"1-N0")
+	}
+	if controller && (zones != 2 || !identified) {
+		return fmt.Errorf("controller resources missing: %d zones (identified %t)", zones, identified)
+	}
+	for _, expected := range want {
+		held := false
+		for _, fact := range snapshot.Facts {
+			held = held || (fact.Key.Fact == expected.fact && len(fact.Key.Dimensions) == 1 &&
+				resources[fact.Key.Dimensions[0].Value.Text] == composedMetricsElement{expected.kind, expected.slot})
+		}
+		if !held {
+			return fmt.Errorf("%s on %s %s: absent", expected.fact, expected.kind, expected.slot)
+		}
+	}
+	return nil
+}
+
+// composedHeatingElements indexes the resources of a validated publication by
+// kind and anchor slot.
+func composedHeatingElements(t *testing.T, ref life.Ref, served composedHeatingAsset) map[composedMetricsElement]string {
+	t.Helper()
+	if served.Reason != "" || served.Snapshot == nil {
+		t.Fatalf("%s has no semantic snapshot: %q", ref.Instance, served.Reason)
+	}
+	elements := map[composedMetricsElement]string{}
+	for _, resource := range served.Snapshot.Resources {
+		key := composedMetricsElement{resource.Kind, resource.Anchor.Slot}
+		if _, repeated := elements[key]; repeated {
+			t.Fatalf("%s: two resources for %+v", ref.Instance, key)
+		}
+		elements[key] = resource.ID
+	}
+	return elements
+}
+
 // awaitComposedMetricsHeating waits until both semantic surfaces serve the
-// expected facts of one publication, observing the other stages beside them.
+// expected facts of one publication, observing the other stages beside them. It
+// returns the publication that semantic MCP served and that passed the check.
 func awaitComposedMetricsHeating(t *testing.T, ctx context.Context, h composedHeatingHTTP, asset semreg.AssetID, controller bool,
-	want []composedHeatingFact, notBefore time.Time, stages ...composedMetricsStage) {
+	want []composedHeatingFact, notBefore time.Time, stages ...composedMetricsStage) (viaMCP composedHeatingAsset) {
 	t.Helper()
 	published := make([]composedHeatingPublished, len(composedHeatingSurfaces))
 	for i, surface := range composedHeatingSurfaces {
@@ -775,6 +861,9 @@ func awaitComposedMetricsHeating(t *testing.T, ctx context.Context, h composedHe
 				return nil, err
 			}
 			published[i], err = checkComposedHeatingSemantic(served, controller, want, notBefore)
+			if err == nil && surface == "semantic_mcp" {
+				viaMCP = served
+			}
 			return err, nil
 		}})
 	}
@@ -786,6 +875,7 @@ func awaitComposedMetricsHeating(t *testing.T, ctx context.Context, h composedHe
 	if published[0] != published[1] {
 		t.Fatalf("semantic surfaces serve different publications: %+v", published)
 	}
+	return viaMCP
 }
 
 // A stage that holds only while an earlier one is still pending is observed, and
@@ -857,17 +947,37 @@ func TestComposedSemanticMetricsScrapesAtTheProvedCut(t *testing.T) {
 	})
 }
 
-// composedMetricsProcess reads /metrics and /mcp of the running gateway process
-// over its own listener.
-func composedMetricsProcess(t *testing.T, ctx context.Context, h composedHeatingHTTP) composedMetrics {
-	t.Helper()
-	base, err := url.Parse(h.base)
-	if err != nil {
-		t.Fatal(err)
+// A publication identifies elements only once it holds every wanted fact on its
+// native resource from a current source.
+func TestComposedSemanticMetricsResourcesRejectPartialPublications(t *testing.T) {
+	const complete = `{"snapshot":{"sources":[{"state":"current"}],
+		"resources":[{"resource_id":"r1","kind":"resource.heat_generator","anchor":{"slot":"one"}}],
+		"facts":[{"key":{"fact_id":"thermal.synthetic","dimensions":[{"value":{"text":"r1"}}]}}]}}`
+	want := []composedHeatingFact{{fact: "thermal.synthetic", kind: "resource.heat_generator", slot: "one"}}
+	for name, c := range map[string]struct {
+		old, new string
+		held     bool
+	}{
+		"complete":            {"", "", true},
+		"no publication":      {`"snapshot"`, `"unavailable_reason":"synthetic","snapshot"`, false},
+		"retired source":      {`"current"`, `"retired"`, false},
+		"another slot":        {`"slot":"one"`, `"slot":"two"`, false},
+		"fact of no resource": {`"text":"r1"`, `"text":"r2"`, false},
+	} {
+		var served composedHeatingAsset
+		if err := json.Unmarshal([]byte(strings.Replace(complete, c.old, c.new, 1)), &served); err != nil {
+			t.Fatal(err)
+		}
+		if missing := checkComposedMetricsResources(served, false, want); (missing == nil) != c.held {
+			t.Fatalf("%s: %v", name, missing)
+		}
 	}
-	proxy := httputil.NewSingleHostReverseProxy(base)
-	proxy.Transport = h.client.Transport
-	return composedMetrics{mcp: proxy, scrape: func(t *testing.T) string {
+}
+
+// composedMetricsProcess scrapes /metrics of the running gateway process over
+// its own listener.
+func composedMetricsProcess(ctx context.Context, h composedHeatingHTTP) composedMetrics {
+	return composedMetrics{scrape: func(t *testing.T) string {
 		t.Helper()
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, h.base+"/metrics", nil)
 		if err != nil {
@@ -1468,7 +1578,13 @@ func (instance *composedMetricsInstance) onlySlot(t *testing.T, kind string) str
 
 func requireComposedElements(t *testing.T, m composedMetrics, instance *composedMetricsInstance) {
 	t.Helper()
-	current := m.readElements(t, instance.ref)[instance.ref]
+	requireComposedStableElements(t, instance, m.readElements(t, instance.ref)[instance.ref])
+}
+
+// requireComposedStableElements requires that every asserted element keeps its
+// canonical resource in a later read.
+func requireComposedStableElements(t *testing.T, instance *composedMetricsInstance, current map[composedMetricsElement]string) {
+	t.Helper()
 	for _, sample := range instance.samples {
 		key := composedMetricsElement{sample.kind, sample.slot}
 		if previous := instance.elements[key]; previous == "" || current[key] != previous {
