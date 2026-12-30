@@ -356,8 +356,9 @@ func (partner *hostedOutputPartner) read(ctx context.Context, entity []int, feat
 type hostedOutputRead func(entity []int, feature int, function string, data any) error
 
 // hostedOutputServed returns one line for each entity address with a measured
-// value: its type and the values of all its measurement features. It reads only
-// functions that the discovery declares readable.
+// value: its type and the values of all its measurement features. A value that
+// no description covers is still served, so it is returned as undescribed. It
+// reads only functions that the discovery declares readable.
 func hostedOutputServed(read hostedOutputRead) ([]string, error) {
 	const descriptionList, valueList = "measurementDescriptionListData", "measurementListData"
 	var discovery struct {
@@ -396,7 +397,7 @@ func hostedOutputServed(read hostedOutputRead) ([]string, error) {
 		for _, function := range server.Functions {
 			readable[function.Function] = strings.Contains(string(function.Operations), `"read":`)
 		}
-		if !readable[descriptionList] || !readable[valueList] {
+		if !readable[valueList] {
 			continue
 		}
 		var descriptions struct {
@@ -413,23 +414,32 @@ func hostedOutputServed(read hostedOutputRead) ([]string, error) {
 				Value *struct{ Number, Scale int }
 			} `json:"measurementData"`
 		}
-		if err := errors.Join(
-			read(server.Address.Entity, server.Address.Feature, descriptionList, &descriptions),
-			read(server.Address.Entity, server.Address.Feature, valueList, &values),
-		); err != nil {
+		if readable[descriptionList] {
+			if err := read(server.Address.Entity, server.Address.Feature, descriptionList, &descriptions); err != nil {
+				return nil, err
+			}
+		}
+		if err := read(server.Address.Entity, server.Address.Feature, valueList, &values); err != nil {
 			return nil, err
 		}
 		entity := fmt.Sprint(server.Address.Entity)
-		for _, description := range descriptions.Rows {
-			for _, row := range values.Rows {
-				if row.ID != description.ID || row.Value == nil {
-					continue
+		for _, row := range values.Rows {
+			if row.Value == nil {
+				continue
+			}
+			value, err := strconv.ParseFloat(fmt.Sprintf("%de%d", row.Value.Number, row.Value.Scale), 64)
+			if err != nil {
+				return nil, err
+			}
+			described := false
+			for _, description := range descriptions.Rows {
+				if row.ID == description.ID {
+					described = true
+					readings[entity] = append(readings[entity], fmt.Sprintf("%s %v %s", cmp.Or(description.Scope, description.Type), value, description.Unit))
 				}
-				value, err := strconv.ParseFloat(fmt.Sprintf("%de%d", row.Value.Number, row.Value.Scale), 64)
-				if err != nil {
-					return nil, err
-				}
-				readings[entity] = append(readings[entity], fmt.Sprintf("%s %v %s", cmp.Or(description.Scope, description.Type), value, description.Unit))
+			}
+			if !described {
+				readings[entity] = append(readings[entity], fmt.Sprintf("undescribed %v", value))
 			}
 		}
 	}
@@ -608,6 +618,51 @@ func TestHostedOutputServedSeparatesEntities(t *testing.T) {
 					answer = fmt.Sprintf(`{"measurementDescriptionData":[{"measurementId":1,"scopeType":%q,"unit":"W"}]}`, scopes[feature-1])
 				case "measurementListData":
 					answer = fmt.Sprintf(`{"measurementData":[{"measurementId":1,"value":{"number":%d,"scale":0}}]}`, feature)
+				default:
+					return fmt.Errorf("unexpected read of %s", function)
+				}
+				return json.Unmarshal([]byte(answer), data)
+			})
+			energyPeerRequire(t, err)
+			if !slices.Equal(got, test.want) {
+				t.Fatalf("the reader returns %q; want %q", got, test.want)
+			}
+		})
+	}
+}
+
+// TestHostedOutputServedKeepsUndescribedValues checks that the reader returns a
+// value that is still served after its description has left, so that such a value
+// cannot pass for a withdrawn one.
+func TestHostedOutputServedKeepsUndescribedValues(t *testing.T) {
+	const (
+		described = `{"function":"measurementDescriptionListData","possibleOperations":{"read":{}}},`
+		frequency = `{"measurementId":1,"scopeType":"acFrequency","unit":"Hz"}`
+		value     = `{"measurementId":1,"value":{"number":50,"scale":0}}`
+		stale     = `,{"measurementId":2,"value":{"number":415,"scale":-1}}`
+	)
+	for _, test := range []struct {
+		name, function, descriptions, values string
+		want                                 []string
+	}{
+		{"value withdrawn", described, frequency, value, []string{"Inverter: acFrequency 50 Hz"}},
+		{"value without a number", described, frequency, value + `,{"measurementId":2}`, []string{"Inverter: acFrequency 50 Hz"}},
+		{"only the description withdrawn", described, frequency, value + stale, []string{"Inverter: acFrequency 50 Hz, undescribed 41.5"}},
+		{"every description withdrawn", described, "", value, []string{"Inverter: undescribed 50"}},
+		{"description function withdrawn", "", "", value, []string{"Inverter: undescribed 50"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := hostedOutputServed(func(_ []int, _ int, function string, data any) error {
+				var answer string
+				switch {
+				case function == "nodeManagementDetailedDiscoveryData":
+					answer = fmt.Sprintf(`{"entityInformation":[{"description":{"entityAddress":{"entity":[1]},"entityType":"Inverter"}}],`+
+						`"featureInformation":[{"description":{"featureAddress":{"entity":[1],"feature":1},"featureType":"Measurement","role":"server",`+
+						`"supportedFunction":[%s{"function":"measurementListData","possibleOperations":{"read":{}}}]}}]}`, test.function)
+				case function == "measurementDescriptionListData" && test.function != "":
+					answer = fmt.Sprintf(`{"measurementDescriptionData":[%s]}`, test.descriptions)
+				case function == "measurementListData":
+					answer = fmt.Sprintf(`{"measurementData":[%s]}`, test.values)
 				default:
 					return fmt.Errorf("unexpected read of %s", function)
 				}
