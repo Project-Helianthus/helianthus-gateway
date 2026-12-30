@@ -17,6 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	rootpkg "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticview"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-gateway/portal"
@@ -255,16 +256,16 @@ func startGraphBatteryModules(t *testing.T) *graphBatteryRun {
 		}
 	}
 	run := &graphBatteryRun{surface: f.surface, host: f.host, portal: graphBatteryPortal(t, f.host, fieldbusRecords(f.sidecars.hostInstances, f.primary.Driver)), instances: []graphBatteryInstance{instance(f.primary, graphBatterySOC("4/5")), instance(f.sibling, graphBatterySOC("41/100"))}}
+	run.configuredTopology = func(t *testing.T) {
+		graphBatteryConfiguredTopology(t, run.instances[0].pack, f.sidecars.hostInstances, f.primary, f.sibling, f.input.index, f.peer.index,
+			[]recordedFieldbusRecord{f.Samples["initial"].record(t)}, []recordedFieldbusRecord{f.Samples["peer"].record(t)})
+	}
 	run.restart = func(t *testing.T) semreg.AssetID {
 		graphBatteryRestart(t, f.ctx, f.host, f.primary, func() {
 			f.requireClosed(t, f.input)
 			waitRecordedFieldbusEvent(t, f.ctx, f.next.waiting, "successor receive")
 		})
 		acquire(t, f.next, "successor", 1003)
-		run.configuredTopology = func(t *testing.T) {
-			graphBatteryConfiguredTopology(t, run.instances[0].pack, f.sidecars.hostInstances, f.primary, f.sibling, f.input.index, f.peer.index,
-				[]recordedFieldbusRecord{f.Samples["initial"].record(t)}, []recordedFieldbusRecord{f.Samples["peer"].record(t)})
-		}
 		return run.instances[0].asset
 	}
 	return run
@@ -291,6 +292,11 @@ func startGraphBatteryPowerConversion(t *testing.T) *graphBatteryRun {
 		}
 	}
 	run := &graphBatteryRun{surface: f.surface, host: f.host, portal: graphBatteryPortal(t, f.host, fieldbusRecords(f.sidecars.hostInstances, f.ref.Driver)), instances: []graphBatteryInstance{instance(f.ref, f.data.Observations["primary"].Resource, graphBatterySOC("3/4")), instance(f.peer, f.data.Observations["sibling"].Resource, graphBatterySOC("41/100"))}}
+	run.configuredTopology = func(t *testing.T) {
+		graphBatteryConfiguredTopology(t, run.instances[0].pack, f.sidecars.hostInstances, f.ref, f.peer, primary.index, sibling.index,
+			[]recordedFieldbusRecord{f.record(t, "identity_codes"), f.record(t, "identity_family"), f.record(t, "measurement")},
+			[]recordedFieldbusRecord{f.record(t, "sibling_measurement")})
+	}
 	run.restart = func(t *testing.T) semreg.AssetID {
 		ctx, cancel := context.WithTimeout(t.Context(), rctlBound)
 		defer cancel()
@@ -299,11 +305,6 @@ func startGraphBatteryPowerConversion(t *testing.T) *graphBatteryRun {
 			successor := f.running(t, f.primary, 2)
 			f.deliver(t, successor, "identity_codes", "identity_family", "measurement", "capacity", "cells")
 		})
-		run.configuredTopology = func(t *testing.T) {
-			graphBatteryConfiguredTopology(t, run.instances[0].pack, f.sidecars.hostInstances, f.ref, f.peer, primary.index, sibling.index,
-				[]recordedFieldbusRecord{f.record(t, "identity_codes"), f.record(t, "identity_family"), f.record(t, "measurement")},
-				[]recordedFieldbusRecord{f.record(t, "sibling_measurement")})
-		}
 		return run.instances[0].asset
 	}
 	run.foreign = func(t *testing.T) {
@@ -341,6 +342,11 @@ func startGraphBatteryLink(t *testing.T) *graphBatteryRun {
 		}
 	}
 	run := &graphBatteryRun{surface: f.surface, host: f.host, portal: graphBatteryPortal(t, f.host, fieldbusRecords(f.sidecars.hostInstances, f.primary.Driver)), instances: []graphBatteryInstance{instance(f.primary, f.fixture.PrimaryPack, "02", graphBatteryReading{"storage.state.cycle_count", "5/2", "unit.one"}), instance(f.peer, batteryLinkPeerPack, "03", graphBatteryReading{"storage.state.cycle_count", "14/5", "unit.one"})}}
+	run.configuredTopology = func(t *testing.T) {
+		graphBatteryConfiguredTopology(t, run.instances[0].pack, f.sidecars.hostInstances, f.primary, f.peer, f.input.index, f.sibling.index,
+			[]recordedFieldbusRecord{f.fixture.Initial.record(t, time.Millisecond)},
+			[]recordedFieldbusRecord{f.fixture.Sibling.record(t, time.Millisecond)})
+	}
 	run.restart = func(t *testing.T) semreg.AssetID {
 		graphBatteryRestart(t, f.ctx, f.host, f.primary, func() {
 			f.closed(t, f.input)
@@ -349,11 +355,6 @@ func startGraphBatteryLink(t *testing.T) *graphBatteryRun {
 		f.deliver(t, f.replacement, f.fixture.Replacement)
 		f.deliver(t, f.replacement, cells("9806f402", 2))
 		synctest.Wait()
-		run.configuredTopology = func(t *testing.T) {
-			graphBatteryConfiguredTopology(t, run.instances[0].pack, f.sidecars.hostInstances, f.primary, f.peer, f.input.index, f.sibling.index,
-				[]recordedFieldbusRecord{f.fixture.Initial.record(t, time.Millisecond)},
-				[]recordedFieldbusRecord{f.fixture.Sibling.record(t, time.Millisecond)})
-		}
 		return run.instances[0].asset
 	}
 	run.foreign = func(t *testing.T) {
@@ -399,7 +400,23 @@ func graphBatteryConfiguredTopology(t *testing.T, fixturePack semreg.ResourceID,
 	b, bInput := config(second, secondIndex)
 	origin := time.Now().Add(-2 * time.Second)
 	host := startRecordedFieldbusHost(t, t.Context(), []gatewayHostInstance{a, b}, first.Driver, origin, inputs)
-	run := &graphBatteryRun{host: host, surface: newManagedReplaySurface(t, host)}
+	bindGatewayComposedSurfaces(host, nil)
+	t.Cleanup(resetGatewayComposedSurfaces)
+	builder, broadcast := composedSurfaceHTTPParts()
+	cfg := rootpkg.DefaultConfig()
+	cfg.GraphQLPath, cfg.MCPPath = "/graphql", "/mcp"
+	provider := newGatewaySemanticSnapshotProvider(&gatewayRuntimeControl{hub: newTestSemanticHub(t)})
+	serveManagedInstanceAssets(provider, gatewayComposedSurfaceState.Load())
+	query, snapshot, subscription, server, err := newHTTPControlPlaneSemanticHandlers(builder, broadcast, provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := attachGatewaySemanticGraph(server); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	registerHTTPControlPlaneCoreRoutes(mux, newHTTPControlPlaneRoutePlan(cfg, false), nil, query, snapshot, subscription, server)
+	run := &graphBatteryRun{host: host, surface: managedReplaySurface{t: t, mux: mux}}
 	for _, side := range []struct {
 		ref    life.Ref
 		input  *recordedFieldbusInput
@@ -434,7 +451,7 @@ func graphBatteryConfiguredTopology(t *testing.T, fixturePack semreg.ResourceID,
 			}
 		}
 		var walk graph.TraversalPage
-		graphBatteryQuery(t, run, "semantic_traversal", fmt.Sprintf(`(entry:{kind:"resource",resource:%q},planes:["physical"],direction:"both",depth:2,cut_id:%q)`, from, listed.CutID), &walk)
+		graphBatteryQuery(t, run, "semantic_traversal", fmt.Sprintf(`(entry:{kind:"resource",resource:%q},planes:["physical"],direction:"both",depth:2,page_size:%d,cut_id:%q)`, from, graph.MaxPageSize, listed.CutID), &walk)
 		if walk.CutID != listed.CutID || len(walk.Relations) != 1 || walk.Relations[0].From != from || walk.Relations[0].To != to ||
 			walk.Relations[0].AssetID != id || walk.Relations[0].Definition.ID != relation.Definition.ID || walk.Relations[0].Coherence != graph.CoherenceCoherent {
 			t.Fatalf("%s: traversal did not return the configured edge: %+v", id, walk.Relations)
@@ -824,7 +841,10 @@ func TestComposedBatteryGraphAndPortal(t *testing.T) {
 							}
 						}
 					}
-					if run.configuredTopology != nil {
+					if family.name != "serial" {
+						if run.configuredTopology == nil {
+							t.Fatal("configured CAN topology fixture is missing")
+						}
 						run.configuredTopology(t)
 					}
 				})
