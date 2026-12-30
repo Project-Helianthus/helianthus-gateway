@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -21,13 +22,61 @@ type restartLifecycle = func(context.Context, ebusgateway.Config) error
 // constructed, so the test can read what it serves.
 type restartProfile struct {
 	driver.Factory
-	built driver.Instance
+	startAfter <-chan struct{}
+	runDone    <-chan struct{}
+	built      driver.Instance
 }
 
 func (p *restartProfile) Construct(ctx context.Context, plan driver.InstancePlan) (driver.Instance, error) {
 	built, err := p.Factory.Construct(ctx, plan)
 	p.built = built
-	return built, err
+	if err != nil {
+		return nil, err
+	}
+	return &restartProfileInstance{Instance: built, startAfter: p.startAfter, runDone: p.runDone}, nil
+}
+
+type restartProfileInstance struct {
+	driver.Instance
+	startAfter <-chan struct{}
+	runDone    <-chan struct{}
+}
+
+func (i *restartProfileInstance) Start(ctx context.Context, session driver.Session) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-i.runDone:
+		return context.Canceled
+	case <-i.startAfter:
+		return i.Instance.Start(ctx, session)
+	}
+}
+
+func (i *restartProfileInstance) TerminalFailure() <-chan struct{} {
+	if source, ok := i.Instance.(driver.TerminalFailureSource); ok {
+		return source.TerminalFailure()
+	}
+	return nil
+}
+
+func TestRestartProfileWaitsForRecordedValues(t *testing.T) {
+	ready := make(chan struct{})
+	profile := &restartProfile{Factory: gatewayHostTestFactory{}, startAfter: ready}
+	instance, err := profile.Construct(t.Context(), driver.InstancePlan{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := instance.Start(ctx, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("start before the recorded publications are ready = %v, want cancellation", err)
+	}
+	close(ready)
+	if err := instance.Start(t.Context(), nil); err != nil {
+		t.Fatalf("start after the recorded publications are ready: %v", err)
+	}
 }
 
 // restartProfileFlags binds the driver of the build profile on fs and enables

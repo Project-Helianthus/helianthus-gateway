@@ -105,9 +105,13 @@ func TestEveryDriverServesRecordedValuesAfterFortyRestarts(t *testing.T) {
 		})
 		var bridge *restartProfile
 		var bridgeRef life.Ref
+		startBridge := make(chan struct{})
+		if restart < 0 {
+			close(startBridge)
+		}
 		if profile := activeProfileDriver; profile != nil {
 			bridgeRef = hostInstanceRef(profile.instance)
-			bridge = &restartProfile{Factory: profile.factory}
+			bridge = &restartProfile{Factory: profile.factory, startAfter: startBridge, runDone: ctx.Done()}
 			profile.factory = bridge
 		}
 		if (bridge != nil) != restartHasProfile {
@@ -156,6 +160,7 @@ func TestEveryDriverServesRecordedValuesAfterFortyRestarts(t *testing.T) {
 			t.Fatalf("open: %v", err)
 		}
 		defer func() {
+			cancel()
 			resetGatewayComposedSurfaces()
 			if err := host.Close(context.Background()); err != nil {
 				t.Errorf("close: %v", err)
@@ -169,12 +174,12 @@ func TestEveryDriverServesRecordedValuesAfterFortyRestarts(t *testing.T) {
 		for _, ref := range publishing {
 			waitForGatewayHostState(t, ctx, host, ref, life.ObservedRunning)
 		}
-		if bridge != nil {
-			waitForGatewayHostState(t, ctx, host, bridgeRef, life.ObservedRunning)
-		}
 		// The commissioning start only pairs the peer. The trust is
 		// kept in the state of the driver for the starts that follow.
 		if restart < 0 {
+			if bridge != nil {
+				waitForGatewayHostState(t, ctx, host, bridgeRef, life.ObservedRunning)
+			}
 			pairPeerTestPartner(t, ctx, host.site, partner.ski)
 			return
 		}
@@ -221,8 +226,12 @@ func TestEveryDriverServesRecordedValuesAfterFortyRestarts(t *testing.T) {
 			}
 		}
 
-		// The bridge follows the publications, so its endpoints arrive after them.
+		// Start the registered bridge on the populated cut. Its initial capture
+		// can compose the endpoints together without projecting each partial cut
+		// produced while the inputs are starting.
 		if bridge != nil {
+			close(startBridge)
+			waitForGatewayHostState(t, ctx, host, bridgeRef, life.ObservedRunning)
 			for {
 				endpoints := restartServedEndpoints(bridge.built)
 				complete := firstEndpoints != nil || len(endpoints) == recordedEndpointLines
