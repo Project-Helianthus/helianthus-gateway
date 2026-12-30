@@ -1324,6 +1324,7 @@ function graphArgument(value) {
 }
 
 const TARGET_CHECK_METHOD = "vaillant_capabilities";
+const NATIVE_CALL_SOURCE = Symbol("native call source");
 
 function sameDriverInstance(a, b) {
   return a.namespace === b.namespace && a.instance === b.instance;
@@ -3562,11 +3563,9 @@ class PortalShell extends HTMLElement {
     }
     const source = new EventSource("api/v1/stream?max_events_per_second=2&interval_ms=1000");
     this.streamSource = source;
+    const isCurrent = () => this.streamSource === source && this.isActiveBootstrapLifecycle(lifecycleToken, lifecycleAbort);
     source.addEventListener("update", (event) => {
-      if (!this.isActiveBootstrapLifecycle(lifecycleToken, lifecycleAbort)) {
-        return;
-      }
-      if (!streamStatus) {
+      if (!isCurrent() || !streamStatus) {
         return;
       }
       try {
@@ -3590,8 +3589,18 @@ class PortalShell extends HTMLElement {
         streamStatus.textContent = "Stream payload parse error";
       }
     });
+    source.addEventListener("installation", (event) => {
+      if (!isCurrent() || !streamStatus) return;
+      try {
+        if (JSON.parse(event.data)?.status !== "unavailable") return;
+        streamStatus.textContent = "Installation unavailable (stream connected)";
+        this._lastRegistryDeviceCount = undefined;
+      } catch {
+        streamStatus.textContent = "Stream payload parse error";
+      }
+    });
     source.onerror = () => {
-      if (!this.isActiveBootstrapLifecycle(lifecycleToken, lifecycleAbort)) {
+      if (!isCurrent()) {
         return;
       }
       if (streamStatus) {
@@ -6524,10 +6533,20 @@ class PortalShell extends HTMLElement {
       && this._qualifiedTargetKey && !sameDriverInstance(key, this._qualifiedTargetKey)) {
       return { errors: [{ message: "The driver that checked this target is not listed. Select the target again." }] };
     }
-    const reply = await this._invokeNativeMethod(key, args, options);
-    if (reply.errors) return reply;
+    let reply;
+    try {
+      reply = await this._invokeNativeMethod(key, args, options);
+    } catch (error) {
+      if (!targeted) throw error;
+      const failure = new Error(error?.message ?? String(error), { cause: error });
+      failure.name = error?.name ?? failure.name;
+      failure[NATIVE_CALL_SOURCE] = key;
+      throw failure;
+    }
+    const source = targeted ? { [NATIVE_CALL_SOURCE]: key } : {};
+    if (reply.errors) return { ...reply, ...source };
     const { data } = reply;
-    if (data?.error) return { errors: [data.error] };
+    if (data?.error) return { errors: [data.error], ...source };
     if (args?.action === "enable" && typeof data?.issuer_token === "string" && data.issuer_token !== "") {
       (this._sessionIssuers ??= new Map()).set(data.issuer_token, { key, target: args.target_address, invalidation });
     }
@@ -6537,7 +6556,7 @@ class PortalShell extends HTMLElement {
       || (options?.readsSession && data?.owned === false && (data.state === "Idle" || data.state === "Disabled")))) {
       session.ended = true;
     }
-    return { data };
+    return { data, ...source };
   }
 
   // Returns the token of the session that a call is about: the one it carries,
@@ -7522,18 +7541,26 @@ class PortalShell extends HTMLElement {
     const body = this.querySelector('[data-role="vaillant-b503-history-body"]');
     if (this._vaillantB503CapabilityReason === "PENDING") return;
     const context = this._vaillantB503RequestContext();
-    // Epoch fences responses, but a verified history belongs to the resolved
-    // target identity. Returning A after B must retain A's last-known rows.
-    const cacheKey = context.target === null ? "default" : String(context.target);
+    const isCurrentSource = (source) => {
+      if (!source) return true;
+      const held = this._nativeHeldKeys?.get(source.local);
+      return held && sameDriverInstance(source, held) &&
+        (!this._qualifiedTargetKey || sameDriverInstance(source, this._qualifiedTargetKey));
+    };
+    // The epoch fences replies. Retained rows belong to the instance that
+    // received the call and its requested target, including null/default.
+    const keyFor = (source) => source && JSON.stringify([source.namespace, source.instance, context.target]);
     try {
       const env = await this._callNativeMethod("vaillant_errors_history", { target_address: context.target, limit: 5 });
-      if (!this._isCurrentVaillantB503Context(context)) return;
-      if (env?.errors?.length) {
+      const source = env[NATIVE_CALL_SOURCE];
+      if (!this._isCurrentVaillantB503Context(context) || !isCurrentSource(source)) return;
+      const cacheKey = keyFor(source);
+      if (env.errors?.length) {
         const prior = this._vaillantB503HistoryRows(cacheKey);
         this._renderVaillantErrorsHistory(body, prior, { code: "UPSTREAM_RPC_FAILED", message: env.errors[0].message || "History unavailable" });
         return;
       }
-      const result = env?.data;
+      const result = env.data;
       const rows = Array.isArray(result?.records) ? result.records : [];
       const failure = result?.failure && typeof result.failure === "object" ? result.failure : null;
       const prior = this._vaillantB503HistoryRows(cacheKey);
@@ -7543,23 +7570,19 @@ class PortalShell extends HTMLElement {
       this._storeVaillantB503HistoryRows(cacheKey, visible);
       this._renderVaillantErrorsHistory(body, visible, failure);
     } catch (error) {
-      if (!this._isCurrentVaillantB503Context(context)) return;
-      const prior = this._vaillantB503HistoryRows(cacheKey);
+      const source = error?.[NATIVE_CALL_SOURCE];
+      if (!this._isCurrentVaillantB503Context(context) || !isCurrentSource(source)) return;
+      const prior = this._vaillantB503HistoryRows(keyFor(source));
       this._renderVaillantErrorsHistory(body, prior, { code: "UPSTREAM_RPC_FAILED", message: "History unavailable" });
     }
   }
 
   _vaillantB503HistoryRows(cacheKey) {
-	const cache = this._targetHistoryCache;
-	if (cache instanceof Map) return cache.get(cacheKey) || [];
-	// Compatibility with a pre-map in-memory value during a live component
-	// upgrade; no epoch-keyed state is retained going forward.
-	return cache?.key === cacheKey && Array.isArray(cache.rows) ? cache.rows : [];
+    return this._targetHistoryCache?.get(cacheKey) || [];
   }
 
   _storeVaillantB503HistoryRows(cacheKey, rows) {
-	if (!(this._targetHistoryCache instanceof Map)) this._targetHistoryCache = new Map();
-	this._targetHistoryCache.set(cacheKey, rows);
+    if (cacheKey !== undefined) (this._targetHistoryCache ??= new Map()).set(cacheKey, rows);
   }
 
   _renderVaillantErrorsHistory(body, rows, failure) {
