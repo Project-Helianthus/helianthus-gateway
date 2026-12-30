@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -558,46 +559,74 @@ func composedMetricsBoiler(serial, flowLimit string) []composedMetricsSample {
 func composedMetricsHeating(t *testing.T, controller bool) {
 	part := controllerlessCatalogPart(t, "Boiler")
 	primaryEndpoint := newComposedHeatingEndpoint(t, controller, false, false)
-	siblingEndpoint := newComposedHeatingEndpoint(t, false, false, true)
-	// The second boiler has its own synthetic serial, so it is a second asset.
+	siblingEndpoint := newComposedHeatingEndpoint(t, controller, false, true)
 	serial := "000000" + part + "0000000001" + "N0"
-	for _, identities := range []map[byte]controllerlessDevice{siblingEndpoint.initial.identities, siblingEndpoint.next.identities} {
-		identities[connectedSiteAddresses.heatSource] = controllerlessDevice{deviceID: "BAI00", serialRaw: serial}
+	for _, wire := range []*pf02Wire{siblingEndpoint.initial, siblingEndpoint.next} {
+		wire.identities[connectedSiteAddresses.heatSource] = controllerlessDevice{deviceID: "BAI00", serialRaw: serial}
+		if controller {
+			identity := wire.identities[connectedSiteAddresses.controller]
+			identity.serialRaw = strings.TrimSuffix(identity.serialRaw, "0N0") + "1N0"
+			wire.identities[connectedSiteAddresses.controller] = identity
+			wire.site.local(0x01, 0, 0x0004, siteF32(53)) // DHW setpoint
+			wire.site.local(0x03, 0, 0x0022, siteF32(24)) // first zone setpoint
+			wire.site.local(0x03, 1, 0x0022, siteF32(25)) // second zone setpoint
+		}
 	}
 	// The request timeouts outlast the reads made while an exchange is held.
+	configure := func(cfg *ebusgateway.Config) {
+		cfg.SemanticStateInterval = composedHeatingReadInterval
+		cfg.SemanticConfigInterval = time.Hour
+		cfg.ScanRequestTimeout = composedHeatingHeldTimeout
+		cfg.SemanticRequestTimeout = composedHeatingHeldTimeout
+	}
+	address := siblingEndpoint.endpoint.bound()
+	var declaration map[string]any
+	if controller {
+		cfg, _ := parseGatewayFlagSet(t, "-semantic-cache-path="+filepath.Join(t.TempDir(), "semantic.json"))
+		composedHeatingConfig(&cfg, address, controller)
+		configure(&cfg)
+		record := heatingHostInstance(cfg, true)
+		declaration = map[string]any{
+			"kind": record.Kind, "instance": composedHeatingSibling, "transport": record.Transport, "options": record.Options,
+		}
+	} else {
+		declaration = composedHeatingDeclaration(t, address, composedHeatingSibling)
+	}
 	started := time.Now()
-	process, h := startComposedHeating(t, primaryEndpoint,
-		[]map[string]any{composedHeatingDeclaration(t, siblingEndpoint.endpoint.bound(), composedHeatingSibling)},
-		func(cfg *ebusgateway.Config) {
-			cfg.SemanticStateInterval = composedHeatingReadInterval
-			cfg.SemanticConfigInterval = time.Hour
-			cfg.ScanRequestTimeout = composedHeatingHeldTimeout
-			cfg.SemanticRequestTimeout = composedHeatingHeldTimeout
-		})
+	process, h := startComposedHeating(t, primaryEndpoint, []map[string]any{declaration}, configure)
 	ctx, cancel := context.WithTimeout(t.Context(), composedHeatingAcquisitionBound)
 	defer cancel()
 	h.waitFamily(t, ctx, controller, 1.5, 20.5)
-	h.waitPressure(t, ctx, composedHeatingSibling, 2.75)
+	if controller {
+		awaitComposedHeatingView(t, ctx, "sibling controller publication", func() (map[string]any, error) {
+			return h.graph(ctx, composedHeatingSibling, composedHeatingSelection)
+		}, func(view map[string]any) bool {
+			return composedHeatingFamilyReady(view, true, 2.75, 20.5)
+		})
+	} else {
+		h.waitPressure(t, ctx, composedHeatingSibling, 2.75)
+	}
 	asset := composedHeatingAssetID(t, heatingInstanceKey)
 	h.waitSemantic(t, ctx, asset, controller, composedHeatingFacts(t, controller, "348.15", "293.65"), started)
 
 	m := composedMetricsProcess(t, ctx, h)
 	primary := &composedMetricsInstance{ref: life.Ref{Driver: heatingRef.Driver, Instance: heatingInstanceKey}}
-	sibling := &composedMetricsInstance{
-		ref:     life.Ref{Driver: heatingRef.Driver, Instance: composedHeatingSibling},
-		samples: composedMetricsBoiler("00-00-00-"+part+"-0000-000001-N0", "338.15"),
-	}
-	samples := func(flowLimit string) []composedMetricsSample {
-		samples := composedMetricsBoiler(controllerlessSerial(part), flowLimit)
+	sibling := &composedMetricsInstance{ref: life.Ref{Driver: heatingRef.Driver, Instance: composedHeatingSibling}}
+	samples := func(serial, flowLimit, dhwSetpoint, firstZoneSetpoint, secondZoneSetpoint string) []composedMetricsSample {
+		samples := composedMetricsBoiler(serial, flowLimit)
 		if controller {
 			samples = append(samples,
-				composedMetricsSample{"resource.domestic_hot_water", "02/01/00", "thermal.setpoint.dhw_temperature_setpoint", "thermal.dimension.dhw", "unit.kelvin", "323.15"},
-				composedMetricsSample{"resource.zone", "02/03/00", "thermal.setpoint.temperature_setpoint", "thermal.dimension.zone", "unit.kelvin", "294.15"},
-				composedMetricsSample{"resource.zone", "02/03/01", "thermal.setpoint.temperature_setpoint", "thermal.dimension.zone", "unit.kelvin", "295.15"})
+				composedMetricsSample{"resource.domestic_hot_water", "02/01/00", "thermal.setpoint.dhw_temperature_setpoint", "thermal.dimension.dhw", "unit.kelvin", dhwSetpoint},
+				composedMetricsSample{"resource.zone", "02/03/00", "thermal.setpoint.temperature_setpoint", "thermal.dimension.zone", "unit.kelvin", firstZoneSetpoint},
+				composedMetricsSample{"resource.zone", "02/03/01", "thermal.setpoint.temperature_setpoint", "thermal.dimension.zone", "unit.kelvin", secondZoneSetpoint})
 		}
 		return samples
 	}
-	primary.samples = samples("348.15")
+	primarySamples := func(flowLimit string) []composedMetricsSample {
+		return samples(controllerlessSerial(part), flowLimit, "323.15", "294.15", "295.15")
+	}
+	primary.samples = primarySamples("348.15")
+	sibling.samples = samples("00-00-00-"+part+"-0000-000001-N0", "338.15", "326.15", "297.15", "298.15")
 	m.bind(t, primary, sibling)
 
 	// Each instance has one bus with one exchange on it. With the next exchange
@@ -619,6 +648,7 @@ func composedMetricsHeating(t *testing.T, controller bool) {
 	if controller {
 		// The measured values are candidates: a state, and no value sample.
 		requireComposedState(t, body, primary, "thermal.measurement.air_temperature", `qualification="candidate"`)
+		requireComposedState(t, body, sibling, "thermal.measurement.air_temperature", `qualification="candidate"`)
 	}
 	primarySeries, siblingSeries := primary.series(body), sibling.series(body)
 
@@ -632,7 +662,7 @@ func composedMetricsHeating(t *testing.T, controller bool) {
 	process.decide(runtimecontrol.MethodStart)
 	h.waitFamily(t, ctx, controller, 3.25, 23.5)
 	h.waitSemantic(t, ctx, asset, controller, composedHeatingFacts(t, controller, "343.15", "296.65"), restarted)
-	primary.samples = samples("343.15")
+	primary.samples = primarySamples("343.15")
 	requireComposedElements(t, m, primary)
 	body = m.scrape(t)
 	requireComposedMetrics(t, body, "thermal", primary, sibling)
