@@ -236,8 +236,8 @@
           "issue": null
         },
         "prometheus_semantic": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedSemanticMetricsFamilies",
           "reason": null,
           "issue": null
         },
@@ -292,8 +292,8 @@
           "issue": null
         },
         "prometheus_semantic": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedSemanticMetricsFamilies",
           "reason": null,
           "issue": null
         },
@@ -348,8 +348,8 @@
           "issue": null
         },
         "prometheus_semantic": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedSemanticMetricsFamilies",
           "reason": null,
           "issue": null
         },
@@ -404,8 +404,8 @@
           "issue": null
         },
         "prometheus_semantic": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedSemanticMetricsFamilies",
           "reason": null,
           "issue": null
         },
@@ -460,8 +460,8 @@
           "issue": null
         },
         "prometheus_semantic": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedSemanticMetricsFamilies",
           "reason": null,
           "issue": null
         },
@@ -516,8 +516,8 @@
           "issue": null
         },
         "prometheus_semantic": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedSemanticMetricsFamilies",
           "reason": null,
           "issue": null
         },
@@ -628,8 +628,8 @@
           "issue": null
         },
         "prometheus_semantic": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedSemanticMetricsFamilies",
           "reason": null,
           "issue": null
         },
@@ -684,8 +684,8 @@
           "issue": null
         },
         "prometheus_semantic": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedSemanticMetricsFamilies",
           "reason": null,
           "issue": null
         },
@@ -740,8 +740,8 @@
           "issue": null
         },
         "prometheus_semantic": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedSemanticMetricsFamilies",
           "reason": null,
           "issue": null
         },
@@ -796,8 +796,8 @@
           "issue": null
         },
         "prometheus_semantic": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedSemanticMetricsFamilies",
           "reason": null,
           "issue": null
         },
@@ -852,8 +852,8 @@
           "issue": null
         },
         "prometheus_semantic": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedSemanticMetricsFamilies",
           "reason": null,
           "issue": null
         },
@@ -908,8 +908,8 @@
           "issue": null
         },
         "prometheus_semantic": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedSemanticMetricsFamilies",
           "reason": null,
           "issue": null
         },
@@ -1020,8 +1020,8 @@
           "issue": null
         },
         "prometheus_semantic": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedSemanticMetricsFamilies",
           "reason": null,
           "issue": null
         },
