@@ -1434,6 +1434,31 @@ func TestServedPacksAreTheRegistryPacks(t *testing.T) {
 	}
 }
 
+func TestBuildSharesDefinitionsAcrossDifferentPacks(t *testing.T) {
+	families := lensFamilies()
+	inputs := []Input{lensInput(t, families["storage"], "storage"), lensInput(t, families["charging"], "charging")}
+	for i, resource := range []semreg.ResourceID{lensResourceID("storage"), lensResourceID("charging")} {
+		lens := ownerLens(t, reportLensID, resource, inputs...)
+		inputs[i].ReportLens = &lens
+	}
+
+	metadata := m08Registry(t)
+	batched, err := Build(metadata, inputs)
+	if err != nil || len(batched.Assets) != len(inputs) {
+		t.Fatalf("built %d assets: %v", len(batched.Assets), err)
+	}
+	for _, input := range inputs {
+		single, err := Build(metadata, []Input{input})
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := slices.IndexFunc(batched.Assets, func(a Asset) bool { return a.AssetID == input.AssetID })
+		if at < 0 || !reflect.DeepEqual(batched.Assets[at], single.Assets[0]) {
+			t.Fatalf("%s changed when built beside another pack", input.AssetID)
+		}
+	}
+}
+
 // m08OldInstance adds, for the first capability of the fixture, the withdrawn
 // instance that an earlier source left on a binding in the given state, and
 // returns the definition the two instances share.
