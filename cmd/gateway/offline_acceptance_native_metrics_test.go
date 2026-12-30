@@ -101,7 +101,16 @@ func (want nativeExpectation) read(t *testing.T, body string) nativeScrape {
 		family, sample := match[1], match[3]
 		labels := map[string]string{}
 		for _, label := range nativeSampleLabel.FindAllStringSubmatch(match[2], -1) {
+			if _, duplicate := labels[label[1]]; duplicate {
+				t.Fatalf("duplicate label in native sample %q", line)
+			}
 			labels[label[1]] = label[2]
+		}
+		if index, indexed := labels["index"]; indexed {
+			n, err := strconv.ParseUint(index, 10, 64)
+			if err != nil || strconv.FormatUint(n, 10) != index {
+				t.Fatalf("invalid point index in native sample %q", line)
+			}
 		}
 		names := slices.Sorted(maps.Keys(labels))
 		names = slices.DeleteFunc(names, func(name string) bool { return name == "index" })
@@ -603,6 +612,10 @@ func TestComposedNativeMetricsFamilies(t *testing.T) {
 		{"battery_modules", nativeBatteryModules},
 		{"battery_conversion", nativePowerConversion},
 		{"battery_link", nativeBatteryLink},
+		{"rtu_inverter", nativeRTUInverter},
+		{"gen3_charger", nativeGen3Charger},
+		{"refrigerant_zones", nativeVariableRefrigerant},
+		{"energy_manager", nativeEnergyManager},
 		{"source_receive_detection", requireReceiveDetected},
 	} {
 		t.Run(family.name, family.run)
