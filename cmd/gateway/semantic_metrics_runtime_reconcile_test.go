@@ -13,12 +13,6 @@ import (
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 )
 
-// reconcileCutSource keeps the m38 capture fixture, but declares a served cut
-// so the test drives reconciliation and the HTTP scrape of that same cut.
-type reconcileCutSource struct{ *m38CaptureSource }
-
-func (s reconcileCutSource) AssetIDs() []semreg.AssetID { return s.hub.AssetIDs() }
-
 // The snapshot identifier hashes the SemReg wire body without snapshot_id.
 // EvaluateSnapshot validates the resulting whole record.
 type reconcileSnapshotBody map[string]json.RawMessage
@@ -37,7 +31,6 @@ func TestSemanticMetricReconcileHoldsCurrentZoneWithoutProvenance(t *testing.T) 
 			thermal := m38Domains()[0]
 			dimension := thermal.dimension(t, field)
 			zoneService := thermal.service(dimension)
-			f.provider.hub = reconcileCutSource{f.source}
 			gap := false
 			state := semreg.ResourceCurrent
 			f.source.mutate = func(capture *semhub.CoherentCapture) {
@@ -113,6 +106,7 @@ func TestSemanticMetricReconcileHoldsCurrentZoneWithoutProvenance(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
+			metrics.tree, metrics.now = f.hostTree(t), f.provider.now
 			handler := newGatewayMetricsHandler(f.store, metrics)
 			reconcile := func() semanticmetrics.Binding {
 				t.Helper()

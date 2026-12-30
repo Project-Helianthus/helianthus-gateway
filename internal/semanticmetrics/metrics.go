@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -131,6 +132,39 @@ var unitLabels = map[semreg.DefinitionID]string{
 	"unit.watt":                   "watts",
 }
 
+// View is the shared read view of the inputs of one capture, whatever their
+// number. The shared builder takes at most 32 assets at a time, so a larger
+// capture is built in groups. What the builder requires of one group holds for
+// the whole capture: each asset is there once and every evaluation has one
+// instant. Any failure fails the whole view.
+func View(metadata *semreg.PackMetadataRegistry, inputs []semanticview.Input) (semanticview.View, error) {
+	var view semanticview.View
+	seen := map[semreg.AssetID]bool{}
+	var instant *semreg.TimePoint
+	for group := range slices.Chunk(inputs, 32) {
+		built, err := semanticview.Build(metadata, group)
+		if err != nil {
+			return semanticview.View{}, err
+		}
+		for _, asset := range built.Assets {
+			if seen[asset.AssetID] {
+				return semanticview.View{}, fmt.Errorf("asset %s is twice in one capture", asset.AssetID)
+			}
+			seen[asset.AssetID] = true
+			if asset.Evaluation == nil {
+				continue
+			}
+			if instant != nil && *instant != asset.Evaluation.Context.EvaluatedAt {
+				return semanticview.View{}, fmt.Errorf("evaluations of one capture have two instants")
+			}
+			instant = &asset.Evaluation.Context.EvaluatedAt
+		}
+		view.Assets = append(view.Assets, built.Assets...)
+	}
+	sort.Slice(view.Assets, func(i, j int) bool { return view.Assets[i].AssetID < view.Assets[j].AssetID })
+	return view, nil
+}
+
 // Render uses one detached M08 view for all samples. The caller must not mutate
 // its inputs during the call. No provider, device, process clock or global
 // registration is consulted. Malformed configuration fails before any text is
@@ -178,7 +212,7 @@ func Render(view semanticview.View, registry Registry) (string, error) {
 	for _, a := range view.Assets {
 		inputs = append(inputs, semanticview.Input{AssetID: a.AssetID, Snapshot: a.Snapshot, Evaluation: a.Evaluation, Selections: a.Selections, UnavailableReason: a.UnavailableReason})
 	}
-	detached, buildErr := semanticview.Build(metadata, inputs)
+	detached, buildErr := View(metadata, inputs)
 	assets := map[semreg.AssetID]semanticview.Asset{}
 	if buildErr == nil {
 		for _, a := range detached.Assets {

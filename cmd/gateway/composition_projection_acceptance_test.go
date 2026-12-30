@@ -1410,12 +1410,12 @@ func TestM57ComposedDriversShareOneNorthboundPath(t *testing.T) {
 		}
 	}
 
-	// The scrape route serves the transport exposition and the semantic
-	// availability family. The composed heating publication has a stored slot
-	// and no admitted value, so it reports availability 0 and no value.
-	metrics := slotStartScrape(t, p, `helianthus_semantic_field_available{domain="thermal",field="thermal.mode.system",slot="0"} 0`)
-	transport, availability := strings.Index(metrics, "# TYPE helianthus_transport_runtime_status gauge"), strings.Index(metrics, "# TYPE helianthus_semantic_field_available gauge")
-	if transport < 0 || availability < transport || strings.Contains(metrics, "helianthus_thermal_") {
+	// This publication exercises the legacy shared read above. The scrape
+	// uses the host cut, which does not hold this fixture.
+	metrics := string(p.request(http.MethodGet, "/metrics", nil))
+	if !strings.Contains(metrics, "# TYPE helianthus_transport_runtime_status gauge") ||
+		strings.Contains(metrics, `fact="`+string(m57ModeField)+`"`) ||
+		strings.Contains(metrics, `field="`+string(m57ModeField)+`"`) {
 		t.Fatalf("scrape route sections:\n%s", metrics)
 	}
 

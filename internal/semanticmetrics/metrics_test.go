@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -532,9 +533,49 @@ func TestM36Cardinality(t *testing.T) {
 	for i := 0; i < 2000; i++ {
 		v.Assets = append(v.Assets, semanticview.Asset{AssetID: semreg.AssetID(fmt.Sprintf("asset:opaque-%d", i)), UnavailableReason: "semantic.read.reason.asset_unknown"})
 	}
+	// A capture may hold more assets than the builder takes at a time. The
+	// series stay those of the registry: no other asset gets one.
 	text := m36Render(t, v, r)
-	if strings.Contains(text, "opaque") || strings.Count(text, "{slot=") > 1 || !m36Available(text, r.Bindings[0], r.Bindings[0].Fields[0], 0) {
+	if strings.Contains(text, "opaque") || strings.Count(text, "{slot=") != 1 || !m36Available(text, r.Bindings[0], r.Bindings[0].Fields[0], 1) {
 		t.Fatal(text)
+	}
+	// One asset twice withholds every value, also when the two are in two groups.
+	twice := semanticview.View{Assets: append(append([]semanticview.Asset{}, v.Assets...), v.Assets[0])}
+	text = m36Render(t, twice, r)
+	if strings.Count(text, "{slot=") != 0 || !m36Available(text, r.Bindings[0], r.Bindings[0].Fields[0], 0) {
+		t.Fatal(text)
+	}
+	// So do two evaluation instants in two groups.
+	bound := v.Assets[0]
+	var second semreg.Snapshot
+	renamed := strings.ReplaceAll(string(m36JSON(t, bound.Snapshot)), string(bound.AssetID), "asset:second")
+	if err := json.Unmarshal([]byte(renamed), &second); err != nil {
+		t.Fatal(err)
+	}
+	m36Seal(t, &second)
+	metadata, err := packs.NewMetadataRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for offset, whole := range map[int64]bool{0: true, 1: false} {
+		at := bound.Evaluation.Context
+		nanoseconds, err := strconv.ParseInt(string(at.EvaluatedAt.UnixNanoseconds), 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		at.EvaluatedAt.UnixNanoseconds = semreg.Int64(strconv.FormatInt(nanoseconds+offset, 10))
+		evaluation, err := semreg.EvaluateSnapshot(second, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inputs := []semanticview.Input{{AssetID: bound.AssetID, Snapshot: bound.Snapshot, Evaluation: bound.Evaluation}}
+		for _, asset := range v.Assets[1:32] {
+			inputs = append(inputs, semanticview.Input{AssetID: asset.AssetID, UnavailableReason: asset.UnavailableReason})
+		}
+		inputs = append(inputs, semanticview.Input{AssetID: second.AssetID, Snapshot: &second, Evaluation: &evaluation})
+		if _, err = View(metadata, inputs); (err == nil) != whole {
+			t.Fatalf("instant offset %d: %v", offset, err)
+		}
 	}
 	// A normal bounded capture also cannot dynamically allocate unconfigured assets.
 	v.Assets = v.Assets[:32]
@@ -890,5 +931,46 @@ func TestM36ThermalServiceMustOwnTheFieldSubject(t *testing.T) {
 	text := m36Render(t, m36View(t, s), r)
 	if strings.Contains(text, "helianthus_thermal_air_temperature{slot=") || !m36Available(text, r.Bindings[0], r.Bindings[0].Fields[0], 0) {
 		t.Fatalf("zone field exported through the system service:\n%s", text)
+	}
+}
+
+// TestM36RetiredInstanceAdmissionIsTheSharedViews: the scrape emits a value
+// only where the shared view admits the capability of the same cut, with the
+// history of a retired binding beside the current instance and without one.
+func TestM36RetiredInstanceAdmissionIsTheSharedViews(t *testing.T) {
+	const field = "infrastructure.status.connection"
+	value := semreg.Value{Kind: semreg.ValueSymbol, Symbol: &semreg.Symbol{Namespace: field, Token: "connected", Known: true}}
+	for name, current := range map[string]bool{"current instance": true, "history only": false} {
+		t.Run(name, func(t *testing.T) {
+			s, r := m36Fixture(t, field, value)
+			source := s.Sources[0]
+			source.SourceID, source.SourceEpochID, source.State = "source:history", "epoch:history", semreg.SourceRetired
+			binding := s.Bindings[0]
+			binding.BindingID, binding.SourceID, binding.SourceEpochID, binding.State = "binding:history", source.SourceID, source.SourceEpochID, semreg.BindingRetired
+			cursor := s.Cursors[0]
+			cursor.SourceID, cursor.SourceEpochID = source.SourceID, source.SourceEpochID
+			service := s.Services[0]
+			service.InstanceID, service.BindingID, service.SourceEpochID, service.Availability = "service:history", binding.BindingID, source.SourceEpochID, semreg.AvailabilityWithdrawn
+			capability := s.Capabilities[0]
+			capability.InstanceID, capability.ServiceInstance, capability.BindingID, capability.SourceEpochID, capability.Availability = "capability:history", service.InstanceID, binding.BindingID, source.SourceEpochID, semreg.AvailabilityWithdrawn
+			if !current {
+				s.Capabilities = []semreg.CapabilityInstance{}
+			}
+			s.Sources = append([]semreg.SourceDescriptor{source}, s.Sources...)
+			s.Bindings = append([]semreg.NativeBinding{binding}, s.Bindings...)
+			s.Cursors = append([]semreg.PublicationCursor{cursor}, s.Cursors...)
+			s.Services = append([]semreg.ServiceInstance{service}, s.Services...)
+			s.Capabilities = append([]semreg.CapabilityInstance{capability}, s.Capabilities...)
+			v := m36View(t, s)
+			want := 0
+			if current {
+				want = 1
+			}
+			text := m36Render(t, v, r)
+			exact := projectionExact(v.Assets[0], projection.ItemCapability, capability.Definition.ID)
+			if exact != current || strings.Count(text, "{slot=") != want || !m36Available(text, r.Bindings[0], field, want) {
+				t.Fatalf("shared view admits the capability: %t; scrape:\n%s", exact, text)
+			}
+		})
 	}
 }

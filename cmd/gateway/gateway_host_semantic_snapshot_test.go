@@ -15,6 +15,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/graph"
 )
 
 // newHostedHub returns a publication hub that serves one asset.
@@ -238,5 +239,78 @@ func TestHostSemanticSnapshotUnbound(t *testing.T) {
 	_, want, err := surface.provider.Capture(surface.ctx, []semreg.AssetID{hubAsset})
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("the hub reply changed: %v", err)
+	}
+}
+
+// busyHostInput is a real host input whose driver commits before every capture
+// can end. The host starts an ordinary capture again after such a commit, so
+// here an ordinary capture never ends. A grouped capture does.
+type busyHostInput struct {
+	driver.GroupedSemanticInput
+	publish  func() error
+	captures int
+}
+
+func (*busyHostInput) Capture(context.Context, driver.Filter) (driver.SemanticCut, error) {
+	return driver.SemanticCut{}, errors.New("the capture starts again after every commit")
+}
+
+func (b *busyHostInput) CaptureGroups(ctx context.Context, filters []driver.Filter) (driver.GroupedCapture, error) {
+	b.captures++
+	captured, err := b.GroupedSemanticInput.CaptureGroups(ctx, filters)
+	if err == nil {
+		err = b.publish()
+	}
+	return captured, err
+}
+
+// A driver that publishes during the read does not start the capture again. The
+// read serves the publication of its one frozen view with the lens of that
+// view, and an ended read is refused.
+func TestHostSemanticSnapshotReadsAPublishingHostOnce(t *testing.T) {
+	_, asset, feeder := openFeederHost(t, feederStations, feederSupply)
+	host := gatewayComposedTree().SemanticInput(driver.Filter{})
+	current := func() semreg.Snapshot {
+		t.Helper()
+		cut, err := host.Capture(t.Context(), driver.Filter{Assets: []semreg.AssetID{asset}})
+		if err != nil || len(cut.Snapshots) != 1 {
+			t.Fatalf("%d snapshots: %v", len(cut.Snapshots), err)
+		}
+		return cut.Snapshots[0]
+	}
+	revision := 1
+	busy := &busyHostInput{GroupedSemanticInput: host, publish: func() error {
+		revision++
+		return feeder.revise(t.Context(), feederStations, feederStationOne, revision)
+	}}
+	provider := &hostSemanticSnapshotProvider{now: time.Now}
+	var registry *semreg.PackMetadataRegistry
+	for range 2 {
+		held := current()
+		busy.captures = 0
+		metadata, inputs, err := provider.captureHost(t.Context(), frozenHostInput{busy}, []semreg.AssetID{asset})
+		if err != nil || len(inputs) != 1 || busy.captures != 1 {
+			t.Fatalf("%d inputs from %d captures: %v", len(inputs), busy.captures, err)
+		}
+		if metadata == nil || registry != nil && metadata != registry {
+			t.Fatal("the read built the pack metadata again")
+		}
+		registry = metadata
+		view, err := semanticview.Build(metadata, inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireHostedAsset(t, view.Assets[0], held)
+		if lens := inputs[0].ReportLens; lens == nil || !slices.Contains(lens.Cut.Members, graph.CutMember{AssetID: asset, SnapshotID: held.SnapshotID}) {
+			t.Fatalf("the report cites another cut: %+v", lens)
+		}
+		if current().SnapshotID == held.SnapshotID {
+			t.Fatal("nothing was published during the read")
+		}
+	}
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, inputs, err := provider.captureHost(ended, frozenHostInput{busy}, []semreg.AssetID{asset}); !errors.Is(err, context.Canceled) || inputs != nil {
+		t.Fatalf("an ended read: %d inputs, %v", len(inputs), err)
 	}
 }

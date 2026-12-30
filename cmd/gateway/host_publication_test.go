@@ -221,6 +221,27 @@ func TestHostPublicationIncludesHeatingInfrastructureAndOperatorRecords(t *testi
 	if heating != 1 || infrastructure != 1 || operators != 1 {
 		t.Fatalf("host snapshot: heating facts=%d, infrastructure facts=%d, operator resources=%d, want one of each", heating, infrastructure, operators)
 	}
+
+	// Count samples by exact fact and metric family. The hub holds the same
+	// accepted records, so reading both publications would duplicate them.
+	scrape, _ := startHostedMetrics(t, &gatewayHost{site: f.site}, f.owner.hub)
+	body := scrape()
+	for _, fact := range []semreg.DefinitionID{m57ModeField, f.infrastructure.field} {
+		for _, family := range []string{"helianthus_semantic_fact_state{", "helianthus_semantic_open_conflicts{"} {
+			var count int
+			for _, line := range strings.Split(body, "\n") {
+				if strings.HasPrefix(line, family) && strings.Contains(line, `fact="`+string(fact)+`"`) {
+					count++
+				}
+			}
+			if count != 1 {
+				t.Errorf("%s %s: got %d samples, want one", family, fact, count)
+			}
+		}
+	}
+	if strings.Contains(body, "\nhelianthus_semantic_render_overflow ") {
+		t.Fatalf("scrape withheld duplicate or invalid samples:\n%s", body)
+	}
 }
 
 // A value keeps its identity, times, quality, evidence and freshness policy on
@@ -619,6 +640,7 @@ func TestHostPublicationComposedAtStartupAndByThePortal(t *testing.T) {
 	}
 	at := time.Now().Add(time.Second)
 	provider.now, metrics.now = func() time.Time { return at }, func() time.Time { return at }
+	metrics.tree = site.Tree()
 	ids := []semreg.AssetID{hostShellInfrastructureHome, hostTestOperatorHome, heating.asset}
 	resetGatewayComposedSurfaces()
 	t.Cleanup(resetGatewayComposedSurfaces)
@@ -649,8 +671,15 @@ func TestHostPublicationComposedAtStartupAndByThePortal(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(scrape, string(m57ModeField)) || metrics.text(shell.ctx) != scrape {
-		t.Fatalf("the scrape changed with the host reads bound:\n%s\nwas:\n%s", metrics.text(shell.ctx), scrape)
+	// A symbol has no value sample, so the other three per-fact families
+	// state it once each.
+	for _, family := range []string{"fact_state", "open_conflicts", "evidence_age"} {
+		if got := strings.Count(scrape, "\nhelianthus_semantic_"+family+"{"); got != 1 {
+			t.Errorf("heating %s: got %d samples, want one", family, got)
+		}
+	}
+	if got := strings.Count(scrape, `fact="`+string(m57ModeField)+`"`); got != 3 || metrics.text(shell.ctx) != scrape {
+		t.Fatalf("the scrape must expose the heating samples before and after the shared reads bind:\n%s", scrape)
 	}
 	if now := busRequests(); now != requests {
 		t.Fatalf("the reads sent %d requests on the bus", now-requests)
