@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	ebusgateway "github.com/Project-Helianthus/helianthus-gateway"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
@@ -21,15 +22,18 @@ import (
 
 // TestEveryDriverServesRecordedValuesAfterFortyRestarts: one gateway host holds
 // one instance each of the heating driver, a TCP inverter driver, a CAN driver and
-// a network peer driver, fed by recorded data, over one state directory. After each of
+// a network peer driver, fed by recorded data, over one state directory, and
+// the bridge of a build that contains it, over one store directory. After each of
 // 40 restarts every instance serves again every value that it served at the
 // first start: the inverter, CAN and peer values as facts that the driver
 // published as available and that were received in that run, the heating value
 // by a register read of the hosted driver. How long a received value stays
 // current depends on the time since its receipt, which is not asserted here.
+// The bridge serves again every endpoint of the first start under the same
+// number.
 func TestEveryDriverServesRecordedValuesAfterFortyRestarts(t *testing.T) {
 	if testing.Short() {
-		t.Skip("measured slow test: 41 starts of four drivers; runs in the full suite (docs/testing/slow-test-inventory.md)")
+		t.Skip("measured slow test: 41 starts of the drivers; runs in the full suite (docs/testing/slow-test-inventory.md)")
 	}
 	// Inverter: a recorded register image on a loopback endpoint, configured by
 	// the recorded endpoint document.
@@ -58,6 +62,9 @@ func TestEveryDriverServesRecordedValuesAfterFortyRestarts(t *testing.T) {
 	partner := startEnergyPeerWire(t, &peerRecords, "synthetic-energy-peer", watts, watts)
 	usePeerFlags(t, energyPeerOptions(t, partner)...)
 
+	// Bridge: the driver of the build profile, enabled by its own flags.
+	profileLifecycle := restartProfileFlags(t, flags, filepath.Join(t.TempDir(), "endpoint-store"))
+
 	// Heating: a synthetic bus behind one endpoint.
 	bus := namespaceWire{newConnectedPublicationWire(), newNamespacePrograms()}
 	endpoint := newScriptedEndpoint(t, false)
@@ -75,12 +82,16 @@ func TestEveryDriverServesRecordedValuesAfterFortyRestarts(t *testing.T) {
 	previousHeating := activeHeatingFactory
 	t.Cleanup(func() { activeHeatingFactory = previousHeating })
 
+	// The endpoint lines that the bridge serves for these recorded data.
+	const recordedEndpointLines = 19
+
 	// The values that the recorded data of each instance holds.
 	recordedCounts := map[string]int{"modbusreg": 46, string(zones.Primary.ref().Driver): 7, string(peerRef.Driver): 2}
 
 	statePath := filepath.Join(t.TempDir(), "runtime.json")
 	var first map[life.Ref]map[string]bool
-	start := func(t *testing.T, restart int) {
+	var firstEndpoints map[string]bool
+	run := func(t *testing.T, restart int) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		begun := time.Now().UnixNano()
@@ -92,10 +103,23 @@ func TestEveryDriverServesRecordedValuesAfterFortyRestarts(t *testing.T) {
 		instances := slices.DeleteFunc(slices.Clone(sidecars.hostInstances), func(instance gatewayHostInstance) bool {
 			return hostInstanceRef(instance) == heatingRef
 		})
+		var bridge *restartProfile
+		var bridgeRef life.Ref
+		if profile := activeProfileDriver; profile != nil {
+			bridgeRef = hostInstanceRef(profile.instance)
+			bridge = &restartProfile{Factory: profile.factory}
+			profile.factory = bridge
+		}
+		if (bridge != nil) != restartHasProfile {
+			t.Fatalf("driver of the build profile = %v, want %v", bridge != nil, restartHasProfile)
+		}
 		// The host gets one instance of each driver: the first enabled one.
 		var publishing []life.Ref
 		instances = slices.DeleteFunc(instances, func(instance gatewayHostInstance) bool {
 			ref := hostInstanceRef(instance)
+			if bridge != nil && ref == bridgeRef {
+				return false
+			}
 			if !instance.Enabled || slices.ContainsFunc(publishing, func(held life.Ref) bool { return held.Driver == ref.Driver }) {
 				return true
 			}
@@ -144,6 +168,9 @@ func TestEveryDriverServesRecordedValuesAfterFortyRestarts(t *testing.T) {
 		bench.admit(t)
 		for _, ref := range publishing {
 			waitForGatewayHostState(t, ctx, host, ref, life.ObservedRunning)
+		}
+		if bridge != nil {
+			waitForGatewayHostState(t, ctx, host, bridgeRef, life.ObservedRunning)
 		}
 		// The commissioning start only pairs the peer. The trust is
 		// kept in the state of the driver for the starts that follow.
@@ -194,6 +221,37 @@ func TestEveryDriverServesRecordedValuesAfterFortyRestarts(t *testing.T) {
 			}
 		}
 
+		// The bridge follows the publications, so its endpoints arrive after them.
+		if bridge != nil {
+			for {
+				endpoints := restartServedEndpoints(bridge.built)
+				complete := firstEndpoints != nil || len(endpoints) == recordedEndpointLines
+				for line := range firstEndpoints {
+					complete = complete && endpoints[line]
+				}
+				if complete {
+					if firstEndpoints == nil {
+						firstEndpoints = endpoints
+					}
+					t.Logf("bridge serves all %d recorded endpoint and number entries", len(firstEndpoints))
+					break
+				}
+				select {
+				case <-ctx.Done():
+					for line := range firstEndpoints {
+						if !endpoints[line] {
+							t.Logf("not served again: %q", line)
+						}
+					}
+					for line := range endpoints {
+						t.Logf("served: %q", line)
+					}
+					t.Fatalf("the bridge did not serve its endpoints: %d lines, first start %d", len(endpoints), len(firstEndpoints))
+				case <-time.After(50 * time.Millisecond):
+				}
+			}
+		}
+
 		// Heating: the register holds a new value at every start.
 		bindGatewayComposedSurfaces(host, nil)
 		temperature := 15 + float64(restart)/2
@@ -220,6 +278,15 @@ func TestEveryDriverServesRecordedValuesAfterFortyRestarts(t *testing.T) {
 			for _, ref := range publishing {
 				t.Logf("%s serves %d values", ref.ID(), len(first[ref]))
 			}
+		}
+	}
+	start := func(t *testing.T, restart int) {
+		err := profileLifecycle(func(context.Context, ebusgateway.Config) error {
+			run(t, restart)
+			return nil
+		})(context.Background(), cfg)
+		if err != nil {
+			t.Fatal(err)
 		}
 	}
 	// The commissioning start, the first start and 40 restarts.
