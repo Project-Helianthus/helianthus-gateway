@@ -60,6 +60,11 @@ type Source struct {
 	Selections json.RawMessage `json:"selections"`
 	Projection json.RawMessage `json:"projection"`
 }
+
+// ReasonNativeTargetAmbiguous is the reason of an action whose native member acts
+// on several resources without a selector.
+const ReasonNativeTargetAmbiguous = "native_target_ambiguous"
+
 type Resource struct {
 	ID                          string `json:"resource_id"`
 	Domain                      string `json:"domain"`
@@ -70,6 +75,13 @@ type Resource struct {
 	ContributionManifestVersion string `json:"contribution_manifest_version"`
 	Source                      Source `json:"source"`
 	State                       string `json:"state"`
+	// Groups are the groups of the contribution that the host bound to this
+	// resource at the cut. Without any, a group binds by its resource context.
+	// They are not served.
+	Groups []string `json:"-"`
+	// SharedNativeMembers are the native members that the host cannot direct to
+	// this resource alone. Their actions are not enabled. They are not served.
+	SharedNativeMembers []string `json:"-"`
 }
 type Field struct {
 	ID                          string          `json:"id"`
@@ -133,6 +145,19 @@ type Capture struct {
 	LensMembers map[string][]LensMember
 	Resources   []Resource
 	Fields      []Field
+	Omissions   []Omission
+}
+
+// Omission names a resource that the host did not keep and why. DriverID and
+// ManifestID name the descriptor that asked for it. The catalog does not serve
+// omissions.
+type Omission struct {
+	Domain     string `json:"domain"`
+	AssetID    string `json:"asset_id"`
+	ResourceID string `json:"resource_id"`
+	DriverID   string `json:"driver_id"`
+	ManifestID string `json:"manifest_id"`
+	Reason     string `json:"reason"`
 }
 
 type LensMember struct {

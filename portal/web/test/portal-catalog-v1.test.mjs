@@ -1155,3 +1155,217 @@ test("renders both resources of an additional catalog domain and fails closed on
     assert.match(notice.textContent, /last valid catalog snapshot/);
   }
 });
+
+test("the catalog detail lists the facts of its own resource when two share an asset", async () => {
+  const text = await readFile(sourcePath, "utf8"), sandbox = { HTMLElement: class {}, customElements: { define() {} }, console, AbortController, TextEncoder, setTimeout, clearTimeout };
+  vm.createContext(sandbox);
+  vm.runInContext(`${text}\nglobalThis.detailRows = portalCatalogResourceDetailRows;`, sandbox);
+  const [row] = validCatalog().resources, ids = ["resource:inverter:first", "resource:inverter:second"];
+  const snapshot = { ...row.source.snapshot, resources: ids.map((resource_id) => ({ resource_id, kind: "resource.inverter", state: "current", anchor: {} })),
+    facts: ids.map((id, at) => ({ ...structuredClone(row.source.snapshot.facts[0]), key: { pack_id: "helianthus.pack.pv", pack_version: "1.0.0", fact_id: "pv.ac.frequency",
+      dimensions: [{ id: "pv.dimension.inverter", value: { kind: "text", text: id } }] },
+    candidates: [{ ...row.source.snapshot.facts[0].candidates[0], candidate_id: `candidate:${at}`, value: { kind: "quantity", quantity: { number: { coefficient: `${at + 51}`, exponent10: 0 }, unit: "unit.hertz" } } }] })) };
+  const detail = (resource_id, held = snapshot) => sandbox.detailRows({ ...row, resource_id, source: { ...row.source, snapshot: held } }, [], []).map((entry) => entry.text).join("\n");
+  for (const [at, id] of ids.entries()) {
+    assert.match(detail(id), new RegExp(`Quality: candidate=candidate:${at}`));
+    assert.doesNotMatch(detail(id), new RegExp(`Quality: candidate=candidate:${1 - at}`));
+    assert.match(detail(id), /1 fact\(s\) name no part of this resource and are not listed/);
+  }
+  const alone = detail(ids[0], { ...snapshot, resources: snapshot.resources.slice(0, 1) });
+  assert.match(alone, /candidate:0[\s\S]*candidate:1/);
+  assert.doesNotMatch(alone, /are not listed/);
+});
+
+// retainedAsset gives the rows of an asset after a restart of the first device and the
+// end of the second one. Each has a system of its own, and both are in one site. Every
+// binding observes one resource, as its identity link states. The snapshot holds the
+// retained observations, and the evaluation holds them with their freshness.
+function retainedAsset() {
+  const catalog = validCatalog(), [row] = catalog.resources;
+  const kinds = { inverter: "resource.inverter", phase: "resource.phase", system: "resource.pv_system" }, id = (part, name) => `resource:${part}:${name}`;
+  const names = ["first", "second"], parts = Object.keys(kinds), old = names.flatMap((name) => parts.map((part) => [part, name]));
+  const service = (name, availability) => ({ instance_id: `service:${name}`, resource: id("inverter", name), availability, definition: { pack: { id: row.domain, version: "1.0.0" }, id: row.service_id, version: "1.0.0" } });
+  const snapshot = { ...structuredClone(row.source.snapshot), facts: [],
+    bindings: [...row.source.snapshot.bindings, ...old.map(([part, name]) => ({ binding_id: `binding:${part}:${name}`, source_id: "modbus-source", state: "fenced" }))],
+    identity_links: old.map(([part, name]) => ({ binding_id: `binding:${part}:${name}`, state: "withdrawn", resource: id(part, name), basis: [] })),
+    resources: [...old.map(([part, name]) => ({ resource_id: id(part, name), kind: kinds[part], state: "current", anchor: part === "phase" ? { class: "component", parent: id("inverter", name) } : { class: "equipment" } })),
+      { resource_id: "resource:site", kind: "resource.site", state: "current", anchor: { class: "function" } }],
+    relations: names.flatMap((name) => [[id("system", name), id("inverter", name)], ["resource:site", id("system", name)]]).map(([from, to]) => ({ from, to, state: "qualified" })),
+    services: [service("first", "available"), service("second", "withdrawn")] };
+  const observation = ([part, name], more = []) => ({ contract: "helianthus.semantic.retained-observation/v1", removal: name === "first" ? "generation_fence" : "source_retirement",
+    candidate: { candidate_id: `retained:${part}:${name}`, binding_id: `binding:${part}:${name}`, revision: "7", quality: {}, value: { kind: "quantity", quantity: { number: { coefficient: name === "first" ? "12345" : "43215", exponent10: -1 }, unit: "unit.watt" } },
+      key: { pack_id: row.domain, pack_version: "1.0.0", fact_id: `fixture.${part}`, dimensions: [...more, { id: `fixture.dimension.${part}`, value: { kind: "text", text: id(part, name) } }] } } });
+  const hold = (records) => {
+    snapshot.retained_observations = records;
+    row.source.evaluation = { ...row.source.evaluation, retained_observations: records.map((record) => ({ observation: structuredClone(record), freshness: "stale" })) };
+  };
+  hold(old.map((entry) => observation(entry)));
+  Object.assign(row, { resource_id: id("inverter", "first"), source: { ...row.source, snapshot } });
+  Object.assign(catalog, { resources: [row], fields: [], actions: [] });
+  return { catalog, row, snapshot, id, hold, observation, kinds };
+}
+
+// Gives the candidates that the two retained sections of the detail name, and its text.
+async function retainedOf(catalog) {
+  const body = new FakeNode();
+  const { shell } = await harness(() => Promise.resolve(response({ data: { portalCatalogV1: catalog } })), new Map([["[data-role=\"portal-catalog-body\"]", body]]));
+  assert.equal(await shell.refreshPortalCatalog("/graphql/portal/v1", shell.beginBootstrapLifecycle(), shell.bootstrapLifecycleAbort), true);
+  const text = collectEvidencePages(body);
+  const [observation, evaluation] = ["observation", "evaluation"].map((section) => [...text.matchAll(new RegExp(`Retained ${section}: candidate=retained:([a-z:]+);`, "g"))].map(([, name]) => name).sort());
+  return { text, observation, evaluation };
+}
+const ownRetained = ["inverter:first", "phase:first", "system:first"];
+
+for (const [label, change] of [
+  ["is still recorded as current", () => {}],
+  ["is retired", ({ snapshot, id }) => { for (const row of snapshot.resources) if (row.resource_id === id("inverter", "second")) row.state = "retired"; }],
+  ["is withdrawn with its parts", ({ snapshot }) => { for (const row of snapshot.resources) if (row.resource_id.endsWith(":second")) row.state = "withdrawn"; }],
+  ["has no record left", ({ snapshot }) => { for (const key of ["resources", "relations", "services"]) snapshot[key] = snapshot[key].filter((row) => !JSON.stringify(row).includes(":second")); }],
+  ["is of its kind, has a relation to it and had no service", ({ snapshot, id }) => {
+    snapshot.services = [];
+    snapshot.relations.push({ from: id("inverter", "first"), to: id("inverter", "second"), state: "qualified" });
+  }],
+  ["had a row of the page under another kind and a relation to this one", ({ snapshot, id }) => {
+    snapshot.resources.find((row) => row.resource_id === id("inverter", "second")).kind = "resource.battery";
+    snapshot.relations.push({ from: id("inverter", "first"), to: id("inverter", "second"), state: "qualified" });
+  }],
+  ["was published by another instance under another kind", ({ snapshot, id }) => {
+    snapshot.resources.find((row) => row.resource_id === id("inverter", "second")).kind = "resource.battery"; snapshot.services = [];
+    snapshot.relations.push({ from: id("inverter", "first"), to: id("inverter", "second"), state: "qualified" });
+    for (const binding of snapshot.bindings) if (binding.binding_id.endsWith(":second")) binding.source_id = "source:other";
+    for (const link of snapshot.identity_links) link.state = "qualified";
+  }],
+]) test(`the retained sections keep the values of the resource when a device of its asset ${label}`, async () => {
+  const f = retainedAsset(); change(f);
+  const { text, observation, evaluation } = await retainedOf(f.catalog);
+  assert.deepEqual(observation, ownRetained); assert.deepEqual(evaluation, ownRetained);
+  assert.match(text, /coefficient=12345/); assert.doesNotMatch(text, /43215/);
+  for (const section of ["observation", "evaluation"]) assert.match(text, new RegExp(`Retained ${section}: 3 observation\\(s\\) are not shown to be of this resource and are not listed`));
+});
+
+test("the identity link of a retained observation decides when a qualifier names another device", async () => {
+  const f = retainedAsset(), qualifier = (text) => [{ id: "fixture.dimension.qualifier", value: { kind: "text", text } }];
+  f.hold([f.observation(["inverter", "first"], qualifier(f.id("inverter", "second"))), f.observation(["inverter", "second"], qualifier(f.id("inverter", "first")))]);
+  for (const recorded of [true, false]) {
+    if (!recorded) f.snapshot.resources = f.snapshot.resources.filter((row) => !row.resource_id.endsWith(":second"));
+    const { text, observation, evaluation } = await retainedOf(f.catalog);
+    assert.deepEqual([observation, evaluation], [["inverter:first"], ["inverter:first"]]);
+    assert.doesNotMatch(text, /43215/);
+  }
+});
+
+test("a device that was always alone keeps its retained values without a note", async () => {
+  const f = retainedAsset();
+  for (const key of ["resources", "relations", "services", "retained_observations"]) f.snapshot[key] = f.snapshot[key].filter((row) => !JSON.stringify(row).includes(":second"));
+  f.hold(f.snapshot.retained_observations);
+  const { text, observation, evaluation } = await retainedOf(f.catalog);
+  assert.deepEqual([observation, evaluation], [ownRetained, ownRetained]);
+  assert.doesNotMatch(text, /are not listed/);
+});
+
+test("the catalog detail of a zone leaves out the reading of a circuit that the same page shows", async () => {
+  const catalog = validCatalog(), ids = ["resource:zone:first", "resource:circuit:loop"], kinds = ["resource.zone", "resource.refrigerant_circuit"];
+  const [, row] = catalog.resources, [fact] = row.source.snapshot.facts;
+  const snapshot = { ...row.source.snapshot, resources: ids.map((resource_id, at) => ({ resource_id, kind: kinds[at], state: "current", anchor: {} })),
+    facts: ids.map((text, at) => ({ ...structuredClone(fact), key: { ...structuredClone(fact.key), dimensions: [{ id: "fixture.dimension", value: { kind: "text", text } }] },
+      candidates: [{ ...structuredClone(fact.candidates[0]), candidate_id: `reading:${at}` }] })) };
+  catalog.fields = []; catalog.actions = [];
+  catalog.resources = ids.map((resource_id, at) => ({ ...structuredClone(row), resource_id, service_id: `fixture.service.${at}`, source: { ...structuredClone(row.source), snapshot } }));
+  const body = new FakeNode();
+  const { shell } = await harness(() => Promise.resolve(response({ data: { portalCatalogV1: catalog } })), new Map([["[data-role=\"portal-catalog-body\"]", body]]));
+  const token = shell.beginBootstrapLifecycle();
+  assert.equal(await shell.refreshPortalCatalog("/graphql/portal/v1", token, shell.bootstrapLifecycleAbort), true);
+  for (const at of ids.keys()) {
+    if (at) control(body, "Next Resource").handlers.click();
+    const rendered = collectEvidencePages(body);
+    assert.match(rendered, new RegExp(`Quality: candidate=reading:${at}`));
+    assert.doesNotMatch(rendered, new RegExp(`Quality: candidate=reading:${1 - at}`));
+  }
+});
+
+// The circuit has no row, because its service or its capability is not available. Its
+// reading and its retained observation are still in the records of the asset.
+for (const [form, context] of [["identifier", "resource:circuit:loop"], ["kind", "resource.refrigerant_circuit"], ["slot", "circuit"]]) test(`the catalog detail of a zone leaves out a circuit without a row that the page asks for by its ${form}`, async () => {
+  const catalog = validCatalog(), ids = ["resource:zone:first", "resource:circuit:loop"], kinds = ["resource.zone", "resource.refrigerant_circuit"];
+  const [, row] = catalog.resources, [fact] = row.source.snapshot.facts, names = ["zone", "circuit"], pack = { id: row.domain, version: "1.0.0" };
+  const key = (text) => ({ ...structuredClone(fact.key), dimensions: [{ id: "fixture.dimension", value: { kind: "text", text } }] });
+  const retained = ids.map((id, at) => ({ contract: "fixture", removal: "source_retirement", candidate: { candidate_id: `retained:${names[at]}`, binding_id: "binding:both", key: key(id), quality: {} } }));
+  const snapshot = { ...structuredClone(row.source.snapshot), relations: [], retained_observations: retained,
+    bindings: [{ ...structuredClone(row.source.snapshot.bindings[0]), binding_id: row.source.binding_id, source_id: "source:fixture" }],
+    resources: ids.map((resource_id, at) => ({ resource_id, kind: kinds[at], state: "current", anchor: {}, origin: { source_id: "source:fixture" } })), identity_links: [],
+    services: ids.map((resource, at) => ({ instance_id: `service:${at}`, resource, binding_id: row.source.binding_id, availability: at ? "unavailable" : "available", definition: { pack, id: `fixture.service.${names[at]}`, version: "1.0.0" } })),
+    facts: ids.map((id, at) => ({ ...structuredClone(fact), key: key(id), candidates: [{ ...structuredClone(fact.candidates[0]), candidate_id: `reading:${names[at]}` }] })) };
+  const zone = { ...structuredClone(row), resource_id: ids[0], service_id: "fixture.service.zone", source: { ...structuredClone(row.source), snapshot, evaluation: { ...structuredClone(row.source.evaluation), retained_observations: retained.map((observation) => ({ observation, freshness: "stale" })) } } };
+  const page = { driver_id: row.contribution_driver_id, manifest_id: row.contribution_manifest_id, manifest_version: row.contribution_manifest_version };
+  const detail = async (groups) => {
+    // The group of the circuit has an action and no field, so only its context tells.
+    const served = { ...structuredClone(catalog), fields: [], actions: [], resources: [zone], descriptors: [{ ...page, groups, fields: [] }] };
+    const body = new FakeNode();
+    const { shell } = await harness(() => Promise.resolve(response({ data: { portalCatalogV1: served } })), new Map([["[data-role=\"portal-catalog-body\"]", body]]));
+    assert.equal(await shell.refreshPortalCatalog("/graphql/portal/v1", shell.beginBootstrapLifecycle(), shell.bootstrapLifecycleAbort), true);
+    return collectEvidencePages(body);
+  };
+  const own = [{ id: "zone", resource_context: "zone" }], rendered = await detail([...own, { id: "circuit", resource_context: context }]);
+  assert.match(rendered, /Quality: candidate=reading:zone/); assert.doesNotMatch(rendered, /Quality: candidate=reading:circuit/);
+  for (const section of ["observation", "evaluation"]) {
+    assert.match(rendered, new RegExp(`Retained ${section}: candidate=retained:zone`)); assert.doesNotMatch(rendered, new RegExp(`Retained ${section}: candidate=retained:circuit`));
+  }
+  // A circuit that the page does not ask for is no sibling of the zone.
+  assert.match(await detail(own), /Quality: candidate=reading:circuit/);
+});
+
+test("the catalog detail of a connector leaves out the charger of another instance", async () => {
+  // The instances have pages and services of their own. The charger of the
+  // connector's instance is not connected to it, and the report cites its reading.
+  const catalog = validCatalog(), [, row] = catalog.resources, [fact] = row.source.snapshot.facts, [binding] = row.source.snapshot.bindings;
+  const ids = ["resource:connector:north", "resource:evse:north", "resource:evse:south"], names = ["north", "north", "south"];
+  const page = { driver_id: "fixture.driver.south", manifest_id: "portal.fixture.south", manifest_version: "1.0.0", digest: `sha256:${"b".repeat(64)}` };
+  for (const link of ["origin", "identity link"]) {
+    const facts = ids.slice(1).map((text, at) => ({ ...structuredClone(fact), key: { ...structuredClone(fact.key), dimensions: [{ id: "fixture.dimension.evse", value: { kind: "text", text } }] },
+      candidates: [{ ...structuredClone(fact.candidates[0]), candidate_id: `reading:${names[at + 1]}` }] }));
+    const snapshot = { ...structuredClone(row.source.snapshot), facts,
+      bindings: ["north", "south"].map((name) => ({ ...structuredClone(binding), binding_id: `binding:${name}`, source_id: `source:${name}` })),
+      resources: ids.map((resource_id, at) => ({ resource_id, kind: at ? "resource.evse" : "resource.connector", state: "current", anchor: {}, origin: link === "origin" ? { source_id: `source:${names[at]}` } : {} })),
+      identity_links: link === "origin" ? [] : ids.map((resource, at) => ({ binding_id: `binding:${names[at]}`, state: "qualified", resource, basis: [] })) };
+    const projection = { ...structuredClone(row.source.projection), dispositions: [{ kind: "fact", item_id: "fixture.item", outcome: "exact", source_keys: [structuredClone(facts[0].key)], loss: [] }] };
+    const connector = { ...structuredClone(row), resource_id: ids[0], service_id: "fixture.service.connector", source: { ...structuredClone(row.source), snapshot, projection, binding_id: "binding:north" } };
+    const charger = { ...structuredClone(row), resource_id: ids[2], service_id: "fixture.service.evse", contribution_driver_id: page.driver_id, contribution_manifest_id: page.manifest_id, contribution_manifest_version: page.manifest_version,
+      source: { ...structuredClone(row.source), snapshot, binding_id: "binding:south" } };
+    const served = { ...structuredClone(catalog), fields: [], actions: [], contributions: [...catalog.contributions, page], resources: [connector, charger] };
+    const body = new FakeNode();
+    const { shell } = await harness(() => Promise.resolve(response({ data: { portalCatalogV1: served } })), new Map([["[data-role=\"portal-catalog-body\"]", body]]));
+    assert.equal(await shell.refreshPortalCatalog("/graphql/portal/v1", shell.beginBootstrapLifecycle(), shell.bootstrapLifecycleAbort), true);
+    const own = collectEvidencePages(body);
+    assert.match(own, /Quality: candidate=reading:north/, link);
+    assert.doesNotMatch(own, /Quality: candidate=reading:south/, link);
+    control(body, "Next Resource").handlers.click();
+    const other = collectEvidencePages(body);
+    assert.match(other, /Quality: candidate=reading:south/, link);
+    assert.doesNotMatch(other, /Quality: candidate=reading:north/, link);
+  }
+});
+
+test("Portal catalog admits more resources and actions than it lists and reaches each one", async () => {
+  for (const count of [64, 65, 130]) {
+    const body = new FakeNode(), catalog = overBudgetCatalog(), [template] = catalog.resources, [action] = validCatalog().actions;
+    catalog.resources = Array.from({ length: count }, (_, index) => ({ ...structuredClone(template), resource_id: `row-${index}` }));
+    catalog.actions = catalog.resources.map((row) => ({ ...structuredClone(action), id: `act-${row.resource_id}`, resource_id: row.resource_id, service_id: row.service_id, capability_id: row.capability_id,
+      contribution_driver_id: row.contribution_driver_id, contribution_manifest_id: row.contribution_manifest_id }));
+    const { shell } = await harness(() => Promise.resolve(response({ data: { portalCatalogV1: catalog } })), new Map([["[data-role=\"portal-catalog-body\"]", body]]));
+    const token = shell.beginBootstrapLifecycle();
+    assert.equal(await shell.refreshPortalCatalog("/graphql/portal/v1", token, shell.bootstrapLifecycleAbort), true, `${count} resources`);
+    const listed = () => tags(body).filter((node) => node.tagName === "h4").map((node) => node.textContent);
+    const rows = catalog.resources.map((row) => row.resource_id);
+    assert.deepEqual(listed(), rows.slice(0, 64));
+    assert.equal(text(body).includes(`Listed resources: 1-64 of ${count}`), count > 64);
+    for (let index = 0; index < count; index += 1) {
+      assert.ok(text(body).includes(`Resource ${index + 1} of ${count}: row-${index}`));
+      assert.ok(listed().includes(`row-${index}`));
+      assert.ok(tags(body).length <= 512);
+      if (index + 1 < count) control(body, "Next Resource").handlers.click();
+    }
+    assert.deepEqual(listed(), rows.slice(Math.floor((count - 1) / 64) * 64));
+    assert.equal(control(body, "Next Resource").disabled, true);
+    assert.match(collectEvidencePages(body), new RegExp(`Action: act-row-${count - 1};`));
+  }
+});
