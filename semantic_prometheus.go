@@ -1029,7 +1029,7 @@ func semanticNumeric(key semreg.FactKey, value *semreg.Value) (float64, string, 
 }
 
 func semanticAge(point semreg.TimePoint, now time.Time) (float64, bool) {
-	if point.ClockID != "clock.utc" && point.ClockID != "wall.utc" {
+	if point.ClockID != "clock.utc" {
 		return 0, false
 	}
 	n, err := strconv.ParseInt(string(point.UnixNanoseconds), 10, 64)

@@ -12,6 +12,9 @@ import (
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/host"
 )
 
+// bindProfile installs the flags of the build profile's driver.
+var bindProfile = bindMatterProfile
+
 func main() {
 	// A command of a selected driver is dispatched from argv alone, before any
 	// gateway configuration, flag, listener or job exists.
@@ -22,7 +25,7 @@ func main() {
 	cfg := ebusgateway.DefaultConfig()
 	inputs := bindFlags(flag.CommandLine, &cfg)
 	activePeer = bindPeerDriver(flag.CommandLine)
-	profile := bindMatterProfile(flag.CommandLine)
+	profile := bindProfile(flag.CommandLine)
 	flag.Parse()
 	applyAdapterAddressPresence(flag.CommandLine, &cfg)
 	if err := resolveModbusEndpointFile(&cfg.ModbusTCPConfig, inputs.modbusEndpointFile); err != nil {

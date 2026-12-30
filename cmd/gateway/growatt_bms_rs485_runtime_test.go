@@ -512,7 +512,6 @@ func republish(recorded semreg.Snapshot, identities map[string]semreg.ResourceID
 		defer func() { _ = tx.Abort(ctx) }()
 		now := time.Now()
 		wall := surfaceTime(now)
-		wall.ClockID = "wall.utc"
 		mono := semreg.MonotonicPoint{ClockEpochID: "clock:recorded", Nanoseconds: "1000000000"}
 		source := recorded.Sources[0]
 		source.SourceID, source.SourceEpochID, source.StartedAt = "", "", surfaceTime(now.Add(-time.Second))

@@ -93,7 +93,7 @@ func h32(parts ...string) string {
 }
 
 func wallAt(point uint64) semreg.TimePoint {
-	return semreg.TimePoint{UnixNanoseconds: semreg.Int64(strconv.FormatUint(1_800_000_000_000_000_000+point, 10)), ClockID: "wall.utc", UncertaintyNS: "0"}
+	return semreg.TimePoint{UnixNanoseconds: semreg.Int64(strconv.FormatUint(1_800_000_000_000_000_000+point, 10)), ClockID: "clock.utc", UncertaintyNS: "0"}
 }
 
 func monoAt(point uint64) semreg.MonotonicPoint {
