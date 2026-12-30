@@ -302,18 +302,24 @@ func (m composedMetrics) quiet(t *testing.T, traffic func() any, settle func()) 
 func awaitComposedMetricsObservations(t *testing.T, ctx context.Context, since time.Time, instances ...*composedMetricsInstance) {
 	t.Helper()
 	awaitComposedMetricsCut(t, ctx, time.Now, func(cut gatewayHostCut) []string {
-		var pending []string
-		for _, instance := range instances {
-			asset := gatewayComposedSurfaceState.Load().declarations.assets.of(instance.ref)
-			for _, sample := range instance.samples {
-				resource := instance.elements[composedMetricsElement{sample.kind, sample.slot}]
-				if status := composedMetricsObservationStatus(cut, asset, resource, sample, since, false); status != "" {
-					pending = append(pending, fmt.Sprintf("%s %s: %s", instance.ref.Instance, sample.fact, status))
-				}
+		return composedMetricsPending(cut, func(life.Ref) time.Time { return since }, false, instances...)
+	})
+}
+
+// composedMetricsPending lists the samples of the instances that the cut does
+// not hold as fresh observations received since their barrier.
+func composedMetricsPending(cut gatewayHostCut, since func(life.Ref) time.Time, exactQuantity bool, instances ...*composedMetricsInstance) []string {
+	var pending []string
+	for _, instance := range instances {
+		asset := gatewayComposedSurfaceState.Load().declarations.assets.of(instance.ref)
+		for _, sample := range instance.samples {
+			resource := instance.elements[composedMetricsElement{sample.kind, sample.slot}]
+			if status := composedMetricsObservationStatus(cut, asset, resource, sample, since(instance.ref), exactQuantity); status != "" {
+				pending = append(pending, fmt.Sprintf("%s %s: %s", instance.ref.Instance, sample.fact, status))
 			}
 		}
-		return pending
-	})
+	}
+	return pending
 }
 
 // awaitComposedPVObservations uses the acquired cut for both the resource
@@ -585,6 +591,17 @@ func composedMetricsBoiler(serial, flowLimit string) []composedMetricsSample {
 	}
 }
 
+// composedMetricsHeatingConfigInterval spaces the configuration reads, which
+// are the reads that renew a setpoint once it has aged out.
+// composedMetricsHeatingProofLead is how long an asserted value must stay fresh
+// when a scrape starts: it covers the wait for the held exchange, which comes
+// within a state interval, and the scrapes. It stays well inside a freshness
+// window, so the values of both instances are fresh that long at the same time.
+const (
+	composedMetricsHeatingConfigInterval = time.Minute
+	composedMetricsHeatingProofLead      = 2 * composedHeatingReadInterval
+)
+
 func composedMetricsHeating(t *testing.T, controller bool) {
 	part := controllerlessCatalogPart(t, "Boiler")
 	primaryEndpoint := newComposedHeatingEndpoint(t, controller, false, false)
@@ -604,7 +621,7 @@ func composedMetricsHeating(t *testing.T, controller bool) {
 	// The request timeouts outlast the reads made while an exchange is held.
 	configure := func(cfg *ebusgateway.Config) {
 		cfg.SemanticStateInterval = composedHeatingReadInterval
-		cfg.SemanticConfigInterval = time.Hour
+		cfg.SemanticConfigInterval = composedMetricsHeatingConfigInterval
 		cfg.ScanRequestTimeout = composedHeatingHeldTimeout
 		cfg.SemanticRequestTimeout = composedHeatingHeldTimeout
 	}
@@ -679,51 +696,125 @@ func composedMetricsHeating(t *testing.T, controller bool) {
 	}}
 	primaryServed := awaitComposedMetricsHeating(t, ctx, h, asset, controller, composedHeatingFacts(t, controller, "348.15", "293.65"), started, siblingView, siblingResources)
 
-	m := composedMetricsProcess(ctx, h)
+	m := composedMetricsProcess(t.Context(), h)
 	m.bindFrom(t, map[life.Ref]map[composedMetricsElement]string{
 		primary.ref: composedHeatingElements(t, primary.ref, primaryServed),
 		sibling.ref: composedHeatingElements(t, sibling.ref, siblingServed),
 	}, primary, sibling)
 
-	// Each instance has one bus with one exchange on it. With the next exchange
-	// of both held, any traffic would have to come from the scrape.
-	for _, endpoint := range []*composedHeatingEndpoint{primaryEndpoint, siblingEndpoint} {
-		endpoint.holdNext.Store(true)
-	}
-	for _, endpoint := range []*composedHeatingEndpoint{primaryEndpoint, siblingEndpoint} {
-		select {
-		case <-endpoint.entered:
-		case <-ctx.Done():
-			t.Fatalf("no scheduled exchange reached the wire: %v", ctx.Err())
+	// served scrapes once every asserted value of the instances is shown to stay
+	// fresh beyond the scrape, and again until the scrape is complete: a setpoint
+	// or a measurement that aged while the other instance was acquiring is absent
+	// until its next read. At the deadline the caller reports what is missing.
+	served := func(since func(life.Ref) time.Time, scrape func() string, complete func(string) bool, instances ...*composedMetricsInstance) string {
+		t.Helper()
+		bounded, done := context.WithTimeout(t.Context(), composedHeatingAcquisitionBound)
+		defer done()
+		for {
+			provedUntil := awaitComposedMetricsCut(t, bounded, func() time.Time { return time.Now().Add(composedMetricsHeatingProofLead) },
+				func(cut gatewayHostCut) []string { return composedMetricsPending(cut, since, true, instances...) })
+			body := scrape()
+			if late := time.Since(provedUntil); late > 0 {
+				t.Fatalf("the scrape ended %s after the instant its values were proved fresh for", late)
+			}
+			if complete(body) || bounded.Err() != nil {
+				return body
+			}
+			select {
+			case <-bounded.Done():
+			case <-time.After(time.Second):
+			}
 		}
 	}
-	body := m.quiet(t, func() any { return []any{primaryEndpoint.initial.sent(), siblingEndpoint.initial.sent()} }, nil)
-	primaryEndpoint.releaseReply()
-	siblingEndpoint.releaseReply()
+	sinceStart := func(life.Ref) time.Time { return started }
+
+	// The series that a later scrape must keep come from one that holds every
+	// measured fact of the controller.
+	reference := served(sinceStart, func() string { return m.scrape(t) }, func(body string) bool {
+		return !controller || (composedMetricsMeasured(body, primary) && composedMetricsMeasured(body, sibling))
+	}, primary, sibling)
+	primarySeries, siblingSeries := primary.series(reference), sibling.series(reference)
+	complete := func(body string) bool {
+		return slices.Equal(primary.series(body), primarySeries) && slices.Equal(sibling.series(body), siblingSeries)
+	}
+	siblingComplete := func(body string) bool { return slices.Equal(sibling.series(body), siblingSeries) }
+
+	// Each instance has one bus with one exchange on it. With the next exchange
+	// of both held, any traffic would have to come from the scrape.
+	body := served(sinceStart, func() string {
+		for _, endpoint := range []*composedHeatingEndpoint{primaryEndpoint, siblingEndpoint} {
+			endpoint.holdNext.Store(true)
+		}
+		holding, held := context.WithTimeout(t.Context(), composedHeatingHeldTimeout)
+		defer held()
+		for _, endpoint := range []*composedHeatingEndpoint{primaryEndpoint, siblingEndpoint} {
+			select {
+			case <-endpoint.entered:
+			case <-holding.Done():
+				t.Fatalf("no scheduled exchange reached the wire: %v", holding.Err())
+			}
+		}
+		defer primaryEndpoint.releaseReply()
+		defer siblingEndpoint.releaseReply()
+		return m.quiet(t, func() any { return []any{primaryEndpoint.initial.sent(), siblingEndpoint.initial.sent()} }, nil)
+	}, func(string) bool { return true }, primary, sibling)
 	requireComposedMetrics(t, body, "thermal", primary, sibling)
 	if controller {
 		// The measured values are candidates: a state, and no value sample.
 		requireComposedState(t, body, primary, "thermal.measurement.air_temperature", `qualification="candidate"`)
 		requireComposedState(t, body, sibling, "thermal.measurement.air_temperature", `qualification="candidate"`)
 	}
-	primarySeries, siblingSeries := primary.series(body), sibling.series(body)
 
 	process.decide(runtimecontrol.MethodStop)
 	process.waitObservedWithin(drivermanager.ObservedStopped, pf02PhaseTimeout)
-	body = m.quiet(t, func() any { return primaryEndpoint.initial.sent() }, nil)
+	body = served(sinceStart, func() string {
+		return m.quiet(t, func() any { return primaryEndpoint.initial.sent() }, nil)
+	}, siblingComplete, sibling)
 	requireComposedMetrics(t, body, "thermal", sibling)
 	requireComposedSeries(t, body, sibling, siblingSeries)
 
+	// The restart acquires again, under its own bound.
+	restart, endRestart := context.WithTimeout(t.Context(), composedHeatingAcquisitionBound)
+	defer endRestart()
 	restarted := time.Now()
 	process.decide(runtimecontrol.MethodStart)
-	h.waitFamily(t, ctx, controller, 3.25, 23.5)
-	primaryServed = awaitComposedMetricsHeating(t, ctx, h, asset, controller, composedHeatingFacts(t, controller, "343.15", "296.65"), restarted)
+	h.waitFamily(t, restart, controller, 3.25, 23.5)
+	primaryServed = awaitComposedMetricsHeating(t, restart, h, asset, controller, composedHeatingFacts(t, controller, "343.15", "296.65"), restarted)
 	primary.samples = primarySamples("343.15")
 	requireComposedStableElements(t, primary, composedHeatingElements(t, primary.ref, primaryServed))
-	body = m.scrape(t)
+	body = served(func(ref life.Ref) time.Time {
+		if ref == primary.ref {
+			return restarted
+		}
+		return started
+	}, func() string { return m.scrape(t) }, complete, primary, sibling)
 	requireComposedMetrics(t, body, "thermal", primary, sibling)
 	requireComposedSeries(t, body, primary, primarySeries)
 	requireComposedSeries(t, body, sibling, siblingSeries)
+}
+
+// composedMetricsMeasured reports whether the scrape has the series of every
+// measured fact of a controller. These facts are candidates, with no value
+// sample, and each is absent while its last reading is too old.
+func composedMetricsMeasured(body string, instance *composedMetricsInstance) bool {
+	series := instance.series(body)
+	for _, measured := range []struct{ kind, slot, fact string }{
+		{"resource.zone", "02/03/00", "thermal.measurement.air_temperature"},
+		{"resource.zone", "02/03/01", "thermal.measurement.air_temperature"},
+		{"resource.zone", "02/03/00", "thermal.measurement.humidity"},
+		{"resource.zone", "02/03/01", "thermal.measurement.humidity"},
+		{"resource.thermal_system", "02/00/00", "thermal.measurement.system_water_pressure"},
+		{"resource.domestic_hot_water", "02/01/00", "thermal.measurement.dhw_temperature"},
+	} {
+		resource := instance.elements[composedMetricsElement{measured.kind, measured.slot}]
+		if !slices.ContainsFunc(series, func(line string) bool {
+			return strings.Contains(line, fmt.Sprintf("fact=%q,", measured.fact)) &&
+				strings.Contains(line, fmt.Sprintf("resource=%q,", resource))
+		}) {
+			return false
+		}
+	}
+	return true
 }
 
 // composedMetricsStage is one condition of a composed wait. A read returns what
