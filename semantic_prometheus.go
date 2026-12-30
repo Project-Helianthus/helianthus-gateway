@@ -167,7 +167,7 @@ type semanticFactSample struct {
 // semanticFactRow is the samples of one fact as one publication states it.
 // Every row has one conflict sample, and its labels are those that all series
 // of the row share. fact is the canonical fact key, which is the scope of a
-// conflict; it is empty for a fact without a projection item.
+// conflict.
 type semanticFactRow struct {
 	fact      string
 	identity  string
@@ -249,8 +249,8 @@ func (r *semanticFactRow) addAge(rows []semanticFactRow) {
 // it withholds no value of another resource or another fact. It does not withhold
 // the evidence age of a healthy publication either. conflicts has the
 // count of each key, also from a publication that has no label for the fact.
-// A fact without an item keeps the row of each publication, and only a repeated
-// series is withheld.
+// For a fact without an item, publication rows stay separate and repeated
+// series are deduplicated.
 // stated counts the publications of each series of a selected fact. Only the
 // repetitions of an exported series count as withheld: a value or an age that is
 // absent because another publication supplies the fact repeats no series.
@@ -322,15 +322,15 @@ func (s *semanticFactSeries) recordConflicts(snapshot semreg.Snapshot, resources
 	}
 }
 
-// semanticConflictSubject reports whether the subject of the key is admitted. A
-// snapshot without resources states no kind to compare.
+// semanticConflictSubject reports whether the subject of the key is admitted.
+// Storage pack subjects require a graph record, as in the storage projection.
 func semanticConflictSubject(key semreg.FactKey, resources map[semreg.ResourceID]semreg.Resource) bool {
 	subject, ok := semanticGenericSubject(key, resources)
 	if !ok || len(key.Dimensions) != 1 {
 		return false
 	}
 	if resources == nil {
-		return true
+		return key.Dimensions[0].ID != "storage.dimension.pack"
 	}
 	catalog, err := graph.Embedded()
 	if err != nil {
@@ -340,9 +340,11 @@ func semanticConflictSubject(key semreg.FactKey, resources map[semreg.ResourceID
 	return ok && role.Resource && string(role.Kind) == subject.resourceKind
 }
 
-// closeUnselected ends the open row of a fact without a projection item.
-func (s *semanticFactSeries) closeUnselected() {
+// closeUnselected keeps the publication's row separate and retains its
+// canonical key for conflict lookup.
+func (s *semanticFactSeries) closeUnselected(fact string) {
 	if len(s.open.samples) != 0 {
+		s.open.fact = fact
 		s.groups = append(s.groups, []semanticFactRow{s.open})
 	}
 	s.open = semanticFactRow{}
@@ -759,7 +761,7 @@ func renderUncoveredFacts(facts *semanticFactSeries, snapshot semreg.Snapshot, e
 		if renderPublishedFact(facts.sample, row.env, evaluated, resources, owner, now) {
 			overflow++
 		}
-		facts.closeUnselected()
+		facts.closeUnselected(row.canon)
 	}
 	return overflow
 }

@@ -1678,6 +1678,68 @@ func TestSemanticPrometheusConflictNeedsNoLabelOfItsPublication(t *testing.T) {
 	}
 }
 
+func TestSemanticPrometheusConflictWithholdsFactWithoutItem(t *testing.T) {
+	const labels = `dimension="storage.dimension.pack",fact="storage.energy.nominal_capacity",pack="helianthus.pack.storage",resource="resource:pack.synthetic",resource_kind="resource.battery_pack"`
+	const value = `helianthus_semantic_fact_value{` + labels + `,unit="unit.joule"} 42`
+	const conflict = `helianthus_semantic_open_conflicts{` + labels + `} `
+	publication := func(id semreg.SnapshotID) SemanticMetricsDomain {
+		domain := semanticMetricsFixture("storage", true, semreg.FreshnessFresh, semreg.AvailabilityAvailable, semreg.ValidityGood, 0)
+		envelope := &domain.Snapshot.Facts[0]
+		envelope.Key.FactID = "storage.energy.nominal_capacity"
+		envelope.Candidates[0].Key = envelope.Key
+		envelope.Candidates[0].Value.Quantity.Unit = "unit.joule"
+		domain.Snapshot.SnapshotID, domain.Evaluation.SnapshotID = id, id
+		domain.Projection = projection.ProjectionReport{SnapshotID: id}
+		return domain
+	}
+	healthy, conflicted := publication("snapshot:healthy"), publication("snapshot:conflicted")
+	addSemanticSourceCandidate(&conflicted, "source:first", "source:second", "43", 91, semreg.FreshnessFresh)
+	for _, tc := range []struct {
+		name    string
+		domains []SemanticMetricsDomain
+		want    []string
+	}{
+		{"healthy first", []SemanticMetricsDomain{healthy, conflicted}, []string{conflict + "1"}},
+		{"conflicted first", []SemanticMetricsDomain{conflicted, healthy}, []string{conflict + "1"}},
+		{"conflicted withdrawn", []SemanticMetricsDomain{healthy}, []string{value, conflict + "0"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			for _, line := range semanticFactLines(tc.domains) {
+				if strings.HasPrefix(line, "helianthus_semantic_fact_value{") || strings.HasPrefix(line, "helianthus_semantic_open_conflicts{") {
+					got = append(got, line)
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("value and conflict samples:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
+			}
+		})
+	}
+}
+
+func TestSemanticPrometheusDetachedStorageConflictDoesNotAffectHealthyPublisher(t *testing.T) {
+	const labels = `dimension="pack",fact="storage.pack.voltage",pack="helianthus.pack.storage",resource="resource:pack.synthetic",resource_kind="resource.battery_pack"`
+	want := []string{
+		`helianthus_semantic_evidence_age{` + labels + `,unit="seconds"} 1`,
+		`helianthus_semantic_fact_state{availability="available",dimension="pack",fact="storage.pack.voltage",freshness="fresh",pack="helianthus.pack.storage",promotion="promoted",qualification="qualified",quality="good",resource="resource:pack.synthetic",resource_kind="resource.battery_pack"} 1`,
+		`helianthus_semantic_fact_value{` + labels + `,unit="unit.volt"} 42`,
+		`helianthus_semantic_open_conflicts{` + labels + `} 0`,
+		"helianthus_semantic_render_overflow 1",
+	}
+	healthy := semanticMetricsFixture("storage", true, semreg.FreshnessFresh, semreg.AvailabilityAvailable, semreg.ValidityGood, 0)
+	rejected := semanticMetricsFixture("storage", true, semreg.FreshnessFresh, semreg.AvailabilityAvailable, semreg.ValidityGood, 0)
+	rejected.Snapshot.SnapshotID, rejected.Evaluation.SnapshotID, rejected.Projection.SnapshotID = "snapshot:detached", "snapshot:detached", "snapshot:detached"
+	rejected.Snapshot.Resources = nil
+	addSemanticSourceCandidate(&rejected, "source:first", "source:second", "43", 91, semreg.FreshnessFresh)
+	for order, domains := range map[string][]SemanticMetricsDomain{"healthy first": {healthy, rejected}, "detached first": {rejected, healthy}} {
+		t.Run(order, func(t *testing.T) {
+			if got := semanticFactLines(domains); !slices.Equal(got, want) {
+				t.Fatalf("samples:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+		})
+	}
+}
+
 // TestSemanticPrometheusInvalidLossCountsForEachPublication: a loss kind outside
 // the contract counts once for each publication that states it, whether or not
 // that publication supplies the projection series, and only the supplier has
