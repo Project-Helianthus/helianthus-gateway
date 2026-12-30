@@ -303,8 +303,11 @@ conditions:
    context as its identifier, the context is no kind and no slot, and no other
    resource is admitted. Any other context names a resource that the instance does
    not publish, and admits nothing.
-3. If a view of the group names a lens, the resource is in one of the lenses that
-   its views name.
+3. If any lens view of the group names a lens, the resource is in the root walk
+   of at least one of the named lenses at the captured cut. A group with no
+   named lens uses the lens of the admitted row's report. A read of that lens
+   from the row's resource entry uses the same cut. Both forms require the
+   instance, service and capability checks.
 4. The service and exactly one capability of the group are qualified and
    available, and both have one current binding.
 
