@@ -468,6 +468,7 @@ func gatewayResourceFromCut(descriptor contributionv1.AcceptedDescriptor, snapsh
 	if err != nil {
 		return catalogv1.Resource{}, false
 	}
+	evaluation := json.RawMessage(`{}`)
 	return catalogv1.Resource{
 		ID:                          string(entry.ResourceID),
 		Domain:                      descriptor.Manifest.Requires.Packs[0].ID,
@@ -485,7 +486,8 @@ func gatewayResourceFromCut(descriptor contributionv1.AcceptedDescriptor, snapsh
 			SourceEpoch:      string(path.capability.SourceEpochID),
 			DriverGeneration: path.generation,
 			Snapshot:         body,
-			Evaluation:       json.RawMessage(`{}`),
+			EvaluationDigest: portalDigest(evaluation),
+			Evaluation:       evaluation,
 			Selections:       json.RawMessage(`[]`),
 			Projection:       json.RawMessage(`{}`),
 		},
@@ -854,15 +856,15 @@ func (r gatewayPortalRequestSource) Capture(time.Time) (catalogv1.Capture, error
 	return r.source.captureFor(r.ctx)
 }
 
-// captureFor is Capture with the cut read under ctx. A cancelled read and a read
-// whose cut SemReg dropped serve no row, and the next read takes a new cut. Any
-// other failure is an error of the read: a catalog without rows would state that
-// every domain is absent.
+// captureFor is Capture with the cut read under ctx. A cancelled read serves no
+// row. Any other failure, also a cut that SemReg dropped, is an error of the
+// read: a catalog without rows would state that every domain is absent. The next
+// read takes a new cut.
 func (s *gatewayPortalCatalogSource) captureFor(ctx context.Context) (catalogv1.Capture, error) {
 	served, err := s.servedCapture(ctx)
 	if err != nil {
 		log.Printf("portal catalog: served cut not read: %s", err.Error())
-		if ctx.Err() == nil && semreg.ErrorIdentifier(err) != semreg.RevisionConflict {
+		if ctx.Err() == nil {
 			return catalogv1.Capture{}, err
 		}
 		served = catalogv1.Capture{}

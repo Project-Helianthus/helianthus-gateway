@@ -318,6 +318,10 @@ func (c *Composer) Invoke(claim Claims) (any, error) {
 		return nil, ErrStale
 	}
 	catalog, err := c.Catalog()
+	if semreg.ErrorIdentifier(err) == semreg.RevisionConflict {
+		// The source lost its cut during the read, so the claim meets no catalog.
+		return nil, ErrStale
+	}
 	if err != nil {
 		return nil, err
 	}

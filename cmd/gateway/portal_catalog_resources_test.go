@@ -1,13 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -1021,6 +1026,170 @@ func TestPortalCatalogReportsAFailedListing(t *testing.T) {
 	failure = nil
 	if got := portalRowIDs(portalReadServedFixture(t, mux).Resources); !slices.Equal(got, []string{charger.id}) {
 		t.Fatalf("the next read serves %q", got)
+	}
+}
+
+// portalBundleRead gives an answer of the catalog endpoint to the catalog read of
+// the served bundle. It returns the resources that the page accepts, or false if
+// the page refuses the answer.
+func portalBundleRead(t *testing.T, body []byte) ([]string, bool) {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed, so the served bundle cannot run")
+	}
+	const script = `
+const { readFileSync } = require("node:fs");
+const context = require("node:vm").createContext({ HTMLElement: class {}, customElements: { define() {} }, console, TextEncoder,
+  fetch: async () => ({ ok: true, json: async () => JSON.parse(readFileSync(0, "utf8")) }) });
+require("node:vm").runInContext(readFileSync(process.argv[1], "utf8"), context);
+context.readPortalCatalog("/graphql/portal/v1").then(
+  (catalog) => ({ accepted: true, resources: catalog.resources.map((row) => row.resource_id) }),
+  (error) => { if (error.message !== "invalid portal catalog") throw error; return { accepted: false }; },
+).then((read) => console.log(JSON.stringify(read)));
+`
+	command := exec.Command(node, "-e", script, filepath.Join("..", "..", "portal", "static", "assets", "app.js"))
+	var stderr bytes.Buffer
+	command.Stdin, command.Stderr = bytes.NewReader(body), &stderr
+	out, err := command.Output()
+	if err != nil {
+		t.Fatalf("the served bundle did not run: %v\n%s", err, stderr.String())
+	}
+	var read struct {
+		Accepted  bool     `json:"accepted"`
+		Resources []string `json:"resources"`
+	}
+	if err := json.Unmarshal(out, &read); err != nil {
+		t.Fatalf("the served bundle answers %q: %v", out, err)
+	}
+	return read.Resources, read.Accepted
+}
+
+const portalCatalogRequest = `{"operationName":"PortalCatalogV1","variables":{}}`
+
+// A catalog can hold the row of a hosted page and the row of a contribution that
+// is no page. Each source has the digest of its own marshaled evaluation, and the
+// served bundle accepts both rows.
+func TestPortalCatalogOfAPageAndADetachedContributionIsAccepted(t *testing.T) {
+	const hosted, detached = "resource:evse:a", "resource:evse:b"
+	charger := driverEVSEPage(t).Fields[0]
+	contribution := surfacePortalManifest("portal.detached", detached)
+	contribution.Actions = []contributionv1.Action{}
+	page := driverEVSEPage(t)
+	for i := range page.Groups {
+		page.Groups[i].ResourceContext = hosted
+	}
+	_, source, mux := portalScriptedCatalog(t, portalScriptedPage{id: "north", manifest: page, components: &portalComponents{parts: []portalComponent{
+		{id: hosted, kind: "resource.evse", field: charger, dimension: "evse.dimension.evse", reading: "16"},
+		{id: detached, kind: "resource.evse", field: contribution.Fields[0], dimension: "evse.dimension.evse", reading: "13"},
+	}}})
+	if err := source.PortalCatalogContributions().PublishGeneration(contributionv1.DriverGeneration{DriverID: contribution.Contributor.DriverID, Generation: 1}, []contributionv1.Manifest{contribution}); err != nil {
+		t.Fatal(err)
+	}
+	body := portalMuxPost(t, mux, "/graphql/portal/v1", portalCatalogRequest)
+	rows, want := portalDecodeCatalog(t, body).Resources, []string{detached, hosted}
+	if got := portalRowIDs(rows); !slices.Equal(got, want) {
+		t.Fatalf("rows = %q, want %q", got, want)
+	}
+	if rows[0].ContributionDriverID != contribution.Contributor.DriverID || rows[1].ContributionDriverID != "north" {
+		t.Fatalf("the rows are of %q and %q", rows[0].ContributionDriverID, rows[1].ContributionDriverID)
+	}
+	if rows[0].Source.Revision != rows[1].Source.Revision {
+		t.Errorf("the rows are of the cuts %s and %s", rows[0].Source.Revision, rows[1].Source.Revision)
+	}
+	for _, row := range rows {
+		sum := sha256.Sum256(row.Source.Evaluation)
+		if row.Source.EvaluationDigest != hex.EncodeToString(sum[:]) {
+			t.Errorf("%s has the digest %q of the evaluation %s", row.ID, row.Source.EvaluationDigest, row.Source.Evaluation)
+		}
+	}
+	if got, accepted := portalBundleRead(t, body); !accepted || !slices.Equal(got, want) {
+		t.Fatalf("the served bundle accepts the catalog: %t, with the rows %q, want %q", accepted, got, want)
+	}
+}
+
+// A request whose cut SemReg drops gets an error and no catalog, whether the
+// listing or a lens is read next. It does not state that every domain is absent.
+// The next request serves the rows of the newest cut. An action that loses its cut
+// in the same way is stale.
+func TestPortalCatalogReportsALostCut(t *testing.T) {
+	claim, err := json.Marshal(map[string]any{"operationName": "PortalActionInvokeV1", "variables": map[string]any{
+		"claim": catalogv1.Claims{ActionID: "publish", IdempotencyKey: "lost-cut", Deadline: time.Now().Add(time.Hour)},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, lost := range []string{"listing", "lens"} {
+		t.Run(lost, func(t *testing.T) {
+			f := newPortalCutFixture(t)
+			lose := func() (ran *bool) {
+				supersede := func() {
+					for range graph.MaxRetainedCuts {
+						f.publish()
+					}
+				}
+				if lost == "listing" {
+					return f.afterCapture(supersede)
+				}
+				ran = new(bool)
+				graphTree := f.bindings.hostTree()
+				f.source.bindServedCut(func(ctx context.Context) (catalogv1.Capture, error) {
+					return readGatewayPortalInput(ctx, portalLensHook{graphTree.SemanticInput(driver.Filter{}), func(graph.EntryKind) {
+						if !*ran {
+							*ran = true
+							supersede()
+						}
+					}}, graphTree.ListResources, f.source.contributions, time.Now, portalAttribution{})
+				})
+				return ran
+			}
+			ran := lose()
+			body := portalMuxPost(t, f.mux, "/graphql/portal/v1", portalCatalogRequest)
+			var answer struct {
+				Data   json.RawMessage `json:"data"`
+				Errors []struct {
+					Message string `json:"message"`
+				} `json:"errors"`
+			}
+			if err := json.Unmarshal(body, &answer); err != nil {
+				t.Fatal(err)
+			}
+			if !*ran || answer.Data != nil || len(answer.Errors) != 1 || !strings.Contains(answer.Errors[0].Message, string(semreg.RevisionConflict)) {
+				t.Fatalf("ran=%t, the read of a lost cut serves %.400s", *ran, body)
+			}
+			next := portalMuxPost(t, f.mux, "/graphql/portal/v1", portalCatalogRequest)
+			f.requireBoth(portalDecodeCatalog(t, next).Resources, f.newest())
+
+			ran = lose()
+			if got, want := string(portalMuxPost(t, f.mux, "/graphql/portal/v1", string(claim))), `{"errors":[{"message":"`+catalogv1.ErrStale.Error()+`"}]}`+"\n"; !*ran || got != want {
+				t.Fatalf("ran=%t, the action on a lost cut answers %s, want %s", *ran, got, want)
+			}
+
+			if rows, accepted := portalBundleRead(t, body); accepted {
+				t.Fatalf("the served bundle accepts the failed read with the rows %q", rows)
+			}
+			if rows, accepted := portalBundleRead(t, next); !accepted || !slices.Equal(rows, []string{portalFirstInverter, portalSecondInverter}) {
+				t.Fatalf("the served bundle accepts the next read: %t, with the rows %q", accepted, rows)
+			}
+		})
+	}
+}
+
+// A host without a page has a valid catalog that states every domain as absent.
+func TestPortalCatalogOfAHostWithoutPagesIsEmpty(t *testing.T) {
+	_, _, mux := portalScriptedCatalog(t)
+	body := portalMuxPost(t, mux, "/graphql/portal/v1", portalCatalogRequest)
+	catalog := portalDecodeCatalog(t, body)
+	if len(catalog.Resources) != 0 || len(catalog.Domains) != len(registryPacks()) {
+		t.Fatalf("%d rows and %d domains", len(catalog.Resources), len(catalog.Domains))
+	}
+	for _, domain := range catalog.Domains {
+		if domain.SourceState != "ABSENT" {
+			t.Errorf("domain %s is %s", domain.Pack.ID, domain.SourceState)
+		}
+	}
+	if rows, accepted := portalBundleRead(t, body); !accepted || len(rows) != 0 {
+		t.Fatalf("the served bundle accepts the empty catalog: %t, with the rows %q", accepted, rows)
 	}
 }
 

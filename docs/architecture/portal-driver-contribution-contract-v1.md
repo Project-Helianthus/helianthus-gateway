@@ -370,10 +370,11 @@ catalog only reads the host: a page that is published or withdrawn changes no
 publication and no output that reads the host, such as the Matter bridge.
 
 All rows are read from one retained cut. If SemReg drops that cut before the last
-lens read of the rows, the read serves no row, and the next read takes a new cut.
-If the host cut or its resource listing cannot be read for another reason, the
-catalog request gives an error and no catalog, so such a failure does not look
-like a domain that is `ABSENT`. A cancelled read serves no row.
+lens read of the rows, or the host cut or its resource listing cannot be read for
+another reason, the catalog request gives an error and no catalog, so such a
+failure does not look like a domain that is `ABSENT`. The read is not repeated,
+and the next request takes a new cut. An action whose catalog read loses its cut
+is stale. A cancelled read serves no row.
 
 A service and its capability can outlast a reading that the driver takes back. The
 row then stays without that value.
