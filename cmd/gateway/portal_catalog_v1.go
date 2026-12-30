@@ -287,14 +287,12 @@ func (i *gatewayPortalSemanticIndex) treeMembers(graphTree *tree.Tree) map[gatew
 	return members
 }
 
-const portalInverterLens = "lens.equipment_composition"
-
 type gatewayPortalCatalogSource struct {
 	contributions *gatewayPortalCatalogContributions
 	// drivers resolves the driver of a binding's source. Without it a
 	// resource is kept only while its asset holds one current source.
 	drivers gatewayPortalSourceDrivers
-	// served reads catalog rows from the host cut, keyed by resource id.
+	// served reads the catalog rows from one host cut, keyed by resource id.
 	servedMu sync.Mutex
 	served   func(context.Context) (catalogv1.Capture, error)
 	// dropped is the last logged set of dropped-resource diagnostics, so an
@@ -315,7 +313,8 @@ func (s *gatewayPortalCatalogSource) PortalCatalogContributions() *gatewayPortal
 	return s.contributions
 }
 
-// bindServedCut installs the host cut reader. Nil removes it.
+// bindServedCut installs the host cut reader. Without one the rows are read from
+// the host tree of the contributions.
 func (s *gatewayPortalCatalogSource) bindServedCut(read func(context.Context) (catalogv1.Capture, error)) {
 	if s == nil {
 		return
@@ -333,84 +332,19 @@ func (s *gatewayPortalCatalogSource) servedCapture(ctx context.Context) (catalog
 	read := s.served
 	s.servedMu.Unlock()
 	if read == nil {
-		return catalogv1.Capture{}, nil
+		now := s.now
+		if now == nil {
+			now = time.Now
+		}
+		return s.hostCapture(ctx, now)
 	}
 	return read(ctx)
 }
 
-// gatewayServedPortalCapture reads the resource identities, the values and the
-// lens members of the rows from one retained cut. A publication that follows
-// the capture is served by the next read. When SemReg no longer retains the
-// cut, there are no rows.
+// gatewayServedPortalCapture is the cut reader that the composed gateway binds.
+// The composition does not supply a resolver of contributor drivers.
 func gatewayServedPortalCapture(ctx context.Context, graphTree *tree.Tree, contributions *gatewayPortalCatalogContributions, now func() time.Time) (catalogv1.Capture, error) {
-	if graphTree == nil || contributions == nil {
-		return catalogv1.Capture{}, nil
-	}
-	input := graphTree.SemanticInput(driver.Filter{})
-	cut, err := input.Capture(ctx, driver.Filter{})
-	if err != nil {
-		return catalogv1.Capture{}, err
-	}
-	at := now()
-	entries, err := gatewayListCapturedPortalCut(ctx, graphTree.ListResources, cut.Ref.CutID)
-	if err != nil {
-		return catalogv1.Capture{}, err
-	}
-	accepted := contributions.snapshot().Accepted
-	members := gatewayPortalLensMembers(ctx, input, cut.Ref, accepted, contributions.index.catalog.Lenses())
-	if err := ctx.Err(); err != nil {
-		return catalogv1.Capture{}, err
-	}
-	out := catalogv1.Capture{LensMembers: members}
-	snapshots := make(map[semreg.AssetID]semreg.Snapshot, len(cut.Snapshots))
-	for _, snapshot := range cut.Snapshots {
-		snapshots[snapshot.AssetID] = snapshot
-	}
-	panels := map[contributionv1.DescriptorKey]driverPageInstance{}
-	for _, panel := range contributions.driverPanels() {
-		if isMultiInverterPanel(panel.descriptor) {
-			panels[contributionv1.DescriptorKey{
-				DriverID: panel.descriptor.Contributor.DriverID, ManifestID: panel.descriptor.ManifestID, ManifestVersion: panel.descriptor.ManifestVersion,
-			}] = panel.instance
-		}
-	}
-	assets := contributions.index.instanceAssets()
-	envelopes := make(map[semreg.AssetID]catalogv1.Source)
-	for _, entry := range entries {
-		descriptor, resourceContext, ok := gatewayDescriptorForResource(accepted, entry, panels, assets)
-		if !ok || !gatewayPortalResourceInLens(descriptor.Manifest, entry.ResourceID, entry.AssetID, members) {
-			continue
-		}
-		instance, multiInverter := panels[descriptor.Key]
-		snapshot := snapshots[entry.AssetID]
-		row, ok := gatewayResourceFromCut(descriptor, resourceContext, snapshot, entry, cut.Ref.CutID, instance.epoch)
-		if !ok {
-			continue
-		}
-		if multiInverter {
-			// Inverters on the same asset have individual bindings to the
-			// complete semantic envelope of the same cut.
-			source, captured := envelopes[entry.AssetID]
-			if !captured {
-				current, err := hostSemanticCurrentAt(snapshot, descriptor.Manifest.Requires.Packs[0], at)
-				if err != nil {
-					log.Printf("portal catalog: asset %q not evaluated: %s", entry.AssetID, err)
-				} else {
-					source = portalSourceEnvelope(current.Snapshot, current.Evaluation, current.Selections, current.Projection)
-				}
-				envelopes[entry.AssetID] = source
-			}
-			if source.SnapshotID == "" {
-				continue
-			}
-			source.BindingID = row.Source.BindingID
-			source.SourceEpoch = row.Source.SourceEpoch
-			source.DriverGeneration = row.Source.DriverGeneration
-			row.Source = source
-		}
-		out.Resources = append(out.Resources, row)
-	}
-	return out, nil
+	return readGatewayPortalCut(ctx, graphTree, contributions, now, portalAttribution{})
 }
 
 func gatewayPortalLensMembers(ctx context.Context, input driver.SemanticInput, cut graph.CutRef, accepted []contributionv1.AcceptedDescriptor, lenses []graph.Lens) map[string][]catalogv1.LensMember {
@@ -466,26 +400,20 @@ func gatewayPortalResourceInLens(manifest contributionv1.Manifest, resource semr
 	return !named
 }
 
-func gatewayDescriptorForResource(accepted []contributionv1.AcceptedDescriptor, entry graph.ResourceEntry, panels map[contributionv1.DescriptorKey]driverPageInstance, assets instanceAssets) (contributionv1.AcceptedDescriptor, string, bool) {
+// gatewayDescriptorForResource finds the descriptor that names the resource and
+// is not a page in paged. Those pages bind their resources by their instance.
+func gatewayDescriptorForResource(accepted []contributionv1.AcceptedDescriptor, entry graph.ResourceEntry, paged map[contributionv1.DescriptorKey]bool) (contributionv1.AcceptedDescriptor, bool) {
 	for _, descriptor := range accepted {
-		if isMultiInverterPanel(descriptor.Manifest) {
-			if instance, ok := panels[descriptor.Key]; ok && entry.Kind == "resource.inverter" && entry.AssetID == assets.of(instance.ref) {
-				return descriptor, portalResourceContext(descriptor.Manifest), true
-			}
+		if paged[descriptor.Key] {
 			continue
 		}
 		for _, group := range descriptor.Manifest.Groups {
 			if group.ResourceContext == string(entry.ResourceID) {
-				return descriptor, group.ResourceContext, true
+				return descriptor, true
 			}
 		}
 	}
-	return contributionv1.AcceptedDescriptor{}, "", false
-}
-
-func isMultiInverterPanel(manifest contributionv1.Manifest) bool {
-	return manifest.ManifestID == "portal.pv" &&
-		len(manifest.Views) == 1 && manifest.Views[0].Lens == portalInverterLens
+	return contributionv1.AcceptedDescriptor{}, false
 }
 
 // gatewayResourceRefs selects the service and capability of the group whose
@@ -511,20 +439,21 @@ func gatewayResourceRefs(manifest contributionv1.Manifest, resourceID string) (c
 	return contributionv1.DefinitionRef{}, contributionv1.DefinitionRef{}, false
 }
 
-func gatewayResourceFromCut(descriptor contributionv1.AcceptedDescriptor, resourceContext string, snapshot semreg.Snapshot, entry graph.ResourceEntry, cut semreg.Digest, epoch semreg.SourceEpochID) (catalogv1.Resource, bool) {
+func gatewayResourceFromCut(ctx context.Context, cut *gatewayPortalCut, descriptor contributionv1.AcceptedDescriptor, entry graph.ResourceEntry) (catalogv1.Resource, bool) {
 	if len(descriptor.Manifest.Requires.Packs) != 1 {
 		return catalogv1.Resource{}, false
 	}
-	service, capability, ok := gatewayResourceRefs(descriptor.Manifest, resourceContext)
+	service, capability, ok := gatewayResourceRefs(descriptor.Manifest, string(entry.ResourceID))
 	if !ok {
 		return catalogv1.Resource{}, false
 	}
 	// A snapshot can carry instances of the same service on other resources.
 	// Restrict the existing binding and capability resolution to this resource.
+	snapshot := cut.snapshots[entry.AssetID]
 	scoped := snapshot
 	scoped.Services = nil
 	for _, candidate := range snapshot.Services {
-		if candidate.Resource != nil && *candidate.Resource == entry.ResourceID && (epoch == "" || candidate.SourceEpochID == epoch) {
+		if candidate.Resource != nil && *candidate.Resource == entry.ResourceID {
 			scoped.Services = append(scoped.Services, candidate)
 		}
 	}
@@ -533,35 +462,34 @@ func gatewayResourceFromCut(descriptor contributionv1.AcceptedDescriptor, resour
 		return catalogv1.Resource{}, false
 	}
 	path := paths[0]
-	if path.service.Qualification != semreg.QualificationQualified || path.service.Availability != semreg.AvailabilityAvailable ||
-		path.capability.Qualification != semreg.QualificationQualified || path.capability.Availability != semreg.AvailabilityAvailable {
+	if !path.usable() {
 		return catalogv1.Resource{}, false
 	}
-	body, err := json.Marshal(entry)
-	if err != nil {
+	evaluated := cut.evaluate(snapshot)
+	if evaluated.err != nil {
+		return catalogv1.Resource{}, false
+	}
+	named := make(map[semreg.ResourceID]bool, len(descriptor.Manifest.Groups))
+	for _, group := range descriptor.Manifest.Groups {
+		named[semreg.ResourceID(group.ResourceContext)] = true
+	}
+	pack := descriptor.Manifest.Requires.Packs[0]
+	source, reason := cut.rowSource(ctx, pack, entry, named, snapshot, evaluated.view, catalogv1.Source{
+		BindingID: string(path.capability.BindingID), SourceEpoch: string(path.capability.SourceEpochID), DriverGeneration: path.generation,
+	})
+	if reason != "" {
 		return catalogv1.Resource{}, false
 	}
 	return catalogv1.Resource{
 		ID:                          string(entry.ResourceID),
-		Domain:                      descriptor.Manifest.Requires.Packs[0].ID,
+		Domain:                      pack.ID,
 		ServiceID:                   service.ID,
 		CapabilityID:                capability.ID,
 		ContributionDriverID:        descriptor.Key.DriverID,
 		ContributionManifestID:      descriptor.Key.ManifestID,
 		ContributionManifestVersion: descriptor.Key.ManifestVersion,
 		State:                       "CURRENT",
-		Source: catalogv1.Source{
-			AssetID:          string(snapshot.AssetID),
-			SnapshotID:       string(snapshot.SnapshotID),
-			Revision:         string(cut),
-			BindingID:        string(path.capability.BindingID),
-			SourceEpoch:      string(path.capability.SourceEpochID),
-			DriverGeneration: path.generation,
-			Snapshot:         body,
-			Evaluation:       json.RawMessage(`{}`),
-			Selections:       json.RawMessage(`[]`),
-			Projection:       json.RawMessage(`{}`),
-		},
+		Source:                      source,
 	}, true
 }
 
@@ -927,22 +855,25 @@ func (r gatewayPortalRequestSource) Capture(time.Time) (catalogv1.Capture, error
 	return r.source.captureFor(r.ctx)
 }
 
-// captureFor is Capture with the served cut read under ctx.
+// captureFor is Capture with the cut read under ctx. A cancelled read serves no
+// row. Any other failure, also a cut that SemReg dropped, is an error of the
+// read: a catalog without rows would state that every domain is absent. The next
+// read takes a new cut.
 func (s *gatewayPortalCatalogSource) captureFor(ctx context.Context) (catalogv1.Capture, error) {
-	now := time.Now
-	if s != nil && s.now != nil {
-		now = s.now
+	served, err := s.servedCapture(ctx)
+	if err != nil {
+		log.Printf("portal catalog: served cut not read: %s", err.Error())
+		if ctx.Err() == nil {
+			return catalogv1.Capture{}, err
+		}
+		served = catalogv1.Capture{}
+	} else {
+		s.logDropped(served.Omissions)
 	}
-	resources, fields, diagnostics, err := s.CaptureDiagnostics(now)
-	s.logDropped(diagnostics)
 	// These packs are the domains this source serves. The composer does not
 	// invent them, and a capture may add another admitted domain beside them.
-	domains := registryPacks()
-	served, servedErr := s.servedCapture(ctx)
-	if servedErr != nil {
-		log.Printf("portal catalog: served cut not read: %s", servedErr.Error())
-	}
-	return catalogv1.Capture{Domains: domains, Resources: append(resources, served.Resources...), Fields: fields, LensMembers: served.LensMembers}, err
+	served.Domains = registryPacks()
+	return served, nil
 }
 
 // logDropped reports every dropped resource with its reason whenever the set
@@ -967,49 +898,20 @@ func (s *gatewayPortalCatalogSource) logDropped(diagnostics []gatewayPortalCatal
 	}
 }
 
-// CaptureDiagnostics is Capture plus one diagnostic for every resource the
-// capture could not keep, so a dropped resource always carries its reason. now
-// gives the instant of each row and is read after the cut of that row.
+// CaptureDiagnostics reads the rows of the bound host tree with one diagnostic
+// for every resource the capture could not keep, so a dropped resource always
+// carries its reason. now gives the instant of the rows and is read after their
+// cut.
 func (s *gatewayPortalCatalogSource) CaptureDiagnostics(now func() time.Time) ([]catalogv1.Resource, []catalogv1.Field, []gatewayPortalCatalogDiagnostic, error) {
-	out := portalCapture{resources: []catalogv1.Resource{}, fields: []catalogv1.Field{}, diagnostics: []gatewayPortalCatalogDiagnostic{}}
-	if s == nil {
-		return out.resources, out.fields, out.diagnostics, nil
+	captured, err := s.hostCapture(context.Background(), now)
+	return captured.Resources, captured.Fields, captured.Omissions, err
+}
+
+func (s *gatewayPortalCatalogSource) hostCapture(ctx context.Context, now func() time.Time) (catalogv1.Capture, error) {
+	if s == nil || s.contributions == nil {
+		return catalogv1.Capture{}, nil
 	}
-	if s.contributions == nil || s.contributions.index == nil {
-		return out.resources, out.fields, out.diagnostics, nil
-	}
-	graphTree := s.contributions.index.hostTree()
-	if graphTree == nil {
-		return out.resources, out.fields, out.diagnostics, nil
-	}
-	attribution := s.attribution()
-	// A panel is the page of one instance, so its row comes from the asset of
-	// that instance and from no other publisher of the pack.
-	var rows []portalPanelRow
-	for _, panel := range s.contributions.driverPanels() {
-		descriptor := panel.descriptor
-		if isMultiInverterPanel(descriptor) {
-			continue
-		}
-		currents, err := hostSemanticCurrents(context.Background(), graphTree, descriptor.Requires.Packs[0], now,
-			s.contributions.index.instanceAssets().of(panel.instance.ref))
-		var failed *hostAssetFailure
-		if errors.As(err, &failed) {
-			out.drop(descriptor, failed.asset, portalDropEvaluationFailed)
-		} else if err != nil {
-			return out.resources, out.fields, out.diagnostics, err
-		}
-		for _, current := range currents {
-			resource, reason := portalSnapshotResource(attribution.publishedIn(panel.instance.epoch), descriptor, current.Snapshot, current.Evaluation, current.Selections, current.Projection)
-			if reason != "" {
-				out.drop(descriptor, current.Snapshot.AssetID, reason)
-				continue
-			}
-			rows = append(rows, portalPanelRow{panel: panel, resource: resource})
-		}
-	}
-	out.addPanelRows(rows)
-	return out.resources, out.fields, out.diagnostics, nil
+	return readGatewayPortalCut(ctx, s.contributions.index.hostTree(), s.contributions, now, s.attribution())
 }
 
 // attribution captures what a capture needs to name a binding's driver: the
@@ -1033,14 +935,7 @@ var _ gatewayPortalSourceDrivers = (*semhub.Hub)(nil)
 
 // gatewayPortalCatalogDiagnostic names a resource the catalog source did not
 // keep and why. DriverID and ManifestID name the descriptor that asked for it.
-type gatewayPortalCatalogDiagnostic struct {
-	Domain     string `json:"domain"`
-	AssetID    string `json:"asset_id"`
-	ResourceID string `json:"resource_id"`
-	DriverID   string `json:"driver_id"`
-	ManifestID string `json:"manifest_id"`
-	Reason     string `json:"reason"`
-}
+type gatewayPortalCatalogDiagnostic = catalogv1.Omission
 
 // Reasons a resource is not kept.
 const (
@@ -1063,8 +958,14 @@ const (
 	portalDropSourceIncomplete = "source_record_incomplete"
 	// The publication cannot be evaluated at the instant of the read.
 	portalDropEvaluationFailed = "evaluation_failed"
-	// An earlier instance has the row of this resource context. The catalog
-	// holds one resource of an id.
+	// The service or the capability is not qualified and available at the cut.
+	portalDropCapabilityUnavailable = "capability_unavailable"
+	// The resource is not in the lens that its page names.
+	portalDropOutsideLens = "outside_lens"
+	// The cut leaves the asset out, because another one has the same resource.
+	portalDropAssetExcluded = "asset_excluded"
+	// Another page has the row of this resource. The catalog holds one resource
+	// of an id.
 	portalDropResourceHeld = "resource_context_held"
 )
 
@@ -1100,22 +1001,13 @@ type portalCapture struct {
 	diagnostics []gatewayPortalCatalogDiagnostic
 }
 
-func (c *portalCapture) add(attribution portalAttribution, descriptor contributionv1.Manifest, snapshot semreg.Snapshot, evaluation any, selections any, projection any) {
-	resource, reason := portalSnapshotResource(attribution, descriptor, snapshot, evaluation, selections, projection)
-	if reason != "" {
-		c.drop(descriptor, snapshot.AssetID, reason)
-		return
-	}
-	c.resources = append(c.resources, resource)
-}
-
 // portalPanelRow is the row one driver page can show.
 type portalPanelRow struct {
 	panel    driverPanel
 	resource catalogv1.Resource
 }
 
-// addPanelRows keeps one row of each resource context: that of the instance
+// addPanelRows keeps one row of each graph resource: that of the instance
 // configured first among those that have one, or of its unlabelled instance
 // where that one has a row too. rows are in configured order.
 func (c *portalCapture) addPanelRows(rows []portalPanelRow) {
@@ -1131,23 +1023,16 @@ func (c *portalCapture) addPanelRows(rows []portalPanelRow) {
 			c.resources = append(c.resources, row.resource)
 			continue
 		}
-		c.drop(row.panel.descriptor, semreg.AssetID(row.resource.Source.AssetID), portalDropResourceHeld)
+		c.drop(row.panel.descriptor, semreg.AssetID(row.resource.Source.AssetID), row.resource.ID, portalDropResourceHeld)
 	}
 }
 
-func (c *portalCapture) drop(descriptor contributionv1.Manifest, asset semreg.AssetID, reason string) {
-	diagnostic := gatewayPortalCatalogDiagnostic{AssetID: string(asset), ResourceID: portalResourceContext(descriptor), DriverID: descriptor.Contributor.DriverID, ManifestID: descriptor.ManifestID, Reason: reason}
+func (c *portalCapture) drop(descriptor contributionv1.Manifest, asset semreg.AssetID, resource, reason string) {
+	diagnostic := gatewayPortalCatalogDiagnostic{AssetID: string(asset), ResourceID: resource, DriverID: descriptor.Contributor.DriverID, ManifestID: descriptor.ManifestID, Reason: reason}
 	if len(descriptor.Requires.Packs) == 1 {
 		diagnostic.Domain = descriptor.Requires.Packs[0].ID
 	}
 	c.diagnostics = append(c.diagnostics, diagnostic)
-}
-
-// portalSnapshotCapture captures one asset snapshot for one descriptor.
-func portalSnapshotCapture(attribution portalAttribution, descriptor contributionv1.Manifest, snapshot semreg.Snapshot, evaluation any, selections any, projection any) ([]catalogv1.Resource, []catalogv1.Field, []gatewayPortalCatalogDiagnostic) {
-	out := portalCapture{resources: []catalogv1.Resource{}, fields: []catalogv1.Field{}, diagnostics: []gatewayPortalCatalogDiagnostic{}}
-	out.add(attribution, descriptor, snapshot, evaluation, selections, projection)
-	return out.resources, out.fields, out.diagnostics
 }
 
 func rawPortal(v any) (json.RawMessage, string) {
@@ -1165,44 +1050,25 @@ func portalDigest(v any) string {
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
 }
-func appendPortalSnapshot(resources []catalogv1.Resource, fields []catalogv1.Field, descriptor contributionv1.Manifest, snapshot semreg.Snapshot, evaluation any, selections any, projection any) ([]catalogv1.Resource, []catalogv1.Field) {
-	r, f, _ := portalSnapshotCapture(portalAttribution{}, descriptor, snapshot, evaluation, selections, projection)
-	return append(resources, r...), append(fields, f...)
-}
 
+// portalResourceContext is the context of the first field of a page, or of its
+// first action if it has no field.
 func portalResourceContext(descriptor contributionv1.Manifest) string {
-	if len(descriptor.Fields) == 0 {
+	var first string
+	switch {
+	case len(descriptor.Fields) != 0:
+		first = descriptor.Fields[0].Group
+	case len(descriptor.Actions) != 0:
+		first = descriptor.Actions[0].Group
+	default:
 		return ""
 	}
 	for _, group := range descriptor.Groups {
-		if group.ID == descriptor.Fields[0].Group {
+		if group.ID == first {
 			return group.ResourceContext
 		}
 	}
 	return ""
-}
-
-func portalSnapshotResource(attribution portalAttribution, descriptor contributionv1.Manifest, snapshot semreg.Snapshot, evaluation any, selections any, projection any) (catalogv1.Resource, string) {
-	resourceID := portalResourceContext(descriptor)
-	if len(descriptor.Requires.Packs) != 1 || resourceID == "" {
-		return catalogv1.Resource{}, portalDropDescriptorUnusable
-	}
-	paths, reason := portalSnapshotPaths(snapshot, descriptor.Fields[0].ServiceRef, descriptor.Fields[0].CapabilityRef)
-	if reason != "" {
-		return catalogv1.Resource{}, reason
-	}
-	path, contributor, reason := attribution.choose(descriptor, resourceID, snapshot, paths)
-	if reason != "" {
-		return catalogv1.Resource{}, reason
-	}
-	source := portalSourceEnvelope(snapshot, evaluation, selections, projection)
-	if source.SnapshotID == "" {
-		return catalogv1.Resource{}, portalDropSourceIncomplete
-	}
-	source.BindingID = string(path.capability.BindingID)
-	source.SourceEpoch = string(path.capability.SourceEpochID)
-	source.DriverGeneration = path.generation
-	return catalogv1.Resource{ID: resourceID, Domain: descriptor.Requires.Packs[0].ID, ServiceID: string(path.service.Definition.ID), CapabilityID: string(path.capability.Definition.ID), State: "CURRENT", Source: source, ContributionDriverID: contributor.driver, ContributionManifestID: contributor.manifest, ContributionManifestVersion: contributor.version}, ""
 }
 
 func portalSourceEnvelope(snapshot semreg.Snapshot, evaluation any, selections any, projection any) catalogv1.Source {

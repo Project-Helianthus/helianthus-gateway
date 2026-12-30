@@ -907,11 +907,23 @@ func TestPortalKeepsTheRecordedCatalog(t *testing.T) {
 		// The catalog orders its rows by contributor, and a contributor is now
 		// an instance.
 		for _, list := range [][]catalogv1.Resource{before, served} {
-			slices.SortFunc(list, func(a, b catalogv1.Resource) int { return cmp.Compare(a.ID, b.ID) })
+			slices.SortFunc(list, func(a, b catalogv1.Resource) int { return cmp.Compare(a.Domain, b.Domain) })
 		}
 		for i, old := range before {
 			row, was := served[i], current(old.Source)
 			compareRecordedCurrent(t, name+" "+row.ID, was, current(row.Source), map[string]int{"inverter": 54, "evse": 11}[old.ID], was.accepted())
+			// The recording names the resource context of the page. The row has the
+			// identity that the graph gives the device.
+			var snapshot semreg.Snapshot
+			if err := json.Unmarshal(row.Source.Snapshot, &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(snapshot.Resources, func(resource semreg.Resource) bool {
+				return string(resource.ResourceID) == row.ID && string(resource.Kind) == "resource."+old.ID
+			}) {
+				t.Errorf("%s: row %s names no %s", name, row.ID, old.ID)
+			}
+			old.ID, row.Groups = row.ID, nil
 			row.Source, old.Source = catalogv1.Source{}, catalogv1.Source{}
 			if !reflect.DeepEqual(row, old) {
 				t.Errorf("%s: row = %+v; recorded %+v", name, row, old)
