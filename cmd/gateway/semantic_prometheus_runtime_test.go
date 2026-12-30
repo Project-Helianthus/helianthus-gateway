@@ -375,12 +375,14 @@ func TestScrapeStatesASharedFactFromOnePublication(t *testing.T) {
 // Two publications state the operating state of one inverter, and one of them has
 // an open conflict. The target names the generating state alone, so the fact of
 // the conflicted one is selected only when a candidate states it. In both cases
-// the domains of the host cut render the conflict, in either order, and the
-// healthy publication has its own series again after the withdrawal.
+// the domains of the host cut render the conflict, in either order. The healthy
+// publication keeps its state and evidence age, and after the withdrawal its
+// conflict count is 0 again.
 //
 // Production mutations caught: the conflict lost with a standby candidate that is
 // presented; the conflict lost with the withheld item. Each leaves the 0 of the
-// healthy publication on the scrape.
+// healthy publication on the scrape. A third is the age of the healthy publication
+// dropped because the conflicted one has none.
 func TestHostCutStatesTheConflictOfAnUnnamedOperatingState(t *testing.T) {
 	const fact, resource = semreg.DefinitionID("pv.status.operating"), "resource:inverter.shared"
 	now := time.Unix(101, 0)
@@ -422,8 +424,8 @@ func TestHostCutStatesTheConflictOfAnUnnamedOperatingState(t *testing.T) {
 			published []metricPublication
 			want      []string
 		}{
-			{"healthy first", []metricPublication{healthy, conflicted}, []string{state, conflict, "helianthus_semantic_render_overflow 1"}},
-			{"conflicted first", []metricPublication{conflicted, healthy}, []string{state, conflict, "helianthus_semantic_render_overflow 1"}},
+			{"healthy first", []metricPublication{healthy, conflicted}, []string{alone[0], state, conflict, "helianthus_semantic_render_overflow 1"}},
+			{"conflicted first", []metricPublication{conflicted, healthy}, []string{alone[0], state, conflict, "helianthus_semantic_render_overflow 1"}},
 			{"conflicted withdrawn", []metricPublication{healthy}, alone},
 			{"healthy withdrawn", []metricPublication{conflicted}, []string{conflict}},
 		} {

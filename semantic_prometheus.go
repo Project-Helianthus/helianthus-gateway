@@ -215,6 +215,26 @@ func (r *semanticFactRow) addSeries(other semanticFactRow) {
 	}
 }
 
+// addAge adds the evidence age of the best row without a conflict to a conflicted
+// row that has none. No value stands beside an open conflict, so the age cannot be
+// read as that of another value. rows are in rank order: when the first has a
+// conflict and no age, no conflicted row has one. Only the best healthy row counts,
+// so a conflict never adds an age that the fact does not have without it.
+func (r *semanticFactRow) addAge(rows []semanticFactRow) {
+	if r.conflicts == 0 || r.aged {
+		return
+	}
+	healthy := slices.IndexFunc(rows, func(row semanticFactRow) bool { return row.conflicts == 0 })
+	if healthy < 0 {
+		return
+	}
+	for _, sample := range rows[healthy].samples {
+		if sample.name == "helianthus_semantic_evidence_age" {
+			r.samples = append(r.samples, sample)
+		}
+	}
+}
+
 // semanticFactSeries holds the rows of all facts, grouped by their labels, in
 // order. Two publications can state the same fact of one shared resource. When a
 // projection item selects the fact, each series comes from the row of the highest
@@ -226,7 +246,8 @@ func (r *semanticFactRow) addSeries(other semanticFactRow) {
 // An open conflict is scoped to the canonical fact key, not to one value series
 // or one set of labels: publications can give one phase resource different slots.
 // It withholds every value of the fact and is counted under all its labels, and
-// it withholds no value of another resource or another fact. conflicts has the
+// it withholds no value of another resource or another fact. It does not withhold
+// the evidence age of a healthy publication either. conflicts has the
 // count of each key, also from a publication that has no label for the fact.
 // A fact without an item keeps the row of each publication, and only a repeated
 // series is withheld.
@@ -337,6 +358,7 @@ func (s *semanticFactSeries) write(put func(string, float64, map[string]string) 
 		for _, other := range rows[1:] {
 			row.addSeries(other)
 		}
+		row.addAge(rows)
 		conflicts := s.conflicts[row.fact]
 		for _, sample := range row.samples {
 			if conflicts != 0 {

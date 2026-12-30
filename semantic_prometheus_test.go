@@ -1183,8 +1183,10 @@ func TestSemanticPrometheusSharedSymbolIsTheCurrentOne(t *testing.T) {
 // publication; a value taken over beside a conflict; a series written twice; a
 // value taken over that still counts as withheld; the only evidence age dropped
 // because the statement without one came first; that age put beside the value of
-// the other publication; a value or an age that is absent because of a conflict
-// counted as a repeated series, in one order or in both.
+// the other publication; a value that is absent because of a conflict counted as
+// a repeated series, in one order or in both; the age of the healthy statement
+// dropped beside a conflicted one without an age; the age of a stale statement
+// added by a conflict although the current statement has none.
 func TestSemanticPrometheusSharedFactKeepsTheValueOfEachUnit(t *testing.T) {
 	const key = `dimension="pack",fact="storage.state.soc",pack="helianthus.pack.storage",resource="resource:pack.synthetic",resource_kind="resource.battery_pack"`
 	const state = `helianthus_semantic_fact_state{availability="available",dimension="pack",fact="storage.state.soc",freshness="fresh",pack="helianthus.pack.storage",promotion="promoted",qualification="qualified",quality="good",resource="resource:pack.synthetic",resource_kind="resource.battery_pack"} 1`
@@ -1227,7 +1229,9 @@ func TestSemanticPrometheusSharedFactKeepsTheValueOfEachUnit(t *testing.T) {
 		{"one without an age and the same unit", []SemanticMetricsDomain{unagedOther, ratio}, []string{age, state, ratioValue, noConflict, "helianthus_semantic_render_overflow 3"}},
 		{"one conflicted", []SemanticMetricsDomain{ratio, conflicted}, []string{age, state, `helianthus_semantic_open_conflicts{` + key + `} 1`, "helianthus_semantic_render_overflow 3"}},
 		{"two of a unit and one conflicted", []SemanticMetricsDomain{ratio, repeated, conflicted}, []string{age, state, `helianthus_semantic_open_conflicts{` + key + `} 1`, "helianthus_semantic_render_overflow 6"}},
-		{"one conflicted without an age", []SemanticMetricsDomain{ratio, conflictedUnaged}, []string{state, `helianthus_semantic_open_conflicts{` + key + `} 1`, "helianthus_semantic_render_overflow 2"}},
+		{"one conflicted without an age", []SemanticMetricsDomain{ratio, conflictedUnaged}, []string{age, state, `helianthus_semantic_open_conflicts{` + key + `} 1`, "helianthus_semantic_render_overflow 2"}},
+		{"the current one without an age", []SemanticMetricsDomain{unaged, stale}, []string{state, staleState, ratioValue, noConflict, "helianthus_semantic_render_overflow 1"}},
+		{"the current one and the conflicted one without an age", []SemanticMetricsDomain{unaged, stale, conflictedUnaged}, []string{state, staleState, `helianthus_semantic_open_conflicts{` + key + `} 1`, "helianthus_semantic_render_overflow 3"}},
 	} {
 		for _, order := range []string{"forward", "reverse"} {
 			t.Run(tc.name+"/"+order, func(t *testing.T) {
@@ -1333,6 +1337,14 @@ func TestSemanticPrometheusConflictStaysWithItsFact(t *testing.T) {
 		check(t, "conflicted first", both, beside, healthy)
 		check(t, "conflicted withdrawn", alone, healthy)
 		check(t, "healthy withdrawn", own, beside)
+	})
+	t.Run("same key/unpresented", func(t *testing.T) {
+		beside := conflicted("1.1.0", voltage, dimension, pack, "")
+		both := append(stated(voltage, pack, "1"), conflict(voltage, pack), rejected)
+		check(t, "healthy first", both, healthy, beside)
+		check(t, "conflicted first", both, beside, healthy)
+		check(t, "conflicted withdrawn", alone, healthy)
+		check(t, "healthy withdrawn", []string{conflict(voltage, pack)}, beside)
 	})
 }
 
@@ -1471,11 +1483,13 @@ func TestSemanticPrometheusConflictCoversEveryLabelOfItsFact(t *testing.T) {
 // an open conflict about the operating state of an inverter and presents a state
 // that the target does not name, or none. The conflict is a property of the fact
 // key, so it is on the scrape beside a healthy publication in either order and
-// alone, and it is gone after its publication is withdrawn. A state that the pack
+// alone, and it is gone after its publication is withdrawn. The healthy one keeps
+// its state and age throughout. A state that the pack
 // declares is not invalid input; one that it does not declare still counts, and
 // neither has a state, age or value series. A key that the item does not own
 // states no conflict. Production mutations caught: the conflict dropped with the
-// candidate, which leaves the 0 of the healthy publication; a withheld item that
+// candidate, which leaves the 0 of the healthy publication; the age of the healthy
+// publication dropped while the conflict is open; a withheld item that
 // drops the conflict; a declared state counted, or an undeclared one not counted;
 // the conflict stated for the fact with the same labels in another pack version.
 func TestSemanticPrometheusConflictNeedsNoRenderableCandidate(t *testing.T) {
@@ -1519,7 +1533,7 @@ func TestSemanticPrometheusConflictNeedsNoRenderableCandidate(t *testing.T) {
 	unevaluated.Evaluation.Facts = unevaluated.Evaluation.Facts[:1]
 
 	healthy := publication(inverter, "1.0.0", "generating")
-	shared := []string{state, conflict(inverter)}
+	shared := []string{alone[0], state, conflict(inverter)}
 	for _, tc := range []struct {
 		name      string
 		beside    SemanticMetricsDomain
