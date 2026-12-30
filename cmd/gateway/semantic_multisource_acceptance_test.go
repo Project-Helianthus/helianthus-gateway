@@ -47,7 +47,7 @@ func pairingEvidence(kind semreg.DefinitionID, label string) semreg.EvidenceRef 
 }
 
 func pairingWall(at int64) semreg.TimePoint {
-	return semreg.TimePoint{UnixNanoseconds: semreg.Int64(strconv.FormatInt((pairingWallBase+at)*1_000_000_000, 10)), ClockID: "wall.utc", UncertaintyNS: "0"}
+	return semreg.TimePoint{UnixNanoseconds: semreg.Int64(strconv.FormatInt((pairingWallBase+at)*1_000_000_000, 10)), ClockID: "clock.utc", UncertaintyNS: "0"}
 }
 
 func pairingMono(at int64) semreg.MonotonicPoint {

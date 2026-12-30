@@ -110,6 +110,7 @@ without it (the Huawei binding-capacity tests); they still run in short mode.
 
 | Package | Test | Without race (s) | With race (s) | Short mode |
 |---|---|---:|---:|---|
+| `./cmd/gateway` | `TestEveryDriverServesRecordedValuesAfterFortyRestarts` (measured alone, 2026-12-30; with the bridge of the build profile) | more than 600 | not measured | skipped |
 | `./cmd/gateway` | `TestHuaweiRepeatedReadmissionRefusesBeyondBindingCapacity` | 7.47 | 94.84 | runs |
 | `./cmd/gateway` | `TestHuaweiSourceEpochCapacityExhaustionFailsStart` | 5.11 | 65.03 | runs |
 | `./graphql` | `TestSemanticSnapshotProviderEdgesSerializedOverflow` | 5.57 | 47.38 | runs |

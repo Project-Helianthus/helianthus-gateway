@@ -1250,6 +1250,12 @@ func TestComposedVariableRefrigerantZoneLifecycle(t *testing.T) {
 				if zonesUnpublished(live, published) == nil {
 					t.Fatal("a current source without facts counts as retracted")
 				}
+				for index := range live.Snapshot.Sources {
+					live.Snapshot.Sources[index].State = "retired"
+				}
+				if zonesUnpublished(live, published) == nil {
+					t.Fatal("an available read service counts as retracted")
+				}
 			}
 
 			h.decide(fixture.Primary, life.MethodStop)

@@ -332,7 +332,7 @@ func (p *ownedHeatingPublication) retire() error {
 
 func (p *ownedHeatingPublication) instants() (semreg.TimePoint, semreg.MonotonicPoint) {
 	now := time.Now()
-	return semreg.TimePoint{UnixNanoseconds: semreg.Int64(strconv.FormatInt(now.UnixNano(), 10)), ClockID: "wall.utc", UncertaintyNS: "0"},
+	return semreg.TimePoint{UnixNanoseconds: semreg.Int64(strconv.FormatInt(now.UnixNano(), 10)), ClockID: "clock.utc", UncertaintyNS: "0"},
 		semreg.MonotonicPoint{ClockEpochID: p.clock, Nanoseconds: semreg.Uint64(strconv.FormatInt(now.Sub(p.base).Nanoseconds(), 10))}
 }
 
