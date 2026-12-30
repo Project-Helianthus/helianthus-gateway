@@ -70,9 +70,12 @@ A contract whose label is outside it gives no series.
 | Driver | `protocol` | Native points |
 | --- | --- | --- |
 | eBUS | `ebus` | Supplied. The eBUS registry selects the points. |
-| Modbus | `modbus` | Supplied for the Growatt battery on RS-485, the SunSpec chains over TCP and RTU, and the Huawei inverter, battery and meter. [Retained points](https://github.com/Project-Helianthus/helianthus-modbusreg/blob/main/docs/retained-points.md) states the names, indexes and omissions. |
-| CAN | `can` | Supplied for the Growatt battery profiles V1.04, V1.08, addressed monitor, PCS and LINK. Freshness of V1.08 and monitor points is unknown, so they export an age and no value. |
-| eeBUS | `eebus` | **Unknown**: no retained points of this driver are established here. |
+| Modbus | `modbus` | Supplied for the Growatt RTU inverter and RS-485 battery, Tesla Gen 3 charger vitals and lifetime statistics, SunSpec chains over TCP and RTU, and Huawei inverter, battery and meter. [Retained points](https://github.com/Project-Helianthus/helianthus-modbusreg/blob/main/docs/retained-points.md) states the names, indexes and omissions. |
+| CAN | `can` | Supplied for Gree VRF indoor units and outdoor modules and for the Growatt battery profiles V1.04, V1.08, addressed monitor, PCS and LINK. For Gree VRF the device class and index identify the unit within the configured instance. Freshness of V1.08 and monitor points is unknown, so they export an age and no value. |
+| eeBUS | `eebus` | Supplied for documented numeric readings from paired energy-manager peers, including power from their EVSE entities. |
+
+The [offline acceptance matrix](../testing/offline-acceptance-matrix.md) records
+which families have exercised the managed `/metrics` route with synthetic inputs.
 
 A scrape reads retained values only and sends no request. The series of all
 drivers share one scrape target: no count limit applies to them, and
