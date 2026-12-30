@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/host"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/v1/driver"
@@ -487,13 +488,14 @@ func hostedOutputQuantity(slot string, id semreg.DefinitionID, coefficient strin
 	}}}
 }
 
-// publishHostedOutput commits the resources of the synthetic source with facts.
-func publishHostedOutput(node *peerInboundTestNode, facts map[semreg.PackRef][]peerInboundFact) {
+// publishHostedOutput commits the resources of the synthetic source with facts
+// that were observed at the given time.
+func publishHostedOutput(node *peerInboundTestNode, at time.Time, facts map[semreg.PackRef][]peerInboundFact) {
 	node.t.Helper()
 	catalog, err := graph.Embedded()
 	energyPeerRequire(node.t, err)
 	proof := []semreg.EvidenceRef{surfaceEvidence("hosted-output")}
-	now := surfaceTime(time.Now())
+	now := surfaceTime(at)
 	resourceID := func(slot string) semreg.ResourceID { return semreg.ResourceID("resource:hosted:" + slot) }
 	node.commit(func(batch *semreg.PublicationBatch) {
 		source, epoch, generation := batch.SourceID, batch.SourceEpochID, batch.DriverGeneration
@@ -504,7 +506,7 @@ func publishHostedOutput(node *peerInboundTestNode, facts map[semreg.PackRef][]p
 		}
 		batch.SourceUpserts = []semreg.SourceDescriptor{{
 			SourceID: source, SourceEpochID: epoch, ProtocolID: "protocol.test", ProfileID: "profile.test",
-			ProfileVersion: "1", RegistryEvidence: proof[0], StartedAt: node.started, State: semreg.SourceCurrent, Revision: "1",
+			ProfileVersion: "1", RegistryEvidence: proof[0], StartedAt: now, State: semreg.SourceCurrent, Revision: "1",
 		}}
 		for _, resource := range hostedOutputResources() {
 			class, ok := catalog.ResourceKindClass(resource.kind)
@@ -588,11 +590,20 @@ func TestHostedOutputContract(t *testing.T) {
 
 	source := peerInboundPeer{gatewayHostTestFactory{hostedOutputSourceKind}, make(chan driver.Session, 1)}
 	sourceRef := life.Ref{Driver: hostedOutputSourceKind, Instance: "source"}
-	opened, err := openGatewayHost(ctx, filepath.Join(t.TempDir(), "state.json"), []gatewayHostInstance{
+	factories := append(gatewayDriverFactories(), source)
+	config := gatewayHostConfig(filepath.Join(t.TempDir(), "state.json"), []gatewayHostInstance{
 		activePeer.hostInstance(true),
 		{Kind: string(sourceRef.Driver), Instance: string(sourceRef.Instance), Enabled: true},
-	}, append(gatewayDriverFactories(), source)...)
+	})
+	// A reading of the partner is fresh for one second. The host clock stands
+	// still, so that a slow run cannot expire a reading between two reads.
+	clock := &surfaceRetentionClock{start: time.Now()}
+	config.Clock = clock
+	applyStartupRequirements(&config, factories)
+	energyPeerRequire(t, gatewayTrustedHostConfig(&config))
+	site, err := host.Open(ctx, config, factories...)
 	energyPeerRequire(t, err)
+	opened := &gatewayHost{site: site, stateDir: config.StateDir}
 	t.Cleanup(func() {
 		if err := opened.Close(context.Background()); err != nil {
 			t.Error(err)
@@ -612,7 +623,7 @@ func TestHostedOutputContract(t *testing.T) {
 	unitAir := hostedOutputQuantity("unit", "thermal.measurement.terminal_unit_air_temperature", "29465", -2, "unit.kelvin")
 	generatorFlow := hostedOutputQuantity("generator", "thermal.measurement.heat_generator_flow_temperature", "31115", -2, "unit.kelvin")
 	packPower := hostedOutputQuantity("pack", "storage.pack.power", "364", 0, "unit.watt")
-	publishHostedOutput(node, map[semreg.PackRef][]peerInboundFact{
+	publishHostedOutput(node, clock.Now(), map[semreg.PackRef][]peerInboundFact{
 		hostedOutputPV: {
 			inverterTemperature, stringTemperature,
 			hostedOutputQuantity("inverter", "pv.ac.frequency", "5", 1, "unit.hertz"),

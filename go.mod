@@ -3,13 +3,13 @@ module github.com/Project-Helianthus/helianthus-gateway
 go 1.27.4
 
 require (
-	github.com/Project-Helianthus/helianthus-canbusreg v0.0.0-20261226120737-d0cac5cbecd5
-	github.com/Project-Helianthus/helianthus-ebusgo v0.5.1-0.20261223082205-941d434a808e
-	github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261227023545-380c5d1019c4
-	github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261229103617-71466cc164c6
-	github.com/Project-Helianthus/helianthus-matterreg v0.0.0-20261223131402-26a39dbaba28
-	github.com/Project-Helianthus/helianthus-modbusreg v0.6.8-0.20261228021943-fa05f68cc2f0
-	github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261229022655-924d52b2d58a
+	github.com/Project-Helianthus/helianthus-canbusreg v0.0.0-20261229122923-91bcd8ca357e
+	github.com/Project-Helianthus/helianthus-ebusgo v0.5.1-0.20261226141830-49fe16951bff
+	github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261227204356-fb7444e9292e
+	github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261230072520-ee7514709795
+	github.com/Project-Helianthus/helianthus-matterreg v0.0.0-20261223154513-94b3f9d3f515
+	github.com/Project-Helianthus/helianthus-modbusreg v0.6.8-0.20261229113452-54389b82f6e6
+	github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261229070025-63f3ee6d7718
 	github.com/gorilla/websocket v1.5.3
 	github.com/grandcat/zeroconf v1.0.0
 	github.com/graphql-go/graphql v0.8.1
