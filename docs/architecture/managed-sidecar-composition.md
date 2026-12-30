@@ -771,10 +771,12 @@ Native protocol authority remains the public
 [monitoring contract](https://github.com/Project-Helianthus/helianthus-docs-modbus/blob/main/protocols/huawei/monitoring-readonly-v1.md)
 and [gateway contract](https://github.com/Project-Helianthus/helianthus-docs-modbus/blob/main/protocols/huawei/gateway-readonly-v1.md).
 Run `bash scripts/huawei_pv_semreg_gate.sh` from a standalone clone. The gate
-fetches the pinned public docs-semantic commit carrying the merged identity
-companion, refuses the older identity form, executes the public mapping
-vectors, checks that the pinned SemReg runtime is selected and runs the
-focused read and status tests of the pinned driver.
+uses the [Modbus Registry mapping](https://github.com/Project-Helianthus/helianthus-modbusreg/blob/main/driverdata/families/mapping-gates/huawei-sun2000-pv-v1.md)
+and executable vectors from the driver version selected by `go.mod`, with the
+public references pinned by that revision. It requires inverter-linked string
+resources with voltage, current and derived power from the same read and string
+position. It verifies the selected SemReg version and runs the driver's focused
+host publication, native read and instance status tests.
 
 ### Huawei storage, meter and Portal contribution
 
