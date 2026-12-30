@@ -14,8 +14,8 @@ github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261229174440-29713
 github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261229174440-297138496a92/go.mod h1:nBFWAs8MSyhGL0HsBiZuEavUE6k6tU052xtLUph5XB8=
 github.com/Project-Helianthus/helianthus-matterreg v0.0.0-20261223154513-94b3f9d3f515 h1:YIYTRPL5GqX3OGfh9/Tt8GCp/xwpjmAajXwaFSwAGqU=
 github.com/Project-Helianthus/helianthus-matterreg v0.0.0-20261223154513-94b3f9d3f515/go.mod h1:yjzgJbZGy4ib1gBxqKUFWearWh0bmFKaYp5n3D6FZ+M=
-github.com/Project-Helianthus/helianthus-modbus v0.3.1-0.20261227075924-805e402e631c h1:7aM9wc9mluvwlZ9WmCVZHBRWOeuWTymaKZxm2DCb9Rk=
-github.com/Project-Helianthus/helianthus-modbus v0.3.1-0.20261227075924-805e402e631c/go.mod h1:S+G2EijV7WCm9HBYUVhK5T0FsfU6qDFU3EKvrHMr/Ek=
+github.com/Project-Helianthus/helianthus-modbus v0.3.1-0.20261230105508-f0d3fa80a8c5 h1:iU+4+YZu+mKCirwiC9EGFAPs1BHzMGyChlFe8vEs6t4=
+github.com/Project-Helianthus/helianthus-modbus v0.3.1-0.20261230105508-f0d3fa80a8c5/go.mod h1:S+G2EijV7WCm9HBYUVhK5T0FsfU6qDFU3EKvrHMr/Ek=
 github.com/Project-Helianthus/helianthus-modbusreg v0.6.8-0.20261229113452-54389b82f6e6 h1:4eEfvv4jIw59hvPpIUYYJnoFXu7zyVTGRS3ndvMpRlA=
 github.com/Project-Helianthus/helianthus-modbusreg v0.6.8-0.20261229113452-54389b82f6e6/go.mod h1:rDyMAnXRohYyQSCaFxXEIpaPYW+h11+KkLAvc0NbuhI=
 github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261229070025-63f3ee6d7718 h1:9zHEtoonjGnhgI4ccU+exe6BHngNITH10+iwG1T9S+s=
