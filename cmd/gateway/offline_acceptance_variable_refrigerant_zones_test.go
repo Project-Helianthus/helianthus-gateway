@@ -312,8 +312,10 @@ type zonesView struct {
 			State  string
 			Anchor struct{ Slot string }
 		}
-		Relations []zonesRelation
-		Facts     []struct {
+		Services     []zonesService
+		Capabilities []zonesService
+		Relations    []zonesRelation
+		Facts        []struct {
 			Key struct {
 				ID         string `json:"fact_id"`
 				Dimensions []struct {
@@ -340,6 +342,9 @@ type zonesView struct {
 		}
 	}
 }
+
+// zonesService is a read service or capability of a resource.
+type zonesService struct{ Availability string }
 
 type zonesCandidate struct {
 	ID      string `json:"candidate_id"`
@@ -373,6 +378,8 @@ const zonesGraphQLSelection = `asset_id unavailable_reason
   sources { source_id source_epoch_id protocol_id profile_id state }
   resources { resource_id kind state anchor { slot } }
   relations { from to }
+  services { availability }
+  capabilities { availability }
   facts { key { fact_id dimensions { id value { text } } } candidates {
    candidate_id binding_id
    origin { kind source_id source_epoch_id evidence { kind digest } }
@@ -567,8 +574,10 @@ func requireZonesUnpublished(t *testing.T, view zonesView) {
 }
 
 // zonesUnpublished reports what of a publication the view still serves. A
-// snapshot may keep the configured resources and relations, but only under a
-// retired source and without any fact, evaluation or disposition.
+// snapshot may keep the configured resources and relations and its ended read
+// services and capabilities, but only under a retired source, with each of them
+// withdrawn and without any fact or evaluation. An ended service keeps its pack
+// in the projection, which then admits no item.
 func zonesUnpublished(view zonesView) error {
 	if view.Snapshot == nil {
 		if view.Reason == "" {
@@ -587,8 +596,18 @@ func zonesUnpublished(view zonesView) error {
 	if view.Evaluation != nil && len(view.Evaluation.Facts) != 0 {
 		return fmt.Errorf("%s still evaluates %d facts", view.ID, len(view.Evaluation.Facts))
 	}
-	if view.Projection != nil && len(view.Projection.Dispositions) != 0 {
-		return fmt.Errorf("%s still projects %d items", view.ID, len(view.Projection.Dispositions))
+	services := slices.Concat(view.Snapshot.Services, view.Snapshot.Capabilities)
+	for _, service := range services {
+		if service.Availability != "withdrawn" {
+			return fmt.Errorf("%s still serves a read service or capability as %q", view.ID, service.Availability)
+		}
+	}
+	if view.Projection != nil {
+		for _, item := range view.Projection.Dispositions {
+			if len(services) == 0 || item.Outcome != "unknown" && item.Outcome != "withheld" {
+				return fmt.Errorf("%s still projects %s as %q", view.ID, item.Item, item.Outcome)
+			}
+		}
 	}
 	return nil
 }
@@ -1023,6 +1042,12 @@ func TestComposedVariableRefrigerantZoneLifecycle(t *testing.T) {
 				live.Snapshot.Facts, live.Evaluation, live.Projection = nil, nil, nil
 				if zonesUnpublished(live) == nil {
 					t.Fatal("a current source without facts counts as retracted")
+				}
+				for index := range live.Snapshot.Sources {
+					live.Snapshot.Sources[index].State = "retired"
+				}
+				if zonesUnpublished(live) == nil {
+					t.Fatal("an available read service counts as retracted")
 				}
 			}
 
