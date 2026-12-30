@@ -65,7 +65,7 @@ func writeSemanticMetrics(w *prometheusWriter, domains []SemanticMetricsDomain, 
 		w.writeGaugeSample(name, value, labels)
 		return true
 	}
-	facts := semanticFactSeries{index: make(map[string]int), stated: make(map[string]int)}
+	facts := semanticFactSeries{index: make(map[string]int), stated: make(map[string]int), conflicts: make(map[string]float64)}
 	for _, d := range domains {
 		if !d.Available {
 			if !d.FactsOnly {
@@ -121,15 +121,14 @@ func writeSemanticMetrics(w *prometheusWriter, domains []SemanticMetricsDomain, 
 				sourceKeys = nil
 			}
 			for _, key := range sourceKeys {
-				if schemaOK {
-					if canon, ok := semanticFactKey(key); ok {
-						covered[canon] = struct{}{}
-					}
+				canon, keyOK := semanticFactKey(key)
+				if schemaOK && keyOK {
+					covered[canon] = struct{}{}
 				}
 				if renderSemanticFact(facts.sample, d.Name, string(disposition.ItemID), key, envelopes, evaluated, resources, d.Owner, now) {
 					overflow++
 				}
-				facts.close()
+				facts.close(canon)
 			}
 			if schemaOK {
 				renderWithheldConflicts(&facts, d.Name, schema, d.Snapshot, resources, covered)
@@ -166,45 +165,41 @@ type semanticFactSample struct {
 
 // semanticFactRow is the samples of one fact as one publication states it.
 // Every row has one conflict sample, and its labels are those that all series
-// of the fact share. The schema of the item fixes the parts of the fact key that
-// are not labels, so the key of that sample is the identity of the fact.
+// of the row share. fact is the canonical fact key, which is the scope of a
+// conflict; it is empty for a fact without a projection item.
 type semanticFactRow struct {
-	identity   string
-	conflicted bool
-	current    bool
-	aged       bool
-	samples    []semanticFactSample
+	fact      string
+	identity  string
+	conflicts float64
+	current   bool
+	aged      bool
+	samples   []semanticFactSample
 }
 
 // rank orders the publications of one fact: a conflicted fact is never exported
 // as a value, and a current statement stands before one that is not. A symbol
-// has no value sample, so the state decides, not the presence of a value.
+// has no value sample, so the state decides, not the presence of a value. Of two
+// equal statements the one with an evidence age stands first, so that the age is
+// not lost and still belongs to the publication whose value it stands beside.
 func (r semanticFactRow) rank() int {
+	rank := 0
 	switch {
-	case r.conflicted:
-		return 2
+	case r.conflicts != 0:
+		rank = 4
 	case r.current:
-		return 1
+		rank = 2
 	}
-	return 0
-}
-
-// before reports whether this row supplies the series that both rows have,
-// although the other one came first. Of two rows of one rank it does so only
-// when it alone has an evidence age, so that the age is not lost and still
-// belongs to the publication whose value it stands beside.
-func (r semanticFactRow) before(other semanticFactRow) bool {
-	if r.rank() != other.rank() {
-		return r.rank() > other.rank()
+	if r.aged {
+		rank++
 	}
-	return r.aged && !other.aged
+	return rank
 }
 
 // addSeries adds the state samples of another row whose series this row does
 // not have and, while both rows are current and without a conflict, its value
 // samples of that kind.
 func (r *semanticFactRow) addSeries(other semanticFactRow) {
-	values := !r.conflicted && r.current && other.current
+	values := r.conflicts == 0 && r.current && other.current
 	have := make(map[string]struct{})
 	for _, sample := range r.samples {
 		have[semanticSeriesKey(sample.name, sample.labels)] = struct{}{}
@@ -219,35 +214,37 @@ func (r *semanticFactRow) addSeries(other semanticFactRow) {
 	}
 }
 
-// semanticFactSeries holds the rows of all facts in order. Two publications can
-// state the same fact of one shared resource. When a projection item selects the
-// fact, the series that both have come from one of them, the first of the highest
-// rank, or the first with an evidence age among those of that rank, so that the
-// age of a statement that is not current never stands beside the value of another
-// publication. A state with other labels is a series of its
-// own and stays, so it does not depend on the other publication. A value whose
-// unit label makes it another series stays only when both are current.
-// An open conflict is scoped to the fact, not to one value series: it withholds
-// every value of the fact, whatever its unit label, and no value of another
-// resource or another fact.
+// semanticFactSeries holds the rows of all facts, grouped by their labels, in
+// order. Two publications can state the same fact of one shared resource. When a
+// projection item selects the fact, each series comes from the row of the highest
+// rank that has it, the first of equal ones, so the age of a statement that is
+// not current never stands beside the value of another publication. A state with
+// other labels is a series of its own and stays, so it does not depend on the
+// other publication. A value whose unit label makes it another series stays only
+// when both are current.
+// An open conflict is scoped to the canonical fact key, not to one value series
+// or one set of labels: publications can give one phase resource different slots.
+// It withholds every value of the fact and is counted under all its labels, and
+// it withholds no value of another resource or another fact.
 // A fact without an item keeps the row of each publication, and only a repeated
 // series is withheld.
 // stated counts the publications of each series of a selected fact. Only the
 // repetitions of an exported series count as withheld: a value or an age that is
 // absent because another publication supplies the fact repeats no series.
 type semanticFactSeries struct {
-	open     semanticFactRow
-	rows     []semanticFactRow
-	index    map[string]int
-	stated   map[string]int
-	withheld int
+	open      semanticFactRow
+	groups    [][]semanticFactRow
+	index     map[string]int
+	stated    map[string]int
+	conflicts map[string]float64
+	withheld  int
 }
 
 // sample adds one sample to the open row.
 func (s *semanticFactSeries) sample(name string, value float64, labels map[string]string) bool {
 	switch name {
 	case "helianthus_semantic_open_conflicts":
-		s.open.identity, s.open.conflicted = semanticSeriesKey(name, labels), value != 0
+		s.open.identity, s.open.conflicts = semanticSeriesKey(name, labels), value
 	case "helianthus_semantic_fact_state":
 		s.open.current = semanticStateCurrent(labels)
 	case "helianthus_semantic_evidence_age":
@@ -263,41 +260,55 @@ func semanticStateCurrent(labels map[string]string) bool {
 	return labels["qualification"] == string(semreg.QualificationQualified) && labels["promotion"] == string(semreg.PromotionPromoted) && labels["quality"] == string(semreg.ValidityGood) && labels["availability"] == string(semreg.AvailabilityAvailable) && labels["freshness"] == string(semreg.FreshnessFresh)
 }
 
-// close ends the open row and keeps one row for its identity.
-func (s *semanticFactSeries) close() {
+// close ends the open row of the selected fact with this canonical key.
+func (s *semanticFactSeries) close(fact string) {
 	row := s.open
 	s.open = semanticFactRow{}
 	if len(row.samples) == 0 {
 		return
 	}
+	row.fact = fact
+	s.conflicts[fact] = max(s.conflicts[fact], row.conflicts)
 	for _, sample := range row.samples {
 		s.stated[semanticSeriesKey(sample.name, sample.labels)]++
 	}
 	at, found := s.index[row.identity]
 	if !found {
-		s.index[row.identity] = len(s.rows)
-		s.rows = append(s.rows, row)
-		return
+		at = len(s.groups)
+		s.index[row.identity] = at
+		s.groups = append(s.groups, nil)
 	}
-	if row.before(s.rows[at]) {
-		s.rows[at], row = row, s.rows[at]
-	}
-	s.rows[at].addSeries(row)
+	s.groups[at] = append(s.groups[at], row)
 }
 
 // closeUnselected ends the open row of a fact without a projection item.
 func (s *semanticFactSeries) closeUnselected() {
 	if len(s.open.samples) != 0 {
-		s.rows = append(s.rows, s.open)
+		s.groups = append(s.groups, []semanticFactRow{s.open})
 	}
 	s.open = semanticFactRow{}
 }
 
 // write writes all rows and then counts the repetitions of the series that it
-// wrote, so that the count does not depend on the order of the publications.
+// wrote. It selects only here, when every publication is known, so neither the
+// selection nor the count depends on the order in which ranks arrive.
 func (s *semanticFactSeries) write(put func(string, float64, map[string]string) bool) {
-	for _, row := range s.rows {
+	for _, rows := range s.groups {
+		slices.SortStableFunc(rows, func(a, b semanticFactRow) int { return b.rank() - a.rank() })
+		row := rows[0]
+		for _, other := range rows[1:] {
+			row.addSeries(other)
+		}
+		conflicts := s.conflicts[row.fact]
 		for _, sample := range row.samples {
+			if conflicts != 0 {
+				switch sample.name {
+				case "helianthus_semantic_fact_value":
+					continue
+				case "helianthus_semantic_open_conflicts":
+					sample.value = conflicts
+				}
+			}
 			if stated := s.stated[semanticSeriesKey(sample.name, sample.labels)]; stated > 1 {
 				s.withheld += stated - 1
 			}
@@ -528,7 +539,7 @@ func renderWithheldConflicts(facts *semanticFactSeries, domain string, schema se
 		}
 		covered[canon] = struct{}{}
 		facts.sample("helianthus_semantic_open_conflicts", float64(len(envelope.Conflicts)), semanticFactLabels(envelope.Key, subject))
-		facts.close()
+		facts.close(canon)
 	}
 }
 
