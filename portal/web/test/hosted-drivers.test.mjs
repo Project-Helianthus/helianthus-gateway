@@ -235,6 +235,109 @@ test("two drivers with one address keep their own projections and only the serve
   assert.doesNotMatch(options, /Other/);
 });
 
+for (const [identityField, replacement] of Object.entries({ namespace: "second", instance: "two" })) {
+  for (const { target, listed } of [{ target: 21, listed: true }, { target: null, listed: true }, { target: null, listed: false }]) {
+    test(`history stays with its driver when ${identityField} changes at target ${target ?? "default"} (${listed ? "listed" : "no listed devices"})`, async () => {
+      let owner = { namespace: "first", instance: "one", node: "fixture-node" };
+      const historyMethod = "vaillant_errors_history";
+      const record = (index, code) => ({ index, first_active_error: code, slots: [code] });
+      const failure = { index: 1, code: "UPSTREAM_RPC_FAILED", message: "fixture partial read" };
+      let history = () => ({ records: [record(0, 101), record(1, 102)] });
+      const calls = [];
+      const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64");
+      const reply = (data) => ({ ok: true, status: 200, json: async () => ({ data }) });
+      const member = (local) => ({ descriptor: { key: { ...owner, local } } });
+      const driver = { fetch: async (_url, init) => {
+        const { query, variables } = JSON.parse(init.body);
+        if (query.startsWith("query NativeInstances")) {
+          return reply({ tree_list: { entries: [{ node: { descriptor: { ref: "/fixture-node" } } }] } });
+        }
+        if (query.startsWith("query NativeMethods")) {
+          return reply({ n0: { entries: [
+            { attribute: member("query.devices") }, { method: member(targetMethod) }, { method: member(historyMethod) },
+          ] } });
+        }
+        const { local, ...source } = variables.key;
+        assert.deepEqual(source, owner);
+        if (local === "query.devices") {
+          return reply({ [`${owner.namespace}_read`]: { value: { status: "OK", encoded: encode(listed ? devices : []) } } });
+        }
+        const args = JSON.parse(Buffer.from(variables.input, "base64").toString("utf8"));
+        const value = local === targetMethod ? { vaillant_b503: { reason: "AVAILABLE" } }
+          : await history(args.target_address);
+        return reply({ [`${source.namespace}_call`]: { native: encode(value) } });
+      } };
+      const { shell, at } = page({ driver });
+      shell.loadAllProjectionPlanes = async () => {};
+      shell.projectionDevices = (await shell._readDriverDevices()).devices;
+      const select = async (address) => {
+        await shell.refreshVaillantB503Capability(shell._beginTargetQualification(address));
+        assert.equal(shell._vaillantB503CapabilityReason, "AVAILABLE");
+      };
+      const body = at("vaillant-b503-history-body");
+      await select(target);
+      await shell.refreshVaillantErrorsHistory();
+      assert.match(body.innerHTML, /<td>102<\/td>/);
+
+      let releaseLate;
+      let startedLate;
+      const lateStarted = new Promise((resolve) => { startedLate = resolve; });
+      history = (address) => {
+        calls.push(address);
+        startedLate();
+        return new Promise((resolve) => { releaseLate = resolve; });
+      };
+      const late = shell.refreshVaillantErrorsHistory();
+      await lateStarted;
+
+      owner = { ...owner, [identityField]: replacement };
+      await shell._readDriverDevices();
+      if (listed) {
+        assert.equal(shell._vaillantB503CapabilityReason, "TARGET_CHANGED");
+        await select(target);
+      } else {
+        // Without picker entries to replace, discovery leaves the target epoch
+        // alone. A late reply still needs to match the currently admitted source.
+        const epoch = shell._vaillantB503Epoch;
+        await shell.refreshVaillantB503Capability();
+        assert.equal(shell._vaillantB503Epoch, epoch);
+        assert.equal(shell._vaillantB503CapabilityReason, "AVAILABLE");
+      }
+      history = (address) => {
+        calls.push(address);
+        throw new Error("fixture failed read");
+      };
+      await shell.refreshVaillantErrorsHistory();
+      assert.match(body.innerHTML, /No history records.*History unavailable/s);
+      assert.doesNotMatch(body.innerHTML, /<td>10[12]<\/td>/);
+
+      history = () => ({ records: [record(0, 201)], failure });
+      await shell.refreshVaillantErrorsHistory();
+      assert.match(body.innerHTML, /<td>201<\/td>.*fixture partial read/s);
+      assert.doesNotMatch(body.innerHTML, /<td>10[12]<\/td>/);
+      releaseLate({ records: [record(0, 109)] });
+      await late;
+      assert.match(body.innerHTML, /<td>201<\/td>/);
+      assert.doesNotMatch(body.innerHTML, /<td>109<\/td>/);
+
+      history = () => ({ records: [record(0, 202), record(1, 203)] });
+      await shell.refreshVaillantErrorsHistory();
+      history = () => ({ records: [record(0, 204)], failure });
+      const otherTarget = target === null ? 21 : null;
+      await select(otherTarget);
+      await shell.refreshVaillantErrorsHistory();
+      assert.doesNotMatch(body.innerHTML, /<td>203<\/td>/);
+      await select(target);
+      await shell.refreshVaillantErrorsHistory();
+      assert.match(body.innerHTML, /<td>204<\/td>.*<td>203<\/td>/s);
+      history = () => { throw new Error("fixture failed read"); };
+      await shell.refreshVaillantErrorsHistory();
+      assert.match(body.innerHTML, /<td>204<\/td>.*<td>203<\/td>.*History unavailable/s);
+      assert.deepEqual(calls, [target, target]);
+    });
+  }
+}
+
 // The tools render what the handler serves from the one read of both drivers.
 const items = [
   { layer: "registry", title: "Maker REG", subtitle: "addr=0x15" },
@@ -262,6 +365,31 @@ test("search, stream, timeline and provenance show both drivers", async () => {
   streams[0].listeners.update({ data: JSON.stringify(event) });
   assert.match(at("stream-status").textContent, /Stream live: layer=composite/);
   assert.equal(reloads, 1);
+});
+
+test("the connected stream shows installation loss and refreshes the same count on recovery", () => {
+  const { shell, at, streams } = page({ bundle: servedSource });
+  let reloads = 0;
+  shell.loadRegistryPreview = () => { reloads += 1; };
+  shell.scheduleTimelineRefresh = shell.scheduleProvenanceRefresh = () => {};
+  shell.refreshBusObservability = shell.refreshSnapshots = () => {};
+  shell.startStream();
+  const [stream] = streams;
+  const status = at("stream-status");
+  const receive = (name, payload) => stream.listeners[name]?.({ data: JSON.stringify(payload) });
+  receive("update", event);
+  assert.match(status.textContent, /Stream live/);
+  assert.equal(reloads, 1);
+  receive("installation", { status: "unavailable" });
+  assert.match(status.textContent, /Installation unavailable/);
+  assert.equal(reloads, 1);
+  assert.equal(stream.listeners.message, undefined, "SSE comments do not dispatch an update");
+  receive("update", event);
+  assert.match(status.textContent, /Stream live/);
+  assert.equal(reloads, 2);
+  receive("update", event);
+  assert.equal(reloads, 2);
+  assert.equal(streams.length, 1);
 });
 
 test("snapshot, comparison, session and issue report show what the handler serves", async () => {

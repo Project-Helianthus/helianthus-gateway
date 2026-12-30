@@ -1436,7 +1436,9 @@ func (h *handler) collectIssueEvidence(ctx context.Context) map[string]any {
 		evidence["provenance"] = provenance
 	}
 	if h.opts.ReadInstallation != nil {
-		if installation, err := h.readInstallation(ctx); err == nil {
+		if installation, err := h.readInstallation(ctx); err != nil {
+			evidence["installation_status"] = "unavailable"
+		} else {
 			evidence["registry_devices"] = installationDevices(installation)
 			evidence["driver_members"] = installationDocuments(installation)
 		}
@@ -1756,23 +1758,34 @@ func (h *handler) handleStream(w http.ResponseWriter, r *http.Request) {
 	defer heartbeatTicker.Stop()
 
 	var (
-		pending    *StreamEventEnvelope
-		dropped    int
-		sentEvents int
+		pending            *StreamEventEnvelope
+		pendingUnavailable bool
+		dropped            int
+		sentEvents         int
 	)
 	for {
 		select {
 		case <-r.Context().Done():
 			return
 		case <-produceTicker.C:
-			for _, event := range h.snapshotStreamEvents(r.Context(), selectedLayers, intervalMS) {
-				if pending != nil {
-					dropped++
-				}
+			event, err := h.snapshotStreamEvent(r.Context(), selectedLayers, intervalMS)
+			if pending != nil {
+				dropped++
+			}
+			pending = event
+			pendingUnavailable = err != nil
+			if event != nil {
 				event.Provenance.Dropped = dropped
-				pending = &event
 			}
 		case <-flushTicker.C:
+			if pendingUnavailable {
+				if _, err := fmt.Fprint(w, "event: installation\ndata: {\"status\":\"unavailable\"}\n\n"); err != nil {
+					return
+				}
+				flusher.Flush()
+				pendingUnavailable = false
+				continue
+			}
 			if pending == nil {
 				continue
 			}
@@ -1844,13 +1857,13 @@ func parseLayerSelection(raw string) map[string]bool {
 	return selected
 }
 
-func (h *handler) snapshotStreamEvents(ctx context.Context, layers map[string]bool, intervalMS int) []StreamEventEnvelope {
+func (h *handler) snapshotStreamEvent(ctx context.Context, layers map[string]bool, intervalMS int) (*StreamEventEnvelope, error) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	payload := make(map[string]any, 3)
 
 	installation, err := h.readInstallation(ctx)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 
 	if layers["registry"] {
@@ -1888,10 +1901,10 @@ func (h *handler) snapshotStreamEvents(ctx context.Context, layers map[string]bo
 	}
 
 	if len(payload) == 0 {
-		return nil
+		return nil, nil
 	}
 
-	return []StreamEventEnvelope{{
+	return &StreamEventEnvelope{
 		At:            now,
 		Type:          "snapshot",
 		Layer:         "composite",
@@ -1901,7 +1914,7 @@ func (h *handler) snapshotStreamEvents(ctx context.Context, layers map[string]bo
 			Source:   "poll:composite",
 			Interval: intervalMS,
 		},
-	}}
+	}, nil
 }
 
 // deviceListMember is the member in which a driver lists its devices.
