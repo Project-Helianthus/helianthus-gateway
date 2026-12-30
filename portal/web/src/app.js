@@ -1117,50 +1117,50 @@ function formatYesNo(value) {
 
 // Typed shared-read selection uses aliases to restore public SemReg member names.
 const PORTAL_SEMANTIC_QUERY = `query PortalSemanticContributions($asset_ids: [ID!]!) { semantic_snapshot(asset_ids: $asset_ids) { assets { ...ReadAssetSnapshotRead } } }
-fragment ReadAssetSnapshotRead on AssetSnapshotRead { asset_id: asset_id snapshot { ...ReadSemanticSnapshot } evaluation { ...ReadSemanticEvaluationView } projection { ...ReadSemanticProjectionReport } selections { ...ReadSemanticSelection } unavailable_reason: unavailableReason }
-fragment ReadSemanticSnapshot on SemanticSnapshot { contract snapshot_id: snapshotId asset_id: asset_id revisions { ...ReadSemanticRevisionVector } evaluated_at: evaluatedAt { ...ReadSemanticTimePoint } evaluate_monotonic: evaluateMonotonic { ...ReadSemanticMonotonicPoint } sources { ...ReadSemanticSourceDescriptor } bindings { ...ReadSemanticNativeBinding } identity_links: identityLinks { ...ReadSemanticIdentityLink } facts { ...ReadSemanticFactEnvelope } retained_observations: retainedObservations { ...ReadSemanticRetainedObservationRecord } services { ...ReadSemanticServiceInstance } capabilities { ...ReadSemanticCapabilityInstance } fences { ...ReadSemanticGenerationFence } cursors { ...ReadSemanticPublicationCursor } }
-fragment ReadSemanticRevisionVector on SemanticRevisionVector { semantic identity facts services capabilities }
-fragment ReadSemanticTimePoint on SemanticTimePoint { unix_nanoseconds: unixNanoseconds clock_id: clockId uncertainty_ns: uncertaintyNs }
-fragment ReadSemanticMonotonicPoint on SemanticMonotonicPoint { clock_epoch_id: clockEpochId nanoseconds }
-fragment ReadSemanticSourceDescriptor on SemanticSourceDescriptor { source_id: sourceId source_epoch_id: sourceEpochId protocol_id: protocolId profile_id: profileId profile_version: profileVersion registry_evidence: registryEvidence { ...ReadSemanticEvidenceRef } started_at: startedAt { ...ReadSemanticTimePoint } state revision }
-fragment ReadSemanticEvidenceRef on SemanticEvidenceRef { owner kind digest contract access redaction }
-fragment ReadSemanticNativeBinding on SemanticNativeBinding { binding_id: binding_id asset_id: asset_id source_id: sourceId source_epoch_id: sourceEpochId driver_generation: driverGeneration native_resource: nativeResource { ...ReadSemanticEvidenceRef } state revision }
-fragment ReadSemanticIdentityLink on SemanticIdentityLink { asset_id: asset_id binding_id: binding_id state basis { ...ReadSemanticEvidenceRef } revision }
-fragment ReadSemanticFactEnvelope on SemanticFactEnvelope { asset_id: asset_id key { ...ReadSemanticFactKey } candidates { ...ReadSemanticFactCandidate } conflicts { ...ReadSemanticConflict } revision }
-fragment ReadSemanticFactKey on SemanticFactKey { pack_id: packId pack_version: packVersion fact_id: factId dimensions { ...ReadSemanticDimension } }
-fragment ReadSemanticDimension on SemanticDimension { id value { ...ReadSemanticValue } }
-fragment ReadSemanticValue on SemanticValue { kind quantity { ...ReadSemanticQuantity } boolean text symbol { ...ReadSemanticSymbol } symbols { ...ReadSemanticSymbol } time { ...ReadSemanticTimePoint } }
-fragment ReadSemanticQuantity on SemanticQuantity { number { ...ReadSemanticDecimal } unit }
-fragment ReadSemanticDecimal on SemanticDecimal { coefficient exponent10 }
-fragment ReadSemanticSymbol on SemanticSymbol { namespace token known }
-fragment ReadSemanticFactCandidate on SemanticFactCandidate { candidate_id: candidateId key { ...ReadSemanticFactKey } value { ...ReadSemanticValue } quality { ...ReadSemanticQuality } times { ...ReadSemanticTimes } freshness_policy: freshnessPolicy { ...ReadSemanticFreshnessPolicy } binding_id: binding_id source_epoch_id: sourceEpochId driver_generation: driverGeneration origin { ...ReadSemanticOriginRef } causal { ...ReadSemanticCausalContext } evidence { ...ReadSemanticEvidenceRef } derivation { ...ReadSemanticDerivation } revision }
-fragment ReadSemanticQuality on SemanticQuality { assertion qualification promotion validity availability freshness reasons }
-fragment ReadSemanticTimes on SemanticTimes { phenomenon_at: phenomenonAt { ...ReadSemanticTimePoint } source_at: sourceAt { ...ReadSemanticTimePoint } received_at: receivedAt { ...ReadSemanticTimePoint } receipt_monotonic: receiptMonotonic { ...ReadSemanticMonotonicPoint } evaluated_at: evaluatedAt { ...ReadSemanticTimePoint } evaluate_monotonic: evaluateMonotonic { ...ReadSemanticMonotonicPoint } }
-fragment ReadSemanticFreshnessPolicy on SemanticFreshnessPolicy { policy_id: policyId version fresh_for_ns: freshForNs retain_for_ns: retainForNs max_wall_uncertainty_ns: maxWallUncertaintyNs }
-fragment ReadSemanticOriginRef on SemanticOriginRef { origin_id: originId kind source_id: sourceId source_epoch_id: sourceEpochId binding_id: binding_id evidence { ...ReadSemanticEvidenceRef } }
-fragment ReadSemanticCausalContext on SemanticCausalContext { origin { ...ReadSemanticOriginRef } correlation_id: correlationId parent_correlation_id: parentCorrelationId hop_count: hopCount max_hops: maxHops first_seen_at: firstSeenAt { ...ReadSemanticTimePoint } expires_at: expiresAt { ...ReadSemanticTimePoint } path }
-fragment ReadSemanticDerivation on SemanticDerivation { algorithm version inputs { ...ReadSemanticDerivationInput } evidence { ...ReadSemanticEvidenceRef } }
-fragment ReadSemanticDerivationInput on SemanticDerivationInput { candidate_id: candidateId candidate_revision: candidateRevision source_paths: sourcePaths { ...ReadSemanticSourcePathRef } }
-fragment ReadSemanticSourcePathRef on SemanticSourcePathRef { binding_id: binding_id source_id: sourceId source_epoch_id: sourceEpochId driver_generation: driverGeneration }
-fragment ReadSemanticConflict on SemanticConflict { conflict_id: conflictId kind candidates evidence { ...ReadSemanticEvidenceRef } state }
-fragment ReadSemanticRetainedObservationRecord on SemanticRetainedObservationRecord { contract candidate { ...ReadSemanticFactCandidate } removal }
-fragment ReadSemanticServiceInstance on SemanticServiceInstance { instance_id: instanceId asset_id: asset_id definition { ...ReadSemanticDefinitionRef } binding_id: binding_id source_epoch_id: sourceEpochId driver_generation: driverGeneration qualification availability revision }
-fragment ReadSemanticDefinitionRef on SemanticDefinitionRef { pack { ...ReadSemanticPackRef } id version }
-fragment ReadSemanticPackRef on SemanticPackRef { id version }
-fragment ReadSemanticCapabilityInstance on SemanticCapabilityInstance { instance_id: instanceId asset_id: asset_id service_instance: serviceInstance definition { ...ReadSemanticDefinitionRef } binding_id: binding_id source_epoch_id: sourceEpochId driver_generation: driverGeneration qualification availability constraints { ...ReadSemanticTypedField } activation_evidence: activationEvidence { ...ReadSemanticEvidenceRef } revision }
-fragment ReadSemanticTypedField on SemanticTypedField { id value { ...ReadSemanticValue } }
-fragment ReadSemanticGenerationFence on SemanticGenerationFence { source_id: sourceId source_epoch_id: sourceEpochId driver_generation: driverGeneration reason evidence { ...ReadSemanticEvidenceRef } revision }
-fragment ReadSemanticPublicationCursor on SemanticPublicationCursor { source_id: sourceId source_epoch_id: sourceEpochId driver_generation: driverGeneration last_sequence: lastSequence last_batch_digest: lastBatchDigest fenced }
-fragment ReadSemanticEvaluationView on SemanticEvaluationView { contract snapshot_id: snapshotId revisions { ...ReadSemanticRevisionVector } context { ...ReadSemanticEvaluationContext } facts { ...ReadSemanticEvaluatedFact } retained_observations: retainedObservations { ...ReadSemanticEvaluatedRetainedObservation } evaluation_digest: evaluationDigest }
-fragment ReadSemanticEvaluationContext on SemanticEvaluationContext { evaluated_at: evaluatedAt { ...ReadSemanticTimePoint } evaluate_monotonic: evaluateMonotonic { ...ReadSemanticMonotonicPoint } }
-fragment ReadSemanticEvaluatedFact on SemanticEvaluatedFact { candidate_id: candidateId candidate_revision: candidateRevision freshness effective_availability: effectiveAvailability }
-fragment ReadSemanticEvaluatedRetainedObservation on SemanticEvaluatedRetainedObservation { observation { ...ReadSemanticRetainedObservationRecord } freshness }
-fragment ReadSemanticProjectionReport on SemanticProjectionReport { contract manifest { ...ReadSemanticProjectionManifest } snapshot_id: snapshotId revisions { ...ReadSemanticRevisionVector } requested { ...ReadSemanticRequestedItem } dispositions { ...ReadSemanticProjectionDisposition } causal { ...ReadSemanticCausalContext } }
-fragment ReadSemanticProjectionManifest on SemanticProjectionManifest { target_id: targetId target_version: targetVersion kernel_version: kernelVersion pack_versions: packVersions { ...ReadSemanticPackRef } mapping_revision: mappingRevision }
-fragment ReadSemanticRequestedItem on SemanticRequestedItem { item_id: itemId kind }
-fragment ReadSemanticProjectionDisposition on SemanticProjectionDisposition { kind item_id: itemId outcome source_keys: sourceKeys { ...ReadSemanticFactKey } loss { ...ReadSemanticLossDetail } reason }
-fragment ReadSemanticLossDetail on SemanticLossDetail { kind source_items: sourceItems description reversible }
-fragment ReadSemanticSelection on SemanticSelection { contract snapshot_id: snapshotId revisions { ...ReadSemanticRevisionVector } evaluation_digest: evaluationDigest context { ...ReadSemanticEvaluationContext } key { ...ReadSemanticFactKey } policy_id: policyId policy_version: policyVersion selected_candidate: selectedCandidate candidate_revision: candidateRevision presentation_only: presentationOnly }`;
+fragment ReadAssetSnapshotRead on asset_snapshot_read { asset_id snapshot { ...ReadSemanticSnapshot } evaluation { ...ReadSemanticEvaluationView } projection { ...ReadSemanticProjectionReport } selections { ...ReadSemanticSelection } unavailable_reason }
+fragment ReadSemanticSnapshot on semantic_snapshot { contract snapshot_id asset_id revisions { ...ReadSemanticRevisionVector } evaluated_at { ...ReadSemanticTimePoint } evaluate_monotonic { ...ReadSemanticMonotonicPoint } sources { ...ReadSemanticSourceDescriptor } bindings { ...ReadSemanticNativeBinding } identity_links { ...ReadSemanticIdentityLink } facts { ...ReadSemanticFactEnvelope } retained_observations { ...ReadSemanticRetainedObservationRecord } services { ...ReadSemanticServiceInstance } capabilities { ...ReadSemanticCapabilityInstance } fences { ...ReadSemanticGenerationFence } cursors { ...ReadSemanticPublicationCursor } }
+fragment ReadSemanticRevisionVector on semantic_revision_vector { semantic identity facts services capabilities structure }
+fragment ReadSemanticTimePoint on semantic_time_point { unix_nanoseconds clock_id uncertainty_ns }
+fragment ReadSemanticMonotonicPoint on semantic_monotonic_point { clock_epoch_id nanoseconds }
+fragment ReadSemanticSourceDescriptor on semantic_source_descriptor { source_id source_epoch_id protocol_id profile_id profile_version registry_evidence { ...ReadSemanticEvidenceRef } started_at { ...ReadSemanticTimePoint } state revision }
+fragment ReadSemanticEvidenceRef on semantic_evidence_ref { owner kind digest contract access redaction }
+fragment ReadSemanticNativeBinding on semantic_native_binding { binding_id asset_id source_id source_epoch_id driver_generation native_resource { ...ReadSemanticEvidenceRef } state revision }
+fragment ReadSemanticIdentityLink on semantic_identity_link { asset_id binding_id state basis { ...ReadSemanticEvidenceRef } revision }
+fragment ReadSemanticFactEnvelope on semantic_fact_envelope { asset_id key { ...ReadSemanticFactKey } candidates { ...ReadSemanticFactCandidate } conflicts { ...ReadSemanticConflict } revision }
+fragment ReadSemanticFactKey on semantic_fact_key { pack_id pack_version fact_id dimensions { ...ReadSemanticDimension } }
+fragment ReadSemanticDimension on semantic_dimension { id value { ...ReadSemanticValue } }
+fragment ReadSemanticValue on semantic_value { kind quantity { ...ReadSemanticQuantity } boolean text symbol { ...ReadSemanticSymbol } symbols { ...ReadSemanticSymbol } time { ...ReadSemanticTimePoint } }
+fragment ReadSemanticQuantity on semantic_quantity { number { ...ReadSemanticDecimal } unit }
+fragment ReadSemanticDecimal on semantic_decimal { coefficient exponent10 }
+fragment ReadSemanticSymbol on semantic_symbol { namespace token known }
+fragment ReadSemanticFactCandidate on semantic_fact_candidate { candidate_id key { ...ReadSemanticFactKey } value { ...ReadSemanticValue } quality { ...ReadSemanticQuality } times { ...ReadSemanticTimes } freshness_policy { ...ReadSemanticFreshnessPolicy } binding_id source_epoch_id driver_generation origin { ...ReadSemanticOriginRef } causal { ...ReadSemanticCausalContext } evidence { ...ReadSemanticEvidenceRef } derivation { ...ReadSemanticDerivation } revision }
+fragment ReadSemanticQuality on semantic_quality { assertion qualification promotion validity availability freshness reasons }
+fragment ReadSemanticTimes on semantic_times { phenomenon_at { ...ReadSemanticTimePoint } source_at { ...ReadSemanticTimePoint } received_at { ...ReadSemanticTimePoint } receipt_monotonic { ...ReadSemanticMonotonicPoint } evaluated_at { ...ReadSemanticTimePoint } evaluate_monotonic { ...ReadSemanticMonotonicPoint } }
+fragment ReadSemanticFreshnessPolicy on semantic_freshness_policy { policy_id version fresh_for_ns retain_for_ns max_wall_uncertainty_ns }
+fragment ReadSemanticOriginRef on semantic_origin_ref { origin_id kind source_id source_epoch_id binding_id evidence { ...ReadSemanticEvidenceRef } }
+fragment ReadSemanticCausalContext on semantic_causal_context { origin { ...ReadSemanticOriginRef } correlation_id parent_correlation_id hop_count max_hops first_seen_at { ...ReadSemanticTimePoint } expires_at { ...ReadSemanticTimePoint } path }
+fragment ReadSemanticDerivation on semantic_derivation { algorithm version inputs { ...ReadSemanticDerivationInput } evidence { ...ReadSemanticEvidenceRef } }
+fragment ReadSemanticDerivationInput on semantic_derivation_input { candidate_id candidate_revision source_paths { ...ReadSemanticSourcePathRef } }
+fragment ReadSemanticSourcePathRef on semantic_source_path_ref { binding_id source_id source_epoch_id driver_generation }
+fragment ReadSemanticConflict on semantic_conflict { conflict_id kind candidates evidence { ...ReadSemanticEvidenceRef } state }
+fragment ReadSemanticRetainedObservationRecord on semantic_retained_observation_record { contract candidate { ...ReadSemanticFactCandidate } removal }
+fragment ReadSemanticServiceInstance on semantic_service_instance { instance_id asset_id definition { ...ReadSemanticDefinitionRef } binding_id source_epoch_id driver_generation qualification availability revision }
+fragment ReadSemanticDefinitionRef on semantic_definition_ref { pack { ...ReadSemanticPackRef } id version }
+fragment ReadSemanticPackRef on semantic_pack_ref { id version }
+fragment ReadSemanticCapabilityInstance on semantic_capability_instance { instance_id asset_id service_instance definition { ...ReadSemanticDefinitionRef } binding_id source_epoch_id driver_generation qualification availability constraints { ...ReadSemanticTypedField } activation_evidence { ...ReadSemanticEvidenceRef } revision }
+fragment ReadSemanticTypedField on semantic_typed_field { id value { ...ReadSemanticValue } }
+fragment ReadSemanticGenerationFence on semantic_generation_fence { source_id source_epoch_id driver_generation reason evidence { ...ReadSemanticEvidenceRef } revision }
+fragment ReadSemanticPublicationCursor on semantic_publication_cursor { source_id source_epoch_id driver_generation last_sequence last_batch_digest fenced }
+fragment ReadSemanticEvaluationView on semantic_evaluation_view { contract snapshot_id revisions { ...ReadSemanticRevisionVector } context { ...ReadSemanticEvaluationContext } facts { ...ReadSemanticEvaluatedFact } retained_observations { ...ReadSemanticEvaluatedRetainedObservation } evaluation_digest }
+fragment ReadSemanticEvaluationContext on semantic_evaluation_context { evaluated_at { ...ReadSemanticTimePoint } evaluate_monotonic { ...ReadSemanticMonotonicPoint } }
+fragment ReadSemanticEvaluatedFact on semantic_evaluated_fact { candidate_id candidate_revision freshness effective_availability }
+fragment ReadSemanticEvaluatedRetainedObservation on semantic_evaluated_retained_observation { observation { ...ReadSemanticRetainedObservationRecord } freshness }
+fragment ReadSemanticProjectionReport on semantic_projection_report { contract manifest { ...ReadSemanticProjectionManifest } snapshot_id revisions { ...ReadSemanticRevisionVector } requested { ...ReadSemanticRequestedItem } dispositions { ...ReadSemanticProjectionDisposition } causal { ...ReadSemanticCausalContext } }
+fragment ReadSemanticProjectionManifest on semantic_projection_manifest { target_id target_version kernel_version pack_versions { ...ReadSemanticPackRef } mapping_revision }
+fragment ReadSemanticRequestedItem on semantic_requested_item { item_id kind }
+fragment ReadSemanticProjectionDisposition on semantic_projection_disposition { kind item_id outcome source_keys { ...ReadSemanticFactKey } loss { ...ReadSemanticLossDetail } reason }
+fragment ReadSemanticLossDetail on semantic_loss_detail { kind source_items description reversible }
+fragment ReadSemanticSelection on semantic_selection { contract snapshot_id revisions { ...ReadSemanticRevisionVector } evaluation_digest context { ...ReadSemanticEvaluationContext } key { ...ReadSemanticFactKey } policy_id policy_version selected_candidate candidate_revision presentation_only }`;
 
 function semanticEndpoint(value) {
   return typeof value === "string" && /^\/(?!\/)/.test(value) &&
@@ -1186,7 +1186,8 @@ function semanticSourceMatches(resource, asset) {
   const revisions = ["semantic", "identity", "facts", "services", "capabilities"];
   if (!snapshot || asset.asset_id !== source.asset_id || snapshot.asset_id !== source.asset_id ||
       snapshot.snapshot_id !== source.snapshot_id || !revisions.every((key) =>
-        typeof snapshot.revisions?.[key] === "string" && snapshot.revisions[key] === source.snapshot.revisions?.[key])) return false;
+        typeof snapshot.revisions?.[key] === "string" && snapshot.revisions[key] === source.snapshot.revisions?.[key]) ||
+      (snapshot.revisions?.structure ?? null) !== (source.snapshot.revisions?.structure ?? null)) return false;
   if (![asset.evaluation, asset.projection, ...asset.selections].every((record) =>
     record?.snapshot_id === snapshot.snapshot_id && semanticKey(record.revisions) === semanticKey(snapshot.revisions))) return false;
   if (!asset.selections.every((selection) => selection.evaluation_digest === asset.evaluation.evaluation_digest)) return false;

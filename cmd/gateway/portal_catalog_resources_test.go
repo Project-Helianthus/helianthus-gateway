@@ -1034,10 +1034,6 @@ func TestPortalCatalogReportsAFailedListing(t *testing.T) {
 // the page refuses the answer.
 func portalBundleRead(t *testing.T, body []byte) ([]string, bool) {
 	t.Helper()
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed, so the served bundle cannot run")
-	}
 	const script = `
 const { readFileSync } = require("node:fs");
 const context = require("node:vm").createContext({ HTMLElement: class {}, customElements: { define() {} }, console, TextEncoder,
@@ -1048,13 +1044,7 @@ context.readPortalCatalog("/graphql/portal/v1").then(
   (error) => { if (error.message !== "invalid portal catalog") throw error; return { accepted: false }; },
 ).then((read) => console.log(JSON.stringify(read)));
 `
-	command := exec.Command(node, "-e", script, filepath.Join("..", "..", "portal", "static", "assets", "app.js"))
-	var stderr bytes.Buffer
-	command.Stdin, command.Stderr = bytes.NewReader(body), &stderr
-	out, err := command.Output()
-	if err != nil {
-		t.Fatalf("the served bundle did not run: %v\n%s", err, stderr.String())
-	}
+	out := runPortalCatalogBundle(t, script, body)
 	var read struct {
 		Accepted  bool     `json:"accepted"`
 		Resources []string `json:"resources"`
@@ -1065,21 +1055,38 @@ context.readPortalCatalog("/graphql/portal/v1").then(
 	return read.Resources, read.Accepted
 }
 
+func runPortalCatalogBundle(t *testing.T, script string, body []byte) []byte {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed, so the served bundle cannot run")
+	}
+	command := exec.Command(node, "-e", script, filepath.Join("..", "..", "portal", "static", "assets", "app.js"))
+	var stderr bytes.Buffer
+	command.Stdin, command.Stderr = bytes.NewReader(body), &stderr
+	out, err := command.Output()
+	if err != nil {
+		t.Fatalf("the served bundle did not run: %v\n%s", err, stderr.String())
+	}
+	return out
+}
+
 const portalCatalogRequest = `{"operationName":"PortalCatalogV1","variables":{}}`
 
-// A catalog can hold the row of a hosted page and the row of a contribution that
-// is no page. Each source has the digest of its own marshaled evaluation, and the
-// served bundle accepts both rows.
+// The served bundle reads both hosted and detached contributions from one
+// catalog and renders the detached field in its matching lens.
 func TestPortalCatalogOfAPageAndADetachedContributionIsAccepted(t *testing.T) {
 	const hosted, detached = "resource:evse:a", "resource:evse:b"
+	const lens = "lens.energy_flow"
 	charger := driverEVSEPage(t).Fields[0]
 	contribution := surfacePortalManifest("portal.detached", detached)
 	contribution.Actions = []contributionv1.Action{}
+	contribution.Views[0].Lens = lens
 	page := driverEVSEPage(t)
 	for i := range page.Groups {
 		page.Groups[i].ResourceContext = hosted
 	}
-	_, source, mux := portalScriptedCatalog(t, portalScriptedPage{id: "north", manifest: page, components: &portalComponents{parts: []portalComponent{
+	bindings, source, mux := portalScriptedCatalog(t, portalScriptedPage{id: "north", manifest: page, components: &portalComponents{parts: []portalComponent{
 		{id: hosted, kind: "resource.evse", field: charger, dimension: "evse.dimension.evse", reading: "16"},
 		{id: detached, kind: "resource.evse", field: contribution.Fields[0], dimension: "evse.dimension.evse", reading: "13"},
 	}}})
@@ -1105,6 +1112,101 @@ func TestPortalCatalogOfAPageAndADetachedContributionIsAccepted(t *testing.T) {
 	}
 	if got, accepted := portalBundleRead(t, body); !accepted || !slices.Equal(got, want) {
 		t.Fatalf("the served bundle accepts the catalog: %t, with the rows %q, want %q", accepted, got, want)
+	}
+	const bundleContext = `
+const { readFileSync } = require("node:fs");
+const vm = require("node:vm");
+const browser = { HTMLElement: class {}, customElements: { define() {} }, console, TextEncoder, AbortController, setTimeout, clearTimeout };
+const context = vm.createContext(browser);
+vm.runInContext(readFileSync(process.argv[1], "utf8"), context);
+`
+	query := runPortalCatalogBundle(t, bundleContext+`console.log(vm.runInContext("PORTAL_SEMANTIC_QUERY", context));`, nil)
+	provider := &hubSemanticSnapshotProvider{hub: newTestSemanticHub(t), now: time.Now}
+	serveManagedInstanceAssets(provider, gatewayComposedSurfaceState.Load())
+	builder, hub := composedSurfaceHTTPParts()
+	handler, _, _, _, err := newHTTPControlPlaneSemanticHandlers(builder, hub, provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := json.Marshal(map[string]any{
+		"operationName": "PortalSemanticContributions", "query": string(query),
+		"variables": map[string]any{"asset_ids": []string{rows[0].Source.AssetID}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux.Handle("/graphql", handler)
+	shared := portalMuxPost(t, mux, "/graphql", string(request))
+	surface := newManagedReplaySurface(t, bindings.host)
+	wireLens, failed := surface.call(mcp.SemanticLensGetTool, map[string]any{
+		"entry": map[string]any{"kind": graph.EntryResource, "resource": detached}, "lens": lens,
+		"direction": graph.DirectionBoth, "depth": 16, "page_size": graph.MaxPageSize, "cut_id": rows[0].Source.Revision,
+	})
+	if failed {
+		t.Fatalf("matching lens: %s", wireLens)
+	}
+	payload, err := json.Marshal(map[string]any{
+		"catalog": json.RawMessage(body), "shared": json.RawMessage(shared), "lens": wireLens,
+		"hosted": hosted, "detached": detached, "hostedField": charger.Label.Default, "detachedField": contribution.Fields[0].Label.Default,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const render = `
+const assert = require("node:assert/strict");
+const { catalog, shared, lens, hosted, detached, hostedField, detachedField } = JSON.parse(readFileSync(0, "utf8"));
+assert.equal(shared.errors, undefined, JSON.stringify(shared.errors));
+const Shell = vm.runInContext("PortalShell", context);
+const card = (html, id) => html.split("<li").find((row) => row.includes(id)) ?? "";
+(async () => {
+  for (const reversed of [false, true]) {
+    if (reversed) catalog.data.portalCatalogV1.resources.reverse();
+    browser.fetch = async (path) => ({ ok: true, json: async () => path === "/graphql" ? shared : catalog });
+    const shell = new Shell(), list = {}, notice = {};
+    shell.isConnected = true;
+    shell.querySelector = (selector) => selector === '[data-role="semantic-notice"]' ? notice : null;
+    shell._portalCatalogEndpoint = "/graphql/portal/v1";
+    shell._semanticGraphqlEndpoint = "/graphql";
+    shell.beginBootstrapLifecycle();
+    shell._portalRead = { snapshot_operation: "semantic_snapshot", unavailable_operations: [] };
+    for (const [view, check] of [
+      ["overview", async () => {
+        assert.equal(await shell.loadSemanticPreview(list), true, notice.textContent);
+        assert.ok(card(list.innerHTML, hosted).includes(hostedField + ": 16e0 unit.ampere"), "hosted reading missing");
+        assert.ok(card(list.innerHTML, detached).includes(detachedField + ": 13e0 unit.ampere"), "detached reading missing");
+      }],
+      ["lens", async () => {
+        const admitted = await context.readPortalCatalog("/graphql/portal/v1");
+        const shown = context.lensViewResources(admitted, lens);
+        assert.ok(shown.some((row) => row.resource_id === detached), "detached resource missing from matching lens");
+        const html = context.semanticContributionCards(admitted, [], lens, shown);
+        assert.ok(card(html, detached).includes(detachedField + ": 13e0 unit.ampere"), "detached reading missing from lens card");
+      }],
+    ]) {
+      try { await check(); }
+      catch (error) { console.error(view, { reversed }, error); process.exitCode = 1; }
+    }
+  }
+})();
+`
+	runPortalCatalogBundle(t, bundleContext+render, payload)
+
+	var result graph.LensResult
+	if err := json.Unmarshal(wireLens, &result); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, report := portalRowRecords(t, rows[0])
+	var evaluation semreg.EvaluationView
+	if err := json.Unmarshal(rows[0].Source.Evaluation, &evaluation); err != nil {
+		t.Fatal(err)
+	}
+	if rows[0].Source.SnapshotID != string(snapshot.SnapshotID) ||
+		evaluation.SnapshotID != snapshot.SnapshotID || evaluation.Revisions != snapshot.Revisions ||
+		report.Manifest.Lens == nil || *report.Manifest.Lens != result.Lens {
+		t.Fatalf("the detached source does not match the snapshot and lens at its cut")
+	}
+	if _, err := projection.ValidateReport(snapshot, report, &result); err != nil {
+		t.Fatalf("the matching lens refuses the detached row report: %v", err)
 	}
 }
 

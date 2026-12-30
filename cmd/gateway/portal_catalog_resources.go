@@ -59,6 +59,9 @@ type portalCutInput struct {
 }
 
 func (i *portalCutInput) RetrieveLens(ctx context.Context, cut graph.CutRef, request graph.LensRequest) (graph.LensResult, error) {
+	if err := ctx.Err(); err != nil {
+		return graph.LensResult{}, err
+	}
 	result, err := i.SemanticInput.RetrieveLens(ctx, cut, request)
 	if semreg.ErrorIdentifier(err) == semreg.RevisionConflict {
 		i.expired = err
@@ -109,7 +112,7 @@ func readGatewayPortalInput(ctx context.Context, host driver.SemanticInput, list
 		if !ok || !gatewayPortalResourceInLens(descriptor.Manifest, entry.ResourceID, entry.AssetID, cut.members) {
 			continue
 		}
-		row, ok := gatewayResourceFromCut(descriptor, cut.snapshots[entry.AssetID], entry, cut.ref.CutID)
+		row, ok := gatewayResourceFromCut(ctx, cut, descriptor, entry)
 		if !ok {
 			continue
 		}
@@ -221,7 +224,7 @@ func (c *gatewayPortalCut) pageRows(ctx context.Context, panel driverPanel, asse
 	}
 	var rows []portalPanelRow
 	for _, resource := range bound {
-		source, reason := c.pageSource(ctx, pack, resource.entry, named, snapshot, evaluated.view, resource.row.Source)
+		source, reason := c.rowSource(ctx, pack, resource.entry, named, snapshot, evaluated.view, resource.row.Source)
 		if reason != "" {
 			out.drop(page, asset, string(resource.entry.ResourceID), reason)
 			continue
@@ -458,9 +461,9 @@ func (c *gatewayPortalCut) evaluate(snapshot semreg.Snapshot) portalEvaluation {
 	return evaluated
 }
 
-// pageSource completes the source of a row with the snapshot of its asset, the
+// rowSource completes the source of a row with the snapshot of its asset, the
 // evaluation of that snapshot and the report of the row itself.
-func (c *gatewayPortalCut) pageSource(ctx context.Context, pack contributionv1.PackRef, entry graph.ResourceEntry, named map[semreg.ResourceID]bool, snapshot semreg.Snapshot, evaluation semreg.EvaluationView, binding catalogv1.Source) (catalogv1.Source, string) {
+func (c *gatewayPortalCut) rowSource(ctx context.Context, pack contributionv1.PackRef, entry graph.ResourceEntry, named map[semreg.ResourceID]bool, snapshot semreg.Snapshot, evaluation semreg.EvaluationView, binding catalogv1.Source) (catalogv1.Source, string) {
 	report, err := c.rowReport(ctx, pack, entry, named, snapshot, semreg.NativeBindingID(binding.BindingID))
 	if err != nil {
 		log.Printf("portal catalog: resource %q of asset %q not reported: %s", entry.ResourceID, entry.AssetID, err)

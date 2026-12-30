@@ -342,7 +342,9 @@ lens too, entered at the resource of the row through that service.
 A fact is of the row when its key names a resource that the qualified relations
 and the anchors of the asset connect to the resource of the row without one of
 those between them, such as a phase of an inverter or its system. The snapshot and
-the evaluation of the row are those of the whole asset.
+the evaluation of the row are those of the whole asset. A contribution without a
+hosted page uses the same snapshot, evaluation and resource report from the
+captured cut.
 
 The gateway logs a resource that a page asked for and that has no row. Each
 context of a page that no resource satisfies is logged on its own, also when

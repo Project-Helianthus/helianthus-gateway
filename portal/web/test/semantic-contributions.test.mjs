@@ -75,7 +75,8 @@ test("M23 sixth contribution renders through production preview with the same pa
   assert.match(h.list.innerHTML, /Power: 0e0 unit.watt/);
   assert.deepEqual(h.requests.map((request) => request.url), ["/fixture/catalog", "/fixture/graphql"]);
   assert.deepEqual(h.requests[1].body.variables.asset_ids, f.assets.map((asset) => asset.asset_id));
-  assert.match(h.query, /asset_id: asset_id/); assert.match(h.query, /retained_observations: retainedObservations/);
+  assert.match(h.query, /on asset_snapshot_read \{ asset_id snapshot/);
+  assert.match(h.query, /retained_observations \{ \.\.\.ReadSemanticRetainedObservationRecord/);
   assert.match(h.query, /evidence \{ \.\.\.ReadSemanticEvidenceRef/);
 });
 
@@ -767,6 +768,7 @@ const sourceMutations = {
   source_epoch: (a) => { a.snapshot.bindings[0].source_epoch_id = "epoch:other"; },
   driver_generation: (a) => { a.snapshot.bindings[0].driver_generation = (2n ** 53n).toString(); },
   ...Object.fromEntries(["semantic", "identity", "facts", "services", "capabilities"].map((key) => [`revisions.${key}`, (a) => { a.snapshot.revisions[key] = "8"; a.evaluation.revisions[key] = a.projection.revisions[key] = "8"; }])),
+  "revisions.structure": (a) => { a.snapshot.revisions.structure = a.evaluation.revisions.structure = a.projection.revisions.structure = "8"; },
 };
 for (const [field, mutate] of Object.entries(sourceMutations)) test(`M23 source identity mismatch withholds values after bounded retries: ${field}`, async () => {
   const h = harness(), f = fixture(1); mutate(f.assets[0]);

@@ -439,7 +439,7 @@ func gatewayResourceRefs(manifest contributionv1.Manifest, resourceID string) (c
 	return contributionv1.DefinitionRef{}, contributionv1.DefinitionRef{}, false
 }
 
-func gatewayResourceFromCut(descriptor contributionv1.AcceptedDescriptor, snapshot semreg.Snapshot, entry graph.ResourceEntry, cut semreg.Digest) (catalogv1.Resource, bool) {
+func gatewayResourceFromCut(ctx context.Context, cut *gatewayPortalCut, descriptor contributionv1.AcceptedDescriptor, entry graph.ResourceEntry) (catalogv1.Resource, bool) {
 	if len(descriptor.Manifest.Requires.Packs) != 1 {
 		return catalogv1.Resource{}, false
 	}
@@ -449,6 +449,7 @@ func gatewayResourceFromCut(descriptor contributionv1.AcceptedDescriptor, snapsh
 	}
 	// A snapshot can carry instances of the same service on other resources.
 	// Restrict the existing binding and capability resolution to this resource.
+	snapshot := cut.snapshots[entry.AssetID]
 	scoped := snapshot
 	scoped.Services = nil
 	for _, candidate := range snapshot.Services {
@@ -464,33 +465,31 @@ func gatewayResourceFromCut(descriptor contributionv1.AcceptedDescriptor, snapsh
 	if !path.usable() {
 		return catalogv1.Resource{}, false
 	}
-	body, err := json.Marshal(entry)
-	if err != nil {
+	evaluated := cut.evaluate(snapshot)
+	if evaluated.err != nil {
 		return catalogv1.Resource{}, false
 	}
-	evaluation := json.RawMessage(`{}`)
+	named := make(map[semreg.ResourceID]bool, len(descriptor.Manifest.Groups))
+	for _, group := range descriptor.Manifest.Groups {
+		named[semreg.ResourceID(group.ResourceContext)] = true
+	}
+	pack := descriptor.Manifest.Requires.Packs[0]
+	source, reason := cut.rowSource(ctx, pack, entry, named, snapshot, evaluated.view, catalogv1.Source{
+		BindingID: string(path.capability.BindingID), SourceEpoch: string(path.capability.SourceEpochID), DriverGeneration: path.generation,
+	})
+	if reason != "" {
+		return catalogv1.Resource{}, false
+	}
 	return catalogv1.Resource{
 		ID:                          string(entry.ResourceID),
-		Domain:                      descriptor.Manifest.Requires.Packs[0].ID,
+		Domain:                      pack.ID,
 		ServiceID:                   service.ID,
 		CapabilityID:                capability.ID,
 		ContributionDriverID:        descriptor.Key.DriverID,
 		ContributionManifestID:      descriptor.Key.ManifestID,
 		ContributionManifestVersion: descriptor.Key.ManifestVersion,
 		State:                       "CURRENT",
-		Source: catalogv1.Source{
-			AssetID:          string(snapshot.AssetID),
-			SnapshotID:       string(snapshot.SnapshotID),
-			Revision:         string(cut),
-			BindingID:        string(path.capability.BindingID),
-			SourceEpoch:      string(path.capability.SourceEpochID),
-			DriverGeneration: path.generation,
-			Snapshot:         body,
-			EvaluationDigest: portalDigest(evaluation),
-			Evaluation:       evaluation,
-			Selections:       json.RawMessage(`[]`),
-			Projection:       json.RawMessage(`{}`),
-		},
+		Source:                      source,
 	}, true
 }
 
