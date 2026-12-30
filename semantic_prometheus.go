@@ -84,6 +84,7 @@ func writeSemanticMetrics(w *prometheusWriter, domains []SemanticMetricsDomain, 
 		}
 		envelopes := factIndex(d.Snapshot)
 		resources := semanticResourceIndex(d.Snapshot)
+		facts.recordConflicts(d.Snapshot, resources)
 		evaluated := evaluatedIndex(d.Evaluation)
 		covered := map[string]struct{}{}
 		projectionOK := reportOK && !d.FactsOnly
@@ -225,7 +226,8 @@ func (r *semanticFactRow) addSeries(other semanticFactRow) {
 // An open conflict is scoped to the canonical fact key, not to one value series
 // or one set of labels: publications can give one phase resource different slots.
 // It withholds every value of the fact and is counted under all its labels, and
-// it withholds no value of another resource or another fact.
+// it withholds no value of another resource or another fact. conflicts has the
+// count of each key, also from a publication that has no label for the fact.
 // A fact without an item keeps the row of each publication, and only a repeated
 // series is withheld.
 // stated counts the publications of each series of a selected fact. Only the
@@ -279,6 +281,42 @@ func (s *semanticFactSeries) close(fact string) {
 		s.groups = append(s.groups, nil)
 	}
 	s.groups[at] = append(s.groups[at], row)
+}
+
+// recordConflicts records the open conflicts of an admitted publication by the
+// canonical fact key. It needs no label: a phase whose anchor slot the target does
+// not name is the same resource, and a conflict about it is one about the same
+// fact. The subject must be a current resource of the kind that the pack declares
+// for the qualifier, as it must be for a value.
+func (s *semanticFactSeries) recordConflicts(snapshot semreg.Snapshot, resources map[semreg.ResourceID]semreg.Resource) {
+	for _, envelope := range snapshot.Facts {
+		if len(envelope.Conflicts) == 0 {
+			continue
+		}
+		canon, keyOK := semanticFactKey(envelope.Key)
+		if !keyOK || !semanticConflictSubject(envelope.Key, resources) {
+			continue
+		}
+		s.conflicts[canon] = max(s.conflicts[canon], float64(len(envelope.Conflicts)))
+	}
+}
+
+// semanticConflictSubject reports whether the subject of the key is admitted. A
+// snapshot without resources states no kind to compare.
+func semanticConflictSubject(key semreg.FactKey, resources map[semreg.ResourceID]semreg.Resource) bool {
+	subject, ok := semanticGenericSubject(key, resources)
+	if !ok || len(key.Dimensions) != 1 {
+		return false
+	}
+	if resources == nil {
+		return true
+	}
+	catalog, err := graph.Embedded()
+	if err != nil {
+		return false
+	}
+	role, ok := catalog.PackDimension(semreg.PackRef{ID: key.PackID, Version: key.PackVersion}, key.Dimensions[0].ID)
+	return ok && role.Resource && string(role.Kind) == subject.resourceKind
 }
 
 // closeUnselected ends the open row of a fact without a projection item.

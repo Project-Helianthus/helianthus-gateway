@@ -1554,6 +1554,116 @@ func TestSemanticPrometheusConflictNeedsNoRenderableCandidate(t *testing.T) {
 	}
 }
 
+// TestSemanticPrometheusConflictNeedsNoLabelOfItsPublication: a publication has an
+// open conflict about a phase fact and anchors the phase in a slot that the target
+// does not name. The canonical fact key names the resource and not its slot, so the
+// conflict withholds the value of another publication of the same key and is counted
+// under the labels of that one, for each phase and fact of the target and in either
+// order. A conflict about another key, or one of a publication that is not admitted,
+// changes nothing. The slot never becomes a label. Production mutations caught: the
+// conflict dropped without a label; the slot read as a phase; a conflict matched by
+// less than the complete key; a withdrawn subject, one of another kind, or a
+// publication that is unavailable or incoherent accepted.
+func TestSemanticPrometheusConflictNeedsNoLabelOfItsPublication(t *testing.T) {
+	const phase, other = "resource:phase.synthetic", "resource:phase.other"
+	const phaseQualifier = "pv.dimension.phase"
+	type publisher struct {
+		item, fact string
+		unit       semreg.DefinitionID
+	}
+	current := publisher{"projection.gateway.pv.inverter.ac.current.", "pv.ac.current", "unit.ampere"}
+	voltage := publisher{"projection.gateway.pv.inverter.ac.voltage.", "pv.ac.voltage", "unit.volt"}
+	publication := func(p publisher, item, qualifier, resource, slot string) SemanticMetricsDomain {
+		domain := semanticMetricsFixture("pv", true, semreg.FreshnessFresh, semreg.AvailabilityAvailable, semreg.ValidityGood, 0)
+		semanticPVFixtureAs(&domain, p.item+item, p.fact, qualifier, resource, p.unit)
+		domain.Snapshot.Resources = []semreg.Resource{semanticResourceFixture(semreg.ResourceID(resource), "resource.phase", slot)}
+		return domain
+	}
+	// conflicted has no item for its phase, as the projection of the host has none.
+	conflicted := func(p publisher, qualifier, resource, slot string, owner semreg.SourceID) SemanticMetricsDomain {
+		domain := publication(p, "phase_a", qualifier, resource, slot)
+		addSemanticSourceCandidate(&domain, "source:first", "source:second", "43", 91, semreg.FreshnessFresh)
+		domain.Owner = owner
+		domain.Projection.Dispositions[0].Outcome, domain.Projection.Dispositions[0].SourceKeys = projection.ProjectionWithheld, nil
+		return domain
+	}
+	changed := func(change func(*SemanticMetricsDomain)) SemanticMetricsDomain {
+		domain := conflicted(current, phaseQualifier, phase, "phase-a", "source:second")
+		change(&domain)
+		return domain
+	}
+	const rejected = "helianthus_semantic_render_overflow 1"
+	check := func(t *testing.T, step string, want []string, domains ...SemanticMetricsDomain) {
+		t.Helper()
+		want = slices.Clone(want)
+		slices.Sort(want)
+		if got := semanticFactLines(domains); !slices.Equal(got, want) {
+			t.Fatalf("%s:\n%s\nwant:\n%s", step, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	}
+	for _, p := range []publisher{current, voltage} {
+		for _, slot := range [][3]string{{"L1", "phase_a", "phase_l1"}, {"L2", "phase_b", "phase_l2"}, {"L3", "phase_c", "phase_l3"}} {
+			labels := `dimension="` + slot[2] + `",fact="` + p.fact + `",pack="helianthus.pack.pv",resource="` + phase + `",resource_kind="resource.phase"`
+			stated := []string{
+				`helianthus_semantic_evidence_age{` + labels + `,unit="seconds"} 1`,
+				`helianthus_semantic_fact_state{availability="available",dimension="` + slot[2] + `",fact="` + p.fact + `",freshness="fresh",pack="helianthus.pack.pv",promotion="promoted",qualification="qualified",quality="good",resource="` + phase + `",resource_kind="resource.phase"} 1`,
+			}
+			conflict := `helianthus_semantic_open_conflicts{` + labels + `} `
+			healthy := publication(p, slot[1], phaseQualifier, phase, slot[0])
+			alone := append(slices.Clone(stated), `helianthus_semantic_fact_value{`+labels+`,unit="`+string(p.unit)+`"} 42`, conflict+"0")
+			withheld := append(slices.Clone(stated), conflict+"1")
+			sibling := map[string]publisher{current.fact: voltage, voltage.fact: current}[p.fact]
+			another := func(version semreg.SemanticVersion) SemanticMetricsDomain {
+				domain := conflicted(p, phaseQualifier, phase, "phase-a", "source:second")
+				domain.Snapshot.Facts[0].Key.PackVersion = version
+				for index := range domain.Snapshot.Facts[0].Candidates {
+					domain.Snapshot.Facts[0].Candidates[index].Key.PackVersion = version
+				}
+				return domain
+			}
+			for _, tc := range []struct {
+				name   string
+				beside SemanticMetricsDomain
+				want   []string
+			}{
+				{"presented", conflicted(p, phaseQualifier, phase, "phase-a", "source:second"), withheld},
+				{"unpresented", conflicted(p, phaseQualifier, phase, "phase-a", ""), withheld},
+				{"slot in another case", conflicted(p, phaseQualifier, phase, strings.ToLower(slot[0]), "source:second"), withheld},
+				{"another resource", conflicted(p, phaseQualifier, other, "phase-a", "source:second"), alone},
+				{"another fact", conflicted(sibling, phaseQualifier, phase, "phase-a", "source:second"), alone},
+				{"another qualifier", conflicted(p, "pv.dimension.input", phase, "phase-a", "source:second"), alone},
+				{"another pack version", another("2.0.0"), alone},
+			} {
+				t.Run(p.fact+"/"+slot[0]+"/"+tc.name, func(t *testing.T) {
+					check(t, "healthy first", tc.want, healthy, tc.beside)
+					check(t, "conflicted first", tc.want, tc.beside, healthy)
+					check(t, "conflicted withdrawn", alone, healthy)
+					check(t, "healthy withdrawn", nil, tc.beside)
+				})
+			}
+			if p != current {
+				continue
+			}
+			for _, tc := range []struct {
+				name   string
+				beside SemanticMetricsDomain
+				extra  []string
+			}{
+				{"withdrawn resource", changed(func(d *SemanticMetricsDomain) { d.Snapshot.Resources[0].State = semreg.ResourceWithdrawn }), nil},
+				{"resource of another kind", changed(func(d *SemanticMetricsDomain) { d.Snapshot.Resources[0].Kind = "resource.inverter" }), nil},
+				{"unavailable", changed(func(d *SemanticMetricsDomain) { d.Available = false }), nil},
+				{"incoherent", changed(func(d *SemanticMetricsDomain) { d.Evaluation.SnapshotID = "snapshot:other" }), []string{rejected}},
+			} {
+				t.Run(p.fact+"/"+slot[0]+"/"+tc.name, func(t *testing.T) {
+					want := append(slices.Clone(alone), tc.extra...)
+					check(t, "healthy first", want, healthy, tc.beside)
+					check(t, "conflicted first", want, tc.beside, healthy)
+				})
+			}
+		}
+	}
+}
+
 // TestSemanticPrometheusInvalidLossCountsForEachPublication: a loss kind outside
 // the contract counts once for each publication that states it, whether or not
 // that publication supplies the projection series, and only the supplier has

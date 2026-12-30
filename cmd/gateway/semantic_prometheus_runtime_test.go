@@ -443,6 +443,104 @@ func TestHostCutStatesTheConflictOfAnUnnamedOperatingState(t *testing.T) {
 	}
 }
 
+// Two hosted inverters publish the current of one shared phase resource. One
+// anchors it in the slot L1, for which the target has a label. The other uses the
+// slot phase-a, which SemReg admits and for which the target has none, and has an
+// open conflict about the fact. Both publications pass the host's own validation.
+// The scrape withholds the value and counts the conflict under the labels of the
+// first one, whichever asset comes first in the cut, until the conflicted asset
+// stops. A conflict about another phase resource changes nothing.
+//
+// Production mutations caught: the conflict dropped because its publication has no
+// label for the slot, which exports the value beside a count of 0; a label made up
+// for that slot; the conflict kept after its publication stopped; the conflict
+// applied to every phase.
+func TestScrapeCountsTheConflictOfAPhaseSlotWithoutALabel(t *testing.T) {
+	phase := hostCutPV
+	phase.field, phase.service, phase.capability = "pv.ac.current", "pv.service.phase", "pv.capability.read.phase"
+	phase.dimension, phase.kind = "pv.dimension.phase", "resource.phase"
+	batch := func(name, slot string, resource semreg.ResourceID, amperes ...string) semreg.PublicationBatch {
+		id, inverter := runtimecontrol.DriverID("pv."+name), semreg.ResourceID("resource:inverter."+name)
+		phase.value = hostCutQuantity(amperes[0], 0, "unit.ampere")
+		out := hostCutBatch(hostCutDriver{id, 1, resource, phase})
+		anchor := &out.ResourceUpserts[0].Anchor
+		anchor.Class, anchor.Slot, anchor.Parent = semreg.AnchorComponent, &slot, &inverter
+		out.ResourceUpserts = append(hostCutBatch(hostCutDriver{id, 1, inverter, hostCutPV}).ResourceUpserts, out.ResourceUpserts...)
+		for _, other := range amperes[1:] {
+			candidate, value := out.FactUpserts[0], hostCutQuantity(other, 0, "unit.ampere")
+			candidate.CandidateID, candidate.Value = candidate.CandidateID+semreg.CandidateID("."+other), &value
+			out.FactUpserts = append(out.FactUpserts, candidate)
+		}
+		return out
+	}
+	const head = `dimension="phase_l1",fact="pv.ac.current",`
+	const subject = `resource="resource:phase.shared",resource_kind="resource.phase"`
+	const key = head + `pack="helianthus.pack.pv",` + subject
+	const age = `helianthus_semantic_evidence_age{` + key + `,unit="seconds"}`
+	const state = `helianthus_semantic_fact_state{availability="available",` + head + `freshness="fresh",pack="helianthus.pack.pv",promotion="promoted",qualification="qualified",quality="good",` + subject + `} 1`
+	const conflict = `helianthus_semantic_open_conflicts{` + key + `} `
+	alone := []string{age, state, `helianthus_semantic_fact_value{` + key + `,unit="unit.ampere"} 7`, conflict + "0"}
+	for _, tc := range []struct {
+		name     string
+		resource semreg.ResourceID
+		want     []string
+	}{
+		{"same phase", "resource:phase.shared", []string{age, state, conflict + "1"}},
+		{"another phase", "resource:phase.other", alone},
+	} {
+		for _, healthy := range []string{"a", "b"} {
+			t.Run(tc.name+"/"+healthy+" is healthy", func(t *testing.T) {
+				conflicted := map[string]string{"a": "b", "b": "a"}[healthy]
+				batches := map[string]semreg.PublicationBatch{
+					healthy:    batch(healthy, "L1", "resource:phase.shared", "7"),
+					conflicted: batch(conflicted, "phase-a", tc.resource, "8", "9"),
+				}
+				drivers := &scriptedDrivers{silent: map[runtimecontrol.DriverID]bool{}, methods: map[runtimecontrol.DriverID]map[string]scriptedMethod{}}
+				ids := []runtimecontrol.DriverID{"pv.a", "pv.b"}
+				for name, stated := range batches {
+					id := runtimecontrol.DriverID("pv." + name)
+					drivers.silent[id] = true
+					drivers.methods[id] = map[string]scriptedMethod{
+						"publish": func(ctx context.Context, session driver.Session, _ []byte) ([]byte, error) {
+							return []byte(`{}`), publishHostCutBatch(ctx, session, stated)
+						},
+					}
+				}
+				bindings := scriptedBindings(t, drivers, ids...)
+				for _, id := range ids {
+					hostCutPublish(t, bindings, id)
+				}
+				open := 0
+				for _, domain := range hostDomainsForTest(t, bindings.hostTree()) {
+					if err := domain.Snapshot.Validate(); domain.Name == "pv" && err != nil {
+						t.Fatal(err)
+					}
+					for _, fact := range domain.Snapshot.Facts {
+						open += len(fact.Conflicts)
+					}
+				}
+				if open != 1 {
+					t.Fatalf("%d open conflicts in the cut, want 1", open)
+				}
+				route, _ := startHostCutScrape(t, bindings)
+				check := func(step string, want []string) {
+					t.Helper()
+					body := route()
+					if got := siblingSeries(body, "shared"); !slices.Equal(got, want) {
+						t.Fatalf("%s: series of the shared phase:\n%s\nwant:\n%s", step, strings.Join(got, "\n"), strings.Join(want, "\n"))
+					}
+					if strings.Contains(body, "phase-a") || strings.Contains(body, "\nhelianthus_semantic_render_overflow ") {
+						t.Fatalf("%s: a label of the other slot or omitted input:\n%s", step, body)
+					}
+				}
+				check("both publish", tc.want)
+				decideInstance(t, bindings, runtimecontrol.DriverID("pv."+conflicted), life.MethodStop, life.ObservedStopped)
+				check("conflicted one stopped", alone)
+			})
+		}
+	}
+}
+
 func hostDomainsForStorage(t *testing.T, bindings *managedSidecarBindings) []ebusgateway.SemanticMetricsDomain {
 	t.Helper()
 	return slices.DeleteFunc(hostDomainsForTest(t, bindings.hostTree()), func(domain ebusgateway.SemanticMetricsDomain) bool {
