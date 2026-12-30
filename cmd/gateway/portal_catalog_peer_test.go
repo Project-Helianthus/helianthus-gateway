@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,16 +56,20 @@ func TestServedPortalOfConfiguredEnergyPeers(t *testing.T) {
 		}
 		return readings
 	}
+	eastPhases, westPhases, replacementPhases := [2]int{3, 1}, [2]int{2, 3}, [2]int{1, 2}
 	// Both peers publish at the held host instant. The reads and client render
 	// can take longer than the driver's freshness window under the race detector.
 	clock.hold(true)
 	at := clock.Now()
-	east.notify(t, eastWatts)
-	west.notify(t, westWatts)
+	east.notify(t, eastWatts, eastPhases)
+	west.notify(t, westWatts, westPhases)
 	eastIDs := first.acquisition(false, eastWatts, at)
 	westIDs := second.acquisition(false, westWatts, at)
-	sibling := power(second.ref, westIDs, westWatts, at)
-	initial := append(power(first.ref, eastIDs, eastWatts, at), sibling...)
+	eastConnectors := portalPeerPhaseReadings(first, eastPhases, at)
+	westConnectors := portalPeerPhaseReadings(second, westPhases, at)
+	sibling := append(power(second.ref, westIDs, westWatts, at), westConnectors...)
+	initial := append(power(first.ref, eastIDs, eastWatts, at), eastConnectors...)
+	initial = append(initial, sibling...)
 	before := requirePortalPeerReadings(t, served, now, initial, false)
 
 	first.lifecycle(life.MethodStop)
@@ -85,8 +90,8 @@ func TestServedPortalOfConfiguredEnergyPeers(t *testing.T) {
 	first.acquisition(false, replacementWatts, restart)
 	clock.hold(true)
 	at = clock.Now()
-	replacement.notify(t, replacementWatts)
-	west.notify(t, westWatts)
+	replacement.notify(t, replacementWatts, replacementPhases)
+	west.notify(t, westWatts, westPhases)
 	if successor := first.acquisition(false, replacementWatts, at); successor != eastIDs {
 		t.Fatalf("replacement changed the charging point identities: %v -> %v", eastIDs, successor)
 	}
@@ -94,17 +99,21 @@ func TestServedPortalOfConfiguredEnergyPeers(t *testing.T) {
 		t.Fatalf("replacing the other peer changed the surviving charging point identities: %v -> %v", westIDs, survivor)
 	}
 	m06Wait(t, func() bool { return len(served.contributions.snapshot().Accepted) == 2 })
-	replaced := append(power(first.ref, eastIDs, replacementWatts, at), power(second.ref, westIDs, westWatts, at)...)
+	replaced := append(power(first.ref, eastIDs, replacementWatts, at), portalPeerPhaseReadings(first, replacementPhases, at)...)
+	replaced = append(replaced, power(second.ref, westIDs, westWatts, at)...)
+	replaced = append(replaced, portalPeerPhaseReadings(second, westPhases, at)...)
 	afterStart := requirePortalPeerReadings(t, served, now, replaced, false)
 	// Each read already checks the selected generation against the running
 	// instance in its own epoch. A new epoch can start at the same generation.
-	for _, id := range eastIDs {
-		if afterStart[id].epoch == before[id].epoch {
+	for i, reading := range replaced {
+		id := reading.resource
+		if id != initial[i].resource {
+			t.Fatalf("replacement changed resource identity: %s -> %s", initial[i].resource, id)
+		}
+		if reading.ref == first.ref && afterStart[id].epoch == before[id].epoch {
 			t.Errorf("%s retained predecessor source: %+v -> %+v", id, before[id], afterStart[id])
 		}
-	}
-	for _, id := range westIDs {
-		if afterStart[id] != before[id] {
+		if reading.ref == second.ref && afterStart[id] != before[id] {
 			t.Errorf("restarting the other peer changed %s: %+v -> %+v", id, before[id], afterStart[id])
 		}
 	}
@@ -122,6 +131,7 @@ func startPortalEnergyPeers(t *testing.T, clock *haClock, now func() time.Time, 
 	raw, err := os.ReadFile("testdata/offline_acceptance/energy_peer.json")
 	energyPeerRequire(t, err)
 	energyPeerRequire(t, json.Unmarshal(raw, &fixture))
+	addPortalPeerVehicles(&fixture)
 	east := startEnergyPeerWire(t, &fixture, "synthetic-energy-peer", eastWatts, replacementWatts)
 	west := startEnergyPeerWire(t, &fixture, "synthetic-sibling", westWatts, westWatts)
 	usePeerFlags(t, energyPeerOptions(t, east)...)
@@ -166,6 +176,27 @@ func startPortalEnergyPeers(t *testing.T, clock *haClock, now func() time.Time, 
 	first.waitState(life.ObservedRunning)
 	sibling.waitState(life.ObservedRunning)
 	return served, first, sibling
+}
+
+// Extend the wire fixture with an EV attached to each charging point and the
+// electrical connection server responsible for reporting its phase count.
+func addPortalPeerVehicles(fixture *energyPeerFixture) {
+	const firstVehicle = `{"device":%[1]q},{"entity":[1,1]}`
+	const secondVehicle = `{"device":%[1]q},{"entity":[2,1]}`
+	const functions = `[[{"function":"electricalConnectionDescriptionListData"},{"possibleOperations":[{"read":[]}]}]]`
+	vehicle := func(address string) string {
+		return fmt.Sprintf(fixture.DiscoveryEntity, address, "EV")
+	}
+	feature := func(address string) string {
+		return fmt.Sprintf(fixture.DiscoveryFeature, address, 1, "ElectricalConnection", "server", functions)
+	}
+	fixture.Discovery = strings.Replace(fixture.Discovery, `"entityInformation":[%s,%s,%s]`,
+		`"entityInformation":[%s,%s,%s,`+vehicle(firstVehicle)+`,`+vehicle(secondVehicle)+`]`, 1)
+	fixture.Discovery = strings.Replace(fixture.Discovery, `"featureInformation":[%s,%s,%s]`,
+		`"featureInformation":[%[5]s,%[6]s,%[7]s,`+feature(firstVehicle)+`,`+feature(secondVehicle)+`]`, 1)
+	fixture.UseCaseEntry += `,[{"address":[{"device":%[1]q},{"entity":[%[2]d,1]}]},{"actor":"EV"},` +
+		`{"useCaseSupport":[[{"useCaseName":"measurementOfElectricityDuringEvCharging"},{"useCaseVersion":"1.0.1"},` +
+		`{"useCaseAvailable":true},{"scenarioSupport":[1]},{"useCaseDocumentSubRevision":"release"}]]}]`
 }
 
 // Hold the first measurement reply to obtain the addresses for notifications
@@ -214,12 +245,76 @@ func acceptPortalPeerMeasurement(t *testing.T, ctx context.Context, connected <-
 	return nil
 }
 
-func (m *portalPeerMeasurement) notify(t *testing.T, watts [2]int) {
+func (m *portalPeerMeasurement) notify(t *testing.T, watts, phases [2]int) {
 	t.Helper()
+	for i, count := range phases {
+		m.counter++
+		haPeerSend(t, m.link, portalPeerPhaseNotification(t, m.reply, m.counter, i+1, count))
+	}
 	for i, value := range watts {
 		m.counter++
 		haPeerSend(t, m.link, haNotification(t, m.reply, m.counter, i+1, watts[0], value))
 	}
+}
+
+func portalPeerPhaseNotification(t *testing.T, reply string, counter, station, phases int) string {
+	t.Helper()
+	type fields = []map[string]json.RawMessage
+	var message struct{ Data fields }
+	var packet struct{ Datagram fields }
+	var header, source, destination fields
+	energyPeerRequire(t, json.Unmarshal([]byte(reply), &message))
+	energyPeerRequire(t, json.Unmarshal(energyPeerField(message.Data, "payload"), &packet))
+	energyPeerRequire(t, json.Unmarshal(energyPeerField(packet.Datagram, "header"), &header))
+	energyPeerRequire(t, json.Unmarshal(energyPeerField(header, "addressSource"), &source))
+	energyPeerRequire(t, json.Unmarshal(energyPeerField(header, "addressDestination"), &destination))
+	var measurementClient int
+	energyPeerRequire(t, json.Unmarshal(energyPeerField(destination, "feature"), &measurementClient))
+	// The hosted CEM registers its ElectricalConnection client immediately
+	// before Measurement. Take its device and entity from the held reply.
+	const frame = `{"data":[{"header":[{"protocolId":"ee1.0"}]},{"payload":{"datagram":[` +
+		`{"header":[{"specificationVersion":"1.3.0"},{"addressSource":[{"device":%s},{"entity":[%d,1]},{"feature":1}]},` +
+		`{"addressDestination":[{"device":%s},{"entity":%s},{"feature":%d}]},{"msgCounter":%d},{"cmdClassifier":"notify"}]},` +
+		`{"payload":[{"cmd":[[{"electricalConnectionDescriptionListData":[{"electricalConnectionDescriptionData":[` +
+		`[{"electricalConnectionId":1},{"powerSupplyType":"ac"},{"acConnectedPhases":%d}]]}]}]]}]}]}}]}`
+	return fmt.Sprintf(frame, energyPeerField(source, "device"), station, energyPeerField(destination, "device"),
+		energyPeerField(destination, "entity"), measurementClient-1, counter, phases)
+}
+
+func portalPeerPhaseReadings(peer *composedEnergyPeer, phases [2]int, since time.Time) []portalPeerReading {
+	peer.t.Helper()
+	readings := make([]portalPeerReading, len(phases))
+	peerInboundWait(peer.t, 20*time.Second, "connector observations from the configured peer", func() bool {
+		snapshot := peer.read(false).Snapshot
+		if snapshot == nil {
+			return false
+		}
+		for i, count := range phases {
+			slot := fmt.Sprintf(peer.wire.fixture.ResourceSlot, peer.wire.name, i+1) + "/connector"
+			resource := slices.IndexFunc(snapshot.Resources, func(resource semreg.Resource) bool {
+				return resource.Kind == "resource.connector" && resource.State == semreg.ResourceCurrent &&
+					resource.Anchor.Slot != nil && *resource.Anchor.Slot == slot
+			})
+			if resource < 0 {
+				return false
+			}
+			id := snapshot.Resources[resource].ResourceID
+			reading := portalPeerReading{peer.ref, string(peer.ref.Instance), id, "connector", "evse.ac.connected_phases", strconv.Itoa(count), "unit.one", since}
+			if !slices.ContainsFunc(snapshot.Facts, func(fact semreg.FactEnvelope) bool {
+				return fact.Key.FactID == reading.fact && len(fact.Key.Dimensions) == 1 &&
+					fact.Key.Dimensions[0].Value.Text != nil && *fact.Key.Dimensions[0].Value.Text == string(id) &&
+					slices.ContainsFunc(fact.Candidates, func(candidate semreg.FactCandidate) bool {
+						received, err := strconv.ParseInt(string(candidate.Times.ReceivedAt.UnixNanoseconds), 10, 64)
+						return err == nil && received >= since.UnixNano()
+					})
+			}) {
+				return false
+			}
+			readings[i] = reading
+		}
+		return true
+	})
+	return readings
 }
 
 func TestPortalPeerConnectorRowsWithoutStationRelations(t *testing.T) {
