@@ -1493,7 +1493,7 @@
         "resource_kind"
       ],
       "name": "helianthus_semantic_open_conflicts",
-      "omission": "Metadata on every scrape; selected fact state required; zero means no open conflicts in that envelope.",
+      "omission": "Metadata on every scrape; no selected fact state required. Each identifiable fact with a state sample has a count, also zero. Without a state sample, a fact owned by a reported projection item emits only its open conflicts, and a fact with several evaluated candidates and none selected emits its count, also zero. Otherwise omit; zero means no open conflicts in that envelope.",
       "owner_page": "docs/observability/semantic-prometheus-coverage.md",
       "production": "Read from one complete driver-host cut, independent of family options and configured asset lists.",
       "source": "semantic_prometheus.go",

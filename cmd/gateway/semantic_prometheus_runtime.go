@@ -397,9 +397,11 @@ var hostMetricItems = map[contributionv1.PackRef][]semreg.DefinitionID{
 	hostEVSEPack: {"evse.limit.allocated_current", "evse.limit.configured_current"},
 }
 
-// hostSemanticDomains renders each captured fact under its own pack. One
-// publication per pack supplies its projection metrics. Storage prefers a
-// battery publication, whose projection includes its mapping losses.
+// hostSemanticDomains renders each captured fact under its own pack. The report
+// of a publication selects and labels its own facts, so their series do not
+// depend on the other publications of the pack. One publication per pack
+// supplies its projection metrics. Storage prefers a battery publication,
+// whose projection includes its mapping losses.
 func hostSemanticDomains(cut gatewayHostCut) []ebusgateway.SemanticMetricsDomain {
 	var domains []ebusgateway.SemanticMetricsDomain
 	for _, pack := range hostSemanticPacks {
@@ -432,12 +434,13 @@ func hostSemanticDomains(cut gatewayHostCut) []ebusgateway.SemanticMetricsDomain
 			domain := metricDomainOf(publication, name, func(fact semreg.FactEnvelope) bool {
 				return string(fact.Key.PackID) == pack.ID
 			})
+			domain.Projection, domain.FactsOnly = report, true
 			if projectionIndex < 0 || isBattery && !battery {
 				if projectionIndex >= 0 {
-					domains[projectionIndex].Projection = projection.ProjectionReport{}
+					domains[projectionIndex].FactsOnly = true
 				}
 				projectionIndex, battery = len(domains), isBattery
-				domain.Projection = report
+				domain.FactsOnly = false
 			}
 			domains = append(domains, domain)
 		}

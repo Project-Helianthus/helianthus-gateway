@@ -750,9 +750,10 @@ func TestScrapeKeepsTheRecordedSeries(t *testing.T) {
 	host := openRecordedHost(t, battery.Snapshot, charger.Snapshot)
 	recorded := string(recordedFile(t, "consumers/prometheus_semantic.txt"))
 	rendered := ebusgateway.RenderSemanticPrometheus(hostDomainsForTest(t, host.bindings.hostTree()), time.Now())
+	served := recordedAssetSeries(t, host, rendered, battery.Snapshot.Resources[0].ResourceID)
 	compared := map[string]int{}
 	for _, metric := range []string{"projection_available", "projection_item", "projection_loss", "fact_state", "fact_value", "open_conflicts"} {
-		served := h08Series(rendered, "helianthus_semantic_"+metric)
+		served := h08Series(served, "helianthus_semantic_"+metric)
 		for labels, value := range h08Series(recorded, "helianthus_semantic_"+metric) {
 			compared[metric]++
 			if !slices.Equal(served[labels], value) {
@@ -766,6 +767,55 @@ func TestScrapeKeepsTheRecordedSeries(t *testing.T) {
 	if strings.Contains(rendered, "\nhelianthus_semantic_render_overflow ") {
 		t.Errorf("the scrape dropped input:\n%s", rendered)
 	}
+}
+
+// recordedAssetSeries is the scrape without the battery that the photovoltaic
+// asset states of its own. Its series have the labels of the recorded battery
+// except the resource, which the comparison with the recording leaves out. The
+// two batteries are told apart by the resources that their assets publish. Each
+// series of the scrape is one sample, and every other storage series is about
+// the recorded battery.
+func recordedAssetSeries(t *testing.T, host recordedHost, rendered string, battery semreg.ResourceID) string {
+	t.Helper()
+	inverters, err := hostSemanticCurrents(t.Context(), host.bindings.hostTree(), hostPVPack, time.Now)
+	if err != nil || len(inverters) != 1 {
+		t.Fatalf("%d photovoltaic assets: %v", len(inverters), err)
+	}
+	label := func(resource semreg.ResourceID) string { return `resource="` + string(resource) + `"` }
+	var kept strings.Builder
+	series, siblings := map[string]bool{}, []string{}
+	for line := range strings.Lines(rendered) {
+		key := prometheusSeriesKey(line)
+		if key != "" && series[key] {
+			t.Errorf("duplicate series %s", key)
+		}
+		series[key] = true
+		if strings.Contains(key, `pack="`+hostStoragePack.ID+`"`) && !strings.Contains(key, label(battery)) {
+			own := slices.IndexFunc(inverters[0].Snapshot.Resources, func(resource semreg.Resource) bool {
+				return strings.Contains(key, label(resource.ResourceID))
+			})
+			if own >= 0 {
+				siblings = append(siblings, strings.Replace(key, label(inverters[0].Snapshot.Resources[own].ResourceID), label(battery), 1))
+				continue
+			}
+			t.Errorf("storage series of an unknown resource: %s", key)
+		}
+		kept.WriteString(line)
+	}
+	// The resource alone keeps apart the state, conflict, age and value series
+	// of the two facts that both batteries state.
+	shared := map[string]int{}
+	for _, key := range siblings {
+		if series[key] {
+			_, fact, _ := strings.Cut(key, `fact="`)
+			fact, _, _ = strings.Cut(fact, `"`)
+			shared[fact]++
+		}
+	}
+	if want := map[string]int{"storage.state.soc": 4, "storage.pack.voltage": 4}; !maps.Equal(shared, want) {
+		t.Errorf("series that differ by resource alone = %v; want %v", shared, want)
+	}
+	return kept.String()
 }
 
 // recordedContributors names, for each contributor of the recorded catalog, the
