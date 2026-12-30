@@ -127,6 +127,16 @@ export const servedContribution = (fact = powerFact()) => {
   };
 };
 
+// The answer of the catalog endpoint for that catalog, with the members that the
+// page demands of a catalog read.
+export const servedPortalCatalog = (portal) => {
+  const { domain, source } = portal.resources[0], revision = source.revision.slice(7);
+  const evaluated = ({ source, ...row }) => ({ ...row, source: { ...source, evaluation_digest: digest("evaluation") } });
+  return structuredClone({ ...portal, resources: portal.resources.map(evaluated), actions: portal.actions.map(evaluated),
+    contract: "helianthus.gateway.portal-catalog/v1", catalog_revision: revision, catalog_digest: revision, evaluation_instant: "synthetic",
+    domains: [{ pack: { id: domain, version: "1.0.0" }, source_state: "PRESENT" }], quarantines: [] });
+};
+
 export const servedLens = (lens = "lens.energy_flow") => {
   const page = (row) => ({ catalog: digest("catalog"), contract: "helianthus.semantic.lens-result/v1", cut: cut(), entry: { kind: "lens_roots", lens }, lens, ...row });
   const row = (depth, id, kind) => ({ asset_id: asset, depth, planes: ["energy"], resource: { kind, resource_id: id, revision: "1", state: "current" } });

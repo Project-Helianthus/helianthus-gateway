@@ -2021,12 +2021,13 @@ async function readPortalCatalog(endpoint, signal) {
 
 // Gives the lens view and the catalog of one cut. A publication on any asset can
 // change what the lens reaches and which groups it admits, also when the snapshot of
-// a row stays the same. If the admitted catalog is from another cut than the view,
-// this reads the catalog again and then the lens at its cut. Without a catalog of
-// the cut, the view has none.
+// a row stays the same. A page can be withdrawn without a new cut, so an equal cut
+// does not prove that the admitted catalog still holds. This always reads the catalog
+// again, and then the lens at the cut of the catalog if that is another one. Without a
+// catalog of the cut, the view has none. A Portal without an admitted catalog reads none.
 async function readLensContributions(readView, admitted, endpoint, signal) {
   const result = await readView();
-  if (!admitted || portalCatalogCut(admitted) === result.cut.cut_id) return { result, portalCatalog: admitted };
+  if (!admitted) return { result };
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const portalCatalog = await readPortalCatalog(endpoint, signal), cut = portalCatalogCut(portalCatalog);

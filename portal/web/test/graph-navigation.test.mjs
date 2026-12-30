@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { catalog, charger, digest, graphHarness, relation, servedCatalog, servedContribution, servedGraphPage, servedLens, servedTraversal, station } from "./graph-fixture.mjs";
+import { catalog, charger, digest, graphHarness, relation, servedCatalog, servedContribution, servedGraphPage, servedLens, servedPortalCatalog, servedTraversal, station } from "./graph-fixture.mjs";
 
 test("catalog lists installation, lens and plane navigation and renders lens resources in served order", async () => {
   const { context, node } = graphHarness();
@@ -178,12 +178,18 @@ const answer = (field, record) => ({ data: { [field]: JSON.stringify(record) } }
 const reply = (body, ok = true) => ({ ok, status: ok ? 200 : 503, json: async () => body });
 
 // The served page over a scripted gateway. `answers` returns the response of
-// one field and page; the page's own query text is recorded.
+// one field and page; the page's own query text is recorded. The catalog endpoint
+// serves the admitted catalog, and only a page that has one may read it.
 async function openPage(answers) {
   const queries = [];
   const page = servedGraphPage(async (url, init) => {
-    assert.equal(url, "/graphql");
     const { query, operationName } = JSON.parse(init.body);
+    if (operationName === "PortalCatalogV1") {
+      assert.equal(url, "/catalog");
+      assert.ok(page.shell._admittedPortalCatalog, "a page without an admitted catalog reads none");
+      return reply({ data: { portalCatalogV1: servedPortalCatalog(page.shell._admittedPortalCatalog) } });
+    }
+    assert.equal(url, "/graphql");
     assert.equal(operationName, "PortalGraph");
     queries.push(query);
     return answers(query.match(/^query PortalGraph \{ (\w+)/)[1], query);
@@ -194,6 +200,7 @@ async function openPage(answers) {
       await new Promise(setImmediate);
     }
   };
+  page.shell._portalCatalogEndpoint = "/catalog";
   const find = (root, label) => root.tag === "button" && root.textContent === label ? root : root.children.map((child) => find(child, label)).find(Boolean);
   await page.shell.refreshSemanticGraph();
   return { ...page, queries, open: async (label, root = page.nav) => { find(root, label).click(); await settle(); } };
@@ -283,24 +290,27 @@ test("a row whose groups name one lens needs no lens read", async () => {
 // read that names none, and catalogs are the cuts of the catalog reads in turn; a
 // null is a refused read. The charger is in the electrical lens, and so bound by its
 // reading, only at the cuts of members. Its report maps the reading only there.
-async function movingPage({ admitted = "first", newest, catalogs, members, retained = [newest], rows = 1 }) {
+// change edits a catalog; its second argument is 0 for the admitted catalog and
+// then the number of the catalog read.
+async function movingPage({ admitted = "first", newest, catalogs, members, retained = [newest], rows = 1, change = (portal) => portal }) {
   const portalAt = (label) => {
     const portal = actionContribution(), [row] = portal.resources;
     row.source.projection.dispositions[0].outcome = members.includes(label) ? "exact" : "withheld";
-    for (const { source } of [row, ...portal.actions]) Object.assign(source, { revision: digest(label), evaluation_digest: digest("evaluation") });
+    for (const { source } of [row, ...portal.actions]) source.revision = digest(label);
     portal.actions[0].id = `allocate-${label}`;
     if (rows > 1) portal.resources = Array.from({ length: rows }, (_, at) => ({ ...structuredClone(row), resource_id: at ? `${charger}:${at}` : charger }));
-    return { ...portal, contract: "helianthus.gateway.portal-catalog/v1", catalog_revision: digest(label).slice(7), catalog_digest: digest(label).slice(7), evaluation_instant: "synthetic",
-      domains: [{ pack: { id: row.domain, version: "1.0.0" }, source_state: "PRESENT" }], quarantines: [] };
+    return servedPortalCatalog(portal);
   };
   const reads = [], served = [...catalogs];
+  let catalogReads = 0;
   const page = servedGraphPage(async (url, init) => {
     const { query, operationName } = JSON.parse(init.body);
     if (operationName === "PortalCatalogV1") {
       assert.equal(url, "/catalog");
       const label = served.shift();
+      catalogReads += 1;
       reads.push(`catalog ${label}`);
-      return label ? reply({ data: { portalCatalogV1: portalAt(label) } }) : reply({ errors: [{ message: "refused" }] });
+      return label ? reply({ data: { portalCatalogV1: change(portalAt(label), catalogReads) } }) : reply({ errors: [{ message: "refused" }] });
     }
     const field = query.match(/^query PortalGraph \{ (\w+)/)[1];
     if (field !== "semantic_lens") return gateway(field, query);
@@ -315,15 +325,18 @@ async function movingPage({ admitted = "first", newest, catalogs, members, retai
     return reply(answer(field, record));
   });
   page.shell._portalCatalogEndpoint = "/catalog";
-  page.shell._admittedPortalCatalog = portalAt(admitted);
+  page.shell._admittedPortalCatalog = change(portalAt(admitted), 0);
   await page.shell.refreshSemanticGraph();
-  page.nav.children.find((button) => button.textContent === "lens.energy_flow").click();
-  for (let turn = 0; page.view.attributes["aria-busy"] === "true"; turn += 1) {
-    assert.ok(turn < 1000, "the graph view stays busy");
-    await new Promise(setImmediate);
-  }
+  const open = async () => {
+    page.nav.children.find((button) => button.textContent === "lens.energy_flow").click();
+    for (let turn = 0; page.view.attributes["aria-busy"] === "true"; turn += 1) {
+      assert.ok(turn < 1000, "the graph view stays busy");
+      await new Promise(setImmediate);
+    }
+  };
+  await open();
   const cards = () => page.view.children[0].children.map((child) => child.innerHTML ?? "").join("");
-  return { ...page, reads, cards, portalAt };
+  return { ...page, reads, cards, portalAt, open };
 }
 
 test("a lens view takes the rows and the groups of its own cut when only another asset changed", async () => {
@@ -339,10 +352,72 @@ test("a lens view takes the rows and the groups of its own cut when only another
   const lost = await movingPage({ newest: "second", catalogs: ["second"], members: ["first"] });
   assert.match(lost.cards(), /Controls<.*Action: allocate-second/);
   assert.doesNotMatch(lost.cards(), /Readings|Power|allocate-first/);
-  // A catalog of the cut of the view needs no other read.
-  const same = await movingPage({ admitted: "second", newest: "second", catalogs: [], members: ["second"] });
-  assert.deepEqual(same.reads, ["lens newest", "lens second next", "members second"]);
+  // An admitted catalog of the cut of the view is read again too, and the view is not.
+  const same = await movingPage({ admitted: "second", newest: "second", catalogs: ["second"], members: ["second"] });
+  assert.deepEqual(same.reads, ["lens newest", "lens second next", "catalog second", "members second"]);
   assert.match(same.cards(), /Power: 0e0 unit.watt/);
+});
+
+// The charger has the page of one driver, and a second charger has the page of
+// another driver. hosted gives the drivers whose page the host holds at a read.
+const twoPages = (hosted) => (portal, read) => {
+  const [, twin] = portal.resources, other = "fixture.other";
+  twin.contribution_driver_id = other;
+  for (const rows of [portal.contributions, portal.descriptors]) rows.push({ ...structuredClone(rows[0]), driver_id: other });
+  portal.actions.push({ ...structuredClone(portal.actions[0]), id: "release", resource_id: twin.resource_id, contribution_driver_id: other });
+  const held = (row) => hosted(read).includes(row.contribution_driver_id ?? row.driver_id);
+  for (const rows of ["contributions", "descriptors", "resources", "actions"]) portal[rows] = portal[rows].filter(held);
+  return portal;
+};
+
+test("a lens view opened again drops a page that was withdrawn at the same cut and keeps the live one", async () => {
+  const hosted = [["fixture.driver", "fixture.other"], ["fixture.driver", "fixture.other"], ["fixture.other"], []];
+  const page = await movingPage({ newest: "first", catalogs: ["first", "first", "first"], members: [], rows: 2, change: twoPages((read) => hosted[read]) });
+  const first = new RegExp(`— ${charger}<.*Action: allocate-first`), live = new RegExp(`fixture.other/portal.fixture@1.0.0 — ${charger}:1<.*Action: release`);
+  assert.match(page.cards(), first); assert.match(page.cards(), live);
+  assert.match(page.view.text, /Action: allocate-first.*Action: release/);
+
+  await page.open();
+  assert.equal(page.notice.textContent, "");
+  assert.doesNotMatch(page.cards(), /fixture.driver|allocate-first/);
+  assert.match(page.cards(), live);
+  assert.doesNotMatch(page.view.text, /allocate-first/); assert.match(page.view.text, /Action: release/);
+  // The resource itself stays in the graph.
+  assert.match(page.view.text, new RegExp(`Resource tree ${station} ${charger} `));
+  const reads = ["lens newest", "lens first next", "catalog first", "members first"];
+  assert.deepEqual(page.reads, [...reads, ...reads]);
+
+  // The last page is withdrawn too. A catalog without rows names no cut.
+  await page.open();
+  assert.equal(page.notice.textContent, "");
+  assert.equal(page.cards(), "<li>No admitted semantic contributions.</li>");
+  assert.doesNotMatch(page.view.text, /Action:/);
+});
+
+test("a lens view opened again shows no contribution if the catalog of the same cut cannot be read", async () => {
+  const page = await movingPage({ newest: "first", catalogs: ["first", null, null, null], members: ["first"] });
+  assert.match(page.cards(), /Power: 0e0 unit.watt/); assert.match(page.view.text, /Action: allocate-first/);
+  page.reads.length = 0;
+  await page.open();
+  assert.deepEqual(page.reads, ["lens newest", "lens first next", "catalog null", "catalog null", "catalog null"]);
+  assert.match(page.notice.textContent, /Contributions are not shown/);
+  assert.match(page.view.text, new RegExp(`Capability tree ${charger} evse.capability.read.evse`));
+  assert.doesNotMatch(page.view.text, /Action:/);
+  assert.equal(page.cards(), "");
+});
+
+test("a lens view that is replaced during the catalog read of the same cut reads no other catalog", async () => {
+  const { context } = graphHarness("../../static/assets/app.js", { fetch: async (_url, { signal }) => {
+    catalogReads += 1;
+    controller.abort();
+    assert.equal(signal.aborted, true);
+    throw new Error("aborted");
+  } });
+  let catalogReads = 0;
+  const controller = new AbortController(), admitted = servedContribution();
+  const read = context.readLensContributions(async () => ({ cut: { cut_id: digest("cut") } }), admitted, "/catalog", controller.signal);
+  await assert.rejects(read, /aborted/);
+  assert.equal(catalogReads, 1);
 });
 
 test("a lens view reads every page of the lens at the cut of a catalog that moved on", async () => {

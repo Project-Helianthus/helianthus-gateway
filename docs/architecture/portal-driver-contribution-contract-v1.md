@@ -460,10 +460,14 @@ longer retained.
 The rows, the reports, the actions, the edges and the group membership of a lens view
 are from one cut. A publication on any asset can change the edges and the membership,
 also when the snapshot of a row stays the same, so equal snapshots do not prove one
-cut. If the admitted catalog is from another cut than the lens, the view reads the
-catalog again and then every page of the lens at the cut of that catalog. After the
-third attempt it shows the graph without contributions and says so. The controls of
-the cards stay on the cut of the view, also when another catalog is admitted.
+cut. A page can also be withdrawn without a new cut, so an equal cut does not prove
+that the admitted catalog still holds. Each time a lens is opened, the view therefore
+reads the catalog again, and the rows and the actions of a withdrawn page are gone. If
+that catalog is from another cut than the lens, the view then reads every page of the
+lens at the cut of the catalog. After the third attempt it shows the graph without
+contributions and says so. If the Portal has no admitted catalog, the view reads none
+and shows the graph alone. The controls of the cards stay on the cut of the view, also
+when another catalog is admitted.
 
 ## Truth and actions
 
