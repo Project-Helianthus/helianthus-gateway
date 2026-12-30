@@ -40,3 +40,38 @@ jobs:
           name: standalone-arm
           path: dist/standalone-arm/helianthus-gateway-*
           if-no-files-found: error
+
+  standalone-arm64-bridge:
+    needs: standalone-arm
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+      - uses: actions/download-artifact@v4
+        with:
+          name: standalone-arm
+          path: dist/standalone-arm
+      - name: Build reader from the pinned module
+        env:
+          GOWORK: 'off'
+        run: |
+          module=$(go list -m -f '{{.Path}}' github.com/Project-Helianthus/helianthus-matterreg)
+          go build -mod=readonly -o "$RUNNER_TEMP/bridge-read" "$module/cmd/bridge-read"
+      - name: Commission and read the arm64 gateway
+        env:
+          HELIANTHUS_STANDALONE_READER: ${{ runner.temp }}/bridge-read
+          HELIANTHUS_STANDALONE_GATEWAY_ARGS: >-
+            ["-address=","-scan=false","-http-addr","127.0.0.1:0","-mdns=false",
+             "-runtime-state-path","runtime_state.json","-semantic-cache-path","semantic_cache.json",
+             "-portal-config-root",".","-modbus-tcp-enabled","-modbus-tcp-endpoint","@DEVICE@",
+             "-modbus-tcp-dial-timeout","5s","-matter-library-enabled","-matter-endpoint-store","bridge",
+             "-matter-listen","@BRIDGE@","-matter-announce-off"]
+          HELIANTHUS_STANDALONE_READER_ARGS: >-
+            ["-address","@BRIDGE@","-passcode","20202021","-device-type","SolarPower",
+             "-attribute","Descriptor/TagList","-attribute","ElectricalPowerMeasurement/ActivePower"]
+        run: scripts/check_standalone_arm_bridge.sh dist/standalone-arm
