@@ -352,9 +352,13 @@ func (partner *hostedOutputPartner) read(ctx context.Context, entity []int, feat
 	}
 }
 
-// served returns one line for each entity with a measured value: its type and
-// its values. It reads only functions that the discovery declares readable.
-func (partner *hostedOutputPartner) served(ctx context.Context) ([]string, error) {
+// hostedOutputRead reads one function of a feature of the hosted peer into data.
+type hostedOutputRead func(entity []int, feature int, function string, data any) error
+
+// hostedOutputServed returns one line for each entity address with a measured
+// value: its type and the values of all its measurement features. It reads only
+// functions that the discovery declares readable.
+func hostedOutputServed(read hostedOutputRead) ([]string, error) {
 	const descriptionList, valueList = "measurementDescriptionListData", "measurementListData"
 	var discovery struct {
 		Entities []struct {
@@ -375,14 +379,14 @@ func (partner *hostedOutputPartner) served(ctx context.Context) ([]string, error
 			}
 		} `json:"featureInformation"`
 	}
-	if err := partner.read(ctx, []int{0}, 0, "nodeManagementDetailedDiscoveryData", &discovery); err != nil {
+	if err := read([]int{0}, 0, "nodeManagementDetailedDiscoveryData", &discovery); err != nil {
 		return nil, err
 	}
 	kinds := map[string]string{}
 	for _, entity := range discovery.Entities {
 		kinds[fmt.Sprint(entity.Description.Address.Entity)] = entity.Description.Type
 	}
-	var lines []string
+	readings := map[string][]string{} // by entity address
 	for _, feature := range discovery.Features {
 		server := feature.Description
 		if server.Type != "Measurement" || server.Role != "server" {
@@ -410,12 +414,12 @@ func (partner *hostedOutputPartner) served(ctx context.Context) ([]string, error
 			} `json:"measurementData"`
 		}
 		if err := errors.Join(
-			partner.read(ctx, server.Address.Entity, server.Address.Feature, descriptionList, &descriptions),
-			partner.read(ctx, server.Address.Entity, server.Address.Feature, valueList, &values),
+			read(server.Address.Entity, server.Address.Feature, descriptionList, &descriptions),
+			read(server.Address.Entity, server.Address.Feature, valueList, &values),
 		); err != nil {
 			return nil, err
 		}
-		var readings []string
+		entity := fmt.Sprint(server.Address.Entity)
 		for _, description := range descriptions.Rows {
 			for _, row := range values.Rows {
 				if row.ID != description.ID || row.Value == nil {
@@ -425,13 +429,14 @@ func (partner *hostedOutputPartner) served(ctx context.Context) ([]string, error
 				if err != nil {
 					return nil, err
 				}
-				readings = append(readings, fmt.Sprintf("%s %v %s", cmp.Or(description.Scope, description.Type), value, description.Unit))
+				readings[entity] = append(readings[entity], fmt.Sprintf("%s %v %s", cmp.Or(description.Scope, description.Type), value, description.Unit))
 			}
 		}
-		if len(readings) != 0 {
-			slices.Sort(readings)
-			lines = append(lines, kinds[fmt.Sprint(server.Address.Entity)]+": "+strings.Join(readings, ", "))
-		}
+	}
+	var lines []string
+	for entity, values := range readings {
+		slices.Sort(values)
+		lines = append(lines, kinds[entity]+": "+strings.Join(values, ", "))
 	}
 	slices.Sort(lines)
 	return lines, nil
@@ -440,11 +445,14 @@ func (partner *hostedOutputPartner) served(ctx context.Context) ([]string, error
 func (partner *hostedOutputPartner) await(t *testing.T, ctx context.Context, step string, want ...string) {
 	t.Helper()
 	slices.Sort(want)
+	read := func(entity []int, feature int, function string, data any) error {
+		return partner.read(ctx, entity, feature, function, data)
+	}
 	var got []string
 	var err error
 	deadline := time.Now().Add(time.Minute)
 	for {
-		if got, err = partner.served(ctx); err == nil && slices.Equal(got, want) {
+		if got, err = hostedOutputServed(read); err == nil && slices.Equal(got, want) {
 			return
 		}
 		if time.Now().After(deadline) {
@@ -568,6 +576,49 @@ func publishHostedOutput(node *peerInboundTestNode, at time.Time, facts map[semr
 		slices.SortFunc(batch.FactUpserts, func(a, b semreg.FactCandidate) int { return cmp.Compare(a.CandidateID, b.CandidateID) })
 		slices.SortFunc(batch.RelationUpserts, func(a, b semreg.RelationInstance) int { return cmp.Compare(a.Definition.ID, b.Definition.ID) })
 	})
+}
+
+// TestHostedOutputServedSeparatesEntities checks that the reader tells readings
+// on entities of their own from the same readings on one shared entity.
+func TestHostedOutputServedSeparatesEntities(t *testing.T) {
+	scopes := []string{"acEnergyConsumed", "acPowerTotal", "acPowerTotal"}
+	for _, test := range []struct {
+		name     string
+		entities [3]string
+		want     []string
+	}{
+		{"own entities", [3]string{"[1]", "[1,1]", "[1,2]"}, []string{"EVSE: acEnergyConsumed 1 W", "EVSE: acPowerTotal 2 W", "EVSE: acPowerTotal 3 W"}},
+		{"one shared entity", [3]string{"[1]", "[1]", "[1]"}, []string{"EVSE: acEnergyConsumed 1 W, acPowerTotal 2 W, acPowerTotal 3 W"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var entities, features []string
+			for index, entity := range test.entities {
+				entities = append(entities, fmt.Sprintf(`{"description":{"entityAddress":{"entity":%s},"entityType":"EVSE"}}`, entity))
+				features = append(features, fmt.Sprintf(`{"description":{"featureAddress":{"entity":%s,"feature":%d},`+
+					`"featureType":"Measurement","role":"server","supportedFunction":[`+
+					`{"function":"measurementDescriptionListData","possibleOperations":{"read":{}}},`+
+					`{"function":"measurementListData","possibleOperations":{"read":{}}}]}}`, entity, index+1))
+			}
+			got, err := hostedOutputServed(func(_ []int, feature int, function string, data any) error {
+				var answer string
+				switch function {
+				case "nodeManagementDetailedDiscoveryData":
+					answer = fmt.Sprintf(`{"entityInformation":[%s],"featureInformation":[%s]}`, strings.Join(entities, ","), strings.Join(features, ","))
+				case "measurementDescriptionListData":
+					answer = fmt.Sprintf(`{"measurementDescriptionData":[{"measurementId":1,"scopeType":%q,"unit":"W"}]}`, scopes[feature-1])
+				case "measurementListData":
+					answer = fmt.Sprintf(`{"measurementData":[{"measurementId":1,"value":{"number":%d,"scale":0}}]}`, feature)
+				default:
+					return fmt.Errorf("unexpected read of %s", function)
+				}
+				return json.Unmarshal([]byte(answer), data)
+			})
+			energyPeerRequire(t, err)
+			if !slices.Equal(got, test.want) {
+				t.Fatalf("the reader returns %q; want %q", got, test.want)
+			}
+		})
+	}
 }
 
 // TestHostedOutputContract runs the registered peer factory in the gateway host
