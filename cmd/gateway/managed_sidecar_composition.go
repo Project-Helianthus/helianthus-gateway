@@ -10,7 +10,6 @@ import (
 	"log"
 	"runtime/debug"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -914,12 +913,7 @@ func composeModbusHost(cfg ebusgateway.ModbusTCPConfig, declared []gatewayHostIn
 		log.Printf("Modbus TCP instance set refused; continuing without Modbus TCP")
 		endpoints = nil
 	}
-	for i, record := range endpoints {
-		isInverterEndpoint := record.statusID == managedSunSpecID ||
-			strings.HasPrefix(string(record.statusID), string(managedSunSpecID)+".")
-		if i < len(cfg.Endpoints) && isInverterEndpoint && len(cfg.Endpoints[i].Units) > 1 {
-			record.portalLens = portalInverterLens
-		}
+	for _, record := range endpoints {
 		out.endpoints = append(out.endpoints, record.statusID)
 		add(record, nil, record.statusID)
 	}

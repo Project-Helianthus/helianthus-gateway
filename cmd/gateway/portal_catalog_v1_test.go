@@ -49,6 +49,50 @@ func (s *portalCatalogBarrierSource) PortalCatalogContributions() *gatewayPortal
 	return s.contributions
 }
 
+func (c *portalCapture) add(attribution portalAttribution, descriptor contributionv1.Manifest, snapshot semreg.Snapshot, evaluation any, selections any, projection any) {
+	resource, reason := portalSnapshotResource(attribution, descriptor, snapshot, evaluation, selections, projection)
+	if reason != "" {
+		c.drop(descriptor, snapshot.AssetID, portalResourceContext(descriptor), reason)
+		return
+	}
+	c.resources = append(c.resources, resource)
+}
+
+// portalSnapshotCapture captures one asset snapshot for one descriptor.
+func portalSnapshotCapture(attribution portalAttribution, descriptor contributionv1.Manifest, snapshot semreg.Snapshot, evaluation any, selections any, projection any) ([]catalogv1.Resource, []catalogv1.Field, []gatewayPortalCatalogDiagnostic) {
+	out := portalCapture{resources: []catalogv1.Resource{}, fields: []catalogv1.Field{}, diagnostics: []gatewayPortalCatalogDiagnostic{}}
+	out.add(attribution, descriptor, snapshot, evaluation, selections, projection)
+	return out.resources, out.fields, out.diagnostics
+}
+
+func appendPortalSnapshot(resources []catalogv1.Resource, fields []catalogv1.Field, descriptor contributionv1.Manifest, snapshot semreg.Snapshot, evaluation any, selections any, projection any) ([]catalogv1.Resource, []catalogv1.Field) {
+	r, f, _ := portalSnapshotCapture(portalAttribution{}, descriptor, snapshot, evaluation, selections, projection)
+	return append(resources, r...), append(fields, f...)
+}
+
+func portalSnapshotResource(attribution portalAttribution, descriptor contributionv1.Manifest, snapshot semreg.Snapshot, evaluation any, selections any, projection any) (catalogv1.Resource, string) {
+	resourceID := portalResourceContext(descriptor)
+	if len(descriptor.Requires.Packs) != 1 || resourceID == "" {
+		return catalogv1.Resource{}, portalDropDescriptorUnusable
+	}
+	paths, reason := portalSnapshotPaths(snapshot, descriptor.Fields[0].ServiceRef, descriptor.Fields[0].CapabilityRef)
+	if reason != "" {
+		return catalogv1.Resource{}, reason
+	}
+	path, contributor, reason := attribution.choose(descriptor, resourceID, snapshot, paths)
+	if reason != "" {
+		return catalogv1.Resource{}, reason
+	}
+	source := portalSourceEnvelope(snapshot, evaluation, selections, projection)
+	if source.SnapshotID == "" {
+		return catalogv1.Resource{}, portalDropSourceIncomplete
+	}
+	source.BindingID = string(path.capability.BindingID)
+	source.SourceEpoch = string(path.capability.SourceEpochID)
+	source.DriverGeneration = path.generation
+	return catalogv1.Resource{ID: resourceID, Domain: descriptor.Requires.Packs[0].ID, ServiceID: string(path.service.Definition.ID), CapabilityID: string(path.capability.Definition.ID), State: "CURRENT", Source: source, ContributionDriverID: contributor.driver, ContributionManifestID: contributor.manifest, ContributionManifestVersion: contributor.version}, ""
+}
+
 func startPortalTestLease(t *testing.T, contributions *gatewayPortalCatalogContributions, manifest contributionv1.Manifest) *gatewayPortalContributionLifecycle {
 	t.Helper()
 	lease, err := startGatewayPortalContributionLifecycle(contributions, contributionv1.DriverGeneration{DriverID: manifest.Contributor.DriverID, Generation: 1}, []contributionv1.Manifest{manifest})
@@ -1600,6 +1644,9 @@ func TestPortalCatalogShowsBothInvertersOfALabelledEndpoint(t *testing.T) {
 	testPortalCatalogShowsBothInverters(t, "roof", managedSunSpecID+".roof")
 }
 
+// portalInverterLens is the lens that the views of the inverter fixtures name.
+const portalInverterLens = "lens.equipment_composition"
+
 const portalFirstInverter, portalSecondInverter = "resource:inverter:first", "resource:inverter:second"
 
 // portalInvertersFixture serves the Portal catalog of one started instance that
@@ -1656,7 +1703,7 @@ func portalInvertersFixture(t *testing.T, label string, instanceID runtimecontro
 	}
 	page := &driverPage{
 		describer: describedPage{document: recordedDriverPageDocument(t, managedSunSpecID)},
-		kind:      ref.Driver, key: ref.Instance, lens: bindings.host.portalLenses[ref],
+		kind:      ref.Driver, key: ref.Instance, lens: portalInverterLens,
 		epoch: status.Epoch, generation: status.Generation,
 	}
 	if instanceID != managedSunSpecID {

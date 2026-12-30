@@ -275,6 +275,203 @@ The host checks that the same publication is still accepted after preparing the
 native method. A contributor that is published without a followed instance names
 its driver kind itself.
 
+## Rows of a hosted page
+
+The catalog has one row for each graph resource that the instance of a hosted
+page publishes for it. The row has the resource identifier of the graph, so two
+devices of one family have two rows, whether they are two instances or belong to
+one instance and one asset. The host reads all rows of a catalog, the lens
+members and the lens of every report from one captured cut.
+
+A group of the page binds to a resource of the instance's asset under these
+conditions:
+
+1. The instance publishes, in its current source epoch and on that resource, the
+   service of the first field of the group. A group without a field uses its
+   first action.
+2. The `resource_context` of the group admits the resource. It has one of three
+   forms:
+   - The identifier of the resource. Identifiers are opaque, so
+     `resource:evse:a` and `can/modules/pack.02` follow the same rule.
+   - A resource kind of the element catalog, such as `resource.evse`. It admits
+     the resources of that kind.
+   - The presentation slot of the group. It is the subject word of the service in
+     condition 1, such as `inverter` for `pv.service.inverter`, and admits every
+     resource that condition 1 gives.
+
+   The identifier stands first. If a resource of the asset, in any state, has the
+   context as its identifier, the context is no kind and no slot, and no other
+   resource is admitted. Any other context names a resource that the instance does
+   not publish, and admits nothing.
+3. If a view of the group names a lens, the resource is in one of the lenses that
+   its views name.
+4. The service and exactly one capability of the group are qualified and
+   available, and both have one current binding.
+
+The row has the service and the capability of the first group that binds. Another
+group binds to the same row only if it has the same service and capability. A
+field or an action is offered only through a group that is bound. The context is
+presentation metadata and never the identity of a row. A contribution that is not
+the page of a hosted instance still names its resources by their identifiers.
+
+The `source.revision` of a row is the identifier of the captured cut. A claim on an
+action of the row repeats it, and the host refuses the claim as stale when another
+cut has replaced that one.
+
+The dispatch of a native action selects a method of the instance and gives it no
+argument. The method therefore cannot tell resources of one instance apart, and a
+kind, a slot or an identifier in the page does not reach it. If the groups with an
+action on a native member ask for several resources of the instance, the action stays
+visible on each row with `enabled` false and the reason `native_target_ambiguous`, and
+the host refuses a claim on it. A resource counts also when it has no row, for example
+because its capability is not available. It counts only if the instance publishes the
+resource or a service on it in its source epoch. An identifier in the page does not
+make a resource of another instance a target. The rows keep their readings. An action whose
+groups ask for one resource alone stays enabled, also when other instances have the
+same action or the page has other rows. A contribution without a page follows the same
+rule for the resources that it names on one asset.
+
+The report of a row is the one of the
+[typed current read](projection-report-lens.md). If the asset holds other
+resources of the same kind, resources that only another instance publishes, or
+other resources that the page asks for, the report of each row leaves out the facts
+of those resources, also of one that has no row because its service or its capability
+is not available, and its lens is entered at the resource of the row if the lens
+holds a fact there. A row without a reading keeps its service. Its report names the
+lens too, entered at the resource of the row through that service.
+A fact is of the row when its key names a resource that the qualified relations
+and the anchors of the asset connect to the resource of the row without one of
+those between them, such as a phase of an inverter or its system. The snapshot and
+the evaluation of the row are those of the whole asset. A contribution without a
+hosted page uses the same snapshot, evaluation and resource report from the
+captured cut.
+
+The gateway logs a resource that a page asked for and that has no row. Each
+context of a page that no resource satisfies is logged on its own, also when
+another group of the page has a row. A context that is a resource kind asks for
+each resource of that kind that the instance publishes: one without the service is
+logged under its own identifier, also when another resource of the kind has a row.
+The instance publishes a resource when the origin of the resource, or a qualified
+identity link of one of its bindings, names it. Other resources of a shared asset
+are not logged. The reasons are:
+
+| Reason | Meaning |
+| --- | --- |
+| `capability_unbound` | The instance publishes facts of the pack, but no complete current service and capability on the resource. A qualified fact alone gives no row, because the row would state a service that the instance does not publish |
+| `capability_ambiguous` | The resource has more than one service or capability of the definition |
+| `capability_unavailable` | The service or the capability is not qualified and available |
+| `outside_lens` | The resource is not in the lens that its page names |
+| `resource_context_held` | Another page has the row of this resource. The instance configured first keeps it, and the unsuffixed driver ID of a family stands before that ID with a label |
+| `asset_excluded` | The cut leaves the asset out, because another asset has the same resource |
+| `evaluation_failed`, `source_record_incomplete` | The snapshot cannot be evaluated or reported at the instant of the read |
+
+An instance that has not published the pack has no row and no reason, also when
+another instance publishes the pack in the same asset. A stopped
+instance or a withdrawn page has no row, and no other row takes its values. The
+catalog only reads the host: a page that is published or withdrawn changes no
+publication and no output that reads the host, such as the Matter bridge.
+
+All rows are read from one retained cut. If SemReg drops that cut before the last
+lens read of the rows, or the host cut or its resource listing cannot be read for
+another reason, the catalog request gives an error and no catalog, so such a
+failure does not look like a domain that is `ABSENT`. The read is not repeated,
+and the next request takes a new cut. An action whose catalog read loses its cut
+is stale. A cancelled read serves no row.
+
+A service and its capability can outlast a reading that the driver takes back. The
+row then stays without that value.
+
+The Portal shows a view without a lens of its own in the lens that the report of
+the row names. It leaves out the groups that name another resource, also when the
+row is bound through a group for its kind. When the asset holds several resources
+of the kind, or the page asks for other ones on the asset, it shows a fact beside a
+resource only if the fact is of that row. If the only others on the asset are
+resources that another instance publishes, it leaves out the facts of those and of
+what is connected to them alone, as the report of the row does. A dimension can
+also qualify a fact, and its text can equal an identifier. If a key holds
+identifiers of this row and of another resource, the Portal shows the fact only if
+the report of the row cites it.
+
+A retained observation outlives its source, so the devices that are left on the asset
+do not tell whose it is. The catalog details list one, in the snapshot and in the
+evaluation, only if its own records show that it is of the row:
+
+- Its key names the resource of the row, a component that is anchored to it, or a
+  current resource that a qualified relation or the anchor connects to one of those
+  directly. A resource of the same kind, one that has or had the service of a row of
+  the page, one that the page asks for, and one that only another instance publishes
+  are other devices, in any state.
+- The identity link of its binding names that resource or one that it is anchored to.
+  The link also decides if a qualifier of the key has the identifier of another
+  resource.
+
+The details state how many other retained observations they leave out. A device that
+has restarted keeps its own earlier observations.
+
+The shared read has one outcome for a fact definition on the whole asset, so an
+expired reading of one resource withholds the definition for all. If that outcome
+covers several resources and withholds a reading, the overview takes the outcome
+from the report of the row. It does so only for a reading that is qualified,
+promoted, valid and available itself and has no open conflict and no pending
+source. A fact that the report of the row does not cite keeps the shared outcome.
+
+The report of a row states the mapping of a fact and not its state. The overview and a
+lens view therefore show a value by one rule, also when the mapping is `exact`: the
+reading is qualified, promoted, valid and available, and it has no pending source and
+no open conflict. Only an explicit selection of one candidate settles an open conflict
+for the view. Otherwise the value is `withheld`, beside its conflicts and evidence.
+
+The catalog view sets no limit on the number of rows. It lists 64 of them at a
+time, and its paging controls reach every row.
+
+The overview and a lens view show the cards of up to 16 rows at a time, and their
+controls reach the others. The node budget of the cards applies to the rows that
+are shown. If the cards of 16 rows exceed it, the Portal shows 8, 4, 2 or 1 rows at a
+time. If one card exceeds the budget alone, a notice that names its resource and
+says that the contribution is unavailable takes its place. The range and the controls
+stay, so the rows before and after it remain in reach. If the only row exceeds the
+budget, or every row of a lens view does, the cards are refused. Each row of the
+catalog repeats the snapshot and the evaluation of its whole asset, so the size of
+the catalog grows with the rows of an asset. The read limit of 4 MiB therefore
+applies to the shared read of the assets that are shown, and not to the catalog.
+
+The catalog does not state which groups the host bound to a row. The Portal leaves
+out a group whose first field has another service or capability than the row. It
+does not know the actions of a group, so it also does not name a group without a
+field if another group of the row has one with the service and the capability of
+the row. If that group without a field has a view with the `session_controls` renderer
+and no shown view has it, the card lists the actions of the row once, without the
+group. There is one exception: if the resource is in no lens of those
+other groups, an action binds the row, and the overview shows the groups without a
+field. If several groups without a field can hold the action, one of them may not be
+bound to the row. The card then names none of them and shows none of their views or
+diagnostics. It lists the actions of the row once if one of those groups has a view
+with the `session_controls` renderer. If all groups that can bind a row name the same lenses, the row itself
+proves that the resource is in them. Otherwise the overview reads those lenses
+with `semantic_lens` at the cut of the row, from the lens roots along the outgoing
+relations to the declared depth, as the host does. It leaves out a group whose
+lenses do not hold the resource. If a lens cannot be read, the
+overview reads the catalog again, and after the third attempt it leaves out the
+groups that name the lens. An unread lens does not prove that an action binds the
+row, so it shows no group without a field in place of those. A lens view follows
+the same rules, with the same lens reads at the cut of the rows, for the exception
+of the action too. The resources that the view itself reaches do not prove a
+membership, because the view follows relations in both directions. It leaves out the
+groups of a lens that cannot be read, for example because the cut of the rows is no
+longer retained.
+
+The rows, the reports, the actions, the edges and the group membership of a lens view
+are from one cut. A publication on any asset can change the edges and the membership,
+also when the snapshot of a row stays the same, so equal snapshots do not prove one
+cut. A page can also be withdrawn without a new cut, so an equal cut does not prove
+that the admitted catalog still holds. Each time a lens is opened, the view therefore
+reads the catalog again, and the rows and the actions of a withdrawn page are gone. If
+that catalog is from another cut than the lens, the view then reads every page of the
+lens at the cut of the catalog. After the third attempt it shows the graph without
+contributions and says so. If the Portal has no admitted catalog, the view reads none
+and shows the graph alone. The controls of the cards stay on the cut of the view, also
+when another catalog is admitted.
+
 ## Truth and actions
 
 Semantic availability, freshness, validity, qualification, promotion, conflict,

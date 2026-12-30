@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
+	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticview"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
@@ -312,9 +313,9 @@ type zonesView struct {
 			State  string
 			Anchor struct{ Slot string }
 		}
-		Services     []zonesService
-		Capabilities []zonesService
 		Relations    []zonesRelation
+		Services     []zonesSupport
+		Capabilities []zonesSupport
 		Facts        []struct {
 			Key struct {
 				ID         string `json:"fact_id"`
@@ -334,17 +335,31 @@ type zonesView struct {
 		}
 	}
 	Projection *struct {
-		Dispositions []struct {
-			Item    string `json:"item_id"`
-			Kind    string
-			Outcome string
-			Reason  string
-		}
+		Dispositions []zonesDisposition
 	}
 }
 
-// zonesService is a read service or capability of a resource.
-type zonesService struct{ Availability string }
+// zonesSupport is a published service, or a capability and its service.
+type zonesSupport struct {
+	ID            string `json:"instance_id"`
+	Definition    semreg.DefinitionRef
+	Resource      string
+	Service       string `json:"service_instance"`
+	Binding       string `json:"binding_id"`
+	Epoch         string `json:"source_epoch_id"`
+	Qualification string
+	Availability  string
+}
+
+type zonesDisposition struct {
+	Item       string `json:"item_id"`
+	Kind       string
+	Outcome    string
+	Reason     string
+	SourceKeys []struct {
+		ID string `json:"fact_id"`
+	} `json:"source_keys"`
+}
 
 type zonesCandidate struct {
 	ID      string `json:"candidate_id"`
@@ -378,8 +393,8 @@ const zonesGraphQLSelection = `asset_id unavailable_reason
   sources { source_id source_epoch_id protocol_id profile_id state }
   resources { resource_id kind state anchor { slot } }
   relations { from to }
-  services { availability }
-  capabilities { availability }
+  services { instance_id definition { id version pack { id version } } resource binding_id source_epoch_id qualification availability }
+  capabilities { instance_id definition { id version pack { id version } } service_instance binding_id source_epoch_id qualification availability }
   facts { key { fact_id dimensions { id value { text } } } candidates {
    candidate_id binding_id
    origin { kind source_id source_epoch_id evidence { kind digest } }
@@ -389,7 +404,7 @@ const zonesGraphQLSelection = `asset_id unavailable_reason
   } }
  }
  evaluation { facts { candidate_id freshness effective_availability } }
- projection { dispositions { item_id kind outcome reason } }`
+ projection { dispositions { item_id kind outcome reason source_keys { fact_id } } }`
 
 // view reads one instance asset from semantic MCP or GraphQL.
 func (h *zonesHost) view(graph bool, declaration zonesDeclaration) zonesView {
@@ -566,20 +581,56 @@ func (h *zonesHost) requireTopology(view zonesView) {
 	}
 }
 
-func requireZonesUnpublished(t *testing.T, view zonesView) {
+// requireZonesSupport demands one available service with one capability on every
+// resource that has a fact, and none on another resource.
+func requireZonesSupport(t *testing.T, view zonesView, facts []zonesFact) {
 	t.Helper()
-	if err := zonesUnpublished(view); err != nil {
+	want := make(map[string]bool)
+	for _, fact := range facts {
+		want[fact.Subject] = true
+	}
+	services := make(map[string]string)
+	for _, service := range view.Snapshot.Services {
+		if !want[service.Resource] || service.Availability != "available" || service.Qualification != "qualified" {
+			t.Fatalf("unexpected service %+v", service)
+		}
+		delete(want, service.Resource)
+		services[service.ID] = service.Binding
+	}
+	if len(want) != 0 {
+		t.Fatalf("resources without a service: %v", want)
+	}
+	for _, capability := range view.Snapshot.Capabilities {
+		if binding, ok := services[capability.Service]; !ok || binding != capability.Binding ||
+			capability.Availability != "available" || capability.Qualification != "qualified" {
+			t.Fatalf("unexpected capability %+v", capability)
+		}
+		delete(services, capability.Service)
+	}
+	if len(services) != 0 {
+		t.Fatalf("services without a capability: %v", services)
+	}
+}
+
+func requireZonesUnpublished(t *testing.T, view, published zonesView) {
+	t.Helper()
+	if err := zonesUnpublished(view, published); err != nil {
 		t.Fatal(err)
 	}
 }
 
 // zonesUnpublished reports what of a publication the view still serves. A
-// snapshot may keep the configured resources and relations and its ended read
-// services and capabilities, but only under a retired source, with each of them
-// withdrawn and without any fact or evaluation. An ended service keeps its pack
-// in the projection, which then admits no item.
-func zonesUnpublished(view zonesView) error {
+// snapshot may keep the configured resources and relations and the published
+// services and capabilities, but only withdrawn, under a retired source and
+// without any fact or evaluation. The projection then holds exactly the rows
+// that the packs of those records give without a value. An instance that never
+// published has a zero published view and keeps no such record and no row. Only
+// such an instance may be absent, because a session that ended leaves its records.
+func zonesUnpublished(view, published zonesView) error {
 	if view.Snapshot == nil {
+		if published.Snapshot != nil {
+			return fmt.Errorf("%s has no snapshot of its withdrawn records: %q", view.ID, view.Reason)
+		}
 		if view.Reason == "" {
 			return fmt.Errorf("%s is absent without a reason", view.ID)
 		}
@@ -596,20 +647,167 @@ func zonesUnpublished(view zonesView) error {
 	if view.Evaluation != nil && len(view.Evaluation.Facts) != 0 {
 		return fmt.Errorf("%s still evaluates %d facts", view.ID, len(view.Evaluation.Facts))
 	}
-	services := slices.Concat(view.Snapshot.Services, view.Snapshot.Capabilities)
-	for _, service := range services {
-		if service.Availability != "withdrawn" {
-			return fmt.Errorf("%s still serves a read service or capability as %q", view.ID, service.Availability)
-		}
+	var services, capabilities []zonesSupport
+	if published.Snapshot != nil {
+		services, capabilities = published.Snapshot.Services, published.Snapshot.Capabilities
+	}
+	if err := zonesWithdrawn("service", view.Snapshot.Services, services); err != nil {
+		return err
+	}
+	if err := zonesWithdrawn("capability", view.Snapshot.Capabilities, capabilities); err != nil {
+		return err
+	}
+	want, err := zonesResidualRows(view.Snapshot.Services, view.Snapshot.Capabilities)
+	if err != nil {
+		return err
 	}
 	if view.Projection != nil {
-		for _, item := range view.Projection.Dispositions {
-			if len(services) == 0 || item.Outcome != "unknown" && item.Outcome != "withheld" {
-				return fmt.Errorf("%s still projects %s as %q", view.ID, item.Item, item.Outcome)
+		for _, row := range view.Projection.Dispositions {
+			key := [2]string{row.Kind, row.Item}
+			expected, ok := want[key]
+			if !ok {
+				return fmt.Errorf("%s projects an unexpected row %s %s", view.ID, row.Kind, row.Item)
 			}
+			if got := [2]string{row.Outcome, row.Reason}; got != expected {
+				return fmt.Errorf("%s projects %s %s as %v, want %v", view.ID, row.Kind, row.Item, got, expected)
+			}
+			if len(row.SourceKeys) != 0 {
+				return fmt.Errorf("%s still cites a fact for %s %s", view.ID, row.Kind, row.Item)
+			}
+			delete(want, key)
+		}
+	}
+	if len(want) != 0 {
+		return fmt.Errorf("%s projects no row for %d items", view.ID, len(want))
+	}
+	return nil
+}
+
+// zonesWithdrawn demands the published records, each unchanged but withdrawn.
+func zonesWithdrawn(kind string, got, published []zonesSupport) error {
+	if len(got) != len(published) {
+		return fmt.Errorf("%d records of kind %s remain of %d", len(got), kind, len(published))
+	}
+	for i, want := range published {
+		want.Availability = "withdrawn"
+		if got[i] != want {
+			return fmt.Errorf("the remaining %s is %+v, want %+v", kind, got[i], want)
 		}
 	}
 	return nil
+}
+
+// zonesResidualRows gives outcome and reason of each row that withdrawn records
+// leave: every field and capability of their packs is unknown, and a withdrawn
+// capability is withheld as unavailable.
+func zonesResidualRows(services, capabilities []zonesSupport) (map[[2]string][2]string, error) {
+	const reason = "semantic.read.reason."
+	packs := make(map[semreg.PackRef]bool)
+	for _, record := range slices.Concat(services, capabilities) {
+		packs[record.Definition.Pack] = true
+	}
+	rows := make(map[[2]string][2]string)
+	for _, source := range semanticview.PackSources() {
+		if !packs[source.Metadata.Pack] {
+			continue
+		}
+		delete(packs, source.Metadata.Pack)
+		for _, field := range source.Metadata.Fields {
+			rows[[2]string{"fact", string(field.Ref.ID)}] = [2]string{"unknown", reason + "value_unknown"}
+		}
+		for _, capability := range source.Metadata.Capabilities {
+			rows[[2]string{"capability", string(capability.Ref.ID)}] = [2]string{"unknown", reason + "capability_unknown"}
+		}
+	}
+	if len(packs) != 0 {
+		return nil, fmt.Errorf("no metadata for the packs %v", packs)
+	}
+	for _, capability := range capabilities {
+		key := [2]string{"capability", string(capability.Definition.ID)}
+		if _, ok := rows[key]; !ok {
+			return nil, fmt.Errorf("the pack has no capability %s", capability.Definition.ID)
+		}
+		rows[key] = [2]string{"withheld", reason + "capability_unavailable"}
+	}
+	return rows, nil
+}
+
+// requireZonesSurvivorsRefused alters one element of a withdrawn view at a time
+// and demands that zonesUnpublished names it.
+func (h *zonesHost) requireZonesSurvivorsRefused(graph bool, declaration zonesDeclaration, published zonesView) {
+	h.t.Helper()
+	row := func(view zonesView, kind, outcome string) *zonesDisposition {
+		rows := view.Projection.Dispositions
+		position := slices.IndexFunc(rows, func(row zonesDisposition) bool { return row.Kind == kind && row.Outcome == outcome })
+		if position < 0 {
+			h.t.Fatalf("no %s row is %s", kind, outcome)
+		}
+		return &rows[position]
+	}
+	for _, survivor := range []struct {
+		name, want string
+		alter      func(*zonesView)
+	}{
+		{"current source", "still serves source", func(v *zonesView) { v.Snapshot.Sources[0].State = "current" }},
+		{"fact", "still serves 1 facts", func(v *zonesView) { v.Snapshot.Facts = published.Snapshot.Facts[:1] }},
+		{"evaluation", "still evaluates", func(v *zonesView) { v.Evaluation = published.Evaluation }},
+		{"available service", "remaining service", func(v *zonesView) { v.Snapshot.Services[0].Availability = "available" }},
+		{"available capability", "remaining capability", func(v *zonesView) { v.Snapshot.Capabilities[0].Availability = "available" }},
+		{"service of another resource", "remaining service", func(v *zonesView) { v.Snapshot.Services[0].Resource = v.Snapshot.Services[1].Resource }},
+		{"capability of another service", "remaining capability", func(v *zonesView) { v.Snapshot.Capabilities[0].Service = v.Snapshot.Capabilities[1].Service }},
+		{"service of another epoch", "remaining service", func(v *zonesView) { v.Snapshot.Services[0].Epoch += ".next" }},
+		{"additional service", "records of kind service", func(v *zonesView) {
+			v.Snapshot.Services = append(v.Snapshot.Services, v.Snapshot.Services[0])
+		}},
+		{"published projection", " as [exact ]", func(v *zonesView) {
+			v.Projection.Dispositions = []zonesDisposition{*row(published, "capability", "exact")}
+		}},
+		{"exact fact", " as [exact ]", func(v *zonesView) {
+			r := row(*v, "fact", "unknown")
+			r.Outcome, r.Reason = "exact", ""
+		}},
+		{"transformed fact", " as [transformed ]", func(v *zonesView) {
+			r := row(*v, "fact", "unknown")
+			r.Outcome, r.Reason = "transformed", ""
+		}},
+		{"withheld fact", " as [withheld ", func(v *zonesView) {
+			r := row(*v, "fact", "unknown")
+			r.Outcome, r.Reason = "withheld", "semantic.read.reason.fact_unavailable"
+		}},
+		{"unknown fact with another reason", "capability_unknown], want", func(v *zonesView) {
+			row(*v, "fact", "unknown").Reason = "semantic.read.reason.capability_unknown"
+		}},
+		{"withheld capability with another reason", "capability_unqualified], want", func(v *zonesView) {
+			row(*v, "capability", "withheld").Reason = "semantic.read.reason.capability_unqualified"
+		}},
+		{"withdrawn capability as unknown", " as [unknown ", func(v *zonesView) {
+			r := row(*v, "capability", "withheld")
+			r.Outcome, r.Reason = "unknown", "semantic.read.reason.capability_unknown"
+		}},
+		{"capability that was not published as withheld", " as [withheld ", func(v *zonesView) {
+			r := row(*v, "capability", "unknown")
+			r.Outcome, r.Reason = "withheld", "semantic.read.reason.capability_unavailable"
+		}},
+		{"row of another kind", "unexpected row service", func(v *zonesView) { row(*v, "fact", "unknown").Kind = "service" }},
+		{"row of another item", "unexpected row fact", func(v *zonesView) { row(*v, "fact", "unknown").Item = "fixture.unknown_item" }},
+		{"repeated row", "unexpected row", func(v *zonesView) {
+			v.Projection.Dispositions = append(v.Projection.Dispositions, v.Projection.Dispositions[0])
+		}},
+		{"cited fact", "still cites a fact", func(v *zonesView) {
+			row(*v, "fact", "unknown").SourceKeys = row(published, "fact", "exact").SourceKeys
+		}},
+		{"missing row", "no row for 1 items", func(v *zonesView) { v.Projection.Dispositions = v.Projection.Dispositions[1:] }},
+		{"missing projection", "projects no row", func(v *zonesView) { v.Projection = nil }},
+		{"absent snapshot with a reason", "no snapshot of its withdrawn records", func(v *zonesView) {
+			*v = zonesView{ID: v.ID, Reason: "semantic.read.reason.snapshot_unavailable"}
+		}},
+	} {
+		view := h.view(graph, declaration)
+		survivor.alter(&view)
+		if err := zonesUnpublished(view, published); err == nil || !strings.Contains(err.Error(), survivor.want) {
+			h.t.Fatalf("%s, graph = %t: error %v, want %q", survivor.name, graph, err, survivor.want)
+		}
+	}
 }
 
 type zonesMembers struct {
@@ -841,6 +1039,7 @@ func TestComposedVariableRefrigerantZoneReads(t *testing.T) {
 					view := h.view(surface.graph, fixture.Primary)
 					source := h.requirePublication(view, fixture.Facts, delivered, "fresh", "available")
 					h.requireTopology(view)
+					requireZonesSupport(t, view, fixture.Facts)
 					sibling := h.requirePublication(h.view(surface.graph, fixture.Sibling), fixture.SiblingFacts, siblingDelivered, "fresh", "available")
 					if sibling.source == source.source || sibling.epoch == source.epoch {
 						t.Fatalf("the instances share a source: %+v %+v", source, sibling)
@@ -883,7 +1082,9 @@ func TestComposedVariableRefrigerantZoneLifecycle(t *testing.T) {
 	t.Run("reset", func(t *testing.T) {
 		runZones(t, func(t *testing.T, ctx context.Context) {
 			h, old, _, delivered, _ := startPublishedZones(t, ctx, fixture, 2)
-			source := h.requirePublication(h.view(false, fixture.Primary), fixture.Facts, delivered, "fresh", "available")
+			published := h.view(false, fixture.Primary)
+			source := h.requirePublication(published, fixture.Facts, delivered, "fresh", "available")
+			requireZonesSupport(t, published, fixture.Facts)
 			before := h.status(fixture.Primary)
 
 			replacement := h.restart(fixture.Primary, old)
@@ -891,7 +1092,9 @@ func TestComposedVariableRefrigerantZoneLifecycle(t *testing.T) {
 			if after.Epoch == before.Epoch && after.Generation == before.Generation {
 				t.Fatalf("restart kept the generation: %+v", after)
 			}
-			requireZonesUnpublished(t, h.view(false, fixture.Primary))
+			for _, graph := range []bool{false, true} {
+				requireZonesUnpublished(t, h.view(graph, fixture.Primary), published)
+			}
 
 			time.Sleep(time.Second)
 			successor := h.deliver(replacement, fixture.Successor...)
@@ -907,7 +1110,9 @@ func TestComposedVariableRefrigerantZoneLifecycle(t *testing.T) {
 	t.Run("partial_failure", func(t *testing.T) {
 		runZones(t, func(t *testing.T, ctx context.Context) {
 			h, primary, sibling, delivered, siblingDelivered := startPublishedZones(t, ctx, fixture, 1)
-			h.requirePublication(h.view(false, fixture.Primary), fixture.Facts, delivered, "fresh", "available")
+			published := h.view(false, fixture.Primary)
+			h.requirePublication(published, fixture.Facts, delivered, "fresh", "available")
+			requireZonesSupport(t, published, fixture.Facts)
 			siblingSource := h.requirePublication(h.view(false, fixture.Sibling), fixture.SiblingFacts, siblingDelivered, "fresh", "available")
 
 			// The interface fails and cannot be opened again.
@@ -922,7 +1127,7 @@ func TestComposedVariableRefrigerantZoneLifecycle(t *testing.T) {
 			maps.Copy(siblingDelivered, next)
 
 			for _, graph := range []bool{false, true} {
-				requireZonesUnpublished(t, h.view(graph, fixture.Primary))
+				requireZonesUnpublished(t, h.view(graph, fixture.Primary), published)
 				got := h.requirePublication(h.view(graph, fixture.Sibling), fixture.SiblingNextFacts, siblingDelivered, "fresh", "available")
 				if got != siblingSource {
 					t.Fatalf("the failure replaced the sibling's source: %+v to %+v", siblingSource, got)
@@ -1020,7 +1225,7 @@ func TestComposedVariableRefrigerantZoneLifecycle(t *testing.T) {
 				view := h.view(graph, held.FlagHeld)
 				h.requirePublication(view, held.Facts, delivered, "fresh", "available")
 				h.requireTopology(view)
-				requireZonesUnpublished(t, h.view(graph, held.CoordinateConflict))
+				requireZonesUnpublished(t, h.view(graph, held.CoordinateConflict), zonesView{})
 			}
 			want := map[string]int{held.FlagHeld.Transport.Interface: 1}
 			if got := h.traffic().opens; !maps.Equal(got, want) {
@@ -1032,7 +1237,9 @@ func TestComposedVariableRefrigerantZoneLifecycle(t *testing.T) {
 	t.Run("cleanup", func(t *testing.T) {
 		runZones(t, func(t *testing.T, ctx context.Context) {
 			h, primary, sibling, delivered, siblingDelivered := startPublishedZones(t, ctx, fixture, 1)
-			h.requirePublication(h.view(false, fixture.Primary), fixture.Facts, delivered, "fresh", "available")
+			published := h.view(false, fixture.Primary)
+			h.requirePublication(published, fixture.Facts, delivered, "fresh", "available")
+			requireZonesSupport(t, published, fixture.Facts)
 			siblingSource := h.requirePublication(h.view(false, fixture.Sibling), fixture.SiblingFacts, siblingDelivered, "fresh", "available")
 			members, _ := h.members(fixture.Primary)
 
@@ -1040,13 +1247,13 @@ func TestComposedVariableRefrigerantZoneLifecycle(t *testing.T) {
 			for _, graph := range []bool{false, true} {
 				live := h.view(graph, fixture.Primary)
 				live.Snapshot.Facts, live.Evaluation, live.Projection = nil, nil, nil
-				if zonesUnpublished(live) == nil {
+				if zonesUnpublished(live, published) == nil {
 					t.Fatal("a current source without facts counts as retracted")
 				}
 				for index := range live.Snapshot.Sources {
 					live.Snapshot.Sources[index].State = "retired"
 				}
-				if zonesUnpublished(live) == nil {
+				if zonesUnpublished(live, published) == nil {
 					t.Fatal("an available read service counts as retracted")
 				}
 			}
@@ -1057,7 +1264,8 @@ func TestComposedVariableRefrigerantZoneLifecycle(t *testing.T) {
 			waitForGatewayHostState(t, ctx, h.host, fixture.Primary.ref(), life.ObservedStopped)
 
 			for _, graph := range []bool{false, true} {
-				requireZonesUnpublished(t, h.view(graph, fixture.Primary))
+				requireZonesUnpublished(t, h.view(graph, fixture.Primary), published)
+				h.requireZonesSurvivorsRefused(graph, fixture.Primary, published)
 			}
 			// The native point stays addressable and reads as retracted.
 			data, failed := h.surface.call("driver_member_get", map[string]any{"key": members.attributes[fixture.HumidityPoint]})

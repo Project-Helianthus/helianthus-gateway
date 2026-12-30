@@ -122,9 +122,19 @@ export const servedContribution = (fact = powerFact()) => {
     descriptors: [{ ...identity, descriptor_version: "helianthus.gateway.portal-descriptor/v1", groups: [{ id: "summary", order: 0 }], fields: [field], views: [view], diagnostics: [] }],
     resources: [{ resource_id: charger, domain: pack.id, service_id: field.service_ref.id, capability_id: field.capability_ref.id, state: "CURRENT",
       contribution_driver_id: identity.driver_id, contribution_manifest_id: identity.manifest_id, contribution_manifest_version: identity.manifest_version,
-      source: { asset_id: asset, snapshot_id: digest("snapshot"), binding_id: path.binding_id, source_epoch: path.source_epoch_id, driver_generation: path.driver_generation,
+      source: { asset_id: asset, snapshot_id: digest("snapshot"), revision: digest("cut"), binding_id: path.binding_id, source_epoch: path.source_epoch_id, driver_generation: path.driver_generation,
         snapshot: { facts: [] }, evaluation: { facts: [evaluated] }, projection: { dispositions: [{ kind: "fact", item_id: fact.key.fact_id, outcome: "exact", source_keys: [fact.key], loss: [] }] }, selections: [] } }],
   };
+};
+
+// The answer of the catalog endpoint for that catalog, with the members that the
+// page demands of a catalog read.
+export const servedPortalCatalog = (portal) => {
+  const { domain, source } = portal.resources[0], revision = source.revision.slice(7);
+  const evaluated = ({ source, ...row }) => ({ ...row, source: { ...source, evaluation_digest: digest("evaluation") } });
+  return structuredClone({ ...portal, resources: portal.resources.map(evaluated), actions: portal.actions.map(evaluated),
+    contract: "helianthus.gateway.portal-catalog/v1", catalog_revision: revision, catalog_digest: revision, evaluation_instant: "synthetic",
+    domains: [{ pack: { id: domain, version: "1.0.0" }, source_state: "PRESENT" }], quarantines: [] });
 };
 
 export const servedLens = (lens = "lens.energy_flow") => {
