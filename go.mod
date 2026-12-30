@@ -6,7 +6,7 @@ require (
 	github.com/Project-Helianthus/helianthus-canbusreg v0.0.0-20261229122923-91bcd8ca357e
 	github.com/Project-Helianthus/helianthus-ebusgo v0.5.1-0.20261226141830-49fe16951bff
 	github.com/Project-Helianthus/helianthus-ebusreg v0.0.0-20261227204356-fb7444e9292e
-	github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261229174440-297138496a92
+	github.com/Project-Helianthus/helianthus-eebusreg v0.1.37-0.20261230072520-ee7514709795
 	github.com/Project-Helianthus/helianthus-matterreg v0.0.0-20261223154513-94b3f9d3f515
 	github.com/Project-Helianthus/helianthus-modbusreg v0.6.8-0.20261229113452-54389b82f6e6
 	github.com/Project-Helianthus/helianthus-semreg v0.0.0-20261229070025-63f3ee6d7718
@@ -25,7 +25,7 @@ require (
 	filippo.io/nistec v0.0.4 // indirect
 	github.com/Project-Helianthus/helianthus-canbus v0.0.0-20261125185731-7e636d3b3361 // indirect
 	github.com/Project-Helianthus/helianthus-eebus-go v0.7.1-helianthus.21.0.20261203081530-53f7a0275cd4 // indirect
-	github.com/Project-Helianthus/helianthus-modbus v0.3.1-0.20261227075924-805e402e631c // indirect
+	github.com/Project-Helianthus/helianthus-modbus v0.3.1-0.20261230105508-f0d3fa80a8c5 // indirect
 	github.com/Project-Helianthus/helianthus-ship-go v0.6.1-helianthus.19.0.20261207170400-182d1b2644c1 // indirect
 	github.com/Project-Helianthus/helianthus-spine-go v0.7.1-helianthus.9.0.20261229031323-f771d2a30f8d // indirect
 	github.com/ahmetb/go-linq/v3 v3.2.0 // indirect
