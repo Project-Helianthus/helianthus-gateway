@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -44,6 +45,24 @@ type composedMetricsInstance struct {
 type composedMetrics struct {
 	scrape func(*testing.T) string
 	mcp    http.Handler
+}
+
+// composedMetricsClock is the evaluation clock of a metrics route. Scrapes made
+// during a read at a proved cut evaluate at that instant, so a freshness window
+// cannot end between two scrapes of one state.
+type composedMetricsClock struct{ held atomic.Pointer[time.Time] }
+
+func (c *composedMetricsClock) now() time.Time {
+	if at := c.held.Load(); at != nil {
+		return *at
+	}
+	return time.Now()
+}
+
+func (c *composedMetricsClock) during(at time.Time, read func() string) string {
+	c.held.Store(&at)
+	defer c.held.Store(nil)
+	return read()
 }
 
 // mountComposedMetrics builds the production metrics target and mounts it on
@@ -255,15 +274,26 @@ func requireComposedState(t *testing.T, body string, instance *composedMetricsIn
 func (m composedMetrics) quiet(t *testing.T, traffic func() any, settle func()) string {
 	t.Helper()
 	before := traffic()
-	first, second := m.scrape(t), m.scrape(t)
+	started := time.Now()
+	first := m.scrape(t)
+	between := time.Now()
+	second := m.scrape(t)
+	ended := time.Now()
 	if settle != nil {
 		settle()
 	}
 	if after := traffic(); !reflect.DeepEqual(before, after) {
 		t.Fatalf("the scrape touched the source: %v to %v", before, after)
 	}
-	if !slices.Equal(composedMetricsLines(first, "helianthus_semantic_fact_value"), composedMetricsLines(second, "helianthus_semantic_fact_value")) {
-		t.Fatal("two scrapes of one state differ in their values")
+	firstValues := composedMetricsLines(first, "helianthus_semantic_fact_value")
+	secondValues := composedMetricsLines(second, "helianthus_semantic_fact_value")
+	if !slices.Equal(firstValues, secondValues) {
+		only := func(lines, other []string) string {
+			return strings.Join(slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return slices.Contains(other, line) }), "\n")
+		}
+		t.Fatalf("two scrapes of one state differ in their values\nonly in the first, scraped from %s to %s:\n%s\nonly in the second, scraped from %s to %s:\n%s",
+			started.Format(time.RFC3339Nano), between.Format(time.RFC3339Nano), only(firstValues, secondValues),
+			between.Format(time.RFC3339Nano), ended.Format(time.RFC3339Nano), only(secondValues, firstValues))
 	}
 	return second
 }
@@ -289,8 +319,9 @@ func awaitComposedMetricsObservations(t *testing.T, ctx context.Context, since t
 }
 
 // awaitComposedPVObservations uses the acquired cut for both the resource
-// identity and observation readiness. The scrape is checked independently.
-func awaitComposedPVObservations(t *testing.T, ctx context.Context, since func(life.Ref) time.Time, instances ...*composedMetricsInstance) {
+// identity and observation readiness. The scrape is checked independently. It
+// returns the instant of the cut that proved every observation fresh.
+func awaitComposedPVObservations(t *testing.T, ctx context.Context, since func(life.Ref) time.Time, instances ...*composedMetricsInstance) time.Time {
 	t.Helper()
 	declared := gatewayComposedSurfaceState.Load().declarations.assets
 	assets := make(map[semreg.AssetID]life.Ref, len(instances))
@@ -301,7 +332,7 @@ func awaitComposedPVObservations(t *testing.T, ctx context.Context, since func(l
 		}
 		assets[asset] = instance.ref
 	}
-	awaitComposedMetricsCut(t, ctx, time.Now, func(cut gatewayHostCut) []string {
+	return awaitComposedMetricsCut(t, ctx, time.Now, func(cut gatewayHostCut) []string {
 		var pending []string
 		type resolved struct {
 			elements map[composedMetricsElement]string
@@ -377,7 +408,7 @@ func awaitComposedPVObservations(t *testing.T, ctx context.Context, since func(l
 	})
 }
 
-func awaitComposedMetricsCut(t *testing.T, ctx context.Context, now func() time.Time, check func(gatewayHostCut) []string) {
+func awaitComposedMetricsCut(t *testing.T, ctx context.Context, now func() time.Time, check func(gatewayHostCut) []string) time.Time {
 	t.Helper()
 	ticker := time.NewTicker(5 * time.Millisecond)
 	defer ticker.Stop()
@@ -389,7 +420,7 @@ func awaitComposedMetricsCut(t *testing.T, ctx context.Context, now func() time.
 		}
 		pending = check(cut)
 		if len(pending) == 0 {
-			return
+			return cut.at
 		}
 		select {
 		case <-ctx.Done():
@@ -597,17 +628,25 @@ func composedMetricsHeating(t *testing.T, controller bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), composedHeatingAcquisitionBound)
 	defer cancel()
 	h.waitFamily(t, ctx, controller, 1.5, 20.5)
-	if controller {
-		awaitComposedHeatingView(t, ctx, "sibling controller publication", func() (map[string]any, error) {
-			return h.graph(ctx, composedHeatingSibling, composedHeatingSelection)
-		}, func(view map[string]any) bool {
-			return composedHeatingFamilyReady(view, true, 2.75, 20.5)
-		})
-	} else {
-		h.waitPressure(t, ctx, composedHeatingSibling, 2.75)
-	}
+	// The sibling's family view and the primary's semantic facts are independent
+	// conditions, so neither wait hides when the other first held.
+	siblingView := composedMetricsStage{name: "sibling family GraphQL publication", read: func() (error, error) {
+		selection := composedHeatingSelection
+		if !controller {
+			selection = "boiler_status { state { water_pressure } }"
+		}
+		view, err := h.graph(ctx, composedHeatingSibling, selection)
+		ready := composedHeatingPressure(view) == 2.75
+		if controller {
+			ready = composedHeatingFamilyReady(view, true, 2.75, 20.5)
+		}
+		if err == nil && !ready {
+			return fmt.Errorf("incomplete view %v", view), nil
+		}
+		return nil, err
+	}}
 	asset := composedHeatingAssetID(t, heatingInstanceKey)
-	h.waitSemantic(t, ctx, asset, controller, composedHeatingFacts(t, controller, "348.15", "293.65"), started)
+	awaitComposedMetricsHeating(t, ctx, h, asset, controller, composedHeatingFacts(t, controller, "348.15", "293.65"), started, siblingView)
 
 	m := composedMetricsProcess(t, ctx, h)
 	primary := &composedMetricsInstance{ref: life.Ref{Driver: heatingRef.Driver, Instance: heatingInstanceKey}}
@@ -661,13 +700,161 @@ func composedMetricsHeating(t *testing.T, controller bool) {
 	restarted := time.Now()
 	process.decide(runtimecontrol.MethodStart)
 	h.waitFamily(t, ctx, controller, 3.25, 23.5)
-	h.waitSemantic(t, ctx, asset, controller, composedHeatingFacts(t, controller, "343.15", "296.65"), restarted)
+	awaitComposedMetricsHeating(t, ctx, h, asset, controller, composedHeatingFacts(t, controller, "343.15", "296.65"), restarted)
 	primary.samples = primarySamples("343.15")
 	requireComposedElements(t, m, primary)
 	body = m.scrape(t)
 	requireComposedMetrics(t, body, "thermal", primary, sibling)
 	requireComposedSeries(t, body, primary, primarySeries)
 	requireComposedSeries(t, body, sibling, siblingSeries)
+}
+
+// composedMetricsStage is one condition of a composed wait. A read returns what
+// a successful read still misses, or why the read failed.
+type composedMetricsStage struct {
+	name string
+	read func() (missing, failure error)
+}
+
+// observeComposedMetricsStages reads every unmet stage in turn until each has
+// held once, within the one deadline of ctx. The report states for each stage
+// when it held, or its last successful read and its last failed read, with the
+// time of each since start. A later failed read does not replace what the last
+// successful one missed.
+func observeComposedMetricsStages(ctx context.Context, start time.Time, stages ...composedMetricsStage) (string, error) {
+	held := make([]bool, len(stages))
+	report := make([]string, len(stages))
+	missed, failed := make([]string, len(stages)), make([]string, len(stages))
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		pending := 0
+		for i, stage := range stages {
+			if held[i] {
+				continue
+			}
+			missing, failure := stage.read()
+			at := time.Since(start)
+			switch {
+			case failure != nil:
+				failed[i] = fmt.Sprintf("last failed read at %s: %v", at, failure)
+			case missing != nil:
+				missed[i] = fmt.Sprintf("last successful read at %s: %v", at, missing)
+			default:
+				held[i], report[i] = true, fmt.Sprintf("%s: held at %s", stage.name, at)
+				continue
+			}
+			pending++
+		}
+		if pending == 0 {
+			return strings.Join(report, "\n"), nil
+		}
+		select {
+		case <-ctx.Done():
+			for i, stage := range stages {
+				if !held[i] {
+					report[i] = fmt.Sprintf("%s: never held by %s; %s; %s", stage.name, time.Since(start), missed[i], failed[i])
+				}
+			}
+			return strings.Join(report, "\n"), ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+// awaitComposedMetricsHeating waits until both semantic surfaces serve the
+// expected facts of one publication, observing the other stages beside them.
+func awaitComposedMetricsHeating(t *testing.T, ctx context.Context, h composedHeatingHTTP, asset semreg.AssetID, controller bool,
+	want []composedHeatingFact, notBefore time.Time, stages ...composedMetricsStage) {
+	t.Helper()
+	published := make([]composedHeatingPublished, len(composedHeatingSurfaces))
+	for i, surface := range composedHeatingSurfaces {
+		stages = append(stages, composedMetricsStage{name: fmt.Sprintf("%s publication of %s", surface, asset), read: func() (error, error) {
+			served, err := h.semantic(ctx, surface, asset)
+			if err != nil {
+				return nil, err
+			}
+			published[i], err = checkComposedHeatingSemantic(served, controller, want, notBefore)
+			return err, nil
+		}})
+	}
+	report, err := observeComposedMetricsStages(ctx, notBefore, stages...)
+	if err != nil {
+		t.Fatalf("heating acquisition: %v\n%s", err, report)
+	}
+	t.Logf("heating acquisition:\n%s", report)
+	if published[0] != published[1] {
+		t.Fatalf("semantic surfaces serve different publications: %+v", published)
+	}
+}
+
+// A stage that holds only while an earlier one is still pending is observed, and
+// a failed read at the deadline keeps what the last successful read missed.
+func TestComposedSemanticMetricsStagesShareOneDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		reads, early := 0, false
+		report, err := observeComposedMetricsStages(ctx, time.Now(),
+			composedMetricsStage{name: "slow", read: func() (error, error) {
+				if reads++; reads < 3 {
+					return fmt.Errorf("not yet"), nil
+				}
+				return nil, nil
+			}},
+			composedMetricsStage{name: "early", read: func() (error, error) {
+				if reads > 1 {
+					return fmt.Errorf("window ended"), nil
+				}
+				early = true
+				return nil, nil
+			}})
+		if err != nil || !early {
+			t.Fatalf("early stage was not observed beside the slow one: %v\n%s", err, report)
+		}
+
+		ctx, cancel = context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		first := true
+		report, err = observeComposedMetricsStages(ctx, time.Now(), composedMetricsStage{name: "facts", read: func() (error, error) {
+			if first {
+				first = false
+				return fmt.Errorf("thermal fact: 0 facts, want one"), nil
+			}
+			return nil, fmt.Errorf("read canceled")
+		}})
+		for _, want := range []string{"facts: never held", "last successful read at 0s: thermal fact: 0 facts, want one", "read canceled"} {
+			if err == nil || !strings.Contains(report, want) {
+				t.Fatalf("report misses %q (%v):\n%s", want, err, report)
+			}
+		}
+	})
+}
+
+// Two scrapes made at a proved cut agree although the freshness window of that
+// cut ends between them, and the clock runs again afterwards.
+func TestComposedSemanticMetricsScrapesAtTheProvedCut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clock := &composedMetricsClock{}
+		proved := clock.now()
+		edge := proved.Add(30 * time.Second)
+		const value = "helianthus_semantic_fact_value{fact=\"synthetic\"} 1"
+		m := composedMetrics{scrape: func(*testing.T) string {
+			body := ""
+			if clock.now().Before(edge) {
+				body = value + "\n"
+			}
+			time.Sleep(31 * time.Second)
+			return body
+		}}
+		body := clock.during(proved, func() string { return m.quiet(t, func() any { return nil }, nil) })
+		if !strings.Contains(body, value) {
+			t.Fatalf("the second scrape lost the proved value: %q", body)
+		}
+		if at := clock.now(); !at.After(edge) {
+			t.Fatalf("the clock stayed at %s", at)
+		}
+	})
 }
 
 // composedMetricsProcess reads /metrics and /mcp of the running gateway process
@@ -858,7 +1045,8 @@ func composedMetricsSunSpec(t *testing.T) {
 	defer cancel()
 	firstState := waitForGatewayHostState(t, startup, host, primary.ref, life.ObservedRunning)
 	waitForGatewayHostState(t, startup, host, sibling.ref, life.ObservedRunning)
-	m := mountComposedMetrics(t)
+	clock := &composedMetricsClock{}
+	m := mountComposedMetricsWithClock(t, clock.now)
 	traffic := func() [2][2]int {
 		var counts [2][2]int
 		for i, source := range []*inverterReadWire{wire, siblingWire} {
@@ -869,6 +1057,12 @@ func composedMetricsSunSpec(t *testing.T) {
 		return counts
 	}
 	readTraffic := func() any { return traffic() }
+	// Both scrapes of a state evaluate at the cut that proved it fresh.
+	quietAt := func(proved time.Time) string {
+		t.Helper()
+		t.Logf("scrapes evaluate at the proved cut %s", proved.Format(time.RFC3339Nano))
+		return clock.during(proved, func() string { return m.quiet(t, readTraffic, nil) })
+	}
 	nextSiblingScan := func(after time.Time) time.Time {
 		t.Helper()
 		timer := time.NewTimer(siblingCycle + rctlBound)
@@ -887,9 +1081,9 @@ func composedMetricsSunSpec(t *testing.T) {
 		}
 	}
 	initialScan := nextSiblingScan(time.Time{})
-	awaitComposedPVObservations(t, startup, func(life.Ref) time.Time { return time.Time{} }, all...)
+	proved := awaitComposedPVObservations(t, startup, func(life.Ref) time.Time { return time.Time{} }, all...)
 	t.Logf("initial sibling scan reached a fresh pair after %s", time.Since(initialScan))
-	body := m.quiet(t, readTraffic, nil)
+	body := quietAt(proved)
 	requireComposedSelected(t, body, primary, sibling, true)
 	composedMetricsPVLosses(t, body, "symbol", "ac.current.total", "events.1", "events.2", "temperature.cabinet")
 	primarySeries, siblingSeries := primary.series(body), sibling.series(body)
@@ -903,9 +1097,9 @@ func composedMetricsSunSpec(t *testing.T) {
 	requireRecoveryFixtureDecision(t, replacement, host.site, primary.ref, life.MethodRestart, firstState.DesiredRevision)
 	secondState := waitInverterSuccessor(t, replacement, host, primary.ref, firstState)
 	primary.samples = composedMetricsPV("inverter", primary.samples[0].slot, "765.25")
-	awaitComposedPVObservations(t, replacement, func(life.Ref) time.Time { return refresh }, all...)
+	proved = awaitComposedPVObservations(t, replacement, func(life.Ref) time.Time { return refresh }, all...)
 	t.Logf("sibling refresh and replacement startup reached a fresh pair after %s", time.Since(refresh))
-	body = m.quiet(t, readTraffic, nil)
+	body = quietAt(proved)
 	requireComposedSelected(t, body, primary, sibling, true)
 	composedMetricsPVLosses(t, body, "symbol", "ac.current.total", "events.1", "events.2", "temperature.cabinet")
 	requireComposedSeries(t, body, primary, primarySeries)
@@ -918,11 +1112,11 @@ func composedMetricsSunSpec(t *testing.T) {
 	refresh = nextSiblingScan(time.Now())
 	survivor, cancel := context.WithTimeout(t.Context(), 6*rctlBound)
 	defer cancel()
-	awaitComposedPVObservations(t, survivor, func(life.Ref) time.Time { return refresh }, sibling)
+	proved = awaitComposedPVObservations(t, survivor, func(life.Ref) time.Time { return refresh }, sibling)
 	if connections := traffic()[1][0]; connections != 1 {
 		t.Fatalf("the surviving inverter used %d connections, want 1", connections)
 	}
-	body = m.quiet(t, readTraffic, nil)
+	body = quietAt(proved)
 	requireComposedSelected(t, body, primary, sibling, false)
 	composedMetricsPVLosses(t, body, "symbol", "ac.current.total", "events.1", "events.2", "temperature.cabinet")
 	requireComposedSeries(t, body, sibling, siblingSeries)
