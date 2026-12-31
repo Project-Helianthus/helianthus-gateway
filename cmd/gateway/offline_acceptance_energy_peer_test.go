@@ -231,7 +231,7 @@ func (link *energyPeerLink) exchange(fixture *energyPeerFixture, name string, va
 			link.requests.Add(1)
 			writer.Lock()
 			counter++
-			reply, entity, notify := fixture.reply(name, []byte(frame), counter, values)
+			reply, entity, notify := fixture.replyWithNotification(name, []byte(frame), counter, values)
 			if reply == "" {
 				writer.Unlock()
 				continue
@@ -273,7 +273,13 @@ func (link *energyPeerLink) exchange(fixture *energyPeerFixture, name string, va
 
 // reply is the synthetic peer's reply script. The destination,
 // source and reference are taken from the individual request on the wire.
-func (fixture *energyPeerFixture) reply(name string, frame []byte, counter uint64, values [2]int) (string, int, func(uint64) string) {
+func (fixture *energyPeerFixture) reply(name string, frame []byte, counter uint64, values [2]int) (string, int) {
+	response, point, _ := fixture.replyWithNotification(name, frame, counter, values)
+	return response, point
+}
+
+// replyWithNotification also supplies a follow-up for links that refresh measurements.
+func (fixture *energyPeerFixture) replyWithNotification(name string, frame []byte, counter uint64, values [2]int) (string, int, func(uint64) string) {
 	type fields = []map[string]json.RawMessage
 	var message struct{ Data fields }
 	if json.Unmarshal(frame, &message) != nil {
