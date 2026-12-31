@@ -121,11 +121,11 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 
 | Axis | Cells | `not_run` | `pass` | `not_applicable` | `not_in_0_7` |
 |---|---|---|---|---|---|
-| `family_surface` | 135 | 52 | 65 | 0 | 18 |
-| `family_graph` | 75 | 65 | 0 | 0 | 10 |
+| `family_surface` | 135 | 47 | 70 | 0 | 18 |
+| `family_graph` | 75 | 40 | 25 | 0 | 10 |
 | `family_condition` | 120 | 13 | 91 | 0 | 16 |
 | `graph_negative` | 7 | 7 | 0 | 0 | 0 |
-| total | 337 | 137 | 156 | 0 | 44 |
+| total | 337 | 107 | 186 | 0 | 44 |
 
 ### Families
 
@@ -196,11 +196,11 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | `huawei_sdongle` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
 | `huawei_energy_manager` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` |
 | `growatt_inverter_rtu` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
-| `growatt_bms_rs485` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
-| `growatt_bms_can` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
-| `growatt_bms_pcs_can` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
-| `growatt_bms_link_can` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
-| `tesla_wall_connector` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
+| `growatt_bms_rs485` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
+| `growatt_bms_can` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
+| `growatt_bms_pcs_can` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
+| `growatt_bms_link_can` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
+| `tesla_wall_connector` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
 | `outback_power` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` |
 | `gree_vrf_can` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
 
@@ -216,11 +216,11 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | `huawei_sdongle` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `huawei_energy_manager` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` |
 | `growatt_inverter_rtu` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `growatt_bms_rs485` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `growatt_bms_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `growatt_bms_pcs_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `growatt_bms_link_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `tesla_wall_connector` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `growatt_bms_rs485` | `pass` | `pass` | `pass` | `pass` | `pass` |
+| `growatt_bms_can` | `pass` | `pass` | `pass` | `pass` | `pass` |
+| `growatt_bms_pcs_can` | `pass` | `pass` | `pass` | `pass` | `pass` |
+| `growatt_bms_link_can` | `pass` | `pass` | `pass` | `pass` | `pass` |
+| `tesla_wall_connector` | `pass` | `pass` | `pass` | `pass` | `pass` |
 | `outback_power` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` |
 | `gree_vrf_can` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 
@@ -307,26 +307,31 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_surface growatt_bms_rs485 x native_mcp | `pass` | cmd/gateway TestComposedBatterySerialReads |  |  |
 | family_surface growatt_bms_rs485 x semantic_mcp | `pass` | cmd/gateway TestComposedBatterySerialReads |  |  |
 | family_surface growatt_bms_rs485 x graphql | `pass` | cmd/gateway TestRecordedCurrentsAreTheDriverHostReplies |  |  |
+| family_surface growatt_bms_rs485 x portal | `pass` | cmd/gateway TestComposedBatteryGraphAndPortal |  |  |
 | family_surface growatt_bms_rs485 x home_assistant | `pass` | cmd/gateway TestComposedHomeAssistantFamilies |  |  |
 | family_surface growatt_bms_rs485 x prometheus_native | `pass` | cmd/gateway TestComposedNativeMetricsFamilies |  |  |
 | family_surface growatt_bms_can x native_mcp | `pass` | cmd/gateway TestComposedBatteryModulesReads |  |  |
 | family_surface growatt_bms_can x semantic_mcp | `pass` | cmd/gateway TestComposedBatteryModulesReads |  |  |
 | family_surface growatt_bms_can x graphql | `pass` | cmd/gateway TestComposedBatteryModulesReads |  |  |
+| family_surface growatt_bms_can x portal | `pass` | cmd/gateway TestComposedBatteryGraphAndPortal |  |  |
 | family_surface growatt_bms_can x home_assistant | `pass` | cmd/gateway TestComposedHomeAssistantFamilies |  |  |
 | family_surface growatt_bms_can x prometheus_native | `pass` | cmd/gateway TestComposedNativeMetricsFamilies |  |  |
 | family_surface growatt_bms_pcs_can x native_mcp | `pass` | cmd/gateway TestComposedPowerConversionReads |  |  |
 | family_surface growatt_bms_pcs_can x semantic_mcp | `pass` | cmd/gateway TestComposedPowerConversionReads |  |  |
 | family_surface growatt_bms_pcs_can x graphql | `pass` | cmd/gateway TestComposedPowerConversionReads |  |  |
+| family_surface growatt_bms_pcs_can x portal | `pass` | cmd/gateway TestComposedBatteryGraphAndPortal |  |  |
 | family_surface growatt_bms_pcs_can x home_assistant | `pass` | cmd/gateway TestComposedHomeAssistantFamilies |  |  |
 | family_surface growatt_bms_pcs_can x prometheus_native | `pass` | cmd/gateway TestComposedNativeMetricsFamilies |  |  |
 | family_surface growatt_bms_link_can x native_mcp | `pass` | cmd/gateway TestComposedBatteryLinkReads |  |  |
 | family_surface growatt_bms_link_can x semantic_mcp | `pass` | cmd/gateway TestComposedBatteryLinkReads |  |  |
 | family_surface growatt_bms_link_can x graphql | `pass` | cmd/gateway TestComposedBatteryLinkReads |  |  |
+| family_surface growatt_bms_link_can x portal | `pass` | cmd/gateway TestComposedBatteryGraphAndPortal |  |  |
 | family_surface growatt_bms_link_can x home_assistant | `pass` | cmd/gateway TestComposedHomeAssistantFamilies |  |  |
 | family_surface growatt_bms_link_can x prometheus_native | `pass` | cmd/gateway TestComposedNativeMetricsFamilies |  |  |
 | family_surface tesla_wall_connector x native_mcp | `pass` | cmd/gateway TestComposedWallConnectorReads |  |  |
 | family_surface tesla_wall_connector x semantic_mcp | `pass` | cmd/gateway TestComposedWallConnectorReads |  |  |
 | family_surface tesla_wall_connector x graphql | `pass` | cmd/gateway TestRecordedCurrentsAreTheDriverHostReplies |  |  |
+| family_surface tesla_wall_connector x portal | `pass` | cmd/gateway TestComposedWallConnectorGraphAndPortal |  |  |
 | family_surface tesla_wall_connector x home_assistant | `pass` | cmd/gateway TestComposedHomeAssistantFamilies |  |  |
 | family_surface tesla_wall_connector x prometheus_native | `pass` | cmd/gateway TestComposedNativeMetricsFamilies |  |  |
 | family_surface outback_power x native_mcp | `not_in_0_7` |  | Dedicated native MCP needs the 0.8 provider. The retained status tool has fixture coverage only. | helianthus-gateway#1467 |
@@ -348,6 +353,31 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_graph huawei_energy_manager x plane_membership | `not_in_0_7` |  | Semantic publication of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits acquisition; the composed instance publishes nothing. | helianthus-modbusreg#199 |
 | family_graph huawei_energy_manager x lens_parity | `not_in_0_7` |  | Semantic publication of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits acquisition; the composed instance publishes nothing. | helianthus-modbusreg#199 |
 | family_graph huawei_energy_manager x target_reports | `not_in_0_7` |  | Semantic publication of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits acquisition; the composed instance publishes nothing. | helianthus-modbusreg#199 |
+| family_graph growatt_bms_rs485 x resources | `pass` | cmd/gateway TestComposedBatteryGraphAndPortal |  |  |
+| family_graph growatt_bms_rs485 x relations | `pass` | cmd/gateway TestComposedBatteryGraphAndPortal |  |  |
+| family_graph growatt_bms_rs485 x plane_membership | `pass` | cmd/gateway TestComposedBatteryGraphAndPortal |  |  |
+| family_graph growatt_bms_rs485 x lens_parity | `pass` | cmd/gateway TestComposedBatteryGraphAndPortal |  |  |
+| family_graph growatt_bms_rs485 x target_reports | `pass` | cmd/gateway TestComposedBatteryTargetReports |  |  |
+| family_graph growatt_bms_can x resources | `pass` | cmd/gateway TestComposedBatteryGraphAndPortal |  |  |
+| family_graph growatt_bms_can x relations | `pass` | cmd/gateway TestComposedBatteryGraphAndPortal |  |  |
+| family_graph growatt_bms_can x plane_membership | `pass` | cmd/gateway TestComposedBatteryGraphAndPortal |  |  |
+| family_graph growatt_bms_can x lens_parity | `pass` | cmd/gateway TestComposedBatteryGraphAndPortal |  |  |
+| family_graph growatt_bms_can x target_reports | `pass` | cmd/gateway TestComposedBatteryTargetReports |  |  |
+| family_graph growatt_bms_pcs_can x resources | `pass` | cmd/gateway TestComposedBatteryGraphAndPortal |  |  |
+| family_graph growatt_bms_pcs_can x relations | `pass` | cmd/gateway TestComposedBatteryGraphAndPortal |  |  |
+| family_graph growatt_bms_pcs_can x plane_membership | `pass` | cmd/gateway TestComposedBatteryGraphAndPortal |  |  |
+| family_graph growatt_bms_pcs_can x lens_parity | `pass` | cmd/gateway TestComposedBatteryGraphAndPortal |  |  |
+| family_graph growatt_bms_pcs_can x target_reports | `pass` | cmd/gateway TestComposedBatteryTargetReports |  |  |
+| family_graph growatt_bms_link_can x resources | `pass` | cmd/gateway TestComposedBatteryGraphAndPortal |  |  |
+| family_graph growatt_bms_link_can x relations | `pass` | cmd/gateway TestComposedBatteryGraphAndPortal |  |  |
+| family_graph growatt_bms_link_can x plane_membership | `pass` | cmd/gateway TestComposedBatteryGraphAndPortal |  |  |
+| family_graph growatt_bms_link_can x lens_parity | `pass` | cmd/gateway TestComposedBatteryGraphAndPortal |  |  |
+| family_graph growatt_bms_link_can x target_reports | `pass` | cmd/gateway TestComposedBatteryTargetReports |  |  |
+| family_graph tesla_wall_connector x resources | `pass` | cmd/gateway TestComposedWallConnectorGraphAndPortal |  |  |
+| family_graph tesla_wall_connector x relations | `pass` | cmd/gateway TestComposedWallConnectorGraphAndPortal |  |  |
+| family_graph tesla_wall_connector x plane_membership | `pass` | cmd/gateway TestComposedWallConnectorGraphAndPortal |  |  |
+| family_graph tesla_wall_connector x lens_parity | `pass` | cmd/gateway TestComposedWallConnectorGraphAndPortal |  |  |
+| family_graph tesla_wall_connector x target_reports | `pass` | cmd/gateway TestComposedWallConnectorTargetReports |  |  |
 | family_graph outback_power x resources | `not_in_0_7` |  | Canonical OutBack resources need 0.8 provider qualification. | helianthus-gateway#1467 |
 | family_graph outback_power x relations | `not_in_0_7` |  | OutBack relations need the 0.8 provider's qualified resource graph. | helianthus-gateway#1467 |
 | family_graph outback_power x plane_membership | `not_in_0_7` |  | OutBack plane membership needs the 0.8 provider's qualified resource graph. | helianthus-gateway#1467 |

@@ -672,8 +672,8 @@
           "issue": null
         },
         "portal": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryGraphAndPortal",
           "reason": null,
           "issue": null
         },
@@ -728,8 +728,8 @@
           "issue": null
         },
         "portal": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryGraphAndPortal",
           "reason": null,
           "issue": null
         },
@@ -784,8 +784,8 @@
           "issue": null
         },
         "portal": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryGraphAndPortal",
           "reason": null,
           "issue": null
         },
@@ -840,8 +840,8 @@
           "issue": null
         },
         "portal": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryGraphAndPortal",
           "reason": null,
           "issue": null
         },
@@ -896,8 +896,8 @@
           "issue": null
         },
         "portal": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedWallConnectorGraphAndPortal",
           "reason": null,
           "issue": null
         },
@@ -1304,160 +1304,160 @@
       },
       "growatt_bms_rs485": {
         "resources": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "relations": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "plane_membership": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "lens_parity": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "target_reports": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryTargetReports",
           "reason": null,
           "issue": null
         }
       },
       "growatt_bms_can": {
         "resources": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "relations": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "plane_membership": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "lens_parity": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "target_reports": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryTargetReports",
           "reason": null,
           "issue": null
         }
       },
       "growatt_bms_pcs_can": {
         "resources": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "relations": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "plane_membership": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "lens_parity": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "target_reports": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryTargetReports",
           "reason": null,
           "issue": null
         }
       },
       "growatt_bms_link_can": {
         "resources": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "relations": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "plane_membership": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "lens_parity": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "target_reports": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedBatteryTargetReports",
           "reason": null,
           "issue": null
         }
       },
       "tesla_wall_connector": {
         "resources": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedWallConnectorGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "relations": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedWallConnectorGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "plane_membership": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedWallConnectorGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "lens_parity": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedWallConnectorGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "target_reports": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedWallConnectorTargetReports",
           "reason": null,
           "issue": null
         }
