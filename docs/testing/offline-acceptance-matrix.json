@@ -336,8 +336,8 @@
           "issue": null
         },
         "portal": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPeerGraphAndPortal",
           "reason": null,
           "issue": null
         },
@@ -1112,32 +1112,32 @@
       },
       "eebus_energy_manager": {
         "resources": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPeerGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "relations": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPeerGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "plane_membership": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPeerGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "lens_parity": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPeerGraphAndPortal",
           "reason": null,
           "issue": null
         },
         "target_reports": {
-          "state": "not_run",
-          "test": null,
+          "state": "pass",
+          "test": "cmd/gateway TestComposedPeerTargetReports",
           "reason": null,
           "issue": null
         }

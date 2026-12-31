@@ -121,11 +121,11 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 
 | Axis | Cells | `not_run` | `pass` | `not_applicable` | `not_in_0_7` |
 |---|---|---|---|---|---|
-| `family_surface` | 135 | 47 | 70 | 0 | 18 |
-| `family_graph` | 75 | 40 | 25 | 0 | 10 |
+| `family_surface` | 135 | 46 | 71 | 0 | 18 |
+| `family_graph` | 75 | 35 | 30 | 0 | 10 |
 | `family_condition` | 120 | 13 | 91 | 0 | 16 |
 | `graph_negative` | 7 | 7 | 0 | 0 | 0 |
-| total | 337 | 107 | 186 | 0 | 44 |
+| total | 337 | 101 | 192 | 0 | 44 |
 
 ### Families
 
@@ -190,7 +190,7 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 |---|---|---|---|---|---|---|---|---|---|
 | `ebus_vaillant` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
 | `ebus_heat_source_only` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
-| `eebus_energy_manager` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
+| `eebus_energy_manager` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
 | `sunspec_inverter` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
 | `huawei_smartlogger` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
 | `huawei_sdongle` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
@@ -210,7 +210,7 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 |---|---|---|---|---|---|
 | `ebus_vaillant` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `ebus_heat_source_only` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `eebus_energy_manager` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `eebus_energy_manager` | `pass` | `pass` | `pass` | `pass` | `pass` |
 | `sunspec_inverter` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `huawei_smartlogger` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `huawei_sdongle` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
@@ -273,6 +273,7 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_surface eebus_energy_manager x native_mcp | `pass` | cmd/gateway TestComposedEnergyPeerReads |  |  |
 | family_surface eebus_energy_manager x semantic_mcp | `pass` | cmd/gateway TestComposedEnergyPeerReads |  |  |
 | family_surface eebus_energy_manager x graphql | `pass` | cmd/gateway TestComposedEnergyPeerReads |  |  |
+| family_surface eebus_energy_manager x portal | `pass` | cmd/gateway TestComposedPeerGraphAndPortal |  |  |
 | family_surface eebus_energy_manager x home_assistant | `pass` | cmd/gateway TestComposedHomeAssistantFamilies |  |  |
 | family_surface eebus_energy_manager x prometheus_native | `pass` | cmd/gateway TestComposedNativeMetricsFamilies |  |  |
 | family_surface sunspec_inverter x native_mcp | `pass` | cmd/gateway TestComposedSunSpecInverterReads |  |  |
@@ -348,6 +349,11 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_surface gree_vrf_can x graphql | `pass` | cmd/gateway TestComposedVariableRefrigerantZoneReads |  |  |
 | family_surface gree_vrf_can x home_assistant | `pass` | cmd/gateway TestComposedHomeAssistantFamilies |  |  |
 | family_surface gree_vrf_can x prometheus_native | `pass` | cmd/gateway TestComposedNativeMetricsFamilies |  |  |
+| family_graph eebus_energy_manager x resources | `pass` | cmd/gateway TestComposedPeerGraphAndPortal |  |  |
+| family_graph eebus_energy_manager x relations | `pass` | cmd/gateway TestComposedPeerGraphAndPortal |  |  |
+| family_graph eebus_energy_manager x plane_membership | `pass` | cmd/gateway TestComposedPeerGraphAndPortal |  |  |
+| family_graph eebus_energy_manager x lens_parity | `pass` | cmd/gateway TestComposedPeerGraphAndPortal |  |  |
+| family_graph eebus_energy_manager x target_reports | `pass` | cmd/gateway TestComposedPeerTargetReports |  |  |
 | family_graph huawei_energy_manager x resources | `not_in_0_7` |  | Semantic publication of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits acquisition; the composed instance publishes nothing. | helianthus-modbusreg#199 |
 | family_graph huawei_energy_manager x relations | `not_in_0_7` |  | Semantic publication of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits acquisition; the composed instance publishes nothing. | helianthus-modbusreg#199 |
 | family_graph huawei_energy_manager x plane_membership | `not_in_0_7` |  | Semantic publication of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits acquisition; the composed instance publishes nothing. | helianthus-modbusreg#199 |
