@@ -1390,19 +1390,16 @@ func composedMetricsPlantLogger(t *testing.T) {
 		}
 		return out
 	}
-	var restarted time.Time
-	await := func(instances ...*composedMetricsInstance) {
+	// The sibling keeps its minute scan schedule while the primary restarts.
+	// Wait for that scan to publish too, so scheduled traffic cannot enter the
+	// pair of scrapes while the replacement is still using the previous scan.
+	await := func(since time.Time) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), 6*rctlBound)
+		ctx, cancel := context.WithTimeout(t.Context(), plantLoggerCycle+6*rctlBound)
 		defer cancel()
-		awaitComposedPVObservations(t, ctx, func(ref life.Ref) time.Time {
-			if ref == primary.ref {
-				return restarted
-			}
-			return time.Time{}
-		}, instances...)
+		awaitComposedPVObservations(t, ctx, func(life.Ref) time.Time { return since }, all...)
 	}
-	await(all...)
+	await(time.Time{})
 	body := m.quiet(t, traffic, nil)
 	requireComposedSelected(t, body, primary, sibling, true)
 	composedMetricsPVLosses(t, body, "provenance", append(composedMetricsPVPhases, "ac.frequency", "ac.power.active")...)
@@ -1413,9 +1410,9 @@ func composedMetricsPlantLogger(t *testing.T) {
 	requireComposedSelected(t, body, primary, sibling, false)
 	composedMetricsPVLosses(t, body, "provenance", append(composedMetricsPVPhases, "ac.frequency", "ac.power.active")...)
 	requireComposedSeries(t, body, sibling, siblingSeries)
-	restarted = plantLoggerDecision(t, r, target, life.MethodStart, life.ObservedRunning)
+	restarted := plantLoggerDecision(t, r, target, life.MethodStart, life.ObservedRunning)
 	primary.samples = composedMetricsPV("system", "recovery/1", "154800000000")
-	await(all...)
+	await(restarted)
 	body = m.quiet(t, traffic, nil)
 	requireComposedSelected(t, body, primary, sibling, true)
 	composedMetricsPVLosses(t, body, "provenance", append(composedMetricsPVPhases, "ac.frequency", "ac.power.active")...)
