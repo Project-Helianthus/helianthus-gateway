@@ -705,7 +705,7 @@ func composedMetricsHeating(t *testing.T, controller bool) {
 	// served scrapes once every asserted value of the instances is shown to stay
 	// fresh beyond the scrape, and again until the scrape is complete: a setpoint
 	// or a measurement that aged while the other instance was acquiring is absent
-	// until its next read. At the deadline the caller reports what is missing.
+	// until its next read. An incomplete scrape cannot establish the reference series.
 	served := func(since func(life.Ref) time.Time, scrape func() string, complete func(string) bool, instances ...*composedMetricsInstance) string {
 		t.Helper()
 		bounded, done := context.WithTimeout(t.Context(), composedHeatingAcquisitionBound)
@@ -717,11 +717,12 @@ func composedMetricsHeating(t *testing.T, controller bool) {
 			if late := time.Since(provedUntil); late > 0 {
 				t.Fatalf("the scrape ended %s after the instant its values were proved fresh for", late)
 			}
-			if complete(body) || bounded.Err() != nil {
+			if complete(body) {
 				return body
 			}
 			select {
 			case <-bounded.Done():
+				t.Fatalf("heating metrics incomplete at deadline: %v; last fact states: %v", bounded.Err(), composedMetricsLines(body, "helianthus_semantic_fact_state"))
 			case <-time.After(time.Second):
 			}
 		}
@@ -733,11 +734,15 @@ func composedMetricsHeating(t *testing.T, controller bool) {
 	reference := served(sinceStart, func() string { return m.scrape(t) }, func(body string) bool {
 		return !controller || (composedMetricsMeasured(body, primary) && composedMetricsMeasured(body, sibling))
 	}, primary, sibling)
+	requireComposedMetrics(t, reference, "thermal", primary, sibling)
 	primarySeries, siblingSeries := primary.series(reference), sibling.series(reference)
 	complete := func(body string) bool {
-		return slices.Equal(primary.series(body), primarySeries) && slices.Equal(sibling.series(body), siblingSeries)
+		return (!controller || (composedMetricsMeasured(body, primary) && composedMetricsMeasured(body, sibling))) &&
+			slices.Equal(primary.series(body), primarySeries) && slices.Equal(sibling.series(body), siblingSeries)
 	}
-	siblingComplete := func(body string) bool { return slices.Equal(sibling.series(body), siblingSeries) }
+	siblingComplete := func(body string) bool {
+		return (!controller || composedMetricsMeasured(body, sibling)) && slices.Equal(sibling.series(body), siblingSeries)
+	}
 
 	// Each instance has one bus with one exchange on it. With the next exchange
 	// of both held, any traffic would have to come from the scrape.
@@ -797,7 +802,7 @@ func composedMetricsHeating(t *testing.T, controller bool) {
 // measured fact of a controller. These facts are candidates, with no value
 // sample, and each is absent while its last reading is too old.
 func composedMetricsMeasured(body string, instance *composedMetricsInstance) bool {
-	series := instance.series(body)
+	states := composedMetricsLines(body, "helianthus_semantic_fact_state")
 	for _, measured := range []struct{ kind, slot, fact string }{
 		{"resource.zone", "02/03/00", "thermal.measurement.air_temperature"},
 		{"resource.zone", "02/03/01", "thermal.measurement.air_temperature"},
@@ -807,14 +812,49 @@ func composedMetricsMeasured(body string, instance *composedMetricsInstance) boo
 		{"resource.domestic_hot_water", "02/01/00", "thermal.measurement.dhw_temperature"},
 	} {
 		resource := instance.elements[composedMetricsElement{measured.kind, measured.slot}]
-		if !slices.ContainsFunc(series, func(line string) bool {
-			return strings.Contains(line, fmt.Sprintf("fact=%q,", measured.fact)) &&
+		if resource == "" || !slices.ContainsFunc(states, func(line string) bool {
+			return strings.Contains(line, `freshness="fresh"`) && strings.Contains(line, fmt.Sprintf("fact=%q,", measured.fact)) &&
 				strings.Contains(line, fmt.Sprintf("resource=%q,", resource))
 		}) {
 			return false
 		}
 	}
 	return true
+}
+
+// A conflict count survives without a fresh measurement. It cannot establish
+// the controller reference or prove the sibling survived a restart.
+func TestComposedSemanticMetricsControllerFreshness(t *testing.T) {
+	instance := &composedMetricsInstance{elements: map[composedMetricsElement]string{
+		{"resource.zone", "02/03/00"}:               "first",
+		{"resource.zone", "02/03/01"}:               "second",
+		{"resource.thermal_system", "02/00/00"}:     "system",
+		{"resource.domestic_hot_water", "02/01/00"}: "water",
+	}}
+	var body strings.Builder
+	for resource, facts := range map[string][]string{
+		"first":  {"air_temperature", "humidity"},
+		"second": {"air_temperature", "humidity"},
+		"system": {"system_water_pressure"},
+		"water":  {"dhw_temperature"},
+	} {
+		for _, fact := range facts {
+			fmt.Fprintf(&body, "helianthus_semantic_fact_state{fact=%q,freshness=\"fresh\",resource=%q,resource_kind=\"test\"} 1\n", "thermal.measurement."+fact, resource)
+		}
+	}
+	fresh := body.String()
+	if !composedMetricsMeasured(fresh, instance) {
+		t.Fatal("complete controller rejected")
+	}
+	for name, invalid := range map[string]string{
+		"stale":          strings.Replace(fresh, `freshness="fresh"`, `freshness="stale"`, 1),
+		"other asset":    strings.Replace(fresh, `resource="second"`, `resource="other"`, 1),
+		"conflicts only": strings.ReplaceAll(fresh, "helianthus_semantic_fact_state", "helianthus_semantic_open_conflicts"),
+	} {
+		if composedMetricsMeasured(invalid, instance) {
+			t.Errorf("%s accepted", name)
+		}
+	}
 }
 
 // composedMetricsStage is one condition of a composed wait. A read returns what
