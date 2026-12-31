@@ -19,6 +19,7 @@
  "TestComposedPlantLoggerReads": 118,
  "TestComposedPowerConversionLifecycle": 98,
  "TestComposedPowerConversionReads": 28,
+ "TestComposedSemanticMetricsFamilies": 1171,
  "TestComposedSunSpecInverterLifecycle": 178,
  "TestComposedSunSpecInverterReads": 33,
  "TestComposedVariableRefrigerantZoneLifecycle": 206,
