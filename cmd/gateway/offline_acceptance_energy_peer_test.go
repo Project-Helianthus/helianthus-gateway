@@ -38,6 +38,7 @@ import (
 	"github.com/Project-Helianthus/helianthus-gateway/internal/drivermanager"
 	"github.com/Project-Helianthus/helianthus-gateway/internal/semanticview"
 	"github.com/Project-Helianthus/helianthus-gateway/mcp"
+	"github.com/Project-Helianthus/helianthus-semreg/semreg/host"
 	"github.com/Project-Helianthus/helianthus-semreg/semreg/runtime/life"
 	semreg "github.com/Project-Helianthus/helianthus-semreg/semreg/v1"
 	"github.com/gorilla/websocket"
@@ -56,6 +57,7 @@ type energyPeerFixture struct {
 	DiscoveryAddress, DiscoveryEntity, DiscoveryFeature, Discovery string
 	ManagementFunctions, MeasurementFunctions                      string
 	UseCaseEntry, UseCases                                         string
+	measurementNotifications                                       bool
 }
 
 type energyPeerWire struct {
@@ -77,6 +79,7 @@ type energyPeerLink struct {
 	hold         atomic.Bool
 	retain       atomic.Bool // the peer's socket outlives the gateway's close
 	held         chan string
+	refresh      chan func() error
 }
 
 func startEnergyPeerWire(t *testing.T, fixture *energyPeerFixture, name string, initial, successor [2]int) *energyPeerWire {
@@ -120,6 +123,9 @@ func startEnergyPeerWire(t *testing.T, fixture *energyPeerFixture, name string, 
 			}
 			link := &energyPeerLink{conn: conn, closed: make(chan struct{}), held: make(chan string, 1),
 				identity: sha256.Sum256(r.TLS.PeerCertificates[0].Raw)}
+			if fixture.measurementNotifications {
+				link.refresh = make(chan func() error, 1)
+			}
 			peer.mu.Lock()
 			peer.links = append(peer.links, link)
 			generation := peer.connections.Add(1)
@@ -160,6 +166,13 @@ func startEnergyPeerWire(t *testing.T, fixture *energyPeerFixture, name string, 
 	return peer
 }
 
+func (peer *energyPeerWire) connectionCount() int32 {
+	if peer == nil {
+		return 0
+	}
+	return peer.connections.Load()
+}
+
 func (peer *energyPeerWire) link(index int) *energyPeerLink {
 	peer.mu.Lock()
 	defer peer.mu.Unlock()
@@ -170,11 +183,18 @@ func (peer *energyPeerWire) link(index int) *energyPeerLink {
 }
 
 func (link *energyPeerLink) exchange(fixture *energyPeerFixture, name string, values [2]int) {
+	var writer sync.Mutex
 	send := func(kind byte, value string) bool {
 		_ = link.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		return link.conn.WriteMessage(websocket.BinaryMessage, append([]byte{kind}, value...)) == nil
 	}
 	var counter uint64
+	var notifications [2]func(uint64) string
+	respond := func(kind byte, value string) bool {
+		writer.Lock()
+		defer writer.Unlock()
+		return send(kind, value)
+	}
 	for {
 		_, payload, err := link.conn.ReadMessage()
 		if err != nil || len(payload) == 0 {
@@ -183,45 +203,69 @@ func (link *energyPeerLink) exchange(fixture *energyPeerFixture, name string, va
 		frame := string(payload[1:])
 		switch {
 		case string(payload) == "\x00\x00":
-			if !send(0, "\x00") || !send(1, fixture.Hello) {
+			if !respond(0, "\x00") || !respond(1, fixture.Hello) {
 				return
 			}
 		case strings.Contains(frame, `"prolongationRequest":true`):
-			if !send(1, fixture.Hello) {
+			if !respond(1, fixture.Hello) {
 				return
 			}
 		case strings.Contains(frame, `"announceMax"`):
-			if !send(1, fixture.Handshake) {
+			if !respond(1, fixture.Handshake) {
 				return
 			}
 		case strings.Contains(frame, `"connectionPinState"`):
-			if !send(1, fixture.Pin) {
+			if !respond(1, fixture.Pin) {
 				return
 			}
 		case strings.Contains(frame, `"accessMethodsRequest"`):
-			if !send(1, fmt.Sprintf(fixture.Access, name)) {
+			if !respond(1, fmt.Sprintf(fixture.Access, name)) {
 				return
 			}
 		case payload[0] == 3:
-			send(3, fixture.Close)
+			respond(3, fixture.Close)
 			if !link.retain.Load() {
 				return
 			}
 		case payload[0] == 2:
 			link.requests.Add(1)
+			writer.Lock()
 			counter++
-			reply, entity := fixture.reply(name, []byte(frame), counter, values)
-			if reply != "" {
-				if entity == 1 && link.hold.CompareAndSwap(true, false) {
-					link.held <- reply
-					continue
+			reply, entity, notify := fixture.replyWithNotification(name, []byte(frame), counter, values)
+			if reply == "" {
+				writer.Unlock()
+				continue
+			}
+			if entity == 1 && link.hold.CompareAndSwap(true, false) {
+				writer.Unlock()
+				link.held <- reply
+				continue
+			}
+			ok := send(2, reply)
+			writer.Unlock()
+			if !ok {
+				return
+			}
+			if entity > 0 {
+				if link.refresh != nil && notifications[entity-1] == nil {
+					notifications[entity-1] = notify
+					if notifications[0] != nil && notifications[1] != nil {
+						// The measurement templates are immutable once both
+						// initial reads have been answered on this connection.
+						link.refresh <- func() error {
+							writer.Lock()
+							defer writer.Unlock()
+							for index, notification := range notifications {
+								counter++
+								if !send(2, notification(counter)) {
+									return fmt.Errorf("%s entity %d notification could not be written", name, index+1)
+								}
+							}
+							return nil
+						}
+					}
 				}
-				if !send(2, reply) {
-					return
-				}
-				if entity > 0 {
-					link.measurements[entity-1].Add(1)
-				}
+				link.measurements[entity-1].Add(1)
 			}
 		}
 	}
@@ -230,29 +274,35 @@ func (link *energyPeerLink) exchange(fixture *energyPeerFixture, name string, va
 // reply is the synthetic peer's reply script. The destination,
 // source and reference are taken from the individual request on the wire.
 func (fixture *energyPeerFixture) reply(name string, frame []byte, counter uint64, values [2]int) (string, int) {
+	response, point, _ := fixture.replyWithNotification(name, frame, counter, values)
+	return response, point
+}
+
+// replyWithNotification also supplies a follow-up for links that refresh measurements.
+func (fixture *energyPeerFixture) replyWithNotification(name string, frame []byte, counter uint64, values [2]int) (string, int, func(uint64) string) {
 	type fields = []map[string]json.RawMessage
 	var message struct{ Data fields }
 	if json.Unmarshal(frame, &message) != nil {
-		return "", 0
+		return "", 0, nil
 	}
 	var packet struct{ Datagram fields }
 	if json.Unmarshal(energyPeerField(message.Data, "payload"), &packet) != nil {
-		return "", 0
+		return "", 0, nil
 	}
 	var header, payload fields
 	if json.Unmarshal(energyPeerField(packet.Datagram, "header"), &header) != nil ||
 		json.Unmarshal(energyPeerField(packet.Datagram, "payload"), &payload) != nil {
-		return "", 0
+		return "", 0, nil
 	}
 	var commands []fields
 	if json.Unmarshal(energyPeerField(payload, "cmd"), &commands) != nil || len(commands) != 1 {
-		return "", 0
+		return "", 0, nil
 	}
 	classifier := string(energyPeerField(header, "cmdClassifier"))
 	source, destination := energyPeerField(header, "addressDestination"), energyPeerField(header, "addressSource")
 	reference := energyPeerField(header, "msgCounter")
 	if len(source) == 0 || len(destination) == 0 || len(reference) == 0 {
-		return "", 0
+		return "", 0, nil
 	}
 
 	var address fields
@@ -284,7 +334,7 @@ func (fixture *energyPeerFixture) reply(name string, frame []byte, counter uint6
 			reply = fixture.Description
 		case "measurementListData":
 			if len(entity) != 1 || entity[0] < 1 || entity[0] > len(values) {
-				return "", 0
+				return "", 0, nil
 			}
 			measured = entity[0]
 			reply = fmt.Sprintf(fixture.Measurement, values[measured-1])
@@ -292,10 +342,17 @@ func (fixture *energyPeerFixture) reply(name string, frame []byte, counter uint6
 			function, reply, responseClass = "resultData", `[{"errorNumber":1}]`, "result"
 		}
 	default:
-		return "", 0
+		return "", 0, nil
+	}
+	var notify func(uint64) string
+	if measured != 0 && fixture.measurementNotifications {
+		template := strings.Replace(fixture.Reply, `,{"msgCounterReference":%s}`, "", 1)
+		notify = func(counter uint64) string {
+			return fmt.Sprintf(template, source, destination, counter, "notify", function, reply)
+		}
 	}
 	return fmt.Sprintf(fixture.Reply,
-		source, destination, counter, reference, responseClass, function, reply), measured
+		source, destination, counter, reference, responseClass, function, reply), measured, notify
 }
 
 func energyPeerField(fields []map[string]json.RawMessage, name string) json.RawMessage {
@@ -397,12 +454,18 @@ func energyPeerDeclaration(t *testing.T, options []string, ref life.Ref) string 
 
 func startComposedEnergyPeer(t *testing.T, scenario string) *composedEnergyPeer {
 	t.Helper()
+	return startComposedEnergyPeerFixture(t, scenario, nil)
+}
+
+func startComposedEnergyPeerFixture(t *testing.T, scenario string, clock *haClock) *composedEnergyPeer {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	t.Cleanup(cancel)
 	var fixture energyPeerFixture
 	raw, err := os.ReadFile("testdata/offline_acceptance/energy_peer.json")
 	energyPeerRequire(t, err)
 	energyPeerRequire(t, json.Unmarshal(raw, &fixture))
+	fixture.measurementNotifications = clock != nil
 	wire := startEnergyPeerWire(t, &fixture, "synthetic-energy-peer", [2]int{3711, 4857}, [2]int{3923, 5147})
 	options := energyPeerOptions(t, wire)
 	var operatorDir string
@@ -415,7 +478,7 @@ func startComposedEnergyPeer(t *testing.T, scenario string) *composedEnergyPeer 
 	var extraWire *energyPeerWire
 	var extraOptions []string
 	extraRef := life.Ref{Driver: peerRef.Driver, Instance: "synthetic-sibling"}
-	if scenario == "partial_failure" || scenario == "cleanup" || scenario == "identity_conflict" {
+	if fixture.measurementNotifications || scenario == "partial_failure" || scenario == "cleanup" || scenario == "identity_conflict" {
 		extraWire = startEnergyPeerWire(t, &fixture, "synthetic-sibling", [2]int{6217, 7441}, [2]int{6841, 7559})
 		extraOptions = energyPeerOptions(t, extraWire)
 		if scenario == "identity_conflict" {
@@ -429,13 +492,28 @@ func startComposedEnergyPeer(t *testing.T, scenario string) *composedEnergyPeer 
 	t.Cleanup(func() { flag.CommandLine = old })
 	hub := newTestSemanticHub(t)
 	sidecars := prepareManagedSidecars(ctx, cfg, hub, rctlGUID, nil)
-	opened, err := openGatewayHost(ctx, filepath.Join(energyPeerDir(t), "runtime-state.json"), sidecars.hostInstances, gatewayDriverFactories()...)
-	energyPeerRequire(t, err)
+	statePath := filepath.Join(energyPeerDir(t), "runtime-state.json")
+	factories := gatewayDriverFactories()
+	var opened *gatewayHost
+	if clock == nil {
+		opened, err = openGatewayHost(ctx, statePath, sidecars.hostInstances, factories...)
+		energyPeerRequire(t, err)
+	} else {
+		hostConfig := gatewayHostConfig(statePath, sidecars.hostInstances)
+		hostConfig.Clock = clock
+		applyStartupRequirements(&hostConfig, factories)
+		energyPeerRequire(t, gatewayTrustedHostConfig(&hostConfig))
+		site, err := host.Open(ctx, hostConfig, factories...)
+		energyPeerRequire(t, err)
+		opened = &gatewayHost{site: site, stateDir: hostConfig.StateDir,
+			driverHomes: soleDriverHomes(sidecars.hostInstances, site.Runtime().Plan().Instances)}
+	}
 	t.Cleanup(func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := opened.Close(closeCtx); err != nil {
-			t.Error(err)
+			t.Errorf("close synthetic peer host (primary connections %d, sibling connections %d): %v",
+				wire.connections.Load(), extraWire.connectionCount(), err)
 		}
 	})
 	energyPeerRequire(t, opened.Start(ctx))
@@ -503,10 +581,24 @@ func (h *composedEnergyPeer) pair() {
 		Revision  uint64 `json:"state_revision"`
 		Selection string `json:"selection_id"`
 	}
+	// The method keys are stable during pairing of this running generation.
+	// Resolve them once so discovery polling reads peer state directly.
+	methods := map[string]managedReplayMemberKey{}
+	call := func(name string, args any) ([]byte, string) {
+		key, found := methods[name]
+		if !found {
+			key = h.nativeKey(name)
+			methods[name] = key
+		}
+		return h.invokeNativeKey(h.surface, name, key, args)
+	}
 	view := func(name string) reply {
 		h.t.Helper()
 		var result reply
-		raw := h.nativeCall(h.surface, "partners", map[string]any{"view": name})
+		raw, failure := call("partners", map[string]any{"view": name})
+		if failure != "" || len(raw) == 0 {
+			h.t.Fatalf("partners %s returned %q (%s)", name, raw, failure)
+		}
 		energyPeerRequire(h.t, json.Unmarshal(raw, &result))
 		return result
 	}
@@ -516,15 +608,18 @@ func (h *composedEnergyPeer) pair() {
 		sequence++
 		args["idempotency_key"] = fmt.Sprintf("pair-sibling-%d", sequence)
 		args["expected_state_revision"] = revision
-		raw, failure := h.invokeNative(h.surface, method, args)
+		raw, failure := call(method, args)
 		if failure != "" {
+			h.t.Logf("sibling %s at revision %d returned %s", method, revision, failure)
 			return mutation{}, false
 		}
 		var result mutation
 		energyPeerRequire(h.t, json.Unmarshal(raw, &result))
+		h.t.Logf("sibling %s accepted at revision %d", method, result.Revision)
 		return result, true
 	}
 	opened := false
+	var seenRevision uint64
 	peerInboundWait(h.t, 20*time.Second, "the sibling selects and connects to its synthetic peer", func() bool {
 		discovered := view("discovered")
 		if discovered.Error != nil {
@@ -536,6 +631,15 @@ func (h *composedEnergyPeer) pair() {
 		}
 		var rows peerTestPartners
 		energyPeerRequire(h.t, json.Unmarshal(discovered.Data, &rows))
+		if h.wire.fixture.measurementNotifications && discovered.Revision != seenRevision {
+			seenRevision = discovered.Revision
+			siblingSeen := false
+			for _, row := range rows.Partners {
+				siblingSeen = siblingSeen || row.SKI == h.wire.ski
+			}
+			h.t.Logf("sibling discovery at revision %d: %d peers, matching peer %t, %d connections",
+				seenRevision, len(rows.Partners), siblingSeen, h.wire.connections.Load())
+		}
 		for _, row := range rows.Partners {
 			if row.SKI != h.wire.ski {
 				continue
@@ -625,57 +729,62 @@ func (h *composedEnergyPeer) acquisition(graph bool, want [2]int, after time.Tim
 	var ids [2]semreg.ResourceID
 	peerInboundWait(h.t, 20*time.Second, "the two exact scoped power observations", func() bool {
 		asset := h.read(graph)
-		ids = [2]semreg.ResourceID{}
-		if asset.Snapshot == nil {
-			return false
-		}
-		snapshot := asset.Snapshot
-		sources := map[semreg.SourceID]bool{}
-		for _, source := range snapshot.Sources {
-			if string(source.ProfileID) == h.wire.fixture.Profile && string(source.ProtocolID) == h.wire.fixture.Protocol {
-				sources[source.SourceID] = true
-			}
-		}
-		for index, watts := range want {
-			slot := fmt.Sprintf(h.wire.fixture.ResourceSlot, h.wire.name, index+1)
-			for _, resource := range snapshot.Resources {
-				if resource.Kind != "resource.evse" || resource.State != semreg.ResourceCurrent || resource.Anchor.Slot == nil || *resource.Anchor.Slot != slot {
-					continue
-				}
-				for _, fact := range snapshot.Facts {
-					if fact.Key.FactID != "evse.ac.total_active_power" ||
-						len(fact.Key.Dimensions) != 1 || fact.Key.Dimensions[0].Value.Text == nil ||
-						*fact.Key.Dimensions[0].Value.Text != string(resource.ResourceID) {
-						continue
-					}
-					for _, candidate := range fact.Candidates {
-						if candidate.Value == nil || candidate.Value.Quantity == nil {
-							continue
-						}
-						quantity := candidate.Value.Quantity
-						number, err := strconv.ParseFloat(fmt.Sprintf("%se%d", quantity.Number.Coefficient, quantity.Number.Exponent10), 64)
-						if err != nil || number != float64(watts) || quantity.Unit != "unit.watt" {
-							continue
-						}
-						at, err := strconv.ParseInt(string(candidate.Times.ReceivedAt.UnixNanoseconds), 10, 64)
-						if err != nil || at < after.UnixNano() || at > time.Now().UnixNano() {
-							continue
-						}
-						if candidate.Origin.SourceID == nil || !sources[*candidate.Origin.SourceID] ||
-							candidate.Origin.Kind != semreg.OriginNativeObservation || candidate.Quality.Validity != "good" ||
-							candidate.Quality.Availability != "available" {
-							continue
-						}
-						if ids[index] != "" {
-							h.t.Fatalf("duplicate current value for entity %d", index+1)
-						}
-						ids[index] = resource.ResourceID
-					}
-				}
-			}
-		}
+		ids = h.powerResources(asset.Snapshot, want, after, time.Now())
 		return ids[0] != "" && ids[1] != "" && ids[0] != ids[1]
 	})
+	return ids
+}
+
+func (h *composedEnergyPeer) powerResources(snapshot *semreg.Snapshot, want [2]int, after, atTime time.Time) [2]semreg.ResourceID {
+	h.t.Helper()
+	var ids [2]semreg.ResourceID
+	if snapshot == nil {
+		return ids
+	}
+	sources := map[semreg.SourceID]bool{}
+	for _, source := range snapshot.Sources {
+		if string(source.ProfileID) == h.wire.fixture.Profile && string(source.ProtocolID) == h.wire.fixture.Protocol {
+			sources[source.SourceID] = true
+		}
+	}
+	for index, watts := range want {
+		slot := fmt.Sprintf(h.wire.fixture.ResourceSlot, h.wire.name, index+1)
+		for _, resource := range snapshot.Resources {
+			if resource.Kind != "resource.evse" || resource.State != semreg.ResourceCurrent || resource.Anchor.Slot == nil || *resource.Anchor.Slot != slot {
+				continue
+			}
+			for _, fact := range snapshot.Facts {
+				if fact.Key.FactID != "evse.ac.total_active_power" ||
+					len(fact.Key.Dimensions) != 1 || fact.Key.Dimensions[0].Value.Text == nil ||
+					*fact.Key.Dimensions[0].Value.Text != string(resource.ResourceID) {
+					continue
+				}
+				for _, candidate := range fact.Candidates {
+					if candidate.Value == nil || candidate.Value.Quantity == nil {
+						continue
+					}
+					quantity := candidate.Value.Quantity
+					number, err := strconv.ParseFloat(fmt.Sprintf("%se%d", quantity.Number.Coefficient, quantity.Number.Exponent10), 64)
+					if err != nil || number != float64(watts) || quantity.Unit != "unit.watt" {
+						continue
+					}
+					at, err := strconv.ParseInt(string(candidate.Times.ReceivedAt.UnixNanoseconds), 10, 64)
+					if err != nil || at < after.UnixNano() || at > atTime.UnixNano() {
+						continue
+					}
+					if candidate.Origin.SourceID == nil || !sources[*candidate.Origin.SourceID] ||
+						candidate.Origin.Kind != semreg.OriginNativeObservation || candidate.Quality.Validity != "good" ||
+						candidate.Quality.Availability != "available" {
+						continue
+					}
+					if ids[index] != "" {
+						h.t.Fatalf("duplicate current value for entity %d", index+1)
+					}
+					ids[index] = resource.ResourceID
+				}
+			}
+		}
+	}
 	return ids
 }
 
@@ -700,10 +809,20 @@ func (h *composedEnergyPeer) nativeCall(surface managedReplaySurface, name strin
 
 func (h *composedEnergyPeer) invokeNative(surface managedReplaySurface, name string, args any) ([]byte, string) {
 	h.t.Helper()
+	return h.invokeNativeKey(surface, name, h.nativeKey(name), args)
+}
+
+func (h *composedEnergyPeer) nativeKey(name string) managedReplayMemberKey {
+	h.t.Helper()
 	key, found := h.surface.find(string(h.ref.Driver), string(h.ref.Instance), name, 0)
 	if !found || key.Instance != string(h.ref.Instance) {
 		h.t.Fatalf("no scoped method %s", name)
 	}
+	return key
+}
+
+func (h *composedEnergyPeer) invokeNativeKey(surface managedReplaySurface, name string, key managedReplayMemberKey, args any) ([]byte, string) {
+	h.t.Helper()
 	input, err := json.Marshal(args)
 	energyPeerRequire(h.t, err)
 	data, failed := surface.call("driver_method_call", map[string]any{"key": key, "input": input})

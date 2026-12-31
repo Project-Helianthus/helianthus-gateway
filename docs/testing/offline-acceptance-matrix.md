@@ -121,11 +121,11 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 
 | Axis | Cells | `not_run` | `pass` | `not_applicable` | `not_in_0_7` |
 |---|---|---|---|---|---|
-| `family_surface` | 135 | 47 | 70 | 0 | 18 |
-| `family_graph` | 75 | 40 | 25 | 0 | 10 |
+| `family_surface` | 135 | 33 | 84 | 0 | 18 |
+| `family_graph` | 75 | 35 | 30 | 0 | 10 |
 | `family_condition` | 120 | 13 | 91 | 0 | 16 |
 | `graph_negative` | 7 | 7 | 0 | 0 | 0 |
-| total | 337 | 107 | 186 | 0 | 44 |
+| total | 337 | 88 | 205 | 0 | 44 |
 
 ### Families
 
@@ -188,21 +188,21 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 
 | Family | `native_mcp` | `semantic_mcp` | `graphql` | `portal` | `home_assistant` | `prometheus_semantic` | `prometheus_native` | `eebus_output` | `matter_output` |
 |---|---|---|---|---|---|---|---|---|---|
-| `ebus_vaillant` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
-| `ebus_heat_source_only` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
-| `eebus_energy_manager` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
-| `sunspec_inverter` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
-| `huawei_smartlogger` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
-| `huawei_sdongle` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
+| `ebus_vaillant` | `pass` | `pass` | `pass` | `not_run` | `pass` | `pass` | `pass` | `not_run` | `not_run` |
+| `ebus_heat_source_only` | `pass` | `pass` | `pass` | `not_run` | `pass` | `pass` | `pass` | `not_run` | `not_run` |
+| `eebus_energy_manager` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `not_run` |
+| `sunspec_inverter` | `pass` | `pass` | `pass` | `not_run` | `pass` | `pass` | `pass` | `not_run` | `not_run` |
+| `huawei_smartlogger` | `pass` | `pass` | `pass` | `not_run` | `pass` | `pass` | `pass` | `not_run` | `not_run` |
+| `huawei_sdongle` | `pass` | `pass` | `pass` | `not_run` | `pass` | `pass` | `pass` | `not_run` | `not_run` |
 | `huawei_energy_manager` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` |
-| `growatt_inverter_rtu` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
-| `growatt_bms_rs485` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
-| `growatt_bms_can` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
-| `growatt_bms_pcs_can` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
-| `growatt_bms_link_can` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
-| `tesla_wall_connector` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
+| `growatt_inverter_rtu` | `pass` | `pass` | `pass` | `not_run` | `pass` | `pass` | `pass` | `not_run` | `not_run` |
+| `growatt_bms_rs485` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `not_run` |
+| `growatt_bms_can` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `not_run` |
+| `growatt_bms_pcs_can` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `not_run` |
+| `growatt_bms_link_can` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `not_run` |
+| `tesla_wall_connector` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `pass` | `not_run` | `not_run` |
 | `outback_power` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` | `not_in_0_7` |
-| `gree_vrf_can` | `pass` | `pass` | `pass` | `not_run` | `pass` | `not_run` | `pass` | `not_run` | `not_run` |
+| `gree_vrf_can` | `pass` | `pass` | `pass` | `not_run` | `pass` | `pass` | `pass` | `not_run` | `not_run` |
 
 ### Family x graph
 
@@ -210,7 +210,7 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 |---|---|---|---|---|---|
 | `ebus_vaillant` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `ebus_heat_source_only` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
-| `eebus_energy_manager` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
+| `eebus_energy_manager` | `pass` | `pass` | `pass` | `pass` | `pass` |
 | `sunspec_inverter` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `huawei_smartlogger` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
 | `huawei_sdongle` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` |
@@ -264,31 +264,38 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_surface ebus_vaillant x semantic_mcp | `pass` | cmd/gateway TestComposedHeatingReads |  |  |
 | family_surface ebus_vaillant x graphql | `pass` | cmd/gateway TestComposedHeatingReads |  |  |
 | family_surface ebus_vaillant x home_assistant | `pass` | cmd/gateway TestComposedHomeAssistantFamilies |  |  |
+| family_surface ebus_vaillant x prometheus_semantic | `pass` | cmd/gateway TestComposedSemanticMetricsFamilies |  |  |
 | family_surface ebus_vaillant x prometheus_native | `pass` | cmd/gateway TestNativePointScrapeManagedDriverClasses |  |  |
 | family_surface ebus_heat_source_only x native_mcp | `pass` | cmd/gateway TestPF02HostedRetainedRegisterReceipt |  |  |
 | family_surface ebus_heat_source_only x semantic_mcp | `pass` | cmd/gateway TestComposedHeatingReads |  |  |
 | family_surface ebus_heat_source_only x graphql | `pass` | cmd/gateway TestComposedHeatingReads |  |  |
 | family_surface ebus_heat_source_only x home_assistant | `pass` | cmd/gateway TestComposedHomeAssistantFamilies |  |  |
+| family_surface ebus_heat_source_only x prometheus_semantic | `pass` | cmd/gateway TestComposedSemanticMetricsFamilies |  |  |
 | family_surface ebus_heat_source_only x prometheus_native | `pass` | cmd/gateway TestNativePointScrapeManagedDriverClasses |  |  |
 | family_surface eebus_energy_manager x native_mcp | `pass` | cmd/gateway TestComposedEnergyPeerReads |  |  |
 | family_surface eebus_energy_manager x semantic_mcp | `pass` | cmd/gateway TestComposedEnergyPeerReads |  |  |
 | family_surface eebus_energy_manager x graphql | `pass` | cmd/gateway TestComposedEnergyPeerReads |  |  |
+| family_surface eebus_energy_manager x portal | `pass` | cmd/gateway TestComposedPeerGraphAndPortal |  |  |
 | family_surface eebus_energy_manager x home_assistant | `pass` | cmd/gateway TestComposedHomeAssistantFamilies |  |  |
+| family_surface eebus_energy_manager x prometheus_semantic | `pass` | cmd/gateway TestComposedSemanticMetricsFamilies |  |  |
 | family_surface eebus_energy_manager x prometheus_native | `pass` | cmd/gateway TestComposedNativeMetricsFamilies |  |  |
 | family_surface sunspec_inverter x native_mcp | `pass` | cmd/gateway TestComposedSunSpecInverterReads |  |  |
 | family_surface sunspec_inverter x semantic_mcp | `pass` | cmd/gateway TestHostPhotovoltaicReachesEveryConsumer |  |  |
 | family_surface sunspec_inverter x graphql | `pass` | cmd/gateway TestRecordedCurrentsAreTheDriverHostReplies |  |  |
 | family_surface sunspec_inverter x home_assistant | `pass` | cmd/gateway TestComposedHomeAssistantFamilies |  |  |
+| family_surface sunspec_inverter x prometheus_semantic | `pass` | cmd/gateway TestComposedSemanticMetricsFamilies |  |  |
 | family_surface sunspec_inverter x prometheus_native | `pass` | cmd/gateway TestComposedNativeMetricsFamilies |  |  |
 | family_surface huawei_smartlogger x native_mcp | `pass` | cmd/gateway TestComposedPlantLoggerReads |  |  |
 | family_surface huawei_smartlogger x semantic_mcp | `pass` | cmd/gateway TestComposedPlantLoggerReads |  |  |
 | family_surface huawei_smartlogger x graphql | `pass` | cmd/gateway TestComposedPlantLoggerReads |  |  |
 | family_surface huawei_smartlogger x home_assistant | `pass` | cmd/gateway TestComposedHomeAssistantFamilies |  |  |
+| family_surface huawei_smartlogger x prometheus_semantic | `pass` | cmd/gateway TestComposedSemanticMetricsFamilies |  |  |
 | family_surface huawei_smartlogger x prometheus_native | `pass` | cmd/gateway TestComposedNativeMetricsFamilies |  |  |
 | family_surface huawei_sdongle x native_mcp | `pass` | cmd/gateway TestComposedInverterDongleReads |  |  |
 | family_surface huawei_sdongle x semantic_mcp | `pass` | cmd/gateway TestComposedInverterDongleReads |  |  |
 | family_surface huawei_sdongle x graphql | `pass` | cmd/gateway TestComposedInverterDongleReads |  |  |
 | family_surface huawei_sdongle x home_assistant | `pass` | cmd/gateway TestComposedHomeAssistantFamilies |  |  |
+| family_surface huawei_sdongle x prometheus_semantic | `pass` | cmd/gateway TestComposedSemanticMetricsFamilies |  |  |
 | family_surface huawei_sdongle x prometheus_native | `pass` | cmd/gateway TestComposedNativeMetricsFamilies |  |  |
 | family_surface huawei_energy_manager x native_mcp | `not_in_0_7` |  | Acquisition of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits it; the composed instance is never dialled and publishes nothing, so the cell cannot be exercised in the release. | helianthus-modbusreg#199 |
 | family_surface huawei_energy_manager x semantic_mcp | `not_in_0_7` |  | Semantic publication of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits acquisition; the composed instance publishes nothing. | helianthus-modbusreg#199 |
@@ -303,36 +310,42 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_surface growatt_inverter_rtu x semantic_mcp | `pass` | cmd/gateway TestComposedInverterRegisterReads |  |  |
 | family_surface growatt_inverter_rtu x graphql | `pass` | cmd/gateway TestComposedInverterRegisterReads |  |  |
 | family_surface growatt_inverter_rtu x home_assistant | `pass` | cmd/gateway TestComposedHomeAssistantFamilies |  |  |
+| family_surface growatt_inverter_rtu x prometheus_semantic | `pass` | cmd/gateway TestComposedSemanticMetricsFamilies |  |  |
 | family_surface growatt_inverter_rtu x prometheus_native | `pass` | cmd/gateway TestComposedNativeMetricsFamilies |  |  |
 | family_surface growatt_bms_rs485 x native_mcp | `pass` | cmd/gateway TestComposedBatterySerialReads |  |  |
 | family_surface growatt_bms_rs485 x semantic_mcp | `pass` | cmd/gateway TestComposedBatterySerialReads |  |  |
 | family_surface growatt_bms_rs485 x graphql | `pass` | cmd/gateway TestRecordedCurrentsAreTheDriverHostReplies |  |  |
 | family_surface growatt_bms_rs485 x portal | `pass` | cmd/gateway TestComposedBatteryGraphAndPortal |  |  |
 | family_surface growatt_bms_rs485 x home_assistant | `pass` | cmd/gateway TestComposedHomeAssistantFamilies |  |  |
+| family_surface growatt_bms_rs485 x prometheus_semantic | `pass` | cmd/gateway TestComposedSemanticMetricsFamilies |  |  |
 | family_surface growatt_bms_rs485 x prometheus_native | `pass` | cmd/gateway TestComposedNativeMetricsFamilies |  |  |
 | family_surface growatt_bms_can x native_mcp | `pass` | cmd/gateway TestComposedBatteryModulesReads |  |  |
 | family_surface growatt_bms_can x semantic_mcp | `pass` | cmd/gateway TestComposedBatteryModulesReads |  |  |
 | family_surface growatt_bms_can x graphql | `pass` | cmd/gateway TestComposedBatteryModulesReads |  |  |
 | family_surface growatt_bms_can x portal | `pass` | cmd/gateway TestComposedBatteryGraphAndPortal |  |  |
 | family_surface growatt_bms_can x home_assistant | `pass` | cmd/gateway TestComposedHomeAssistantFamilies |  |  |
+| family_surface growatt_bms_can x prometheus_semantic | `pass` | cmd/gateway TestComposedSemanticMetricsFamilies |  |  |
 | family_surface growatt_bms_can x prometheus_native | `pass` | cmd/gateway TestComposedNativeMetricsFamilies |  |  |
 | family_surface growatt_bms_pcs_can x native_mcp | `pass` | cmd/gateway TestComposedPowerConversionReads |  |  |
 | family_surface growatt_bms_pcs_can x semantic_mcp | `pass` | cmd/gateway TestComposedPowerConversionReads |  |  |
 | family_surface growatt_bms_pcs_can x graphql | `pass` | cmd/gateway TestComposedPowerConversionReads |  |  |
 | family_surface growatt_bms_pcs_can x portal | `pass` | cmd/gateway TestComposedBatteryGraphAndPortal |  |  |
 | family_surface growatt_bms_pcs_can x home_assistant | `pass` | cmd/gateway TestComposedHomeAssistantFamilies |  |  |
+| family_surface growatt_bms_pcs_can x prometheus_semantic | `pass` | cmd/gateway TestComposedSemanticMetricsFamilies |  |  |
 | family_surface growatt_bms_pcs_can x prometheus_native | `pass` | cmd/gateway TestComposedNativeMetricsFamilies |  |  |
 | family_surface growatt_bms_link_can x native_mcp | `pass` | cmd/gateway TestComposedBatteryLinkReads |  |  |
 | family_surface growatt_bms_link_can x semantic_mcp | `pass` | cmd/gateway TestComposedBatteryLinkReads |  |  |
 | family_surface growatt_bms_link_can x graphql | `pass` | cmd/gateway TestComposedBatteryLinkReads |  |  |
 | family_surface growatt_bms_link_can x portal | `pass` | cmd/gateway TestComposedBatteryGraphAndPortal |  |  |
 | family_surface growatt_bms_link_can x home_assistant | `pass` | cmd/gateway TestComposedHomeAssistantFamilies |  |  |
+| family_surface growatt_bms_link_can x prometheus_semantic | `pass` | cmd/gateway TestComposedSemanticMetricsFamilies |  |  |
 | family_surface growatt_bms_link_can x prometheus_native | `pass` | cmd/gateway TestComposedNativeMetricsFamilies |  |  |
 | family_surface tesla_wall_connector x native_mcp | `pass` | cmd/gateway TestComposedWallConnectorReads |  |  |
 | family_surface tesla_wall_connector x semantic_mcp | `pass` | cmd/gateway TestComposedWallConnectorReads |  |  |
 | family_surface tesla_wall_connector x graphql | `pass` | cmd/gateway TestRecordedCurrentsAreTheDriverHostReplies |  |  |
 | family_surface tesla_wall_connector x portal | `pass` | cmd/gateway TestComposedWallConnectorGraphAndPortal |  |  |
 | family_surface tesla_wall_connector x home_assistant | `pass` | cmd/gateway TestComposedHomeAssistantFamilies |  |  |
+| family_surface tesla_wall_connector x prometheus_semantic | `pass` | cmd/gateway TestComposedSemanticMetricsFamilies |  |  |
 | family_surface tesla_wall_connector x prometheus_native | `pass` | cmd/gateway TestComposedNativeMetricsFamilies |  |  |
 | family_surface outback_power x native_mcp | `not_in_0_7` |  | Dedicated native MCP needs the 0.8 provider. The retained status tool has fixture coverage only. | helianthus-gateway#1467 |
 | family_surface outback_power x semantic_mcp | `not_in_0_7` |  | OutBack semantic MCP needs the 0.8 provider's qualified publication. | helianthus-gateway#1467 |
@@ -347,7 +360,13 @@ Cells that were named earlier and are `not_run` again, because the test at hand 
 | family_surface gree_vrf_can x semantic_mcp | `pass` | cmd/gateway TestComposedVariableRefrigerantZoneReads |  |  |
 | family_surface gree_vrf_can x graphql | `pass` | cmd/gateway TestComposedVariableRefrigerantZoneReads |  |  |
 | family_surface gree_vrf_can x home_assistant | `pass` | cmd/gateway TestComposedHomeAssistantFamilies |  |  |
+| family_surface gree_vrf_can x prometheus_semantic | `pass` | cmd/gateway TestComposedSemanticMetricsFamilies |  |  |
 | family_surface gree_vrf_can x prometheus_native | `pass` | cmd/gateway TestComposedNativeMetricsFamilies |  |  |
+| family_graph eebus_energy_manager x resources | `pass` | cmd/gateway TestComposedPeerGraphAndPortal |  |  |
+| family_graph eebus_energy_manager x relations | `pass` | cmd/gateway TestComposedPeerGraphAndPortal |  |  |
+| family_graph eebus_energy_manager x plane_membership | `pass` | cmd/gateway TestComposedPeerGraphAndPortal |  |  |
+| family_graph eebus_energy_manager x lens_parity | `pass` | cmd/gateway TestComposedPeerGraphAndPortal |  |  |
+| family_graph eebus_energy_manager x target_reports | `pass` | cmd/gateway TestComposedPeerTargetReports |  |  |
 | family_graph huawei_energy_manager x resources | `not_in_0_7` |  | Semantic publication of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits acquisition; the composed instance publishes nothing. | helianthus-modbusreg#199 |
 | family_graph huawei_energy_manager x relations | `not_in_0_7` |  | Semantic publication of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits acquisition; the composed instance publishes nothing. | helianthus-modbusreg#199 |
 | family_graph huawei_energy_manager x plane_membership | `not_in_0_7` |  | Semantic publication of this family is withheld by its native contract (NO_ADMITTED_CHILD_PROFILE) until that contract admits acquisition; the composed instance publishes nothing. | helianthus-modbusreg#199 |
